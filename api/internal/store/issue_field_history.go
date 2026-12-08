@@ -170,16 +170,7 @@ func (s *SQLiteStore) recordIssueFieldHistory(ctx context.Context, tx *sqlTx, wo
 			}
 			normalizeIssueRecord(&before)
 		}
-		history := issueFieldHistory{ID: issue.ID, CreatedAt: issue.UpdatedAt, Version: issue.Version, BaseVersion: before.Version, Fields: map[string]int64{}}
-		if before.ID == "" {
-			history.BaseVersion = issue.Version
-		}
-		if stored := histories[issue.ID]; len(stored) == 1 && before.ID != "" && stored[0].Version == before.Version {
-			history.BaseVersion, history.Fields = stored[0].BaseVersion, stored[0].Fields
-			if history.Fields == nil {
-				history.Fields = map[string]int64{}
-			}
-		}
+		history := nextIssueFieldHistory(issue.ID, issue.UpdatedAt, before.Version, issue.Version, histories[issue.ID])
 		oldValues := issueCASValues(before)
 		for field, value := range issueCASValues(issue) {
 			if !reflect.DeepEqual(oldValues[field], value) {
@@ -198,4 +189,17 @@ func (s *SQLiteStore) recordIssueFieldHistory(ctx context.Context, tx *sqlTx, wo
 		rows = append(rows, row)
 	}
 	return writeContentRecordRows(ctx, tx, rows)
+}
+
+func nextIssueFieldHistory(id string, updated time.Time, before, version int64, stored []issueFieldHistory) issueFieldHistory {
+	history := issueFieldHistory{ID: id, CreatedAt: updated, Version: version, BaseVersion: before}
+	if before == 0 {
+		history.BaseVersion = version
+	} else if len(stored) == 1 && stored[0].Version == before {
+		history.BaseVersion, history.Fields = stored[0].BaseVersion, stored[0].Fields
+	}
+	if history.Fields == nil {
+		history.Fields = map[string]int64{}
+	}
+	return history
 }

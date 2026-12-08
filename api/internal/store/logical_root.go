@@ -134,8 +134,12 @@ func (s *SQLiteStore) validateMetadataLogicalRootRead(ctx context.Context, tx *s
 	}
 	slices.Sort(names)
 	clause, values := bindList("field", names)
+	table := "workspace_metadata_records"
+	if tx.dialect == "mysql" {
+		table += " FORCE INDEX (workspace_metadata_order_idx)"
+	}
 	var unknown string
-	err = tx.QueryRowContext(ctx, `SELECT field FROM workspace_metadata_records WHERE workspace_key=? AND NOT (`+clause+`) ORDER BY field,record_key LIMIT 1`,
+	err = tx.QueryRowContext(ctx, `SELECT field FROM `+table+` WHERE workspace_key=? AND NOT (`+clause+`) LIMIT 1`,
 		append([]any{workspace}, values...)...).Scan(&unknown)
 	if err == nil {
 		return fmt.Errorf("%w: canonical field %q is outside the collection manifest", ErrBoundedMetadataCoverage, unknown)

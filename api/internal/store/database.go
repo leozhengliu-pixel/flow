@@ -22,6 +22,7 @@ import (
 	"flow/api/internal/telemetry"
 
 	_ "github.com/go-sql-driver/mysql"
+	"golang.org/x/sync/semaphore"
 	_ "modernc.org/sqlite"
 )
 
@@ -83,6 +84,11 @@ type sqlDatabase struct {
 	dialect                   string
 	maxTransactionBytes       int
 	projectProgressCompaction bool
+	labelDeleteOnce           sync.Once
+	labelDeleteSlots          *semaphore.Weighted
+	labelDeleteLimit          int64
+	labelCascadeSlots         *semaphore.Weighted
+	labelDeleteMetadata       *semaphore.Weighted
 	// notified receives the notifications a committed transaction created
 	// (or brought back as unread news), for the notification.created
 	// realtime signal.
@@ -342,6 +348,13 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			write.fail()
 		}
 		return ErrMetadataSQLStageOpen
+	}
+	if err := tx.context().Err(); err != nil {
+		_ = tx.Rollback()
+		if write != nil {
+			write.fail()
+		}
+		return err
 	}
 	tx.commitStarted = true
 	commit := telemetry.Begin(tx.ctx, telemetry.CommitSQL)

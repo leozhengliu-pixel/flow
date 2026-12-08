@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 )
@@ -20,6 +22,53 @@ import (
 // In particular, deleting an unused project label never reads issue bodies,
 // discussion records, or serializes the workspace snapshot.
 func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventType, id string, group bool, mutate func(*domain.Bootstrap) error) error {
+	// Keep the queue outside the connection pool. Single-label MySQL
+	// cascades can work on disjoint issue rows in parallel. Group deletes
+	// and the legacy workspace writer retain exclusive admission.
+	s.db.labelDeleteOnce.Do(func() {
+		limit := 1
+		if s.dialect == "mysql" {
+			limit = max(1, min(4, s.db.Stats().MaxOpenConnections/4))
+			if limit > 1 {
+				s.db.labelCascadeSlots = semaphore.NewWeighted(int64(limit / 2))
+			}
+		}
+		s.db.labelDeleteLimit = int64(limit)
+		s.db.labelDeleteSlots = semaphore.NewWeighted(int64(limit))
+		s.db.labelDeleteMetadata = semaphore.NewWeighted(1)
+	})
+	weight := s.db.labelDeleteLimit
+	if s.metadataResidency != nil && !group {
+		weight = 1
+		if workspace != "" && s.db.labelCascadeSlots != nil {
+			// Keep a slot available for deletes that have no issue work.
+			// This is only a scheduling hint; the transaction rechecks both indexes.
+			if err := s.db.labelDeleteSlots.Acquire(ctx, 1); err != nil {
+				return err
+			}
+			var referenced bool
+			err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issue_label_records
+				WHERE workspace_key=? AND label_id=?) OR EXISTS(SELECT 1 FROM issue_attribute_records
+				WHERE workspace_key=? AND field=? AND value='true')`, workspace, id, workspace, indexKey("suggestedLabel:"+id)).Scan(&referenced)
+			s.db.labelDeleteSlots.Release(1)
+			if err != nil {
+				return err
+			}
+			if referenced {
+				if err := s.db.labelCascadeSlots.Acquire(ctx, 1); err != nil {
+					return err
+				}
+				defer s.db.labelCascadeSlots.Release(1)
+			}
+		}
+	}
+	if err := s.db.labelDeleteSlots.Acquire(ctx, weight); err != nil {
+		return err
+	}
+	defer s.db.labelDeleteSlots.Release(weight)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.metadataResidency != nil {
 		return s.mutateBoundedLabelDeletion(ctx, workspace, eventType, id, group, mutate)
 	}
@@ -40,7 +89,7 @@ func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventT
 		if !ok {
 			return sql.ErrNoRows
 		}
-		ids, changes, err := s.labelDeletionWrite(ctx, tx, workspace, id, group, mutate, nil)
+		ids, changes, err := s.labelDeletionWrite(ctx, tx, workspace, id, group, mutate, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -86,10 +135,11 @@ func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventT
 
 // labelDeletionWrite applies the label cascade in tx: the deleted label or
 // group (and its labels) and every referencing metadata record, issue and
-// suggested-label row, each through the callback on a one-record projection.
+// suggested-label row. The callback validates the deletion and handles the
+// metadata projections. Issue rows only lose references to the deleted IDs.
 // It returns the deleted label IDs and the metadata records it changed
 // (field, key, written value; nil when deleted).
-func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspace, id string, group bool, mutate func(*domain.Bootstrap) error, work *ResourceRead) ([]string, map[string]map[string]json.RawMessage, error) {
+func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspace, id string, group bool, mutate func(*domain.Bootstrap) error, work *ResourceRead, beforeMetadata func() error) ([]string, map[string]map[string]json.RawMessage, error) {
 	reserve := func(cost uint64) error {
 		if work == nil {
 			return nil
@@ -143,6 +193,16 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 	for _, label := range base.Labels {
 		ids = append(ids, label.ID)
 		issueLabels = issueLabels || label.ResourceType != "project"
+	}
+	if issueLabels {
+		if err := s.dropIssueLabelReferences(ctx, tx, workspace, ids, work != nil); err != nil {
+			return nil, nil, err
+		}
+	}
+	if beforeMetadata != nil {
+		if err := beforeMetadata(); err != nil {
+			return nil, nil, err
+		}
 	}
 	changes := map[string]map[string]json.RawMessage{}
 	remember := func(field, key string, value json.RawMessage) {
@@ -199,50 +259,6 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 	}, work); err != nil {
 		return nil, nil, err
 	}
-	if issueLabels {
-		for _, labelID := range ids {
-			// Applied labels use the label reverse index; suggested labels use
-			// the sparse suggestedLabel:<id> attribute rows.
-			for _, suggested := range []bool{false, true} {
-				lastID := ""
-				for {
-					query := `SELECT i.id FROM issue_label_records l JOIN issue_records i ON i.workspace_key=l.workspace_key AND i.id=l.issue_id WHERE l.workspace_key=? AND l.label_id=? AND i.id>? ORDER BY i.id LIMIT 100`
-					args := []any{workspace, labelID, lastID}
-					if suggested {
-						query = `SELECT issue_id FROM issue_attribute_records WHERE workspace_key=? AND field=? AND value='true' AND issue_id>? ORDER BY issue_id LIMIT 100`
-						args = []any{workspace, indexKey("suggestedLabel:" + labelID), lastID}
-					}
-					rows, err := tx.QueryContext(ctx, query, args...)
-					if err != nil {
-						return nil, nil, err
-					}
-					batch := []string{}
-					for rows.Next() {
-						var key string
-						if err := rows.Scan(&key); err != nil {
-							rows.Close()
-							return nil, nil, err
-						}
-						batch = append(batch, key)
-					}
-					err = rows.Err()
-					rows.Close()
-					if err != nil {
-						return nil, nil, err
-					}
-					if len(batch) == 0 {
-						break
-					}
-					for _, key := range batch {
-						lastID = key
-						if err := s.dropLabelIssueReference(ctx, tx, workspace, key, lock, base, mutate, work != nil); err != nil {
-							return nil, nil, err
-						}
-					}
-				}
-			}
-		}
-	}
 	for _, labelID := range ids {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key=?`, workspace, labelID); err != nil {
 			return nil, nil, err
@@ -256,40 +272,6 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 		remember("labelGroups", id, nil)
 	}
 	return ids, changes, nil
-}
-
-func (s *SQLiteStore) dropLabelIssueReference(ctx context.Context, tx *sqlTx, workspace, id, lock string, base domain.Bootstrap, mutate func(*domain.Bootstrap) error, admit bool) error {
-	const where = ` FROM issue_records WHERE workspace_key=? AND id=?`
-	if admit {
-		var bytes uint64
-		if err := tx.QueryRowContext(ctx, `SELECT `+metadataByteLength(tx.dialect, "data")+where+lock, workspace, id).Scan(&bytes); err != nil {
-			return err
-		}
-		owner := &ResourceRead{store: s}
-		defer owner.Close()
-		if err := owner.reserve(ctx, 8*bytes+2048); err != nil {
-			return err
-		}
-		lock = ""
-	}
-	var raw []byte
-	if err := tx.QueryRowContext(ctx, `SELECT data`+where+lock, workspace, id).Scan(&raw); err != nil {
-		return err
-	}
-	next := cloneBootstrap(base)
-	if err := appendLabelProjection(&next, "issues", raw); err != nil {
-		return err
-	}
-	if err := mutate(&next); err != nil {
-		return err
-	}
-	updated, err := json.Marshal(next.Issues[0])
-	if err != nil || bytes.Equal(raw, updated) {
-		return err
-	}
-	next.Issues[0].Version++
-	next.Issues[0].UpdatedAt = time.Now().UTC()
-	return s.writeIssueRecord(ctx, tx, workspace, next.Issues[0])
 }
 
 func labelReferenceText(dialect string) string {

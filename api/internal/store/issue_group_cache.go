@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 // Group counts of issue lists are read on every list open and refresh, and a
@@ -31,6 +33,7 @@ const (
 type issueGroupCountCache struct {
 	mu      sync.Mutex
 	entries map[[32]byte]issueGroupCountEntry
+	loading singleflight.Group
 }
 
 type issueGroupCountEntry struct {

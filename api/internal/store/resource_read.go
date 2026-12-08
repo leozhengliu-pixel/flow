@@ -26,11 +26,46 @@ type ResourceRead struct {
 	source      *metadataLogicalSource
 	image       *coldDecodedImage
 	release     []func()
+	allowance   *resourceReadAllowance
 	jsonStrings *metadataJSONStringScope
 	buffer      [4096]byte
 }
 
 type resourceOwnedReadKey struct{}
+
+// A label directory reuses its parser reservation for retained output and
+// temporary headers. An item can hold its part after its parent closes.
+type resourceReadAllowance struct {
+	mu        sync.Mutex
+	available uint64
+	owners    int
+	release   func()
+}
+
+func (a *resourceReadAllowance) reserve(size uint64) func() {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.owners == 0 || size > a.available {
+		return nil
+	}
+	a.owners++
+	a.available -= size
+	return sync.OnceFunc(func() { a.close(size) })
+}
+
+func (a *resourceReadAllowance) close(size uint64) {
+	a.mu.Lock()
+	a.available += size
+	a.owners--
+	done := a.owners == 0
+	a.mu.Unlock()
+	if done {
+		a.release()
+	}
+}
 
 func (r *ResourceRead) Close() {
 	if r == nil {
@@ -59,14 +94,25 @@ func (r *ResourceRead) Close() {
 }
 
 func (r *ResourceRead) reserve(ctx context.Context, size uint64) error {
-	if size > uint64(metadataWorkBytes()) {
-		return ErrMetadataWorkBudget
-	}
-	_, release, err := r.store.tryAdmitAdditionalMetadataWork(ctx, int(size))
+	release, err := r.retain(ctx, size)
 	if err == nil {
 		r.release = append(r.release, release)
 	}
 	return err
+}
+
+func (r *ResourceRead) retain(ctx context.Context, size uint64) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if size == 0 || size > uint64(metadataWorkBytes()) {
+		return nil, ErrMetadataWorkBudget
+	}
+	if release := r.allowance.reserve(size); release != nil {
+		return release, nil
+	}
+	_, release, err := r.store.tryAdmitAdditionalMetadataWork(ctx, int(size))
+	return release, err
 }
 
 // BeginResourceRead preserves ResourceReadMetadata's certified installed-copy
@@ -237,7 +283,7 @@ func (r *ResourceRead) projectNodeMode(ctx context.Context, node metadataLogical
 }
 
 func (r *ResourceRead) withHeader(ctx context.Context, node metadataLogicalNode, names []string, visit func(reflect.Value) error) error {
-	scratch := &ResourceRead{store: r.store}
+	scratch := &ResourceRead{store: r.store, allowance: r.allowance}
 	defer scratch.Close()
 	value, err := scratch.projectNode(ctx, node, names...)
 	if err != nil {

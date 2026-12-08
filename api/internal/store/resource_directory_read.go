@@ -37,21 +37,22 @@ const (
 // Data contains policy fields only. Name/Title carry internal occurrence tags;
 // Visit and Load always restore the source's real names before returning values.
 type ResourceDirectoryRead struct {
-	Data              domain.Bootstrap
-	owner             *ResourceRead
-	nodes             map[string][]metadataLogicalNode
-	indices           map[string]map[int]int
-	kind              string
-	workspace         string
-	stamp             copyStamp
-	epoch             string
-	borrowed          bool
-	labelPage         bool
-	labelIssueAccess  *IssueRecordAccess
-	labelContentTeams map[string]bool
-	principal         bool
-	trusted           bool
-	key               *domain.APIKey
+	Data                  domain.Bootstrap
+	owner                 *ResourceRead
+	nodes                 map[string][]metadataLogicalNode
+	indices               map[string]map[int]int
+	kind                  string
+	workspace             string
+	stamp                 copyStamp
+	epoch                 string
+	borrowed              bool
+	labelPage             bool
+	noPortfolioLabelLinks bool // The snapshot's complete catalog has no project or initiative label links.
+	labelIssueAccess      *IssueRecordAccess
+	labelContentTeams     map[string]bool
+	principal             bool
+	trusted               bool
+	key                   *domain.APIKey
 	// labelKeys holds, per label ordinal, the selection fields the label
 	// policy does not carry. The policy pass reads them from the same header,
 	// so the label directory selects candidates without a second traversal.
@@ -88,11 +89,7 @@ func (r *ResourceDirectoryRead) RetainSelection(ctx context.Context, size uint64
 	if r == nil || r.owner == nil || r.owner.source == nil {
 		return nil, errMetadataLogicalClosed
 	}
-	if size == 0 || size > uint64(metadataWorkBytes()) {
-		return nil, ErrMetadataWorkBudget
-	}
-	_, release, err := r.owner.store.tryAdmitAdditionalMetadataWork(ctx, int(size))
-	return release, err
+	return r.owner.retain(ctx, size)
 }
 
 // BeginResourceDirectoryRead preserves the public connections' caller-snapshot
@@ -141,11 +138,27 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 			r.Close()
 		}
 	}()
-	if err = r.owner.reserve(ctx, 2<<20); err != nil {
-		return nil, err
+	held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	borrowing := held.database == s.db && held.workspace == r.workspace
+	var labelAllowance *resourceReadAllowance
+	if kind == "labels" && mode != resourceDirectoryDefault && !borrowing {
+		// Admit the snapshot parser before borrowing a connection. Catalog
+		// recovery streams to disk, then the decoded output reuses its allowance.
+		var release func()
+		ctx, release, err = s.admitMetadataWork(ctx, 2<<20)
+		if err != nil {
+			return nil, err
+		}
+		labelAllowance = &resourceReadAllowance{available: 2 << 20, owners: 1, release: release}
+		r.owner.release = append(r.owner.release, func() { labelAllowance.close(0) })
+	} else {
+		if err = r.owner.reserve(ctx, 2<<20); err != nil {
+			return nil, err
+		}
 	}
 	if userID == "" && handed == nil {
 		r.trusted = true
+		r.owner.allowance = labelAllowance
 		if err = r.nativePolicy(ctx); err != nil {
 			return nil, err
 		}
@@ -157,7 +170,7 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 	var caller *domain.Bootstrap
 	labelPage := mode == resourceDirectoryLabelPage
 	relationSource, _ := ctx.Value(resourceDirectoryInstalledSourceKey{}).(bool)
-	if held, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && held.database == s.db && held.workspace == r.workspace {
+	if borrowing {
 		tx, borrowed = held.reader, true
 		if userID != "" && !relationSource {
 			caller = &held.metadata
@@ -212,6 +225,7 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 		if err != nil {
 			return nil, err
 		}
+		r.owner.allowance = labelAllowance
 		r.Data.Workspace = domain.Workspace{ID: r.stamp.workspaceID, URLKey: r.workspace}
 		if err = r.owner.directoryPrincipal(snapshot, &r.Data, userID); err != nil {
 			return nil, err
@@ -281,6 +295,7 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 			return nil, err
 		}
 	}
+	r.owner.allowance = labelAllowance
 	if err = r.nativePolicy(snapshot); err != nil {
 		return nil, err
 	}
@@ -393,7 +408,7 @@ func (r *ResourceDirectoryRead) policy(ctx context.Context) error {
 	}
 	kinds := []string{"projects", "initiatives", "labels", "labelGroups", "documents"}
 	linkedProjects := map[string]bool{}
-	if r.labelPage {
+	if r.labelPage || r.noPortfolioLabelLinks {
 		kinds = []string{"labels", "labelGroups"}
 	} else if r.kind == "labels" {
 		kinds = []string{"initiatives", "projects", "labels", "labelGroups"}
@@ -811,7 +826,7 @@ func (r *ResourceDirectoryRead) load(ctx context.Context, token ResourceDirector
 	if !allowed {
 		return nil, errors.Join(ErrAuthForbidden, ErrMetadataRecordQuery)
 	}
-	v := &ResourceDirectoryValue{Token: token, owner: &ResourceRead{store: r.owner.store}}
+	v := &ResourceDirectoryValue{Token: token, owner: &ResourceRead{store: r.owner.store, allowance: r.owner.allowance}}
 	defer func() {
 		if err != nil {
 			v.Close()

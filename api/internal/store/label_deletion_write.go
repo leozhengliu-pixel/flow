@@ -14,7 +14,49 @@ import (
 // changed in SQL and publishes the committed event to both sinks.
 func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace, eventType, id string, group bool, mutate func(*domain.Bootstrap) error) error {
 	return s.smallRecordWrite(ctx, workspace, false, func(ctx context.Context, a *smallRecordAttempt) error {
-		ids, changes, err := s.labelDeletionWrite(ctx, a.tx, a.workspace, id, group, mutate, a.owner)
+		var beforeMetadata func() error
+		var holdsMetadata bool
+		defer func() {
+			if holdsMetadata {
+				// Release the SQL locks before admitting the next metadata tail,
+				// including when this attempt must roll back.
+				_ = a.tx.Rollback()
+				s.db.labelDeleteMetadata.Release(1)
+			}
+		}()
+		if !group && a.tx.dialect != "sqlite" {
+			// The label row is already locked. Fence the metadata scan from
+			// its own start so unrelated writes during issue cleanup do not
+			// force the entire cascade to run again.
+			beforeMetadata = func() error {
+				if err := s.db.labelDeleteMetadata.Acquire(ctx, 1); err != nil {
+					return err
+				}
+				holdsMetadata = true
+				stamp, err := readMetadataStamp(ctx, a.tx, a.workspace)
+				if err != nil {
+					return err
+				}
+				if stamp.workspaceID != a.base.workspaceID {
+					return ErrConcurrentWrite
+				}
+				if stamp != a.source.Stamp() || a.source.behind.Load() {
+					source, err := s.retainMetadataLogicalSource(ctx, a.workspace)
+					if err != nil {
+						return err
+					}
+					if source.Stamp().workspaceID != stamp.workspaceID {
+						source.Release()
+						return ErrConcurrentWrite
+					}
+					a.owner.source.Release()
+					a.owner.source, a.source = source, source
+				}
+				a.base = stamp
+				return nil
+			}
+		}
+		ids, changes, err := s.labelDeletionWrite(ctx, a.tx, a.workspace, id, group, mutate, a.owner, beforeMetadata)
 		if err != nil {
 			return err
 		}

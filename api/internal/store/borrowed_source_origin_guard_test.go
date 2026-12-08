@@ -125,7 +125,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "7564a42945d5283ae6cf62cbec6098867e8c03f04c1ed2639159466d34227c57",
 		"authz_epoch.go":                                      "b43387a0a7e3a8acc04dcc2b05cb1747e7f637bafec4bade0f582113abbe2e44",
 		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
-		"database.go":                                         "08d985eb88e1598d83c26929fc5fd8361f3b077ca8b6a3eb3cc2654f41266ceb",
+		"database.go":                                         "b63c43cd34ed61aec7b3a0084a07be49b6ac6bc345a9f9bb4f2e43bdf694b801",
 		"issue_access_metadata.go":                            "56bb00e94d1140d29998d84db8a09474ac4428aa6bc69fa15b3cf502e652230b",
 		"metadata_decode.go":                                  "a6fb3d7ac10957d8b77f6c0ed4a03c74ac497d4eab58701bf147732682bf109e",
 		"metadata_delta.go":                                   "a01ece00e46de38e0483ca7b0c726dba33637332312c8b1b923fd538f740d5b9",
@@ -185,16 +185,16 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"resource_authorization_read.go": "d4826ee34dac3da76672a8b04eeacf0e1a084ec5df9be639fb6a74560fc087cd",
 		// A resource directory can replace its installed source with owned
 		// frames from its SQL snapshot and retain the caller's handoff rules.
-		"resource_directory_read.go": "e7b6842a575cfc08f3249372c01b4f838c5d6f4b782d579423dba13cd4c04524",
+		"resource_directory_read.go": "0740de63b6b93de9d781962a4225524c9223f501147303bfbada1dcef4f4e06b",
 		"resource_policy_memo.go":    "5f9a39859cf52e0dce38653aed5edbb556df6ec5c3dce282b2c391df2328a67c",
-		"resource_read.go":           "23794faaf910b528e06b324cad32bca5a323c4e9c78b50428a5a324a0e14f897",
+		"resource_read.go":           "9ec0c4b99f9551ef84734b8180739816a949ec4e02d93cb1db49e1db75c8fadb",
 		"former_members.go":          "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
 		"sync_requests.go":           "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
 		"team_resource_read.go":      "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",
 		"team_member_request.go":     "1f24fc0d5f549dd4ba7231686be8510c191e3994f068e3bc4b33ba9bff6f9457",
 		// The directory uses a matching installed source or recovers owned
 		// frames from its SQL snapshot. User pages read SQL until FinishSQL.
-		"public_directory_read.go": "7d891e7d332d5b451c834b879e3a3275e9e25714746e226bf4bdad85dd4adb79",
+		"public_directory_read.go": "d545d02e1262a0feeef36c67c8a1668bd08c0893db07bf38135fb35921d1c35a",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "92840ccfdfc8f4fb72c9bebf7673876858b7219d28a2718042f15758ebeed96f",

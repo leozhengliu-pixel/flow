@@ -8,6 +8,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Declare a safe media type for untyped streamed responses and derive reply subscription lookup keys in MySQL with the existing index format.
+- Reduce MySQL projection parsing during issue label deletion while committing both issue projections and field history together (#294).
+- Batch issue reference cleanup when deleting labels and keep label directories available during concurrent deletions.
 - Page review list reads and check linked issue access only for reviews on the requested page.
 - Provide a writable temporary directory for metadata spooling in the production image.
 - Send paged issue bootstrap and saved create responses with explicit JSON and no-sniff headers.

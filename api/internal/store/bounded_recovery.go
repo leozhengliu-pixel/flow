@@ -219,15 +219,22 @@ func (s *SQLiteStore) validateResidentBackfill(ctx context.Context, tx *sqlTx, w
 	if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 		return fmt.Errorf("%w: record journal authority: %w", ErrBoundedMetadataCoverage, err)
 	}
+	records, catalog := "workspace_metadata_records r", "metadata_catalog c"
+	if tx.dialect == "mysql" {
+		// The coverage check needs only keys. InnoDB's secondary indexes
+		// include the primary key and avoid reading canonical and summary blobs.
+		records += " FORCE INDEX (workspace_metadata_order_idx)"
+		catalog += " FORCE INDEX (metadata_catalog_order_idx)"
+	}
 	var incomplete int
 	err := tx.QueryRowContext(ctx, `SELECT
 		CASE WHEN EXISTS(SELECT 1 FROM record_journal_dirty WHERE workspace_key=?) THEN 1 ELSE 0 END +
-		CASE WHEN EXISTS(SELECT 1 FROM workspace_metadata_records r
+		CASE WHEN EXISTS(SELECT 1 FROM `+records+`
 			LEFT JOIN record_versions v ON v.workspace_key=r.workspace_key AND v.field=r.field AND v.record_key=r.record_key
 			LEFT JOIN metadata_catalog c ON c.workspace_key=r.workspace_key AND c.field=r.field AND c.record_key=r.record_key
 			LEFT JOIN metadata_catalog_collections p ON p.workspace_key=r.workspace_key AND p.field=r.field
 			WHERE r.workspace_key=? AND (v.record_key IS NULL OR v.deleted<>0 OR c.record_key IS NULL OR p.field IS NULL OR p.phase<>2)) THEN 1 ELSE 0 END +
-		CASE WHEN EXISTS(SELECT 1 FROM metadata_catalog c LEFT JOIN workspace_metadata_records r ON r.workspace_key=c.workspace_key AND r.field=c.field AND r.record_key=c.record_key WHERE c.workspace_key=? AND r.record_key IS NULL) THEN 1 ELSE 0 END`, workspace, workspace, workspace).Scan(&incomplete)
+		CASE WHEN EXISTS(SELECT 1 FROM `+catalog+` LEFT JOIN workspace_metadata_records r ON r.workspace_key=c.workspace_key AND r.field=c.field AND r.record_key=c.record_key WHERE c.workspace_key=? AND r.record_key IS NULL) THEN 1 ELSE 0 END`, workspace, workspace, workspace).Scan(&incomplete)
 	if err != nil {
 		return err
 	}

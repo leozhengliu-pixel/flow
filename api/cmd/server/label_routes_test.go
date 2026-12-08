@@ -573,7 +573,7 @@ func TestLabelRoutesAfterPeerDelete(t *testing.T) {
 			if changed := labelRoutesDo(peer, http.MethodPatch, "/api/labels/"+kept, `{"name":"`+renamed+`"}`, workspace, owner, ""); changed.Code != http.StatusOK {
 				t.Fatalf("concurrent label update status=%d body=%s", changed.Code, changed.Body)
 			}
-		case strings.Contains(query, "FROM issue_records i JOIN issue_label_records l"):
+		case strings.Contains(query, "COUNT(*) FROM") && strings.Contains(query, "issue_label_records l"):
 			// Advance the revision again after policy and labels have been selected.
 			writesDuringCounts++
 			body := fmt.Sprintf(`{"description":"Concurrent edit %d"}`, writesDuringCounts)

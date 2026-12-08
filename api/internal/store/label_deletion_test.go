@@ -80,6 +80,8 @@ func TestUnusedProjectLabelDeletionDoesNotReadOrRewriteUnrelatedCollections(t *t
 }
 
 func TestLabelDeletionUpdatesOnlyAssociatedEntitiesAndPersists(t *testing.T) {
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	path := filepath.Join(t.TempDir(), "labels.db")
 	repo, err := OpenSQLiteTestFixture(path)
 	if err != nil {
@@ -112,8 +114,15 @@ func TestLabelDeletionUpdatesOnlyAssociatedEntitiesAndPersists(t *testing.T) {
 	}
 	allowOnlyIssueHistoryWrites(t, repo, []string{issue.ID, suggested.ID})
 	writes := auditWrites(t, repo)
+	revision, err := repo.issueCountRevision(t.Context(), "test-workspace")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := repo.MutateLabelDeletion(t.Context(), "test-workspace", "label.deleted", label.ID, false, removeTestLabel(label.ID)); err != nil {
 		t.Fatal(err)
+	}
+	if current, err := repo.issueCountRevision(t.Context(), "test-workspace"); err != nil || current != revision+1 {
+		t.Fatalf("issue revision after cascade: got %d, want %d (%v)", current, revision+1, err)
 	}
 	changed := writes()
 	if changed["issue_records"] != 2 || changed["workspace_metadata_records"] != 3 || changed["workspace_states"] != 0 || changed["workspace_content_records"] != 2 {
@@ -186,6 +195,12 @@ func TestLabelDeletionCatalogReferences(t *testing.T) {
 				data.Labels = append(data.Labels, domain.IssueLabel{ID: labelID, Name: "Cascade label", Scope: "Workspace", ResourceType: "project"})
 				data.Projects = append(data.Projects, domain.Project{ID: projectID, LabelIDs: []string{labelID, "keep"}})
 				data.Initiatives = append(data.Initiatives, domain.Initiative{ID: initiativeID, LabelIDs: []string{"keep"}, ProjectIDs: []string{projectID}})
+				if mode == "complete" {
+					name := strings.Repeat("project name ", 360)
+					for i := range 128 {
+						data.Projects = append(data.Projects, domain.Project{ID: fmt.Sprintf("unlabeled-%03d", i), Name: name})
+					}
+				}
 				return nil
 			}); err != nil {
 				t.Fatal(err)
@@ -228,7 +243,19 @@ func TestLabelDeletionCatalogReferences(t *testing.T) {
 					references++
 				}
 			})
+			budget := view.metadataResidency.work
+			budget.mu.Lock()
+			limit := budget.limit
+			if mode == "complete" {
+				// Reserving each catalog header until Close would exceed this
+				// budget. The parser can reuse its allowance as it streams.
+				budget.limit = 4 << 20
+			}
+			budget.mu.Unlock()
 			read, err := view.BeginIssueLabelDirectoryRead(observed, workspace, f.data.Viewer.ID, nil, nil)
+			budget.mu.Lock()
+			budget.limit = limit
+			budget.mu.Unlock()
 			if mode == "incomplete" || mode == "missing" {
 				if !errors.Is(err, ErrBoundedMetadataCoverage) {
 					t.Fatalf("stale label read with uncovered catalog: %v", err)

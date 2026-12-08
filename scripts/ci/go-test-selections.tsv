@@ -1314,7 +1314,10 @@ dialect	./internal/store	TestJSONStringRandomDifferential
 dialect	./internal/store	TestJSONStringScopeConcurrentDrainAndRelease
 dialect	./internal/store	TestJSONStringScopeRetainsOnlyActiveViews
 dialect	./internal/store	TestJSONStringSourceExactBytesAndSeeks
+dialect	./internal/store	TestLabelDeletionBatchesReferencedIssues
+dialect	./internal/store	TestLabelDeletionBurstAndCancelledCommit
 dialect	./internal/store	TestLabelDeletionCatalogReferences
+dialect	./internal/store	TestLabelDeletionCountCacheScopeAndRevision
 dialect	./internal/store	TestLargeInlineRootCancellation
 dialect	./internal/store	TestLargeInlineRootColdDifferential
 dialect	./internal/store	TestLargeInlineRootPeerReload

@@ -1,0 +1,496 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
+)
+
+func labelBurstFixture(t *testing.T, labels int) (scaleFixture, []domain.IssueLabel) {
+	t.Helper()
+	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	f := journalScaleDatabase(t)
+	values := make([]domain.IssueLabel, labels)
+	for i := range values {
+		id := fmt.Sprintf("burst-label-%02d", i)
+		values[i] = domain.IssueLabel{ID: id, Name: id, Scope: "Workspace", ResourceType: "issue"}
+	}
+	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "label.created", "", nil, func(data *domain.Bootstrap) error {
+		data.Labels = append(data.Labels, values...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return f, values
+}
+
+func prepareLabelBurstView(t *testing.T, f scaleFixture) *SQLiteStore {
+	t.Helper()
+	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+		t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
+	}
+	return coldIncrementalReloadedView(t, f, f.data.Workspace.URLKey)
+}
+
+func labelBurstIssue(f scaleFixture, i int) domain.Issue {
+	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	due := "2026-12-01"
+	return domain.Issue{
+		ID: fmt.Sprintf("burst-issue-%04d", i), Number: i + 1, Identifier: fmt.Sprintf("BURST-%d", i+1),
+		Team: f.data.Teams[0], State: domain.WorkflowState{Type: "backlog"}, Creator: f.data.Viewer,
+		Title: "Issue with labels", Description: "Original description", DueDate: &due, Version: 1, CreatedAt: at, UpdatedAt: at,
+	}
+}
+
+func TestLabelDeletionBatchesReferencedIssues(t *testing.T) {
+	f, labels := labelBurstFixture(t, 2)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	const count = 3201
+	issueAt := func(i int) domain.Issue {
+		issue := labelBurstIssue(f, i)
+		if i%2 == 0 {
+			issue.Labels = labels
+		}
+		issue.SuggestedLabelIDs = []string{labels[0].ID}
+		if i == 2 {
+			// Exercise the cascade on a large list projection.
+			issue.Team.Name = strings.Repeat("team name ", 1800)
+		}
+		return issue
+	}
+	for start := 0; start < count; start += 500 {
+		var issues []domain.Issue
+		for i := start; i < min(count, start+500); i++ {
+			issues = append(issues, issueAt(i))
+		}
+		if err := f.ImportIssues(ctx, workspace, issues); err != nil {
+			t.Fatal(err)
+		}
+		if start == 0 {
+			// The cascade must merge into an existing field checkpoint.
+			edited := issues[0]
+			edited.Version++
+			edited.Title = "Edited before deletion"
+			if err := f.ImportIssues(ctx, workspace, []domain.Issue{edited}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	view := prepareLabelBurstView(t, f)
+	// Install a legacy row after preparation so startup cannot repair it.
+	if _, err := f.db.ExecContext(ctx, `UPDATE issue_records SET list_data=NULL WHERE workspace_key=? AND id=?`, workspace, issueAt(3).ID); err != nil {
+		t.Fatal(err)
+	}
+	journalKey := RecordKey{Kind: "issues", ID: labelBurstIssue(f, 0).ID}
+	before, deleted, err := view.RecordVersion(ctx, workspace, journalKey)
+	if err != nil || before == "" || deleted {
+		t.Fatalf("issue journal before cascade: version=%q deleted=%t (%v)", before, deleted, err)
+	}
+	// Read the lock timestamp captured by production telemetry. SQLite has
+	// no row lock timer, so measure from the first cascade statement there.
+	recorder, err := telemetry.New(telemetry.Options{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder.Start()
+	t.Cleanup(func() { recorder.Close(context.Background()) })
+	var held, observed time.Time
+	var duration time.Duration
+	f.db.commitHooks.Store(&commitHooks{
+		beforeCommit: func(tx *sqlTx) {
+			if observed.IsZero() || tx.numbering {
+				return
+			}
+			held = tx.writeLockAcquired
+			if tx.dialect == "sqlite" {
+				held = observed
+			}
+		},
+		afterCommit: func(tx *sqlTx) {
+			if duration == 0 && !held.IsZero() && !tx.numbering {
+				duration = time.Since(held)
+			}
+		},
+	})
+	statements, updates := 0, 0
+	request := WithSQLStatementObserver(telemetry.WithRecorder(ctx, recorder), func(query string) {
+		statements++
+		if strings.HasPrefix(query, "UPDATE issue_records ") {
+			if observed.IsZero() {
+				observed = time.Now()
+			}
+			updates++
+		}
+	})
+	err = view.MutateLabelDeletion(request, workspace, "label.deleted", labels[0].ID, false, removeTestLabel(labels[0].ID))
+	f.db.commitHooks.Store(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%s: %d references, %d statements (%d issue updates), held %s", f.dialect, count, statements, updates, duration)
+	const maxUpdates = 32
+	maxStatements := 360
+	if f.db.appCapture.Load() {
+		maxStatements = 540 // Capture reads and journals both changed row sets.
+	}
+	if updates == 0 || updates > maxUpdates || statements > maxStatements || duration <= 0 {
+		t.Fatalf("want at most %d issue updates and %d statements with measured lock hold", maxUpdates, maxStatements)
+	}
+	checkLabelBurstRefs(t, f, labels[0].ID, 0, 0, 1)
+	checkLabelBurstRefs(t, f, labels[1].ID, (count+1)/2, 0, 0)
+	after, deleted, err := view.RecordVersion(ctx, workspace, journalKey)
+	if err != nil || after == "" || after == before || deleted {
+		t.Fatalf("issue journal after cascade: version=%q deleted=%t (%v)", after, deleted, err)
+	}
+	for i := range 3 {
+		issue := issueAt(i)
+		var lastTitleEdit int64
+		if i == 0 {
+			issue.Version++
+			issue.Title = "Edited before deletion"
+			lastTitleEdit = issue.Version
+		}
+		got, err := view.IssueRecord(ctx, workspace, issue.ID)
+		if err != nil || got.Version != issue.Version+1 || got.Title != issue.Title || got.Description != issue.Description || len(got.SuggestedLabelIDs) != 0 {
+			t.Fatalf("cascaded issue %s: version=%d title=%q description=%q suggestions=%v (%v)", issue.ID, got.Version, got.Title, got.Description, got.SuggestedLabelIDs, err)
+		}
+		var raw []byte
+		if err := f.db.QueryRowContext(ctx, `SELECT list_data FROM issue_records WHERE workspace_key=? AND id=?`, workspace, issue.ID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var list domain.Issue
+		if err := json.Unmarshal(raw, &list); err != nil || list.Version != got.Version || !list.UpdatedAt.Equal(got.UpdatedAt) || !slices.EqualFunc(list.Labels, got.Labels, func(a, b domain.IssueLabel) bool { return a.ID == b.ID }) || len(list.SuggestedLabelIDs) != 0 {
+			t.Fatalf("list/detail mismatch for %s: %v", issue.ID, err)
+		}
+		if list.Team.Name != issue.Team.Name {
+			t.Fatalf("cascade changed the stored team for %s", issue.ID)
+		}
+		var first, due, pending string
+		if err := f.db.QueryRowContext(ctx, `SELECT
+			COALESCE(MAX(CASE WHEN field='firstLabel' THEN value END),''),
+			MAX(CASE WHEN field='dueDate' THEN value END),MAX(CASE WHEN field=? THEN value END)
+			FROM issue_attribute_records WHERE workspace_key=? AND issue_id=?`, triageRecoveryField(issue.Team.ID, true), workspace, issue.ID).Scan(&first, &due, &pending); err != nil {
+			t.Fatal(err)
+		}
+		if (i%2 == 0 && first != labels[1].ID) || (i%2 != 0 && first != "") || due != *issue.DueDate || pending != got.UpdatedAt.Format(issueRecordTimestamp) {
+			t.Fatalf("stale attributes for %s: first %q, due %q, pending %q", issue.ID, first, due, pending)
+		}
+		if err := f.db.QueryRowContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=?`, workspace, issueFieldHistoryKind, issue.ID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var history issueFieldHistory
+		if err := json.Unmarshal(raw, &history); err != nil || history.Version != got.Version || history.BaseVersion != 1 || (history.Fields["labelIds"] == got.Version) != (i%2 == 0) || lastTitleEdit > 0 && history.Fields["title"] != lastTitleEdit {
+			t.Fatalf("field history for %s: %+v, %v", issue.ID, history, err)
+		}
+	}
+	legacy, err := view.IssueRecord(ctx, workspace, issueAt(3).ID)
+	if err != nil || legacy.Version != 2 || len(legacy.SuggestedLabelIDs) != 0 {
+		t.Fatalf("cascade without a stored list projection: version=%d suggestions=%v (%v)", legacy.Version, legacy.SuggestedLabelIDs, err)
+	}
+	updated, err := view.IssueRecord(ctx, workspace, issueAt(0).ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.db.BeginTx(ctx, view.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, check := range []struct {
+		input domain.IssueUpdateInput
+		want  error
+	}{
+		{domain.IssueUpdateInput{LabelIDs: new([]string{labels[0].ID})}, ErrIssueVersion},
+		{domain.IssueUpdateInput{Title: new("Older title")}, ErrIssueVersion},
+		{domain.IssueUpdateInput{Priority: new(2)}, nil},
+	} {
+		if err := checkIssueFieldVersion(ctx, tx, workspace, updated, 1, check.input); !errors.Is(err, check.want) {
+			t.Fatalf("field CAS after cascade with %+v: got %v, want %v", check.input, err, check.want)
+		}
+	}
+}
+
+func checkLabelBurstRefs(t *testing.T, f scaleFixture, label string, applied, suggested, events int) {
+	t.Helper()
+	workspace := f.data.Workspace.URLKey
+	for _, check := range []struct {
+		query string
+		args  []any
+		want  int
+	}{
+		{`SELECT COUNT(*) FROM issue_label_records WHERE workspace_key=? AND label_id=?`, []any{workspace, label}, applied},
+		{`SELECT COUNT(*) FROM issue_attribute_records WHERE workspace_key=? AND field=?`, []any{workspace, indexKey("suggestedLabel:" + label)}, suggested},
+		{`SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='label.deleted' AND aggregate_id=?`, []any{f.data.Workspace.ID, label}, events},
+	} {
+		var got int
+		if err := f.db.QueryRowContext(t.Context(), check.query, check.args...).Scan(&got); err != nil || got != check.want {
+			t.Fatalf("%s: %s returned %d, want %d (%v)", label, check.query, got, check.want, err)
+		}
+	}
+}
+
+func TestLabelDeletionCountCacheScopeAndRevision(t *testing.T) {
+	f, labels := labelBurstFixture(t, 3)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	public := labelBurstIssue(f, 0)
+	shared := labelBurstIssue(f, 1)
+	shared.Team.ID = "count-scope-private"
+	shared.Permissions = []domain.IssuePermission{{SubjectType: "user", SubjectID: "count-scope-viewer", Role: "viewer"}}
+	public.Labels, shared.Labels = []domain.IssueLabel{labels[2], labels[0], labels[1]}, labels[:1]
+	if err := f.ImportIssues(ctx, workspace, []domain.Issue{public, shared}); err != nil {
+		t.Fatal(err)
+	}
+	// Rows written before field checkpoints must still get a baseline on
+	// cascade alongside rows that already have a checkpoint.
+	if _, err := f.db.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?`, workspace, issueFieldHistoryKind, shared.ID, shared.ID); err != nil {
+		t.Fatal(err)
+	}
+	peer := prepareLabelBurstView(t, f)
+	if _, err := f.db.ExecContext(ctx, `UPDATE workspace_content_records SET record_version=0 WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?`, workspace, issueFieldHistoryKind, public.ID, public.ID); err != nil {
+		t.Fatal(err)
+	}
+	reader := coldIncrementalReloadedView(t, f, workspace)
+	label := labels[0].ID
+	countQueries := 0
+	ctx = WithSQLStatementObserver(ctx, func(query string) {
+		if strings.Contains(query, "COUNT(*) FROM") && strings.Contains(query, "issue_label_records l") {
+			countQueries++
+		}
+	})
+	check := func(access IssueRecordAccess, selected []string, want int) {
+		t.Helper()
+		access.WorkspaceID = f.data.Workspace.ID
+		counts, err := reader.VisibleLabelIssueCounts(ctx, workspace, &access, selected)
+		if err != nil || counts[label] != want {
+			t.Fatalf("counts for %+v with selected teams %v: got %d, want %d (%v)", access, selected, counts[label], want, err)
+		}
+	}
+	admin := IssueRecordAccess{Admin: true, UserID: f.data.Viewer.ID}
+	check(admin, nil, 2)
+	check(IssueRecordAccess{Admin: true, UserID: "another-admin"}, nil, 2)
+	if countQueries != 1 {
+		t.Fatalf("two unrestricted reads at the same revision ran %d count queries", countQueries)
+	}
+	check(admin, []string{public.Team.ID}, 1)
+	check(admin, []string{}, 0)
+	check(IssueRecordAccess{Admin: true, ArchivedTeamIDs: []string{shared.Team.ID}}, nil, 1)
+	check(IssueRecordAccess{UserID: "count-scope-viewer"}, nil, 1)
+	check(IssueRecordAccess{UserID: "count-scope-outsider"}, nil, 0)
+	if err := peer.MutateLabelDeletion(ctx, workspace, "label.deleted", label, false, removeTestLabel(label)); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		before domain.Issue
+		labels []domain.IssueLabel
+	}{{public, []domain.IssueLabel{labels[2], labels[1]}}, {shared, []domain.IssueLabel{}}} {
+		id := check.before.ID
+		var detailRaw, listRaw []byte
+		if err := f.db.QueryRowContext(ctx, `SELECT data,list_data FROM issue_records WHERE workspace_key=? AND id=?`, workspace, id).Scan(&detailRaw, &listRaw); err != nil {
+			t.Fatal(err)
+		}
+		var detail, list domain.Issue
+		for i, raw := range [][]byte{detailRaw, listRaw} {
+			issue := []*domain.Issue{&detail, &list}[i]
+			if err := json.Unmarshal(raw, issue); err != nil || issue.Version != 2 || issue.Labels == nil || !slices.EqualFunc(issue.Labels, check.labels, func(a, b domain.IssueLabel) bool {
+				return a.ID == b.ID && a.Name == b.Name
+			}) {
+				t.Fatalf("applied-only cascade on %s projection %d: version=%d labels=%+v (%v)", id, i, issue.Version, issue.Labels, err)
+			}
+		}
+		if detail.Description != check.before.Description || !detail.UpdatedAt.Equal(list.UpdatedAt) {
+			t.Fatalf("applied-only cascade changed %s body or diverged from the list projection", id)
+		}
+		var raw []byte
+		var recordVersion int
+		if err := f.db.QueryRowContext(ctx, `SELECT data,record_version FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?`, workspace, issueFieldHistoryKind, id, id).Scan(&raw, &recordVersion); err != nil {
+			t.Fatal(err)
+		}
+		var history issueFieldHistory
+		if err := json.Unmarshal(raw, &history); err != nil || recordVersion != 1 || history.ID != id || history.Version != 2 || history.BaseVersion != 1 || history.Fields["labelIds"] != 2 {
+			t.Fatalf("applied-only history for %s: record version %d, %+v (%v)", id, recordVersion, history, err)
+		}
+		if id == public.ID && (history.Fields["title"] != 1 || !history.CreatedAt.Equal(detail.UpdatedAt)) {
+			t.Fatalf("applied-only cascade lost the existing checkpoint for %s: %+v", id, history)
+		}
+	}
+	check(admin, nil, 0)
+	check(IssueRecordAccess{UserID: "count-scope-viewer"}, nil, 0)
+}
+
+func TestLabelDeletionBurstAndCancelledCommit(t *testing.T) {
+	const deletes, referenced = 45, 23
+	f, labels := labelBurstFixture(t, deletes+1)
+	if f.dialect == "mysql" {
+		f.db.SetMaxOpenConns(20)
+	}
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	keep := labels[deletes]
+	if err := f.MutateWorkspace(ctx, workspace, "directory.seed", "", nil, func(data *domain.Bootstrap) error {
+		name := strings.Repeat("project name ", 360)
+		for i := range 128 {
+			project := domain.Project{ID: fmt.Sprintf("burst-project-%03d", i), Name: name}
+			if i == 0 {
+				project.LabelIDs = []string{keep.ID}
+			}
+			data.Projects = append(data.Projects, project)
+		}
+		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "burst-initiative", ProjectIDs: []string{"burst-project-001"}, LabelIDs: []string{keep.ID}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range referenced {
+		issue := labelBurstIssue(f, i)
+		issue.Labels = []domain.IssueLabel{labels[i], labels[(i+1)%referenced], keep}
+		issue.SuggestedLabelIDs = []string{labels[i].ID, keep.ID}
+		if err := f.ImportIssues(ctx, workspace, []domain.Issue{issue}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	view := prepareLabelBurstView(t, f)
+	reader := coldIncrementalReloadedView(t, f, workspace)
+	// Keep the reader's installed generation stale even if it opens its
+	// first snapshot before any of the concurrent deletes have committed.
+	if err := f.MutateWorkspace(ctx, workspace, "label.updated", keep.ID, nil, func(data *domain.Bootstrap) error {
+		for i := range data.Labels {
+			if data.Labels[i].ID == keep.ID {
+				data.Labels[i].Name = "Surviving label"
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Two concurrent readers have room for a parser each. Neither can
+	// retain a reservation for every catalog header in the SQL snapshot.
+	t.Cleanup(reader.SetMetadataWorkLimitForTesting(6 << 20))
+	var mu sync.Mutex
+	published := map[string]int{}
+	view.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		published[event.AggregateID]++
+	})
+	issueID := labelBurstIssue(f, 0).ID
+	const historyQuery = `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?`
+	var historyBefore, historyAfter []byte
+	if err := f.db.QueryRowContext(ctx, historyQuery, workspace, issueFieldHistoryKind, issueID, issueID).Scan(&historyBefore); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	f.db.commitHooks.Store(&commitHooks{beforeCommit: func(*sqlTx) { cancel() }})
+	err := view.MutateLabelDeletion(cancelled, workspace, "label.deleted", labels[0].ID, false, removeTestLabel(labels[0].ID))
+	f.db.commitHooks.Store(nil)
+	cancel()
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled delete: %v", err)
+	}
+	checkLabelBurstRefs(t, f, labels[0].ID, 2, 1, 0)
+	if len(published) != 0 {
+		t.Fatalf("cancelled delete published %v", published)
+	}
+	if err := f.db.QueryRowContext(ctx, historyQuery, workspace, issueFieldHistoryKind, issueID, issueID).Scan(&historyAfter); err != nil || !slices.Equal(historyBefore, historyAfter) {
+		t.Fatalf("cancelled delete changed field history: %v", err)
+	}
+	issue, err := view.IssueRecord(ctx, workspace, issueID)
+	if err != nil || issue.Version != 1 || len(issue.Labels) != 3 || !slices.Equal(issue.SuggestedLabelIDs, []string{labels[0].ID, keep.ID}) {
+		t.Fatalf("cancelled delete changed the issue projection: version=%d labels=%v suggestions=%v (%v)", issue.Version, issue.Labels, issue.SuggestedLabelIDs, err)
+	}
+	readLabels := func(page bool) (err error) {
+		begin := reader.BeginLegacyLabelDirectoryRead
+		if page {
+			begin = reader.BeginIssueLabelDirectoryRead
+		}
+		headers, contributionChecks := 0, 0
+		observed := WithSQLStatementObserver(ctx, func(query string) {
+			if strings.HasPrefix(query, "SELECT summary FROM metadata_catalog WHERE") {
+				headers++
+			}
+			if strings.HasPrefix(query, "SELECT EXISTS(SELECT 1 FROM metadata_catalog_relations") {
+				contributionChecks++
+			}
+		})
+		read, err := begin(observed, workspace, f.data.Viewer.ID, nil, nil)
+		if err != nil {
+			return err
+		}
+		defer read.Close()
+		if headers != 2 || contributionChecks != 1 {
+			return fmt.Errorf("stale label directory ran %d catalog header scans and %d contribution checks, want 2 and 1", headers, contributionChecks)
+		}
+		var tokens []ResourceDirectoryToken
+		if err := read.Visit(ctx, func(row *ResourceDirectoryValue) error {
+			if row.Label.ID == keep.ID {
+				tokens = append(tokens, row.Token)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if len(tokens) != 1 {
+			return fmt.Errorf("surviving label appeared %d times", len(tokens))
+		}
+		if err := read.CountLabelPage(ctx, tokens, true); err != nil {
+			return err
+		}
+		label, err := read.Load(ctx, tokens[0])
+		if err != nil {
+			return err
+		}
+		defer label.Close()
+		if label.Label.IssueCount != 2 {
+			return fmt.Errorf("surviving label has %d portfolio references, want 2", label.Label.IssueCount)
+		}
+		return read.Validate(ctx)
+	}
+	start := make(chan struct{})
+	results := make(chan error, deletes+2)
+	for _, label := range labels[:deletes] {
+		go func() {
+			<-start
+			results <- view.MutateLabelDeletion(ctx, workspace, "label.deleted", label.ID, false, removeTestLabel(label.ID))
+		}()
+	}
+	for _, page := range []bool{false, true} {
+		go func() {
+			<-start
+			for range 3 {
+				if err := readLabels(page); err != nil {
+					results <- fmt.Errorf("label read (paged=%t): %w", page, err)
+					return
+				}
+			}
+			results <- nil
+		}()
+	}
+	close(start)
+	for range cap(results) {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	for _, label := range labels[:deletes] {
+		checkLabelBurstRefs(t, f, label.ID, 0, 0, 1)
+		if published[label.ID] != 1 {
+			t.Errorf("label %s published %d events", label.ID, published[label.ID])
+		}
+	}
+	checkLabelBurstRefs(t, f, keep.ID, referenced, referenced, 0)
+	for i := range referenced {
+		issue, err := view.IssueRecord(ctx, workspace, labelBurstIssue(f, i).ID)
+		if err != nil || issue.Version != 3 || len(issue.Labels) != 1 || issue.Labels[0].ID != keep.ID || !slices.Equal(issue.SuggestedLabelIDs, []string{keep.ID}) {
+			t.Fatalf("issue %d after overlapping deletes: version=%d labels=%v suggestions=%v (%v)", i, issue.Version, issue.Labels, issue.SuggestedLabelIDs, err)
+		}
+	}
+}
