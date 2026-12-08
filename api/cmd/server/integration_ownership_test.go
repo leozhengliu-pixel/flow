@@ -10,8 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -85,66 +85,85 @@ func TestIntegrationEnvelopeFallbacksAndOwnership(t *testing.T) {
 // deadline is therefore lifted here (one shared value, asserted unchanged) and
 // both workers must still succeed with identical outputs.
 //
-// Lifting it must not hide a bounded-only slowdown. Wall time on a shared
-// machine varies several-fold between consecutive legs, so each bounded leg's
-// process CPU over the same window is held to stated margins against the
-// literal legs of the same run:
-//   - against the literal split leg (the ordinary unique-ID row shape, where
-//     the deadline binds the literal worker today): at most 1.25x + 250ms, in
-//     both shapes;
-//   - against the literal leg of its own shape: at most 1.25x + 250ms for split
-//     rows and 4x + 1s for the inline shape. Inline collections arise only from
-//     duplicate, empty or overlong IDs; there the literal worker rewrites one
-//     root without a catalog summary while the bounded writer streams, scans
-//     and validates the inline root around the patch.
-//
-// Process CPU sees only client-side work. On SQLite the literal legs include
-// the engine's in-process re-reads; on PostgreSQL and MySQL that work runs in
-// the server, so there the margins compare the bounded worker's Go-side
-// streaming against little more than the literal json.Marshal and wire copy.
-// The bounded writer streams every pass over the row in buffered runs (JSON
-// validation and raw compaction), which keeps it inside the margins on all
-// three dialects. Measured on a loaded development machine (bounded vs
-// literal split CPU, both shapes and reloads): SQLite 1.2-1.6s vs 5.1-7.9s;
-// PostgreSQL 0.8-1.1s vs 0.9-1.8s, bounded wall 1.4-1.9s.
-//
-// Margins are not judged under the race detector.
+// Both bounded shapes should cost about as much CPU as the ordinary literal
+// split-row write. The inline path also has a ceiling against its own literal
+// write, which skips the catalog summary and costs less on some dialects.
+// CPU covers JSON scans within already allocated buffers as well as database
+// driver work, including SQLite's in-process row reads.
 func TestIntegrationWorkerNearLimit(t *testing.T) {
 	if integrationDeliveryPersistTimeout() != 5*time.Second {
 		t.Fatal("production retry persistence deadline changed")
 	}
 	integrationDeliveryPersistOverride.Store(int64(10 * time.Minute))
 	defer integrationDeliveryPersistOverride.Store(0)
-	var mu sync.Mutex
-	cpu := map[string]time.Duration{}
-	deliveryWorker(t, []string{
-		"near-limit-no-shadow-split", "near-limit-no-shadow-inline",
-	}, func(bounded bool, mode string, reload bool, elapsed, used time.Duration) {
-		t.Logf("near-limit persistence bounded=%t mode=%s reload=%t wall=%s cpu=%s", bounded, mode, reload, elapsed.Round(time.Millisecond), used.Round(time.Millisecond))
-		mu.Lock()
-		cpu[fmt.Sprintf("%t/%s/%t", bounded, mode, reload)] = used
-		mu.Unlock()
-	})
-	if t.Failed() || raceDetector {
+	const (
+		split  = "near-limit-no-shadow-split"
+		inline = "near-limit-no-shadow-inline"
+		rounds = 3
+	)
+	modes := []string{split, inline}
+	if raceDetector {
+		deliveryWorker(t, modes, false, nil)
+		t.Log("near-limit persistence CPU check skipped under the race detector")
 		return
 	}
-	within := func(value, limit time.Duration, factor float64, slack time.Duration) bool {
-		return value <= time.Duration(float64(limit)*factor)+slack
+	type leg struct {
+		bounded bool
+		mode    string
+		reload  bool
 	}
+	var samples [rounds]map[leg]time.Duration
+	// The claim and envelope warm the same payload and write machinery before
+	// each timed retry. Pair adjacent literal and bounded legs and alternate
+	// which runs first to reduce ordering effects.
+	for round := range samples {
+		cpu := make(map[leg]time.Duration)
+		if !t.Run(fmt.Sprintf("round=%d", round+1), func(t *testing.T) {
+			deliveryWorker(t, modes, round%2 != 0, func(bounded bool, mode string, reload bool, elapsed, used time.Duration) {
+				t.Logf("near-limit persistence bounded=%t mode=%s reload=%t wall=%s cpu=%s", bounded, mode, reload, elapsed.Round(time.Millisecond), used)
+				cpu[leg{bounded, mode, reload}] = used
+			})
+		}) {
+			return
+		}
+		samples[round] = cpu
+	}
+	// Ten local SQLite runs put the median bounded/literal split ratios at
+	// 0.99-1.03x across both shapes and reloads. One inline sample reached
+	// 99% of the 1.25x + 250ms budget, so judge the median fraction of the
+	// existing budget. Keep the separate inline ceiling for cheaper literal
+	// inline writes on external databases.
 	for _, reload := range []bool{false, true} {
-		key := func(bounded bool, shape string) string {
-			return fmt.Sprintf("%t/near-limit-no-shadow-%s/%t", bounded, shape, reload)
-		}
-		literalSplit, literalInline := cpu[key(false, "split")], cpu[key(false, "inline")]
-		boundedSplit, boundedInline := cpu[key(true, "split")], cpu[key(true, "inline")]
-		if literalSplit == 0 || literalInline == 0 || boundedSplit == 0 || boundedInline == 0 {
-			t.Fatal("near-limit persistence was not measured", cpu)
-		}
-		if !within(boundedSplit, literalSplit, 1.25, 250*time.Millisecond) ||
-			!within(boundedInline, literalSplit, 1.25, 250*time.Millisecond) ||
-			!within(boundedInline, literalInline, 4, time.Second) {
-			t.Fatalf("bounded near-limit persistence CPU exceeds its stated margin (reload=%t): literal split=%s inline=%s, bounded split=%s inline=%s",
-				reload, literalSplit, literalInline, boundedSplit, boundedInline)
+		literalSplit, literalInline := leg{false, split, reload}, leg{false, inline, reload}
+		boundedSplit, boundedInline := leg{true, split, reload}, leg{true, inline, reload}
+		for _, check := range []struct {
+			name           string
+			used, baseline leg
+			factor         float64
+			slack          time.Duration
+		}{
+			{"split/split", boundedSplit, literalSplit, 1.25, 250 * time.Millisecond},
+			{"inline/split", boundedInline, literalSplit, 1.25, 250 * time.Millisecond},
+			{"inline/inline", boundedInline, literalInline, 4, time.Second},
+		} {
+			var ratios, margins [rounds]float64
+			for round, cpu := range samples {
+				used, baseline := cpu[check.used], cpu[check.baseline]
+				if used <= 0 || baseline <= 0 {
+					t.Fatalf("near-limit persistence CPU missing (round=%d reload=%t %s): %s vs %s", round+1, reload, check.name, used, baseline)
+				}
+				ratios[round] = float64(used) / float64(baseline)
+				budget := time.Duration(float64(baseline)*check.factor) + check.slack
+				margins[round] = float64(used) / float64(budget)
+			}
+			slices.Sort(ratios[:])
+			slices.Sort(margins[:])
+			median := margins[rounds/2]
+			t.Logf("near-limit CPU median reload=%t comparison=%s ratio=%.4f budget_fraction=%.4f", reload, check.name, ratios[rounds/2], median)
+			if median > 1 {
+				t.Errorf("bounded near-limit persistence CPU exceeds its margin (reload=%t %s): median %.3fx of %.2fx + %s budget (samples %.3f)",
+					reload, check.name, median, check.factor, check.slack, margins)
+			}
 		}
 	}
 }

@@ -254,16 +254,20 @@ func TestDeliveryWorkerNetworkAndCAS(t *testing.T) {
 }
 
 func deliveryWorkerNetworkAndCAS(t *testing.T, modes []string) {
-	deliveryWorker(t, modes, nil)
+	deliveryWorker(t, modes, false, nil)
 }
 
 // deliveryWorker optionally records, per leg, the wall and
 // process CPU time from the held response's release to the worker's return:
 // the response close plus the background retry persistence.
-func deliveryWorker(t *testing.T, modes []string, record func(bounded bool, mode string, reload bool, elapsed, cpu time.Duration)) {
+func deliveryWorker(t *testing.T, modes []string, boundedFirst bool, record func(bounded bool, mode string, reload bool, elapsed, cpu time.Duration)) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	order := [2]int{0, 1}
+	if boundedFirst {
+		order = [2]int{1, 0}
+	}
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw202-worker-")
@@ -287,8 +291,9 @@ func deliveryWorker(t *testing.T, modes []string, record func(bounded bool, mode
 						Error, RequestBody          string
 						Signed, WrongEndpointCalled bool
 					}
-					var results []any
-					for _, bounded := range []bool{false, true} {
+					var results [2]any
+					for _, leg := range order {
+						bounded := leg == 1
 						workspace := workspace
 						var duplicateWitness *integrationRawUTF8Duplicates
 						repo.SetWebhookSink(nil)
@@ -507,7 +512,11 @@ func deliveryWorker(t *testing.T, modes []string, record func(bounded bool, mode
 							joined = true
 							releaseOutbound()
 						} else {
-							released, releasedCPU := time.Now(), processCPU(t)
+							var released time.Time
+							var releasedCPU time.Duration
+							if record != nil {
+								released, releasedCPU = time.Now(), processCPU(t)
+							}
 							releaseOutbound()
 							result = <-done
 							joined = true
@@ -578,9 +587,9 @@ func deliveryWorker(t *testing.T, modes []string, record func(bounded bool, mode
 							destination.URL: "<captured-endpoint>", other.URL: "<other-endpoint>",
 						})
 						if rawUTF8 {
-							results = append(results, []any{normalized, rawWitnesses(t, got)})
+							results[leg] = []any{normalized, rawWitnesses(t, got)}
 						} else {
-							results = append(results, normalized)
+							results[leg] = normalized
 						}
 						for _, close := range nativeCloses {
 							close()
