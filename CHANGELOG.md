@@ -7,6 +7,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Provide a writable temporary directory for metadata spooling in the production image.
+- Send paged issue bootstrap and saved create responses with explicit JSON and no-sniff headers.
+- Reduce SQLite persistence work for integration delivery claims and retries on large inline payloads.
 - Open large project directories in List, Board, and Timeline using ordered pages after a bounded startup read.
 - Reuse paged issue bootstrap images across concurrent writes to unrelated fields, and deliver the first JSON page while the rest of the response encodes (#309).
 - Restore the issue title editor when its view resumes after a background refresh.
