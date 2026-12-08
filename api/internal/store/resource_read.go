@@ -958,6 +958,9 @@ func (r *ResourceRead) records(ctx context.Context, p *resourceAccessPolicy, kin
 func (r *ResourceRead) compatibility(ctx context.Context, p *resourceAccessPolicy, data *domain.Bootstrap) error {
 	if r.source != nil {
 		for _, kind := range []string{"projects", "initiatives"} {
+			if kind == "projects" && len(data.Projects) == 0 || kind == "initiatives" && len(data.Initiatives) == 0 {
+				continue
+			}
 			same := false
 			err := r.visitNative(ctx, kind, func(_ int, node metadataLogicalNode) error {
 				var candidate any
@@ -985,7 +988,13 @@ func (r *ResourceRead) compatibility(ctx context.Context, p *resourceAccessPolic
 				if candidate != nil {
 					scratch := &ResourceRead{store: r.store}
 					defer scratch.Close()
-					value, err := scratch.node(ctx, node, true)
+					var value reflect.Value
+					var err error
+					if kind == "projects" {
+						value, err = scratch.projectDetailNode(ctx, node)
+					} else {
+						value, err = scratch.node(ctx, node, true)
+					}
 					if err != nil {
 						return err
 					}
