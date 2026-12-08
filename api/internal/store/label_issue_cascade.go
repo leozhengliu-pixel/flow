@@ -48,6 +48,7 @@ func (s *SQLiteStore) dropIssueLabelReferences(ctx context.Context, tx *sqlTx, w
 		if err != nil || len(batch) == 0 {
 			return err
 		}
+		tx.batchIssueJournal = true
 		if err := s.dropIssueLabelBatch(ctx, tx, workspace, batch, deleted, ids, fields, admit); err != nil {
 			return err
 		}

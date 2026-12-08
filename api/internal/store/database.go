@@ -186,6 +186,7 @@ type sqlTx struct {
 	// inserts when it commits (audit_events.go).
 	audit                *auditCollector
 	journalToken         string
+	batchIssueJournal    bool
 	journalRepair        bool
 	journalBudget        *recordJournalBudgetState
 	journalFinal         bool

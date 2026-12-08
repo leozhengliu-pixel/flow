@@ -275,6 +275,16 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 }
 
 func teamSettingsPatchStatement(query, dialect string) bool {
+	// Cold publication validates the collection manifest using only index
+	// keys. MySQL's covering-index hint leaves the query's scope the same.
+	table := "workspace_metadata_records"
+	if dialect == "mysql" {
+		table += " FORCE INDEX (workspace_metadata_order_idx)"
+	}
+	if fields, ok := strings.CutPrefix(query, "SELECT field FROM "+table+" WHERE workspace_key=? AND NOT (field IN ("); ok {
+		fields, ok = strings.CutSuffix(fields, ")) LIMIT 1")
+		return ok && fields == strings.Repeat("?,", len(fields)/2)+"?"
+	}
 	for _, prefix := range []string{
 		"SELECT payload FROM chat_integrations WHERE workspace_key=? LIMIT 2",
 		"SELECT json_extract(data, '$._flowCollections.teamSettings')",
@@ -292,7 +302,6 @@ func teamSettingsPatchStatement(query, dialect string) bool {
 		"SELECT LENGTH(CAST(data AS BLOB)),CASE WHEN LENGTH(CAST(data AS BLOB))<=? THEN data ELSE NULL END FROM workspace_states",
 		"SELECT r.field,r.record_key,r.collection_order,COALESCE(v.version,-1)",
 		"SELECT LENGTH(CAST(data AS BLOB)),CASE WHEN LENGTH(CAST(data AS BLOB))<=? THEN CAST(data AS BLOB) ELSE NULL END FROM workspace_metadata_records",
-		"SELECT field FROM workspace_metadata_records WHERE workspace_key=? AND NOT (field IN",
 		"SELECT MAX(LENGTH(CAST(record_key AS BLOB))) FROM workspace_metadata_records WHERE workspace_key=? AND field=?",
 		"SELECT record_key,collection_order,LENGTH(CAST(data AS BLOB))",
 		"SELECT record_key,CASE WHEN typeof(record_key)='blob' THEN 1 ELSE 0 END,CASE WHEN LENGTH(CAST(data AS BLOB))<=? THEN data END FROM workspace_metadata_records",
