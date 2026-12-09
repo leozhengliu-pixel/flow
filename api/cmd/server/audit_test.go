@@ -9,8 +9,8 @@ import (
 	"flow/api/internal/domain"
 )
 
-func TestScaleAuditDifferential(t *testing.T) {
-	checkPointOperationDifferential(t, []pointDifferentialOperation{
+func TestScaleAuditSurvivesReload(t *testing.T) {
+	checkPointOperationsSurviveReload(t, []pointOperation{
 		{
 			name: "coding-mcp-audit", kind: "settings", id: "m3-audit-sentinel", body: `{}`,
 			seed: func(data *domain.Bootstrap, actor domain.User) {

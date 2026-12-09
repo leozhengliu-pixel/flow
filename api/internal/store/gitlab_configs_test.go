@@ -26,14 +26,11 @@ func gitLabConfigProjection(data domain.Bootstrap) (string, []domain.Integration
 }
 
 func TestGitLabConfigsInstalledDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, id := f.data.Workspace.URLKey, idgen.New("sw19-installed-gitlab-")
 	zone := time.FixedZone(strings.Repeat("omitted-date-location", 50000), 3661)
 	when := time.Now().In(zone)
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "integrationConnections"), workspace, "scale_p21_sw19.gitlab_configs", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "integrationConnections"), workspace, "scale_p21_sw19.gitlab_configs", "", nil, func(data *domain.Bootstrap) error {
 		data.IntegrationConnections = []domain.IntegrationConnection{
 			{ID: id + "-provider", Provider: "git\x00lab", Config: map[string]string{"ignored": strings.Repeat("other provider", 100000)}},
 			{ID: id, Provider: "gitlab", Status: "con\x00nected", Name: "omitted", Config: map[string]string{"host": "https://gitlab.example.test", "webhookSecret": "before\x00after", "rotationEnabled": "tr\x00ue"}, CreatedAt: when, OAuthExpiresAt: &when},

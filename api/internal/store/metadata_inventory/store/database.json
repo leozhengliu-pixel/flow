@@ -1,0 +1,12 @@
+{
+  "source": "store/database.go",
+  "unmigrated": 0,
+  "consumers": {
+    "openDatabase": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Startup holds the database lock and uses a temporary copy for historical migrations. Maintenance releases that copy before returning. Serving always admits the journal-backed catalog before returning.",
+      "accessors": ["loadMigrationWorkspaceImages", "workspaces"]
+    }
+  }
+}

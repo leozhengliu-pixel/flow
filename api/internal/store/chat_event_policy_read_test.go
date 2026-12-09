@@ -122,8 +122,6 @@ func TestScaleChatEventPolicyNativeOwnership(t *testing.T) {
 }
 
 func TestScaleChatEventPolicyWarmReloadAndPin(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, askID := f.data.Workspace.URLKey, "event-policy-ask"
 	request := ChatEventPolicyRequest{AskID: &askID, TemplateIDs: []string{"event-policy-template"}}
@@ -134,7 +132,8 @@ func TestScaleChatEventPolicyWarmReloadAndPin(t *testing.T) {
 	defer view.releaseMetadataLogicalSources()
 	seed := func(size int, changed bool) {
 		t.Helper()
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "asks", "issueTemplates"), workspace, "scale_p21.chat_event_policy", "", nil, func(data *domain.Bootstrap) error {
+		fixture := WithColdWork(t.Context(), "chat event policy fixture")
+		if err := f.MutateWorkspace(WithMetadataFields(fixture, "asks", "issueTemplates"), workspace, "scale_p21.chat_event_policy", "", nil, func(data *domain.Bootstrap) error {
 			data.Asks = []domain.Ask{{ID: askID, IssueID: "event-policy-issue", Title: strings.Repeat("unused ask title ", size), Body: strings.Repeat("unused ask body ", size), Approvals: []domain.AskApproval{{Note: strings.Repeat("unused approval ", size)}}}}
 			data.IssueTemplates = []domain.IssueTemplate{{ID: "event-policy-template", TeamID: "event-policy-team", TemplateType: "issue", Body: strings.Repeat("unused template body ", size), FormFields: []domain.TemplateFormField{{Label: strings.Repeat("unused field label ", size)}, {Options: []string{strings.Repeat("unused field option ", size)}}}}}
 			if changed {

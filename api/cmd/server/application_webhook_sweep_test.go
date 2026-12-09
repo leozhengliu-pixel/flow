@@ -15,8 +15,6 @@ import (
 )
 
 func TestScaleApplicationWebhookSweepQueueDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +49,7 @@ func TestScaleApplicationWebhookSweepQueueDifferential(t *testing.T) {
 		{ID: prefix + "sla-blocked", Enabled: true, TeamRestriction: "selected", TeamIDs: []string{prefix + "hidden"}, ResourceTypes: []string{"issue_sla"}},
 		{ID: prefix + "sla-audit", Enabled: true, AuditLog: true, ResourceTypes: []string{"issue_sla"}},
 	}
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.application_sweep_fixture", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.application_sweep_fixture", "", nil, func(data *domain.Bootstrap) error {
 		data.Webhooks = hooks
 		data.Issues = []domain.Issue{{
 			ID: issueID, Identifier: "SWEEP-1", Title: "Application issue", Team: f.data.Teams[0],
@@ -150,52 +148,45 @@ func TestScaleApplicationWebhookSweepQueueDifferential(t *testing.T) {
 	}
 	for _, name := range []string{"inbox", "assignment", "sla"} {
 		t.Run(name, func(t *testing.T) {
+			var warm []queued
 			for _, reload := range []bool{false, true} {
+				clear()
 				if reload {
 					if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 						t.Fatal(err)
 					}
 				}
-				view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-				if err != nil {
-					t.Fatal(err)
+				service := &server{store: repo}
+				call := func() {
+					switch name {
+					case "inbox":
+						service.sweepAppUserNotifications(t.Context(), workspace, now)
+					case "assignment":
+						service.dispatchAppAssignmentNotifications(workspace, domain.DomainEvent{
+							ID: prefix + "assigned", Type: "issue.updated", AggregateID: issueID, ActorID: f.data.Viewer.ID, CreatedAt: now,
+							PreviousValues: json.RawMessage(`{"assignee":{"id":"` + apps[1].UserID + `"},"delegate":null}`),
+						}, map[string]any{"assignee": map[string]any{"id": apps[0].UserID}, "delegate": map[string]any{"id": apps[0].UserID}})
+					case "sla":
+						service.sweepIssueSLAWebhooks(t.Context(), workspace, now)
+					}
 				}
-				var want []queued
-				for _, bounded := range []bool{false, true} {
-					clear()
-					source := repo
-					if bounded {
-						source = view
-					}
-					service := &server{store: source}
-					call := func() {
-						switch name {
-						case "inbox":
-							service.sweepAppUserNotifications(t.Context(), workspace, now)
-						case "assignment":
-							service.dispatchAppAssignmentNotifications(workspace, domain.DomainEvent{
-								ID: prefix + "assigned", Type: "issue.updated", AggregateID: issueID, ActorID: f.data.Viewer.ID, CreatedAt: now,
-								PreviousValues: json.RawMessage(`{"assignee":{"id":"` + apps[1].UserID + `"},"delegate":null}`),
-							}, map[string]any{"assignee": map[string]any{"id": apps[0].UserID}, "delegate": map[string]any{"id": apps[0].UserID}})
-						case "sla":
-							service.sweepIssueSLAWebhooks(t.Context(), workspace, now)
-						}
-					}
-					call()
-					got := collect()
-					call()
-					if !reflect.DeepEqual(got, collect()) {
-						t.Fatal("repeated sweep changed idempotent queue")
-					}
-					if !bounded {
-						want = got
-						expected := map[string]int{"inbox": 13, "assignment": 5, "sla": 9}[name]
-						if len(got) != expected {
-							t.Fatalf("literal queue fixture changed %s reload=%v got=%d want=%d", name, reload, len(got), expected)
-						}
-					} else if !reflect.DeepEqual(got, want) || source.WorkspaceMetadataDecodes() != 0 || source.MetadataWorkUsedForTesting() != 0 {
-						t.Fatalf("queue differential %s reload=%v got=%d want=%d work=%d:\ngot=%+v\nwant=%+v", name, reload, len(got), len(want), source.MetadataWorkUsedForTesting(), got, want)
-					}
+				decodes := repo.WorkspaceMetadataDecodes()
+				call()
+				got := collect()
+				call()
+				if !reflect.DeepEqual(got, collect()) {
+					t.Fatal("repeated sweep changed idempotent queue")
+				}
+				if expected := map[string]int{"inbox": 13, "assignment": 5, "sla": 9}[name]; len(got) != expected {
+					t.Fatalf("%s sweep reload=%t queued %d deliveries, want %d", name, reload, len(got), expected)
+				}
+				if repo.WorkspaceMetadataDecodes() != decodes || repo.MetadataWorkUsedForTesting() != 0 {
+					t.Fatal("webhook sweep decoded full workspace metadata or retained work")
+				}
+				if !reload {
+					warm = got
+				} else if !reflect.DeepEqual(got, warm) {
+					t.Fatalf("%s queue changed after reload:\ngot=%+v\nwant=%+v", name, got, warm)
 				}
 			}
 		})

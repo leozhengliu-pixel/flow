@@ -14,8 +14,9 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"flow/api/internal/store"
 )
 
 func TestRemoteMCPOAuthDiscoveryPKCERefreshAndScope(t *testing.T) {

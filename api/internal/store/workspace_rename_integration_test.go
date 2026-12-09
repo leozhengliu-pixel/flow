@@ -16,7 +16,7 @@ import (
 
 // TestExternalDatabaseWorkspaceRename runs the rename checks on PostgreSQL or
 // MySQL: every table with a workspace_key column is classified, a rename
-// moves a row of each and rewrites JSON naming the workspace, and rows
+// moves workspace rows and rewrites JSON naming the workspace, and rows
 // written under the previous key afterwards (including ones whose unique key
 // the current key already has) are adopted by AdoptRenamedWorkspaceRows.
 func TestExternalDatabaseWorkspaceRename(t *testing.T) {
@@ -24,10 +24,6 @@ func TestExternalDatabaseWorkspaceRename(t *testing.T) {
 	if driver == "" || url == "" {
 		t.Skip("external database not configured")
 	}
-	// Arbitrary rows in every keyed table include deliberately invalid
-	// journal checkpoints and catalog records. This tests table ownership.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	ctx := context.Background()
 	repo, err := OpenDatabase(DatabaseConfig{Driver: driver, URL: url, MaxOpenConns: 4, MaxIdleConns: 2})
 	if err != nil {
@@ -70,6 +66,9 @@ func TestExternalDatabaseWorkspaceRename(t *testing.T) {
 	}()
 	insert := func(key string, base int) {
 		for index, table := range workspaceRenameTables() {
+			if workspaceRenameReadinessTable(table) {
+				continue
+			}
 			values := map[string]any{"workspace_key": key}
 			if table == "application_agent_tasks" {
 				values["data"] = []byte(`{"workspaceKey":"` + key + `"}`)
@@ -99,6 +98,9 @@ func TestExternalDatabaseWorkspaceRename(t *testing.T) {
 	for _, table := range workspaceRenameTables() {
 		if n := count(table, oldKey); n != 0 {
 			t.Errorf("%s keeps %d rows under the old key", table, n)
+		}
+		if workspaceRenameReadinessTable(table) {
+			continue
 		}
 		if count(table, newKey) == 0 {
 			t.Errorf("%s has no row under the new key", table)
@@ -139,7 +141,7 @@ func TestExternalDatabaseWorkspaceRename(t *testing.T) {
 		if n := count(table, oldKey); n != 0 {
 			t.Errorf("after adopting, %s keeps %d rows under the previous key", table, n)
 		}
-		if count(table, otherKey) == 0 {
+		if !workspaceRenameReadinessTable(table) && count(table, otherKey) == 0 {
 			t.Errorf("adopting removed another workspace's row from %s", table)
 		}
 	}
@@ -199,6 +201,12 @@ func TestExternalDatabaseWorkspaceRenameJournal(t *testing.T) {
 	if _, err := repo.db.DB.ExecContext(ctx, rewriteSQL(query, driver), raw, oldKey, project.ID); err != nil {
 		t.Fatal(err)
 	}
+	if repo.RecordJournalCapture() == RecordJournalCaptureApplication && !repo.db.captureTriggers.Load() {
+		// When no trigger can see direct SQL, the operator schedules repair.
+		if n, err := repo.ScheduleRecordJournalResync(ctx, oldKey); err != nil || n != 1 {
+			t.Fatalf("schedule journal repair: %d %v", n, err)
+		}
+	}
 	if err := checkRecordJournalCoverage(ctx, repo.db, oldKey); !errors.Is(err, ErrRecordJournalCoverage) {
 		t.Fatal("legacy edit did not leave pending journal work", err)
 	}
@@ -222,6 +230,10 @@ func TestExternalDatabaseWorkspaceRenameJournal(t *testing.T) {
 		}
 		if _, err := reader.ReadCommittedChanges(ctx, workspace.ID, "", 100, MetadataRecordPageMaxBytes); err != nil {
 			t.Fatal("renamed workspace journal cannot be read", err)
+		}
+		page, err := reader.ReadMetadataCatalogPage(ctx, newKey, PageRequest{Kind: "projects"})
+		if err != nil || len(page.Items) != 1 || page.Items[0].Key.ID != project.ID || !bytes.Contains(page.Items[0].Data, []byte(project.Name)) {
+			t.Fatalf("renamed workspace lost its catalog summary: %+v %v", page.Items, err)
 		}
 	}
 	assertReady(repo)

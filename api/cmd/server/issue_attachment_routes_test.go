@@ -104,10 +104,6 @@ func issueAttachmentRoutesMultipart(t *testing.T, request *http.Request, noEmbed
 }
 
 func TestIssueAttachmentRoutesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/image.png":
@@ -147,8 +143,7 @@ func TestIssueAttachmentRoutesDifferential(t *testing.T) {
 	stamp := time.Now().UTC().Add(-time.Hour)
 	existingID, existingURL := prefix+"existing", local.URL+"/existing"
 	const description = "Original **rich** description.\n"
-	restore := store.ForceFullMutationsForTesting(true)
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw150_seed", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw150_seed", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Issues {
 			if data.Issues[index].ID != issue.ID {
 				continue
@@ -182,7 +177,6 @@ func TestIssueAttachmentRoutesDifferential(t *testing.T) {
 		})
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,12 +202,10 @@ func TestIssueAttachmentRoutesDifferential(t *testing.T) {
 		if err := json.Unmarshal(saved, &data); err != nil {
 			t.Fatal(err)
 		}
-		restore := store.ForceFullMutationsForTesting(true)
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw150_reset", "", nil, func(next *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw150_reset", "", nil, func(next *domain.Bootstrap) error {
 			*next = data
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -255,8 +247,7 @@ func TestIssueAttachmentRoutesDifferential(t *testing.T) {
 			for _, source := range []*store.SQLiteStore{repo, f.probe} {
 				reset(t)
 				if test.cycleAutomation {
-					restore := store.ForceFullMutationsForTesting(true)
-					err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw150_cycle_fixture", issue.ID, nil, func(data *domain.Bootstrap) error {
+					err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw150_cycle_fixture", issue.ID, nil, func(data *domain.Bootstrap) error {
 						target, err := issueByID(data, issue.ID)
 						if err != nil {
 							return err
@@ -281,7 +272,6 @@ func TestIssueAttachmentRoutesDifferential(t *testing.T) {
 						}, data.Cycles...)
 						return nil
 					})
-					restore()
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -292,15 +282,13 @@ func TestIssueAttachmentRoutesDifferential(t *testing.T) {
 				staleIssue := originalIssue
 				peerAttachments := func(attachments []domain.Attachment) {
 					t.Helper()
-					restore := store.ForceFullMutationsForTesting(true)
-					err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw150_peer_change", issue.ID, nil, func(data *domain.Bootstrap) error {
+					err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw150_peer_change", issue.ID, nil, func(data *domain.Bootstrap) error {
 						target, err := issueByID(data, issue.ID)
 						if err == nil {
 							target.Attachments = attachments
 						}
 						return err
 					})
-					restore()
 					if err != nil {
 						t.Fatal(err)
 					}

@@ -38,9 +38,6 @@ func inputRows(t *testing.T, repo *SQLiteStore, workspace string) map[string][32
 func TestScopedImportInputMembership(t *testing.T) {
 	for _, name := range []string{"unrelated-setting", "read-only-import", "import-point", "complete-import", "delete-migration", "import-field", "migration-field"} {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey
 			prefix := idgen.New("sw51_")
@@ -55,7 +52,8 @@ func TestScopedImportInputMembership(t *testing.T) {
 				if name == "unrelated-setting" {
 					body = strings.Repeat("x", 2<<20)
 				}
-				err := f.MutateWorkspace(WithMetadataFields(t.Context(), "importJobs", "migrationJobs"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+				seed := WithColdWork(t.Context(), "import input fixture")
+				err := f.MutateWorkspace(WithMetadataFields(seed, "importJobs", "migrationJobs"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 					data.ImportJobs = []domain.ImportJob{
 						{ID: first, Status: "pending", Rows: []map[string]string{{"title": "first"}}, CreatedAt: now},
 						{ID: second, Status: "pending", Rows: []map[string]string{{"title": body}}, CreatedAt: now},

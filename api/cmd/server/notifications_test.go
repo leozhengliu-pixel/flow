@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -30,6 +31,11 @@ func notificationsSetup(t *testing.T) notificationsFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return notificationsSetupWithStore(t, config, repo)
+}
+
+func notificationsSetupWithStore(t *testing.T, config store.DatabaseConfig, repo *store.SQLiteStore) notificationsFixture {
+	t.Helper()
 	t.Cleanup(func() { _ = repo.Close() })
 	f := setupPolicyDifferential(t, repo)
 	reader := &scaleDatabase{config: config}
@@ -174,15 +180,12 @@ func writeRevocation(t *testing.T, f notificationsFixture, handler func(*server,
 }
 
 func TestPreferencesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	otherID := idgen.New("sw10-preference-other-")
 	preferences := map[string]domain.NotificationPreferences{
-		otherID: {UserID: otherID, EmailFormat: "digest", DesktopPermission: strings.Repeat("unrelated preference ", 20000), UpdatedAt: now},
+		otherID: {UserID: otherID, EmailFormat: "digest", UpdatedAt: now},
 	}
 	for _, principal := range f.principals {
 		preferences[principal.user.ID] = domain.NotificationPreferences{
@@ -199,32 +202,72 @@ func TestPreferencesDifferential(t *testing.T) {
 		id := idgen.New("sw10-retained-preferences-")
 		preferences[id] = domain.NotificationPreferences{UserID: id, EmailFormat: "digest", UpdatedAt: now}
 	}
-	reset := func(missing string, oversized bool) {
+	keys := make([]store.RecordKey, 0, len(preferences))
+	for _, id := range slices.Sorted(maps.Keys(preferences)) {
+		keys = append(keys, store.RecordKey{Kind: "notificationPreferences", ID: id})
+	}
+	writePreferences := func(keys []store.RecordKey, missing string) {
 		t.Helper()
-		repo.SetWebhookSink(nil)
-		repo.SetRealtimeSink(nil)
+		for batch := range slices.Chunk(keys, store.MetadataRecordBatchMaxKeys) {
+			scope := store.MetadataRecordScope{Write: batch}
+			if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "notification_preferences.updated", "", nil, scope, func(data *domain.Bootstrap) error {
+				if data.NotificationPreferences == nil {
+					data.NotificationPreferences = map[string]domain.NotificationPreferences{}
+				}
+				for _, key := range batch {
+					if key.ID == missing {
+						delete(data.NotificationPreferences, key.ID)
+						continue
+					}
+					data.NotificationPreferences[key.ID] = preferences[key.ID]
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Model a historical row above the request writer's page limit. Keep its
+	// canonical key and order and reload through journal repair.
+	writeHistoricalPreference := func(preference domain.NotificationPreferences) {
+		t.Helper()
+		query := "UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='notificationPreferences' AND record_key=?"
+		if f.reader.config.Driver == "postgres" || f.reader.config.Driver == "postgresql" {
+			query = "UPDATE workspace_metadata_records SET data=$1 WHERE workspace_key=$2 AND field='notificationPreferences' AND record_key=$3"
+		}
+		raw, err := json.Marshal(preference)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := f.reader.sqlDB(t).ExecContext(t.Context(), query, string(raw), workspace, preference.UserID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count, err := result.RowsAffected(); err != nil || count != 1 {
+			t.Fatalf("historical preference update affected %d rows: %v", count, err)
+		}
 		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		ctx := store.WithMetadataFields(store.ContextWithActor(t.Context(), f.data.Viewer), "notificationPreferences")
-		if err := repo.MutateWorkspace(ctx, workspace, "notification_preferences.updated", f.data.Viewer.ID, nil, func(data *domain.Bootstrap) error {
-			data.NotificationPreferences = map[string]domain.NotificationPreferences{}
-			for id, preference := range preferences {
-				if id != missing {
-					data.NotificationPreferences[id] = preference
-				}
-			}
-			if oversized {
-				preference := data.NotificationPreferences[f.data.Viewer.ID]
-				preference.DesktopPermission = strings.Repeat("large owned preference ", 20000)
-				data.NotificationPreferences[f.data.Viewer.ID] = preference
-			}
-			return nil
-		}); err != nil {
+	}
+	repo.SetWebhookSink(nil)
+	repo.SetRealtimeSink(nil)
+	writePreferences(keys, "")
+	other := preferences[otherID]
+	other.DesktopPermission = strings.Repeat("unrelated preference ", 20000)
+	writeHistoricalPreference(other)
+	var principalKeys []store.RecordKey
+	for _, principal := range f.principals {
+		principalKeys = append(principalKeys, store.RecordKey{Kind: "notificationPreferences", ID: principal.user.ID})
+	}
+	reset := func(missing string) {
+		t.Helper()
+		writePreferences(principalKeys, missing)
+		if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 			t.Fatal(err)
 		}
 	}
-	reset("", false)
+	reset("")
 	otherHash := recordHash(t, repo, workspace, "notificationPreferences", otherID)
 	projectHash := recordHash(t, repo, workspace, "projects", "m2-unrelated")
 	f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
@@ -236,8 +279,13 @@ func TestPreferencesDifferential(t *testing.T) {
 					if missing {
 						absent = user.ID
 					}
-					reset(absent, false)
-					rows := notificationsRows(t, repo, workspace, store.RecordKey{Kind: "notificationPreferences", ID: user.ID})
+					reset(absent)
+					keyRow := store.RecordKey{Kind: "notificationPreferences", ID: user.ID}
+					batch, err := repo.ReadCanonicalRecords(t.Context(), workspace, []store.RecordKey{keyRow}, "detail")
+					if err != nil || len(batch.Items) != 1 || batch.Items[0].Missing != missing || batch.Items[0].Omitted {
+						t.Fatalf("preference fixture persistence for missing=%t: %+v, %v", missing, batch, err)
+					}
+					rows := notificationsRows(t, repo, workspace, keyRow)
 					r, w := f.request(user, key, nil), httptest.NewRecorder()
 					(&server{store: source}).getNotificationPreferences(w, r)
 					if w.Code != http.StatusOK {
@@ -251,12 +299,12 @@ func TestPreferencesDifferential(t *testing.T) {
 						encoded := notificationsJSON(t, expected).(map[string]any)
 						encoded["updatedAt"] = "generated-default-time"
 						if !reflect.DeepEqual(response, encoded) {
-							t.Fatal("process notification defaults changed")
+							t.Fatal("process notification defaults changed", policyFirstDifference(encoded, response))
 						}
 					} else if !reflect.DeepEqual(response, notificationsJSON(t, expected)) {
-						t.Fatal("stored preference values or nil/empty shapes changed")
+						t.Fatal("stored preference values or nil/empty shapes changed", policyFirstDifference(notificationsJSON(t, expected), response))
 					}
-					if !reflect.DeepEqual(rows, notificationsRows(t, repo, workspace, store.RecordKey{Kind: "notificationPreferences", ID: user.ID})) {
+					if !reflect.DeepEqual(rows, notificationsRows(t, repo, workspace, keyRow)) {
 						t.Fatal("preference GET changed its canonical record")
 					}
 					results = append(results, response)
@@ -274,7 +322,7 @@ func TestPreferencesDifferential(t *testing.T) {
 			if missing {
 				absent = f.data.Viewer.ID
 			}
-			reset(absent, false)
+			reset(absent)
 			r := f.request(f.principals[len(f.principals)-1].user, &domain.APIKey{TeamRestriction: "selected", TeamIDs: []string{}}, nil)
 			w := httptest.NewRecorder()
 			(&server{store: source, authDisabled: true}).getNotificationPreferences(w, r)
@@ -288,7 +336,7 @@ func TestPreferencesDifferential(t *testing.T) {
 			t.Fatal("development-mode preference differential")
 		}
 	}
-	reset("", false)
+	reset("")
 	member := f.principals[2].user
 	access, err := f.probe.ResolveAccess(t.Context(), workspace, member.ID, nil)
 	if err != nil {
@@ -347,7 +395,12 @@ func TestPreferencesDifferential(t *testing.T) {
 	if w.Body.Len() != 0 {
 		t.Fatal("cancelled preference read wrote a response body")
 	}
-	reset("", true)
+	oversized := preferences[f.data.Viewer.ID]
+	oversized.DesktopPermission = strings.Repeat("large owned preference ", 20000)
+	writeHistoricalPreference(oversized)
+	if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+		t.Fatal(err)
+	}
 	before := recordHash(t, repo, workspace, "notificationPreferences", f.data.Viewer.ID)
 	w = httptest.NewRecorder()
 	(&server{store: f.probe}).getNotificationPreferences(w, f.request(f.data.Viewer, nil, nil))
@@ -357,7 +410,8 @@ func TestPreferencesDifferential(t *testing.T) {
 	if before != recordHash(t, repo, workspace, "notificationPreferences", f.data.Viewer.ID) {
 		t.Fatal("budget failure changed canonical preferences")
 	}
-	reset("", false)
+	writeHistoricalPreference(preferences[f.data.Viewer.ID])
+	reset("")
 	w = httptest.NewRecorder()
 	(&server{store: f.probe}).getNotificationPreferences(w, f.request(f.data.Viewer, nil, nil))
 	if w.Code != http.StatusOK {
@@ -371,9 +425,6 @@ func TestPreferencesDifferential(t *testing.T) {
 }
 
 func TestTeamLabelDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	targetID, otherID := idgen.New("sw10-label-"), idgen.New("sw10-other-label-")
@@ -390,7 +441,7 @@ func TestTeamLabelDifferential(t *testing.T) {
 		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "labels"), workspace, "issue_label.updated", targetID, nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "labels"), workspace, "issue_label.updated", targetID, nil, func(data *domain.Bootstrap) error {
 			data.Labels = labels
 			return nil
 		}); err != nil {
@@ -491,9 +542,6 @@ func TestTeamLabelDifferential(t *testing.T) {
 }
 
 func TestIssueTemplateDeletionDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	targetID, otherID := idgen.New("sw10-template-"), idgen.New("sw10-other-template-")
@@ -507,7 +555,7 @@ func TestIssueTemplateDeletionDifferential(t *testing.T) {
 		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "issueTemplates"), workspace, "issue_template.updated", targetID, nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "issueTemplates"), workspace, "issue_template.updated", targetID, nil, func(data *domain.Bootstrap) error {
 			data.IssueTemplates = []domain.IssueTemplate{template, other}
 			for range 51 {
 				data.IssueTemplates = append(data.IssueTemplates, domain.IssueTemplate{ID: idgen.New("sw10-retained-template-"), TeamID: f.public, Name: "Retained", LabelIDs: []string{}, Creator: f.data.Viewer, CreatedAt: now, UpdatedAt: now})

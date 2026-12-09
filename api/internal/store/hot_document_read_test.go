@@ -15,14 +15,13 @@ import (
 )
 
 func TestScaleHotDocumentReadOwnershipAndFallback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-document-")
 	at := time.Date(2025, 3, 4, 5, 6, 7, 8, time.UTC)
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "documents", "projects"), workspace, "scale_p21.document_seed", "", nil, func(data *domain.Bootstrap) error {
-		data.Documents = append(data.Documents, domain.Document{ID: target, SlugID: target + "-current", PreviousSlugIDs: []string{target + "-old"}, Title: "Owned", Creator: data.Viewer, CreatedAt: at, UpdatedAt: at, Content: strings.Repeat("body ", 140000), ContentData: map[string]any{"native": int64(7), "at": at, "mutable": []any{"original"}}, TeamIDs: []string{data.Teams[0].ID}, Revisions: []domain.DocumentRevision{{ID: target + "-revision", Content: "old", Author: data.Viewer}}})
+	contentData := map[string]any{"native": int64(7), "at": at, "mutable": []any{"original"}}
+	seed := WithColdWork(t.Context(), "owned document fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(seed, "teams", "documents", "projects"), workspace, "scale_p21.document_seed", "", nil, func(data *domain.Bootstrap) error {
+		data.Documents = append(data.Documents, domain.Document{ID: target, SlugID: target + "-current", PreviousSlugIDs: []string{target + "-old"}, Title: "Owned", Creator: data.Viewer, CreatedAt: at, UpdatedAt: at, Content: strings.Repeat("body ", 140000), ContentData: contentData, TeamIDs: []string{data.Teams[0].ID}, Revisions: []domain.DocumentRevision{{ID: target + "-revision", Content: "old", Author: data.Viewer}}})
 		data.Projects = append(data.Projects, domain.Project{ID: target + "-project", TeamIDs: []string{data.Teams[0].ID}, Resources: []domain.ProjectResource{{ID: target}}})
 		for range 100 {
 			data.Documents = append(data.Documents, domain.Document{ID: idgen.New("unrelated-document-"), Content: strings.Repeat("unrelated", 1024), Creator: data.Viewer})
@@ -32,6 +31,12 @@ func TestScaleHotDocumentReadOwnershipAndFallback(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	native := storedState(t, f.SQLiteStore, workspace)
+	index := slices.IndexFunc(native.Documents, func(doc domain.Document) bool { return doc.ID == target })
+	if index < 0 {
+		t.Fatal("document seed missing from SQL")
+	}
+	native.Documents[index].ContentData = contentData
 	for _, state := range []string{"warm", "reloaded", "canonical"} {
 		t.Run(state, func(t *testing.T) {
 			if state == "reloaded" {
@@ -49,13 +54,23 @@ func TestScaleHotDocumentReadOwnershipAndFallback(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer view.releaseMetadataLogicalSources()
-			canonical, _ := readMetadataStamp(t.Context(), f.db, workspace)
+			canonical, err := readMetadataStamp(t.Context(), f.db, workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state == "warm" {
+				source, err := captureMetadataLogicalSource(t.Context(), collectionMetadata(native), canonical)
+				if err != nil {
+					t.Fatal(err)
+				}
+				view.installMetadataLogicalSource(workspace, source)
+			}
 			known, exact := f.copyRevisionOf(workspace)
 			t.Logf("state=%s source=%+v SQL=%+v owner=%+v exact=%t", state, view.metadataResidency.logical[workspace].Stamp(), canonical, known, exact)
 			request := DocumentReadRequest{Ref: target + "-old", ReadOnly: state != "warm", ProjectionFallback: true}
 			want, err := f.BeginDocumentRead(t.Context(), workspace, f.data.Viewer.ID, nil, request)
 			if errors.Is(err, ErrResourceAccessChanged) {
-				data, fallbackErr := f.PagedWorkspaceMetadata(t.Context(), workspace, f.data.Viewer.ID)
+				data, fallbackErr := f.PagedWorkspaceMetadata(WithColdWork(t.Context(), "document projection oracle"), workspace, f.data.Viewer.ID)
 				err = fallbackErr
 				want = &DocumentRead{}
 				for _, item := range data.Documents {
@@ -67,6 +82,7 @@ func TestScaleHotDocumentReadOwnershipAndFallback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer want.Close()
 			read, err := view.BeginDocumentRead(t.Context(), workspace, f.data.Viewer.ID, nil, request)
 			if err != nil {
 				t.Fatal(err)
@@ -125,14 +141,11 @@ func TestScaleHotDocumentReadOwnershipAndFallback(t *testing.T) {
 }
 
 func TestScaleHotDocumentReadUnrelatedCount(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-document-count-")
 	var held uint64
 	for _, count := range []int{100, 1000} {
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.document_count", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.document_count", "", nil, func(data *domain.Bootstrap) error {
 			data.Documents = []domain.Document{{ID: target, Creator: data.Viewer}}
 			data.Projects = nil
 			for range count {
@@ -163,25 +176,23 @@ func TestScaleHotDocumentReadUnrelatedCount(t *testing.T) {
 }
 
 func TestScaleHotDocumentReadCallerSnapshotPoolOne(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-document-caller-")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "documents"), workspace, "scale_p21.document_caller_seed", "", nil, func(data *domain.Bootstrap) error {
+	fixture := WithColdWork(t.Context(), "document snapshot fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(fixture, "documents"), workspace, "scale_p21.document_caller_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = append(data.Documents, domain.Document{ID: target, Title: "Caller snapshot", Content: strings.Repeat("body ", 70000), Creator: data.Viewer, CreatedAt: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(fixture, 10*time.Second)
 	defer cancel()
 	snapshot, release, err := f.BeginWorkspaceRead(ctx, workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "documents"), workspace, "scale_p21.document_caller_change", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(fixture, "documents"), workspace, "scale_p21.document_caller_change", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Documents {
 			if data.Documents[index].ID == target {
 				data.Documents[index].Title = "Later installed generation"
@@ -229,12 +240,10 @@ func TestScaleHotDocumentReadCallerSnapshotPoolOne(t *testing.T) {
 }
 
 func TestScaleHotDocumentReadInstalledApplication(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, client, target := f.data.Workspace.URLKey, idgen.New("flow_client_document_"), idgen.New("p21-document-app-")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "oauthApplications"), workspace, "scale_p21.document_app_definition", "", nil, func(data *domain.Bootstrap) error {
+	seed := WithColdWork(t.Context(), "document application fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(seed, "oauthApplications"), workspace, "scale_p21.document_app_definition", "", nil, func(data *domain.Bootstrap) error {
 		data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{ID: client + "-definition", ClientID: client, Name: "Global application name", LogoURL: "https://example.test/current-document-app.png", Scopes: []string{"read", "app:mentionable"}})
 		return nil
 	}); err != nil {
@@ -248,13 +257,19 @@ func TestScaleHotDocumentReadInstalledApplication(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		if err := f.ErasePersonFromWorkspace(ctx, workspace, app.UserID); err != nil {
-			t.Error(err)
+			t.Errorf("erase workspace application: %v", err)
 		}
-		if err := f.EraseAccount(ctx, app.UserID); err != nil {
+		owner, err := f.BeginMetadataJSONRead(ctx)
+		if err != nil {
 			t.Error(err)
+			return
+		}
+		defer owner.Close()
+		if err := f.EraseAccount(owner.Context(ctx), app.UserID); err != nil {
+			t.Errorf("erase application account: %v", err)
 		}
 	})
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "documents"), workspace, "scale_p21.document_app_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(seed, "documents"), workspace, "scale_p21.document_app_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = append(data.Documents, domain.Document{ID: target, Title: "Installed app read", Content: "Current body", Creator: data.Viewer, TeamIDs: []string{f.data.Teams[0].ID}, SubscriberIDs: []string{app.UserID}})
 		return nil
 	}); err != nil {
@@ -314,9 +329,6 @@ func TestScaleHotDocumentReadInstalledApplication(t *testing.T) {
 func TestScaleHotDocumentReadLiveProjectionAdmission(t *testing.T) {
 	for _, kind := range []string{"member", "identity", "team-member", "invitation", "departure", "inactive-app", "default-favorite", "favorite-override"} {
 		t.Run(kind, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := journalScaleDatabase(t)
 			if kind != "invitation" && f.dialect != "sqlite" {
 				t.Skip("large SQL VARCHAR scalar is legal on SQLite; invitation JSON is tested on every dialect")
@@ -423,9 +435,6 @@ func TestScaleHotDocumentReadLiveProjectionAdmission(t *testing.T) {
 func TestScaleHotDocumentReadQueuedRevocation(t *testing.T) {
 	for _, credential := range []string{"session", "selected-key"} {
 		t.Run(credential, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := journalScaleDatabase(t)
 			workspace, userID := f.data.Workspace.URLKey, f.data.Viewer.ID
 			var key *domain.APIKey
@@ -478,12 +487,9 @@ func TestScaleHotDocumentReadQueuedRevocation(t *testing.T) {
 // The detail read leaves out the projects that list the document: the same
 // document and policy, no Projects, and no scan of the other projects.
 func TestScaleDocumentReadSkipProjects(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-document-skip-")
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.document_skip", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.document_skip", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = []domain.Document{{ID: target, Title: "Skip", Content: "body", Creator: data.Viewer, ProjectIDs: []string{target + "-linked"}}}
 		data.Projects = []domain.Project{
 			{ID: target + "-linked", Name: "Linked"},

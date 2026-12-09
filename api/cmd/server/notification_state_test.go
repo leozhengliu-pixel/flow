@@ -267,7 +267,7 @@ func TestScaleBusinessWriterInventory(t *testing.T) {
 				continue
 			}
 			body := string(raw[set.Position(fn.Body.Pos()).Offset:set.Position(fn.Body.End()).Offset])
-			if strings.Contains(body, "data.Notifications =") || strings.Contains(body, "&data.Notifications[") {
+			if strings.Contains(body, "data.Notifications =") || strings.Contains(body, "&data.Notifications[") || strings.Contains(body, ".CommitPulseSummaries(") {
 				found = append(found, fn.Name.Name)
 			}
 		}

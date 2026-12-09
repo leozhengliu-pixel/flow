@@ -88,13 +88,12 @@ func TestDocumentAuxiliaryTrashJSONHeaders(t *testing.T) {
 }
 
 func TestDocumentAuxiliaryLiteralAndOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw129-")
 	stamp := time.Date(2026, time.November, 15, 3, 4, 5, 123, time.UTC)
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "documents", "documentContentDrafts", "trash"), workspace, "scale_p21.sw129_seed", "", nil, func(data *domain.Bootstrap) error {
+	fields := []string{"documents", "documentContentDrafts", "trash"}
+	seed := WithMetadataFields(WithColdWork(t.Context(), "document auxiliary fixture"), fields...)
+	if err := f.MutateWorkspace(seed, workspace, "scale_p21.sw129_seed", "", nil, func(data *domain.Bootstrap) error {
 		revisions := []domain.DocumentRevision{
 			{ID: prefix + "first", DocumentID: prefix + "live", Title: "First stored", Content: "first", ContentData: map[string]any{"integer": int64(9007199254740993), "at": stamp}, Author: data.Viewer, AuthorIDs: []string{data.Viewer.ID, data.Viewer.ID, ""}, CreatedAt: stamp},
 			{ID: prefix + "second", DocumentID: prefix + "live", Title: "Second stored", Content: strings.Repeat("selected history body ", 10000), Author: data.Viewer, CreatedAt: stamp.Add(time.Hour)},
@@ -130,36 +129,42 @@ func TestDocumentAuxiliaryLiteralAndOwnership(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, state := range []string{"warm", "nil-drafts", "empty-drafts", "reloaded", "unknown-revision"} {
+	draftID := prefix + "draft-first"
+	draftScope := MetadataRecordScope{Write: []RecordKey{{Kind: "documentContentDrafts", ID: draftID}}}
+	if err := f.MutateWorkspaceScoped(t.Context(), workspace, "document.draft_updated", draftID, nil, draftScope, func(data *domain.Bootstrap) error {
+		draft := &data.DocumentContentDrafts[0]
+		draft.ContentData["integer"] = int64(9007199254740993)
+		draft.ContentData["at"] = stamp
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"warm", "unknown-revision", "reloaded"} {
 		t.Run(state, func(t *testing.T) {
-			switch state {
-			case "nil-drafts", "empty-drafts":
-				f.mu.Lock()
-				data := f.workspaces[workspace]
-				data.DocumentContentDrafts = nil
-				if state == "empty-drafts" {
-					data.DocumentContentDrafts = []domain.DocumentContentDraft{}
+			if state == "reloaded" {
+				if err := f.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
+					t.Fatal(err)
 				}
-				f.workspaces[workspace] = data
-				f.mu.Unlock()
-			case "reloaded":
 				if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
-			case "unknown-revision":
-				f.mu.Lock()
-				f.forgetCopyRevisionLocked(workspace)
-				f.mu.Unlock()
 			}
 			view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer view.releaseMetadataLogicalSources()
+			if state == "unknown-revision" {
+				native, found := f.WorkspaceMetadata(workspace)
+				if !found {
+					t.Fatal("read installed auxiliary fixture")
+				}
+				scaleInstallNativeSource(t, view, workspace, native)
+			}
 			pairs, sqlStatements, maximumWork := 0, 0, 0
 			for _, ref := range []string{prefix + "live", prefix + "current", prefix + "old", prefix + "collision", prefix + "nil-history", prefix + "empty-history", prefix + "deleted", prefix + "deleted-current", prefix + "deleted-old", prefix + "casefold", prefix + "casefold-current", prefix + "casefold-old", prefix + "trash", prefix + "missing"} {
 				for _, drafts := range []bool{true, false} {
-					want, err := f.PagedWorkspaceMetadata(t.Context(), workspace, f.data.Viewer.ID)
+					want, err := f.PagedWorkspaceMetadata(WithColdWork(t.Context(), "document auxiliary fixture"), workspace, f.data.Viewer.ID)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -250,9 +255,6 @@ func TestDocumentAuxiliaryLiteralAndOwnership(t *testing.T) {
 }
 
 func TestDocumentAuxiliaryTypedTrashAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, idgen.New("sw129-typed-trash-")
 	count := resourceWindowMaxWork/(int(reflect.TypeFor[domain.DocumentRevision]().Size())*2+128) + 1
@@ -261,7 +263,7 @@ func TestDocumentAuxiliaryTypedTrashAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload := json.RawMessage(`{"id":` + string(id) + `,"revisions":[` + strings.Repeat("null,", count) + `null]}`)
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "trash"), workspace, "scale_p21.sw129_typed_trash", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "trash"), workspace, "scale_p21.sw129_typed_trash", "", nil, func(data *domain.Bootstrap) error {
 		data.Trash = append(data.Trash, domain.TrashEntry{ID: ref + "-trash", ResourceType: "document", ResourceID: ref, Payload: payload, DeletedBy: data.Viewer})
 		return nil
 	}); err != nil {
@@ -378,12 +380,10 @@ func TestDocumentAuxiliaryInstalledLifetimeAndGrowth(t *testing.T) {
 }
 
 func TestDocumentAuxiliaryCallerAndOutputOwner(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, idgen.New("sw129-caller-")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "documents"), workspace, "scale_p21.sw129_caller", "", nil, func(data *domain.Bootstrap) error {
+	fixture := WithColdWork(t.Context(), "auxiliary document snapshot fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(fixture, "documents"), workspace, "scale_p21.sw129_caller", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = append(data.Documents, domain.Document{ID: ref, Creator: data.Viewer})
 		return nil
 	}); err != nil {
@@ -394,7 +394,7 @@ func TestDocumentAuxiliaryCallerAndOutputOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer view.releaseMetadataLogicalSources()
-	ctx, release, err := f.BeginWorkspaceRead(t.Context(), workspace)
+	ctx, release, err := f.BeginWorkspaceRead(fixture, workspace)
 	if err != nil {
 		t.Fatal(err)
 	}

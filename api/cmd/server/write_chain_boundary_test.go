@@ -25,7 +25,7 @@ import (
 // refreshWorkspaceCopyLocked, setWorkspaceLocked (metadata_copy_revision.go)
 // and refreshMetadataRecords (metadata_record_merge.go). They stay the literal
 // flag-off chain; the guard proves which HOT routes and tickers can still
-// execute them with FLOW_BOUNDED_METADATA on. Cold hooks are not evidence:
+// execute them on the serving path. Cold hooks are not evidence:
 // only the flag-on reference graph is.
 //
 // The store-wrapper walker is copied under this test's prefix so that the two
@@ -1009,8 +1009,6 @@ type writeChainBoundaryBoundary struct {
 var writeChainBoundaryBoundaries = map[string]writeChainBoundaryBoundary{
 	"server/server.startLoopRun->server/server.executeLoopRun": {mode: "async",
 		reason: "the loop AI run (model and tool calls: executeLoopRun -> runToolCall -> callFlowTool -> runFlowTool, COLD in the inventory) runs on its worker after the HOT start boundary"},
-	"server/server.startBoundedLoopRun->server/server.executeLoopRun": {mode: "async",
-		reason: "the loop AI run (model and tool calls: executeLoopRun -> runToolCall -> callFlowTool -> runFlowTool, COLD in the inventory) runs on its worker after the HOT start boundary"},
 	"server/server.chatDMAgentCall->server/server.createAgentSessionStream": {mode: "handler",
 		reason: "chat DM agent chat dispatches to POST /api/agent/sessions/stream"},
 	"server/server.chatDMAgentCall->server/server.createAgentSessionMessageStream": {mode: "handler",
@@ -1055,8 +1053,6 @@ var writeChainBoundaryDispatches = map[string]string{
 	"store/SQLiteStore.dispatchMutation->store/SQLiteStore.mutateTeamMetadata":              "the bounded dispatch block always returns before the legacy team writer",
 	"store/SQLiteStore.mutateFull->store/SQLiteStore.refreshWorkspaceCopy":                  "the full writer refreshes its copy only without residency (a cold facade has none)",
 	"store/SQLiteStore.createIssueRecords->store/SQLiteStore.refreshMetadataRecords":        "bounded issue creation retries through the logical refresh",
-	"store/SQLiteStore.ReloadWorkspace->store/SQLiteStore.reloadWorkspaceCopy":              "a bounded reload installs the resident policy instead",
-	"store/SQLiteStore.refreshConflictedMetadata->store/SQLiteStore.reloadWorkspaceCopy":    "bounded write conflicts refresh the logical generation",
 }
 
 type writeChainBoundaryAllowance struct {
@@ -1419,7 +1415,7 @@ func (g *writeChainBoundaryGraph) verifyPins(t *testing.T) {
 
 // TestWriteChainHotBoundaries computes, for each target of the
 // legacy write/install/refresh chain, every HOT inventory consumer that can
-// reach it with FLOW_BOUNDED_METADATA on, and fails on any not explained by
+// reach it on the serving path, and fails on any not explained by
 // the named allow-list (and on any allow-list entry that no longer reaches
 // its target). A target is reviewed in the inventory exactly when no
 // allow-list entry names it, and a pending target's reason names every
@@ -1451,10 +1447,10 @@ func TestWriteChainHotBoundaries(t *testing.T) {
 		}
 		reachers, met, closed := graph.reach(inventory, target, stop)
 		for _, reacher := range reachers {
-			t.Errorf("HOT %s reaches %s with FLOW_BOUNDED_METADATA on and is not allow-listed:\n  %s", reacher.key, short, reacher.path)
+			t.Errorf("HOT %s reaches %s on the serving path and is not allow-listed:\n  %s", reacher.key, short, reacher.path)
 		}
 		for _, entry := range graph.unclassified(inventory, target, stop) {
-			t.Errorf("unclassified entry point reaches %s with FLOW_BOUNDED_METADATA on: %s", short, entry)
+			t.Errorf("unclassified entry point reaches %s on the serving path: %s", short, entry)
 		}
 		for consumer := range closed {
 			passedClosed[consumer] = true
@@ -1561,8 +1557,6 @@ func (s *SQLiteStore) Dispatch() {
 func (s *SQLiteStore) Write() { s.refreshOpen()(nil) }
 `)
 	write(filepath.Join(root, "cmd/server/main.go"), `package main
-
-import "flow/api/internal/store"
 
 type server struct{ store *store.SQLiteStore }
 

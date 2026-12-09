@@ -16,8 +16,6 @@ import (
 )
 
 func TestOAuthClientSkipsUnloadedWorkspace(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	ctx := ContextWithActor(t.Context(), f.data.Viewer)
 	prefix := idgen.New("sw17-client-")
@@ -38,7 +36,7 @@ func TestOAuthClientSkipsUnloadedWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 		workspaces = append(workspaces, data.Workspace.URLKey)
-		if err := f.MutateWorkspace(WithMetadataFields(ctx, "oauthApplications"), data.Workspace.URLKey, "scale_p21_sw17.clients", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), data.Workspace.URLKey, "scale_p21_sw17.clients", "", nil, func(data *domain.Bootstrap) error {
 			app := domain.OAuthApplication{
 				ID: prefix + suffix + "-app", ClientID: clientID, Name: suffix, ClientSecret: "fixture-secret",
 				RedirectURIs: []string{"https://example.test/callback"}, Scopes: []string{"read", "write"},
@@ -99,8 +97,6 @@ func TestOAuthClientSkipsUnloadedWorkspace(t *testing.T) {
 }
 
 func TestNativeOAuthDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	same := func(left, right any) bool {
 		leftJSON, leftErr := json.Marshal(left)
@@ -152,7 +148,7 @@ func TestNativeOAuthDifferential(t *testing.T) {
 	)
 	reset := func(current domain.OAuthApplication) {
 		t.Helper()
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "oauthApplications", "apiKeys"), workspace, "scale_p21_sw17.oauth", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21_sw17.oauth", "", nil, func(data *domain.Bootstrap) error {
 			data.OAuthApplications = []domain.OAuthApplication{current}
 			data.APIKeys = slices.Clone(keys)
 			for index := range 65 {

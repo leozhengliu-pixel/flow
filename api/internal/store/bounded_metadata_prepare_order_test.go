@@ -154,7 +154,6 @@ func canonicalMetadataVersions(t *testing.T, repo *SQLiteStore, workspace string
 // a second run has nothing to repair.
 func TestBoundedMetadataRolloutPrepareMixedCaseCollections(t *testing.T) {
 	rolloutEnv(t)
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	config := preparationDatabase(t)
 	repo := openPreparationDatabase(t, config)
 	workspaces := rolloutWorkspaces(t, repo, 3)
@@ -182,12 +181,15 @@ func TestBoundedMetadataRolloutPrepareMixedCaseCollections(t *testing.T) {
 				rolloutPutRaw(t, repo, workspace, field, id, []byte(fmt.Sprintf(`{"id":%q,"name":"Prepare %d","teamId":"t"}`, id, i)))
 			}
 		}
+		seedJournalVersionWalk(t, repo, workspace)
 	}
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	repo = openPreparationDatabase(t, config)
+	repo, err := openDatabase(t.Context(), config, openDatabaseMaintenance)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer func() { repo.Close() }()
 	before := map[journalVersionKey]int64{}
 	for _, workspace := range workspaces {
@@ -227,7 +229,6 @@ func TestBoundedMetadataRolloutPrepareMixedCaseCollections(t *testing.T) {
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	repo = openPreparationDatabase(t, config)
 }
 
@@ -236,7 +237,6 @@ func TestBoundedMetadataRolloutPrepareMixedCaseCollections(t *testing.T) {
 // collation of the canonical key columns.
 func TestCatalogCollectionWalkVisitsEachOnce(t *testing.T) {
 	rolloutEnv(t)
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	repo := openPreparationDatabase(t, preparationDatabase(t))
 	defer repo.Close()
 	ctx := t.Context()

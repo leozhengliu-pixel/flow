@@ -16,9 +16,6 @@ import (
 )
 
 func TestLoopSettingsSourceHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -27,7 +24,7 @@ func TestLoopSettingsSourceHold(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "members", "integrationConnections"), workspace, "scale_p21_sw18.loop_source", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "members", "integrationConnections"), workspace, "scale_p21_sw18.loop_source", "", nil, func(data *domain.Bootstrap) error {
 			data.Members = append(data.Members, domain.WorkspaceMember{
 				User: domain.User{ID: appID, Name: "warm\x00app"}, Role: "app", Status: "active",
 			})
@@ -39,8 +36,7 @@ func TestLoopSettingsSourceHold(t *testing.T) {
 		}); err != nil {
 			t.Fatal("accepted trusted producer", err)
 		}
-		// A normal full workspace edit strips the inline Members JSON while
-		// retaining its exact installed values, as it does for record rows.
+		// Exercise the workspace edit that rewrites the historical root.
 		identity := f.data.Workspace
 		identity.Name += " source rewrite"
 		if _, err := repo.UpdateWorkspace(t.Context(), workspace, identity); err != nil {
@@ -68,13 +64,16 @@ func TestLoopSettingsSourceHold(t *testing.T) {
 			t.Fatal("canonical connection comparison source", err)
 		}
 		service := &server{store: repo, authDisabled: true}
-		request := httptest.NewRequest(http.MethodGet, "/api/workspace/loop-settings", nil)
-		request.Header.Set("X-Workspace-Key", workspace)
-		response := httptest.NewRecorder()
-		service.getLoopConfig(response, request)
-		var actual loopConfigResponse
-		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &actual) != nil {
-			t.Fatal("actual settings reader", response.Code, response.Body.String())
+		readSettings := func() loopConfigResponse {
+			request := httptest.NewRequest(http.MethodGet, "/api/workspace/loop-settings", nil)
+			request.Header.Set("X-Workspace-Key", workspace)
+			response := httptest.NewRecorder()
+			service.getLoopConfig(response, request)
+			var actual loopConfigResponse
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &actual) != nil {
+				t.Fatal("actual settings reader", response.Code, response.Body.String())
+			}
+			return actual
 		}
 		has := func(options []loopTrustedSourceOption, key, label string) bool {
 			for _, option := range options {
@@ -84,17 +83,13 @@ func TestLoopSettingsSourceHold(t *testing.T) {
 			}
 			return false
 		}
-		if !has(actual.TrustedSourceOptions, "appUser:"+appID, "warm\x00app") ||
-			!has(actual.TrustedSourceOptions, "integration:custom", "warm\x00integration") ||
-			has(actual.TrustedSourceOptions, "integration:github", "GitHub") {
-			t.Fatal("legacy consumer no longer uses exact installed source")
-		}
-		cold := service.loopConfig(canonical)
-		if !has(cold.TrustedSourceOptions, "appUser:"+appID, "warmapp") ||
-			!has(cold.TrustedSourceOptions, "integration:custom", "warmintegration") ||
-			!has(cold.TrustedSourceOptions, "integration:github", "GitHub") ||
-			reflect.DeepEqual(actual, cold) {
-			t.Fatalf("source divergence witness changed: warm=%+v canonical=%+v", actual.TrustedSourceOptions, cold.TrustedSourceOptions)
+		want := service.loopConfig(canonical)
+		actual := readSettings()
+		if !has(want.TrustedSourceOptions, "appUser:"+appID, "warmapp") ||
+			!has(want.TrustedSourceOptions, "integration:custom", "warmintegration") ||
+			!has(want.TrustedSourceOptions, "integration:github", "GitHub") ||
+			!reflect.DeepEqual(actual.TrustedSourceOptions, want.TrustedSourceOptions) {
+			t.Fatalf("loop options changed: got %+v, want canonical %+v", actual.TrustedSourceOptions, want.TrustedSourceOptions)
 		}
 		update := httptest.NewRequest(http.MethodPatch, "/api/workspace/loop-settings", strings.NewReader(`{"externalLoopTriggers":true}`))
 		update.Header.Set("X-Workspace-Key", workspace)
@@ -103,16 +98,21 @@ func TestLoopSettingsSourceHold(t *testing.T) {
 		var result loopConfigResponse
 		if updated.Code != http.StatusOK || json.Unmarshal(updated.Body.Bytes(), &result) != nil ||
 			!result.ExternalLoopTriggers || !reflect.DeepEqual(result.TrustedSourceOptions, actual.TrustedSourceOptions) {
-			t.Fatal("actual settings mutation response lost preserved warm inputs", updated.Code, updated.Body.String())
+			t.Fatal("settings mutation response lost canonical sources", updated.Code, updated.Body.String())
 		}
-		t.Log("getLoopConfig and updateLoopSettings require installed Members/IntegrationConnections, including labels and exact status predicates")
+		if err := repo.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+			t.Fatal(err)
+		}
+		if reloaded := readSettings(); !reflect.DeepEqual(reloaded, result) {
+			t.Fatalf("reloaded loop settings differ: got %+v, want %+v", reloaded, result)
+		}
 	}
 }
 
 func TestLoopVersionsSourceHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, id := f.data.Workspace.URLKey, idgen.New("sw18-loop-version-")
@@ -121,7 +121,7 @@ func TestLoopVersionsSourceHold(t *testing.T) {
 			ID: loopVersionID(id, 1), LoopID: id, Version: 1, PublishedAt: now, PublishedBy: f.data.Viewer,
 			Definition: domain.LoopDefinition{Name: "restore\x00name", Instructions: "restore\x00instructions", Level: "workspace", TriggerType: "schedule", TeamAccess: "allPublic"},
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "loops", "loopVersions"), workspace, "scale_p21_sw18.loop_versions", id, nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "loops", "loopVersions"), workspace, "scale_p21_sw18.loop_versions", id, nil, func(data *domain.Bootstrap) error {
 			data.Loops = []domain.Loop{{
 				ID: id, Name: "current\x00name", Instructions: "current\x00instructions", Status: "published",
 				Level: "workspace", TriggerType: "schedule", TeamAccess: "allPublic",

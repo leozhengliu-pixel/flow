@@ -33,8 +33,6 @@ func commentPolicy(data domain.Bootstrap) any {
 }
 
 func TestIssueAuthorizationCommentPolicy(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	workspace, userID := f.data.Workspace.URLKey, f.data.Viewer.ID
 	for _, test := range []struct {
@@ -46,7 +44,7 @@ func TestIssueAuthorizationCommentPolicy(t *testing.T) {
 		{"empty-user-true-unrelated-flag", domain.UserSettings{AgentEnabled: true, SuggestedActionsOnComments: new(true)}, map[string]bool{"unrelated": false}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw49_policy", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw49_policy", "", nil, func(data *domain.Bootstrap) error {
 				data.UserSettings[userID] = test.preference
 				data.WorkspaceSettings.FeatureFlags = test.flags
 				return nil
@@ -56,7 +54,7 @@ func TestIssueAuthorizationCommentPolicy(t *testing.T) {
 			for _, reload := range []bool{false, true} {
 				t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
 					view := scaleIssueAuthorizationView(t, f.scaleFixture, reload)
-					want, err := f.PagedWorkspaceMetadata(t.Context(), workspace, userID)
+					want, err := f.PagedWorkspaceMetadata(WithColdWork(t.Context(), "comment policy oracle"), workspace, userID)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -125,8 +123,6 @@ func TestIssueAuthorizationCommentPolicy(t *testing.T) {
 }
 
 func TestCurrentCommentActionSettings(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	workspace, userID := f.data.Workspace.URLKey, f.data.Viewer.ID
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)
@@ -158,34 +154,27 @@ func TestCurrentCommentActionSettings(t *testing.T) {
 		{"missing", false, domain.UserSettings{}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw49_current_settings", "", nil, func(data *domain.Bootstrap) error {
-				if test.saved {
-					settings := test.preference
-					settings.AgentInstructions = strings.Repeat("ignored instructions ", 1000)
-					data.UserSettings[userID] = settings
-				} else {
-					delete(data.UserSettings, userID)
-				}
-				data.UserSettings[userID+"-other"] = domain.UserSettings{UserID: userID, AgentEnabled: true}
-				return nil
-			}); err != nil {
-				t.Fatal(err)
+			native := scaleColdTeamNative(t, view, workspace)
+			current := test.preference
+			if test.saved {
+				current.AgentInstructions = strings.Repeat("ignored instructions ", 1000)
+				native.UserSettings[userID] = current
+			} else {
+				delete(native.UserSettings, userID)
 			}
-			if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
-				t.Fatal(err)
-			}
-			_, current, workspaceFound := f.AccountCollections(workspace, userID)
+			native.UserSettings[userID+"-other"] = domain.UserSettings{UserID: userID, AgentEnabled: true}
+			scaleInstallNativeSource(t, view, workspace, native)
 			settings, saved, err := read.CurrentCommentActionSettings(cancelled, userID)
-			if err != nil || saved != test.saved || !workspaceFound {
+			if err != nil || saved != test.saved {
 				t.Fatal("current exact-key settings presence differs", saved, err)
 			}
 			if settings.UserID != current.UserID || settings.AgentEnabled != current.AgentEnabled ||
 				!reflect.DeepEqual(settings.SuggestedActionsOnComments, current.SuggestedActionsOnComments) ||
 				settings.AgentInstructions != "" {
-				t.Fatal("current selected settings differ from AccountCollections")
+				t.Fatal("current selected settings changed fields or included the instructions")
 			}
 			want, got := read.Data, read.Data
-			if workspaceFound && current.UserID != "" {
+			if test.saved && current.UserID != "" {
 				want.UserSettings = map[string]domain.UserSettings{userID: current}
 			}
 			if saved && settings.UserID != "" {

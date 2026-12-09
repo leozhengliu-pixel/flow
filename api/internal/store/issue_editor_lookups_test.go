@@ -86,14 +86,12 @@ func scaleIssueEditorMembers(t *testing.T, f scaleFixture, count int) []string {
 }
 
 func TestScaleIssueEditorFormerSQL(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprint("reload=", reload), func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 			ids := scaleIssueEditorMembers(t, f, 84)
 			workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.editor_sql_authority", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.editor_sql_authority", "", nil, func(data *domain.Bootstrap) error {
 				data.Members = append(data.Members, domain.WorkspaceMember{User: domain.User{ID: "stale-native-former"}, Status: "suspended"})
 				return nil
 			}); err != nil {
@@ -130,8 +128,6 @@ func TestScaleIssueEditorFormerSQL(t *testing.T) {
 }
 
 func TestScaleIssueEditorFormerNative(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprint("reload=", reload), func(t *testing.T) {
 			var held int
@@ -141,7 +137,7 @@ func TestScaleIssueEditorFormerNative(t *testing.T) {
 				if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_memberships WHERE workspace_id=?`, workspaceID); err != nil {
 					t.Fatal(err)
 				}
-				if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.editor_members", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.editor_members", "", nil, func(data *domain.Bootstrap) error {
 					data.Members = []domain.WorkspaceMember{{User: domain.User{ID: ""}, Status: "suspended"}}
 					for index := range 82 {
 						id := fmt.Sprint("native-former-", index)
@@ -160,7 +156,10 @@ func TestScaleIssueEditorFormerNative(t *testing.T) {
 				}
 				view := scaleIssuePersistenceView(t, f, true, reload)
 				read, tx := scaleIssueEditorRead(t, t.Context(), view, workspace, workspaceID, issue)
-				data, _ := f.storedWorkspace(workspace)
+				data, ok := f.WorkspaceMetadataForRead(WithColdWork(t.Context(), "former member oracle"), workspace)
+				if !ok {
+					t.Fatal("missing workspace metadata")
+				}
 				want, err := readFormerMembers(t.Context(), tx, workspaceID, data.Members)
 				got := read.formerMembers()
 				if err != nil || read.err != nil || len(got) != 82 || !got[""] || got["native-former-81"] || !reflect.DeepEqual(got, want) {
@@ -185,8 +184,6 @@ func TestScaleIssueEditorFormerNative(t *testing.T) {
 }
 
 func TestScaleIssueEditorNativeBodyFraming(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_memberships WHERE workspace_id=?`, workspaceID); err != nil {
@@ -221,8 +218,6 @@ func TestScaleIssueEditorNativeBodyFraming(t *testing.T) {
 }
 
 func TestScaleIssueEditorNativeDynamicAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_memberships WHERE workspace_id=?`, workspaceID); err != nil {
@@ -253,8 +248,6 @@ func TestScaleIssueEditorNativeDynamicAdmission(t *testing.T) {
 }
 
 func TestScaleIssueEditorCollaboration(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, explicit := range []bool{false, true} {
 		t.Run(fmt.Sprint("explicit=", explicit), func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, nil, nil)
@@ -310,8 +303,6 @@ func TestScaleIssueEditorCollaboration(t *testing.T) {
 }
 
 func TestScaleIssueEditorDefaultsAndFailure(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, mode := range []string{"empty-workspace", "no-updates", "foreign-document", "sql-failure", "former-quota", "updates-quota", "former-cancel", "updates-cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, nil, nil)
@@ -378,9 +369,7 @@ func TestScaleIssueEditorDefaultsAndFailure(t *testing.T) {
 	}
 }
 
-func TestScaleIssueEditorVerifierOwnedLookups(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+func TestScaleIssueEditorLookupLifetime(t *testing.T) {
 	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 	ids := scaleIssueEditorMembers(t, f, 3)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -391,40 +380,33 @@ func TestScaleIssueEditorVerifierOwnedLookups(t *testing.T) {
 	}
 	view := scaleIssuePersistenceView(t, f, true, false)
 	read, tx := scaleIssueEditorRead(t, t.Context(), view, workspace, workspaceID, issue)
-	ctx := withMutationCallbackLookups(t.Context(), view, tx, read.formerMembers, read.collaborationUpdates)
-	stored := domain.Bootstrap{Workspace: f.data.Workspace, Issues: []domain.Issue{issue}}
-	data := cloneBootstrap(stored)
-	calls := 0
-	held := 0
-	_, err := view.compareMutationCallback(ctx, tx, "issue", stored, &data, nil, nil, func(data *domain.Bootstrap) (string, error) {
-		calls++
-		if !maps.Equal(data.FormerMembers(), map[string]bool{ids[0]: true, ids[1]: true}) {
-			t.Fatal("verifier replaced ID map service")
-		}
-		updates, err := data.CollaborationUpdates(read.documentID)
-		if err != nil || string(updates[0]) != "same" {
-			t.Fatal("independent verifier callback lost original blob", err)
-		}
-		held = view.MetadataWorkUsedForTesting()
-		if held <= 128<<10 {
-			t.Fatal("lookup output was released before callback use", held)
-		}
-		limit := view.metadataResidency.work.limit
-		view.metadataResidency.work.limit = held
-		_, release, admissionErr := view.tryAdmitAdditionalMetadataWork(t.Context(), 1)
-		if release != nil {
-			release()
-		}
-		view.metadataResidency.work.limit = limit
-		if !errors.Is(admissionErr, ErrMetadataWorkBudget) {
-			t.Fatal("callback output did not compete for shared process work", admissionErr)
-		}
-		updates[0][0] = 'X'
-		data.Issues[0].Title = "after"
-		return issue.ID, nil
-	}, false)
-	if err != nil || read.err != nil || calls != 2 || data.Issues[0].Title != "after" || stored.Issues[0].Title != issue.Title {
-		t.Fatal("real owner/verifier independence failed", err, read.err, calls)
+	defer tx.Rollback()
+	defer read.close()
+	if !maps.Equal(read.formerMembers(), map[string]bool{ids[0]: true, ids[1]: true}) {
+		t.Fatal("lookup returned the wrong former members")
+	}
+	updates, err := read.collaborationUpdates(read.documentID)
+	if err != nil || len(updates) != 1 || string(updates[0]) != "same" {
+		t.Fatalf("selected collaboration updates = %q, %v", updates, err)
+	}
+	updates[0][0] = 'X'
+	again, err := read.collaborationUpdates(read.documentID)
+	if err != nil || len(again) != 1 || string(again[0]) != "same" {
+		t.Fatalf("mutating a returned update changed the next lookup: %q, %v", again, err)
+	}
+	held := view.MetadataWorkUsedForTesting()
+	if held <= 128<<10 {
+		t.Fatal("lookup output did not hold its work reservation", held)
+	}
+	limit := view.metadataResidency.work.limit
+	view.metadataResidency.work.limit = held
+	_, release, admissionErr := view.tryAdmitAdditionalMetadataWork(t.Context(), 1)
+	if release != nil {
+		release()
+	}
+	view.metadataResidency.work.limit = limit
+	if !errors.Is(admissionErr, ErrMetadataWorkBudget) {
+		t.Fatal("lookup output did not compete for shared process work", admissionErr)
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)

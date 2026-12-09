@@ -35,7 +35,7 @@ func seedExtendedPointFixture(t *testing.T, repo *store.SQLiteStore) extendedPoi
 		f.principals = append(f.principals, policyFixturePrincipal{name, user})
 	}
 	stamp := time.Date(2026, time.February, 1, 8, 0, 0, 0, time.UTC)
-	if err := repo.MutateWorkspace(t.Context(), workspace, "point_routes.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "point_routes.seed", "", nil, func(data *domain.Bootstrap) error {
 		public, private, child := domain.Team{}, domain.Team{}, domain.Team{}
 		for _, team := range data.Teams {
 			switch {

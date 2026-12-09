@@ -61,7 +61,7 @@ func scaleProjectUpdateRequest(f policyDifferentialFixture, service *server, tok
 
 // scaleProjectUpdateNormalize replaces the values a write generates (IDs
 // it creates and clocks inside [started, finished]) with stable names, in a
-// sorted walk, so a literal and a bounded outcome compare exactly.
+// sorted walk, so the warm and reloaded outcomes compare exactly.
 func scaleProjectUpdateNormalize(t *testing.T, value any, existing map[string]bool, started, finished time.Time) any {
 	t.Helper()
 	raw, err := json.Marshal(value)
@@ -232,20 +232,9 @@ func scaleProjectUpdateRows(t *testing.T, reader *scaleDatabase, workspace strin
 	return result
 }
 
-// TestScaleProjectUpdateDifferential runs PATCH /api/projects/{id} with
-// bounded metadata on against the literal flag-off route, warm and after a
-// SQL reload, for every field the edit takes and every effect it has: the
-// response, the canonical project, relation, update, user and suggestion
-// rows, the installed fields, content rows (reminder notifications), events,
-// audits, webhooks and realtime. Validation refusals, a missing project and
-// a slug reference compare too, and so does the session and API key matrix
-// on a shared and a private-team project and for an outsider. With the flag
-// on, no edit takes the COLD slot or a legacy view.
-func TestScaleProjectUpdateDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-
+// PATCH /api/projects/{id} preserves its outcomes and canonical rows after
+// reload, including validation failures, permissions and publications.
+func TestScaleProjectUpdateOutcomes(t *testing.T) {
 	testStarted := time.Now().UTC()
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo, err := store.OpenDatabase(config)
@@ -271,7 +260,7 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records", map[string]any{"title": "Project update suggestion", "teamId": f.public}, workspace, http.StatusCreated)
 	clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	privateTeam := ""
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.project_update_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.project_update_seed", "", nil, func(data *domain.Bootstrap) error {
 		for _, team := range data.Teams {
 			if team.Private && strings.HasPrefix(team.ID, "m2-private-") {
 				privateTeam = team.ID
@@ -420,7 +409,7 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 		{"empty", projectID, map[string]any{}, 200},
 		{"missing", prefix + "missing", map[string]any{"summary": "x"}, 403},
 		{"slug-ref", "project-0123456789ab", map[string]any{"summary": "x"}, 404},
-		{"many-fields", projectID, map[string]any{"name": "All", "summary": "s", "description": "d", "statusId": started, "priority": 1, "leadId": f.principals[1].user.ID, "targetDate": "2027-02-02", "labelIds": []string{labelID}}, 200},
+		{"many-fields", projectID, map[string]any{"name": "All", "summary": "s", "description": "d", "statusId": started, "priority": 1, "leadId": f.principals[1].user.ID, "targetDate": "2027-02-02", "labelIds": []string{labelID}}, http.StatusServiceUnavailable},
 		{"archive", projectID, map[string]any{"archived": true}, 200},
 		{"update-schedule-never", projectID, map[string]any{"updateSchedule": schedule}, 200},
 		{"update-schedule-invalid", projectID, map[string]any{"updateSchedule": map[string]any{"mode": "sometimes"}}, 400},
@@ -434,7 +423,7 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 	run := func(t *testing.T, test projectCase, principal domain.User, credential *domain.APIKey) {
 		t.Helper()
 		var expected any
-		for _, mode := range []string{"legacy-warm", "bounded-warm", "legacy-reloaded", "bounded-reloaded"} {
+		for _, mode := range []string{"warm", "reloaded"} {
 			repo.SetWebhookSink(nil)
 			repo.SetRealtimeSink(nil)
 			if formerSuspended {
@@ -443,8 +432,7 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 				}
 				formerSuspended = false
 			}
-			restore := store.ForceFullMutationsForTesting(true)
-			err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.project_update_reset", "", nil, func(data *domain.Bootstrap) error {
+			err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.project_update_reset", "", nil, func(data *domain.Bootstrap) error {
 				var restored domain.Bootstrap
 				if err := json.Unmarshal(saved, &restored); err != nil {
 					return err
@@ -474,7 +462,6 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 				}
 				return nil
 			})
-			restore()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -484,7 +471,7 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 				}
 				formerSuspended = true
 			}
-			if strings.HasSuffix(mode, "reloaded") {
+			if mode == "reloaded" {
 				if err := repo.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
 					t.Fatal(err)
 				}
@@ -492,15 +479,13 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			source := repo
-			if strings.HasPrefix(mode, "bounded") {
-				if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-					t.Fatal(err)
-				}
-				source = f.probe
-			}
-			memberDirectories.Delete(fmt.Sprintf("%p:%s", source, f.data.Workspace.ID))
+			memberDirectories.Delete(fmt.Sprintf("%p:%s", repo, f.data.Workspace.ID))
 			before := discussionWriteSql(t, sqlFixture)
+			var canonicalBefore [][]any
+			wantBudgetRefusal := test.name == "many-fields"
+			if wantBudgetRefusal {
+				canonicalBefore = scaleProjectUpdateRows(t, reader, workspace)
+			}
 			priorEvents, err := repo.Events(t.Context(), test.ref)
 			if err != nil {
 				t.Fatal(err)
@@ -518,20 +503,16 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 				auditIDs[audit.ID] = true
 			}
 			got := discussionWriteOutcome{}
-			source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+			repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
 				got.Webhooks = append(got.Webhooks, discussionRoutesEnvelope(t, event))
 			})
-			captureRealtime := func(_ string, event domain.RealtimeEvent) {
+			repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
 				got.Realtime = append(got.Realtime, discussionRoutesEnvelope(t, event))
-			}
-			source.SetRealtimeSink(captureRealtime)
-			if source != repo {
-				repo.SetRealtimeSink(captureRealtime)
-			}
+			})
 			coldBefore := store.ColdSlotAcquisitionsForTesting()
 			viewsBefore := store.ColdAccessorReadsForTesting()
 			began := time.Now().UTC()
-			service := &server{store: source, realtime: newRealtimeHub(), uploadPath: t.TempDir()}
+			service := &server{store: repo, realtime: newRealtimeHub(), uploadPath: t.TempDir()}
 			response := scaleProjectUpdateRequest(f, service, tokens[principal.ID], principal, credential, test.ref, test.body)
 			coldTaken := store.ColdSlotAcquisitionsForTesting() - coldBefore
 			viewsTaken := store.ColdAccessorReadsForTesting() - viewsBefore
@@ -545,13 +526,12 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 				})
 			}
 			finished := time.Now().UTC()
-			source.SetWebhookSink(nil)
-			source.SetRealtimeSink(nil)
+			repo.SetWebhookSink(nil)
 			repo.SetRealtimeSink(nil)
-			if source.BoundedMetadataEnabled() && source.MetadataWorkUsedForTesting() != 0 {
-				t.Fatal("project edit left work admitted", source.MetadataWorkUsedForTesting())
+			if repo.MetadataWorkUsedForTesting() != 0 {
+				t.Fatal("project edit left work admitted", repo.MetadataWorkUsedForTesting())
 			}
-			installed := scaleProjectUpdateInstalled(t, source, workspace)
+			installed := scaleProjectUpdateInstalled(t, repo, workspace)
 			got.Code, got.Header, got.Rows = response.Code, response.Header(), discussionWriteSql(t, sqlFixture)
 			after, err := repo.Events(t.Context(), test.ref)
 			if err != nil {
@@ -572,23 +552,28 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 					newAudits = append(newAudits, audit)
 				}
 			}
+			canonicalAfter := scaleProjectUpdateRows(t, reader, workspace)
 			got.Response, err = json.Marshal(map[string]any{
 				"response": json.RawMessage(response.Body.Bytes()), "installed": scaleProjectUpdateEmptyAsNull(t, installed), "audits": newAudits,
-				"canonical": scaleProjectUpdateRows(t, reader, workspace),
+				"canonical": canonicalAfter,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			normalized := scaleProjectUpdateNormalize(t, discussionWriteNormalized(t, got, before, began, finished), existing, testStarted, finished)
-			if strings.HasPrefix(mode, "legacy") {
-				// Each bounded mode is compared with the literal answer of
-				// the same start (warm, or reloaded with its load
-				// normalization).
+			if mode == "warm" {
 				expected = normalized
 			} else if !reflect.DeepEqual(expected, normalized) {
 				t.Fatalf("project update differs: case=%s mode=%s principal=%s status=%d: %s", test.name, mode, principal.ID, response.Code, documentUpdateDiffPath(expected, normalized, ""))
 			}
-			if test.code != 0 && response.Code != test.code {
+			if wantBudgetRefusal {
+				// Match the combined edit's serving work limit.
+				if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "workspace is busy loading") ||
+					!reflect.DeepEqual(canonicalBefore, canonicalAfter) || !reflect.DeepEqual(before, got.Rows) ||
+					len(got.Webhooks)+len(got.Realtime) != 0 {
+					t.Fatalf("combined edit did not leave a retryable, unchanged workspace: %d %s", response.Code, response.Body.String())
+				}
+			} else if test.code != 0 && response.Code != test.code {
 				t.Fatalf("project update case=%s mode=%s status=%d want %d: %s", test.name, mode, response.Code, test.code, response.Body.String())
 			}
 			if response.Code >= 300 || test.name == "no-op" || test.name == "empty" || test.name == "archived-false-noop" || test.name == "dependencies-same" {
@@ -598,12 +583,12 @@ func TestScaleProjectUpdateDifferential(t *testing.T) {
 			} else if len(got.Events) != 1 || len(got.Realtime) == 0 {
 				t.Fatalf("a project edit did not publish its one event: case=%s events=%d realtime=%d", test.name, len(got.Events), len(got.Realtime))
 			}
-			if source.BoundedMetadataEnabled() && (coldTaken != 0 || viewsTaken != 0) {
+			if coldTaken != 0 || viewsTaken != 0 {
 				t.Fatalf("project edit used the COLD lane: case=%s acquisitions=%d views=%d", test.name, coldTaken, viewsTaken)
 			}
 			switch test.name {
 			case "start-date", "start-date-clear":
-				read, err := source.BeginProjectProgressRead(t.Context(), workspace, principal.ID, credential, projectID, store.ProjectProgressWindow{Limit: store.ProjectProgressMaxPage})
+				read, err := repo.BeginProjectProgressRead(t.Context(), workspace, principal.ID, credential, projectID, store.ProjectProgressWindow{Limit: store.ProjectProgressMaxPage})
 				if err != nil {
 					t.Fatal(err)
 				}

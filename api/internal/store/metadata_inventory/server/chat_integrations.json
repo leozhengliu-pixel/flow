@@ -64,7 +64,7 @@
     "recordChatDeliveryResultLocked": {
       "owner": "P18",
       "status": "reviewed",
-      "reason": "The proven MutateWorkspaceScoped adapter declares only integrationConnections/ConnectionID Write and preserves the original WithMetadataFields context, configuration lock, live current-connection lookup, and literal callback. Current-row missing/disconnected exits, delivery success clearing/preservation, platform/processing failures, identical-error noops and missing metadata target effects match forced full legacy hydration. TestChatHealthMutationDifferential passed15 actual writer cases comparing ordered raw canonical connection fields, untouched document/project bytes, domain payload/previous/snapshot and realtime effects. Earlier nested Document.ContentData aggregate wins for both writers without changing nil/empty representations. SQL full legacy/bounded: changed delivery27/15, identical-error noops8/5, missing metadata target25/12, missing/disconnected current1/1; no per-unrelated-record query loop or performance claim. Bounded work/full-decode counters remain zero after return. Strict chat job scope actual job lifecycle separately confirms health writes reach FinishChatJob.",
+      "reason": "MutateWorkspaceScoped declares only integrationConnections/ConnectionID Write under the configuration lock after a live connection lookup. TestChatHealthMutationOutcomes verifies missing and disconnected rows, clearing or preserving delivery errors, platform and processing failures, and identical-error no-ops. It checks ordered canonical connections, unchanged unrelated bytes, event effects, nested aggregate precedence, and work release before and after reload. Strict chat job scope actual job lifecycle separately confirms health writes reach FinishChatJob.",
       "accessors": [
         "Bootstrap",
         "MutateWorkspace"
@@ -79,7 +79,7 @@
     "writeChatConnection": {
       "owner": "P18",
       "status": "reviewed",
-      "reason": "The proven MutateWorkspaceAppending adapter declares integrationConnections/ConnectionID Write plus AppendKinds integrationConnections while forwarding the original WithMetadataFields context unchanged off mode and preserving the literal callback. Existing status/config/OAuth/test mappings and missing-target append ordinal match forced full legacy hydration. TestChatHealthMutationDifferential passed15 actual writer cases, including both writers' earlier nested Document.ContentData aggregate collision, ordered raw canonical connection fields, unchanged unrelated records, domain previous/snapshot and realtime payloads. SQL full legacy/bounded is26/14 for existing targets and26/18 for missing-target append; the extra append membership/order checks remain fixed for this single target. Bounded work/full-decode counters remain zero after return. The earlier chat policy aggregate blocker is resolved by the proven global aggregate composition, not by loading unrelated bodies into this callback.",
+      "reason": "MutateWorkspaceAppending declares integrationConnections/ConnectionID Write plus AppendKinds integrationConnections. TestChatHealthMutationOutcomes checks persisted status, config, OAuth clearing, test status mapping and append order before and after reload. It also checks the earlier nested Document.ContentData aggregate, unrelated canonical bytes, publication and work release without full hydration.",
       "accessors": [
         "Bootstrap",
         "MutateWorkspace"

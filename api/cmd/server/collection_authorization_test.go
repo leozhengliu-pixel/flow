@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -18,9 +17,6 @@ import (
 )
 
 func TestHotCollectionAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-
 	t.Run("exact-method-and-path-boundary", func(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			for _, path := range []string{
@@ -101,46 +97,10 @@ func TestHotCollectionAuthorization(t *testing.T) {
 	}
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
-			type sqlCounts struct {
-				pairs, legacy, bounded, legacyMax, boundedMax       int
-				regressions, maxIncrease, worstLegacy, worstBounded int
-			}
-			var totalSQL sqlCounts
-			routeSQL := map[string]*sqlCounts{}
-			var sqlRoutes []string
-			recordSQL := func(route string, legacy, bounded int) {
-				if routeSQL[route] == nil {
-					routeSQL[route] = &sqlCounts{}
-					sqlRoutes = append(sqlRoutes, route)
-				}
-				for _, counts := range []*sqlCounts{&totalSQL, routeSQL[route]} {
-					counts.pairs++
-					counts.legacy += legacy
-					counts.bounded += bounded
-					counts.legacyMax = max(counts.legacyMax, legacy)
-					counts.boundedMax = max(counts.boundedMax, bounded)
-					if bounded > legacy {
-						counts.regressions++
-						if bounded-legacy > counts.maxIncrease {
-							counts.maxIncrease = bounded - legacy
-							counts.worstLegacy, counts.worstBounded = legacy, bounded
-						}
-					}
-				}
-			}
-			defer func() {
-				for _, route := range append([]string{"TOTAL"}, sqlRoutes...) {
-					counts := &totalSQL
-					if route != "TOTAL" {
-						counts = routeSQL[route]
-					}
-					t.Logf("authorization SQL %s pairs=%d legacy/bounded=%d/%d max=%d/%d regressed-pairs=%d worst-pair=%d/%d increase=%d", route, counts.pairs, counts.legacy, counts.bounded, counts.legacyMax, counts.boundedMax, counts.regressions, counts.worstLegacy, counts.worstBounded, counts.maxIncrease)
-				}
-			}()
 			other := resourceAccessScaleFixture(t, repo)
 			f := setupPolicyDifferential(t, repo)
 			workspace := f.data.Workspace.URLKey
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw253_features", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw253_features", "", nil, func(data *domain.Bootstrap) error {
 				if data.WorkspaceSettings.FeatureFlags == nil {
 					data.WorkspaceSettings.FeatureFlags = map[string]bool{}
 				}
@@ -201,91 +161,72 @@ func TestHotCollectionAuthorization(t *testing.T) {
 											}
 										}()
 									}
-									var want outcome
-									legacyStatements := 0
-									for _, source := range []*store.SQLiteStore{repo, f.probe} {
-										request := f.literalRequest(user, key, nil)
-										request.Method = method
-										var err error
-										request.URL, err = url.Parse(target)
-										if err != nil {
-											t.Fatal(err)
+									source := f.probe
+									request := f.literalRequest(user, key, nil)
+									request.Method = method
+									var err error
+									request.URL, err = url.Parse(target)
+									if err != nil {
+										t.Fatal(err)
+									}
+									request.Header.Set("X-Workspace-Key", item.workspace)
+									request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
+									if item.binding == "workspace" {
+										request.Header.Set("X-Workspace-Key", other.data.Workspace.URLKey)
+										request = request.WithContext(context.WithValue(request.Context(), workspaceKeyContextKey{}, other.data.Workspace.URLKey))
+									} else if item.binding == "viewer" {
+										request = request.WithContext(context.WithValue(request.Context(), authUserContextKey{}, other.data.Viewer))
+									}
+									beforeWorkspace, beforeUser := workspaceKey(request), authUser(request).ID
+									if boundedIssueAuthorizationRequest(request) {
+										t.Fatal("shared issue predicate changed literal collection authorization scope")
+									}
+									request, release := beginRequestResourceReads(request)
+									defer release()
+									service := &server{store: source}
+									statements := 0
+									request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) {
+										statements++
+									}))
+									recorder := httptest.NewRecorder()
+									var allowed bool
+									if item.binding == "" {
+										allowed = service.authorizeWorkspaceRequest(recorder, request, user)
+									} else {
+										allowed = service.resourceAllowedLegacy(request, item.workspace, user.ID)
+										if !allowed {
+											writeError(recorder, http.StatusForbidden, "This resource is outside your teams")
 										}
-										request.Header.Set("X-Workspace-Key", item.workspace)
-										request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
-										if item.binding == "workspace" {
-											request.Header.Set("X-Workspace-Key", other.data.Workspace.URLKey)
-											request = request.WithContext(context.WithValue(request.Context(), workspaceKeyContextKey{}, other.data.Workspace.URLKey))
-										} else if item.binding == "viewer" {
-											request = request.WithContext(context.WithValue(request.Context(), authUserContextKey{}, other.data.Viewer))
-										}
-										beforeWorkspace, beforeUser := workspaceKey(request), authUser(request).ID
-										if boundedIssueAuthorizationRequest(request) {
-											t.Fatal("shared issue predicate changed literal collection authorization scope")
-										}
-										request, release := beginRequestResourceReads(request)
-										service := &server{store: source}
-										if !source.BoundedMetadataEnabled() {
-											probe := request.Clone(request.Context())
-											if _, handled := service.boundedHotCollectionAuthorization(probe, item.workspace, user.ID); handled != (target == "/api/projects") {
-												release()
-												t.Fatal("only the project collection uses the adapter with the flag off")
-											}
-										}
-										statements := 0
-										request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) {
-											statements++
-										}))
-										recorder := httptest.NewRecorder()
-										var allowed bool
-										if item.binding == "" {
-											allowed = service.authorizeWorkspaceRequest(recorder, request, user)
-										} else {
-											allowed = service.resourceAllowedLegacy(request, item.workspace, user.ID)
-											if !allowed {
-												writeError(recorder, http.StatusForbidden, "This resource is outside your teams")
-											}
-										}
-										if allowed {
-											recorder.WriteHeader(http.StatusNoContent)
-										}
-										got := outcome{allowed, recorder.Code, recorder.Body.String()}
-										if got.Allowed != item.want || !allowed && recorder.Code != http.StatusForbidden {
-											release()
-											t.Fatalf("required authorization=%t got=%+v", item.want, got)
-										}
-										if workspaceKey(request) != beforeWorkspace || authUser(request).ID != beforeUser {
-											release()
-											t.Fatal("explicit authorization binding changed the containing request")
-										}
-										if !source.BoundedMetadataEnabled() {
-											want = got
-											legacyStatements = statements
-										} else {
-											recordSQL(""+method+" "+target+" binding="+item.binding, legacyStatements, statements)
-											if !reflect.DeepEqual(want, got) {
-												release()
-												t.Fatalf("collection authorization differs: literal=%+v bounded=%+v", want, got)
-											}
-											if allowed && item.binding == "" && (request.Context().Value(issueRequestAccessKey{}) != nil) != (target != "/api/issue-labels" && target != "/api/projects") {
-												release()
-												t.Fatal("unexpected issue access handoff for bounded collection authorization")
-											}
-											if (request.Context().Value(projectDirectoryAccessKey{}) != nil) != (allowed && item.binding == "" && target == "/api/projects") {
-												release()
-												t.Fatal("unexpected project directory access handoff")
-											}
-											if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
-												release()
-												t.Fatal("bounded collection authorization handed off complete legacy metadata")
-											}
-										}
-										release()
-										release()
-										if source.BoundedMetadataEnabled() &&
-											(source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
-											t.Fatal("collection authorization retained work or decoded complete metadata")
-										}
+									}
+									if allowed {
+										recorder.WriteHeader(http.StatusNoContent)
+									}
+									got := outcome{allowed, recorder.Code, recorder.Body.String()}
+									wantStatus := http.StatusForbidden
+									if item.want {
+										wantStatus = http.StatusNoContent
+									}
+									if got.Allowed != item.want || got.Status != wantStatus {
+										t.Fatalf("required authorization=%t got=%+v", item.want, got)
+									}
+									if workspaceKey(request) != beforeWorkspace || authUser(request).ID != beforeUser {
+										t.Fatal("explicit authorization binding changed the containing request")
+									}
+									if allowed && item.binding == "" && (request.Context().Value(issueRequestAccessKey{}) != nil) != (target != "/api/issue-labels" && target != "/api/projects") {
+										t.Fatal("unexpected issue access handoff for bounded collection authorization")
+									}
+									if (request.Context().Value(projectDirectoryAccessKey{}) != nil) != (allowed && item.binding == "" && target == "/api/projects") {
+										t.Fatal("unexpected project directory access handoff")
+									}
+									if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
+										t.Fatal("bounded collection authorization handed off complete workspace metadata")
+									}
+									if statements > 32 {
+										t.Fatalf("collection authorization exceeded its SQL budget: %d statements", statements)
+									}
+									release()
+									if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0 {
+										t.Fatal("collection authorization retained work or decoded complete metadata")
 									}
 								})
 							}
@@ -294,7 +235,7 @@ func TestHotCollectionAuthorization(t *testing.T) {
 				}
 			}
 			t.Run("feature-off-exact-refusal", func(t *testing.T) {
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw253_feature_off", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw253_feature_off", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.FeatureFlags["triage-intelligence"] = false
 					return nil
 				}); err != nil {
@@ -304,40 +245,29 @@ func TestHotCollectionAuthorization(t *testing.T) {
 					t.Fatal(err)
 				}
 				user := f.principals[2].user
-				var want outcome
-				legacyStatements := 0
-				for _, source := range []*store.SQLiteStore{repo, f.probe} {
-					request := f.literalRequest(user, nil, nil)
-					request.Method, request.URL.Path = http.MethodGet, "/api/issue-suggestions"
-					request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
-					request, release := beginRequestResourceReads(request)
-					statements := 0
-					request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) { statements++ }))
-					recorder := httptest.NewRecorder()
-					allowed := (&server{store: source}).authorizeWorkspaceRequest(recorder, request, user)
-					got := outcome{allowed, recorder.Code, recorder.Body.String()}
-					if allowed || recorder.Code != http.StatusForbidden || !bytes.Contains(recorder.Body.Bytes(), []byte("This workspace feature is disabled")) {
-						release()
-						t.Fatalf("feature-off route did not retain its outer refusal: %+v", got)
-					}
-					if !source.BoundedMetadataEnabled() {
-						want, legacyStatements = got, statements
-					} else {
-						recordSQL("GET /api/issue-suggestions feature-off", legacyStatements, statements)
-						if !reflect.DeepEqual(want, got) {
-							release()
-							t.Fatalf("feature-off refusal differs: literal=%+v bounded=%+v", want, got)
-						}
-					}
-					if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
-						release()
-						t.Fatal("feature-off refusal reached the whole projection")
-					}
-					release()
-					release()
-					if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
-						t.Fatal("feature-off refusal retained work or decoded complete metadata")
-					}
+				source := f.probe
+				request := f.literalRequest(user, nil, nil)
+				request.Method, request.URL.Path = http.MethodGet, "/api/issue-suggestions"
+				request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
+				request, release := beginRequestResourceReads(request)
+				defer release()
+				statements := 0
+				request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) { statements++ }))
+				recorder := httptest.NewRecorder()
+				allowed := (&server{store: source}).authorizeWorkspaceRequest(recorder, request, user)
+				got := outcome{allowed, recorder.Code, recorder.Body.String()}
+				if allowed || recorder.Code != http.StatusForbidden || !bytes.Contains(recorder.Body.Bytes(), []byte("This workspace feature is disabled")) {
+					t.Fatalf("feature-off route did not retain its outer refusal: %+v", got)
+				}
+				if statements > 32 {
+					t.Fatalf("feature refusal exceeded its SQL budget: %d statements", statements)
+				}
+				if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
+					t.Fatal("feature-off refusal reached the whole projection")
+				}
+				release()
+				if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0 {
+					t.Fatal("feature-off refusal retained work or decoded complete metadata")
 				}
 			})
 		})

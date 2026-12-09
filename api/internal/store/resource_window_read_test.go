@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -111,7 +111,7 @@ func resourceWindowReadSeed(t *testing.T, f scaleFixture, prefix, body string) {
 	at := time.Date(2026, 11, 15, 12, 13, 14, 15, time.UTC)
 	actor := f.data.Viewer
 	actor.Via = &domain.ActorBot{ID: prefix + "actor", Type: "oauthApplication", Name: "Native actor"}
-	if err := f.MutateWorkspace(ContextWithActor(t.Context(), actor), f.data.Workspace.URLKey, "scale_p21.sw121_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(ContextWithActor(WithColdWork(t.Context(), "workspace fixture"), actor), f.data.Workspace.URLKey, "scale_p21.sw121_seed", "", nil, func(data *domain.Bootstrap) error {
 		team := data.Teams[0].ID
 		data.NextIssueNumber = 73
 		data.Projects = []domain.Project{{ID: prefix + "project", Name: "Native\x00project", SlugID: prefix + "current", PreviousSlugIDs: []string{prefix + "old"},
@@ -147,81 +147,88 @@ func resourceWindowReadSeed(t *testing.T, f scaleFixture, prefix, body string) {
 	}
 }
 
-func resourceWindowReadComparable(t *testing.T, data domain.Bootstrap, started time.Time) domain.Bootstrap {
+func assertResourceWindowSeed(t *testing.T, read *ResourceWindowRead, prefix, kind, revision string) {
 	t.Helper()
-	// Canonical normalization creates these omitted collections afresh. Their
-	// generated clocks are checked, while every other value stays exact.
-	data.NotificationPreferences = maps.Clone(data.NotificationPreferences)
-	for id, preference := range data.NotificationPreferences {
-		if preference.UpdatedAt.Before(started) || preference.UpdatedAt.After(time.Now()) {
-			t.Errorf("default preference clock outside read interval for %s", id)
-		}
-		preference.UpdatedAt = time.Time{}
-		data.NotificationPreferences[id] = preference
+	data := read.Data
+	if read.Revision != revision {
+		t.Fatal("window revision changed", kind, read.Revision, revision)
 	}
-	data.CustomerStatuses = append(data.CustomerStatuses[:0:0], data.CustomerStatuses...)
-	for i := range data.CustomerStatuses {
-		status := &data.CustomerStatuses[i]
-		if status.CreatedAt.Before(started) || status.CreatedAt.After(time.Now()) || status.UpdatedAt.Before(started) || status.UpdatedAt.After(time.Now()) {
-			t.Errorf("default customer status clocks outside read interval for %s", status.ID)
-		}
-		status.CreatedAt, status.UpdatedAt = time.Time{}, time.Time{}
+	if len(data.DocumentTemplates) != 1 || data.DocumentTemplates[0].ID != prefix+"template" || data.DocumentTemplates[0].Content != "Complete template content" {
+		t.Fatal("window omitted a selected template", kind)
 	}
-	return data
-}
-
-func resourceWindowReadCompare(t *testing.T, want domain.Bootstrap, revision string, read *ResourceWindowRead, started time.Time) {
-	t.Helper()
-	if read == nil {
-		t.Fatal("missing owned window")
+	collections, err := resourceWindowCollections(kind)
+	if err != nil {
+		t.Fatal(err)
 	}
-	expected := resourceWindowReadComparable(t, want, started)
-	actual := resourceWindowReadComparable(t, read.Data, started)
-	if read.Revision != revision || !reflect.DeepEqual(expected, actual) {
-		left, right := reflect.ValueOf(expected), reflect.ValueOf(actual)
-		for i := 0; i < left.NumField(); i++ {
-			if !reflect.DeepEqual(left.Field(i).Interface(), right.Field(i).Interface()) {
-				t.Errorf("window differs in native Bootstrap.%s", left.Type().Field(i).Name)
-			}
+	if !slices.Contains(collections, "documents") {
+		if len(data.Documents)+len(data.Projects)+len(data.Initiatives)+len(data.Cycles)+len(data.Trash) != 0 {
+			t.Fatal("membership window included portfolio records", kind)
 		}
-		t.Fatalf("native window/revision mismatch: %s/%s", revision, read.Revision)
+		return
+	}
+	if len(data.Documents) != 1 || len(data.Projects) != 1 || len(data.Initiatives) != 1 || len(data.Cycles) != 1 {
+		t.Fatal("seeded portfolio headers missing", kind)
+	}
+	doc, project, initiative, cycle := data.Documents[0], data.Projects[0], data.Initiatives[0], data.Cycles[0]
+	if doc.ID != prefix+"document" || doc.SlugID != prefix+"doc-current" || !slices.Equal(doc.PreviousSlugIDs, []string{prefix + "doc-old"}) ||
+		doc.Title != "Document" || doc.Content != "" || doc.ContentState != "" || doc.ContentData != nil || len(doc.Revisions) != 0 {
+		t.Fatal("document header or redaction changed", kind)
+	}
+	if project.ID != prefix+"project" || project.Description != "" || len(project.Comments)+len(project.Milestones)+len(project.DescriptionRevisions) != 0 ||
+		len(project.Resources) != 1 || project.Resources[0].Title != "Keep resource" ||
+		initiative.ID != prefix+"initiative" || initiative.Description != "" || len(initiative.DescriptionHistory) != 0 ||
+		len(initiative.Resources) != 1 || initiative.Resources[0].Title != "Keep resource" || cycle.ID != prefix+"cycle" || cycle.Description != "" {
+		t.Fatal("portfolio header or redaction changed", kind)
+	}
+	if kind == "trash" {
+		if len(data.Trash) != 1 || data.Trash[0].ID != prefix+"trash" || data.Trash[0].Links != nil || strings.Contains(string(data.Trash[0].Payload), "Excluded") {
+			t.Fatal("trash identity or redaction changed")
+		}
+	} else if len(data.Trash) != 0 {
+		t.Fatal("portfolio window included trash", kind)
 	}
 }
 
 func TestWindowNativeSourceAndPayload(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw121-native-")
 	resourceWindowReadSeed(t, f, prefix, strings.Repeat("Excluded payload and body. ", 1000))
-	known, exact := f.copyRevisionOf(workspace)
 	stamp, err := readMetadataStamp(t.Context(), f.db, workspace)
-	if err != nil || !exact || known.workspaceID != stamp.workspaceID || known.revision != stamp.revision {
-		t.Fatal("native witness must use certified warm literal source", exact, err)
+	if err != nil {
+		t.Fatal(err)
 	}
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer view.releaseMetadataLogicalSources()
-	for _, kind := range []string{"core", "documents", "projects", "initiatives", "cycles", "trash", "users", "members", "teamMembers", "departedMembers", "invitations"} {
-		started := time.Now()
-		want, revision, err := f.ResourceWindowMetadata(t.Context(), workspace, "", nil, kind)
+	revision := fmt.Sprint(stamp.revision)
+	data, ok := f.WorkspaceMetadata(workspace)
+	if !ok {
+		t.Fatal("seeded workspace missing")
+	}
+	// These callback values are native only. Install the fixture directly into
+	// the read source so SQL encoding cannot normalize them before the test.
+	data.NextIssueNumber = 73
+	data.Viewer.Via = &domain.ActorBot{ID: prefix + "actor", Type: "oauthApplication", Name: "Native actor"}
+	install := func(data domain.Bootstrap) {
+		t.Helper()
+		source, err := captureMetadataLogicalSource(t.Context(), data, stamp)
 		if err != nil {
-			t.Fatal(kind, err)
+			t.Fatal(err)
 		}
+		view.installMetadataLogicalSource(workspace, source)
+	}
+	install(data)
+	for _, kind := range []string{"core", "documents", "projects", "initiatives", "cycles", "trash", "users", "members", "teamMembers", "departedMembers", "invitations"} {
 		read, err := view.BeginResourceWindowRead(t.Context(), workspace, "", nil, kind)
 		if err != nil {
 			t.Fatal(kind, err)
 		}
 		defer read.Close()
-		resourceWindowReadCompare(t, want, revision, read, started)
-		if read.Data.NextIssueNumber != 73 || read.Data.Viewer.Via == nil || read.Data.Viewer.Via.ID != prefix+"actor" {
-			t.Fatal("raw warm window lost supported native scalar/actor attribution", kind, read.Data.NextIssueNumber, read.Data.Viewer.Via)
-		}
-		if read.Data.Viewer.Via == want.Viewer.Via {
-			t.Fatal("window shares mutable native actor")
+		assertResourceWindowSeed(t, read, prefix, kind, revision)
+		if read.Data.NextIssueNumber != 73 || read.Data.Viewer.Via == nil || read.Data.Viewer.Via.ID != prefix+"actor" || read.Data.Viewer.Via.Name != "Native actor" {
+			t.Fatal("warm window lost or shared native actor attribution", kind, read.Data.Viewer.Via)
 		}
 		read.Data.Viewer.Via.Name = "caller replacement"
 		read.Close()
@@ -245,61 +252,52 @@ func TestWindowNativeSourceAndPayload(t *testing.T) {
 	}
 	workers.Wait()
 	// Warm full sources retain occurrences and complete field nil shapes.
-	f.mu.Lock()
-	data := f.workspaces[workspace]
 	doc := data.Documents[0]
 	doc.Title = "Later duplicate"
 	data.Documents = append(data.Documents, doc, domain.Document{ID: "", SlugID: "", Permissions: []domain.DocumentPermission{}})
 	data.Users = nil
-	f.workspaces[workspace] = data
-	f.mu.Unlock()
-	if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
-		t.Fatal(err)
-	}
-	started := time.Now()
-	want, revision, err := f.ResourceWindowMetadata(t.Context(), workspace, "", nil, "documents")
-	if err != nil {
-		t.Fatal(err)
-	}
+	install(data)
 	read, err := view.BeginResourceWindowRead(t.Context(), workspace, "", nil, "documents")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer read.Close()
-	resourceWindowReadCompare(t, want, revision, read, started)
-	if len(read.Data.Documents) != 3 || read.Data.Documents[1].Title != "Later duplicate" || read.Data.Users != nil {
+	if read.Revision != revision || len(read.Data.Documents) != 3 || read.Data.Documents[0].Title != "Document" || read.Data.Documents[1].Title != "Later duplicate" || read.Data.Users != nil {
 		t.Fatal("warm duplicate order/nil native directory changed")
 	}
 	read.Close()
-	for _, payload := range []string{
-		`null`,
-		`{"ID":"first","id":null,"id":"last","TEAMIDS":["one"],"teamIds":null,"TITLE":"case","ignored":{"body":"unused"}}`,
-		`{"id":"valid"} {"id":"trailing"}`,
-		`{"title":42}`,
-		`{"id":`,
-		``,
+	for _, test := range []struct {
+		payload, id, title string
+		valid              bool
+	}{
+		{`null`, "", "", true},
+		{`{"ID":"first","id":null,"id":"last","TEAMIDS":["one"],"teamIds":null,"TITLE":"case","ignored":{"body":"unused"}}`, "last", "case", true},
+		{payload: `{"id":"valid"} {"id":"trailing"}`},
+		{payload: `{"title":42}`},
+		{payload: `{"id":`},
+		{},
 	} {
-		f.mu.Lock()
-		data := f.workspaces[workspace]
-		data.Trash = append([]domain.TrashEntry(nil), data.Trash...)
-		data.Trash[0].Payload = json.RawMessage(payload)
-		f.workspaces[workspace] = data
-		f.mu.Unlock()
-		if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
-			t.Fatal(err)
-		}
-		started := time.Now()
-		want, revision, legacyErr := f.ResourceWindowMetadata(t.Context(), workspace, "", nil, "trash")
-		read, boundedErr := view.BeginResourceWindowRead(t.Context(), workspace, "", nil, "trash")
-		if legacyErr != nil {
-			if read != nil || !errors.Is(legacyErr, ErrResourceAccessChanged) || !errors.Is(boundedErr, ErrResourceAccessChanged) {
-				t.Fatal("literal payload error changed", payload, legacyErr, boundedErr)
+		data.Trash = slices.Clone(data.Trash)
+		data.Trash[0].Payload = json.RawMessage(test.payload)
+		install(data)
+		read, err := view.BeginResourceWindowRead(t.Context(), workspace, "", nil, "trash")
+		if !test.valid {
+			if read != nil || !errors.Is(err, ErrResourceAccessChanged) {
+				t.Fatal("malformed trash payload outcome changed", test.payload, err)
 			}
 		} else {
-			if boundedErr != nil {
-				t.Fatal(payload, boundedErr)
+			if err != nil || len(read.Data.Trash) != 1 || read.Revision != revision {
+				t.Fatal("trash window missing", test.payload, err)
 			}
-			resourceWindowReadCompare(t, want, revision, read, started)
+			var header struct {
+				ID, Title string
+				TeamIDs   []string
+			}
+			raw := read.Data.Trash[0].Payload
+			if err := json.Unmarshal(raw, &header); err != nil || header.ID != test.id || header.Title != test.title || header.TeamIDs != nil ||
+				strings.Contains(string(raw), "ignored") || read.Data.Trash[0].Links != nil {
+				t.Fatal("trash header or redaction changed", string(raw), err)
+			}
 			read.Close()
 		}
 		if view.MetadataWorkUsedForTesting() != 0 || view.WorkspaceMetadataDecodes() != 0 {
@@ -309,9 +307,6 @@ func TestWindowNativeSourceAndPayload(t *testing.T) {
 }
 
 func TestWindowBodyBoundAndCanonical(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	held := map[string]int{}
 	auxiliary := map[string]uint64{}
 	for _, size := range []int{1000, 10000} {
@@ -324,33 +319,37 @@ func TestWindowBodyBoundAndCanonical(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer view.releaseMetadataLogicalSources()
+			revision, err := f.ResourceWindowRevision(t.Context(), workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, state := range []string{"warm", "reloaded", "canonical"} {
 				if state == "reloaded" {
 					if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 						t.Fatal(err)
 					}
 				}
-				if state == "canonical" {
-					f.mu.Lock()
-					f.forgetCopyRevisionLocked(workspace)
-					f.mu.Unlock()
-				}
 				if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
 					t.Fatal(err)
 				}
+				if state == "canonical" {
+					view.metadataResidency.mu.Lock()
+					installed := view.metadataResidency.logical[workspace]
+					delete(view.metadataResidency.logical, workspace)
+					view.metadataResidency.mu.Unlock()
+					installed.Release()
+				}
 				for _, kind := range []string{"core", "trash", "members"} {
-					started := time.Now()
-					legacySQL, boundedSQL := 0, 0
-					want, revision, err := f.ResourceWindowMetadata(WithSQLStatementObserver(t.Context(), func(string) { legacySQL++ }), workspace, "", nil, kind)
-					if err != nil {
-						t.Fatal(state, kind, err)
-					}
-					read, err := view.BeginResourceWindowRead(WithSQLStatementObserver(t.Context(), func(string) { boundedSQL++ }), workspace, "", nil, kind)
+					statements := 0
+					read, err := view.BeginResourceWindowRead(WithSQLStatementObserver(t.Context(), func(string) { statements++ }), workspace, "", nil, kind)
 					if err != nil {
 						t.Fatal(state, kind, err)
 					}
 					defer read.Close()
-					resourceWindowReadCompare(t, want, revision, read, started)
+					assertResourceWindowSeed(t, read, prefix, kind, revision)
+					if (read.owner.source == nil) != (state == "canonical") {
+						t.Fatal("window used the wrong source", state, kind)
+					}
 					key := state + "/" + kind
 					if state != "canonical" {
 						for _, field := range append([]string{"workspace", "viewer", "viewerRole"}, resourceWindowCoreFields...) {
@@ -370,7 +369,7 @@ func TestWindowBodyBoundAndCanonical(t *testing.T) {
 					} else if held[key] != work {
 						t.Fatal("10x excluded body growth changed admission", key, held[key], work)
 					}
-					t.Log("state/kind/body repetitions/admission/old SQL/new SQL", state, kind, size, work, legacySQL, boundedSQL)
+					t.Log("state/kind/body repetitions/admission/SQL", state, kind, size, work, statements)
 					read.Close()
 					if view.MetadataWorkUsedForTesting() != 0 || view.WorkspaceMetadataDecodes() != 0 {
 						t.Fatal("window body-bound proof leaked or hydrated")
@@ -381,15 +380,13 @@ func TestWindowBodyBoundAndCanonical(t *testing.T) {
 	}
 }
 
-func TestWindowPermissionDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	f := journalScaleDatabase(t)
+func TestWindowPermissionGolden(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
 	workspace, workspaceID, prefix := f.data.Workspace.URLKey, f.data.Workspace.ID, idgen.New("sw121-policy-")
 	resourceWindowReadSeed(t, f, prefix, "Excluded")
 	public, private, child := prefix+"public", prefix+"private", prefix+"child"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw121_teams", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw121_teams", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public, Key: public}, domain.Team{ID: private, Key: private, Private: true}, domain.Team{ID: child, Key: child})
 		data.TeamSettings[public] = domain.TeamSettings{TeamID: public, Access: "public"}
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
@@ -429,14 +426,20 @@ func TestWindowPermissionDifferential(t *testing.T) {
 	guest := join("guest", []string{public})
 	inherited := join("member", []string{private})
 	principals := []struct {
-		name string
-		user domain.User
+		name      string
+		user      domain.User
+		projects  []string
+		documents []int
+		trash     []int
 	}{
-		{"admin", admin}, {"admin-private-outsider", f.data.Viewer}, {"member-private-outsider", member},
-		{"guest-explicit-grant", guest}, {"sub-team-inheritance", inherited},
+		{"admin", admin, []string{"shared", "hidden", "child"}, []int{0, 1, 2}, []int{0, 1, 2}},
+		{"admin-private-outsider", f.data.Viewer, []string{"shared"}, []int{0}, []int{0}},
+		{"member-private-outsider", member, []string{"shared"}, []int{0}, nil},
+		{"guest-explicit-grant", guest, []string{"shared"}, []int{0, 1, 2}, nil},
+		{"sub-team-inheritance", inherited, []string{"shared", "hidden", "child"}, []int{0, 1, 2}, nil},
 	}
 	keys := map[string][]domain.APIKey{}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw121_policy", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw121_policy", "", nil, func(data *domain.Bootstrap) error {
 		at := time.Date(2026, 11, 15, 12, 13, 14, 15, time.UTC)
 		for _, principal := range principals {
 			data.UserSettings[principal.user.ID] = defaultUserSettings(principal.user.ID)
@@ -477,45 +480,86 @@ func TestWindowPermissionDifferential(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	reloaded, err := OpenDatabaseContext(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer view.releaseMetadataLogicalSources()
-	for _, state := range []string{"warm", "reloaded", "canonical"} {
-		if state == "reloaded" {
-			if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if state == "canonical" {
-			f.mu.Lock()
-			f.forgetCopyRevisionLocked(workspace)
-			f.mu.Unlock()
-		}
-		if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
-			t.Fatal(err)
-		}
+	defer reloaded.Close()
+	// A selected view whose installation is marked behind must read SQL.
+	canonical, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer canonical.releaseMetadataLogicalSources()
+	canonical.metadataResidency.mu.Lock()
+	installed := canonical.metadataResidency.logical[workspace]
+	delete(canonical.metadataResidency.logical, workspace)
+	canonical.metadataResidency.mu.Unlock()
+	installed.Release()
+	revision, err := f.ResourceWindowRevision(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, profile := range []struct {
+		name string
+		repo *SQLiteStore
+	}{{"warm", f.SQLiteStore}, {"reloaded", reloaded}, {"canonical", canonical}} {
 		for _, principal := range principals {
 			credentials := []*domain.APIKey{nil}
 			for i := range keys[principal.user.ID] {
 				credentials = append(credentials, &keys[principal.user.ID][i])
 			}
 			for i, key := range credentials {
-				t.Run(fmt.Sprint(state, "/", principal.name, "/", i), func(t *testing.T) {
-					started := time.Now()
-					want, revision, err := f.ResourceWindowMetadata(t.Context(), workspace, principal.user.ID, key, "trash")
-					if err != nil {
-						t.Fatal(err)
-					}
-					read, err := view.BeginResourceWindowRead(t.Context(), workspace, principal.user.ID, key, "trash")
+				t.Run(fmt.Sprint(profile.name, "/", principal.name, "/", i), func(t *testing.T) {
+					read, err := profile.repo.BeginResourceWindowRead(t.Context(), workspace, principal.user.ID, key, "trash")
 					if err != nil {
 						t.Fatal(err)
 					}
 					defer read.Close()
-					resourceWindowReadCompare(t, want, revision, read, started)
+					if read.Revision != revision || read.Data.Viewer.ID != principal.user.ID || read.Data.Workspace.ID != workspaceID {
+						t.Fatal("window identity or revision changed", read.Revision, read.Data.Viewer.ID, read.Data.Workspace.ID)
+					}
+					var projects []string
+					for _, project := range read.Data.Projects {
+						projects = append(projects, strings.TrimPrefix(project.ID, prefix))
+						if project.Description != "" || len(project.Comments) != 0 {
+							t.Fatal("project window includes detail content", project.ID)
+						}
+					}
+					if !slices.Equal(projects, principal.projects) {
+						t.Fatal("visible projects in order", projects, "want", principal.projects)
+					}
+					assertRows := func(kind string, ids []string, want []int) {
+						t.Helper()
+						expected := make([]string, len(want))
+						for index, value := range want {
+							prefixKind := kind
+							if kind == "documents" {
+								prefixKind = "doc"
+							}
+							expected[index] = fmt.Sprintf("%s%s-%d", prefix, prefixKind, value)
+						}
+						if !slices.Equal(ids, expected) {
+							t.Fatal(kind, "visible rows in order", ids, "want", expected)
+						}
+					}
+					var documents, trash []string
+					for _, doc := range read.Data.Documents {
+						documents = append(documents, doc.ID)
+						if doc.Content != "" || len(doc.Revisions) != 0 {
+							t.Fatal("document window includes detail content", doc.ID)
+						}
+					}
+					for _, entry := range read.Data.Trash {
+						trash = append(trash, entry.ID)
+						if entry.Links != nil || strings.Contains(string(entry.Payload), "Excluded") {
+							t.Fatal("trash window includes restore payload", entry.ID)
+						}
+					}
+					assertRows("documents", documents, principal.documents)
+					assertRows("trash", trash, principal.trash)
 					read.Close()
-					if view.MetadataWorkUsedForTesting() != 0 {
+					if profile.repo.MetadataWorkUsedForTesting() != 0 {
 						t.Fatal("M window leaked work")
 					}
 				})
@@ -526,21 +570,21 @@ func TestWindowPermissionDifferential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	boundedBefore, err := view.ResolveAccess(t.Context(), workspace, inherited.ID, nil)
+	boundedBefore, err := reloaded.ResolveAccess(t.Context(), workspace, inherited.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := f.ValidateAccess(t.Context(), before); err != nil {
 		t.Fatal(err)
 	}
-	if err := view.ValidateAccess(t.Context(), boundedBefore); err != nil {
+	if err := reloaded.ValidateAccess(t.Context(), boundedBefore); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.SetTeamMembership(t.Context(), workspaceID, private, inherited.ID, "member", false); err != nil {
 		t.Fatal(err)
 	}
 	for _, phase := range []string{"queued", "replayed"} {
-		if !errors.Is(f.ValidateAccess(t.Context(), before), ErrAuthForbidden) || !errors.Is(view.ValidateAccess(t.Context(), boundedBefore), ErrAuthForbidden) {
+		if !errors.Is(f.ValidateAccess(t.Context(), before), ErrAuthForbidden) || !errors.Is(reloaded.ValidateAccess(t.Context(), boundedBefore), ErrAuthForbidden) {
 			t.Fatal("revoked queued/replayed authority survived", phase)
 		}
 	}
@@ -558,20 +602,16 @@ func TestWindowPermissionDifferential(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer otherView.releaseMetadataLogicalSources()
-	_, _, oldErr := f.ResourceWindowMetadata(t.Context(), other.Workspace.URLKey, member.ID, nil, "members")
 	read, newErr := otherView.BeginResourceWindowRead(t.Context(), other.Workspace.URLKey, member.ID, nil, "members")
-	if read != nil || !errors.Is(oldErr, ErrAuthForbidden) || !errors.Is(newErr, ErrAuthForbidden) {
-		t.Fatal("cross-workspace principal changed", oldErr, newErr)
+	if read != nil || !errors.Is(newErr, ErrAuthForbidden) {
+		t.Fatal("cross-workspace principal changed", newErr)
 	}
-	if view.MetadataWorkUsedForTesting() != 0 || otherView.MetadataWorkUsedForTesting() != 0 || view.WorkspaceMetadataDecodes() != 0 {
+	if reloaded.MetadataWorkUsedForTesting() != 0 || otherView.MetadataWorkUsedForTesting() != 0 || reloaded.WorkspaceMetadataDecodes() != 0 {
 		t.Fatal("M/cross-workspace window leaked or hydrated")
 	}
 }
 
 func TestWindowCancellationBudgetAndRevision(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw121-budget-")
 	resourceWindowReadSeed(t, f, prefix, "Excluded")
@@ -632,16 +672,15 @@ func TestWindowCancellationBudgetAndRevision(t *testing.T) {
 		t.Fatal("closing the window left reserved work")
 	}
 	for _, kind := range []string{"invalid", ""} {
-		_, _, oldErr := f.ResourceWindowMetadata(t.Context(), workspace, "", nil, kind)
-		read, newErr := view.BeginResourceWindowRead(t.Context(), workspace, "", nil, kind)
-		if read != nil || !errors.Is(oldErr, ErrMetadataRecordQuery) || !errors.Is(newErr, ErrMetadataRecordQuery) {
-			t.Fatal("invalid kind changed", kind, oldErr, newErr)
+		read, err := view.BeginResourceWindowRead(t.Context(), workspace, "", nil, kind)
+		if read != nil || !errors.Is(err, ErrMetadataRecordQuery) {
+			t.Fatal("invalid kind changed", kind, err)
 		}
 	}
 	if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw121_large_aux", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw121_large_aux", "", nil, func(data *domain.Bootstrap) error {
 		data.Settings[prefix+"selected"] = strings.Repeat("Selected auxiliary field. ", 150000)
 		return nil
 	}); err != nil {
@@ -660,9 +699,6 @@ func TestWindowCancellationBudgetAndRevision(t *testing.T) {
 }
 
 func TestWindowCanonicalKeyTransferGuard(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("PostgreSQL/MySQL enforce the 191-character/byte key schema before this oversized-key witness")

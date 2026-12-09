@@ -74,7 +74,7 @@ func boundHydratedLegacyDownloads(next http.Handler, estimates ...func(*http.Req
 		route, admitted := r.Context().Value(legacyDownloadAdmissionKey{}).(string)
 		compatibility := admitted || r.Method == http.MethodGet && (r.URL.Path == "/api/bootstrap" ||
 			r.URL.Path == "/api/issue-records/bootstrap" || strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/download"))
-		if !compatibility || !store.RecordHydrationEnabled(r.Context()) {
+		if !compatibility {
 			next.ServeHTTP(w, r)
 			return
 		}

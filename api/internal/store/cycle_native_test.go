@@ -12,7 +12,6 @@ import (
 )
 
 func TestCycleCloneNativeOwnership(t *testing.T) {
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	viewer := domain.User{ID: "sw194-viewer", AppScopes: []string{"read"}, Via: &domain.ActorBot{ID: "bot", Name: "Original"}}
 	data := domain.Bootstrap{
 		Viewer: viewer, Users: []domain.User{viewer}, ViewerTeamIDs: []string{"team"},

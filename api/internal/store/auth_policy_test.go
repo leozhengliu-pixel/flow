@@ -12,7 +12,6 @@ import (
 )
 
 func TestAuthenticationProviderPolicy(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	providers := make([]domain.IdentityProvider, 75)
@@ -22,7 +21,7 @@ func TestAuthenticationProviderPolicy(t *testing.T) {
 	providers[0].Name = strings.Repeat("large ignored provider name ", 15000)
 	providers[1].Enabled = false
 	providers[2].Enforced = false
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21_sw2.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21_sw2.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.IdentityProviders = providers
 		return nil
 	}); err != nil {
@@ -63,7 +62,7 @@ func TestAuthenticationProviderPolicy(t *testing.T) {
 	if _, _, err := f.AuthenticationProviderPolicy(ctx, workspace, SessionAuthentication{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation error=%v", err)
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21_sw2.clear", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21_sw2.clear", "", nil, func(data *domain.Bootstrap) error {
 		data.IdentityProviders = nil
 		return nil
 	}); err != nil {

@@ -16,15 +16,9 @@ import (
 	"flow/api/internal/store"
 )
 
-// runMetadataPrepareCommand is `server metadata-prepare`: the one-shot
-// maintenance a FLOW_BOUNDED_METADATA=on start needs, run against the same
-// configuration as the server. It repairs the record journal's writer
-// coverage of every workspace and completes the metadata catalog of every
-// collection (store.PrepareBoundedMetadata), prints a JSON report and exits
-// 0 when a bounded start would find everything covered, 1 when something is
-// still incomplete (the report says what) and 2 on an error. It opens the
-// database flag-off whatever FLOW_BOUNDED_METADATA says, runs next to
-// serving flag-off replicas, and can be interrupted and run again.
+// runMetadataPrepareCommand repairs record journal coverage and completes the
+// metadata catalog. It prints a JSON report and exits 0 when ready, 1 when
+// coverage is incomplete and 2 on an error. Interrupted repairs can resume.
 func runMetadataPrepareCommand(args []string) int {
 	return metadataPrepare(args, os.Stdout, os.Stderr)
 }
@@ -48,28 +42,15 @@ func metadataPrepare(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	if configuration.Database.RecordJournalMode() == "off" {
-		fmt.Fprintln(stderr, "metadata-prepare: set FLOW_RECORD_JOURNAL=on (as on the replicas) first; the repair and the catalog need the record journal")
-		return 2
-	}
-	// Open without preparing or activating bounded metadata. The command
-	// does the preparation under its own startup lock.
-	_ = os.Setenv("FLOW_BOUNDED_METADATA", "off")
-	_ = os.Setenv("FLOW_METADATA_CATALOG", "off")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	repository, err := store.OpenDatabaseContext(ctx, configuration.Database)
+	repository, err := store.OpenDatabaseForMaintenance(ctx, configuration.Database)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
 	defer repository.Close()
-	var report store.BoundedMetadataPreparation
-	err = repository.WithStartupLock(ctx, "metadata preparation", func(ctx context.Context) error {
-		var err error
-		report, err = repository.PrepareBoundedMetadata(ctx)
-		return err
-	})
+	report, err := repository.PrepareMetadata(ctx)
 	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")
 	_ = encoder.Encode(report)

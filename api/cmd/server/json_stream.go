@@ -10,8 +10,6 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-
-	"flow/api/internal/store"
 )
 
 // writeStreamedJSON writes value (a struct) exactly as writeJSON would, but
@@ -41,16 +39,13 @@ func writeStreamedJSONFields(ctx context.Context, w http.ResponseWriter, status 
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	hydrated := store.RecordHydrationEnabled(ctx)
-	if hydrated {
-		prepareHydratedBootstrapSpool(w, value)
-	}
+	prepareHydratedBootstrapSpool(w, value)
 	buffer := bufio.NewWriterSize(w, 64<<10)
 	var err error
-	if encode != nil && hydrated {
+	if encode != nil {
 		err = encodeHydratedStructFields(ctx, buffer, v, plan, 0, encode)
 	} else {
-		err = encodeStreamedStruct(ctx, buffer, v, plan)
+		err = encodeHydratedStruct(ctx, buffer, v, plan, 0)
 	}
 	if err != nil {
 		log.Printf("encode streamed response: %v", err)
@@ -147,54 +142,4 @@ func isEmptyJSONValue(v reflect.Value) bool {
 		return v.IsZero()
 	}
 	return false
-}
-
-func encodeStreamedStruct(ctx context.Context, buffer *bufio.Writer, v reflect.Value, plan []streamField) error {
-	if store.RecordHydrationEnabled(ctx) {
-		return encodeHydratedStruct(ctx, buffer, v, plan, 0)
-	}
-	buffer.WriteByte('{')
-	first := true
-	for _, field := range plan {
-		value := v.Field(field.index)
-		if field.omitEmpty && isEmptyJSONValue(value) {
-			continue
-		}
-		if !first {
-			buffer.WriteByte(',')
-		}
-		first = false
-		buffer.Write(field.key)
-		if !field.stream || value.IsNil() {
-			// The struct was passed by value: its fields are not addressable,
-			// as in json.Marshal(value).
-			raw, err := json.Marshal(value.Interface())
-			if err != nil {
-				return err
-			}
-			buffer.Write(raw)
-			continue
-		}
-		buffer.WriteByte('[')
-		for index := 0; index < value.Len(); index++ {
-			if index > 0 {
-				buffer.WriteByte(',')
-			}
-			if index%256 == 0 && ctx.Err() != nil {
-				return ctx.Err()
-			}
-			// Slice elements are addressable in encoding/json, so pointer
-			// receiver marshalers apply to them: encode through the address.
-			raw, err := json.Marshal(value.Index(index).Addr().Interface())
-			if err != nil {
-				return err
-			}
-			if _, err := buffer.Write(raw); err != nil {
-				return err
-			}
-		}
-		buffer.WriteByte(']')
-	}
-	buffer.WriteByte('}')
-	return nil
 }

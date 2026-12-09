@@ -20,9 +20,6 @@ import (
 
 func bootstrapProjectionReadSetup(t *testing.T) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 }
 
 func bootstrapProjectionReadEncode(t *testing.T, data domain.Bootstrap) []byte {
@@ -59,10 +56,17 @@ func bootstrapProjectionReadCompare(t *testing.T, ctx context.Context, want doma
 	}
 }
 
+func bootstrapProjectionNativeSetting() map[string]any {
+	return map[string]any{
+		"integer": int64(9007199254740993), "number": json.Number("1e30"),
+		"nil": []string(nil), "empty": []string{}, "raw": json.RawMessage(` {"raw":"<>&"} `),
+	}
+}
+
 func bootstrapProjectionReadSeed(t *testing.T, f scaleFixture, prefix, body string) {
 	t.Helper()
 	snapshotReadSeed(t, f, prefix, body)
-	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw143_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), f.data.Workspace.URLKey, "scale_p21.sw143_seed", "", nil, func(data *domain.Bootstrap) error {
 		actor := data.Viewer
 		actor.Name = "Body actor <>&"
 		data.Projects[0].Comments = []domain.Comment{{ID: prefix + "project-comment", Body: body, BodyData: map[string]any{"text": body}, User: actor}}
@@ -76,10 +80,7 @@ func bootstrapProjectionReadSeed(t *testing.T, f scaleFixture, prefix, body stri
 			Instructions: body, Description: body, InstructionsData: map[string]any{"text": body}}}
 		data.Trash = []domain.TrashEntry{{ID: prefix + "trash", ResourceType: "document", ResourceID: prefix + "document",
 			TeamIDs: []string{data.Teams[0].ID}, Payload: json.RawMessage(`{"body":"<>&","number":1e30,"duplicate":1,"duplicate":null}`), DeletedBy: actor}}
-		data.Settings[prefix+"native"] = map[string]any{
-			"integer": int64(9007199254740993), "number": json.Number("1e30"),
-			"nil": []string(nil), "empty": []string{}, "raw": json.RawMessage(` {"raw":"<>&"} `),
-		}
+		data.Settings[prefix+"native"] = bootstrapProjectionNativeSetting()
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -111,7 +112,8 @@ func TestBootstrapProjectedHeaderJSONWarmReloadGrowth(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer view.releaseMetadataLogicalSources()
-				want, err := f.PagedWorkspaceMetadata(t.Context(), workspace, f.data.Viewer.ID)
+				cold := WithColdWork(t.Context(), "bootstrap projection oracle")
+				want, err := f.PagedWorkspaceMetadata(cold, workspace, f.data.Viewer.ID)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -119,7 +121,7 @@ func TestBootstrapProjectedHeaderJSONWarmReloadGrowth(t *testing.T) {
 					t.Fatal(err)
 				}
 				oldSQL, newSQL := 0, 0
-				if _, err := f.PagedWorkspaceMetadata(WithSQLStatementObserver(t.Context(), func(string) { oldSQL++ }), workspace, f.data.Viewer.ID); err != nil {
+				if _, err := f.PagedWorkspaceMetadata(WithSQLStatementObserver(cold, func(string) { oldSQL++ }), workspace, f.data.Viewer.ID); err != nil {
 					t.Fatal(err)
 				}
 				observed := WithSQLStatementObserver(t.Context(), func(string) { newSQL++ })
@@ -335,7 +337,7 @@ func TestBootstrapExplicitHandoffAndDefaults(t *testing.T) {
 					}
 				} else {
 					var err error
-					expected, err = f.PagedWorkspaceMetadata(borrowed, workspace, userID)
+					expected, err = f.PagedWorkspaceMetadata(WithColdWork(borrowed, "bootstrap handoff oracle"), workspace, userID)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -366,7 +368,7 @@ func TestBootstrapExplicitHandoffAndDefaults(t *testing.T) {
 						t.Fatal(err)
 					}
 				} else {
-					want, err = f.PagedWorkspaceMetadata(t.Context(), key, userID)
+					want, err = f.PagedWorkspaceMetadata(WithColdWork(t.Context(), "bootstrap default oracle"), key, userID)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -390,8 +392,13 @@ func TestBootstrapExplicitHandoffAndDefaults(t *testing.T) {
 			t.Fatal("unknown workspace changed", err)
 		}
 	}
-	if read, err := f.BeginIssueBootstrapRead(t.Context(), workspace, f.data.Viewer.ID, nil); read != nil || !errors.Is(err, ErrBoundedMetadataCoverage) {
-		t.Fatal("flag-off constructor activated", err)
+	read, err = f.BeginIssueBootstrapRead(t.Context(), workspace, f.data.Viewer.ID, nil)
+	if err != nil {
+		t.Fatal("normal store rejected the bootstrap owner", err)
+	}
+	read.Close()
+	if f.MetadataWorkUsedForTesting() != 0 {
+		t.Fatal("normal store retained bootstrap work")
 	}
 }
 
@@ -427,7 +434,7 @@ func TestBootstrapPermissionProjectedHeaderJSON(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw143-M-")
 	public, private, child := prefix+"public", prefix+"private", prefix+"child"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw143_teams", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw143_teams", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public, Key: public}, domain.Team{ID: private, Key: private, Private: true}, domain.Team{ID: child, Key: child})
 		data.TeamSettings[public] = domain.TeamSettings{TeamID: public, Access: "public"}
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
@@ -448,7 +455,7 @@ func TestBootstrapPermissionProjectedHeaderJSON(t *testing.T) {
 		{"guest-explicit-grant", guest}, {"sub-team-inheritance", inherited},
 	}
 	keys := map[string][]domain.APIKey{}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw143_policy", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw143_policy", "", nil, func(data *domain.Bootstrap) error {
 		for _, principal := range principals {
 			data.UserSettings[principal.user.ID] = defaultUserSettings(principal.user.ID)
 			for _, restriction := range []string{"all", "empty", "set"} {
@@ -502,7 +509,7 @@ func TestBootstrapPermissionProjectedHeaderJSON(t *testing.T) {
 			}
 			for index, key := range credentials {
 				t.Run(fmt.Sprint(reloaded, "/", principal.name, "/", index), func(t *testing.T) {
-					want, err := f.PagedWorkspaceMetadata(t.Context(), workspace, principal.user.ID)
+					want, err := f.PagedWorkspaceMetadata(WithColdWork(t.Context(), "bootstrap permissions oracle"), workspace, principal.user.ID)
 					if err != nil {
 						t.Fatal(err)
 					}

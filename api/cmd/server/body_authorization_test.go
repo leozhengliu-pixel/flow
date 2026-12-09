@@ -111,8 +111,8 @@ func bodyAuthorizationTable(t *testing.T, part, parts int) {
 
 // The body authorization table runs in 3 top-level tests (every third row each) so the
 // CI shards spread it: on PostgreSQL and MySQL the whole table took 15-21 minutes.
-func TestBodyAuthorizationDifferential(t *testing.T) { bodyAuthorizationTable(t, 0, 3) }
+func TestBodyAuthorizationOutcomes(t *testing.T) { bodyAuthorizationTable(t, 0, 3) }
 
-func TestBodyAuthorizationDifferentialPart2(t *testing.T) { bodyAuthorizationTable(t, 1, 3) }
+func TestBodyAuthorizationOutcomesPart2(t *testing.T) { bodyAuthorizationTable(t, 1, 3) }
 
-func TestBodyAuthorizationDifferentialPart3(t *testing.T) { bodyAuthorizationTable(t, 2, 3) }
+func TestBodyAuthorizationOutcomesPart3(t *testing.T) { bodyAuthorizationTable(t, 2, 3) }

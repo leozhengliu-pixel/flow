@@ -17,14 +17,11 @@ import (
 )
 
 func TestChatUpdateFormPointDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{73}, 32)))
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw43-card-")
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "states", "teamSettings"), workspace, "scale_p21.sw43_card_workflow", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "states", "teamSettings"), workspace, "scale_p21.sw43_card_workflow", "", nil, func(data *domain.Bootstrap) error {
 			data.States = []domain.WorkflowState{
 				{ID: prefix + "todo", TeamID: f.public, Name: "Exact todo", Type: "unstarted", Default: true},
 				{ID: prefix + "done", TeamID: f.public, Name: "Exact done", Type: "completed"},

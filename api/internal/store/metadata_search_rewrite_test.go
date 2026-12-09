@@ -35,12 +35,10 @@ func TestBoundedMetadataSearchRepairKeepsDocumentsFindable(t *testing.T) {
 }
 
 func metadataSearchRepair(t *testing.T, bounded bool) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw467-")
 	var keys []string
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21_sw467.search", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "projects"), workspace, "scale_p21_sw467.search", "", nil, func(data *domain.Bootstrap) error {
 		for index := range 12 {
 			id := fmt.Sprintf("%s-%02d", prefix, index)
 			keys = append(keys, id)

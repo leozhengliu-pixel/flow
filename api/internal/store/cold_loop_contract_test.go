@@ -19,7 +19,7 @@ func scaleColdLoopFixture(t *testing.T) (scaleFixture, *SQLiteStore, string, str
 	t.Helper()
 	f, view, workspace := scaleColdWriteFixture(t)
 	loopID := idgen.New("p21-cold-contract-")
-	if err := f.MutateWorkspace(t.Context(), workspace, "loop.created", loopID, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "loop contract fixture"), workspace, "loop.created", loopID, nil, func(data *domain.Bootstrap) error {
 		data.Loops = []domain.Loop{
 			{ID: loopID, Name: "Contract loop", Instructions: "cached instructions", ConnectorIDs: []string{}, TriggerConfig: map[string]any{"wide": int64(9007199254740993)}},
 			{ID: loopID + "-other", Name: "Unrelated loop", Instructions: "unrelated\x00instructions", TriggerConfig: map[string]any{"native": int64(7)}},
@@ -80,9 +80,7 @@ func TestScaleColdLoopContractDispatchDifferential(t *testing.T) {
 	for _, offset := range []int{0, 345 * 60} {
 		t.Run(fmt.Sprintf("offset-%d", offset), func(t *testing.T) {
 			f, view, workspace, loopID := scaleColdLoopFixture(t)
-			f.mu.RLock()
-			original := cloneBootstrap(f.workspaces[workspace])
-			f.mu.RUnlock()
+			original := scaleColdTeamNative(t, f.SQLiteStore, workspace)
 			// The original callback starts from canonical locked records, not
 			// the stale instructions in either installed source.
 			var raw []byte
@@ -139,11 +137,11 @@ func TestScaleColdLoopContractDispatchDifferential(t *testing.T) {
 				}
 			}
 			ctx := withMutationAggregateID(ContextWithActor(t.Context(), f.data.Viewer), loopID)
-			if err := f.MutateWorkspaceWithAggregate(ctx, workspace, "loop.output_contract", map[string]any{"source": "model"}, callback(false)); err != nil {
+			if err := f.withColdMutation(ctx, workspace, "loop.output_contract", map[string]any{"source": "model"}, callback(false)); err != nil {
 				t.Fatal(err)
 			}
 			want := scaleColdPreferenceSnapshot(t, f.SQLiteStore, workspace)
-			wantNative, _ := f.WorkspaceMetadata(workspace)
+			wantNative := scaleColdTeamNative(t, f.SQLiteStore, workspace)
 			scaleColdPreferenceRestore(t, f, workspace, saved, original)
 			if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
 				t.Fatal(err)
@@ -209,7 +207,7 @@ func TestScaleColdLoopContractRollbackAndNoopAudit(t *testing.T) {
 	ctx := withMutationAggregateID(ContextWithActor(t.Context(), f.data.Viewer), loopID)
 	// The original writer canonical-round-trips the target's wide integer
 	// interface value. Settle that real legacy change before testing no-op.
-	if err := f.MutateWorkspaceWithAggregate(ctx, workspace, "loop.output_contract", nil, func(*domain.Bootstrap) (string, error) {
+	if err := f.withColdMutation(ctx, workspace, "loop.output_contract", nil, func(*domain.Bootstrap) (string, error) {
 		return loopID, nil
 	}); err != nil {
 		t.Fatal(err)
@@ -300,7 +298,7 @@ func TestScaleColdLoopContractRollbackAndNoopAudit(t *testing.T) {
 		})
 		return loopID, nil
 	}
-	if err := f.MutateWorkspaceWithAggregate(ctx, workspace, "loop.output_contract", nil, noop); err != nil {
+	if err := f.withColdMutation(ctx, workspace, "loop.output_contract", nil, noop); err != nil {
 		t.Fatal(err)
 	}
 	if err := scaleColdLoopMutation(view, ctx, workspace, noop); err != nil {
@@ -316,15 +314,14 @@ func TestScaleColdLoopContractRollbackAndNoopAudit(t *testing.T) {
 	if got := scaleColdPreferenceSnapshot(t, f.SQLiteStore, workspace); !reflect.DeepEqual(got, saved) {
 		t.Fatal("no-change loop callback changed canonical rows")
 	}
-	t.Run("forced-full-dispatch", func(t *testing.T) {
-		forced := fullMutationsForced.Swap(true)
-		defer fullMutationsForced.Store(forced)
+	t.Run("unsupported-issue-scope", func(t *testing.T) {
+		ctx := WithMutationScope(ctx, MutationScope{AllIssues: true})
 		err := scaleColdLoopMutation(view, ctx, workspace, func(*domain.Bootstrap) (string, error) {
-			t.Error("guard admitted unintegrated forced-full loop dispatch")
+			t.Error("guard admitted an unintegrated issue scope")
 			return loopID, nil
 		})
 		if !errors.Is(err, ErrBoundedMetadataCoverage) {
-			t.Fatal("forced-full loop dispatch lost coverage guard", err)
+			t.Fatal("COLD loop dispatch lost the scope guard", err)
 		}
 	})
 }

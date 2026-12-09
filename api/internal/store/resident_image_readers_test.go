@@ -802,8 +802,8 @@ func (a *residentImageAnalysis) reachable() map[*types.Func]bool {
 // openStage is the review of the startup data migrations.
 const openStage = "OpenDatabase stage or versioned data migration on context.Background() before the store serves (bounded startup review): " +
 	"a bounded open loads the resident image (loadResidentWorkspaces), which refuses a database whose split records or catalog are incomplete, " +
-	"so every legacy layout the pass migrates was migrated by the flag-off open that split it; TestBoundedStartupMatchesLegacy " +
-	"finds identical rows after both opens."
+	"so the catalog starts from split canonical rows; TestStartupRepairsCatalogAndApplicationIdentity " +
+	"checks the repaired rows and application identity across restart."
 
 // reviewed is every store function that, with bounded metadata
 // possibly on, reads a Bootstrap field the bounded image does not hold (or
@@ -834,7 +834,7 @@ var residentImageReadersReviewed = map[string]struct{ fields, reason string }{
 	"store/SQLiteStore.ResolveAccess": {"TeamMembers whole",
 		"The image is used only when its copy revision is certified, which a bounded store never is (copyRevisionLocked); bounded reads the SQL " +
 			"policy records (resourcePolicyRecords), and TeamMembers is assigned from SQL."},
-	"store/SQLiteStore.UpdateIssueRecord": {"Documents ImportJobs MigrationJobs NextIssueNumber Projects States Trash Users whole",
+	"store/SQLiteStore.UpdateIssueRecord": {"Documents ImportJobs MigrationJobs NextIssueNumber Projects States Users whole",
 		"Bounded issue writer: its callback inputs are installed from the logical source (loadIssueWorkflowStates, loadIssueHotInputs, " +
 			"loadIssueProjectInputs; issueMoveAudience from SQL), and an update outside those shapes refuses with ErrBoundedMetadataCoverage."},
 	"store/SQLiteStore.boundedOAuthMetadataTransaction": {"whole",
@@ -845,6 +845,7 @@ var residentImageReadersReviewed = map[string]struct{ fields, reason string }{
 		"RebuildTeamDirectory derives LabelIndex from Labels alongside the resident team directory the membership change reads; LabelIndex is unused."},
 	"store/SQLiteStore.installedOAuthApplications": {"whole",
 		"Bounded, the applications come from the legacy view (coldAccessorView); visit receives the image only for its workspace record (BackfillUploadOwners)."},
+	"store/SQLiteStore.loadMigrationWorkspaceImages":        {"Activities Comments ImportJobs Issues LabelIndex Labels MigrationJobs NotificationDeliveries Notifications Projects States Users whole", openStage},
 	"store/SQLiteStore.migrateDocumentAccessBatch":          {"Documents ImportJobs MigrationJobs Projects Trash Users whole", openStage},
 	"store/SQLiteStore.migrateDocumentEditMetadata":         {"Documents", openStage},
 	"store/SQLiteStore.migrateDocumentEditorBatch":          {"Documents ImportJobs MigrationJobs Projects Users whole", openStage},

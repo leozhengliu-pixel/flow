@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -9,41 +10,80 @@ import (
 )
 
 func TestDirectoryReadsRecoverSQLSnapshot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
+	fixtureCtx := WithColdWork(ctx, "directory fixture")
 	workspace, viewer, teamID := f.data.Workspace.URLKey, f.data.Viewer.ID, f.data.Teams[0].ID
 	prefix := idgen.New("directory-refresh-")
 	snapshotReadSeed(t, f, prefix, "Old body")
-	if err := f.MutateWorkspace(ctx, workspace, "directory.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(fixtureCtx, workspace, "directory.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.States = append(data.States, domain.WorkflowState{ID: prefix + "state", TeamID: teamID, Name: "Old state", Type: "started"})
 		data.Labels = append(data.Labels, domain.IssueLabel{ID: prefix + "label", Scope: "workspace", Name: "Old label"})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if report, err := f.PrepareBoundedMetadata(ctx); err != nil || !report.Ready {
-		t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
-	}
 	view := coldIncrementalReloadedView(t, f, workspace)
 	before, epoch, err := view.accessStampAndEpoch(ctx, workspace)
 	if err != nil || view.metadataResidency.logical[workspace].Stamp() != before {
 		t.Fatal("fixture did not pin the installed revision", err)
 	}
-	if err := f.MutateWorkspace(ctx, workspace, "directory.presentation", "", nil, func(data *domain.Bootstrap) error {
-		data.Teams[0].Name = "Current team"
-		data.States[len(data.States)-1].Name = "Current state"
-		data.Labels[len(data.Labels)-1].Name = "Current label"
-		data.Projects[0].Name, data.Projects[0].Description = "Current project", "Current body"
-		data.Projects[0].Milestones[0].Name = "Current milestone"
-		data.Initiatives[0].Name = "Current initiative"
-		data.Documents[0].Title, data.Documents[0].Content = "Current document", "Current body"
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	// Change the selected rows without round-tripping unrelated policy fields
+	// through a COLD callback.
+	type rowEdit struct {
+		field, id string
+		values    map[string]string
 	}
+	editRows := func(t *testing.T, edits ...rowEdit) {
+		t.Helper()
+		tx, err := f.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		for _, edit := range edits {
+			var raw []byte
+			if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, edit.field, edit.id).Scan(&raw); err != nil {
+				t.Fatal(edit.field, err)
+			}
+			var row map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &row); err != nil {
+				t.Fatal(err)
+			}
+			for field, value := range edit.values {
+				row[field] = json.RawMessage(value)
+			}
+			if edit.field == "projects" {
+				var milestones []map[string]json.RawMessage
+				if err := json.Unmarshal(row["milestones"], &milestones); err != nil || len(milestones) != 1 {
+					t.Fatal("missing project milestone", err)
+				}
+				milestones[0]["name"] = []byte(`"Current milestone"`)
+				row["milestones"], err = json.Marshal(milestones)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			raw, err = json.Marshal(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field=? AND record_key=?`, raw, workspace, edit.field, edit.id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	editRows(t,
+		rowEdit{"teams", teamID, map[string]string{"name": `"Current team"`}},
+		rowEdit{"states", prefix + "state", map[string]string{"name": `"Current state"`}},
+		rowEdit{"labels", prefix + "label", map[string]string{"name": `"Current label"`}},
+		rowEdit{"projects", prefix + "project", map[string]string{"name": `"Current project"`, "description": `"Current body"`}},
+		rowEdit{"initiatives", prefix + "initiative", map[string]string{"name": `"Current initiative"`}},
+		rowEdit{"documents", prefix + "document", map[string]string{"title": `"Current document"`, "content": `"Current body"`}},
+	)
 	after, currentEpoch, err := view.accessStampAndEpoch(ctx, workspace)
 	if err != nil || before == after || epoch == "" || epoch != currentEpoch {
 		t.Fatalf("expected only the metadata revision to advance: %+v / %+v, %q / %q, %v", before, after, epoch, currentEpoch, err)
@@ -166,12 +206,7 @@ func TestDirectoryReadsRecoverSQLSnapshot(t *testing.T) {
 		if item.Document.Content != "Current body" {
 			t.Fatal("document directory did not load the current body")
 		}
-		if err := f.MutateWorkspace(ctx, workspace, "directory.later", "", nil, func(data *domain.Bootstrap) error {
-			data.Documents[0].Content = "Later body"
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+		editRows(t, rowEdit{"documents", prefix + "document", map[string]string{"content": `"Later body"`}})
 		if err := read.Validate(ctx); err != nil {
 			t.Fatal("a later content write invalidated a coherent directory", err)
 		}

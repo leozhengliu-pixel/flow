@@ -22,9 +22,6 @@ import (
 )
 
 func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	config := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)
 	legacy, err := store.OpenDatabase(config)
@@ -52,7 +49,7 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 	project := "seed-project-0"
 	const writers, saves, documents = 3, 8, 3000
 	ids := make([]string, writers)
-	if err := legacy.MutateWorkspace(t.Context(), key, "document.test.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := legacy.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "document.test.seed", "", nil, func(data *domain.Bootstrap) error {
 		for i := range documents {
 			id := fmt.Sprintf("seed-doc-%d", i)
 			if i >= documents-writers {
@@ -69,7 +66,6 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	repo, err := store.OpenDatabase(config)
 	if err != nil {
 		t.Fatal(err)

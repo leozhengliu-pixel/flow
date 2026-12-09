@@ -30,7 +30,7 @@ func scaleIssueAuthorizationSeed(t *testing.T) scaleIssueAuthorizationFixture {
 	prefix := idgen.New("issue-auth-")
 	f.public, f.private, f.child, f.sibling, f.comment = prefix+"public", prefix+"private", prefix+"child", prefix+"sibling", prefix+"comment"
 	at := time.Date(2026, 11, 14, 1, 2, 3, 400, time.UTC)
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.issue_authorization_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.issue_authorization_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams,
 			domain.Team{ID: f.public, Key: "AUTH", Name: strings.Repeat("ignored team body ", 1000)},
 			domain.Team{ID: f.private, Key: "SECRET", Private: true},
@@ -210,14 +210,15 @@ func scaleIssueAuthorizationPolicy(data domain.Bootstrap, key *domain.APIKey, de
 	return result
 }
 
-// This follows the literal child-write alias using full legacy storage reads.
+// This follows the child-write alias using the COLD workspace projection.
 func scaleIssueAuthorizationLegacy(t *testing.T, f scaleFixture, userID string, request IssueWriteAuthorizationRequest) (domain.Bootstrap, error) {
 	t.Helper()
+	ctx := WithColdWork(t.Context(), "issue authorization oracle")
 	query := request.Query
 	var data domain.Bootstrap
 	if userID == "" {
 		var found bool
-		data, found = f.WorkspaceMetadata(query.Workspace)
+		data, found = f.WorkspaceMetadataForRead(ctx, query.Workspace)
 		if !found {
 			return data, ErrAuthForbidden
 		}
@@ -228,7 +229,7 @@ func scaleIssueAuthorizationLegacy(t *testing.T, f scaleFixture, userID string, 
 		}
 	} else {
 		var err error
-		data, err = f.PagedWorkspaceMetadata(t.Context(), query.Workspace, userID)
+		data, err = f.PagedWorkspaceMetadata(ctx, query.Workspace, userID)
 		if err != nil {
 			return data, err
 		}
@@ -296,8 +297,6 @@ func scaleIssueAuthorizationView(t *testing.T, f scaleFixture, reload bool) *SQL
 }
 
 func TestScaleIssueAuthorizationLegacyHeaders(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	workspace := f.data.Workspace.URLKey
 	_, access, err := f.IssueQueryAccess(t.Context(), workspace, f.data.Viewer.ID)
@@ -377,8 +376,6 @@ func TestScaleIssueAuthorizationLegacyHeaders(t *testing.T) {
 }
 
 func TestScaleIssueAuthorizationLargeIgnoredAndCodec(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)
 	request := IssueWriteAuthorizationRequest{Query: IssueRecordQuery{Workspace: f.data.Workspace.URLKey}, IDs: []string{f.child}, CommentIssueID: f.child, CommentID: f.comment}
@@ -428,8 +425,6 @@ func TestScaleIssueAuthorizationLargeIgnoredAndCodec(t *testing.T) {
 }
 
 func TestScaleIssueAuthorizationDecodedPaging(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	var issues []domain.Issue
 	var ids []string
@@ -470,12 +465,18 @@ func TestScaleIssueAuthorizationDecodedPaging(t *testing.T) {
 }
 
 func TestScaleIssueAuthorizationOwnershipAndFailures(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	request := IssueWriteAuthorizationRequest{Query: IssueRecordQuery{Workspace: f.data.Workspace.URLKey}, IDs: []string{f.child}, CommentIssueID: f.child, CommentID: f.comment}
-	if read, err := f.BeginIssueWriteAuthorizationRead(t.Context(), f.data.Viewer.ID, nil, request); read != nil || !errors.Is(err, ErrBoundedMetadataCoverage) {
-		t.Fatal("literal constructor did not refuse bounded ownership", read, err)
+	read, err := f.BeginIssueWriteAuthorizationRead(t.Context(), f.data.Viewer.ID, nil, request)
+	if err != nil || read == nil {
+		t.Fatal("serving store did not open an authorization read", err)
+	}
+	if read.owner == nil || !read.owner.SourceRetainedForTesting() {
+		t.Error("serving store did not retain an authorization source")
+	}
+	read.Close()
+	if f.MetadataWorkUsedForTesting() != 0 {
+		t.Fatal("serving authorization read leaked work")
 	}
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)
 	first, err := view.BeginIssueWriteAuthorizationRead(t.Context(), f.data.Viewer.ID, nil, request)
@@ -547,8 +548,6 @@ func TestScaleIssueAuthorizationOwnershipAndFailures(t *testing.T) {
 }
 
 func TestScaleIssueAuthorizationTransferLifetime(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)
 	request := IssueWriteAuthorizationRequest{Query: IssueRecordQuery{Workspace: f.data.Workspace.URLKey}, IDs: []string{f.child}}

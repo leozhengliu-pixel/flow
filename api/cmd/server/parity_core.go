@@ -99,7 +99,7 @@ func (s *server) createProjectRelation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var created domain.ProjectRelation
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "relation", input.ProjectID, input, &created, &input), workspaceKey(r), "project.relation_created", input.ProjectID, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "relation", input.ProjectID, input), workspaceKey(r), "project.relation_created", input.ProjectID, input, func(data *domain.Bootstrap) error {
 		if _, err := fullProjectByID(data, input.ProjectID); err != nil {
 			return err
 		}
@@ -134,7 +134,7 @@ func (s *server) updateProjectRelation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.ProjectRelation
-	err := s.store.MutateWorkspaceScoped(projectRecordScope(r.Context(), "project", "relation", r.PathValue("id"), input, &updated), workspaceKey(r), "project.relation_updated", r.PathValue("relationId"), input, store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "projectRelations", ID: r.PathValue("relationId")}}}, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspaceScoped(projectRecordScope(r.Context(), "project", "relation", r.PathValue("id"), input), workspaceKey(r), "project.relation_updated", r.PathValue("relationId"), input, store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "projectRelations", ID: r.PathValue("relationId")}}}, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.ProjectRelations, func(item domain.ProjectRelation) bool {
 			return item.ID == r.PathValue("relationId") && item.ProjectID == r.PathValue("id")
 		})
@@ -260,7 +260,7 @@ func (s *server) createInitiativeRelation(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var created domain.InitiativeRelation
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "relation", input.InitiativeID, input, &created, &input), workspaceKey(r), "initiative.relation_created", input.InitiativeID, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "relation", input.InitiativeID, input), workspaceKey(r), "initiative.relation_created", input.InitiativeID, input, func(data *domain.Bootstrap) error {
 		if _, err := initiativeByID(data, input.InitiativeID); err != nil {
 			return err
 		}
@@ -297,7 +297,7 @@ func (s *server) updateInitiativeRelation(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var updated domain.InitiativeRelation
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "relation", r.PathValue("id"), input, &updated), workspaceKey(r), "initiative.relation_updated", r.PathValue("relationId"), input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "relation", r.PathValue("id"), input), workspaceKey(r), "initiative.relation_updated", r.PathValue("relationId"), input, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.InitiativeRelations, func(item domain.InitiativeRelation) bool {
 			return item.ID == r.PathValue("relationId") && item.InitiativeID == r.PathValue("id")
 		})
@@ -629,7 +629,11 @@ func (s *server) documentContentHistory(w http.ResponseWriter, r *http.Request) 
 		bodyErr = s.store.LoadDocumentRevisionBodies(r.Context(), data.Workspace.URLKey, page)
 	}
 	if bodyErr != nil {
-		writeDocumentHistoryFailure(w, r, "history_page", bodyErr)
+		if errors.Is(bodyErr, store.ErrAuthForbidden) {
+			writeSyncError(w, bodyErr)
+		} else {
+			writeDocumentHistoryFailure(w, r, "history_page", bodyErr)
+		}
 		return
 	}
 	var accessErr error

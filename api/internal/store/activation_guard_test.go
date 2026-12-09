@@ -1,7 +1,6 @@
 package store
 
 import (
-	"errors"
 	"testing"
 )
 
@@ -15,15 +14,9 @@ func TestScaleActivationGuardAcceptsColdConsumers(t *testing.T) {
 	if len(metadataFullWorkspaceConsumers()) == 0 {
 		t.Log("no COLD consumers left either")
 	}
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "")
-	if err := validateBoundedMetadataCoverage("sqlite"); err != nil {
+	if err := validateBoundedMetadataCoverage(); err != nil {
 		t.Fatalf("activation refused: %v", err)
-	}
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	if err := validateBoundedMetadataCoverage("sqlite"); !errors.Is(err, ErrBoundedMetadataCoverage) {
-		t.Fatalf("journal off accepted: %v", err)
 	}
 }
 

@@ -13,10 +13,12 @@ import (
 func TestScaleOwnedChildReadGeneration(t *testing.T) {
 	f, warm, _ := warmLogicalFixture(t)
 	workspace := warm.Workspace.URLKey
-	view, err := f.BoundedMetadataViewForTesting(t.Context())
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(view.releaseMetadataLogicalSources)
+	scaleInstallNativeSource(t, view, workspace, warm)
 	parent, found, err := view.BeginInstalledMetadataRead(t.Context(), workspace)
 	if err != nil || !found {
 		t.Fatal(found, err)
@@ -26,7 +28,7 @@ func TestScaleOwnedChildReadGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "settings"), workspace, "scale_p21.child_source", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "settings"), workspace, "scale_p21.child_source", "", nil, func(data *domain.Bootstrap) error {
 		data.Settings["sw27Typed"] = "new installed generation"
 		return nil
 	}); err != nil {

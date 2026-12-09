@@ -10,7 +10,7 @@ import (
 // fallback authorization covers every bounded fallback decision class of the first closure:
 // membership, non-guest roots, project/initiative points and relation IDs,
 // team rows/content and embedded review favorites.
-func TestFallbackAuthorizationDifferential(t *testing.T) {
+func TestFallbackAuthorizationOutcomes(t *testing.T) {
 	fx := harnessSetup(t, nil)
 	workspace, prefix, ids, foreign := fx.workspace, fx.prefix, fx.ids, fx.foreign
 	privateTeam, childTeam, publicKey := fx.privateTeam, fx.childTeam, fx.publicKey

@@ -14,9 +14,10 @@ import (
 
 	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 
 	"github.com/alicebob/miniredis/v2"
+
+	"flow/api/internal/store"
 )
 
 func TestScaleActivateB1MixedBinaryRollback(t *testing.T) {
@@ -33,15 +34,11 @@ func scaleActivateB1MixedBinaryRollback(t *testing.T, consumers bool) {
 	if binary == "" {
 		t.Skip("set SCALE_ACTIVATE_B1_OLD_API to the saved starting-main test binary")
 	}
-	for _, flag := range []string{"FLOW_RECORD_JOURNAL", "FLOW_RECORD_PEER_SYNC"} {
-		mode := "off"
-		if flag == "FLOW_RECORD_JOURNAL" || consumers {
-			mode = "on"
-		}
-		t.Setenv(flag, mode)
+	peerMode := "off"
+	if consumers {
+		peerMode = "on"
 	}
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	t.Setenv("FLOW_RECORD_PEER_SYNC", peerMode)
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	if config.Driver != "sqlite" {
 		t.Skip("local mixed-binary fixture shares its owned SQLite file")
@@ -137,11 +134,9 @@ func scaleActivateB1MixedBinaryRollback(t *testing.T, consumers bool) {
 			}
 		}
 	}
-	for _, flag := range []string{"FLOW_RECORD_JOURNAL", "FLOW_RECORD_PEER_SYNC"} {
-		t.Setenv(flag, "off")
-	}
-	if _, ready := service.syncV2Journal(); service.recordPeerSyncMode() != "off" || ready {
-		t.Fatal("explicit rollback did not restore legacy coordination")
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	if _, ready := service.syncV2Journal(); service.recordPeerSyncMode() != "off" || !ready {
+		t.Fatal("classic peer coordination did not retain the ready journal")
 	}
 	rolledBack := authRequest[domain.Document](t, f.admin, http.MethodGet, host.URL+"/api/documents/"+document.ID, nil, workspace, http.StatusOK)
 	if rolledBack.Title != current.Title || rolledBack.Content != current.Content {

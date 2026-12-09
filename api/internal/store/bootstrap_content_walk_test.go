@@ -24,8 +24,6 @@ type bootstrapContentWalkRow struct {
 
 func bootstrapContentWalkFixture(t *testing.T) (scaleFixture, *SQLiteStore, string) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	fixture := journalScaleDatabase(t)
 	workspace := idgen.New("sw163-")
 	t.Cleanup(func() {
@@ -68,7 +66,6 @@ func bootstrapContentWalkCollect(t *testing.T, repo *SQLiteStore, ctx context.Co
 }
 
 func TestBootstrapContentSQLOrder(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	fixture, view, workspace := bootstrapContentWalkFixture(t)
 	for index := range 181 {
 		resource := fmt.Sprintf("resource-%02d-%s", index%7, []string{"A", "a", "共享"}[index%3])

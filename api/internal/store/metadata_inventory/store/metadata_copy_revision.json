@@ -10,13 +10,6 @@
         "resident-state"
       ]
     },
-    "installReloadedWorkspace": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "Installs a legacy copy only after checking its stamp under the write lock and committing any progress-history repair. The bounded reload path installs its own resident image.",
-      "accessors": ["resident-state", "persistWorkspace"],
-      "callers": ["store/SQLiteStore.reloadWorkspaceCopyUnshared"]
-    },
     "installWrittenWorkspaceLocked": {
       "owner": "P21",
       "status": "reviewed",
@@ -47,7 +40,7 @@
         "store/SQLiteStore.mutateScoped",
         "store/SQLiteStore.mutateFull"
       ],
-      "reason": "No HOT route or ticker reaches this literal pre-write refresh with FLOW_BOUNDED_METADATA on: TestWriteChainHotBoundaries (cmd/server) walks every flag-on reference of cmd/server and internal/store back from the five legacy write/install/refresh targets with first-return dominance (TestGuardDetectsFlagOnReach probes it). mutateFull refreshes only without residency (pinned dispatch; a cold facade has no residency), and mutateScoped's callers are flag-off or COLD. Its allow-list is empty. Flag-off revision checks, decode-on-change and stamp installation are unchanged."
+      "reason": "The full and scoped callbacks refresh the decoded copy only on a coordinated COLD write facade. TestWriteChainHotBoundaries guards HOT routes and tickers."
     },
     "refreshWorkspaceCopyLocked": {
       "owner": "P21",
@@ -61,14 +54,7 @@
         "store/SQLiteStore.mutateProjectRecordSelection",
         "store/SQLiteStore.mutateTeamMetadata"
       ],
-      "reason": "No HOT route or ticker reaches this literal locked refresh with FLOW_BOUNDED_METADATA on: TestWriteChainHotBoundaries (cmd/server) walks every flag-on reference of cmd/server and internal/store back from the five legacy write/install/refresh targets with first-return dominance (TestGuardDetectsFlagOnReach probes it). Its HOT inventory caller mutateTeamMetadata is closed (no flag-on reference; dispatchMutation's always-returning bounded block is pinned, TestScaleTeamMetadataCallset) and mutateProjectRecordSelection's callers are flag-off or COLD. Its allow-list is empty; flag-off behaviour is unchanged."
-    },
-    "reloadWorkspaceCopyUnshared": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "Legacy reload and stale-write retry decode the workspace and read its stamp in one snapshot outside the write lock. Bounded callers reload the resident image or refresh the installed logical generation.",
-      "accessors": ["loadWorkspaceStamped"],
-      "callers": ["store/SQLiteStore.reloadWorkspaceCopy"]
+      "reason": "TestWriteChainHotBoundaries checks that no HOT route or ticker reaches the decoded copy refresh. TestScaleTeamMetadataCallset pins dispatch through the serving team writer. Decoded COLD facades still use locked refreshes where they own a callback copy."
     },
     "setWorkspaceLocked": {
       "owner": "P21",
@@ -88,15 +74,13 @@
         "store/SQLiteStore.backfillWorkspaceProjectProgress",
         "store/SQLiteStore.mutateProjectRecordSelection",
         "store/SQLiteStore.installWorkspace",
-        "store/SQLiteStore.installReloadedWorkspace",
-        "store/SQLiteStore.loadOrSeed",
-        "store/SQLiteStore.createWorkspaceLocked",
+        "store/SQLiteStore.loadMigrationWorkspaceImages",
         "store/SQLiteStore.updateWorkspace",
         "store/SQLiteStore.mutateTeamMetadata",
         "store/SQLiteStore.DeleteWorkflowStateRecords",
         "store/SQLiteStore.migrateWorkspaceMetadataRecords"
       ],
-      "reason": "TestWriteChainHotBoundaries (cmd/server) walks every flag-on reference of cmd/server and internal/store back from the legacy write/install/refresh targets with first-return dominance (TestGuardDetectsFlagOnReach probes it) and finds no HOT reacher of setWorkspaceLocked with the flag on: bounded team creation's ensureBuiltinApplication now writes through boundedOAuthMetadataTransaction (TestOAuthMetadataDifferential, TestScaleTeamCreateDifferential), writeAPIKeyUse installs into the logical generation first (publishBoundedAPIKeyUse, TestAPIKeyUseDifferential), and the loop run start's AI work is an async COLD boundary. The literal off-mode installs are unchanged."
+      "reason": "TestWriteChainHotBoundaries guards decoded image installations from HOT routes and tickers. The decoded setter serves COLD facades and historical migrations. Serving workspace creation installs the policy and logical source from SQL."
     }
   }
 }

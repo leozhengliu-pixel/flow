@@ -12,9 +12,6 @@ import (
 )
 
 func TestTriageRefreshIdentityDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		services := []*server{{store: repo}, {store: f.probe}}
@@ -68,9 +65,6 @@ func TestTriageRefreshIdentityDifferential(t *testing.T) {
 }
 
 func TestTriageInstalledViewerFullWrite(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -78,7 +72,7 @@ func TestTriageInstalledViewerFullWrite(t *testing.T) {
 		expected.ID += "\x00"
 		expected.Name, expected.DisplayName = "warm\x00name", "warm\x00display"
 		expected.AppScopes, expected.AppTeamIDs = []string{"read\x00"}, []string{"team\x00"}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "viewer"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "viewer"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 			data.Viewer = expected
 			return nil
 		}); err != nil {

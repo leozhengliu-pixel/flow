@@ -16,9 +16,6 @@ import (
 )
 
 func TestTeamLabelAggregateClosure(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -82,7 +79,7 @@ func TestTeamLabelAggregateClosure(t *testing.T) {
 					if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 						t.Fatal(err)
 					}
-					if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), seedFields...), workspace, "issue_label.updated", "", nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), seedFields...), workspace, "issue_label.updated", "", nil, func(data *domain.Bootstrap) error {
 						data.ProviderJobs = slices.Clone(baseline.ProviderJobs)
 						data.Users, data.Teams = slices.Clone(baseline.Users), slices.Clone(baseline.Teams)
 						data.Customers, data.States = slices.Clone(baseline.Customers), slices.Clone(baseline.States)
@@ -181,9 +178,6 @@ func TestTeamLabelAggregateClosure(t *testing.T) {
 }
 
 func TestTeamLabelProjectReferences(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -222,7 +216,7 @@ func TestTeamLabelProjectReferences(t *testing.T) {
 						if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 							t.Fatal(err)
 						}
-						if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "users", "labels", "projects"), workspace, "issue_label.updated", "", nil, func(data *domain.Bootstrap) error {
+						if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "users", "labels", "projects"), workspace, "issue_label.updated", "", nil, func(data *domain.Bootstrap) error {
 							data.Users = append(slices.Clone(baseline.Users), domain.User{ID: inactiveID, Name: "Current inactive", DisplayName: "Current inactive", Email: "inactive@example.test", Active: false})
 							data.Labels = append(slices.Clone(baseline.Labels), domain.IssueLabel{ID: id, Scope: f.public, Name: "Before", Color: "#112233", ResourceType: "issue", CreatedAt: stamp})
 							data.Projects = append(slices.Clone(baseline.Projects), domain.Project{ID: id, Name: "Selected project", Lead: &lead, Creator: &creator, TeamIDs: []string{"hidden-team"}, CreatedAt: stamp, UpdatedAt: stamp})

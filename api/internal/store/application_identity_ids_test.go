@@ -90,10 +90,9 @@ func TestApplicationIdentityIDsSource(t *testing.T) {
 			// The bounded lookup reads the application from canonical SQL,
 			// so the stub shares a database holding the nameless application
 			// under the installed workspace.
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey
-			if err := f.MutateWorkspace(ContextWithActor(t.Context(), f.data.Viewer), workspace, "scale_p21_sw24.nameless", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(ContextWithActor(WithColdWork(t.Context(), "workspace fixture"), f.data.Viewer), workspace, "scale_p21_sw24.nameless", "", nil, func(data *domain.Bootstrap) error {
 				data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{ID: "sw24-nameless", ClientID: "enumerated-after-cancel"})
 				return nil
 			}); err != nil {
@@ -211,12 +210,9 @@ func TestApplicationIdentityIDsAllocations(t *testing.T) {
 }
 
 func TestApplicationIdentityIDsProducer(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, client, appID := f.data.Workspace.URLKey, idgen.New("sw24-client-"), idgen.New("sw24-application-")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "oauthApplications"), workspace, "scale_p21_sw24.identity_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "oauthApplications"), workspace, "scale_p21_sw24.identity_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{
 			ID: appID, ClientID: client, Name: "Current identity", LogoURL: "https://example.test/current.png", Scopes: []string{"read"},
 		})

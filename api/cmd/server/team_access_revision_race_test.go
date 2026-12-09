@@ -26,7 +26,6 @@ import (
 // removed from the team, an admin demoted, a key revoked) is still refused.
 // On SQLite and on the database named by FLOW_TEST_DATABASE_DRIVER/URL.
 func TestTeamAccessSurvivesConcurrentRevisionChange(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
 	for name, repo := range favoriteTabTestStores(t) {
 		t.Run(name, func(t *testing.T) { testTeamAccessSurvivesConcurrentRevisionChange(t, repo) })

@@ -104,7 +104,6 @@ func scaleConfig(t *testing.T) DatabaseConfig {
 
 func scaleStoreAt(t *testing.T, config DatabaseConfig) (*SQLiteStore, *scaleSQL) {
 	t.Helper()
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	repo, err := OpenDatabase(config)
 	if err != nil {
 		t.Fatal(err)

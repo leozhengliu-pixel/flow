@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -16,20 +15,40 @@ import (
 	"flow/api/internal/idgen"
 )
 
-func TestScaleBoundedActivationFailsBeforeOpeningDatabase(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
-	for _, flag := range []string{"on", "true", "1"} {
-		t.Run(flag, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", flag)
-			path := filepath.Join(t.TempDir(), "must-not-create.db")
-			repo, err := OpenDatabase(DatabaseConfig{Driver: "sqlite", Path: path})
-			if repo != nil || !errors.Is(err, ErrBoundedMetadataCoverage) {
-				t.Fatalf("incomplete coverage enabled bounded residency: %v", err)
-			}
-			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("activation failure modified database: %v", err)
-			}
-		})
+func TestRequiredStartupRetriesAbortedJournalRepair(t *testing.T) {
+	config := DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "aborted-repair.db")}
+	f := openJournalScaleDatabase(t, config)
+	workspace, id := f.data.Workspace.URLKey, f.data.Workspace.ID
+	after := scaleHead(t, f)
+	if count, err := f.ScheduleRecordJournalResync(t.Context(), workspace); err != nil || count != 1 {
+		t.Fatalf("schedule repair: count=%d err=%v", count, err)
+	}
+	epoch, err := f.AuthzEpoch(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(t.Context(), `CREATE TRIGGER abort_startup_repair BEFORE INSERT ON record_journal BEGIN SELECT RAISE(ABORT,'repair interrupted'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if repo, err := OpenDatabaseContext(t.Context(), config); repo != nil || !errors.Is(err, ErrBoundedMetadataCoverage) {
+		if repo != nil {
+			_ = repo.Close()
+		}
+		t.Fatalf("startup with interrupted repair: %v", err)
+	}
+	if page, err := f.ReadCommittedChanges(t.Context(), id, after, 100, 4096); !errors.Is(err, ErrRecordJournalCoverage) || page.Head != after || page.AuthzEpoch != epoch {
+		t.Fatalf("aborted repair changed the journal head or epoch: %+v, %v", page, err)
+	}
+	if _, err := f.db.ExecContext(t.Context(), `DROP TRIGGER abort_startup_repair`); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	if page, err := repo.ReadCommittedChanges(t.Context(), id, after, 100, 4096); err != nil || len(page.Transactions) != 1 || page.ResyncRequired || page.Next == after || page.AuthzEpoch != epoch {
+		t.Fatalf("retry did not publish the workspace invalidation: %+v, %v", page, err)
 	}
 }
 
@@ -42,14 +61,15 @@ func scaleResidentProbe(repo *SQLiteStore) *SQLiteStore {
 }
 
 func TestScaleResidentRecoveryKeepsPolicyAndEvictsRecords(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
-		for i := 0; i < 300; i++ {
+	const seededTeams = 300
+	parent := f.data.Teams[0].ID
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+		for i := 0; i < seededTeams; i++ {
 			id := fmt.Sprintf("p21-policy-%04d", i)
 			data.Teams = append(data.Teams, domain.Team{ID: id, Key: id, Private: i%3 == 0})
-			data.TeamSettings[id] = domain.TeamSettings{TeamID: id, Access: "private", ParentTeamID: data.Teams[0].ID}
+			data.TeamSettings[id] = domain.TeamSettings{TeamID: id, Access: "private", ParentTeamID: parent}
 		}
 		data.Projects = append(data.Projects, domain.Project{ID: "p21-large-project", Description: strings.Repeat("body", 200000)})
 		data.Projects = append(data.Projects, domain.Project{ID: "p21-small-project", Description: "owned small detail"})
@@ -57,10 +77,6 @@ func TestScaleResidentRecoveryKeepsPolicyAndEvictsRecords(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
-	}
-	legacy, ok := f.WorkspaceMetadata(workspace)
-	if !ok {
-		t.Fatal("owned workspace missing")
 	}
 	probe := scaleResidentProbe(f.SQLiteStore)
 	probe.metadataResidency.cacheLimit = 2048
@@ -71,8 +87,16 @@ func TestScaleResidentRecoveryKeepsPolicyAndEvictsRecords(t *testing.T) {
 	if !ok {
 		t.Fatal("resident workspace missing")
 	}
-	if !reflect.DeepEqual(resourcePolicyMetadata(legacy), resourcePolicyMetadata(resident)) {
-		t.Fatal("resident policy changed private or inherited team semantics")
+	first := len(f.data.Teams)
+	if resident.Workspace.ID != f.data.Workspace.ID || resident.Workspace.URLKey != workspace || len(resident.Teams) != first+seededTeams {
+		t.Fatal("resident policy lost the workspace or its team directory")
+	}
+	for i, team := range resident.Teams[first:] {
+		id := fmt.Sprintf("p21-policy-%04d", i)
+		settings := resident.TeamSettings[id]
+		if team.ID != id || team.Private != (i%3 == 0) || settings.Access != "private" || settings.ParentTeamID != parent {
+			t.Fatalf("resident team %d lost its order or policy: %+v / %+v", i, team, settings)
+		}
 	}
 	if len(resident.Projects) != 0 || len(resident.Documents) != 0 || len(resident.Trash) != 0 || len(resident.Users) != 0 {
 		t.Fatal("recovery retained record collections")
@@ -83,8 +107,8 @@ func TestScaleResidentRecoveryKeepsPolicyAndEvictsRecords(t *testing.T) {
 	if probe.metadataResidency.cacheBytes > probe.metadataResidency.cacheLimit {
 		t.Fatal("record cache exceeded byte budget")
 	}
-	changedTeam := resident.Teams[1].ID
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "teamSettings"), workspace, "team.updated", changedTeam, map[string]string{"name": "P21 policy change"}, func(data *domain.Bootstrap) error {
+	changedTeam := resident.Teams[first].ID
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "teams", "teamSettings"), workspace, "team.updated", changedTeam, map[string]string{"name": "P21 policy change"}, func(data *domain.Bootstrap) error {
 		for i := range data.Teams {
 			if data.Teams[i].ID == changedTeam {
 				data.Teams[i].Private = !data.Teams[i].Private
@@ -98,7 +122,7 @@ func TestScaleResidentRecoveryKeepsPolicyAndEvictsRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	updated, _ := probe.storedWorkspace(workspace)
-	if updated.Teams[1].Private == resident.Teams[1].Private {
+	if len(updated.Teams) != len(resident.Teams) || updated.Teams[first].ID != changedTeam || updated.Teams[first].Private {
 		t.Fatal("record cache reused a stale policy revision or changed an earlier snapshot")
 	}
 	if err := probe.ReloadAllWorkspaces(t.Context()); err != nil {
@@ -108,7 +132,6 @@ func TestScaleResidentRecoveryKeepsPolicyAndEvictsRecords(t *testing.T) {
 		t.Fatal("reload decoded full workspace")
 	}
 	// Scoped snapshots cannot mistake the resident policy for a complete copy.
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	small, err := probe.HydrateWorkspaceMetadata(t.Context(), workspace, MetadataRecordScope{Read: []RecordKey{{"projects", "p21-small-project"}}})
 	if err != nil || len(small.Data.Projects) != 1 || small.Data.Projects[0].Description != "owned small detail" {
 		t.Fatalf("bounded detail did not read its canonical record: %v", err)
@@ -130,7 +153,6 @@ func TestScaleResidentRecoveryKeepsPolicyAndEvictsRecords(t *testing.T) {
 }
 
 func TestScaleResidentRecoveryRejectsUnknownFieldsAndPreservesInstalledCopy(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	probe := scaleResidentProbe(f.SQLiteStore)
 	workspace := f.data.Workspace.URLKey
@@ -161,7 +183,6 @@ func TestScaleResidentRecoveryRejectsUnknownFieldsAndPreservesInstalledCopy(t *t
 }
 
 func TestScalePolicyBudgetIsSharedAcrossWorkspaces(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	other, err := f.CreateWorkspace(ContextWithActor(t.Context(), f.data.Viewer), "P21 additional owned workspace", idgen.New("scale-p21-"), "us")
 	if err != nil {
@@ -193,8 +214,6 @@ func TestScalePolicyBudgetIsSharedAcrossWorkspaces(t *testing.T) {
 }
 
 func TestScaleRecoveryRejectsCanonicalFieldsOutsideManifest(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	probe := scaleResidentProbe(f.SQLiteStore)
@@ -220,8 +239,6 @@ func TestScaleRecoveryRejectsCanonicalFieldsOutsideManifest(t *testing.T) {
 }
 
 func TestScaleRecoveryRejectsUnknownPolicySetting(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	tx, err := f.db.BeginTx(t.Context(), nil)
@@ -239,10 +256,9 @@ func TestScaleRecoveryRejectsUnknownPolicySetting(t *testing.T) {
 }
 
 func TestScalePolicyCopiesDoNotReplaceCanonicalDetails(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "p21-canonical-detail", Name: "Canonical project", Description: "canonical body", TeamIDs: []string{data.Teams[0].ID}})
 		return nil
 	}); err != nil {
@@ -303,8 +319,6 @@ func TestScaleInternalWorkAdmissionCancelsAndDoesNotLeak(t *testing.T) {
 }
 
 func TestScaleResidentBackfillCoverageRejectsOldWriterGaps(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	// Limit this owned fixture to policy collections. Scalar catalog parsing
@@ -314,6 +328,10 @@ func TestScaleResidentBackfillCoverageRejectsOldWriterGaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := tx.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field NOT IN ('teams','teamSettings')`, workspace); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(t.Context(), `DELETE FROM metadata_catalog_collections WHERE workspace_key=? AND field='teams'`, workspace); err != nil {
 		tx.Rollback()
 		t.Fatal(err)
 	}
@@ -391,11 +409,14 @@ func TestScaleResidentBackfillCoverageRejectsOldWriterGaps(t *testing.T) {
 			t.Fatalf("pending journal repair was accepted: %v", err)
 		}
 	})
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET collection_order=collection_order+1 WHERE workspace_key=? AND field=?`, workspace, fields[0]); err != nil {
+	if _, err := f.db.DB.ExecContext(t.Context(), rewriteSQL(`UPDATE workspace_metadata_records SET collection_order=collection_order+1 WHERE workspace_key=? AND field=?`, f.dialect), workspace, fields[0]); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	if f.RecordJournalCapture() == RecordJournalCaptureApplication {
+		if _, err := f.ScheduleRecordJournalResync(t.Context(), workspace); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := check(); !errors.Is(err, ErrBoundedMetadataCoverage) {
 		t.Fatalf("old-writer gap was accepted: %v", err)
 	}

@@ -86,17 +86,20 @@ func renameFixture(t *testing.T) (*SQLiteStore, *memoryObjects, domain.AgentSess
 	return repo, objects, session, reply
 }
 
-// TestWorkspaceRenameMovesEveryKeyedRowAndObject renames a workspace that
-// has a row in every table keyed by the workspace URL key, an offloaded
-// body, a credential, a developer token and an OAuth grant, and checks that
-// all of it is found under the new key and nothing is left under the old.
-func TestWorkspaceRenameMovesEveryKeyedRowAndObject(t *testing.T) {
-	// The synthetic rows below bypass the writers and the record journal, so
-	// this test keeps the flags-off store it always ran with; renames with the
-	// journal on are covered by the journal rename tests.
-	for _, flag := range []string{"FLOW_BOUNDED_METADATA", "FLOW_RECORD_HYDRATION", "FLOW_RECORD_JOURNAL"} {
-		t.Setenv(flag, "off")
+// TestExternalDatabaseWorkspaceRenameJournal exercises these tables with real
+// pending work and catalog entries tied to canonical rows.
+func workspaceRenameReadinessTable(table string) bool {
+	switch table {
+	case "record_journal_coverage", "record_journal_dirty", "metadata_catalog", "metadata_catalog_collections":
+		return true
+	default:
+		return false
 	}
+}
+
+// TestWorkspaceRenameMovesEveryKeyedRowAndObject checks rows, an offloaded
+// body, a credential, a developer token and an OAuth grant at the new key.
+func TestWorkspaceRenameMovesEveryKeyedRowAndObject(t *testing.T) {
 	ctx := context.Background()
 	repo, objects, session, reply := renameFixture(t)
 	const oldKey, newKey, otherKey = "test-workspace", "renamed-workspace", "rename-other"
@@ -111,7 +114,14 @@ func TestWorkspaceRenameMovesEveryKeyedRowAndObject(t *testing.T) {
 			continue
 		}
 		keyed = append(keyed, table.table)
+		if workspaceRenameReadinessTable(table.table) {
+			continue
+		}
 		for ownerIndex, owner := range []string{oldKey, otherKey} {
+			if table.table == "workspace_metadata_records" && owner == oldKey {
+				// The fixture already has canonical rows in its collection manifest.
+				continue
+			}
 			insertSyntheticRow(t, repo, table.table, schema[table.table], "workspace_key", owner, userID, 7000+index*2+ownerIndex)
 		}
 	}
@@ -128,6 +138,9 @@ func TestWorkspaceRenameMovesEveryKeyedRowAndObject(t *testing.T) {
 	for _, table := range keyed {
 		if got := countWhere(t, repo, table, "workspace_key", oldKey); got != 0 {
 			t.Errorf("%s keeps %d rows under the old key", table, got)
+		}
+		if workspaceRenameReadinessTable(table) {
+			continue
 		}
 		if got := countWhere(t, repo, table, "workspace_key", newKey); got == 0 {
 			t.Errorf("%s has no row under the new key", table)

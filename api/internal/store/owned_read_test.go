@@ -18,6 +18,7 @@ func TestOwnedReadRetainsGenerationAndWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(view.releaseMetadataLogicalSources)
+	scaleInstallNativeSource(t, view, workspace, warm)
 	parent, releaseParent, err := view.admitMetadataWork(t.Context(), 2<<20)
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +39,8 @@ func TestOwnedReadRetainsGenerationAndWork(t *testing.T) {
 	if _, err := view.ResolveAccess(bound, workspace, f.data.Viewer.ID, nil); err != nil {
 		t.Fatal("small source-handle allowance blocked independently admitted live authority", err)
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "settings"), workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
+	write := WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "settings")
+	if err := f.MutateWorkspace(write, workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
 		data.Settings["sw27Typed"] = "newer"
 		return nil
 	}); err != nil {
@@ -154,6 +156,7 @@ func TestWritesAndRecoveryIgnoreReadPins(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(view.releaseMetadataLogicalSources)
+	scaleInstallNativeSource(t, view, workspace, warm)
 	read, found, err := view.BeginInstalledMetadataRead(t.Context(), workspace)
 	if err != nil || !found {
 		t.Fatal(found, err)
@@ -165,7 +168,8 @@ func TestWritesAndRecoveryIgnoreReadPins(t *testing.T) {
 	}
 	set := func(ctx context.Context, value string) {
 		t.Helper()
-		if err := f.MutateWorkspace(WithMetadataFields(ctx, "settings"), workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
+		write := WithMetadataFields(WithColdWork(ctx, "workspace fixture"), "settings")
+		if err := f.MutateWorkspace(write, workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
 			data.Settings["sw27Typed"] = value
 			return nil
 		}); err != nil {

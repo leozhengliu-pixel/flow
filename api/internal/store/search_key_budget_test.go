@@ -16,9 +16,6 @@ import (
 
 func searchBudgetFixture(t *testing.T) (scaleFixture, *SQLiteStore, *SQLiteStore) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.startupLock != nil {
 		backend, err := f.startupLock(t.Context())

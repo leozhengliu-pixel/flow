@@ -73,58 +73,45 @@ func TestInstalledViewerOwnershipAndAdmission(t *testing.T) {
 }
 
 func TestInstalledViewerSourceLifecycle(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	expected := f.data.Viewer
 	expected.ID += "\x00"
 	expected.Name, expected.DisplayName = "name\x00", "display\x00"
 	expected.AppScopes, expected.AppTeamIDs = []string{"read\x00"}, []string{"team\x00"}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "viewer"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	seed := WithColdWork(t.Context(), "native viewer fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(seed, "viewer"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.Viewer = expected
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	compare := func(phase string) {
+	canonical := f.data.Viewer
+	canonical.Name, canonical.DisplayName = "name", "display"
+	canonical.AppScopes, canonical.AppTeamIDs = []string{"read"}, []string{"team"}
+	check := func(phase string) {
 		t.Helper()
-		legacy, ok := f.WorkspaceMetadata(workspace)
 		read, found, err := f.BeginInstalledViewerRead(t.Context(), workspace)
-		if err != nil || !ok || !found || !reflect.DeepEqual(legacy.Viewer, read.Viewer()) {
-			t.Fatal(phase, "exact installed source differs", found, err)
+		if err != nil || !found {
+			t.Fatal(phase, "installed viewer unavailable", found, err)
 		}
 		defer read.Close()
-		// Exercise the same selector with a policy-only representation at
-		// this exact installed logical source, not a canonical reload.
-		bounded := &SQLiteStore{workspaces: map[string]domain.Bootstrap{workspace: {Viewer: legacy.Viewer}}, metadataResidency: newMetadataResidency()}
-		projected, found, err := bounded.BeginInstalledViewerRead(t.Context(), workspace)
-		if err != nil || !found || !reflect.DeepEqual(legacy.Viewer, projected.Viewer()) {
-			t.Fatal(phase, "resident source differs", found, err)
+		if !reflect.DeepEqual(canonical, read.Viewer()) {
+			t.Fatalf("%s: installed viewer differs: got %#v want %#v", phase, read.Viewer(), canonical)
 		}
-		projected.Close()
 	}
-	compare("ordinary-viewer-delta")
+	check("ordinary-viewer-delta")
 	input := f.data.Workspace
 	input.Name += " actual full write"
 	if _, err := f.UpdateWorkspace(t.Context(), workspace, input); err != nil {
 		t.Fatal(err)
 	}
-	compare("warm-after-full-write")
-	scoped, ok, err := f.WorkspaceMetadataScoped(t.Context(), workspace, MetadataRecordScope{})
-	if err != nil || !ok || !reflect.DeepEqual(scoped.Viewer, expected) {
-		t.Fatal("off-mode oracle changed", err)
+	check("warm-after-workspace-update")
+	reloadFromRows(t, f.SQLiteStore, workspace)
+	check("reloaded-from-sql")
+	if f.MetadataWorkUsedForTesting() != 0 {
+		t.Fatal("viewer lifecycle leaked work")
 	}
-	// A true cold load is separately compared against its own installed
-	// source. It must not be used to normalize away the warm comparison.
-	cold, _, err := f.loadWorkspaceStamped(t.Context(), workspace)
-	if err != nil || reflect.DeepEqual(cold.Viewer, expected) {
-		t.Fatal("full-write warm/cold fixture lost its difference", err)
-	}
-	f.mu.Lock()
-	f.workspaces[workspace] = cold
-	f.mu.Unlock()
-	compare("actual-cold-loaded-source")
 }
 
 func TestInstalledViewerLargeAndBudget(t *testing.T) {

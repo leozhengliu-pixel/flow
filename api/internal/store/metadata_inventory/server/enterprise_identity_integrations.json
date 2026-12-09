@@ -45,7 +45,7 @@
     "deleteIdentityProvider": {
       "owner": "P21",
       "status": "unmigrated",
-      "reason": "Pending legacy aggregate-reference closure: the scoped image omits legal earlier aggregate matches, changing realtime entity, webhook Snapshot or PreviousValues despite canonical mutation parity. The existing target ID can match an unrelated Document.ContentData object earlier in Bootstrap traversal. Previous review: Deletes only identityProviders/id, retaining the original missing-ID check and route authorization. TestScaleIdentityProviderDifferential compares responses, canonical state and event/audit effects across principal/credential classes; an oversized unrelated identity-provider record remains outside the callback. Discovery, creation and generic projected reads remain separate blockers.",
+      "reason": "Pending legacy aggregate-reference closure: the scoped image omits legal earlier aggregate matches, changing realtime entity, webhook Snapshot or PreviousValues despite canonical mutation parity. The existing target ID can match an unrelated Document.ContentData object earlier in Bootstrap traversal. Previous review: Deletes only identityProviders/id, retaining the original missing-ID check and route authorization. TestScaleIdentityProviderSurvivesReload compares responses, canonical state and event/audit effects across principal/credential classes; an oversized unrelated identity-provider record remains outside the callback. Discovery, creation and generic projected reads remain separate blockers.",
       "accessors": [
         "Bootstrap",
         "MutateWorkspace"
@@ -113,25 +113,10 @@
         "GET /api/identity-providers (api/cmd/server/main.go:667)"
       ]
     },
-    "processIntegrationDelivery": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "Bounded mode dispatches to processBoundedIntegrationDelivery. Off mode uses BeginIntegrationDeliveryRead for the same delivery and connection inputs and keeps the legacy claim and result writes. TestDeliveryOutcomesDifferential and TestConcurrentWorkers compare refusal order, outbound requests, retries and concurrent claims across modes.",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace",
-        "BeginIntegrationDeliveryRead"
-      ],
-      "temperature": "hot",
-      "temperatureReason": "Actual delivery work dispatched by the every-tick integration-delivery scheduler; integration setup remains cold.",
-      "callers": [
-        "processDueDeliveries -> processIntegrationDelivery"
-      ]
-    },
     "updateIdentityProvider": {
       "owner": "P21",
       "status": "unmigrated",
-      "reason": "Pending legacy aggregate-reference closure: the scoped image omits legal earlier aggregate matches, changing realtime entity, webhook Snapshot or PreviousValues despite canonical mutation parity. The existing target ID can match an unrelated Document.ContentData object earlier in Bootstrap traversal. Previous review: Loads and writes identityProviders/id only. Provider URL/type/client/domain/role-mapping validation, defaults, no-op comparison and timestamp remain unchanged; all metadata inputs used by this callback are in the target record. TestScaleIdentityProviderDifferential compares responses, canonical state and event/audit effects across principal/credential classes with oversized unrelated provider and project bodies. HTTP authorization remains independently registered.",
+      "reason": "Pending legacy aggregate-reference closure: the scoped image omits legal earlier aggregate matches, changing realtime entity, webhook Snapshot or PreviousValues despite canonical mutation parity. The existing target ID can match an unrelated Document.ContentData object earlier in Bootstrap traversal. Previous review: Loads and writes identityProviders/id only. Provider URL/type/client/domain/role-mapping validation, defaults, no-op comparison and timestamp remain unchanged; all metadata inputs used by this callback are in the target record. TestScaleIdentityProviderSurvivesReload compares responses, canonical state and event/audit effects across principal/credential classes with oversized unrelated provider and project bodies. HTTP authorization remains independently registered.",
       "accessors": [
         "Bootstrap",
         "MutateWorkspace"

@@ -21,7 +21,6 @@ import (
 )
 
 func TestScaleJSONByteDifferential(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	values := []any{streamTestBootstrap(), domain.Bootstrap{}, struct {
 		Strings []string                   `json:"strings"`
 		Raw     json.RawMessage            `json:"raw"`
@@ -56,17 +55,30 @@ func TestScaleJSONByteDifferential(t *testing.T) {
 	}
 	for _, data := range []domain.Bootstrap{streamTestBootstrap(), {}, {Issues: []domain.Issue{}, Comments: map[string][]domain.Comment{"one": nil}, Activities: map[string][]domain.ActivityEvent{}, UserSettings: map[string]domain.UserSettings{}, NotificationPreferences: map[string]domain.NotificationPreferences{}, APIKeys: []domain.APIKey{}}} {
 		for _, override := range []map[string]json.RawMessage{nil, {"workspace": json.RawMessage(`{"id":"override"}`), "issues": json.RawMessage(`[]`), "extra": json.RawMessage(`true`)}} {
-			old, got := httptest.NewRecorder(), httptest.NewRecorder()
+			got := httptest.NewRecorder()
 			var overrides []map[string]json.RawMessage
+			want, err := json.Marshal(data)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if override != nil {
 				overrides = append(overrides, override)
+				want = []byte(`{"extra":true,"issues":[],"workspace":{"id":"override"}}`)
 			}
-			t.Setenv("FLOW_RECORD_HYDRATION", "off")
-			writeBootstrapWithFields(t.Context(), old, data, nil, overrides...)
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			writeBootstrapWithFields(t.Context(), got, data, nil, overrides...)
-			if !bytes.Equal(old.Body.Bytes(), got.Body.Bytes()) {
-				t.Fatalf("legacy field bytes differ\n got %.800s\nwant %.800s", got.Body.Bytes(), old.Body.Bytes())
+			var expected, actual map[string]json.RawMessage
+			if err := json.Unmarshal(want, &expected); err != nil {
+				t.Fatal(err)
+			}
+			if override != nil {
+				expected["issues"], _ = json.Marshal(data.Issues)
+			}
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, got.Body.Bytes()); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(compact.Bytes(), &actual); err != nil || !reflect.DeepEqual(actual, expected) {
+				t.Fatalf("bootstrap fields differ: got %.800s want %.800s (%v)", got.Body.Bytes(), want, err)
 			}
 		}
 	}
@@ -93,7 +105,6 @@ func (w *scaleCountingWriter) Write(p []byte) (int, error) {
 }
 
 func TestScaleHugeHistoryEncodingIsBounded(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	value := struct {
 		History map[string][]string `json:"history"`
 		Payload json.RawMessage     `json:"payload"`
@@ -155,7 +166,6 @@ func scaleExpectAbort(t *testing.T, run func()) {
 }
 
 func TestScaleDetachedDownloadReleasesProducer(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
 	budget := &realtimeBudget{limit: 2 << 20}
@@ -185,7 +195,6 @@ func TestScaleDetachedDownloadReleasesProducer(t *testing.T) {
 }
 
 func TestScaleDetachedPagedBootstrapReleasesProducer(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("TMPDIR", t.TempDir())
 	done := false
 	s := &server{fileSigningAllowAll: true, realtime: &realtimeHub{budget: &realtimeBudget{limit: 2 << 20}}}
@@ -205,7 +214,6 @@ func TestScaleDetachedPagedBootstrapReleasesProducer(t *testing.T) {
 }
 
 func TestScaleIssueBootstrapFirstPageDetachesRemainder(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "bootstrap-first-page-test")
 	t.Setenv("TMPDIR", t.TempDir())
 	for _, mode := range []string{"unsigned", "signed"} {
@@ -264,7 +272,6 @@ func readBootstrapTestGzip(data []byte) ([]byte, error) {
 }
 
 func TestScaleDownloadCancellationAndPanicRelease(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
 	for _, mode := range []string{"producer-panic", "cancelled-client", "failed-client"} {
@@ -295,7 +302,6 @@ func TestScaleDownloadCancellationAndPanicRelease(t *testing.T) {
 }
 
 func TestScaleSigningKeepsNonJSONStreaming(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("TMPDIR", t.TempDir()+"/does-not-exist")
 	s := &server{fileSigningAllowAll: true}
 	for _, status := range []int{http.StatusOK, http.StatusBadRequest, http.StatusNoContent} {
@@ -321,7 +327,6 @@ func TestScaleSigningKeepsNonJSONStreaming(t *testing.T) {
 }
 
 func TestScaleSigningBeyondLegacyBufferLimit(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "p15-fixture-signing-key")
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
@@ -364,7 +369,6 @@ func (w *scalePrefixWriter) Write(p []byte) (int, error) {
 }
 
 func TestScaleCancelledJSONStopsWithinChunk(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	ctx, cancel := context.WithCancel(t.Context())
 	w := &scaleCountingWriter{header: make(http.Header), onWrite: func() error { cancel(); return nil }}
 	scaleExpectAbort(t, func() {

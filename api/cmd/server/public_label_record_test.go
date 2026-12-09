@@ -14,15 +14,12 @@ import (
 )
 
 func TestScalePublicLabelRecordDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("label-record-")
 		at := time.Date(2025, 3, 4, 5, 6, 7, 8, time.UTC)
 		private := ""
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.label_record_fixture", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.label_record_fixture", "", nil, func(data *domain.Bootstrap) error {
 			for _, team := range data.Teams {
 				if strings.HasPrefix(team.ID, "m2-private-") {
 					private = team.ID
@@ -109,7 +106,7 @@ func TestScalePublicLabelRecordDifferential(t *testing.T) {
 						r.SetPathValue("workspaceKey", test.workspace)
 						r.SetPathValue("workspace", test.workspace)
 						if test.handoff {
-							data, err := repo.PagedWorkspaceMetadata(r.Context(), workspace, test.user.ID)
+							data, err := repo.PagedWorkspaceMetadata(workspaceFixtureContext(r.Context()), workspace, test.user.ID)
 							if err != nil {
 								t.Fatal(err)
 							}

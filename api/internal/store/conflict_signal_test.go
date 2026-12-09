@@ -19,12 +19,11 @@ func conflictSignalFixture(t *testing.T) (scaleFixture, *SQLiteStore, string, do
 	base := largeRowWriteBase(f)
 	base.Projects = []domain.Project{{ID: "conflict-signal-project", Name: "Signal", Description: "kept\x00 text", CreatedAt: largeRowWriteAt, UpdatedAt: largeRowWriteAt}}
 	largeRowWriteSeed(t, f, base)
-	f.mu.Lock()
-	f.workspaces[workspace] = base
-	f.mu.Unlock()
-	if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
+	source, err := captureMetadataLogicalSource(t.Context(), base, copyStamp{workspaceID: base.Workspace.ID, revision: -1})
+	if err != nil {
 		t.Fatal(err)
 	}
+	view.installMetadataLogicalSource(workspace, source)
 	return f, view, workspace, base
 }
 

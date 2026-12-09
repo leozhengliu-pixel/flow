@@ -17,10 +17,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestNotificationPointDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestNotificationPointOutcomes(t *testing.T) {
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{61}, 32)))
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -47,7 +44,7 @@ func TestNotificationPointDifferential(t *testing.T) {
 				if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
 					t.Fatal(err)
 				}
-				if active == f.probe && expectHeld && active.MetadataWorkUsedForTesting() == 0 {
+				if expectHeld && active.MetadataWorkUsedForTesting() == 0 {
 					t.Error("point result or derived error outlived its output owner")
 				}
 				messages = append(messages, map[string]any{"method": request.Method, "path": request.URL.Path, "query": request.URL.RawQuery, "body": body})
@@ -69,7 +66,7 @@ func TestNotificationPointDifferential(t *testing.T) {
 			{"result", "unlinked", 0, true, false},
 			{"result", "stale-scope", 0, false, false},
 			{"result", "send-failure", 1, true, true},
-			{"result", "closed-owner", 1, false, true},
+			{"result", "closed-owner", 0, true, false},
 			{"card", "missing-issue", 0, false, true},
 			{"card", "expired", 0, false, true},
 			{"card", "review-precedence", 0, false, false},
@@ -111,7 +108,7 @@ func TestNotificationPointDifferential(t *testing.T) {
 					if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 						t.Fatal(err)
 					}
-					if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw42_notification_fixture", "", nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw42_notification_fixture", "", nil, func(data *domain.Bootstrap) error {
 						data.UserSettings[actor.ID] = domain.UserSettings{Language: "system", Timezone: "UTC"}
 						notification := domain.Notification{ID: notificationID, RecipientID: actor.ID, IssueID: issue.ID, Type: "assignment",
 							Title: "Exact notification title", Text: "Exact notification text", Actor: f.data.Viewer, CreatedAt: at, UpdatedAt: at}
@@ -177,7 +174,7 @@ func TestNotificationPointDifferential(t *testing.T) {
 							close()
 						}
 						err = service.processChatNotification(call, record, domain.ChatJob{DedupKey: "sw42-notification-dedup", Payload: raw})
-						if source == f.probe && test.variant == "closed-owner" && !errors.Is(err, store.ErrBoundedMetadataCoverage) {
+						if test.variant == "closed-owner" && !errors.Is(err, store.ErrBoundedMetadataCoverage) {
 							t.Fatal("point coverage failure was hidden as access refusal", err)
 						}
 					case "card":
@@ -187,7 +184,7 @@ func TestNotificationPointDifferential(t *testing.T) {
 							notificationEmailItem{Title: "Exact card title", Line: "Exact card line", URL: "https://flow.example.test/card"},
 							domain.ChatJob{DedupKey: "sw42-notification-dedup"})
 						err = failure
-						if source == f.probe && test.held && source.MetadataWorkUsedForTesting() == 0 {
+						if test.held && source.MetadataWorkUsedForTesting() == 0 {
 							t.Fatal("returned card/error lost point ownership before encoding")
 						}
 						result.Card, result.Actions = normalizePolicyJSON(t, card, false), normalizePolicyJSON(t, actions, false)
@@ -195,15 +192,14 @@ func TestNotificationPointDifferential(t *testing.T) {
 					case "personal-worker":
 						raw, _ := json.Marshal(chatPersonalJob{DeliveryID: deliveryID, NotificationID: notificationID, UserID: actor.ID, OpenID: identity.OpenID})
 						err = service.processChatPersonalNotification(t.Context(), record, domain.ChatJob{DedupKey: "sw42-notification-dedup", Payload: raw})
-						deliveries, lookup := repo.NotificationDeliveries(t.Context(), workspace, store.NotificationDeliverySelection{Statuses: []string{"delivering", "delivered", "failed"}}, time.Now().Add(time.Hour))
-						if lookup != nil {
-							t.Fatal(lookup)
+						effects := scaleHotDeliveryEffects(t, source, workspace)
+						want := []any{actor.ID, notificationID, "chat", "delivered", 1, "", true, false, time.Duration(0)}
+						if test.variant == "send-failure" {
+							want = []any{actor.ID, notificationID, "chat", "delivering", 0, "", false, false, time.Duration(0)}
 						}
-						for _, delivery := range deliveries.NotificationDeliveries {
-							if delivery.ID == deliveryID {
-								delivery.DeliveredAt = nil
-								result.Delivery = normalizePolicyJSON(t, delivery, false)
-							}
+						result.Delivery = effects[deliveryID]
+						if !reflect.DeepEqual(result.Delivery, want) {
+							t.Fatalf("personal delivery = %#v, want %#v", result.Delivery, want)
 						}
 					case "quick":
 						action := chatExtendedAction{chatCardAction: chatCardAction{Kind: chatQuickPriority, IssueID: issue.ID}}
@@ -226,12 +222,8 @@ func TestNotificationPointDifferential(t *testing.T) {
 						result.Error = err.Error()
 					}
 					result.Messages = messages
-					wantSends, wantFailure := test.sends, test.failure
-					if source == f.probe && test.variant == "closed-owner" {
-						wantSends, wantFailure = 0, true
-					}
-					if len(messages) != wantSends || (err != nil) != wantFailure {
-						t.Fatalf("notification point output changed sends=%d want=%d error=%v", len(messages), wantSends, err)
+					if len(messages) != test.sends || (err != nil) != test.failure {
+						t.Fatalf("notification point output changed sends=%d want=%d error=%v", len(messages), test.sends, err)
 					}
 					if source.MetadataWorkUsedForTesting() != 0 {
 						t.Fatal("notification point operation leaked output admission")
@@ -241,8 +233,8 @@ func TestNotificationPointDifferential(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if test.variant != "closed-owner" && !reflect.DeepEqual(outputs[0], outputs[1]) {
-					t.Fatal("notification point differential", policyFirstDifference(outputs[0], outputs[1]))
+				if !reflect.DeepEqual(outputs[0], outputs[1]) {
+					t.Fatal("notification point outcomes differ by source", policyFirstDifference(outputs[0], outputs[1]))
 				}
 			})
 		}

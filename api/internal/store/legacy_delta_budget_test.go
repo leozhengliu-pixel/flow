@@ -50,9 +50,6 @@ func legacyDeltaBudgetImage(t *testing.T, tx *sqlTx, workspace string) sqlImage 
 
 func legacyDeltaBudgetFixture(t *testing.T) (scaleFixture, *SQLiteStore, domain.Bootstrap) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {

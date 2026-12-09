@@ -143,7 +143,7 @@ func TestBootstrapSessionDatabaseBodies(t *testing.T) {
 			var held int
 			for _, scale := range []int{1, 10} {
 				body := strings.Repeat("Opaque session body <>&\u2028. ", scale*10000)
-				if err := f.MutateWorkspace(t.Context(), workspace, "agent.session_updated", "sw166-session", nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "agent.session_updated", "sw166-session", nil, func(data *domain.Bootstrap) error {
 					session := bootstrapSessionBodiesFixture().AgentSessions[0]
 					session.ID, session.UserID = "sw166-session", f.data.Viewer.ID
 					message := &session.Messages[0]
@@ -183,7 +183,7 @@ func TestBootstrapSessionDatabaseBodies(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer view.releaseMetadataLogicalSources()
-				want, err := f.PagedWorkspaceMetadata(t.Context(), workspace, f.data.Viewer.ID)
+				want, err := f.PagedWorkspaceMetadata(WithColdWork(t.Context(), "bootstrap projection fixture"), workspace, f.data.Viewer.ID)
 				if err != nil {
 					t.Fatal(err)
 				}

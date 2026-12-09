@@ -255,10 +255,8 @@ func TestSchemaMigrationsAreVersionedAndIdempotent(t *testing.T) {
 	// The 35 core schema entries include the issue comment thread lookup (49).
 	// Also count eight catalog, journal and timestamp entries and 16 data
 	// migrations, including the credential exchange access key collection (1043).
-	want := 59
-	if recordJournalMode("sqlite") != "off" {
-		want += 3 // Content-key and authorization policy migrations run with journal triggers.
-	}
+	// Also include the three content-key and authorization trigger migrations.
+	const want = 62
 	if count != want {
 		t.Fatalf("schema migration count = %d, want %d", count, want)
 	}

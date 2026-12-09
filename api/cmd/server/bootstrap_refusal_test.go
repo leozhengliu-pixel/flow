@@ -69,9 +69,6 @@ func bootstrapRefusalServe(t *testing.T, f issueBootstrapRoutesFixture, source *
 
 func TestIssueBootstrapBoundedRefusals(t *testing.T) {
 	t.Cleanup(store.SetMetadataWorkRetryWaitForTesting(0))
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := issueBootstrapRoutesSeed(t, repo)
 		workspace := f.data.Workspace.URLKey

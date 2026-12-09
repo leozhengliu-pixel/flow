@@ -43,7 +43,6 @@ func installPre47MySQLJournalTrigger(t *testing.T, previous *SQLiteStore) {
 }
 
 func testMySQLTriggerUpgradePreservesCoverage(t *testing.T) {
-	startupHistoryFlags(t, "on")
 	const journalStartupBudget = 5 * time.Second
 	type stageSample struct {
 		elapsed    time.Duration
@@ -55,7 +54,6 @@ func testMySQLTriggerUpgradePreservesCoverage(t *testing.T) {
 			ctx := t.Context()
 			config := newCaptureSchema(t, false).privileged
 			config.RecordJournalCapture = RecordJournalCaptureTriggers
-			config.RequireStartupCoverage = true
 			previous := openCaptureStore(t, config, RecordJournalCaptureTriggers)
 			defer previous.Close()
 			ws := createCaptureWorkspace(t, previous)

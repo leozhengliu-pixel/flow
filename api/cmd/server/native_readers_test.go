@@ -20,13 +20,10 @@ import (
 )
 
 func TestClassicHTTPConfiguration(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, id := f.data.Workspace.URLKey, idgen.New("sw24-classic-")
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "integrationConnections"), workspace, "scale_p21_sw24.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "integrationConnections"), workspace, "scale_p21_sw24.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.IntegrationConnections = []domain.IntegrationConnection{{ID: id, Provider: "github", Status: "configured", Config: map[string]string{}}}
 			return nil
 		}); err != nil {
@@ -85,16 +82,13 @@ func TestClassicHTTPConfiguration(t *testing.T) {
 }
 
 func TestOwnedExportsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw24-export-")
 		stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		targetFor := func(user domain.User, index int) string { return fmt.Sprintf("%s-%s-%03d", prefix, user.ID, index) }
 		hidden := prefix + "-hidden"
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "exportJobs"), workspace, "scale_p21_sw24.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "exportJobs"), workspace, "scale_p21_sw24.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.ExportJobs = []domain.ExportJob{}
 			for _, principal := range f.principals {
 				for index := range 123 {

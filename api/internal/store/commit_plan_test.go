@@ -6,7 +6,6 @@ import (
 )
 
 func TestScaleCommitPlan(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite commit plan")

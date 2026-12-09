@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -20,11 +19,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestTeamMembershipAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-
+func TestTeamMembershipAuthorizationGolden(t *testing.T) {
 	t.Run("four-family-boundary-and-literal-resolver", func(t *testing.T) {
 		for _, row := range []struct{ method, path string }{
 			{http.MethodGet, "/api/teams/team/members"},
@@ -105,203 +100,181 @@ func TestTeamMembershipAuthorization(t *testing.T) {
 		Body    string
 		Route   string
 	}
-	for driver, repo := range scaleServerTestStores(t) {
-		t.Run(driver, func(t *testing.T) {
-			other := resourceAccessScaleFixture(t, repo)
-			f := setupPolicyDifferential(t, repo)
-			workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw315-")
-			data, found := repo.WorkspaceMetadata(workspace)
-			if !found {
-				t.Fatal("membership fixture missing")
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	t.Run(config.Driver, func(t *testing.T) {
+		other := resourceAccessScaleFixture(t, repo)
+		f := setupPolicyDifferential(t, repo)
+		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw315-")
+		data, found := repo.WorkspaceMetadata(workspace)
+		if !found {
+			t.Fatal("membership fixture missing")
+		}
+		private, child, publicKey := "", "", prefix+"PUBLIC"
+		for _, team := range data.Teams {
+			if strings.HasPrefix(team.ID, "m2-private-") {
+				private = team.ID
 			}
-			private, child, publicKey := "", "", prefix+"PUBLIC"
-			for _, team := range data.Teams {
-				if strings.HasPrefix(team.ID, "m2-private-") {
-					private = team.ID
+		}
+		for id, settings := range data.TeamSettings {
+			if settings.ParentTeamID == private {
+				child = id
+			}
+		}
+		if private == "" || child == "" || private == child || publicKey == f.public {
+			t.Fatal("membership fixture lost private/inherited/ID-key distinctions")
+		}
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw315_seed", "", nil, func(data *domain.Bootstrap) error {
+			for index := range data.Teams {
+				if data.Teams[index].ID == f.public {
+					data.Teams[index].Key = publicKey
 				}
 			}
-			for id, settings := range data.TeamSettings {
-				if settings.ParentTeamID == private {
-					child = id
-				}
-			}
-			if private == "" || child == "" || private == child || publicKey == f.public {
-				t.Fatal("membership fixture lost private/inherited/ID-key distinctions")
-			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw315_seed", "", nil, func(data *domain.Bootstrap) error {
-				for index := range data.Teams {
-					if data.Teams[index].ID == f.public {
-						data.Teams[index].Key = publicKey
-					}
-				}
-				data.Teams = append(data.Teams, domain.Team{ID: prefix + "visible-alias", Key: private})
-				data.TeamSettings[prefix+"visible-alias"] = domain.TeamSettings{}
-				return nil
-			}); err != nil {
+			data.Teams = append(data.Teams, domain.Team{ID: prefix + "visible-alias", Key: private})
+			data.TeamSettings[prefix+"visible-alias"] = domain.TeamSettings{}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if repo.ResolveTeamID(workspace, publicKey) != f.public || repo.ResolveTeamID(workspace, private) != private {
+			t.Fatal("literal resolver did not retain ID-before-key precedence")
+		}
+		reopened := openScaleServerTestStore(t, config)
+		tokens := map[string]string{}
+		for _, principal := range f.principals {
+			_, token, err := repo.Login(t.Context(), principal.user.Email, "p03-fixture-password")
+			if err != nil {
 				t.Fatal(err)
 			}
-			if repo.ResolveTeamID(workspace, publicKey) != f.public || repo.ResolveTeamID(workspace, private) != private {
-				t.Fatal("literal resolver did not retain ID-before-key precedence")
-			}
-			if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-				t.Fatal(err)
-			}
-			tokens := map[string]string{}
-			for _, principal := range f.principals {
-				_, token, err := repo.Login(t.Context(), principal.user.Email, "p03-fixture-password")
-				if err != nil {
-					t.Fatal(err)
-				}
-				tokens[principal.user.ID] = token
-			}
-			targetUser := f.principals[2].user.ID
-			pairs, legacySQL, boundedSQL, successes := 0, 0, 0, 0
-			families := map[string]int{}
-			for _, row := range []struct {
-				name, method, ref, tail string
-				foreign, missing        bool
-				direct                  string
-			}{
-				{name: "public-list", method: http.MethodGet, ref: f.public, tail: "/members"},
-				{name: "public-head", method: http.MethodHead, ref: f.public, tail: "/members"},
-				{name: "private-list", method: http.MethodGet, ref: private, tail: "/members"},
-				{name: "private-put", method: http.MethodPut, ref: private, tail: "/members/" + targetUser},
-				{name: "public-delete", method: http.MethodDelete, ref: f.public, tail: "/members/" + targetUser},
-				{name: "private-sync", method: http.MethodPost, ref: private, tail: "/members/sync"},
-				{name: "inherited-list", method: http.MethodGet, ref: child, tail: "/members"},
-				{name: "existing-key-resolution", method: http.MethodGet, ref: publicKey, tail: "/members"},
-				{name: "private-ID-before-visible-key", method: http.MethodGet, ref: private, tail: "/members"},
-				{name: "missing", method: http.MethodGet, ref: prefix + "missing", tail: "/members", missing: true},
-				{name: "case-changed-ID", method: http.MethodGet, ref: strings.ToUpper(f.public), tail: "/members", missing: true},
-				{name: "foreign-workspace", method: http.MethodGet, ref: f.public, tail: "/members", foreign: true},
-				{name: "explicit-workspace", method: http.MethodGet, ref: f.public, tail: "/members", direct: "workspace"},
-				{name: "explicit-viewer", method: http.MethodGet, ref: f.public, tail: "/members", direct: "viewer"},
-			} {
-				t.Run(row.name, func(t *testing.T) {
-					f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
-						var want outcome
-						oldSQL := 0
-						for _, source := range []*store.SQLiteStore{repo, f.probe} {
-							request := f.literalRequest(user, key, map[string]any{"role": "member", "members": []string{targetUser}})
-							request.Method = row.method
-							path := "/api/teams/" + row.ref + row.tail
-							var err error
-							request.URL, err = url.Parse(path)
-							if err != nil {
-								t.Fatal(err)
-							}
-							if row.foreign || row.direct == "workspace" {
-								request.Header.Set("X-Workspace-Key", other.data.Workspace.URLKey)
-							}
-							if row.direct == "viewer" {
-								request = request.WithContext(context.WithValue(request.Context(), authUserContextKey{}, other.data.Viewer))
-							}
-							request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
-							beforeWorkspace, beforeUser := workspaceKey(request), authUser(request).ID
-							request, release := beginRequestResourceReads(request)
-							service := &server{store: source}
-							if !source.BoundedMetadataEnabled() {
-								if _, handled := service.boundedTeamMembershipAuthorization(request, workspace, user.ID); handled {
-									release()
-									t.Fatal("membership hook changed literal flag-off")
-								}
-							}
-							statements := 0
-							request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) { statements++ }))
-							recorder := httptest.NewRecorder()
-							got := outcome{}
-							mux := http.NewServeMux()
-							for _, pattern := range []string{
-								"GET /api/teams/{id}/members", "PUT /api/teams/{id}/members/{userId}",
-								"DELETE /api/teams/{id}/members/{userId}", "POST /api/teams/{id}/members/sync",
-							} {
-								mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-									got.Route = r.Pattern
-									if r.PathValue("id") != row.ref {
-										t.Fatal("actual route lost its raw team reference")
-									}
-									w.WriteHeader(http.StatusNoContent)
-								})
-							}
-							if row.direct != "" {
-								got.Allowed = service.resourceAllowedLegacy(request, workspace, user.ID)
-								if !got.Allowed {
-									writeError(recorder, http.StatusForbidden, "This resource is outside your teams")
-								}
-							} else {
-								got.Allowed = service.authorizeWorkspaceRequest(recorder, request, user)
-							}
-							if got.Allowed {
-								mux.ServeHTTP(recorder, request)
-							}
-							got.Status, got.Body = recorder.Code, recorder.Body.String()
-							selectedEmpty := key != nil && apiKeyTeamRestrictionSelected(*key) && len(key.TeamIDs) == 0
-							selectedOther := key != nil && apiKeyTeamRestrictionSelected(*key) && !slices.Contains(key.TeamIDs, repo.ResolveTeamID(workspace, row.ref))
-							if (row.foreign || row.missing || selectedEmpty || selectedOther) && got.Allowed {
-								release()
-								t.Fatalf("missing/foreign/selected membership reference widened: %+v", got)
-							}
-							unrestricted := key == nil || !apiKeyTeamRestrictionSelected(*key)
-							if row.name == "private-list" && user.ID == f.principals[0].user.ID && unrestricted && !got.Allowed {
-								release()
-								t.Fatal("admin outside private team lost directory membership access")
-							}
-							if row.name == "private-ID-before-visible-key" && user.ID == f.principals[2].user.ID && got.Allowed {
-								release()
-								t.Fatal("inaccessible exact ID fell through to a visible key alias")
-							}
-							if got.Allowed && (got.Status != http.StatusNoContent || got.Route == "") {
-								release()
-								t.Fatal("successful authorization never reached an actual membership route", got)
-							}
-							if row.direct != "" && (workspaceKey(request) != beforeWorkspace || authUser(request).ID != beforeUser) {
-								release()
-								t.Fatal("explicit wrapper arguments changed the containing request")
-							}
-							if !source.BoundedMetadataEnabled() {
-								want, oldSQL = got, statements
-								if got.Allowed {
-									successes++
-									families[row.method]++
-								}
-							} else {
-								pairs++
-								legacySQL, boundedSQL = legacySQL+oldSQL, boundedSQL+statements
-								if !reflect.DeepEqual(want, got) {
-									release()
-									t.Fatalf("membership authorization differs: literal=%+v bounded=%+v", want, got)
-								}
-								if request.Context().Value(pagedMetadataHandoffKey{}) != nil || request.Context().Value(teamResourcesReadKey{}) != nil {
-									release()
-									t.Fatal("boolean membership hook advertised complete or content output")
-								}
-							}
-							release()
-							release()
-							if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
-								t.Fatal("membership point authorization retained work or hydrated metadata")
-							}
+			tokens[principal.user.ID] = token
+		}
+		targetUser := f.principals[2].user.ID
+		checks, totalSQL, maxSQL, successes := 0, 0, 0, 0
+		families := map[string]int{}
+		for _, row := range []struct {
+			name, method, ref, tail string
+			foreign, missing        bool
+			direct                  string
+		}{
+			{name: "public-list", method: http.MethodGet, ref: f.public, tail: "/members"},
+			{name: "public-head", method: http.MethodHead, ref: f.public, tail: "/members"},
+			{name: "private-list", method: http.MethodGet, ref: private, tail: "/members"},
+			{name: "private-put", method: http.MethodPut, ref: private, tail: "/members/" + targetUser},
+			{name: "public-delete", method: http.MethodDelete, ref: f.public, tail: "/members/" + targetUser},
+			{name: "private-sync", method: http.MethodPost, ref: private, tail: "/members/sync"},
+			{name: "inherited-list", method: http.MethodGet, ref: child, tail: "/members"},
+			{name: "existing-key-resolution", method: http.MethodGet, ref: publicKey, tail: "/members"},
+			{name: "private-ID-before-visible-key", method: http.MethodGet, ref: private, tail: "/members"},
+			{name: "missing", method: http.MethodGet, ref: prefix + "missing", tail: "/members", missing: true},
+			{name: "case-changed-ID", method: http.MethodGet, ref: strings.ToUpper(f.public), tail: "/members", missing: true},
+			{name: "foreign-workspace", method: http.MethodGet, ref: f.public, tail: "/members", foreign: true},
+			{name: "explicit-workspace", method: http.MethodGet, ref: f.public, tail: "/members", direct: "workspace"},
+			{name: "explicit-viewer", method: http.MethodGet, ref: f.public, tail: "/members", direct: "viewer"},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
+					for _, source := range []*store.SQLiteStore{repo, reopened} {
+						request := f.literalRequest(user, key, map[string]any{"role": "member", "members": []string{targetUser}})
+						request.Method = row.method
+						path := "/api/teams/" + row.ref + row.tail
+						var err error
+						request.URL, err = url.Parse(path)
+						if err != nil {
+							t.Fatal(err)
 						}
-					})
+						if row.foreign || row.direct == "workspace" {
+							request.Header.Set("X-Workspace-Key", other.data.Workspace.URLKey)
+						}
+						if row.direct == "viewer" {
+							request = request.WithContext(context.WithValue(request.Context(), authUserContextKey{}, other.data.Viewer))
+						}
+						request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
+						beforeWorkspace, beforeUser := workspaceKey(request), authUser(request).ID
+						request, release := beginRequestResourceReads(request)
+						service := &server{store: source}
+						statements := 0
+						request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) { statements++ }))
+						recorder := httptest.NewRecorder()
+						got := outcome{}
+						mux := http.NewServeMux()
+						for _, pattern := range []string{
+							"GET /api/teams/{id}/members", "PUT /api/teams/{id}/members/{userId}",
+							"DELETE /api/teams/{id}/members/{userId}", "POST /api/teams/{id}/members/sync",
+						} {
+							mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+								got.Route = r.Pattern
+								if r.PathValue("id") != row.ref {
+									t.Fatal("actual route lost its raw team reference")
+								}
+								w.WriteHeader(http.StatusNoContent)
+							})
+						}
+						if row.direct != "" {
+							got.Allowed = service.resourceAllowedLegacy(request, workspace, user.ID)
+							if !got.Allowed {
+								writeError(recorder, http.StatusForbidden, "This resource is outside your teams")
+							}
+						} else {
+							got.Allowed = service.authorizeWorkspaceRequest(recorder, request, user)
+						}
+						if got.Allowed {
+							mux.ServeHTTP(recorder, request)
+						}
+						got.Status, got.Body = recorder.Code, recorder.Body.String()
+						selected := key != nil && apiKeyTeamRestrictionSelected(*key)
+						isPrivate := row.ref == private || row.ref == child
+						seesPrivate := user.ID == f.principals[0].user.ID || user.ID == f.principals[1].user.ID || user.ID == f.principals[4].user.ID
+						wantAllowed := !row.foreign && !row.missing && (!isPrivate || seesPrivate)
+						if row.name == "public-head" || row.name == "public-delete" {
+							wantAllowed = wantAllowed && user.ID != f.principals[3].user.ID && user.ID != f.principals[4].user.ID
+						}
+						if selected {
+							wantAllowed = wantAllowed && !isPrivate && slices.Contains(key.TeamIDs, f.public)
+						}
+						if got.Allowed != wantAllowed || got.Allowed && (got.Status != http.StatusNoContent || got.Route == "" || got.Body != "") || !got.Allowed && (got.Status != http.StatusForbidden || got.Route != "") {
+							release()
+							t.Fatalf("team membership authorization: allowed want=%t, got %+v", wantAllowed, got)
+						}
+						if row.direct != "" && (workspaceKey(request) != beforeWorkspace || authUser(request).ID != beforeUser) {
+							release()
+							t.Fatal("explicit wrapper arguments changed the containing request")
+						}
+						checks++
+						totalSQL += statements
+						maxSQL = max(maxSQL, statements)
+						if got.Allowed {
+							successes++
+							families[row.method]++
+						}
+						if request.Context().Value(pagedMetadataHandoffKey{}) != nil || request.Context().Value(teamResourcesReadKey{}) != nil {
+							release()
+							t.Fatal("boolean membership hook advertised complete or content output")
+						}
+						release()
+						release()
+						if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0 {
+							t.Fatal("membership point authorization retained work or hydrated metadata")
+						}
+					}
 				})
-			}
-			if successes == 0 || families[http.MethodGet] == 0 || families[http.MethodHead] == 0 ||
-				families[http.MethodPut] == 0 || families[http.MethodDelete] == 0 || families[http.MethodPost] == 0 {
-				t.Fatal("membership table did not exercise every real route family successfully", families)
-			}
-			cancelled, cancel := context.WithCancel(t.Context())
-			cancel()
-			request := httptest.NewRequest(http.MethodGet, "/api/teams/"+f.public+"/members", nil).WithContext(cancelled)
-			request, release := beginRequestResourceReads(request)
-			if allowed, handled := (&server{store: f.probe}).boundedTeamMembershipAuthorization(request, workspace, f.data.Viewer.ID); allowed || !handled {
-				t.Fatal("cancelled membership authorization succeeded or escaped its exact boundary")
-			}
-			release()
-			release()
-			if f.probe.MetadataWorkUsedForTesting() != 0 {
-				t.Fatal("cancelled membership authorization leaked work")
-			}
-			t.Logf("membership authorization pairs=%d SQL legacy/bounded=%d/%d", pairs, legacySQL, boundedSQL)
-		})
-	}
+			})
+		}
+		if checks != 560 || maxSQL > 40 || successes == 0 || families[http.MethodGet] == 0 || families[http.MethodHead] == 0 ||
+			families[http.MethodPut] == 0 || families[http.MethodDelete] == 0 || families[http.MethodPost] == 0 {
+			t.Fatalf("membership coverage: checks=%d max SQL=%d successful methods=%v", checks, maxSQL, families)
+		}
+		cancelled, cancel := context.WithCancel(t.Context())
+		cancel()
+		request := httptest.NewRequest(http.MethodGet, "/api/teams/"+f.public+"/members", nil).WithContext(cancelled)
+		request, release := beginRequestResourceReads(request)
+		if allowed, handled := (&server{store: reopened}).boundedTeamMembershipAuthorization(request, workspace, f.data.Viewer.ID); allowed || !handled {
+			t.Fatal("cancelled membership authorization succeeded or escaped its exact boundary")
+		}
+		release()
+		release()
+		if reopened.MetadataWorkUsedForTesting() != 0 {
+			t.Fatal("cancelled membership authorization leaked work")
+		}
+		t.Logf("membership authorization checks=%d allowed=%d SQL=%d max=%d", checks, successes, totalSQL, maxSQL)
+	})
 }

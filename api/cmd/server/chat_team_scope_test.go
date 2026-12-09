@@ -142,9 +142,6 @@ func captureChatSkipLog(t *testing.T) *chatSkipLog {
 // the binding, the settings list shows the current blocked reason, and bounded
 // and legacy metadata modes decide identically.
 func TestChatBindingSkipReasonsBoundedAndLegacy(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
 	logs := captureChatSkipLog(t)
 	for _, repo := range scaleServerTestStores(t) {

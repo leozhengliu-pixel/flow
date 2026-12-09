@@ -14,9 +14,6 @@ import (
 )
 
 func TestDeferredAuditsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -174,7 +171,7 @@ func TestDeferredAuditsDifferential(t *testing.T) {
 					for _, source := range []*store.SQLiteStore{repo, f.probe} {
 						repo.SetWebhookSink(nil)
 						repo.SetRealtimeSink(nil)
-						seedCtx := store.WithMetadataFields(store.ContextWithActor(t.Context(), actor), "settings")
+						seedCtx := workspaceFixtureContext(store.ContextWithActor(t.Context(), actor))
 						if err := repo.MutateWorkspace(seedCtx, workspace, "application_policy.updated", prefix, nil, func(data *domain.Bootstrap) error {
 							data.Settings[prefix] = "unchanged"
 							return nil

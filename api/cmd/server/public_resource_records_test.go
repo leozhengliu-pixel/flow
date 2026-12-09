@@ -30,14 +30,11 @@ func (w *scalePublicResourceRecordWriter) Write(raw []byte) (int, error) {
 }
 
 func TestScalePublicResourceRecordHandlerDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-public-point-")
 		archived := time.Date(2025, 2, 3, 4, 5, 6, 0, time.UTC)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.public_point_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.public_point_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = append(data.Projects, domain.Project{
 				ID: prefix + "project", SlugID: "point-project-000000000031", PreviousSlugIDs: []string{prefix + "old-project", prefix + "gate-project-alias"},
 				Name: "Point\x00project", Description: "Full detail", TeamIDs: []string{f.public}, DependencyIDs: []string{"m2-unrelated", "missing"},
@@ -231,13 +228,10 @@ func TestScalePublicResourceRecordNULIdentityDifferential(t *testing.T) {
 	if driver := os.Getenv("FLOW_TEST_DATABASE_DRIVER"); driver == "postgres" || driver == "postgresql" {
 		t.Skip("PostgreSQL text parameters cannot retain the NUL record key")
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-point-nul-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.point_nul_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.point_nul_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Teams = append(data.Teams, domain.Team{ID: prefix + "\x00team"})
 			data.Projects = append(data.Projects, domain.Project{ID: prefix + "project", Name: "NUL policy identity", TeamIDs: []string{prefix + "\x00team"}})
 			data.Initiatives = append(data.Initiatives, domain.Initiative{ID: prefix + "initiative", Name: "NUL policy identity", ProjectIDs: []string{prefix + "project"}})

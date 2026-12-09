@@ -23,9 +23,9 @@ async function stop(child: ChildProcess) {
   })
 }
 
-export const test = workspaceTest.extend<{ journalReady: boolean; queryWindowURL: string }>({
-  journalReady: [true, { option: true }],
-  queryWindowURL: [async ({ journalReady }, provide) => {
+export const test = workspaceTest.extend<{ queryWindowURL: string }>({
+  // oxlint-disable-next-line no-empty-pattern
+  queryWindowURL: [async ({}, provide) => {
     const web = path.resolve(import.meta.dirname, '..')
     const root = process.env.FLOW_SCALE_P19_ARTIFACTS ?? '/tmp/codex-scale-p19'
     mkdirSync(root, { recursive: true })
@@ -38,8 +38,7 @@ export const test = workspaceTest.extend<{ journalReady: boolean; queryWindowURL
     }
     const port = await freePort()
     const log = createWriteStream(path.join(scratch, 'api.log'))
-    const sync = journalReady ? 'on' : 'off'
-    const api = spawn(binary, [], { cwd: path.join(web, '../api'), env: { ...process.env, GOMAXPROCS: '2', GOMEMLIMIT: '1536MiB', FLOW_AUTH_DISABLED: 'true', FLOW_RECORD_JOURNAL: sync, FLOW_CONNECTOR_SECRET_KEY: randomBytes(32).toString('base64'), FLOW_DATABASE_PATH: path.join(scratch, 'flow.db'), FLOW_HTTP_ADDR: `127.0.0.1:${port}` }, stdio: ['ignore', 'pipe', 'pipe'] })
+    const api = spawn(binary, [], { cwd: path.join(web, '../api'), env: { ...process.env, GOMAXPROCS: '2', GOMEMLIMIT: '1536MiB', FLOW_AUTH_DISABLED: 'true', FLOW_CONNECTOR_SECRET_KEY: randomBytes(32).toString('base64'), FLOW_DATABASE_PATH: path.join(scratch, 'flow.db'), FLOW_HTTP_ADDR: `127.0.0.1:${port}` }, stdio: ['ignore', 'pipe', 'pipe'] })
     api.stdout!.pipe(log); api.stderr!.pipe(log)
     const vite = await createServer({ root: web, configFile: path.join(web, 'vite.config.ts'), logLevel: 'error', server: { host: '127.0.0.1', port: 0, proxy: { '/api': { target: `http://127.0.0.1:${port}`, ws: true } } } })
     try {

@@ -12,7 +12,6 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -22,7 +21,6 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 )
 
 type oauthPerfFixture struct {
@@ -37,16 +35,7 @@ type oauthPerfFixture struct {
 func newOAuthPerfFixture(t testing.TB, directorySize int, poison bool) *oauthPerfFixture {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "oauth-http.db")
-	boundedSetting := os.Getenv("FLOW_BOUNDED_METADATA")
-	requestedBounded := false
-	switch strings.ToLower(strings.TrimSpace(boundedSetting)) {
-	case "1", "true", "on":
-		requestedBounded = true
-	}
-	if requestedBounded {
-		t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	}
-	repo, err := store.OpenSQLiteTestFixture(path)
+	repo, err := openServingSQLiteFixture(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,24 +70,12 @@ func newOAuthPerfFixture(t testing.TB, directorySize int, poison bool) *oauthPer
 	if err = tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	if requestedBounded {
-		// External fixture writes must be covered before bounded startup.
-		report, err := repo.PrepareBoundedMetadata(t.Context())
-		if err != nil || !report.Ready {
-			t.Fatalf("bounded metadata coverage is incomplete after fixture writes: ready=%t, err=%v", report.Ready, err)
-		}
+	if err = repo.Close(); err != nil {
+		t.Fatal(err)
 	}
-	if requestedBounded || !poison {
-		if err = repo.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if requestedBounded {
-			t.Setenv("FLOW_BOUNDED_METADATA", boundedSetting)
-		}
-		repo, err = store.OpenSQLiteTestFixture(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+	repo, err = openServingSQLiteFixture(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if !poison {
 		// Prove the large directory is visible to the store as well as in SQL.

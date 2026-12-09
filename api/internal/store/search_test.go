@@ -13,12 +13,10 @@ import (
 	"flow/api/internal/idgen"
 )
 
-func TestNativeSearchRepairDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+func TestNativeSearchRepairOutcomes(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw17-search-")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21_sw17.search", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "projects"), workspace, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 		for index := range 270 {
 			item := domain.Project{ID: fmt.Sprintf("%s-%03d", prefix, index), Name: "Searchable title"}
 			if index == 0 {
@@ -30,10 +28,11 @@ func TestNativeSearchRepairDifferential(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	bounded, err := f.BoundedMetadataViewForTesting(t.Context())
+	source, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer source.releaseMetadataLogicalSources()
 	hash := func() [32]byte {
 		t.Helper()
 		digest := sha256.New()
@@ -47,80 +46,68 @@ func TestNativeSearchRepairDifferential(t *testing.T) {
 		return [32]byte(digest.Sum(nil))
 	}
 	before := hash()
-	for _, source := range []*SQLiteStore{f.SQLiteStore, bounded} {
-		repair := func() {
-			t.Helper()
-			// The production migration owns the whole catalog. This isolated
-			// fixture limits its catalog to its own workspace on shared databases.
-			source.mu.Lock()
-			catalog := source.workspaces
-			source.workspaces = map[string]domain.Bootstrap{workspace: catalog[workspace]}
-			source.mu.Unlock()
-			err := source.migrateMetadataSearchIndex(t.Context())
-			source.mu.Lock()
-			source.workspaces = catalog
-			source.mu.Unlock()
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		for _, completed := range []int{0, 1} {
-			if _, err := f.db.ExecContext(t.Context(), `UPDATE metadata_search_documents SET content='stale body' WHERE workspace_key=? AND field='projects'`, workspace); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.db.ExecContext(t.Context(), `INSERT INTO metadata_search_documents(workspace_key,field,record_key,content) VALUES(?,'projects',?,'orphan') ON CONFLICT DO NOTHING`, workspace, prefix+"-orphan"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.db.ExecContext(t.Context(), `UPDATE metadata_search_migration_checkpoints SET completed=?,last_record_key='' WHERE workspace_key=?`, completed, workspace); err != nil {
-				t.Fatal(err)
-			}
-			// A completed checkpoint is reconciled again only under changed rules.
-			if _, err := f.db.ExecContext(t.Context(), `DELETE FROM metadata_search_index_rules WHERE workspace_key=?`, workspace); err != nil {
-				t.Fatal(err)
-			}
-			repair()
-			var mismatches, total, retainedNeedle int
-			if source.dialect == "mysql" {
-				// MySQL repairs write the application's text.
-				mismatches = searchApplicationTextMismatches(t, f, workspace)
-			} else if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM workspace_metadata_records r LEFT JOIN metadata_search_documents d
-				ON d.workspace_key=r.workspace_key AND d.field=r.field AND d.record_key=r.record_key
-				WHERE r.workspace_key=? AND r.field='projects' AND (d.record_key IS NULL OR d.content<>`+source.metadataSearchContent("r.data")+`)`, workspace).Scan(&mismatches); err != nil {
-				t.Fatal(err)
-			}
-			if mismatches != 0 {
-				t.Fatalf("search repair mismatches=%d", mismatches)
-			}
-			if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM metadata_search_documents WHERE workspace_key=? AND field='projects'`, workspace).Scan(&total); err != nil || total != 270 {
-				t.Fatalf("search repair rows=%d err=%v", total, err)
-			}
-			if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM metadata_search_documents WHERE workspace_key=? AND field='projects' AND content LIKE '%NeedleAtEnd%'`, workspace).Scan(&retainedNeedle); err != nil || retainedNeedle != 1 {
-				t.Fatal("repair omitted the end of a legal large body", err)
-			}
-			if hash() != before {
-				t.Fatal("search repair rewrote canonical metadata")
-			}
-		}
-		checkpoint := prefix + "-127"
-		if _, err := f.db.ExecContext(t.Context(), `DELETE FROM metadata_search_documents WHERE workspace_key=? AND field='projects' AND record_key>?`, workspace, checkpoint); err != nil {
+	repair := func() {
+		t.Helper()
+		if err := source.migrateMetadataSearchIndex(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.db.ExecContext(t.Context(), `UPDATE metadata_search_migration_checkpoints SET completed=0,last_record_key=? WHERE workspace_key=? AND field='projects'`, checkpoint, workspace); err != nil {
+	}
+	for _, completed := range []int{0, 1} {
+		if _, err := f.db.ExecContext(t.Context(), `UPDATE metadata_search_documents SET content='stale body' WHERE workspace_key=? AND field='projects'`, workspace); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.ExecContext(t.Context(), `INSERT INTO metadata_search_documents(workspace_key,field,record_key,content) VALUES(?,'projects',?,'orphan') ON CONFLICT DO NOTHING`, workspace, prefix+"-orphan"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.ExecContext(t.Context(), `UPDATE metadata_search_migration_checkpoints SET completed=?,last_record_key='' WHERE workspace_key=?`, completed, workspace); err != nil {
+			t.Fatal(err)
+		}
+		// A completed checkpoint is reconciled again only under changed rules.
+		if _, err := f.db.ExecContext(t.Context(), `DELETE FROM metadata_search_index_rules WHERE workspace_key=?`, workspace); err != nil {
 			t.Fatal(err)
 		}
 		repair()
-		var total int
-		if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM metadata_search_documents WHERE workspace_key=? AND field='projects'`, workspace).Scan(&total); err != nil || total != 270 || hash() != before {
-			t.Fatalf("nonzero repair checkpoint did not resume the tail: rows=%d err=%v", total, err)
+		var mismatches, total, retainedNeedle int
+		if source.dialect == "mysql" {
+			// MySQL repairs write the application's text.
+			mismatches = searchApplicationTextMismatches(t, f, workspace)
+		} else if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM workspace_metadata_records r LEFT JOIN metadata_search_documents d
+				ON d.workspace_key=r.workspace_key AND d.field=r.field AND d.record_key=r.record_key
+				WHERE r.workspace_key=? AND r.field='projects' AND (d.record_key IS NULL OR d.content<>`+source.metadataSearchContent("r.data")+`)`, workspace).Scan(&mismatches); err != nil {
+			t.Fatal(err)
+		}
+		if mismatches != 0 {
+			t.Fatalf("search repair mismatches=%d", mismatches)
+		}
+		if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM metadata_search_documents WHERE workspace_key=? AND field='projects'`, workspace).Scan(&total); err != nil || total != 270 {
+			t.Fatalf("search repair rows=%d err=%v", total, err)
+		}
+		if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM metadata_search_documents WHERE workspace_key=? AND field='projects' AND content LIKE '%NeedleAtEnd%'`, workspace).Scan(&retainedNeedle); err != nil || retainedNeedle != 1 {
+			t.Fatal("repair omitted the end of a legal large body", err)
+		}
+		if hash() != before {
+			t.Fatal("search repair rewrote canonical metadata")
 		}
 	}
-	if bounded.WorkspaceMetadataDecodes() != 0 || bounded.metadataResidency.work.used != 0 {
+	checkpoint := prefix + "-127"
+	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM metadata_search_documents WHERE workspace_key=? AND field='projects' AND record_key>?`, workspace, checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE metadata_search_migration_checkpoints SET completed=0,last_record_key=? WHERE workspace_key=? AND field='projects'`, checkpoint, workspace); err != nil {
+		t.Fatal(err)
+	}
+	repair()
+	var total int
+	if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM metadata_search_documents WHERE workspace_key=? AND field='projects'`, workspace).Scan(&total); err != nil || total != 270 || hash() != before {
+		t.Fatalf("nonzero repair checkpoint did not resume the tail: rows=%d err=%v", total, err)
+	}
+	if source.WorkspaceMetadataDecodes() != 0 || source.MetadataWorkUsedForTesting() != 0 {
 		t.Fatal("native SQL search repair decoded complete metadata or leaked admission")
 	}
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := bounded.migrateMetadataSearchIndex(cancelled); !errors.Is(err, context.Canceled) ||
-		bounded.metadataResidency.work.used != 0 || hash() != before {
+	if err := source.migrateMetadataSearchIndex(cancelled); !errors.Is(err, context.Canceled) ||
+		source.MetadataWorkUsedForTesting() != 0 || hash() != before {
 		t.Fatal("cancelled native repair changed canonical metadata or leaked admission", err)
 	}
 }

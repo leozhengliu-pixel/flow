@@ -15,42 +15,33 @@ import (
 	"flow/api/internal/domain"
 )
 
-func TestScaleScopedMetadataLegacyBranch(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+func TestScaleScopedMetadataRejectsUnknownSelectors(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	expected, _ := f.WorkspaceMetadata(workspace)
-	got, ok, err := f.WorkspaceMetadataScoped(t.Context(), workspace, MetadataRecordScope{Fields: []string{"invalid"}})
-	if err != nil || !ok || !reflect.DeepEqual(got, expected) {
-		t.Fatal("off mode did not call the exact legacy read")
+	scope := MetadataRecordScope{Fields: []string{"invalid"}}
+	head := scaleHead(t, f)
+	got, ok, err := f.WorkspaceMetadataScoped(t.Context(), workspace, scope)
+	if !errors.Is(err, ErrMetadataRecordQuery) || ok || !reflect.DeepEqual(got, domain.Bootstrap{}) {
+		t.Fatalf("unknown scope returned data: found=%t err=%v", ok, err)
 	}
-	fields, _ := f.WorkspaceMetadataFields(workspace, "workspaceSettings")
-	got, ok, err = f.WorkspaceMetadataFieldsScoped(t.Context(), workspace, MetadataRecordScope{Fields: []string{"invalid"}}, "workspaceSettings")
-	if err != nil || !ok || !reflect.DeepEqual(got, fields) {
-		t.Fatal("off mode changed field-only read")
+	got, ok, err = f.WorkspaceMetadataFieldsScoped(t.Context(), workspace, scope, "workspaceSettings")
+	if !errors.Is(err, ErrMetadataRecordQuery) || ok || !reflect.DeepEqual(got, domain.Bootstrap{}) {
+		t.Fatalf("unknown field scope returned data: found=%t err=%v", ok, err)
 	}
-	// Invalid bounded declarations are ignored on the old branch, including
-	// with hydration disabled. Existing callbacks still receive legacy data.
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
-	err = f.MutateWorkspaceScoped(t.Context(), workspace, "scale_p21.legacy", "", nil, MetadataRecordScope{Fields: []string{"invalid"}}, func(data *domain.Bootstrap) error {
-		if len(data.Teams) != len(expected.Teams) {
-			t.Fatal("legacy mutation input was narrowed")
-		}
+	err = f.MutateWorkspaceScoped(t.Context(), workspace, "scale_p21.unknown_scope", "", nil, scope, func(*domain.Bootstrap) error {
+		t.Error("unknown mutation scope reached its callback")
 		return ErrNoMutation
 	})
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, ErrMetadataRecordQuery) || scaleHead(t, f) != head || f.MetadataWorkUsedForTesting() != 0 {
+		t.Fatalf("unknown mutation scope changed journal or work: %v", err)
 	}
 }
 
 func TestScaleScopedMetadataWritesMatchCanonicalHooks(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	scope := MetadataRecordScope{Write: []RecordKey{{"settings", "p21-target"}}}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Settings["p21-target"] = map[string]any{"name": "before"}
 		data.Settings["p21-unrelated"] = map[string]any{"body": strings.Repeat("unrelated ", 40000)}
 		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: "p21-hook", Enabled: true, URL: "https://example.test/hook"})
@@ -76,18 +67,25 @@ func TestScaleScopedMetadataWritesMatchCanonicalHooks(t *testing.T) {
 		data.AuditLog = append(data.AuditLog, domain.AuditLogEntry{ID: "p21-audit-" + time.Now().Format("150405.000000000"), Action: "p21.scoped", ResourceType: "settings", ResourceID: "p21-target", Actor: f.data.Viewer, CreatedAt: time.Now().UTC()})
 		return nil
 	}
-	preimage, _ := f.storedWorkspace(workspace)
-	preimage = cloneBootstrap(preimage)
 	if err := f.MutateWorkspaceScoped(t.Context(), workspace, "application_policy.updated", "p21-target", nil, scope, callback); err != nil {
 		t.Fatal(err)
 	}
 	want := row("settings", "p21-target")
-	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='settings' AND record_key='p21-target'`, original, workspace); err != nil {
+	f.SetWebhookSink(nil)
+	f.SetRealtimeSink(nil)
+	if err := f.MutateWorkspaceScoped(t.Context(), workspace, "application_policy.updated", "p21-target", nil, scope, func(data *domain.Bootstrap) error {
+		var value any
+		if err := json.Unmarshal(original, &value); err != nil {
+			return err
+		}
+		data.Settings["p21-target"] = value
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	f.mu.Lock()
-	f.setWorkspaceLocked(workspace, preimage)
-	f.mu.Unlock()
+	if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
 	probe, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -140,12 +138,9 @@ func TestScaleScopedMetadataWritesMatchCanonicalHooks(t *testing.T) {
 }
 
 func TestScaleScopedMetadataCompleteFieldAndPolicy(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.restore_links", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.restore_links", "", nil, func(data *domain.Bootstrap) error {
 		data.Trash = append(data.Trash, domain.TrashEntry{ID: "p21-linked-trash", ResourceID: "p21-deleted", Payload: json.RawMessage(`{}`), Links: &domain.TrashLinks{}})
 		return nil
 	}); err != nil {
@@ -204,11 +199,9 @@ func TestScaleScopedMetadataCompleteFieldAndPolicy(t *testing.T) {
 }
 
 func TestScaleScopedMetadataScanBoundsAndCancellation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.scan", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.scan", "", nil, func(data *domain.Bootstrap) error {
 		for i := 0; i < 121; i++ {
 			raw, _ := json.Marshal(i)
 			data.CustomEmojis = append(data.CustomEmojis, domain.CustomEmoji{ID: "p21-emoji-" + string(raw), Name: "emoji"})

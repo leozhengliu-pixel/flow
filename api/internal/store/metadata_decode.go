@@ -20,7 +20,7 @@ import (
 func (s *SQLiteStore) decodeWorkspaceMetadata(ctx context.Context, workspace string, raw []byte, reader metadataReader) (domain.Bootstrap, error) {
 	defer telemetry.Begin(ctx, telemetry.MetadataHydrate).End()
 	var data domain.Bootstrap
-	scope, scoped := metadataRecordScopeFromContext(s.ContextWithDatabaseFeatures(ctx))
+	scope, scoped := metadataRecordScopeFromContext(ctx)
 	if s.metadataResidency != nil && !scoped {
 		return data, fmt.Errorf("%w: unscoped workspace decode", ErrBoundedMetadataCoverage)
 	}

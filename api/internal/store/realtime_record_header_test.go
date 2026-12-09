@@ -236,8 +236,6 @@ func TestRealtimeRecordOwnershipAndCurrentGeneration(t *testing.T) {
 }
 
 func TestRealtimeRecordWarmReloadBoundedBodies(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -245,9 +243,10 @@ func TestRealtimeRecordWarmReloadBoundedBodies(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer view.releaseMetadataLogicalSources()
+	want := RealtimeRecordHeader{TeamID: "team", Scope: "team", OwnerID: "owner"}
 	var expectedWork int
 	for _, size := range []int{1000, 10000} {
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "savedViews", "documents"), workspace, "scale_p21.sw85", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "savedViews", "documents"), workspace, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.SavedViews = []domain.SavedView{{ID: "selected", TeamID: "team", Scope: "team", OwnerID: "owner", Description: strings.Repeat("ignored body ", size), Filters: json.RawMessage(`{"body":"` + strings.Repeat("raw body ", size) + `"}`)}}
 			data.Documents = []domain.Document{{ID: "unrelated", Content: strings.Repeat("unrelated workspace body ", size)}}
 			return nil
@@ -256,6 +255,9 @@ func TestRealtimeRecordWarmReloadBoundedBodies(t *testing.T) {
 		}
 		for _, reload := range []bool{false, true} {
 			if reload {
+				if err := f.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
+					t.Fatal(err)
+				}
 				if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
@@ -265,7 +267,16 @@ func TestRealtimeRecordWarmReloadBoundedBodies(t *testing.T) {
 			}
 			statements := 0
 			ctx := WithSQLStatementObserver(t.Context(), func(string) { statements++ })
-			held := realtimeRecordHeaderOracle(t, f.SQLiteStore, view, ctx, workspace, "savedViews", "selected")
+			read, found, err := view.BeginRealtimeRecordRead(ctx, workspace, "savedViews", "selected")
+			if err != nil || !found || read == nil || !read.Found || !reflect.DeepEqual(read.Data, want) {
+				t.Fatal("saved view header changed", found, read, err)
+			}
+			held := view.MetadataWorkUsedForTesting()
+			read.Close()
+			read.Close()
+			if held == 0 || read.Found || !reflect.DeepEqual(read.Data, RealtimeRecordHeader{}) {
+				t.Fatal("saved view header ownership changed")
+			}
 			if expectedWork == 0 {
 				expectedWork = held
 			}

@@ -17,9 +17,6 @@ import (
 )
 
 func TestScaleChatRequestResultDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{43}, 32)))
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -70,7 +67,7 @@ func TestScaleChatRequestResultDifferential(t *testing.T) {
 				t.Error("language output escaped its admitted display read before sending")
 			}
 			if !personal && test.replace {
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.request_result_replace", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.request_result_replace", "", nil, func(data *domain.Bootstrap) error {
 					data.UserSettings[user.ID] = domain.UserSettings{Language: "zh"}
 					return nil
 				}); err != nil {
@@ -105,7 +102,7 @@ func TestScaleChatRequestResultDifferential(t *testing.T) {
 				}
 				var outputs []outcome
 				for _, source := range []*store.SQLiteStore{repo, f.probe} {
-					if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.request_result_seed", "", nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.request_result_seed", "", nil, func(data *domain.Bootstrap) error {
 						if test.missing {
 							delete(data.UserSettings, user.ID)
 						} else {

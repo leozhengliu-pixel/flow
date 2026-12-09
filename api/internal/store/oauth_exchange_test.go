@@ -69,7 +69,6 @@ func oauthExchangeImage(t *testing.T, repo *SQLiteStore, workspace string, field
 }
 
 func TestOAuthExchangeSweepDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	ctx := ContextWithActor(t.Context(), f.data.Viewer)
 	workspace := f.data.Workspace.URLKey
@@ -107,7 +106,7 @@ func TestOAuthExchangeSweepDifferential(t *testing.T) {
 				if err := f.ReloadWorkspace(ctx, workspace); err != nil {
 					t.Fatal(err)
 				}
-				if err := f.MutateWorkspace(ctx, workspace, "scale_p21_sw431.seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "scale_p21_sw431.seed", "", nil, func(data *domain.Bootstrap) error {
 					data.APIKeys = slices.Clone(layout.keys)
 					data.OAuthAuthorizations = []domain.OAuthAuthorization{{ID: grant.AuthorizationID, ClientID: grant.ClientID, UserID: viewer, Scopes: grant.Scopes, CreatedAt: at}}
 					return nil

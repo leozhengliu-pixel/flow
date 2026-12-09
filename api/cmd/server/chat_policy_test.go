@@ -20,13 +20,11 @@ import (
 )
 
 func TestChatPolicyBaseline(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
 		manageable := []string{}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw19.chat_baseline", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw19.chat_baseline", "", nil, func(data *domain.Bootstrap) error {
 			for i := range 75 {
 				id := fmt.Sprintf("sw19-chat-baseline-%03d", i)
 				data.Teams = append(data.Teams, domain.Team{ID: id, Name: strings.Repeat("name ", 800)})
@@ -69,15 +67,13 @@ func TestChatPolicyBaseline(t *testing.T) {
 }
 
 func TestChatBindablePolicyDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
 		stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		private := "sw19-chat-private"
 		excluded := []string{"sw19-chat-archived", "sw19-chat-retired", "sw19-chat-archived-child", "sw19-chat-missing-parent", "sw19-chat-cycle-a", "sw19-chat-cycle-b"}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw19.chat_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw19.chat_seed", "", nil, func(data *domain.Bootstrap) error {
 			for _, team := range []domain.Team{
 				{ID: private, Private: true},
 				{ID: "sw19-chat-access-private"},
@@ -240,8 +236,6 @@ func (w *chatWriter) Write(body []byte) (int, error) {
 }
 
 func TestChatPolicyHTTPAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -303,7 +297,8 @@ func TestChatPolicyHTTPAdmission(t *testing.T) {
 			heldRead.Close()
 		}
 		held = nil
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "workspaceSettings"), workspace, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
+		scope := store.MetadataRecordScope{Fields: []string{"workspaceSettings"}}
+		if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "workspace.settings_updated", "", nil, scope, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.HIPAACompliance = true
 			return nil
 		}); err != nil {
@@ -327,8 +322,6 @@ func TestChatPolicyHTTPAdmission(t *testing.T) {
 }
 
 func TestChatPolicyTimestampDecisionDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	dst, err := time.LoadLocation("America/Los_Angeles")
 	if err != nil {
 		t.Fatal(err)
@@ -339,7 +332,7 @@ func TestChatPolicyTimestampDecisionDifferential(t *testing.T) {
 		workspace := f.data.Workspace.URLKey
 		ids := []string{}
 		times := map[string]*time.Time{}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw19.chat_timestamp_presence", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw19.chat_timestamp_presence", "", nil, func(data *domain.Bootstrap) error {
 			for index, zone := range zones {
 				archived, retired := time.Date(2026, 7, 1, 12, 0, 0, 0, zone), time.Date(2026, 1, 1, 12, 0, 0, 0, zone)
 				base := fmt.Sprintf("sw19-zone-%d", index)
@@ -354,50 +347,61 @@ func TestChatPolicyTimestampDecisionDifferential(t *testing.T) {
 					data.Teams = append(data.Teams, team)
 					ids = append(ids, team.ID)
 				}
-				data.TeamSettings[base+"-archived-child"] = domain.TeamSettings{ParentTeamID: base + "-archived"}
-				data.TeamSettings[base+"-retired-child"] = domain.TeamSettings{ParentTeamID: base + "-retired"}
-				data.TeamSettings[base+"-active-child"] = domain.TeamSettings{ParentTeamID: base + "-active"}
+				for _, state := range []string{"archived", "retired", "active"} {
+					parent := base + "-" + state
+					child := parent + "-child"
+					data.TeamSettings[child] = domain.TeamSettings{TeamID: child, ParentTeamID: parent}
+				}
 				times[base+"-archived"], times[base+"-retired"] = &archived, &retired
 			}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
-		legacy, found := repo.WorkspaceMetadata(workspace)
+		canonical, found := repo.WorkspaceMetadata(workspace)
 		if !found {
-			t.Fatal("missing exact installed source")
+			t.Fatal("missing canonical source")
 		}
-		// Read headers from this same installed source, before any reload or
-		// canonical normalization, to compare the actual trusted predicates.
+		// The header carries lifecycle presence and effective privacy, while
+		// the canonical row keeps the original timestamp instant.
 		read, found, err := repo.BeginChatTeamPolicyRead(t.Context(), workspace)
 		if err != nil || !found {
 			t.Fatal("exact-source header read", found, err)
 		}
 		defer read.Close()
 		headers := read.Metadata()
+		var bindable []string
 		for _, id := range ids {
-			active, private := chatTeamState(legacy, id)
+			active := strings.HasSuffix(id, "-active") || strings.HasSuffix(id, "-active-child")
+			if active {
+				bindable = append(bindable, id)
+			}
 			gotActive, gotPrivate := chatTeamState(headers, id)
-			if active != gotActive || private != gotPrivate {
+			if active != gotActive || active != gotPrivate {
 				t.Fatalf("timestamp presence changed exact-source state for %s", id)
 			}
 			for _, authorized := range []bool{false, true} {
 				binding := domain.ChatBinding{TeamID: id, Authorization: &domain.ChatBindingAuthorization{PrivateTeam: authorized}}
-				if chatBindingScopePermitted(legacy, binding) != chatBindingScopePermitted(headers, binding) {
+				if chatBindingScopePermitted(headers, binding) != (active && authorized) {
 					t.Fatalf("timestamp presence changed exact-source binding permission for %s", id)
 				}
 			}
 		}
-		for _, team := range legacy.Teams {
+		checkedTimes := 0
+		for _, team := range canonical.Teams {
 			if expected, ok := times[team.ID]; ok {
+				checkedTimes++
 				value := team.ArchivedAt
 				if value == nil {
 					value = team.RetiredAt
 				}
-				if value == nil || *value != *expected || value.Location() != expected.Location() {
-					t.Fatal("legacy fixture timestamp was normalized by header read")
+				if value == nil || !value.Equal(*expected) {
+					t.Fatal("canonical fixture timestamp changed", team.ID, value, expected)
 				}
 			}
+		}
+		if checkedTimes != len(times) {
+			t.Fatalf("checked %d persisted timestamps, want %d", checkedTimes, len(times))
 		}
 		for _, team := range headers.Teams {
 			for _, value := range []*time.Time{team.ArchivedAt, team.RetiredAt} {
@@ -410,10 +414,9 @@ func TestChatPolicyTimestampDecisionDifferential(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := (&server{store: repo}).chatBindableTeamIDs(workspace, ids)
 		got, retained, err := (&server{store: probe}).chatBindableTeamIDsRead(t.Context(), workspace, ids)
-		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Fatal("timestamp headers changed effective bindable IDs", got, want, err)
+		if err != nil || !slices.Equal(got, bindable) {
+			t.Fatal("timestamp headers changed effective bindable IDs", got, bindable, err)
 		}
 		retained.Close()
 	}

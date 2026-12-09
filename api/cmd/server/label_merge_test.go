@@ -7,21 +7,17 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+
 	"flow/api/internal/store"
 )
 
 func TestMergeLabelsRepointsResourcesAndDeletesSources(t *testing.T) {
-	for _, forceFull := range []bool{false, true} {
-		name := "scoped"
-		if forceFull {
-			name = "full"
+	for _, reload := range []bool{false, true} {
+		name := "warm"
+		if reload {
+			name = "reloaded"
 		}
 		t.Run(name, func(t *testing.T) {
-			if forceFull {
-				t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			}
-			restore := store.ForceFullMutationsForTesting(forceFull)
-			defer restore()
 			repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 			if err != nil {
 				t.Fatal(err)
@@ -46,6 +42,11 @@ func TestMergeLabelsRepointsResourcesAndDeletesSources(t *testing.T) {
 			}
 			requestJSON[domain.IssueLabel](t, handler, http.MethodPost, "/api/labels/merge", map[string]any{"toLabelId": projectTarget.ID, "fromLabelIds": []string{projectSource.ID}}, http.StatusOK)
 
+			if reload {
+				if err := repository.ReloadWorkspace(t.Context(), "test-workspace"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			after := requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
 			if slices.ContainsFunc(after.Labels, func(label domain.IssueLabel) bool { return label.ID == source.ID || label.ID == projectSource.ID }) {
 				t.Fatal("merged labels still exist")

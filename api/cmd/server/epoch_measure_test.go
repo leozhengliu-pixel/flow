@@ -21,7 +21,6 @@ func TestScaleEpochFanoutMeasurements(t *testing.T) {
 	if os.Getenv("FLOW_SCALE_P12_MEASURE") != "1" {
 		t.Skip("set FLOW_SCALE_P12_MEASURE=1 to measure delivery")
 	}
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		_, user := resourceAccessScaleJoin(t, f, "P12 epoch measurement", fmt.Sprintf("p12-epoch-%d@example.test", time.Now().UnixNano()), "member", f.data.Teams[0].ID)
@@ -63,7 +62,6 @@ func TestScaleLiveFanoutMeasurements(t *testing.T) {
 	if os.Getenv("FLOW_SCALE_P12_MEASURE") != "1" {
 		t.Skip("set FLOW_SCALE_P12_MEASURE=1 to measure registered live fan-out")
 	}
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		_, user := resourceAccessScaleJoin(t, f, "P12 live measurement", fmt.Sprintf("p12-live-%d@example.test", time.Now().UnixNano()), "member", f.data.Teams[0].ID)

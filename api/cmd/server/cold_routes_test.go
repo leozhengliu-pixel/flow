@@ -101,13 +101,10 @@ func coldRoutesServe(t *testing.T, service *server, request *http.Request) *http
 }
 
 func TestColdLoopRoutesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, app := f.data.Workspace.URLKey, idgen.New("sw191-app-")
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "members", "integrationConnections"), workspace, "scale_p21.sw191_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "members", "integrationConnections"), workspace, "scale_p21.sw191_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Members = append(data.Members, domain.WorkspaceMember{User: domain.User{ID: app, Name: "warm\x00app"}, Role: "app", Status: "active"})
 			data.IntegrationConnections = append(data.IntegrationConnections,
 				domain.IntegrationConnection{ID: idgen.New("sw191-connection-"), Provider: "custom", Name: "warm\x00integration", Status: "connected"},
@@ -136,7 +133,7 @@ func TestColdLoopRoutesDifferential(t *testing.T) {
 			if err := json.Unmarshal(saved, &data); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw191_reset", "", nil, func(target *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw191_reset", "", nil, func(target *domain.Bootstrap) error {
 				*target = data
 				return nil
 			}); err != nil {

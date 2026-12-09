@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,9 +31,55 @@ func selectedExtraWorkspace(t *testing.T, f scaleFixture, key string) domain.Boo
 	return data
 }
 
+func TestSelectedTestViewRetainsServingGeneration(t *testing.T) {
+	ctx := WithColdWork(t.Context(), "selected test view fixture")
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	baseline, err := f.HydrateWorkspaceMetadata(ctx, workspace, MetadataRecordScope{Fields: []string{"labels"}})
+	if err != nil || len(baseline.Data.Labels) == 0 {
+		t.Fatalf("load fixture labels: %v", err)
+	}
+	seed := func(labels ...domain.IssueLabel) {
+		t.Helper()
+		if err := f.MutateWorkspace(ctx, workspace, "test.labels", workspace, nil, func(data *domain.Bootstrap) error {
+			data.Labels = append(data.Labels, labels...)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := domain.IssueLabel{ID: "view-first", Name: "First", ResourceType: "issue"}
+	second := domain.IssueLabel{ID: "view-second", Name: "Second", ResourceType: "issue"}
+	seed(first)
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want ...domain.IssueLabel) {
+		t.Helper()
+		want = append(slices.Clone(baseline.Data.Labels), want...)
+		source, err := view.retainMetadataLogicalSource(ctx, workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer source.Release()
+		got, err := source.selectMetadata(ctx, MetadataRecordScope{Fields: []string{"labels"}}, metadataWorkBytes(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got.Labels, want) {
+			t.Fatalf("owned labels = %#v, want %#v", got.Labels, want)
+		}
+	}
+	seed(second)
+	check(first)
+	if err := view.RefreshInstalledMetadataViewForTesting(ctx, f.SQLiteStore, workspace); err != nil {
+		t.Fatal(err)
+	}
+	check(first, second)
+}
+
 func TestSelectedTestViewIsolatesMalformedWorkspace(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	valid := f.data.Workspace.URLKey
 	invalid := selectedExtraWorkspace(t, f, idgen.New("sw0-unselected-")).Workspace.URLKey
@@ -68,7 +115,7 @@ func TestSelectedTestViewIsolatesMalformedWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := f.BoundedMetadataViewForTesting(t.Context()); err == nil {
-		t.Fatalf("legacy all-workspace test view stopped checking unrelated unsupported data: %v", err)
+		t.Fatalf("all-workspace test view stopped checking unrelated unsupported data: %v", err)
 	}
 	if _, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context()); err == nil {
 		t.Fatalf("noargs variant changed the existing all-workspace behavior: %v", err)
@@ -104,8 +151,6 @@ func TestSelectedTestViewIsolatesMalformedWorkspace(t *testing.T) {
 }
 
 func TestSelectedTestViewDefaultsViewerAndExactKeys(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	first := f.data.Workspace.URLKey
 	second := selectedExtraWorkspace(t, f, idgen.New("sw0-selected-default-")).Workspace.URLKey
@@ -171,8 +216,6 @@ func TestSelectedTestViewDefaultsViewerAndExactKeys(t *testing.T) {
 }
 
 func TestSelectedTestViewPhysicalNULAndPoolOne(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect == "postgres" {
 		// Postgres cannot store this physical namespace, even if a synthetic

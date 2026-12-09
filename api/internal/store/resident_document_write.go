@@ -17,7 +17,7 @@ import (
 	"flow/api/internal/idgen"
 )
 
-// The resident document write (bounded metadata on; design in
+// The resident document write (design in
 // docs/bounded-metadata-performance.md, "What document and project edits
 // spend").
 //
@@ -60,9 +60,6 @@ import (
 // The scoped writer remains the fallback for edits outside this path.
 // Editor saves retry races and refuse shapes whose point inputs cannot be proved current.
 
-// residentWritesOff disables the resident document write (tests).
-var residentWritesOff atomic.Bool
-
 // Resident write counters (load measurement and tests).
 var (
 	residentWritesMade     atomic.Int64
@@ -96,14 +93,6 @@ func SetResidentWriteBeforeCommitForTesting(hook func()) func() {
 		residentWriteBeforeCommit.Store(&hook)
 	}
 	return func() { residentWriteBeforeCommit.Store(nil) }
-}
-
-// SetResidentWritesForTesting turns the resident document write on or off
-// and returns a restore function.
-func SetResidentWritesForTesting(on bool) func() {
-	previous := !residentWritesOff.Load()
-	residentWritesOff.Store(!on)
-	return func() { residentWritesOff.Store(!previous) }
 }
 
 // residentFallback gives the reason an attempt was retried, refused, or
@@ -208,8 +197,6 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 		return false, nil
 	}
 	switch {
-	case residentWritesOff.Load():
-		return finish("point write disabled")
 	case s.metadataResidency == nil:
 		return finish("bounded metadata unavailable")
 	case ctx.Value(metadataTimestampOperationKey{}) != nil:

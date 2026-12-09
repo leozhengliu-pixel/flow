@@ -79,7 +79,7 @@ func agentTaskDetailSetup(t *testing.T, repo *store.SQLiteStore) agentTaskDetail
 	workspace, owner, public := f.data.Workspace.URLKey, f.data.Viewer, f.data.Teams[0].ID
 	prefix := idgen.New("atd-")
 	private := prefix + "-private"
-	if err := repo.MutateWorkspace(ctx, workspace, "test.agent_task_detail", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), workspace, "test.agent_task_detail", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: private, Key: "ATD", Name: "Private", Private: true})
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
 		data.Projects = append(data.Projects, domain.Project{ID: prefix + "-project", Name: "Anchor project", TeamIDs: []string{public}})
@@ -203,9 +203,6 @@ func agentTaskDetailService(repo *store.SQLiteStore, gate *metadataReadGate, t *
 }
 
 func agentTaskDetailLegacyEnv(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 }
 

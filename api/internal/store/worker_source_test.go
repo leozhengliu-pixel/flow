@@ -11,9 +11,6 @@ import (
 )
 
 func TestWorkerTrustedSourceHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -39,7 +36,8 @@ func TestWorkerTrustedSourceHold(t *testing.T) {
 	} {
 		t.Run(spec.name, func(t *testing.T) {
 			stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "agentSessions"), workspace, "agent.session_updated", spec.sessionID, nil, func(data *domain.Bootstrap) error {
+			scope := MetadataRecordScope{Fields: []string{"agentSessions"}}
+			if err := f.MutateWorkspaceScoped(t.Context(), workspace, "agent.session_updated", spec.sessionID, nil, scope, func(data *domain.Bootstrap) error {
 				data.AgentSessions = []domain.AgentSession{{
 					ID: spec.sessionID, UserID: spec.userID, CreatedAt: stamp, UpdatedAt: stamp,
 					Messages: []domain.AgentMessage{{
@@ -50,12 +48,12 @@ func TestWorkerTrustedSourceHold(t *testing.T) {
 			}); err != nil {
 				t.Fatal("trusted typed mutation rejected", err)
 			}
-			warm, found := f.WorkspaceMetadataFields(workspace, "agentSessions")
-			if !found || len(warm.AgentSessions) != 1 || warm.AgentSessions[0].UserID != spec.userID ||
-				warm.AgentSessions[0].Messages[0].Status != spec.status || warm.AgentSessions[0].Messages[0].ID != spec.messageID {
-				t.Fatal("trusted writer no longer retains exact installed fields")
+			warm, found, err := f.WorkspaceMetadataScoped(t.Context(), workspace, scope)
+			if err != nil || !found || len(warm.AgentSessions) != 1 || warm.AgentSessions[0].UserID != spec.userID ||
+				len(warm.AgentSessions[0].Messages) != 1 || warm.AgentSessions[0].Messages[0].Status != spec.status || warm.AgentSessions[0].Messages[0].ID != spec.messageID {
+				t.Fatal("installed session lost its typed fields", found, err)
 			}
-			canonical, found, err := canonicalMetadataWitness(t.Context(), view, workspace, MetadataRecordScope{Fields: []string{"agentSessions"}})
+			canonical, found, err := canonicalMetadataWitness(t.Context(), view, workspace, scope)
 			if err != nil || !found {
 				t.Fatal("read canonical witness", found, err)
 			}

@@ -246,9 +246,6 @@ func TestAdvancedScheduleTickerLargeInlineReloadedGolden(t *testing.T) {
 }
 
 func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
@@ -319,13 +316,12 @@ func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
 				smallPeak := 0
 				for _, bodyBytes := range sizes {
 					t.Run(fmt.Sprintf("%s/reload=%t/%s/body=%d", test.name, reload, principal.name, bodyBytes), func(t *testing.T) {
-						source := f.probe
+						source := f.repository
 						for _, target := range []*store.SQLiteStore{f.repository, f.probe} {
 							target.SetWebhookSink(nil)
 							target.SetRealtimeSink(nil)
 						}
-						restore := store.ForceFullMutationsForTesting(true)
-						err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw209_seed", "", nil, func(data *domain.Bootstrap) error {
+						err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw209_seed", "", nil, func(data *domain.Bootstrap) error {
 							// Replace the state: unmarshalling into it would merge maps
 							// and keep an earlier case's rows (its 5 MiB project updates
 							// stayed in every later case's metadata root).
@@ -418,7 +414,6 @@ func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
 							}
 							return nil
 						})
-						restore()
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -453,12 +448,6 @@ func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
 							if manifest["projectUpdates"] != want {
 								t.Fatal("combined duplicate fixture has wrong canonical shape", manifest["projectUpdates"], want)
 							}
-						}
-						if reload {
-							advancedScheduleReloadSource(t, f, f.repository)
-						}
-						if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), f.repository, workspace); err != nil {
-							t.Fatal(err)
 						}
 						if reload {
 							advancedScheduleReloadSource(t, f, source)
@@ -744,13 +733,18 @@ func checkAdvancedScheduleCommit(t *testing.T, f notificationsFixture, got discu
 func checkSLASubscriberFanout(t *testing.T, f notificationsFixture, rows []discussionWriteContent, sla domain.IssueSLA, actor string) {
 	t.Helper()
 	var activityID string
+	var activities []string
 	for _, row := range rows {
-		if row.Kind != "activity" || row.Resource != sla.IssueID {
+		if row.Kind != "activity" {
 			continue
 		}
 		var activity domain.ActivityEvent
 		if err := json.Unmarshal(row.Data, &activity); err != nil {
 			t.Fatal(err)
+		}
+		activities = append(activities, row.Resource+"/"+activity.Type)
+		if row.Resource != sla.IssueID {
+			continue
 		}
 		if activity.Type == "issue.sla_breached" && activity.Metadata["slaId"] == sla.ID {
 			if activityID != "" || activity.Actor.ID != actor {
@@ -760,7 +754,7 @@ func checkSLASubscriberFanout(t *testing.T, f notificationsFixture, rows []discu
 		}
 	}
 	if activityID == "" {
-		t.Fatal("SLA breach activity missing")
+		t.Fatalf("SLA breach activity for issue %q missing from %v", sla.IssueID, activities)
 	}
 	want := map[string]bool{}
 	for _, principal := range f.principals {

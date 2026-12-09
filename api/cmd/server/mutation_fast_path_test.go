@@ -26,7 +26,6 @@ type mutationScriptResult struct {
 }
 
 func TestMutationFastPathsGolden(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	path := filepath.Join(t.TempDir(), "flow.db")
 	repository, err := store.OpenSQLiteTestFixture(path)
 	if err != nil {

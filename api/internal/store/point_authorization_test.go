@@ -8,17 +8,15 @@ import (
 )
 
 func TestPointAuthorizationRecoversSQLSnapshot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect == "sqlite" {
 		f.db.SetMaxOpenConns(1)
 	}
 	ctx := t.Context()
+	fixtureCtx := WithColdWork(ctx, "point authorization fixture")
 	workspace, viewer := f.data.Workspace.URLKey, f.data.Viewer.ID
 	const id = "point-snapshot-project"
-	if err := f.MutateWorkspace(ctx, workspace, "test.point_seed", id, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(fixtureCtx, workspace, "test.point_seed", id, nil, func(data *domain.Bootstrap) error {
 		data.Projects = []domain.Project{{ID: id, Name: "Before", SlugID: id + "-old", TeamIDs: []string{data.Teams[0].ID}}}
 		return nil
 	}); err != nil {
@@ -34,7 +32,7 @@ func TestPointAuthorizationRecoversSQLSnapshot(t *testing.T) {
 	}
 	writeName := func(name string) {
 		t.Helper()
-		if err := f.MutateWorkspace(ctx, workspace, "test.point_edit", id, nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(fixtureCtx, workspace, "test.point_edit", id, nil, func(data *domain.Bootstrap) error {
 			data.Projects[0].Name, data.Projects[0].SlugID = name, id+"-"+name
 			return nil
 		}); err != nil {

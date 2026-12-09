@@ -13,8 +13,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"flow/api/internal/store"
 )
 
 // A workspace created at runtime with bounded metadata on is served
@@ -24,14 +22,9 @@ import (
 // settings, issues, ...) and the background passes that visited it failed
 // with "bounded metadata coverage is incomplete".
 //
-// The same script runs on a flag-off and a flag-on server over equivalent
-// seed fixtures: two workspaces are created through the HTTP API (onboarding with the
-// tutorial issues, and the importer's tutorial-less creation), then each is
-// driven through the app's first steps. Every request status, every GET
-// response and every table row (generated ids, times and secrets masked, the
-// rollback round trip's normalisers) must match; the flag-on database must
-// then pass the bounded start's coverage check, and the reads must match
-// again after the restart.
+// The onboarding and import fixtures both exercise the first writes to a new
+// workspace. Check the installed view and the outcome of reopening the same
+// SQL database.
 
 const newWorkspaceFresh, newWorkspaceImport = "sw602-fresh", "sw602-import"
 
@@ -144,7 +137,7 @@ func newWorkspaceReads(r *workspaceAccountSettingsRun) map[string]string {
 	for _, workspace := range []string{newWorkspaceFresh, newWorkspaceImport} {
 		for _, path := range []string{
 			"/api/bootstrap", "/api/account/settings", "/api/issues", "/api/issue-records?limit=50", "/api/documents", "/api/projects",
-			"/api/labels", "/api/views", "/api/loops", "/api/application-installations", "/api/agent/sessions", "/api/notifications",
+			"/api/labels", "/api/loops", "/api/application-installations", "/api/agent/sessions", "/api/notifications",
 		} {
 			status, raw := r.do(workspace, "GET", path, nil)
 			out[workspace+" "+path] = fmt.Sprintf("%d %s", status, r.names.norm(rtCanonical(raw)))
@@ -194,49 +187,63 @@ func newWorkspaceRefusals(text string) []string {
 	return out
 }
 
-func newWorkspaceScenario(t *testing.T, config store.DatabaseConfig, name string, bounded bool) (rtOutcome, map[string]string) {
-	t.Helper()
+func TestCreatedWorkspaceSurvivesRestart(t *testing.T) {
+	config := metadataPrepareDatabase(t)
+	config.FixtureProfile, config.FixturePassword = "test", "test-password"
 	captured := newWorkspaceCapture(t)
-	st := rtOpenDatabase(t, config, bounded)
+	st := rtOpenDatabase(t, config, nil)
 	st.svc.workspaceTutorial = true
 	run := &workspaceAccountSettingsRun{t: t, st: st, names: &rtRun{t: t, labels: map[string]string{}}}
 	newWorkspaceWrites(run)
-	reads := newWorkspaceReads(run)
-	st.close()
-	// The restart: a flag-on start refuses a workspace the coverage check
-	// does not certify (rtOpen fails the test).
-	st = rtOpenDatabase(t, config, bounded)
-	run.st = st
-	restarted := newWorkspaceReads(run)
-	st.close()
-	if refusals := newWorkspaceRefusals(captured.String()); len(refusals) > 0 {
-		t.Errorf("%s: the server refused the created workspaces:\n%s", name, strings.Join(refusals, "\n"))
-	}
 	if len(run.failed) > 0 {
-		t.Errorf("%s: unexpected statuses:\n%s", name, strings.Join(run.failed, "\n"))
+		t.Fatalf("fixture writes failed:\n%s", strings.Join(run.failed, "\n"))
 	}
-	if diff := rtDiffReads(reads, restarted, name+"-before-restart", name+"-after-restart"); len(diff) > 0 {
-		t.Errorf("%s: GET responses changed across the restart:\n%s", name, strings.Join(diff, "\n"))
-	}
-	return rtOutcome{name: name, log: run.log, failed: run.failed, reads: reads, dump: rtDumpDatabase(t, config), labels: run.names.labels}, restarted
-}
-
-func TestCreatedWorkspaceMatchesLegacy(t *testing.T) {
-	clone := rtDatabases(t)
-	legacyDB, boundedDB := clone(t, "off"), clone(t, "on")
-	legacy, legacyRestarted := newWorkspaceScenario(t, legacyDB, "off", false)
-	bounded, boundedRestarted := newWorkspaceScenario(t, boundedDB, "on", true)
-	rtCompare(t, legacy, bounded)
-	if diff := rtDiffReads(legacyRestarted, boundedRestarted, "off", "on"); len(diff) > 0 {
-		t.Errorf("GET responses after the restart differ:\n%s", strings.Join(diff, "\n"))
-	}
-	for _, workspace := range []string{newWorkspaceFresh, newWorkspaceImport} {
-		if installations := legacy.reads[workspace+" /api/application-installations"]; !strings.HasPrefix(installations, "200 ") || !strings.Contains(installations, `"builtin":true`) {
-			t.Errorf("%s: the built-in agent is not installed: %s", workspace, rtClip(installations))
+	reads := newWorkspaceReads(run)
+	for path, body := range reads {
+		if !strings.HasPrefix(body, "200 ") {
+			t.Errorf("%s = %s", path, rtClip(body))
 		}
 	}
-	if !strings.Contains(legacy.reads[newWorkspaceFresh+" /api/issue-records?limit=50"], "Welcome to Flow") || strings.Contains(legacy.reads[newWorkspaceImport+" /api/issue-records?limit=50"], "Welcome to Flow") {
+	heads := map[string]string{}
+	for _, workspace := range []string{newWorkspaceFresh, newWorkspaceImport} {
+		for path, fragment := range map[string]string{
+			"/api/bootstrap":                 `"name":"SW602 view renamed"`,
+			"/api/application-installations": `"builtin":true`,
+			"/api/account/settings":          `"fontSize":"small"`,
+			"/api/issue-records?limit=50":    `"title":"SW602 issue edited"`,
+			"/api/labels":                    `"name":"SW602 label renamed"`,
+			"/api/loops":                     `"name":"SW602 loop renamed"`,
+		} {
+			if !strings.Contains(reads[workspace+" "+path], fragment) {
+				t.Errorf("%s %s lost %s", workspace, path, fragment)
+			}
+		}
+		id, err := st.repo.WorkspaceIDForKey(t.Context(), workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		head, err := st.repo.RecordJournalHead(t.Context(), id)
+		if err != nil || head == "" || head == "0" {
+			t.Fatalf("%s journal head = %q, %v", workspace, head, err)
+		}
+		heads[id] = head
+	}
+	if !strings.Contains(reads[newWorkspaceFresh+" /api/issue-records?limit=50"], "Welcome to Flow") || strings.Contains(reads[newWorkspaceImport+" /api/issue-records?limit=50"], "Welcome to Flow") {
 		t.Errorf("the onboarding workspace has no tutorial issues, or the import workspace has them")
+	}
+	st.close()
+	run.st = rtOpenDatabase(t, config, st.admin)
+	defer run.st.close()
+	if diff := rtDiffReads(reads, newWorkspaceReads(run), "warm", "reopened"); len(diff) > 0 {
+		t.Errorf("GET responses changed across the restart:\n%s", strings.Join(diff, "\n"))
+	}
+	for id, want := range heads {
+		if got, err := run.st.repo.RecordJournalHead(t.Context(), id); err != nil || got != want {
+			t.Errorf("created workspace head moved on reopen from %q to %q (%v)", want, got, err)
+		}
+	}
+	if refusals := newWorkspaceRefusals(captured.String()); len(refusals) > 0 {
+		t.Errorf("the server refused the created workspaces:\n%s", strings.Join(refusals, "\n"))
 	}
 }
 
@@ -248,7 +255,7 @@ func TestUncoveredWorkspaceDoesNotStopBackgroundPasses(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "poisoned.db")
 	rtCopy(t, seed, path)
 	captured := newWorkspaceCapture(t)
-	st := rtOpen(t, path, true)
+	st := rtOpenDatabase(t, rtConfig(path), nil)
 	defer st.close()
 	run := &workspaceAccountSettingsRun{t: t, st: st, names: &rtRun{t: t, labels: map[string]string{}}}
 	// Sorted before test-workspace, so a pass that stops at it never

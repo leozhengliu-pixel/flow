@@ -17,8 +17,7 @@ const (
 	// application instead. A database already switched to application
 	// capture stays there.
 	RecordJournalCaptureAuto = "auto"
-	// RecordJournalCaptureTriggers always uses triggers. Without trigger
-	// authority a default MySQL start keeps legacy reads.
+	// RecordJournalCaptureTriggers requires trigger authority on MySQL.
 	RecordJournalCaptureTriggers = "triggers"
 	// RecordJournalCaptureApplication (MySQL) records journal inputs in the
 	// writer's transaction and issues no trigger DDL. Triggers installed
@@ -82,19 +81,35 @@ func (s *SQLiteStore) persistRecordJournalCapture(ctx context.Context, mode stri
 // enabled journal, those writes are captured (as untracked writers, like
 // the triggers capture them) instead of being missed until repair.
 func (s *SQLiteStore) detectRecordJournalCapture(ctx context.Context) error {
-	if s.dialect != "mysql" || recordJournalMode(s.dialect) == "off" || s.recordJournalCapture == RecordJournalCaptureTriggers {
+	if s.dialect != "mysql" {
 		return nil
 	}
 	var mode string
 	var enabled, triggers int
 	err := s.db.QueryRowContext(ctx, `SELECT c.mode,m.enabled,c.triggers FROM record_journal_capture c CROSS JOIN record_journal_mode m WHERE c.id=1 AND m.id=1`).Scan(&mode, &enabled, &triggers)
-	if err != nil {
-		// A database without the journal tables has nothing to capture.
+	if errors.Is(err, sql.ErrNoRows) || DatabaseErrorCode(err) == "mysql_1146" {
 		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("detect record journal capture: %w", err)
 	}
 	if mode == RecordJournalCaptureApplication && enabled != 0 {
 		s.db.captureTriggers.Store(triggers != 0)
 		s.db.appCapture.Store(true)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) checkRecordJournalCaptureAuthority(ctx context.Context) error {
+	if s.dialect != "mysql" || s.recordJournalCapture != RecordJournalCaptureTriggers {
+		return nil
+	}
+	denied, err := s.mysqlTriggerAuthorityDenied(ctx)
+	if err != nil {
+		return err
+	}
+	if denied {
+		return ErrRecordJournalTriggerPermission
 	}
 	return nil
 }
@@ -139,7 +154,7 @@ func (s *SQLiteStore) RecordJournalCapture() string {
 
 // RecordJournalCaptureStatus is the `record-journal-capture status` report.
 type RecordJournalCaptureStatus struct {
-	// Configured is this process's setting; Capture what it uses.
+	// Capture reports this process's active capture. SQL inspection leaves it empty.
 	Configured string `json:"configured"`
 	Capture    string `json:"capture"`
 	// Persisted is the capture the database last switched to.
@@ -169,7 +184,7 @@ func (s *SQLiteStore) RecordJournalCaptureStatus(ctx context.Context) (RecordJou
 			status.TriggersRecorded = persisted.triggers
 		}
 	}
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT workspace_key FROM record_journal_coverage UNION SELECT workspace_key FROM record_journal_dirty) uncovered`).Scan(&status.UncoveredWorkspaces)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+s.recordJournalUncoveredSQL("")+`) uncovered`).Scan(&status.UncoveredWorkspaces)
 	return status, err
 }
 

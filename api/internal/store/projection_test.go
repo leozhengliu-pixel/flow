@@ -11,14 +11,11 @@ import (
 )
 
 func TestInstalledProjectionPermissionMatrix(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	public, private, child := idgen.New("team_sw28_public_"), idgen.New("team_sw28_private_"), idgen.New("team_sw28_child_")
 	emojiID := idgen.New("emoji_sw28_matrix_")
-	if err := f.MutateWorkspace(t.Context(), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams,
 			domain.Team{ID: public, Key: "SW28PUBLIC"},
 			domain.Team{ID: private, Key: "SW28PRIVATE", Private: true},
@@ -62,30 +59,29 @@ func TestInstalledProjectionPermissionMatrix(t *testing.T) {
 	member := identity("member", []string{public})
 	guest := identity("guest", []string{public})
 	inherited := identity("member", []string{private})
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "settings", "customEmojis"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
-		data.Settings["applicationPolicies"] = map[string]any{"warm": "typed\x00value", "level": int64(9007199254740993)}
-		data.CustomEmojis = []domain.CustomEmoji{{ID: emojiID, Name: "warm\x00emoji", ImageURL: "https://example.test/warm", Creator: data.Viewer}}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	probe, err := f.BoundedMetadataViewForTesting(t.Context())
+	probe, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(probe.releaseMetadataLogicalSources)
+	native := scaleColdTeamNative(t, probe, workspace)
+	wantPolicy := map[string]any{"warm": "typed\x00value", "level": int64(9007199254740993)}
+	wantEmojis := []domain.CustomEmoji{{ID: emojiID, Name: "warm\x00emoji", ImageURL: "https://example.test/warm", Creator: native.Viewer}}
+	native.Settings["applicationPolicies"], native.CustomEmojis = wantPolicy, wantEmojis
+	scaleInstallNativeSource(t, probe, workspace, native)
 	scope := MetadataRecordScope{
 		Read: []RecordKey{{Kind: "settings", ID: "applicationPolicies"}, {Kind: "customEmojis", ID: emojiID}},
 	}
-	var queuedOld, queuedNew AccessContext
+	var queued AccessContext
 	for _, principal := range []struct {
-		name string
-		user domain.User
+		name, role string
+		user       domain.User
 	}{
-		{"admin", admin},
-		{"admin-private-outsider", f.data.Viewer},
-		{"member-private-outsider", member},
-		{"guest-explicit-team-grant", guest},
-		{"sub-team-inheritance", inherited},
+		{"admin", "admin", admin},
+		{"owner-private-outsider", "owner", f.data.Viewer},
+		{"member-private-outsider", "member", member},
+		{"guest-explicit-team-grant", "guest", guest},
+		{"sub-team-inheritance", "member", inherited},
 	} {
 		for _, credential := range []struct {
 			name string
@@ -97,25 +93,16 @@ func TestInstalledProjectionPermissionMatrix(t *testing.T) {
 			{"selected-set", &domain.APIKey{ID: "sw28-key", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{public}}},
 		} {
 			t.Run(principal.name+"/"+credential.name, func(t *testing.T) {
-				legacy, ok, err := f.BootstrapForUser(t.Context(), workspace, principal.user.ID)
-				if err != nil || !ok {
-					t.Fatalf("old authorized projection ok=%t err=%v", ok, err)
-				}
-				policy, ok := legacy.Settings["applicationPolicies"].(map[string]any)
-				if !ok || policy["warm"] != "typed\x00value" || policy["level"] != int64(9007199254740993) ||
-					len(legacy.CustomEmojis) != 1 || legacy.CustomEmojis[0].Name != "warm\x00emoji" {
-					t.Fatal("old oracle did not retain the warm typed source")
-				}
 				actual, err := probe.ProjectScopedMetadata(t.Context(), workspace, principal.user.ID, credential.key, scope)
 				if err != nil {
 					t.Fatal(err)
 				}
 				// Team-scoped credentials leave these workspace settings and
 				// custom emoji fields unchanged in applyAPIKeyProjection.
-				if !reflect.DeepEqual(actual.CustomEmojis, legacy.CustomEmojis) ||
-					!reflect.DeepEqual(actual.Settings["applicationPolicies"], legacy.Settings["applicationPolicies"]) ||
-					!reflect.DeepEqual(actual.Viewer, legacy.Viewer) || actual.ViewerRole != legacy.ViewerRole {
-					t.Fatal("installed bounded source changed old authorized fields or actor")
+				if !reflect.DeepEqual(actual.CustomEmojis, wantEmojis) ||
+					!reflect.DeepEqual(actual.Settings["applicationPolicies"], wantPolicy) ||
+					actual.Viewer.ID != principal.user.ID || actual.ViewerRole != principal.role {
+					t.Fatalf("installed projection changed selected fields or actor: %s %s", actual.Viewer.ID, actual.ViewerRole)
 				}
 				if len(actual.Projects) != 0 || len(actual.Documents) != 0 || len(actual.Users) != 0 {
 					t.Fatal("narrow authorized projection exposed undeclared records")
@@ -132,7 +119,7 @@ func TestInstalledProjectionPermissionMatrix(t *testing.T) {
 					t.Fatal("source changed live authority or credential binding")
 				}
 				if principal.name == "sub-team-inheritance" && credential.key == nil {
-					queuedOld, queuedNew = oldAccess, newAccess
+					queued = newAccess
 				}
 			})
 		}
@@ -154,17 +141,13 @@ func TestInstalledProjectionPermissionMatrix(t *testing.T) {
 	}
 	for _, phase := range []string{"queued", "replay"} {
 		t.Run(phase, func(t *testing.T) {
-			if !errors.Is(f.ValidateAccess(t.Context(), queuedOld), ErrAuthForbidden) ||
-				!errors.Is(probe.ValidateAccess(t.Context(), queuedNew), ErrAuthForbidden) {
-				t.Fatal("old authorization survived revocation while work was retained")
+			if !errors.Is(probe.ValidateAccess(t.Context(), queued), ErrAuthForbidden) {
+				t.Fatal("authorization survived revocation while work was retained")
 			}
 		})
 	}
 	if err := f.SuspendMember(t.Context(), workspaceID, member.ID); err != nil {
 		t.Fatal(err)
-	}
-	if _, _, err := f.BootstrapForUser(t.Context(), workspace, member.ID); !errors.Is(err, ErrAuthForbidden) {
-		t.Fatalf("old projection accepted suspended member: %v", err)
 	}
 	if _, err := probe.ProjectScopedMetadata(t.Context(), workspace, member.ID, nil, scope); !errors.Is(err, ErrAuthForbidden) {
 		t.Fatalf("bounded projection accepted suspended member: %v", err)

@@ -11,7 +11,6 @@ import (
 )
 
 func TestScaleSnapshotBuffersPreserveIsolation(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	data := domain.Bootstrap{Projects: make([]domain.Project, 2048), Settings: map[string]any{"nested": []any{"original"}}}
 	data.Projects[0] = domain.Project{ID: "original", MemberIDs: []string{"member"}, Lead: &domain.User{ID: "owner"}}
 	ctx, release := BeginHydratedSnapshotReuse(t.Context())
@@ -71,7 +70,6 @@ func TestScaleSnapshotBufferCacheIsBoundedAndCleared(t *testing.T) {
 }
 
 func TestScaleSnapshotBuffersConcurrentLifetimes(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	data := domain.Bootstrap{Projects: make([]domain.Project, 2048)}
 	var readers sync.WaitGroup
 	for range 4 {
@@ -88,17 +86,17 @@ func TestScaleSnapshotBuffersConcurrentLifetimes(t *testing.T) {
 	readers.Wait()
 }
 
-func TestScaleSnapshotReuseExplicitOff(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
-	ctx, release := BeginHydratedSnapshotReuse(t.Context())
+func TestScaleSnapshotReuseKeepsOuterLease(t *testing.T) {
+	outer, release := BeginHydratedSnapshotReuse(t.Context())
 	defer release()
-	if ctx.Value(hydrationSnapshotReuseKey{}) != nil {
-		t.Fatal("flag-off reads acquired reusable snapshot storage")
+	inner, releaseInner := BeginHydratedSnapshotReuse(outer)
+	defer releaseInner()
+	if inner != outer || outer.Value(hydrationSnapshotReuseKey{}) == nil {
+		t.Fatal("nested reads replaced the request's snapshot lease")
 	}
 }
 
 func TestScaleSnapshotScopedReadsRemainOwned(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	data := domain.Bootstrap{Projects: make([]domain.Project, 2048)}
 	data.Projects[0].ID = "independently-owned"
 	ctx, release := BeginHydratedSnapshotReuse(t.Context())

@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"testing"
@@ -13,8 +12,6 @@ import (
 // Deferred audits describe an already committed operation. Legacy callers
 // retain the original actor even if membership changes before the audit runs.
 func TestScaleDeferredAuditSharedPrerequisite(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	t.Cleanup(func() {
@@ -52,53 +49,38 @@ func TestScaleDeferredAuditSharedPrerequisite(t *testing.T) {
 }
 
 func TestScaleActorDirectorySharedPrerequisite(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	var original []byte
-	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='users' AND record_key=?`, workspace, f.data.Viewer.ID).Scan(&original); err != nil {
-		t.Fatal(err)
-	}
-	actor := f.data.Viewer
-	actor.DisplayName = "Current account display name"
-	ctx := ContextWithActor(t.Context(), actor)
 	scope := MetadataRecordScope{Write: []RecordKey{{Kind: "settings", ID: "m1-target"}}}
-	callback := func(data *domain.Bootstrap) error {
-		data.Settings["m1-target"] = "updated"
-		return nil
-	}
-	preimage, _ := f.storedWorkspace(workspace)
-	preimage = cloneBootstrap(preimage)
-	if err := f.MutateWorkspaceScoped(ctx, workspace, "application_policy.updated", "m1-target", nil, scope, callback); err != nil {
-		t.Fatal(err)
-	}
-	var legacy []byte
-	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='users' AND record_key=?`, workspace, actor.ID).Scan(&legacy); err != nil {
-		t.Fatal(err)
-	}
-	var got domain.User
-	if err := json.Unmarshal(legacy, &got); err != nil || got.DisplayName != actor.DisplayName {
-		t.Fatalf("legacy actor refresh changed: %#v err=%v", got, err)
-	}
-	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='users' AND record_key=?`, original, workspace, actor.ID); err != nil {
-		t.Fatal(err)
-	}
-	f.mu.Lock()
-	f.setWorkspaceLocked(workspace, preimage)
-	f.mu.Unlock()
-	probe, err := f.BoundedMetadataViewForTesting(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := probe.MutateWorkspaceScoped(ctx, workspace, "application_policy.updated", "m1-target", nil, scope, callback); err != nil {
-		t.Fatal(err)
-	}
-	var bounded []byte
-	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='users' AND record_key=?`, workspace, actor.ID).Scan(&bounded); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(legacy, bounded) {
-		t.Fatal("bounded actor-directory refresh differs from the legacy writer")
+	for i, name := range []string{"Current account name", "Updated account name after reload"} {
+		if i > 0 {
+			if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
+		}
+		actor := f.data.Viewer
+		actor.DisplayName = name
+		ctx := ContextWithActor(t.Context(), actor)
+		if err := f.MutateWorkspaceScoped(ctx, workspace, "application_policy.updated", "m1-target", nil, scope, func(data *domain.Bootstrap) error {
+			data.Settings["m1-target"] = name
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var raw []byte
+		if err := f.db.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='users' AND record_key=?`, workspace, actor.ID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var got domain.User
+		if err := json.Unmarshal(raw, &got); err != nil || got.ID != actor.ID || got.DisplayName != name {
+			t.Fatalf("actor refresh lost the committed account name: %#v err=%v", got, err)
+		}
+		if err := f.db.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='settings' AND record_key='m1-target'`, workspace).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var setting string
+		if err := json.Unmarshal(raw, &setting); err != nil || setting != name {
+			t.Fatalf("actor refresh lost the setting write: %q err=%v", setting, err)
+		}
 	}
 }

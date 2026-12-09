@@ -117,12 +117,7 @@ func (s *SQLiteStore) legacyRecordSelectionSnapshot(ctx context.Context, workspa
 	if err != nil {
 		return domain.Bootstrap{}, copyStamp{}, "", err
 	}
-	ctx = s.ContextWithDatabaseFeatures(ctx)
-	_, scoped := metadataRecordScopeFromContext(WithMetadataRecords(ctx, MetadataRecordScope{}))
-	limit := s.maxStateBytes
-	if scoped {
-		limit = min(limit, MetadataRecordPageMaxBytes)
-	}
+	limit := min(s.maxStateBytes, MetadataRecordPageMaxBytes)
 	var raw []byte
 	if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_states WHERE workspace_key=?`, limit, workspace).Scan(&raw); err != nil {
 		return domain.Bootstrap{}, copyStamp{}, "", err
@@ -132,24 +127,13 @@ func (s *SQLiteStore) legacyRecordSelectionSnapshot(ctx context.Context, workspa
 	}
 	// A new slug or reciprocal project link can change which IDs the selector
 	// needs. Choose them in the same SQL snapshot that supplies their bodies.
-	var source domain.Bootstrap
-	if scoped {
-		source, err = s.legacyRecordSelectionHeaders(ctx, tx, workspace, raw, collections)
-	} else {
-		source, err = s.decodeWorkspaceMetadata(ctx, workspace, raw, tx)
-		if err == nil {
-			normalizeStoredMetadata(&source)
-		}
-	}
+	source, err := s.legacyRecordSelectionHeaders(ctx, tx, workspace, raw, collections)
 	if err != nil {
 		return domain.Bootstrap{}, copyStamp{}, "", err
 	}
 	scope, err := legacySelectionScope(source, selectScope)
 	if err != nil {
 		return domain.Bootstrap{}, copyStamp{}, "", err
-	}
-	if !scoped {
-		return metadataRecordSnapshot(source, scope, metadataRecordFields(scope)), stamp, epoch, nil
 	}
 	data, err := s.decodeWorkspaceMetadata(WithMetadataRecords(ctx, scope), workspace, raw, tx)
 	return data, stamp, epoch, err

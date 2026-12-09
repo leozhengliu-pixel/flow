@@ -15,19 +15,10 @@ import (
 	"flow/api/internal/domain"
 )
 
-// legacyTick is startWorkflowScheduler's literal flag-off body
-// for one owned workspace. TestWorkflowSchedulerDispatchGuard
-// pins this copy to the production source.
-func legacyTick(ctx context.Context, service *server, key string, now time.Time) {
-	for _, item := range service.store.DueWorkflowScheduleItems(key, now) {
-		_, _ = service.runWorkflow(ctx, key, item.WorkflowID, item.Trigger, item.ResourceType, item.ResourceID, true)
-	}
-}
-
 // The due scheduler at a weekday 10:00 UTC and at a Sunday 10:00 UTC: exact
 // due boundaries, cron weekday rules, disabled/manual/duplicate definitions,
 // missing and disabled retry targets, stale and superseded retries, and a
-// failing scheduled run, through the literal loop and the bounded tick.
+// failing scheduled run.
 func TestWorkflowDueSchedulerWeekdayAndSunday(t *testing.T) {
 	env := workflowCloseSetup(t)
 	sunday := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)
@@ -48,7 +39,7 @@ func TestWorkflowDueSchedulerWeekdayAndSunday(t *testing.T) {
 		order  []string
 	}{
 		// Duplicate definition IDs persist as one record keyed by ID (the
-		// later, due entry), so both writers see and run it once.
+		// later, due entry), so the scheduler runs it once.
 		{"sunday-10:00Z", sunday, false, []string{sundayRule, daily, duplicate, failing, retryTarget}},
 		{"monday-10:00Z", monday, false, []string{weekday, sundayRule, daily, duplicate, failing, retryTarget}},
 		{"monday-canceled", monday, true, nil},
@@ -91,12 +82,11 @@ func TestWorkflowDueSchedulerWeekdayAndSunday(t *testing.T) {
 					env.priorRun("retry-superseded", failing, "failed", 2, at(now.Add(-time.Minute))),
 				}
 			}
-			expected := map[string]any{}
-			for _, mode := range workflowCloseModes {
-				t.Run(mode, func(t *testing.T) {
+			var warm any
+			for _, phase := range workflowClosePhases {
+				t.Run(phase, func(t *testing.T) {
 					env.reset(t, workflowCloseCase{}, seed)
-					bounded := strings.HasPrefix(mode, "bounded")
-					source := env.source(t, mode)
+					source := env.source(t, phase)
 					service := &server{store: source}
 					result := env.outcome(t, source, workflowCloseCall{aggregates: aggregates, schedules: schedules, unowned: true,
 						wrap: func(ctx context.Context) context.Context {
@@ -108,11 +98,7 @@ func TestWorkflowDueSchedulerWeekdayAndSunday(t *testing.T) {
 							return canceled
 						},
 						run: func(ctx context.Context) (domain.WorkflowRun, error) {
-							if bounded {
-								service.boundedWorkflowScheduleTick(ctx, now)
-							} else {
-								legacyTick(ctx, service, env.workspace, now)
-							}
+							service.boundedWorkflowScheduleTick(ctx, now)
 							return domain.WorkflowRun{}, nil
 						}})
 					var order []string
@@ -120,10 +106,10 @@ func TestWorkflowDueSchedulerWeekdayAndSunday(t *testing.T) {
 						order = append(order, run.WorkflowID)
 					}
 					if !slices.Equal(order, tick.order) || result.events != len(tick.order) {
-						t.Fatal("due scheduler changed which workflows ran or their order", mode, order, result.events)
+						t.Fatal("due scheduler changed which workflows ran or their order", order, result.events)
 					}
 					if tick.cancel && !result.unchanged {
-						t.Fatal("canceled tick changed state", mode)
+						t.Fatal("canceled tick changed state")
 					}
 					for _, run := range result.newRuns {
 						want := "succeeded"
@@ -137,13 +123,12 @@ func TestWorkflowDueSchedulerWeekdayAndSunday(t *testing.T) {
 							t.Fatal("scheduler run postimage changed", run)
 						}
 					}
-					state := strings.TrimPrefix(strings.TrimPrefix(mode, "legacy-"), "bounded-")
-					if !bounded {
-						expected[state] = result.normalized
-					} else if !reflect.DeepEqual(expected[state], result.normalized) {
-						t.Fatal("bounded due scheduler changed rows, events or publication", mode)
+					if phase == "warm" {
+						warm = result.normalized
+					} else if warm != nil && !reflect.DeepEqual(warm, result.normalized) {
+						t.Fatal("scheduler rows, events or publication changed after reload")
 					}
-					t.Logf("tick=%s mode=%s runs=%d SQL=%d", tick.name, mode, len(result.newRuns), result.statements)
+					t.Logf("tick=%s runs=%d SQL=%d", tick.name, len(result.newRuns), result.statements)
 				})
 			}
 		})
@@ -151,7 +136,7 @@ func TestWorkflowDueSchedulerWeekdayAndSunday(t *testing.T) {
 }
 
 // Cancellation at every sampled SQL statement of a complete multi-action run
-// leaves either the untouched preimage or exactly the literal postimage, and
+// leaves either the original rows or the complete committed rows, and
 // never leaks bounded work.
 func TestWorkflowRunCancellationAtomicity(t *testing.T) {
 	env := workflowCloseSetup(t)
@@ -159,13 +144,13 @@ func TestWorkflowRunCancellationAtomicity(t *testing.T) {
 		seed: func(env *workflowCloseEnv, data *domain.Bootstrap) {
 			data.WorkflowRuns = []domain.WorkflowRun{env.priorRun("prior", env.workflowID, "failed", 2, &env.past)}
 		}}
-	success := map[string]any{}
-	for _, mode := range workflowCloseModes {
-		t.Run(mode, func(t *testing.T) {
+	var warm any
+	for _, phase := range workflowClosePhases {
+		t.Run(phase, func(t *testing.T) {
 			execute := func(t *testing.T, cancelAt int) workflowCloseResult {
 				t.Helper()
 				env.reset(t, test, nil)
-				source := env.source(t, mode)
+				source := env.source(t, phase)
 				service := &server{store: source}
 				cancel, seen := context.CancelFunc(func() {}), 0
 				return env.outcome(t, source, workflowCloseCall{aggregates: []string{env.workflowID},
@@ -188,11 +173,10 @@ func TestWorkflowRunCancellationAtomicity(t *testing.T) {
 			if complete.err != nil || complete.run.Status != "succeeded" {
 				t.Fatal("uncanceled run must succeed", complete.err, complete.run.Status)
 			}
-			state := strings.TrimPrefix(strings.TrimPrefix(mode, "legacy-"), "bounded-")
-			if strings.HasPrefix(mode, "legacy") {
-				success[state] = complete.state
-			} else if !reflect.DeepEqual(success[state], complete.state) {
-				t.Fatal("uncanceled bounded run differs from literal state", mode)
+			if phase == "warm" {
+				warm = complete.state
+			} else if warm != nil && !reflect.DeepEqual(warm, complete.state) {
+				t.Fatal("successful workflow run changed after reload")
 			}
 			total := complete.statements
 			points := map[int]bool{}
@@ -210,19 +194,17 @@ func TestWorkflowRunCancellationAtomicity(t *testing.T) {
 				result := execute(t, point)
 				switch {
 				case result.unchanged && result.err != nil && result.published == 0:
-				case !result.unchanged && reflect.DeepEqual(success[state], result.state):
+				case !result.unchanged && reflect.DeepEqual(complete.state, result.state):
 				default:
-					t.Fatalf("cancellation at SQL statement %d/%d left a partial state (mode=%s err=%v unchanged=%t published=%d)", point, total, mode, result.err, result.unchanged, result.published)
+					t.Fatalf("cancellation at SQL statement %d/%d left a partial state (err=%v unchanged=%t published=%d)", point, total, result.err, result.unchanged, result.published)
 				}
-				t.Logf("mode=%s cancel-at=%d/%d err=%v unchanged=%t", mode, point, total, result.err, result.unchanged)
+				t.Logf("cancel-at=%d/%d err=%v unchanged=%t", point, total, result.err, result.unchanged)
 			}
 		})
 	}
 }
 
-// The scheduler's bounded dispatch precedes its literal snapshot read, the
-// test copy of the literal loop stays byte-identical, and runWorkflow keeps
-// one callback for both writers.
+// Each scheduler tick uses the installed workflow generation.
 func TestWorkflowSchedulerDispatchGuard(t *testing.T) {
 	set := token.NewFileSet()
 	file, err := parser.ParseFile(set, "automation_intake.go", nil, 0)
@@ -246,49 +228,12 @@ func TestWorkflowSchedulerDispatchGuard(t *testing.T) {
 	if scheduler == nil || runner == nil {
 		t.Fatal("workflow scheduler or runner moved")
 	}
-	var literal, literalBody string
-	var dispatch, literalLoop token.Pos
-	dispatches := 0
-	ast.Inspect(scheduler.Body, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.IfStmt:
-			if print(node.Cond) == "s.store.BoundedMetadataEnabled()" {
-				dispatches++
-				if len(node.Body.List) == 2 && print(node.Body.List[0]) == "s.boundedWorkflowScheduleTick(ctx, now)" && print(node.Body.List[1]) == "continue" {
-					dispatch = node.Pos()
-				}
-			}
-		case *ast.RangeStmt:
-			if print(node.X) == "s.store.WorkspaceKeys()" {
-				literalLoop, literalBody = node.Pos(), print(node.Body)
-			}
-		}
-		return true
-	})
-	if dispatches != 1 || dispatch == token.NoPos || literalLoop == token.NoPos || dispatch > literalLoop {
-		t.Fatal("bounded scheduler dispatch no longer precedes the literal snapshot loop")
-	}
-	copyFile, err := parser.ParseFile(set, "workflow_tick_close_test.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var copied string
-	for _, declaration := range copyFile.Decls {
-		if function, ok := declaration.(*ast.FuncDecl); ok && function.Name.Name == "legacyTick" {
-			copied = print(function.Body)
-		}
-	}
-	literal = strings.NewReplacer("s.store.", "service.store.", "s.runWorkflow(", "service.runWorkflow(", "continue", "return").Replace(literalBody)
-	if literalBody == "" || strings.Join(strings.Fields(literal), " ") != strings.Join(strings.Fields(copied), " ") {
-		t.Fatalf("SW501 literal tick copy drifted from startWorkflowScheduler\nsource: %s\ncopy: %s", literal, copied)
+	tickText := print(scheduler.Body)
+	if strings.Count(tickText, "s.boundedWorkflowScheduleTick(ctx, time.Now().UTC())") != 1 || strings.Contains(tickText, "s.store.") {
+		t.Fatal("scheduler must dispatch each tick to the installed workflow reader")
 	}
 	runText := print(runner.Body)
-	for _, required := range []string{
-		`err = s.store.MutateWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)`,
-		`err = s.store.MutateLegacyWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)`,
-	} {
-		if strings.Count(runText, required) != 1 {
-			t.Fatal("runWorkflow no longer shares one literal callback between its writers", required)
-		}
+	if strings.Count(runText, `s.store.MutateWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)`) != 1 || strings.Count(runText, "s.store.") != 1 {
+		t.Fatal("runWorkflow must dispatch the callback to the selected writer")
 	}
 }

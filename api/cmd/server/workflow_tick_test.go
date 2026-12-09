@@ -12,11 +12,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestWorkflowScheduleTickDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
+func TestWorkflowScheduleTickOutcomes(t *testing.T) {
 	_, database, issue := chatFixture(t)
 	repo, workspace := database.repo, database.key
 	baseline, found := repo.BootstrapFor(workspace)
@@ -39,12 +35,11 @@ func TestWorkflowScheduleTickDifferential(t *testing.T) {
 	for _, failFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("scheduled-fails=%t", failFirst), func(t *testing.T) {
 			var expected any
-			for _, mode := range []string{"legacy-warm", "bounded-warm", "legacy-reloaded", "bounded-reloaded"} {
-				t.Run(mode, func(t *testing.T) {
+			for _, phase := range workflowClosePhases {
+				t.Run(phase, func(t *testing.T) {
 					repo.SetWebhookSink(nil)
 					repo.SetRealtimeSink(nil)
-					restore := store.ForceFullMutationsForTesting(true)
-					err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw342_fixture", "", nil, func(data *domain.Bootstrap) error {
+					err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw342_fixture", "", nil, func(data *domain.Bootstrap) error {
 						var original domain.Bootstrap
 						if err := json.Unmarshal(saved, &original); err != nil {
 							return err
@@ -90,27 +85,20 @@ func TestWorkflowScheduleTickDifferential(t *testing.T) {
 						}
 						return nil
 					})
-					restore()
 					if err != nil {
 						t.Fatal(err)
 					}
-					reloaded := mode == "legacy-reloaded" || mode == "bounded-reloaded"
+					reloaded := phase == "sql-reloaded"
 					if reloaded {
 						metadataReloadSourceReloadSource(t, database, repo)
 					}
-					source := repo
-					bounded := mode == "bounded-warm" || mode == "bounded-reloaded"
-					if bounded {
-						source, err = repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-						if err != nil {
-							t.Fatal(err)
-						}
-						if reloaded {
-							metadataReloadSourceReloadSource(t, database, source)
-						}
-					}
-					service := &server{store: source}
+					service := &server{store: repo}
 					before := discussionWriteSql(t, sqlFixture)
+					head, err := repo.RecordJournalHead(t.Context(), database.workspaceID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					decodes := repo.WorkspaceMetadataDecodes()
 					priorIDs := map[string]bool{}
 					for _, workflowID := range workflowIDs {
 						events, err := repo.Events(t.Context(), workflowID)
@@ -123,46 +111,27 @@ func TestWorkflowScheduleTickDifferential(t *testing.T) {
 					}
 					got := discussionWriteOutcome{}
 					var order []string
-					source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+					repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
 						got.Webhooks = append(got.Webhooks, discussionRoutesEnvelope(t, event))
 						if event.Type == "workflow_run.executed" {
 							order = append(order, event.AggregateID)
 						}
 					})
-					captureRealtime := func(_ string, event domain.RealtimeEvent) {
+					repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
 						got.Realtime = append(got.Realtime, discussionRoutesEnvelope(t, event))
-					}
-					source.SetRealtimeSink(captureRealtime)
-					repo.SetRealtimeSink(captureRealtime)
+					})
 					statements := 0
 					ctx := store.WithSQLStatementObserver(t.Context(), func(string) { statements++ })
 					started := time.Now().UTC()
-					if bounded {
-						service.boundedWorkflowScheduleTick(ctx, now)
-					} else {
-						// One owned workspace's literal scheduler body. Both
-						// loops borrow the same pre-tick native snapshot.
-						data, ok := source.WorkspaceMetadataFields(workspace, "workflowDefinitions", "workflowRuns")
-						if !ok {
-							t.Fatal("literal workflow tick snapshot missing")
-						}
-						for _, definition := range data.WorkflowDefinitions {
-							if definition.Enabled && definition.Trigger == "schedule" && definition.NextRunAt != nil && !definition.NextRunAt.After(now) {
-								_, _ = service.runWorkflow(ctx, workspace, definition.ID, "schedule", "", "", true)
-							}
-						}
-						for _, run := range data.WorkflowRuns {
-							if run.Status == "failed" && run.NextRetryAt != nil && !run.NextRetryAt.After(now) {
-								_, _ = service.runWorkflow(ctx, workspace, run.WorkflowID, "retry", run.ResourceType, run.ResourceID, true)
-							}
-						}
-					}
+					service.boundedWorkflowScheduleTick(ctx, now)
 					finished := time.Now().UTC()
-					source.SetWebhookSink(nil)
-					source.SetRealtimeSink(nil)
+					repo.SetWebhookSink(nil)
 					repo.SetRealtimeSink(nil)
-					if bounded && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
-						t.Fatal("workflow tick retained output work or hydrated full metadata", source.MetadataWorkUsedForTesting(), source.WorkspaceMetadataDecodes())
+					if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != decodes {
+						t.Fatal("workflow tick retained output work or hydrated full metadata", repo.MetadataWorkUsedForTesting(), repo.WorkspaceMetadataDecodes())
+					}
+					if after, err := repo.RecordJournalHead(t.Context(), database.workspaceID); err != nil || after == head {
+						t.Fatalf("committed tick did not advance the journal: %q to %q: %v", head, after, err)
 					}
 					if !reflect.DeepEqual(order, []string{scheduledID, retryID}) {
 						t.Fatal("tick lost definition-before-retry order or latest-generation due check", order)
@@ -250,12 +219,12 @@ func TestWorkflowScheduleTickDifferential(t *testing.T) {
 						return value
 					}
 					normalized = normalizeRuns(normalized)
-					if !bounded {
+					if !reloaded {
 						expected = normalized
 					} else if !reflect.DeepEqual(expected, normalized) {
-						t.Fatal("actual bounded tick changed canonical state, actions or publication", mode)
+						t.Fatal("reloaded tick changed canonical state, actions or publication")
 					}
-					t.Logf("tick scheduled-fails=%t mode=%s committed-runs=2 SQL=%d", failFirst, mode, statements)
+					t.Logf("tick scheduled-fails=%t phase=%s committed-runs=2 SQL=%d", failFirst, phase, statements)
 				})
 			}
 		})

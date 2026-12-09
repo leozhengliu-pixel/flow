@@ -118,9 +118,6 @@ func TestRetainedUploadNativeDifferential(t *testing.T) {
 }
 
 func TestRetainedUploadWarmReloadBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -131,7 +128,7 @@ func TestRetainedUploadWarmReloadBound(t *testing.T) {
 	names := []string{"selected.pdf", "second.pdf", "free.pdf", "free.pdf"}
 	held := 0
 	for _, count := range []int{20, 200} {
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "trash"), workspace, "scale_p21.sw132_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "trash"), workspace, "scale_p21.sw132_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Trash = make([]domain.TrashEntry, count)
 			for i := range data.Trash {
 				data.Trash[i] = domain.TrashEntry{ID: fmt.Sprintf("sw132-%d", i), Title: strings.Repeat("Unselected title. ", 1000),

@@ -39,8 +39,6 @@ const apiServer = {
     FLOW_DATABASE_DRIVER: 'sqlite', FLOW_DATABASE_PATH: join(scratch, 'flow.db'),
     FLOW_STORAGE_LOCAL_PATH: join(scratch, 'uploads'), FLOW_HTTP_ADDR: `127.0.0.1:${apiPort}`,
     TMPDIR: scratch,
-    FLOW_RECORD_HYDRATION: 'on', FLOW_RECORD_JOURNAL: 'on',
-    FLOW_BOUNDED_METADATA: process.env.FLOW_BOUNDED_METADATA ?? 'off',
     ...(dist ? { FLOW_STATIC_PATH: dist, FLOW_SECURITY_CSP: 'enforce' } : {}),
     ...(visualResume ? { FLOW_AGENT_ENABLED: 'true', FLOW_AGENT_PROTOCOL: 'openai-responses', FLOW_AGENT_BASE_URL: providerURL, FLOW_AGENT_MODEL: 'e2e-model' } : {}),
     GOMAXPROCS: process.env.GOMAXPROCS ?? '2',
@@ -56,6 +54,7 @@ const servers = [
       ...apiServer.env, FLOW_APP_URL: baselineURL, FLOW_HTTP_ADDR: new URL(baselineURL).host,
       FLOW_DATABASE_PATH: join(scratch, 'baseline.db'), FLOW_STORAGE_LOCAL_PATH: join(scratch, 'baseline-uploads'),
       FLOW_STATIC_PATH: baselineDist!, FLOW_LOCAL_STORE_WORKSPACES: '', FLOW_LOCAL_STORE_RESUME_WORKSPACES: '',
+      FLOW_RECORD_HYDRATION: 'on', FLOW_RECORD_JOURNAL: 'on', FLOW_BOUNDED_METADATA: 'off',
     },
   }] : []),
 ]

@@ -16,18 +16,15 @@ import (
 )
 
 func TestSharedSavedViewRechecksAccessAfterLoading(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
-	repo, err := store.OpenDatabase(config)
+	repo, err := store.OpenDatabaseContext(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = repo.Close() })
 	f := resourceAccessScaleFixture(t, repo)
 	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
-	peer, err := store.OpenDatabase(config)
+	peer, err := store.OpenDatabaseContext(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,18 +35,14 @@ func TestSharedSavedViewRechecksAccessAfterLoading(t *testing.T) {
 		if err := source.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		if err := source.MutateWorkspace(t.Context(), workspace, "view.updated", id, nil, func(data *domain.Bootstrap) error {
+		if err := source.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.shared_view_fixture", id, nil, func(data *domain.Bootstrap) error {
 			change(data)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, bounded := range []bool{false, true} {
-		mode := "legacy"
-		if bounded {
-			mode = "bounded"
-		}
+	for _, mode := range []string{"warm", "reopened"} {
 		for _, tc := range []struct {
 			name       string
 			bumpsEpoch bool
@@ -72,11 +65,13 @@ func TestSharedSavedViewRechecksAccessAfterLoading(t *testing.T) {
 					data.SavedViews = []domain.SavedView{{ID: id, ShareToken: token, Scope: "workspace", ProjectID: project, Name: "Installed"}}
 				})
 				source := repo
-				if bounded {
-					source, err = repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+				if mode == "reopened" {
+					var err error
+					source, err = store.OpenDatabaseContext(t.Context(), config)
 					if err != nil {
 						t.Fatal(err)
 					}
+					t.Cleanup(func() { _ = source.Close() })
 				}
 				service := &server{store: source}
 				request := func(ctx context.Context) *httptest.ResponseRecorder {
@@ -141,7 +136,7 @@ func normalizeSavedViewCreate(out routeSweepOutcome) routeSweepOutcome {
 	return out
 }
 
-func TestBoundedSavedViewDifferential(t *testing.T) {
+func TestBoundedSavedViewOutcomes(t *testing.T) {
 	t.Setenv("FLOW_API_RATE_LIMIT", "off")
 
 	x := routeSweepSetup(t)
@@ -149,7 +144,7 @@ func TestBoundedSavedViewDifferential(t *testing.T) {
 	fx := x.fx
 	const editable = "p3-editable"
 	const editableSlug = "p3-editable-slug"
-	err := fx.repo.MutateWorkspace(t.Context(), x.workspace, "view.updated", "", nil, func(data *domain.Bootstrap) error {
+	err := fx.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), x.workspace, "view.updated", "", nil, func(data *domain.Bootstrap) error {
 		for i := range data.APIKeys {
 			if data.APIKeys[i].CreatorID == owner.user.ID || data.APIKeys[i].CreatorID == member.user.ID {
 				data.APIKeys[i].TeamRestriction = "selected"
@@ -193,7 +188,7 @@ func TestBoundedSavedViewDifferential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, timedOut := x.call(x.legacy.handler, http.MethodDelete, "/api/views/p3-revoked-view/share", "", owner, false)
+	w, timedOut := x.call(x.warm.handler, http.MethodDelete, "/api/views/p3-revoked-view/share", "", owner, false)
 	if timedOut || w.Code != http.StatusNoContent {
 		t.Fatalf("fixture share revocation returned %d", w.Code)
 	}
@@ -208,7 +203,6 @@ func TestBoundedSavedViewDifferential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	x.probeStale = true
 
 	check := func(t *testing.T, request routeSweepRequest, status int) {
 		t.Helper()
@@ -216,19 +210,19 @@ func TestBoundedSavedViewDifferential(t *testing.T) {
 			t.Fatal("saved-view route is COLD")
 		}
 		views, slots := x.totalViews, x.totalSlots
-		outcomes := x.outcomes(t, request, []string{"legacy", "warm", "reloaded"})
-		if outcomes["legacy"].Status == http.StatusCreated {
+		outcomes := x.outcomes(t, request, []string{"warm", "reloaded"})
+		if outcomes["warm"].Status == http.StatusCreated {
 			for mode, outcome := range outcomes {
 				outcomes[mode] = normalizeSavedViewCreate(outcome)
 			}
 		}
-		if want := outcomes["legacy"]; want.TimedOut || status != 0 && want.Status != status {
+		if want := outcomes["warm"]; want.TimedOut || status != 0 && want.Status != status {
 			t.Errorf("legacy status = %d, want %d (timed out: %t)", want.Status, status, want.TimedOut)
 		}
 		for _, mode := range []string{"warm", "reloaded"} {
 			if outcomes[mode].TimedOut {
 				t.Errorf("%s timed out", mode)
-			} else if diff, _, _ := routeSweepDifferences(outcomes["legacy"], outcomes[mode]); diff != "" {
+			} else if diff, _, _ := routeSweepDifferences(outcomes["warm"], outcomes[mode]); diff != "" {
 				t.Errorf("%s differed in %s (status %d)", mode, diff, outcomes[mode].Status)
 			}
 		}

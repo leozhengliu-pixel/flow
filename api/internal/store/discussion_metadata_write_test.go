@@ -16,7 +16,8 @@ func discussionFixture(t *testing.T, unknown bool) (scaleFixture, *SQLiteStore, 
 	t.Helper()
 	f, _, _ := warmLogicalFixture(t)
 	workspace, nativeTime := f.data.Workspace.URLKey, time.Now()
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "threadSubscriptions"), workspace, "scale_p21.sw58_seed", "", nil, func(data *domain.Bootstrap) error {
+	seed := WithColdWork(t.Context(), "discussion metadata fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(seed, "threadSubscriptions"), workspace, "scale_p21.sw58_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.ThreadSubscriptions = []domain.ThreadSubscription{
 			{ID: "sw58-target", UserID: f.data.Viewer.ID, IssueID: "sw58-issue", CommentID: "before-comment", State: "subscribed", CreatedAt: nativeTime, UpdatedAt: nativeTime},
 			{ID: "sw58-untouched", UserID: f.data.Viewer.ID, IssueID: "sw58-issue", CommentID: "untouched-comment", State: "subscribed", CreatedAt: nativeTime, UpdatedAt: nativeTime},
@@ -158,7 +159,8 @@ func TestDiscussionMetadataAtomicPublication(t *testing.T) {
 				next.ThreadSubscriptions = []domain.ThreadSubscription{next.ThreadSubscriptions[0], appended}
 			}
 			peerMerge := mode == "peer-field-merge" || mode == "complete-peer-merge"
-			if peerMerge || mode == "peer-deleted" {
+			peerChanged := peerMerge || mode == "peer-deleted"
+			if peerChanged {
 				peer, err := f.db.BeginTx(t.Context(), nil)
 				if err != nil {
 					t.Fatal(err)
@@ -268,19 +270,30 @@ func TestDiscussionMetadataAtomicPublication(t *testing.T) {
 				if !retryJSONEqual(discussionRow(t, f.db, workspace), canonicalWanted) {
 					t.Fatal("canonical metadata lost callback delta or peer merge")
 				}
+				reloadStarted := time.Now()
 				if err := publication.Install(); err != nil {
 					t.Fatal(err)
 				}
 				current := assertInstalled(t, view, workspace, source, false)
+				defer current.Release()
 				actual, selectErr := current.Select(t.Context(), readScope, 2<<20)
 				stamp, stampErr := readMetadataStamp(t.Context(), f.db, workspace)
-				if !exact {
+				if peerChanged {
+					// A captured peer commit forces a canonical reload. The warm
+					// fixture omits viewer settings, so recovery adds the default.
+					user := f.data.Viewer.ID
+					settings := defaultUserSettings(user)
+					settings.UpdatedAt = actual.UserSettings[user].UpdatedAt
+					if settings.UpdatedAt.Before(reloadStarted) || settings.UpdatedAt.After(time.Now()) {
+						t.Fatal("peer recovery did not synthesize current viewer defaults", settings.UpdatedAt)
+					}
+					expected.UserSettings = map[string]domain.UserSettings{user: settings}
+				} else if !exact {
 					stamp.revision = -1
 				}
 				if selectErr != nil || stampErr != nil || current.Stamp() != stamp || !reflect.DeepEqual(actual, expected) {
-					t.Fatal("installed native/merged postimage or source certainty changed", selectErr, stampErr, changedMetadataFields(expected, actual))
+					t.Fatal("installed native/merged postimage or source certainty changed", selectErr, stampErr, current.Stamp(), stamp, changedMetadataFields(expected, actual))
 				}
-				current.Release()
 				var count int
 				if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='threadSubscriptions'`, workspace).Scan(&count); err != nil || count != len(expected.ThreadSubscriptions) {
 					t.Fatal("complete field deletion/append or skipped-row count changed", count, err)

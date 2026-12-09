@@ -140,8 +140,6 @@ func TestScaleAskStatusSelectedNoteBudget(t *testing.T) {
 }
 
 func TestScaleAskStatusWarmReloadAndPin(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, askID := f.data.Workspace.URLKey, "ask-status-source"
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -151,7 +149,8 @@ func TestScaleAskStatusWarmReloadAndPin(t *testing.T) {
 	defer view.releaseMetadataLogicalSources()
 	seed := func(size int, replacement bool) {
 		t.Helper()
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "asks"), workspace, "scale_p21.ask_status", "", nil, func(data *domain.Bootstrap) error {
+		fixture := WithColdWork(t.Context(), "ask status fixture")
+		if err := f.MutateWorkspace(WithMetadataFields(fixture, "asks"), workspace, "scale_p21.ask_status", "", nil, func(data *domain.Bootstrap) error {
 			unused := strings.Repeat("unused body or approval ", size)
 			data.Asks = []domain.Ask{
 				{ID: askID + "-unrelated", Body: unused, Approvals: []domain.AskApproval{{Decision: "rejected", Note: unused}}},

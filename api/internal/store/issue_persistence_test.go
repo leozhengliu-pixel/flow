@@ -31,7 +31,7 @@ func scaleIssuePersistenceFixture(t *testing.T, projects []domain.Project, docum
 	for index := range documents {
 		documents[index].CreatedAt = at
 	}
-	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.issue_persistence_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), f.data.Workspace.URLKey, "scale_p21.issue_persistence_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Users = append(data.Users, person)
 		data.Teams = append(data.Teams, team)
 		data.States = append(data.States, state, domain.WorkflowState{ID: "p21-completed", Name: "Completed", Type: "completed", TeamID: team.ID})
@@ -207,8 +207,6 @@ func scaleIssuePersistenceUpdate(t *testing.T, repo *SQLiteStore, workspace stri
 }
 
 func TestScaleIssuePersistenceSplitBusiness(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprint("reload=", reload), func(t *testing.T) {
 			var physical []scaleIssuePhysicalField
@@ -298,8 +296,6 @@ func TestScaleIssuePersistenceSplitBusiness(t *testing.T) {
 }
 
 func TestScaleIssuePersistenceInlineProjectShapes(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, keepInline := range []bool{false, true} {
 		t.Run(fmt.Sprint("keepInline=", keepInline), func(t *testing.T) {
 			var physical []scaleIssuePhysicalField
@@ -340,14 +336,12 @@ func TestScaleIssuePersistenceInlineProjectShapes(t *testing.T) {
 }
 
 func TestScaleIssuePersistenceDocumentChaining(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, inlineProjects := range []bool{false, true} {
 		for _, inlineDocuments := range []bool{false, true} {
 			t.Run(fmt.Sprintf("projectsInline=%t/documentsInline=%t", inlineProjects, inlineDocuments), func(t *testing.T) {
 				var physical [][]scaleIssuePhysicalField
 				var native [][]any
-				for _, bounded := range []bool{false, true} {
+				for _, reload := range []bool{false, true} {
 					projects := []domain.Project{{ID: "p21-project", Name: "Selected"}}
 					documents := []domain.Document{{ID: "p21-document", IssueID: "p21-issue", IssueTeamID: "p21-team", InheritedTeamIDs: []string{"p21-team"}, ProjectIDs: []string{"p21-project"}, Title: "文档"}}
 					if inlineProjects {
@@ -358,23 +352,19 @@ func TestScaleIssuePersistenceDocumentChaining(t *testing.T) {
 					}
 					f, issue := scaleIssuePersistenceFixture(t, projects, documents)
 					workspace := f.data.Workspace.URLKey
-					repo := scaleIssuePersistenceView(t, f, bounded, false)
+					repo := scaleIssuePersistenceView(t, f, true, reload)
 					selected, _ := repo.storedWorkspace(workspace)
-					var inputs *issueHotInputs
-					if bounded {
-						selected.Issues = []domain.Issue{issue}
-						var err error
-						inputs, err = repo.loadIssueProjectInputs(t.Context(), workspace, &selected, issue, domain.IssueUpdateInput{})
-						if err != nil {
-							t.Fatal(err)
-						}
-						defer inputs.close()
-						if err := inputs.loadIssueDocuments(t.Context(), map[string]bool{issue.ID: true}); err != nil {
-							t.Fatal(err)
-						}
-						var baseline domain.Bootstrap
-						inputs.installProjects(&selected, &baseline)
+					selected.Issues = []domain.Issue{issue}
+					inputs, err := repo.loadIssueProjectInputs(t.Context(), workspace, &selected, issue, domain.IssueUpdateInput{})
+					if err != nil {
+						t.Fatal(err)
 					}
+					defer inputs.close()
+					if err := inputs.loadIssueDocuments(t.Context(), map[string]bool{issue.ID: true}); err != nil {
+						t.Fatal(err)
+					}
+					var baseline domain.Bootstrap
+					inputs.installProjects(&selected, &baseline)
 					var updatedDocuments []domain.Document
 					for _, document := range selected.Documents {
 						if document.IssueID == issue.ID {
@@ -386,7 +376,7 @@ func TestScaleIssuePersistenceDocumentChaining(t *testing.T) {
 					updated := issue
 					updated.Estimate = new(float64(7))
 					repo.writeMu.Lock()
-					ctx, copyWrite := repo.watchMetadataWrite(t.Context(), workspace)
+					ctx, _ := repo.watchMetadataWrite(t.Context(), workspace)
 					tx, err := repo.db.BeginTx(ctx, repo.recordTxOptions())
 					if err != nil {
 						repo.writeMu.Unlock()
@@ -394,11 +384,8 @@ func TestScaleIssuePersistenceDocumentChaining(t *testing.T) {
 					}
 					err = repo.writeIssueRecord(ctx, tx, workspace, updated, selected)
 					var publication *metadataLogicalPublication
-					var next *domain.Bootstrap
-					if err == nil && bounded {
+					if err == nil {
 						publication, err = repo.persistSelectedIssueMetadata(ctx, tx, workspace, selected, []domain.Issue{issue}, []domain.Issue{updated}, updatedDocuments, inputs)
-					} else if err == nil {
-						next, err = repo.persistIssueMetadata(ctx, tx, workspace, []domain.Issue{issue}, []domain.Issue{updated}, updatedDocuments)
 					}
 					if err == nil {
 						err = tx.Commit()
@@ -406,24 +393,29 @@ func TestScaleIssuePersistenceDocumentChaining(t *testing.T) {
 					if err == nil && publication != nil {
 						err = publication.Install()
 					}
-					if err == nil && next != nil {
-						repo.installWrittenWorkspace(workspace, *next, false, copyWrite)
-					}
 					if publication != nil {
 						publication.Close()
 					}
 					tx.Rollback()
 					repo.writeMu.Unlock()
 					if err != nil {
-						t.Fatal("document/progress transaction failed", bounded, err)
+						t.Fatal("document/progress transaction failed", reload, err)
 					}
-					physical = append(physical, []scaleIssuePhysicalField{scaleIssuePhysical(t, repo, workspace, "projects"), scaleIssuePhysical(t, repo, workspace, "documents")})
-					native = append(native, []any{scaleIssueNative(t, repo, workspace, "projects"), scaleIssueNative(t, repo, workspace, "documents")})
-					if inputs != nil {
-						inputs.close()
-						if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != 0 {
-							t.Fatal("document/progress owner leaked or decoded full metadata")
-						}
+					projectRows := scaleIssuePhysical(t, repo, workspace, "projects")
+					storedProjects := scaleIssueStoredProjects(t, projectRows)
+					if len(storedProjects) != len(projects) || len(storedProjects[0].IssueCountHistory) == 0 {
+						t.Fatal("chained write lost project progress or duplicates", reload, len(storedProjects))
+					}
+					storedDocs := scaleIssueNative(t, repo, workspace, "documents").([]domain.Document)
+					if len(storedDocs) != len(documents) || storedDocs[0].ID != documents[0].ID || storedDocs[0].IssueTeamID != "destination" ||
+						!slices.Equal(storedDocs[0].InheritedTeamIDs, []string{"destination", "p21-team"}) {
+						t.Fatal("chained write lost the document scope or duplicates", reload, len(storedDocs))
+					}
+					physical = append(physical, []scaleIssuePhysicalField{projectRows, scaleIssuePhysical(t, repo, workspace, "documents")})
+					native = append(native, []any{scaleIssueNative(t, repo, workspace, "projects"), storedDocs})
+					inputs.close()
+					if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != 0 {
+						t.Fatal("document/progress owner leaked or decoded full metadata")
 					}
 				}
 				if !reflect.DeepEqual(physical[0], physical[1]) || !reflect.DeepEqual(native[0], native[1]) {
@@ -436,8 +428,6 @@ func TestScaleIssuePersistenceDocumentChaining(t *testing.T) {
 }
 
 func TestScaleIssuePersistenceRollbackAndAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, mode := range []string{"callback", "cancel", "inline-cancel", "quota", "root"} {
 		t.Run(mode, func(t *testing.T) {
 			projects := []domain.Project{{ID: "p21-project", Name: "Selected"}}
@@ -528,8 +518,6 @@ func TestScaleIssuePersistenceRollbackAndAdmission(t *testing.T) {
 }
 
 func TestScaleIssuePersistenceInlineDynamicWork(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	var physical []scaleIssuePhysicalField
 	var native []any
 	var peak int
@@ -567,18 +555,16 @@ func TestScaleIssuePersistenceInlineDynamicWork(t *testing.T) {
 }
 
 func TestScaleIssuePersistenceInlineNativeNoop(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	nativeAt := time.Now()
+	nativeAt := time.Now().UTC()
 	var physical []scaleIssuePhysicalField
 	var native []any
-	for _, bounded := range []bool{false, true} {
+	for _, reload := range []bool{false, true} {
 		f, issue := scaleIssuePersistenceFixture(t, []domain.Project{
 			{ID: "p21-project", Name: "First", CreatedAt: nativeAt},
 			{ID: "p21-project", Name: "Last", CreatedAt: nativeAt, ProgressHistory: []domain.ProjectProgressHistoryPoint{{Date: utcDay(nativeAt), Value: 7}}},
 		}, nil)
 		workspace := f.data.Workspace.URLKey
-		repo := scaleIssuePersistenceView(t, f, bounded, false)
+		repo := scaleIssuePersistenceView(t, f, true, reload)
 		prior := scaleIssuePhysical(t, repo, workspace, "projects")
 		_, err := repo.UpdateIssueRecord(t.Context(), workspace, issue.ID, &issue.Version, IssueMutationScope{Payload: domain.IssueUpdateInput{Title: new("Title only")}}, func(_ *domain.Bootstrap, current *domain.Issue) error {
 			current.Title = "Title only"
@@ -595,11 +581,11 @@ func TestScaleIssuePersistenceInlineNativeNoop(t *testing.T) {
 		stored := scaleIssueStoredProjects(t, state)
 		if reflect.DeepEqual(prior, state) || state.Shape != "" || len(values) != 2 || values[0].CreatedAt != nativeAt || len(stored) != 2 ||
 			len(stored[0].IssueCountHistory) == 0 || len(stored[1].ProgressHistory) != 1 {
-			t.Fatal("literal inline duplicate/native-time contract changed", bounded, state.Shape, len(values))
+			t.Fatal("inline duplicate/native-time contract changed", reload, state.Shape, len(values))
 		}
 		physical = append(physical, state)
 		native = append(native, values)
-		if bounded && repo.MetadataWorkUsedForTesting() != 0 {
+		if repo.MetadataWorkUsedForTesting() != 0 {
 			t.Fatal("inline no-write owner leaked")
 		}
 	}
@@ -609,8 +595,6 @@ func TestScaleIssuePersistenceInlineNativeNoop(t *testing.T) {
 }
 
 func TestScaleIssuePersistenceUnknownStamp(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "First"}, {ID: "p21-project", Name: "Last"}}, nil)
 	workspace := f.data.Workspace.URLKey
 	view := scaleIssuePersistenceView(t, f, true, false)
@@ -654,8 +638,6 @@ func TestScaleIssuePersistenceUnknownStamp(t *testing.T) {
 }
 
 func TestScaleIssuePersistenceCanonicalPeerRebase(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	var physical []scaleIssuePhysicalField
 	var native []any
 	peerAt, err := time.Parse(time.RFC3339Nano, "2026-11-14T13:22:33.123456789+05:45")
@@ -664,10 +646,11 @@ func TestScaleIssuePersistenceCanonicalPeerRebase(t *testing.T) {
 	}
 	body := strings.Repeat("canonical peer body ", 150000)
 	var peak int
-	for _, bounded := range []bool{false, true} {
+	for _, reload := range []bool{false, true} {
 		f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
 		workspace := f.data.Workspace.URLKey
-		repo := scaleIssuePersistenceView(t, f, bounded, false)
+		repo := scaleIssuePersistenceView(t, f, false, reload)
+		beforeDecodes := repo.WorkspaceMetadataDecodes()
 		var raw []byte
 		if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key='p21-project'`, workspace).Scan(&raw); err != nil {
 			t.Fatal(err)
@@ -687,9 +670,7 @@ func TestScaleIssuePersistenceCanonicalPeerRebase(t *testing.T) {
 			t.Fatal(err)
 		}
 		ctx := WithSQLStatementObserver(t.Context(), func(string) {
-			if bounded {
-				peak = max(peak, repo.MetadataWorkUsedForTesting())
-			}
+			peak = max(peak, repo.MetadataWorkUsedForTesting())
 		})
 		scaleIssuePersistenceUpdate(t, repo, workspace, issue, false, ctx)
 		state := scaleIssuePhysical(t, repo, workspace, "projects")
@@ -700,16 +681,15 @@ func TestScaleIssuePersistenceCanonicalPeerRebase(t *testing.T) {
 		if len(records) != 1 || records[0].Name != project.Name || records[0].Description != body || !records[0].CreatedAt.Equal(peerAt) || len(stored) != 1 || len(stored[0].ProgressHistory) == 0 {
 			t.Fatal("canonical peer fields or progress lost")
 		}
-		if bounded {
-			source, err := repo.retainMetadataLogicalSource(t.Context(), workspace)
-			if err != nil {
-				t.Fatal(err)
-			}
-			stamp := source.Stamp()
-			source.Release()
-			if stamp.revision != -1 || repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != 0 {
-				t.Fatal("peer-rebased source stamp/ownership changed", stamp)
-			}
+		source, err := repo.retainMetadataLogicalSource(t.Context(), workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stamp := source.Stamp()
+		source.Release()
+		want, err := readMetadataStamp(t.Context(), repo.db, workspace)
+		if err != nil || stamp != want || repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != beforeDecodes {
+			t.Fatal("peer-rebased source lost the committed stamp or leaked work", stamp, want, err)
 		}
 	}
 	if !reflect.DeepEqual(physical[0], physical[1]) || !reflect.DeepEqual(native[0], native[1]) || peak < len(body)*8 {
@@ -719,8 +699,6 @@ func TestScaleIssuePersistenceCanonicalPeerRebase(t *testing.T) {
 }
 
 func TestScaleIssuePersistenceMixedShapeBoundary(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
 	workspace := f.data.Workspace.URLKey
 	var raw []byte
@@ -750,8 +728,6 @@ func TestScaleIssuePersistenceMixedShapeBoundary(t *testing.T) {
 }
 
 func TestScaleIssuePersistenceCanonicalIdentityBoundary(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
 	workspace := f.data.Workspace.URLKey
 	view := scaleIssuePersistenceView(t, f, true, false)

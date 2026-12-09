@@ -271,7 +271,6 @@ func main() {
 	}
 	_, stopLoadRigMetrics := startLoadRigMetrics()
 	defer stopLoadRigMetrics()
-	applicationConfig.Database.RequireStartupCoverage = true
 	var repository *store.SQLiteStore
 	err = telemetry.RunStartupPhase(shutdownSignal, telemetry.StartupDatabase, func() error {
 		var err error
@@ -3600,7 +3599,7 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 		// its template issues are created there.
 		ctx = projectTemplateScope(ctx, nil, input.TemplateID)
 	}
-	ctx = projectRecordScope(ctx, "project", "create", "", input, &created, &input)
+	ctx = projectRecordScope(ctx, "project", "create", "", input)
 	err := s.store.CreateProjectRecord(ctx, workspaceKey(r), input, func(data *domain.Bootstrap, nextPosition *float64) (string, error) {
 		var template *domain.ProjectTemplate
 		if input.TemplateID != "" {
@@ -3818,7 +3817,7 @@ func (s *server) createInitiative(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var created domain.Initiative
-	err := s.store.MutateWorkspaceWithAggregate(projectRecordScope(r.Context(), "initiative", "create", "", input, &created, &input), workspaceKey(r), "initiative.created", input, func(data *domain.Bootstrap) (string, error) {
+	err := s.store.MutateWorkspaceWithAggregate(projectRecordScope(r.Context(), "initiative", "create", "", input), workspaceKey(r), "initiative.created", input, func(data *domain.Bootstrap) (string, error) {
 		now := time.Now().UTC()
 		created = domain.Initiative{ID: idgen.New("initiative_"), Name: strings.TrimSpace(*input.Name), SlugID: domain.SlugWithSuffix(*input.Name, domain.NewSlugSuffix()), Icon: "Initiative", Color: "#d15f64", Status: "active", PriorityLabel: "No priority", Position: nextInitiativePosition(data.Initiatives), Health: "noUpdate", Creator: data.Viewer, BotActor: viewerBotActor(data, data.Viewer), ContributingTeamIDs: []string{}, LabelIDs: []string{}, ParentInitiativeIDs: []string{}, ProjectIDs: []string{}, Resources: []domain.InitiativeResource{}, Comments: []domain.Comment{}, NotificationRules: domain.InitiativeNotificationRules{DescriptionChanges: true, NewUpdate: true}, UpdateSchedule: domain.InitiativeUpdateSchedule{Cadence: "none", Weekday: 1, TimeRange: "09:00-12:00"}, DescriptionHistory: []domain.InitiativeDescriptionRevision{}, CreatedAt: now, UpdatedAt: now}
 		if err := applyInitiativeUpdate(data, &created, input); err != nil {
@@ -3848,7 +3847,7 @@ func (s *server) updateInitiative(w http.ResponseWriter, r *http.Request) {
 	// An initiative edit can reconcile reciprocal project links even when
 	// projectIds is omitted. The bounded point writer cannot own that cascade.
 	if event == "initiative.updated" && !s.store.BoundedMetadataEnabled() {
-		ctx = projectRecordScope(ctx, "initiative", "edit", id, input, &updated, &input)
+		ctx = projectRecordScope(ctx, "initiative", "edit", id, input)
 	}
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), event, id, input, func(data *domain.Bootstrap) error {
 		initiative, err := initiativeByID(data, id)
@@ -3922,7 +3921,7 @@ func (s *server) createInitiativeReminder(w http.ResponseWriter, r *http.Request
 	}
 	id := r.PathValue("id")
 	var reminder domain.Notification
-	err = s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "reminder", id, input, &reminder, &input), workspaceKey(r), "initiative.reminder_created", id, input, func(data *domain.Bootstrap) error {
+	err = s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "reminder", id, input), workspaceKey(r), "initiative.reminder_created", id, input, func(data *domain.Bootstrap) error {
 		initiative, initiativeErr := initiativeByID(data, id)
 		if initiativeErr != nil {
 			return initiativeErr
@@ -3943,7 +3942,7 @@ func (s *server) createInitiativeResource(w http.ResponseWriter, r *http.Request
 	}
 	id := r.PathValue("id")
 	var created domain.InitiativeResource
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "resource", id, input, &created, &input), workspaceKey(r), "initiative.resource_created", id, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "resource", id, input), workspaceKey(r), "initiative.resource_created", id, input, func(data *domain.Bootstrap) error {
 		initiative, err := initiativeByID(data, id)
 		if err != nil {
 			return err
@@ -4001,7 +4000,7 @@ func (s *server) updateInitiativeResource(w http.ResponseWriter, r *http.Request
 	}
 	initiativeID, resourceID := r.PathValue("id"), r.PathValue("resourceId")
 	var updated domain.InitiativeResource
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "resource", initiativeID, input, &updated, &input), workspaceKey(r), "initiative.resource_updated", initiativeID, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "resource", initiativeID, input), workspaceKey(r), "initiative.resource_updated", initiativeID, input, func(data *domain.Bootstrap) error {
 		initiative, err := initiativeByID(data, initiativeID)
 		if err != nil {
 			return err
@@ -4083,7 +4082,7 @@ func (s *server) createInitiativeComment(w http.ResponseWriter, r *http.Request)
 	}
 	id := r.PathValue("id")
 	var created domain.Comment
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "comment", id, input, &created, &input), workspaceKey(r), "initiative.commented", id, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "comment", id, input), workspaceKey(r), "initiative.commented", id, input, func(data *domain.Bootstrap) error {
 		initiative, err := initiativeByID(data, id)
 		if err != nil {
 			return err
@@ -4132,7 +4131,7 @@ func (s *server) updateInitiativeComment(w http.ResponseWriter, r *http.Request)
 			eventType = "initiative.comment_unresolved"
 		}
 	}
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "comment", id, input, &updated, &current, &input), workspaceKey(r), eventType, id, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "comment", id, input), workspaceKey(r), eventType, id, input, func(data *domain.Bootstrap) error {
 		initiative, err := initiativeByID(data, id)
 		if err != nil {
 			return err
@@ -4213,7 +4212,7 @@ func (s *server) toggleInitiativeCommentReaction(w http.ResponseWriter, r *http.
 	}
 	id, commentID := r.PathValue("id"), r.PathValue("commentId")
 	var updated domain.Comment
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "comment", id, input, &updated, &input), workspaceKey(r), "initiative.comment_reaction_toggled", id, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "comment", id, input), workspaceKey(r), "initiative.comment_reaction_toggled", id, input, func(data *domain.Bootstrap) error {
 		initiative, err := initiativeByID(data, id)
 		if err != nil {
 			return err
@@ -4257,7 +4256,7 @@ func (s *server) createInitiativeUpdate(w http.ResponseWriter, r *http.Request) 
 	id := r.PathValue("id")
 	var created domain.InitiativeUpdate
 	payload := pulseUpdateEventPayload(&input.Body, input.BodyData, &input.Health)
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "update-create", id, input, &created, &payload), workspaceKey(r), "initiative.update_created", id, &payload, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "update-create", id, input), workspaceKey(r), "initiative.update_created", id, &payload, func(data *domain.Bootstrap) error {
 		initiative, err := initiativeByID(data, id)
 		if err != nil {
 			return err
@@ -4297,7 +4296,7 @@ func (s *server) updateInitiativeUpdate(w http.ResponseWriter, r *http.Request) 
 	var updated domain.InitiativeUpdate
 	payload := pulseUpdateEventPayload(input.Body, input.BodyData, input.Health)
 	payload.Child = &webhookChild{ID: updateID}
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "update", id, input, &updated, &payload), workspaceKey(r), "initiative.update_updated", id, &payload, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "update", id, input), workspaceKey(r), "initiative.update_updated", id, &payload, func(data *domain.Bootstrap) error {
 		initiative, err := initiativeByID(data, id)
 		if err != nil {
 			return err
@@ -4350,7 +4349,7 @@ func (s *server) updateInitiativeUpdate(w http.ResponseWriter, r *http.Request) 
 func (s *server) deleteInitiativeUpdate(w http.ResponseWriter, r *http.Request) {
 	id, updateID := r.PathValue("id"), r.PathValue("updateId")
 	payload := childEventPayload{ID: &updateID, Child: &webhookChild{ID: updateID}}
-	ctx, postCommit := store.WithPostCommitPlan(projectRecordScope(r.Context(), "initiative", "update", id, nil, &payload), "initiative.update_deleted")
+	ctx, postCommit := store.WithPostCommitPlan(projectRecordScope(r.Context(), "initiative", "update", id, nil), "initiative.update_deleted")
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "initiative.update_deleted", id, &payload, func(data *domain.Bootstrap) error {
 		postCommit.Reset()
 		initiative, err := initiativeByID(data, id)
@@ -4394,7 +4393,7 @@ func (s *server) createInitiativeUpdateComment(w http.ResponseWriter, r *http.Re
 	initiativeID, updateID := r.PathValue("id"), r.PathValue("updateId")
 	var updated domain.InitiativeUpdate
 	ctx := store.WithMutationScope(r.Context(), pulseUpdateScope(updateID))
-	err := s.store.MutateWorkspace(projectRecordScope(ctx, "initiative", "update", initiativeID, input, &updated, &input), workspaceKey(r), "initiative.update_commented", initiativeID, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(ctx, "initiative", "update", initiativeID, input), workspaceKey(r), "initiative.update_commented", initiativeID, input, func(data *domain.Bootstrap) error {
 		initiative, err := initiativeByID(data, initiativeID)
 		if err != nil {
 			return err
@@ -4428,7 +4427,7 @@ func (s *server) toggleInitiativeUpdateReaction(w http.ResponseWriter, r *http.R
 	initiativeID, updateID := r.PathValue("id"), r.PathValue("updateId")
 	var updated domain.InitiativeUpdate
 	ctx := store.WithMutationScope(r.Context(), pulseUpdateScope(updateID))
-	err := s.store.MutateWorkspace(projectRecordScope(ctx, "initiative", "update", initiativeID, input, &updated, &input), workspaceKey(r), "initiative.update_reaction_toggled", initiativeID, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(ctx, "initiative", "update", initiativeID, input), workspaceKey(r), "initiative.update_reaction_toggled", initiativeID, input, func(data *domain.Bootstrap) error {
 		initiative, err := initiativeByID(data, initiativeID)
 		if err != nil {
 			return err
@@ -4471,7 +4470,7 @@ func (s *server) createProjectResource(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("id")
 	actor := requestActor(s, r)
 	var created domain.ProjectResource
-	err := s.store.AddProjectResource(projectRecordScope(r.Context(), "project", "resource", projectID, input, &created, &input), workspaceKey(r), projectID, input, func(data *domain.Bootstrap) error {
+	err := s.store.AddProjectResource(projectRecordScope(r.Context(), "project", "resource", projectID, input), workspaceKey(r), projectID, input, func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, projectID)
 		if err != nil {
 			return err
@@ -4505,7 +4504,7 @@ func (s *server) updateProjectResource(w http.ResponseWriter, r *http.Request) {
 	}
 	projectID, resourceID := r.PathValue("id"), r.PathValue("resourceId")
 	var updated domain.ProjectResource
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "resource", projectID, input, &updated, &input), workspaceKey(r), "project.resource_updated", projectID, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "resource", projectID, input), workspaceKey(r), "project.resource_updated", projectID, input, func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, projectID)
 		if err != nil {
 			return err
@@ -4581,7 +4580,7 @@ func (s *server) createProjectMilestone(w http.ResponseWriter, r *http.Request) 
 	projectID := r.PathValue("id")
 	var created domain.ProjectMilestone
 	payload := milestoneEventPayload(input)
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "milestone", projectID, input, &created, &payload), workspaceKey(r), "project.milestone_created", projectID, &payload, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "milestone", projectID, input), workspaceKey(r), "project.milestone_created", projectID, &payload, func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, projectID)
 		if err != nil {
 			return err
@@ -4612,7 +4611,7 @@ func (s *server) updateProjectMilestone(w http.ResponseWriter, r *http.Request) 
 	var updated domain.ProjectMilestone
 	payload := milestoneEventPayload(input)
 	payload.Child = &webhookChild{ID: milestoneID}
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "milestone", projectID, input, &updated, &payload), workspaceKey(r), "project.milestone_updated", projectID, &payload, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "milestone", projectID, input), workspaceKey(r), "project.milestone_updated", projectID, &payload, func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, projectID)
 		if err != nil {
 			return err
@@ -4658,7 +4657,7 @@ func (s *server) reorderProjectMilestones(w http.ResponseWriter, r *http.Request
 	}
 	projectID := r.PathValue("id")
 	var updated []domain.ProjectMilestone
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "milestone", projectID, input, &updated), workspaceKey(r), "project.milestones_reordered", projectID, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "milestone", projectID, input), workspaceKey(r), "project.milestones_reordered", projectID, input, func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, projectID)
 		if err != nil {
 			return err
@@ -4694,7 +4693,7 @@ func (s *server) deleteProjectMilestone(w http.ResponseWriter, r *http.Request) 
 		return issue.ProjectMilestoneID != nil && *issue.ProjectMilestoneID == milestoneID
 	}})
 	payload := childEventPayload{ID: &milestoneID, Child: &webhookChild{ID: milestoneID}}
-	err := s.store.MutateWorkspace(projectRecordScope(ctx, "project", "milestone", projectID, nil, &payload), workspaceKey(r), "project.milestone_deleted", projectID, &payload, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(ctx, "project", "milestone", projectID, nil), workspaceKey(r), "project.milestone_deleted", projectID, &payload, func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, projectID)
 		if err != nil {
 			return err
@@ -4744,7 +4743,7 @@ func (s *server) createProjectComment(w http.ResponseWriter, r *http.Request) {
 	}
 	projectID := r.PathValue("id")
 	var created domain.Comment
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "comment", projectID, input, &created, &input), workspaceKey(r), "project.commented", projectID, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "comment", projectID, input), workspaceKey(r), "project.commented", projectID, input, func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, projectID)
 		if err != nil {
 			return err
@@ -4801,7 +4800,7 @@ func (s *server) updateProjectComment(w http.ResponseWriter, r *http.Request) {
 			eventType = "project.comment_unresolved"
 		}
 	}
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "comment", projectID, input, &updated, &current, &input), workspaceKey(r), eventType, projectID, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "comment", projectID, input), workspaceKey(r), eventType, projectID, input, func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, projectID)
 		if err != nil {
 			return err
@@ -4883,7 +4882,7 @@ func (s *server) toggleProjectCommentReaction(w http.ResponseWriter, r *http.Req
 	}
 	projectID, commentID := r.PathValue("id"), r.PathValue("commentId")
 	var updated domain.Comment
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "comment", projectID, input, &updated, &input), workspaceKey(r), "project.comment_reaction_toggled", projectID, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "comment", projectID, input), workspaceKey(r), "project.comment_reaction_toggled", projectID, input, func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, projectID)
 		if err != nil {
 			return err
@@ -4952,7 +4951,7 @@ func (s *server) createProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	// which are notifications owned by the project.
 	ctx := projectContentScope(r.Context(), id)
 	payload := pulseUpdateEventPayload(&input.Body, input.BodyData, &input.Health)
-	err := s.store.MutateWorkspaceWithAggregate(projectRecordScope(ctx, "project", "update-create", id, input, &created, &payload), workspaceKey(r), "project.update_created", &payload, func(data *domain.Bootstrap) (string, error) {
+	err := s.store.MutateWorkspaceWithAggregate(projectRecordScope(ctx, "project", "update-create", id, input), workspaceKey(r), "project.update_created", &payload, func(data *domain.Bootstrap) (string, error) {
 		project, err := fullProjectByID(data, id)
 		if err != nil {
 			return "", err
@@ -5009,7 +5008,7 @@ func (s *server) createProjectUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *server) deleteProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	projectID, updateID := r.PathValue("id"), r.PathValue("updateId")
 	payload := childEventPayload{ID: &updateID, Child: &webhookChild{ID: updateID}}
-	ctx, postCommit := store.WithPostCommitPlan(projectRecordScope(r.Context(), "project", "update", projectID, nil, &payload), "project.update_deleted")
+	ctx, postCommit := store.WithPostCommitPlan(projectRecordScope(r.Context(), "project", "update", projectID, nil), "project.update_deleted")
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "project.update_deleted", projectID, &payload, func(data *domain.Bootstrap) error {
 		postCommit.Reset()
 		project, err := fullProjectByID(data, projectID)
@@ -5065,7 +5064,7 @@ func (s *server) updateProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	var updated domain.ProjectUpdate
 	payload := pulseUpdateEventPayload(input.Body, input.BodyData, input.Health)
 	payload.Child = &webhookChild{ID: updateID}
-	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "update", projectID, input, &updated, &payload), workspaceKey(r), "project.update_updated", projectID, &payload, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "update", projectID, input), workspaceKey(r), "project.update_updated", projectID, &payload, func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, projectID)
 		if err != nil {
 			return err
@@ -5118,7 +5117,7 @@ func (s *server) createProjectUpdateComment(w http.ResponseWriter, r *http.Reque
 	projectID, updateID := r.PathValue("id"), r.PathValue("updateId")
 	var updated domain.ProjectUpdate
 	ctx := store.WithMutationScope(r.Context(), pulseUpdateScope(updateID))
-	err := s.store.MutateWorkspace(projectRecordScope(ctx, "project", "update", projectID, input, &updated, &input), workspaceKey(r), "project.update_commented", projectID, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(ctx, "project", "update", projectID, input), workspaceKey(r), "project.update_commented", projectID, input, func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, projectID)
 		if err != nil {
 			return err
@@ -5152,7 +5151,7 @@ func (s *server) toggleProjectUpdateReaction(w http.ResponseWriter, r *http.Requ
 	projectID, updateID := r.PathValue("id"), r.PathValue("updateId")
 	var updated domain.ProjectUpdate
 	ctx := store.WithMutationScope(r.Context(), pulseUpdateScope(updateID))
-	err := s.store.MutateWorkspace(projectRecordScope(ctx, "project", "update", projectID, input, &updated, &input), workspaceKey(r), "project.update_reaction_toggled", projectID, input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(projectRecordScope(ctx, "project", "update", projectID, input), workspaceKey(r), "project.update_reaction_toggled", projectID, input, func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, projectID)
 		if err != nil {
 			return err
@@ -5453,7 +5452,7 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 	var comment domain.Comment
 	// The event names the created comment beside the input (comment_events.go).
 	payload := &commentCreatedPayload{CommentCreateInput: &input}
-	err := s.store.MutateIssueCommentCreation(store.ContextWithMutationResults(r.Context(), &comment), workspaceKey(r), id, input, payload, func(data *domain.Bootstrap) error {
+	err := s.store.MutateIssueCommentCreation(r.Context(), workspaceKey(r), id, input, payload, func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, id)
 		if err != nil {
 			return err
@@ -5515,7 +5514,7 @@ func (s *server) updateComment(w http.ResponseWriter, r *http.Request) {
 			eventType = "comment.unresolved"
 		}
 	}
-	err := s.store.MutateWorkspace(store.ContextWithMutationResults(r.Context(), &updated, &current), workspaceKey(r), eventType, issueID, commentUpdatedPayload{CommentUpdateInput: input, CommentID: commentID}, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), eventType, issueID, commentUpdatedPayload{CommentUpdateInput: input, CommentID: commentID}, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Comments[issueID], func(comment domain.Comment) bool { return comment.ID == commentID })
 		if index < 0 {
 			return errNotFound
@@ -5584,7 +5583,7 @@ func (s *server) toggleCommentReaction(w http.ResponseWriter, r *http.Request) {
 	// The event payload records the comment and whether the reaction was
 	// added (webhooks send it as a Reaction create or remove).
 	input.CommentID, input.Added = commentID, nil
-	err := s.store.MutateWorkspace(store.ContextWithMutationResults(r.Context(), &updated), workspaceKey(r), "comment.reaction_toggled", issueID, &input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "comment.reaction_toggled", issueID, &input, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Comments[issueID], func(comment domain.Comment) bool { return comment.ID == commentID })
 		if index < 0 {
 			return errNotFound
@@ -5861,7 +5860,7 @@ func (s *server) createProjectReminder(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	var reminder domain.Notification
-	err = s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "reminder", id, input, &reminder, &input), workspaceKey(r), "project.reminder_created", id, input, func(data *domain.Bootstrap) error {
+	err = s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "reminder", id, input), workspaceKey(r), "project.reminder_created", id, input, func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, id)
 		if err != nil {
 			return err

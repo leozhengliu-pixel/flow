@@ -42,9 +42,6 @@ func TestTeamReferenceOrder(t *testing.T) {
 }
 
 func TestTeamNativeReads(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, owner := f.data.Workspace.URLKey, f.data.Viewer.ID
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -58,7 +55,7 @@ func TestTeamNativeReads(t *testing.T) {
 		existing = append(existing, domain.Team{ID: fmt.Sprintf("team_sw22_unused_%d", index), Key: fmt.Sprintf("U%04d", index), Name: "Unrelated"})
 	}
 	other := existing[len(existing)-1].ID
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "teamSettings", "projects"), workspace, "scale_p21_sw22.team_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "teams", "teamSettings", "projects"), workspace, "scale_p21_sw22.team_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, existing...)
 		data.TeamSettings[target.ID] = domain.TeamSettings{TeamID: target.ID, Access: "private"}
 		data.TeamSettings[other] = domain.TeamSettings{TeamID: other, AgentGuidance: strings.Repeat("unrelated guidance ", 9000)}
@@ -155,7 +152,7 @@ func TestTeamNativeReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "customEmojis"), workspace, "custom_emoji.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "customEmojis"), workspace, "custom_emoji.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.CustomEmojis = append(data.CustomEmojis, domain.CustomEmoji{ID: idgen.New("sw22_unrelated_"), Name: "Unrelated"})
 		return nil
 	}); err != nil {
@@ -164,7 +161,7 @@ func TestTeamNativeReads(t *testing.T) {
 	if got, err := view.TeamRecordForAccess(t.Context(), retained, target.ID); err != nil || got.ID != target.ID {
 		t.Fatal("unrelated metadata revision invalidated unchanged team authority", err)
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams"), workspace, "team.updated", target.ID, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "test.team_reference", target.ID, nil, func(data *domain.Bootstrap) error {
 		for index := range data.Teams {
 			if data.Teams[index].ID == target.ID {
 				data.Teams[index].Key = "NEW22"

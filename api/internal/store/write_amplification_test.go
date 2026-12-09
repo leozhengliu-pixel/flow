@@ -258,7 +258,6 @@ func TestReleaseFavoriteMutationDoesNotScanOrRewriteUnrelatedMetadata(t *testing
 }
 
 func TestLegacyPrependDoesNotRenumberExistingIssueRows(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -427,7 +426,7 @@ func TestDisplayChangesDoNotRewriteReferencedIssuesOrComments(t *testing.T) {
 	data := repo.Bootstrap()
 	key := data.Workspace.URLKey
 	issue := data.Issues[0]
-	if err := repo.MutateWorkspace(ctx, key, "test.seed_comment", issue.ID, nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), key, "test.seed_comment", issue.ID, nil, func(data *domain.Bootstrap) error {
 		data.Comments[issue.ID] = append(data.Comments[issue.ID], domain.Comment{ID: "display-comment", Body: "Preserved body", User: issue.Creator, CreatedAt: time.Now().UTC()})
 		return nil
 	}); err != nil {
@@ -547,7 +546,6 @@ func TestDiscussionWritesPreserveUnrelatedMetadataWithoutRewritingIt(t *testing.
 		t.Run(path, func(t *testing.T) {
 			if path == "scoped" {
 				// Exercise the compatibility MutationScope writer instead of the issue point writer.
-				t.Setenv("FLOW_BOUNDED_METADATA", "off")
 			}
 			repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "discussion.db"))
 			if err != nil {

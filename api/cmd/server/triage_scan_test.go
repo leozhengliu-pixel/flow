@@ -168,7 +168,7 @@ func triageScanSize(t *testing.T) int {
 func triageScanTitles(t *testing.T, f scaleIssueUpdateFixture) {
 	t.Helper()
 	at := time.Date(2026, 1, 6, 7, 8, 9, 0, time.UTC)
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw465_titles", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw465_titles", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Issues {
 			issue := &data.Issues[index]
 			if strings.HasPrefix(issue.ID, "sw400-open-") {
@@ -209,91 +209,62 @@ func triageScanTitles(t *testing.T, f scaleIssueUpdateFixture) {
 }
 
 // Triage generation over a batch whose candidates mostly score below the
-// cut-off (each issue's search returns the other batch issues): the legacy,
-// warm and SQL-reloaded generations with the candidate index equal each other
-// and the literal scans (index off) byte for byte, response, every row,
-// event, publication and installed image. Each run logs its generation time.
-// FLOW_SW465_SIZE sets the batch; FLOW_SW465_SCAN=0 skips the literal scans.
-func TestLowScoreTriageGenerationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+// cut-off (each issue's search returns the other batch issues). Check the
+// response, ordered rows and publications against a SQL-reloaded view.
+// FLOW_SW465_SIZE sets the batch size. Candidate selection equivalence is
+// covered by TestTriageCandidateIndexMatchesScan.
+func TestLowScoreTriageGenerationOutcomes(t *testing.T) {
 	f := scaleIssueUpdateSetup(t)
 	ids := triageBatchBulk(t, f, triageScanSize(t))
 	triageScanTitles(t, f)
-	full, ok := f.repository.BootstrapFor(f.data.Workspace.URLKey)
-	if !ok {
-		t.Fatal("workspace missing")
-	}
-	var err error
-	if f.baseline, err = json.Marshal(full); err != nil {
-		t.Fatal(err)
-	}
-	f.scaleTriageWriterFixture.prepare = f.prepare(scaleIssueUpdateCase{issue: f.triage.ID, setup: triageBatchActions(f, func(settings *domain.TriageIntelligenceSettings) {
+	f.prepareTriageReset(t, triageBatchActions(f, func(settings *domain.TriageIntelligenceSettings) {
 		settings.RelatedAction, settings.LabelAction = "auto", "auto"
-	})})
-	defer func() { f.scaleTriageWriterFixture.prepare = nil }()
-	defer func() { triageCandidateIndexOff = false }()
+	}))
 	generate := f.triageWriterBudgetGenerate(t, ids)
-	type run struct {
-		source string
-		scan   bool
-	}
-	// Each index run is compared with the literal scan of its source, then
-	// every source with legacy.
-	runs := []run{{"legacy", false}, {"warm", false}, {"reloaded", false}}
-	if os.Getenv("FLOW_SW465_SCAN") != "0" {
-		runs = []run{{"legacy", true}, {"legacy", false}, {"warm", true}, {"warm", false}, {"reloaded", false}}
-	}
-	outcomes := map[run]string{}
-	var legacy scaleIssueUpdateOutcome
-	for _, item := range runs {
+	var want string
+	for _, source := range []string{"installed", "reloaded"} {
 		var took time.Duration
-		triageCandidateIndexOff = item.scan
-		got, started := f.triageLeftoversRun(t, item.source, func(*testing.T) {}, func(service *server) *httptest.ResponseRecorder {
+		var head int64
+		got, started := f.triageLeftoversRun(t, source, func(*testing.T) {}, func(service *server) *httptest.ResponseRecorder {
+			head = issueGoldenHead(t, service.store, f.data.Workspace.URLKey)
 			begin := time.Now()
 			w := generate(service)
 			took = time.Since(begin)
 			return w
 		}, true)
-		triageCandidateIndexOff = false
-		mode := "index"
-		if item.scan {
-			mode = "scan"
-		}
-		t.Logf("%d issues, %s %s: generation %.2fs", len(ids), item.source, mode, took.Seconds())
+		t.Logf("%d issues, %s: generation %.2fs", len(ids), source, took.Seconds())
 		normalized := scaleIssueUpdateNormalize(t, got, started)
 		if dir := os.Getenv("FLOW_SW465_DUMP"); dir != "" {
-			_ = os.WriteFile(dir+"/"+item.source+"-"+mode+".json", []byte(normalized), 0o600)
+			_ = os.WriteFile(dir+"/"+source+"-index.json", []byte(normalized), 0o600)
 		}
-		if _, seen := outcomes[item]; !seen {
-			outcomes[item] = normalized
+		if got.Code != http.StatusOK {
+			t.Fatalf("%s status %d: %.300s", source, got.Code, got.Body)
 		}
-		if item == (run{"legacy", false}) {
-			legacy = got
+		f.checkIssueGoldenEvents(t, head, got, "issue.suggestions_generated")
+		if want == "" {
+			want = normalized
+		} else if normalized != want {
+			t.Fatalf("%s changed persisted rows or publication: %s", source, policyFirstDifference(want, normalized))
 		}
-		if want, found := outcomes[run{item.source, true}]; found && normalized != want {
-			t.Fatalf("%s: the index changed the literal scan: %s", item.source, policyFirstDifference(want, normalized))
-		}
-		if want, found := outcomes[run{"legacy", false}]; found && !item.scan && normalized != want {
-			t.Fatalf("%s changed: %s", item.source, policyFirstDifference(want, normalized))
-		}
-	}
-	if legacy.Code != http.StatusOK || len(legacy.State.Events) != 1 {
-		t.Fatalf("legacy status %d with %d events: %.300s", legacy.Code, len(legacy.State.Events), legacy.Body)
-	}
-	related, accepted := 0, 0
-	for _, row := range legacy.State.Suggestions {
-		data := row[2].(string)
-		if strings.Contains(data, `"type":"relatedIssue"`) {
-			related++
-			if strings.Contains(data, `"state":"accepted"`) {
-				accepted++
+		related, accepted := 0, 0
+		for _, row := range got.State.Suggestions {
+			var suggestion domain.IssueSuggestion
+			if err := json.Unmarshal([]byte(row[2].(string)), &suggestion); err != nil {
+				t.Fatal(err)
+			}
+			if suggestion.Type == "relatedIssue" {
+				related++
+				if suggestion.State == "accepted" {
+					accepted++
+				}
 			}
 		}
-	}
-	t.Logf("legacy: %d related-issue suggestions (%d accepted)", related, accepted)
-	if related == 0 || related > len(ids) {
-		t.Fatalf("legacy made %d related-issue suggestions for %d issues; the fixture must keep most candidates below the cut-off", related, len(ids))
+		t.Logf("%s: %d related-issue suggestions (%d accepted)", source, related, accepted)
+		if related == 0 || related > len(ids) {
+			t.Fatalf("%s generated %d related-issue suggestions for %d issues", source, related, len(ids))
+		}
+		if related != accepted {
+			t.Fatalf("%s accepted %d of %d auto-action suggestions", source, accepted, related)
+		}
 	}
 }

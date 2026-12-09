@@ -11,9 +11,6 @@ import (
 )
 
 func TestAuditNativeAggregateID(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, id, templateID := f.data.Workspace.URLKey, idgen.New("emoji_sw31_audit_"), idgen.New("template_sw31_audit_")
 	type outcome struct {
@@ -25,7 +22,7 @@ func TestAuditNativeAggregateID(t *testing.T) {
 	for _, bounded := range []bool{false, true} {
 		f.SetWebhookSink(nil)
 		f.SetRealtimeSink(nil)
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "issueTemplates", "customEmojis", "webhooks"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "issueTemplates", "customEmojis", "webhooks"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 			data.IssueTemplates = []domain.IssueTemplate{{ID: templateID, Name: "Unrelated", FormFields: []domain.TemplateFormField{{ID: strings.Repeat("x", 8192)}}}}
 			data.CustomEmojis = []domain.CustomEmoji{{ID: id, Name: "Before"}}
 			data.Webhooks = []domain.Webhook{{ID: "hook_sw31_audit", URL: "https://example.test/sw31", Enabled: true}}
@@ -69,9 +66,6 @@ func TestAuditNativeAggregateID(t *testing.T) {
 }
 
 func TestAuditSynchronousSinkMutation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, bounded := range []bool{false, true} {
 		f := journalScaleDatabase(t)
 		workspace := f.data.Workspace.URLKey

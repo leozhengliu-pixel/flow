@@ -15,8 +15,6 @@ import (
 )
 
 func TestScaleAIConversationGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	db := newScaleDatabase(t)
 	owner := db.users[0]
 	requestContext := func(user domain.User) context.Context {
@@ -79,7 +77,6 @@ func TestScaleAIConversationGolden(t *testing.T) {
 }
 
 func TestScaleConversationIdentityGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, actor, ctx := costScaleFixture(t)
 	service := &server{store: repo}
 	deleted := time.Now().UTC()
@@ -103,11 +100,13 @@ func TestScaleConversationIdentityGolden(t *testing.T) {
 			t.Fatalf("ref=%s resolved a deleted alias: status=%d", ref, w.Code)
 		}
 	}
-	reply, streaming := service.workerChatStoredReply(ctx, actor.WorkspaceKey, "p18-live", actor.User.ID, "p18-message")
+	replyCtx, closeReply := beginIndependentMetadataOutputReads(ctx)
+	defer closeReply()
+	reply, streaming := service.workerChatStoredReply(replyCtx, actor.WorkspaceKey, "p18-live", actor.User.ID, "p18-message")
 	if !streaming || reply.Content != "Complete reply" {
 		t.Fatal("worker ID was shadowed by another session's slug")
 	}
-	if reply, streaming := service.workerChatStoredReply(ctx, actor.WorkspaceKey, "p18-deleted", actor.User.ID, "p18-old-message"); reply.Content != "Deleted reply" || streaming {
+	if reply, streaming := service.workerChatStoredReply(replyCtx, actor.WorkspaceKey, "p18-deleted", actor.User.ID, "p18-old-message"); reply.Content != "Deleted reply" || streaming {
 		t.Fatal("worker recovery lost a deleted session")
 	}
 	probe, err := repo.BoundedMetadataViewForWorkspacesForTesting(ctx, actor.WorkspaceKey)

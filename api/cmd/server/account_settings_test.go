@@ -16,20 +16,31 @@ import (
 )
 
 func TestAccountSettingsAdapter(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
-		workspace, other := f.data.Workspace.URLKey, idgen.New("sw127-other-")
-		at, disabled := time.Now(), false
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw127_seed", "", nil, func(data *domain.Bootstrap) error {
-			data.UserSettings[f.data.Viewer.ID] = domain.UserSettings{
-				UserID: f.data.Viewer.ID, AgentEnabled: true, AgentInstructions: "Complete native settings",
-				EnabledCodingTools: []string{}, SuggestedActionsOnComments: &disabled, UpdatedAt: at,
-				CommitSigningKey: &domain.CommitSigningKey{Name: "Signing", Type: "ssh", AddedAt: at},
+		workspace, viewer, other := f.data.Workspace.URLKey, f.data.Viewer.ID, idgen.New("sw127-other-")
+		at, disabled := time.Date(2025, 7, 8, 9, 10, 11, 0, time.UTC), false
+		defaults := domain.UserSettings{
+			PersonalSettingsVersion: 1, PulseSchedule: "default", CodeReviewsEnabled: true,
+			MergeStrategy: "Squash and merge", CodeTheme: "Flow Light", CodeFont: "12px, Regular, Default",
+			ReviewCommentsFilter: "Exclude Bots", ReviewRequests: true, GithubTeamReviewRequests: true,
+			ChecksMergeQueue: true, GitAttachmentFormat: "Title", GitBranchMoveStarted: true,
+			CodingToolMoveStarted: true, ChangelogUpdates: true, InviteAcceptedUpdates: true, PrivacyUpdates: true,
+			UpdatedAt: at,
+		}
+		viewerSettings, otherSettings := defaults, defaults
+		viewerSettings.UserID, viewerSettings.AgentEnabled = viewer, true
+		viewerSettings.AgentInstructions = "Complete native settings"
+		viewerSettings.SuggestedActionsOnComments = &disabled
+		viewerSettings.CommitSigningKey = &domain.CommitSigningKey{Name: "Signing", Type: "ssh", AddedAt: at}
+		otherSettings.UserID, otherSettings.Language = "different-map-value-id", "zh-CN"
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw127_seed", "", nil, func(data *domain.Bootstrap) error {
+			data.UserSettings[viewer] = domain.UserSettings{
+				UserID: viewer, AgentEnabled: true, AgentInstructions: viewerSettings.AgentInstructions,
+				EnabledCodingTools: []string{}, SuggestedActionsOnComments: &disabled,
+				UpdatedAt: at, CommitSigningKey: viewerSettings.CommitSigningKey,
 			}
-			data.UserSettings[other] = domain.UserSettings{UserID: "different-map-value-id", Language: "zh-CN", UpdatedAt: at}
+			data.UserSettings[other] = domain.UserSettings{UserID: otherSettings.UserID, Language: otherSettings.Language, UpdatedAt: at}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -38,14 +49,15 @@ func TestAccountSettingsAdapter(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		literal, bounded := &server{store: repo}, &server{store: view}
-		// This adapter is a trusted lookup, with no principal or key policy.
-		// account collection read proves its primitive; only transfer and off/on adaptation belong here.
-		for _, test := range []struct{ name, workspace, user string }{
-			{"viewer", workspace, f.data.Viewer.ID},
-			{"other-map-key", workspace, other},
-			{"missing-settings", workspace, other + "-missing"},
-			{"missing-workspace", workspace + "-missing", f.data.Viewer.ID},
+		for _, test := range []struct {
+			name, workspace, user string
+			settings              domain.UserSettings
+			found                 bool
+		}{
+			{"viewer", workspace, viewer, viewerSettings, true},
+			{"other-map-key", workspace, other, otherSettings, true},
+			{"missing-settings", workspace, other + "-missing", domain.UserSettings{}, true},
+			{"missing-workspace", workspace + "-missing", viewer, domain.UserSettings{}, false},
 		} {
 			for _, background := range []bool{false, true} {
 				name := "request"
@@ -63,12 +75,13 @@ func TestAccountSettingsAdapter(t *testing.T) {
 						ctx, closeOutput = request.Context(), close
 					}
 					defer closeOutput()
-					_, expected, expectedFound := repo.AccountCollections(test.workspace, test.user)
-					want, wantFound, wantErr := literal.requestAccountSettings(ctx, test.workspace, test.user)
-					got, found, err := bounded.requestAccountSettings(ctx, test.workspace, test.user)
-					if wantErr != nil || err != nil || wantFound != expectedFound || found != expectedFound ||
-						!reflect.DeepEqual(want, expected) || !reflect.DeepEqual(got, expected) {
-						t.Fatalf("settings adapter changed literal values: found=%v/%v expected=%v errors=%v/%v", wantFound, found, expectedFound, wantErr, err)
+					warm, warmFound, err := (&server{store: repo}).requestAccountSettings(ctx, test.workspace, test.user)
+					if err != nil || warmFound != test.found || !reflect.DeepEqual(warm, test.settings) {
+						t.Fatalf("warm settings: found=%v, err=%v, settings=%+v", warmFound, err, warm)
+					}
+					got, found, err := (&server{store: view}).requestAccountSettings(ctx, test.workspace, test.user)
+					if err != nil || found != test.found || !reflect.DeepEqual(got, test.settings) {
+						t.Fatalf("reloaded settings: found=%v, err=%v, settings=%+v", found, err, got)
 					}
 					if found && view.MetadataWorkUsedForTesting() == 0 {
 						t.Fatal("settings output was not transferred to its containing operation")
@@ -79,12 +92,13 @@ func TestAccountSettingsAdapter(t *testing.T) {
 					}
 					closeOutput()
 					closeOutput()
-					if view.MetadataWorkUsedForTesting() != 0 {
+					if view.MetadataWorkUsedForTesting() != 0 || repo.MetadataWorkUsedForTesting() != 0 {
 						t.Fatal("settings adapter retained admission after owner close")
 					}
 				})
 			}
 		}
+		bounded := &server{store: view}
 		for _, closed := range []bool{false, true} {
 			ctx := t.Context()
 			if closed {
@@ -100,13 +114,8 @@ func TestAccountSettingsAdapter(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		_, expected, _ := repo.AccountCollections(workspace, f.data.Viewer.ID)
-		settings, found, err := literal.requestAccountSettings(ctx, workspace, f.data.Viewer.ID)
-		if err != nil || !found || !reflect.DeepEqual(settings, expected) {
-			t.Fatal("off branch stopped being the literal contextless accessor", found, err)
-		}
 		if settings, _, err := bounded.requestAccountSettings(ctx, workspace, f.data.Viewer.ID); !errors.Is(err, context.Canceled) || !reflect.DeepEqual(settings, domain.UserSettings{}) {
-			t.Fatal("new bounded cancellation was swallowed", err)
+			t.Fatal("canceled settings read returned data or lost the context error", err)
 		}
 	}
 }

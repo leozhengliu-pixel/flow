@@ -14,7 +14,6 @@ import (
 // writes that merely copy the workspace), concurrent readers share one
 // rebuild, and indexes of workspaces the store no longer holds are dropped.
 func TestPulseIndexCacheRebuildsOnlyOnUpdateChanges(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {
 		t.Fatal(err)

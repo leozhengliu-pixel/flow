@@ -37,7 +37,7 @@ func personalSeed(t *testing.T) (scaleFixture, *SQLiteStore, domain.User) {
 	if err := f.VerifyEmail(t.Context(), token); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21_sw21.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21_sw21.seed", "", nil, func(data *domain.Bootstrap) error {
 		for i := range 75 {
 			data.Projects = append(data.Projects, domain.Project{
 				ID: fmt.Sprintf("sw21-identity-project-%d", i), SlugID: fmt.Sprintf("sw21-old-%d", i),
@@ -87,9 +87,6 @@ func metadataHash(t *testing.T, repo *SQLiteStore, workspace string) [32]byte {
 }
 
 func TestPersonalErasureUsesResidentIdentity(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f, probe, subject := personalSeed(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC).Format(time.RFC3339Nano)
@@ -232,9 +229,6 @@ func TestPersonalErasureUsesResidentIdentity(t *testing.T) {
 }
 
 func TestPersonalLeakCheckUsesResidentIdentity(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f, probe, subject := personalSeed(t)
 	workspace := f.data.Workspace.URLKey
 	before := metadataHash(t, f.SQLiteStore, workspace)

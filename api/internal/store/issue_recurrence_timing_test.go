@@ -22,23 +22,7 @@ type issueRecurrenceTimingOutcome struct {
 	ScopeIDs  [][]string
 }
 
-func eventPreviousTiming(outcome any) map[string]any {
-	events, _ := outcome.(map[string]any)["Events"].([]any)
-	selected := map[string]any{}
-	if len(events) == 0 {
-		return selected
-	}
-	previous, _ := events[0].([]any)[3].(map[string]any)
-	for _, field := range []string{"dueDate", "version", "updatedAt"} {
-		if value, present := previous[field]; present {
-			selected[field] = value
-		}
-	}
-	return selected
-}
-
-func TestIssueRecurrenceTimingDifferential(t *testing.T) {
-	issueAttachmentWriteSetup(t)
+func TestIssueRecurrenceTimingOutcomes(t *testing.T) {
 	for _, reload := range []bool{false, true} {
 		for _, mode := range []string{
 			"set-missing-due", "replace-due", "clear-due", "clear-next", "clock-only", "iana-next", "whitespace-dual-id",
@@ -65,29 +49,24 @@ func TestIssueRecurrenceTimingDifferential(t *testing.T) {
 				}
 				if mode == "whitespace-dual-id" {
 					issue.ID, issue.Identifier = " "+issue.ID+" ", "P21-155"
-					if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw155_whitespace_seed", "", nil, func(data *domain.Bootstrap) error {
+					if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw155_whitespace_seed", "", nil, func(data *domain.Bootstrap) error {
 						data.Issues = append(data.Issues, issue)
 						return nil
 					}); err != nil {
 						t.Fatal(err)
 					}
 				}
-				if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw155_timezone_seed", "", nil, func(data *domain.Bootstrap) error {
-					if data.TeamSettings == nil {
-						data.TeamSettings = map[string]domain.TeamSettings{}
-					}
-					settings := data.TeamSettings[issue.Team.ID]
-					settings.TeamID, settings.Timezone = issue.Team.ID, "Asia/Kathmandu"
-					data.TeamSettings[issue.Team.ID] = settings
-					return nil
-				}); err != nil {
-					t.Fatal(err)
-				}
 				metadata, found := f.WorkspaceMetadata(workspace)
 				if !found {
 					t.Fatal("recurrence reset metadata missing")
 				}
 				metadata = withStoredProjectProgress(t, f.SQLiteStore, workspace, metadata)
+				if metadata.TeamSettings == nil {
+					metadata.TeamSettings = map[string]domain.TeamSettings{}
+				}
+				settings := metadata.TeamSettings[issue.Team.ID]
+				settings.TeamID, settings.Timezone = issue.Team.ID, "Asia/Kathmandu"
+				metadata.TeamSettings[issue.Team.ID] = settings
 				if metadata.UserSettings == nil {
 					metadata.UserSettings = map[string]domain.UserSettings{}
 				}
@@ -107,10 +86,13 @@ func TestIssueRecurrenceTimingDifferential(t *testing.T) {
 				}
 				var outcomes []any
 				var queries []int64
-				for _, bounded := range []bool{false, true} {
+				for _, selected := range []bool{false, true} {
 					writeFullMetadata(t, f.SQLiteStore, workspace, cloneBootstrap(metadata))
 					issueReactionWriteSeed(t, f, issue, at, mode)
-					repo := scaleIssuePersistenceView(t, f, bounded, reload)
+					if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
+						t.Fatal(err)
+					}
+					repo := scaleIssuePersistenceView(t, f, selected, reload)
 					repo.mu.Lock()
 					repo.lastWorkspaceKey = ""
 					repo.mu.Unlock()
@@ -127,18 +109,13 @@ func TestIssueRecurrenceTimingDifferential(t *testing.T) {
 						scopeIDs = append(scopeIDs, trimmed)
 					}
 					ctx = ContextWithIssueRecurrenceTimingMutation(WithMutationScope(ctx, MutationScope{IssueIDs: scopeIDs}))
-					var owner *MetadataJSONRead
-					outerWork := 0
-					if bounded {
-						var err error
-						owner, err = repo.BeginMetadataJSONRead(ctx)
-						if err != nil {
-							t.Fatal(err)
-						}
-						defer owner.Close()
-						ctx = owner.Context(ctx)
-						outerWork = repo.MetadataWorkUsedForTesting()
+					owner, err := repo.BeginMetadataJSONRead(ctx)
+					if err != nil {
+						t.Fatal(err)
 					}
+					defer owner.Close()
+					ctx = owner.Context(ctx)
+					outerWork := repo.MetadataWorkUsedForTesting()
 					ctx, cancel := context.WithCancel(ctx)
 					defer cancel()
 					if mode == "cancel-before" {
@@ -148,7 +125,7 @@ func TestIssueRecurrenceTimingDifferential(t *testing.T) {
 					var captured []*domain.Bootstrap
 					checkOwner := func() {
 						t.Helper()
-						if bounded && repo.MetadataWorkUsedForTesting() <= outerWork {
+						if repo.MetadataWorkUsedForTesting() <= outerWork {
 							t.Error("recurrence publication lost callback output ownership")
 						}
 					}
@@ -174,7 +151,7 @@ func TestIssueRecurrenceTimingDifferential(t *testing.T) {
 						}
 					})
 					payload := map[string]string{"automation": "recurring"}
-					err := repo.MutateWorkspace(mutationCtx, workspace, "issue.updated", issue.ID, payload, func(data *domain.Bootstrap) error {
+					err = repo.MutateWorkspace(mutationCtx, workspace, "issue.updated", issue.ID, payload, func(data *domain.Bootstrap) error {
 						got.Calls++
 						captured = append(captured, data)
 						selected := make([]string, len(data.Issues))
@@ -227,7 +204,7 @@ func TestIssueRecurrenceTimingDifferential(t *testing.T) {
 					}
 					failed := slices.Contains([]string{"cancel-before", "cancel-callback", "cancel-persist", "callback-error"}, mode)
 					if failed && err == nil || !failed && err != nil {
-						t.Fatal("recurrence success/error changed", bounded, mode, got.Calls, err)
+						t.Fatal("recurrence success/error changed", selected, mode, got.Calls, err)
 					}
 					if mode == "callback-error" && !errors.Is(err, ErrIssueQuery) ||
 						(mode == "cancel-callback" || mode == "cancel-persist") && !errors.Is(err, context.Canceled) {
@@ -280,7 +257,7 @@ func TestIssueRecurrenceTimingDifferential(t *testing.T) {
 							t.Fatal("recurrence writer replaced callback version or captured tick clock")
 						}
 						if got.Timezones[len(got.Timezones)-1] != "Asia/Kathmandu" {
-							t.Fatal("recurrence callback lost affected-team timezone", bounded, got.Timezones)
+							t.Fatal("recurrence callback lost affected-team timezone", selected, got.Timezones)
 						}
 						event := got.Events[0].([]any)
 						raw, _ := json.Marshal(payload)
@@ -288,7 +265,7 @@ func TestIssueRecurrenceTimingDifferential(t *testing.T) {
 							t.Fatal("recurrence event/payload changed")
 						}
 					}
-					if bounded && got.Calls != 0 {
+					if got.Calls != 0 {
 						checkOwner()
 						for _, data := range captured {
 							if reflect.DeepEqual(*data, domain.Bootstrap{}) {
@@ -300,33 +277,27 @@ func TestIssueRecurrenceTimingDifferential(t *testing.T) {
 						}
 					}
 					outcomes = append(outcomes, discussionWriterJSON(t, got))
-					if bounded {
-						owner.Close()
-						owner.Close()
-						for _, data := range captured {
-							if !reflect.DeepEqual(*data, domain.Bootstrap{}) {
-								t.Fatal("recurrence callback survived output release")
-							}
+					owner.Close()
+					owner.Close()
+					for _, data := range captured {
+						if !reflect.DeepEqual(*data, domain.Bootstrap{}) {
+							t.Fatal("recurrence callback survived output release")
 						}
-						if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != 0 {
-							t.Fatal("recurrence writer leaked work or hydrated full metadata")
-						}
+					}
+					if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != 0 {
+						t.Fatal("recurrence writer leaked work or hydrated full metadata")
 					}
 				}
 				if !reflect.DeepEqual(outcomes[0], outcomes[1]) {
-					oldTiming, _ := json.Marshal(eventPreviousTiming(outcomes[0]))
-					boundedTiming, _ := json.Marshal(eventPreviousTiming(outcomes[1]))
-					t.Logf("event_previous_timing legacy=%s bounded=%s", oldTiming, boundedTiming)
-					t.Fatal("literal/bounded recurrence differs", firstDiff(outcomes[0], outcomes[1], "recurrence"))
+					t.Fatal("serving/selected recurrence differs", firstDiff(outcomes[0], outcomes[1], "recurrence"))
 				}
-				t.Logf("reload=%t mode=%s legacy_SQL=%d bounded_SQL=%d", reload, mode, queries[0], queries[1])
+				t.Logf("reload=%t mode=%s serving_SQL=%d selected_SQL=%d", reload, mode, queries[0], queries[1])
 			})
 		}
 	}
 }
 
 func TestIssueRecurrenceTimingQuotaAndProfile(t *testing.T) {
-	issueAttachmentWriteSetup(t)
 	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Recurrence timing profile"}}, nil)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 11, 15, 2, 3, 4, 567, time.UTC)

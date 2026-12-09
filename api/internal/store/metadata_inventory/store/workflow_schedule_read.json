@@ -2,18 +2,10 @@
   "source": "store/workflow_schedule_read.go",
   "unmigrated": 0,
   "consumers": {
-    "DueWorkflowScheduleItems": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "The legacy tick reads installed definitions and runs under the read lock. It copies only due workflow IDs, triggers and resource IDs, in definition order followed by run order, before releasing the lock for execution.",
-      "accessors": ["resident-state"],
-      "temperature": "hot",
-      "callers": ["server/server.startWorkflowScheduler"]
-    },
     "BeginWorkflowScheduleRead": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Retains one installed metadata generation for both scheduler loops and projects only Enabled/Trigger/NextRunAt (then ID) of definitions and Status/NextRetryAt (then WorkflowID/ResourceType/ResourceID) of runs per child under a scratch owner, visiting due items in native order with the caller's clock; Close is idempotent. large workflow actions due-read store tests plus workflow tick close/workflow tick tick differentials (weekday and Sunday clocks, exact and one-nanosecond boundaries, duplicates, cancellation) cover it.",
+      "reason": "Retains one installed metadata generation for both scheduler loops, visits due definitions then due retries in stored order, and releases the pin on Close. TestWorkflowScheduleTickOutcomes and TestWorkflowDueSchedulerWeekdayAndSunday check exact due boundaries, weekday rules, duplicates, cancellation, and persisted outcomes before and after reopening.",
       "accessors": ["BeginInstalledMetadataRead"],
       "temperature": "hot",
       "temperatureReason": "Retained native definitions/runs generation for the 15-second workflow tick.",

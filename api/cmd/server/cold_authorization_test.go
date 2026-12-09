@@ -80,10 +80,6 @@ func TestColdAuthorizationUsesActualMuxWinner(t *testing.T) {
 }
 
 func TestUnregisteredColdPagedAuthorizationReusesRequestView(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
@@ -119,10 +115,25 @@ func TestUnregisteredColdPagedAuthorizationReusesRequestView(t *testing.T) {
 				t.Fatal("unregistered COLD paged authorization decoded a second request view")
 			}
 
-			want, err := repo.PagedWorkspaceMetadata(t.Context(), workspace, f.data.Viewer.ID)
+			canonical, closeCanonical, err := repo.BeginWorkspaceRead(workspaceFixtureContext(t.Context()), workspace)
 			if err != nil {
-				t.Fatal("legacy paged authorization projection", err)
+				t.Fatal("open canonical authorization snapshot", err)
 			}
+			want, err := repo.PagedWorkspaceMetadata(canonical, workspace, f.data.Viewer.ID)
+			closeCanonical()
+			if err != nil {
+				t.Fatal("canonical authorization projection", err)
+			}
+			if len(want.Issues)+len(want.Comments)+len(want.Activities)+len(want.Notifications)+len(want.NotificationDeliveries) != 0 {
+				t.Fatal("paged fixture retained full content collections")
+			}
+			// The request view returns the compatibility projection's
+			// explicit empty arrays and objects for paged content.
+			want.Issues = []domain.Issue{}
+			want.Comments = map[string][]domain.Comment{}
+			want.Activities = map[string][]domain.ActivityEvent{}
+			want.Notifications = []domain.Notification{}
+			want.NotificationDeliveries = []domain.NotificationDelivery{}
 			got, err := first.PagedWorkspaceMetadata(ctx, workspace, f.data.Viewer.ID)
 			if err != nil {
 				t.Fatal("bounded paged authorization projection", err)
@@ -150,9 +161,6 @@ func TestUnregisteredColdPagedAuthorizationReusesRequestView(t *testing.T) {
 }
 
 func TestUnregisteredColdPagedAuthorizationViewRace(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
@@ -213,10 +221,6 @@ func TestUnregisteredColdPagedAuthorizationViewRace(t *testing.T) {
 }
 
 func TestColdAuthorizationFullHTTPHandoff(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
@@ -231,8 +235,6 @@ func TestColdAuthorizationFullHTTPHandoff(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var wantCode int
-				var wantBody []byte
 				for _, source := range []*store.SQLiteStore{repo, view} {
 					service := &server{store: source}
 					mux := http.NewServeMux()
@@ -284,12 +286,12 @@ func TestColdAuthorizationFullHTTPHandoff(t *testing.T) {
 					if recorder.Code != http.StatusOK || outputChecks == 0 {
 						t.Fatal("full authenticated cold route failed", recorder.Code, recorder.Body.String())
 					}
-					if !source.BoundedMetadataEnabled() {
-						wantCode, wantBody = recorder.Code, append([]byte(nil), recorder.Body.Bytes()...)
-					} else {
-						if recorder.Code != wantCode || !bytes.Equal(recorder.Body.Bytes(), wantBody) || read.Store() != nil ||
-							!scope.closed || handoff.data.Workspace.ID != "" || service.store != source {
-							t.Fatal("full HTTP differential or outer output cleanup changed", recorder.Body.String())
+					if strings.TrimSpace(recorder.Body.String()) != "[]" {
+						t.Fatal("empty workspace application directory changed", recorder.Body.String())
+					}
+					if source.BoundedMetadataEnabled() {
+						if read.Store() != nil || !scope.closed || handoff.data.Workspace.ID != "" || service.store != source {
+							t.Fatal("full HTTP output outlived the request")
 						}
 						next, err := source.BeginColdMetadataRead(t.Context(), coldReadConsumer)
 						if err != nil || next.Store() == nil || next.Store() == facade {
@@ -304,8 +306,6 @@ func TestColdAuthorizationFullHTTPHandoff(t *testing.T) {
 }
 
 func TestColdAuthorizationEarlyRefusalIsLazy(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
@@ -337,96 +337,75 @@ func TestColdAuthorizationEarlyRefusalIsLazy(t *testing.T) {
 }
 
 func TestColdAuthorizationHandoffThenFreshAccessor(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
 			workspace := f.data.Workspace.URLKey
-			var want []byte
-			for _, bounded := range []bool{false, true} {
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw215_before", "", nil, func(data *domain.Bootstrap) error {
-					data.Workspace.Name = "before authorization"
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), workspace, "scale_p21.sw215_before", "", nil, func(data *domain.Bootstrap) error {
+				data.Workspace.Name = "before authorization"
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			source, err := repo.BoundedMetadataViewForWorkspacesForTesting(ctx, workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := &server{store: source}
+			mux := http.NewServeMux()
+			mux.HandleFunc(coldReadPattern, func(w http.ResponseWriter, r *http.Request) {
+				user := authUser(r)
+				first, handed := takePagedMetadata(r, workspace, user.ID)
+				if !handed || first.Workspace.Name != "before authorization" {
+					t.Fatal("first accessor did not consume exact auth handoff")
+				}
+				// The peer writer has its own COLD slot while authorization owns this request's read.
+				if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), workspace, "scale_p21.sw215_after", "", nil, func(data *domain.Bootstrap) error {
+					data.Workspace.Name = "after authorization"
 					return nil
 				}); err != nil {
 					t.Fatal(err)
 				}
-				source := repo
-				if bounded {
-					var err error
-					source, err = repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-					if err != nil {
-						t.Fatal(err)
-					}
+				if err := source.RefreshInstalledMetadataViewForTesting(ctx, repo, workspace); err != nil {
+					t.Fatal(err)
 				}
-				service := &server{store: source}
-				mux := http.NewServeMux()
-				mux.HandleFunc(coldReadPattern, func(w http.ResponseWriter, r *http.Request) {
-					user := authUser(r)
-					first, handed := takePagedMetadata(r, workspace, user.ID)
-					if !handed || first.Workspace.Name != "before authorization" {
-						t.Fatal("first accessor did not consume exact auth handoff")
-					}
-					// Another same-version writer publishes between the
-					// handed-off projection and the next legacy accessor.
-					if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw215_after", "", nil, func(data *domain.Bootstrap) error {
-						data.Workspace.Name = "after authorization"
-						return nil
-					}); err != nil {
+				service.withColdMetadataRequest(w, r, coldReadConsumer, "", func(borrowed *store.SQLiteStore, request *http.Request) {
+					if err := borrowed.RefreshColdMetadataRead(request.Context(), workspace); err != nil {
 						t.Fatal(err)
 					}
-					if bounded {
-						if err := source.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-							t.Fatal(err)
-						}
+					fresh, err := borrowed.PagedWorkspaceMetadata(request.Context(), workspace, user.ID)
+					if err != nil || fresh.Workspace.Name != "after authorization" || first.Workspace.Name != "before authorization" {
+						t.Fatal("fresh accessor stayed pinned or changed earlier output", err)
 					}
-					service.withColdMetadataRequest(w, r, coldReadConsumer, "", func(borrowed *store.SQLiteStore, request *http.Request) {
-						if err := borrowed.RefreshColdMetadataRead(request.Context(), workspace); err != nil {
-							t.Fatal(err)
-						}
-						fresh, err := borrowed.PagedWorkspaceMetadata(request.Context(), workspace, user.ID)
-						if err != nil || fresh.Workspace.Name != "after authorization" || first.Workspace.Name != "before authorization" {
-							t.Fatal("fresh accessor stayed pinned or changed earlier output", err)
-						}
-						writeJSON(w, http.StatusOK, map[string]string{"first": first.Workspace.Name, "fresh": fresh.Workspace.Name})
-					})
+					writeJSON(w, http.StatusOK, map[string]string{"first": first.Workspace.Name, "fresh": fresh.Workspace.Name})
 				})
-				request := httptest.NewRequest(http.MethodGet, coldReadPath, nil)
-				request.Header.Set("X-Workspace-Key", workspace)
-				origin, _ := url.Parse(f.host.URL)
-				for _, cookie := range f.admin.Jar.Cookies(origin) {
-					request.AddCookie(cookie)
-				}
-				w := httptest.NewRecorder()
-				service.withColdMetadataRouteMux(mux, service.authenticate(mux)).ServeHTTP(w, request)
-				if w.Code != http.StatusOK {
-					t.Fatal("authenticated accessor timing route failed", w.Code, w.Body.String())
-				}
-				if bounded {
-					if !bytes.Equal(w.Body.Bytes(), want) {
-						t.Fatal("legacy/bounded repeated accessor timing differs", w.Body.String())
-					}
-				} else {
-					want = append([]byte(nil), w.Body.Bytes()...)
-				}
+			})
+			request := httptest.NewRequestWithContext(ctx, http.MethodGet, coldReadPath, nil)
+			request.Header.Set("X-Workspace-Key", workspace)
+			origin, _ := url.Parse(f.host.URL)
+			for _, cookie := range f.admin.Jar.Cookies(origin) {
+				request.AddCookie(cookie)
+			}
+			w := httptest.NewRecorder()
+			service.withColdMetadataRouteMux(mux, service.authenticate(mux)).ServeHTTP(w, request)
+			const want = `{"first":"before authorization","fresh":"after authorization"}`
+			if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want {
+				t.Fatal("authenticated accessor timing route", w.Code, w.Body.String())
 			}
 		})
 	}
 }
 
 func TestColdQueryCacheAndDraftFreshAccessors(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for name, repo := range scaleServerTestStores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
 			workspace := f.data.Workspace.URLKey
 			setName := func(value string, addDocument bool) {
 				t.Helper()
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw215_query_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw215_query_seed", "", nil, func(data *domain.Bootstrap) error {
 					data.Workspace.Name = value
 					if addDocument {
 						data.Documents = append(data.Documents, domain.Document{ID: "document_sw215_fresh", Title: "Newly visible", Creator: f.data.Viewer})
@@ -552,8 +531,6 @@ type authMatrixOutput struct {
 
 func authMatrixSeed(t *testing.T, repo *store.SQLiteStore) authMatrixFixture {
 	t.Helper()
-	restore := store.ForceFullMutationsForTesting(true)
-	defer restore()
 	f := setupPolicyDifferential(t, repo)
 	prefix := idgen.New("sw215-auth-")
 	result := authMatrixFixture{
@@ -617,7 +594,7 @@ func authMatrixSeed(t *testing.T, repo *store.SQLiteStore) authMatrixFixture {
 	result.foreign = foreign.Workspace.URLKey
 	f.resources.workspaces = append(f.resources.workspaces, result.foreign)
 	at := time.Date(2026, time.November, 16, 1, 2, 3, 0, time.UTC)
-	if err := repo.MutateWorkspace(t.Context(), result.foreign, "scale_p21.sw215_foreign_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), result.foreign, "scale_p21.sw215_foreign_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Issues = append(data.Issues, domain.Issue{
 			ID: result.foreignIssue, Identifier: prefix + "FOREIGN", Title: "Foreign workspace issue",
 			Team: data.Teams[0], State: data.States[0], Creator: data.Viewer, CreatedAt: at, UpdatedAt: at,
@@ -651,7 +628,7 @@ func authMatrixSeed(t *testing.T, repo *store.SQLiteStore) authMatrixFixture {
 		}
 		result.credentials[principal.user.ID] = credentials
 	}
-	if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw215_auth_matrix_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw215_auth_matrix_seed", "", nil, func(data *domain.Bootstrap) error {
 		team := func(id string) domain.Team {
 			for _, value := range data.Teams {
 				if value.ID == id {
@@ -711,10 +688,8 @@ func (f authMatrixFixture) restoreGrant(ctx context.Context, repo *store.SQLiteS
 	if err := repo.ReloadWorkspace(ctx, f.data.Workspace.URLKey); err != nil {
 		return err
 	}
-	release := store.ForceFullMutationsForTesting(true)
-	defer release()
 	return scaleRetryWrite(ctx, func() error {
-		return repo.MutateWorkspace(ctx, f.data.Workspace.URLKey, "scale_p21.sw215_grant_change", f.grantIssue, nil, func(data *domain.Bootstrap) error {
+		return repo.MutateWorkspace(workspaceFixtureContext(ctx), f.data.Workspace.URLKey, "scale_p21.sw215_grant_change", f.grantIssue, nil, func(data *domain.Bootstrap) error {
 			for index := range data.Issues {
 				if data.Issues[index].ID == f.grantIssue {
 					data.Issues[index].Permissions = slices.Clone(f.grantPermissions)
@@ -822,9 +797,6 @@ func authMatrixServe(t *testing.T, f authMatrixFixture, source *store.SQLiteStor
 }
 
 func TestColdAuthenticationPermissionMatrix(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {

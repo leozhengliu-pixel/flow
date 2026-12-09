@@ -317,8 +317,6 @@ var jsonPayloadArgs = map[string]int{
 	"store.SharedIssueRead.ReserveOutput":                       1,
 	"store.IssueFacetRead.ReserveValue":                         1,
 	"store.SQLiteStore.AdmitMetadataOutputValue":                1,
-	"store.ContextWithMutationResults":                          1,
-	"store.WithMetadataRecordVerification":                      1,
 	"store.committedChangeJSONBytes":                            0,
 	"store.recordDeltaJSONBytes":                                0,
 	"store.recordKeyJSONBytes":                                  0,

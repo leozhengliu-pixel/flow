@@ -14,8 +14,6 @@ import (
 )
 
 func TestScopedIdentityMissingInstalledKeyAvoidsSQL(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -72,8 +70,6 @@ func TestScopedIdentityMissingInstalledKeyAvoidsSQL(t *testing.T) {
 }
 
 func TestScopedIdentityExactDefaultAndOffBranch(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -110,8 +106,6 @@ func TestScopedIdentityExactDefaultAndOffBranch(t *testing.T) {
 }
 
 func TestScopedIdentityNULPhysicalWorkspace(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect == "postgres" {
 		t.Skip("Postgres text storage excludes physical NUL keys")
@@ -132,25 +126,26 @@ func TestScopedIdentityNULPhysicalWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected, ok := f.WorkspaceMetadata(workspace)
-	if !ok {
-		t.Fatal("trusted legacy accessor did not preserve physical NUL workspace")
-	}
+	defer view.releaseMetadataLogicalSources()
 	var physicalKey string
-	if err := f.db.QueryRowContext(t.Context(), `SELECT workspace_key FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&physicalKey); err != nil || physicalKey != workspace || expected.Workspace.URLKey != workspace {
-		t.Fatalf("fixture did not retain its raw physical/warm key: SQL=%q warm=%q error=%v", physicalKey, expected.Workspace.URLKey, err)
+	if err := f.db.QueryRowContext(t.Context(), `SELECT workspace_key FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&physicalKey); err != nil || physicalKey != workspace {
+		t.Fatalf("fixture did not retain its physical key: SQL=%q error=%v", physicalKey, err)
 	}
-	actual, ok, err := view.WorkspaceMetadataScoped(t.Context(), workspace, MetadataRecordScope{Fields: []string{"workspaceSettings"}})
-	if err != nil || !ok || actual.Workspace.ID != data.Workspace.ID {
-		t.Fatalf("physical NUL workspace: found=%v workspace=%+v error=%v", ok, actual.Workspace, err)
-	}
-	if actual.Workspace.URLKey != expected.Workspace.URLKey {
-		t.Logf("separate persisted-JSON normalization debt: warm URLKey=%q scoped URLKey=%q; this test certifies physical-key selection only", expected.Workspace.URLKey, actual.Workspace.URLKey)
+	// Persisted JSON strips NULs independently of the physical SQL key.
+	payloadKey := strings.ReplaceAll(workspace, "\x00", "")
+	scope := MetadataRecordScope{Fields: []string{"workspaceSettings"}}
+	for _, repo := range []*SQLiteStore{f.SQLiteStore, view} {
+		actual, ok, err := repo.WorkspaceMetadataScoped(t.Context(), workspace, scope)
+		if err != nil || !ok || actual.Workspace.ID != data.Workspace.ID || actual.Workspace.URLKey != payloadKey {
+			t.Fatalf("physical NUL workspace: found=%v workspace=%+v error=%v", ok, actual.Workspace, err)
+		}
+		if _, ok, err := repo.WorkspaceMetadataScoped(t.Context(), payloadKey, scope); err != nil || ok {
+			t.Fatalf("normalized key resolved the physical NUL workspace: found=%v error=%v", ok, err)
+		}
 	}
 }
 
 func TestScopedIdentityRejectsAliasesWithoutDatabase(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
 			s := &SQLiteStore{

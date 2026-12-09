@@ -199,7 +199,7 @@ func (database *scaleDatabase) reopen(t *testing.T) {
 	database.repo = repo
 }
 
-func (database *scaleDatabase) query(t *testing.T, query string, arg any) *sql.Rows {
+func (database *scaleDatabase) sqlDB(t *testing.T) *sql.DB {
 	t.Helper()
 	if database.reader == nil {
 		driver, dsn := database.config.Driver, database.config.URL
@@ -233,10 +233,16 @@ func (database *scaleDatabase) query(t *testing.T, query string, arg any) *sql.R
 		}
 		database.reader = reader
 	}
+	return database.reader
+}
+
+func (database *scaleDatabase) query(t *testing.T, query string, arg any) *sql.Rows {
+	t.Helper()
+	reader := database.sqlDB(t)
 	if database.config.Driver == "postgres" || database.config.Driver == "postgresql" {
 		query = strings.Replace(query, "?", "$1", 1)
 	}
-	rows, err := database.reader.Query(query, arg)
+	rows, err := reader.QueryContext(t.Context(), query, arg)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,7 +19,6 @@ func TestScalePermissionDifferentialAndQueuedRevocation(t *testing.T) {
 	for _, mode := range []string{"on", "off"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("FLOW_RECORD_PEER_SYNC", mode)
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			peers, config := scaleHTTPPeers(t)
 			for i := range 2 {
 				peers.stopListening(i)

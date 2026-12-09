@@ -10,8 +10,9 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 	"github.com/coder/websocket"
+
+	"flow/api/internal/store"
 )
 
 func TestDescriptionReplacementInvalidatesRichTextAcrossIssueAPIs(t *testing.T) {

@@ -17,9 +17,6 @@ import (
 )
 
 func TestImplicitActorDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	beforeUserID, afterUserID := idgen.New("usr_sw1_before_"), idgen.New("usr_sw1_after_")
@@ -30,7 +27,8 @@ func TestImplicitActorDifferential(t *testing.T) {
 			}
 		}
 	})
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects", "webhooks"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	fixture := WithColdWork(t.Context(), "implicit actor fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(fixture, "projects", "webhooks"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "sw1-actor-unrelated", Description: strings.Repeat("unrelated ", 40000)})
 		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: "sw1-actor-webhook", URL: "https://example.test/hook", Enabled: true})
 		return nil
@@ -129,7 +127,7 @@ func TestImplicitActorDifferential(t *testing.T) {
 				if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
-				if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "users", "settings"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "implicit actor reset"), "users", "settings"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 					data.Users = slices.Clone(baseline)
 					data.Settings["sw1-actor-target"] = "before"
 					return nil
@@ -261,9 +259,6 @@ func TestImplicitActorDifferential(t *testing.T) {
 }
 
 func TestActorRetryIsolation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	actor := f.data.Viewer

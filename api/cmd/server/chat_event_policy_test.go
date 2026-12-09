@@ -17,9 +17,6 @@ import (
 )
 
 func TestScaleChatEventAdaptersDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -98,7 +95,7 @@ func TestScaleChatEventAdaptersDifferential(t *testing.T) {
 			{"process", "initiative", 0, 1, false},
 		} {
 			t.Run(test.kind+"/"+test.variant, func(t *testing.T) {
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.chat_event_adapter", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.chat_event_adapter", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.HIPAACompliance = test.variant == "hipaa"
 					for index := range data.Teams {
 						if data.Teams[index].ID == f.public {

@@ -12,10 +12,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestDeliveryAuditDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestDeliveryAuditOutcomes(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -25,10 +22,10 @@ func TestDeliveryAuditDifferential(t *testing.T) {
 			for _, operation := range []string{"cursor", "audit"} {
 				t.Run(operation, func(t *testing.T) {
 					var outcomes []any
-					for _, source := range []*store.SQLiteStore{repo, f.probe} {
+					for _, reload := range []bool{false, true} {
 						repo.SetWebhookSink(nil)
 						repo.SetRealtimeSink(nil)
-						if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw45.reset", "", nil, func(data *domain.Bootstrap) error {
+						if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw45.reset", "", nil, func(data *domain.Bootstrap) error {
 							data.Webhooks = []domain.Webhook{{ID: target, AuditLog: true, Enabled: true, CreatedAt: fixed, UpdatedAt: fixed}}
 							data.Drafts = []domain.Draft{{ID: target + "-draft", ContentData: map[string]any{
 								"id": target, "marker": "earlier nested aggregate", "hiddenCount": 37,
@@ -37,34 +34,54 @@ func TestDeliveryAuditDifferential(t *testing.T) {
 						}); err != nil {
 							t.Fatal(err)
 						}
-						if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-							t.Fatal(err)
+						if reload {
+							if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+								t.Fatal(err)
+							}
 						}
 						var webhook domain.DomainEvent
 						var realtime domain.RealtimeEvent
 						webhookCount, realtimeCount := 0, 0
-						source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+						repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
 							webhook, webhookCount = event, webhookCount+1
 						})
-						source.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+						repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
 							realtime, realtimeCount = event, realtimeCount+1
 						})
-						service := &server{store: source}
+						service := &server{store: repo}
 						started := time.Now().UTC()
+						wantEvent := "webhook.audit_stream_progress"
+						wantCursor, wantSeq := "", int64(0)
 						switch operation {
 						case "cursor":
+							wantCursor, wantSeq = "exact-cursor", 7
 							service.mutateAuditStream(workspace, target, func(item *domain.Webhook) {
 								item.AuditCursorID, item.AuditCursorSeq = "exact-cursor", 7
 								item.NextAttemptAt = &fixed
 							})
 						case "audit":
+							wantEvent = "audit.chat_integration"
 							ctx := f.literalRequest(user, key, nil).Context()
 							ctx, cancel := context.WithCancel(ctx)
 							cancel()
 							service.auditChatIntegrationContext(ctx, workspace, "sw45", "chat_binding", target, map[string]any{"team": f.public})
 						}
-						if webhookCount != 1 || realtimeCount != 1 || webhook.Type == "" || realtime.Type == "" {
+						repo.SetWebhookSink(nil)
+						repo.SetRealtimeSink(nil)
+						if webhookCount != 1 || realtimeCount != 1 || webhook.Type != wantEvent || realtime.Type != wantEvent || webhook.AggregateID != target || realtime.AggregateID != target {
 							t.Fatal("delivery helper did not publish its original effects", webhookCount, realtimeCount)
+						}
+						key := store.RecordKey{Kind: "webhooks", ID: target}
+						batch, err := repo.ReadCanonicalRecords(t.Context(), workspace, []store.RecordKey{key}, "detail")
+						if err != nil || len(batch.Items) != 1 || batch.Items[0].Missing || batch.Items[0].Omitted {
+							t.Fatal("missing canonical delivery webhook", err)
+						}
+						var row domain.Webhook
+						if err := json.Unmarshal(batch.Items[0].Data, &row); err != nil || row.AuditCursorID != wantCursor || row.AuditCursorSeq != wantSeq || !row.Enabled || !row.AuditLog {
+							t.Fatal("persisted webhook cursor changed", row.AuditCursorID, row.AuditCursorSeq, err)
+						}
+						if operation == "cursor" && (row.NextAttemptAt == nil || !row.NextAttemptAt.Equal(fixed)) || operation == "audit" && row.NextAttemptAt != nil {
+							t.Fatal("persisted webhook retry deadline changed", row.NextAttemptAt)
 						}
 						var payload struct {
 							Entity struct {
@@ -87,27 +104,28 @@ func TestDeliveryAuditDifferential(t *testing.T) {
 							t.Fatalf("audits=%d want=%d", len(audits), expectedAudits)
 						}
 						for i := range audits {
+							if audits[i].Action != "sw45" || audits[i].ResourceID != target || audits[i].Metadata["team"] != f.public || audits[i].Actor.ID != user.ID || audits[i].Seq <= 0 {
+								t.Fatal("detached audit attribution or sequence changed", audits[i].Action, audits[i].Actor.ID, audits[i].Seq)
+							}
 							audits[i].ID, audits[i].Hash, audits[i].Seq, audits[i].CreatedAt = "", "", 0, time.Time{}
 						}
 						webhook.ID, webhook.CreatedAt = "", time.Time{}
 						realtime.ID, realtime.Seq, realtime.CreatedAt = "", 0, time.Time{}
 						outcomes = append(outcomes, []any{
-							policyCanonicalRecords(t, repo, workspace, store.RecordKey{Kind: "webhooks", ID: target}),
+							normalizePolicyJSON(t, row, false),
 							webhook, realtime, audits,
 						})
-						source.SetWebhookSink(nil)
-						source.SetRealtimeSink(nil)
-						if source.MetadataWorkUsedForTesting() != 0 {
+						if repo.MetadataWorkUsedForTesting() != 0 {
 							t.Fatal("delivery helper retained work after publication")
 						}
 					}
 					if !reflect.DeepEqual(outcomes[0], outcomes[1]) {
-						t.Fatalf("delivery helper changed: %s", policyFirstDifference(outcomes[0], outcomes[1]))
+						t.Fatalf("warm/reloaded delivery effects differ: %s", policyFirstDifference(outcomes[0], outcomes[1]))
 					}
 				})
 			}
 		})
-		if f.probe.WorkspaceMetadataDecodes() != 0 {
+		if repo.WorkspaceMetadataDecodes() != 0 {
 			t.Fatal("delivery helper decoded full metadata")
 		}
 	}

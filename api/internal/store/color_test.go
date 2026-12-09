@@ -11,12 +11,9 @@ import (
 )
 
 func TestScaleWorkspaceColorDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "m1-unrelated", Description: strings.Repeat("unrelated ", 40000)})
 		return nil
 	}); err != nil {
@@ -39,13 +36,17 @@ func TestScaleWorkspaceColorDifferential(t *testing.T) {
 			if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "workspace"), workspace, "scale_p21.reset", "", nil, func(data *domain.Bootstrap) error {
+			fixture := WithColdWork(t.Context(), "workspace color fixture")
+			if err := f.MutateWorkspace(WithMetadataFields(fixture, "workspace"), workspace, "scale_p21.reset", "", nil, func(data *domain.Bootstrap) error {
 				data.Workspace.Color = color
 				return nil
 			}); err != nil {
 				t.Fatal(err)
 			}
-			data, _ := f.WorkspaceMetadata(workspace)
+			data, ok := f.WorkspaceMetadataForRead(fixture, workspace)
+			if !ok {
+				t.Fatal("missing workspace color fixture")
+			}
 			// Startup's migration enumerates the store's catalog. These views
 			// expose only the fixture's owned workspace on persistent databases.
 			source := &SQLiteStore{db: f.db, dialect: f.dialect, maxStateBytes: f.maxStateBytes, viewer: f.viewer, lastWorkspaceKey: workspace, workspaces: map[string]domain.Bootstrap{workspace: data}}

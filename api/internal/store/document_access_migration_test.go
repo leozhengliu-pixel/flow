@@ -242,7 +242,6 @@ func recordsEqual(a, b map[string][]byte) bool {
 }
 
 func TestDocumentDefaultAccessMigrationDropsSharedMetadataCache(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off") // The shared metadata cache serves legacy replicas.
 	path := filepath.Join(t.TempDir(), "flow.db")
 	server := miniredis.RunT(t)
 	connect := func() *coordination.Redis {

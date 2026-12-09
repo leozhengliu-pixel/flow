@@ -13,9 +13,6 @@ import (
 )
 
 func TestProjectProgressHistoryAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := issueBootstrapRoutesSeed(t, repo)
@@ -23,7 +20,7 @@ func TestProjectProgressHistoryAuthorization(t *testing.T) {
 			date := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 			points := []domain.ProjectProgressHistoryPoint{{Date: date, Value: 3}, {Date: date.AddDate(0, 0, 7), Value: 4}}
 			const shared = "project-shared-history"
-			if err := repo.MutateWorkspace(t.Context(), workspace, "test.progress_grants", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.progress_grants", "", nil, func(data *domain.Bootstrap) error {
 				for i := range data.Projects {
 					if data.Projects[i].ID == f.project || data.Projects[i].ID == "m2-unrelated" {
 						data.Projects[i].ProgressHistory = points

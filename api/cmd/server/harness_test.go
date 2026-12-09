@@ -18,10 +18,8 @@ import (
 	"flow/api/internal/store"
 )
 
-// The fallback authorization harness compares the actual authorization middleware (and the
-// bare resourceAllowed decision) literal (flag off) against bounded warm and
-// bounded SQL-reloaded sources: status, body, headers and the selected mux
-// leaf must be byte-identical for every principal and credential.
+// The authorization harness checks policy controls and response stability
+// after reopening the serving store for every principal and credential.
 
 type harnessPrincipal struct {
 	name string
@@ -57,12 +55,20 @@ type harnessFixture struct {
 
 func harnessSetup(t *testing.T, seed func(*harnessFixture, *domain.Bootstrap)) *harnessFixture {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	f := notificationsSetup(t)
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo, err := store.OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := notificationsSetupWithStore(t, config, repo)
+	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	fx := &harnessFixture{f: f, repo: f.repository, workspace: f.data.Workspace.URLKey, prefix: idgen.New("sw491-"), public: f.public}
 	fx.foreign = resourceAccessScaleFixture(t, fx.repo)
+	if err := fx.foreign.service.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), fx.repo, fx.foreign.data.Workspace.URLKey); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +99,7 @@ func harnessSetup(t *testing.T, seed func(*harnessFixture, *domain.Bootstrap)) *
 	fx.archived = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	archived := fx.archived
 	ids := fx.ids
-	if err := fx.repo.MutateWorkspace(t.Context(), fx.workspace, "scale_p21.sw491_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := fx.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), fx.workspace, "scale_p21.sw491_seed", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Teams {
 			if data.Teams[index].ID == f.public {
 				data.Teams[index].Key = fx.publicKey
@@ -140,6 +146,9 @@ func harnessSetup(t *testing.T, seed func(*harnessFixture, *domain.Bootstrap)) *
 	}
 	_, suspended := resourceAccessScaleJoin(t, f.scalePlatformFixture, "sw491-suspended", idgen.New("sw491-user-")+"@example.test", "member", f.public)
 	fx.principals = append(fx.principals, harnessPrincipal{"suspended", suspended}, harnessPrincipal{"outsider", fx.foreign.data.Viewer})
+	if err := fx.repo.SuspendMember(t.Context(), f.data.Workspace.ID, suspended.ID); err != nil {
+		t.Fatal(err)
+	}
 	fx.tokens = map[string]string{}
 	for _, item := range fx.principals {
 		_, token, err := fx.repo.Login(t.Context(), item.user.Email, "p03-fixture-password")
@@ -147,9 +156,6 @@ func harnessSetup(t *testing.T, seed func(*harnessFixture, *domain.Bootstrap)) *
 			t.Fatal(item.name, err)
 		}
 		fx.tokens[item.user.ID] = token
-	}
-	if err := fx.repo.SuspendMember(t.Context(), f.data.Workspace.ID, suspended.ID); err != nil {
-		t.Fatal(err)
 	}
 	fx.credentials = []harnessCredential{
 		{"session", nil},
@@ -190,6 +196,19 @@ func (fx *harnessFixture) runPart(t *testing.T, label string, rows []harnessRow,
 		Pattern  string
 	}
 	f, repo, workspace := fx.f, fx.repo, fx.workspace
+	workspaceID := f.data.Workspace.ID
+	beforeRows := f.issueRowsHash(t)
+	reopened, err := store.OpenDatabaseContext(t.Context(), f.reader.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	// Startup may backfill project progress before either replica serves
+	// the requests in this table.
+	afterOpen, err := reopened.RecordJournalHead(t.Context(), workspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	mux := http.NewServeMux()
 	registered := map[string]bool{}
 	for _, item := range rows {
@@ -209,117 +228,90 @@ func (fx *harnessFixture) runPart(t *testing.T, label string, rows []harnessRow,
 			writeJSON(w, http.StatusOK, values)
 		})
 	}
-	pairs, successes, refusals, legacySQL, boundedSQL := 0, 0, 0, 0, 0
+	cells, successes, refusals := 0, 0, 0
 	allowedBy := map[string]bool{}
 	for index, item := range rows {
 		if index%parts != part {
 			continue
 		}
 		t.Run(item.name, func(t *testing.T) {
-
-			for _, phase := range []string{"warm", "reloaded"} {
-				t.Run(phase, func(t *testing.T) {
-					// The mux leaves below are read-only. Give each row and
-					// phase its own source image, then reuse that preimage
-					// across the principal and credential combinations.
-					if phase == "reloaded" {
-						metadataReloadSourceReloadSource(t, f.reader, repo, f.probe)
-					} else if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-						t.Fatal(err)
-					}
+			warm := map[string]outcome{}
+			for _, phase := range []struct {
+				name   string
+				source *store.SQLiteStore
+			}{
+				{"warm", repo}, {"reopened", reopened},
+			} {
+				t.Run(phase.name, func(t *testing.T) {
+					source := phase.source
+					service := &server{store: source}
 					for _, who := range fx.principals {
 						for _, credential := range fx.credentials {
-							t.Run(who.name+"/"+credential.name, func(t *testing.T) {
-								var want outcome
-								beforeSQL := 0
-								for _, source := range []*store.SQLiteStore{repo, f.probe} {
-									build := func() (*http.Request, func(), *projectionHold) {
-										request := f.literalRequest(who.user, credential.key, nil)
-										parsed, err := url.Parse(item.path)
-										if err != nil {
-											t.Fatal(err)
-										}
-										request.URL, request.Method = parsed, item.method
-										request.Body = http.NoBody
-										if item.body != "" {
-											request.Body = io.NopCloser(strings.NewReader(item.body))
-											request.ContentLength = int64(len(item.body))
-										}
-										request.SetPathValue("workspaceKey", "")
-										request.SetPathValue("workspace", "")
-										request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: fx.tokens[who.user.ID]})
-										hold := &projectionHold{gate: newMetadataReadGate(64, 64, time.Minute, 0)}
-										request = request.WithContext(context.WithValue(request.Context(), projectionHoldKey{}, hold))
-										request, release := beginRequestResourceReads(request)
-										return request, release, hold
+							key := who.name + "/" + credential.name
+							t.Run(key, func(t *testing.T) {
+								build := func() (*http.Request, func(), *projectionHold) {
+									request := f.literalRequest(who.user, credential.key, nil)
+									parsed, err := url.Parse(item.path)
+									if err != nil {
+										t.Fatal(err)
 									}
-									service := &server{store: source}
-									statements := 0
-									// The bare decision with the wrapper's explicit arguments.
-									bare, releaseBare, bareHold := build()
-									resource := service.resourceAllowed(bare, workspace, who.user.ID)
-									releaseBare()
-									if bareHold.held {
-										<-bareHold.gate.slots
-										if source.BoundedMetadataEnabled() {
-											t.Fatal("bounded decision took a whole-workspace projection slot")
-										}
+									request.URL, request.Method = parsed, item.method
+									request.Body = http.NoBody
+									if item.body != "" {
+										request.Body = io.NopCloser(strings.NewReader(item.body))
+										request.ContentLength = int64(len(item.body))
 									}
-									request, release, hold := build()
-									if !source.BoundedMetadataEnabled() {
-										if _, handled := service.boundedFallbackAuthorization(request, workspace, who.user.ID); handled {
-											release()
-											t.Fatal("fallback adapter changed the flag-off source")
-										}
-									}
-									request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) { statements++ }))
-									recorder := httptest.NewRecorder()
-									allowed := service.authorizeWorkspaceRequest(recorder, request, who.user)
-									pattern := ""
-									if allowed {
-										_, pattern = mux.Handler(request)
-										mux.ServeHTTP(recorder, request)
-									}
-									if hold.held {
-										<-hold.gate.slots
-										if source.BoundedMetadataEnabled() {
-											release()
-											t.Fatal("bounded middleware took a whole-workspace projection slot")
-										}
-									}
-									got := outcome{allowed, resource, recorder.Code, recorder.Body.String(), recorder.Header().Clone(), pattern}
-									bodyRefusal := !allowed && recorder.Code == http.StatusBadRequest && authorizationBodyError(request) != nil
-									if bodyRefusal {
-										assertInvalidAuthorizationBody(t, recorder.Body.Bytes())
-									}
-									if allowed && (recorder.Code != http.StatusOK && recorder.Code != http.StatusNotFound || recorder.Code == http.StatusOK && pattern != item.pattern) || !allowed && !bodyRefusal && recorder.Code != http.StatusForbidden && recorder.Code != http.StatusNotFound {
-										release()
-										t.Fatalf("unexpected middleware result %+v", got)
-									}
-									if !source.BoundedMetadataEnabled() {
-										want, beforeSQL = got, statements
-									} else {
-										pairs++
-										legacySQL, boundedSQL = legacySQL+beforeSQL, boundedSQL+statements
-										if !reflect.DeepEqual(want, got) {
-											release()
-											t.Fatalf("literal/bounded authorization differs:\nliteral=%+v\nbounded=%+v", want, got)
-										}
-										if allowed {
-											successes++
-											allowedBy[item.name+"/"+who.name+"/"+credential.name] = true
-										} else {
-											refusals++
-										}
-										if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
-											release()
-											t.Fatal("bounded authorization created a complete paged handoff")
-										}
-									}
-									release()
-									if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
-										t.Fatal("bounded authorization leaked work or decoded complete metadata")
-									}
+									request.SetPathValue("workspaceKey", "")
+									request.SetPathValue("workspace", "")
+									request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: fx.tokens[who.user.ID]})
+									hold := &projectionHold{gate: newMetadataReadGate(64, 64, time.Minute, 0)}
+									request = request.WithContext(context.WithValue(request.Context(), projectionHoldKey{}, hold))
+									request, release := beginRequestResourceReads(request)
+									return request, release, hold
+								}
+								// The bare decision with the wrapper's explicit arguments.
+								bare, releaseBare, bareHold := build()
+								resource := service.resourceAllowed(bare, workspace, who.user.ID)
+								releaseBare()
+								if bareHold.held {
+									<-bareHold.gate.slots
+									t.Fatal("authorization decision took a whole-workspace projection slot")
+								}
+								request, release, hold := build()
+								defer release()
+								recorder := httptest.NewRecorder()
+								allowed := service.authorizeWorkspaceRequest(recorder, request, who.user)
+								pattern := ""
+								if allowed {
+									_, pattern = mux.Handler(request)
+									mux.ServeHTTP(recorder, request)
+								}
+								if hold.held {
+									<-hold.gate.slots
+									t.Fatal("authorization middleware took a whole-workspace projection slot")
+								}
+								got := outcome{allowed, resource, recorder.Code, recorder.Body.String(), recorder.Header().Clone(), pattern}
+								bodyRefusal := !allowed && recorder.Code == http.StatusBadRequest && authorizationBodyError(request) != nil
+								if bodyRefusal {
+									assertInvalidAuthorizationBody(t, recorder.Body.Bytes())
+								}
+								if allowed && (recorder.Code != http.StatusOK && recorder.Code != http.StatusNotFound || recorder.Code == http.StatusOK && pattern != item.pattern) || !allowed && !bodyRefusal && recorder.Code != http.StatusForbidden && recorder.Code != http.StatusNotFound {
+									t.Fatalf("unexpected middleware result %+v", got)
+								}
+								if phase.name == "warm" {
+									warm[key] = got
+								} else if want := warm[key]; !reflect.DeepEqual(want, got) {
+									t.Fatalf("authorization after reopen = %+v, want %+v", got, want)
+								}
+								cells++
+								if allowed {
+									successes++
+									allowedBy[item.name+"/"+key] = true
+								} else {
+									refusals++
+								}
+								if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
+									t.Fatal("authorization created a complete paged handoff")
 								}
 							})
 						}
@@ -328,7 +320,7 @@ func (fx *harnessFixture) runPart(t *testing.T, label string, rows []harnessRow,
 			}
 		})
 	}
-	// Independent policy controls, so equality cannot hold vacuously.
+	// Assert the fixture's independent allow and deny controls in both phases.
 	for _, required := range controls {
 		if !selected[strings.SplitN(required.key, "/", 2)[0]] {
 			continue
@@ -337,8 +329,19 @@ func (fx *harnessFixture) runPart(t *testing.T, label string, rows []harnessRow,
 			t.Error("independent policy control failed", required.key, required.allowed)
 		}
 	}
-	if want := count * 2 * len(fx.principals) * len(fx.credentials); pairs != want || successes == 0 || refusals == 0 {
-		t.Fatal(label+" table lost cells", pairs, want, successes, refusals)
+	if want := count * 2 * len(fx.principals) * len(fx.credentials); cells != want || successes == 0 || refusals == 0 {
+		t.Fatal(label+" table lost cells", cells, want, successes, refusals)
 	}
-	t.Logf("%s fallback policy pairs=%d SQL literal/bounded=%d/%d success/refusal=%d/%d", label, pairs, legacySQL, boundedSQL, successes, refusals)
+	for _, source := range []*store.SQLiteStore{repo, reopened} {
+		if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0 {
+			t.Fatal("authorization leaked work or decoded complete metadata")
+		}
+	}
+	if after := f.issueRowsHash(t); after != beforeRows {
+		t.Fatal("authorization changed persisted issue rows")
+	}
+	if after, err := repo.RecordJournalHead(t.Context(), workspaceID); err != nil || after != afterOpen {
+		t.Fatalf("authorization moved journal head from %q to %q: %v", afterOpen, after, err)
+	}
+	t.Logf("%s authorization cells=%d success/refusal=%d/%d", label, cells, successes, refusals)
 }

@@ -15,9 +15,6 @@ import (
 )
 
 func TestInlineDocumentEditorSnapshot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	db := newScaleDatabase(t)
 	reader, err := store.OpenDatabase(db.config)
 	if err != nil {
@@ -30,7 +27,7 @@ func TestInlineDocumentEditorSnapshot(t *testing.T) {
 	service := &server{store: reader, authDisabled: true}
 	const docID = "inline-editor-document"
 	ctx := t.Context()
-	if err := db.repo.MutateWorkspace(ctx, db.key, "test.inline_editor_seed", docID, nil, func(data *domain.Bootstrap) error {
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "test.inline_editor_seed", docID, nil, func(data *domain.Bootstrap) error {
 		data.Documents = append(data.Documents, domain.Document{ID: docID, Creator: data.Viewer, Content: "Installed body"})
 		return nil
 	}); err != nil {
@@ -44,7 +41,7 @@ func TestInlineDocumentEditorSnapshot(t *testing.T) {
 			body := "Installed body"
 			if mode != "installed" {
 				body = strings.Repeat(mode+" editor body ", 18000)
-				if err := db.repo.MutateWorkspace(ctx, db.key, "test.inline_editor_update", docID, nil, func(data *domain.Bootstrap) error {
+				if err := db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "test.inline_editor_update", docID, nil, func(data *domain.Bootstrap) error {
 					for i := range data.Documents {
 						if data.Documents[i].ID == docID {
 							data.Documents[i].Content = body
@@ -92,11 +89,8 @@ func TestInlineDocumentEditorSnapshot(t *testing.T) {
 }
 
 func TestDocumentDetailAcrossAuthorizationChanges(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	for _, mode := range []string{"off", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
+	for _, phase := range []string{"warm", "reopened"} {
+		t.Run(phase, func(t *testing.T) {
 			db := newScaleDatabase(t)
 			seed, found := db.repo.BootstrapFor(db.key)
 			if !found {
@@ -111,7 +105,7 @@ func TestDocumentDetailAcrossAuthorizationChanges(t *testing.T) {
 			const docID, unrelatedTeam, secret = "epoch-document", "epoch-unrelated-team", "epoch-detail-test-key"
 			now := time.Now().UTC()
 			teams := []string{seed.Teams[0].ID}
-			if err := db.repo.MutateWorkspace(t.Context(), db.key, "test.document_detail_seed", docID, nil, func(data *domain.Bootstrap) error {
+			if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.document_detail_seed", docID, nil, func(data *domain.Bootstrap) error {
 				data.Teams = append(data.Teams, domain.Team{ID: unrelatedTeam, Key: "EPOCH", Private: true})
 				data.Documents = append(data.Documents, domain.Document{ID: docID, Creator: viewer, TeamIDs: teams})
 				data.APIKeys = append(data.APIKeys, domain.APIKey{
@@ -122,15 +116,15 @@ func TestDocumentDetailAcrossAuthorizationChanges(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("FLOW_BOUNDED_METADATA", mode)
-			reader, err := store.OpenDatabase(db.config)
+			if phase == "reopened" {
+				db.reopen(t)
+			}
+			reader := db.repo
+			peer, err := store.OpenDatabaseContext(t.Context(), db.config)
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { reader.Close() })
-			if reader.BoundedMetadataEnabled() != (mode == "on") {
-				t.Fatalf("fixture did not open in mode %s", mode)
-			}
+			t.Cleanup(func() { _ = peer.Close() })
 			service := &server{store: reader, uploadPath: t.TempDir()}
 			handler := newTestHandler(t, service)
 			<-service.backgroundWork().stop()
@@ -150,7 +144,7 @@ func TestDocumentDetailAcrossAuthorizationChanges(t *testing.T) {
 					}
 					// Leave the reader behind a committed body-only change.
 					body := "Current body for " + tc.name
-					if err := db.repo.MutateWorkspace(t.Context(), db.key, "test.document_detail_body", docID, nil, func(data *domain.Bootstrap) error {
+					if err := peer.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.document_detail_body", docID, nil, func(data *domain.Bootstrap) error {
 						for i := range data.Documents {
 							if data.Documents[i].ID == docID {
 								data.Documents[i].Content = body
@@ -160,7 +154,7 @@ func TestDocumentDetailAcrossAuthorizationChanges(t *testing.T) {
 					}); err != nil {
 						t.Fatal(err)
 					}
-					before, err := db.repo.AuthzEpoch(t.Context(), db.workspaceID)
+					before, err := peer.AuthzEpoch(t.Context(), db.workspaceID)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -171,9 +165,9 @@ func TestDocumentDetailAcrossAuthorizationChanges(t *testing.T) {
 						}
 						var err error
 						if tc.role != "" {
-							err = db.repo.SetTeamMembership(t.Context(), db.workspaceID, unrelatedTeam, other.ID, tc.role, true)
+							err = peer.SetTeamMembership(t.Context(), db.workspaceID, unrelatedTeam, other.ID, tc.role, true)
 						} else {
-							err = db.repo.MutateWorkspace(t.Context(), db.key, "test.document_detail_revoke", "epoch-detail", nil, func(data *domain.Bootstrap) error {
+							err = peer.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.document_detail_revoke", "epoch-detail", nil, func(data *domain.Bootstrap) error {
 								data.APIKeys[0].RevokedAt = &now
 								return nil
 							})
@@ -181,14 +175,14 @@ func TestDocumentDetailAcrossAuthorizationChanges(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						after, err := db.repo.AuthzEpoch(t.Context(), db.workspaceID)
+						after, err := peer.AuthzEpoch(t.Context(), db.workspaceID)
 						if err != nil || after == before {
 							t.Fatalf("authorization epoch did not change: %q -> %q, %v", before, after, err)
 						}
 						changed = true
 					})
 					path := "/api/documents/" + docID
-					if !tc.bearer && mode == "off" {
+					if !tc.bearer {
 						path += "?history=summary&checkpoint=latest"
 					}
 					request := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)

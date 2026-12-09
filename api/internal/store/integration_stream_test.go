@@ -679,7 +679,7 @@ func integrationStreamExecute(t *testing.T, fixture scaleFixture, view *SQLiteSt
 	if err := fixture.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	if err := fixture.MutateWorkspace(t.Context(), workspace, "scale_p21.sw226_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := fixture.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw226_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.IntegrationDeliveries = integrationStreamClone(before).IntegrationDeliveries
 		data.IntegrationConnections = integrationStreamClone(before).IntegrationConnections
 		return nil
@@ -704,7 +704,7 @@ func integrationStreamExecute(t *testing.T, fixture scaleFixture, view *SQLiteSt
 		}
 	}
 	for _, peer := range peerMutations {
-		if err := fixture.MutateWorkspace(t.Context(), workspace, "scale_p21.sw226_peer_shape", "", nil, peer.mutate); err != nil {
+		if err := fixture.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw226_peer_shape", "", nil, peer.mutate); err != nil {
 			t.Fatal(err)
 		}
 		for name, want := range peer.shapes {
@@ -720,46 +720,54 @@ func integrationStreamExecute(t *testing.T, fixture scaleFixture, view *SQLiteSt
 			}
 		}
 	}
+	var tx *sqlTx
 	if len(peers) != 0 || deleted != "" {
-		tx, err := fixture.db.BeginTx(t.Context(), nil)
+		peerTx, err := fixture.db.BeginTx(t.Context(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer peerTx.Rollback()
+		physicalAlias := false
 		for _, name := range []string{"integrationConnections", "integrationDeliveries"} {
 			id := before.IntegrationDeliveries[0].ID
 			if name == "integrationConnections" {
 				id = before.IntegrationConnections[0].ID
 			}
 			if name == deleted {
-				err = deleteMetadataRecordRow(t.Context(), tx, workspace, metadataRecordKey{name, id})
+				err = deleteMetadataRecordRow(t.Context(), peerTx, workspace, metadataRecordKey{name, id})
 			} else if raw, found := peers[name]; found {
-				_, err = tx.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field=? AND record_key=?`, StripJSONNUL(raw), workspace, name, id)
+				_, err = peerTx.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field=? AND record_key=?`, StripJSONNUL(raw), workspace, name, id)
 			}
 			if err != nil {
-				tx.Rollback()
 				t.Fatal(err)
 			}
 			if alias, found := peers["physical:"+name]; found {
-				if _, err := tx.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET record_key=? WHERE workspace_key=? AND field=? AND record_key=?`,
+				physicalAlias = true
+				if _, err := peerTx.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET record_key=? WHERE workspace_key=? AND field=? AND record_key=?`,
 					string(alias), workspace, name, id); err != nil {
-					tx.Rollback()
 					t.Fatal(err)
 				}
 				var physical string
-				if err := tx.QueryRowContext(t.Context(), `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`,
+				if err := peerTx.QueryRowContext(t.Context(), `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`,
 					workspace, name, string(alias)).Scan(&physical); err != nil || physical != string(alias) {
-					tx.Rollback()
 					t.Fatal("physical-key alias was not installed", name, physical, string(alias), err)
 				}
 			}
 		}
-		if err := tx.Commit(); err != nil {
+		if physicalAlias {
+			// The physical-key fixture bypasses journal and catalog maintenance.
+			// Roll it back with the delta so the next run starts from a ready store.
+			tx = peerTx
+		} else if err := peerTx.Commit(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	tx, err := fixture.db.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
+	var err error
+	if tx == nil {
+		tx, err = fixture.db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	defer tx.Rollback()
 	ctx := context.WithValue(t.Context(), workspaceReadKey{}, workspaceRead{database: fixture.db, workspace: workspace, reader: tx})
@@ -954,9 +962,6 @@ func integrationStreamExecute(t *testing.T, fixture scaleFixture, view *SQLiteSt
 }
 
 func TestIntegrationRowStreamDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	at := time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
 	for _, test := range []string{
 		"raw-equality", "native-nul", "loaded-only-defaults", "peer-payload", "peer-config",
@@ -966,8 +971,7 @@ func TestIntegrationRowStreamDifferential(t *testing.T) {
 		"inline-duplicate", "inline-empty", "native-key-nul",
 	} {
 		t.Run(test, func(t *testing.T) {
-			// Peer key/shape writes commit. Each scenario needs its own
-			// workspace so a prior physical alias cannot change its seed.
+			// Committed peer changes must stay inside this scenario's workspace.
 			fixture := journalScaleDatabase(t)
 			view := &SQLiteStore{db: fixture.db, dialect: fixture.dialect, maxStateBytes: fixture.maxStateBytes, metadataResidency: newMetadataResidency()}
 			before := cloneBootstrap(fixture.data)

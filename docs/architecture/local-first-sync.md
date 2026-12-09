@@ -141,9 +141,8 @@ Versioning:
 - The server stops building whole-workspace projections on the hot path: partial bootstrap is a change-log read,
   and full bootstrap is paged and byte-bounded per record kind, so it fits the same read gate (`503 + Retry-After`
   is retried with jitter, as `requestRetryingBusy` does now).
-- Server-side per-record versions and the record journal (`FLOW_RECORD_JOURNAL`) become required for the
-  partial path; the manifest advertises them in `capabilities`, and the client keeps the legacy bootstrap when a
-  capability is missing.
+- Startup prepares per-record versions and journal coverage before serving. The manifest advertises
+  sync readiness in `capabilities`, and the client keeps the legacy bootstrap when a capability is missing.
 - Counts that the server computes over whole collections (sidebar badges, view counts) stay server-provided until
   the client has the complete collection (`fullCollections`), so partial data never produces a wrong count.
 

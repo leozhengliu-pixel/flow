@@ -34,7 +34,7 @@ var reviewedMutationDispatches = map[string]string{
 	`server/server.setIssueReleases "issue.releases_updated"`:                                "ContextWithIssueReleasesMutation selects the release-link writer.",
 	`server/server.generateCommentActionsBounded "comment.actions_started"`:                  "ContextWithCommentActionProposal and the discussion scope select the proposal writer.",
 	`server/server.generateCommentActionsBounded "comment.actions_updated"`:                  "ContextWithCommentActionProposal and the discussion scope select the proposal writer.",
-	`server/server.normalizeRecurringIssueTimingBounded "issue.updated"`:                     "ContextWithIssueRecurrenceTimingMutation selects the recurrence timing writer.",
+	`server/server.normalizeRecurringIssueTiming "issue.updated"`:                            "ContextWithIssueRecurrenceTimingMutation selects the recurrence timing writer.",
 	`server/server.updateIssueSuggestionStateBounded eventType`:                              "ContextWithIssueSuggestionWrite selects the suggestion writer for accept and dismiss.",
 	`server/server.generateTriageIntelligenceForIssuesBounded "issue.suggestions_generated"`: "ContextWithIssueSuggestionWrite selects the suggestion writer.",
 	`server/server.purgeTeam "team.deleted"`:                                                 "purgeTeam explicitly selects the COLD legacy writer.",
@@ -46,7 +46,6 @@ var reviewedMutationDispatches = map[string]string{
 	`store/SQLiteStore.AppendDocumentAttachment "document.attachment_created"`:               "The previous writer covers rollback and historical inline documents.",
 	`store/SQLiteStore.AddProjectResource "project.resource_created"`:                        "Project record scope selects the resident writer for rollback and historical inline projects.",
 	`store/SQLiteStore.RemoveProjectResource "project.resource_deleted"`:                     "The previous writer covers rollback and historical inline projects.",
-	`store/SQLiteStore.cleanupTeamMemberData "team_member.cleaned_up" with ctx`:              "The forced full write runs only in tests.",
 	`store/SQLiteStore.cleanupTeamMemberData "team_member.cleaned_up" with scope`:            "ChangeTeamMembership admits the COLD legacy writer before removing the member.",
 }
 

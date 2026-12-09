@@ -10,10 +10,9 @@ import (
 	"flow/api/internal/domain"
 )
 
-func TestLegacyPortfolioMutationsSelectRecords(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	repo, peer, workspace := copyRevisionPair(t)
-	ctx := t.Context()
+func TestPortfolioMutationsSelectRecordsAfterPeerWrite(t *testing.T) {
+	repo, peer, workspace := residentRevisionPair(t)
+	ctx := WithColdWork(scaleResourceOutputContext(t), "portfolio fixture")
 	const projectID = "project_scope_target"
 	const documentID = "document_scope_target"
 	const createdID = "document_scope_created"
@@ -125,13 +124,13 @@ func TestLegacyPortfolioMutationsSelectRecords(t *testing.T) {
 	}
 }
 
-func TestLegacyPortfolioMutationWithoutRecordHydration(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
-	repo, peer, workspace := copyRevisionPair(t)
+func TestPortfolioMutationPreservesUnselectedProjectOnReload(t *testing.T) {
+	repo, peer, workspace := residentRevisionPair(t)
 	projectID := raceProject(t, repo, workspace)
 	otherID := raceProject(t, repo, workspace)
-	name := "Edited without record hydration"
-	if err := repo.UpdatePortfolioProject(t.Context(), workspace, projectID, domain.ProjectMutationInput{Name: &name}, func(data *domain.Bootstrap) error {
+	name := "Edited project"
+	otherName := copyProjectName(t, repo, workspace, otherID)
+	if err := repo.UpdatePortfolioProject(scaleResourceOutputContext(t), workspace, projectID, domain.ProjectMutationInput{Name: &name}, func(data *domain.Bootstrap) error {
 		for i := range data.Projects {
 			if data.Projects[i].ID == projectID {
 				data.Projects[i].Name = name
@@ -145,7 +144,7 @@ func TestLegacyPortfolioMutationWithoutRecordHydration(t *testing.T) {
 	if err := peer.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	if copyProjectName(t, peer, workspace, projectID) != name || copyProjectName(t, peer, workspace, otherID) == "" {
+	if copyProjectName(t, peer, workspace, projectID) != name || copyProjectName(t, peer, workspace, otherID) != otherName {
 		t.Fatal("expected the project edit and unrelated project to persist")
 	}
 }

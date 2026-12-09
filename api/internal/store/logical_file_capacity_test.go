@@ -30,11 +30,11 @@ import (
 // the same proportion through metadataLogicalFileAddressBytes:
 //
 //   - a per-file capacity below the file and a process budget above it (the
-//     old fixed limit): admission falls back and the warning names the
+//     old fixed limit): startup fails and the warning names the
 //     collection, the capacities and the operator action;
 //   - the default capacity under the same process budget: admission holds
 //     and the file grows past the old per-file capacity;
-//   - a process budget below the file: admission falls back and the warning
+//   - a process budget below the file: startup fails and the warning
 //     tells the operator to raise server.database.metadataSpoolBytes.
 //
 // FLOW_TEST_CAPACITY_PROJECTS, FLOW_TEST_CAPACITY_POINTS,
@@ -68,6 +68,7 @@ func capacityHistoryScale(t *testing.T) (projects, points int, fileBytes, diskBy
 
 type capacityStartup struct {
 	bounded bool
+	err     error
 	// largestFile is the largest storage of the test workspace's installed
 	// source; spooled is every installed source's disk charge.
 	largestFile, spooled int64
@@ -89,9 +90,8 @@ func (b *capacityLogBuffer) Write(p []byte) (int, error) {
 
 // openCapacityStartup opens a store with bounded metadata on, a per-file
 // capacity of fileBytes and a process spool disk budget of diskBytes.
-func openCapacityStartup(t *testing.T, open func() *SQLiteStore, fileBytes, diskBytes int64, profilePath string, check func(*SQLiteStore)) capacityStartup {
+func openCapacityStartup(t *testing.T, config DatabaseConfig, fileBytes, diskBytes int64, profilePath string, check func(*SQLiteStore)) capacityStartup {
 	t.Helper()
-	startupHistoryFlags(t, "on")
 	previousDisk := metadataSpoolBytes.Swap(diskBytes)
 	defer metadataSpoolBytes.Store(previousDisk)
 	previousCapacity := metadataLogicalFileAddressBytes
@@ -138,33 +138,38 @@ func openCapacityStartup(t *testing.T, open func() *SQLiteStore, fileBytes, disk
 	}()
 	diskBefore := metadataLogicalDiskUsed.Load()
 	started := time.Now()
-	repo := open()
+	repo, openErr := OpenDatabaseContext(t.Context(), config)
+	result.err = openErr
 	result.elapsed = time.Since(started)
 	close(done)
 	peaks := <-sampled
 	if peaks.err != nil {
-		repo.Close()
+		if repo != nil {
+			_ = repo.Close()
+		}
 		t.Fatal(peaks.err)
 	}
-	if check != nil {
-		check(repo)
-	}
 	result.peakHeap, result.peakLive = peaks.inuse, peaks.live
-	result.bounded = repo.BoundedMetadataEnabled()
 	result.spooled = metadataLogicalDiskUsed.Load() - diskBefore
-	if result.bounded {
+	if repo != nil {
+		defer repo.Close()
+		if openErr != nil || !repo.BoundedMetadataEnabled() || !repo.RecordJournalReady() {
+			t.Fatalf("startup returned an unready store: %v", openErr)
+		}
+		result.bounded = true
+		if check != nil {
+			check(repo)
+		}
 		source, err := repo.retainMetadataLogicalSource(t.Context(), "test-workspace")
 		if err != nil {
-			repo.Close()
 			t.Fatal(err)
 		}
 		for _, storage := range source.stores {
 			result.largestFile = max(result.largestFile, storage.bytes)
 		}
 		source.Release()
-	}
-	if err := repo.Close(); err != nil {
-		t.Fatal(err)
+	} else if result.spooled != 0 {
+		t.Fatalf("failed startup retained %d spool bytes", result.spooled)
 	}
 	logs.mu.Lock()
 	scanner := bufio.NewScanner(bytes.NewReader(logs.buf.Bytes()))
@@ -183,11 +188,11 @@ func openCapacityStartup(t *testing.T, open func() *SQLiteStore, fileBytes, disk
 func capacityWarning(t *testing.T, startup capacityStartup, reason string) map[string]any {
 	t.Helper()
 	for _, record := range startup.warnings {
-		if record["msg"] == "startup metadata: bounded workspace admission failed; using legacy reads" && record["reason"] == reason {
+		if record["msg"] == "startup metadata: bounded workspace admission failed" && record["reason"] == reason {
 			return record
 		}
 	}
-	t.Fatalf("no admission fallback warning with reason %s: %v", reason, startup.warnings)
+	t.Fatalf("no startup refusal warning with reason %s: %v", reason, startup.warnings)
 	return nil
 }
 
@@ -205,7 +210,8 @@ func seedCapacityHistory(t *testing.T, repo *SQLiteStore, projects, points int) 
 		return history
 	}
 	for first := 0; first < projects; first += batch {
-		if err := repo.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), "test-workspace", "startup.history_heavy", "", nil, func(data *domain.Bootstrap) error {
+		ctx := WithMetadataFields(WithColdWork(t.Context(), "seed project histories"), "projects")
+		if err := repo.MutateWorkspace(ctx, "test-workspace", "startup.history_heavy", "", nil, func(data *domain.Bootstrap) error {
 			if first == 0 {
 				data.Projects = nil
 			}
@@ -224,10 +230,13 @@ func seedCapacityHistory(t *testing.T, repo *SQLiteStore, projects, points int) 
 	}
 }
 
-func testStartupLogicalFileCapacity(t *testing.T, open func(name string) func() *SQLiteStore) {
+func testStartupLogicalFileCapacity(t *testing.T, config DatabaseConfig) {
+	t.Helper()
 	projects, points, fileBytes, diskBytes := capacityHistoryScale(t)
-	startupHistoryFlags(t, "off")
-	repo := open("seed")()
+	repo, err := OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
 	seedCapacityHistory(t, repo, projects, points)
 	prepared, err := repo.PrepareBoundedMetadata(t.Context())
 	if err != nil || !prepared.Ready {
@@ -241,15 +250,15 @@ func testStartupLogicalFileCapacity(t *testing.T, open func(name string) func() 
 
 	// The old fixed per-file limit, scaled: the file does not fit it although
 	// the process budget holds it.
-	fixed := openCapacityStartup(t, open("fixed"), fileBytes, diskBytes, "", nil)
-	if fixed.bounded {
-		t.Fatal("the scaled fixture fits the old per-file capacity; raise FLOW_TEST_CAPACITY_PROJECTS")
+	fixed := openCapacityStartup(t, config, fileBytes, diskBytes, "", nil)
+	if fixed.bounded || boundedAdmissionReason(fixed.err) != metadataLogicalCapacityFile {
+		t.Fatalf("startup with a small per-file limit returned %v", fixed.err)
 	}
 	warning := capacityWarning(t, fixed, metadataLogicalCapacityFile)
 	if warning["collection"] != "projects" || warning["file_capacity_bytes"] != float64(fileBytes) ||
 		warning["spool_disk_budget_bytes"] != float64(diskBytes) || warning["file_offset_bytes"].(float64) > float64(fileBytes) ||
 		!strings.Contains(warning["action"].(string), "per-file capacity") {
-		t.Fatalf("file capacity fallback lost its diagnostic: %v", warning)
+		t.Fatalf("file capacity refusal lost its diagnostic: %v", warning)
 	}
 	if _, found := warning["error"]; found {
 		t.Fatal("the diagnostic logs the error text")
@@ -257,7 +266,7 @@ func testStartupLogicalFileCapacity(t *testing.T, open func(name string) func() 
 
 	// The per-file capacity follows the process budget: the same file is
 	// admitted and passes the old capacity.
-	admitted := openCapacityStartup(t, open("admitted"), defaultCapacity, diskBytes, "", nil)
+	admitted := openCapacityStartup(t, config, defaultCapacity, diskBytes, "", nil)
 	if !admitted.bounded || admitted.largestFile <= fileBytes || admitted.spooled > diskBytes {
 		t.Fatalf("bounded admission within the process budget: bounded=%t largest_file=%d spooled=%d old_capacity=%d budget=%d",
 			admitted.bounded, admitted.largestFile, admitted.spooled, fileBytes, diskBytes)
@@ -269,9 +278,10 @@ func testStartupLogicalFileCapacity(t *testing.T, open func(name string) func() 
 	}
 
 	// A process budget below the file refuses it and names the setting.
-	starved := openCapacityStartup(t, open("starved"), defaultCapacity, admitted.largestFile/2, "", nil)
-	if starved.bounded {
-		t.Fatal("a process budget below the file admitted it")
+	starved := openCapacityStartup(t, config, defaultCapacity, admitted.largestFile/2, "", nil)
+	if reason := boundedAdmissionReason(starved.err); starved.bounded ||
+		(reason != metadataLogicalCapacityProcessDisk && reason != "record_spool_budget") {
+		t.Fatalf("startup with a small process disk budget returned %v", starved.err)
 	}
 	var refusal map[string]any
 	for _, reason := range []string{metadataLogicalCapacityProcessDisk, "record_spool_budget"} {
@@ -283,56 +293,33 @@ func testStartupLogicalFileCapacity(t *testing.T, open func(name string) func() 
 	}
 	if refusal == nil || !strings.Contains(refusal["action"].(string), metadataSpoolSetting) ||
 		refusal["spool_disk_budget_bytes"] != float64(admitted.largestFile/2) {
-		t.Fatalf("process budget fallback lost its diagnostic: %v", starved.warnings)
+		t.Fatalf("process budget refusal lost its diagnostic: %v", starved.warnings)
 	}
 }
 
 func TestBoundedMetadataStartupLogicalFileCapacity(t *testing.T) {
-	dir := t.TempDir()
-	seedPath := filepath.Join(dir, "seed.db")
-	testStartupLogicalFileCapacity(t, func(name string) func() *SQLiteStore {
-		if name == "seed" {
-			return func() *SQLiteStore {
-				repo, err := OpenSQLiteTestFixture(seedPath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return repo
-			}
-		}
-		path := filepath.Join(dir, name+".db")
-		copyDatabase(t, seedPath, path)
-		return func() *SQLiteStore {
-			repo, err := OpenDatabase(DatabaseConfig{Driver: "sqlite", Path: path})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return repo
-		}
-	})
+	testStartupLogicalFileCapacity(t, DatabaseConfig{Path: filepath.Join(t.TempDir(), "seed.db"), FixtureProfile: "test", FixturePassword: "test-password"})
 }
 
 // The MySQL start uses application journal capture, as in #262.
 func TestBoundedMetadataStartupLogicalFileCapacityMySQL(t *testing.T) {
-	startupHistoryFlags(t, "off")
-	open := startupCapacityMySQLOpener(t)
-	testStartupLogicalFileCapacity(t, func(string) func() *SQLiteStore { return open })
+	testStartupLogicalFileCapacity(t, startupCapacityMySQLConfig(t))
 }
 
-func startupCapacityMySQLOpener(t *testing.T) func() *SQLiteStore {
+func startupCapacityMySQLConfig(t *testing.T) DatabaseConfig {
 	t.Helper()
 	if strings.ToLower(os.Getenv("FLOW_TEST_DATABASE_DRIVER")) != "mysql" {
 		t.Skip("requires FLOW_TEST_DATABASE_DRIVER=mysql and a throwaway MySQL database")
 	}
-	return scratchMySQLDatabaseWith(t, func() *SQLiteStore {
+	config := scratchMySQLConfig(t, func() *SQLiteStore {
 		repo, err := OpenDatabase(DatabaseConfig{Driver: "mysql", URL: os.Getenv("FLOW_TEST_DATABASE_URL"), MaxOpenConns: 4, MaxIdleConns: 2})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return repo
-	}, func(config *DatabaseConfig) {
-		config.RecordJournalCapture = RecordJournalCaptureApplication
 	})
+	config.RecordJournalCapture = RecordJournalCaptureApplication
+	return config
 }
 
 func writeStartupHeapProfile(path string) error {
@@ -357,29 +344,16 @@ func TestBoundedMetadataStartupHistoryHeapProfile(t *testing.T) {
 	pending := os.Getenv("FLOW_TEST_STARTUP_HEAP_PENDING") == "on"
 	for _, dialect := range []string{"SQLite", "MySQL"} {
 		t.Run(dialect, func(t *testing.T) {
-			startupHistoryFlags(t, "off")
-			var seed, open func() *SQLiteStore
+			config := DatabaseConfig{FixtureProfile: "test", FixturePassword: "test-password"}
 			if dialect == "MySQL" {
-				open = startupCapacityMySQLOpener(t)
-				seed = open
+				config = startupCapacityMySQLConfig(t)
 			} else {
-				path := filepath.Join(t.TempDir(), "seed.db")
-				seed = func() *SQLiteStore {
-					repo, err := OpenSQLiteTestFixture(path)
-					if err != nil {
-						t.Fatal(err)
-					}
-					return repo
-				}
-				open = func() *SQLiteStore {
-					repo, err := OpenDatabase(DatabaseConfig{Driver: "sqlite", Path: path})
-					if err != nil {
-						t.Fatal(err)
-					}
-					return repo
-				}
+				config.Path = filepath.Join(t.TempDir(), "seed.db")
 			}
-			repo := seed()
+			repo, err := OpenDatabaseContext(t.Context(), config)
+			if err != nil {
+				t.Fatal(err)
+			}
 			seedCapacityHistory(t, repo, projects, points)
 			if pending {
 				seedCapacityPendingHistory(t, repo, points)
@@ -401,7 +375,7 @@ func TestBoundedMetadataStartupHistoryHeapProfile(t *testing.T) {
 			}
 			path := filepath.Join(profiles, name+".pb.gz")
 			runtime.GC()
-			result := openCapacityStartup(t, open, metadataLogicalFileAddressBytes, metadataLogicalDiskCap(), path, func(repo *SQLiteStore) {
+			result := openCapacityStartup(t, config, metadataLogicalFileAddressBytes, metadataLogicalDiskCap(), path, func(repo *SQLiteStore) {
 				if pending {
 					checkCapacityPendingHistory(t, repo, points)
 				}
@@ -420,7 +394,7 @@ func seedCapacityPendingHistory(t *testing.T, repo *SQLiteStore, points int) {
 	t.Helper()
 	now := time.Now().UTC()
 	start := now.AddDate(0, 0, -7*(points-1)).Format("2006-01-02")
-	ctx := WithMetadataFields(t.Context(), "projects")
+	ctx := WithMetadataFields(WithColdWork(t.Context(), "seed pending project history"), "projects")
 	if err := repo.MutateWorkspace(ctx, "test-workspace", "startup.history_heavy", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{
 			ID: capacityPendingProjectID, Name: "Pending startup project",

@@ -12,9 +12,6 @@ import (
 // These ordinary typed producer states are accepted by the legacy store.
 // Keep the consumer pending until its bounded predicate preserves them.
 func TestRuntimeTypedSourceHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, id := f.data.Workspace.URLKey, idgen.New("sw16-runtime-source-")
@@ -51,7 +48,7 @@ func TestRuntimeTypedSourceHold(t *testing.T) {
 			},
 		} {
 			t.Run(spec.name, func(t *testing.T) {
-				if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "agentSessions", "loops"), workspace, "agent.session_updated", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "agent.session_updated", "", nil, func(data *domain.Bootstrap) error {
 					data.AgentSessions, data.Loops = spec.sessions, spec.loops
 					return nil
 				}); err != nil {

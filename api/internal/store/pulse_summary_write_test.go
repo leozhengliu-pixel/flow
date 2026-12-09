@@ -80,7 +80,8 @@ func scalePulseSummaryPrepare(input PulseSummaryDispatchInput) (PulseSummaryDisp
 
 func scalePulseSummarySeed(t *testing.T, f scaleFixture, candidates []PulseSummaryCandidate, cursorCount int) {
 	t.Helper()
-	err := f.MutateWorkspace(WithMetadataFields(t.Context(), "workspaceSettings", "settings", "userSettings", "notificationPreferences", "pushSubscriptions", "projects"),
+	ctx := WithColdWork(t.Context(), "workspace fixture")
+	err := f.MutateWorkspace(WithMetadataFields(ctx, "workspaceSettings", "settings", "userSettings", "notificationPreferences", "pushSubscriptions", "projects"),
 		f.data.Workspace.URLKey, "pulse.summary_scheduled", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.FeatureFlags["pulse"] = true
 			data.WorkspaceSettings.FeatureSettings.PulseWorkspaceSchedule = "daily"
@@ -115,6 +116,7 @@ func scalePulseSummarySeed(t *testing.T, f scaleFixture, candidates []PulseSumma
 }
 
 func scalePulseSummaryLegacy(ctx context.Context, f *SQLiteStore, workspace string, candidates []PulseSummaryCandidate, prepare func(PulseSummaryDispatchInput) (PulseSummaryDispatch, error)) error {
+	ctx = WithColdWork(ctx, "Pulse compatibility fixture")
 	ctx = WithMetadataFields(ctx, "settings", "workspaceSettings", "userSettings", "notificationPreferences", "pushSubscriptions")
 	return f.MutateWorkspace(ctx, workspace, "pulse.summary_scheduled", "", nil, func(data *domain.Bootstrap) error {
 		if enabled, configured := data.WorkspaceSettings.FeatureFlags["pulse"]; configured && !enabled {
@@ -234,9 +236,6 @@ func TestWritePulseSummaryRowsAcrossBatches(t *testing.T) {
 }
 
 func TestScalePulseSummaryWriterDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	candidates := scalePulseSummaryCandidates(idgen.New("summary-differential-"), 4, true)
 	candidates[3].Notification = nil
 	var outcomes []any
@@ -350,9 +349,6 @@ func TestScalePulseSummaryWriterDifferential(t *testing.T) {
 }
 
 func TestScalePulseSummaryWriterRollbackRetryAndPublication(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	candidates := scalePulseSummaryCandidates(idgen.New("summary-rollback-"), 2, true)
 	scalePulseSummarySeed(t, f, candidates, 2)
@@ -424,9 +420,6 @@ func TestScalePulseSummaryWriterRollbackRetryAndPublication(t *testing.T) {
 }
 
 func TestScalePulseSummaryWriterLargeCursorAndPeerNoop(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	candidates := scalePulseSummaryCandidates(idgen.New("summary-large-"), PulseSummaryBatchMaxCandidates, false)
 	scalePulseSummarySeed(t, f, candidates, 9000)
@@ -496,9 +489,6 @@ func TestScalePulseSummaryWriterLargeCursorAndPeerNoop(t *testing.T) {
 }
 
 func TestScalePulseSummaryWriterInputAndCancellationBounds(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	candidates := scalePulseSummaryCandidates(idgen.New("summary-bounds-"), 2, true)
 	scalePulseSummarySeed(t, f, candidates, 2)

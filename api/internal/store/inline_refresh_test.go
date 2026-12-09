@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,15 +13,12 @@ import (
 	"flow/api/internal/idgen"
 )
 
-func TestInlineMembersRefreshDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestInlineMembersRefreshOutcomes(t *testing.T) {
 	for _, fieldScoped := range []bool{false, true} {
 		for _, large := range []bool{false, true} {
 			name := "full"
 			if fieldScoped {
-				name = "legacy-field-scoped"
+				name = "settings-field"
 			}
 			if large {
 				name += "-large-member"
@@ -37,121 +33,74 @@ func TestInlineMembersRefreshDifferential(t *testing.T) {
 				}
 				stale := fresh
 				stale.Name, stale.DisplayName = "Old member", "Old display"
-				reset := func() {
-					t.Helper()
-					f.SetRealtimeSink(nil)
-					if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "users", "members", "settings"), workspace, "application_policy.updated", "", nil,
-						func(data *domain.Bootstrap) error {
-							data.Users = append(slices.DeleteFunc(data.Users, func(user domain.User) bool { return user.ID == personID }), fresh)
-							data.Members = []domain.WorkspaceMember{{User: stale, Role: "member", Status: "active", JoinedAt: time.Date(2026, 11, 13, 1, 2, 3, 0, time.UTC)}}
-							data.Settings["sw31-target"] = "before"
-							data.Settings["sw31-untouched"] = map[string]any{"integer": 7, "nil": nil}
-							return nil
-						}); err != nil {
-						t.Fatal(err)
-					}
+				member := domain.WorkspaceMember{User: stale, Role: "member", Status: "active", JoinedAt: time.Date(2026, 11, 13, 1, 2, 3, 0, time.UTC)}
+				if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+					data.Users = append(data.Users, fresh)
+					data.Members = []domain.WorkspaceMember{member}
+					data.Settings["sw31-target"] = "before"
+					data.Settings["sw31-untouched"] = map[string]any{"integer": 7, "nil": nil}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
 				}
-				type outcome struct {
-					root       map[string]json.RawMessage
-					members    []domain.WorkspaceMember
-					realtime   json.RawMessage
-					finalStamp copyStamp
-					statements int
+				repo, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+				if err != nil {
+					t.Fatal(err)
 				}
-				var results []outcome
-				for _, bounded := range []bool{false, true} {
-					reset()
-					repo := f.SQLiteStore
-					var initialStamp copyStamp
-					if bounded {
-						var err error
-						repo, err = f.BoundedMetadataViewForTesting(t.Context())
-						if err != nil {
-							t.Fatal(err)
-						}
-						source, err := repo.retainMetadataLogicalSource(t.Context(), workspace)
-						if err != nil {
-							t.Fatal(err)
-						}
-						initialStamp = source.Stamp()
-						source.Release()
-					}
-					got := outcome{}
-					repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { got.realtime = slices.Clone(event.Payload) })
-					ctx := t.Context()
-					if fieldScoped {
-						ctx = WithMetadataFields(ctx, "settings")
-					}
-					ctx = WithSQLStatementObserver(ctx, func(string) { got.statements++ })
-					err := repo.MutateWorkspaceScoped(ctx, workspace, "application_policy.updated", "sw31-absent-aggregate", map[string]string{"value": "after"},
-						MetadataRecordScope{Write: []RecordKey{{Kind: "settings", ID: "sw31-target"}}},
-						func(data *domain.Bootstrap) error {
-							data.Settings["sw31-target"] = "after"
-							return nil
-						})
-					if err != nil {
-						t.Fatal(err)
-					}
-					var raw []byte
-					if err := f.db.QueryRowContext(t.Context(), "SELECT data FROM workspace_states WHERE workspace_key=?", workspace).Scan(&raw); err != nil {
-						t.Fatal(err)
-					}
-					if err := json.Unmarshal(raw, &got.root); err != nil {
-						t.Fatal(err)
-					}
-					if err := json.Unmarshal(got.root["members"], &got.members); err != nil {
-						t.Fatal(err)
-					}
-					got.finalStamp, err = readMetadataStamp(t.Context(), f.db, workspace)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if bounded {
-						source, err := repo.retainMetadataLogicalSource(t.Context(), workspace)
-						if err != nil {
-							t.Fatal(err)
-						}
-						stamp := source.Stamp()
-						if stamp.workspaceID != got.finalStamp.workspaceID ||
-							initialStamp.revision >= 0 && stamp != got.finalStamp ||
-							initialStamp.revision < 0 && stamp.revision != -1 {
-							source.Release()
-							t.Fatal("inline root write invented or lost commit stamp certification")
-						}
-						installed, err := source.Select(t.Context(), MetadataRecordScope{Fields: []string{"members"}}, 2<<20)
-						source.Release()
-						if err != nil || !reflect.DeepEqual(installed.Members, got.members) {
-							t.Fatalf("inline canonical and installed members diverged: %v", err)
-						}
-						if repo.WorkspaceMetadataDecodes() != 0 || repo.metadataResidency.work.used != 0 {
-							t.Fatal("inline writer decoded the full workspace or retained work admission")
-						}
-					}
-					results = append(results, got)
+				defer repo.releaseMetadataLogicalSources()
+				native := scaleColdTeamNative(t, repo, workspace)
+				native.Members = []domain.WorkspaceMember{member}
+				scaleInstallNativeSource(t, repo, workspace, native)
+				before, err := readMetadataStamp(t.Context(), f.db, workspace)
+				if err != nil {
+					t.Fatal(err)
 				}
-				want := fresh.Name
+				var events []domain.RealtimeEvent
+				repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { events = append(events, event) })
+				ctx := t.Context()
 				if fieldScoped {
-					want = stale.Name
+					ctx = WithMetadataFields(ctx, "settings")
 				}
-				if len(results[0].members) != 1 || results[0].members[0].User.Name != want {
-					t.Fatal("old inline refresh control lost its field boundary")
+				const event, aggregate = "application_policy.updated", "sw31-absent-aggregate"
+				if err := repo.MutateWorkspaceScoped(ctx, workspace, event, aggregate, map[string]string{"value": "after"},
+					MetadataRecordScope{Write: []RecordKey{{Kind: "settings", ID: "sw31-target"}}},
+					func(data *domain.Bootstrap) error {
+						data.Settings["sw31-target"] = "after"
+						return nil
+					}); err != nil {
+					t.Fatal(err)
 				}
-				if !reflect.DeepEqual(results[0].root, results[1].root) ||
-					!reflect.DeepEqual(results[0].members, results[1].members) ||
-					!jsonEqual(results[0].realtime, results[1].realtime) {
-					t.Fatal("inline members refresh changed canonical root or published effects")
+				var members []domain.WorkspaceMember
+				if err := json.Unmarshal(inlineWriterField(t, repo, workspace, "members"), &members); err != nil {
+					t.Fatal(err)
 				}
-				t.Logf("mutation SQL statements: old=%d bounded=%d; inline field root <=%d bytes and admitted work <=%d bytes",
-					results[0].statements, results[1].statements, MetadataRecordPageMaxBytes, metadataLogicalInlineWorkLimit)
+				if !fieldScoped {
+					member.User = fresh
+				}
+				if !reflect.DeepEqual(members, []domain.WorkspaceMember{member}) {
+					t.Fatal("persisted members changed outside the mutation field boundary")
+				}
+				if len(events) != 1 || events[0].Type != event || events[0].AggregateID != aggregate {
+					t.Fatal("mutation did not publish one matching event", len(events))
+				}
+				after, err := readMetadataStamp(t.Context(), f.db, workspace)
+				if err != nil || before.workspaceID != after.workspaceID || before.revision >= after.revision {
+					t.Fatal("mutation did not advance its workspace revision", before, after, err)
+				}
+				scope := MetadataRecordScope{Fields: []string{"members", "settings"}}
+				stored, found, err := repo.WorkspaceMetadataScoped(t.Context(), workspace, scope)
+				if err != nil || !found || !reflect.DeepEqual(stored.Members, members) || stored.Settings["sw31-target"] != "after" || stored.Settings["sw31-untouched"] == nil {
+					t.Fatal("inline mutation changed the installed members or settings", found, err)
+				}
+				if repo.WorkspaceMetadataDecodes() != 0 || repo.MetadataWorkUsedForTesting() != 0 {
+					t.Fatal("inline writer decoded the full workspace or retained work admission")
+				}
 			})
 		}
 	}
 }
 
 func TestInlineMembersBudgetAndCancellation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForTesting(t.Context())

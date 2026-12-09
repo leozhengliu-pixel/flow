@@ -122,12 +122,9 @@ func TestDocumentProfileNativeMerge(t *testing.T) {
 }
 
 func TestDocumentCapturedConflictOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, documentID := f.data.Workspace.URLKey, "sw481-"+f.data.Workspace.ID
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw481_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw481_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = []domain.Document{{ID: documentID, Title: "Current", Version: 4, ContentData: map[string]any{"native": int64(1<<53 + 1)}}}
 		return nil
 	}); err != nil {
@@ -138,6 +135,9 @@ func TestDocumentCapturedConflictOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer view.releaseMetadataLogicalSources()
+	native := scaleColdTeamNative(t, view, workspace)
+	native.Documents[0].ContentData["native"] = int64(1<<53 + 1)
+	scaleInstallNativeSource(t, view, workspace, native)
 	var closes []func()
 	ctx := WithMetadataOutputOwner(t.Context(), func(close func()) bool {
 		closes = append(closes, close)

@@ -29,7 +29,7 @@ func accessOAuthApplications(t *testing.T, repo *store.SQLiteStore, workspace st
 		LogoURL: logo, RedirectURIs: []string{"https://sw12.example.test/callback"}, Scopes: []string{"read", "write"},
 		CreatedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	}
-	if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "oauthApplications"), workspace, "scale_p21_sw12.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "oauthApplications"), workspace, "scale_p21_sw12.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.OAuthApplications = []domain.OAuthApplication{target}
 		for range 70 {
 			data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{
@@ -52,7 +52,7 @@ func accessOauthReset(t *testing.T, repo *store.SQLiteStore, workspace string, t
 	if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "oauthApplications"), workspace, "scale_p21_sw12.reset", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "oauthApplications"), workspace, "scale_p21_sw12.reset", "", nil, func(data *domain.Bootstrap) error {
 		for i := range data.OAuthApplications {
 			if data.OAuthApplications[i].ID == target.ID {
 				data.OAuthApplications[i] = target
@@ -111,9 +111,6 @@ func accessOauthJSON(t *testing.T, value any, secret string) any {
 }
 
 func TestSecretRotationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -210,8 +207,6 @@ func TestSecretRotationDifferential(t *testing.T) {
 }
 
 func TestLogoInputDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -284,8 +279,6 @@ func TestLogoInputDifferential(t *testing.T) {
 }
 
 func TestIconUploadDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -377,8 +370,6 @@ func TestIconUploadDifferential(t *testing.T) {
 }
 
 func TestOAuthAuthorityAndWorkspaceIsolation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey

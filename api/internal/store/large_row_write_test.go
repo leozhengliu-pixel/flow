@@ -207,27 +207,33 @@ func largeRowWriteRun(t *testing.T, f scaleFixture, view *SQLiteStore, test larg
 	largeRowWriteSeed(t, f, base)
 	var before *metadataLogicalSource
 	if reload {
-		f.mu.Lock()
-		f.forgetCopyRevisionLocked(workspace)
-		f.mu.Unlock()
-		if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
+		// This kernel takes the raw preimage. Read it without normalizing
+		// unrelated policy or installing a second copy of the oversized row.
+		tx, err := f.db.BeginTx(t.Context(), metadataReadOptions(f.dialect))
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
+		defer tx.Rollback()
+		ctx, release, err := view.admitMetadataWork(t.Context(), 2<<20)
+		if err != nil {
 			t.Fatal(err)
 		}
-		var err error
-		if before, err = view.retainMetadataLogicalSource(t.Context(), workspace); err != nil {
-			t.Fatal(err)
+		before, err = view.readRawMetadataLogicalSource(ctx, tx, workspace)
+		release()
+		if err != nil {
+			t.Fatalf("recover large row preimage: %v", err)
 		}
 		t.Cleanup(before.Release)
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
 	} else {
 		before = legacyCountWriteCapture(t, base)
 	}
 	scope := fullScope(t, before)
 	data, err := before.Select(t.Context(), scope, 1<<30)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("decode large row preimage: %v", err)
 	}
 	next := cloneBootstrap(data)
 	test.write(&next)

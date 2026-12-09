@@ -151,11 +151,7 @@ func TestScaleHeapConcurrent10x(t *testing.T) {
 				owned := data
 				var snapshots [][]domain.Project
 				for range copies {
-					if os.Getenv("FLOW_RECORD_HYDRATION") == "on" {
-						owned = store.CloneHydratedReadSnapshot(r.Context(), owned)
-					} else {
-						owned.Projects = slices.Clone(owned.Projects)
-					}
+					owned = store.CloneHydratedReadSnapshot(r.Context(), owned)
 					snapshots = append(snapshots, owned.Projects)
 				}
 				writeStreamedJSON(r.Context(), out, http.StatusOK, owned)
@@ -185,11 +181,11 @@ func TestScaleHeapConcurrent10x(t *testing.T) {
 		t.Fatalf("spools after completion: %v %v", files, err)
 	}
 	slices.Sort(latencies)
-	t.Logf("P15_HEAP hydration=%s signed=%t records=%d copies_per_reader=%d readers=4 response_bytes=%d resident_heap_bytes=%d retained_heap_bytes=%d peak_heap_bytes=%d peak_spool_bytes=%d max_latency_ms=%d sha256=%s", os.Getenv("FLOW_RECORD_HYDRATION"), signed, records, copies, outputs[0], before.HeapAlloc, peakRetained.Load(), peakHeap.Load(), peakSpool.Load(), latencies[3].Milliseconds(), digests[0])
-	if os.Getenv("FLOW_RECORD_HYDRATION") == "on" && peakRetained.Load() > 1<<30 {
+	t.Logf("P15_HEAP signed=%t records=%d copies_per_reader=%d readers=4 response_bytes=%d resident_heap_bytes=%d retained_heap_bytes=%d peak_heap_bytes=%d peak_spool_bytes=%d max_latency_ms=%d sha256=%s", signed, records, copies, outputs[0], before.HeapAlloc, peakRetained.Load(), peakHeap.Load(), peakSpool.Load(), latencies[3].Milliseconds(), digests[0])
+	if peakRetained.Load() > 1<<30 {
 		t.Fatalf("retained heap exceeds the 1 GiB live-heap target: %d", peakRetained.Load())
 	}
-	if os.Getenv("FLOW_RECORD_HYDRATION") == "on" && peakHeap.Load() > 13*(1<<30)/10 {
+	if peakHeap.Load() > 13*(1<<30)/10 {
 		t.Fatalf("peak heap exceeds the 1.3 GiB target: %d", peakHeap.Load())
 	}
 }
@@ -206,7 +202,6 @@ func (w scaleHeapHashWriter) Write(p []byte) (int, error) {
 }
 
 func TestScaleHeapDownloadsUseIndependentAdmission(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "p15-heap-test-key")
 	for _, spoolBytes := range []string{"0", "32768", "268435456"} {
 		t.Run(spoolBytes, func(t *testing.T) {
@@ -285,8 +280,7 @@ func TestScaleHeapDownloadsUseIndependentAdmission(t *testing.T) {
 	}
 }
 
-func TestScaleHeapAdmissionOffKeepsConcurrentProducers(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
+func TestScaleHeapAdmissionLeavesOtherRequestsConcurrent(t *testing.T) {
 	entered, release := make(chan struct{}, 2), make(chan struct{})
 	var readers sync.WaitGroup
 	readers.Add(2)
@@ -300,20 +294,19 @@ func TestScaleHeapAdmissionOffKeepsConcurrentProducers(t *testing.T) {
 	for range 2 {
 		go func() {
 			defer readers.Done()
-			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/issue-records/bootstrap", nil))
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/health", nil))
 		}()
 	}
 	for range 2 {
 		select {
 		case <-entered:
 		case <-time.After(time.Second):
-			t.Fatal("flag-off producers no longer run concurrently")
+			t.Fatal("download admission serialized unrelated requests")
 		}
 	}
 }
 
 func TestScaleHeapAdmissionReleasesAfterPanic(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	r := httptest.NewRequest(http.MethodGet, "/api/issue-records/bootstrap", nil)
 	scaleExpectAbort(t, func() {
 		boundHydratedLegacyDownloads(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
@@ -367,7 +360,6 @@ func TestScaleHeapAdmissionSharesAByteBudget(t *testing.T) {
 }
 
 func TestScaleHeapDetachedStreamReleasesSnapshotBuffers(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("TMPDIR", t.TempDir())
 	data := domain.Bootstrap{Projects: make([]domain.Project, 2048)}
 	data.Projects[0].ID = "owned-before-encoding"
@@ -396,7 +388,6 @@ type scaleHeapPointerInt int64
 func (*scaleHeapPointerInt) MarshalJSON() ([]byte, error) { return []byte(`"pointer"`), nil }
 
 func TestScaleHeapScalarJSONDifferential(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	values := []any{
 		struct {
 			Signed   []int64               `json:"signed"`
@@ -436,7 +427,6 @@ func TestScaleHeapScalarJSONDifferential(t *testing.T) {
 }
 
 func TestScaleParallelProjectEncodingDifferential(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	admitted := context.WithValue(t.Context(), hydratedLegacyDownloadKey{}, true)
 	data := domain.Bootstrap{Projects: make([]domain.Project, 129)}
 	for i := range data.Projects {
@@ -459,16 +449,16 @@ func TestScaleParallelProjectEncodingDifferential(t *testing.T) {
 	if counted.max > 64<<10 || counted.bytes != len(want)+1 {
 		t.Fatalf("project page chunks=%d bytes=%d want=%d", counted.max, counted.bytes, len(want)+1)
 	}
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
-	legacy := httptest.NewRecorder()
-	writeBootstrapJSON(legacy, data)
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	current := httptest.NewRecorder()
 	(&server{}).signedFileURLs(http.HandlerFunc(func(out http.ResponseWriter, _ *http.Request) {
 		writeBootstrapJSON(out, data)
 	})).ServeHTTP(current, httptest.NewRequest(http.MethodGet, "/api/bootstrap", nil))
-	if !bytes.Equal(current.Body.Bytes(), legacy.Body.Bytes()) {
-		t.Fatal("ordered project encoding changed legacy bootstrap bytes")
+	var got, expected map[string]any
+	if err := json.Unmarshal(want, &expected); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(current.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, expected) {
+		t.Fatalf("ordered project encoding changed the bootstrap payload: %v", err)
 	}
 	ctx, cancel := context.WithCancel(admitted)
 	cancel()

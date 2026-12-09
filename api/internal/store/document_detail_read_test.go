@@ -12,18 +12,9 @@ import (
 )
 
 func TestDocumentDetailReadDuringAPIKeyUse(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	for _, mode := range []struct {
-		name, flag string
-		fallback   bool
-	}{{"legacy", "off", false}, {"bounded", "on", false}, {"bounded-fallback", "on", true}} {
-		t.Run(mode.name, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", mode.flag)
+	for _, phase := range []string{"warm", "reloaded", "canonical-recovery"} {
+		t.Run(phase, func(t *testing.T) {
 			f := journalScaleDatabase(t)
-			if f.BoundedMetadataEnabled() != (mode.flag == "on") {
-				t.Fatalf("fixture did not open in mode %s", mode.name)
-			}
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			workspace, viewer := f.data.Workspace.URLKey, f.data.Viewer
@@ -37,8 +28,10 @@ func TestDocumentDetailReadDuringAPIKeyUse(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.ReloadWorkspace(ctx, workspace); err != nil {
-				t.Fatal(err)
+			if phase != "warm" {
+				if err := f.ReloadWorkspace(ctx, workspace); err != nil {
+					t.Fatal(err)
+				}
 			}
 			before, epoch, err := f.accessStampAndEpoch(ctx, workspace)
 			if err != nil || epoch == "" {
@@ -55,7 +48,7 @@ func TestDocumentDetailReadDuringAPIKeyUse(t *testing.T) {
 				if err != nil || after.revision <= before.revision || currentEpoch != epoch {
 					t.Fatalf("usage commit stamp %v -> %v, epoch %q -> %q: %v", before, after, epoch, currentEpoch, err)
 				}
-				if mode.fallback {
+				if phase == "canonical-recovery" {
 					previous := coldIncrementalDisabled.Swap(true)
 					defer coldIncrementalDisabled.Store(previous)
 				}
@@ -106,10 +99,10 @@ func TestDocumentDetailReadDuringAPIKeyUse(t *testing.T) {
 				if actual := reloads.Load(); actual != 0 {
 					t.Fatalf("read-side workspace reloads = %d, want 0", actual)
 				}
-				if f.BoundedMetadataEnabled() && f.WorkspaceMetadataDecodes() != decodes {
+				if f.WorkspaceMetadataDecodes() != decodes {
 					t.Fatal("bounded detail recovery decoded the full workspace")
 				}
-				if f.BoundedMetadataEnabled() && !mode.fallback && !f.residentPeerSourceCurrent(workspace, after) {
+				if phase != "canonical-recovery" && !f.residentPeerSourceCurrent(workspace, after) {
 					t.Fatal("detail readers did not share an incremental refresh")
 				}
 				if f.MetadataWorkUsedForTesting() != 0 {

@@ -8,8 +8,8 @@
       "accessors": ["resident-state", "BeginInstalledMetadataRead"],
       "temperature": "hot",
       "temperatureReason": "Delivery scheduler reads the selected delivery and connection on every worker tick.",
-      "callers": ["server/server.processIntegrationDelivery", "server/server.processBoundedIntegrationDelivery"],
-      "reason": "One installed-source capture checks HIPAACompliance, then reads the first delivery by ID. For retryable deliveries it selects the first matching connection and the four configuration keys used by the sender. Legacy mode copies these headers under the workspace lock and bounded mode holds them under a read owner. TestDeliveryOutcomesDifferential covers refusal order, duplicate IDs, endpoint and credential selection, and peer edits before claim."
+      "callers": ["server/server.processIntegrationDelivery"],
+      "reason": "One installed-source capture checks HIPAACompliance and reads the first delivery by ID. For retryable deliveries it selects the first matching connection and the four configuration keys used by the sender. TestDeliveryRetryOutcomes checks refusal, duplicate order, endpoint and signature selection, and peer edits before claim."
     }
   }
 }

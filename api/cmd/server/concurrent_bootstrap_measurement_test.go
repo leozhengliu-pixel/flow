@@ -27,7 +27,6 @@ func TestScaleBMeasureConcurrent10xBootstrap(t *testing.T) {
 	if os.Getenv("FLOW_P15B_MEASURE") != "on" {
 		t.Skip("set FLOW_P15B_MEASURE=on for the four-reader 10x measurement")
 	}
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	signed := os.Getenv("FLOW_P15B_MEASURE_SIGNED") == "on"
 	if signed {
 		t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "p15b-measurement-signing-key")

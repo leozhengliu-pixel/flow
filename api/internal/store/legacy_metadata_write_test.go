@@ -569,9 +569,7 @@ func TestLegacyMetadataUnionWarmReloadBodyBound(t *testing.T) {
 		seed := legacyMetadataWriteData(f, size)
 		f.db.SetMaxOpenConns(4)
 		err := func() error {
-			restore := ForceFullMutationsForTesting(true)
-			defer restore()
-			return f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw83_seed", "", nil, func(data *domain.Bootstrap) error {
+			return f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw83_seed", "", nil, func(data *domain.Bootstrap) error {
 				*data = cloneBootstrap(baseline)
 				data.Users, data.Labels, data.Projects, data.Initiatives = seed.Users, seed.Labels, seed.Projects, seed.Initiatives
 				data.Members, data.ProjectUpdates, data.InitiativeUpdates, data.ThreadSubscriptions = seed.Members, seed.ProjectUpdates, seed.InitiativeUpdates, seed.ThreadSubscriptions

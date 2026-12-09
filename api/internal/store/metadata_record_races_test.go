@@ -102,6 +102,20 @@ func racePair(t *testing.T, pair [2]*SQLiteStore) (first, second *SQLiteStore, w
 	return first, second, workspace, template
 }
 
+func seedPeerIssueMove(t *testing.T, repo *SQLiteStore, workspace string, issue domain.Issue, documentID string) (domain.Team, domain.WorkflowState) {
+	t.Helper()
+	team := domain.Team{ID: "race_team_" + raceStamp(), Key: "RACE", Name: "Race team"}
+	state := issue.State
+	state.ID, state.TeamID = "race_state_"+raceStamp(), team.ID
+	metadataEdit(t, repo, workspace, "document.permissions_updated", documentID, func(data *domain.Bootstrap) error {
+		data.Teams = append(data.Teams, team)
+		data.States = append(data.States, state)
+		data.Documents = append(data.Documents, domain.Document{ID: documentID, SlugID: documentID, Title: "Attached", Creator: data.Viewer, ProjectIDs: []string{}, TeamIDs: []string{}, IssueID: issue.ID, IssueTeamID: issue.Team.ID, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()})
+		return nil
+	})
+	return team, state
+}
+
 // Two issues created in one project on two servers both count in the
 // project's progress: the second creation's server had not seen the first.
 func TestIssueCreationsOnTwoServersBothCountInProjectProgress(t *testing.T) {
@@ -179,24 +193,12 @@ func TestProjectEditAndIssueCreationOnTwoServersKeepBoth(t *testing.T) {
 // Moving an issue to another team updates the inherited scope of its
 // document; a title edit another server committed on the document stays.
 func TestIssueTeamMoveKeepsADocumentEditFromAnotherServer(t *testing.T) {
-	// The legacy callback can change scope to an unregistered team. The
-	// bounded API uses its own authorized team-move writer.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, template := racePair(t, pair)
 			issue := createPeerIssue(t, first, workspace, "race-doc-issue-"+raceStamp(), template)
-			// The store does not check the destination team; the scope
-			// fields are what matter.
-			team := issue.Team
-			team.ID, team.Name = "race_team_"+raceStamp(), "Race team"
 			documentID := "race_document_" + raceStamp()
-			if err := first.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "document.permissions_updated", documentID, nil, func(data *domain.Bootstrap) error {
-				data.Documents = append(data.Documents, domain.Document{ID: documentID, SlugID: documentID, Title: "Attached", Creator: data.Viewer, ProjectIDs: []string{}, TeamIDs: []string{}, IssueID: issue.ID, IssueTeamID: issue.Team.ID, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()})
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
+			team, state := seedPeerIssueMove(t, first, workspace, issue, documentID)
 			reloadPeers(t, second)
 			if err := first.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "document.permissions_updated", documentID, nil, func(data *domain.Bootstrap) error {
 				index := slices.IndexFunc(data.Documents, func(document domain.Document) bool { return document.ID == documentID })
@@ -206,8 +208,9 @@ func TestIssueTeamMoveKeepsADocumentEditFromAnotherServer(t *testing.T) {
 				t.Fatal(err)
 			}
 			expected := issue.Version
-			if _, err := second.UpdateIssueRecord(t.Context(), workspace, issue.ID, &expected, IssueMutationScope{}, func(data *domain.Bootstrap, moved *domain.Issue) error {
-				moved.Team = team
+			scope := IssueMutationScope{Payload: domain.IssueUpdateInput{TeamID: &team.ID, StateID: &state.ID}}
+			if _, err := second.UpdateIssueRecord(WithIssueRenumbering(t.Context()), workspace, issue.ID, &expected, scope, func(data *domain.Bootstrap, moved *domain.Issue) error {
+				moved.Team, moved.State = team, state
 				index := slices.IndexFunc(data.Documents, func(document domain.Document) bool { return document.ID == documentID })
 				if index < 0 {
 					return errors.New("document missing")

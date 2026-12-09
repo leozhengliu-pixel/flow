@@ -15,9 +15,6 @@ import (
 
 func legacyCountWriteFixture(t *testing.T) (scaleFixture, *SQLiteStore) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {
@@ -333,11 +330,10 @@ func TestLegacyCountWriteLiteral(t *testing.T) {
 func TestLegacyCountWriteWarmReloadBodyBound(t *testing.T) {
 	f, view := legacyCountWriteFixture(t)
 	workspace := f.data.Workspace.URLKey
-	baseline, ok := f.storedWorkspace(workspace)
+	baseline, ok := f.WorkspaceMetadata(workspace)
 	if !ok {
 		t.Fatal("fixture workspace missing")
 	}
-	baseline = cloneBootstrap(baseline)
 	userSettings := defaultUserSettings("sw78-unrelated-user")
 	userSettings.UpdatedAt = time.Date(2026, 11, 14, 1, 2, 3, 456, time.UTC)
 	baseline.UserSettings[userSettings.UserID] = userSettings
@@ -353,9 +349,7 @@ func TestLegacyCountWriteWarmReloadBodyBound(t *testing.T) {
 		// A prior reload adds defaults and normalizes references. Reset every
 		// field and persist it in full so body sizes start from the same state.
 		err := func() error {
-			restore := ForceFullMutationsForTesting(true)
-			defer restore()
-			return f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw78_seed", "", nil, func(data *domain.Bootstrap) error {
+			return f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw78_seed", "", nil, func(data *domain.Bootstrap) error {
 				*data = cloneBootstrap(baseline)
 				data.Labels, data.Projects, data.Users, data.Documents, data.Settings = seed.Labels, seed.Projects, seed.Users, seed.Documents, seed.Settings
 				return nil

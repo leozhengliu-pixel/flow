@@ -43,13 +43,6 @@ func (image *retryAdversariesImage) Close() {
 
 func retryAdversariesRead(t *testing.T, source *SQLiteStore, workspace string) retryAdversariesImage {
 	t.Helper()
-	if !source.BoundedMetadataEnabled() {
-		data, found := source.storedWorkspace(workspace)
-		if !found {
-			t.Fatal("literal retry source missing")
-		}
-		return retryAdversariesImage{Workspace: data.Workspace, Documents: data.Documents, Projects: data.Projects}
-	}
 	logical, err := source.retainMetadataLogicalSource(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
@@ -149,12 +142,8 @@ func TestMySQLNativeJSONBoundary(t *testing.T) {
 
 // The conflict is produced by the real three-way rebase, not by constructing
 // metadataConflictError or by a callback returning ErrConcurrentWrite.
-func retryAdversariesConflict(t *testing.T, owner *SQLiteStore, workspace, field, key string) error {
+func retryAdversariesConflict(t *testing.T, owner *SQLiteStore, workspace, field, key string, stale domain.Bootstrap) error {
 	t.Helper()
-	stale, found := owner.storedWorkspace(workspace)
-	if !found {
-		t.Fatal("stale conflict owner missing")
-	}
 	before, after := cloneCallbackInput(stale), cloneCallbackInput(stale)
 	if field == "documents" {
 		after.Documents[0].Title = "local-edit"
@@ -181,10 +170,6 @@ func retryAdversariesConflict(t *testing.T, owner *SQLiteStore, workspace, field
 }
 
 func TestSharedRetryFramingAdversaries(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "false")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	if metadataWorkBytes() != 256<<20 {
 		t.Fatal("retry adversaries changed the production work allowance")
 	}
@@ -259,215 +244,193 @@ func TestSharedRetryFramingAdversaries(t *testing.T) {
 								return nil
 							})
 						}
-						var literalDocuments []domain.Document
-						var literalProjects []domain.Project
-						for _, bounded := range []bool{false, true} {
-							t.Run(fmt.Sprintf("bounded=%t", bounded), func(t *testing.T) {
-								if err := peer.ReloadWorkspace(t.Context(), workspace); err != nil {
-									t.Fatal(err)
-								}
-								metadataEdit(t, peer, workspace, "scale_p21.sw301_seed", key, func(data *domain.Bootstrap) error {
-									data.Workspace.Name = "SW301 seed"
-									siblingDoc, siblingProject := doc, project
-									siblingDoc.ID, siblingDoc.SlugID = "sw301-doc-sibling", "sw301-doc-sibling"
-									siblingProject.ID = "sw301-project-sibling"
-									data.Documents, data.Projects = []domain.Document{doc, siblingDoc}, []domain.Project{project, siblingProject}
-									return nil
-								})
-								if err := owner.ReloadWorkspace(t.Context(), workspace); err != nil {
-									t.Fatal(err)
-								}
-								base, found := owner.storedWorkspace(workspace)
-								if !found {
-									t.Fatal("owner fixture missing")
-								}
-								base = cloneCallbackInput(base)
-								source := owner
-								disk, descriptors, spools := metadataLogicalDiskUsed.Load(), metadataLogicalDescriptorsUsed.Load(), recordSpoolBytes.Load()
-								if bounded {
-									source, err = owner.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-									if err != nil {
-										t.Fatal(err)
-									}
-									if source.metadataResidency.work.limit != metadataWorkBytes() {
-										t.Fatal("required retry success is not using the default work allowance")
-									}
-									defer func() {
-										source.releaseMetadataLogicalSources()
-										if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0 ||
-											metadataLogicalDiskUsed.Load() != disk || metadataLogicalDescriptorsUsed.Load() != descriptors || recordSpoolBytes.Load() != spools {
-											t.Error("retry framing retained work/disk/descriptors or fully decoded metadata")
-										}
-									}()
-								}
-								if reload {
-									metadataEdit(t, peer, workspace, "scale_p21.sw301_reload", "", func(data *domain.Bootstrap) error {
-										data.Workspace.Name = "SW301 actual SQL reload"
-										return nil
-									})
-									before := source.WorkspaceMetadataDecodes()
-									if err := source.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
-										t.Fatal(err)
-									}
-									if err := source.ReloadWorkspace(t.Context(), workspace); err != nil {
-										t.Fatal(err)
-									}
-									image := retryAdversariesRead(t, source, workspace)
-									name := image.Workspace.Name
-									image.Close()
-									if name != "SW301 actual SQL reload" || bounded && source.WorkspaceMetadataDecodes() != before ||
-										!bounded && source.WorkspaceMetadataDecodes() <= before {
-										t.Fatal("reload leg did not replace the real SQL source without bounded hydration", name)
-									}
-								}
-								// Deep content is introduced only after shallow source capture.
-								edit(t, "A")
-								rawA := retryAdversariesRaw(t, peer, workspace, row.field, key)
-								large := row.body >= 4<<20 || row.deep >= 512<<10
-								if (len(rawA) > MetadataRecordPageMaxBytes) != large ||
-									row.marker && !bytes.Contains(rawA, []byte(`"body":"document"`)) {
-									t.Fatal("size/marker fixture did not select the intended retry path", len(rawA), row)
-								}
-								resolved, err := resolveDocumentMarkers(row.field, rawA)
-								if err != nil {
-									t.Fatal(err)
-								}
-								expected := cloneCallbackInput(base)
-								old := reflect.ValueOf(base.Documents[0])
-								kind := reflect.TypeFor[domain.Document]()
-								if row.field == "projects" {
-									old, kind = reflect.ValueOf(base.Projects[0]), reflect.TypeFor[domain.Project]()
-								}
-								record, err := decodeMetadataRecord(kind, resolved, old)
-								if err != nil {
-									t.Fatal(err)
-								}
-								keepImportInputs(row.field, record, old)
-								if row.field == "documents" {
-									expected.Documents[0] = record.Interface().(domain.Document)
-								} else {
-									expected.Projects[0] = record.Interface().(domain.Project)
-								}
-								conflict := retryAdversariesConflict(t, owner, workspace, row.field, key)
-								if bounded && row.name == "document-4MiB" && !reload {
-									for _, exit := range []string{"canceled-before", "canceled-stream", "denied"} {
-										t.Run(exit, func(t *testing.T) {
-											before := retryAdversariesRead(t, source, workspace)
-											stamp := before.stamp
-											before.Close()
-											disk, descriptors, spools := metadataLogicalDiskUsed.Load(), metadataLogicalDescriptorsUsed.Load(), recordSpoolBytes.Load()
-											ctx, cancel := context.WithCancel(t.Context())
-											defer cancel()
-											chunks := 0
-											ctx = WithSQLStatementObserver(ctx, func(query string) {
-												if strings.HasPrefix(query, "SELECT SUBSTR(") && strings.Contains(query, "workspace_metadata_records") && logicalStack() {
-													chunks++
-													if exit == "canceled-stream" && chunks == 2 {
-														cancel()
-													}
-												}
-											})
-											if exit == "canceled-before" {
+						if err := peer.ReloadWorkspace(t.Context(), workspace); err != nil {
+							t.Fatal(err)
+						}
+						metadataEdit(t, peer, workspace, "scale_p21.sw301_seed", key, func(data *domain.Bootstrap) error {
+							data.Workspace.Name = "SW301 seed"
+							siblingDoc, siblingProject := doc, project
+							siblingDoc.ID, siblingDoc.SlugID = "sw301-doc-sibling", "sw301-doc-sibling"
+							siblingProject.ID = "sw301-project-sibling"
+							data.Documents, data.Projects = []domain.Document{doc, siblingDoc}, []domain.Project{project, siblingProject}
+							return nil
+						})
+						seedRow := retryAdversariesRaw(t, peer, workspace, row.field, key)
+						t.Cleanup(func() {
+							// Cleanup reloads the catalog. Restore the shallow preimage
+							// after exercising deep rows that only the point reader admits.
+							ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+							defer cancel()
+							if _, err := peer.db.ExecContext(ctx, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field=? AND record_key=?`, seedRow, workspace, row.field, key); err != nil {
+								t.Error(err)
+							}
+						})
+						if err := owner.ReloadWorkspace(t.Context(), workspace); err != nil {
+							t.Fatal(err)
+						}
+						base := storedState(t, owner, workspace)
+						source, err := owner.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if source.metadataResidency.work.limit != metadataWorkBytes() {
+							t.Fatal("required retry success is not using the default work allowance")
+						}
+						defer source.releaseMetadataLogicalSources()
+						if reload {
+							metadataEdit(t, peer, workspace, "scale_p21.sw301_reload", "", func(data *domain.Bootstrap) error {
+								data.Workspace.Name = "SW301 actual SQL reload"
+								return nil
+							})
+							before := source.WorkspaceMetadataDecodes()
+							if err := source.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
+								t.Fatal(err)
+							}
+							if err := source.ReloadWorkspace(t.Context(), workspace); err != nil {
+								t.Fatal(err)
+							}
+							image := retryAdversariesRead(t, source, workspace)
+							name := image.Workspace.Name
+							image.Close()
+							if name != "SW301 actual SQL reload" || source.WorkspaceMetadataDecodes() != before {
+								t.Fatal("reload leg did not replace the real SQL source without bounded hydration", name)
+							}
+						}
+						// Deep content is introduced only after shallow source capture.
+						edit(t, "A")
+						rawA := retryAdversariesRaw(t, peer, workspace, row.field, key)
+						large := row.body >= 4<<20 || row.deep >= 512<<10
+						if (len(rawA) > MetadataRecordPageMaxBytes) != large ||
+							row.marker && !bytes.Contains(rawA, []byte(`"body":"document"`)) {
+							t.Fatal("size/marker fixture did not select the intended retry path", len(rawA), row)
+						}
+						resolved, err := resolveDocumentMarkers(row.field, rawA)
+						if err != nil {
+							t.Fatal(err)
+						}
+						expected := cloneCallbackInput(base)
+						old := reflect.ValueOf(base.Documents[0])
+						kind := reflect.TypeFor[domain.Document]()
+						if row.field == "projects" {
+							old, kind = reflect.ValueOf(base.Projects[0]), reflect.TypeFor[domain.Project]()
+						}
+						record, err := decodeMetadataRecord(kind, resolved, old)
+						if err != nil {
+							t.Fatal(err)
+						}
+						keepImportInputs(row.field, record, old)
+						if row.field == "documents" {
+							expected.Documents[0] = record.Interface().(domain.Document)
+						} else {
+							expected.Projects[0] = record.Interface().(domain.Project)
+						}
+						conflict := retryAdversariesConflict(t, owner, workspace, row.field, key, base)
+						if row.name == "document-4MiB" && !reload {
+							for _, exit := range []string{"canceled-before", "canceled-stream", "denied"} {
+								t.Run(exit, func(t *testing.T) {
+									before := retryAdversariesRead(t, source, workspace)
+									stamp := before.stamp
+									before.Close()
+									disk, descriptors, spools := metadataLogicalDiskUsed.Load(), metadataLogicalDescriptorsUsed.Load(), recordSpoolBytes.Load()
+									ctx, cancel := context.WithCancel(t.Context())
+									defer cancel()
+									chunks := 0
+									ctx = WithSQLStatementObserver(ctx, func(query string) {
+										if strings.HasPrefix(query, "SELECT SUBSTR(") && strings.Contains(query, "workspace_metadata_records") && logicalStack() {
+											chunks++
+											if exit == "canceled-stream" && chunks == 2 {
 												cancel()
 											}
-											run := func() error { return source.refreshConflictedLogicalMetadata(ctx, workspace)(conflict) }
-											var err error
-											if exit == "denied" {
-												_, release, holdErr := source.tryAdmitAdditionalMetadataWork(t.Context(), metadataWorkBytes()-(1<<20))
-												if holdErr != nil {
-													t.Fatal(holdErr)
-												}
-												func() { defer release(); err = run() }()
-											} else {
-												err = run()
-											}
-											want := error(context.Canceled)
-											if exit == "denied" {
-												want = ErrMetadataWorkBudget
-											}
-											if !errors.Is(err, want) || exit == "canceled-stream" && chunks < 2 {
-												t.Fatal("retry failure boundary changed", exit, chunks, err)
-											}
-											after := retryAdversariesRead(t, source, workspace)
-											unchanged := after.stamp == stamp && reflect.DeepEqual(after.Documents, base.Documents) && reflect.DeepEqual(after.Projects, base.Projects)
-											after.Close()
-											if !unchanged || source.MetadataWorkUsedForTesting() != 0 || metadataLogicalDiskUsed.Load() != disk ||
-												metadataLogicalDescriptorsUsed.Load() != descriptors || recordSpoolBytes.Load() != spools {
-												t.Fatal("failed retry installed a partial field or leaked ownership")
-											}
-										})
-									}
-								}
-								chunks, cappedSelects, writes := 0, 0, 0
-								late := false
-								var rawB []byte
-								lateEdit := func() {
-									if late {
-										t.Fatal("snapshot peer edit ran twice")
-									}
-									late = true
-									edit(t, "B")
-									rawB = retryAdversariesRaw(t, peer, workspace, row.field, key)
-								}
-								ctx := WithSQLStatementObserver(t.Context(), func(query string) {
-									if !logicalStack() {
-										return
-									}
-									if strings.HasPrefix(query, "SELECT record_key,") &&
-										strings.Contains(query, ",CASE WHEN ") &&
-										strings.Contains(query, " FROM workspace_metadata_records WHERE ") {
-										cappedSelects++
-									}
-									lower := strings.ToLower(query)
-									if (strings.HasPrefix(lower, "insert") || strings.HasPrefix(lower, "update") || strings.HasPrefix(lower, "delete")) &&
-										(strings.Contains(lower, "workspace_metadata_records") || strings.Contains(lower, "workspace_states")) {
-										writes++
-									}
-									if strings.HasPrefix(query, "SELECT SUBSTR(") && strings.Contains(query, "workspace_metadata_records") {
-										chunks++
-										if large && chunks == 2 {
-											lateEdit()
 										}
+									})
+									if exit == "canceled-before" {
+										cancel()
+									}
+									run := func() error { return source.refreshConflictedLogicalMetadata(ctx, workspace)(conflict) }
+									var err error
+									if exit == "denied" {
+										_, release, holdErr := source.tryAdmitAdditionalMetadataWork(t.Context(), metadataWorkBytes()-(1<<20))
+										if holdErr != nil {
+											t.Fatal(holdErr)
+										}
+										func() { defer release(); err = run() }()
+									} else {
+										err = run()
+									}
+									want := error(context.Canceled)
+									if exit == "denied" {
+										want = ErrMetadataWorkBudget
+									}
+									if !errors.Is(err, want) || exit == "canceled-stream" && chunks < 2 {
+										t.Fatal("retry failure boundary changed", exit, chunks, err)
+									}
+									after := retryAdversariesRead(t, source, workspace)
+									unchanged := after.stamp == stamp && reflect.DeepEqual(after.Documents, base.Documents) && reflect.DeepEqual(after.Projects, base.Projects)
+									after.Close()
+									if !unchanged || source.MetadataWorkUsedForTesting() != 0 || metadataLogicalDiskUsed.Load() != disk ||
+										metadataLogicalDescriptorsUsed.Load() != descriptors || recordSpoolBytes.Load() != spools {
+										t.Fatal("failed retry installed a partial field or leaked ownership")
 									}
 								})
-								refresh := source.refreshConflictedMetadata(ctx, workspace)
-								if bounded {
-									refresh = source.refreshConflictedLogicalMetadata(ctx, workspace)
-								}
-								if err := refresh(conflict); err != nil {
-									t.Fatal("supported retry framing must succeed", row.name, bounded, reload, err)
-								}
-								if bounded && large && (!late || chunks < 2) || bounded && !large && (chunks != 0 || cappedSelects != 1) || writes != 0 {
-									t.Fatal("retry changed its field snapshot or small-query contract", late, chunks, cappedSelects, writes)
-								}
-								if !late {
-									// Literal rows and small frames are captured atomically.
+							}
+						}
+						chunks, cappedSelects, writes := 0, 0, 0
+						late := false
+						var rawB []byte
+						lateEdit := func() {
+							if late {
+								t.Fatal("snapshot peer edit ran twice")
+							}
+							late = true
+							edit(t, "B")
+							rawB = retryAdversariesRaw(t, peer, workspace, row.field, key)
+						}
+						ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+							if !logicalStack() {
+								return
+							}
+							if strings.HasPrefix(query, "SELECT record_key,") &&
+								strings.Contains(query, ",CASE WHEN ") &&
+								strings.Contains(query, " FROM workspace_metadata_records WHERE ") {
+								cappedSelects++
+							}
+							lower := strings.ToLower(query)
+							if (strings.HasPrefix(lower, "insert") || strings.HasPrefix(lower, "update") || strings.HasPrefix(lower, "delete")) &&
+								(strings.Contains(lower, "workspace_metadata_records") || strings.Contains(lower, "workspace_states")) {
+								writes++
+							}
+							if strings.HasPrefix(query, "SELECT SUBSTR(") && strings.Contains(query, "workspace_metadata_records") {
+								chunks++
+								if large && chunks == 2 {
 									lateEdit()
 								}
-								if len(rawA) != len(rawB) || bytes.Equal(rawA, rawB) || !bytes.Equal(rawB, retryAdversariesRaw(t, peer, workspace, row.field, key)) {
-									t.Fatal("genuine later peer edit was absent or overwritten")
-								}
-								image := retryAdversariesRead(t, source, workspace)
-								if !reflect.DeepEqual(image.Documents, expected.Documents) || !reflect.DeepEqual(image.Projects, expected.Projects) {
-									image.Close()
-									t.Fatal("retry mixed SQL generations, skipped marker expansion, or refreshed an unrequested sibling")
-								}
-								if !bounded {
-									literalDocuments, literalProjects = image.Documents, image.Projects
-								} else if !reflect.DeepEqual(image.Documents, literalDocuments) || !reflect.DeepEqual(image.Projects, literalProjects) {
-									image.Close()
-									t.Fatal("complete native retry fields differ from literal refresh")
-								}
-								image.Close()
-								if bounded {
-									resident, _ := source.storedWorkspace(workspace)
-									if len(resident.Documents) != 0 || len(resident.Projects) != 0 || source.MetadataWorkUsedForTesting() != 0 {
-										t.Fatal("retry installed native bodies in resident policy or retained output work")
-									}
-								}
-								t.Logf("bounded=%t field=%s bytes=%d chunks=%d capped_selects=%d later_peer=%t", bounded, row.field, len(rawA), chunks, cappedSelects, late)
-							})
+							}
+						})
+						refresh := source.refreshConflictedMetadata(ctx, workspace)
+						if err := refresh(conflict); err != nil {
+							t.Fatal("supported retry framing must succeed", row.name, reload, err)
 						}
+						if large && (!late || chunks < 2) || !large && (chunks != 0 || cappedSelects != 1) || writes != 0 {
+							t.Fatal("retry changed its field snapshot or small-query contract", late, chunks, cappedSelects, writes)
+						}
+						if !late {
+							// The small frame is captured by one SQL read.
+							lateEdit()
+						}
+						if len(rawA) != len(rawB) || bytes.Equal(rawA, rawB) || !bytes.Equal(rawB, retryAdversariesRaw(t, peer, workspace, row.field, key)) {
+							t.Fatal("genuine later peer edit was absent or overwritten")
+						}
+						image := retryAdversariesRead(t, source, workspace)
+						if !reflect.DeepEqual(image.Documents, expected.Documents) || !reflect.DeepEqual(image.Projects, expected.Projects) {
+							image.Close()
+							t.Fatal("retry mixed SQL generations, skipped marker expansion, or refreshed an unrequested sibling")
+						}
+						image.Close()
+						resident, _ := source.storedWorkspace(workspace)
+						if len(resident.Documents) != 0 || len(resident.Projects) != 0 || source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0 {
+							t.Fatal("retry installed native bodies in resident policy, leaked work or decoded full metadata")
+						}
+						t.Logf("field=%s bytes=%d chunks=%d capped_selects=%d later_peer=%t", row.field, len(rawA), chunks, cappedSelects, late)
 					})
 				}
 			}

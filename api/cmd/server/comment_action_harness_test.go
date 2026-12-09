@@ -14,9 +14,8 @@ import (
 	"flow/api/internal/store"
 )
 
-// The comment-action and agent-reply writers are compared on the issue
-// update fixture: legacy, warm bounded and SQL-reloaded bounded runs must
-// agree byte for byte (generated IDs and clocks aside) on the response,
+// The comment-action and agent-reply writers run on the same issue update
+// fixture warm and after SQL reload. Compare the response, ignoring generated IDs and clocks,
 // every owned SQL row, the metadata rows and installed image of the fields
 // these writers read or write, and every webhook and realtime publication.
 
@@ -37,50 +36,24 @@ type scaleWriterOutcome struct {
 
 func scaleWriterInstalled(t *testing.T, workspace string, repo *store.SQLiteStore, names []string) json.RawMessage {
 	t.Helper()
-	result := map[string]any{}
-	if !repo.BoundedMetadataEnabled() {
-		full, ok := repo.BootstrapFor(workspace)
-		if !ok {
-			t.Fatal("workspace missing")
+	read, found, err := repo.BeginInstalledMetadataRead(t.Context(), workspace)
+	if err != nil || !found {
+		t.Fatal("installed read", err)
+	}
+	defer read.Close()
+	result := make(map[string]any, len(names))
+	for _, name := range names {
+		var raw strings.Builder
+		if err := read.StreamFieldJSON(t.Context(), name, &raw); err != nil {
+			t.Fatal(name, err)
 		}
-		raw, err := json.Marshal(full)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &fields); err != nil {
-			t.Fatal(err)
-		}
-		for _, name := range names {
-			var value any
-			if len(fields[name]) != 0 {
-				if err := json.Unmarshal(fields[name], &value); err != nil {
-					t.Fatal(name, err)
-				}
-			}
-			result[name] = value
-		}
-	} else {
-		read, found, err := repo.BeginInstalledMetadataRead(t.Context(), workspace)
-		if err != nil || !found {
-			t.Fatal("installed read", err)
-		}
-		for _, name := range names {
-			var raw strings.Builder
-			if err := read.StreamFieldJSON(t.Context(), name, &raw); err != nil {
-				read.Close()
+		var value any
+		if raw.Len() != 0 {
+			if err := json.Unmarshal([]byte(raw.String()), &value); err != nil {
 				t.Fatal(name, err)
 			}
-			var value any
-			if raw.Len() != 0 {
-				if err := json.Unmarshal([]byte(raw.String()), &value); err != nil {
-					read.Close()
-					t.Fatal(name, err)
-				}
-			}
-			result[name] = value
 		}
-		read.Close()
+		result[name] = value
 	}
 	raw, err := json.Marshal(result)
 	if err != nil {
@@ -91,9 +64,8 @@ func scaleWriterInstalled(t *testing.T, workspace string, repo *store.SQLiteStor
 
 // scaleWriterOutputFields are the installed fields these writers change;
 // a source's installed image must equal its SQL reload for each of them.
-// Other fields are compared through the SQL reload only: a legacy snapshot
-// keeps their pre-normalization shape (label resource types, canonical
-// document owners, default preferences) until reloaded.
+// Read other fields after the SQL reload to include reload normalization of
+// label types, document owners and default preferences.
 var scaleWriterOutputFields = []string{
 	"commentActions", "threadSubscriptions", "issueSlas", "slaEvents", "issueSuggestions",
 }
@@ -164,7 +136,7 @@ func (f scaleIssueUpdateFixture) runWriter(t *testing.T, source string, call fun
 	}
 	got.State.Events = events
 	got.Metadata = f.rows(t, `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('commentActions','users','threadSubscriptions','issueSlas','slaEvents','labels','notificationPreferences','members','teamMembers') ORDER BY field,collection_order,record_key`, workspace)
-	if service.store.BoundedMetadataEnabled() && (service.store.WorkspaceMetadataDecodes() != 0 || service.store.MetadataWorkUsedForTesting() != 0) {
+	if service.store.WorkspaceMetadataDecodes() != 0 || service.store.MetadataWorkUsedForTesting() != 0 {
 		t.Fatalf("%s: bounded writer decoded full metadata (%d) or retained work (%d)", source,
 			service.store.WorkspaceMetadataDecodes(), service.store.MetadataWorkUsedForTesting())
 	}
@@ -185,34 +157,28 @@ func (f scaleIssueUpdateFixture) runWriter(t *testing.T, source string, call fun
 	return got, started
 }
 
-func (f scaleIssueUpdateFixture) writerDifferential(t *testing.T, name string, call func(*server) (*httptest.ResponseRecorder, any)) []scaleWriterOutcome {
+func (f scaleIssueUpdateFixture) writerOutcomes(t *testing.T, name string, call func(*server) (*httptest.ResponseRecorder, any)) scaleWriterOutcome {
 	t.Helper()
-	var normalized []string
-	var outcomes []scaleWriterOutcome
-	for _, source := range []string{"legacy", "warm", "reloaded"} {
-		got, started := f.runWriter(t, source, call)
-		outcomes = append(outcomes, got)
-		normalized = append(normalized, scaleIssueUpdateNormalize(t, got, started))
-		if len(normalized) > 1 && normalized[len(normalized)-1] != normalized[0] {
-			if dir := os.Getenv("FLOW_ISSUE_UPDATE_DUMP"); dir != "" {
-				_ = os.WriteFile(dir+"/legacy.json", []byte(normalized[0]), 0o600)
-				_ = os.WriteFile(dir+"/"+source+".json", []byte(normalized[len(normalized)-1]), 0o600)
-			}
-			t.Fatalf("%s: %s changed: %s", name, source, policyFirstDifference(normalized[0], normalized[len(normalized)-1]))
+	warm, started := f.runWriter(t, "warm", call)
+	want := scaleIssueUpdateNormalize(t, warm, started)
+	reloaded, started := f.runWriter(t, "reloaded", call)
+	if got := scaleIssueUpdateNormalize(t, reloaded, started); got != want {
+		if dir := os.Getenv("FLOW_ISSUE_UPDATE_DUMP"); dir != "" {
+			_ = os.WriteFile(dir+"/warm.json", []byte(want), 0o600)
+			_ = os.WriteFile(dir+"/reloaded.json", []byte(got), 0o600)
 		}
+		t.Fatalf("%s: SQL-reloaded outcome changed: %s", name, policyFirstDifference(want, got))
 	}
-	return outcomes
+	return warm
 }
 
 // seed applies change through the literal full writer after each reset.
 func (f scaleIssueUpdateFixture) seedWriter(t *testing.T, change func(*domain.Bootstrap)) {
 	t.Helper()
-	restore := store.ForceFullMutationsForTesting(true)
-	err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.writer_seed", "", nil, func(data *domain.Bootstrap) error {
+	err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.writer_seed", "", nil, func(data *domain.Bootstrap) error {
 		change(data)
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}

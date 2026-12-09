@@ -13,6 +13,13 @@ and the coordinator answers. Application requests receive a retryable `503`
 during startup. Allow deployments time to become ready when they are upgrading
 large databases.
 
+Bounded startup checks the record journal and all catalog checkpoints before
+the store becomes ready. If startup exits during preparation, run
+`server metadata-prepare` with the deployment configuration and inspect
+`journal.incomplete`, `uncovered` and `catalog.skipped` in its JSON report.
+Rerun the command to resume an interrupted repair. After it reports
+`ready: true`, restart the server and check `/api/health`.
+
 The endpoint is anonymous, so it reports nothing else: no build version,
 commit or Redis mode, and no error detail. The startup log line names the
 version, commit, database, storage and Redis mode, and a coordinator outage is
@@ -470,8 +477,13 @@ no errors or deadlocks. This did not recover the entire previously observed
 2. Start the exact Flow image version used when the backup was taken.
 3. Confirm `/api/health`, sign-in, workspace bootstrap, attachment download, and
    a create/update round trip.
-4. Upgrade to the target version and verify `schema_migrations` advanced once.
-5. Record recovery time and the newest restored timestamp.
+4. Run the target version's `server metadata-prepare` on the restored SQL
+   database. Wait for exit 0 and `ready: true`. For MySQL accounts that cannot
+   install triggers, use `server.database.recordJournalCapture: auto` or
+   `application` in the configuration.
+5. Start the target version and verify `schema_migrations` advanced once.
+   Repeat the health, sign-in, attachment and write checks.
+6. Record recovery time and the newest restored timestamp.
 
 Run a restore drill before every production upgrade and at least quarterly.
 
@@ -521,11 +533,10 @@ history) and restore the version from there if the body should come back.
 
 ### Bounded metadata
 
-`FLOW_BOUNDED_METADATA` defaults to `on` on MySQL and PostgreSQL and `off`
-on SQLite. When enabled, startup repairs the record journal and completes
-the metadata catalog before bounded reads begin. Follow the
-[upgrade and rollback procedure](bounded-metadata-activation.md) when
-replacing replicas or reverting to legacy reads.
+Startup on MySQL, PostgreSQL and SQLite repairs the record journal and
+completes the metadata catalog before serving. Follow the
+[upgrade and recovery procedure](bounded-metadata-activation.md) when
+replacing replicas or rolling back to a previous release.
 
 ### Inherited document scope
 

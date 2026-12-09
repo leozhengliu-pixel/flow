@@ -168,26 +168,24 @@ func (s *SQLiteStore) loadAgentReplyIssueInputs(ctx context.Context, owner *Reso
 	if selected != len(inputs.data.Users) {
 		return nil, ErrBoundedMetadataCoverage
 	}
-	if narrowMutationInputs() {
-		index, _, _ := metadataLogicalField("issueSlas")
-		absent, err := source.fields[index].isNil(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !absent {
-			inputs.data.IssueSLAs = []domain.IssueSLA{}
-		}
-		issues, err := inputs.keys(ctx, reply.Resource)
-		if err != nil {
-			return nil, err
-		}
-		if err := inputs.selectSlice(ctx, "issueSlas", func(record metadataLogicalNode) (bool, error) {
-			return issueHotMatches(ctx, record, "IssueID", issues)
-		}); err != nil {
-			return nil, err
-		}
-		data.IssueSLAs = inputs.data.IssueSLAs
+	slaField, _, _ := metadataLogicalField("issueSlas")
+	absent, err := source.fields[slaField].isNil(ctx)
+	if err != nil {
+		return nil, err
 	}
+	if !absent {
+		inputs.data.IssueSLAs = []domain.IssueSLA{}
+	}
+	issues, err := inputs.keys(ctx, reply.Resource)
+	if err != nil {
+		return nil, err
+	}
+	if err := inputs.selectSlice(ctx, "issueSlas", func(record metadataLogicalNode) (bool, error) {
+		return issueHotMatches(ctx, record, "IssueID", issues)
+	}); err != nil {
+		return nil, err
+	}
+	data.IssueSLAs = inputs.data.IssueSLAs
 	if err := reserveAgentReplyOutput(ctx, owner, *data, audience); err != nil {
 		return nil, err
 	}

@@ -13,13 +13,10 @@ import (
 )
 
 func TestDocumentPointFallbackReasons(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
-	if err := f.MutateWorkspace(t.Context(), workspace, "document.test.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "document.test.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents[0].IssueID = "old-issue-link"
 		return nil
 	}); err != nil {
@@ -56,10 +53,6 @@ func TestDocumentPointFallbackReasons(t *testing.T) {
 		prepare     func(context.Context, *documentUpdateImageProfile) context.Context
 		mutate      func(*domain.Bootstrap)
 	}{
-		{name: "point write disabled", setup: func(t *testing.T) *SQLiteStore {
-			t.Cleanup(SetResidentWritesForTesting(false))
-			return view
-		}},
 		{name: "bounded metadata unavailable", setup: func(*testing.T) *SQLiteStore { return f.SQLiteStore }},
 		{name: "generation stamp unknown", setup: func(t *testing.T) *SQLiteStore {
 			source := view.metadataResidency.logical[workspace]
@@ -191,9 +184,6 @@ func TestDocumentPointFallbackReasons(t *testing.T) {
 }
 
 func TestDocumentSaveRejectsRevokedSessionBeforeCommit(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
@@ -222,9 +212,6 @@ func TestDocumentSaveRejectsRevokedSessionBeforeCommit(t *testing.T) {
 }
 
 func TestDocumentPointStoredRowFallbackReasons(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
@@ -285,9 +272,6 @@ func TestDocumentPointStoredRowFallbackReasons(t *testing.T) {
 }
 
 func TestDocumentPointConcurrentFallbackReasons(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
@@ -386,9 +370,6 @@ func TestDocumentPointConcurrentFallbackReasons(t *testing.T) {
 }
 
 func TestDocumentSaveRechecksCollaborationLookupsBeforeCommit(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
@@ -425,9 +406,6 @@ func TestDocumentSaveRechecksCollaborationLookupsBeforeCommit(t *testing.T) {
 }
 
 func TestDocumentSaveRetriesSlowRevisionRaces(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
@@ -446,7 +424,7 @@ func TestDocumentSaveRetriesSlowRevisionRaces(t *testing.T) {
 		if attempts == 2 {
 			time.Sleep(documentSaveRetryWindow)
 		}
-		if err := f.MutateWorkspace(t.Context(), workspace, "document.test.peer", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "document.test.peer", "", nil, func(data *domain.Bootstrap) error {
 			data.Documents[1].Title += " edited by peer"
 			return nil
 		}); err != nil {
@@ -470,9 +448,6 @@ func TestDocumentSaveMySQLCommitAllowsJournalLatency(t *testing.T) {
 	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") != "mysql" {
 		t.Skip("requires MySQL")
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
@@ -522,9 +497,6 @@ func TestDocumentSaveMySQLCommitAllowsJournalLatency(t *testing.T) {
 }
 
 func TestDocumentSaveStaleInstalledSourceRefusesScopedWriter(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
@@ -535,7 +507,7 @@ func TestDocumentSaveStaleInstalledSourceRefusesScopedWriter(t *testing.T) {
 	}
 	incremental := coldIncrementalReloadedView(t, f, workspace)
 	forgetColdPublications(view.metadataResidency, workspace)
-	if err := f.MutateWorkspace(t.Context(), workspace, "document.test.peer", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "document.test.peer", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents[0].Title = "Peer title"
 		return nil
 	}); err != nil {
@@ -562,7 +534,7 @@ func TestDocumentSaveStaleInstalledSourceRefusesScopedWriter(t *testing.T) {
 				return
 			}
 			wantTitle = "Another peer title"
-			if err := f.MutateWorkspace(t.Context(), workspace, "document.test.peer", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "document.test.peer", "", nil, func(data *domain.Bootstrap) error {
 				data.Documents[0].Title = wantTitle
 				return nil
 			}); err != nil {
@@ -584,9 +556,6 @@ func TestDocumentSaveStaleInstalledSourceRefusesScopedWriter(t *testing.T) {
 }
 
 func TestDocumentSaveRechecksMembershipBeforeCommit(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	member, _, err := f.Register(t.Context(), "Editor", workspace+"-point-editor@example.test", "fixture-password")

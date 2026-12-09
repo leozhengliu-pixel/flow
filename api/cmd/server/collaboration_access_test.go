@@ -11,9 +11,10 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 
 	"github.com/coder/websocket"
+
+	"flow/api/internal/store"
 )
 
 // issueAccessFixture: an admin and a signed-in member with the member's

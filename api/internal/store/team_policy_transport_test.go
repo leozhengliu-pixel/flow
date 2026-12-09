@@ -117,8 +117,6 @@ func teamPolicyTransportClosed(t *testing.T, view *SQLiteStore, read *teamPolicy
 }
 
 func TestTeamPolicySmallRowTransport(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	// team-policy projection's fixture creates unique account/workspace identities and honors
 	// FLOW_TEST_DATABASE_DRIVER/FLOW_TEST_DATABASE_URL, including persistence.
 	f := journalScaleDatabase(t)

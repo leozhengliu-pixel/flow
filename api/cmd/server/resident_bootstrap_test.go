@@ -23,9 +23,6 @@ type bootstrapBudgetWriter struct {
 func (w *bootstrapBudgetWriter) WriteHeader(status int) { w.status = status }
 
 func TestResidentBootstrapConcurrentProjectionBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "bootstrap.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +31,7 @@ func TestResidentBootstrapConcurrentProjectionBudget(t *testing.T) {
 	f := issueBootstrapRoutesSeed(t, repo)
 	workspace := f.data.Workspace.URLKey
 	const bodyBytes = 8 << 20
-	if err := repo.MutateWorkspace(t.Context(), workspace, "test.bootstrap_budget", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.bootstrap_budget", "", nil, func(data *domain.Bootstrap) error {
 		for i := range 8 {
 			data.Projects = append(data.Projects, domain.Project{
 				ID: fmt.Sprintf("budget-project-%d", i), TeamIDs: []string{f.public},
@@ -102,24 +99,17 @@ func TestResidentBootstrapConcurrentProjectionBudget(t *testing.T) {
 	}
 }
 
-// TestScaleResidentBootstrapImage serves the paged bootstrap with the flag
-// on from the resident decoded image of the installed generation and checks:
-// the bytes equal flag-off's for every principal shape and projection; the
-// image is built once and then shared; serving never writes into it (it
-// stays equal to a fresh decode of its generation); a read that pinned a
-// generation keeps it after a write installs the next one; and a write's
-// generation is served at once (the image follows it).
+// TestScaleResidentBootstrapImage checks the spool and resident output for
+// every principal and projection, and the lifetime of the resident image
+// across cache hits, writes and retained reads.
 func TestScaleResidentBootstrapImage(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := scaleBootstrapHistorySeed(t, repo)
 			workspace := f.data.Workspace.URLKey
 			// The projects and documents contain upload links. Add an
 			// independent, cacheable field to exercise hits on the route.
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.bootstrap_encoding_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.bootstrap_encoding_seed", "", nil, func(data *domain.Bootstrap) error {
 				data.Initiatives = []domain.Initiative{{ID: "resident-initiative", Name: "Resident initiative", LeadTeamID: f.public}}
 				return nil
 			}); err != nil {
@@ -140,26 +130,18 @@ func TestScaleResidentBootstrapImage(t *testing.T) {
 			serve := func(t *testing.T, test issueBootstrapRoutesCase) scaleBootstrapHistoryResponse {
 				return scaleBootstrapHistoryServeWith(t, f, &server{store: view, authDisabled: test.development, bootstrapEncodings: encodings}, test)
 			}
-			// reference answers a case as the comparison expects it: flag-off
-			// first; after bounded writes (which flag-off sees only through a
-			// reload that normalizes more than the write), the same flag-on
-			// read through the spool, which the route differentials pin to
-			// flag-off.
-			legacy := func(test issueBootstrapRoutesCase) scaleBootstrapHistoryResponse {
-				return scaleBootstrapHistoryServe(t, f, repo, test)
-			}
 			spool := func(test issueBootstrapRoutesCase) scaleBootstrapHistoryResponse {
 				t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "0")
 				defer t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "")
 				return scaleBootstrapHistoryServe(t, f, view, test)
 			}
-			compare := func(t *testing.T, label string, reference func(issueBootstrapRoutesCase) scaleBootstrapHistoryResponse) {
+			compare := func(t *testing.T, label string) {
 				t.Helper()
 				for _, test := range cases {
 					for _, projection := range []string{"", "project-list"} {
 						test.workspace, test.projection = workspace, projection
 						bounded := serve(t, test)
-						want := reference(test)
+						want := spool(test)
 						if want.Status != http.StatusOK || bounded.Status != want.Status || bounded.ContentType != want.ContentType {
 							t.Fatalf("%s %s/%s: resident read %d, reference %d: %.200s", label, test.name, projection, bounded.Status, want.Status, bounded.Body)
 						}
@@ -177,7 +159,7 @@ func TestScaleResidentBootstrapImage(t *testing.T) {
 			}
 			before := store.ResidentImageStatsForTesting()
 			encodedHits := bootstrapEncodingHits.Load()
-			compare(t, "first", legacy)
+			compare(t, "first")
 			if bootstrapEncodingHits.Load() <= encodedHits {
 				t.Fatal("repeat bootstraps did not reuse their encoding")
 			}
@@ -213,7 +195,7 @@ func TestScaleResidentBootstrapImage(t *testing.T) {
 			}
 			pinned.Close()
 			built := store.ResidentImageStatsForTesting()["builds"]
-			compare(t, "after write", spool)
+			compare(t, "after write")
 			if store.ResidentImageStatsForTesting()["builds"] != built+1 {
 				t.Fatal("the written generation was not built once")
 			}
@@ -265,7 +247,7 @@ func TestScaleResidentBootstrapImage(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			compare(t, "after concurrent writes", spool)
+			compare(t, "after concurrent writes")
 			if cached, err := view.ResidentImageCheckForTesting(store.WithResidentBootstrap(ctx), workspace); err != nil || !cached {
 				t.Fatal("the image after concurrent writes differs from a fresh decode", cached, err)
 			}

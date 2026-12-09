@@ -16,8 +16,6 @@ import (
 )
 
 func TestScaleRedisRecoveryRechecksPolicyWithoutFullDecode(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	probe := scaleResidentProbe(f.SQLiteStore)
@@ -63,7 +61,7 @@ func TestScaleRedisRecoveryRechecksPolicyWithoutFullDecode(t *testing.T) {
 		t.Fatal("owned Redis listener did not subscribe")
 	}
 	team := f.data.Teams[0].ID
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "teamSettings"), workspace, "team.settings_updated", team, map[string]string{"access": "private"}, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "teams", "teamSettings"), workspace, "team.settings_updated", team, map[string]string{"access": "private"}, func(data *domain.Bootstrap) error {
 		value := data.TeamSettings[team]
 		value.Access = "private"
 		data.TeamSettings[team] = value
@@ -100,8 +98,6 @@ func TestScaleRedisRecoveryRechecksPolicyWithoutFullDecode(t *testing.T) {
 }
 
 func TestScalePeerStateAcceptsExactLogicalSourceWithoutPolicyRebuild(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	probe := scaleResidentProbe(f.SQLiteStore)
@@ -146,11 +142,9 @@ func sourceStamp(source *metadataLogicalSource) copyStamp {
 }
 
 func TestScaleCommittedPeerPageKeepsBodiesEvictable(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "p21-peer-project", Name: "Before", TeamIDs: []string{data.Teams[0].ID}})
 		return nil
 	}); err != nil {
@@ -165,7 +159,8 @@ func TestScaleCommittedPeerPageKeepsBodiesEvictable(t *testing.T) {
 		t.Fatalf("resident policy was not current: %+v %v", state, err)
 	}
 	after := strconv.FormatInt(state.Head, 10)
-	if err := f.MutateWorkspace(t.Context(), workspace, "project.updated", "p21-peer-project", map[string]string{"name": "After"}, func(data *domain.Bootstrap) error {
+	scope := MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: "p21-peer-project"}}}
+	if err := f.MutateWorkspaceScoped(t.Context(), workspace, "project.updated", "p21-peer-project", map[string]string{"name": "After"}, scope, func(data *domain.Bootstrap) error {
 		for i := range data.Projects {
 			if data.Projects[i].ID == "p21-peer-project" {
 				data.Projects[i].Name = "After"

@@ -218,9 +218,6 @@ func TestLegacyActorImageOwnership(t *testing.T) {
 }
 
 func TestLegacyActorImageWarmReloadBodyBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -230,7 +227,7 @@ func TestLegacyActorImageWarmReloadBodyBound(t *testing.T) {
 	defer view.releaseMetadataLogicalSources()
 	expected := map[bool]int{}
 	for _, size := range []int{2000, 20000} {
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "users", "documents", "settings"), workspace, "scale_p21.sw69_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "users", "documents", "settings"), workspace, "scale_p21.sw69_seed", "", nil, func(data *domain.Bootstrap) error {
 			unused := strings.Repeat("Unrelated full user/document body. ", size)
 			data.Users = []domain.User{
 				{ID: data.Viewer.ID, Name: "First matching user", JobTitle: unused},

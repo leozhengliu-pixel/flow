@@ -1015,7 +1015,7 @@ async function ensureLoadrigSeed({ database, size, env, seeded }) {
     const seedEnv = {
       ...env,
       ...(size === 'large'
-        ? { FLOW_LOADRIG_SEED_WRITER: 'legacy', FLOW_RECORD_SPOOL_MAX_BYTES: String(8 * 1024 ** 3) }
+        ? { FLOW_RECORD_SPOOL_MAX_BYTES: String(8 * 1024 ** 3) }
         : {}),
     }
     await runChecked(HEAVY, [LOADRIG_SCRIPT, 'seed', topology], {
@@ -1212,7 +1212,7 @@ async function runLoadrigApi({ scenarios, database, size, concurrency, flagsToRu
             finishedAt: now(),
             elapsedMs: loadAdmission.waitedMs,
             status: 'not-measurable',
-            commands: [commandLabel(HEAVY, [LOADRIG_SCRIPT, 'start', topology, flag])],
+            commands: [commandLabel(HEAVY, [LOADRIG_SCRIPT, 'start', topology])],
             artifact: null,
             logArtifacts: [],
             profiling: { enabled: false, profiles: [] },
@@ -1241,7 +1241,7 @@ async function runLoadrigApi({ scenarios, database, size, concurrency, flagsToRu
       let startResult
       let sessionStarted = false
       try {
-        startResult = await runChecked(HEAVY, [LOADRIG_SCRIPT, 'start', topology, flag], {
+        startResult = await runChecked(HEAVY, [LOADRIG_SCRIPT, 'start', topology], {
           env: { ...envBase, ...admissionEnv(concurrency, loadAdmission) },
           logPath: join(logRoot, `${startLabel}-start.log`),
           echo: true,
@@ -1322,7 +1322,7 @@ async function runLoadrigApi({ scenarios, database, size, concurrency, flagsToRu
               elapsedMs: Date.now() - started,
               status: report ? 'ok' : 'failed',
               commands: [
-                commandLabel(HEAVY, [LOADRIG_SCRIPT, 'start', topology, flag]),
+                commandLabel(HEAVY, [LOADRIG_SCRIPT, 'start', topology]),
                 commandLabel(HEAVY, [LOADRIG_SCRIPT, 'drive', label]),
               ],
               startupSeconds: startup,
@@ -1356,7 +1356,7 @@ async function runLoadrigApi({ scenarios, database, size, concurrency, flagsToRu
               elapsedMs: Date.now() - started,
               status: 'failed',
               commands: [
-                commandLabel(HEAVY, [LOADRIG_SCRIPT, 'start', topology, flag]),
+                commandLabel(HEAVY, [LOADRIG_SCRIPT, 'start', topology]),
                 commandLabel(HEAVY, [LOADRIG_SCRIPT, 'drive', label]),
               ],
               artifact: null,
@@ -1382,7 +1382,7 @@ async function runLoadrigApi({ scenarios, database, size, concurrency, flagsToRu
           const label = `${scenario}-${size}-${concurrency}-run${run}-${flag}`
           if (error.admission) {
             const base = runRecordBase({ scenario, database, size, concurrency, flag, run })
-            const record = notMeasurableRecord(base, error.admission, [commandLabel(HEAVY, [LOADRIG_SCRIPT, 'start', topology, flag])], null, [safeRelative(join(logRoot, `${startLabel}-start.log`))])
+            const record = notMeasurableRecord(base, error.admission, [commandLabel(HEAVY, [LOADRIG_SCRIPT, 'start', topology])], null, [safeRelative(join(logRoot, `${startLabel}-start.log`))])
             records.push(record)
             onRecord?.(record)
             continue
@@ -1393,7 +1393,7 @@ async function runLoadrigApi({ scenarios, database, size, concurrency, flagsToRu
             finishedAt: now(),
             elapsedMs: 0,
             status: 'failed',
-            commands: [commandLabel(HEAVY, [LOADRIG_SCRIPT, 'start', topology, flag])],
+            commands: [commandLabel(HEAVY, [LOADRIG_SCRIPT, 'start', topology])],
             artifact: null,
             logArtifacts: [safeRelative(join(logRoot, `${startLabel}-start.log`))],
             profiling: { enabled: false, profiles: [] },
@@ -1579,7 +1579,7 @@ async function runStartup({ database, size, runs, pass, onRecord, completedKeys 
   const topology = loadrigTopology(database)
   const records = []
   for (let run = 1; run <= runs; run += 1) {
-    for (const flag of flags) {
+    for (const flag of ['on']) {
       const recordKey = ['startup', database, size, '1', flag, run].join('|')
       if (completedKeys?.has(recordKey)) continue
       const label = `startup-${database}-${size}-run${run}-${flag}`
@@ -1587,12 +1587,12 @@ async function runStartup({ database, size, runs, pass, onRecord, completedKeys 
       const coldReplicaLabel = `${label}-cold`
       const restartReplicaLabel = `${label}-restart`
       await waitForRunHeadroom(`${database}/${size}/startup/${flag}/run${run}`)
-      await runChecked(HEAVY, [LOADRIG_SCRIPT, 'start', topology, flag], { env, logPath: startLog, echo: true, timeoutMs: 60 * 60 * 1000 })
+      await runChecked(HEAVY, [LOADRIG_SCRIPT, 'start', topology], { env, logPath: startLog, echo: true, timeoutMs: 60 * 60 * 1000 })
       const first = [0, 1].map(index => loadrigStartupPath(home, index)).filter(existsSync).map(path => Number(readFileSync(path, 'utf8').trim()))
       await runChecked(HEAVY, [LOADRIG_SCRIPT, 'stop'], { env, logPath: join(SCRATCH, 'logs', `${label}-stop-1.log`), timeoutMs: 2 * 60 * 1000 })
       await runChecked(HEAVY, [LOADRIG_SCRIPT, 'archive', coldReplicaLabel], { env, logPath: join(SCRATCH, 'logs', `${coldReplicaLabel}-archive.log`), timeoutMs: 2 * 60 * 1000 })
       await waitForRunHeadroom(`${database}/${size}/startup/${flag}/run${run} restart`)
-      await runChecked(HEAVY, [LOADRIG_SCRIPT, 'start', topology, flag], { env, logPath: join(SCRATCH, 'logs', `${label}-restart.log`), echo: true, timeoutMs: 60 * 60 * 1000 })
+      await runChecked(HEAVY, [LOADRIG_SCRIPT, 'start', topology], { env, logPath: join(SCRATCH, 'logs', `${label}-restart.log`), echo: true, timeoutMs: 60 * 60 * 1000 })
       const restart = [0, 1].map(index => loadrigStartupPath(home, index)).filter(existsSync).map(path => Number(readFileSync(path, 'utf8').trim()))
       await runChecked(HEAVY, [LOADRIG_SCRIPT, 'stop'], { env, logPath: join(SCRATCH, 'logs', `${label}-stop-2.log`), timeoutMs: 2 * 60 * 1000 })
       await runChecked(HEAVY, [LOADRIG_SCRIPT, 'archive', restartReplicaLabel], { env, logPath: join(SCRATCH, 'logs', `${restartReplicaLabel}-archive.log`), timeoutMs: 2 * 60 * 1000 })
@@ -1602,9 +1602,9 @@ async function runStartup({ database, size, runs, pass, onRecord, completedKeys 
         finishedAt: now(),
         status: 'ok',
         commands: [
-          commandLabel(HEAVY, [LOADRIG_SCRIPT, 'start', topology, flag]),
+          commandLabel(HEAVY, [LOADRIG_SCRIPT, 'start', topology]),
           commandLabel(HEAVY, [LOADRIG_SCRIPT, 'stop']),
-          commandLabel(HEAVY, [LOADRIG_SCRIPT, 'start', topology, flag]),
+          commandLabel(HEAVY, [LOADRIG_SCRIPT, 'start', topology]),
         ],
         metrics: { coldStartSeconds: first, restartSeconds: restart },
         logArtifacts: [
@@ -2486,13 +2486,13 @@ function buildMarkdown(input) {
     '',
     '```sh',
     'node scripts/perf/benchmark.mjs list',
-    'node scripts/perf/benchmark.mjs run --scenario search --size medium --database sqlite --concurrency 50 --flag off --runs 3 --duration 2s --warmup 0s',
+    'node scripts/perf/benchmark.mjs run --scenario search --size medium --database sqlite --concurrency 50 --runs 3 --duration 2s --warmup 0s',
     'node scripts/perf/benchmark.mjs run --scenario documents --size large --runs 3',
     'node scripts/perf/benchmark.mjs run --scenario frontend --size small,medium --runs 3',
     'node scripts/perf/benchmark.mjs run --scenario memory --size small,medium --concurrency 1,10,50,200,burst --runs 3 --duration 10s',
     '```',
     '',
-    'Use `--flag off` or `--flag on` for one path. `--flag pair` is the default. Add `--resume` with the same raw output path after interruption. The default scratch directory is `/tmp/codex-perf-benchmark`. Use `baseline --input <raw matrix>` to export the comparison JSON and Markdown. The separate `ai --resume --out <raw matrix>` command uses `FLOW_AGENT_UPSTREAM_KEY` from the owner relay environment and verifies the model before starting an isolated server.',
+    'Use `--flag off`, `--flag on`, or `--flag pair` to select document checkpoint scenarios. Server workloads use the current startup profile. Add `--resume` with the same raw output path after interruption. The default scratch directory is `/tmp/codex-perf-benchmark`. Use `baseline --input <raw matrix>` to export the comparison JSON and Markdown. The separate `ai --resume --out <raw matrix>` command uses `FLOW_AGENT_UPSTREAM_KEY` from the owner relay environment and verifies the model before starting an isolated server.',
     '',
     '## Limits and findings',
     '',
@@ -2596,7 +2596,7 @@ async function runCommand(options) {
         }
         const workloadScenarios = serverScenarios.filter(scenario => scenario !== 'startup')
         for (const concurrency of concurrencies) {
-          const pending = workloadScenarios.some(scenario => flagsToRun.some(flag =>
+          const pending = workloadScenarios.some(scenario => ['on'].some(flag =>
             Array.from({ length: runs }, (_, index) => index + 1).some(run =>
               !completedKeys.has([scenario, database, size, concurrency, flag, run].join('|')),
             ),
@@ -2607,7 +2607,7 @@ async function runCommand(options) {
             database,
             size,
             concurrency,
-            flagsToRun,
+            flagsToRun: ['on'],
             runs,
             duration,
             warmup,

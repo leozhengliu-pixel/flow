@@ -17,8 +17,6 @@ import (
 )
 
 func TestScaleHotWebhookDeliveryRoutingAndActors(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +38,7 @@ func TestScaleHotWebhookDeliveryRoutingAndActors(t *testing.T) {
 		{ID: prefix + "audit", URL: "https://example.test/audit", Enabled: true, AuditLog: true},
 		{ID: prefix + "disabled", URL: "https://example.test/disabled"},
 	}
-	if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "webhooks", "users", "documents"), workspace, "scale_p21.webhook_routing_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "webhooks", "users", "documents"), workspace, "scale_p21.webhook_routing_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Webhooks = hooks
 		for index := range data.Users {
 			if data.Users[index].ID == f.data.Viewer.ID {
@@ -159,8 +157,6 @@ func TestScaleHotWebhookDeliveryRoutingAndActors(t *testing.T) {
 }
 
 func TestScaleHotWebhookDeliveryHealthAggregateCollision(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +175,7 @@ func TestScaleHotWebhookDeliveryHealthAggregateCollision(t *testing.T) {
 		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "webhooks", "documents"), workspace, "scale_p21.webhook_health_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "webhooks", "documents"), workspace, "scale_p21.webhook_health_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Webhooks = []domain.Webhook{{ID: target, Name: "Target", URL: "https://example.test/target", Enabled: true}, {ID: unrelated, Name: strings.Repeat("unrelated hook ", 100000), URL: "https://example.test/other", Enabled: true}}
 			data.Documents = []domain.Document{{ID: document, ContentData: map[string]any{"nested": map[string]any{"id": target, "name": "Earlier document object"}}}}
 			return nil

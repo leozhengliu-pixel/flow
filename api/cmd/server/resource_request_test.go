@@ -80,15 +80,12 @@ func scaleResourceRequestReleased(t *testing.T, repo *store.SQLiteStore, handoff
 }
 
 func TestScaleResourceRequestLifetime(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
 		prefix := idgen.New("p21-request-resource-")
 		projectID, initiativeID := prefix+"project", prefix+"initiative"
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.resource_request_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.resource_request_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = append(data.Projects, domain.Project{
 				ID: projectID, SlugID: prefix + "project-current", PreviousSlugIDs: []string{prefix + "project-old"},
 				Name: "Request project", Description: strings.Repeat("owned detail ", 30000),
@@ -316,15 +313,12 @@ func TestScaleResourceRequestLifetime(t *testing.T) {
 	}
 }
 
-func TestScaleResourceRequestOffContextAndHTTPParity(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestScaleResourceRequestWireOutcomes(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
 		prefix := idgen.New("p21-resource-wire-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.resource_wire_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.resource_wire_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = append(data.Projects, domain.Project{ID: prefix + "project", SlugID: prefix + "current-project", PreviousSlugIDs: []string{prefix + "old-project"}, Name: "Project", Description: "Owned wire detail", TeamIDs: []string{f.public}, Comments: []domain.Comment{{ID: prefix + "comment", Body: "Comment", User: data.Viewer}}})
 			data.Initiatives = append(data.Initiatives, domain.Initiative{ID: prefix + "initiative", SlugID: prefix + "current-initiative", PreviousSlugIDs: []string{prefix + "old-initiative"}, Name: "Initiative", ProjectIDs: []string{prefix + "project"}, Creator: data.Viewer})
 			return nil
@@ -339,12 +333,16 @@ func TestScaleResourceRequestOffContextAndHTTPParity(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-				t.Fatal(err)
-			}
 			for _, resource := range []struct{ kind, ref string }{{"projects", prefix + "old-project"}, {"initiatives", prefix + "old-initiative"}} {
-				var outcomes []any
-				for _, source := range []*store.SQLiteStore{repo, f.probe} {
+				t.Run(state+"/"+resource.kind, func(t *testing.T) {
+					source := repo
+					if state == "canonical" {
+						// Pin the reader separately so the writer's publication cannot refresh it.
+						if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+							t.Fatal(err)
+						}
+						source = f.probe
+					}
 					service := &server{store: source}
 					request := scaleResourceRequest(t, f, f.admin, resource.kind, resource.ref)
 					ctx, cancel := context.WithTimeout(context.WithValue(request.Context(), contextMarker{}, marker), time.Minute)
@@ -353,11 +351,12 @@ func TestScaleResourceRequestOffContextAndHTTPParity(t *testing.T) {
 					originalDeadline, _ := request.Context().Deadline()
 					drifted, canonicalQueries := false, 0
 					var driftErr error
-					if state == "canonical" && source.BoundedMetadataEnabled() {
+					if state == "canonical" {
 						request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(query string) {
 							if !drifted && strings.Contains(query, "FROM workspace_states CROSS JOIN record_journal_mode") {
 								drifted = true
-								driftErr = repo.MutateWorkspace(t.Context(), workspace, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
+								ctx := store.WithMetadataFields(workspaceFixtureContext(t.Context()), "workspaceSettings")
+								driftErr = repo.MutateWorkspace(ctx, workspace, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
 									data.WorkspaceSettings.RestrictFileUploads = !data.WorkspaceSettings.RestrictFileUploads
 									return nil
 								})
@@ -367,42 +366,43 @@ func TestScaleResourceRequestOffContextAndHTTPParity(t *testing.T) {
 							}
 						}))
 					}
-					var offFailure string
+					var handoff *resourceReadHandoff
+					var owner *store.ResourceRead
 					handler := service.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						deadline, ok := r.Context().Deadline()
 						if r.Context().Value(contextMarker{}) != marker || !ok || deadline != originalDeadline {
-							offFailure = "request context value or deadline changed"
+							t.Fatal("request context value or deadline changed")
 						}
-						if !source.BoundedMetadataEnabled() {
-							if r.Context().Value(requestResourceReadsKey{}) != nil {
-								offFailure = "off mode injected a resource owner scope"
-							}
-							if result, _ := r.Context().Value(resourceReadHandoffKey{}).(*resourceReadHandoff); result == nil || result.owner != nil || result.bounded {
-								offFailure = "off mode replaced the literal unowned accessor"
-							}
+						handoff, _ = r.Context().Value(resourceReadHandoffKey{}).(*resourceReadHandoff)
+						if handoff == nil || handoff.owner == nil {
+							t.Fatal("authenticated request lost its resource owner")
 						}
+						owner = handoff.owner
 						scaleResourceRequestServe(service, resource.kind, w, r)
 					}))
 					w := httptest.NewRecorder()
 					handler.ServeHTTP(w, request)
-					if offFailure != "" || w.Code != http.StatusOK {
-						t.Fatalf("state=%s kind=%s bounded=%t context=%s status=%d body=%s", state, resource.kind, source.BoundedMetadataEnabled(), offFailure, w.Code, w.Body.String())
+					if w.Code != http.StatusOK {
+						t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 					}
-					if state == "canonical" && source.BoundedMetadataEnabled() && (driftErr != nil || !drifted || canonicalQueries == 0) {
+					if state == "canonical" && (driftErr != nil || !drifted || canonicalQueries == 0) {
 						t.Fatalf("canonical HTTP fallback was not exercised: drift=%t err=%v selected SQL=%d", drifted, driftErr, canonicalQueries)
 					}
-					var payload any
-					if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
-						t.Fatal(err)
+					if resource.kind == "projects" {
+						var got domain.Project
+						if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.ID != prefix+"project" || got.SlugID != prefix+"current-project" ||
+							got.Description != "Owned wire detail" || len(got.Comments) != 1 || got.Comments[0].ID != prefix+"comment" || got.Comments[0].Body != "Comment" {
+							t.Fatalf("project detail=%s error=%v", w.Body.String(), err)
+						}
+					} else {
+						var got domain.Initiative
+						if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.ID != prefix+"initiative" || got.SlugID != prefix+"current-initiative" ||
+							got.Creator.ID != f.data.Viewer.ID || !reflect.DeepEqual(got.ProjectIDs, []string{prefix + "project"}) {
+							t.Fatalf("initiative detail=%s error=%v", w.Body.String(), err)
+						}
 					}
-					outcomes = append(outcomes, payload)
-					if source.MetadataWorkUsedForTesting() != 0 {
-						t.Fatal("HTTP parity request leaked owned work")
-					}
-				}
-				if !reflect.DeepEqual(outcomes[0], outcomes[1]) {
-					t.Fatalf("state=%s kind=%s HTTP output changed: %s", state, resource.kind, policyFirstDifference(outcomes[0], outcomes[1]))
-				}
+					scaleResourceRequestReleased(t, source, handoff, owner)
+				})
 			}
 		}
 		request := f.literalRequest(f.data.Viewer, nil, nil)

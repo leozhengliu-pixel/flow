@@ -27,9 +27,6 @@ type labelWorkflowFixture struct {
 
 func newLabelWorkflowFixture(t *testing.T, bounded bool, seed func(*domain.Bootstrap)) labelWorkflowFixture {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	path := filepath.Join(t.TempDir(), "labels.db")
 	repo, err := store.OpenSQLiteTestFixture(path)
 	if err != nil {
@@ -44,7 +41,7 @@ func newLabelWorkflowFixture(t *testing.T, bounded bool, seed func(*domain.Boots
 func seedLabelWorkflowFixture(t *testing.T, repo *store.SQLiteStore, bounded bool, seed func(*domain.Bootstrap)) labelWorkflowFixture {
 	t.Helper()
 	workspace := repo.Bootstrap().Workspace.URLKey
-	if err := repo.MutateWorkspace(t.Context(), workspace, "test.label_workflow_setup", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.label_workflow_setup", "", nil, func(data *domain.Bootstrap) error {
 		data.Labels = append(data.Labels,
 			domain.IssueLabel{ID: labelWorkflowFrom, Name: "Source label", Scope: "Workspace", ResourceType: "issue"},
 			domain.IssueLabel{ID: labelWorkflowTo, Name: "Target label", Scope: "Workspace", ResourceType: "issue"})
@@ -163,7 +160,6 @@ func TestLabelWorkflowReferencesMerge(t *testing.T) {
 	t.Run("full fallback", func(t *testing.T) {
 		checkLabelWorkflowMerge(t, func(seed func(*domain.Bootstrap)) labelWorkflowFixture {
 			f := newLabelWorkflowFixture(t, false, seed)
-			t.Cleanup(store.ForceFullMutationsForTesting(true))
 			return f
 		})
 	})
@@ -435,9 +431,6 @@ func TestExternalLabelWorkflowReferences(t *testing.T) {
 	if driver != "mysql" && driver != "postgres" || url == "" {
 		t.Skip("set FLOW_TEST_DATABASE_DRIVER and FLOW_TEST_DATABASE_URL for a disposable database")
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := store.DatabaseConfig{Driver: driver, URL: url, FixtureProfile: "test", FixturePassword: "test-password", MaxOpenConns: 4}
 	repo, err := store.OpenDatabase(config)
 	if err != nil {

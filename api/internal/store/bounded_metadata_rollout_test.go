@@ -20,10 +20,6 @@ import (
 // rolloutEnv is the flag-off rollout state: hydration and journal on.
 func rolloutEnv(t *testing.T) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
 }
 
 // rolloutWorkspaces registers one owner and creates count workspaces.
@@ -84,7 +80,6 @@ func TestBoundedRolloutCatalogTextRowsAndSkips(t *testing.T) {
 	// journal on, its capture refuses a row that is not JSON at all). A
 	// flag-off store refuses to open on such a row, so it arrives while the
 	// store is open, as an old replica's write would.
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	path := filepath.Join(t.TempDir(), "text.db")
 	repo, err := OpenSQLite(path)
 	if err != nil {
@@ -183,7 +178,6 @@ func TestBoundedRolloutCatalogTextRowsAndSkips(t *testing.T) {
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	if repo, err = OpenSQLite(path); err != nil {
 		t.Fatal(err)
 	}
@@ -194,27 +188,20 @@ func TestBoundedRolloutCatalogTextRowsAndSkips(t *testing.T) {
 	}
 }
 
-// Turning the journal on over existing workspaces leaves each one's writer
-// coverage to a bounded repair. The preparation pass resumes a partial repair,
+// The preparation pass resumes partial journal coverage repairs,
 // finishes coverage and finds nothing to do on a second run.
 func TestBoundedRolloutJournalRepairPass(t *testing.T) {
 	rolloutEnv(t)
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	path := filepath.Join(t.TempDir(), "repair.db")
 	repo, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	workspaces := rolloutWorkspaces(t, repo, 5)
-	if err := repo.Close(); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	repo, err = OpenSQLite(path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	defer repo.Close()
+	if count, err := repo.ScheduleRecordJournalResync(t.Context(), workspaces...); err != nil || count != len(workspaces) {
+		t.Fatalf("seed journal coverage: %d, %v", count, err)
+	}
 	uncovered := func() int {
 		count := 0
 		for _, workspace := range workspaces {
@@ -227,7 +214,7 @@ func TestBoundedRolloutJournalRepairPass(t *testing.T) {
 		return count
 	}
 	if got := uncovered(); got != len(workspaces) {
-		t.Fatalf("%d of %d workspaces lack coverage after enabling the journal, want all", got, len(workspaces))
+		t.Fatalf("%d of %d workspaces lack coverage after scheduling repair, want all", got, len(workspaces))
 	}
 	// A partial repair of the first workspace, as an interrupted pass leaves.
 	var id string
@@ -261,8 +248,6 @@ func TestBoundedRolloutJournalRepairPass(t *testing.T) {
 }
 
 func TestStartupJournalRepairResumesCommittedCheckpoint(t *testing.T) {
-	rolloutEnv(t)
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	path := filepath.Join(t.TempDir(), "resume.db")
 	repo, err := OpenSQLite(path)
 	if err != nil {
@@ -274,17 +259,19 @@ func TestStartupJournalRepairResumesCommittedCheckpoint(t *testing.T) {
 		id := fmt.Sprintf("project-%03d", i)
 		rolloutPutRaw(t, repo, workspace, "projects", id, []byte(fmt.Sprintf(`{"id":%q}`, id)))
 	}
+	seedJournalVersionWalk(t, repo, workspace)
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	repo, err = OpenSQLite(path)
+	repo, err = openDatabase(t.Context(), DatabaseConfig{Path: path}, openDatabaseMaintenance)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer repo.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	// Keep the original 160 rows and make them span two or more seed batches.
+	repo.db.maxTransactionBytes = 16 << 10
 	repo.db.commitHooks.Store(&commitHooks{afterCommit: func(*sqlTx) { cancel() }})
 	if _, err := repo.RepairRecordJournalPass(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("interrupted journal repair returned %v", err)
@@ -304,7 +291,7 @@ func TestStartupJournalRepairResumesCommittedCheckpoint(t *testing.T) {
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	repo, err = OpenSQLite(path)
+	repo, err = openDatabase(t.Context(), DatabaseConfig{Path: path}, openDatabaseMaintenance)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,11 +299,20 @@ func TestStartupJournalRepairResumesCommittedCheckpoint(t *testing.T) {
 	if reopened := checkpoint(); reopened != committed {
 		t.Fatalf("restart changed repair checkpoint from %q to %q", committed, reopened)
 	}
-	if ready, err := repo.prepareStartupMetadata(t.Context()); err != nil || !ready {
-		t.Fatalf("resume ready=%t, err=%v", ready, err)
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
 	}
+	repo, err = OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
 	if pending, err := repo.recordJournalStartupPending(t.Context()); err != nil || pending {
 		t.Fatalf("repair markers after completion: pending=%t, err=%v", pending, err)
+	}
+	var count int
+	if err := repo.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM record_versions WHERE workspace_key=? AND field='projects' AND deleted=0`, workspace).Scan(&count); err != nil || count != 160 {
+		t.Fatalf("live project versions after serving startup: %d, err=%v", count, err)
 	}
 }
 

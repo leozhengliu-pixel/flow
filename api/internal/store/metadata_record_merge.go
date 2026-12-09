@@ -1623,10 +1623,9 @@ func (s *SQLiteStore) refreshConflictedMetadata(ctx context.Context, workspace s
 		// of patching its policy-only copy (write_chain.go).
 		return s.refreshConflictedLogicalRecords(ctx, workspace)
 	}
+	// COLD writers rebase the facade under the shared lock on entry. For a
+	// row conflict, refresh the named records before rerunning the callback.
 	return func(err error) error {
-		if errors.Is(err, errMutationCopyStale) {
-			return PreWriteDatabaseError(s.reloadWorkspaceCopy(ctx, workspace, false))
-		}
 		if keys, ok := conflictedMetadataKeys(err); ok {
 			return s.refreshMetadataRecords(ctx, workspace, keys)
 		}

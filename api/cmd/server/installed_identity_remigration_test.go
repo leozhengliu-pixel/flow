@@ -30,9 +30,6 @@ func installedIdentityOutcome(w *httptest.ResponseRecorder) any {
 }
 
 func TestInstalledDefaultTaskSourceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		if driver := platformDatabaseFixtureScaleDatabaseConfig(t).Driver; driver == "postgres" || driver == "postgresql" {
@@ -107,9 +104,6 @@ func TestInstalledDefaultTaskSourceDifferential(t *testing.T) {
 }
 
 func TestInstalledExportNamespaceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		if driver := platformDatabaseFixtureScaleDatabaseConfig(t).Driver; driver == "postgres" || driver == "postgresql" {
@@ -120,7 +114,7 @@ func TestInstalledExportNamespaceDifferential(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.resources.workspaces = append(f.resources.workspaces, physical)
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "exportJobs"), physical, "scale_p21_sw24.namespace_remigration", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "exportJobs"), physical, "scale_p21_sw24.namespace_remigration", "", nil, func(data *domain.Bootstrap) error {
 			data.ExportJobs = append(data.ExportJobs, domain.ExportJob{ID: id, UserID: f.data.Viewer.ID, Status: "failed", Format: "json"})
 			return nil
 		}); err != nil {
@@ -164,9 +158,6 @@ func TestInstalledExportNamespaceDifferential(t *testing.T) {
 }
 
 func TestInstalledExportIdentityLifetime(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		probe, err := repo.BoundedMetadataViewForTesting(t.Context())
@@ -195,9 +186,6 @@ func TestInstalledExportIdentityLifetime(t *testing.T) {
 }
 
 func TestExportCompletionSourceHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		if driver := platformDatabaseFixtureScaleDatabaseConfig(t).Driver; driver == "postgres" || driver == "postgresql" {
@@ -208,7 +196,7 @@ func TestExportCompletionSourceHold(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.resources.workspaces = append(f.resources.workspaces, physical)
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "exportJobs"), physical, "scale_p21_sw24.completion_source", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "exportJobs"), physical, "scale_p21_sw24.completion_source", "", nil, func(data *domain.Bootstrap) error {
 			data.ExportJobs = append(data.ExportJobs, domain.ExportJob{ID: id, UserID: f.data.Viewer.ID, Status: "queued", Format: "json"})
 			return nil
 		}); err != nil {
@@ -220,7 +208,6 @@ func TestExportCompletionSourceHold(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, list := range []bool{false, true} {
-			var names []string
 			for _, source := range []*store.SQLiteStore{repo, probe} {
 				service := &server{store: source, authDisabled: true}
 				r := installedIdentityRequest(f.data.Viewer, nil, physical, "/api/exports")
@@ -239,15 +226,14 @@ func TestExportCompletionSourceHold(t *testing.T) {
 						t.Fatal("decode completion point", w.Body.String())
 					}
 				}
-				if w.Code != http.StatusOK || len(jobs) != 1 || jobs[0].Status != "completed" {
+				if w.Code != http.StatusOK || len(jobs) != 1 || jobs[0].ID != id || jobs[0].Status != "completed" || jobs[0].CompletedAt == nil {
 					t.Fatalf("real export completion status=%d body=%s", w.Code, w.Body.String())
 				}
-				names = append(names, jobs[0].Filename)
+				want := strings.ReplaceAll(physical, "\x00", "") + "-export-" + jobs[0].CompletedAt.UTC().Format("2006-01-02") + ".json"
+				if jobs[0].Filename != want {
+					t.Fatalf("completed filename=%q want=%q", jobs[0].Filename, want)
+				}
 			}
-			if !strings.ContainsRune(names[0], '\x00') || names[1] != strings.ReplaceAll(names[0], "\x00", "") {
-				t.Fatalf("completion source hold changed: filenames=%q", names)
-			}
-			t.Logf("normal completeExport producer list=%v: legacy filename=%q bounded=%q", list, names[0], names[1])
 		}
 	}
 }

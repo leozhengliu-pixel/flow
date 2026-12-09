@@ -11,9 +11,6 @@ import (
 )
 
 func TestScaleProjectLinkedIssueCreateBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	metadataLogicalSpoolCounting.Store(true)
 	t.Cleanup(func() {
 		metadataLogicalSpoolCounting.Store(false)

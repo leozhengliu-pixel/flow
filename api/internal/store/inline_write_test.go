@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -197,29 +196,7 @@ func TestLargeInlineWriteCancellation(t *testing.T) {
 	}
 }
 
-func TestScopedInlineDifferential(t *testing.T) {
-	f, _, original := inlineResidentInlineProjects(t)
-	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "webhooks"), workspace, "webhook.created", "sw188-hook", nil, func(data *domain.Bootstrap) error {
-		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: "sw188-hook", Enabled: true, URL: "https://example.test/sw188"})
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.db.QueryRowContext(t.Context(), "SELECT data FROM workspace_states WHERE workspace_key=?", workspace).Scan(&original); err != nil {
-		t.Fatal(err)
-	}
-	initial, ok := f.storedWorkspace(workspace)
-	if !ok {
-		t.Fatal("missing fixture")
-	}
-	initial = cloneBootstrap(initial)
-	tx, err := f.db.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	displayRows := fieldSQL(t, t.Context(), tx, workspace, "projectDisplayDefault").rows
-	tx.Rollback()
+func TestScopedInlineWarmReload(t *testing.T) {
 	for _, reload := range []bool{false, true} {
 		for _, mode := range []string{"complete", "point-duplicates", "raw-json"} {
 			name := mode
@@ -227,101 +204,75 @@ func TestScopedInlineDifferential(t *testing.T) {
 				name += "-reloaded"
 			}
 			t.Run(name, func(t *testing.T) {
-				type outcome struct {
-					root                        []byte
-					projects                    []domain.Project
-					display                     json.RawMessage
-					payload, previous, realtime json.RawMessage
+				f, _, _ := inlineResidentInlineProjects(t)
+				workspace := f.data.Workspace.URLKey
+				metadataEdit(t, f.SQLiteStore, workspace, "webhook.created", "sw188-hook", func(data *domain.Bootstrap) error {
+					data.Webhooks = append(data.Webhooks, domain.Webhook{ID: "sw188-hook", Enabled: true, URL: "https://example.test/sw188"})
+					return nil
+				})
+				repo := scaleIssuePersistenceView(t, f, true, reload)
+				prior := eventIDs(t, repo, workspace)
+				var hooks []domain.DomainEvent
+				var realtime []domain.RealtimeEvent
+				repo.SetWebhookSink(func(_ string, event domain.DomainEvent) { hooks = append(hooks, event) })
+				repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { realtime = append(realtime, event) })
+				defer repo.SetWebhookSink(nil)
+				defer repo.SetRealtimeSink(nil)
+				fields := []string{"projects"}
+				scope := MetadataRecordScope{Fields: fields}
+				const rawDisplay = `{"layout":"board","options":{"title":"<native>"}}`
+				switch mode {
+				case "point-duplicates":
+					scope = MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: "sw188-duplicate"}}}
+				case "raw-json":
+					fields = []string{"projectDisplayDefault"}
+					scope = MetadataRecordScope{Fields: fields}
 				}
-				var outcomes []outcome
-				for _, bounded := range []bool{false, true} {
-					if _, err := f.db.ExecContext(t.Context(), "UPDATE workspace_states SET data=? WHERE workspace_key=?", original, workspace); err != nil {
-						t.Fatal(err)
-					}
-					if _, err := f.db.ExecContext(t.Context(), "DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='projectDisplayDefault'", workspace); err != nil {
-						t.Fatal(err)
-					}
-					for _, row := range displayRows {
-						if _, err := f.db.ExecContext(t.Context(), "INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,?,?)",
-							workspace, row.Field, row.Key, row.Order, row.Data); err != nil {
-							t.Fatal(err)
+				ctx := WithMetadataFields(t.Context(), fields...)
+				const event, aggregate = "application_policy.updated", "sw188-no-aggregate"
+				payload := map[string]string{"name": "Changed"}
+				err := repo.MutateWorkspaceScoped(ctx, workspace, event, aggregate, payload, scope, func(data *domain.Bootstrap) error {
+					for index := range data.Projects {
+						if data.Projects[index].ID == "sw188-duplicate" {
+							data.Projects[index].Name += " Changed"
 						}
 					}
-					f.dropMetadataCache(t.Context(), workspace)
-					f.mu.Lock()
-					f.setWorkspaceLocked(workspace, cloneBootstrap(initial))
-					f.mu.Unlock()
-					repo := f.SQLiteStore
-					if bounded {
-						var err error
-						repo, err = f.BoundedMetadataViewForTesting(t.Context())
-						if err != nil {
-							t.Fatal(err)
-						}
-						defer repo.releaseMetadataLogicalSources()
-						if reload {
-							if err := repo.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
-								t.Fatal(err)
-							}
-						}
+					if mode == "raw-json" {
+						data.ProjectDisplayDefault = json.RawMessage(rawDisplay)
 					}
-					got := outcome{}
-					repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
-						got.payload, got.previous = slices.Clone(event.Payload), slices.Clone(event.PreviousValues)
-					})
-					repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { got.realtime = slices.Clone(event.Payload) })
-					scope := MetadataRecordScope{Fields: []string{"projects"}}
-					fields := []string{"projects"}
-					if mode == "point-duplicates" {
-						scope = MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: "sw188-duplicate"}}}
-					} else if mode == "raw-json" {
-						fields = []string{"projectDisplayDefault"}
-						scope = MetadataRecordScope{Fields: fields}
-					}
-					ctx := WithMetadataFields(t.Context(), fields...)
-					err := repo.MutateWorkspaceScoped(ctx, workspace, "application_policy.updated", "sw188-no-aggregate", map[string]string{"name": "Changed"},
-						scope, func(data *domain.Bootstrap) error {
-							for index := range data.Projects {
-								if data.Projects[index].ID == "sw188-duplicate" {
-									data.Projects[index].Name += " Changed"
-								}
-							}
-							if mode == "raw-json" {
-								data.ProjectDisplayDefault = json.RawMessage(`{"layout":"board","options":{"title":"<native>"}}`)
-							}
-							got.projects = cloneSnapshotValue(reflect.ValueOf(data.Projects)).Interface().([]domain.Project)
-							got.display = slices.Clone(data.ProjectDisplayDefault)
-							return nil
-						})
-					if err != nil {
-						t.Fatal("scoped duplicate write", bounded, err)
-					}
-					if err := f.db.QueryRowContext(t.Context(), "SELECT data FROM workspace_states WHERE workspace_key=?", workspace).Scan(&got.root); err != nil {
-						t.Fatal(err)
-					}
-					if bounded {
-						source, err := repo.retainMetadataLogicalSource(t.Context(), workspace)
-						if err != nil {
-							t.Fatal(err)
-						}
-						ctx, release, err := repo.admitMetadataWork(t.Context(), 16<<20)
-						if err != nil {
-							source.Release()
-							t.Fatal(err)
-						}
-						installed, err := source.Select(ctx, MetadataRecordScope{Fields: fields}, 16<<20)
-						source.Release()
-						release()
-						if err != nil || !reflect.DeepEqual(installed.Projects, got.projects) || !bytes.Equal(installed.ProjectDisplayDefault, got.display) || repo.metadataResidency.work.used != 0 || repo.WorkspaceMetadataDecodes() != 0 {
-							t.Fatal("scoped native postimage or ownership differs", err)
-						}
-					}
-					repo.SetWebhookSink(nil)
-					repo.SetRealtimeSink(nil)
-					outcomes = append(outcomes, got)
+					return nil
+				})
+				if err != nil {
+					t.Fatal("scoped inline write", err)
 				}
-				if !reflect.DeepEqual(outcomes[0], outcomes[1]) {
-					t.Fatal("scoped duplicate write changed root, callback or publication effects")
+				stored := scaleIssuePhysical(t, repo, workspace, "projects")
+				projects := scaleIssueStoredProjects(t, stored)
+				wantNames := []string{"First Changed", "Second Changed"}
+				if mode == "raw-json" {
+					wantNames = []string{"First", "Second"}
+					display := scaleIssuePhysical(t, repo, workspace, "projectDisplayDefault")
+					values := map[string]json.RawMessage{}
+					if err := json.Unmarshal(display.Root, &values); err != nil {
+						t.Fatal(err)
+					}
+					for _, row := range display.Rows {
+						values[row.Key] = row.Raw
+					}
+					if diff := firstDiff(discussionWriterJSON(t, json.RawMessage(rawDisplay)), discussionWriterJSON(t, values), "raw display"); diff != "" {
+						t.Fatal(diff)
+					}
+				}
+				if stored.Shape != "" || len(projects) != 2 || projects[0].Name != wantNames[0] || projects[1].Name != wantNames[1] ||
+					!reflect.DeepEqual(projects, scaleIssueNative(t, repo, workspace, "projects")) {
+					t.Fatal("scoped write changed inline order or installed postimage")
+				}
+				if events := newEvents(t, repo, workspace, prior); len(events) != 1 || len(hooks) != 1 || len(realtime) != 1 ||
+					hooks[0].Type != event || hooks[0].AggregateID != aggregate || !bytes.Equal(hooks[0].Payload, []byte(`{"name":"Changed"}`)) ||
+					len(hooks[0].PreviousValues) != 0 || realtime[0].ID != hooks[0].ID || realtime[0].AggregateID != aggregate {
+					t.Fatal("scoped write changed event publication", len(events), len(hooks), len(realtime))
+				}
+				if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != 0 {
+					t.Fatal("scoped write left admitted work or decoded full metadata")
 				}
 			})
 		}

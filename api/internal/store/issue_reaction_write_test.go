@@ -39,7 +39,7 @@ type issueReactionWriteOutcome struct {
 	Calls                      int
 }
 
-func issueReactionWriteSeed(t *testing.T, f scaleFixture, issue domain.Issue, at time.Time, mode string) {
+func issueReactionWriteSeed(t *testing.T, f scaleFixture, issue domain.Issue, at time.Time, mode string) domain.Bootstrap {
 	t.Helper()
 	workspace := f.data.Workspace.URLKey
 	issue.Labels = []domain.IssueLabel{{ID: "sw116-label", Name: "Reaction count alias", Scope: issue.Team.ID}}
@@ -59,7 +59,7 @@ func issueReactionWriteSeed(t *testing.T, f scaleFixture, issue domain.Issue, at
 		issue.Reactions = map[string][]string{"like": {"other", "other"}, "untouched": {}}
 	}
 	discussionWriterSeed(t, f, issue, at)
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw116_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw116_seed", "", nil, func(data *domain.Bootstrap) error {
 		if !slices.ContainsFunc(data.Labels, func(label domain.IssueLabel) bool { return label.ID == "sw116-label" }) {
 			data.Labels = append(data.Labels, issue.Labels[0])
 		}
@@ -100,6 +100,7 @@ func issueReactionWriteSeed(t *testing.T, f scaleFixture, issue domain.Issue, at
 		native.Projects[index].InProgressScopeHistory = nil
 		native.Projects[index].ProgressHistory = nil
 		if mode == "stale-progress" {
+			native.Projects[index].IssueCount = 2
 			native.Projects[index].ProgressHistory = []domain.ProjectProgressHistoryPoint{{Date: at, Value: 91, ScopeCount: 91}}
 		}
 	}
@@ -118,56 +119,27 @@ func issueReactionWriteSeed(t *testing.T, f scaleFixture, issue domain.Issue, at
 	// Seed stale display counts without running another count-refresh pass.
 	// They are a legal installed metadata state and expose shallow aliases.
 	writeFullMetadata(t, f.SQLiteStore, workspace, native)
-	var occurrences []domain.Issue
+	native.Issues, native.Activities, native.Comments = nil, nil, nil
+	native.Notifications, native.NotificationDeliveries = nil, nil
 	if mode == "native-duplicates" {
 		var err error
-		occurrences, err = f.readIssueRecords(t.Context(), workspace)
+		native.Issues, err = f.readIssueRecords(t.Context(), workspace)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for index := range occurrences {
-			if occurrences[index].ID == issue.ID {
-				duplicate := occurrences[index]
+		for index := range native.Issues {
+			if native.Issues[index].ID == issue.ID {
+				duplicate := native.Issues[index]
 				duplicate.Labels = slices.Clone(duplicate.Labels)
-				occurrences = slices.Insert(occurrences, index+1, duplicate)
+				native.Issues = slices.Insert(native.Issues, index+1, duplicate)
 				break
 			}
 		}
 	}
-	// The installed copy below stands for this server's own write of the
-	// rows just stored, so it is exact at their revision, as the server's
-	// write would leave it. Left at the earlier revision, the stored
-	// revision would have moved past the copy as a peer's commit does, and a
-	// bounded writer (installedGenerationBehind) would replace its image with
-	// the SQL reload while the literal writer keeps this copy.
-	stamp, err := readMetadataStamp(t.Context(), f.db, workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.mu.Lock()
-	f.setCopyRevisionLocked(workspace, stamp)
-	installed := f.workspaces[workspace]
-	installed.Labels, installed.Projects = native.Labels, native.Projects
-	if mode == "warm-import-inputs" {
-		installed.ImportJobs, installed.MigrationJobs = native.ImportJobs, native.MigrationJobs
-	}
-	if mode == "native-duplicates" {
-		installed.Issues = occurrences
-	}
-	f.workspaces[workspace] = installed
-	f.mu.Unlock()
+	return native
 }
 
 func TestIssueReactionWriterGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	// Disable the test-only record verification double-callback audit without selecting a
-	// different dispatcher or replacing either literal writer.
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
-	if fullMutationsForced.Load() {
-		t.Fatal("reaction differential must use both ordinary literal topologies")
-	}
 	for _, scoped := range []bool{false, true} {
 		for _, reload := range []bool{false, true} {
 			for _, mode := range []string{
@@ -210,20 +182,29 @@ func TestIssueReactionWriterGolden(t *testing.T) {
 					actor := ownedActor(f.data.Viewer)
 					actor.Via = &domain.ActorBot{ID: "sw116-request-app", Name: "Reaction request attribution", Type: domain.ActorBotTypeOAuthApplication}
 					writeFullMetadata(t, f.SQLiteStore, workspace, cloneBootstrap(metadata))
-					issueReactionWriteSeed(t, f, issue, at, mode)
+					native := issueReactionWriteSeed(t, f, issue, at, mode)
 					repo := scaleIssuePersistenceView(t, f, true, reload)
-					if mode == "native-duplicates" {
-						f.mu.RLock()
-						duplicates := 0
-						for _, value := range f.workspaces[workspace].Issues {
-							if value.ID == issue.ID && value.Version == issue.Version {
-								duplicates++
+					if !reload && (mode == "native-duplicates" || mode == "warm-import-inputs" || mode == "stale-progress") {
+						stamp, err := readMetadataStamp(t.Context(), f.db, workspace)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if mode == "native-duplicates" {
+							duplicates := 0
+							for _, value := range native.Issues {
+								if value.ID == issue.ID && value.Version == issue.Version {
+									duplicates++
+								}
+							}
+							if duplicates != 2 {
+								t.Fatal("native duplicate fixture lost an original occurrence", duplicates)
 							}
 						}
-						f.mu.RUnlock()
-						if duplicates != 2 {
-							t.Fatal("native duplicate fixture lost an original occurrence", duplicates)
+						source, err := captureMetadataLogicalSource(t.Context(), native, stamp)
+						if err != nil {
+							t.Fatal(err)
 						}
+						repo.installMetadataLogicalSource(workspace, source)
 					}
 					before := businessRows(t, repo, workspace, issue.ID)
 					beforeMetadata := metadataImage(t, repo.db, workspace)

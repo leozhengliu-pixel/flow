@@ -19,10 +19,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestMembershipAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-
+func TestMembershipAuthorizationGolden(t *testing.T) {
 	type route struct{ method, path string }
 	routes := []route{
 		{http.MethodGet, "/api/issues"}, {http.MethodHead, "/api/issues"},
@@ -190,42 +187,7 @@ func TestMembershipAuthorization(t *testing.T) {
 	}
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
-			type sqlCounts struct {
-				pairs, legacy, bounded, legacyMax, boundedMax       int
-				regressions, maxIncrease, worstLegacy, worstBounded int
-			}
-			var totalSQL sqlCounts
-			routeSQL := map[string]*sqlCounts{}
-			var sqlRoutes []string
-			recordSQL := func(route string, legacy, bounded int) {
-				if routeSQL[route] == nil {
-					routeSQL[route] = &sqlCounts{}
-					sqlRoutes = append(sqlRoutes, route)
-				}
-				for _, counts := range []*sqlCounts{&totalSQL, routeSQL[route]} {
-					counts.pairs++
-					counts.legacy += legacy
-					counts.bounded += bounded
-					counts.legacyMax = max(counts.legacyMax, legacy)
-					counts.boundedMax = max(counts.boundedMax, bounded)
-					if bounded > legacy {
-						counts.regressions++
-						if bounded-legacy > counts.maxIncrease {
-							counts.maxIncrease = bounded - legacy
-							counts.worstLegacy, counts.worstBounded = legacy, bounded
-						}
-					}
-				}
-			}
-			defer func() {
-				for _, route := range append([]string{"TOTAL"}, sqlRoutes...) {
-					counts := &totalSQL
-					if route != "TOTAL" {
-						counts = routeSQL[route]
-					}
-					t.Logf("authorization SQL %s pairs=%d legacy/bounded=%d/%d max=%d/%d regressed-pairs=%d worst-pair=%d/%d increase=%d", route, counts.pairs, counts.legacy, counts.bounded, counts.legacyMax, counts.boundedMax, counts.regressions, counts.worstLegacy, counts.worstBounded, counts.maxIncrease)
-				}
-			}()
+			var checked, allowedCases, totalSQL, maxSQL int
 			other := resourceAccessScaleFixture(t, repo)
 			f := setupPolicyDifferential(t, repo)
 			workspace := f.data.Workspace.URLKey
@@ -243,7 +205,6 @@ func TestMembershipAuthorization(t *testing.T) {
 			}
 			for _, row := range routes {
 				t.Run(row.method+" "+row.path, func(t *testing.T) {
-					literalSuccesses := 0
 					f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
 						cells := []string{"supplied", "missing", "foreign", "explicit-workspace", "explicit-viewer"}
 						reservedUpload := strings.HasPrefix(row.path, "/uploads/") && row.path != "/uploads/name"
@@ -255,8 +216,6 @@ func TestMembershipAuthorization(t *testing.T) {
 						}
 						for _, cell := range cells {
 							t.Run(cell, func(t *testing.T) {
-								var want outcome
-								legacyStatements := 0
 								for _, source := range []*store.SQLiteStore{repo, f.probe} {
 									request := f.literalRequest(user, key, nil)
 									request.Method = row.method
@@ -287,12 +246,6 @@ func TestMembershipAuthorization(t *testing.T) {
 									beforeWorkspace, beforeUser := workspaceKey(request), authUser(request).ID
 									request, release := beginRequestResourceReads(request)
 									service := &server{store: source}
-									if !source.BoundedMetadataEnabled() {
-										if _, handled := service.boundedMembershipAuthorization(request, workspace, user.ID); handled {
-											release()
-											t.Fatal("membership helper changed the literal OFF path")
-										}
-									}
 									statements := 0
 									request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) { statements++ }))
 									recorder := httptest.NewRecorder()
@@ -312,35 +265,38 @@ func TestMembershipAuthorization(t *testing.T) {
 									got := outcome{allowed, recorder.Code, recorder.Body.String()}
 									foreign := cell == "foreign-path" || cell == "foreign" && row.path != "/api/workspaces/workspace/teams"
 									roleOnlyUpload := row.path == "/uploads/initiatives" || row.path == "/uploads/customers" || row.path == "/uploads/customer-requests"
-									guestRefusal := roleOnlyUpload && user.ID == f.principals[3].user.ID
-									if direct && !allowed || foreign && allowed || guestRefusal && allowed || row.path == "/uploads/default-favorites" && allowed {
+									guest := user.ID == f.principals[3].user.ID
+									want := outcome{Allowed: true, Status: http.StatusNoContent}
+									switch {
+									case foreign:
+										want = outcome{Status: http.StatusForbidden, Body: "{\"error\":\"You don't have access to this workspace\"}\n"}
+									case !direct && guest && row.path == "/api/workspaces/workspace/teams":
+										want = outcome{Status: http.StatusForbidden, Body: "{\"error\":\"Your workspace role cannot perform this action\"}\n"}
+									case guest && roleOnlyUpload, row.path == "/uploads/default-favorites":
+										want = outcome{Status: http.StatusForbidden, Body: "{\"error\":\"This resource is outside your teams\"}\n"}
+									}
+									if got != want {
 										release()
-										t.Fatalf("required binding/foreign authorization direct=%t foreign=%t got=%+v", direct, foreign, got)
+										t.Fatalf("membership authorization got=%+v want=%+v", got, want)
 									}
 									if direct && (workspaceKey(request) != beforeWorkspace || authUser(request).ID != beforeUser) {
 										release()
 										t.Fatal("explicit authorization arguments changed the containing request")
 									}
-									if !source.BoundedMetadataEnabled() {
-										want, legacyStatements = got, statements
-										if allowed && cell == "supplied" {
-											literalSuccesses++
-										}
-									} else {
-										recordSQL(""+row.method+" "+row.path+" "+cell, legacyStatements, statements)
-										if !reflect.DeepEqual(want, got) {
-											release()
-											t.Fatalf("membership authorization differs: literal=%+v bounded=%+v", want, got)
-										}
-										if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
-											release()
-											t.Fatal("bounded membership authorization created a complete paged handoff")
-										}
-										earlyUpload := row.path == "/uploads/notifications" || row.path == "/uploads/realtime"
-										if allowed && !direct && workspaceKey(request) != "" && request.Context().Value(issueRequestAccessKey{}) == nil && row.path != "/api/workspaces/workspace/teams" && !earlyUpload {
-											release()
-											t.Fatal("bounded membership authorization did not reuse existing issue access")
-										}
+									checked++
+									if allowed {
+										allowedCases++
+									}
+									totalSQL += statements
+									maxSQL = max(maxSQL, statements)
+									if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
+										release()
+										t.Fatal("membership authorization created a complete paged handoff")
+									}
+									earlyUpload := row.path == "/uploads/notifications" || row.path == "/uploads/realtime"
+									if allowed && !direct && workspaceKey(request) != "" && request.Context().Value(issueRequestAccessKey{}) == nil && row.path != "/api/workspaces/workspace/teams" && !earlyUpload {
+										release()
+										t.Fatal("membership authorization did not reuse existing issue access")
 									}
 									release()
 									release()
@@ -351,10 +307,10 @@ func TestMembershipAuthorization(t *testing.T) {
 							})
 						}
 					})
-					if literalSuccesses == 0 && row.path != "/uploads/default-favorites" {
-						t.Fatal("membership table never exercised a literal-success supplied-workspace request")
-					}
 				})
+			}
+			if checked != 3440 || allowedCases != 2928 || maxSQL > 12 {
+				t.Fatalf("membership cases=%d allowed=%d SQL=%d max=%d", checked, allowedCases, totalSQL, maxSQL)
 			}
 		})
 	}

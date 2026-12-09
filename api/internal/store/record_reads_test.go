@@ -24,14 +24,12 @@ func scaleCursorKey(t *testing.T) {
 func TestScaleRecordPermissionDifferential(t *testing.T) {
 	// Compare the shadow adapter against the legacy policy and verify that
 	// a shadow-only catalog cannot back public reads.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
 	scaleCursorKey(t)
 	for name, fixture := range resourceAccessScaleStores(t) {
 		t.Run(name, func(t *testing.T) {
 			s, base := fixture.SQLiteStore, fixture.data
 			workspace := base.Workspace.URLKey
-			if err := s.MutateWorkspace(t.Context(), workspace, "scale_p10.fixture", "", nil, func(data *domain.Bootstrap) error {
+			if err := s.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p10.fixture", "", nil, func(data *domain.Bootstrap) error {
 				data.Teams = append(data.Teams, domain.Team{ID: "p10-public", Key: "P10"}, domain.Team{ID: "p10-private", Key: "P10P", Private: true}, domain.Team{ID: "p10-child", Key: "P10C"})
 				data.TeamSettings["p10-public"] = domain.TeamSettings{TeamID: "p10-public", Access: "public"}
 				data.TeamSettings["p10-private"] = domain.TeamSettings{TeamID: "p10-private", Access: "private"}
@@ -49,8 +47,13 @@ func TestScaleRecordPermissionDifferential(t *testing.T) {
 				)
 				data.Initiatives = append(data.Initiatives,
 					domain.Initiative{ID: "p10-initiative", Name: "Visible", ProjectIDs: []string{"p10-open", "p10-hidden"}, ParentInitiativeIDs: []string{"p10-private-initiative"}, ContributingTeamIDs: []string{"p10-public", "p10-private"}, LabelIDs: []string{"p10-workspace-label", "p10-private-label"}, Creator: actor, Owner: &actor, Comments: []domain.Comment{{ID: "p10-initiative-comment", User: actor}}, DescriptionHistory: []domain.InitiativeDescriptionRevision{{ID: "p10-history", Editor: actor}}},
-					domain.Initiative{ID: "p10-private-initiative", ProjectIDs: []string{"p10-hidden"}, LeadTeamID: "p10-private", Creator: base.Viewer},
+					domain.Initiative{ID: "p10-private-initiative", ProjectIDs: []string{"p10-hidden"}, ContributingTeamIDs: []string{}, LabelIDs: []string{}, LeadTeamID: "p10-private", Creator: base.Viewer, Comments: []domain.Comment{}, DescriptionHistory: []domain.InitiativeDescriptionRevision{}},
 				)
+				for index := range data.Initiatives {
+					data.Initiatives[index].Resources = []domain.InitiativeResource{}
+					data.Initiatives[index].NotificationRules = domain.InitiativeNotificationRules{DescriptionChanges: true, NewUpdate: true}
+					data.Initiatives[index].UpdateSchedule = domain.InitiativeUpdateSchedule{Cadence: "none", Weekday: 1, TimeRange: "09:00-12:00"}
+				}
 				data.Favorites = append(data.Favorites, domain.Favorite{ID: "p10-favorite", UserID: base.Viewer.ID, ResourceType: "initiative", ResourceID: "p10-initiative"})
 				return nil
 			}); err != nil {
@@ -82,7 +85,7 @@ func TestScaleRecordPermissionDifferential(t *testing.T) {
 			member := join("member", []string{"p10-public", "p10-private"})
 			guest := join("guest", []string{"p10-public"})
 			privateOutsider := join("member", []string{"p10-public"})
-			grantCtx := WithoutIssueRecordMutations(ContextWithActor(t.Context(), base.Viewer))
+			grantCtx := WithColdWork(ContextWithActor(t.Context(), base.Viewer), "workspace fixture")
 			if err := s.MutateWorkspace(grantCtx, workspace, "scale_p10.fixture", "", nil, func(data *domain.Bootstrap) error {
 				data.Issues = append(data.Issues, domain.Issue{ID: "p10-granted-issue", Identifier: "P10P-1", Number: 1, Title: "Explicit grant", Team: domain.Team{ID: "p10-private", Key: "P10P"}, Project: &domain.ProjectSummary{ID: "p10-hidden"},
 					Permissions: []domain.IssuePermission{{ID: idgen.New("p10-grant-"), IssueID: "p10-granted-issue", SubjectType: "user", SubjectID: guest.ID, Role: "viewer"}}})
@@ -134,6 +137,7 @@ func TestScaleRecordPermissionDifferential(t *testing.T) {
 			keys := []RecordKey{{"projects", "p10-open"}, {"projects", "p10-hidden"}, {"projects", "p10-child-project"}, {"projects", "p10-nil"}, {"projects", "p10-empty"}, {"initiatives", "p10-initiative"}, {"initiatives", "p10-private-initiative"}, {"projects", "missing"}}
 			for _, viewer := range viewers {
 				t.Run(viewer.name, func(t *testing.T) {
+					ctx := scaleResourceOutputContext(t)
 					access, err := s.ResolveAccess(t.Context(), workspace, viewer.user.ID, viewer.key)
 					if err != nil {
 						t.Fatal(err)
@@ -144,7 +148,7 @@ func TestScaleRecordPermissionDifferential(t *testing.T) {
 							t.Fatalf("batch: %v", err)
 						}
 						for i, key := range keys {
-							oracle, allowed, err := s.ResourceReadMetadata(t.Context(), access, key.Kind, key.ID)
+							oracle, allowed, err := s.ResourceReadMetadata(ctx, access, key.Kind, key.ID)
 							if err != nil {
 								t.Fatal(err)
 							}
@@ -178,6 +182,7 @@ func TestScaleRecordPermissionDifferential(t *testing.T) {
 								want := oracle.Initiatives[0]
 								if projection == "summary" {
 									want.Description, want.DescriptionHistory, want.Resources, want.Comments = "", nil, nil, nil
+									want.NotificationRules, want.UpdateSchedule = domain.InitiativeNotificationRules{}, domain.InitiativeUpdateSchedule{}
 								}
 								scaleEqual(t, want, item.Data)
 							}
@@ -238,7 +243,7 @@ func TestScaleRecordPermissionDifferential(t *testing.T) {
 							if key.Kind != "projects" || key.ID == "missing" {
 								continue
 							}
-							data, allowed, err := s.ResourceReadMetadata(t.Context(), access, key.Kind, key.ID)
+							data, allowed, err := s.ResourceReadMetadata(ctx, access, key.Kind, key.ID)
 							if err != nil || slices.Contains(seen, key.ID) != (allowed && len(data.Projects) > 0) {
 								t.Fatalf("%s page visibility differs from record read: %v", key.ID, err)
 							}

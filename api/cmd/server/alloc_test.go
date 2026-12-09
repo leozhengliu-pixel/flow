@@ -19,7 +19,6 @@ import (
 // The fixture, authentication and response encoding are included in each
 // request measurement; seeding, warmup and GC are outside the timed region.
 func TestScaleWriteAllocations(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	database := newScaleDatabase(t)
 	data, _ := database.repo.BootstrapFor(database.key)
 	if err := database.repo.SeedSyntheticMetadata(t.Context(), database.key, store.SyntheticMetadata{

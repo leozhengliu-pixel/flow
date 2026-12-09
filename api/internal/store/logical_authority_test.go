@@ -74,34 +74,31 @@ func TestOwnedAuthorityRecreatedKey(t *testing.T) {
 }
 
 func TestOwnedAuthorityPostgresNativeIdentity(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "postgres" {
 		t.Skip("Postgres removes NUL in SQL text arguments; SQLite retains it")
 	}
 	workspace, canonicalID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	nativeID := canonicalID + "\x00"
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "workspace", "customEmojis"), workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
-		data.Workspace.ID = nativeID
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "customEmojis"), workspace, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.CustomEmojis = []domain.CustomEmoji{{ID: "sw33-native-identity", Name: "native\x00emoji"}}
 		return nil
 	}); err != nil {
-		t.Fatal("actual accepted native identity producer", err)
+		t.Fatal(err)
 	}
 	old, ok, err := f.BootstrapForUser(t.Context(), workspace, f.data.Viewer.ID)
-	if err != nil || !ok || old.Workspace.ID != nativeID {
-		t.Fatal("literal old authorized source lost accepted native identity", ok, err)
+	if err != nil || !ok || old.Workspace.ID != canonicalID {
+		t.Fatal("missing canonical tenant identity", ok, err)
 	}
-	f.mu.Lock()
-	f.forgetCopyRevisionLocked(workspace)
-	f.mu.Unlock()
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(view.releaseMetadataLogicalSources)
+	// An older retained image can carry a native NUL that SQL strips from
+	// physical identity. Exercise that representation at the read boundary.
+	old.Workspace.ID = nativeID
+	scaleInstallNativeSource(t, view, workspace, old)
 	read, found, err := view.BeginInstalledMetadataRead(t.Context(), workspace)
 	if err != nil || !found {
 		t.Fatal(found, err)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,26 +16,8 @@ import (
 	"flow/api/internal/idgen"
 )
 
-func headerLegacyUsers(t *testing.T, f scaleFixture) []domain.User {
-	t.Helper()
-	var root []byte
-	workspace := f.data.Workspace.URLKey
-	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&root); err != nil {
-		t.Fatal(err)
-	}
-	f.dropMetadataCache(t.Context(), workspace)
-	data, err := f.decodeWorkspaceMetadata(t.Context(), workspace, root, f.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data.Users
-}
-
 func TestMetadataHeaderByteOrder(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	f := journalScaleDatabase(t)
+	f := openJournalScaleDatabase(t, preparationDatabase(t))
 	workspace := f.data.Workspace.URLKey
 	prefix := idgen.New("sw0-header-order-")
 	suffixes := []string{"A", "a", "Z", "z", "E", "e", "É", "é", "Σ", "σ", "K", "k", "中", "文"}
@@ -43,10 +26,13 @@ func TestMetadataHeaderByteOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
+	dropHistoricalSQLiteMetadataTriggers(t, tx)
+	expected := []string{f.data.Viewer.ID}
 	// More than two header pages share one ordinal, so ordering and seek
 	// must use the same byte comparator across both page boundaries.
 	for i := range 127 {
 		key := fmt.Sprintf("%s-%s-%03d", prefix, suffixes[i%len(suffixes)], i)
+		expected = append(expected, key)
 		raw, err := json.Marshal(domain.User{ID: key, Name: fmt.Sprint(i)})
 		if err != nil {
 			t.Fatal(err)
@@ -64,13 +50,7 @@ func TestMetadataHeaderByteOrder(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	var expected []string
-	for _, user := range headerLegacyUsers(t, f) {
-		expected = append(expected, user.ID)
-	}
-	if len(expected) <= 100 {
-		t.Fatal("fixture did not cross two page boundaries")
-	}
+	slices.Sort(expected[1:])
 	f.db.SetMaxOpenConns(1)
 	read, err := f.db.BeginTx(t.Context(), metadataReadOptions(f.dialect))
 	if err != nil {
@@ -105,9 +85,6 @@ func TestMetadataHeaderByteOrder(t *testing.T) {
 }
 
 func TestMetadataHeaderSQLiteTextBytes(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite TEXT and BLOB have distinct LENGTH semantics")
@@ -131,13 +108,6 @@ func TestMetadataHeaderSQLiteTextBytes(t *testing.T) {
 	}
 	if storage != "text" || characters >= octets || octets <= 2*metadataRecordChunkBytes {
 		t.Fatal("Unicode TEXT fixture did not exceed multiple byte chunks")
-	}
-	found := false
-	for _, user := range headerLegacyUsers(t, f) {
-		found = found || user.ID == key && user.Name == "共享用户"
-	}
-	if !found {
-		t.Fatal("actual metadata decoder lost the Unicode record")
 	}
 	probe, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {
@@ -171,6 +141,10 @@ func TestMetadataHeaderSQLiteTextBytes(t *testing.T) {
 		if chunks < 3 || !bytes.Equal(actual.Bytes(), raw) {
 			return fmt.Errorf("Unicode stream differs: chunks=%d got=%d want=%d", chunks, actual.Len(), len(raw))
 		}
+		var user domain.User
+		if err := json.Unmarshal(actual.Bytes(), &user); err != nil || user.ID != key || user.Name != "\u5171\u4eab\u7528\u6237" {
+			return fmt.Errorf("Unicode record identity changed: %+v: %v", user, err)
+		}
 		return nil
 	})
 	if err != nil || seen != 1 {
@@ -186,9 +160,6 @@ func TestMetadataHeaderSQLiteTextBytes(t *testing.T) {
 }
 
 func TestMetadataHeaderCancellation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	probe, err := f.BoundedMetadataViewForTesting(t.Context())

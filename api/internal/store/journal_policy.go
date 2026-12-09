@@ -109,10 +109,14 @@ func journalPolicyExtract(dialect, data, path string) string {
 	case "mysql":
 		return "JSON_EXTRACT(CONVERT(" + data + " USING utf8mb4),'$." + path + "')"
 	case "postgres":
-		return "(flow_utf8(" + data + ")::jsonb #> '{" + strings.ReplaceAll(path, ".", ",") + "}')"
+		return journalPostgresPolicyExtract("flow_utf8("+data+")::jsonb", path)
 	default:
 		return "json_extract(CAST(" + data + " AS TEXT),'$." + path + "')"
 	}
+}
+
+func journalPostgresPolicyExtract(document, path string) string {
+	return "(" + document + " #> '{" + strings.ReplaceAll(path, ".", ",") + "}')"
 }
 
 func journalPolicyRaw(dialect, data string) string {
@@ -152,6 +156,10 @@ func journalNoInlineDocumentsSQL(dialect, data string) string {
 }
 
 func journalRootPolicySQL(dialect, data string) string {
+	extract := func(path string) string { return journalPolicyExtract(dialect, data, path) }
+	if dialect == "postgres" {
+		extract = func(path string) string { return journalPostgresPolicyExtract("policy_root.document", path) }
+	}
 	paths := []string{"workspace.id", "workspace.urlKey", "workspace.deletionRequestedAt", "settings.applicationPolicies"}
 	for _, key := range journalWorkspacePolicyKeys {
 		paths = append(paths, "workspaceSettings."+key)
@@ -164,18 +172,23 @@ func journalRootPolicySQL(dialect, data string) string {
 	}
 	values := make([]string, 0, len(paths)+len(journalPolicyFields))
 	for _, path := range paths {
-		values = append(values, journalPolicyExtract(dialect, data, path))
+		values = append(values, extract(path))
 	}
 	for _, policy := range journalPolicyFields {
-		values = append(values, journalInlinePolicySQL(dialect, data, policy))
+		values = append(values, journalInlinePolicySQL(dialect, data, extract(policy.field), policy))
+	}
+	if dialect == "postgres" {
+		// Parse a historical inline root once. Repeating the bytea conversion
+		// for each policy field can exhaust database memory on large roots.
+		return "(WITH policy_root AS MATERIALIZED (SELECT flow_utf8(" + data + ")::jsonb AS document) SELECT " +
+			journalPolicyArray(dialect, values) + " FROM policy_root)"
 	}
 	return journalPolicyCompareJSON(dialect, data, values)
 }
 
 // A legacy root can still hold unsplit records. Project the same fields as
 // split capture and keep each entry's original collection key.
-func journalInlinePolicySQL(dialect, data string, policy journalPolicyField) string {
-	collection := journalPolicyExtract(dialect, data, policy.field)
+func journalInlinePolicySQL(dialect, data, collection string, policy journalPolicyField) string {
 	object := policy.field == "teamSettings"
 	row := "p.value"
 	if dialect == "mysql" && object {
@@ -184,7 +197,7 @@ func journalInlinePolicySQL(dialect, data string, policy journalPolicyField) str
 	item := make([]string, len(policy.paths))
 	for i, path := range policy.paths {
 		if dialect == "postgres" {
-			item[i] = "(" + row + " #> '{" + strings.ReplaceAll(path, ".", ",") + "}')"
+			item[i] = journalPostgresPolicyExtract(row, path)
 		} else {
 			item[i] = journalPolicyExtract(dialect, row, path)
 		}

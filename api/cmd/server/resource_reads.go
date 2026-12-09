@@ -83,10 +83,7 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
 	return data, revision, access, true
 }
 
-func resourceWindowUnavailable(r *http.Request) string {
-	if !store.RecordHydrationEnabled(r.Context()) {
-		return "record_hydration_unavailable"
-	}
+func resourceWindowUnavailable() string {
 	if !store.RecordCursorReady() {
 		return "cursor_key_unavailable"
 	}
@@ -97,7 +94,7 @@ func (s *server) resourceReadsScaleManifest(w http.ResponseWriter, r *http.Reque
 	if !scaleSyncRequest(r) {
 		return false
 	}
-	if cause := resourceWindowUnavailable(r); cause != "" {
+	if cause := resourceWindowUnavailable(); cause != "" {
 		s.writeSyncFallbackManifest(w, r, cause)
 		return true
 	}
@@ -157,7 +154,7 @@ func scaleNodes(data domain.Bootstrap, kind string) ([]any, error) {
 }
 
 func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) {
-	if cause := resourceWindowUnavailable(r); cause != "" {
+	if cause := resourceWindowUnavailable(); cause != "" {
 		writeSyncWindowUnavailable(w, cause)
 		return
 	}

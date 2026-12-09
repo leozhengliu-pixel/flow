@@ -12,36 +12,26 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+
 	"flow/api/internal/store"
 )
 
-// TestTeamAdministrationFastPathsMatchFullPath runs team and membership
-// administration (create, rename, parent/timezone, membership add/role/remove
-// with issue cleanup, delete, restore) signed in and in development mode —
-// once through the targeted paths, once forced through the full workspace
-// path — and requires the same realtime events, webhook events and persisted
-// workspace after a reopen.
-func TestTeamAdministrationFastPathsMatchFullPath(t *testing.T) {
+// Exercise team and membership administration before and after SQL reload.
+func TestTeamAdministrationWarmAndReloaded(t *testing.T) {
 	for _, auth := range []bool{true, false} {
-		fast := runTeamAdministrationScript(t, auth, false)
-		var full mutationScriptResult
-		if !t.Run("legacy", func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			full = runTeamAdministrationScript(t, auth, true)
-		}) {
-			continue
+		warm := runTeamAdministrationScript(t, auth, false)
+		reloaded := runTeamAdministrationScript(t, auth, true)
+		if len(warm.events) < 8 {
+			t.Fatalf("auth=%v: captured %d realtime events", auth, len(warm.events))
 		}
-		if len(fast.events) < 8 {
-			t.Fatalf("auth=%v: captured %d realtime events; the sinks are not wired", auth, len(fast.events))
-		}
-		compareMutationLists(t, "realtime", fast.events, full.events)
-		compareMutationLists(t, "webhook", fast.webhooks, full.webhooks)
-		for key, value := range full.state {
-			if fast.state[key] != value {
-				t.Errorf("auth=%v: %q differs:\nfast %.3000s\nfull %.3000s", auth, key, fast.state[key], value)
+		compareMutationLists(t, "realtime", warm.events, reloaded.events)
+		compareMutationLists(t, "webhook", warm.webhooks, reloaded.webhooks)
+		for key, value := range reloaded.state {
+			if warm.state[key] != value {
+				t.Errorf("auth=%v: %q differs:\nwarm %.3000s\nreloaded %.3000s", auth, key, warm.state[key], value)
 			}
 		}
-		if auth && !fast.cleaned {
+		if auth && (!warm.cleaned || !reloaded.cleaned) {
 			t.Fatal("removing the member did not clear their team assignments and subscriptions")
 		}
 	}
@@ -59,10 +49,8 @@ func compareMutationLists(t *testing.T, kind string, fast, full []string) {
 	}
 }
 
-func runTeamAdministrationScript(t *testing.T, auth, forceFull bool) mutationScriptResult {
+func runTeamAdministrationScript(t *testing.T, auth, reload bool) mutationScriptResult {
 	t.Helper()
-	restore := store.ForceFullMutationsForTesting(forceFull)
-	defer restore()
 	path := filepath.Join(t.TempDir(), "flow.db")
 	repository, err := store.OpenSQLiteTestFixture(path)
 	if err != nil {
@@ -87,6 +75,11 @@ func runTeamAdministrationScript(t *testing.T, auth, forceFull bool) mutationScr
 	}
 	call := func(method, path string, input any, want int) map[string]any {
 		t.Helper()
+		if reload && method != http.MethodGet {
+			if err := repository.ReloadWorkspace(t.Context(), "test-workspace"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		var body io.Reader
 		if input != nil {
 			raw, _ := json.Marshal(input)

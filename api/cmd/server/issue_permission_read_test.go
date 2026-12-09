@@ -170,8 +170,6 @@ func serveMethod(t *testing.T, f policyDifferentialFixture, source *store.SQLite
 }
 
 func TestIssuePermissionGETMiddlewareDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -206,7 +204,7 @@ func TestIssuePermissionGETMiddlewareDifferential(t *testing.T) {
 		parentPermissions := []domain.IssuePermission{
 			{ID: "sw113-parent-guest", IssueID: parent.ID, SubjectType: "user", SubjectID: f.principals[3].user.ID, Role: "viewer", CreatedAt: stamp, UpdatedAt: stamp.Add(4 * time.Hour)},
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "issues"), workspace, "scale_p21.sw113_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "issues"), workspace, "scale_p21.sw113_seed", "", nil, func(data *domain.Bootstrap) error {
 			for index := range data.Issues {
 				issue := &data.Issues[index]
 				switch issue.ID {

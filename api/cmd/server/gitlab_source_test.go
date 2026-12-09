@@ -14,24 +14,19 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestGitLabInstalledSourceHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestGitLabInstalledSourceOutcomes(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
-		for _, spec := range []struct {
-			name, provider, status string
-			warm, canonical        int
-		}{
-			{"provider-NUL", "git\x00lab", "connected", 0, 1},
-			{"status-NUL", "gitlab", "con\x00nected", 0, 1},
-			{"config-NUL", "gitlab", "connected", 1, 1},
+		for _, spec := range []struct{ name, provider, status string }{
+			{"provider-NUL", "git\x00lab", "connected"},
+			{"status-NUL", "gitlab", "con\x00nected"},
+			{"config-NUL", "gitlab", "connected"},
 		} {
 			t.Run(spec.name, func(t *testing.T) {
 				id := idgen.New("sw19-gitlab-source-")
-				if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "integrationConnections"), workspace, "scale_p21_sw19.gitlab_source", "", nil, func(data *domain.Bootstrap) error {
+				ctx := store.WithMetadataFields(workspaceFixtureContext(t.Context()), "integrationConnections")
+				if err := repo.MutateWorkspace(ctx, workspace, "scale_p21_sw19.gitlab_source", "", nil, func(data *domain.Bootstrap) error {
 					data.IntegrationConnections = []domain.IntegrationConnection{{
 						ID: id, Provider: spec.provider, Status: spec.status,
 						Config: map[string]string{"username": "before\x00after", "rotationEnabled": "tr\x00ue"},
@@ -40,54 +35,39 @@ func TestGitLabInstalledSourceHold(t *testing.T) {
 				}); err != nil {
 					t.Fatal("accepted typed producer", err)
 				}
-				service := &server{store: repo}
-				_, warm := (gitlabCodingSource{s: service}).workspaceConnections(workspace)
-				if len(warm) != spec.warm {
-					t.Fatalf("actual installed selector returned %d want %d", len(warm), spec.warm)
-				}
-				probe, err := repo.BoundedMetadataViewForTesting(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				hydrated, err := probe.HydrateWorkspaceMetadata(t.Context(), workspace, store.MetadataRecordScope{
+				hydrated, err := repo.HydrateWorkspaceMetadata(t.Context(), workspace, store.MetadataRecordScope{
 					Read: []store.RecordKey{{Kind: "integrationConnections", ID: id}},
 				})
 				if err != nil || len(hydrated.Data.IntegrationConnections) != 1 {
-					t.Fatal("canonical candidate", err)
+					t.Fatal("stored GitLab connection missing", err)
 				}
-				data := hydrated.Data
-				selected := 0
-				for _, item := range data.IntegrationConnections {
-					if item.Provider == "gitlab" && (item.Status == "configured" || item.Status == "connected") {
-						selected++
-					}
+				stored := hydrated.Data.IntegrationConnections[0]
+				if stored.ID != id || stored.Provider != "gitlab" || stored.Status != "connected" ||
+					stored.Config["username"] != "beforeafter" || stored.Config["rotationEnabled"] != "true" {
+					t.Fatal("stored GitLab connection was not normalized")
 				}
-				if selected != spec.canonical {
-					t.Fatal("canonical selector witness changed")
-				}
-				if spec.name == "config-NUL" {
-					old, err := (gitlabCodingSource{s: service}).GitLabConnections(t.Context(), workspace)
-					if err != nil || len(old) != 1 || old[0].Username != "before\x00after" ||
-						data.IntegrationConnections[0].Config["username"] != "beforeafter" {
-						t.Fatal("actual coding output/canonical config source witness changed", err)
-					}
-					request := httptest.NewRequest(http.MethodPost, "/api/integrations/gitlab/"+id+"/token", nil)
-					request.Header.Set("X-Workspace-Key", workspace)
-					_, connection := (&server{store: repo, authDisabled: true}).gitlabConnectionSnapshot(request, id)
-					if connection == nil || connection.Config["rotationEnabled"] != "tr\x00ue" ||
-						data.IntegrationConnections[0].Config["rotationEnabled"] != "true" {
-						t.Fatal("actual token snapshot/rotation decision source witness changed")
-					}
-				}
-				if err := repo.RefreshMetadataRecord(t.Context(), workspace, "integrationConnections", id); err != nil {
-					t.Fatal(err)
-				}
-				if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
-					t.Fatal(err)
-				}
-				_, reloaded := (gitlabCodingSource{s: service}).workspaceConnections(workspace)
-				if len(reloaded) != spec.canonical {
-					t.Fatal("reload canonical control changed")
+				service := &server{store: repo, authDisabled: true}
+				for _, phase := range []string{"warm", "reloaded"} {
+					t.Run(phase, func(t *testing.T) {
+						if phase == "reloaded" {
+							if err := repo.RefreshMetadataRecord(t.Context(), workspace, "integrationConnections", id); err != nil {
+								t.Fatal(err)
+							}
+							if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+								t.Fatal(err)
+							}
+						}
+						connections, err := (gitlabCodingSource{s: service}).GitLabConnections(t.Context(), workspace)
+						if err != nil || len(connections) != 1 || connections[0].ID != id || connections[0].Username != "beforeafter" {
+							t.Fatal("coding source lost the normalized GitLab connection", len(connections), err)
+						}
+						request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/integrations/gitlab/"+id+"/token", nil)
+						request.Header.Set("X-Workspace-Key", workspace)
+						_, connection := service.gitlabConnectionSnapshot(request, id)
+						if connection == nil || connection.Config["rotationEnabled"] != "true" {
+							t.Fatal("token snapshot lost the normalized rotation setting")
+						}
+					})
 				}
 			})
 		}
@@ -95,15 +75,12 @@ func TestGitLabInstalledSourceHold(t *testing.T) {
 }
 
 func TestGitLabAggregateSourceHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, id := f.data.Workspace.URLKey, idgen.New("sw19-gitlab-aggregate-")
 		reset := func() {
 			t.Helper()
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw19.gitlab_collision", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw19.gitlab_collision", "", nil, func(data *domain.Bootstrap) error {
 				data.Documents = []domain.Document{{
 					ID:          idgen.New("sw19-gitlab-document-"),
 					ContentData: map[string]any{"id": id, "name": "Earlier unrelated aggregate"},

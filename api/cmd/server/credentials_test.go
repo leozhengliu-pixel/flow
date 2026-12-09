@@ -7,14 +7,14 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestScaleCredentialRevocationDifferential(t *testing.T) {
-	var operations []pointDifferentialOperation
+func TestScaleCredentialRevocationSurvivesReload(t *testing.T) {
+	var operations []pointOperation
 	for _, owned := range []bool{true, false} {
 		name := "other-key"
 		if owned {
 			name = "own-key"
 		}
-		operations = append(operations, pointDifferentialOperation{
+		operations = append(operations, pointOperation{
 			name: name, kind: "apiKeys", id: "m3-target-key", body: `{}`,
 			seed: func(data *domain.Bootstrap, actor domain.User) {
 				owner := "m3-other-owner"
@@ -29,11 +29,11 @@ func TestScaleCredentialRevocationDifferential(t *testing.T) {
 			handler: (*server).revokeAPIKey,
 		})
 	}
-	checkPointOperationDifferential(t, operations)
+	checkPointOperationsSurviveReload(t, operations)
 }
 
-func TestScaleNotificationPreferencesDifferential(t *testing.T) {
-	checkPointOperationDifferential(t, []pointDifferentialOperation{
+func TestScaleNotificationPreferencesSurvivesReload(t *testing.T) {
+	checkPointOperationsSurviveReload(t, []pointOperation{
 		{
 			name: "notification-preferences", kind: "notificationPreferences", id: "m3-preferences", body: `{"emailFormat":"immediate","inbox":{"enabled":true,"categories":{"pulse":false}}}`,
 			seed: func(data *domain.Bootstrap, actor domain.User) {
@@ -52,14 +52,14 @@ func TestScaleNotificationPreferencesDifferential(t *testing.T) {
 	})
 }
 
-func TestScalePushSubscriptionDifferential(t *testing.T) {
-	var operations []pointDifferentialOperation
+func TestScalePushSubscriptionSurvivesReload(t *testing.T) {
+	var operations []pointOperation
 	for _, owned := range []bool{true, false} {
 		name := "other-push-subscription"
 		if owned {
 			name = "own-push-subscription"
 		}
-		operations = append(operations, pointDifferentialOperation{
+		operations = append(operations, pointOperation{
 			name: name, kind: "pushSubscriptions", id: "m3-push", body: `{}`,
 			seed: func(data *domain.Bootstrap, actor domain.User) {
 				owner := "m3-other-owner"
@@ -75,5 +75,5 @@ func TestScalePushSubscriptionDifferential(t *testing.T) {
 			otherKeys: []store.RecordKey{{Kind: "pushSubscriptions", ID: "m3-other-push"}},
 		})
 	}
-	checkPointOperationDifferential(t, operations)
+	checkPointOperationsSurviveReload(t, operations)
 }

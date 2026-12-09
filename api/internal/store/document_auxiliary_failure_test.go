@@ -12,9 +12,6 @@ import (
 )
 
 func TestDocumentAuxiliaryFailureAfterCapture(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, idgen.New("sw129-late-")
 	app, err := f.InstallApplication(t.Context(), workspace, domain.ApplicationInstallation{
@@ -34,7 +31,7 @@ func TestDocumentAuxiliaryFailureAfterCapture(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "documents"), workspace, "scale_p21.sw129_late", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "documents"), workspace, "scale_p21.sw129_late", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = append(data.Documents, domain.Document{ID: ref, Creator: data.Viewer})
 		return nil
 	}); err != nil {

@@ -204,19 +204,15 @@ func accountRoutesServe(t *testing.T, source *store.SQLiteStore, path string, co
 }
 
 func TestAccountRoutesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, config, keys := accountRoutesFixture(t)
 	pairs := 0
 	for _, phase := range []struct {
-		name, hydration string
-		reopen          bool
+		name   string
+		reopen bool
 	}{
-		{"warm", "on", false},
-		{"reopened-hydration-off", "off", true},
-		{"reopened-hydration-on", "on", true},
+		{"warm", false},
+		{"reopened", true},
 	} {
-		t.Setenv("FLOW_RECORD_HYDRATION", phase.hydration)
 		literal := repo
 		if phase.reopen {
 			var err error
@@ -288,9 +284,7 @@ func TestAccountRoutesDifferential(t *testing.T) {
 }
 
 func TestAccountNativeIconProducerWitness(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	repo, _, keys := accountRoutesFixture(t)
+	repo, config, keys := accountRoutesFixture(t)
 	service := &server{store: repo, authDisabled: true}
 	request := httptest.NewRequest(http.MethodPatch, "/api/workspaces/"+keys[0], strings.NewReader(`{"icon":"native\u0000icon"}`))
 	request.SetPathValue("workspaceKey", keys[0])
@@ -309,31 +303,34 @@ func TestAccountNativeIconProducerWitness(t *testing.T) {
 		t.Fatal("owned icon witness workspace missing")
 		return domain.Workspace{}
 	}
-	workspace := find(repo.Account())
+	readWorkspace := func(source *store.SQLiteStore) domain.Workspace {
+		t.Helper()
+		result := accountRoutesServe(t, source, "/api/account/bootstrap", service, false)
+		var account domain.AccountBootstrap
+		if err := json.Unmarshal(result.Body, &account); err != nil {
+			t.Fatal(err)
+		}
+		return find(account)
+	}
+	workspace := readWorkspace(repo)
 	if workspace.Icon != "nativeicon" {
 		t.Fatalf("HTTP decoder did not sanitize the icon before installation: %q", workspace.Icon)
 	}
-	// The internal API persists sanitized canonical JSON but installs the
-	// original native Workspace. Account must keep that installed value.
-	const nativeIcon = "native\x00icon"
-	workspace.Icon = nativeIcon
+	// Check the account response after a distinct internal update and a reopen.
+	workspace.Icon = "updated\x00icon"
 	if _, err := repo.UpdateWorkspace(t.Context(), keys[0], workspace); err != nil {
 		t.Fatal(err)
 	}
-	if got := find(repo.Account()).Icon; got != nativeIcon {
-		t.Fatalf("internal UpdateWorkspace did not install the native witness: %q", got)
+	if got := readWorkspace(repo).Icon; got != "updatedicon" {
+		t.Fatalf("warm account icon after internal update = %q, want updatedicon", got)
 	}
-	view, err := repo.BoundedMetadataViewForTesting(t.Context())
+	reopened, err := store.OpenDatabase(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := find(view.Account()).Icon; got != nativeIcon {
-		t.Fatalf("warm all-workspace test view changed the internal producer's installed icon: literal=%q bounded-policy=%q", nativeIcon, got)
-	}
-	old := accountRoutesServe(t, repo, "/api/account/bootstrap", service, false)
-	bounded := accountRoutesServe(t, view, "/api/account/bootstrap", service, false)
-	if !reflect.DeepEqual(old, bounded) {
-		t.Fatalf("native icon account route differs:\nold=%s\nbounded=%s", old.Body, bounded.Body)
+	t.Cleanup(func() { _ = reopened.Close() })
+	if got := readWorkspace(reopened).Icon; got != "updatedicon" {
+		t.Fatalf("reopened account icon after internal update = %q, want updatedicon", got)
 	}
 }
 

@@ -21,9 +21,8 @@ server:
     level: info                             # FLOW_LOG_LEVEL: debug | info | warn | error
     format: json                            # FLOW_LOG_FORMAT: text | json
   database:
-    # Remove FLOW_SQLITE_SNAPSHOT_POOL, FLOW_NARROW_MUTATION_VERIFY and
-    # FLOW_METADATA_CATALOG=shadow from the deployment environment. Bounded
-    # startup prepares the database. Use server metadata-prepare to run it ahead of time.
+    # Startup requires a ready journal and catalog. Use server metadata-prepare
+    # to verify readiness before upgrading the deployment.
     # Drop FLOW_SYNC_V2, FLOW_SYNC_MANIFEST and FLOW_INDEXED_READS from server.env
     # and the deployment environment. Clients negotiate ready sync capabilities.
     # Replace FLOW_RECORD_PEER_SYNC=shadow with off before rolling upgrades.
@@ -80,8 +79,6 @@ server:
   # Any other non-secret FLOW_* or OTEL_* variable by name.
   env:
     FLOW_CODING_MAX_SESSIONS: "20"
-    # SQLite, MySQL, and PostgreSQL prepare bounded metadata by default.
-    # FLOW_BOUNDED_METADATA: "off"          # Opt out of bounded metadata residency.
 
 # Defaults for objects Flow creates. They apply when the object is created
 # (a new workspace, a new team, a member's settings the first time they

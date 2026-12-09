@@ -16,16 +16,13 @@ import (
 )
 
 func TestProjectDirectoryUsesCurrentSQLSnapshot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	ctx, workspace, viewer := t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID
 	prefix := idgen.New("project-directory-snapshot-")
 	public := f.data.Teams[0]
 	private := domain.Team{ID: prefix + "private", Key: "PRIVATE", Name: "Private", Private: true}
 	project := domain.Project{ID: prefix + "project", Name: "Installed name", TeamIDs: []string{public.ID, private.ID}}
-	if err := f.MutateWorkspace(ctx, workspace, "test.project_directory_seed", project.ID, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "test.project_directory_seed", project.ID, nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, private)
 		data.TeamSettings[private.ID] = domain.TeamSettings{TeamID: private.ID, Access: "private"}
 		other := domain.Project{ID: prefix + "other", Name: "Off-page parent project", TeamIDs: []string{private.ID}}
@@ -412,9 +409,6 @@ func TestProjectDirectoryCanonicalAndCatalog(t *testing.T) {
 }
 
 func TestProjectDirectoryWarmReloadAndRelease(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -424,12 +418,10 @@ func TestProjectDirectoryWarmReloadAndRelease(t *testing.T) {
 	defer view.releaseMetadataLogicalSources()
 	held := map[bool]int{}
 	for _, size := range []int{2000, 20000} {
-		restore := ForceFullMutationsForTesting(true)
-		err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw90_body_seed", "", nil, func(data *domain.Bootstrap) error {
+		err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw90_body_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = []domain.Project{projectDirectoryQueryProjects(size)[0]}
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}

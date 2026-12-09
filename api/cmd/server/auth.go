@@ -1540,7 +1540,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	var ok bool
 	var err error
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	if s.store.BoundedMetadataEnabled() && store.RecordHydrationEnabled(r.Context()) {
+	if s.store.BoundedMetadataEnabled() {
 		// The literal record selector validates the body before checking the
 		// target. Keep that order even when point authorization can deny early.
 		if body := projectRecordAuthorizationBody(r, parts); body != nil && !peekRequestJSON(r, body) {

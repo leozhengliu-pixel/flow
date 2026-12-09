@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,12 +18,10 @@ import (
 )
 
 func TestScaleUnloadedMutationKeepsStoredValues(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	workspace := initial.Workspace.URLKey
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p15.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p15.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "p15-read", Name: "Read only", Description: "keep read body"}, domain.Project{ID: "p15-write", Name: "Editable", Description: "clear this body"})
 		data.Settings["p15"] = "before"
 		return nil
@@ -33,20 +32,32 @@ func TestScaleUnloadedMutationKeepsStoredValues(t *testing.T) {
 	scope := MetadataRecordScope{Fields: []string{"settings"}, Read: []RecordKey{{"projects", "p15-read"}}, Write: []RecordKey{{"projects", "p15-write"}, {"projects", "p15-new"}}}
 	var published []domain.DomainEvent
 	repo.SetWebhookSink(func(_ string, event domain.DomainEvent) { published = append(published, event) })
-	ctx := WithMetadataRecords(t.Context(), scope)
 	auditID := "p15-audit-" + initial.Workspace.ID
-	if err := repo.MutateWorkspace(ctx, workspace, "project.updated", "p15-write", map[string]any{"description": ""}, func(data *domain.Bootstrap) error {
+	for _, change := range []func(*domain.Bootstrap){
+		func(data *domain.Bootstrap) { data.Projects[0].Description = "undeclared write" },
+		func(data *domain.Bootstrap) {
+			data.Projects = append(data.Projects, domain.Project{ID: "outside-write-set"})
+		},
+	} {
+		err := repo.MutateWorkspaceScoped(t.Context(), workspace, "project.updated", "p15-write", nil, scope, func(data *domain.Bootstrap) error {
+			change(data)
+			return nil
+		})
+		if !errors.Is(err, ErrMetadataRecordQuery) || !reflect.DeepEqual(dumpWorkspaceMetadata(t, repo, workspace), before) || len(published) != 0 {
+			t.Fatalf("undeclared write changed stored rows or published an event: %v", err)
+		}
+	}
+	appendScope := MetadataAppendScope{MetadataRecordScope: scope, AppendKinds: []string{"projects"}}
+	if err := repo.MutateWorkspaceAppending(t.Context(), workspace, "project.updated", "p15-write", map[string]any{"description": ""}, appendScope, func(data *domain.Bootstrap) error {
 		if len(data.Projects) != 2 || len(data.Documents) != 0 || len(data.Trash) != 0 {
 			t.Fatalf("unexpected callback hydration: projects=%d documents=%d trash=%d", len(data.Projects), len(data.Documents), len(data.Trash))
 		}
 		for i := range data.Projects {
-			if data.Projects[i].ID == "p15-read" {
-				data.Projects[i].Description = "must be discarded"
-			} else {
+			if data.Projects[i].ID == "p15-write" {
 				data.Projects[i].Description = ""
 			}
 		}
-		data.Projects = append(data.Projects, domain.Project{ID: "p15-new", Name: "Created"}, domain.Project{ID: "outside-write-set", Name: "must be discarded"})
+		data.Projects = append(data.Projects, domain.Project{ID: "p15-new", Name: "Created"})
 		data.Documents, data.Trash = nil, nil
 		data.Settings["p15"] = "after"
 		data.AuditLog = append([]domain.AuditLogEntry{{ID: auditID, Actor: data.Viewer, Action: "project.updated", ResourceType: "project", ResourceID: "p15-write", CreatedAt: time.Now().UTC()}}, data.AuditLog...)
@@ -72,7 +83,13 @@ func TestScaleUnloadedMutationKeepsStoredValues(t *testing.T) {
 	if _, ok := after.records["projects/p15-new"]; !ok {
 		t.Fatal("declared missing record was not created")
 	}
-	current, _ := repo.WorkspaceMetadata(workspace)
+	current, ok, err := repo.WorkspaceMetadataScoped(t.Context(), workspace, scope)
+	if err != nil || !ok || len(current.Projects) != 3 {
+		t.Fatalf("read selected projects: %d %v", len(current.Projects), err)
+	}
+	if !slices.EqualFunc(current.Projects, []string{"p15-read", "p15-write", "p15-new"}, func(project domain.Project, id string) bool { return project.ID == id }) {
+		t.Fatal("appended record did not retain collection order")
+	}
 	for _, project := range current.Projects {
 		if project.ID == "p15-write" && project.Description != "" {
 			t.Fatal("loaded empty value did not clear the body")
@@ -91,7 +108,7 @@ func TestScaleUnloadedMutationKeepsStoredValues(t *testing.T) {
 	if len(published) != 1 || published[0].Type != "project.updated" || !bytes.Contains(published[0].Payload, []byte(`"description":""`)) {
 		t.Fatalf("webhook hook changed: %+v", published)
 	}
-	if err := repo.MutateWorkspace(WithMetadataRecords(t.Context(), MetadataRecordScope{Write: []RecordKey{{"projects", "p15-new"}}}), workspace, "project.updated", "p15-new", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "project.updated", "p15-new", nil, MetadataRecordScope{Write: []RecordKey{{"projects", "p15-new"}}}, func(data *domain.Bootstrap) error {
 		data.Projects = nil
 		return nil
 	}); err != nil {
@@ -104,7 +121,6 @@ func TestScaleUnloadedMutationKeepsStoredValues(t *testing.T) {
 }
 
 func TestScaleRecordScopeNilEmptyAndIsolation(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	stored := domain.Bootstrap{Projects: []domain.Project{{ID: "read", MemberIDs: []string{"old"}}, {ID: "write", Description: "body"}}, Settings: map[string]any{"read": []any{"old"}, "write": "old"}, Documents: nil, Trash: []domain.TrashEntry{}}
 	scope := MetadataRecordScope{Read: []RecordKey{{"projects", "read"}, {"settings", "read"}}, Write: []RecordKey{{"projects", "write"}, {"settings", "write"}, {"documents", "missing"}}}
 	ctx := WithMetadataRecords(t.Context(), scope)
@@ -127,7 +143,6 @@ func TestScaleRecordScopeNilEmptyAndIsolation(t *testing.T) {
 }
 
 func TestScaleHydratesOnlyDeclaredRecords(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	workspace := initial.Workspace.URLKey
@@ -169,18 +184,19 @@ func TestScaleHydratesOnlyDeclaredRecords(t *testing.T) {
 	}
 }
 
-func TestScaleFlagOffRestoresFullCallback(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
+func TestScaleMissingRecordMutationLeavesUnselectedRows(t *testing.T) {
 	repo, _ := scaleOwnedStore(t)
-	data := repo.Bootstrap()
+	workspace := repo.lastWorkspaceKey
+	before := dumpWorkspaceMetadata(t, repo, workspace)
 	ctx := WithMetadataRecords(t.Context(), MetadataRecordScope{Write: []RecordKey{{"projects", "missing"}}})
-	if err := repo.MutateWorkspace(ctx, data.Workspace.URLKey, "project.updated", "", nil, func(got *domain.Bootstrap) error {
-		if len(got.Projects) != len(data.Projects) || len(got.Documents) != len(data.Documents) {
-			t.Fatal("disabled flag did not restore legacy callback")
-		}
+	if err := repo.MutateWorkspace(ctx, workspace, "project.updated", "", nil, func(*domain.Bootstrap) error {
+		t.Fatal("a missing write target reached the callback")
 		return nil
-	}); err != nil {
-		t.Fatal(err)
+	}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("missing write target returned %v", err)
+	}
+	if after := dumpWorkspaceMetadata(t, repo, workspace); !reflect.DeepEqual(before, after) {
+		t.Fatal("a missing record changed unrelated persisted rows")
 	}
 }
 
@@ -254,7 +270,6 @@ func TestScaleRejectsUnknownScopes(t *testing.T) {
 }
 
 func TestScaleScopePreservesRecordOrder(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	data := domain.Bootstrap{}
 	for i := range 100 {
 		data.Projects = append(data.Projects, domain.Project{ID: fmt.Sprint(i)})
@@ -270,7 +285,6 @@ func TestScaleScopePreservesRecordOrder(t *testing.T) {
 }
 
 func TestScaleOldAndScopedWritersKeepBothChanges(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
 	repo, config := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	workspace, projectID := initial.Workspace.URLKey, initial.Projects[0].ID
@@ -279,7 +293,8 @@ func TestScaleOldAndScopedWritersKeepBothChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = peer.Close() })
-	if err := peer.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "project.updated", projectID, nil, func(data *domain.Bootstrap) error {
+	fixture := WithColdWork(t.Context(), "competing project writer fixture")
+	if err := peer.MutateWorkspace(WithMetadataFields(fixture, "projects"), workspace, "project.updated", projectID, nil, func(data *domain.Bootstrap) error {
 		for i := range data.Projects {
 			if data.Projects[i].ID == projectID {
 				data.Projects[i].Description = "Written by the legacy replica"
@@ -289,7 +304,6 @@ func TestScaleOldAndScopedWritersKeepBothChanges(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	ctx := WithMetadataRecords(t.Context(), MetadataRecordScope{Write: []RecordKey{{"projects", projectID}}})
 	if err := repo.MutateWorkspace(ctx, workspace, "project.updated", projectID, nil, func(data *domain.Bootstrap) error {
 		if len(data.Projects) != 1 {
@@ -307,10 +321,9 @@ func TestScaleOldAndScopedWritersKeepBothChanges(t *testing.T) {
 }
 
 func TestScaleCanonicalLargeRecordStream(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
 	repo, _ := scaleOwnedStore(t)
 	workspace := repo.Bootstrap().Workspace.URLKey
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p15.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p15.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "p15-stream", Description: strings.Repeat("x", 3<<20)})
 		return nil
 	}); err != nil {
@@ -339,18 +352,17 @@ func TestScaleCanonicalLargeRecordStream(t *testing.T) {
 }
 
 func TestScaleRecordMutationPreservesUnloadedRevisionBodies(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
 	repo, _ := scaleOwnedStore(t)
 	workspace := repo.Bootstrap().Workspace.URLKey
 	document := offloadTestDocument(time.Now().UTC())
-	if err := repo.MutateWorkspace(t.Context(), workspace, "document.created", document.ID, nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "revision history fixture"), workspace, "document.created", document.ID, nil, func(data *domain.Bootstrap) error {
 		data.Documents = append(data.Documents, document)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	ctx := WithMetadataRecords(t.Context(), MetadataRecordScope{Write: []RecordKey{{"documents", document.ID}}})
+	ctx := WithMutationScope(scaleResourceOutputContext(t), MutationScope{Resources: []string{document.ID}})
+	ctx = WithDocumentUpdateWrite(ctx, DocumentUpdateWriteRequest{Ref: document.ID})
 	if err := repo.MutateWorkspace(ctx, workspace, "document.updated", document.ID, nil, func(data *domain.Bootstrap) error {
 		if len(data.Documents) != 1 {
 			t.Fatal("document scope was not narrow")
@@ -378,21 +390,7 @@ func TestScaleRecordMutationPreservesUnloadedRevisionBodies(t *testing.T) {
 	}
 }
 
-func TestScaleHydrationDefaultAndOptOut(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "")
-	if !RecordHydrationEnabled(t.Context()) {
-		t.Fatal("unset hydration should be enabled on SQLite")
-	}
-	for _, value := range []string{"off", "0", "false", "unknown", "shadow"} {
-		t.Setenv("FLOW_RECORD_HYDRATION", value)
-		if RecordHydrationEnabled(t.Context()) {
-			t.Fatalf("hydration unexpectedly enabled for %q", value)
-		}
-	}
-}
-
 func TestScaleScopeFailureIsAtomic(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	data := repo.Bootstrap()
 	workspace, projectID := data.Workspace.URLKey, data.Projects[0].ID
@@ -416,7 +414,6 @@ func TestScaleScopeFailureIsAtomic(t *testing.T) {
 }
 
 func TestScalePointCallbacksRejectUnavailableRequirements(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo := &SQLiteStore{}
 	ctx := WithMetadataRecords(t.Context(), MetadataRecordScope{Read: []RecordKey{{"projects", "required"}}})
 	for _, event := range []string{"loop.output_contract", "workspace_preferences.updated"} {
@@ -432,7 +429,6 @@ func TestScalePointCallbacksRejectUnavailableRequirements(t *testing.T) {
 }
 
 func TestScaleDecodedContainersAreBudgeted(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	workspace := repo.Bootstrap().Workspace.URLKey
 	items := make([]map[string]any, 6000)

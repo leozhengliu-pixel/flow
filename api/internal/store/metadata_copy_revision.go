@@ -6,12 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"time"
 
 	"flow/api/internal/domain"
 )
 
-// The metadata revision of this server's copy of a workspace.
+// The metadata revision of a decoded COLD facade or migration image.
 //
 // Servers that share a database used to decode a workspace's whole metadata
 // again before every write (under the coordinator) and on every peer event,
@@ -26,8 +25,8 @@ import (
 // known (copyRevisions):
 //
 //   - A copy decoded from a read snapshot gets the revision read in the same
-//     snapshot (loadWorkspaceStamped, ReloadAllWorkspaces, loadOrSeed).
-//   - A reload, or a write's reload of its base, reads the revision (one
+//     snapshot (loadWorkspaceStamped, loadMigrationWorkspaceImages).
+//   - A COLD writer refreshing its base reads the revision (one
 //     statement) and keeps the copy when it is still current: the decode
 //     would produce the same metadata.
 //   - A write that started from a copy exact at K installs its result exact
@@ -156,83 +155,6 @@ func (s *SQLiteStore) copyIsCurrent(ctx context.Context, workspace string, known
 
 var errMutationCopyStale = fmt.Errorf("%w: workspace metadata copy is stale", ErrConcurrentWrite)
 
-// checkMutationCopy runs under the coordinator and writeMu. A stale copy
-// aborts the attempt before the callback so it can be refreshed without
-// holding either lock.
-func (s *SQLiteStore) checkMutationCopy(ctx context.Context, workspace string) error {
-	known, ok := s.copyRevisionOf(workspace)
-	if !ok {
-		return errMutationCopyStale
-	}
-	stamp, err := readMetadataStamp(ctx, s.db, workspace)
-	if err != nil {
-		return PreWriteDatabaseError(err)
-	}
-	if stamp != (copyStamp{known.workspaceID, known.revision}) {
-		return errMutationCopyStale
-	}
-	return nil
-}
-
-// refreshConflictedMutationCopy prepares the exact copy required by a
-// coordinated full or scoped mutation before it reacquires the coordinator.
-func (s *SQLiteStore) refreshConflictedMutationCopy(ctx context.Context, workspace string) func(error) error {
-	refresh := s.refreshConflictedMetadata(ctx, workspace)
-	if s.coordinator == nil || s.coldWrite != nil {
-		return refresh
-	}
-	return func(conflict error) error {
-		if _, ok := conflictedMetadataKeys(conflict); !ok {
-			return refresh(conflict)
-		}
-		// A row conflict can expose a difference from SQL even at the same
-		// revision. Clear the stamp so the reload reads the canonical copy.
-		if err := s.writeMu.LockContext(ctx); err != nil {
-			return err
-		}
-		s.mu.Lock()
-		s.forgetCopyRevisionLocked(workspace)
-		s.mu.Unlock()
-		s.writeMu.Unlock()
-		return PreWriteDatabaseError(s.reloadWorkspaceCopy(ctx, workspace, false))
-	}
-}
-
-func (s *SQLiteStore) reloadWorkspaceCopy(ctx context.Context, workspace string, repairHistory bool) error {
-	key := workspace
-	if repairHistory {
-		key = "\x00" + workspace
-	}
-	// Coalesce concurrent refreshes without making a cancelled caller wait
-	// for another request's decode.
-	for range fullMutationAttempts {
-		known, ok := s.copyRevisionOf(workspace)
-		wanted, err := readMetadataStamp(ctx, s.db, workspace)
-		if err != nil {
-			return err
-		}
-		if ok && wanted == (copyStamp{known.workspaceID, known.revision}) {
-			return nil
-		}
-		shared, err := s.awaitWorkspaceReload(ctx, key, func() error {
-			return s.reloadWorkspaceCopyUnshared(ctx, workspace, repairHistory)
-		})
-		if shared && ctx.Err() == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
-			continue
-		}
-		if err != nil || !shared {
-			return err
-		}
-		// A joined reload may have validated an earlier revision before
-		// this caller saw the peer's commit.
-		known, ok = s.copyRevisionOf(workspace)
-		if ok && known.workspaceID == wanted.workspaceID && known.revision >= wanted.revision {
-			return nil
-		}
-	}
-	return errMutationCopyStale
-}
-
 func (s *SQLiteStore) awaitWorkspaceReload(ctx context.Context, key string, reload func() error) (bool, error) {
 	result := s.copyReloads.DoChan(key, func() (_ any, err error) {
 		// DoChan runs the loader outside the caller's panic recovery.
@@ -249,57 +171,6 @@ func (s *SQLiteStore) awaitWorkspaceReload(ctx context.Context, key string, relo
 	case loaded := <-result:
 		return loaded.Shared, loaded.Err
 	}
-}
-
-func (s *SQLiteStore) reloadWorkspaceCopyUnshared(ctx context.Context, workspace string, repairHistory bool) error {
-	for range fullMutationAttempts {
-		known, ok := s.copyRevisionOf(workspace)
-		if s.copyIsCurrent(ctx, workspace, known, ok) {
-			return nil
-		}
-		data, stamp, err := s.loadWorkspaceStamped(ctx, workspace)
-		if err != nil {
-			return err
-		}
-		// Record-backed snapshots carry no issues. Their history is maintained
-		// by the issue writers.
-		historyChanged := repairHistory && data.Issues != nil && refreshProjectProgressHistories(&data, time.Now().UTC(), s.db.projectProgressCompaction)
-		if err := s.installReloadedWorkspace(ctx, workspace, data, stamp, historyChanged); !errors.Is(err, errMutationCopyStale) {
-			return err
-		}
-	}
-	return errMutationCopyStale
-}
-
-func (s *SQLiteStore) installReloadedWorkspace(ctx context.Context, workspace string, data domain.Bootstrap, stamp copyStamp, historyChanged bool) error {
-	if err := s.writeMu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer s.writeMu.Unlock()
-	current, err := readMetadataStamp(ctx, s.db, workspace)
-	if err != nil {
-		return err
-	}
-	if current != stamp {
-		return errMutationCopyStale
-	}
-	if known, ok := s.copyRevisionOf(workspace); ok && stamp == (copyStamp{known.workspaceID, known.revision}) {
-		return nil
-	}
-	if historyChanged {
-		if err := s.persistWorkspace(ctx, workspace, data, nil); err != nil {
-			return err
-		}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if historyChanged {
-		s.setWorkspaceLocked(workspace, data)
-	} else {
-		s.workspaces[workspace] = data
-		s.setCopyRevisionLocked(workspace, stamp)
-	}
-	return nil
 }
 
 // refreshWorkspaceCopy brings the copy to the stored metadata before a write

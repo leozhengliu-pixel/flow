@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -15,60 +16,27 @@ import (
 	"flow/api/internal/store"
 )
 
-// The application webhook reconcile (the delivery tick's
-// reconcileAllApplicationWebhooks and dispatchWebhookEvent's per-workspace
-// reconcile on application, OAuth and team lifecycle events) and its OAuth
-// application index on the legacy store, a warm bounded view and a bounded
-// view loaded from SQL. Managed webhook rows, queued revocation and
-// permission-change deliveries, domain events and publications must agree;
-// bounded, the installed image must equal a reload.
-
-// applicationWebhookReconcileNormalize orders what the original writes in map order: managed hooks
-// it creates in one reconcile take collection positions in map order.
-func applicationWebhookReconcileNormalize(outcome oauthMetadataOutcome) oauthMetadataOutcome {
-	var hooks [][]any
-	rows := outcome.State.Metadata[:0:0]
-	for _, row := range outcome.State.Metadata {
-		if row[0] == "webhooks" {
-			hooks = append(hooks, []any{row[0], row[1], "<order>", row[3]})
-			continue
-		}
-		rows = append(rows, row)
-	}
-	slices.SortFunc(hooks, func(a, b []any) int { return strings.Compare(fmt.Sprint(a[1]), fmt.Sprint(b[1])) })
-	outcome.State.Metadata = append(rows, hooks...)
-	var reloaded map[string]json.RawMessage
-	if json.Unmarshal(outcome.Reloaded, &reloaded) == nil {
-		var items []map[string]any
-		if json.Unmarshal(reloaded["webhooks"], &items) == nil {
-			slices.SortFunc(items, func(a, b map[string]any) int { return strings.Compare(fmt.Sprint(a["id"]), fmt.Sprint(b["id"])) })
-			reloaded["webhooks"], _ = json.Marshal(items)
-		}
-		outcome.Reloaded, _ = json.Marshal(reloaded)
-	}
-	return outcome
-}
-
-func (f scaleTeamCreateFixture) applicationWebhookReconcileDifferential(t *testing.T, name string, setup func(*testing.T), call func(*server) string, interleaved bool) []oauthMetadataOutcome {
+func (f scaleTeamCreateFixture) applicationWebhookReconcileOutcomes(t *testing.T, test oauthMetadataCase) {
 	t.Helper()
-	f.scaleTriageWriterFixture.prepare = f.oauthMetadataPrepare(setup)
+	f.scaleTriageWriterFixture.prepare = f.oauthMetadataPrepare(test.setup)
 	defer func() { f.scaleTriageWriterFixture.prepare = nil }()
-	var normalized []string
-	var outcomes []oauthMetadataOutcome
-	for _, source := range []string{"legacy", "warm", "reloaded"} {
-		got, started := f.oauthMetadataRun(t, source, call)
-		got = applicationWebhookReconcileNormalize(got)
-		if interleaved {
+	var want string
+	for _, source := range []string{"warm", "reopened"} {
+		got, started := f.oauthMetadataRun(t, source, test.call)
+		if test.check != nil {
+			test.check(t, got)
+		}
+		if test.interleaved {
 			got.State.Events, got.Webhooks, got.Realtime = nil, nil, nil
 			delete(got.Extra, "deliveries")
 		}
-		outcomes = append(outcomes, got)
-		normalized = append(normalized, scaleTriageNormalize(t, got, started))
-		if len(normalized) > 1 && normalized[len(normalized)-1] != normalized[0] {
-			t.Fatalf("%s: %s changed: %s", name, source, policyFirstDifference(normalized[0], normalized[len(normalized)-1]))
+		normalized := scaleTriageNormalize(t, got, started)
+		if source == "warm" {
+			want = normalized
+		} else if normalized != want {
+			t.Fatalf("reopened reconcile differs from warm: %s", policyFirstDifference(want, normalized))
 		}
 	}
-	return outcomes
 }
 
 // hooks lists the workspace's managed hook rows.
@@ -96,10 +64,7 @@ func (f scaleTeamCreateFixture) settle(t *testing.T, before string) {
 	t.Fatal("background application webhook reconcile did not run")
 }
 
-func TestApplicationWebhookReconcileDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestApplicationWebhookReconcileOutcomes(t *testing.T) {
 	f := scaleTeamCreateSetup(t)
 	// Queued deliveries stay queued: no background attempt races the state.
 	oldSlots := webhookDeliverySlots
@@ -120,7 +85,7 @@ func TestApplicationWebhookReconcileDifferential(t *testing.T) {
 		defer cancel()
 		_ = f.repository.DeleteWorkspace(ctx, other.Workspace.URLKey)
 	})
-	if err := f.repository.MutateWorkspace(t.Context(), other.Workspace.URLKey, "scale_p21_sw295.other_app", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), other.Workspace.URLKey, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{ID: "sw295-app-shadow", ClientID: "sw295-shared", Name: "Shared elsewhere", WebhookEnabled: true, WebhookURL: "https://hooks.example.test/elsewhere", WebhookResourceTypes: []string{"Issue"}, CreatorID: owner.ID, CreatedAt: at, UpdatedAt: at})
 		return nil
 	}); err != nil {
@@ -185,8 +150,12 @@ func TestApplicationWebhookReconcileDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := f.repository.EnsureBuiltinApplication(t.Context(), workspace, true); err != nil {
-			t.Fatal(err)
+		// The reset replaces metadata rows while keeping the original built-in
+		// installation. Refresh its principal even if its team set is unchanged.
+		for _, enabled := range []bool{false, true} {
+			if _, err := f.repository.EnsureBuiltinApplication(t.Context(), workspace, enabled); err != nil {
+				t.Fatal(err)
+			}
 		}
 		// A queued delivery of the hook that will be revoked.
 		if _, err := f.repository.EnqueueWebhookDelivery(t.Context(), domain.WebhookDelivery{ID: "whd_sw295_pending", WorkspaceKey: workspace, WebhookID: managedWebhookID(workspace, "sw295-revoked"), URL: "https://hooks.example.test/revoked", Kind: domain.WebhookDeliveryKindEvent, EventID: "sw295-event", EventType: "Issue", Action: "create", Payload: json.RawMessage(`{}`), MaxAttempts: 3}); err != nil {
@@ -195,23 +164,58 @@ func TestApplicationWebhookReconcileDifferential(t *testing.T) {
 	}
 	reconcile := func(s *server) string {
 		s.reconcileApplicationWebhooks(t.Context(), workspace)
+		// The second reconcile must preserve row order and emit no effects.
+		hooks, events, deliveries := f.applicationWebhookReconcileHooks(t), f.events(t), f.oAuthMetadataExtra(t)["deliveries"]
+		s.reconcileApplicationWebhooks(t.Context(), workspace)
+		if hooks != f.applicationWebhookReconcileHooks(t) || !reflect.DeepEqual(events, f.events(t)) ||
+			!reflect.DeepEqual(deliveries, f.oAuthMetadataExtra(t)["deliveries"]) {
+			t.Fatal("repeat reconcile changed stored hooks, events or deliveries")
+		}
 		return "done"
 	}
 	cases := []oauthMetadataCase{
 		{name: "reconcile-workspace", setup: func(t *testing.T) { seed(t, 1) }, call: reconcile, check: func(t *testing.T, outcome oauthMetadataOutcome) {
-			raw := string(outcome.Installed)
+			var hooks []string
 			// sw295-shared takes the webhook URL of the last workspace in key order.
-			shared := "hooks.example.test/shared-here"
+			shared := "https://hooks.example.test/shared-here"
 			if other.Workspace.URLKey > workspace {
-				shared = "hooks.example.test/elsewhere"
+				shared = "https://hooks.example.test/elsewhere"
 			}
-			for _, want := range []string{managedWebhookID(workspace, "sw295-installed"), managedWebhookID(workspace, "sw295-granted"), shared} {
-				if !strings.Contains(raw, want) {
-					t.Fatalf("reconcile did not write %s: %s", want, raw)
+			for _, row := range outcome.State.Metadata {
+				if row[0] != "webhooks" {
+					continue
+				}
+				var hook domain.Webhook
+				if err := json.Unmarshal([]byte(row[3].(string)), &hook); err != nil {
+					t.Fatal(err)
+				}
+				if hook.ID == "sw295-plain" {
+					hooks = append(hooks, hook.ID)
+				} else if strings.HasPrefix(hook.ApplicationClientID, "sw295-") {
+					if hook.ID != managedWebhookID(workspace, hook.ApplicationClientID) || !hook.Enabled || hook.TeamRestriction != "selected" {
+						t.Fatalf("invalid managed hook %s", hook.ApplicationClientID)
+					}
+					hooks = append(hooks, hook.ApplicationClientID)
+					if hook.ApplicationClientID == "sw295-shared" && hook.URL != shared {
+						t.Fatal("shared client did not use the last workspace's URL")
+					}
 				}
 			}
-			if !strings.Contains(fmt.Sprint(outcome.Extra["deliveries"]), "revoked") {
-				t.Fatalf("revocation not queued: %v", outcome.Extra["deliveries"])
+			if want := []string{"sw295-plain", "sw295-installed", "sw295-granted", "sw295-many-00", "sw295-shared"}; !slices.Equal(hooks, want) {
+				t.Fatalf("stored webhook order=%v, want %v", hooks, want)
+			}
+			var revoked, canceled, permission bool
+			for _, row := range outcome.Extra["deliveries"] {
+				switch row[0] {
+				case managedWebhookID(workspace, "sw295-revoked"):
+					revoked = revoked || row[2] == "lifecycle" && row[5] == "revoked" && row[8] == "pending"
+					canceled = canceled || row[3] == "sw295-event" && row[8] == "canceled"
+				case managedWebhookID(workspace, "sw295-installed"):
+					permission = permission || row[4] == "PermissionChange" && row[5] == "teamAccessChanged" && row[8] == "pending"
+				}
+			}
+			if !revoked || !canceled || !permission || len(outcome.State.Events) != 1 || outcome.State.Events[0][0] != "webhook.updated" {
+				t.Fatalf("reconcile effects: revocation=%t cancellation=%t permission=%t events=%v", revoked, canceled, permission, outcome.State.Events)
 			}
 		}},
 		{name: "reconcile-many", setup: func(t *testing.T) { seed(t, many) }, call: reconcile},
@@ -221,7 +225,7 @@ func TestApplicationWebhookReconcileDifferential(t *testing.T) {
 		}},
 		{name: "reconcile-unchanged", setup: func(t *testing.T) {
 			seed(t, 4)
-			(&server{store: f.repository}).reconcileApplicationWebhooks(t.Context(), workspace)
+			reconcile(&server{store: f.repository})
 			f.exec(t, `DELETE FROM webhook_deliveries WHERE workspace_key=?`, workspace)
 		}, call: reconcile, check: func(t *testing.T, outcome oauthMetadataOutcome) {
 			if len(outcome.State.Events) != 0 || string(outcome.Installed) != "{}" {
@@ -262,10 +266,7 @@ func TestApplicationWebhookReconcileDifferential(t *testing.T) {
 	}, interleaved: true})
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			outcomes := f.applicationWebhookReconcileDifferential(t, test.name, test.setup, test.call, test.interleaved)
-			if test.check != nil {
-				test.check(t, outcomes[0])
-			}
+			f.applicationWebhookReconcileOutcomes(t, test)
 		})
 	}
 	t.Run("event-gate", func(t *testing.T) {
@@ -281,9 +282,6 @@ func TestApplicationWebhookReconcileDifferential(t *testing.T) {
 // workspace in key order, a client ID in several workspaces mapping to the
 // last, missing client IDs absent, with the fields the reconcile reads.
 func TestApplicationWebhookClients(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	owner := f.data.Viewer
 	at := time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)
@@ -299,7 +297,7 @@ func TestApplicationWebhookClients(t *testing.T) {
 			defer cancel()
 			_ = f.repository.DeleteWorkspace(ctx, workspace)
 		})
-		if err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21_sw295.index", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw295.index", "", nil, func(data *domain.Bootstrap) error {
 			data.OAuthApplications = append(data.OAuthApplications,
 				domain.OAuthApplication{ID: fmt.Sprint("sw295-index-shared-", index), ClientID: "sw295-index-shared", Name: fmt.Sprint("Shared ", index), ClientSecret: "hidden", Description: strings.Repeat("unread ", 2000), WebhookEnabled: index == 1, WebhookURL: fmt.Sprint("https://hooks.example.test/index/", index), WebhookResourceTypes: []string{"Issue", fmt.Sprint("Type", index)}, CreatorID: owner.ID, CreatedAt: at, UpdatedAt: at},
 				domain.OAuthApplication{ID: fmt.Sprint("sw295-index-own-", index), ClientID: fmt.Sprint("sw295-index-own-", index), Name: "Own", CreatorID: owner.ID, CreatedAt: at, UpdatedAt: at},

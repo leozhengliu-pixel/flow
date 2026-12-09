@@ -276,8 +276,6 @@ func TestInstalledTeamsWireOwnedGeneration(t *testing.T) {
 }
 
 func TestInstalledTeamsWireWarmReload(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {
@@ -288,7 +286,7 @@ func TestInstalledTeamsWireWarmReload(t *testing.T) {
 	if !found {
 		t.Fatal("missing installed fixture")
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams"), workspace, "scale_p21_sw15.teams_wire_warm", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "teams"), workspace, "scale_p21_sw15.teams_wire_warm", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: "sw15-wire-consent", Name: "Complete installed name", Private: true})
 		return nil
 	}); err != nil {

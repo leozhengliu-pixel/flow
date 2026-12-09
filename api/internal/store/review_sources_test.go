@@ -8,8 +8,6 @@ import (
 )
 
 func TestReviewSourceTrustedMutationHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -29,15 +27,16 @@ func TestReviewSourceTrustedMutationHold(t *testing.T) {
 		{"status", "github", "dis\x00connected", true, false},
 	} {
 		t.Run(spec.name, func(t *testing.T) {
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21_sw19.trusted_source", "", nil, func(data *domain.Bootstrap) error {
+			scope := MetadataRecordScope{Fields: []string{"integrationConnections"}}
+			if err := f.MutateWorkspaceScoped(t.Context(), workspace, "integration.updated", "sw19-trusted-source", nil, scope, func(data *domain.Bootstrap) error {
 				data.IntegrationConnections = []domain.IntegrationConnection{{ID: "sw19-trusted-source", Provider: spec.provider, Status: spec.status}}
 				return nil
 			}); err != nil {
 				t.Fatal(err)
 			}
-			warm, found := f.WorkspaceMetadata(workspace)
-			if !found || warm.IntegrationConnections[0].Provider != spec.provider || warm.IntegrationConnections[0].Status != spec.status {
-				t.Fatal("trusted typed producer no longer preserves its installed fields")
+			warm, found, err := f.WorkspaceMetadataScoped(t.Context(), workspace, scope)
+			if err != nil || !found || len(warm.IntegrationConnections) != 1 || warm.IntegrationConnections[0].Provider != spec.provider || warm.IntegrationConnections[0].Status != spec.status {
+				t.Fatal("installed connection lost its typed fields", found, err)
 			}
 			canonical, found, err := canonicalMetadataWitness(t.Context(), view, workspace, MetadataRecordScope{Read: []RecordKey{{Kind: "integrationConnections", ID: "sw19-trusted-source"}}})
 			if err != nil || !found || len(canonical.IntegrationConnections) != 1 {

@@ -6,23 +6,18 @@ and the startup subcommands. It covers the keys accepted by the YAML parser
 and the computed environment name families. See the [deployment guide](../configuration.md)
 for supported values and precedence.
 
-## Kept, needs decision
-
-The cleanup found no earlier-phase switch that was both absent from the
-deployment guide and fixed to a single effective value across supported
-deployments. Defaults apply when an operator has supplied no value. Several
-tests and rollout runbooks select the earlier modes explicitly. Retiring a
-mode requires its own rollout decision and checks with bounded metadata on
-and off.
-
-## Earlier rollout controls
+## Remaining rollout controls
 
 | Controls | Reason to keep |
 | --- | --- |
-| `FLOW_BOUNDED_METADATA`, `FLOW_RECORD_HYDRATION`, `FLOW_RECORD_JOURNAL` | The deployment guide documents these together. Bounded activation and the flag-off rollback path depend on their selected modes. |
-| `FLOW_METADATA_CATALOG`, `FLOW_RECORD_PEER_SYNC` | Startup and peer paths still inspect the deployment environment. The catalog override inside `server metadata-prepare` applies only to that command. |
-| `FLOW_NARROW_MUTATION_INPUTS` | This selects mutation inputs at runtime. |
+| `FLOW_RECORD_PEER_SYNC` | Peer paths select the Redis protocol from the deployment environment. Bounded startup always prepares the journal and catalog. |
 | COLD and SQLite snapshot settings, metadata budgets and observation intervals | These can affect admission, performance, or diagnostics even when routing and responses match the defaults. |
+
+Remove `FLOW_BOUNDED_METADATA`, `FLOW_RECORD_HYDRATION`, `FLOW_RECORD_JOURNAL`,
+`FLOW_METADATA_CATALOG`, `FLOW_NARROW_MUTATION_INPUTS`, and any residual
+`FLOW_NARROW_MUTATION_VERIFY` entries from deployment environments. Use the
+[upgrade procedure](../bounded-metadata-activation.md#backup-and-recovery)
+to check readiness against a restored backup.
 
 ## Environment Inventory
 
@@ -72,9 +67,9 @@ Every listed setting remains available for a separate product decision.
 
 **Named in the deployment guide**
 
-- `FLOW_BOUNDED_METADATA`, `FLOW_CONTENT_CACHE_BYTES`, `FLOW_DATABASE_CONN_MAX_LIFETIME`, `FLOW_DATABASE_DRIVER`, `FLOW_DATABASE_MAX_IDLE_CONNS`
+- `FLOW_CONTENT_CACHE_BYTES`, `FLOW_DATABASE_CONN_MAX_LIFETIME`, `FLOW_DATABASE_DRIVER`, `FLOW_DATABASE_MAX_IDLE_CONNS`
 - `FLOW_DATABASE_MAX_OPEN_CONNS`, `FLOW_DATABASE_MAX_TRANSACTION_BYTES`, `FLOW_DATABASE_MIGRATION_LOCK_TIMEOUT`, `FLOW_DATABASE_PATH`, `FLOW_DATABASE_URL`
-- `FLOW_METADATA_MEMORY_BYTES`, `FLOW_RECORD_HYDRATION`, `FLOW_RECORD_JOURNAL`, `FLOW_REDIS_ADDRS`, `FLOW_REDIS_CACHE`
+- `FLOW_METADATA_MEMORY_BYTES`, `FLOW_REDIS_ADDRS`, `FLOW_REDIS_CACHE`
 - `FLOW_REDIS_CACHE_MAX_BYTES`, `FLOW_REDIS_CACHE_MAX_ENTRY_BYTES`, `FLOW_REDIS_CACHE_TIMEOUT`, `FLOW_REDIS_CACHE_TTL`, `FLOW_REDIS_CONNECT_TIMEOUT`
 - `FLOW_REDIS_DB`, `FLOW_REDIS_DIAL_TIMEOUT`, `FLOW_REDIS_LOCK_TTL`, `FLOW_REDIS_LOCK_WAIT`, `FLOW_REDIS_MIN_IDLE_CONNS`
 - `FLOW_REDIS_MODE`, `FLOW_REDIS_PASSWORD`, `FLOW_REDIS_PASSWORD_FILE`, `FLOW_REDIS_POOL_SIZE`, `FLOW_REDIS_PREFIX`
@@ -84,9 +79,9 @@ Every listed setting remains available for a separate product decision.
 **Without an exact name in the deployment guide**
 
 - `FLOW_BOUNDED_METADATA_STATS_INTERVAL`, `FLOW_COLD_DECODE_CACHE_BYTES`, `FLOW_COLD_DECODE_CACHE_IDLE`, `FLOW_COLD_PROJECTION_CONCURRENCY`, `FLOW_COLD_QUEUE_LIMIT`
-- `FLOW_COLD_QUEUE_TIMEOUT`, `FLOW_COLD_SLOTS`, `FLOW_COLD_VIEW_LANES`, `FLOW_DATABASE_URL_FILE`, `FLOW_METADATA_CATALOG`
+- `FLOW_COLD_QUEUE_TIMEOUT`, `FLOW_COLD_SLOTS`, `FLOW_COLD_VIEW_LANES`, `FLOW_DATABASE_URL_FILE`
 - `FLOW_METADATA_POLICY_BYTES`, `FLOW_METADATA_READ_CONCURRENCY`, `FLOW_METADATA_READ_QUEUE_LIMIT`, `FLOW_METADATA_READ_QUEUE_TIMEOUT`, `FLOW_METADATA_READ_WRITE_TIMEOUT`
-- `FLOW_METADATA_SOURCE_BYTES`, `FLOW_METADATA_WORK_BYTES`, `FLOW_NARROW_MUTATION_INPUTS`
+- `FLOW_METADATA_SOURCE_BYTES`, `FLOW_METADATA_WORK_BYTES`
 - `FLOW_REALTIME_BUDGET_BYTES`, `FLOW_RECORD_PEER_SYNC`
 - `FLOW_RECORD_SPOOL_MAX_BYTES`, `FLOW_REDIS_URL_FILE`, `FLOW_REDIS_USERNAME_FILE`, `FLOW_RESOURCE_READ_CONCURRENCY`, `FLOW_RESOURCE_READ_QUEUE_LIMIT`
 - `FLOW_RESOURCE_READ_QUEUE_TIMEOUT`

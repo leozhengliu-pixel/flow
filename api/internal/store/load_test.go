@@ -23,7 +23,7 @@ func TestScalePrincipalCounts(t *testing.T) {
 			}
 			defer repo.Close()
 			teams := []string{}
-			if err := repo.MutateWorkspace(t.Context(), "test-workspace", "test.p01_teams", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), "test-workspace", "test.p01_teams", "", nil, func(data *domain.Bootstrap) error {
 				for i := range 13 {
 					id := fmt.Sprintf("p01-team-%d", i)
 					teams = append(teams, id)

@@ -29,7 +29,6 @@ func allocatedBy(f func()) uint64 {
 // about 12.9 MB) is rewritten by a bounded writer within the default work
 // budget, and the decode charge covers what the decode allocates.
 func TestIssueRecordRewriteWorkCoversAllocation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	at := time.Date(2026, 11, 27, 1, 2, 3, 0, time.UTC)
 	issue := domain.Issue{

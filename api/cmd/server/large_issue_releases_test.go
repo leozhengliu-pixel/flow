@@ -13,19 +13,17 @@ import (
 	"flow/api/internal/domain"
 )
 
-// SetIssueReleases on releases at the literal writer's maxima (a
-// release with 300,000 linked issues, descriptions up to the size the
-// literal transaction accepts and just above it), on both issue routes,
-// against the literal writer byte for byte (response, release rows, root,
-// issue rows, activities, events, webhooks and realtime), warm and
-// SQL-reloaded, including a peer that commits to the large release row
-// after the copies were installed (merged, or conflicting and retried).
+// Compare both issue routes across installed and SQL-reloaded generations.
+// Keep the 300,000-link row, transaction size boundaries, and peer writes
+// that occur after the source was installed.
 func largeIssueReleasesRun(t *testing.T, names ...string) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
+	const requestWorkLimit = 256 << 20
+	if slices.Contains(names, "add-to-many-issues") || slices.Contains(names, "remove-from-many-issues") {
+		// Loading the 300,000-link preimage normalizes every link at once.
+		// Exercise the routes with their original work limit after loading it.
+		t.Setenv("FLOW_METADATA_WORK_BYTES", "1073741824")
+	}
 	f, seed := issueReleasesSetup(t)
 	owner := f.principals[0].user
 	issue := f.triage.ID
@@ -131,7 +129,7 @@ func largeIssueReleasesRun(t *testing.T, names ...string) {
 					if end == test.links {
 						end = len(links)
 					}
-					if err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw422_grow", "", nil, func(data *domain.Bootstrap) error {
+					if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw422_grow", "", nil, func(data *domain.Bootstrap) error {
 						editLarge(data, func(release *domain.Release) {
 							describe(release)
 							release.IssueIDs = append(release.IssueIDs, links[start:end]...)
@@ -183,19 +181,24 @@ func largeIssueReleasesRun(t *testing.T, names ...string) {
 							test.peer(t)
 						}
 						service.authDisabled = !alias
-						stopPeak := loopNextRunPeak(service.store)
+						restore := service.store.SetMetadataWorkLimitForTesting(requestWorkLimit)
+						defer restore()
+						service.store.MetadataWorkPeakForTesting()
 						w := issueReleasesRequest(t, &f, service, owner, nil, issue, test.ids, alias, false)
-						t.Logf("%s alias=%t bounded=%t status=%d peak_work=%d", test.name, alias, service.store.BoundedMetadataEnabled(), w.Code, stopPeak())
+						peak := service.store.MetadataWorkPeakForTesting()
+						if peak == 0 || peak > requestWorkLimit || service.store.MetadataWorkUsedForTesting() != 0 {
+							t.Fatalf("release request used or leaked work: peak=%d live=%d", peak, service.store.MetadataWorkUsedForTesting())
+						}
+						t.Logf("%s alias=%t status=%d peak_work=%d", test.name, alias, w.Code, peak)
 						return w
 					})
 					got := outcomes[0]
 					if test.code != 0 && got.Code != test.code {
-						t.Fatalf("legacy status=%d want=%d body=%.300s", got.Code, test.code, got.Body)
+						t.Fatalf("status=%d want=%d body=%.300s", got.Code, test.code, got.Body)
 					}
 					if test.code == 0 && got.Code < http.StatusInternalServerError {
-						t.Fatalf("legacy accepted the over-limit release: status=%d body=%.300s", got.Code, got.Body)
+						t.Fatalf("accepted the over-limit release: status=%d body=%.300s", got.Code, got.Body)
 					}
-					t.Logf("%s alias=%t legacy status=%d body=%.200s", test.name, alias, got.Code, got.Body)
 				})
 			}
 		})
@@ -203,7 +206,7 @@ func largeIssueReleasesRun(t *testing.T, names ...string) {
 }
 
 // Separate the large indexes and description sizes so CI can shard them.
-// Each fixture still exercises both routes in all three store modes.
+// Each fixture exercises both routes on installed and reloaded sources.
 func TestLargeIssueReleasesDifferential(t *testing.T) {
 	largeIssueReleasesRun(t, "add-to-many-issues")
 }

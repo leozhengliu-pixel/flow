@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,9 +61,6 @@ func inlineWriterField(t *testing.T, repo *SQLiteStore, workspace, name string) 
 }
 
 func TestPulseInlineSettings(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	candidates := scalePulseSummaryCandidates(idgen.New("sw193-pulse-"), 2, true)
 	for _, large := range []bool{false, true} {
 		var expected any
@@ -71,7 +69,8 @@ func TestPulseInlineSettings(t *testing.T) {
 				f := journalScaleDatabase(t)
 				scalePulseSummarySeed(t, f, candidates, 2)
 				workspace := f.data.Workspace.URLKey
-				if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "settings"), workspace, "scale_p21.sw193_inline_settings", "", nil, func(data *domain.Bootstrap) error {
+				seed := WithMetadataFields(WithColdWork(t.Context(), "Pulse settings fixture"), "settings")
+				if err := f.MutateWorkspace(seed, workspace, "scale_p21.sw193_inline_settings", "", nil, func(data *domain.Bootstrap) error {
 					data.Settings["summary-unrelated"] = "retained"
 					data.Settings[strings.Repeat("k", 192)] = "overlong-key-retained"
 					if large {
@@ -178,16 +177,14 @@ func TestPulseInlineSettings(t *testing.T) {
 }
 
 func TestPulseInlineCancellationAndBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, cut := range []int{0, 1, 10} {
 		t.Run(fmt.Sprint(cut), func(t *testing.T) {
 			f := journalScaleDatabase(t)
 			candidates := scalePulseSummaryCandidates(idgen.New("sw193-cancel-"), 2, true)
 			scalePulseSummarySeed(t, f, candidates, 2)
 			workspace := f.data.Workspace.URLKey
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "settings"), workspace, "scale_p21.sw193_cancel_seed", "", nil, func(data *domain.Bootstrap) error {
+			seed := WithMetadataFields(WithColdWork(t.Context(), "Pulse settings fixture"), "settings")
+			if err := f.MutateWorkspace(seed, workspace, "scale_p21.sw193_cancel_seed", "", nil, func(data *domain.Bootstrap) error {
 				data.Settings[strings.Repeat("k", 192)] = strings.Repeat("legal inline value ", 18000)
 				data.Settings["summary-unrelated"] = "retained"
 				return nil
@@ -236,9 +233,6 @@ func TestPulseInlineCancellationAndBudget(t *testing.T) {
 }
 
 func TestDiscussionInlinePostimage(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	stamp := time.Date(2026, 11, 16, 1, 2, 3, 0, time.UTC)
 	for _, kind := range []string{"thread-occurrences", "discussion-occurrences", "point", "complete", "split-point", "split-complete"} {
 		for _, large := range []bool{false, true} {
@@ -263,35 +257,26 @@ func TestDiscussionInlinePostimage(t *testing.T) {
 				initial[3].ID = ""
 				initial[4].ID = strings.Repeat("x", 192)
 			} else if large {
-				if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "settings"), workspace, "scale_p21.sw193_other_inline", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "settings"), workspace, "scale_p21.sw193_other_inline", "", nil, func(data *domain.Bootstrap) error {
 					data.Settings = map[string]any{strings.Repeat("k", 192): strings.Repeat("unrelated inline value ", 18000)}
 					return nil
 				}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			var expected json.RawMessage
-			for _, mode := range []string{"legacy", "warm", "reloaded"} {
+			want := slices.Clone(initial)
+			want[0].State = "muted"
+			want[0].UpdatedAt = stamp.Add(time.Hour)
+			for _, mode := range []string{"warm", "reloaded"} {
 				t.Run(fmt.Sprintf("%s/%t/%s", kind, large, mode), func(t *testing.T) {
 					if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 						t.Fatal(err)
 					}
-					if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "threadSubscriptions"), workspace, "scale_p21.sw193_seed", "", nil, func(data *domain.Bootstrap) error {
+					if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "threadSubscriptions"), workspace, "scale_p21.sw193_seed", "", nil, func(data *domain.Bootstrap) error {
 						data.ThreadSubscriptions = append([]domain.ThreadSubscription(nil), initial...)
 						return nil
 					}); err != nil {
 						t.Fatal(err)
-					}
-					if mode == "legacy" {
-						if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "threadSubscriptions"), workspace, "scale_p21.sw193_legacy", "", nil, func(data *domain.Bootstrap) error {
-							data.ThreadSubscriptions[0].State = "muted"
-							data.ThreadSubscriptions[0].UpdatedAt = stamp.Add(time.Hour)
-							return nil
-						}); err != nil {
-							t.Fatal(err)
-						}
-						expected = inlineWriterField(t, f.SQLiteStore, workspace, "threadSubscriptions")
-						return
 					}
 					view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 					if err != nil {
@@ -357,8 +342,9 @@ func TestDiscussionInlinePostimage(t *testing.T) {
 					if err := publication.Install(); err != nil {
 						t.Fatal(err)
 					}
-					if actual := inlineWriterField(t, view, workspace, "threadSubscriptions"); !bytes.Equal(actual, expected) {
-						t.Fatal("inline discussion field differs from legacy")
+					var actual []domain.ThreadSubscription
+					if err := json.Unmarshal(inlineWriterField(t, view, workspace, "threadSubscriptions"), &actual); err != nil || !reflect.DeepEqual(actual, want) {
+						t.Fatal("persisted thread subscriptions changed values or order", err)
 					}
 					current, err := view.retainMetadataLogicalSource(t.Context(), workspace)
 					if err != nil {
@@ -369,9 +355,8 @@ func TestDiscussionInlinePostimage(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					raw, err := json.Marshal(selected.ThreadSubscriptions)
-					if err != nil || !bytes.Equal(raw, expected) {
-						t.Fatal("installed inline discussion postimage differs", err)
+					if !reflect.DeepEqual(selected.ThreadSubscriptions, want) {
+						t.Fatal("installed thread subscriptions changed values or order")
 					}
 					if view.MetadataWorkUsedForTesting() != 0 || view.WorkspaceMetadataDecodes() != 0 {
 						t.Fatal("inline discussion leaked work or fully hydrated metadata")

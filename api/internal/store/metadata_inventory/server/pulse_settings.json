@@ -5,14 +5,13 @@
     "preparePulseSummaries": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "BeginPulseScheduleRead owns settings and feed inputs through processing. ScheduleMembers reads ordered active membership IDs and roles under the same owner without loading application profiles. App and guest members still advance their cursors. CommitPulseSummaries atomically writes all due cursors and deliveries with native feature, schedule, preference and push rechecks. Off mode uses the original MutateWorkspace callback. The scheduler differential tests compare update references, cursors, durable deliveries and publications across legacy, warm and SQL-reloaded state. TestDeliverySchedulerIdleWorkspaceWork verifies that the idle member read never queries installations.",
+      "reason": "BeginPulseScheduleRead owns the schedule, feed and ordered member inputs. Application and guest members advance their cursors. CommitPulseSummaries rechecks the workspace feature, schedule and delivery preferences before atomically writing cursors, notifications and deliveries. The scheduler goldens check durable results and ordered publication on warm and reopened stores. TestDeliverySchedulerIdleWorkspaceWork limits idle scheduler queries.",
       "accessors": [
-        "Bootstrap",
-        "MutateWorkspace",
-        "WorkspaceMetadataFields"
+        "BeginPulseScheduleRead",
+        "CommitPulseSummaries"
       ],
       "temperature": "hot",
-      "temperatureReason": "Once-per-minute branch of the every-tick delivery scheduler; scans pulse delivery inputs.",
+      "temperatureReason": "Once-per-minute branch of the delivery scheduler.",
       "callers": [
         "processDueDeliveries -> preparePulseSummaries"
       ]

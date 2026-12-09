@@ -121,9 +121,6 @@ func TestIssueBootstrapGateSharesDeadlineWithProjectionBudget(t *testing.T) {
 // inside the browser's 30 s deadline, and the stage that delayed the first
 // byte reaches the slow-request telemetry.
 func TestIssueBootstrapFirstByteBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_METADATA_WORK_BYTES", strconv.FormatInt(256<<20, 10))
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
 	const budget = 1500 * time.Millisecond
@@ -269,7 +266,6 @@ func TestIssueBootstrapFirstByteBound(t *testing.T) {
 // while the body is still being spooled: the client does not wait for the
 // whole body to be encoded before it sees a header.
 func TestDetachedBootstrapSendsStatusBeforeBody(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("TMPDIR", t.TempDir())
 	header := make(chan int, 1)
 	writer := &statusProbeWriter{header: make(http.Header), status: header}

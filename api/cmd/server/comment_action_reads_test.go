@@ -57,10 +57,6 @@ func legacyStart(s *server, r *http.Request, issueID string, comment domain.Comm
 }
 
 func TestCommentActionReadRoutesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -115,12 +111,10 @@ func TestCommentActionReadRoutesDifferential(t *testing.T) {
 	}
 	mutate := func(t *testing.T, event string, change func(*domain.Bootstrap)) {
 		t.Helper()
-		restore := store.ForceFullMutationsForTesting(true)
-		err := repo.MutateWorkspace(t.Context(), workspace, event, "", nil, func(data *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, event, "", nil, func(data *domain.Bootstrap) error {
 			change(data)
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}

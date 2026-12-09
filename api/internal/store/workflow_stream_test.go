@@ -80,7 +80,7 @@ func workflowStreamExecute(t *testing.T, fixture scaleFixture, view *SQLiteStore
 	}
 	// Seed in a separate ordinary transaction: multiple 10 MiB historical
 	// writes must not be charged to the retry's single 32 MiB transaction.
-	if err := fixture.MutateWorkspace(t.Context(), workspace, "scale_p21.sw219_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := fixture.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw219_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkflowRuns = cloneBootstrap(before).WorkflowRuns
 		return nil
 	}); err != nil {
@@ -233,9 +233,6 @@ func TestWorkflowRetryStreamPeerDifferential(t *testing.T) {
 
 func workflowRetryStream(t *testing.T, peerCases bool) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	fixture := journalScaleDatabase(t)
 	view := &SQLiteStore{db: fixture.db, dialect: fixture.dialect, maxStateBytes: fixture.maxStateBytes, metadataResidency: newMetadataResidency()}
 	at := time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
@@ -338,9 +335,6 @@ func workflowRetryStream(t *testing.T, peerCases bool) {
 }
 
 func TestWorkflowLargeConflictRefresh(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	fixture := journalScaleDatabase(t)
 	workspace := fixture.data.Workspace.URLKey
 	at := time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
@@ -350,7 +344,7 @@ func TestWorkflowLargeConflictRefresh(t *testing.T) {
 			{ID: "sw219-refresh", WorkflowID: "workflow", Status: "failed", Error: "native", Output: map[string]string{"body": "old"}, ScheduledAt: at, StartedAt: at, NextRetryAt: &at},
 			{ID: "sw219-refresh", WorkflowID: "later duplicate", Status: "success", Output: map[string]string{"keep": "later"}, ScheduledAt: at, StartedAt: at},
 		}
-		if err := fixture.MutateWorkspace(t.Context(), workspace, "scale_p21.sw219_refresh_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := fixture.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw219_refresh_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkflowRuns = []domain.WorkflowRun{before.WorkflowRuns[0]}
 			return nil
 		}); err != nil {
@@ -402,9 +396,6 @@ func TestWorkflowLargeConflictRefresh(t *testing.T) {
 }
 
 func TestWorkflowLargeConflictRetrySuccess(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	fixture := journalScaleDatabase(t)
 	workspace := fixture.data.Workspace.URLKey
 	at := time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
@@ -413,7 +404,7 @@ func TestWorkflowLargeConflictRetrySuccess(t *testing.T) {
 		Error: "before", Output: map[string]string{"body": "before"},
 		ScheduledAt: at, StartedAt: at, NextRetryAt: &at,
 	}
-	if err := fixture.MutateWorkspace(t.Context(), workspace, "scale_p21.sw219_retry_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := fixture.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw219_retry_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkflowRuns = []domain.WorkflowRun{base}
 		return nil
 	}); err != nil {

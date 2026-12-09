@@ -19,13 +19,8 @@ import (
 
 func testPrivateTeamReference(t *testing.T, check func(*testing.T, scalePlatformFixture)) {
 	t.Helper()
-	for _, mode := range []string{"on", "off"} {
-		t.Run("bounded-"+mode, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", mode)
-			for driver, repo := range scaleServerTestStores(t) {
-				t.Run(driver, func(t *testing.T) { check(t, resourceAccessScaleFixture(t, repo)) })
-			}
-		})
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) { check(t, resourceAccessScaleFixture(t, repo)) })
 	}
 }
 

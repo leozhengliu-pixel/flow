@@ -15,9 +15,6 @@ import (
 )
 
 func TestManifestExportDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, targetID := f.data.Workspace.URLKey, idgen.New("oauth_app_sw24_")
@@ -36,7 +33,7 @@ func TestManifestExportDifferential(t *testing.T) {
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "oauthApplications"), workspace, "scale_p21_sw24.seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "oauthApplications"), workspace, "scale_p21_sw24.seed", "", nil, func(data *domain.Bootstrap) error {
 				data.OAuthApplications = []domain.OAuthApplication{target}
 				if large {
 					data.OAuthApplications[0].Description = strings.Repeat("large selected application ", 18000)

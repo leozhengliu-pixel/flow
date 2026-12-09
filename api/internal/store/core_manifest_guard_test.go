@@ -39,8 +39,9 @@ func TestCoreManifestGuardCanonicalRows(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				f.dropMetadataCache(t.Context(), workspace)
-				want, legacyErr := f.decodeWorkspaceMetadata(t.Context(), workspace, raw, tx)
+				// The historical reader still understands split core records.
+				migration := &SQLiteStore{db: f.db, dialect: f.dialect}
+				want, legacyErr := migration.decodeWorkspaceMetadata(t.Context(), workspace, raw, tx)
 				if field != "viewerRole" || !hasRow {
 					if legacyErr != nil {
 						t.Fatal("legacy decoder rejected core fixture", legacyErr)
@@ -87,27 +88,45 @@ func TestCoreManifestGuardInlineParity(t *testing.T) {
 	core.DeletionRequestedAt = &when
 	viewer := f.data.Viewer
 	viewer.Name = " inline\x00viewer "
-	root["workspace"], _ = json.Marshal(core)
-	root["viewer"], _ = json.Marshal(viewer)
-	root["viewerRole"], _ = json.Marshal("guest\x00role")
-	raw, _ = json.Marshal(root)
-	if _, err := tx.ExecContext(t.Context(), `UPDATE workspace_states SET data=? WHERE workspace_key=?`, raw, workspace); err != nil {
-		t.Fatal(err)
+	role := "guest\x00role"
+	writeRoot := func() error {
+		root["workspace"], _ = json.Marshal(core)
+		root["viewer"], _ = json.Marshal(viewer)
+		root["viewerRole"], _ = json.Marshal(role)
+		encoded, err := json.Marshal(root)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(t.Context(), `UPDATE workspace_states SET data=? WHERE workspace_key=?`, encoded, workspace)
+		return err
 	}
-	f.dropMetadataCache(t.Context(), workspace)
-	want, err := f.decodeWorkspaceMetadata(t.Context(), workspace, raw, tx)
-	if err != nil {
+	if f.dialect == "postgres" {
+		// The workspace-state trigger extracts identity from JSONB, which
+		// PostgreSQL cannot construct from JSON containing NUL.
+		if _, err := tx.ExecContext(t.Context(), `SAVEPOINT inline_core_nul`); err != nil {
+			t.Fatal(err)
+		}
+		var sqlState interface{ SQLState() string }
+		if err := writeRoot(); !errors.As(err, &sqlState) || sqlState.SQLState() != "22P05" {
+			t.Fatalf("PostgreSQL journal accepted an inline NUL or returned the wrong error: %v", err)
+		}
+		if _, err := tx.ExecContext(t.Context(), `ROLLBACK TO SAVEPOINT inline_core_nul`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(t.Context(), `RELEASE SAVEPOINT inline_core_nul`); err != nil {
+			t.Fatal(err)
+		}
+		core.Name, viewer.Name, role = " inlineworkspace ", " inlineviewer ", "guestrole"
+	}
+	if err := writeRoot(); err != nil {
 		t.Fatal(err)
 	}
 	for pass := range 2 {
 		got, _, _, err := view.readResidentWorkspace(t.Context(), tx, workspace)
-		if err != nil || !reflect.DeepEqual(got.Workspace, want.Workspace) ||
-			!reflect.DeepEqual(got.Viewer, want.Viewer) || got.ViewerRole != want.ViewerRole {
+		if err != nil || !reflect.DeepEqual(got.Workspace, core) ||
+			!reflect.DeepEqual(got.Viewer, viewer) || got.ViewerRole != role {
 			t.Fatalf("ordinary inline core changed pass=%d error=%v", pass, err)
 		}
-	}
-	if want.Workspace.Name != core.Name || want.Viewer.Name != viewer.Name || want.ViewerRole != "guest\x00role" {
-		t.Fatal("inline adversarial fixture lost its distinguishing values")
 	}
 	if view.WorkspaceMetadataDecodes() != 0 || view.metadataResidency.work.used != 0 {
 		t.Fatal("inline core triggered complete decode or leaked work")

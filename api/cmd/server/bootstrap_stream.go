@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -180,11 +179,7 @@ func (w *legacyDownloadWriter) finishBody() {
 
 func detachLegacyDownload(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if store.RecordHydrationEnabled(r.Context()) {
-			serveDetachedLegacyJSON(w, r, next)
-		} else {
-			next.ServeHTTP(w, r)
-		}
+		serveDetachedLegacyJSON(w, r, next)
 	})
 }
 
@@ -193,77 +188,6 @@ func detachLegacyDownload(next http.Handler) http.Handler {
 // JSON buffer alongside the decoded workspace.
 func writeBootstrapJSON(w http.ResponseWriter, data domain.Bootstrap) {
 	writeBootstrapWithFields(context.Background(), w, data, nil)
-}
-
-func writeBootstrapWithFields(ctx context.Context, w http.ResponseWriter, data domain.Bootstrap, stream func(string, *bufio.Writer, *json.Encoder) (bool, error), overrides ...map[string]json.RawMessage) {
-	if store.RecordHydrationEnabled(ctx) {
-		writeHydratedBootstrapWithFields(ctx, w, data, stream, overrides...)
-		return
-	}
-	metadata := data
-	metadata.Issues, metadata.Comments, metadata.Activities = nil, nil, nil
-	metadata.Notifications, metadata.NotificationDeliveries = nil, nil
-	raw, err := json.Marshal(metadata)
-	if err != nil {
-		writeError(w, 500, "Could not encode workspace")
-		return
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		writeError(w, 500, "Could not encode workspace")
-		return
-	}
-	if len(overrides) > 0 {
-		fields = overrides[0]
-	}
-	keys := make([]string, 0, len(fields))
-	for key := range fields {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	buffer := bufio.NewWriterSize(w, 64<<10)
-	encoder := json.NewEncoder(buffer)
-	buffer.WriteByte('{')
-	for i, key := range keys {
-		if i > 0 {
-			buffer.WriteByte(',')
-		}
-		if err := encoder.Encode(key); err != nil {
-			return
-		}
-		buffer.WriteByte(':')
-		if stream != nil {
-			handled, err := stream(key, buffer, encoder)
-			if err != nil {
-				log.Printf("bootstrap stream field=%s: could not encode snapshot", key)
-				return
-			}
-			if handled {
-				continue
-			}
-		}
-		switch key {
-		case "issues":
-			err = encodeBootstrapArray(buffer, encoder, data.Issues)
-		case "comments":
-			err = encodeBootstrapMap(buffer, encoder, data.Comments)
-		case "activities":
-			err = encodeBootstrapMap(buffer, encoder, data.Activities)
-		case "notifications":
-			err = encodeBootstrapArray(buffer, encoder, data.Notifications)
-		case "notificationDeliveries":
-			err = encodeBootstrapArray(buffer, encoder, data.NotificationDeliveries)
-		default:
-			_, err = buffer.Write(fields[key])
-		}
-		if err != nil {
-			log.Printf("bootstrap stream field=%s: could not encode snapshot", key)
-			return
-		}
-	}
-	buffer.WriteString("}\n")
-	_ = buffer.Flush()
 }
 
 type bootstrapCredentialVisibilityKey struct{}
@@ -398,7 +322,7 @@ func (s *server) writeStoredBootstrap(w http.ResponseWriter, r *http.Request, da
 					if i > 0 {
 						buffer.WriteByte(',')
 					}
-					if err := encodeBootstrapValue(r.Context(), buffer, encoder, leanIssueRecord(issue)); err != nil {
+					if err := encodeBootstrapValue(r.Context(), buffer, leanIssueRecord(issue)); err != nil {
 						return true, err
 					}
 				}
@@ -421,7 +345,7 @@ func (s *server) writeStoredBootstrap(w http.ResponseWriter, r *http.Request, da
 					buffer.WriteByte(',')
 				}
 				count++
-				return encodeBootstrapValue(r.Context(), buffer, encoder, issue)
+				return encodeBootstrapValue(r.Context(), buffer, issue)
 			}
 			outlines := map[string]int{}
 			query := store.IssueRecordQuery{Workspace: data.Workspace.URLKey, Archived: "all"}
@@ -603,7 +527,7 @@ func (s *server) writeStoredBootstrap(w http.ResponseWriter, r *http.Request, da
 				buffer.WriteByte(',')
 			}
 			count++
-			return encodeBootstrapValue(r.Context(), buffer, encoder, value)
+			return encodeBootstrapValue(r.Context(), buffer, value)
 		})
 		if err != nil {
 			return true, err
@@ -673,7 +597,7 @@ func encodeBootstrapArray[T any](w io.Writer, encoder *json.Encoder, items []T, 
 		}
 		var err error
 		if buffer, ok := w.(*bufio.Writer); ok {
-			err = encodeBootstrapValue(ctx, buffer, encoder, &items[i])
+			err = encodeBootstrapValue(ctx, buffer, &items[i])
 		} else {
 			err = encoder.Encode(&items[i])
 		}
@@ -685,10 +609,7 @@ func encodeBootstrapArray[T any](w io.Writer, encoder *json.Encoder, items []T, 
 	return err
 }
 
-func encodeBootstrapValue(ctx context.Context, buffer *bufio.Writer, encoder *json.Encoder, value any) error {
-	if !store.RecordHydrationEnabled(ctx) {
-		return encoder.Encode(value)
-	}
+func encodeBootstrapValue(ctx context.Context, buffer *bufio.Writer, value any) error {
 	if err := encodeHydratedJSON(ctx, buffer, reflect.ValueOf(value), 0); err != nil {
 		return err
 	}
@@ -697,7 +618,7 @@ func encodeBootstrapValue(ctx context.Context, buffer *bufio.Writer, encoder *js
 
 // Preserve the legacy field ordering and newlines while visiting each field
 // directly. Marshaling metadata first duplicates every project and document.
-func writeHydratedBootstrapWithFields(ctx context.Context, w http.ResponseWriter, data domain.Bootstrap, stream func(string, *bufio.Writer, *json.Encoder) (bool, error), overrides ...map[string]json.RawMessage) {
+func writeBootstrapWithFields(ctx context.Context, w http.ResponseWriter, data domain.Bootstrap, stream func(string, *bufio.Writer, *json.Encoder) (bool, error), overrides ...map[string]json.RawMessage) {
 	ctx = hydratedSigningContext(ctx, w)
 	value := reflect.ValueOf(data)
 	fields := map[string]streamField{}

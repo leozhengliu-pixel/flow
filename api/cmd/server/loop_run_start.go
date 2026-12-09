@@ -9,12 +9,9 @@ import (
 	"flow/api/internal/store"
 )
 
-// startBoundedLoopRun is startLoopRun on the installed loop run inputs: the
-// first loop with the ID, the workspace's loops flag and the entity's label,
-// with the loop.run_started stamp written by its closed store transaction.
-// The guard, budget reservation, stamp, run record and worker or local
-// handoff keep startLoopRun's order and failure unwinding.
-func (s *server) startBoundedLoopRun(workspace, loopID string, trigger loopTrigger, actorID string) (domain.LoopRun, error) {
+// startLoopRun selects the loop and its target, commits the version stamp,
+// then hands the run to a local or remote worker.
+func (s *server) startLoopRun(workspace, loopID string, trigger loopTrigger, actorID string) (domain.LoopRun, error) {
 	read, ok, err := s.store.BeginLoopRunStartRead(context.Background(), workspace, loopID)
 	if err != nil {
 		return domain.LoopRun{}, err

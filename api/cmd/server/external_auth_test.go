@@ -17,9 +17,10 @@ import (
 	"time"
 
 	"flow/api/internal/config"
-	"flow/api/internal/store"
 
 	"github.com/go-jose/go-jose/v4"
+
+	"flow/api/internal/store"
 )
 
 func TestAuthProvidersAndEmailGate(t *testing.T) {

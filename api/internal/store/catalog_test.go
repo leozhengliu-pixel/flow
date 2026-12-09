@@ -38,7 +38,6 @@ func catalogScaleDatabase(t *testing.T) (*SQLiteStore, string) {
 
 func scaleConnect(t *testing.T, dialect, dsn string) *SQLiteStore {
 	t.Helper()
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	driver := dialect
 	if dialect == "postgres" {
 		driver = "pgx"

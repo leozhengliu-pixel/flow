@@ -67,31 +67,27 @@ func assertRetryableOutage(t *testing.T, w *httptest.ResponseRecorder) {
 	}
 }
 
-func openOutageStore(t *testing.T, config store.DatabaseConfig, bounded bool) *store.SQLiteStore {
+func openOutageStore(t *testing.T, config store.DatabaseConfig, reload bool) *store.SQLiteStore {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
 	config.FixtureProfile, config.FixturePassword = "test", "test-password"
-	repo, err := store.OpenDatabase(config)
+	repo, err := store.OpenDatabaseContext(t.Context(), config)
 	if err != nil {
-		t.Fatal("could not open test database")
+		t.Fatalf("open outage fixture: %v", err)
 	}
-	if bounded {
-		report, err := repo.PrepareBoundedMetadata(t.Context())
-		_ = repo.Close()
-		if err != nil || !report.Ready {
-			t.Fatal("could not prepare bounded metadata")
+	if reload {
+		if err := repo.Close(); err != nil {
+			t.Fatal(err)
 		}
-		t.Setenv("FLOW_BOUNDED_METADATA", "on")
-		repo, err = store.OpenDatabase(config)
+		repo, err = store.OpenDatabaseContext(t.Context(), config)
 		if err != nil {
-			t.Fatal("could not open bounded test database")
+			t.Fatalf("reopen outage fixture: %v", err)
 		}
 	}
 	t.Cleanup(func() { _ = repo.Close() })
+	if !repo.RecordJournalReady() || len(repo.WorkspaceKeys()) != 1 {
+		t.Fatal("outage fixture did not install a ready workspace")
+	}
 	return repo
 }
 
@@ -326,9 +322,9 @@ func seedOutageSignedFile(t *testing.T, s *server, handler http.Handler, workspa
 }
 
 func TestAuthDatabaseOutageSQLite(t *testing.T) {
-	for _, bounded := range []bool{false, true} {
-		t.Run("bounded="+strconv.FormatBool(bounded), func(t *testing.T) {
-			repo := openOutageStore(t, store.DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "auth.db")}, bounded)
+	for _, phase := range []string{"warm", "reloaded"} {
+		t.Run(phase, func(t *testing.T) {
+			repo := openOutageStore(t, store.DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "auth.db")}, phase == "reloaded")
 			exerciseAuthDatabaseOutage(t, repo, func() {
 				if err := repo.CloseDatabasePoolForTesting(); err != nil {
 					t.Fatal("could not close test database")

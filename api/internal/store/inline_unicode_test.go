@@ -1,8 +1,7 @@
 package store
 
 import (
-	"bytes"
-	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -11,21 +10,18 @@ import (
 )
 
 func TestScaleInlinePostimageUnicodeBytes(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	target, duplicate := idgen.New("unicode-hook-"), idgen.New("unicode-duplicate-")
 	at := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 	failure := domain.WebhookFailureEvent{
 		ID: idgen.New("unicode-new-"), WebhookID: target, ExecutionID: "execution",
 		ResponseOrError: "\u4e2d\u6587 \u00e9", CreatedAt: at,
 	}
-	var expected []byte
-	for _, bounded := range []bool{false, true} {
+	for _, reload := range []bool{false, true} {
 		f := journalScaleDatabase(t)
 		workspace := f.data.Workspace.URLKey
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "webhooks", "webhookFailureEvents"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+		item := domain.WebhookFailureEvent{ID: duplicate, WebhookID: target, ResponseOrError: "\u4e2d\u6587", CreatedAt: at}
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "webhooks", "webhookFailureEvents"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 			data.Webhooks = []domain.Webhook{{ID: target, URL: "https://example.test/hook", Enabled: true}}
-			item := domain.WebhookFailureEvent{ID: duplicate, WebhookID: target, ResponseOrError: "\u4e2d\u6587", CreatedAt: at}
 			data.WebhookFailureEvents = []domain.WebhookFailureEvent{item, item}
 			return nil
 		}); err != nil {
@@ -40,34 +36,19 @@ func TestScaleInlinePostimageUnicodeBytes(t *testing.T) {
 				t.Fatal("Unicode TEXT fixture did not distinguish bytes from characters", characters, octets, err)
 			}
 		}
-		var actual []domain.WebhookFailureEvent
-		if !bounded {
-			if err := scaleWebhookFailureLiteral(t.Context(), f.SQLiteStore, workspace, failure, 502); err != nil {
-				t.Fatal(err)
-			}
-			data, _ := f.WorkspaceMetadata(workspace)
-			actual = data.WebhookFailureEvents
-		} else {
-			view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := view.RecordWebhookDeliveryFailure(t.Context(), workspace, failure, 502); err != nil {
-				t.Fatal("Unicode root byte preflight rejected the legacy write", err)
-			}
-			actual = scaleWebhookFailureSource(t, view, workspace)
-			if view.metadataResidency.work.used != 0 {
-				t.Fatal("Unicode inline write leaked work admission")
-			}
+		view := scaleIssuePersistenceView(t, f, true, reload)
+		if err := view.RecordWebhookDeliveryFailure(t.Context(), workspace, failure, 502); err != nil {
+			t.Fatal("Unicode root byte preflight rejected the write", err)
 		}
-		raw, err := json.Marshal(actual)
-		if err != nil {
-			t.Fatal(err)
+		want := []domain.WebhookFailureEvent{item, item, failure}
+		if got := scaleWebhookFailureSource(t, view, workspace); !reflect.DeepEqual(got, want) {
+			t.Fatalf("Unicode inline postimage changed on reload=%v: %+v", reload, got)
 		}
-		if !bounded {
-			expected = raw
-		} else if !bytes.Equal(expected, raw) {
-			t.Fatalf("Unicode inline postimage differs\nlegacy=%s\nbounded=%s", expected, raw)
+		if got := storedState(t, f.SQLiteStore, workspace).WebhookFailureEvents; !reflect.DeepEqual(got, want) {
+			t.Fatalf("Unicode inline write changed persisted rows on reload=%v: %+v", reload, got)
+		}
+		if view.metadataResidency.work.used != 0 {
+			t.Fatal("Unicode inline write leaked work admission")
 		}
 	}
 }

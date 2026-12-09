@@ -66,9 +66,6 @@ func projectPointDecodeMallocs(stats *runtime.MemStats) uint64 {
 // Handler SQL stays flat for all routes, and updates and history do no more
 // decoding as the workspace grows.
 func TestScaleProjectPointReadBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{41}, 32)))
 	for _, repo := range scaleServerTestStores(t) {
@@ -81,7 +78,7 @@ func TestScaleProjectPointReadBudget(t *testing.T) {
 		projectID := prefix + "project"
 		team := f.data.Teams[0].ID
 		at := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.point_budget_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.point_budget_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = append(data.Projects, domain.Project{ID: projectID, Name: "Budget project", TeamIDs: []string{team}, Status: data.ProjectStatuses[0]})
 			for index := range 6 {
 				data.ProjectUpdates[projectID] = append(data.ProjectUpdates[projectID], domain.ProjectUpdate{

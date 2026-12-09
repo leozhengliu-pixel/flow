@@ -57,7 +57,7 @@ func resourceWindowRoutesKey(prefix string, user domain.User, key *domain.APIKey
 	return value
 }
 
-func resourceWindowRoutesResponse(t *testing.T, writer *resourceWindowRoutesWriter, path string, development bool, viewerID string) []byte {
+func resourceWindowRoutesResponse(t *testing.T, writer *resourceWindowRoutesWriter, path string, development bool, viewerID string, settingsAt time.Time) []byte {
 	t.Helper()
 	core := strings.HasPrefix(path, "/api/sync/manifest?surface=resource-window")
 	materialized := development && strings.HasPrefix(path, "/api/resource-windows/members?collection=members")
@@ -82,29 +82,37 @@ func resourceWindowRoutesResponse(t *testing.T, writer *resourceWindowRoutesWrit
 		}
 		record[field] = "<read-clock>"
 	}
-	// These roots are omitted by the literal ResourceWindow selection and
-	// recreated with current clocks by its clone/normalization boundary.
-	// All stored clocks, permission fields and collection order stay exact.
 	if core {
 		data, ok := value["core"].(map[string]any)
-		if !ok {
-			t.Fatal("resource-window manifest core missing")
+		if !ok || value["schema"] != json.Number("2") || value["viewerId"] != viewerID || value["workspaceId"] == "" || value["authzEpoch"] == "" || value["head"] == "" {
+			t.Fatal("resource-window manifest identity, epoch, or head changed")
 		}
-		statuses, ok := data["customerStatuses"].([]any)
-		if !ok || len(statuses) == 0 {
-			t.Fatal("generated customer statuses missing")
+		for _, field := range []string{"customerStatuses", "documents", "projects", "trash"} {
+			if _, ok := data[field]; ok {
+				t.Fatal("resource-window manifest included an unselected field", field)
+			}
 		}
-		for _, raw := range statuses {
-			status := raw.(map[string]any)
-			clock(status, "createdAt")
-			clock(status, "updatedAt")
-		}
-		preferences, ok := data["notificationPreferences"].(map[string]any)
-		if !ok {
-			t.Fatal("generated notification preferences missing")
-		}
-		for _, raw := range preferences {
+		preferences, _ := data["notificationPreferences"].(map[string]any)
+		for id, raw := range preferences {
+			if development || id != viewerID {
+				t.Fatal("resource-window manifest exposed unrelated preferences", id)
+			}
 			clock(raw.(map[string]any), "updatedAt")
+		}
+		settings, _ := data["userSettings"].(map[string]any)
+		viewerSettings, _ := settings[viewerID].(map[string]any)
+		if len(settings) != 1 || viewerSettings["userId"] != viewerID || viewerSettings["updatedAt"] != settingsAt.Format(time.RFC3339Nano) {
+			t.Fatalf("resource-window manifest settings count=%d user=%v updatedAt=%v", len(settings), viewerSettings["userId"], viewerSettings["updatedAt"])
+		}
+		collections, ok := value["collections"].(map[string]any)
+		if !ok || len(collections) != 10 {
+			t.Fatal("resource-window manifest collections changed")
+		}
+		for kind, raw := range collections {
+			collection, ok := raw.(map[string]any)
+			if !ok || collection["complete"] != false || collection["revision"] == "" {
+				t.Fatal("resource-window continuation changed", kind)
+			}
 		}
 	}
 	if materialized {
@@ -133,9 +141,6 @@ func resourceWindowRoutesResponse(t *testing.T, writer *resourceWindowRoutesWrit
 }
 
 func TestResourceWindowDeliveryRechecksCredential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	db := newScaleDatabase(t)
 	data, ok := db.repo.BootstrapFor(db.key)
 	if !ok {
@@ -153,7 +158,7 @@ func TestResourceWindowDeliveryRechecksCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.repo.MutateWorkspace(t.Context(), db.key, "test.window_delivery", docID, nil, func(data *domain.Bootstrap) error {
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.window_delivery", docID, nil, func(data *domain.Bootstrap) error {
 		data.Documents = append(data.Documents, doc)
 		data.Trash = append(data.Trash, domain.TrashEntry{ID: "window-delivery-trash", ResourceType: "document", ResourceID: trashed.ID, Payload: payload, DeletedAt: time.Now().UTC()})
 		return nil
@@ -190,7 +195,9 @@ func TestResourceWindowDeliveryRechecksCredential(t *testing.T) {
 			r.Header.Set("X-Workspace-Key", db.key)
 			r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: session})
 			w := httptest.NewRecorder()
+			r, closeOutput := beginRequestResourceReads(r)
 			mux.ServeHTTP(w, r)
+			closeOutput()
 			if w.Code != code || code == http.StatusForbidden && (strings.Contains(w.Body.String(), body) || strings.Contains(w.Body.String(), docID)) {
 				t.Errorf("%s %s returned %d, want %d: %.200s", route.method, route.path, w.Code, code, w.Body.String())
 			}
@@ -206,9 +213,6 @@ func TestResourceWindowDeliveryRechecksCredential(t *testing.T) {
 }
 
 func TestDocumentRevisionDeliveryRechecksPolicy(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)
 	config.ContentCacheBytes = 1 // Exercise a body load from SQL on every request.
 	repo, err := store.OpenDatabase(config)
@@ -234,7 +238,7 @@ func TestDocumentRevisionDeliveryRechecksPolicy(t *testing.T) {
 					{ID: id + "-older", DocumentID: id, Content: body, Author: viewer},
 				},
 			}
-			if err := db.repo.MutateWorkspace(t.Context(), db.key, "document.created", id, nil, func(data *domain.Bootstrap) error {
+			if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "document.created", id, nil, func(data *domain.Bootstrap) error {
 				data.Documents = append(data.Documents, doc)
 				return nil
 			}); err != nil {
@@ -276,7 +280,7 @@ func TestDocumentRevisionDeliveryRechecksPolicy(t *testing.T) {
 					return
 				}
 				changed = true
-				if err := db.repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams"), db.key, "team.updated", "", nil, func(data *domain.Bootstrap) error {
+				if err := db.repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "teams"), db.key, "team.updated", "", nil, func(data *domain.Bootstrap) error {
 					data.Teams[0].Private = !data.Teams[0].Private
 					return nil
 				}); err != nil {
@@ -288,6 +292,8 @@ func TestDocumentRevisionDeliveryRechecksPolicy(t *testing.T) {
 			w := httptest.NewRecorder()
 			var aborted any
 			func() {
+				r, closeOutput := beginRequestResourceReads(r)
+				defer closeOutput()
 				defer func() { aborted = recover() }()
 				mux.ServeHTTP(w, r)
 			}()
@@ -303,17 +309,16 @@ func TestDocumentRevisionDeliveryRechecksPolicy(t *testing.T) {
 	}
 }
 
-func TestResourceWindowRoutesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestResourceWindowRoutesOutcomes(t *testing.T) {
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("w", 32))))
-	for _, repo := range scaleServerTestStores(t) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	t.Run(config.Driver, func(t *testing.T) {
+		repo := openScaleServerTestStore(t, config)
 		f := queryWindowRoutesFixture(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw124-")
 		at := time.Date(2026, time.November, 15, 12, 13, 14, 123456789, time.UTC)
 		privateTeam, childTeam := "", ""
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw124_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw124_seed", "", nil, func(data *domain.Bootstrap) error {
 			for _, item := range data.Projects {
 				if item.ID == "m2-unrelated" {
 					privateTeam = item.TeamIDs[0]
@@ -364,9 +369,6 @@ func TestResourceWindowRoutesDifferential(t *testing.T) {
 				})
 			}
 			for _, principal := range f.principals {
-				settings := data.UserSettings[principal.user.ID]
-				settings.UpdatedAt = at
-				data.UserSettings[principal.user.ID] = settings
 				for _, key := range []domain.APIKey{
 					{Scopes: []string{"read", "write", "admin"}, TeamRestriction: "all"},
 					{Scopes: []string{"read", "write", "admin"}, TeamRestriction: "selected", TeamIDs: []string{}},
@@ -391,12 +393,19 @@ func TestResourceWindowRoutesDifferential(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.resources.workspaces = append(f.resources.workspaces, other.Workspace.URLKey)
-		for _, key := range []string{workspace, other.Workspace.URLKey} {
-			if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, key); err != nil {
+		for _, principal := range f.principals {
+			id := principal.user.ID
+			if err := repo.MutateUserSettings(store.ContextWithActor(t.Context(), principal.user), workspace, id, map[string]any{}, func(data *domain.Bootstrap) error {
+				settings := data.UserSettings[id]
+				settings.UserID, settings.UpdatedAt = id, at
+				data.UserSettings[id] = settings
+				return nil
+			}); err != nil {
 				t.Fatal(err)
 			}
 		}
-		services := []*server{{store: repo}, {store: f.probe}}
+		reopened := openScaleServerTestStore(t, config)
+		services := []*server{{store: repo}, {store: reopened}}
 		muxes := make([]*http.ServeMux, len(services))
 		for index, service := range services {
 			muxes[index] = http.NewServeMux()
@@ -423,7 +432,7 @@ func TestResourceWindowRoutesDifferential(t *testing.T) {
 				var ctx context.Context
 				ctx, closeOutput = beginMetadataOutputReads(request.Context())
 				request = request.WithContext(ctx)
-			} else if services[index].store.BoundedMetadataEnabled() {
+			} else {
 				request, closeOutput = beginRequestResourceReads(request)
 			}
 			defer closeOutput()
@@ -433,8 +442,7 @@ func TestResourceWindowRoutesDifferential(t *testing.T) {
 			writer.started = time.Now()
 			muxes[index].ServeHTTP(writer, request)
 			writer.ended = time.Now()
-			if index == 1 && writer.Code == http.StatusOK &&
-				(writer.held == 0 || writer.headers == 0 || writer.writes == 0 || f.probe.MetadataWorkUsedForTesting() == 0) {
+			if writer.Code == http.StatusOK && (writer.held == 0 || writer.headers == 0 || writer.writes == 0 || writer.source.MetadataWorkUsedForTesting() == 0) {
 				t.Fatal("resource-window read was not owned through headers and body output")
 			}
 			closeOutput()
@@ -446,15 +454,15 @@ func TestResourceWindowRoutesDifferential(t *testing.T) {
 		}
 		compare := func(t *testing.T, user domain.User, key *domain.APIKey, target, path string, outer, development bool, code int) {
 			t.Helper()
-			old := call(t, 0, user, key, target, path, outer, development)
-			bounded := call(t, 1, user, key, target, path, outer, development)
-			oldBody := resourceWindowRoutesResponse(t, old, path, development, user.ID)
-			boundedBody := resourceWindowRoutesResponse(t, bounded, path, development, user.ID)
-			if old.Code != code || bounded.Code != old.Code || !reflect.DeepEqual(old.Header(), bounded.Header()) || !bytes.Equal(oldBody, boundedBody) {
-				t.Fatalf("resource-window route differs path=%s outer=%t development=%t status=%d/%d want=%d\nliteral=%s\nbounded=%s",
-					path, outer, development, old.Code, bounded.Code, code, old.Body, bounded.Body)
+			warm := call(t, 0, user, key, target, path, outer, development)
+			reloaded := call(t, 1, user, key, target, path, outer, development)
+			warmBody := resourceWindowRoutesResponse(t, warm, path, development, user.ID, at)
+			reloadedBody := resourceWindowRoutesResponse(t, reloaded, path, development, user.ID, at)
+			if warm.Code != code || reloaded.Code != code || !reflect.DeepEqual(warm.Header(), reloaded.Header()) || !bytes.Equal(warmBody, reloadedBody) {
+				t.Fatalf("resource-window route differs path=%s outer=%t development=%t status=%d/%d want=%d: %s",
+					path, outer, development, warm.Code, reloaded.Code, code, policyFirstDifference(string(warmBody), string(reloadedBody)))
 			}
-			if code == http.StatusOK && bytes.Contains(bounded.Body.Bytes(), []byte("SW124_EXCLUDED_BODY_")) {
+			if code == http.StatusOK && bytes.Contains(warm.Body.Bytes(), []byte("SW124_EXCLUDED_BODY_")) {
 				t.Fatal("resource-window route exposed excluded bodies or restore payloads")
 			}
 		}
@@ -525,5 +533,5 @@ func TestResourceWindowRoutesDifferential(t *testing.T) {
 				})
 			}
 		}
-	}
+	})
 }

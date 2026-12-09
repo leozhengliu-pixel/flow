@@ -33,7 +33,7 @@ func residentRecordEvent(event string) bool {
 // write (a point edit of resident records) rather than refusing it.
 func residentRecordWriterReady(ctx context.Context, eventType string) bool {
 	scope, scoped := metadataRecordScopeFromContext(ctx)
-	if !scoped || len(scope.Write) == 0 || !residentRecordEvent(eventType) || metadataRecordVerificationEnabled(ctx) {
+	if !scoped || len(scope.Write) == 0 || !residentRecordEvent(eventType) {
 		return false
 	}
 	_, content := mutationScopeFromContext(ctx)
@@ -42,7 +42,7 @@ func residentRecordWriterReady(ctx context.Context, eventType string) bool {
 
 func (s *SQLiteStore) mutateResidentRecords(ctx context.Context, workspace, eventType string, payload any, mutate func(*domain.Bootstrap) (string, error)) error {
 	scope, scoped := metadataRecordScopeFromContext(ctx)
-	if !scoped || len(scope.Write) == 0 || !residentRecordEvent(eventType) || metadataRecordVerificationEnabled(ctx) {
+	if !scoped || len(scope.Write) == 0 || !residentRecordEvent(eventType) {
 		return fmt.Errorf("%w: mutation %q has no migrated point writer", ErrBoundedMetadataCoverage, eventType)
 	}
 	if _, content := mutationScopeFromContext(ctx); content {

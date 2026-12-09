@@ -16,9 +16,6 @@ import (
 )
 
 func TestSmallProjectWritesPrepareBeforeMembershipLock(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, create := range []bool{true, false} {
 		name := "resource"
 		if create {
@@ -29,7 +26,7 @@ func TestSmallProjectWritesPrepareBeforeMembershipLock(t *testing.T) {
 			workspace, actor := f.data.Workspace.URLKey, f.data.Viewer
 			const id = "prepared-project"
 			if !create {
-				if err := f.MutateWorkspace(t.Context(), workspace, "project.created", id, nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithColdWork(t.Context(), "project resource fixture"), workspace, "project.created", id, nil, func(data *domain.Bootstrap) error {
 					data.Projects = append(data.Projects, domain.Project{ID: id, Name: "Before"})
 					return nil
 				}); err != nil {
@@ -111,9 +108,6 @@ func TestSmallProjectCreateKeepsPreparationAcrossSQLiteActivity(t *testing.T) {
 	if driver := os.Getenv("FLOW_TEST_DATABASE_DRIVER"); driver != "" && driver != "sqlite" {
 		t.Skip("requires a SQLite write snapshot")
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, actor := f.data.Workspace.URLKey, f.data.Viewer
 	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
@@ -143,9 +137,6 @@ func TestSmallProjectCreateKeepsPreparationAcrossSQLiteActivity(t *testing.T) {
 }
 
 func TestSmallProjectResourcesKeepProgressHistory(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	path := filepath.Join(t.TempDir(), "flow.db")
 	open := func() *SQLiteStore {
 		t.Helper()
@@ -191,7 +182,6 @@ func TestSmallProjectResourcesKeepProgressHistory(t *testing.T) {
 	if err != nil || !prepared.Ready {
 		t.Fatalf("prepare scoped writes: ready=%v, err=%v", prepared.Ready, err)
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	repo := open()
 	if !repo.SmallRecordWritesEnabled() {
 		t.Fatal("scoped writes are disabled")

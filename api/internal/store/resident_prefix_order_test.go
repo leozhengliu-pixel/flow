@@ -11,8 +11,6 @@ import (
 )
 
 func TestResidentPolicyOrderInlinePrefix(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	tx, err := f.db.BeginTx(t.Context(), nil)
@@ -86,7 +84,7 @@ func TestResidentPolicyOrderInlinePrefix(t *testing.T) {
 		read.Rollback()
 		t.Fatal(err)
 	}
-	want, err := f.decodeWorkspaceMetadata(t.Context(), workspace, raw, read)
+	want, err := f.coldReceiver().decodeWorkspaceMetadata(t.Context(), workspace, raw, read)
 	read.Rollback()
 	if err != nil {
 		t.Fatal(err)

@@ -264,6 +264,22 @@ func scratchMySQLDatabase(t *testing.T, open func() *SQLiteStore) func() *SQLite
 // configure to the database settings first.
 func scratchMySQLDatabaseWith(t *testing.T, open func() *SQLiteStore, configure func(*DatabaseConfig)) func() *SQLiteStore {
 	t.Helper()
+	config := scratchMySQLConfig(t, open)
+	return func() *SQLiteStore {
+		settings := config
+		if configure != nil {
+			configure(&settings)
+		}
+		repository, err := OpenDatabase(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return repository
+	}
+}
+
+func scratchMySQLConfig(t *testing.T, open func() *SQLiteStore) DatabaseConfig {
+	t.Helper()
 	ctx := context.Background()
 	parsed, err := url.Parse(os.Getenv("FLOW_TEST_DATABASE_URL"))
 	if err != nil || parsed.Scheme != "mysql" {
@@ -282,17 +298,7 @@ func scratchMySQLDatabaseWith(t *testing.T, open func() *SQLiteStore, configure 
 		admin.Close()
 	})
 	parsed.Path = "/" + name
-	return func() *SQLiteStore {
-		config := DatabaseConfig{Driver: "mysql", URL: parsed.String(), FixtureProfile: "test", FixturePassword: "test-password", MaxOpenConns: 4, MaxIdleConns: 2}
-		if configure != nil {
-			configure(&config)
-		}
-		repository, err := OpenDatabase(config)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return repository
-	}
+	return DatabaseConfig{Driver: "mysql", URL: parsed.String(), FixtureProfile: "test", FixturePassword: "test-password", MaxOpenConns: 4, MaxIdleConns: 2}
 }
 
 // A failure after the event row is inserted rolls the whole write back: the

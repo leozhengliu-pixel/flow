@@ -47,9 +47,6 @@ func measureSmallWrites(t *testing.T, capture string, outcome func(*testing.T, s
 	if outcome != nil {
 		samples, projects = 0, 12
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "0")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
@@ -100,7 +97,7 @@ func measureSmallWrites(t *testing.T, capture string, outcome func(*testing.T, s
 	}
 	grantID := idgen.New("small-write-consent-")
 	indexedID := func(prefix string, n int) string { return fmt.Sprintf("%s-%04d", prefix, n) }
-	if err := legacy.MutateWorkspace(ctx, key, "test.small_write_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := legacy.MutateWorkspace(workspaceFixtureContext(ctx), key, "test.small_write_seed", "", nil, func(data *domain.Bootstrap) error {
 		description := strings.Repeat("Unrelated project description.\n", 32)
 		for i := range projects {
 			id := indexedID("project", i)
@@ -196,7 +193,6 @@ func measureSmallWrites(t *testing.T, capture string, outcome func(*testing.T, s
 	if err != nil || !prepared.Ready {
 		t.Fatalf("prepare bounded metadata: ready=%t: %v", prepared.Ready, err)
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	repo, err := store.OpenDatabase(config)
 	if err != nil {
 		t.Fatal(err)

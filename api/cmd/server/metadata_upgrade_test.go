@@ -6,29 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"flow/api/internal/store"
 )
-
-var metadataUpgradeFlags = []string{
-	"FLOW_BOUNDED_METADATA", "FLOW_RECORD_HYDRATION", "FLOW_RECORD_JOURNAL", "FLOW_METADATA_CATALOG",
-	"FLOW_RECORD_PEER_SYNC",
-}
-
-func unsetMetadataUpgradeFlag(t *testing.T, name string) {
-	t.Helper()
-	value, present := os.LookupEnv(name)
-	if err := os.Unsetenv(name); err != nil {
-		t.Fatal(err)
-	}
-	if present {
-		t.Cleanup(func() { _ = os.Setenv(name, value) })
-	}
-}
 
 func metadataUpgradeServer(t *testing.T, repo *store.SQLiteStore) *server {
 	t.Helper()
@@ -43,15 +27,31 @@ func metadataUpgradeServer(t *testing.T, repo *store.SQLiteStore) *server {
 	return s
 }
 
-func TestDefaultMetadataUpgrade(t *testing.T) {
-	testMetadataUpgrade(t)
+// seedStartupRepair leaves the canonical rows intact and reproduces a dump
+// made without journal authority or completed catalog checkpoints.
+func seedStartupRepair(t *testing.T, config store.DatabaseConfig) {
+	t.Helper()
+	db := rtSQL(t, config)
+	defer db.Close()
+	tx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, statement := range []string{
+		`UPDATE record_journal_mode SET enabled=0 WHERE id=1`,
+		`UPDATE metadata_catalog_collections SET last_record_key='',started=0,phase=0,omissions=0,digest='',revision=''`,
+	} {
+		if _, err := tx.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 }
 
-func testMetadataUpgrade(t *testing.T) {
-	t.Helper()
-	for _, flag := range metadataUpgradeFlags {
-		t.Setenv(flag, "off")
-	}
+func TestStartupUpgradePreservesWorkspaceOutcomes(t *testing.T) {
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("s", 32))))
 	config := metadataPrepareDatabase(t)
 	config.FixtureProfile, config.FixturePassword = "test", "test-password"
@@ -64,8 +64,8 @@ func testMetadataUpgrade(t *testing.T) {
 			_ = old.Close()
 		}
 	}()
-	if old.BoundedMetadataEnabled() || old.RecordJournalReady() {
-		t.Fatal("previous release fixture unexpectedly has bounded metadata or a journal")
+	if !old.BoundedMetadataEnabled() || !old.RecordJournalReady() {
+		t.Fatal("fixture startup did not admit the workspace")
 	}
 	_, token, err := old.Login(t.Context(), "admin@example.test", config.FixturePassword)
 	if err != nil {
@@ -109,21 +109,10 @@ func testMetadataUpgrade(t *testing.T) {
 	call(before, http.MethodPut, "/api/documents/"+document+"/permissions", `{"permissions":[{"subjectType":"workspace","role":"editor"}]}`, http.StatusOK)
 	call(before, http.MethodPatch, "/api/account/settings", `{"homeView":"inbox"}`, http.StatusOK)
 	call(before, http.MethodPatch, "/api/notification-preferences", `{"emailFormat":"immediate"}`, http.StatusOK)
-	if status, err := old.MetadataCatalogStatus(t.Context(), sweep.workspace, "projects"); err != nil || status.Complete {
-		t.Fatalf("previous release fixture unexpectedly has catalog coverage: %v", err)
-	}
-
-	// Establish the previous release's read behavior on the persisted data.
-	// In particular its installed project list can differ right after a write
-	// and after reloading the record-backed workspace.
-	if err := old.Close(); err != nil {
+	// Record the outcomes of the original API fixture on a current snapshot.
+	if err := old.ReloadWorkspace(t.Context(), sweep.workspace); err != nil {
 		t.Fatal(err)
 	}
-	old, err = store.OpenDatabase(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before = handler(old)
 	paths := []string{
 		"/api/bootstrap", "/api/issue-records/bootstrap", "/api/account/settings", "/api/notification-preferences", "/api/notifications",
 		"/api/issue-records", "/api/issue-records?limit=1&includeTotal=true",
@@ -157,18 +146,18 @@ func testMetadataUpgrade(t *testing.T) {
 		switch path {
 		case "/api/account/settings":
 			if !strings.Contains(want[i].Body, `"homeView":"inbox"`) {
-				t.Fatal("legacy account setting did not survive reload")
+				t.Fatal("account setting did not survive reload")
 			}
 		case "/api/notification-preferences":
 			if !strings.Contains(want[i].Body, `"emailFormat":"immediate"`) {
-				t.Fatal("legacy notification preference did not survive reload")
+				t.Fatal("notification preference did not survive reload")
 			}
 		default:
 			if strings.Contains(path, "/comments") && !strings.Contains(want[i].Body, "Existing ") {
-				t.Fatalf("legacy comments read %q lost its body", path)
+				t.Fatalf("comments read %q lost its body", path)
 			}
 			if strings.HasSuffix(path, "/permissions") && !strings.Contains(want[i].Body, `"role":"editor"`) {
-				t.Fatalf("legacy permissions read %q lost its grant", path)
+				t.Fatalf("permissions read %q lost its grant", path)
 			}
 		}
 	}
@@ -176,9 +165,7 @@ func testMetadataUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	old = nil
-	for _, flag := range metadataUpgradeFlags {
-		unsetMetadataUpgradeFlag(t, flag)
-	}
+	seedStartupRepair(t, config)
 
 	// The first replica prepares the original database when enabled. The
 	// second must reuse completed checkpoints while admitting its own state.
@@ -229,7 +216,7 @@ func testMetadataUpgrade(t *testing.T) {
 			got := read(after, i, path)
 			if kind, _, _ := routeSweepDifferences(want[i], got); kind != "" {
 				// Paths contain record IDs. Report the stable fixture ordinal.
-				t.Errorf("legacy read %d changed %s after upgrade", i, kind)
+				t.Errorf("read %d changed %s after repair", i, kind)
 			}
 		}
 		manifestPage := call(after, http.MethodGet, "/api/sync/manifest", "", http.StatusOK)
@@ -245,6 +232,8 @@ func testMetadataUpgrade(t *testing.T) {
 		}
 		if syncAfter == "" {
 			syncAfter = syncResult.Head
+		} else if syncResult.Head != syncAfter {
+			t.Fatalf("replicas disagree about repaired head: %q and %q", syncAfter, syncResult.Head)
 		}
 	}
 
@@ -276,7 +265,16 @@ func testMetadataUpgrade(t *testing.T) {
 		{Kind: "documents", ID: document}: false,
 	}
 	issueSyncSeen := false
+	last, err := strconv.ParseInt(syncAfter, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, transaction := range syncResult.Transactions {
+		seq, err := strconv.ParseInt(transaction.Seq, 10, 64)
+		if err != nil || seq <= last {
+			t.Fatalf("replayed cursor %q after %d", transaction.Seq, last)
+		}
+		last = seq
 		for _, upsert := range transaction.Upserts {
 			if _, ok := expectedSyncKeys[upsert.Key]; ok {
 				expectedSyncKeys[upsert.Key] = true
@@ -320,24 +318,20 @@ func testMetadataUpgrade(t *testing.T) {
 		}
 	}
 	replicas = nil
-	for _, flag := range metadataUpgradeFlags {
-		t.Setenv(flag, "off")
-	}
-	rolledBack, err := store.OpenDatabase(config)
+	reopened, err := store.OpenDatabase(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rolledBack.Close()
-	if rolledBack.BoundedMetadataEnabled() || rolledBack.RecordJournalReady() {
-		t.Fatal("explicit off did not restore legacy operation")
+	defer reopened.Close()
+	if head, err := reopened.RecordJournalHead(t.Context(), fixture.Workspace.ID); err != nil || head != syncResult.Head {
+		t.Fatalf("head after restart = %q, want %q (%v)", head, syncResult.Head, err)
 	}
-	legacy := handler(rolledBack)
+	restarted := handler(reopened)
 	for index, edit := range edits {
 		var body map[string]any
-		got := read(legacy, index, edit.path)
+		got := read(restarted, index, edit.path)
 		if err := json.Unmarshal([]byte(got.Body), &body); err != nil || body[edit.field] != edit.value {
-			t.Errorf("legacy reads after rollback lost edit %d", index)
+			t.Errorf("restarted store lost edit %d", index)
 		}
 	}
-	call(legacy, http.MethodGet, "/api/sync/changes?after=0", "", http.StatusNotFound)
 }

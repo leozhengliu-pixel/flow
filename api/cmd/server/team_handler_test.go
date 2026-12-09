@@ -19,9 +19,6 @@ import (
 )
 
 func TestTeamHandlerDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -53,7 +50,7 @@ func TestTeamHandlerDifferential(t *testing.T) {
 			{ID: prefix + "-archived", Key: "ARC22", Name: "Archived directory", ArchivedAt: &at},
 			{ID: prefix + "-external", Key: "HR22", Name: "Directory leaf", ExternalSource: "hr:org:node:sw22"},
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams", "teamSettings"), workspace, "scale_p21_sw22.team_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "teams", "teamSettings"), workspace, "scale_p21_sw22.team_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Teams = append(data.Teams, teams...)
 			for _, team := range teams {
 				data.TeamSettings[team.ID] = domain.TeamSettings{TeamID: team.ID}
@@ -127,7 +124,7 @@ func TestTeamHandlerDifferential(t *testing.T) {
 		t.Run("hidden-large-team-does-not-disclose-budget", func(t *testing.T) {
 			setIcon := func(icon string) {
 				t.Helper()
-				if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams"), workspace, "team.updated", privateID, nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw22.team_icon_seed", privateID, nil, func(data *domain.Bootstrap) error {
 					for index := range data.Teams {
 						if data.Teams[index].ID == privateID {
 							data.Teams[index].Icon = icon
@@ -221,15 +218,12 @@ func TestTeamHandlerDifferential(t *testing.T) {
 }
 
 func TestTeamLargeBodyAndCurrentKey(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
 		id := f.public
 		for _, icon := range []string{strings.Repeat("legal icon ", 10000), "recovered-icon"} {
-			if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams"), workspace, "team.updated", id, nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "teams"), workspace, "team.updated", id, nil, func(data *domain.Bootstrap) error {
 				for index := range data.Teams {
 					if data.Teams[index].ID == id {
 						data.Teams[index].Icon, data.Teams[index].Key = icon, "CUR22"
@@ -255,7 +249,7 @@ func TestTeamLargeBodyAndCurrentKey(t *testing.T) {
 			}
 		}
 		old := "CUR22"
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams"), workspace, "team.updated", id, nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "teams"), workspace, "team.updated", id, nil, func(data *domain.Bootstrap) error {
 			for index := range data.Teams {
 				if data.Teams[index].ID == id {
 					data.Teams[index].Key = "NEW22"

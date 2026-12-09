@@ -75,8 +75,6 @@ func scaleApplicationAccessRow(t *testing.T, f scaleFixture, workspace, raw stri
 }
 
 func TestScaleApplicationAccessNativeAndOutputOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -86,13 +84,13 @@ func TestScaleApplicationAccessNativeAndOutputOwnership(t *testing.T) {
 	defer view.releaseMetadataLogicalSources()
 	until := time.Now().UTC()
 	wide := strings.Repeat("unrelated native application field ", 500)
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "teamSettings", "oauthApplications"), workspace, "scale_p21.application_seed", "", nil, func(data *domain.Bootstrap) error {
+	fixture := WithColdWork(t.Context(), "application access fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(fixture, "teams", "teamSettings", "oauthApplications"), workspace, "scale_p21.application_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = []domain.Team{
 			{ID: "public", Name: wide},
 			{ID: "private", Private: true},
 			{ID: "child"},
 			{ID: "retired", RetiredAt: &until},
-			{ID: "duplicate", Private: true},
 			{ID: "duplicate"},
 			{ID: "cycle"},
 			{ID: "missing-parent"},
@@ -101,7 +99,6 @@ func TestScaleApplicationAccessNativeAndOutputOwnership(t *testing.T) {
 			"child":          {ParentTeamID: "private"},
 			"cycle":          {ParentTeamID: "cycle"},
 			"missing-parent": {ParentTeamID: "absent"},
-			wide:             {Access: wide, ParentTeamID: wide},
 		}
 		data.OAuthApplications = []domain.OAuthApplication{
 			{ID: "first", ClientID: "flow_client_native", Name: wide, LogoURL: wide, Scopes: []string{"read", "write", "read"}, Description: wide},
@@ -114,6 +111,12 @@ func TestScaleApplicationAccessNativeAndOutputOwnership(t *testing.T) {
 	}
 	raw := `{"id":"json-installation","workspaceKey":` + string(mustMarshalScaleApplication(t, workspace)) + `,"userId":"app_json_user","clientId":"flow_client_native","name":"installation name","avatarUrl":"installation logo","scopes":["read","write","read"],"teamIds":["private"],"allPublicTeams":true,"active":true,"builtin":true,"webhookUrl":"https://example.test/hook","installedBy":"owner","createdAt":"2026-11-14T01:02:03Z","updatedAt":"2026-11-14T02:03:04Z"}`
 	lookup := scaleApplicationAccessRow(t, f, workspace, raw)
+	// The warm source also covers duplicate team IDs and keys that exceed the
+	// canonical row limit.
+	native := scaleColdTeamNative(t, f.SQLiteStore, workspace)
+	native.Teams = append([]domain.Team{{ID: "duplicate", Private: true}}, native.Teams...)
+	native.TeamSettings[wide] = domain.TeamSettings{Access: wide, ParentTeamID: wide}
+	scaleInstallNativeSource(t, f.SQLiteStore, workspace, native)
 	if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +129,7 @@ func TestScaleApplicationAccessNativeAndOutputOwnership(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		want, err := f.ApplicationByUser(t.Context(), lookup)
+		want, err := f.ApplicationByUser(scaleResourceOutputContext(t), lookup)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -162,7 +165,7 @@ func TestScaleApplicationAccessNativeAndOutputOwnership(t *testing.T) {
 			t.Fatal("app user projection differs or lacks owner", err)
 		}
 		items, err := view.ListApplications(ctx, workspace)
-		prior, priorErr := f.ListApplications(t.Context(), workspace)
+		prior, priorErr := f.ListApplications(scaleResourceOutputContext(t), workspace)
 		if err != nil || priorErr != nil || !reflect.DeepEqual(items, prior) || len(closes) != 3 {
 			t.Fatal("ordered complete application output differs", err, priorErr)
 		}
@@ -188,8 +191,6 @@ func mustMarshalScaleApplication(t *testing.T, value any) []byte {
 }
 
 func TestScaleApplicationAccessSnapshotBudgetAndIgnoredBodies(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -320,7 +321,6 @@ func TestScaleApplicationAccessGlobalAllMatchesAndBodyBound(t *testing.T) {
 }
 
 func TestScaleApplicationWebhookInstallationsReadUsesOnlyHomePolicy(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	const client = "flow_client_webhook_fixture"
