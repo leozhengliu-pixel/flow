@@ -14,7 +14,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func seedInlineWorkerTranscript(t *testing.T, database *scaleDatabase, workspace string, sessions []domain.AgentSession) {
+func seedInlineWorkerTranscript(t *testing.T, database *scaleDatabase, workspace string, sessions []domain.AgentSession) []domain.AgentSession {
 	t.Helper()
 	rows := database.query(t, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace)
 	var data []byte
@@ -31,24 +31,33 @@ func seedInlineWorkerTranscript(t *testing.T, database *scaleDatabase, workspace
 	if err := json.Unmarshal(data, &root); err != nil {
 		t.Fatal(err)
 	}
-	root["agentSessions"], err = json.Marshal(sessions)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := json.Marshal(root)
+	transcript, err := json.Marshal(sessions)
 	if err != nil {
 		t.Fatal(err)
 	}
 	query := `UPDATE workspace_states SET data=? WHERE workspace_key=?`
 	if database.config.Driver == "postgres" || database.config.Driver == "postgresql" {
 		query = `UPDATE workspace_states SET data=$1 WHERE workspace_key=$2`
+		// Journal capture parses the root as jsonb, which rejects \u0000.
+		transcript = store.StripJSONNUL(transcript)
+		sessions = nil
+		if err := json.Unmarshal(transcript, &sessions); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := database.reader.ExecContext(t.Context(), query, string(raw), workspace); err != nil {
+	root["agentSessions"] = transcript
+	raw, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bind bytes so PostgreSQL's bytea text parser does not interpret JSON escapes.
+	if _, err := database.reader.ExecContext(t.Context(), query, raw, workspace); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
+	return sessions
 }
 
 func TestScaleWorkerChatSweepOutcomes(t *testing.T) {
@@ -64,6 +73,11 @@ func TestScaleWorkerChatSweepOutcomes(t *testing.T) {
 			_ = database.reader.Close()
 		}
 	})
+	nonmatchingControl := "\x00"
+	if config.Driver == "postgres" || config.Driver == "postgresql" {
+		// Keep nonmatching message selectors distinct after PostgreSQL's fixture normalization.
+		nonmatchingControl += "\x01"
+	}
 	for _, name := range []string{
 		"queued-expired", "queued-recent", "deleted", "duplicate-sessions", "duplicate-messages",
 		"empty-session", "empty-owner", "nul-session", "nul-owner", "nul-message", "nul-prefix", "nul-status",
@@ -100,11 +114,11 @@ func TestScaleWorkerChatSweepOutcomes(t *testing.T) {
 				case "nul-owner":
 					owner += "\x00"
 				case "nul-message":
-					messageID += "\x00"
+					messageID += nonmatchingControl
 				case "nul-prefix":
-					messageID = "agent_mes\x00sage_" + strings.TrimPrefix(runMessageID, "agent_message_")
+					messageID = "agent_mes" + nonmatchingControl + "sage_" + strings.TrimPrefix(runMessageID, "agent_message_")
 				case "nul-status":
-					status += "\x00"
+					status += nonmatchingControl
 				case "finished":
 					status = ""
 				case "non-worker":
@@ -131,7 +145,7 @@ func TestScaleWorkerChatSweepOutcomes(t *testing.T) {
 				// A historical JSON row can contain selector text that current
 				// request normalization strips before writing.
 				if strings.HasPrefix(name, "nul-") {
-					seedInlineWorkerTranscript(t, database, workspace, sessions)
+					sessions = seedInlineWorkerTranscript(t, database, workspace, sessions)
 				} else if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "agentSessions"), workspace, "scale_p21.worker_sweep", "", nil, func(data *domain.Bootstrap) error {
 					data.AgentSessions = sessions
 					return nil
@@ -197,10 +211,8 @@ func TestScaleWorkerChatSweepOutcomes(t *testing.T) {
 				result.StateGone = []bool{errors.Is(err, store.ErrAgentRunNotFound)}
 				wantCancel := name == "queued-expired" || name == "deleted" || name == "duplicate-sessions" || name == "duplicate-messages" || name == "empty-owner" || name == "nul-owner"
 				if name == "nul-session" && config.Driver != "sqlite" {
-					// Only SQLite tells the session ID with NUL from the run's.
-					// PostgreSQL text cannot hold NUL (every SQL argument drops
-					// it) and MySQL's utf8mb4_0900_ai_ci ignores it, so the
-					// literal run lookup finds the run and cancels it.
+					// PostgreSQL's stored fixture strips NUL and MySQL's
+					// utf8mb4_0900_ai_ci ignores it, so both find the run.
 					wantCancel = true
 				}
 				if len(runIDs) != 0 && !reflect.DeepEqual(result.Canceled, []bool{wantCancel}) || result.StateGone[0] != wantCancel || result.Swept != 0 {
