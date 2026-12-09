@@ -27,6 +27,9 @@ const (
 	// writeCustomerFilterRecord). The issue query page and group count
 	// caches are keyed by it.
 	cacheKindIssues = "issues"
+	// A tombstone removes its label from counts immediately. Cleanup only
+	// changes hidden counts and the affected issue projections.
+	cacheKindIssueLabelVisibility = "issue_label_visibility"
 	// cacheKindMetadata: the workspace document and its metadata records
 	// (any statement metadataWriteWorkspace recognises). The metadata record
 	// cache and the project directory cache are keyed by it.
@@ -51,6 +54,9 @@ func (tx *sqlTx) queueCacheRevision(workspace, kind string) {
 	if workspace == "" {
 		return
 	}
+	if kind == cacheKindIssues && workspace == tx.labelCascadeWorkspace {
+		kind = cacheKindIssueLabelVisibility
+	}
 	if tx.cacheRevisions == nil {
 		tx.cacheRevisions = map[cacheRevisionKey]bool{}
 	}
@@ -70,7 +76,7 @@ func (tx *sqlTx) queueEventCacheRevisions(ctx context.Context, row domainEventRo
 			return err
 		}
 	}
-	if issues {
+	if issues && tx.labelDeletionWorkspace != workspace {
 		queueIssueCountRevision(ctx, tx, workspace)
 	}
 	if projects || metadata {
@@ -78,6 +84,10 @@ func (tx *sqlTx) queueEventCacheRevisions(ctx context.Context, row domainEventRo
 	}
 	return nil
 }
+
+const issueProjectionRevisionSQL = `(SELECT COALESCE(SUM(revision),0) FROM workspace_cache_revisions
+	WHERE workspace_key=? AND kind IN ('` + cacheKindIssues + `','` + cacheKindIssueLabelVisibility + `'))+
+	(SELECT COALESCE(SUM(revision),0) FROM issue_count_revisions WHERE workspace_key=?)`
 
 // flushCacheRevisions writes the queued revisions, in key order so two
 // writers never take shards in opposite orders. A shard row is updated in

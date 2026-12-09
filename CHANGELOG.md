@@ -26,7 +26,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Workflow execution uses the selected record writer. After restoring a backup, run `server metadata-prepare` before resuming workflow execution and scheduled workspace deletion.
 - Integration delivery retries use the selected record writer. Run `server metadata-prepare` after restoring a backup and before restarting delivery workers.
 - Mixed-source mutations run their selected callback once. Remove any remaining `FLOW_NARROW_MUTATION_VERIFY` entries from deployment environments and use the persisted row and journal checks to validate upgrades.
+- Preserve event and journal output when deleting project labels and project-only label groups.
+- Return the committed issue PATCH receipt when the request context ends during publication.
 - Preserve project detail responses when reading from SQL.
+- Show a confirmed project link once when realtime delivers it before the create response.
 - Preserve legacy team identities in project details.
 - Scope journal version batching to issue label cascades.
 - Measure the issue view editor from browser input and open desktop team Issues through the mounted app before timing the workspace menu in browser acceptance.
@@ -37,6 +40,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Scope issue creation's project progress work to affected projects and report target preparation, receipt, response, and publication timings separately.
 - Recover stale project detail from the project's own policy records and check live access again at delivery.
 - Reduce project detail credential queries and duplicate access checks while checking live credentials and access before delivery. Report separate timings for browser sessions, bearer keys, and project authorization.
+- Hide deleted labels immediately and remove issue references in durable background batches so label deletes finish without waiting for issue rewrites (#294).
+- Hide triage label suggestions whose targets are missing or outside the viewer's scope.
+- Keep MySQL label tombstone upgrades compatible with restricted database accounts (#294).
 - Reduce MySQL projection parsing during issue label deletion while committing both issue projections and field history together (#294).
 - Batch issue reference cleanup when deleting labels and keep label directories available during concurrent deletions.
 - Page review list reads and check linked issue access only for reviews on the requested page.

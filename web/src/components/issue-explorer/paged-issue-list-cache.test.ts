@@ -62,7 +62,7 @@ describe('clearing cached lists with the navigation cache', () => {
 })
 
 describe('forced permission invalidation', () => {
-  const invalidate = (detail: { workspaceKey: string; force?: boolean }) => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail }))
+  const invalidate = (detail: { workspaceKey: string; force?: boolean; labelIds?: string[] }) => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail }))
 
   it('drops the workspace\'s lists nobody is showing, and leaves a mounted list to refresh itself', () => {
     const hidden = open('viewer-a', 'ws-1', 'acme', { ...query, teamId: 'a' })
@@ -82,6 +82,14 @@ describe('forced permission invalidation', () => {
     const state = open('viewer-a')
     invalidate({ workspaceKey: 'acme' })
     expect(open('viewer-a')).toBe(state)
+  })
+
+  it('discards unmounted lists after a label deletion', () => {
+    const state = open('viewer-a')
+    const unrelated = open('viewer-a', 'ws-2', 'other')
+    invalidate({ workspaceKey: 'acme', labelIds: ['label-1'] })
+    expect(open('viewer-a')).not.toBe(state)
+    expect(open('viewer-a', 'ws-2', 'other')).toBe(unrelated)
   })
 })
 

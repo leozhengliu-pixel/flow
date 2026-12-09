@@ -305,10 +305,10 @@ func (a *smallRecordAttempt) replaceFields(ctx context.Context, field string, or
 
 // commit installs the logical candidate and owns its reference on all paths.
 func (a *smallRecordAttempt) commit(ctx context.Context, candidate *metadataLogicalSource) error {
-	return a.commitChecked(ctx, candidate, nil)
+	return a.commitChecked(ctx, candidate, nil, nil)
 }
 
-func (a *smallRecordAttempt) commitChecked(ctx context.Context, candidate *metadataLogicalSource, check func() error) error {
+func (a *smallRecordAttempt) commitChecked(ctx context.Context, candidate *metadataLogicalSource, check func() error, afterInstall func()) error {
 	exact := a.source.Stamp() == a.base && !a.source.behind.Load()
 	publication, err := a.store.prepareMetadataLogicalPublication(ctx, a.tx, a.workspace, candidate, a.base, exact, false)
 	if err != nil {
@@ -324,7 +324,14 @@ func (a *smallRecordAttempt) commitChecked(ctx context.Context, candidate *metad
 			prior.workspaceID != a.base.workspaceID || prior.revision >= 0 && prior != a.base)
 		publication.reload = false
 	}
-	if err := a.tx.commitChecked(publication.Install, check); err != nil {
+	install := publication.Install
+	if afterInstall != nil {
+		install = func() error {
+			defer afterInstall()
+			return publication.Install()
+		}
+	}
+	if err := a.tx.commitChecked(install, check); err != nil {
 		return err
 	}
 	a.store.dropMetadataCache(ctx, a.workspace)
@@ -417,7 +424,7 @@ func (a *smallRecordAttempt) commitResolvedEvent(ctx context.Context, candidate 
 	}
 	committing := candidate
 	candidate = nil
-	if err := a.commitChecked(ctx, committing, check); err != nil {
+	if err := a.commitChecked(ctx, committing, check, nil); err != nil {
 		return err
 	}
 	a.store.publishMutation(ctx, a.workspace, event, sinks.RealtimePayload)

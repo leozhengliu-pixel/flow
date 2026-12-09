@@ -38,7 +38,11 @@ func pointTriageReference(r *http.Request) (string, bool) {
 }
 
 func (s *server) readPointTriage(r *http.Request, ref string) (*triagePointRead, error) {
-	point, err := s.beginPointAuthorization(r, "issueSuggestions", "projects")
+	collections := []string{"issueSuggestions", "projects"}
+	if r.Method != http.MethodPost {
+		collections = append(collections, "labels")
+	}
+	point, err := s.beginPointAuthorization(r, collections...)
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +116,16 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 					return
 				}
 				projects[id] = visible
+			}
+			if !visible {
+				continue
+			}
+		}
+		if id := item.SuggestedLabelID; id != "" {
+			visible, err := point.TriageLabelVisible(ctx, id)
+			if err != nil {
+				issueRecordsErrorFor(w, r, err)
+				return
 			}
 			if !visible {
 				continue

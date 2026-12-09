@@ -123,8 +123,8 @@ func TestLabelDeletionUpdatesOnlyAssociatedEntitiesAndPersists(t *testing.T) {
 		t.Fatalf("issue revision after cascade: got %d, want %d (%v)", current, revision+1, err)
 	}
 	changed := writes()
-	if changed["issue_records"] != 2 || changed["workspace_metadata_records"] != 3 || changed["workspace_states"] != 0 || changed["workspace_content_records"] != 2 {
-		t.Fatalf("unexpected cascade write amplification: %v", changed)
+	if changed["issue_records"] != 0 || changed["workspace_metadata_records"] != 3 || changed["workspace_states"] != 0 || changed["workspace_content_records"] != 0 {
+		t.Fatalf("unexpected request writes: %v", changed)
 	}
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
@@ -133,6 +133,7 @@ func TestLabelDeletionUpdatesOnlyAssociatedEntitiesAndPersists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	drainLabelCascades(t, repo)
 	updated := repo.Bootstrap()
 	for _, item := range updated.Issues {
 		if item.ID == issue.ID || item.ID == suggested.ID {

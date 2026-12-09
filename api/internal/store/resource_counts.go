@@ -51,7 +51,7 @@ func loadProjectIssueCounts(ctx context.Context, tx *sqlTx, query IssueRecordQue
 	for start := 0; start < len(ids); start += 500 {
 		query.ProjectIDs = ids[start:min(start+500, len(ids))]
 		prefix, scopeArgs := projectIssueCountAccessCTE(tx.dialect, query)
-		where, args, err := issueRecordWhere(query)
+		where, args, err := issueRecordWhere(tx.dialect, query)
 		if err != nil {
 			return err
 		}

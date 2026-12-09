@@ -373,7 +373,7 @@ func (s *SQLiteStore) workflowRunLabelCounts(ctx context.Context, tx *sqlTx, wor
 		return nil, err
 	}
 	totals := map[string]int{}
-	rows, err := tx.QueryContext(ctx, `SELECT l.label_id,COUNT(*) FROM issue_label_records l JOIN issue_records i ON i.workspace_key=l.workspace_key AND i.id=l.issue_id WHERE l.workspace_key=? AND i.archived=0 GROUP BY l.label_id`, workspace)
+	rows, err := tx.QueryContext(ctx, `SELECT l.label_id,COUNT(*) FROM issue_label_records l JOIN issue_records i ON i.workspace_key=l.workspace_key AND i.id=l.issue_id WHERE l.workspace_key=? AND i.archived=0 AND `+liveIssueLabelIndexRow+` GROUP BY l.label_id`, workspace)
 	if err != nil {
 		return nil, err
 	}

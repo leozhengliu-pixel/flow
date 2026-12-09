@@ -283,6 +283,13 @@ func exerciseRestrictedMySQLMetadataUpgrade(t *testing.T, restricted, privileged
 		t.Fatalf("explicit triggers did not refuse startup (database code %q)", store.DatabaseErrorCode(err))
 	}
 
+	// Replay migration 51 as the restricted account from a version 50 schema.
+	for _, statement := range []string{"DROP TABLE issue_label_tombstones", "DELETE FROM schema_migrations WHERE version=51"} {
+		if _, err := probe.ExecContext(t.Context(), statement); err != nil {
+			t.Fatalf("reset migration 51 failed (database code %q)", store.DatabaseErrorCode(err))
+		}
+	}
+
 	// The previous-default database upgrades to real bounded mode on the
 	// restricted account: application capture, a complete catalog and
 	// Sync V2, with no trigger DDL.

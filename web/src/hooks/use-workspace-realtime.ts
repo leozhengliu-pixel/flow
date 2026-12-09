@@ -95,10 +95,6 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
               const detail: IssueQueryInvalidation = { workspaceKey, issueId: event.aggregateId, issue: event.payload?.issue, force }
               window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail }))
             }
-            if (['label.deleted', 'issue_label.deleted', 'label_group.deleted'].includes(event.type)) {
-              const labelIds = (event.payload as { labelIds?: unknown } | undefined)?.labelIds
-              if (Array.isArray(labelIds)) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, labelIds: labelIds.filter((id): id is string => typeof id === 'string') } satisfies IssueQueryInvalidation }))
-            }
             await syncRef.current(event)
             if (!disposed) queue.complete(delivery)
             const next = queue.peek()
@@ -133,6 +129,12 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
         return
       }
       const checkResourceBaseline = resourceWindow && message.followerBaseline
+      if (['label.deleted', 'issue_label.deleted', 'label_group.deleted'].includes(event.type)) {
+        const ids = (event.payload as { labelIds?: unknown } | undefined)?.labelIds
+        const labelIds = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []
+        if (event.type === 'label_group.deleted' && typeof event.aggregateId === 'string') labelIds.push(event.aggregateId)
+        if (labelIds.length) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, labelIds } satisfies IssueQueryInvalidation }))
+      }
       if (!checkResourceBaseline && /^(resync$|workspace\.resync_required$|.*permission|issue\.(shared|unshared)$|team_member\.|workspace_member\.|membership\.)/.test(event.type)) {
         if (!scope || event.type !== 'resync' && event.type !== 'workspace.resync_required') clearNavigationCache(viewerId, workspaceKey)
         // Revoke cached query rows immediately, even while an older apply is

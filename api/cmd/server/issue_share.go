@@ -46,11 +46,15 @@ func (s *server) shareIssue(w http.ResponseWriter, r *http.Request) {
 		issue = *item
 		return nil
 	})
+	items := []domain.Issue{issue}
+	if err == nil {
+		err = s.store.HideDeletedIssueLabels(r.Context(), workspaceKey(r), items)
+	}
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"issue": issue, "token": issue.ShareToken, "url": "/shared/issues/" + url.PathEscape(issue.ShareToken) + "?workspace=" + url.QueryEscape(workspaceKey(r))})
+	writeJSON(w, http.StatusOK, map[string]any{"issue": items[0], "token": issue.ShareToken, "url": "/shared/issues/" + url.PathEscape(issue.ShareToken) + "?workspace=" + url.QueryEscape(workspaceKey(r))})
 }
 
 func (s *server) unshareIssue(w http.ResponseWriter, r *http.Request) {

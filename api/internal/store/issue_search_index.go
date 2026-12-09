@@ -364,7 +364,7 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 		access.Admin = true
 		outerQuery.Access = &access
 	}
-	where, args, err := issueRecordWhere(outerQuery)
+	where, args, err := issueRecordWhere(s.dialect, outerQuery)
 	if err != nil {
 		return err
 	}
@@ -417,7 +417,7 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 	}
 	if len(labelIDs) > 0 {
 		clause, values := bindList("l.label_id", labelIDs)
-		labelMatch := "EXISTS (SELECT 1 FROM issue_label_records l WHERE l.workspace_key=i.workspace_key AND l.issue_id=i.id AND " + clause + ")"
+		labelMatch := "EXISTS (SELECT 1 FROM " + liveIssueLabelRelation + " AND " + clause + ")"
 		if len(terms) == 0 {
 			textMatch = labelMatch
 		} else {
@@ -576,7 +576,7 @@ func (s *SQLiteStore) SearchIssueIDs(ctx context.Context, q IssueRecordQuery, te
 	if err := s.applyIssueRecordScope(ctx, &q); err != nil {
 		return nil, false, err
 	}
-	where, args, err := issueRecordWhere(q)
+	where, args, err := issueRecordWhere(s.dialect, q)
 	if err != nil {
 		return nil, false, err
 	}

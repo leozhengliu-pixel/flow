@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -47,7 +48,11 @@ func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
 			prepareAuthorizationBody(r)
 		}
 		header := w.Header().Clone()
-		for attempt := range 3 {
+		attempts := 3
+		if patch {
+			attempts = 6
+		}
+		for attempt := range attempts {
 			var retry authorizationRetry
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authorizationRetryKey{}, &retry)))
 			if !retry.requested {
@@ -59,11 +64,11 @@ func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
 				writeAuthorizationReadFailure(w, r, err)
 				return
 			}
-			if retry.workspace == "" || attempt == 2 {
-				continue
+			if attempt+1 == attempts {
+				break
 			}
 			switch {
-			case patch:
+			case patch && retry.workspace != "":
 				// Credential activity can advance SQL metadata without a Redis
 				// version bump. Refresh after the failed attempt releases its reads.
 				if err := s.store.RefreshInstalledMetadataSource(r.Context(), retry.workspace); err != nil {
@@ -74,9 +79,19 @@ func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
 					}
 					return
 				}
-			case !issueBootstrap && (directory || bootstrapRoute):
+			case retry.workspace != "" && !issueBootstrap && (directory || bootstrapRoute):
 				if err := s.store.ReloadWorkspace(r.Context(), retry.workspace); err != nil {
 					publicDirectoryError(w, r, err)
+					return
+				}
+			}
+			if patch {
+				// Consecutive metadata commits can invalidate back-to-back
+				// preflights. Give the next attempt a fresh read window.
+				select {
+				case <-time.After(25 * time.Millisecond << attempt):
+				case <-r.Context().Done():
+					writeAuthorizationReadFailure(w, r, r.Context().Err())
 					return
 				}
 			}

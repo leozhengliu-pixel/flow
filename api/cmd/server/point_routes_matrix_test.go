@@ -58,6 +58,10 @@ func seedExtendedPointFixture(t *testing.T, repo *store.SQLiteStore) extendedPoi
 			domain.Issue{ID: f.privateIssue, Identifier: "PA-421", Title: "Private issue", Creator: f.principals[1].user, Team: private, State: state, Permissions: []domain.IssuePermission{{SubjectType: "user", SubjectID: f.principals[3].user.ID, Role: "editor"}}},
 			domain.Issue{ID: f.childIssue, Identifier: "PA-422", Title: "Child issue", Creator: f.principals[1].user, Team: child, State: state, ParentID: &f.privateIssue},
 		)
+		data.Labels = append(data.Labels,
+			domain.IssueLabel{ID: d.prefix + "workspace-label", Name: "Workspace label", Scope: "workspace"},
+			domain.IssueLabel{ID: d.prefix + "private-label", Name: "Private label", Scope: private.ID},
+		)
 		data.IssueSuggestions = append(data.IssueSuggestions,
 			domain.IssueSuggestion{ID: d.prefix + "self-suggestion", IssueID: f.issue, State: "active", Type: "similarIssue", SuggestedIssueID: f.issue},
 			domain.IssueSuggestion{ID: d.prefix + "related", IssueID: f.issue, State: "active", Type: "relatedIssue", SuggestedIssueID: f.childIssue},
@@ -65,6 +69,11 @@ func seedExtendedPointFixture(t *testing.T, repo *store.SQLiteStore) extendedPoi
 			domain.IssueSuggestion{ID: d.prefix + "team-suggestion", IssueID: f.issue, State: "active", Type: "team", SuggestedTeamID: private.ID},
 			domain.IssueSuggestion{ID: d.prefix + "dismissed", IssueID: f.issue, State: "dismissed", Type: "team", SuggestedTeamID: public.ID},
 		)
+		for _, target := range []string{"workspace-label", "private-label", "missing-label"} {
+			data.IssueSuggestions = append(data.IssueSuggestions, domain.IssueSuggestion{
+				ID: d.prefix + target + "-suggestion", IssueID: f.issue, State: "active", Type: "label", SuggestedLabelID: d.prefix + target,
+			})
+		}
 		for i := range data.Projects {
 			if data.Projects[i].ID == d.prefix+"project-public" {
 				data.Projects[i].PreviousSlugIDs = []string{d.prefix + "former-project"}

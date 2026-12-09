@@ -117,7 +117,7 @@ func (s *SQLiteStore) migrateAttachmentIndex(ctx context.Context) error {
 func (s *SQLiteStore) IssueAttachmentVisible(ctx context.Context, q IssueRecordQuery, url string) (bool, error) {
 	q.Filter = IssueFilter{}
 	q.Archived = "all"
-	where, args, err := issueRecordWhere(q)
+	where, args, err := issueRecordWhere(s.dialect, q)
 	if err != nil {
 		return false, err
 	}
@@ -131,7 +131,7 @@ func (s *SQLiteStore) IssueAttachmentVisible(ctx context.Context, q IssueRecordQ
 // parent. Older attachments need no ID-index migration to remain removable.
 func (s *SQLiteStore) IssueAttachmentParent(ctx context.Context, q IssueRecordQuery, id string) (string, error) {
 	q.Archived = "all"
-	where, args, err := issueRecordWhere(q)
+	where, args, err := issueRecordWhere(s.dialect, q)
 	if err != nil {
 		return "", err
 	}

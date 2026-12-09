@@ -59,6 +59,9 @@ func (r *InstalledMetadataRead) ReadIssueSuggestions(ctx context.Context, issueI
 			return err
 		})
 	})
+	if err == nil {
+		read.Suggestions, err = filterDeletedLabelSuggestions(ctx, r.store.db, r.workspace, read.Suggestions, owner)
+	}
 	if canceled := ctx.Err(); canceled != nil {
 		err = canceled
 	}
@@ -271,24 +274,23 @@ func (r *InstalledMetadataRead) LabelVisibleInProjection(ctx context.Context, sc
 		return false, err
 	}
 	defer owner.Close()
+	return owner.labelVisibleInProjection(ctx, id, func(teamID string) bool { return scope.Teams[teamID] }, credential)
+}
+
+func (r *ResourceRead) labelVisibleInProjection(ctx context.Context, id string, teamVisible, credential func(string) bool) (bool, error) {
 	visible := false
-	err = owner.visitNative(ctx, "labels", func(_ int, node metadataLogicalNode) error {
-		return owner.withHeader(ctx, node, []string{"ID"}, func(header reflect.Value) error {
-			if header.Interface().(domain.IssueLabel).ID != id {
-				return nil
-			}
-			value, err := owner.projectNode(ctx, node, "ID", "Scope")
-			if err != nil {
-				return err
-			}
-			labelScope := value.Interface().(domain.IssueLabel).Scope
-			normalized := strings.ToLower(strings.TrimSpace(labelScope))
-			if (normalized == "" || normalized == "workspace" || scope.Teams[labelScope]) && (credential == nil || credential(labelScope)) {
-				visible = true
-				return ErrMetadataIterationDone
-			}
-			return nil
-		})
+	err := r.visitNativeID(ctx, "labels", id, func(_ int, node metadataLogicalNode) error {
+		value, err := r.projectNode(ctx, node, "Scope")
+		if err != nil {
+			return err
+		}
+		labelScope := value.Interface().(domain.IssueLabel).Scope
+		normalized := strings.ToLower(strings.TrimSpace(labelScope))
+		if (normalized == "" || normalized == "workspace" || teamVisible(labelScope)) && (credential == nil || credential(labelScope)) {
+			visible = true
+			return ErrMetadataIterationDone
+		}
+		return nil
 	})
 	if canceled := ctx.Err(); canceled != nil {
 		err = canceled

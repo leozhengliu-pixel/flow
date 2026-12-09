@@ -488,6 +488,10 @@ func (s *SQLiteStore) BootstrapOutline(ctx context.Context, workspace, userID st
 	if !ok {
 		return data, ErrAuthForbidden
 	}
+	deleted, err := readIssueLabelTombstones(ctx, reader, data.Workspace.URLKey, nil, nil, "")
+	if err != nil {
+		return data, err
+	}
 	rows, err := reader.QueryContext(ctx, `SELECT COALESCE(list_data,data) FROM issue_records WHERE workspace_key=? ORDER BY collection_order,id`, data.Workspace.URLKey)
 	if err != nil {
 		return data, err
@@ -505,7 +509,7 @@ func (s *SQLiteStore) BootstrapOutline(ctx context.Context, workspace, userID st
 			return data, err
 		}
 		normalizeIssueRecord(&issue)
-		data.Issues = append(data.Issues, issueListProjection(issue))
+		data.Issues = append(data.Issues, issueListProjection(hideDeletedIssueLabels(issue, deleted)))
 	}
 	err = rows.Err()
 	rows.Close()

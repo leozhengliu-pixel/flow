@@ -37,8 +37,7 @@ type EventSourceVersion struct {
 
 const realtimeSourceVersionColumns = `workspace_id,
 	 (SELECT COALESCE(SUM(revision),0) FROM workspace_cache_revisions WHERE workspace_key=? AND kind='metadata'),
-	 (SELECT COALESCE(SUM(revision),0) FROM workspace_cache_revisions WHERE workspace_key=? AND kind='issues')+
-	 (SELECT COALESCE(SUM(revision),0) FROM issue_count_revisions WHERE workspace_key=?)`
+	 ` + issueProjectionRevisionSQL
 
 func (s *SQLiteStore) RealtimeSourceVersion(ctx context.Context, workspace string) (EventSourceVersion, error) {
 	ctx, err := s.LiveEventContext(ctx)

@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api-client'
-import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument } from './confirmed-write'
-import { upsertDocument } from './realtime-entity-sync'
+import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProjectResource } from './confirmed-write'
+import { upsertDocument, upsertProject } from './realtime-entity-sync'
 import { makeBootstrap, viewer } from '@/test/fixtures'
-import type { FlowDocument } from '@/types/flow'
+import type { FlowDocument, ProjectResource } from '@/types/flow'
 
 const created: FlowDocument = {
   id: 'doc-new', title: '', slugId: 'untitled-1', content: '', creator: viewer, teamIds: [], projectIds: ['project-1'], subscriberIds: [],
@@ -48,6 +48,24 @@ describe('confirmed-write helpers', () => {
     expect(() => refreshAfterConfirmedWrite(refresh)).not.toThrow()
     await flush()
     expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a project resource already delivered by realtime when its create response arrives', () => {
+    const data = makeBootstrap()
+    const project = data.projects[0]
+    const receipt: ProjectResource = {
+      id: 'link-1', projectId: project.id, type: 'link', title: 'Runbook', url: 'https://example.com/runbook',
+      pinnedTeamIds: [], createdAt: created.createdAt,
+    }
+    const local = withCreatedProjectResource(data, receipt)
+    expect(local.projects[0].resources).toEqual([receipt])
+
+    const updated = { ...receipt, title: 'Updated runbook' }
+    const fromRealtime = upsertProject(data, { ...project, resources: [updated] })
+    expect(withCreatedProjectResource(fromRealtime, receipt)).toBe(fromRealtime)
+
+    const second = { ...receipt, id: 'link-2' }
+    expect(withCreatedProjectResource(fromRealtime, second).projects[0].resources).toEqual([updated, second])
   })
 
   it('adds a created document and its project link once', () => {

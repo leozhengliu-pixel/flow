@@ -19,10 +19,15 @@ type externalColumn struct {
 // MySQL) with their columns.
 func externalSchema(t *testing.T, repo *SQLiteStore) map[string][]externalColumn {
 	t.Helper()
-	query := `SELECT table_name,column_name,data_type,is_nullable,COALESCE(column_default,'') FROM information_schema.columns WHERE table_schema=current_schema() ORDER BY table_name,ordinal_position`
+	schemaName := "current_schema()"
 	if repo.dialect == "mysql" {
-		query = `SELECT table_name,column_name,data_type,is_nullable,COALESCE(column_default,'') FROM information_schema.columns WHERE table_schema=DATABASE() ORDER BY table_name,ordinal_position`
+		schemaName = "DATABASE()"
 	}
+	query := `SELECT c.table_name,c.column_name,c.data_type,c.is_nullable,COALESCE(c.column_default,'')
+		FROM information_schema.columns c JOIN information_schema.tables t
+		ON t.table_schema=c.table_schema AND t.table_name=c.table_name
+		WHERE c.table_schema=` + schemaName + ` AND t.table_type='BASE TABLE'
+		ORDER BY c.table_name,c.ordinal_position`
 	rows, err := repo.db.QueryContext(context.Background(), query)
 	if err != nil {
 		t.Fatal(err)

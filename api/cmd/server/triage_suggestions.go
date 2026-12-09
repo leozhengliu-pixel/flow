@@ -15,9 +15,8 @@ import (
 
 // listIssueSuggestionsBounded is listIssueSuggestions over owned installed
 // reads. The literal handler reads the full paged projection only for its
-// error, its team rows and its project filter; the issue's suggestions, core
-// workspace, workspace settings and one team's settings come from the same
-// installed generation, never from a full metadata decode.
+// error, its team rows and its project and label filters. The issue's
+// suggestions, workspace and targets come from the same installed generation.
 func (s *server) listIssueSuggestionsBounded(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	actor := mcpActor{WorkspaceKey: workspaceKey(r), User: authUser(r)}
@@ -76,11 +75,12 @@ func (s *server) listIssueSuggestionsBounded(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	defer selected.Close()
-	// mcpWorkspaceData then applies a selected-team credential to team rows
-	// and to the projected projects' remaining (content) teams.
-	var credential func(string) bool
+	// mcpWorkspaceData then applies a selected-team credential to the projected
+	// targets, with workspace labels visible to any selected-team credential.
+	var credential, labelCredential func(string) bool
 	if apiKeyTeamRestrictionSelected(actor.APIKey) {
 		credential = func(id string) bool { return slices.Contains(actor.APIKey.TeamIDs, id) }
+		labelCredential = func(scope string) bool { return labelScopeIsWorkspace(scope) || credential(scope) }
 	}
 	// Only active suggestions reach the response; the literal filter's
 	// target checks are reads without side effects.
@@ -98,6 +98,16 @@ func (s *server) listIssueSuggestionsBounded(w http.ResponseWriter, r *http.Requ
 			visible, visibleErr := installed.ProjectVisibleInProjection(context.WithoutCancel(ctx), scope, item.SuggestedProjectID, credential)
 			if visibleErr != nil {
 				issueRecordsError(w, errors.Join(errors.New("installed project"), visibleErr))
+				return
+			}
+			if !visible {
+				continue
+			}
+		}
+		if item.SuggestedLabelID != "" {
+			visible, visibleErr := installed.LabelVisibleInProjection(context.WithoutCancel(ctx), scope, item.SuggestedLabelID, labelCredential)
+			if visibleErr != nil {
+				issueRecordsError(w, errors.Join(errors.New("installed label"), visibleErr))
 				return
 			}
 			if !visible {
@@ -276,7 +286,7 @@ func (s *server) updateIssueSuggestionStateBounded(w http.ResponseWriter, r *htt
 	}
 	write := store.ContextWithIssueSuggestionWrite(store.WithIssueRecordMutations(owned, scopeIDs...), store.IssueSuggestionWrite{Teams: moveTeams})
 	err = s.store.MutateWorkspace(write, workspaceKey(r), eventType, suggestionID, nil, issueSuggestionStateMutation(issueID, suggestionID, accept, &updated))
-	respondMutation(w, err, http.StatusOK, updated)
+	s.respondIssueSuggestionMutation(w, r, updated, err)
 }
 
 // generateTriageIntelligenceForIssuesBounded is generateTriageIntelligenceForIssues

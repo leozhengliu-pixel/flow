@@ -572,7 +572,7 @@ func hotCacheTouch(eventType string) (issueEntity, issueQuery, projectQuery, met
 	case strings.HasPrefix(eventType, "release.") && !strings.HasPrefix(eventType, "release.note_"), eventType == "release_pipeline.deleted":
 		// Release membership and dates feed issue filters (release_issue_filter_records).
 		return false, true, false, false
-	case strings.HasPrefix(eventType, "project."), strings.HasPrefix(eventType, "label."), eventType == "alm.projects_imported":
+	case strings.HasPrefix(eventType, "project."), strings.HasPrefix(eventType, "label."), eventType == "issue_label.deleted", eventType == "label_group.deleted", eventType == "alm.projects_imported":
 		return false, true, true, true
 	case strings.HasPrefix(eventType, "team."), eventType == "alm.org_teams_imported", eventType == "alm.users_imported":
 		return false, true, true, false

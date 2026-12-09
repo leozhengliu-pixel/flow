@@ -247,8 +247,7 @@ func (s *server) legacyPagedRealtimeEvent(r *http.Request, event domain.Realtime
 		return pagedIssueIDsEvent(event, ids, nil, map[string]any{"deleted": true}), true, nil
 	}
 	if event.Type == "issue.batch_updated" {
-		ev, err := s.pagedBatchEvent(r, data, query, event)
-		return ev, err == nil, err
+		return s.pagedBatchEvent(r, data, query, event)
 	}
 	if pagedIssuePermissionEvent(event.Type) {
 		visible, err := s.store.VisibleIssueRecordIDs(r.Context(), query, []string{event.AggregateID})
@@ -553,25 +552,29 @@ func pagedIssueIDsPayload(issueIDs, removed []string, extra map[string]any) map[
 // Hidden ids become removedIssueIds (the batch may have moved them out of view)
 // and visible ones are projected inline up to maxBatchProjection, else listed
 // for a targeted refetch.
-func (s *server) pagedBatchEvent(r *http.Request, data domain.Bootstrap, query store.IssueRecordQuery, event domain.RealtimeEvent) (domain.RealtimeEvent, error) {
+func (s *server) pagedBatchEvent(r *http.Request, data domain.Bootstrap, query store.IssueRecordQuery, event domain.RealtimeEvent) (domain.RealtimeEvent, bool, error) {
 	var input struct {
-		IssueIDs []string `json:"issueIds"`
+		IssueIDs     []string `json:"issueIds"`
+		LabelCascade bool     `json:"labelCascade"`
 	}
 	_ = json.Unmarshal(event.Payload, &input)
 	visible, err := s.store.VisibleIssueRecordIDs(r.Context(), query, input.IssueIDs)
 	if err != nil {
-		return event, err
+		return event, false, err
 	}
 	shown, hidden := []string{}, []string{}
 	for _, id := range input.IssueIDs {
 		if visible[id] {
 			shown = append(shown, id)
-		} else {
+		} else if !input.LabelCascade {
 			hidden = append(hidden, id)
 		}
 	}
+	if input.LabelCascade && len(shown) == 0 {
+		return event, false, nil
+	}
 	extra := map[string]any{}
-	if len(shown) > 0 && len(shown) <= maxBatchProjection {
+	if !input.LabelCascade && len(shown) > 0 && len(shown) <= maxBatchProjection {
 		issues := make([]domain.Issue, 0, len(shown))
 		for _, id := range shown {
 			issue, err := s.store.IssueRecord(r.Context(), query.Workspace, id)
@@ -587,5 +590,5 @@ func (s *server) pagedBatchEvent(r *http.Request, data domain.Bootstrap, query s
 			}
 		}
 	}
-	return pagedIssueIDsEvent(event, shown, hidden, extra), nil
+	return pagedIssueIDsEvent(event, shown, hidden, extra), true, nil
 }

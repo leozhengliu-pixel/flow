@@ -127,13 +127,24 @@ func issueAttributes(issue domain.Issue) map[string]string {
 func writeIssueAttributes(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue) error {
 	ids := make([]string, len(issues))
 	desired := [][]string{}
+	var suggestedLabels map[string]string
 	for i, issue := range issues {
 		ids[i] = issue.ID
+		for _, id := range issue.SuggestedLabelIDs {
+			if suggestedLabels == nil {
+				suggestedLabels = map[string]string{}
+			}
+			suggestedLabels[indexKey("suggestedLabel:"+id)] = id
+		}
 		for field, value := range issueAttributes(issue) {
 			desired = append(desired, []string{issue.ID, indexKey(field), indexKey(value)})
 		}
 	}
-	return syncIssueIndexRows(ctx, tx, workspace, "issue_attribute_records", []string{"issue_id", "field", "value"}, 2, ids, desired)
+	var labelID func(string) string
+	if len(suggestedLabels) > 0 {
+		labelID = func(field string) string { return suggestedLabels[field] }
+	}
+	return syncIssueIndexRowsGuarded(ctx, tx, workspace, "issue_attribute_records", []string{"issue_id", "field", "value"}, 2, ids, desired, labelID)
 }
 
 func (s *SQLiteStore) migrateIssueAttributes(ctx context.Context) error {
@@ -214,12 +225,12 @@ func (s *SQLiteStore) migrateIssueAttributes(ctx context.Context) error {
 	return nil
 }
 
-func compileIssueAttribute(node IssueFilter) (string, []any, error) {
+func compileIssueAttribute(dialect string, node IssueFilter) (string, []any, error) {
 	clause, values, missing, negate, err := issueAttributeValueClause(node)
 	if err != nil {
 		return "", nil, err
 	}
-	prefix := `SELECT 1 FROM issue_attribute_records a WHERE a.workspace_key=i.workspace_key AND a.issue_id=i.id AND a.field=?`
+	prefix := `SELECT 1 FROM ` + issueAttributeTable(dialect, node.Field) + ` a WHERE a.workspace_key=i.workspace_key AND a.issue_id=i.id AND a.field=?` + liveIssueAttribute(node.Field)
 	args := append([]any{indexKey(node.Field)}, values...)
 	condition := "EXISTS (" + prefix + " AND " + clause + ")"
 	if missing {

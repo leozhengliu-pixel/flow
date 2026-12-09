@@ -119,7 +119,7 @@ func TestAuthorizedIssuePointReadUsesIDAndIdentifierIndexes(t *testing.T) {
 	repo, query, issue := issuePointReadFixture(t)
 	for _, admin := range []bool{false, true} {
 		query.Access.Admin = admin
-		statement, args, err := authorizedIssueStatement(query, issue.ID, "i.data")
+		statement, args, err := authorizedIssueStatement(repo.dialect, query, issue.ID, "i.data")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -65,6 +65,7 @@ var workspacePurgeTables = []workspacePurgeTable{
 	{"record_journal_coverage", "workspace_key", false},
 	{"record_versions", "workspace_key", false},
 	{"post_commit_jobs", "workspace_key", false},
+	{"issue_label_tombstones", "workspace_key", false},
 	// Agent runs and sessions.
 	{"agent_run_activities", "workspace_key", false},
 	{"agent_run_changes", "workspace_key", false},

@@ -38,6 +38,7 @@ type EventSource struct {
 	version         store.EventSourceVersion
 	policy          *store.EventPolicySource
 	issueIDs        []string
+	labelCascade    bool
 	issues          *store.RealtimeIssueSource
 	document        *domain.Document
 	documentMissing bool
@@ -186,12 +187,14 @@ func (s *server) BuildEventSource(ctx context.Context, workspace string, event d
 	case event.Type == "issue.batch_updated":
 		source.kind = "batch"
 		var input struct {
-			IssueIDs []string `json:"issueIds"`
+			IssueIDs     []string `json:"issueIds"`
+			LabelCascade bool     `json:"labelCascade"`
 		}
 		if err := json.Unmarshal(event.Payload, &input); err != nil {
 			return nil, err
 		}
 		source.issueIDs = input.IssueIDs
+		source.labelCascade = input.LabelCascade
 	case strings.HasPrefix(event.Type, "issue."), strings.HasPrefix(event.Type, "comment."), strings.HasPrefix(event.Type, "attachment."), event.Type == "agent_task.replied":
 		source.kind = "issue"
 		source.issueIDs = []string{event.AggregateID}
@@ -297,7 +300,11 @@ func (s *server) BuildEventSource(ctx context.Context, workspace string, event d
 		}
 	}
 	if len(source.issueIDs) > 0 {
-		source.issues, err = s.store.ReadRealtimeIssueSource(ctx, workspace, source.issueIDs, version)
+		if source.labelCascade {
+			source.issues, err = s.store.ReadRealtimeIssueAccess(ctx, workspace, source.issueIDs, version)
+		} else {
+			source.issues, err = s.store.ReadRealtimeIssueSource(ctx, workspace, source.issueIDs, version)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -469,13 +476,16 @@ func (source *EventSource) projectEvent(ctx context.Context, access store.EventA
 			for _, id := range source.issueIDs {
 				if source.issues.Visible(query, id) {
 					shown = append(shown, id)
-				} else {
+				} else if !source.labelCascade {
 					hidden = append(hidden, id)
 				}
 			}
 			if source.kind == "batch" {
+				if source.labelCascade && len(shown) == 0 {
+					return nil
+				}
 				extra := map[string]any{}
-				if len(shown) > 0 && len(shown) <= maxBatchProjection {
+				if !source.labelCascade && len(shown) > 0 && len(shown) <= maxBatchProjection {
 					issues, err := source.issues.Project(query, shown)
 					if err != nil {
 						buildErr = err

@@ -46,7 +46,7 @@ func (s *SQLiteStore) walkBoundedBootstrapIssueRows(ctx context.Context, q Issue
 	var where, prefix string
 	var args, prefixArgs []any
 	if !outline {
-		where, args, err = issueRecordWhere(q)
+		where, args, err = issueRecordWhere(s.dialect, q)
 		if err != nil {
 			return err
 		}
@@ -87,6 +87,12 @@ func (s *SQLiteStore) walkBoundedBootstrapIssueRows(ctx context.Context, q Issue
 			return err
 		}
 		refs = newIssueReferences(snapshot.metadata)
+	}
+	if borrowed {
+		refs.deletedLabels, err = readIssueLabelTombstones(ctx, tx, workspace, nil, cursor, "")
+		if err != nil {
+			return err
+		}
 	}
 	length := cursor.byteLength
 	var maxID int64
@@ -334,7 +340,7 @@ func (s *SQLiteStore) visitBootstrapIssueWalkRow(ctx context.Context, raw []byte
 	normalizeIssueRecord(&issue)
 	// resolve clones the labels and materializes a few reference pointers;
 	// their deep values remain owned by the bootstrap's raw input lifetime.
-	overlay := uint64(4096) + uint64(len(issue.Labels))*uint64(reflect.TypeFor[domain.IssueLabel]().Size())*2 +
+	overlay := uint64(4096) + uint64(len(issue.Labels))*uint64(reflect.TypeFor[domain.IssueLabel]().Size())*2 + uint64(len(issue.SuggestedLabelIDs))*16 +
 		uint64(reflect.TypeFor[domain.User]().Size())*4 + uint64(reflect.TypeFor[domain.ProjectSummary]().Size())*2
 	if outline {
 		overlay += uint64(len(issue.Reactions)) * 256
@@ -346,7 +352,7 @@ func (s *SQLiteStore) visitBootstrapIssueWalkRow(ctx context.Context, raw []byte
 		return err
 	}
 	if outline {
-		issue = issueListProjection(issue)
+		issue = issueListProjection(hideDeletedIssueLabels(issue, refs.deletedLabels))
 	} else {
 		issue = refs.resolve(issue)
 	}

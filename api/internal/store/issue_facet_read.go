@@ -25,11 +25,12 @@ type IssueFacetRead struct {
 	principal bool
 	sqlIssues bool
 	// keyTeams is non-nil only for a selected-team credential.
-	keyTeams []string
-	names    map[string]map[string]string
-	labels   map[string]bool
-	projects map[string]bool
-	cycles   map[string]string
+	keyTeams      []string
+	names         map[string]map[string]string
+	labels        map[string]bool
+	projects      map[string]bool
+	cycles        map[string]string
+	deletedLabels map[string]bool
 	// visible[i] is the literal projection's decision for issue ordinal i.
 	visible []bool
 	ids     []string
@@ -48,6 +49,7 @@ func (r *IssueFacetRead) Close() {
 	if r != nil {
 		r.once.Do(func() {
 			r.names, r.labels, r.projects, r.cycles = nil, nil, nil, nil
+			r.deletedLabels = nil
 			r.visible, r.ids, r.keyTeams = nil, nil, nil
 			if r.tx != nil {
 				_ = r.tx.Rollback()
@@ -142,6 +144,10 @@ func (s *SQLiteStore) BeginIssueFacetRead(ctx context.Context, workspace, userID
 		return nil, err
 	}
 	r.tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return nil, err
+	}
+	r.deletedLabels, err = readIssueLabelTombstones(ctx, r.tx, r.workspace, nil, owner, "")
 	if err != nil {
 		return nil, err
 	}
@@ -466,7 +472,7 @@ func (r *IssueFacetRead) Visit(ctx context.Context, visit func(field, value, lab
 			}
 		}
 		for _, label := range issue.Labels {
-			if r.principal && !r.labels[label.ID] {
+			if r.deletedLabels[label.ID] || r.principal && !r.labels[label.ID] {
 				continue
 			}
 			if err := add("label", label.ID, label.Name); err != nil {

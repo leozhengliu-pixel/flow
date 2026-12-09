@@ -111,7 +111,11 @@ func (s *SQLiteStore) resolveRealtimeIssueReferences(ctx context.Context, worksp
 	if err != nil {
 		return issue, err
 	}
-	return refs.resolve(issue), nil
+	issues := []domain.Issue{refs.resolve(issue)}
+	if err := s.HideDeletedIssueLabels(ctx, workspace, issues); err != nil {
+		return issue, err
+	}
+	return issues[0], nil
 }
 
 // ReadRealtimeDocumentComments transfers a complete bounded comment set.

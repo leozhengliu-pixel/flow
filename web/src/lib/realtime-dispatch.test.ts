@@ -38,7 +38,7 @@ describe('classifyRealtimeEvent', () => {
   })
 
   it('keeps full-collection workspaces on the resync path for directory events', () => {
-    expect(classifyRealtimeEvent(event('label.deleted'), false)).toEqual({ kind: 'resync' })
+    expect(classifyRealtimeEvent(event('label.deleted'), false)).toEqual({ kind: 'metadata', visibility: false })
     expect(classifyRealtimeEvent(event('project.update_created'), false)).toEqual({ kind: 'metadata', visibility: false })
   })
 

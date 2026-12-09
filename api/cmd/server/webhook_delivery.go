@@ -743,6 +743,8 @@ func (s *server) describeWebhookEvent(ctx context.Context, workspace string, eve
 	result.actor = webhookActorFor(metadata.Users, event.ActorID, root)
 	var input map[string]any
 	_ = json.Unmarshal(event.Payload, &input)
+	delete(input, "deletedScope")
+	delete(input, "deletedLabelScopes")
 	var entity map[string]any
 	deleted := false
 	if len(event.Snapshot) > 0 {
@@ -843,6 +845,10 @@ func (s *server) describeWebhookEvent(ctx context.Context, workspace string, eve
 		setData(data)
 	case resource == "issues" || strings.HasPrefix(event.Type, "issue.") && resource != "reactions" && resource != "relations":
 		if entity != nil && entity["identifier"] != nil {
+			if _, err := s.projectWebhookIssueLabels(ctx, workspace, entity); err != nil {
+				result.metadataErr = err
+				return result
+			}
 			setData(entity)
 			if team, ok := entity["team"].(map[string]any); ok {
 				if id, _ := team["id"].(string); id != "" {
@@ -956,6 +962,73 @@ func (s *server) describeWebhookEvent(ctx context.Context, workspace string, eve
 	}
 	result.publicTeamIDs = s.webhookEventTeamScope(ctx, workspace, event, result.teamIDs, input, entity)
 	return result
+}
+
+func (s *server) projectWebhookIssueLabels(ctx context.Context, workspace string, entity map[string]any) (bool, error) {
+	var refs struct {
+		Labels            []domain.IssueLabel `json:"labels"`
+		LabelIDs          []string            `json:"labelIds"`
+		SuggestedLabelIDs []string            `json:"suggestedLabelIds"`
+	}
+	if entity["labels"] == nil && entity["labelIds"] == nil && entity["suggestedLabelIds"] == nil {
+		return false, nil
+	}
+	raw, err := json.Marshal(map[string]any{"labels": entity["labels"], "labelIds": entity["labelIds"], "suggestedLabelIds": entity["suggestedLabelIds"]})
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(raw, &refs); err != nil {
+		return false, err
+	}
+	issues := []domain.Issue{{Labels: refs.Labels, SuggestedLabelIDs: refs.SuggestedLabelIDs}, {SuggestedLabelIDs: refs.LabelIDs}}
+	if err := s.store.HideDeletedIssueLabels(ctx, workspace, issues); err != nil {
+		return false, err
+	}
+	changed := false
+	if len(issues[0].Labels) != len(refs.Labels) {
+		entity["labels"] = issues[0].Labels
+		changed = true
+	}
+	if len(issues[0].SuggestedLabelIDs) != len(refs.SuggestedLabelIDs) {
+		entity["suggestedLabelIds"] = issues[0].SuggestedLabelIDs
+		changed = true
+	}
+	if len(issues[1].SuggestedLabelIDs) != len(refs.LabelIDs) {
+		entity["labelIds"] = issues[1].SuggestedLabelIDs
+		changed = true
+	}
+	return changed, nil
+}
+
+func (s *server) projectWebhookDeliveryLabels(ctx context.Context, delivery *domain.WebhookDelivery) error {
+	kind, _ := canonicalWebhookResourceType(delivery.EventType)
+	if kind != "issues" || len(delivery.Payload) == 0 {
+		return nil
+	}
+	// A retry or redelivery can carry a snapshot from before the delete.
+	var envelope map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(delivery.Payload))
+	decoder.UseNumber()
+	if err := decoder.Decode(&envelope); err != nil {
+		return err
+	}
+	changed := false
+	for _, key := range []string{"data", "previousValues", "updatedFrom"} {
+		entity, _ := envelope[key].(map[string]any)
+		updated, err := s.projectWebhookIssueLabels(ctx, delivery.WorkspaceKey, entity)
+		if err != nil {
+			return err
+		}
+		changed = changed || updated
+	}
+	if changed {
+		payload, err := json.Marshal(envelope)
+		if err != nil {
+			return err
+		}
+		delivery.Payload = payload
+	}
+	return nil
 }
 
 // snapshotEntity decodes the post-mutation entity carried by the event.
@@ -1175,6 +1248,9 @@ func (s *server) attemptWebhookDelivery(ctx context.Context, delivery domain.Web
 		webhook = &item
 		// A webhook's URL can change while a retry waits.
 		delivery.URL = item.URL
+	}
+	if err := s.projectWebhookDeliveryLabels(ctx, &delivery); err != nil {
+		return delivery, err
 	}
 	started := time.Now()
 	status, body, sendErr := s.sendWebhookRequest(ctx, delivery, now)
@@ -1484,23 +1560,31 @@ func containsString(values []string, needle string) bool {
 	return false
 }
 
-// withoutRealtimeOnlyFields drops what issue.deleted records only to authorise realtime delivery (the trashed ids
-// and their teams and grants): webhooks keep receiving the payload they did before.
+// withoutRealtimeOnlyFields keeps deletion-time access information out of webhooks.
 func withoutRealtimeOnlyFields(eventType string, payload json.RawMessage) json.RawMessage {
-	if eventType != "issue.deleted" || len(payload) == 0 {
+	var names []string
+	switch eventType {
+	case "issue.deleted":
+		names = []string{"issueAccess", "issueIds"}
+	case "label.deleted", "issue_label.deleted", "label_group.deleted":
+		names = []string{"deletedScope", "deletedLabelScopes"}
+	default:
 		return payload
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(payload, &fields) != nil {
 		return payload
 	}
-	if _, ok := fields["issueAccess"]; !ok {
-		if _, ok := fields["issueIds"]; !ok {
-			return payload
+	changed := false
+	for _, name := range names {
+		if _, ok := fields[name]; ok {
+			delete(fields, name)
+			changed = true
 		}
 	}
-	delete(fields, "issueAccess")
-	delete(fields, "issueIds")
+	if !changed {
+		return payload
+	}
 	stripped, err := json.Marshal(fields)
 	if err != nil {
 		return payload

@@ -11,6 +11,16 @@ export function refreshAfterConfirmedWrite(refresh: () => unknown): void {
   void Promise.resolve().then(refresh).catch(() => undefined)
 }
 
+export function withCreatedProjectResource(data: BootstrapData, resource: ProjectResource): BootstrapData {
+  const index = data.projects.findIndex(project => project.id === resource.projectId)
+  const project = data.projects[index]
+  // The realtime project snapshot can arrive before the create response.
+  if (!project || project.resources?.some(item => item.id === resource.id)) return data
+  const projects = data.projects.slice()
+  projects[index] = { ...project, resources: [...(project.resources ?? []), resource] }
+  return { ...data, projects }
+}
+
 // A create response includes the full body even if the current workspace projection omits document details.
 const createdDocumentBodies = new WeakSet<FlowDocument>()
 

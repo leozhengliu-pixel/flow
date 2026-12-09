@@ -118,6 +118,21 @@ func (s *SQLiteStore) BeginSharedIssueRead(ctx context.Context, workspace, token
 		}
 		return read, nil
 	}
+	ids := []string{}
+	if err := issueLabelIDs(read.Issue, func(id string) error {
+		if err := owner.reserve(ctx, 32); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	deleted, err := readIssueLabelTombstones(ctx, tx, read.Workspace.URLKey, ids, owner, "")
+	if err != nil {
+		return nil, err
+	}
+	read.Issue = hideDeletedIssueLabels(read.Issue, deleted)
 	if err := read.labelCounts(ctx, tx, missing); err != nil {
 		return nil, err
 	}
@@ -226,7 +241,7 @@ func (r *SharedIssueRead) labelCounts(ctx context.Context, tx *sqlTx, sqlIssues 
 	if sqlIssues {
 		// issue_label_records holds each issue's distinct label IDs; IDs are
 		// compared exactly here rather than by the database collation.
-		rows, err := tx.QueryContext(ctx, `SELECT l.label_id FROM issue_label_records l JOIN issue_records i ON i.workspace_key=l.workspace_key AND i.id=l.issue_id WHERE l.workspace_key=? AND i.archived=0`, r.Workspace.URLKey)
+		rows, err := tx.QueryContext(ctx, `SELECT l.label_id FROM issue_label_records l JOIN issue_records i ON i.workspace_key=l.workspace_key AND i.id=l.issue_id WHERE l.workspace_key=? AND i.archived=0 AND `+liveIssueLabelIndexRow, r.Workspace.URLKey)
 		if err != nil {
 			return err
 		}

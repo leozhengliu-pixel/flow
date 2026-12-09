@@ -17,10 +17,11 @@ type attributeHeader struct {
 }
 
 type attributeBatch struct {
-	store    *SQLiteStore
-	ids      []string
-	desired  [][]string
-	releases []func()
+	store           *SQLiteStore
+	ids             []string
+	desired         [][]string
+	suggestedLabels map[string]string
+	releases        []func()
 }
 
 func (b *attributeBatch) close() {
@@ -36,7 +37,21 @@ func (b *attributeBatch) add(ctx context.Context, issue domain.Issue) error {
 	for field, value := range attributes {
 		rows = append(rows, []string{issue.ID, indexKey(field), indexKey(value)})
 	}
-	return b.retain(ctx, issue.ID, rows)
+	if err := b.retain(ctx, issue.ID, rows); err != nil {
+		return err
+	}
+	for _, id := range issue.SuggestedLabelIDs {
+		_, release, err := b.store.tryAdmitAdditionalMetadataWork(ctx, len(id)*2+256)
+		if err != nil {
+			return err
+		}
+		b.releases = append(b.releases, release)
+		if b.suggestedLabels == nil {
+			b.suggestedLabels = map[string]string{}
+		}
+		b.suggestedLabels[indexKey("suggestedLabel:"+id)] = id
+	}
+	return nil
 }
 
 func (b *attributeBatch) retain(ctx context.Context, id string, rows [][]string) error {
@@ -188,7 +203,11 @@ func (b *attributeBatch) write(ctx context.Context, tx *sqlTx, workspace string)
 		return err
 	}
 	defer release()
-	return syncIssueIndexRows(writeCtx, tx, workspace, "issue_attribute_records", []string{"issue_id", "field", "value"}, 2, b.ids, b.desired)
+	var labelID func(string) string
+	if len(b.suggestedLabels) != 0 {
+		labelID = func(field string) string { return b.suggestedLabels[field] }
+	}
+	return syncIssueIndexRowsGuarded(writeCtx, tx, workspace, "issue_attribute_records", []string{"issue_id", "field", "value"}, 2, b.ids, b.desired, labelID)
 }
 
 func (s *SQLiteStore) attributeCheckpoint(ctx context.Context, workspace string) (string, int, func(), error) {

@@ -13,14 +13,15 @@ import (
 )
 
 const (
-	PostCommitTriage         = "triage"
-	PostCommitCompact        = "compact_collaboration"
-	PostCommitDiscard        = "discard_collaboration"
-	PostCommitPrune          = "prune_suggestions"
-	PostCommitDeleteFiles    = "delete_files"
-	PostCommitPurgeLoopRuns  = "purge_loop_runs"
-	PostCommitReleaseUploads = "release_uploads"
-	postCommitSchemaVersion  = 42
+	PostCommitTriage             = "triage"
+	PostCommitCompact            = "compact_collaboration"
+	PostCommitDiscard            = "discard_collaboration"
+	PostCommitPrune              = "prune_suggestions"
+	PostCommitDeleteFiles        = "delete_files"
+	PostCommitPurgeLoopRuns      = "purge_loop_runs"
+	PostCommitReleaseUploads     = "release_uploads"
+	PostCommitCascadeIssueLabels = "cascade_issue_labels"
+	postCommitSchemaVersion      = 42
 )
 
 var ErrPostCommitLeaseLost = errors.New("post-commit work lease lost")
@@ -142,8 +143,9 @@ func persistPostCommitWork(ctx context.Context, tx *sqlTx, row domainEventRow) e
 func (s *SQLiteStore) ClaimPostCommitJob(ctx context.Context, now time.Time, lease time.Duration) (PostCommitJob, error) {
 	var job PostCommitJob
 	var payload []byte
-	err := s.db.QueryRowContext(ctx, `SELECT id,workspace_key,kind,attempts,data FROM post_commit_jobs
-		WHERE due_at<=? ORDER BY due_at,id LIMIT 1`, now.UnixMilli()).Scan(&job.ID, &job.Workspace, &job.Kind, &job.Attempts, &payload)
+	var due int64
+	err := s.db.QueryRowContext(ctx, `SELECT id,workspace_key,kind,due_at,attempts,data FROM post_commit_jobs
+		WHERE due_at<=? ORDER BY due_at,id LIMIT 1`, now.UnixMilli()).Scan(&job.ID, &job.Workspace, &job.Kind, &due, &job.Attempts, &payload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PostCommitJob{}, nil
 	}
@@ -151,8 +153,11 @@ func (s *SQLiteStore) ClaimPostCommitJob(ctx context.Context, now time.Time, lea
 		return PostCommitJob{}, err
 	}
 	job.Token = idgen.New("job_")
+	// A cascade can release its claim or finish as a different kind of job.
+	// Claim only the state whose payload and kind were read above.
 	result, err := s.db.ExecContext(ctx, `UPDATE post_commit_jobs SET claim_token=?,due_at=?,attempts=attempts+1
-		WHERE id=? AND workspace_key=? AND due_at<=?`, job.Token, now.Add(lease).UnixMilli(), job.ID, job.Workspace, now.UnixMilli())
+		WHERE id=? AND workspace_key=? AND kind=? AND due_at=? AND attempts=?`,
+		job.Token, now.Add(lease).UnixMilli(), job.ID, job.Workspace, job.Kind, due, job.Attempts)
 	if err != nil {
 		return PostCommitJob{}, err
 	}

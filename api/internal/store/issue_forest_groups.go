@@ -141,7 +141,7 @@ func (s *SQLiteStore) issueForestPlan(query IssueRecordQuery) (*issueForestPlan,
 		return nil, false
 	}
 	// Invalid filters and cases are reported by the SQL count.
-	if _, _, err := issueRecordWhere(query); err != nil {
+	if _, _, err := issueRecordWhere(s.dialect, query); err != nil {
 		return nil, false
 	}
 	mysql := s.dialect == "mysql"
@@ -290,7 +290,7 @@ func (p *issueForestPlan) compileTerm(node IssueFilter, mysql bool) (func(*issue
 		return p.relationTerm(node)
 	case "project", "creator", "cycle", "title":
 		budget := 1
-		clause, args, err := compileIssueFilter(node, 0, &budget)
+		clause, args, err := compileIssueFilter(p.dialect, node, 0, &budget)
 		if err != nil {
 			return nil, false
 		}
@@ -308,7 +308,7 @@ func (p *issueForestPlan) compileTerm(node IssueFilter, mysql bool) (func(*issue
 		return nil, false
 	}
 	budget := 1
-	clause, args, err := compileIssueFilter(node, 0, &budget)
+	clause, args, err := compileIssueFilter(p.dialect, node, 0, &budget)
 	if err != nil {
 		return nil, false
 	}
@@ -619,7 +619,7 @@ func (s *SQLiteStore) readIssueForest(ctx context.Context, p *issueForestPlan) (
 	}
 	if len(p.labels) > 0 || p.anyLabel {
 		labels, labelArgs := issueForestBits(issueForestLabelTerms(p.labels))
-		statement := "SELECT l.issue_id," + labels + " FROM issue_label_records l WHERE l.workspace_key=?"
+		statement := "SELECT l.issue_id," + labels + " FROM issue_label_records l WHERE l.workspace_key=? AND " + liveIssueLabelIndexRow
 		args := append(labelArgs, q.Workspace)
 		if !p.anyLabel {
 			clause, values := bindList("l.label_id", p.labels)
@@ -638,10 +638,12 @@ func (s *SQLiteStore) readIssueForest(ctx context.Context, p *issueForestPlan) (
 		// Through the value index, which holds only this field's rows (the
 		// primary key leads with the issue: every attribute of the workspace).
 		attributes := map[string]string{"sqlite": "issue_attribute_records g INDEXED BY issue_attributes_value_idx", "mysql": "issue_attribute_records g FORCE INDEX (issue_attributes_value_idx)"}[s.dialect]
-		if attributes == "" {
+		if p.attribute == "firstLabel" {
+			attributes = issueAttributeTable(s.dialect, p.attribute) + " g"
+		} else if attributes == "" {
 			attributes = "issue_attribute_records g"
 		}
-		if err := each("SELECT g.issue_id,g.value FROM "+attributes+" WHERE g.workspace_key=? AND g.field=?", []any{q.Workspace, p.attribute}, func(row *issueForestRow, value string) {
+		if err := each("SELECT g.issue_id,COALESCE(g.value,'') FROM "+attributes+" WHERE g.workspace_key=? AND g.field=?", []any{q.Workspace, p.attribute}, func(row *issueForestRow, value string) {
 			row.key = shared(value)
 		}); err != nil {
 			return nil, nil, false, err
@@ -772,7 +774,7 @@ func (s *SQLiteStore) orderedIssueGroups(ctx context.Context, p *issueForestPlan
 		args = append(args, values...)
 	case p.attribute != "":
 		clause, values := bindList("g.value", values)
-		statement = "SELECT g.value FROM issue_attribute_records g WHERE g.workspace_key=? AND g.field=? AND " + clause + " GROUP BY g.workspace_key,g.field,g.value ORDER BY g.value"
+		statement = "SELECT g.value FROM " + issueAttributeTable(s.dialect, p.attribute) + " g WHERE g.workspace_key=? AND g.field=? AND " + clause + " GROUP BY g.workspace_key,g.field,g.value ORDER BY g.value"
 		args = append(append(args, p.attribute), values...)
 	case p.columnGroup != "":
 		column, _ := issueGroupColumn(p.columnGroup)

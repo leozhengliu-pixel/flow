@@ -835,6 +835,7 @@ func (x *routeSweepSweep) snapshot(t *testing.T) routeSweepSnapshot {
 	}
 	add("metadata", 2, `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=?`, x.workspace)
 	add("issue", 1, `SELECT id,data FROM issue_records WHERE workspace_key=?`, x.workspace)
+	add("label-tombstone", 1, `SELECT label_id,first_label_value,suggested_field FROM issue_label_tombstones WHERE workspace_key=?`, x.workspace)
 	add("content", 3, `SELECT kind,resource_id,id,created_at,data,status FROM workspace_content_records WHERE workspace_key=?`, x.workspace)
 	add("root", 1, `SELECT workspace_key,data FROM workspace_states WHERE workspace_key=?`, x.workspace)
 	add("member", 1, `SELECT user_id,role,status FROM workspace_memberships WHERE workspace_id=?`, f.data.Workspace.ID)
@@ -899,6 +900,10 @@ func (x *routeSweepSweep) reset(t *testing.T) {
 	if err := json.Unmarshal(x.baseline, &data); err != nil {
 		t.Fatal(err)
 	}
+	// A previous delete can leave a tombstone and cascade job for a fixture label.
+	// Clear both before the writer restores the fixture's label references.
+	x.exec(t, `DELETE FROM post_commit_jobs WHERE workspace_key=? AND kind=?`, x.workspace, store.PostCommitCascadeIssueLabels)
+	x.exec(t, `DELETE FROM issue_label_tombstones WHERE workspace_key=?`, x.workspace)
 	// The peer may have written since the warm replica installed its copy.
 	if err := f.repository.ReloadWorkspace(t.Context(), x.workspace); err != nil {
 		t.Fatal(err)

@@ -51,7 +51,11 @@ func syncIssueIndexes(ctx context.Context, tx *sqlTx, workspace string, issues [
 		ids[i] = issue.ID
 	}
 	for _, spec := range specs {
-		if err := syncIssueIndexRows(ctx, tx, workspace, spec.table, spec.columns, spec.keyColumns, ids, spec.rows); err != nil {
+		var labelID func(string) string
+		if spec.table == "issue_label_records" {
+			labelID = func(value string) string { return value }
+		}
+		if err := syncIssueIndexRowsGuarded(ctx, tx, workspace, spec.table, spec.columns, spec.keyColumns, ids, spec.rows, labelID); err != nil {
 			return err
 		}
 	}
@@ -59,14 +63,24 @@ func syncIssueIndexes(ctx context.Context, tx *sqlTx, workspace string, issues [
 }
 
 func syncIssueIndexRows(ctx context.Context, tx *sqlTx, workspace, table string, columns []string, keyColumns int, ids []string, desired [][]string) error {
+	return syncIssueIndexRowsGuarded(ctx, tx, workspace, table, columns, keyColumns, ids, desired, nil)
+}
+
+func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table string, columns []string, keyColumns int, ids []string, desired [][]string, labelID func(string) string) error {
 	if len(ids) == 0 {
 		return nil
 	}
 	key := func(row []string) string { raw, _ := json.Marshal(row[:keyColumns]); return string(raw) }
 	previous := map[string][]string{}
+	lock := ""
+	if labelID != nil && tx.dialect == "mysql" {
+		// A compatibility writer can own a repeatable-read snapshot older
+		// than a cascade commit. Compare against the current index rows.
+		lock = " FOR UPDATE"
+	}
 	for start := 0; start < len(ids); start += 250 {
 		where, args := bindList("issue_id", ids[start:min(start+250, len(ids))])
-		rows, err := tx.QueryContext(ctx, "SELECT "+strings.Join(columns, ",")+" FROM "+table+" WHERE workspace_key=? AND "+where, append([]any{workspace}, args...)...)
+		rows, err := tx.QueryContext(ctx, "SELECT "+strings.Join(columns, ",")+" FROM "+table+" WHERE workspace_key=? AND "+where+lock, append([]any{workspace}, args...)...)
 		if err != nil {
 			return err
 		}
@@ -98,6 +112,7 @@ func syncIssueIndexRows(ctx context.Context, tx *sqlTx, workspace, table string,
 	// miss them; single-row upserts and UPDATE keep them). Existing rows of
 	// a full-text table are therefore updated in place there.
 	var updated [][]string
+	var addedLabels []string
 	fullText := tx.dialect == "mysql" && mysqlFullTextIndexTables[table] && keyColumns == 1
 	for k, row := range wanted {
 		old, exists := previous[k]
@@ -106,6 +121,11 @@ func syncIssueIndexRows(ctx context.Context, tx *sqlTx, workspace, table string,
 			same = old[i] == row[i]
 		}
 		if !same {
+			if !exists && labelID != nil {
+				if id := labelID(row[1]); id != "" {
+					addedLabels = append(addedLabels, id)
+				}
+			}
 			if fullText && exists {
 				updated = append(updated, row)
 			} else {
@@ -113,6 +133,9 @@ func syncIssueIndexRows(ctx context.Context, tx *sqlTx, workspace, table string,
 			}
 		}
 		delete(previous, k)
+	}
+	if err := checkNewIssueLabelReferences(ctx, tx, workspace, addedLabels); err != nil {
+		return err
 	}
 	predicates := make([]string, keyColumns)
 	for i, c := range columns[:keyColumns] {

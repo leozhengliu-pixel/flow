@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,7 +30,7 @@ func (r *PointAuthorization) TriageIssue(ctx context.Context, ref string, edit b
 	for _, field := range []string{"triagedAt", "suggestionsGeneratedAt", "suggestionsSource", "suggestionsThinking"} {
 		columns = append(columns, s.jsonText("i.data", field))
 	}
-	statement, args, err := authorizedIssueByIDStatement(q, id, strings.Join(columns, ","))
+	statement, args, err := authorizedIssueByIDStatement(s.dialect, q, id, strings.Join(columns, ","))
 	if err != nil {
 		return issue, domain.Bootstrap{}, err
 	}
@@ -98,5 +99,18 @@ func (r *PointAuthorization) ActiveTriageSuggestions(ctx context.Context, issueI
 		}
 		return err
 	})
-	return suggestions, err
+	if err != nil {
+		return nil, err
+	}
+	return filterDeletedLabelSuggestions(ctx, r.owner.store.db, r.Workspace.URLKey, suggestions, r.owner)
+}
+
+func (r *PointAuthorization) TriageLabelVisible(ctx context.Context, id string) (bool, error) {
+	var credential func(string) bool
+	if r.policy.selected() {
+		credential = func(scope string) bool {
+			return scope == "" || strings.EqualFold(scope, "workspace") || slices.Contains(r.policy.key.TeamIDs, scope)
+		}
+	}
+	return r.owner.labelVisibleInProjection(ctx, id, r.TeamVisible, credential)
 }

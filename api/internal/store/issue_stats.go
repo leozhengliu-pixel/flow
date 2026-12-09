@@ -229,7 +229,7 @@ func (s *SQLiteStore) issueGroupsFromStats(ctx context.Context, q IssueRecordQue
 			return false
 		}
 		remaining := 100
-		condition, values, err := compileIssueFilter(f, 0, &remaining)
+		condition, values, err := compileIssueFilter(s.dialect, f, 0, &remaining)
 		if err != nil {
 			return false
 		}
@@ -340,12 +340,12 @@ func (s *SQLiteStore) memberIssueGroupsFromStats(ctx context.Context, q IssueRec
 	if q.GroupBy != "status" && q.GroupBy != "priority" && q.GroupBy != "none" || !issueFilterOnStatusAndPriority(q.Filter) {
 		return nil, false, nil
 	}
-	where, whereArgs, err := issueRecordWhere(q)
+	where, whereArgs, err := issueRecordWhere(s.dialect, q)
 	if err != nil {
 		return nil, false, nil
 	}
 	remaining := 100
-	condition, conditionArgs, err := compileIssueFilter(q.Filter, 0, &remaining)
+	condition, conditionArgs, err := compileIssueFilter(s.dialect, q.Filter, 0, &remaining)
 	if err != nil {
 		return nil, false, nil
 	}

@@ -542,6 +542,7 @@ func (s *SQLiteStore) migrate(ctx context.Context) error {
 		{version: documentBodyDeltaSchemaVersion, name: "document body delta receipts", apply: s.createDocumentBodyDeltaSchema},
 		{version: postCommitSchemaVersion, name: "durable post-commit work", apply: s.createPostCommitSchema},
 		{version: 44, name: "webhook public team routing", apply: s.addWebhookPublicTeamRouting},
+		{version: issueLabelTombstoneSchemaVersion, name: "issue label tombstones", apply: s.createIssueLabelTombstoneSchema},
 		// Versions from 1000 up are data migrations (runDataMigrations),
 		// which run after the workspaces are loaded.
 	}
@@ -565,6 +566,7 @@ func (s *SQLiteStore) migrate(ctx context.Context) error {
 		}
 		ran = append(ran, fmt.Sprintf("%d (%s)", migration.version, migration.name))
 	}
+	s.dropLegacyIssueFirstLiveLabelView(ctx)
 	return nil
 }
 
@@ -1511,6 +1513,9 @@ func (s *SQLiteStore) BootstrapForContext(ctx context.Context, workspaceKey stri
 		clone.Issues = issues
 	}
 	if err := s.hydrateContentRecords(ctx, workspaceURLKey, &clone); err != nil {
+		return domain.Bootstrap{}, false
+	}
+	if err := s.HideDeletedIssueLabels(ctx, workspaceURLKey, clone.Issues); err != nil {
 		return domain.Bootstrap{}, false
 	}
 	refreshDisplayReferences(&clone)

@@ -18,7 +18,7 @@ const METADATA_EVENT = new RegExp('^(?:' + [
   'document_template\\.[a-z_]+', 'issue_template\\.[a-z_]+', 'project_status\\.[a-z_]+', 'project_template\\.deleted', 'project_update_settings\\.updated',
   'release\\.(?:created|updated|deleted|reordered|ci_event|note_(?:created|updated|deleted)|timestamps_updated)', 'release_pipeline\\.[a-z_]+',
   'customer\\.[a-z_]+', 'customer_taxonomy\\.[a-z_]+', 'customer_need\\.archive_toggled', 'customer_request\\.(?:created|updated|deleted|attachment_(?:created|deleted))',
-  'view\\.[a-z_]+', 'label\\.created', 'label_group\\.created', 'issue_label\\.created',
+  'view\\.[a-z_]+', 'label\\.(?:created|deleted)', 'label_group\\.(?:created|deleted)', 'issue_label\\.(?:created|deleted)',
   'team\\.resource_(?:pinned|updated|deleted|section_(?:created|updated|deleted))',
 ].join('|') + ')$')
 
@@ -133,15 +133,22 @@ export function syncIssueReferences(issues: Issue[], current: Pick<BootstrapData
     const teamChanged = Boolean(team && (team.name !== issue.team.name || team.key !== issue.team.key || team.icon !== issue.team.icon || team.color !== issue.team.color))
     const stateChanged = Boolean(state && (state.name !== issue.state.name || state.color !== issue.state.color || state.type !== issue.state.type))
     let labelsChanged = false
-    const issueLabels = next.labels.length ? issue.labels.flatMap(label => {
+    const issueLabels = issue.labels.flatMap(label => {
       const fresh = labels.get(label.id)
       if (!fresh) { labelsChanged = true; return [] }
       if (fresh.name !== label.name || fresh.color !== label.color || fresh.archivedAt !== label.archivedAt) { labelsChanged = true; return [{ ...label, name: fresh.name, color: fresh.color, archivedAt: fresh.archivedAt }] }
       return [label]
-    }) : issue.labels
-    if (!teamChanged && !stateChanged && !labelsChanged) { synced.push(issue); continue }
+    })
+    const suggestionsChanged = issue.suggestedLabelIds?.some(id => !labels.has(id))
+    if (!teamChanged && !stateChanged && !labelsChanged && !suggestionsChanged) { synced.push(issue); continue }
     changed = true
-    synced.push({ ...issue, team: teamChanged ? { ...issue.team, ...team } : issue.team, state: stateChanged ? { ...issue.state, ...state } : issue.state, labels: labelsChanged ? issueLabels : issue.labels })
+    synced.push({
+      ...issue,
+      team: teamChanged ? { ...issue.team, ...team } : issue.team,
+      state: stateChanged ? { ...issue.state, ...state } : issue.state,
+      labels: labelsChanged ? issueLabels : issue.labels,
+      suggestedLabelIds: suggestionsChanged ? issue.suggestedLabelIds?.filter(id => labels.has(id)) : issue.suggestedLabelIds,
+    })
   }
   return changed ? synced : issues
 }

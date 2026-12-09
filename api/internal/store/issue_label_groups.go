@@ -89,7 +89,7 @@ func (s *SQLiteStore) IssueGroupLabels(ctx context.Context, workspace string, id
 // issueLabelRelation is the label index of an issue row aliased i, limited
 // to labelIDs when there are any.
 func issueLabelRelation(issue string, labelIDs []string) (string, []any) {
-	relation := "SELECT 1 FROM issue_label_records l WHERE l.workspace_key=i.workspace_key AND l.issue_id=" + issue
+	relation := "SELECT 1 FROM issue_label_records l WHERE l.workspace_key=i.workspace_key AND l.issue_id=" + issue + " AND " + liveIssueLabelIndexRow
 	if len(labelIDs) == 0 {
 		return relation, nil
 	}
@@ -114,7 +114,7 @@ func (s *SQLiteStore) labelIssueGroups(ctx context.Context, query IssueRecordQue
 		return nil, ErrIssueQuery
 	}
 	prefix, prefixArgs := issueAccessCTE(query)
-	join := "JOIN issue_label_records l ON l.workspace_key=i.workspace_key AND l.issue_id=i.id"
+	join := "JOIN issue_label_records l ON l.workspace_key=i.workspace_key AND l.issue_id=i.id AND " + liveIssueLabelIndexRow
 	var joinArgs []any
 	if len(query.GroupLabelIDs) > 0 {
 		clause, values := bindList("l.label_id", query.GroupLabelIDs)

@@ -33,7 +33,7 @@ func (s *SQLiteStore) WalkIssueRecords(ctx context.Context, q IssueRecordQuery, 
 		return ErrAuthForbidden
 	}
 	refs := newIssueReferences(metadata)
-	return walkIssueRecords(ctx, reader, q, func(issue domain.Issue) error {
+	return s.walkIssueRecords(ctx, reader, q, func(issue domain.Issue) error {
 		return visit(refs.resolve(issue))
 	})
 }
@@ -42,17 +42,21 @@ func (s *SQLiteStore) WalkIssueRecords(ctx context.Context, q IssueRecordQuery, 
 // The encoder applies the already-projected references from that outline.
 func (s *SQLiteStore) WalkBootstrapIssueBodies(ctx context.Context, q IssueRecordQuery, visit func(domain.Issue) error) error {
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db && snapshot.workspace == q.Workspace {
-		return walkIssueRecords(ctx, snapshot.reader, q, visit)
+		return s.walkIssueRecords(ctx, snapshot.reader, q, visit)
 	}
 	return ErrAuthForbidden
 }
 
-func walkIssueRecords(ctx context.Context, reader metadataReader, q IssueRecordQuery, visit func(domain.Issue) error) error {
-	where, args, err := issueRecordWhere(q)
+func (s *SQLiteStore) walkIssueRecords(ctx context.Context, reader metadataReader, q IssueRecordQuery, visit func(domain.Issue) error) error {
+	where, args, err := issueRecordWhere(s.dialect, q)
 	if err != nil {
 		return err
 	}
 	prefix, prefixArgs := issueAccessCTE(q)
+	deleted, err := readIssueLabelTombstones(ctx, reader, q.Workspace, nil, nil, "")
+	if err != nil {
+		return err
+	}
 	rows, err := reader.QueryContext(ctx, prefix+"SELECT i.data FROM issue_records i WHERE "+where+" ORDER BY i.collection_order,i.id", append(prefixArgs, args...)...)
 	if err != nil {
 		return err
@@ -71,7 +75,7 @@ func walkIssueRecords(ctx context.Context, reader metadataReader, q IssueRecordQ
 			return err
 		}
 		normalizeIssueRecord(&issue)
-		if err := visit(issue); err != nil {
+		if err := visit(hideDeletedIssueLabels(issue, deleted)); err != nil {
 			return err
 		}
 	}

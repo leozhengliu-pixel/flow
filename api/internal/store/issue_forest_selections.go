@@ -131,7 +131,11 @@ func (p *issueForestPlan) attributeTerm(node IssueFilter) (func(*issueForestRow)
 	if err != nil {
 		return nil, false
 	}
-	prefix := "SELECT a.issue_id FROM " + p.indexedTable("issue_attribute_records", "a", "issue_attributes_value_idx") + " WHERE a.workspace_key=? AND a.field=?"
+	table := p.indexedTable("issue_attribute_records", "a", "issue_attributes_value_idx")
+	if node.Field == "firstLabel" {
+		table = issueAttributeTable(p.dialect, node.Field) + " a"
+	}
+	prefix := "SELECT a.issue_id FROM " + table + " WHERE a.workspace_key=? AND a.field=?" + liveIssueAttribute(node.Field)
 	values := []any{p.query.Workspace, indexKey(node.Field)}
 	match := p.selection(prefix+" AND "+clause, append(slices.Clone(values), args...))
 	test := match

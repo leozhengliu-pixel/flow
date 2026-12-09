@@ -149,7 +149,7 @@ func (s *SQLiteStore) searchVisibleIssueReferences(ctx context.Context, q IssueR
 	prefix, prefixArgs := issueAccessCTE(q)
 	for batch := range slices.Chunk(ids, 500) {
 		q.Filter = IssueFilter{Field: "id", Values: batch}
-		where, args, err := issueRecordWhere(q)
+		where, args, err := issueRecordWhere(s.dialect, q)
 		if err != nil {
 			return nil, err
 		}
