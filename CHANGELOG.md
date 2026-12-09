@@ -17,6 +17,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Keep unrelated project progress history out of issue deletion and suggestion inputs.
 - Retry issue release edits when a peer changes the workspace generation.
 - Replace old metadata records whose stored keys contain NUL bytes.
+- Preserve native NUL bytes in MySQL and SQLite metadata record keys when an edit retains the record.
 - Keep unrelated issue bodies and history out of project and initiative planning bootstraps, and preserve issue directory order when selected bodies arrive out of order.
 - Keep the installed OAuth credential view current after token exchange and revocation.
 - Repair metadata left under old workspace keys during startup migrations.

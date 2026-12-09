@@ -381,16 +381,19 @@ func metadataUpdateParent(data []byte) (string, bool) {
 // whose data the writer did not change gets only its new position.
 func applyMetadataRecords(ctx context.Context, tx *sqlTx, workspace string, refs issueReferences, shapes map[string]string, wanted, previous, known map[metadataRecordKey]metadataRecord) error {
 	budget := legacyMetadataDeltaBudget(ctx)
-	// Older rows can have a NUL in the SQL key even though the JSON ID was
-	// stripped before persistence. After a reload the decoded preimage uses
-	// the stripped key. Match the physical row only when it is the sole
-	// preimage candidate and the stored bytes still agree.
+	// JSON persistence strips NUL from IDs, so a reload or rebase can use
+	// a stripped preimage for a row with a native SQL key. Mark the row for
+	// deletion only when the stripped ID was dropped, the physical candidate
+	// is unique, and its stored bytes still match the preimage.
 	var physicalKeys map[metadataRecordKey][]metadataRecordKey
 	for key := range previous {
 		if known == nil || strings.IndexByte(key.key, 0) < 0 {
 			continue
 		}
 		clean := metadataRecordKey{key.field, StripNUL(key.key)}
+		if _, retained := wanted[clean]; retained {
+			continue
+		}
 		if physicalKeys == nil {
 			physicalKeys = make(map[metadataRecordKey][]metadataRecordKey)
 		}

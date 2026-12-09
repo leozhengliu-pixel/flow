@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -1082,6 +1083,21 @@ func TestIntegrationRowStreamDifferential(t *testing.T) {
 					literal.secret == bounded.secret, reflect.DeepEqual(literal.payloads, bounded.payloads),
 					reflect.DeepEqual(literal.previous, bounded.previous), bytes.Equal(literal.root, bounded.root),
 					reflect.DeepEqual(literal.rows, bounded.rows))
+			}
+			if test == "native-key-nul" {
+				want := []string{before.IntegrationConnections[0].ID, before.IntegrationDeliveries[0].ID}
+				if fixture.dialect == "postgres" {
+					for i, key := range want {
+						want[i] = strings.ReplaceAll(key, "\x00", "")
+					}
+				}
+				var keys []string
+				for _, row := range bounded.rows {
+					keys = append(keys, row[1].(string))
+				}
+				if !slices.Equal(keys, want) {
+					t.Fatalf("stored integration keys = %q, want %q", keys, want)
+				}
 			}
 			if strings.Contains(test, "attempts-cas-same-number") && !literal.conflict {
 				t.Fatal("fixture failed to exercise scalar numeric CAS")
