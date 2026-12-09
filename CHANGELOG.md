@@ -14,6 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Hide labels as soon as bulk deletion starts and restore any refused rows with an error.
 - Show the Reviews loading state promptly, render only nearby rows in large lists, and reuse matching team policy for paged review requests.
 - Show issue creation in progress immediately and keep the draft available if the request is refused.
+- Dismiss the issue composer and show the workspace waiting notice when a create is held for confirmation.
 - Reuse verified project progress between full issue writes so each update reads only its linked project history after warm-up.
 - Exercise worker chat sweep outcomes with transcript fixtures accepted by PostgreSQL journal capture.
 - Keep the project detail SQL budget test stable across OAuth key activity updates and check that growing the workspace adds no statements.
