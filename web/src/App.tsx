@@ -393,7 +393,7 @@ import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVi
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { isConnectivityError, realtimeClientId } from '@/lib/api-client'
-import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
+import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import { queryWindowSyncSurface } from '@/lib/query-window-surfaces'
 import type { RealtimeEvent } from '@/types/flow'
@@ -1950,10 +1950,23 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       throw error;
     }
   };
-  const refreshDocumentOnHeadAdvance = useLatestRef((client: SyncClient) => {
-    if (!syncScopeMatches(dataRef.current, client)) return;
-    if (documentSlug) return refreshOpenResourceDocument(client, pageDocument?.id ?? documentSlug);
-    client.requestReset();
+  const refreshOpenDocumentBaseline = useLatestRef(async (client: SyncClient) => {
+    const snapshot = dataRef.current;
+    const stillOpen = (current: BootstrapData | null) => current && syncScopeMatches(current, client) &&
+      current.viewer.id === sessionViewerRef.current && window.location.pathname === location.pathname;
+    if (!snapshot || !stillOpen(snapshot)) return;
+    if (!documentSlug) { client.requestReset(); return; }
+    try {
+      const next = await refreshResourceDocumentBaseline(snapshot, pageDocument?.id ?? documentSlug, client.requestSignal());
+      // Replace the baseline and open document together so a newer SSE cursor does not remount the page.
+      setData(current => {
+        if (stillOpen(current)) return next;
+        if (syncClientFor(current) !== syncClientFor(next)) syncClientFor(next)?.dispose();
+        return current;
+      });
+    } catch {
+      if (stillOpen(dataRef.current)) client.requestReset();
+    }
   });
   // A document the loaded data does not hold yet (one an Agent reply just wrote) is fetched instead of left blank.
   const routeDocument = useRouteDocument({
@@ -2217,7 +2230,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           if (event.type === 'sync.resource_baseline') {
             // The server compares the confirmed snapshot's epoch and head.
             // Resetting on every follower join would rejoin on each refresh.
-            try { await activeSync.catchUp(() => refreshDocumentOnHeadAdvance.current(activeSync)); }
+            try { await activeSync.catchUp(() => refreshOpenDocumentBaseline.current(activeSync)); }
             catch (error) { if (!(error instanceof SyncResetRequired) && !activeSync.disposed) throw error; }
             return;
           }
@@ -2234,6 +2247,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           // These writes can notify the page before their responses arrive.
           // Replace the authorized document without unmounting the page during the read.
           const removed = event.payload && 'removed' in event.payload && event.payload.removed === true;
+          if (documentAccessChanged && !removed && activeSync.surface === 'document-detail' &&
+              pageDocument && !pageDocument.deletedAt && event.aggregateId === pageDocument.id) {
+            await refreshOpenDocumentBaseline.current(activeSync);
+            return;
+          }
           if (documentSlug && !documentAccessChanged &&
               (event.type === 'document.created' || event.type === 'document.deleted' || event.type === 'trash.restored' ||
                 !removed && /^(document\.(updated|revision_restored|attachment_|comment_)|comment\.)/.test(event.type))) {
@@ -2401,7 +2419,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     let active = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const reconcile = async (attempt: number) => {
-      try { await syncClient.catchUp(() => refreshDocumentOnHeadAdvance.current(syncClient)); }
+      try { await syncClient.catchUp(() => refreshOpenDocumentBaseline.current(syncClient)); }
       catch {
         if (!active || syncClient.disposed) return;
         if (attempt < 2) retry = setTimeout(() => void reconcile(attempt + 1), 400);
@@ -2411,7 +2429,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     // Cover commits between H0 catch-up and the shared SSE connection becoming ready.
     void reconcile(0);
     return () => { active = false; clearTimeout(retry); };
-  }, [syncClient, realtime.connected, refreshDocumentOnHeadAdvance]);
+  }, [syncClient, realtime.connected, refreshOpenDocumentBaseline]);
   const replaceIssue = (issue: Issue) =>
     setData((current) =>
       current && current.workspace.id===data?.workspace.id && current.viewer.id===data?.viewer.id

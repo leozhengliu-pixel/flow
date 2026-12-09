@@ -139,6 +139,25 @@ export async function loadOpenResourceDocument(data: BootstrapData, openDocument
   }
 }
 
+/** Rebuild an expired baseline with the open document and its authorized comments. */
+export async function refreshResourceDocumentBaseline(data: BootstrapData, ref: string, signal: AbortSignal): Promise<BootstrapData> {
+  const workspace = data.workspace.urlKey
+  const next = await fetchResourceSurfaceBootstrap(workspace, 'document-detail', () => fetchBootstrap(workspace, undefined, signal, true), signal, true)
+  const client = syncClientFor(next)
+  try {
+    if (next.viewer.id !== data.viewer.id || next.workspace.id !== data.workspace.id) throw new SyncResetRequired('Document scope changed during refresh')
+    const loaded = await loadResourceDocument(next, ref, signal)
+    if (loaded.entry) return applyResourceDocument(next, loaded)
+    const comments = await loadResourceComments(workspace, loaded.document.id, signal)
+    signal.throwIfAborted()
+    const refreshed = applyResourceDocument(next, loaded)
+    return { ...refreshed, comments: { ...refreshed.comments, [loaded.document.id]: comments } }
+  } catch (error) {
+    client?.dispose()
+    throw error
+  }
+}
+
 /** Revalidate the open document in its current scope without reloading the directory. */
 export function refreshResourceDocument(data: BootstrapData, documentId: string, signal: AbortSignal): Promise<LoadedResourceDocument> {
   const previous = syncClientFor(data)

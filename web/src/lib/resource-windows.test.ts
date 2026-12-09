@@ -3,7 +3,7 @@ import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
 import { QueryWindowStore } from '@/lib/query-window-store'
 import { SyncClient, SyncResetRequired } from '@/lib/sync-client'
 import { ApiError } from '@/lib/api-client'
-import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceSummaries, openResourceDocumentMissing, refreshResourceDocument, resourceDocumentForAction, resourceRefreshPending, resourceSelection, resourceSyncSurface, resourceTrashedDocument, resourceWindowDocuments, resourceWindowStale } from '@/lib/resource-window-adapters'
+import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceSummaries, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceDocumentForAction, resourceRefreshPending, resourceSelection, resourceSyncSurface, resourceTrashedDocument, resourceWindowDocuments, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import type { FlowDocument, SyncManifest, SyncRecord } from '@/types/flow'
 
@@ -179,6 +179,22 @@ describe('resource windows', () => {
     expect(data.documents).toEqual([])
     expect(openResourceDocumentMissing({ ...data }, route)).toBe(true)
     expect(openResourceDocumentMissing(data, { ...route })).toBe(false)
+  })
+
+  it('refuses a replacement baseline if the open document is no longer authorized', async () => {
+    const { client, manifest } = fixture()
+    client.install([row(document.id, 'detail')])
+    const authzEpoch = 'new-epoch'
+    api.request.mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/sync/manifest')) return { ...manifest, head: '2', authzEpoch }
+      if (path.startsWith('/api/sync/changes')) return { next: '2', head: '2', authzEpoch, transactions: [], hasMore: false, resyncRequired: false }
+      if (path.startsWith('/api/documents/')) throw new ApiError('Document not found', 404)
+      return { items: [], next: '', hasMore: false, revision: '2', authzEpoch }
+    })
+    try {
+      await expect(refreshResourceDocumentBaseline(client.adapt(), document.id, client.requestSignal())).rejects.toMatchObject({ status: 404 })
+      expect(api.request.mock.lastCall?.[0]).toBe(`/api/documents/${document.id}?history=summary&checkpoint=latest`)
+    } finally { client.dispose() }
   })
 
   it('preserves the authorized compatibility directory when the resource capability is absent', async () => {

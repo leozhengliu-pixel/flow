@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep the Share popover open while a document's access change refreshes the authorized snapshot.
+- Keep the open document Template menu mounted while the startup timezone update refreshes the workspace snapshot.
 - Show Document not found when the document read is refused, and keep the Deleted view available for documents in the trash.
 - Show the project document canvas during creation and return to the project overview when creation is refused.
 - Wait for the project Activity composer to render before checking its controls in browser acceptance.
