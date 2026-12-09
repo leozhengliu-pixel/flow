@@ -48,10 +48,27 @@ export function issueBreadcrumbs(data: BootstrapData, issue: Issue, context?: st
   const trail = (Array.isArray(context) ? context : context ? [context] : [])
     .map(path => workspacePath(path, workspace)).filter((path): path is string => Boolean(path))
   const current = issue.identifier.toUpperCase()
-  // A trail entry for this very issue (a reload, a canonical slug) is not an ancestor.
-  while (trail.length && issueRouteIdentifier(trail.at(-1)!) === current) trail.pop()
+  // A trail entry for this very issue (a reload, a canonical slug) is not an ancestor, and neither is a
+  // descendant it was left from (the parent link of a sub-issue): that would put the child before its parent.
+  const descendants = descendantIdentifiers(data, issue)
+  const keep = trail.filter(path => { const id = issueRouteIdentifier(path); return !id || id !== current && !descendants.has(id) })
+  trail.splice(0, trail.length, ...keep)
   const crumbs = trail.length ? trailCrumbs(data, issue, trail) : directCrumbs(data, issue)
   return crumbs.length > 2 ? [crumbs[0], crumbs.at(-1)!] : crumbs
+}
+
+/** Identifiers (upper case) of every loaded issue below `issue`, found by walking each issue's parent links upward. */
+function descendantIdentifiers(data: BootstrapData, issue: Issue): Set<string> {
+  const byId = new Map(data.issues.map(item => [item.id, item]))
+  const result = new Set<string>()
+  for (const item of data.issues) {
+    const seen = new Set<string>([item.id])
+    for (let parentId = item.parentId; parentId && !seen.has(parentId); parentId = byId.get(parentId)?.parentId) {
+      if (parentId === issue.id) { result.add(item.identifier.toUpperCase()); break }
+      seen.add(parentId)
+    }
+  }
+  return result
 }
 
 function directCrumbs(data: BootstrapData, issue: Issue): IssueBreadcrumb[] {
