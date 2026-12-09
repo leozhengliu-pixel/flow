@@ -89,6 +89,12 @@ describe('issue navigation context', () => {
       expect(labels(great, ['/workspace/team/TST/all', path(root), path(child), path(grand)])).toEqual(['Test team', 'TST-12'])
     })
 
+    it('keeps a trail entry whose issue is not loaded', () => {
+      const unloaded = '/workspace/issue/TST-99/elsewhere'
+      expect(labels(child, [unloaded])).toEqual(['TST-99'])
+      expect(labels(child, [unloaded, path(grand)])).toEqual(['TST-99'])
+    })
+
     it('going up to a parent never puts the child it came from before it', () => {
       expect(labels(child, [path(grand)])).toEqual([])
       expect(labels(root, [path(child)])).toEqual([])
