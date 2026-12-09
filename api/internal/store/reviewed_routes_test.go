@@ -370,7 +370,7 @@ var scaleReviewedRoutes = []string{
 	"GET /api/issue-labels\ts.listIssueLabelsConnection",
 	"GET /api/issue-labels/{id}\ts.getIssueLabelRecord",
 	"GET /api/issue-records\ts.listIssueRecords",
-	"GET /api/issue-records/bootstrap\ts.metadataGate.wrap(http.HandlerFunc(s.issueRecordsBootstrap))",
+	"GET /api/issue-records/bootstrap\ts.batchIssueBootstrap(http.HandlerFunc(s.issueRecordsBootstrap))",
 	"GET /api/issue-records/groups\ts.listIssueRecordGroups",
 	"GET /api/issue-records/project-summary\ts.issueRecordProjectSummary",
 	"GET /api/issue-records/search-ids\ts.searchIssueRecordIDs",

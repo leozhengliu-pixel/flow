@@ -33,6 +33,7 @@ describe('loading caret', () => {
     expect(css).toContain('.flow-loading-caret{width:8px;height:16px;flex:0 0 auto;border-radius:2px;background:var(--loading-caret);opacity:0;animation:flow-loading-caret 1s var(--ease) 1s infinite')
     expect(css).toContain('.flow-loading-caret.is-positioned{position:absolute;top:14px;left:10px')
     expect(css).toContain('@keyframes flow-loading-caret{0%,40%,100%{opacity:1}50%,90%{opacity:.2}}')
+    expect(css).toContain('@media (prefers-reduced-motion:reduce){.flow-loading-caret{animation-fill-mode:forwards}}')
     expect(css).toContain('.flow-loading-content.is-loading{opacity:0;will-change:opacity;backface-visibility:hidden;transition-duration:.1s;transition-delay:.5s}')
     expect(css).toContain('.flow-loading-footer{height:50px')
     expect(css).toContain('.flow-loading-footer>.flow-loading-caret{margin:14px 0 0 24px}')
@@ -92,5 +93,14 @@ describe('loading caret', () => {
     render(<LoadingContainer loading keepContentVisible><span>Kept</span></LoadingContainer>)
     expect(screen.getByText('Kept').parentElement).not.toHaveClass('is-loading')
     expect(screen.getByRole('status', { name: 'Loading…' })).toBeInTheDocument()
+  })
+
+  it('applies the requested caret delay only to that container', () => {
+    render(<>
+      <LoadingContainer loading label="Loading issues" caretDelay={100}/>
+      <LoadingContainer loading label="Loading projects"/>
+    </>)
+    expect(screen.getByRole('status', { name: 'Loading issues' })).toHaveStyle({ animationDelay: '100ms' })
+    expect(screen.getByRole('status', { name: 'Loading projects' })).not.toHaveAttribute('style')
   })
 })

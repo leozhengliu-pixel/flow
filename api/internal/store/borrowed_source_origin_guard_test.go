@@ -118,7 +118,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "d9acb2654a9fb8153f4fd396d4334786801b23dc023e845ee56846a62c537476",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "e8140aac0f27693e4644cb3d66fd8c733e2925ce8f0bf7ee34b0fc6368351d01",
+		"../../cmd/server/main.go":               "d052bcb2c104b94d3727011c9abcaa8649637c10f596d8c4c8ee467464b2c8f2",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -126,8 +126,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// projection for its own run; never reaches request authorization.
 		"../../cmd/server/comment_action_writes.go": "5e91ec4b24eadba1376c93e62ee3e0bfd7ffaef9b146f5528987b6af07c5b0b6",
 		"../../cmd/server/general_bootstrap.go":     "a3b879f7b5330af0903415391b039e34902421768f65d95cdca311b5ee4f810e",
-		// First-page delivery begins after the owned read validates its authority.
-		"../../cmd/server/issue_bootstrap_stream.go": "720596ea8a666dbb75fc66bfb09b41294d95de73c1b785b0bf4970d6a9cae2eb",
+		// The bootstrap batch publishes only the encoded body and delivery
+		// stamps, after the owned read and its SQL snapshot have closed.
+		"../../cmd/server/issue_bootstrap_stream.go": "1e5f11edfd793ce8eaceb8a240d370510b7cb2b41378b85db8766b8dc1096046",
 		"../../cmd/server/issue_create_targets.go":   "4797fc2981774f90cbd94a0f00a835e5391e323bc28d5e067692b0b426172523",
 		// A point PATCH refreshes from the outer context after the failed read closes.
 		"../../cmd/server/issue_record_authorization_read.go": "cdfc03b06f8523999e33a3aa86261b776785d3b66ad87d6c03a73b43bc758b2d",
@@ -144,7 +145,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_mutation.go":                                "1ad0c44c002d390d150e9d80f67b6da109f544887376f984534f14d5d768501e",
 		"metadata_record_scope.go":                            "9abfe30bcaa4776eba4716c066c64f7d279b695a1e8837133955a2bd95bc63c2",
 		"read_snapshot.go":                                    "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
-		"resource_access.go":                                  "89573e2e4a6ef78800d236f10deff56e169ebf5da37e6cfa1bffc82e6e85e253",
+		"resource_access.go":                                  "e8746fd867fa368b87c629479d5ac4a01b9c03f20c48d76417089ba3440c40d3",
 		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		"query_window_metadata.go":                            "65a6d1706d8d69d998e65eca1a6bbd053b1dc6c0edbeaa68d2e60e82108246d8",
@@ -159,7 +160,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"application_task_context_read.go":                    "48e5a90eb65d9a47bfb2483098101ef66232d522895ba34136989814635b98b4",
 		"bootstrap_content_walk.go":                           "de42066b3c23d0054ef7230bf72a965d0d4e5c8fbc02082b3513a0821069a043",
 		"bootstrap_issue_walk.go":                             "9c8f1ce6ae3e68c1a5226744227ed655e2794da70bda1f86502ab8b81a84251b",
-		"bootstrap_projection_read.go":                        "d2cdaa95bdd6cae5b8b4192db1d3fbb4939dc5e3c2caa0ca51bce2cbd805a600",
+		"bootstrap_projection_read.go":                        "39262100ff410e4ce2eb52285af400e68b1665b55e1c72c0b9c1e8c4077e8d19",
 		"collaboration_document_read.go":                      "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":                              "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
 		"cycle_schedule_write.go":                             "6692d83c2497b52be486900ddbe045d0e54424aa3605a440b85b82785a92777d",
@@ -197,12 +198,14 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A resource directory can replace its installed source with owned
 		// frames from its SQL snapshot and retain the caller's handoff rules.
 		"resource_directory_read.go": "0740de63b6b93de9d781962a4225524c9223f501147303bfbada1dcef4f4e06b",
-		"resource_policy_memo.go":    "5f9a39859cf52e0dce38653aed5edbb556df6ec5c3dce282b2c391df2328a67c",
-		"resource_read.go":           "460261611b28745e7a5b2151ffc772230156af5c1c8f33a9c7c30603821d3828",
-		"former_members.go":          "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
-		"sync_requests.go":           "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
-		"team_resource_read.go":      "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",
-		"team_member_request.go":     "1f24fc0d5f549dd4ba7231686be8510c191e3994f068e3bc4b33ba9bff6f9457",
+		// Directory authorization shares the same SQL stamp check. It borrows
+		// only a matching installed generation, with its own projection owner.
+		"resource_policy_memo.go": "40982d79445f467a188ba9a15a6d76c4ea97fdfa1d975b9994b6c7f8528838f1",
+		"resource_read.go":        "460261611b28745e7a5b2151ffc772230156af5c1c8f33a9c7c30603821d3828",
+		"former_members.go":       "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
+		"sync_requests.go":        "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
+		"team_resource_read.go":   "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",
+		"team_member_request.go":  "1f24fc0d5f549dd4ba7231686be8510c191e3994f068e3bc4b33ba9bff6f9457",
 		// The directory uses a matching installed source or recovers owned
 		// frames from its SQL snapshot. User pages read SQL until FinishSQL.
 		"public_directory_read.go": "40e1ecc3699ea180aea209f2b06c97b6266b5284ef28d107264939d6fb1c05fd",
@@ -248,7 +251,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_read_snapshot.go:BeginIssueReadSnapshot:metadata":            1,
 		"issue_read_snapshot.go:BeginIssueReadSnapshot:sql":                 1,
 		"read_snapshot.go:BeginWorkspaceRead:metadata":                      2,
-		"resource_access.go:ResolveAccess:sql":                              1,
+		"resource_access.go:resolveAccess:sql":                              1,
 		"epoch_access.go:LiveEventContext:clear":                            1,
 		"query_window_metadata.go:scaleMetadataAt:metadata":                 1,
 		"account_read.go:BeginAccountRead:clear":                            1,

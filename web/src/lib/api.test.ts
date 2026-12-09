@@ -55,6 +55,7 @@ describe('API client contract', () => {
     expect(new Headers(init.headers).get('X-Workspace-Key')).toBe('workspace')
     expect(new Headers(init.headers).get('X-Client-ID')).toBe(realtimeClientId())
     expect(init.credentials).toBe('same-origin')
+    expect(init.cache).toBe('no-store')
 
     fetchMock.mockResolvedValue(response({ id: 'issue-1' }))
     await createIssue({ title: 'Issue', description: '', teamId: 'team-1', labelIds: ['label-1'] })

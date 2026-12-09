@@ -26,9 +26,9 @@ func TestScalePulseLegacyFeedBoundary(t *testing.T) {
 	// pulseWorkspaceKey caller dispatch through their owned alternatives.
 	invariants := map[string]string{
 		"internal/store/point_authorization.go:BeginProjectUpdates":              "3d1bcfcd85c0654775e5531568e69aa6836404ff783ebf7e741c11a4dbe454d3",
-		"internal/store/hot_pulse_read.go:beginPulseRead":                        "33bd5d4784c404aa74ecda146f5a97da70cc1756ecca0e915a8889e05e1ad8f5",
+		"internal/store/hot_pulse_read.go:beginPulseRead":                        "173507af329feb3f9cb0cbae6e8aa3c38f82dc624f8b4d5559252f3fcda97879",
 		"internal/store/hot_pulse_read.go:Close":                                 "36570cd11e1f9b0e932d050c0918140f1350180bc862677e65ab1ea4d9b518d6",
-		"internal/store/hot_pulse_read.go:LoadFeed":                              "666a5ed3c46d87228920afd1e211fe1bcd3c927a025d85c0f1dc33ada8da6b51",
+		"internal/store/hot_pulse_read.go:LoadFeed":                              "d5cee16913601f721be47f93005c203d7e7853fee87203ddb06cf2dc41d0f174",
 		"cmd/server/chat_update_cards.go:chatSendProjectUpdate":                  "d28aa38e558a4d26ea1d132d1ba9d9f8384880aa6d46fe119d18ea6f3b344c88",
 		"cmd/server/chat_update_cards.go:chatInitiativeUpdateCard":               "71b3b2396957a4d7ab45ade2cf7ce5480b0dae047ae75f561594e11f97405914",
 		"cmd/server/chat_notifications.go:chatSendInitiativeUpdate":              "3f8b870208c7296b70f403efe9851661276c0e876de6dcd976454a1e7949b654",

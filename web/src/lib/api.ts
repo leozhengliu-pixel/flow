@@ -447,7 +447,8 @@ export function fetchBootstrap(workspaceKey?: string, projection?: BootstrapProj
   if (projection) headers['X-Flow-Projection'] = projection
   // The server bounds concurrent metadata loads and answers a crowd with 503 + Retry-After.
   const shadow = captureLocalStoreBootstrap(headers, projection)
-  return requestRetryingBusy<BootstrapData>('/api/issue-records/bootstrap', {headers, signal, quiet, onResponse: shadow?.observe}).then(normalizeBootstrapData).then(rememberTrashRetention).then(rememberUploadLimit).then(rememberChatPlatform).then(data => shadow?.record(data) ?? data)
+  // Fetch the viewer's current snapshot without queuing behind an HTTP cache fill.
+  return requestRetryingBusy<BootstrapData>('/api/issue-records/bootstrap', {headers, signal, quiet, cache: 'no-store', onResponse: shadow?.observe}).then(normalizeBootstrapData).then(rememberTrashRetention).then(rememberUploadLimit).then(rememberChatPlatform).then(data => shadow?.record(data) ?? data)
 }
 export type IssueQueryInput = {
   q?: string;

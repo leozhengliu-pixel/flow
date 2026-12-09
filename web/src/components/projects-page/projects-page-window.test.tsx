@@ -33,7 +33,7 @@ function scope() {
 }
 
 function page(data: BootstrapData, projects = data.projects) {
-  return <I18nProvider><WorkspaceStoreProvider data={data} session={null} account={null}><ProjectsPage projects={projects} projectStatuses={data.projectStatuses} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey}/></WorkspaceStoreProvider></I18nProvider>
+  return <I18nProvider><WorkspaceStoreProvider data={data} session={null} account={null}><ProjectsPage projects={projects} projectStatuses={data.projectStatuses} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data.issueCollectionPaged ? data : undefined}/></WorkspaceStoreProvider></I18nProvider>
 }
 
 const ids = () => captured.data!.groups.flatMap(group => group.projects.map(project => project.id))
@@ -77,6 +77,23 @@ describe('ProjectsPage integration', () => {
     // Local data (seeded projects, or one archived while the page is open) leaves archived projects out too.
     render(page(data, [{ ...project, id: 'active' }, { ...project, id: 'archived', archivedAt: '2026-11-20T00:00:00Z' }]))
     expect(ids()).toEqual(['active'])
+  })
+
+  it('uses the compatibility directory counts when a paged refresh fills the project lookup', async () => {
+    const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+    const lookup = Array.from({ length: 101 }, (_, index) => ({ ...project, id: `p-${index}`, issueCount: 0 }))
+    let resolvePage!: (page: ProjectQueryPage) => void
+    api.listProjectRecords.mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { resolvePage = resolve }))
+    const mounted = render(page(data, lookup))
+    await waitFor(() => expect(api.listProjectRecords).toHaveBeenCalledTimes(1))
+    expect(ids()).toEqual([])
+    expect(captured.data!.loading).toBe(true)
+
+    mounted.rerender(page({ ...data, projects: [...lookup] }))
+    await act(async () => resolvePage({ items: [{ ...lookup[0], issueCount: 4 }], hasMore: false, total: 1 }))
+    expect(ids()).toEqual(['p-0'])
+    expect(captured.data!.groups[0].projects[0].issueCount).toBe(4)
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(1)
   })
 
   it('ignores seed-array length and replaces rather than appending the next window', async () => {

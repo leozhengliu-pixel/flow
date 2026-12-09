@@ -70,6 +70,21 @@ func streamIssueBootstrapFirstPage(w http.ResponseWriter) {
 	}
 }
 
+// The prepared batch already owns a spool until all its readers finish.
+func usePreparedIssueBootstrapBody(w http.ResponseWriter) {
+	for w != nil {
+		if spool, ok := w.(*legacyResponseSpool); ok {
+			spool.passthrough = true
+			return
+		}
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return
+		}
+		w = unwrapper.Unwrap()
+	}
+}
+
 // sendHeader sends the response status once.
 func (w *legacyResponseSpool) sendHeader() {
 	_, _ = w.writeDirect(nil)
@@ -239,6 +254,7 @@ func serveDetachedLegacyJSON(w http.ResponseWriter, r *http.Request, next http.H
 			writeLegacyDownloadBusy(w, r, route, false)
 			return
 		}
+		w.Header().Set("Retry-After", "2")
 		writeError(w, http.StatusServiceUnavailable, "Workspace snapshot is busy; retry later")
 		return
 	}

@@ -831,9 +831,9 @@ var residentImageReadersReviewed = map[string]struct{ fields, reason string }{
 			"The issue/content fields are nil-checks that are nil in both images (record hydration keeps them out of every image)."},
 	"store/SQLiteStore.DeleteWorkflowStateRecords": {"Projects States",
 		"Reads the states from SQL and patches the copy. Installation strips history from any project headers; Projects and States are nil in the bounded skeleton."},
-	"store/SQLiteStore.ResolveAccess": {"TeamMembers whole",
-		"The image is used only when its copy revision is certified, which a bounded store never is (copyRevisionLocked); bounded reads the SQL " +
-			"policy records (resourcePolicyRecords), and TeamMembers is assigned from SQL."},
+	"store/SQLiteStore.resolveAccess": {"TeamMembers whole",
+		"The image is used only when its copy revision is certified, which a bounded store never is (copyRevisionLocked). Bounded reads " +
+			"use team policy from the matching installed logical source or canonical SQL (resourcePolicyRecords), with live membership."},
 	"store/SQLiteStore.UpdateIssueRecord": {"Documents ImportJobs MigrationJobs NextIssueNumber Projects States Users whole",
 		"Bounded issue writer: its callback inputs are installed from the logical source (loadIssueWorkflowStates, loadIssueHotInputs, " +
 			"loadIssueProjectInputs; issueMoveAudience from SQL), and an update outside those shapes refuses with ErrBoundedMetadataCoverage."},

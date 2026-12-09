@@ -15,6 +15,75 @@ import (
 	"flow/api/internal/idgen"
 )
 
+func TestProjectDirectoryAccessUsesCertifiedPolicyUnderWorkBudget(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, workspace, viewer := t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID
+	private := domain.Team{ID: "project-directory-private", Key: "PRIVATE", Private: true}
+	public := domain.Team{ID: "project-directory-public", Key: "PUBLIC"}
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "test.project_directory_policy", "", nil, func(data *domain.Bootstrap) error {
+		data.Teams = append(data.Teams, private, public)
+		data.TeamSettings[private.ID] = domain.TeamSettings{TeamID: private.ID, Access: "private"}
+		for i := range 400 {
+			id := fmt.Sprintf("directory-team-%03d", i)
+			data.Teams = append(data.Teams, domain.Team{ID: id, Key: fmt.Sprintf("DT%d", i)})
+			data.TeamSettings[id] = domain.TeamSettings{TeamID: id, Access: "public"}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+	assertScope := func(access AccessContext, canSeePublic bool) {
+		t.Helper()
+		scope, _, err := view.ProjectDirectoryScope(access)
+		if err != nil || slices.Contains(scope.VisibleTeamIDs, private.ID) || slices.Contains(scope.VisibleTeamIDs, public.ID) != canSeePublic {
+			t.Fatalf("unexpected directory scope for public=%t: %v", canSeePublic, err)
+		}
+	}
+	var access AccessContext
+	func() {
+		restore := view.SetMetadataWorkLimitForTesting(16 << 20)
+		defer restore()
+		if _, err := view.ResolveAccess(ctx, workspace, viewer, nil); !errors.Is(err, ErrMetadataWorkBudget) {
+			t.Fatalf("canonical policy control = %v, want work budget refusal", err)
+		}
+		queries := &installedPolicyMemoQueries{}
+		access, err = view.ResolveProjectDirectoryAccess(WithSQLStatementObserver(ctx, queries.observe), workspace, viewer, nil)
+		if err != nil || queries.policy != 0 || queries.principal != 1 {
+			t.Fatalf("certified policy = %+v, %v, want one live principal query and no policy rows", queries, err)
+		}
+		assertScope(access, true)
+	}()
+	// A peer closes the public team's content while the installed source
+	// remains unchanged. Both fresh authorization and delivery must see it.
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	public.Private = true
+	journalScalePut(t, tx, workspace, "teams", public.ID, public)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ValidateAccess(ctx, access); !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("previous directory authority survived the change: %v", err)
+	}
+	queries := &installedPolicyMemoQueries{}
+	current, err := view.ResolveProjectDirectoryAccess(WithSQLStatementObserver(ctx, queries.observe), workspace, viewer, nil)
+	if err != nil || queries.policy == 0 {
+		t.Fatalf("stale source bypassed canonical recovery: %+v, %v", queries, err)
+	}
+	assertScope(current, false)
+	if used := view.MetadataWorkUsedForTesting(); used != 0 {
+		t.Fatalf("directory authorization retained %d bytes of work", used)
+	}
+}
+
 func TestProjectDirectoryUsesCurrentSQLSnapshot(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ctx, workspace, viewer := t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID

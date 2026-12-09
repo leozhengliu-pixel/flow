@@ -583,19 +583,17 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         }}
         itemContent={renderRow}/>}</>
   }
-  // While a query loads, the previous result stays (inert) and fades out after 500ms;
-  // a first load is blank. Either way the loader caret shows from 1s, never text.
-  const pending = loading
-  return <LoadingContainer loading={pending} label="Loading issues"><LastContent key={hideGroupHeaders ? 'flat' : 'grouped'} content={pending ? null : renderList()} loading={pending} epoch={lastContentEpoch}/></LoadingContainer>
+  return <LastContent key={hideGroupHeaders ? 'flat' : 'grouped'} content={loading ? null : renderList()} loading={loading} epoch={lastContentEpoch}/>
 }
 
-/** Remembers the last loaded list so a reload can keep showing it; a new `epoch` forgets it. */
+/** Keeps the previous list during a reload until the result or authority changes. */
 function LastContent({ content, loading, epoch }: { content: ReactNode; loading: boolean; epoch: number }) {
   const [remembered, setRemembered] = useState<{ node: ReactNode; epoch: number }>({ node: loading ? null : content, epoch })
   let node = remembered.epoch === epoch ? remembered.node : null
   if (!loading && node !== content) node = content
   if (remembered.node !== node || remembered.epoch !== epoch) setRemembered({ node, epoch })
-  return loading ? node : content
+  // A blank first page needs immediate feedback.
+  return <LoadingContainer loading={loading} label="Loading issues" caretDelay={node === null ? 0 : undefined}>{node}</LoadingContainer>
 }
 
 function VisibleIssueColumn({ label, children }: { label: string; children: ReactNode }) {

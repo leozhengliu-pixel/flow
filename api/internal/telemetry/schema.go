@@ -159,6 +159,8 @@ const (
 	AuthorizationMetadataRoot
 	AuthorizationMetadataRows
 	AuthorizationCatalog
+	BootstrapBatchWait
+	BootstrapBatchEncode
 	stageCount
 )
 
@@ -199,6 +201,7 @@ var stageNames = [stageCount]string{
 	"authorization.sql.project", "authorization.sql.project_alias", "authorization.sql.team", "authorization.sql.team_grant",
 	"authorization.sql.journal", "authorization.sql.metadata_root", "authorization.sql.metadata_rows",
 	"authorization.sql.catalog",
+	"bootstrap.batch.wait", "bootstrap.batch.encode",
 }
 
 func (s Stage) authorizationTable() string {

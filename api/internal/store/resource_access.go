@@ -40,6 +40,16 @@ type resourceAccessPolicy struct {
 // ResolveAccess reads policy and a ready journal's authoritative epoch in one
 // small snapshot. Credential scope stays bound separately from the epoch.
 func (s *SQLiteStore) ResolveAccess(ctx context.Context, workspace, principal string, key *domain.APIKey) (AccessContext, error) {
+	return s.resolveAccess(ctx, workspace, principal, key, false)
+}
+
+// ResolveProjectDirectoryAccess uses the installed team headers when they
+// match the directory's policy snapshot.
+func (s *SQLiteStore) ResolveProjectDirectoryAccess(ctx context.Context, workspace, principal string, key *domain.APIKey) (AccessContext, error) {
+	return s.resolveAccess(ctx, workspace, principal, key, true)
+}
+
+func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal string, key *domain.APIKey, installedPolicy bool) (AccessContext, error) {
 	if s.metadataResidency != nil {
 		ctx = trackMetadataWorkDemand(ctx)
 		admitted, release, err := s.admitMetadataWork(ctx, 2<<20)
@@ -87,6 +97,19 @@ func (s *SQLiteStore) ResolveAccess(ctx context.Context, workspace, principal st
 				if err != nil {
 					return AccessContext{}, err
 				}
+			}
+		} else if installedPolicy && s.BoundedMetadataEnabled() && s.RecordJournalReady() {
+			work, err := s.retainInstalledResourcePolicy(ctx, workspace, stamp)
+			if err != nil {
+				return AccessContext{}, err
+			}
+			if work != nil {
+				defer work.Close()
+				data, err = work.nativeEventPolicy(ctx)
+				if err != nil {
+					return AccessContext{}, err
+				}
+				reused = true
 			}
 		}
 		if !reused {

@@ -226,7 +226,7 @@ func (s *server) projectDirectoryAccess(r *http.Request, workspace string) (stor
 		cached.workspace == workspace && cached.access.PrincipalID == principal && cached.access.MatchesCredential(key) {
 		return cached.access, nil
 	}
-	access, err := s.store.ResolveAccess(r.Context(), workspace, principal, key)
+	access, err := s.store.ResolveProjectDirectoryAccess(r.Context(), workspace, principal, key)
 	if err == nil {
 		*r = *r.WithContext(context.WithValue(r.Context(), projectDirectoryAccessKey{}, projectDirectoryRequestAccess{workspace, access}))
 	}

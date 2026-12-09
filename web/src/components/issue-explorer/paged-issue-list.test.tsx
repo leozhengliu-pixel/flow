@@ -222,12 +222,13 @@ describe('server-backed issue groups', () => {
 
 describe('server-backed issue list loading states', () => {
   beforeEach(() => vi.clearAllMocks())
-  it('shows only the loader caret, never loading text, before the first page arrives', () => {
+  it('shows the loader caret immediately while the first page is empty', () => {
     vi.mocked(listIssueRecordGroups).mockImplementation(() => new Promise(() => {}))
     vi.mocked(listIssueRecords).mockImplementation(() => new Promise(() => {}))
     const { container } = render(<I18nProvider><PagedIssueList data={makeBootstrap({ issues: [], issueCollectionPaged: true })} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
     const caret = screen.getByRole('status', { name: 'Loading issues' })
     expect(caret).toHaveClass('flow-loading-caret', 'is-positioned')
+    expect(caret).toHaveStyle({ animationDelay: '0ms' })
     expect(container).toHaveTextContent('')
     expect(container.querySelector('.flow-loading-frame')).toHaveAttribute('aria-busy', 'true')
   })
@@ -245,7 +246,8 @@ describe('server-backed issue list loading states', () => {
     const previous = screen.getByText('Previous view row')
     expect(previous.closest('.flow-loading-content')).toHaveClass('is-loading')
     expect(previous.closest('.flow-loading-content')).toHaveAttribute('inert')
-    expect(screen.getByRole('status', { name: 'Loading issues' })).toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Loading issues' })).toHaveClass('flow-loading-caret', 'is-positioned')
+    expect(screen.getByRole('status', { name: 'Loading issues' })).not.toHaveAttribute('style')
     await act(async () => resolveGroups({ groups: [{ value: 'state-backlog', count: 1 }] }))
     await screen.findByText('Next view row')
     expect(screen.queryByText('Previous view row')).not.toBeInTheDocument()

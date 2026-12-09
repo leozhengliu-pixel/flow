@@ -81,6 +81,10 @@ func (s *server) issueRecordsBootstrapBounded(w http.ResponseWriter, r *http.Req
 		writeLocalStoreStamp(w, localStoreStamp{ViewerID: read.Data.Viewer.ID, WorkspaceID: read.Data.Workspace.ID, AuthzEpoch: epoch, Head: head})
 	}
 	w.Header().Add("Server-Timing", fmt.Sprintf("bootstrap;dur=%.2f", float64(time.Since(started).Microseconds())/1000))
+	if batch, _ := r.Context().Value(issueBootstrapBatchKey{}).(*issueBootstrapBatch); batch != nil && batch.share &&
+		batch.encode(r.Context(), read, w.Header(), acceptsGzip(r.Header.Get("Accept-Encoding"))) {
+		return
+	}
 	streamIssueBootstrapFirstPage(w)
 	if read.Resident() {
 		s.bootstrapEncodings.write(w, r, read)

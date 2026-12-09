@@ -35,19 +35,20 @@ type LoadingContainerProps = Omit<HTMLAttributes<HTMLDivElement>, 'children'> & 
   keepContentVisible?: boolean
   noPadding?: boolean
   label?: string
+  caretDelay?: number
   children?: ReactNode
 }
 
 /**
  * A positioned frame around content that may be loading. While loading, the
  * content becomes inert and fades out after 500ms (100ms ease-in); the caret
- * shows from 1s. Loaded content appears at once.
+ * defaults to a 1s delay. Loaded content appears at once.
  */
-export function LoadingContainer({ loading, keepContentVisible = false, noPadding = false, label, className, children, ...props }: LoadingContainerProps) {
+export function LoadingContainer({ loading, keepContentVisible = false, noPadding = false, label, caretDelay, className, children, ...props }: LoadingContainerProps) {
   const active = useLoadingState(loading)
   const hidden = active && !keepContentVisible
   return <div className={cn('flow-loading-frame', className)} aria-busy={active || undefined} {...props}>
-    {active ? <LoadingCaret positioned noPadding={noPadding} label={label}/> : null}
+    {active ? <LoadingCaret positioned noPadding={noPadding} label={label} delay={caretDelay}/> : null}
     <div className={cn('flow-loading-content', hidden && 'is-loading')} inert={active || undefined}>{children}</div>
   </div>
 }

@@ -92,6 +92,15 @@ func (r *IssueBootstrapRead) JournalSnapshot() (epoch, head string) {
 	return r.epoch, r.head
 }
 
+// DeliveryAuthority identifies the live authority to check before sending a
+// prepared HTTP bootstrap to another request in the same batch.
+func (r *IssueBootstrapRead) DeliveryAuthority() (workspaceID, epoch string) {
+	if r.borrowed || r.keyed || r.principal == "" {
+		return "", ""
+	}
+	return r.Data.Workspace.ID, r.epoch
+}
+
 func residentBootstrapRequested(ctx context.Context) bool {
 	requested, _ := ctx.Value(residentBootstrapKey{}).(bool)
 	return requested

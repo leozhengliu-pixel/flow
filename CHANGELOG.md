@@ -10,6 +10,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Release cold workspace write locks when metadata installation panics, so later writes can proceed.
 - Wait for all request traces in the project detail SQL budget test before shutting down the exporter.
 - Bound authorization SQL and use indexed project and team lookups for stale project updates, project history and document lists. Slow request logs identify the authorization statements and their row counts (#327).
+- Use certified team headers to authorize paged Projects reads, and skip full Pulse feed preparation for the sidebar unread badge (#315).
+- Share paged issue bootstrap projection and compression across concurrent browser reads (#309).
 - Restore documents using their selected trash records in bounded workspaces. Keep the document menu focused during refreshes and show progress while create, trash, and restore are pending (#300).
 - Count unread Pulse updates in workspaces with empty feeds without loading their project directories.
 - Hide labels as soon as bulk deletion starts and restore any refused rows with an error.

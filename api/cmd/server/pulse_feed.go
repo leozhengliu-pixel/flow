@@ -400,10 +400,7 @@ func pulseLastSeen(snapshot *store.PulseFeedSnapshot, userID string) *time.Time 
 // pulseUnread counts For-me updates newer than the viewer's last visit,
 // excluding the viewer's own. The scan stops at the last-seen time.
 func (rules *pulseRules) pulseUnread(viewer pulseViewer, lastSeen *time.Time, now time.Time) (int, *time.Time) {
-	since := now.Add(-pulseUnreadLookback)
-	if lastSeen != nil {
-		since = *lastSeen
-	}
+	since := pulseUnreadSince(lastSeen, now)
 	count := 0
 	var latest *time.Time
 	for _, entry := range rules.snapshot.Recent {
@@ -425,9 +422,24 @@ func (rules *pulseRules) pulseUnread(viewer pulseViewer, lastSeen *time.Time, no
 	return count, latest
 }
 
+func pulseUnreadSince(lastSeen *time.Time, now time.Time) time.Time {
+	if lastSeen != nil {
+		return *lastSeen
+	}
+	return now.Add(-pulseUnreadLookback)
+}
+
 // pulseRequestViewer resolves the requesting member's teams and visibility
 // with indexed reads (no workspace projection).
 func (s *server) pulseRequestViewer(r *http.Request, snapshot *store.PulseFeedSnapshot) (pulseViewer, error) {
+	viewer, role, memberships, err := s.pulseRequestMemberships(r, snapshot.Workspace.ID)
+	if err != nil {
+		return pulseViewer{}, err
+	}
+	return requestPulseViewer(r, snapshot, viewer, role, memberships), nil
+}
+
+func requestPulseViewer(r *http.Request, snapshot *store.PulseFeedSnapshot, viewer, role string, memberships []domain.TeamMember) pulseViewer {
 	var restrict []string
 	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {
 		restrict = slices.Clone(key.TeamIDs)
@@ -435,22 +447,23 @@ func (s *server) pulseRequestViewer(r *http.Request, snapshot *store.PulseFeedSn
 			restrict = []string{}
 		}
 	}
+	return newPulseViewer(snapshot, viewer, role, memberships, restrict)
+}
+
+func (s *server) pulseRequestMemberships(r *http.Request, workspaceID string) (string, string, []domain.TeamMember, error) {
 	if s.authDisabled {
 		viewer := requestActor(s, r)
-		memberships, err := s.store.ListTeamMembers(r.Context(), snapshot.Workspace.ID)
-		if err != nil {
-			return pulseViewer{}, err
-		}
-		return newPulseViewer(snapshot, viewer.ID, "admin", memberships, restrict), nil
+		memberships, err := s.store.ListTeamMembers(r.Context(), workspaceID)
+		return viewer.ID, "admin", memberships, err
 	}
 	metadata, _, err := s.requestIssueQueryAccess(r)
 	if err != nil {
-		return pulseViewer{}, err
+		return "", "", nil, err
 	}
 	if metadata.ViewerRole == "guest" {
-		return pulseViewer{}, store.ErrAuthForbidden
+		return "", "", nil, store.ErrAuthForbidden
 	}
-	return newPulseViewer(snapshot, authUser(r).ID, metadata.ViewerRole, metadata.TeamMembers, restrict), nil
+	return authUser(r).ID, metadata.ViewerRole, metadata.TeamMembers, nil
 }
 
 func (s *server) pulseRequestContext(w http.ResponseWriter, r *http.Request) (*store.PulseFeedSnapshot, *pulseRules, pulseViewer, bool) {
@@ -505,11 +518,11 @@ func (s *server) pulseRequestContext(w http.ResponseWriter, r *http.Request) (*s
 	return snapshot, newPulseRules(snapshot), viewer, true
 }
 
-func (s *server) pulseOwnedRequestContext(w http.ResponseWriter, r *http.Request, unreadOnly bool) (*store.PulseRead, *pulseRules, pulseViewer, bool) {
+func (s *server) pulseOwnedRequestContext(w http.ResponseWriter, r *http.Request, unreadAt *time.Time) (*store.PulseRead, *pulseRules, pulseViewer, bool) {
 	var read *store.PulseRead
 	var found bool
 	var err error
-	if unreadOnly {
+	if unreadAt != nil {
 		read, found, err = s.store.BeginPulseUnreadRead(r.Context(), workspaceKey(r))
 	} else {
 		read, found, err = s.store.BeginPulseRead(r.Context(), workspaceKey(r), true)
@@ -527,9 +540,13 @@ func (s *server) pulseOwnedRequestContext(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusForbidden, "This workspace feature is disabled")
 		return nil, nil, pulseViewer{}, false
 	}
-	viewer, err := s.pulseRequestViewer(r, read.Snapshot)
+	viewer, role, memberships, err := s.pulseRequestMemberships(r, read.Snapshot.Workspace.ID)
 	if err == nil {
-		err = read.LoadUserSettings(r.Context(), viewer.ID)
+		err = read.LoadUserSettings(r.Context(), viewer)
+	}
+	if err == nil && unreadAt != nil {
+		since := pulseUnreadSince(pulseLastSeen(read.Snapshot, viewer), *unreadAt)
+		err = read.LoadUnreadFeed(r.Context(), since, viewer)
 	}
 	if err != nil {
 		read.Close()
@@ -540,11 +557,11 @@ func (s *server) pulseOwnedRequestContext(w http.ResponseWriter, r *http.Request
 		}
 		return nil, nil, pulseViewer{}, false
 	}
-	return read, newPulseRules(read.Snapshot), viewer, true
+	return read, newPulseRules(read.Snapshot), requestPulseViewer(r, read.Snapshot, viewer, role, memberships), true
 }
 
 func (s *server) getPulseFeed(w http.ResponseWriter, r *http.Request) {
-	read, rules, viewer, ok := s.pulseOwnedRequestContext(w, r, false)
+	read, rules, viewer, ok := s.pulseOwnedRequestContext(w, r, nil)
 	if !ok {
 		return
 	}
@@ -638,13 +655,14 @@ func (s *server) getPulseFeed(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getPulseUnread(w http.ResponseWriter, r *http.Request) {
-	read, rules, viewer, ok := s.pulseOwnedRequestContext(w, r, true)
+	now := time.Now().UTC()
+	read, rules, viewer, ok := s.pulseOwnedRequestContext(w, r, &now)
 	if !ok {
 		return
 	}
 	defer read.Close()
 	snapshot := read.Snapshot
-	count, latest := rules.pulseUnread(viewer, pulseLastSeen(snapshot, viewer.ID), time.Now().UTC())
+	count, latest := rules.pulseUnread(viewer, pulseLastSeen(snapshot, viewer.ID), now)
 	writeJSON(w, http.StatusOK, map[string]any{"count": count, "latestAt": latest})
 }
 

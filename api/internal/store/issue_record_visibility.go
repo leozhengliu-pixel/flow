@@ -16,6 +16,12 @@ func (s *SQLiteStore) VisibleIssueRecordIDs(ctx context.Context, q IssueRecordQu
 func (s *SQLiteStore) visibleIssueRecordIDs(ctx context.Context, q IssueRecordQuery, ids []string, point bool) (map[string]bool, error) {
 	result := map[string]bool{}
 	q = relatedIssueVisibilityScope(q)
+	from := "issue_records i"
+	if s.dialect == "mysql" {
+		// Every batch already has exact issue IDs. Keep it on the covering
+		// index instead of scanning the workspace's team and issue records.
+		from += " FORCE INDEX (issue_records_search_visibility_idx)"
+	}
 	for start := 0; start < len(ids); start += 500 {
 		q.Filter = IssueFilter{Field: "id", Values: ids[start:min(start+500, len(ids))]}
 		where, args, err := issueRecordWhere(s.dialect, q)
@@ -26,7 +32,7 @@ func (s *SQLiteStore) visibleIssueRecordIDs(ctx context.Context, q IssueRecordQu
 		if point {
 			prefix, prefixArgs = issuePointAccessCTE(q, q.Filter.Values)
 		}
-		if err := visitPresenceRows(ctx, s.db, telemetry.PresenceIssueVisibility, prefix+"SELECT i.id FROM issue_records i WHERE "+where, append(prefixArgs, args...), func(rows *sql.Rows) error {
+		if err := visitPresenceRows(ctx, s.db, telemetry.PresenceIssueVisibility, prefix+"SELECT i.id FROM "+from+" WHERE "+where, append(prefixArgs, args...), func(rows *sql.Rows) error {
 			for rows.Next() {
 				var id string
 				if err := rows.Scan(&id); err != nil {

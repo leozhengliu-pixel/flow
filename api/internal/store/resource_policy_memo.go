@@ -119,25 +119,10 @@ func (m *resourcePolicyMemo) remember(ctx context.Context, stamp copyStamp, epoc
 // current hydrated copy. A handed resource snapshot is deliberately not used:
 // policy must come from the installed generation matching the SQL stamp.
 func (m *resourcePolicyMemo) installed(ctx context.Context, stamp copyStamp, epoch string) (domain.Bootstrap, bool, error) {
-	if err := ctx.Err(); err != nil {
+	work, err := m.store.retainInstalledResourcePolicy(ctx, m.workspace, stamp)
+	if err != nil || work == nil {
 		return domain.Bootstrap{}, false, err
 	}
-	s := m.store
-	s.mu.RLock()
-	s.metadataResidency.mu.Lock()
-	_, found := s.workspaces[m.workspace]
-	source := s.metadataResidency.logical[m.workspace]
-	current := found && source != nil && stamp.revision >= 0 && source.Stamp() == stamp
-	var err error
-	if current {
-		err = source.Retain()
-	}
-	s.metadataResidency.mu.Unlock()
-	s.mu.RUnlock()
-	if err != nil || !current {
-		return domain.Bootstrap{}, false, err
-	}
-	work := &ResourceRead{store: s, source: source}
 	defer work.Close()
 	data, err := work.nativeEventPolicy(ctx)
 	if err != nil {
@@ -147,8 +132,26 @@ func (m *resourcePolicyMemo) installed(ctx context.Context, stamp copyStamp, epo
 		return domain.Bootstrap{}, false, err
 	}
 	data, present := m.lookup(stamp, epoch)
-	if !present {
-		return domain.Bootstrap{}, false, nil
+	return data, present, nil
+}
+
+func (s *SQLiteStore) retainInstalledResourcePolicy(ctx context.Context, workspace string, stamp copyStamp) (*ResourceRead, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return data, true, nil
+	s.mu.RLock()
+	s.metadataResidency.mu.Lock()
+	_, found := s.workspaces[workspace]
+	source := s.metadataResidency.logical[workspace]
+	current := found && source != nil && !source.behind.Load() && stamp.revision >= 0 && source.Stamp() == stamp
+	var err error
+	if current {
+		err = source.Retain()
+	}
+	s.metadataResidency.mu.Unlock()
+	s.mu.RUnlock()
+	if err != nil || !current {
+		return nil, err
+	}
+	return &ResourceRead{store: s, source: source}, nil
 }

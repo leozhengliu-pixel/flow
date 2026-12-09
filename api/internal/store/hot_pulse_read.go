@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -90,7 +91,8 @@ func (s *SQLiteStore) BeginPulseRead(ctx context.Context, workspace string, inde
 	return s.beginPulseRead(ctx, workspace, indexed, pulseReadSources)
 }
 
-// BeginPulseUnreadRead loads source rules only when there are updates to count.
+// BeginPulseUnreadRead opens with workspace identity and feature settings.
+// The caller resolves the viewer and their last visit before selecting updates.
 func (s *SQLiteStore) BeginPulseUnreadRead(ctx context.Context, workspace string) (*PulseRead, bool, error) {
 	return s.beginPulseRead(ctx, workspace, true, pulseReadUnread)
 }
@@ -112,9 +114,10 @@ const (
 )
 
 func (s *SQLiteStore) beginPulseRead(ctx context.Context, workspace string, indexed bool, selection pulseReadSelection) (_ *PulseRead, found bool, err error) {
+	schedule := selection == pulseReadSchedule
 	if !s.BoundedMetadataEnabled() {
 		var snapshot *PulseFeedSnapshot
-		if selection == pulseReadSchedule {
+		if schedule {
 			snapshot, found = s.legacyPulseSchedule(workspace, false)
 		} else if indexed {
 			snapshot, found = s.PulseFeed(workspace)
@@ -145,17 +148,7 @@ func (s *SQLiteStore) beginPulseRead(ctx context.Context, workspace string, inde
 		return nil, true, err
 	}
 	read.releases = append(read.releases, release)
-	if selection == pulseReadUnread {
-		if err := read.index(ctx); err != nil {
-			return nil, true, err
-		}
-		indexed = false
-		selection = pulseReadSources
-		if len(read.Snapshot.Recent) == 0 {
-			selection = pulseReadSchedule
-		}
-	}
-	if selection == pulseReadSchedule {
+	if schedule || selection == pulseReadUnread {
 		for _, item := range []struct {
 			name   string
 			target any
@@ -169,12 +162,12 @@ func (s *SQLiteStore) beginPulseRead(ctx context.Context, workspace string, inde
 			reflect.ValueOf(item.target).Elem().Set(value)
 		}
 	} else if selection == pulseReadSources {
-		if err := read.sources(ctx); err != nil {
+		if err := read.sources(ctx, false); err != nil {
 			return nil, true, err
 		}
 	}
-	if indexed {
-		if err := read.index(ctx); err != nil {
+	if indexed && selection != pulseReadUnread {
+		if err := read.index(ctx, nil); err != nil {
 			return nil, true, err
 		}
 	}
@@ -328,10 +321,10 @@ func (r *PulseRead) LoadFeed(ctx context.Context) error {
 		r.Snapshot = snapshot
 		return nil
 	}
-	if err := r.sources(ctx); err != nil {
+	if err := r.sources(ctx, false); err != nil {
 		return err
 	}
-	return r.index(ctx)
+	return r.index(ctx, nil)
 }
 
 func (r *PulseRead) field(name string) metadataLogicalNode {
@@ -395,7 +388,7 @@ func (r *PulseRead) projectField(ctx context.Context, name string, child metadat
 var pulseProjectFields = strings.Fields("ID Name SlugID PreviousSlugIDs Icon Color Priority PriorityLabel Status Lead MemberIDs LabelIDs TeamIDs DependencyIDs Initiatives Milestones StartDate TargetDate ArchivedAt")
 var pulseInitiativeFields = strings.Fields("ID Name SlugID PreviousSlugIDs Icon Color Status Owner LeadTeamID ContributingTeamIDs ParentInitiativeIDs ProjectIDs TargetDate")
 
-func (r *PulseRead) sources(ctx context.Context) error {
+func (r *PulseRead) sources(ctx context.Context, unread bool) error {
 	for _, item := range []struct {
 		name   string
 		target any
@@ -406,6 +399,9 @@ func (r *PulseRead) sources(ctx context.Context) error {
 		{"subscriptions", &r.Snapshot.Subscriptions},
 		{"savedViews", &r.Snapshot.SavedViews},
 	} {
+		if unread && (item.name == "workspace" || item.name == "workspaceSettings" || item.name == "savedViews") {
+			continue
+		}
 		value, err := r.value(ctx, r.field(item.name))
 		if err != nil {
 			return err
@@ -439,17 +435,22 @@ func (r *PulseRead) sources(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	projectFields, initiativeFields := pulseProjectFields, pulseInitiativeFields
+	if unread {
+		projectFields = strings.Fields("ID Name Lead MemberIDs TeamIDs Initiatives ArchivedAt")
+		initiativeFields = strings.Fields("ID Name Owner LeadTeamID ContributingTeamIDs ParentInitiativeIDs ProjectIDs")
+	}
 	for _, kind := range []string{"projects", "initiatives"} {
 		err := r.field(kind).Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
 			if kind == "projects" {
 				var project domain.Project
-				if err := r.project(ctx, node, reflect.ValueOf(&project).Elem(), pulseProjectFields); err != nil {
+				if err := r.project(ctx, node, reflect.ValueOf(&project).Elem(), projectFields); err != nil {
 					return err
 				}
 				r.Snapshot.Projects = append(r.Snapshot.Projects, project)
 			} else {
 				var initiative domain.Initiative
-				if err := r.project(ctx, node, reflect.ValueOf(&initiative).Elem(), pulseInitiativeFields); err != nil {
+				if err := r.project(ctx, node, reflect.ValueOf(&initiative).Elem(), initiativeFields); err != nil {
 					return err
 				}
 				r.Snapshot.Initiatives = append(r.Snapshot.Initiatives, initiative)
@@ -543,12 +544,30 @@ func (r *PulseRead) LoadLatestSnapshot(ctx context.Context, kind, sourceID strin
 	return result, err
 }
 
-func (r *PulseRead) index(ctx context.Context) error {
-	r.Snapshot.Recent = []*PulseFeedEntry{}
-	r.search = map[*PulseFeedEntry]pulseSearchNodes{}
+type pulseUnreadSelection struct {
+	since  time.Time
+	viewer string
+}
+
+// LoadUnreadFeed only loads rule inputs if a newer update from someone else
+// exists. The sidebar does not need search, engagement or source details.
+func (r *PulseRead) LoadUnreadFeed(ctx context.Context, since time.Time, viewer string) error {
+	if r.Snapshot == nil {
+		return errMetadataLogicalClosed
+	}
+	if r.source == nil {
+		return nil
+	}
+	if err := r.index(ctx, &pulseUnreadSelection{since: since, viewer: viewer}); err != nil || len(r.Snapshot.Recent) == 0 {
+		return err
+	}
+	return r.sources(ctx, true)
+}
+
+func (r *PulseRead) mentionHandles(ctx context.Context) (map[string]string, error) {
 	// Handles are the only user fields used by PulseMentions.
 	handles := map[string]string{}
-	if err := r.field("users").Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
+	err := r.field("users").Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
 		var user domain.User
 		if err := r.project(ctx, node, reflect.ValueOf(&user).Elem(), strings.Fields("ID Email Name DisplayName Username")); err != nil {
 			return err
@@ -559,25 +578,100 @@ func (r *PulseRead) index(ctx context.Context) error {
 			}
 		}
 		return nil
-	}); err != nil {
-		return err
+	})
+	return handles, err
+}
+
+func (r *PulseRead) releaseSince(start int) {
+	for _, release := range r.releases[start:] {
+		release()
 	}
-	for _, kind := range []string{"project", "initiative"} {
-		field := kind + "Updates"
-		if err := r.field(field).MapEntries(ctx, func(key, updates metadataLogicalNode) error {
-			source, err := r.value(ctx, key)
+	r.releases = r.releases[:start]
+}
+
+func (r *PulseRead) unreadCandidate(ctx context.Context, node metadataLogicalNode, unread *pulseUnreadSelection) (_ time.Time, _ bool, err error) {
+	start := len(r.releases)
+	defer r.releaseSince(start)
+	var created time.Time
+	var own, haveAuthor bool
+	err = node.Children(ctx, func(key reflect.Value, field metadataLogicalNode) error {
+		switch key.String() {
+		case "CreatedAt":
+			value, err := r.value(ctx, field)
 			if err != nil {
 				return err
 			}
-			sourceID := source.String()
+			created = value.Interface().(time.Time)
+			if !created.After(unread.since) {
+				return errPulseFieldsRead
+			}
+		case "User":
+			var err error
+			own, err = pulseRecordIDEqual(ctx, field, unread.viewer)
+			if err != nil {
+				return err
+			}
+			haveAuthor = true
+		}
+		if haveAuthor && (own || !created.IsZero()) {
+			return errPulseFieldsRead
+		}
+		return nil
+	})
+	if errors.Is(err, errPulseFieldsRead) {
+		err = nil
+	}
+	return created, created.After(unread.since) && !own, err
+}
+
+func (r *PulseRead) index(ctx context.Context, unread *pulseUnreadSelection) error {
+	r.Snapshot.Recent = []*PulseFeedEntry{}
+	if unread == nil {
+		r.search = map[*PulseFeedEntry]pulseSearchNodes{}
+	}
+	var handles map[string]string
+	for _, kind := range []string{"project", "initiative"} {
+		field := kind + "Updates"
+		if err := r.field(field).MapEntries(ctx, func(key, updates metadataLogicalNode) error {
+			var sourceID string
+			var sourceLoaded bool
 			return updates.Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
+				var update domain.ProjectUpdate
+				if unread != nil {
+					created, wanted, err := r.unreadCandidate(ctx, node, unread)
+					if err != nil || !wanted {
+						return err
+					}
+					update.CreatedAt = created
+				}
+				if !sourceLoaded {
+					source, err := r.value(ctx, key)
+					if err != nil {
+						return err
+					}
+					sourceID, sourceLoaded = source.String(), true
+				}
+				if handles == nil {
+					var err error
+					handles, err = r.mentionHandles(ctx)
+					if err != nil {
+						return err
+					}
+				}
 				// The summary decoder's temporary work is released after this
 				// entry. Detail comments, attachments and snapshots are skipped.
 				start := len(r.releases)
-				var update domain.ProjectUpdate
 				var search pulseSearchNodes
 				comments, reactions := 0, 0
 				err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
+					if unread != nil {
+						switch key.String() {
+						case "Health", "CreatedAt", "Comments", "Reactions":
+							return nil
+						case "User":
+							return r.project(ctx, child, reflect.ValueOf(&update.User).Elem(), []string{"ID"})
+						}
+					}
 					switch key.String() {
 					case "Comments":
 						return child.Children(ctx, func(_ reflect.Value, _ metadataLogicalNode) error { comments++; return nil })
@@ -613,7 +707,6 @@ func (r *PulseRead) index(ctx context.Context) error {
 				var entry *PulseFeedEntry
 				if err == nil {
 					entry = &PulseFeedEntry{Kind: kind, SourceID: sourceID, UpdateID: update.ID, CreatedAt: update.CreatedAt, AuthorID: update.User.ID, Health: update.Health, Comments: comments, Reactions: reactions}
-					entry.Score = PulsePopularScore(comments, reactions, update.CreatedAt)
 					entry.Mentions = PulseMentions(update.Body, update.BodyData, handles)
 					var release func()
 					cost := uint64(4096 + 8*(len(entry.UpdateID)+len(entry.AuthorID)+len(entry.Health)))
@@ -623,19 +716,17 @@ func (r *PulseRead) index(ctx context.Context) error {
 					release, err = r.reserve(ctx, cost)
 					if err == nil {
 						// Release temporary decodes before retaining the entry lease.
-						for _, temporary := range r.releases[start:] {
-							temporary()
+						r.releaseSince(start)
+						r.releases = append(r.releases, release)
+						if unread == nil {
+							entry.Score = PulsePopularScore(comments, reactions, update.CreatedAt)
+							r.search[entry] = search
 						}
-						r.releases = append(r.releases[:start], release)
 						r.Snapshot.Recent = append(r.Snapshot.Recent, entry)
-						r.search[entry] = search
 						return nil
 					}
 				}
-				for _, temporary := range r.releases[start:] {
-					temporary()
-				}
-				r.releases = r.releases[:start]
+				r.releaseSince(start)
 				return err
 			})
 		}); err != nil {
@@ -643,8 +734,10 @@ func (r *PulseRead) index(ctx context.Context) error {
 		}
 	}
 	slices.SortFunc(r.Snapshot.Recent, ComparePulseRecent)
-	r.Snapshot.Popular = slices.Clone(r.Snapshot.Recent)
-	slices.SortFunc(r.Snapshot.Popular, ComparePulsePopular)
+	if unread == nil {
+		r.Snapshot.Popular = slices.Clone(r.Snapshot.Recent)
+		slices.SortFunc(r.Snapshot.Popular, ComparePulsePopular)
+	}
 	return nil
 }
 

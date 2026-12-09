@@ -2,10 +2,10 @@
   "source": "store/resource_access.go",
   "unmigrated": 0,
   "consumers": {
-    "ResolveAccess": {
+    "resolveAccess": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Original bounded metadata bounded core adapter: explicit record scopes or policy-only residency, process admission, and rejection of unported complete-snapshot operations are covered by the bounded metadata integration tests. Owned directory operations may reuse one canonical team-policy result only within the same store/workspace/stamp/epoch/SQL transaction; installed and event-source precedence, both live principal reads, credential hashing and trailing authority validation remain unchanged. Resource Policy Memo tests proves binding, quota, cancellation and independent close; directory tests prove installed/event precedence and scope/key-revocation/principal/epoch changes, with persistent SQLite twice and race. Same-fixture directory SQL falls124 to76, with remaining overhead explicitly reported.",
+      "reason": "Bounded resource access admits policy-only reads or explicit record scopes. Owned directory operations may memoize team policy within the same store/workspace/stamp/epoch/SQL transaction. Projects directory reads can project only team headers from a matching installed source within the request's work allowance, with canonical SQL recovery for stale or missing sources. Current-copy and event-source precedence, live principal reads, credential scope and trailing authority validation still apply. Resource Policy Memo and Projects directory tests cover source binding, quota, cancellation, private team visibility and revocation.",
       "accessors": [
         "Bootstrap"
       ]

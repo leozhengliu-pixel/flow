@@ -197,6 +197,9 @@ func TestScaleHotPulseUnreadEmptySkipsSources(t *testing.T) {
 			t.Fatal(key, found, err)
 		}
 		defer read.Close()
+		if err := read.LoadUnreadFeed(t.Context(), time.Time{}, "viewer"); err != nil {
+			t.Fatal(err)
+		}
 		snapshot := read.Snapshot
 		if snapshot.Workspace.ID != empty.Workspace.ID || !snapshot.WorkspaceSettings.FeatureFlags["pulse"] {
 			t.Fatal("empty unread read lost workspace identity or feature settings")
@@ -214,6 +217,65 @@ func TestScaleHotPulseUnreadEmptySkipsSources(t *testing.T) {
 		if view.metadataResidency.work.used != 0 {
 			t.Fatal("empty unread read leaked work admission")
 		}
+	}
+}
+
+func TestScaleHotPulseUnreadSkipsOldAndOwnUpdates(t *testing.T) {
+	now := time.Now().UTC()
+	viewer := domain.User{ID: "viewer", Username: "viewer"}
+	large := strings.Repeat("ignored ", 1<<17)
+	data := domain.Bootstrap{
+		Workspace: domain.Workspace{ID: "workspace", URLKey: "physical"},
+		Users:     []domain.User{viewer},
+		Projects:  []domain.Project{{ID: "project", TeamIDs: []string{"team"}}},
+		ProjectUpdates: map[string][]domain.ProjectUpdate{"project": {
+			{ID: "old", CreatedAt: now.Add(-2 * time.Hour), Body: large},
+			{ID: "own", CreatedAt: now.Add(time.Minute), Body: large, User: viewer},
+		}},
+		Initiatives: []domain.Initiative{{ID: "initiative", ProjectIDs: []string{"project"}}},
+		InitiativeUpdates: map[string][]domain.InitiativeUpdate{"initiative": {
+			{ID: "mention", CreatedAt: now.Add(-time.Hour), Body: "Hello @viewer"},
+		}},
+	}
+	for index := range 600 {
+		data.Projects = append(data.Projects, domain.Project{ID: fmt.Sprintf("other-%d", index), Name: "Other project"})
+	}
+	view := scaleHotLogoStore(t, map[string]domain.Bootstrap{"physical": data})
+	ctx := t.Context()
+	read, found, err := view.BeginPulseUnreadRead(ctx, "physical")
+	if err != nil || !found {
+		t.Fatal(found, err)
+	}
+	t.Cleanup(read.Close)
+	limit := view.metadataResidency.work.limit
+	view.metadataResidency.work.limit = 512 << 10
+	if err := read.LoadUnreadFeed(ctx, now.Add(-time.Hour), viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(read.Snapshot.Projects) != 0 || len(read.Snapshot.Recent) != 0 {
+		t.Fatal("unread read projected sources without candidates")
+	}
+	read.Close()
+	view.metadataResidency.work.limit = limit
+	read, _, err = view.BeginPulseUnreadRead(ctx, "physical")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if err := read.LoadUnreadFeed(ctx, now.Add(-90*time.Minute), viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	entries := read.Snapshot.Recent
+	if len(entries) != 1 || entries[0].ItemID() != "initiative:mention" || !slices.Equal(entries[0].Mentions, []string{viewer.ID}) {
+		t.Fatalf("unread entries = %+v", entries)
+	}
+	if read.Snapshot.Popular != nil || !slices.Equal(read.Snapshot.Projects[0].TeamIDs, []string{"team"}) ||
+		!slices.Equal(read.Snapshot.Initiatives[0].ProjectIDs, []string{"project"}) {
+		t.Fatal("unread read lost policy fields or retained a popular index")
+	}
+	read.Close()
+	if view.metadataResidency.work.used != 0 {
+		t.Fatal("unread read leaked work")
 	}
 }
 

@@ -238,8 +238,11 @@ export function ProjectsPage({
   const windowTeamIds = useMemo(() => scopeTeamId ? [...teamHierarchy(teams, teamSettings, teamParents).subtree(scopeTeamId)] : undefined, [scopeTeamId, teamParents, teamSettings, teams])
   const [windowQuery, setWindowQuery] = useState<ServerWindowQuery>({ schema: 1, display: DEFAULT_PROJECTS_DISPLAY, locale: navigator.language })
   const projectWindow = useProjectQueryWindow(workspaceKey, { teamId: windowTeamIds, archived: 'false', filter: projectFilterQuery, ...(windowQuery ? { window: { ...windowQuery, teamIds: windowTeamIds, filters: projectFilterQuery } } : {}) })
-  const [pagedProjects, setPagedProjects] = useState<Project[]>(projectWindow.enabled ? [] : projects)
-  const [directoryLoading, setDirectoryLoading] = useState(projects.length === 0)
+  // A workspace refresh can fill the project lookup while the directory
+  // loads. Only directory rows carry authoritative counts in a paged workspace.
+  const seedProjects = workspaceKey && customerData?.issueCollectionPaged ? EMPTY_PROJECTS : projects
+  const [pagedProjects, setPagedProjects] = useState<Project[]>(projectWindow.enabled ? EMPTY_PROJECTS : seedProjects)
+  const [directoryLoading, setDirectoryLoading] = useState(seedProjects.length === 0)
   const [directoryLoadingMore, setDirectoryLoadingMore] = useState(false)
   const [directoryError, setDirectoryError] = useState<string | null>(null)
   const [directoryRetry, setDirectoryRetry] = useState(0)
@@ -254,13 +257,13 @@ export function ProjectsPage({
     for (const customer of page.customers ?? []) if (!customers.some(item => item.id === customer.id)) customers.push(customer)
     return { summaries: { ...base.summaries, ...page.customerSummaries }, customers }
   }), [])
-  const [seededProjects, setSeededProjects] = useState(projectWindow.enabled ? undefined : projects)
-  if (!projectWindow.enabled && seededProjects !== projects) {
-    setSeededProjects(projects)
-    if (!projectWindow.enabled && projects.length) setPagedProjects(projects)
+  const [seededProjects, setSeededProjects] = useState(projectWindow.enabled ? undefined : seedProjects)
+  if (!projectWindow.enabled && seededProjects !== seedProjects) {
+    setSeededProjects(seedProjects)
+    setPagedProjects(seedProjects)
   }
   useEffect(() => {
-    if (projectWindow.enabled || !workspaceKey || projects.length > 100) return
+    if (projectWindow.enabled || !workspaceKey || seedProjects.length > 100) return
     const controller = new AbortController()
     directoryRequest.current?.abort()
     directoryRequest.current = controller
@@ -280,7 +283,7 @@ export function ProjectsPage({
     }
     const frame = requestAnimationFrame(() => { void load() })
     return () => { cancelled = true; cancelAnimationFrame(frame); controller.abort() }
-  }, [directoryRetry, mergeDirectoryCustomers, projectFilterQuery, projectWindow.enabled, projects.length, scopeTeamId, workspaceKey])
+  }, [directoryRetry, mergeDirectoryCustomers, projectFilterQuery, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
   const loadMoreProjects = useCallback(async () => {
     if (projectWindow.enabled) {
       if (projectWindow.page?.hasMore && !projectWindow.loading) await projectWindow.load(projectWindow.page.index + 1)
@@ -301,7 +304,7 @@ export function ProjectsPage({
       setDirectoryLoadingMore(false)
     }
   }, [directoryCursor, directoryHasMore, directoryLoadingMore, mergeDirectoryCustomers, projectFilterQuery, projectWindow, scopeTeamId, workspaceKey])
-  const projectCollection = projectWindow.enabled ? projectWindow.page?.items ?? EMPTY_PROJECTS : pagedProjects.length || projects.length === 0 ? pagedProjects : projects
+  const projectCollection = projectWindow.enabled ? projectWindow.page?.items ?? EMPTY_PROJECTS : pagedProjects.length || seedProjects.length === 0 ? pagedProjects : seedProjects
   const projectDirectoryCustomers = projectWindow.enabled ? { summaries: projectWindow.page?.customerSummaries ?? {}, customers: projectWindow.page?.customers ?? [] } : directoryCustomers
   const currentProjectRelations = useMemo(() => projectWindow.enabled ? projectWindow.metadata?.projectRelations ?? [] : projectRelations, [projectWindow.enabled, projectWindow.metadata, projectRelations])
   const currentViewerId = viewerId ?? viewer?.id

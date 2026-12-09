@@ -59,8 +59,9 @@ type server struct {
 	// references; production never sets it.
 	fileSigningAllowAll bool
 	// metadataGate bounds concurrent workspace metadata projections (metadata_read_gate.go).
-	metadataGate       *metadataReadGate
-	bootstrapEncodings *bootstrapEncodingRenderer
+	metadataGate          *metadataReadGate
+	issueBootstrapBatches issueBootstrapBatches
+	bootstrapEncodings    *bootstrapEncodingRenderer
 	// projectionGate bounds resource requests that build the viewer's projection (projection_gate.go).
 	projectionGate *metadataReadGate
 	// coldProjectionGate bounds COLD requests' projections apart from HOT
@@ -1048,7 +1049,7 @@ func newHandler(s *server) http.Handler {
 	mux.HandleFunc("POST /api/issue-records", s.createIssueRecord)
 	mux.HandleFunc("POST /api/issue-records/batch", s.issueRecordAlias(s.batchUpdate))
 	mux.HandleFunc("GET /api/issue-records/project-summary", s.issueRecordProjectSummary)
-	mux.Handle("GET /api/issue-records/bootstrap", s.metadataGate.wrap(http.HandlerFunc(s.issueRecordsBootstrap)))
+	mux.Handle("GET /api/issue-records/bootstrap", s.batchIssueBootstrap(http.HandlerFunc(s.issueRecordsBootstrap)))
 	mux.HandleFunc("GET /api/issue-records/groups", s.listIssueRecordGroups)
 	mux.HandleFunc("GET /api/issue-records/search-ids", s.searchIssueRecordIDs)
 	mux.HandleFunc("GET /api/issue-records/{id}", s.getIssueRecord)
