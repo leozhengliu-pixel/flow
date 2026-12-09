@@ -39,6 +39,8 @@ interface IssueHeaderProps {
   returnPath?: string
   /** The pages the issue was opened from, oldest first (see issueBreadcrumbs); falls back to `returnPath`. */
   navigationTrail?: string[]
+  /** The issue was reached through its parent link: the reference header then shows no crumbs at all. */
+  breadcrumbsCleared?: boolean
   onUpdate: (input: IssueUpdateInput) => Promise<void>; onDelete: () => Promise<void>; onRelation: (type: IssueRelationType) => void
   /** The reference app's Accept / Decline / duplicate / snooze controls, shown while the issue is in Triage. */
   triageActions?: React.ReactNode
@@ -46,11 +48,11 @@ interface IssueHeaderProps {
   variant?: 'page' | 'triage'
 }
 
-export function IssueHeader({ issue, presence = [], saveState, onRetrySave, data, activities, issueOptionsActions, position, total, adjacent, closable = false, onClose, onNavigate, onNavigateRoot, returnPath, navigationTrail, onUpdate, onDelete, onRelation, onDeleteRelation, triageActions, variant = 'page' }: IssueHeaderProps) {
+export function IssueHeader({ issue, presence = [], saveState, onRetrySave, data, activities, issueOptionsActions, position, total, adjacent, closable = false, onClose, onNavigate, onNavigateRoot, returnPath, navigationTrail, breadcrumbsCleared, onUpdate, onDelete, onRelation, onDeleteRelation, triageActions, variant = 'page' }: IssueHeaderProps) {
   const t = useOptionalTranslate()
   const favorite=data.favorites.some(item=>item.resourceType==='issue'&&item.resourceId===issue.id)
   const canGoNext=adjacent?.next??position<total, canGoPrevious=adjacent?.previous??position>1
-  const breadcrumbs = issueBreadcrumbs(data, issue, navigationTrail?.length ? navigationTrail : returnPath)
+  const breadcrumbs = breadcrumbsCleared ? [] : issueBreadcrumbs(data, issue, navigationTrail?.length ? navigationTrail : returnPath)
   // The last crumb returns to the page the issue was opened from; opened directly, the crumb (the issue's
   // project) is a plain link.
   const hasOrigin = Boolean(navigationTrail?.length || returnPath)

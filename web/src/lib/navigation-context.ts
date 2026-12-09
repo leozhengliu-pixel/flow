@@ -79,20 +79,28 @@ export function nextNavigationState(current: LocationContext, destination: strin
   // J / K and triage walk a list: the list stays the origin. Any other issue-to-issue link (a sub-issue,
   // the parent, a relation) drills in like the reference app, which records the issue it came from.
   const siblingIssue = source.kind === 'issue' && target.kind === 'issue' && (after.issueSibling === true || after.returnTo !== undefined || Array.isArray(after.issueSequence))
-  if (ancestor >= 0) trail = trail.slice(0, ancestor)
+  // The parent link of an issue goes up the hierarchy without carrying any context, like the reference header.
+  const ancestorJump = after.issueAncestor === true && target.kind === 'issue'
+  if (ancestorJump) trail = []
+  else if (ancestor >= 0) trail = trail.slice(0, ancestor)
   else if (sameDetail || siblingIssue || replace) { /* Preserve list origin during tab/canonical transitions. */ }
   else if (targetIdentity) {
     const parent = workspacePath(currentPath, workspace)
     if (parent && parent !== targetPath) trail.push(parent)
   } else trail = []
-  const requested = workspacePath(after.returnTo, workspace)
+  const requested = ancestorJump ? undefined : workspacePath(after.returnTo, workspace)
   if (requested && requested !== targetPath && trail.at(-1) !== requested) trail.push(requested)
   trail = trail.slice(-maxAncestors)
   const extras = sameDetail || siblingIssue ? before : {}
   const sequence = Array.isArray(after.issueSequence) ? issueSequenceIDs(after) : issueSequenceIDs(before)
   const sequenceOrigin = Array.isArray(after.issueSequence) ? trail.at(-1) : workspacePath(before.issueSequenceOrigin, workspace)
   const retainSequence = targetIdentity && sequence.length && (target.kind !== 'issue' || sequenceOrigin === trail.at(-1))
-  return { ...extras, ...after, issueSibling: undefined, issueSequence: retainSequence ? sequence : undefined, issueSequenceOrigin: retainSequence ? sequenceOrigin : undefined, navigationTrail: trail, returnTo: trail.at(-1) }
+  return { ...extras, ...after, issueSibling: undefined, issueAncestor: ancestorJump || sameDetail && before.issueAncestor === true ? true : undefined, issueSequence: retainSequence ? sequence : undefined, issueSequenceOrigin: retainSequence ? sequenceOrigin : undefined, navigationTrail: trail, returnTo: trail.at(-1) }
+}
+
+/** The issue was reached through its parent link: its header shows no breadcrumbs at all. */
+export function navigationAncestorJump(state: unknown): boolean {
+  return stateObject(state).issueAncestor === true
 }
 
 export function issueSequenceIDs(state: unknown): string[] {
