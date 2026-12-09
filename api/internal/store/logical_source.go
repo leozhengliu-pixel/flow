@@ -87,6 +87,8 @@ type metadataLogicalSource struct {
 	// is missing here. A publication derived from it reloads the generation
 	// from SQL instead (installedGenerationBehind).
 	behind atomic.Bool
+	// Full writers reuse verified progress inputs across COLD facades.
+	progressChecks atomic.Pointer[projectProgressChecks]
 }
 
 // Storage owners contain no parent-generation links, so sharing an unchanged
@@ -457,6 +459,7 @@ func (s *metadataLogicalSource) Release() {
 			storage.Release()
 		}
 		s.stores, s.fields = nil, nil
+		s.progressChecks.Store(nil)
 	}
 }
 

@@ -61,16 +61,17 @@ func TestProjectProgressFullIssueWriteReadBudget(t *testing.T) {
 			if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			installed, _ := f.storedWorkspace(workspace)
-			if len(installed.Projects) != count || !projectProgressOmitted(installed.Projects[0]) {
+			ctx := WithColdWork(t.Context(), "project progress check")
+			installed, ok := f.WorkspaceMetadataForRead(ctx, workspace)
+			if !ok || len(installed.Projects) != count || !projectProgressOmitted(installed.Projects[0]) {
 				t.Fatal("fixture must have record-backed progress outside the resident image", len(installed.Projects))
 			}
 			write := func(estimate *float64, observed bool) (int, time.Duration) {
 				t.Helper()
 				reads := 0
-				ctx := t.Context()
+				writeCtx := ctx
 				if observed {
-					ctx = WithSQLStatementObserver(ctx, func(query string) {
+					writeCtx = WithSQLStatementObserver(writeCtx, func(query string) {
 						if !strings.HasPrefix(query, "SELECT ") || !strings.Contains(query, "FROM workspace_metadata_records") {
 							return
 						}
@@ -89,7 +90,7 @@ func TestProjectProgressFullIssueWriteReadBudget(t *testing.T) {
 					})
 				}
 				began := time.Now()
-				if err := f.MutateWorkspace(ctx, workspace, "issue.updated", issue.ID, nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(writeCtx, workspace, "issue.updated", issue.ID, nil, func(data *domain.Bootstrap) error {
 					data.Issues[0].Title += "!"
 					data.Issues[0].Estimate = estimate
 					return nil
@@ -99,7 +100,7 @@ func TestProjectProgressFullIssueWriteReadBudget(t *testing.T) {
 				return reads, time.Since(began)
 			}
 			write(nil, false)
-			if err := f.MutateWorkspace(WithColdWork(t.Context(), "project progress check"), workspace, "workspace.agent_guidance_updated", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(ctx, workspace, "workspace.agent_guidance_updated", "", nil, func(data *domain.Bootstrap) error {
 				data.Workspace.Name += " updated"
 				return nil
 			}); err != nil {

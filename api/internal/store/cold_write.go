@@ -387,6 +387,11 @@ func (s *SQLiteStore) refreshColdFullWriteLocked(ctx context.Context) (string, e
 	s.mu.Lock()
 	if stamp.revision >= 0 {
 		s.setCopyRevisionLocked(workspace, stamp)
+		if checks := source.progressChecks.Load(); checks != nil && !source.behind.Load() {
+			revision := s.copyRevisions[workspace]
+			revision.progressChecks = checks
+			s.copyRevisions[workspace] = revision
+		}
 	} else {
 		s.forgetCopyRevisionLocked(workspace)
 	}
@@ -532,6 +537,9 @@ func (s *SQLiteStore) installColdFullWriteLocked(workspace string, write *metada
 		write.mu.Unlock()
 	}
 	prepared.source.stamp = sourceStamp
+	if write != nil {
+		prepared.source.rememberProjectProgressChecks(write.progressChecks)
+	}
 	parent := state.parent
 	parent.mu.Lock()
 	r := parent.metadataResidency

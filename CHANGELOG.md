@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Reuse verified project progress between full issue writes so each update reads only its linked project history after warm-up.
 - Exercise worker chat sweep outcomes with transcript fixtures accepted by PostgreSQL journal capture.
 - Keep the project detail SQL budget test stable across OAuth key activity updates and check that growing the workspace adds no statements.
 - Keep unrelated project progress history out of issue deletion and suggestion inputs.

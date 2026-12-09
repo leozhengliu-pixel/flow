@@ -20,6 +20,12 @@ type projectProgressChecks struct {
 	clean map[string][sha256.Size]byte
 }
 
+func (s *metadataLogicalSource) rememberProjectProgressChecks(checks *projectProgressChecks) {
+	if s != nil && checks != nil && s.Stamp() == checks.stamp && !s.behind.Load() {
+		s.progressChecks.Store(checks)
+	}
+}
+
 // Full writes already have the issue and activity inputs. Check each stored
 // history once per unknown metadata revision, then reread only rows whose
 // inputs changed. A project the write already plans to rebuild needs no check.

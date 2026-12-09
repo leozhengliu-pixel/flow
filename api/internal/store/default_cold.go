@@ -718,7 +718,14 @@ func (s *SQLiteStore) coldLegacyWrite(ctx context.Context, workspace string, run
 			}
 			facade.writeMu.onUnlock = func() {
 				published := time.Now()
-				incremental := s.publishColdLegacyWriteLocked(ctx, requested(), logical, base)
+				workspace := requested()
+				incremental := s.publishColdLegacyWriteLocked(ctx, workspace, logical, base)
+				if revision, ok := facade.copyRevisionOf(workspace); ok && revision.progressChecks != nil {
+					r := s.metadataResidency
+					r.mu.Lock()
+					r.logical[workspace].rememberProjectProgressChecks(revision.progressChecks)
+					r.mu.Unlock()
+				}
 				base.release()
 				base = nil
 				facade.coldWrite.publishBase = nil
