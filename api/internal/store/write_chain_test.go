@@ -69,13 +69,9 @@ func writeChainRow(t *testing.T, f scaleFixture, workspace, field, key string) [
 	return raw
 }
 
-// TestAPIKeyUseDifferential compares API key telemetry on the
-// legacy store (patched resident copy) with a bounded store (patched logical
-// generation, policy copy untouched): warm state, canonical rows and the
-// state reloaded from SQL must be identical, including revoked records, key
-// or grant only, absent ids, duplicate ids stored inline (only the first is
-// patched, no row changes) and rows whose minute predicate skips the SQL
-// update while the resident copy still takes the use.
+// API key telemetry writes the same rows in a serving store and a view that
+// mirrors legacy warm state. The serving image keeps the stored timestamps
+// for rows skipped by the usage predicate.
 func TestAPIKeyUseDifferential(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
@@ -107,6 +103,8 @@ func TestAPIKeyUseDifferential(t *testing.T) {
 		{"absent", []domain.APIKey{key("sw293-other", "absent")}, []domain.OAuthAuthorization{},
 			apiKeyUse{workspace: workspace, keyID: "sw293-key", authorizationID: "sw293-grant", at: at}, false},
 		{"duplicate-inline", []domain.APIKey{key("sw293-key", "first"), key("sw293-key", "second")}, []domain.OAuthAuthorization{grant("sw293-grant")},
+			apiKeyUse{workspace: workspace, keyID: "sw293-key", authorizationID: "sw293-grant", at: at}, true},
+		{"grant-throttled", []domain.APIKey{key("sw293-key", "active")}, []domain.OAuthAuthorization{throttledGrant},
 			apiKeyUse{workspace: workspace, keyID: "sw293-key", authorizationID: "sw293-grant", at: at}, true},
 		{"row-throttled", []domain.APIKey{throttledKey}, []domain.OAuthAuthorization{throttledGrant},
 			apiKeyUse{workspace: workspace, keyID: "sw293-key", authorizationID: "sw293-grant", at: at}, true},
@@ -181,32 +179,36 @@ func TestAPIKeyUseDifferential(t *testing.T) {
 				t.Fatalf("bounded SQL-reloaded generation differs from the stored state:\n%v\n%v", freshLogical, boundedSQL)
 			}
 
-			// Legacy: the resident copy takes the same use.
+			// The serving store publishes the records committed by SQL.
 			if again := seed(); !reflect.DeepEqual(again, seeded) {
 				t.Fatalf("reseed differs: %v want %v", again, seeded)
 			}
 			if err := f.writeAPIKeyUse(t.Context(), test.use); err != nil {
 				t.Fatal(err)
 			}
-			legacy, _ := f.WorkspaceMetadata(workspace)
-			legacyWarm, legacyRows := writeChainFields(t, legacy, fields...), rows()
-			legacySQL := reloaded()
-
-			if !reflect.DeepEqual(legacyWarm, boundedWarm) {
-				t.Fatalf("warm state differs\nlegacy=%v\nbounded=%v", legacyWarm, boundedWarm)
-			}
-			for index := range legacyRows {
-				if !bytes.Equal(legacyRows[index], boundedRows[index]) {
-					t.Fatalf("canonical row %d differs\nlegacy=%s\nbounded=%s", index, legacyRows[index], boundedRows[index])
+			servingWarm, servingStamp := writeChainLogical(t, f.SQLiteStore, workspace, fields...)
+			if test.name == "grant-throttled" || test.name == "row-throttled" {
+				stored, err := readMetadataStamp(t.Context(), f.db, workspace)
+				if err != nil || servingStamp != stored {
+					t.Fatalf("serving stamp %+v, stored stamp %+v, error %v", servingStamp, stored, err)
 				}
 			}
-			if !reflect.DeepEqual(legacySQL, boundedSQL) {
-				t.Fatalf("stored state differs\nlegacy=%v\nbounded=%v", legacySQL, boundedSQL)
+			servingRows, servingSQL := rows(), reloaded()
+
+			if !reflect.DeepEqual(servingWarm, servingSQL) {
+				t.Fatalf("serving image differs from a reload\nwarm=%v\nreloaded=%v", servingWarm, servingSQL)
 			}
-			// The resident copy is the legacy one even where the row's
-			// minute predicate or inline storage kept the row as it was.
-			if inlineOrSkipped := test.name == "duplicate-inline" || test.name == "row-throttled"; inlineOrSkipped == reflect.DeepEqual(legacyWarm, legacySQL) {
-				t.Fatalf("warm/stored divergence = %t, want %t\n%v\n%v", !reflect.DeepEqual(legacyWarm, legacySQL), inlineOrSkipped, legacyWarm, legacySQL)
+			for index := range servingRows {
+				if !bytes.Equal(servingRows[index], boundedRows[index]) {
+					t.Fatalf("canonical row %d differs\nserving=%s\nview=%s", index, servingRows[index], boundedRows[index])
+				}
+			}
+			if !reflect.DeepEqual(servingSQL, boundedSQL) {
+				t.Fatalf("stored state differs\nserving=%v\nview=%v", servingSQL, boundedSQL)
+			}
+			inlineOrSkipped := test.name == "duplicate-inline" || test.name == "grant-throttled" || test.name == "row-throttled"
+			if differs := !reflect.DeepEqual(boundedWarm, servingWarm); differs != inlineOrSkipped {
+				t.Fatalf("view/serving divergence = %t, want %t\n%v\n%v", differs, inlineOrSkipped, boundedWarm, servingWarm)
 			}
 		})
 	}

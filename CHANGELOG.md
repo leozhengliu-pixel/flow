@@ -27,6 +27,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Preserve native NUL bytes in MySQL and SQLite metadata record keys when an edit retains the record.
 - Keep unrelated issue bodies and history out of project and initiative planning bootstraps, and preserve issue directory order when selected bodies arrive out of order.
 - Keep the installed OAuth credential view current after token exchange and revocation.
+- Keep OAuth token exchange from scanning the project directory after throttled credential usage updates.
 - Repair metadata left under old workspace keys during startup migrations.
 - Fix the issue breadcrumb ancestor order: opening a parent from its sub-issue no longer puts the sub-issue before it, and board cards list parent issues outermost first.
 - Batch the team and settings records in MySQL application journal capture and check the team settings PATCH SQL budget in CI for that mode.

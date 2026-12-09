@@ -300,9 +300,7 @@ func (s *SQLiteStore) writeAPIKeyUse(ctx context.Context, use apiKeyUse) error {
 	}
 	s.dropMetadataCache(ctx, use.workspace)
 	if s.metadataResidency != nil {
-		// The bounded resident copy holds no credentials: the use is
-		// installed into the logical generation (write_chain.go),
-		// as apiKeyUseMirror patches the legacy copy.
+		// The logical generation holds the credentials for bounded stores.
 		var final copyStamp
 		if capture != nil {
 			final, _ = capture.result()

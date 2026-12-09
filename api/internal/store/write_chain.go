@@ -48,14 +48,11 @@ func (s *SQLiteStore) refreshLogicalMetadataRecords(workspace string, keys []met
 	return refresh(&metadataConflictError{keys: selected})
 }
 
-// publishBoundedAPIKeyUse is the installation of writeAPIKeyUse on a bounded
-// store, after its SQL commit, under writeMu as the legacy patch runs: the
-// first API key and the first OAuth authorization with the use's ids in the
-// installed logical generation take the use's time as their last use unless
-// they are revoked there, exactly the legacy patch of the resident copy
-// (which may differ from the row when the row's predicate skipped the
-// update). When the patch mirrors the only commit since the installed stamp,
-// keep the generation certified so point writers can use it immediately.
+// publishBoundedAPIKeyUse installs telemetry after its SQL commit. Serving
+// stores supply a base stamp and mirror only the rows SQL updated. This lets
+// the image keep an exact revision when the minute predicate skips one or
+// both rows. Compatibility views mirror the use in their warm state, even
+// when the row's predicate skipped the update.
 //
 // Like the legacy patch it takes no request work: it runs on the store's one
 // API-key-use worker after the request has answered, so a lease here would be
@@ -65,6 +62,10 @@ func (s *SQLiteStore) refreshLogicalMetadataRecords(workspace string, keys []met
 // worker publishes one use at a time, decoding at most two records of at most
 // 2 MiB each and writing their frames to disk.
 func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse, written map[string]bool, base, final copyStamp) error {
+	serving := base.workspaceID != ""
+	if serving && len(written) == 0 {
+		return nil
+	}
 	s.mu.RLock()
 	_, installed := s.workspaces[use.workspace]
 	s.mu.RUnlock()
@@ -101,7 +102,7 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 	candidate, err := source.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
 		current := metadataAggregateNode(metadataAggregateStoredNode{node})
 		id := ids[name]
-		if id == "" || node.Type().Kind() != reflect.Slice {
+		if id == "" || (serving && !written[name]) || node.Type().Kind() != reflect.Slice {
 			return current, false, nil
 		}
 		old, err := metadataLogicalFirstRecord(ctx, current, id)
