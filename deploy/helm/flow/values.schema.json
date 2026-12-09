@@ -221,6 +221,11 @@
                       "type": "integer",
                       "minimum": 16777217,
                       "maximum": 9223372036854775807
+                    },
+                    "authorizationStatementTimeoutMs": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 60000
                     }
                   }
                 },
@@ -499,6 +504,11 @@
           "type": ["integer", "null"],
           "minimum": 16777217,
           "maximum": 9223372036854775807
+        },
+        "authorizationStatementTimeoutMs": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 60000
         }
       }
     },

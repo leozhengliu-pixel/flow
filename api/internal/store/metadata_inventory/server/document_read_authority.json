@@ -5,7 +5,7 @@
     "documentDirectoryAuthorization": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "The plain bounded GET /api/documents authorization opens the BeginDocumentDirectoryRead its handler serves instead of a separate policy read, so the request projects its viewer once. Retries, the credential and the live epoch/stamp validation that ends the read are unchanged; any failure returns false and the existing BeginDocumentRead policy read answers as before. The read is registered with the request's read scope, handed to serveBoundedDocumentDirectoryList at most once for the same workspace and viewer, and its headers never reach the middleware (Documents is cleared). Differential, SQL budget and mid-response revocation tests cover owner, admin, member, guest and private sub-team viewers with sessions, unrestricted and team-restricted keys.",
+      "reason": "The plain bounded GET /api/documents authorization opens the directory read its handler serves and projects its viewer once. Stale sources recover the document collection after a live journal check and load only the candidate teams and their ancestors. The credential and live epoch/stamp validation fence delivery. Errors are returned at the authorization boundary. The request owns and hands off the read at most once for the same workspace and viewer. The middleware receives policy with Documents cleared. Differential, SQL budget and mid-response revocation tests cover owner, admin, member, guest and private sub-team viewers with sessions, unrestricted and team-restricted keys.",
       "accessors": ["BeginDocumentDirectoryRead"],
       "temperature": "hot",
       "temperatureReason": "Authorization of every plain GET /api/documents list.",

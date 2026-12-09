@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Bound authorization SQL and use indexed project and team lookups for stale project updates, project history and document lists. Slow request logs identify the authorization statements and their row counts (#327).
 - Count unread Pulse updates in workspaces with empty feeds without loading their project directories.
 - Hide labels as soon as bulk deletion starts and restore any refused rows with an error.
 - Show the Reviews loading state promptly, render only nearby rows in large lists, and reuse matching team policy for paged review requests.

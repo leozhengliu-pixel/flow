@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+
+	"flow/api/internal/telemetry"
 )
 
 type metadataRecoveryRowKey struct {
@@ -57,8 +59,18 @@ func (r *metadataLogicalRecovery) canonicalArgs(name string) []any {
 func (r *metadataLogicalRecovery) stageCanonicalHeaders(name string) (bool, error) {
 	where, _, bodyLength, keyLength, physical := r.canonicalColumns()
 	args := r.canonicalArgs(name)
+	table := "workspace_metadata_records"
+	_, scoped := r.ctx.Value(authorizationSnapshotKey{}).(authorizationSnapshotScope)
+	if name == "projectUpdates" && r.projectUpdateParent != nil {
+		var predicate string
+		table, predicate, args = r.projectUpdateParentLookup(table, where, args, *r.projectUpdateParent)
+		where = predicate
+	} else if scoped && r.store.dialect == "mysql" {
+		table += " FORCE INDEX (workspace_metadata_order_idx)"
+	}
 	var maxKey sql.NullInt64
-	if err := r.tx.QueryRowContext(r.ctx, `SELECT MAX(`+keyLength+`) FROM workspace_metadata_records WHERE `+where, args...).Scan(&maxKey); err != nil {
+	query := `SELECT MAX(` + keyLength + `) FROM ` + table + ` WHERE ` + where
+	if err := r.tx.scanAuthorizationSnapshotRow(r.ctx, telemetry.AuthorizationMetadataRows, query, args, &maxKey); err != nil {
 		return false, err
 	}
 	if !maxKey.Valid {
@@ -67,32 +79,44 @@ func (r *metadataLogicalRecovery) stageCanonicalHeaders(name string) (bool, erro
 	if _, _, err := r.recordWork(maxKey.Int64); err != nil {
 		return false, err
 	}
-	rows, err := r.tx.QueryContext(r.ctx, `SELECT record_key,collection_order,`+bodyLength+`,`+physical+`
-		FROM workspace_metadata_records WHERE `+where+` ORDER BY record_key`, args...)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
+	query = `SELECT record_key,collection_order,` + bodyLength + `,` + physical + ` FROM ` + table + ` WHERE ` + where + ` ORDER BY record_key`
 	sequence := int64(0)
-	for rows.Next() {
+	stage := func(rows *sql.Rows) error {
 		var key string
 		var position, size int64
 		var blob bool
 		if err := rows.Scan(&key, &position, &size, &blob); err != nil {
-			return false, err
+			return err
 		}
 		if sequence == 0 {
 			if err := r.ensureStage(); err != nil {
-				return false, err
+				return err
 			}
 		}
 		sequence++
-		if _, err := r.stage.exec(r.ctx, int64(len(key)+128), `INSERT INTO canonical(position,key,seq,physical,size) VALUES(?,?,?,?,?)`,
-			position, []byte(key), sequence, blob, size); err != nil {
-			return false, err
+		_, err := r.stage.exec(r.ctx, int64(len(key)+128), `INSERT INTO canonical(position,key,seq,physical,size) VALUES(?,?,?,?,?)`,
+			position, []byte(key), sequence, blob, size)
+		return err
+	}
+	err := r.visitCanonicalRows(query, args, stage)
+	return sequence != 0, err
+}
+
+func (r *metadataLogicalRecovery) visitCanonicalRows(query string, args []any, visit func(*sql.Rows) error) error {
+	if _, scoped := r.ctx.Value(authorizationSnapshotKey{}).(authorizationSnapshotScope); scoped {
+		return r.store.db.visitAuthorizationRowsFrom(r.ctx, r.tx, telemetry.AuthorizationMetadataRows, telemetry.SQL, query, args, visit)
+	}
+	rows, err := r.tx.QueryContext(r.ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := visit(rows); err != nil {
+			return err
 		}
 	}
-	return sequence != 0, errors.Join(rows.Err(), rows.Close())
+	return errors.Join(rows.Err(), rows.Close())
 }
 
 func (r *metadataLogicalRecovery) checkOrphanRows(name string) (err error) {
@@ -180,14 +204,10 @@ func (r *metadataLogicalRecovery) readCanonicalPage(name string, page []metadata
 		keys = append(keys, row.key.sqlValue(r.store.dialect))
 		byKey[row.key] = i
 	}
-	rows, err := r.tx.QueryContext(r.ctx, `SELECT record_key,`+physical+`,CASE WHEN `+bodyLength+`<=? THEN data END
-		FROM workspace_metadata_records WHERE `+where+` AND record_key IN (`+placeholders(len(keys))+`)`,
-		append(append([]any{MetadataRecordPageMaxBytes}, r.canonicalArgs(name)...), keys...)...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
+	query := `SELECT record_key,` + physical + `,CASE WHEN ` + bodyLength + `<=? THEN data END
+		FROM workspace_metadata_records WHERE ` + where + ` AND record_key IN (` + placeholders(len(keys)) + `)`
+	args := append(append([]any{MetadataRecordPageMaxBytes}, r.canonicalArgs(name)...), keys...)
+	err := r.visitCanonicalRows(query, args, func(rows *sql.Rows) error {
 		var key metadataRecoveryRowKey
 		var raw []byte
 		if err := rows.Scan(&key.id, &key.blob, &raw); err != nil {
@@ -202,8 +222,9 @@ func (r *metadataLogicalRecovery) readCanonicalPage(name string, page []metadata
 			page[i].raw = []byte{}
 		}
 		delete(byKey, key)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	if len(byKey) != 0 {
@@ -229,8 +250,9 @@ func (r *metadataLogicalRecovery) visitCanonicalRow(name string, row metadataRec
 		for offset := int64(0); offset < row.size; {
 			length := min(canonicalMetadataReadBytes(offset), row.size-offset)
 			var chunk []byte
-			if err := r.tx.QueryRowContext(ctx, `SELECT SUBSTR(`+data+`,?,?) FROM workspace_metadata_records WHERE `+where+` AND record_key=?`,
-				append([]any{offset + 1, length}, args...)...).Scan(&chunk); err != nil {
+			if err := r.tx.scanAuthorizationSnapshotRow(ctx, telemetry.AuthorizationMetadataRows,
+				`SELECT SUBSTR(`+data+`,?,?) FROM workspace_metadata_records WHERE `+where+` AND record_key=?`,
+				append([]any{offset + 1, length}, args...), &chunk); err != nil {
 				return err
 			}
 			if int64(len(chunk)) != length {

@@ -51,7 +51,7 @@ environment variable) added under server:. A key config.file sets itself
 wins over the chart's value. Empty when there is no file to render.
 
   storage.uploadMaxBytes -> server.storage.uploadMaxBytes
-  database.{recordJournalCapture,metadataSpoolBytes} -> server.database
+  database.{recordJournalCapture,metadataSpoolBytes,authorizationStatementTimeoutMs} -> server.database
   documents.{requestBodyMaxBytes,checkpoints,teamRestrictions} -> server.documents
   telemetry -> server.telemetry, with Secret keys projected as header files
 */ -}}
@@ -80,6 +80,15 @@ wins over the chart's value. Empty when there is no file to render.
 {{- $database := default dict $server.database -}}
 {{- if not (hasKey $database "metadataSpoolBytes") -}}
 {{- $_ := set $database "metadataSpoolBytes" (int64 .) -}}
+{{- end -}}
+{{- $_ := set $server "database" $database -}}
+{{- $_ := set $file "server" $server -}}
+{{- end -}}
+{{- with .Values.database.authorizationStatementTimeoutMs -}}
+{{- $server := default dict $file.server -}}
+{{- $database := default dict $server.database -}}
+{{- if not (hasKey $database "authorizationStatementTimeoutMs") -}}
+{{- $_ := set $database "authorizationStatementTimeoutMs" (int64 .) -}}
 {{- end -}}
 {{- $_ := set $server "database" $database -}}
 {{- $_ := set $file "server" $server -}}

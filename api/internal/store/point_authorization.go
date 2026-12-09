@@ -15,14 +15,15 @@ import (
 // PointAuthorization owns the principal and source used to check named
 // resources. Validate must succeed before using a decision.
 type PointAuthorization struct {
-	Workspace domain.Workspace
-	Viewer    domain.User
-	Role      string
-	owner     *ResourceRead
-	source    domain.Bootstrap
-	policy    resourceAccessPolicy
-	members   []domain.TeamMember
-	teams     map[string]bootstrapTeamScope
+	Workspace                domain.Workspace
+	Viewer                   domain.User
+	Role                     string
+	owner                    *ResourceRead
+	source                   domain.Bootstrap
+	policy                   resourceAccessPolicy
+	members                  []domain.TeamMember
+	teams                    map[string]bootstrapTeamScope
+	updateReferenceDecisions map[RecordKey]bool
 }
 
 // ErrPointAuthorizationSource indicates that the installed source could not
@@ -268,6 +269,9 @@ func (r *PointAuthorization) BeginProjectUpdates(ctx context.Context) (*PulseRea
 // ProjectUpdateReferenceVisible applies the selected key's reference policy
 // to the records named in an update diff.
 func (r *PointAuthorization) ProjectUpdateReferenceVisible(ctx context.Context, kind, id string) (bool, error) {
+	if r.updateReferenceDecisions != nil {
+		return r.projectUpdateReference(ctx, kind, id)
+	}
 	if kind == "project" {
 		return r.ProjectVisible(ctx, id)
 	}

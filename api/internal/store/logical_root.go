@@ -132,6 +132,11 @@ func (s *SQLiteStore) validateMetadataLogicalRootRead(ctx context.Context, tx *s
 			return fmt.Errorf("%w: unsplit field %q", ErrBoundedMetadataCoverage, name)
 		}
 	}
+	if _, scoped := ctx.Value(authorizationSnapshotKey{}).(authorizationSnapshotScope); scoped {
+		// A request recovers only named collections in a journal-checked
+		// snapshot. The canonical/catalog audit belongs to resident backfill.
+		return nil
+	}
 	slices.Sort(names)
 	clause, values := bindList("field", names)
 	table := "workspace_metadata_records"

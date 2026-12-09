@@ -38,6 +38,55 @@ func readSlowLogs(t *testing.T, req *http.Request) []*logsv1.LogRecord {
 	return batch.ResourceLogs[0].ScopeLogs[0].LogRecords
 }
 
+func TestSlowLogAuthorizationRows(t *testing.T) {
+	const route = "/api/projects"
+	received := make(chan []*logsv1.LogRecord, 1)
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		received <- readSlowLogs(t, req)
+	}))
+	defer collector.Close()
+	r, err := New(Options{Enabled: true, SlowRequest: time.Second, Routes: []string{route},
+		Targets: [3]Target{logs: {URL: collector.URL}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Start()
+	defer r.Close(t.Context())
+	ctx := r.BeginRequest(t.Context(), route, http.MethodGet)
+	ctx.Value(requestKey{}).(*request).start = time.Now().Add(-2 * time.Second)
+	Begin(ctx, AuthorizationPrincipal).EndAuthorizationRows(1, 150*time.Millisecond, func() (int64, bool) { return 3, true })
+	Begin(ctx, AuthorizationPrincipal).EndAuthorizationRows(1, time.Millisecond, func() (int64, bool) {
+		t.Error("probed an ordinary statement")
+		return 0, false
+	})
+	r.EndRequest(ctx, http.StatusOK, false, 0)
+	select {
+	case batch := <-received:
+		if len(batch) != 1 || batch[0].EventName != "flow.request.slow" {
+			t.Fatalf("expected one slow request, got %v", batch)
+		}
+		const prefix = "flow.stage.authorization.sql.principal"
+		want := map[string]int64{prefix + "_us": 151000, prefix + ".rows_scanned": 2, prefix + ".rows_examined": 3, prefix + ".rows_examined_samples": 1}
+		var table string
+		for _, attr := range batch[0].Attributes {
+			if attr.Key == prefix+".table" {
+				table = attr.Value.GetStringValue()
+			}
+			if expected, ok := want[attr.Key]; ok {
+				if got := attr.Value.GetIntValue(); got != expected {
+					t.Errorf("%s = %d, want %d", attr.Key, got, expected)
+				}
+				delete(want, attr.Key)
+			}
+		}
+		if table != "workspace_memberships" || len(want) > 0 {
+			t.Fatalf("table = %q, missing stage attributes %v", table, want)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("slow request was not exported")
+	}
+}
+
 func TestSlowLogBurstFlushesAndAccountsForEveryRequest(t *testing.T) {
 	received := make(chan []*logsv1.LogRecord, 2)
 	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

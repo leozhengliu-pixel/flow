@@ -302,8 +302,12 @@ func (r *ResourceRead) readDirectorySource(parser context.Context, tx *sqlTx, wo
 	for _, field := range fields {
 		part[field] = true
 	}
+	var supplied map[string]reflect.Value
+	if scope, ok := parser.Value(authorizationSnapshotKey{}).(authorizationSnapshotScope); ok && scope.projectHeaders != nil {
+		supplied = map[string]reflect.Value{"projects": reflect.ValueOf(scope.projectHeaders)}
+	}
 	requireCoverage := s.metadataResidency != nil && s.metadataResidency.requireCoverage
-	raw, err := s.readRawMetadataLogicalSourcePart(parser, tx, workspace, requireCoverage, part, nil, shared)
+	raw, err := s.readRawMetadataLogicalSourcePart(parser, tx, workspace, requireCoverage, part, supplied, shared)
 	if err != nil {
 		return err
 	}

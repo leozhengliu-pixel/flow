@@ -65,6 +65,7 @@ type File struct {
 // set nor override them. Every new server setting goes here; the older ones
 // keep their variables. A zero value is unset (Load applies the default).
 type FileSettings struct {
+	AuthorizationStatementTimeout time.Duration
 	// UploadMaxBytes is server.storage.uploadMaxBytes (Config.UploadMaxBytes).
 	UploadMaxBytes int64
 	// RecordJournalCapture is server.database.recordJournalCapture
@@ -450,6 +451,9 @@ var fileSchema = map[string]*field{
 			// File only (FileSettings): no environment variable.
 			"recordJournalCapture": fileString(store.RecordJournalCaptureModes, func(s *FileSettings, value string) { s.RecordJournalCapture = value }),
 			"metadataSpoolBytes":   fileInt(store.MinMetadataSpoolBytes, math.MaxInt64, func(s *FileSettings, value int64) { s.MetadataSpoolBytes = value }),
+			"authorizationStatementTimeoutMs": fileInt(1, 60000, func(s *FileSettings, value int64) {
+				s.AuthorizationStatementTimeout = time.Duration(value) * time.Millisecond
+			}),
 		}),
 		"redis": section(map[string]*field{
 			"mode":           envString("FLOW_REDIS_MODE", "disabled", "standalone", "cluster"),

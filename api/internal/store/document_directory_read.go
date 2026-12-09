@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // DocumentDirectoryEntry identifies an occurrence, including duplicate IDs.
@@ -58,7 +60,7 @@ func (r *DocumentDirectoryRead) Close() {
 }
 
 var documentDirectoryNativeFields = append([]string{"workspace", "viewer", "favorites"}, documentReadPolicyFields...)
-var documentDirectorySnapshotFields = append(slices.Clone(documentDirectoryNativeFields), "documents")
+var documentDirectoryContentFields = []string{"workspace", "viewer", "favorites", "teamParents", "workspaceSettings"}
 
 // BeginDocumentDirectoryRead uses an installed generation or the SQL snapshot
 // that supplies its policy. An explicit caller snapshot still takes precedence
@@ -110,12 +112,13 @@ func (s *SQLiteStore) BeginDocumentDirectoryRead(ctx context.Context, workspace,
 		return nil, err
 	}
 	callerSelected := caller.Workspace.ID != "" && source.Stamp() != r.stamp
+	var scopedPolicy bool
 	if callerSelected {
 		if err = r.callerSource(snapshot, caller); err != nil {
 			return nil, err
 		}
 	} else if r.epoch != "" && userID != "" {
-		if err = r.owner.bindDirectorySnapshotSource(snapshot, tx, r.workspace, r.stamp, r.epoch, documentDirectorySnapshotFields); err != nil {
+		if scopedPolicy, err = r.bindAuthorizationSource(snapshot, tx); err != nil {
 			return nil, err
 		}
 	}
@@ -130,19 +133,26 @@ func (s *SQLiteStore) BeginDocumentDirectoryRead(ctx context.Context, workspace,
 		if _, err = r.headers(snapshot); err != nil {
 			return nil, err
 		}
+		scopedPolicy = false
 	}
-	document := &DocumentRead{Data: r.Data, owner: r.owner}
-	for _, field := range documentDirectoryNativeFields {
-		if err = document.documentNativeField(snapshot, field, true); err != nil {
-			return nil, err
-		}
+	fields := documentDirectoryNativeFields
+	if scopedPolicy {
+		fields = documentDirectoryContentFields
 	}
-	r.Data = document.Data
+	document, err := r.nativePolicy(snapshot, fields)
+	if err != nil {
+		return nil, err
+	}
 	if userID != "" {
-		if err = document.documentProjectionWork(snapshot, r.stamp.workspaceID, userID); err != nil {
-			return nil, err
+		if r.epoch == "" {
+			// Without a journal, the compatibility projector checks its policy
+			// digest against the snapshot before the directory is handed off.
+			if err = document.documentProjectionWork(snapshot, r.stamp.workspaceID, userID); err == nil {
+				r.Data, err = s.projectDocumentRecordMetadata(snapshot, r.workspace, userID, key, r.Data)
+			}
+		} else {
+			err = r.projectViewer(snapshot, tx, userID, scopedPolicy)
 		}
-		r.Data, err = s.projectDocumentRecordMetadata(snapshot, r.workspace, userID, key, r.Data)
 		if err != nil {
 			return nil, err
 		}
@@ -161,6 +171,160 @@ func (s *SQLiteStore) BeginDocumentDirectoryRead(ctx context.Context, workspace,
 		return nil, err
 	}
 	return r, nil
+}
+
+func (r *DocumentDirectoryRead) nativePolicy(ctx context.Context, fields []string) (*DocumentRead, error) {
+	document := &DocumentRead{Data: r.Data, owner: r.owner}
+	for _, field := range fields {
+		if err := document.documentNativeField(ctx, field, true); err != nil {
+			return nil, err
+		}
+	}
+	r.Data = document.Data
+	return document, nil
+}
+
+func (r *DocumentDirectoryRead) bindAuthorizationSource(ctx context.Context, tx *sqlTx) (bool, error) {
+	if err := checkDirectorySource(r.owner.source, r.stamp); !errors.Is(err, ErrResourceAccessChanged) {
+		return false, err
+	}
+	if r.owner.adoptDirectorySnapshotSource(ctx, r.workspace, r.stamp) {
+		return false, nil
+	}
+	s := r.owner.store
+	if err := s.checkAuthorizationJournal(ctx, tx, r.workspace); err != nil {
+		return false, err
+	}
+	parser, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	parser = context.WithValue(parser, authorizationSnapshotKey{}, authorizationSnapshotScope{})
+	fields := append(slices.Clone(documentDirectoryContentFields), "documents")
+	return true, r.owner.readDirectorySource(parser, tx, r.workspace, fields, true, nil)
+}
+
+func (r *DocumentDirectoryRead) projectViewer(ctx context.Context, tx *sqlTx, userID string, scopedPolicy bool) error {
+	data := &r.Data
+	if data.Workspace.ID != r.stamp.workspaceID || data.Workspace.URLKey != r.workspace {
+		return ErrAuthForbidden
+	}
+	requested := make(map[string]bool)
+	for _, document := range data.Documents {
+		for _, id := range documentPolicyTeamIDs(document) {
+			if id != "" {
+				requested[id] = true
+			}
+		}
+	}
+	if err := r.owner.reserve(ctx, 4096+uint64(len(requested))*4096); err != nil {
+		return err
+	}
+	if scopedPolicy && len(requested) > 0 {
+		if err := r.readPolicyTeams(ctx, tx, slices.Sorted(maps.Keys(requested))); err != nil {
+			return err
+		}
+	}
+	wanted := make(map[string]bool, len(requested))
+	for id := range requested {
+		for id != "" && !wanted[id] {
+			wanted[id] = true
+			id = data.TeamSettings[id].ParentTeamID
+		}
+	}
+	data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return !wanted[team.ID] })
+	for id := range data.TeamSettings {
+		if !wanted[id] {
+			delete(data.TeamSettings, id)
+		}
+	}
+	teamIDs := slices.Sorted(maps.Keys(wanted))
+	user, role, memberships, err := r.owner.store.readResourcePrincipalTeams(ctx, r.stamp.workspaceID, userID, len(teamIDs) > 0, teamIDs,
+		func(bytes uint64) error { return r.owner.reserve(ctx, bytes) })
+	if err != nil {
+		return err
+	}
+	data.Viewer, data.ViewerRole, data.TeamMembers = user, role, memberships
+	if err := r.projectFavorites(ctx); err != nil {
+		return err
+	}
+	allowed := visibleTeamSet(data, userID, role)
+	scope := viewerTeamScope(*data, allowed, userID, role)
+	filterBootstrapTeams(data, scope, role == "guest")
+	data.TeamMembers = slices.DeleteFunc(data.TeamMembers, func(member domain.TeamMember) bool { return !allowed[member.TeamID] })
+	for id := range data.TeamSettings {
+		if !allowed[id] {
+			delete(data.TeamSettings, id)
+		}
+	}
+	for id, parent := range data.TeamParents {
+		if !allowed[id] || parent != "" && !allowed[parent] {
+			delete(data.TeamParents, id)
+		}
+	}
+	data.Favorites = slices.DeleteFunc(data.Favorites, func(favorite domain.Favorite) bool { return favorite.UserID != userID })
+	return ctx.Err()
+}
+
+func (r *DocumentDirectoryRead) readPolicyTeams(ctx context.Context, tx *sqlTx, ids []string) error {
+	s := r.owner.store
+	inline, err := s.projectRouteInlineFields(ctx, tx, r.workspace)
+	if err != nil {
+		return err
+	}
+	policy := projectDetailTeamPolicy{owner: r.owner, principal: domain.Bootstrap{Workspace: r.Data.Workspace}, inline: inline, rows: map[string]projectDetailTeamRow{}, snapshot: tx}
+	data, err := policy.load(ctx, ids...)
+	r.Data.Teams, r.Data.TeamSettings = data.Teams, data.TeamSettings
+	return err
+}
+
+func (r *DocumentDirectoryRead) projectFavorites(ctx context.Context) error {
+	data := &r.Data
+	favorites := make(map[string]bool, len(data.Documents))
+	for _, favorite := range data.Favorites {
+		if favorite.UserID == data.Viewer.ID && favorite.ResourceType == "document" {
+			favorites[favorite.ResourceID] = true
+		}
+	}
+	// Personal favorites survive overrides. Overrides only hide defaults
+	// from teams the viewer has explicitly joined.
+	hidden := make(map[string]bool)
+	readIDs := func(stage telemetry.Stage, query string, args []any, add func(string)) error {
+		return r.owner.store.db.visitAuthorizationRows(ctx, stage, telemetry.SQL, query, args, func(rows *sql.Rows) error {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			if err := r.owner.reserve(ctx, 256+uint64(len(id))*4); err != nil {
+				return err
+			}
+			add(id)
+			return nil
+		})
+	}
+	if err := readIDs(telemetry.AuthorizationDocumentOverrides, `SELECT resource_id FROM team_default_favorite_overrides
+		WHERE workspace_key=? AND user_id=? AND resource_type='document' AND hidden=1`,
+		[]any{r.workspace, data.Viewer.ID}, func(id string) { hidden[id] = true }); err != nil {
+		return err
+	}
+	from := "team_memberships t JOIN team_default_favorites d"
+	if r.owner.store.dialect == "mysql" {
+		from = "team_memberships t FORCE INDEX (team_memberships_viewer_idx) STRAIGHT_JOIN team_default_favorites d"
+	}
+	if err := readIDs(telemetry.AuthorizationDocumentDefaults, `SELECT d.resource_id FROM `+from+`
+		ON d.workspace_key=? AND d.team_id=t.team_id AND d.resource_type='document'
+		WHERE t.workspace_id=? AND t.user_id=?`, []any{r.workspace, r.stamp.workspaceID, data.Viewer.ID}, func(id string) {
+		if !hidden[id] {
+			favorites[id] = true
+		}
+	}); err != nil {
+		return err
+	}
+	for i := range data.Documents {
+		data.Documents[i].Favorite = favorites[data.Documents[i].ID]
+	}
+	return nil
 }
 
 func (r *DocumentDirectoryRead) callerSource(ctx context.Context, data domain.Bootstrap) error {

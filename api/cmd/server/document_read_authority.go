@@ -95,11 +95,10 @@ func (s *server) retryDocumentReadAuthorization(w http.ResponseWriter, r *http.R
 
 // documentDirectoryAuthorization authorizes the plain bounded document list
 // by opening the directory read its handler serves: one viewer projection
-// for the request. Any failure returns false, and the policy read the
-// authorization made before answers it as before.
-func (s *server) documentDirectoryAuthorization(r *http.Request, workspace, userID string) (domain.Bootstrap, bool) {
+// for the request. Report its errors at the authorization boundary.
+func (s *server) documentDirectoryAuthorization(r *http.Request, workspace, userID string) (domain.Bootstrap, error, bool) {
 	if s.authDisabled || userID == "" {
-		return domain.Bootstrap{}, false
+		return domain.Bootstrap{}, nil, false
 	}
 	var read *store.DocumentDirectoryRead
 	var err error
@@ -110,13 +109,11 @@ func (s *server) documentDirectoryAuthorization(r *http.Request, workspace, user
 		}
 	}
 	if err != nil {
-		noteAuthorizationError(r, err)
-		return domain.Bootstrap{}, false
+		return domain.Bootstrap{}, err, true
 	}
 	if !registerRequestReadClose(r.Context(), read.Close) {
 		read.Close()
-		noteAuthorizationError(r, store.ErrMetadataRecordQuery)
-		return domain.Bootstrap{}, false
+		return domain.Bootstrap{}, store.ErrMetadataRecordQuery, true
 	}
 	handoff := &documentDirectoryHandoff{workspace: workspace, userID: userID, read: read}
 	*r = *r.WithContext(context.WithValue(r.Context(), documentDirectoryHandoffKey{}, handoff))
@@ -124,7 +121,7 @@ func (s *server) documentDirectoryAuthorization(r *http.Request, workspace, user
 	// the directory read.
 	data := read.Data
 	data.Documents = nil
-	return data, true
+	return data, nil, true
 }
 
 func takeDocumentDirectoryRead(r *http.Request, workspace, userID string) *store.DocumentDirectoryRead {

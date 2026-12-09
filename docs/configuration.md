@@ -302,6 +302,7 @@ server:
     maxIdleConns: 10                        # FLOW_DATABASE_MAX_IDLE_CONNS
     connMaxLifetime: 30m                    # FLOW_DATABASE_CONN_MAX_LIFETIME
     # metadataSpoolBytes: 4294967296         # disk quota in bytes (Helm: database.metadataSpoolBytes)
+    # authorizationStatementTimeoutMs: 2000 # per authorization statement (Helm: database.authorizationStatementTimeoutMs)
     # url: is a secret: set FLOW_DATABASE_URL from a Secret.
   documents:
     teamRestrictions: true                  # Default. Set false to block new team restrictions.
@@ -621,6 +622,7 @@ override them. The settings above keep their variables.
 | `storage.uploadMaxBytes` | number: 1048576 to 10737418240 | `104857600` (100 MiB) |
 | `database.recordJournalCapture` | text: auto, triggers, application | `auto` |
 | `database.metadataSpoolBytes` | integer bytes greater than 16 MiB | `4294967296` (4 GiB) |
+| `database.authorizationStatementTimeoutMs` | integer milliseconds from 1 to 60000 | `2000` |
 | `documents.requestBodyMaxBytes` | number: 1048576 to 1073741824 | derived from the metadata work budget, at least 16 MiB |
 
 #### Record journal capture (MySQL)
@@ -648,6 +650,17 @@ admission checks that both the quota and the filesystem have enough room for
 a second copy of the largest workspace source, with a minimum of 16 MiB.
 Move any existing `FLOW_METADATA_SOURCE_DISK_BYTES` override to the YAML or
 Helm setting when upgrading.
+
+#### Authorization statement timeout
+
+`server.database.authorizationStatementTimeoutMs` bounds live authorization
+statements. The HTTP request can cancel a statement before this deadline. MySQL
+also applies the time limit inside the database. Set
+`database.authorizationStatementTimeoutMs` in Helm to use the same setting.
+Slow request events include each measured authorization operation's table,
+elapsed time, and the number of policy rows read by the application. For slow
+MySQL statements, they also include the engine's rows examined when statement
+history is enabled in Performance Schema and the database user can read it.
 
 #### Upload size limit
 
@@ -861,7 +874,9 @@ client host).
 | `FLOW_DATABASE_MAX_TRANSACTION_BYTES` | `33554432` | Cumulative SQL write text and parameter bytes per transaction. Exceeding the budget rolls back the transaction, even if a caller ignores the first error. Minimum 1 MiB. This is not a measurement of physical binlog bytes. |
 
 Budget `max_connections` for the sum of the pools across replicas, a separate
-connection per replica during startup, and other database clients. Requests
+connection per replica during startup, and other database clients. Each MySQL
+replica can also open two connections to interrupt canceled authorization
+statements and read their timing diagnostics. Requests
 waiting for a full local pool use their context deadline. On MySQL, error 1040
 indicates the server connection limit. A refused TCP dial indicates an
 unreachable listener, and an EOF during packet reads indicates a dropped

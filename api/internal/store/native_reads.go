@@ -59,7 +59,7 @@ func (s *SQLiteStore) readResidentResourcePolicy(ctx context.Context, workspace,
 	if s.metadataResidency.requireCoverage {
 		// The database wrapper routes to tx but preserves the legacy coverage
 		// reader's dirty-token rules; passing tx changes that contract.
-		if err := checkRecordJournalCoverage(ctx, s.db, workspace); err != nil {
+		if err := s.checkAuthorizationJournal(ctx, s.db, workspace); err != nil {
 			return domain.Bootstrap{}, err
 		}
 	}

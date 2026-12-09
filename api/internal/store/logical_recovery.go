@@ -37,21 +37,22 @@ func (r *metadataLogicalRecovery) recordLimits() (int64, int) {
 }
 
 type metadataLogicalRecovery struct {
-	store             *SQLiteStore
-	ctx               context.Context
-	tx                *sqlTx
-	workspace         string
-	read              *MetadataCollectionRead
-	stage             *migrationStage
-	builder           *metadataLogicalBuilder
-	typed             *metadataLogicalBuilder
-	manifest          map[string]string
-	hasRows           bool
-	workBytes         int
-	work              []func()
-	pageWork          int
-	currentValueBytes int64
-	currentValueWork  int
+	store               *SQLiteStore
+	ctx                 context.Context
+	tx                  *sqlTx
+	workspace           string
+	read                *MetadataCollectionRead
+	stage               *migrationStage
+	builder             *metadataLogicalBuilder
+	typed               *metadataLogicalBuilder
+	manifest            map[string]string
+	hasRows             bool
+	workBytes           int
+	work                []func()
+	pageWork            int
+	currentValueBytes   int64
+	currentValueWork    int
+	projectUpdateParent *string
 	// rootKeys indexes the root's top-level keys once (see indexRoot).
 	rootKeys         []metadataLogicalRootKey
 	rootIndexed      bool
@@ -135,6 +136,9 @@ func (s *SQLiteStore) recoverRawMetadataLogicalSource(ctx context.Context, tx *s
 	}
 	defer builder.Close()
 	recovery := &metadataLogicalRecovery{store: s, ctx: ctx, tx: tx, workspace: workspace, read: read, builder: builder, manifest: map[string]string{}}
+	if scope, ok := ctx.Value(authorizationSnapshotKey{}).(authorizationSnapshotScope); ok {
+		recovery.projectUpdateParent = scope.projectUpdateParent
+	}
 	if part == nil || len(part) != 0 {
 		defer recovery.releaseRootIndex()
 		if err := recovery.readManifest(); err != nil {
@@ -885,6 +889,10 @@ func (r *metadataLogicalRecovery) rawObject(name string, value reflect.Value) er
 }
 
 func (r *metadataLogicalRecovery) object(name string, typ reflect.Type) error {
+	var parent *string
+	if name == "projectUpdates" {
+		parent = r.projectUpdateParent
+	}
 	nilValue := true
 	err := r.rootOccurrences(name, func(part metadataCollectionRange) error {
 		input := r.read.scanner(part)
@@ -902,6 +910,9 @@ func (r *metadataLogicalRecovery) object(name string, typ reflect.Type) error {
 			if err := r.decode(keyPart, reflect.ValueOf(&key).Elem(), func() error { return nil }); err != nil {
 				return err
 			}
+			if parent != nil && key != *parent {
+				return nil
+			}
 			return r.mapValue(typ.Elem(), key, valuePart)
 		}, 0)
 	})
@@ -918,6 +929,9 @@ func (r *metadataLogicalRecovery) object(name string, typ reflect.Type) error {
 				var update metadataUpdate
 				if err := json.Unmarshal(raw, &update); err != nil {
 					return err
+				}
+				if parent != nil && update.Parent != *parent {
+					return nil
 				}
 				return r.updateValue(typ.Elem(), update)
 			}

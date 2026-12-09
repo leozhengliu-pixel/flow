@@ -427,6 +427,7 @@ dialect	./cmd/server	TestSCIMGroupOrTeamDifferential
 dialect	./cmd/server	TestSCIMNativeDirectoryDifferential
 dialect	./cmd/server	TestSanitizeBootstrapDifferential
 dialect	./cmd/server	TestScaleAPIDocumentProjectionMatchesLegacy
+dialect	./cmd/server	TestScaleAuthorizationRouteBudget
 dialect	./cmd/server	TestScaleAPIKeyCreateTeamBudget
 dialect	./cmd/server	TestScaleAPIKeyTeamScopeReferencesAndCounts
 dialect	./cmd/server	TestScaleAPIKeyTeamScopeWebhookReads
@@ -1973,6 +1974,7 @@ dialect	./internal/store	TestScaleMigrateInventoryCount
 dialect	./internal/store	TestScaleMigrateOAuthIdentityDifferential
 dialect	./internal/store	TestScaleMigratePolicyPermissionDifferential
 dialect	./internal/store	TestScaleMigrateResidentPolicyReaders
+dialect	./internal/store	TestScaleMySQLAuthorizationCancellation
 dialect	./internal/store	TestScaleMySQLOAuthCredentialIndex
 dialect	./internal/store	TestScaleReplicaWritesSurviveRestart
 dialect	./internal/store	TestScaleMySQLStaleSessionToken

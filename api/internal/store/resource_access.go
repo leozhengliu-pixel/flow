@@ -142,37 +142,46 @@ func (s *SQLiteStore) resourceAccessPrincipal(ctx context.Context, workspaceID, 
 }
 
 func (s *SQLiteStore) readResourcePrincipal(ctx context.Context, workspaceID, principal string, allTeams bool, reserve ...func(uint64) error) (user domain.User, role string, members []domain.TeamMember, err error) {
+	return s.readResourcePrincipalTeams(ctx, workspaceID, principal, allTeams, nil, reserve...)
+}
+
+func (s *SQLiteStore) readResourcePrincipalTeams(ctx context.Context, workspaceID, principal string, includeTeams bool, teamIDs []string, reserve ...func(uint64) error) (user domain.User, role string, members []domain.TeamMember, err error) {
 	teamColumns, teamsJoin, order := ",NULL,NULL", "", ""
-	if allTeams {
+	var args []any
+	if includeTeams {
 		teamColumns = ",t.team_id,t.role"
 		teamsJoin = " LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id"
+		if len(teamIDs) > 0 && len(teamIDs) <= 512 {
+			clause, values := bindList("t.team_id", teamIDs)
+			teamsJoin += " AND " + clause
+			args = values
+		}
 		order = " ORDER BY t.team_id"
 	}
-	err = visitPresenceRows(ctx, s.db, telemetry.PresenceMembership, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status`+teamColumns+`
+	args = append(args, workspaceID, principal)
+	err = s.db.visitAuthorizationRows(ctx, telemetry.AuthorizationPrincipal, telemetry.PresenceMembership, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status`+teamColumns+`
 		FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id`+teamsJoin+`
-		WHERE m.workspace_id=? AND m.user_id=?`+order, []any{workspaceID, principal}, func(rows *sql.Rows) error {
-		for rows.Next() {
-			var email, verified, deleted, teamID, teamRole sql.NullString
-			var active int
-			var status string
-			if err := rows.Scan(&user.ID, &email, &user.Name, &user.DisplayName, &user.AvatarURL, &verified, &active, &deleted, &role, &status, &teamID, &teamRole); err != nil {
+		WHERE m.workspace_id=? AND m.user_id=?`+order, args, func(rows *sql.Rows) error {
+		var email, verified, deleted, teamID, teamRole sql.NullString
+		var active int
+		var status string
+		if err := rows.Scan(&user.ID, &email, &user.Name, &user.DisplayName, &user.AvatarURL, &verified, &active, &deleted, &role, &status, &teamID, &teamRole); err != nil {
+			return err
+		}
+		if status != "active" {
+			return ErrAuthForbidden
+		}
+		if len(reserve) != 0 {
+			bytes := len(user.ID) + len(email.String) + len(user.Name) + len(user.DisplayName) + len(user.AvatarURL) + len(role) + len(teamID.String) + len(teamRole.String)
+			if err := reserve[0](4096 + uint64(bytes)*32); err != nil {
 				return err
 			}
-			if status != "active" {
-				return ErrAuthForbidden
-			}
-			if len(reserve) != 0 {
-				bytes := len(user.ID) + len(email.String) + len(user.Name) + len(user.DisplayName) + len(user.AvatarURL) + len(role) + len(teamID.String) + len(teamRole.String)
-				if err := reserve[0](4096 + uint64(bytes)*32); err != nil {
-					return err
-				}
-			}
-			user.Email, user.Active, user.EmailVerified, user.Deleted = email.String, active == 1, verified.Valid, deleted.Valid
-			if teamID.Valid {
-				members = append(members, domain.TeamMember{UserID: principal, TeamID: teamID.String, Role: teamRole.String})
-			}
 		}
-		return rows.Err()
+		user.Email, user.Active, user.EmailVerified, user.Deleted = email.String, active == 1, verified.Valid, deleted.Valid
+		if teamID.Valid {
+			members = append(members, domain.TeamMember{UserID: principal, TeamID: teamID.String, Role: teamRole.String})
+		}
+		return nil
 	})
 	if err != nil {
 		return user, role, members, err

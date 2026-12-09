@@ -67,8 +67,8 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 		if !includeBody && len(parts) == 2 && request.ReadOnly {
 			// The plain list: its directory read is the authorization
 			// (document_read_authority.go).
-			if data, ok := s.documentDirectoryAuthorization(r, workspace, userID); ok {
-				return data, nil, true
+			if data, err, handled := s.documentDirectoryAuthorization(r, workspace, userID); handled {
+				return data, err, true
 			}
 		}
 		if len(parts) > 2 {

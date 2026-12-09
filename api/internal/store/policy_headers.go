@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"flow/api/internal/telemetry"
 )
 
 // Only fields consumed by resourcePolicyMetadata cross the SQL boundary.
@@ -55,22 +58,17 @@ func (s *SQLiteStore) scanResourcePolicyHeaders(ctx context.Context, workspace, 
 			where += " AND record_key>?"
 			args = append(args, last)
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT record_key,collection_order,`+length+`,CASE WHEN `+length+`<=? THEN `+projection+` ELSE NULL END FROM workspace_metadata_records WHERE `+where+` ORDER BY record_key LIMIT 32`, args...)
-		if err != nil {
-			return err
-		}
+		query := `SELECT record_key,collection_order,` + length + `,CASE WHEN ` + length + `<=? THEN ` + projection + ` ELSE NULL END FROM workspace_metadata_records WHERE ` + where + ` ORDER BY record_key LIMIT 32`
 		batch := []metadataCacheRow{}
 		used := 0
-		for rows.Next() {
+		err := s.db.visitAuthorizationRows(ctx, telemetry.AuthorizationTeam, telemetry.SQL, query, args, func(rows *sql.Rows) error {
 			row := metadataCacheRow{Field: field}
 			var raw []byte
 			var size int
 			if err := rows.Scan(&row.Key, &row.Order, &size, &raw); err != nil {
-				rows.Close()
 				return err
 			}
 			if raw == nil || size != len(raw) || size > MetadataRecordPageMaxBytes-used {
-				rows.Close()
 				return ErrMetadataPageBudget
 			}
 			used += size
@@ -79,30 +77,26 @@ func (s *SQLiteStore) scanResourcePolicyHeaders(ctx context.Context, workspace, 
 			if field == "teams" {
 				var values map[string]json.RawMessage
 				if err := json.Unmarshal(raw, &values); err != nil {
-					rows.Close()
 					return err
 				}
 				var private string
 				if err := json.Unmarshal(values["private"], &private); err != nil {
-					rows.Close()
 					return err
 				}
 				if private != "true" && private != "false" {
-					rows.Close()
 					return fmt.Errorf("%w: invalid private policy scalar", ErrMetadataRecordQuery)
 				}
 				values["private"] = json.RawMessage(private)
-				raw, err = json.Marshal(values)
+				encoded, err := json.Marshal(values)
 				if err != nil {
-					rows.Close()
 					return err
 				}
+				raw = encoded
 			}
 			row.Data = raw
 			batch = append(batch, row)
-		}
-		err = rows.Err()
-		rows.Close()
+			return nil
+		})
 		if err != nil {
 			return err
 		}

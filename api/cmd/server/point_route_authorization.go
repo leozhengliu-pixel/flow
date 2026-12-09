@@ -64,11 +64,7 @@ func (s *server) projectPointAuthorization(r *http.Request, workspace, userID st
 		if r.Context().Value(requestResourceReadsKey{}) == nil {
 			return false, false
 		}
-		collections := []string{"projects"}
-		if tail == "/updates" {
-			collections = append(collections, "projectUpdates", "initiatives", "initiativeRelations", "users")
-		}
-		point, err := s.beginPointAuthorization(r, collections...)
+		point, allowed, err := s.store.BeginProjectRouteAuthorization(r.Context(), workspace, userID, documentRecordCredential(r), parts[2], tail == "/updates")
 		if errors.Is(err, store.ErrPointAuthorizationSource) {
 			return false, false
 		}
@@ -77,10 +73,7 @@ func (s *server) projectPointAuthorization(r *http.Request, workspace, userID st
 			return false, true
 		}
 		read := &projectPointRead{authority: point}
-		allowed, err = point.ProjectAllowed(r.Context(), parts[2])
-		if err == nil {
-			err = point.Validate(r.Context())
-		}
+		err = point.Validate(r.Context())
 		if err == nil && allowed {
 			if registerRequestReadClose(r.Context(), point.Close) {
 				*r = *r.WithContext(context.WithValue(r.Context(), projectPointReadKey{}, read))

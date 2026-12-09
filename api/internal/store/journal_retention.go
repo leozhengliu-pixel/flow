@@ -49,7 +49,7 @@ func (d *sqlDatabase) stopRecordJournalMaintenance() {
 }
 
 func (d *sqlDatabase) closePools() error {
-	var snapshotErr, readErr, criticalErr error
+	var snapshotErr, readErr, criticalErr, controlErr error
 	databasePools.Delete(d)
 	if d.snapshots != nil {
 		snapshotErr = d.snapshots.Close()
@@ -60,5 +60,8 @@ func (d *sqlDatabase) closePools() error {
 	if d.critical != nil {
 		criticalErr = d.critical.Close()
 	}
-	return errors.Join(snapshotErr, readErr, criticalErr, d.DB.Close())
+	if d.authorizationControl != nil {
+		controlErr = d.authorizationControl.Close()
+	}
+	return errors.Join(snapshotErr, readErr, criticalErr, controlErr, d.DB.Close())
 }

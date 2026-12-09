@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 const metadataRecoveryPageRows = 32
@@ -66,10 +67,14 @@ func (s *SQLiteStore) readTeamPolicyRows(ctx context.Context, tx *sqlTx, workspa
 		keyLength, bodyLength = "LENGTH(CAST(record_key AS BLOB))", "LENGTH(CAST(data AS BLOB))"
 		keyType = "typeof(record_key)"
 	}
-	preflight := `SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='teams' AND ` + keyLength + `>191 LIMIT 1`
+	table := "workspace_metadata_records"
+	if s.dialect == "mysql" {
+		table += " FORCE INDEX (workspace_metadata_order_idx)"
+	}
+	preflight := `SELECT 1 FROM ` + table + ` WHERE workspace_key=? AND field='teams' AND ` + keyLength + `>191 LIMIT 1`
 	args := []any{workspace}
 	var invalid int
-	if check := tx.QueryRowContext(ctx, preflight, args...).Scan(&invalid); check == nil {
+	if check := s.db.scanAuthorizationRow(ctx, tx, telemetry.AuthorizationTeam, telemetry.SQL, preflight, args, &invalid); check == nil {
 		return nil, ErrMetadataRecordQuery
 	} else if !errors.Is(check, sql.ErrNoRows) {
 		return nil, check
@@ -85,10 +90,7 @@ func (s *SQLiteStore) readTeamPolicyRows(ctx context.Context, tx *sqlTx, workspa
 		// Preserve the old column collation and SQLite TEXT/BLOB ordering.
 		// The cursor and point read retain the physical SQLite storage class.
 		pageArgs := append([]any{MetadataRecordPageMaxBytes / metadataRecoveryPageRows}, args...)
-		rows, err := tx.QueryContext(ctx, `SELECT record_key,`+keyType+`,collection_order,`+bodyLength+`,CASE WHEN `+bodyLength+`<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE `+where+` ORDER BY collection_order,record_key LIMIT 32`, pageArgs...)
-		if err != nil {
-			return nil, err
-		}
+		query := `SELECT record_key,` + keyType + `,collection_order,` + bodyLength + `,CASE WHEN ` + bodyLength + `<=? THEN data ELSE NULL END FROM ` + table + ` WHERE ` + where + ` ORDER BY collection_order,record_key LIMIT 32`
 		type header struct {
 			key, storage string
 			order        int
@@ -96,22 +98,20 @@ func (s *SQLiteStore) readTeamPolicyRows(ctx context.Context, tx *sqlTx, workspa
 			raw          []byte
 		}
 		page := make([]header, 0, 32)
-		for rows.Next() {
+		err := s.db.visitAuthorizationRowsFrom(ctx, tx, telemetry.AuthorizationTeam, telemetry.SQL, query, pageArgs, func(rows *sql.Rows) error {
 			var item header
 			if err := rows.Scan(&item.key, &item.storage, &item.order, &item.size, &item.raw); err != nil {
-				rows.Close()
-				return nil, err
+				return err
 			}
 			// These are trusted physical SQL locators, not external record
 			// requests. The preflight bounds bytes; preserve empty/NUL keys.
 			if item.size < 0 {
-				rows.Close()
-				return nil, ErrMetadataRecordQuery
+				return ErrMetadataRecordQuery
 			}
 			page = append(page, item)
-		}
-		readErr, closeErr := rows.Err(), rows.Close()
-		if err := errors.Join(readErr, closeErr); err != nil {
+			return nil
+		})
+		if err != nil {
 			return nil, err
 		}
 		if len(page) == 0 {

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // ProjectDirectoryQueryRead owns the complete list page, without retaining
@@ -158,7 +159,8 @@ func (s *SQLiteStore) projectDirectoryPageAt(ctx context.Context, tx *sqlTx, sta
 	}
 	if read.owner.source == nil {
 		var shape sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT `+s.jsonText("data", "_flowCollections.projects")+` FROM workspace_states WHERE workspace_key=?`, query.Workspace).Scan(&shape); err != nil {
+		if err := s.db.scanAuthorizationRow(ctx, tx, telemetry.AuthorizationMetadataRoot, telemetry.SQL,
+			`SELECT `+s.jsonText("data", "_flowCollections.projects")+` FROM workspace_states WHERE workspace_key=?`, []any{query.Workspace}, &shape); err != nil {
 			return err
 		}
 		if shape.String == "array" {
@@ -573,8 +575,12 @@ func (read *ProjectDirectoryQueryRead) queryRecords(ctx context.Context, tx *sql
 	cursor := &ResourceRead{store: s}
 	defer cursor.Close()
 	length := cursor.byteLength("record_key")
+	from := table
+	if tx.dialect == "mysql" && table == "workspace_metadata_records" {
+		from += " FORCE INDEX (workspace_metadata_order_idx)"
+	}
 	var maxKey int64
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX("+length+"),0) FROM "+table+" WHERE workspace_key=? AND field='projects'", query.Workspace).Scan(&maxKey); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX("+length+"),0) FROM "+from+" WHERE workspace_key=? AND field='projects'", query.Workspace).Scan(&maxKey); err != nil {
 		return err
 	}
 	if maxKey < 0 || maxKey > (int64(metadataWorkBytes())-4096)/16 {
@@ -595,7 +601,7 @@ func (read *ProjectDirectoryQueryRead) queryRecords(ctx context.Context, tx *sql
 	for offset := 0; ; {
 		rows, err := tx.QueryContext(ctx, "SELECT CASE WHEN "+length+"<=? THEN record_key ELSE NULL END,"+keyType+","+cursor.byteLength(payload)+
 			",CASE WHEN "+cursor.byteLength(payload)+"<=? THEN "+payload+" ELSE NULL END"+
-			" FROM "+table+" WHERE workspace_key=? AND field='projects' ORDER BY collection_order,record_key LIMIT "+strconv.Itoa(width)+" OFFSET "+strconv.Itoa(offset), maxKey, inlineBytes, query.Workspace)
+			" FROM "+from+" WHERE workspace_key=? AND field='projects' ORDER BY collection_order,record_key LIMIT "+strconv.Itoa(width)+" OFFSET "+strconv.Itoa(offset), maxKey, inlineBytes, query.Workspace)
 		if err != nil {
 			return err
 		}

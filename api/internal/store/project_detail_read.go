@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // PrepareProjectRead selects the project and its policy in one SQL snapshot.
@@ -22,7 +23,7 @@ func (s *SQLiteStore) prepareProjectRead(ctx context.Context, workspace, princip
 	if workspace == "" || principal == "" || ref == "" {
 		return nil, AccessContext{}, ErrAuthForbidden
 	}
-	read, policy, err := s.readProjectSnapshot(ctx, workspace, principal, key, ref, point)
+	read, policy, err := s.readProjectSnapshot(ctx, workspace, principal, key, ref, point, projectDetailSnapshot)
 	var access AccessContext
 	if errors.Is(err, errProjectDetailTeamIdentity) {
 		// Use the resource policy's collection order and JSON identities
@@ -47,7 +48,16 @@ func (s *SQLiteStore) prepareProjectRead(ctx context.Context, workspace, princip
 	return read, access, nil
 }
 
-func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, principal string, key *domain.APIKey, ref string, point bool) (_ *ResourceRead, _ *resourceAccessPolicy, err error) {
+type projectSnapshotPurpose uint8
+
+const (
+	projectDetailSnapshot projectSnapshotPurpose = iota
+	projectHistorySnapshot
+	projectUpdatesSnapshot
+)
+
+func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, principal string, key *domain.APIKey, ref string, point bool, purpose projectSnapshotPurpose) (_ *ResourceRead, _ *resourceAccessPolicy, err error) {
+	authorityOnly := purpose != projectDetailSnapshot
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
 	read := &ResourceRead{store: s}
 	defer func() {
@@ -77,14 +87,15 @@ func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, princi
 		return nil, nil, err
 	}
 	var rootID string
-	if err := tx.QueryRowContext(ctx, "SELECT "+s.jsonText("data", "workspace.id")+" FROM workspace_states WHERE workspace_key=?", workspace).Scan(&rootID); err != nil {
+	query := "SELECT " + s.jsonText("data", "workspace.id") + " FROM workspace_states WHERE workspace_key=?"
+	if err := s.db.scanAuthorizationRow(ctx, tx, telemetry.AuthorizationMetadataRoot, telemetry.SQL, query, []any{workspace}, &rootID); err != nil {
 		return nil, nil, err
 	}
 	if rootID == "" || rootID != stamp.workspaceID {
 		return nil, nil, ErrAuthForbidden
 	}
-	if s.metadataResidency != nil && s.metadataResidency.requireCoverage {
-		if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
+	if authorityOnly || s.metadataResidency != nil && s.metadataResidency.requireCoverage {
+		if err := s.checkAuthorizationJournal(ctx, tx, workspace); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -94,8 +105,13 @@ func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, princi
 	if err != nil {
 		return nil, nil, err
 	}
-	fields := append(slices.Clone(resourceReadCanonicalFields), "teams", "teamSettings")
-	inline, err := s.inlineMetadataFields(ctx, tx, workspace, fields...)
+	var inline []string
+	if authorityOnly {
+		inline, err = s.projectRouteInlineFields(ctx, tx, workspace)
+	} else {
+		fields := append(slices.Clone(resourceReadCanonicalFields), "teams", "teamSettings")
+		inline, err = s.inlineMetadataFields(ctx, tx, workspace, fields...)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -104,6 +120,9 @@ func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, princi
 		key: resourceAccessCredential(key), metadata: data, projectRef: ref,
 	}
 	teams := projectDetailTeamPolicy{owner: read, principal: data, inline: inline, point: point && epoch != "", rows: map[string]projectDetailTeamRow{}}
+	if authorityOnly {
+		teams.snapshot = tx
+	}
 	contents := map[string]bool{}
 	var policyErr error
 	policy.pointContent = func(id string) bool {
@@ -123,9 +142,11 @@ func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, princi
 		contents[id] = allowed
 		return allowed
 	}
-	// Legacy inline records have no unique SQL key. Use the ordered logical
-	// reader for those records with the same scoped team policy.
-	if slices.ContainsFunc(inline, func(field string) bool { return slices.Contains(resourceReadCanonicalFields, field) }) {
+	if authorityOnly {
+		if err = read.authorizeProjectRoute(ctx, tx, policy, ref, slices.Contains(inline, "projects"), purpose == projectUpdatesSnapshot); err != nil {
+			return nil, nil, err
+		}
+	} else if slices.ContainsFunc(inline, func(field string) bool { return slices.Contains(resourceReadCanonicalFields, field) }) {
 		fields := append(slices.Clone(resourceReadCanonicalFields), "workspace", "viewer", "states")
 		parser, release, sourceErr := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
 		if sourceErr != nil {
@@ -151,6 +172,10 @@ func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, princi
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+	if authorityOnly {
+		policy.pointContent = nil
+		return read, policy, ctx.Err()
 	}
 	policyForDocument := func(document domain.Document) (domain.Bootstrap, error) {
 		return teams.load(ctx, documentPolicyTeamIDs(document)...)
@@ -187,7 +212,7 @@ func (s *SQLiteStore) validateProjectRead(ctx context.Context, policy *resourceA
 		}
 		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{})
 	}
-	read, current, err := s.readProjectSnapshot(ctx, policy.workspace, policy.principal, policy.key, policy.projectRef, false)
+	read, current, err := s.readProjectSnapshot(ctx, policy.workspace, policy.principal, policy.key, policy.projectRef, false, projectDetailSnapshot)
 	if errors.Is(err, errProjectDetailTeamIdentity) {
 		return errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 	}

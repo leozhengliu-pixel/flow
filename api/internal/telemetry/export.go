@@ -630,6 +630,12 @@ func (r *Recorder) traceData(records []traceRecord) proto.Message {
 			if Stage(i) == DirectoryRows {
 				child.Attributes = append(child.Attributes, intAttr("flow.directory.rows_examined", stage.rows))
 			}
+			if table := Stage(i).authorizationTable(); table != "" {
+				child.Attributes = append(child.Attributes, strAttr("db.collection.name", table), intAttr("flow.authz.rows_scanned", stage.rows))
+				if stage.examinedCount > 0 {
+					child.Attributes = append(child.Attributes, intAttr("flow.authz.rows_examined", stage.examined), intAttr("flow.authz.rows_examined_samples", stage.examinedCount))
+				}
+			}
 			if clean(stage.kind) && stage.kind != "" {
 				child.Attributes = append(child.Attributes, strAttr("flow.kind", stage.kind))
 			}
@@ -695,6 +701,13 @@ func (r *Recorder) logData(events []event) proto.Message {
 			for i, stage := range t.stages {
 				if stage.count > 0 {
 					record.Attributes = append(record.Attributes, intAttr("flow.stage."+stageNames[i]+"_us", stage.total.Microseconds()))
+					if table := Stage(i).authorizationTable(); table != "" {
+						prefix := "flow.stage." + stageNames[i]
+						record.Attributes = append(record.Attributes, strAttr(prefix+".table", table), intAttr(prefix+".rows_scanned", stage.rows))
+						if stage.examinedCount > 0 {
+							record.Attributes = append(record.Attributes, intAttr(prefix+".rows_examined", stage.examined), intAttr(prefix+".rows_examined_samples", stage.examinedCount))
+						}
+					}
 					if Stage(i) == WriteRefused {
 						// The admission stage that refused the write, and why.
 						if slices.Contains(stageNames[:], stage.detail) {

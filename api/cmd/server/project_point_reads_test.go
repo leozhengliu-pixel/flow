@@ -37,7 +37,9 @@ type projectPointReadOutcome struct {
 func TestScaleProjectPointReadsDifferential(t *testing.T) {
 
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{43}, 32)))
-	for _, repo := range scaleServerTestStores(t) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	t.Run(config.Driver, func(t *testing.T) {
+		repo := openScaleServerTestStore(t, config)
 		f := setupPolicyDifferential(t, repo)
 		if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 			t.Fatal(err)
@@ -253,6 +255,35 @@ func TestScaleProjectPointReadsDifferential(t *testing.T) {
 			t.Fatal("matrix lost its allowed, refused or admin history controls", successes, refusals, historyRows, authorityReuses)
 		}
 		t.Logf("compared %d allowed and %d refused requests; %d histories reused the authorization's authority", successes, refusals, authorityReuses)
+		t.Run("stale", func(t *testing.T) {
+			database := &scaleDatabase{config: config, key: workspace}
+			t.Cleanup(func() { _ = database.sqlDB(t).Close() })
+			metadataReloadSourceExec(t, database, `UPDATE workspace_cache_revisions SET revision=revision+1 WHERE workspace_key=? AND kind='metadata'`, workspace)
+			member := f.principals[2].user
+			parentMember := f.principals[4].user
+			key := &domain.APIKey{TeamRestriction: "selected", TeamIDs: []string{f.public}, Scopes: []string{"read"}}
+			for _, test := range []struct {
+				ref, suffix string
+				user        domain.User
+				credential  *domain.APIKey
+			}{
+				{mixed, "/updates", member, key},
+				{nested, "/updates", parentMember, nil},
+				{private, "/history", member, nil},
+				{"public-point-0123456789", "/updates", member, nil},
+				{"0123456789", "/history", member, nil},
+			} {
+				target := "/api/projects/" + test.ref + test.suffix
+				want, _, _ := call(t, legacyMode, test.user, test.credential, target)
+				got, _, _ := call(t, boundedMode, test.user, test.credential, target)
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s stale read differs: %s", target, policyFirstDifference(want, got))
+				}
+			}
+			if err := f.probe.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
+		})
 
 		t.Run("revocation", func(t *testing.T) {
 			admin := f.principals[1].user
@@ -342,5 +373,5 @@ func TestScaleProjectPointReadsDifferential(t *testing.T) {
 				}
 			}
 		})
-	}
+	})
 }

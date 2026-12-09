@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"flow/api/internal/jsonwire"
+	"flow/api/internal/telemetry"
 )
 
 const (
@@ -296,17 +297,19 @@ func (s *SQLiteStore) ReadCanonicalRecordPage(ctx context.Context, workspace str
 // canonicalMetadataReader streams a single snapshot's BLOB in fixed chunks.
 // A huge document, history or trash payload never becomes one Go allocation.
 type canonicalMetadataReader struct {
-	ctx             context.Context
-	tx              *sqlTx
-	workspace       string
-	key             RecordKey
-	size, offset    int64
-	buffer          []byte
-	readAhead       []byte
-	pageBytes       int
-	captureLeft     int
-	boundedCapture  bool
-	captureExceeded bool
+	ctx                context.Context
+	tx                 *sqlTx
+	workspace          string
+	key                RecordKey
+	size, offset       int64
+	buffer             []byte
+	readAhead          []byte
+	pageBytes          int
+	captureLeft        int
+	boundedCapture     bool
+	captureExceeded    bool
+	blobKey            bool
+	authorizationStage telemetry.Stage
 }
 
 // canonicalMetadataReadBytes is the chunk a reader at offset fetches: 16 KiB,
@@ -379,7 +382,19 @@ func (r *canonicalMetadataReader) Read(p []byte) (int, error) {
 			if r.tx.dialect == "sqlite" {
 				data = "CAST(data AS BLOB)"
 			}
-			if err := r.tx.QueryRowContext(r.ctx, `SELECT SUBSTR(`+data+`,?,?) FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, r.offset+1, fetch, r.workspace, r.key.Kind, r.key.ID).Scan(&r.readAhead); err != nil {
+			query := `SELECT SUBSTR(` + data + `,?,?) FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`
+			key := any(r.key.ID)
+			if r.blobKey {
+				key = []byte(r.key.ID)
+			}
+			args := []any{r.offset + 1, fetch, r.workspace, r.key.Kind, key}
+			var err error
+			if r.authorizationStage != 0 {
+				err = r.tx.database.scanAuthorizationRow(r.ctx, r.tx, r.authorizationStage, telemetry.SQL, query, args, &r.readAhead)
+			} else {
+				err = r.tx.QueryRowContext(r.ctx, query, args...).Scan(&r.readAhead)
+			}
+			if err != nil {
 				return 0, err
 			}
 			if (r.pageBytes != 0 || fetch != n) && int64(len(r.readAhead)) != fetch {

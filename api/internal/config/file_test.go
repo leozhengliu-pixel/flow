@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func parse(t *testing.T, content string) (*File, error) {
@@ -369,6 +370,22 @@ func TestConfigFileMetadataSpoolBytes(t *testing.T) {
 	for _, value := range []string{"0", "16777216", "4GiB", "9223372036854775808"} {
 		if _, err := parse(t, "server:\n  database:\n    metadataSpoolBytes: "+value+"\n"); err == nil || !strings.Contains(err.Error(), "metadataSpoolBytes") {
 			t.Fatalf("invalid quota %s: %v", value, err)
+		}
+	}
+}
+
+func TestConfigFileAuthorizationStatementTimeout(t *testing.T) {
+	previous := fileSettings()
+	t.Cleanup(func() { useFileSettings(previous) })
+	file := mustParse(t, "server:\n  database:\n    authorizationStatementTimeoutMs: 1500\n")
+	useFileSettings(file.Settings)
+	loaded, err := Load()
+	if err != nil || loaded.Database.AuthorizationStatementTimeout != 1500*time.Millisecond || len(file.Env) != 0 {
+		t.Fatalf("timeout = %s, environment keys = %d, err = %v", loaded.Database.AuthorizationStatementTimeout, len(file.Env), err)
+	}
+	for _, value := range []string{"0", "60001", "2s"} {
+		if _, err := parse(t, "server:\n  database:\n    authorizationStatementTimeoutMs: "+value+"\n"); err == nil || !strings.Contains(err.Error(), "authorizationStatementTimeoutMs") {
+			t.Fatalf("invalid timeout %s: %v", value, err)
 		}
 	}
 }

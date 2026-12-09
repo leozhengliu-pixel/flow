@@ -53,6 +53,8 @@ type DatabaseConfig struct {
 	// that is running the schema work on the same database (default
 	// DefaultStartupLockTimeout).
 	MigrationLockTimeout time.Duration
+	// AuthorizationStatementTimeout bounds live authorization reads.
+	AuthorizationStatementTimeout time.Duration
 	// MetadataSpoolBytes sets the process disk quota from the configuration
 	// file. Zero uses the process default.
 	MetadataSpoolBytes int64
@@ -74,13 +76,14 @@ func (s *SQLiteStore) SmallRecordWritesEnabled() bool {
 
 type sqlDatabase struct {
 	*sql.DB
-	dialect                   string
-	maxTransactionBytes       int
-	projectProgressCompaction bool
-	labelDeleteOnce           sync.Once
-	labelDeleteSlots          *semaphore.Weighted
-	labelDeleteLimit          int64
-	labelDeleteMetadata       *semaphore.Weighted
+	authorizationStatementTimeout time.Duration
+	dialect                       string
+	maxTransactionBytes           int
+	projectProgressCompaction     bool
+	labelDeleteOnce               sync.Once
+	labelDeleteSlots              *semaphore.Weighted
+	labelDeleteLimit              int64
+	labelDeleteMetadata           *semaphore.Weighted
 	// notified receives the notifications a committed transaction created
 	// (or brought back as unread news), for the notification.created
 	// realtime signal.
@@ -106,6 +109,9 @@ type sqlDatabase struct {
 	// critical serves session and account statements on MySQL and
 	// PostgreSQL (critical_reads.go).
 	critical *sql.DB
+	// authorizationControl interrupts cancelled MySQL reads independently
+	// of the serving connections.
+	authorizationControl *sql.DB
 	// commitHooks lets tests pause a transaction around its commit
 	// (change_cursor_test.go); nil in production.
 	commitHooks         atomic.Pointer[commitHooks]
@@ -563,7 +569,8 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 	s := &SQLiteStore{
 		db: &sqlDatabase{
 			DB: db, dialect: driver, maxTransactionBytes: maxTransactionBytes,
-			content: newContentOffload(config), searchMaxChars: max(config.SearchIndexMaxChars, 0),
+			authorizationStatementTimeout: config.AuthorizationStatementTimeout,
+			content:                       newContentOffload(config), searchMaxChars: max(config.SearchIndexMaxChars, 0),
 			documentCheckpointsRequested: checkpointsRequested,
 			documentCheckpointsDefaultOn: checkpointsRequested && config.DocumentCheckpoints == nil,
 			projectProgressCompaction:    config.ProjectProgressCompaction,
@@ -581,6 +588,17 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 	} else if err := s.db.openCriticalPool(sqlDriver, dsn, config.ConnMaxLifetime); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("connect to %s database: %w", driver, err)
+	}
+	if driver == "mysql" {
+		pool, err := openDatabasePool(sqlDriver, dsn)
+		if err != nil {
+			_ = s.db.closePools()
+			return nil, fmt.Errorf("open MySQL authorization control pool: %w", err)
+		}
+		pool.SetMaxOpenConns(2)
+		pool.SetMaxIdleConns(1)
+		pool.SetConnMaxIdleTime(time.Minute)
+		s.db.authorizationControl = pool
 	}
 	databasePools.Store(s.db, struct{}{})
 	s.changeLogMinRows.Store(DefaultChangeLogMinRows)
@@ -607,6 +625,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 		{"ensureIssueStats", s.ensureIssueStats},
 		{"ensureSCIMSchema", s.ensureSCIMSchema},
 		{"ensureWorkspaceMetadataRecords", s.ensureWorkspaceMetadataRecords},
+		{"ensureProjectUpdateParentIndex", s.ensureProjectUpdateParentIndex},
 		{"ensureMySQLOAuthClientIndex", s.ensureMySQLOAuthClientIndex},
 		{"ensureMetadataCatalog", s.ensureMetadataCatalog},
 		{"ensureApplicationAgents", s.ensureApplicationAgents},
@@ -869,7 +888,7 @@ func (d *sqlDatabase) QueryContext(ctx context.Context, query string, args ...an
 	}
 	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
-	return d.queryPool(ctx, query).QueryContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
+	return d.queryPool(ctx, query).QueryContext(ctx, mysqlAuthorizationSQL(ctx, d.dialect, rewriteSQL(query, d.dialect)), textArgs(d.dialect, args)...)
 }
 
 func (d *sqlDatabase) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
@@ -878,7 +897,7 @@ func (d *sqlDatabase) QueryRowContext(ctx context.Context, query string, args ..
 	}
 	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
-	return d.queryPool(ctx, query).QueryRowContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
+	return d.queryPool(ctx, query).QueryRowContext(ctx, mysqlAuthorizationSQL(ctx, d.dialect, rewriteSQL(query, d.dialect)), textArgs(d.dialect, args)...)
 }
 
 func (d *sqlDatabase) queryPool(ctx context.Context, query string) *sql.DB {
@@ -1050,7 +1069,7 @@ func (tx *sqlTx) QueryContext(ctx context.Context, query string, args ...any) (*
 	tx.countMetadataWrite(query)
 	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
-	rows, err := tx.Tx.QueryContext(ctx, rewriteSQL(query, tx.dialect), textArgs(tx.dialect, args)...)
+	rows, err := tx.Tx.QueryContext(ctx, mysqlAuthorizationSQL(ctx, tx.dialect, rewriteSQL(query, tx.dialect)), textArgs(tx.dialect, args)...)
 	if err != nil {
 		recordTransactionConflict(ctx, tx.dialect, err, false)
 	}
@@ -1064,7 +1083,7 @@ func (tx *sqlTx) QueryRowContext(ctx context.Context, query string, args ...any)
 	tx.countMetadataWrite(query)
 	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
-	row := tx.Tx.QueryRowContext(ctx, rewriteSQL(query, tx.dialect), textArgs(tx.dialect, args)...)
+	row := tx.Tx.QueryRowContext(ctx, mysqlAuthorizationSQL(ctx, tx.dialect, rewriteSQL(query, tx.dialect)), textArgs(tx.dialect, args)...)
 	if telemetry.Enabled() {
 		recordTransactionConflict(ctx, tx.dialect, row.Err(), false)
 	}

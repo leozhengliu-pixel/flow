@@ -144,6 +144,21 @@ const (
 	MetadataPublicationPrepare
 	MetadataPublicationInstall
 	MetadataSnapshotClone
+	AuthorizationWorkspaceRole
+	AuthorizationPrincipal
+	AuthorizationProviders
+	AuthorizationStamp
+	AuthorizationEpoch
+	AuthorizationDocumentDefaults
+	AuthorizationDocumentOverrides
+	AuthorizationProject
+	AuthorizationProjectAlias
+	AuthorizationTeam
+	AuthorizationTeamGrant
+	AuthorizationJournal
+	AuthorizationMetadataRoot
+	AuthorizationMetadataRows
+	AuthorizationCatalog
 	stageCount
 )
 
@@ -179,6 +194,42 @@ var stageNames = [stageCount]string{
 	"issue.create.prepare", "response.generate", "request.cleanup",
 	"create_receipt.claim", "create_receipt.finish", "mutation.event.prepare",
 	"metadata.publication.prepare", "metadata.publication.install", "metadata.snapshot.clone",
+	"authorization.sql.workspace_role", "authorization.sql.principal", "authorization.sql.provider_policy",
+	"authorization.sql.stamp", "authorization.sql.epoch", "authorization.sql.document_defaults", "authorization.sql.document_overrides",
+	"authorization.sql.project", "authorization.sql.project_alias", "authorization.sql.team", "authorization.sql.team_grant",
+	"authorization.sql.journal", "authorization.sql.metadata_root", "authorization.sql.metadata_rows",
+	"authorization.sql.catalog",
+}
+
+func (s Stage) authorizationTable() string {
+	switch s {
+	case AuthorizationWorkspaceRole, AuthorizationPrincipal:
+		return "workspace_memberships"
+	case AuthorizationProviders:
+		return "workspace_metadata_records"
+	case AuthorizationStamp:
+		return "workspace_states"
+	case AuthorizationEpoch:
+		return "workspace_authz_epochs"
+	case AuthorizationDocumentDefaults:
+		return "team_default_favorites"
+	case AuthorizationDocumentOverrides:
+		return "team_default_favorite_overrides"
+	case AuthorizationProject, AuthorizationTeam, AuthorizationMetadataRows:
+		return "workspace_metadata_records"
+	case AuthorizationProjectAlias:
+		return "metadata_catalog_relations"
+	case AuthorizationCatalog:
+		return "metadata_catalog_collections"
+	case AuthorizationTeamGrant:
+		return "team_memberships"
+	case AuthorizationJournal:
+		return "record_journal_dirty"
+	case AuthorizationMetadataRoot:
+		return "workspace_states"
+	default:
+		return ""
+	}
 }
 
 // writeRefusalCauses are the causes a write.refused stage may name.

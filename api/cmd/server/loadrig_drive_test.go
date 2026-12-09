@@ -59,8 +59,13 @@ var loadRigRequests = map[string][2]string{
 	"issue.groups":          {"hot-read", "GET /api/issue-records/groups"},
 	"notifications":         {"hot-read", "GET /api/notifications"},
 	"project.list":          {"hot-read", "GET /api/projects"},
+	"project.list.page":     {"hot-read", "GET /api/projects"},
 	"project.detail":        {"hot-read", "GET /api/projects/{id}"},
+	"project.updates":       {"hot-read", "GET /api/projects/{id}/updates"},
+	"project.history":       {"hot-read", "GET /api/projects/{id}/history"},
+	"document.list":         {"hot-read", "GET /api/documents"},
 	"document.detail":       {"hot-read", "GET /api/documents/{id}"},
+	"viewer":                {"hot-read", "GET /api/viewer"},
 	"account.settings":      {"hot-read", "GET /api/account/settings"},
 	"issue.update":          {"hot-write", "PATCH /api/issue-records/{id}"},
 	"issue.comment":         {"hot-write", "POST /api/issue-records/{id}/comments"},
@@ -118,11 +123,26 @@ func loadRigOps() []loadRigOp {
 		{name: "project.list", weight: 2, run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
 			d.request(ctx, vu, vu.client, "project.list", http.MethodGet, "/api/projects", nil, nil)
 		}},
+		{name: "project.list.page", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "project.list.page", http.MethodGet, "/api/projects?limit=1&includeTotal=true", nil, nil)
+		}},
 		{name: "project.detail", weight: 2, run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
 			d.request(ctx, vu, vu.client, "project.detail", http.MethodGet, "/api/projects/"+loadRigPickRef(vu, vu.projects), nil, nil)
 		}},
+		{name: "project.updates", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "project.updates", http.MethodGet, "/api/projects/"+loadRigPickRef(vu, vu.projects)+"/updates", nil, nil)
+		}},
+		{name: "project.history", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "project.history", http.MethodGet, "/api/projects/"+loadRigPickRef(vu, vu.projects)+"/history", nil, nil)
+		}},
+		{name: "document.list", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "document.list", http.MethodGet, "/api/documents", nil, nil)
+		}},
 		{name: "document.detail", weight: 2, run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
 			d.request(ctx, vu, vu.client, "document.detail", http.MethodGet, "/api/documents/"+loadRigPickRef(vu, vu.documents), nil, nil)
+		}},
+		{name: "viewer", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "viewer", http.MethodGet, "/api/viewer", nil, nil)
 		}},
 		{name: "account.settings", weight: 1, run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
 			d.request(ctx, vu, vu.client, "account.settings", http.MethodGet, "/api/account/settings", nil, nil)

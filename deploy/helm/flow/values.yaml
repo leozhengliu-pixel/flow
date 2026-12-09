@@ -357,6 +357,8 @@ database:
   # Spool limit in bytes. Empty keeps the 4 GiB default. Size the spool
   # filesystem for the installed sources and reload scratch space.
   metadataSpoolBytes: null
+  # Per authorization statement, in milliseconds. Null uses the API's 2000 ms default.
+  authorizationStatementTimeoutMs: null
 
 redis:
   # disabled | standalone | cluster

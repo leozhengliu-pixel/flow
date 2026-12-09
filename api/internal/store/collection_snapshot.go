@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 type metadataCollectionSnapshot struct {
@@ -80,7 +81,8 @@ func (s *SQLiteStore) metadataCollectionsInSnapshot(ctx context.Context, tx *sql
 	if s.dialect == "sqlite" {
 		rootLength = "LENGTH(CAST(data AS BLOB))"
 	}
-	err = tx.QueryRowContext(ctx, `SELECT `+rootLength+` FROM workspace_states WHERE `+s.metadataRecordKeyEquals("workspace_key", "?"), workspace).Scan(&r.rootSize)
+	err = tx.scanAuthorizationSnapshotRow(ctx, telemetry.AuthorizationMetadataRoot,
+		`SELECT `+rootLength+` FROM workspace_states WHERE `+s.metadataRecordKeyEquals("workspace_key", "?"), []any{workspace}, &r.rootSize)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, nil
 	}
@@ -222,8 +224,8 @@ func (r *metadataSnapshotReaderAt) ReadAt(p []byte, offset int64) (int, error) {
 		if r.key.Kind != "" {
 			args = append(args, r.key.Kind, r.key.ID)
 		}
-		var chunk []byte
-		if err := snapshot.tx.QueryRowContext(r.ctx, "SELECT SUBSTR("+data+",?,?) FROM "+table+" WHERE "+where, args...).Scan(&chunk); err != nil {
+		chunk, err := r.readChunk(table, where, data, args)
+		if err != nil {
 			return n, err
 		}
 		if int64(len(chunk)) != size {
@@ -235,6 +237,17 @@ func (r *metadataSnapshotReaderAt) ReadAt(p []byte, offset int64) (int, error) {
 		return n, io.EOF
 	}
 	return n, nil
+}
+
+func (r *metadataSnapshotReaderAt) readChunk(table, where, data string, args []any) ([]byte, error) {
+	stage := telemetry.AuthorizationMetadataRows
+	if r.key.Kind == "" {
+		stage = telemetry.AuthorizationMetadataRoot
+	}
+	var chunk []byte
+	err := r.snapshot.tx.scanAuthorizationSnapshotRow(r.ctx, stage,
+		"SELECT SUBSTR("+data+",?,?) FROM "+table+" WHERE "+where, args, &chunk)
+	return chunk, err
 }
 
 // Every SQL SUBSTR of a metadata row loads the whole row in each dialect
@@ -347,8 +360,8 @@ func (r *metadataSnapshotReaderAt) window(table, where, data string, at int64) (
 	if r.key.Kind != "" {
 		args = append(args, r.key.Kind, r.key.ID)
 	}
-	var chunk []byte
-	if err := tx.QueryRowContext(r.ctx, "SELECT SUBSTR("+data+",?,?) FROM "+table+" WHERE "+where, args...).Scan(&chunk); err != nil {
+	chunk, err := r.readChunk(table, where, data, args)
+	if err != nil {
 		return nil, err
 	}
 	if int64(len(chunk)) != length {

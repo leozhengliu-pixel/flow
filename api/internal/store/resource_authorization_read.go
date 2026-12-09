@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // ResourceAuthorizationRead owns only the point-resource authorization result.
@@ -193,7 +194,11 @@ var resourceAuthorizationInitiativeFields = append(slices.Clone(resourceInitiati
 // fixed-chunk reader and spool; both paths share the existing typed validator
 // and field projector, including repeated/folded field and null semantics.
 func (r *ResourceAuthorizationRead) header(ctx context.Context, tx *sqlTx, workspace, kind, key string, typ reflect.Type, fields []string) (reflect.Value, error) {
-	scratch := &ResourceRead{store: r.owner.store}
+	return r.owner.canonicalAuthorizationHeader(ctx, tx, workspace, kind, metadataRecoveryRowKey{id: key}, telemetry.AuthorizationMetadataRows, typ, fields)
+}
+
+func (r *ResourceRead) canonicalAuthorizationHeader(ctx context.Context, tx *sqlTx, workspace, kind string, key metadataRecoveryRowKey, stage telemetry.Stage, typ reflect.Type, fields []string) (reflect.Value, error) {
+	scratch := &ResourceRead{store: r.store}
 	defer scratch.Close()
 	if err := scratch.reserve(ctx, MetadataRecordPageMaxBytes*16+128<<10); err != nil {
 		return reflect.Value{}, err
@@ -201,9 +206,10 @@ func (r *ResourceAuthorizationRead) header(ctx context.Context, tx *sqlTx, works
 	length := scratch.byteLength("data")
 	var size int64
 	var raw []byte
-	s := r.owner.store
-	err := tx.QueryRowContext(ctx, "SELECT "+length+",CASE WHEN "+length+"<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND "+s.metadataRecordKeyEquals("record_key", "?"),
-		MetadataRecordPageMaxBytes, workspace, kind, key).Scan(&size, &raw)
+	s := r.store
+	err := s.db.scanAuthorizationRow(ctx, tx, stage, telemetry.SQL,
+		"SELECT "+length+",CASE WHEN "+length+"<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND "+s.metadataRecordKeyEquals("record_key", "?"),
+		[]any{MetadataRecordPageMaxBytes, workspace, kind, key.sqlValue(s.dialect)}, &size, &raw)
 	if err != nil {
 		return reflect.Value{}, err
 	}
@@ -225,7 +231,8 @@ func (r *ResourceAuthorizationRead) header(ctx context.Context, tx *sqlTx, works
 		if err := spool.checkAppend(size); err != nil {
 			return reflect.Value{}, err
 		}
-		reader := &canonicalMetadataReader{ctx: ctx, tx: tx, workspace: workspace, key: RecordKey{Kind: kind, ID: key}, size: size}
+		reader := &canonicalMetadataReader{ctx: ctx, tx: tx, workspace: workspace, key: RecordKey{Kind: kind, ID: key.id},
+			blobKey: key.blob, authorizationStage: stage, size: size}
 		count, err := io.CopyBuffer(spool, reader, make([]byte, metadataRecordChunkBytes))
 		if err != nil {
 			return reflect.Value{}, err
@@ -240,11 +247,11 @@ func (r *ResourceAuthorizationRead) header(ctx context.Context, tx *sqlTx, works
 	if err := parser.validate(part, typ, 0); err != nil {
 		return reflect.Value{}, err
 	}
-	if err := r.owner.reserve(ctx, uint64(typ.Size())*2+4096); err != nil {
+	if err := r.reserve(ctx, uint64(typ.Size())*2+4096); err != nil {
 		return reflect.Value{}, err
 	}
 	value := reflect.New(typ).Elem()
-	parser.owner = r.owner
+	parser.owner = r
 	if err := parser.project(part, value, 0); err != nil {
 		return reflect.Value{}, err
 	}

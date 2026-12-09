@@ -294,6 +294,12 @@ func TestCanonicalHeadersAndLargeOwnership(t *testing.T) {
 			if view.MetadataWorkUsedForTesting() != 0 {
 				t.Fatal("header retained work after Close")
 			}
+			scoped := &ResourceRead{store: view}
+			candidates, err := scoped.projectAuthorizationCandidates(t.Context(), tx, workspace, id)
+			scoped.Close()
+			if err != nil || len(candidates) != 1 || !reflect.DeepEqual(candidates[0], literal) {
+				t.Fatalf("scoped project header differs from typed authorization header: got=%+v want=%+v err=%v", candidates, literal, err)
+			}
 			if large {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()

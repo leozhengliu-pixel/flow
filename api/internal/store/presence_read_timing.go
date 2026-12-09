@@ -26,7 +26,7 @@ func presenceStatement(ctx context.Context, reader any, stage telemetry.Stage, q
 			defer telemetry.Begin(ctx, stage).End()
 			defer telemetry.BeginSQL(ctx, query).End()
 			observeSQLStatement(ctx, query)
-			return run(conn, rewriteSQL(query, db.dialect), textArgs(db.dialect, args))
+			return run(conn, mysqlAuthorizationSQL(ctx, db.dialect, rewriteSQL(query, db.dialect)), textArgs(db.dialect, args))
 		}
 	}
 	defer telemetry.Begin(ctx, stage).End()

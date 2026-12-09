@@ -34,6 +34,8 @@ type stageSample struct {
 	total, longest time.Duration
 	count          int64
 	rows           int64
+	examined       int64
+	examinedCount  int64
 	start          time.Time
 	kind, detail   string
 }
@@ -373,8 +375,22 @@ func (t Timing) End() {
 // directory pass. It does not estimate rows visited inside the SQL engine.
 func (t Timing) EndDirectoryRows(rows int) {
 	if t.request != nil && t.stage == DirectoryRows {
-		t.request.addStageSample(t.stage, t.start, time.Since(t.start), "", "", int64(rows))
+		t.request.addStageSample(t.stage, t.start, time.Since(t.start), "", "", int64(rows), 0, false)
 	}
+}
+
+// EndAuthorizationRows records caller-side rows and optionally reads the
+// engine's row count for a slow statement. The probe has its own time budget.
+func (t Timing) EndAuthorizationRows(rows int64, elapsed time.Duration, readExamined func() (int64, bool)) {
+	if t.request == nil || t.stage.authorizationTable() == "" {
+		return
+	}
+	var examined int64
+	var known bool
+	if readExamined != nil && elapsed >= min(t.request.recorder.options.SlowRequest, 100*time.Millisecond) {
+		examined, known = readExamined()
+	}
+	t.request.addStageSample(t.stage, t.start, elapsed, "", "", rows, examined, known)
 }
 
 // EndKind ends the timing with kind, a fixed label chosen by the caller
@@ -405,10 +421,10 @@ func StageNamed(name string) (Stage, bool) {
 }
 
 func (r *request) addStage(stage Stage, start time.Time, elapsed time.Duration, kind, detail string) {
-	r.addStageSample(stage, start, elapsed, kind, detail, 0)
+	r.addStageSample(stage, start, elapsed, kind, detail, 0, 0, false)
 }
 
-func (r *request) addStageSample(stage Stage, start time.Time, elapsed time.Duration, kind, detail string, rows int64) {
+func (r *request) addStageSample(stage Stage, start time.Time, elapsed time.Duration, kind, detail string, rows, examined int64, known bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.finished {
@@ -417,6 +433,10 @@ func (r *request) addStageSample(stage Stage, start time.Time, elapsed time.Dura
 	sample := &r.stages[stage]
 	sample.add(start, elapsed, kind, detail)
 	sample.rows += rows
+	if known {
+		sample.examined += examined
+		sample.examinedCount++
+	}
 }
 
 func (s *stageSample) add(start time.Time, elapsed time.Duration, kind, detail string) {
