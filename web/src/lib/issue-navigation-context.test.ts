@@ -67,6 +67,43 @@ describe('issue navigation context', () => {
     expect(issueReturnPath({ returnTo: '/workspace/issue/TST-1/old-title' }, 'workspace', issue)).toBe('/workspace/team/TST/all')
   })
 
+  describe('ancestor chains read outermost first', () => {
+    const root = makeIssue({ id: 'issue-a', identifier: 'TST-10', title: 'Root' })
+    const child = makeIssue({ id: 'issue-b', identifier: 'TST-11', title: 'Child', parentId: 'issue-a' })
+    const grand = makeIssue({ id: 'issue-c', identifier: 'TST-12', title: 'Grandchild', parentId: 'issue-b' })
+    const great = makeIssue({ id: 'issue-d', identifier: 'TST-13', title: 'Great-grandchild', parentId: 'issue-c' })
+    const chain = { ...data, issues: [root, child, grand, great] }
+    const path = (item: { identifier: string; title: string }) => `/workspace/issue/${item.identifier}/${item.title.toLowerCase()}`
+    const labels = (current: typeof root, trail: string[]) => issueBreadcrumbs(chain, current, trail).map(crumb => crumb.label)
+
+    it('1 level: a direct child of a top-level issue shows the parent only', () => {
+      expect(labels(child, [path(root)])).toEqual(['TST-10'])
+    })
+
+    it('2 levels: root before parent', () => {
+      expect(labels(grand, [path(root), path(child)])).toEqual(['TST-10', 'TST-11'])
+    })
+
+    it('3 levels: the middle collapses, root stays before the parent', () => {
+      expect(labels(great, [path(root), path(child), path(grand)])).toEqual(['TST-10', 'TST-12'])
+      expect(labels(great, ['/workspace/team/TST/all', path(root), path(child), path(grand)])).toEqual(['Test team', 'TST-12'])
+    })
+
+    it('keeps a trail entry whose issue is not loaded', () => {
+      const unloaded = '/workspace/issue/TST-99/elsewhere'
+      expect(labels(child, [unloaded])).toEqual(['TST-99'])
+      expect(labels(child, [unloaded, path(grand)])).toEqual(['TST-99'])
+    })
+
+    it('going up to a parent never puts the child it came from before it', () => {
+      expect(labels(child, [path(grand)])).toEqual([])
+      expect(labels(root, [path(child)])).toEqual([])
+      expect(labels(child, [path(root), path(child), path(grand)])).toEqual(['TST-10'])
+      expect(labels(child, ['/workspace/team/TST/all', path(grand)])).toEqual(['Test team', 'Issues'])
+      expect(issueBreadcrumbs(chain, child, [path(grand)]).some(crumb => crumb.issue?.identifier === 'TST-12')).toBe(false)
+    })
+  })
+
   it('keeps personal navigation only for an actual personal list origin', () => {
     expect(issueBreadcrumbs(data, issue, '/workspace/my-issues/created')).toEqual([{ label: 'My issues', href: '/workspace/my-issues/created' }])
     expect(issueReturnPath(undefined, 'workspace', issue)).toBe('/workspace/team/TST/all')
