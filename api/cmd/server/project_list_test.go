@@ -204,7 +204,7 @@ func TestProjectListDifferential(t *testing.T) {
 						r = r.WithContext(context.WithValue(r.Context(), projectionHoldKey{}, &projectionHold{gate: &metadataReadGate{}, retryAfter: time.Second}))
 					}
 					if edge.handoff {
-						data, err := repo.PagedWorkspaceMetadata(r.Context(), workspace, f.data.Viewer.ID)
+						data, err := repo.PagedWorkspaceMetadata(workspaceFixtureContext(r.Context()), workspace, f.data.Viewer.ID)
 						if err != nil {
 							t.Fatal(err)
 						}

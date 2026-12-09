@@ -163,6 +163,10 @@ func TestThreadSubscriptionRoutesDifferential(t *testing.T) {
 			reply := target + "-reply"
 			data.Comments[target][0].ParentID = &reply
 		}
+		// The probe can commit writes without updating the owner's image.
+		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+			t.Fatal(err)
+		}
 		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw108_reset", "", nil, func(next *domain.Bootstrap) error {
 			*next = data
 			return nil
@@ -274,7 +278,7 @@ func TestThreadSubscriptionRoutesDifferential(t *testing.T) {
 					outputs = append(outputs, coldReadThreadSubscriptionsNormalized(t, got, before, started, finished))
 				}
 				if !reflect.DeepEqual(outputs[0], outputs[1]) {
-					t.Fatal("thread route/SQL/events differ", policyFirstDifference(outputs[0], outputs[1]))
+					t.Fatal("thread route/SQL/events differ (owner/probe)", policyFirstDifference(outputs[0], outputs[1]))
 				}
 			})
 		}

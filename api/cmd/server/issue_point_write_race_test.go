@@ -253,21 +253,13 @@ func checkAuthorizationEpochRevocations(t *testing.T, repo *store.SQLiteStore) {
 		map[string]string{"title": "Revocation test document"}, workspace, http.StatusCreated)
 	issuePath, documentPath := "/api/issue-records/"+issue.ID, "/api/documents/"+document.ID
 	ctx := t.Context()
-	mutateTeam := func(private bool) error {
-		return repo.MutateWorkspace(store.WithMetadataFields(ctx, "teams", "teamSettings"), workspace, "team.updated", team, nil, func(data *domain.Bootstrap) error {
-			for i := range data.Teams {
-				if data.Teams[i].ID == team {
-					data.Teams[i].Private = private
-				}
-			}
-			settings := data.TeamSettings[team]
-			settings.Access = "public"
-			if private {
-				settings.Access = "private"
-			}
-			data.TeamSettings[team] = settings
-			return nil
-		})
+	mutateTeam := func(t *testing.T, private bool) {
+		t.Helper()
+		updated := authRequest[domain.Team](t, f.admin, http.MethodPatch, f.host.URL+"/api/workspaces/"+workspace+"/teams/"+team,
+			map[string]bool{"private": private}, workspace, http.StatusOK)
+		if updated.Private != private {
+			t.Fatalf("updated team privacy = %t, want %t", updated.Private, private)
+		}
 	}
 	setTeamMembership := func(joined bool) error {
 		return repo.SetTeamMembership(ctx, workspaceID, team, user.ID, "member", joined)
@@ -302,7 +294,10 @@ func checkAuthorizationEpochRevocations(t *testing.T, repo *store.SQLiteStore) {
 		t.Fatal(err)
 	}
 	t.Run("team privacy", func(t *testing.T) {
-		check(t, member, "", user.ID, issuePath, func() error { return mutateTeam(true) })
+		check(t, member, "", user.ID, issuePath, func() error {
+			mutateTeam(t, true)
+			return nil
+		})
 	})
 	t.Run("team membership", func(t *testing.T) {
 		if err := setTeamMembership(true); err != nil {
@@ -318,9 +313,7 @@ func checkAuthorizationEpochRevocations(t *testing.T, repo *store.SQLiteStore) {
 			return nil
 		})
 	})
-	if err := mutateTeam(false); err != nil {
-		t.Fatal(err)
-	}
+	mutateTeam(t, false)
 	t.Run("issue moved to a private team", func(t *testing.T) {
 		private := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+workspace+"/teams",
 			map[string]any{"name": "Private destination", "key": "PVT", "private": true}, workspace, http.StatusCreated)

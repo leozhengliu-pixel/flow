@@ -106,8 +106,6 @@ func TestReadLeafRoutesDifferential(t *testing.T) {
 	var events atomic.Int64
 	repo.SetWebhookSink(func(string, domain.DomainEvent) { events.Add(1) })
 	repo.SetRealtimeSink(func(string, domain.RealtimeEvent) { events.Add(1) })
-	f.probe.SetWebhookSink(func(string, domain.DomainEvent) { events.Add(1) })
-	f.probe.SetRealtimeSink(func(string, domain.RealtimeEvent) { events.Add(1) })
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw240-")
 	empty, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), f.data.Viewer), "SW240 empty", idgen.New("sw240-empty-"), "us")
 	if err != nil {
@@ -244,6 +242,14 @@ func TestReadLeafRoutesDifferential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Capture the default workspace after creating all three workspaces.
+	probe, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace, empty.Workspace.URLKey, other.data.Workspace.URLKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.probe = probe
+	f.probe.SetWebhookSink(func(string, domain.DomainEvent) { events.Add(1) })
+	f.probe.SetRealtimeSink(func(string, domain.RealtimeEvent) { events.Add(1) })
 	facetParameters := []string{
 		"", "field=label", "field=LABEL", "field=label&q=FACET-0", "field=label&q=duplicate", "field=team", "field=status",
 		"field=assignee", "field=project", "field=cycle", "field=missing", "q=not-present", "q=embedded", "q=%20team%20",

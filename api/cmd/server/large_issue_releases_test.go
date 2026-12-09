@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // Compare both issue routes across installed and SQL-reloaded generations.
@@ -29,7 +30,7 @@ func largeIssueReleasesRun(t *testing.T, names ...string) {
 	issue := f.triage.ID
 	workspace := f.data.Workspace.URLKey
 	large := seed.id("large")
-	largeRow := func(t *testing.T, edit func(*domain.Release)) []byte {
+	readLarge := func(t *testing.T) domain.Release {
 		t.Helper()
 		rows := f.rows(t, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='releases' AND record_key='`+large+`'`, workspace)
 		if len(rows) != 1 {
@@ -39,34 +40,26 @@ func largeIssueReleasesRun(t *testing.T, names ...string) {
 		if err := json.Unmarshal([]byte(rows[0][0].(string)), &release); err != nil {
 			t.Fatal(err)
 		}
-		edit(&release)
-		raw, err := json.Marshal(release)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return raw
+		return release
 	}
 	writeLarge := func(t *testing.T, raw []byte) {
 		t.Helper()
 		metadataReloadSourceExec(t, f.reader, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='releases' AND record_key=?`, raw, workspace, large)
 	}
-	// The peer rewrites the row after both copies were installed.
-	peer := func(edit func(*domain.Release)) func(*testing.T) {
-		return func(t *testing.T) { writeLarge(t, largeRow(t, edit)) }
-	}
-	editLarge := func(data *domain.Bootstrap, edit func(*domain.Release)) {
+	editLarge := func(data *domain.Bootstrap, edit func(*domain.Release)) error {
 		for index := range data.Releases {
 			if data.Releases[index].ID == large {
 				edit(&data.Releases[index])
-				return
+				return nil
 			}
 		}
+		return fmt.Errorf("large release %q missing from fixture", large)
 	}
 	type largeIssueReleasesCase struct {
 		name                    string
 		description, links, raw int
 		linked, plain           bool
-		peer                    func(*testing.T)
+		peerIssue, peerName     string
 		ids                     []string
 		code                    int
 	}
@@ -79,9 +72,9 @@ func largeIssueReleasesRun(t *testing.T, names ...string) {
 		{name: "add-plain-description-14mb", description: 14_000_000, links: 1000, plain: true, ids: []string{large}, code: http.StatusOK},
 		{name: "add-large-description-over", description: 64 << 10, links: 1000, raw: 13 << 20, ids: []string{large}},
 		{name: "peer-added-issue", description: 4 << 20, links: 50_000, ids: []string{large}, code: http.StatusOK,
-			peer: peer(func(release *domain.Release) { release.IssueIDs = append(release.IssueIDs, "sw422-peer-issue") })},
+			peerIssue: "sw422-peer-issue"},
 		{name: "peer-renamed", description: 4 << 20, links: 1000, ids: []string{large}, code: http.StatusOK,
-			peer: peer(func(release *domain.Release) { release.Name = "Peer renamed release" })},
+			peerName: "Peer renamed release"},
 	}
 	for _, name := range names {
 		index := slices.IndexFunc(cases, func(test largeIssueReleasesCase) bool { return test.name == name })
@@ -130,11 +123,10 @@ func largeIssueReleasesRun(t *testing.T, names ...string) {
 						end = len(links)
 					}
 					if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw422_grow", "", nil, func(data *domain.Bootstrap) error {
-						editLarge(data, func(release *domain.Release) {
+						return editLarge(data, func(release *domain.Release) {
 							describe(release)
 							release.IssueIDs = append(release.IssueIDs, links[start:end]...)
 						})
-						return nil
 					}); err != nil {
 						t.Fatal(err)
 					}
@@ -152,10 +144,12 @@ func largeIssueReleasesRun(t *testing.T, names ...string) {
 				// One reset writes the preimage with the case inputs already
 				// installed instead of writing the base and growing it again.
 				f.editBaseline = func(data *domain.Bootstrap) {
-					editLarge(data, func(release *domain.Release) {
+					if err := editLarge(data, func(release *domain.Release) {
 						describe(release)
 						release.IssueIDs = slices.Clone(links)
-					})
+					}); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			if test.raw > 0 {
@@ -164,9 +158,12 @@ func largeIssueReleasesRun(t *testing.T, names ...string) {
 				var raw []byte
 				f.prepare = func(t *testing.T) {
 					if raw == nil {
-						raw = largeRow(t, func(release *domain.Release) {
-							release.Description = loopNextRunBody("legal release notes", test.raw)
-						})
+						release := readLarge(t)
+						release.Description = loopNextRunBody("legal release notes", test.raw)
+						var err error
+						if raw, err = json.Marshal(release); err != nil {
+							t.Fatal(err)
+						}
 					}
 					writeLarge(t, raw)
 					if err := f.repository.ReloadWorkspace(t.Context(), workspace); err != nil {
@@ -174,11 +171,33 @@ func largeIssueReleasesRun(t *testing.T, names ...string) {
 					}
 				}
 			}
+			peerWrite := func(t *testing.T) {
+				t.Helper()
+				peer, err := store.OpenDatabaseContext(t.Context(), f.reader.config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer peer.Close()
+				if err := peer.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw422_peer", large, nil, func(data *domain.Bootstrap) error {
+					return editLarge(data, func(release *domain.Release) {
+						if test.peerIssue != "" {
+							release.IssueIDs = append(release.IssueIDs, test.peerIssue)
+						}
+						if test.peerName != "" {
+							release.Name = test.peerName
+						}
+					})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hasPeer := test.peerIssue != "" || test.peerName != ""
 			for _, alias := range []bool{true, false} {
 				t.Run(fmt.Sprintf("alias=%t", alias), func(t *testing.T) {
 					outcomes := f.issueReleasesDifferential(t, test.name, func(service *server) *httptest.ResponseRecorder {
-						if test.peer != nil {
-							test.peer(t)
+						if hasPeer {
+							// Commit through a second serving store after the measured source was installed.
+							peerWrite(t)
 						}
 						service.authDisabled = !alias
 						restore := service.store.SetMetadataWorkLimitForTesting(requestWorkLimit)
@@ -198,6 +217,18 @@ func largeIssueReleasesRun(t *testing.T, names ...string) {
 					}
 					if test.code == 0 && got.Code < http.StatusInternalServerError {
 						t.Fatalf("accepted the over-limit release: status=%d body=%.300s", got.Code, got.Body)
+					}
+					if hasPeer {
+						release := readLarge(t)
+						if !slices.Contains(release.IssueIDs, issue) {
+							t.Fatal("request's issue link was lost")
+						}
+						if test.peerIssue != "" && !slices.Contains(release.IssueIDs, test.peerIssue) {
+							t.Fatal("peer's issue link was lost")
+						}
+						if test.peerName != "" && release.Name != test.peerName {
+							t.Fatalf("release name = %q, want peer's name %q", release.Name, test.peerName)
+						}
 					}
 				})
 			}

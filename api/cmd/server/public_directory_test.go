@@ -373,22 +373,23 @@ func TestScalePublicDirectoryPageWalk(t *testing.T) {
 	})
 }
 
-// TestScalePublicDirectoryDifferential compares the bounded team, user and
-// workflow-state directories with the legacy whole-workspace projection
-// byte for byte, for an owner, an admin, a member, a guest and a private
-// sub-team member under every credential shape, with handoffs, refusals,
-// cancellation, development mode and a reloaded source.
+// TestScalePublicDirectoryDifferential compares the team, user and workflow-state
+// directories byte for byte across the owner store and its installed test view,
+// across roles and credentials, with handoffs, refusals, cancellation,
+// development mode and a reloaded source.
 func TestScalePublicDirectoryDifferential(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("public-directory-")
 		private, child := seedPublicDirectory(t, f, prefix)
 		if _, err := repo.EnsureBuiltinApplication(t.Context(), workspace, true); err != nil {
-			t.Fatal(err)
+			t.Fatalf("install built-in application: %v", err)
 		}
-		members, err := repo.ListMembers(t.Context(), f.data.Workspace.ID)
+		ctx, closeMembers := beginMetadataOutputReads(t.Context())
+		t.Cleanup(closeMembers)
+		members, err := repo.ListMembers(ctx, f.data.Workspace.ID)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("list members for the application principal: %v", err)
 		}
 		foundApp := false
 		for _, member := range members {
@@ -458,7 +459,7 @@ func TestScalePublicDirectoryDifferential(t *testing.T) {
 							r.SetPathValue("workspaceKey", test.workspace)
 							r.SetPathValue("workspace", test.workspace)
 							if test.handoff {
-								data, err := repo.PagedWorkspaceMetadata(r.Context(), workspace, test.user.ID)
+								data, err := repo.PagedWorkspaceMetadata(workspaceFixtureContext(r.Context()), workspace, test.user.ID)
 								if err != nil {
 									t.Fatal(err)
 								}
