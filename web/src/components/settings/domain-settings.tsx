@@ -90,6 +90,7 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
   const [selected, setSelected] = useState<string[]>([])
   const [toggledScopes, setToggledScopes] = useState<string[]>([])
   const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set())
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<string>>(() => new Set())
   const [merging, setMerging] = useState<IssueLabel[]|null>(null)
 
   const activeTeams = useMemo(() => data.teams.filter(item => !item.archivedAt && !item.retiredAt), [data.teams])
@@ -123,11 +124,12 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
     if (team) return scope === team.id
     return workspace || (includeTeamLabels && (!filters.teams.length || filters.teams.includes(scope ?? '') || filters.teamOperator === 'isNot'))
   }
-  const allGroups = useMemo(() => groupsForResource(data.labelGroups, resourceType).filter(group => !deletedIds.has(group.id) && (team ? group.scope === team.id : !teamIds.has(group.scope ?? '') || canScopeTeams)), [data.labelGroups, resourceType, deletedIds, team, teamIds, canScopeTeams])
+  const hiddenIds = useMemo(() => new Set([...deletedIds, ...pendingDeleteIds]), [deletedIds, pendingDeleteIds])
+  const allGroups = useMemo(() => groupsForResource(data.labelGroups, resourceType).filter(group => !hiddenIds.has(group.id) && (team ? group.scope === team.id : !teamIds.has(group.scope ?? '') || canScopeTeams)), [data.labelGroups, resourceType, hiddenIds, team, teamIds, canScopeTeams])
   const groups = allGroups.filter(group => scopeIncluded(group.scope) && (display.showArchived || !group.archivedAt))
   const groupIds = new Set(groups.map(group => group.id))
   const candidates = data.labels.filter(item => {
-    if (deletedIds.has(item.id) || deletedIds.has(item.groupId ?? '')) return false
+    if (hiddenIds.has(item.id) || hiddenIds.has(item.groupId ?? '')) return false
     if (labelResourceType(item) !== resourceType || !scopeIncluded(item.scope)) return false
     return display.showArchived || !item.archivedAt
   })
@@ -272,13 +274,31 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
         ...selectedLabels.filter(label => !selectedGroupIds.has(label.groupId ?? '')).map(label => isWorkspaceLabel(label) ? updateWorkspaceLabel(label.id, { archivedAt }) : updateTeamLabel(label.scope!, label.id, { archivedAt })),
       ]))
     } else {
-      const results = await Promise.allSettled([
-        ...selectedLabels.filter(label => !selectedGroupIds.has(label.groupId ?? '')).map(label => deleteLabel(label, false)),
-        ...selectedGroups.map(group => deleteGroup(group, false)),
-      ])
+      const targets = [
+        ...selectedLabels.filter(label => !selectedGroupIds.has(label.groupId ?? '')).map(label => ({ id: label.id, remove: () => deleteLabel(label, false) })),
+        ...selectedGroups.map(group => ({ id: group.id, remove: () => deleteGroup(group, false) })),
+      ]
+      setPendingDeleteIds(current => new Set([...current, ...targets.map(target => target.id)]))
+      setSelected([])
+      // Only confirmed deletions invalidate issue views. A refusal reveals the row again.
+      let reportedFailure = false
+      const results = await Promise.allSettled(targets.map(async ({ id, remove }) => {
+        try {
+          await remove()
+        } catch (error) {
+          if (!reportedFailure) toast.error(message(error))
+          reportedFailure = true
+          throw error
+        } finally {
+          setPendingDeleteIds(current => {
+            const next = new Set(current)
+            next.delete(id)
+            return next
+          })
+        }
+      }))
       if (results.some(result => result.status === 'fulfilled')) void onReload().catch(error => toast.error(message(error)))
-      const failure = results.find(result => result.status === 'rejected')
-      if (failure?.status === 'rejected') { toast.error(message(failure.reason)); return }
+      return
     }
     setSelected([])
   }

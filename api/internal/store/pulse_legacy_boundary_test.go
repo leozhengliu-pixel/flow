@@ -26,7 +26,7 @@ func TestScalePulseLegacyFeedBoundary(t *testing.T) {
 	// pulseWorkspaceKey caller dispatch through their owned alternatives.
 	invariants := map[string]string{
 		"internal/store/point_authorization.go:BeginProjectUpdates":              "3d1bcfcd85c0654775e5531568e69aa6836404ff783ebf7e741c11a4dbe454d3",
-		"internal/store/hot_pulse_read.go:beginPulseRead":                        "9a4010b70307761848b700297211cfda54e2521bd7efdd55dfa4717766190d12",
+		"internal/store/hot_pulse_read.go:beginPulseRead":                        "33bd5d4784c404aa74ecda146f5a97da70cc1756ecca0e915a8889e05e1ad8f5",
 		"internal/store/hot_pulse_read.go:Close":                                 "36570cd11e1f9b0e932d050c0918140f1350180bc862677e65ab1ea4d9b518d6",
 		"internal/store/hot_pulse_read.go:LoadFeed":                              "666a5ed3c46d87228920afd1e211fe1bcd3c927a025d85c0f1dc33ada8da6b51",
 		"cmd/server/chat_update_cards.go:chatSendProjectUpdate":                  "d28aa38e558a4d26ea1d132d1ba9d9f8384880aa6d46fe119d18ea6f3b344c88",

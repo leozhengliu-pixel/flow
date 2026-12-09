@@ -2,6 +2,7 @@ import { render as renderUI, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import userEvent from "@testing-library/user-event";
+import { VirtuosoMockContext } from "react-virtuoso";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { BackgroundReviewProcessor } from "@/lib/background-review-processor";
@@ -360,6 +361,33 @@ it('keeps the incoming badge stable when the selected view changes', () => {
   unmount();
   renderReviewList([own], 'for-you');
   expect(document.querySelector('.reviews-tabs a:first-child .reviews-tab-count')).toBeNull();
+});
+
+it('windows a large Reviews list and keeps group disclosure and row links working', async () => {
+  const user = userEvent.setup();
+  const onNavigate = vi.fn();
+  const reviews = Array.from({ length: 120 }, (_, index) => ({
+    ...review, id: `review-${String(index).padStart(3, '0')}`, slugId: `test-pr-${index}`, title: `Fixture review ${index}: Update parser`,
+  }));
+  const data = makeBootstrap({ viewer, users: [viewer, teammate], reviews, userSettings: {}, integrationConnections: [] });
+  const { container } = render(<I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 400, itemHeight: 40 }}>
+    <ReviewsPage data={data} view="for-you" onNavigate={onNavigate} onReload={vi.fn()} />
+  </VirtuosoMockContext.Provider></I18nProvider>);
+
+  const group = screen.getByRole('button', { name: /Needs your review/ });
+  const rows = () => container.querySelectorAll('.review-list-row');
+  expect(rows().length).toBeGreaterThan(0);
+  expect(rows().length).toBeLessThan(reviews.length);
+  await user.click(group);
+  expect(group).toHaveFocus();
+  expect(group).toHaveAttribute('aria-expanded', 'false');
+  expect(rows()).toHaveLength(0);
+  await user.click(screen.getByRole('button', { name: /Needs your review/ }));
+  const row = screen.getByRole('link', { name: /^Fixture review 0: Update parser/ });
+  const href = row.getAttribute('href');
+  expect(href).toContain('/review/test-pr-0');
+  await user.click(row);
+  expect(onNavigate).toHaveBeenCalledWith(href);
 });
 
 it('imports open pull and merge requests from the list with Sync now', async () => {

@@ -177,6 +177,46 @@ func TestScaleHotPulseGroupBoundsAndInstalledGeneration(t *testing.T) {
 	}
 }
 
+func TestScaleHotPulseUnreadEmptySkipsSources(t *testing.T) {
+	empty := domain.Bootstrap{
+		Workspace:         domain.Workspace{ID: "workspace", URLKey: "physical"},
+		WorkspaceSettings: domain.WorkspaceSettings{FeatureFlags: map[string]bool{"pulse": true}},
+		ProjectUpdates:    map[string][]domain.ProjectUpdate{"empty": {}},
+		InitiativeUpdates: map[string][]domain.InitiativeUpdate{"empty": nil},
+	}
+	large := empty
+	for i := range 200 {
+		large.Projects = append(large.Projects, domain.Project{ID: fmt.Sprintf("project-%d", i)})
+		large.Initiatives = append(large.Initiatives, domain.Initiative{ID: fmt.Sprintf("initiative-%d", i)})
+	}
+	view := scaleHotLogoStore(t, map[string]domain.Bootstrap{"small": empty, "large": large})
+	var held int
+	for _, key := range []string{"small", "large"} {
+		read, found, err := view.BeginPulseUnreadRead(t.Context(), key)
+		if err != nil || !found {
+			t.Fatal(key, found, err)
+		}
+		defer read.Close()
+		snapshot := read.Snapshot
+		if snapshot.Workspace.ID != empty.Workspace.ID || !snapshot.WorkspaceSettings.FeatureFlags["pulse"] {
+			t.Fatal("empty unread read lost workspace identity or feature settings")
+		}
+		if len(snapshot.Projects) != 0 || len(snapshot.Initiatives) != 0 || len(snapshot.Recent) != 0 {
+			t.Fatal("empty unread read opened source records")
+		}
+		current := view.metadataResidency.work.used
+		if key == "small" {
+			held = current
+		} else if current != held {
+			t.Fatalf("source directory size changed unread admission: small=%d large=%d", held, current)
+		}
+		read.Close()
+		if view.metadataResidency.work.used != 0 {
+			t.Fatal("empty unread read leaked work admission")
+		}
+	}
+}
+
 func TestScaleHotPulseGroupScheduleProjection(t *testing.T) {
 	cursor := time.Date(2026, 11, 14, 1, 0, 0, 0, time.UTC)
 	data := domain.Bootstrap{Workspace: domain.Workspace{URLKey: "logical"},

@@ -217,9 +217,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/oauth_authorized_applications.go": "8a0e9bec2c8ea317de40e3e4872b8587a6930369391d9e70fa7b895c38c94e9a",
 		// The issue read owns a SQL transaction and the policy it uses.
 		"issue_read_snapshot.go": "13cae7fbe50f86fd6f36302adfeb909a0277ea3af6a0b03c3330b974d27c3414",
-		// The review list binds its own SQL reader for one page and its
-		// linked issues. Only decoded reviews outlive the snapshot.
-		"review_list.go": "95c099f531a199c7508980d4f644d835cce95a885fb87bb1c5a482a29e261b4f",
+		// The review list binds its own SQL reader and owns the policy memo.
+		// Only decoded reviews outlive the request.
+		"review_list.go": "0432c94e5b233fd080bc65fc6e6ac801d087a20ad0e5b5388bcb7d2d30039e6a",
 		// Shared views reject inherited SQL readers. The recovery snapshot
 		// releases its connection before the live token and privacy check.
 		"bounded_views_personal.go": "722b4780ddf414d31e0fa2a6b826ed7406f4a23f6ddad3ed6cd714bf9a90d311",

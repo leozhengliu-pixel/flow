@@ -1,8 +1,5 @@
 /* Reviews — list, pull request page and diff. Metrics measured from the reference app (light theme, 2026-10). */
 
-.reviews-workspace{position:relative;min-width:0;height:100%;display:flex;flex-direction:column;background:var(--theme-background);color:var(--review-fg);font-family:var(--font);letter-spacing:0;overflow:hidden}
-.reviews-list-pane,.reviews-detail-pane{min-width:0;min-height:0;flex:1;display:flex;flex-direction:column;overflow:hidden}
-
 /* Ghost icon buttons (header filter / display / favorite / actions). */
 .review-ghost-button{position:relative;box-sizing:border-box;width:28px;height:28px;flex:0 0 28px;display:grid;place-items:center;padding:0 2px;border:1px solid transparent;border-radius:9999px;background:transparent;color:var(--review-fg);font:500 12px/normal var(--font)}
 .review-ghost-button:hover,.review-ghost-button[data-state=open],.review-ghost-button[aria-expanded=true]{background:var(--ui-pill-hover-bg);color:var(--review-fg-strong)}
@@ -32,26 +29,19 @@
 .review-title-code{padding:0 3px;border-radius:3px;background:var(--review-inline-code-bg);box-shadow:inset 0 0 0 1px var(--review-inline-code-ring);font:inherit;font-family:var(--font-monospace);font-size:.94em}
 
 /* ---- List ---- */
-.reviews-topbar{box-sizing:border-box;height:44px;flex:0 0 44px;display:flex;align-items:center;padding:0 10px 0 18px}
-.reviews-topbar h1{margin:0;color:var(--review-fg);font:500 13px/16px var(--font)}
 .reviews-topbar-actions{display:flex;gap:4px;margin-left:auto}
-.reviews-topbar-inner{display:contents}
-.reviews-desktop-icon{display:none}
 @media (min-width:768px){
-  .reviews-topbar{gap:12px;padding:0}
-  .reviews-topbar-inner{min-width:0;flex:1;height:44px;display:flex;align-items:center;gap:6px;padding:0 10px 0 18px}
-  .reviews-desktop-icon{display:block;flex:none;color:var(--review-fg)}
   .reviews-get-started{padding:2px 6px;border:0;border-radius:6px;background:var(--theme-surface-hover);color:var(--review-fg-muted);font:450 11px/normal var(--font);cursor:pointer}
   .reviews-opt-out{height:32px;padding:0 12px;border:0;border-radius:9999px;background:transparent;color:var(--review-fg-muted);font:500 13px/normal var(--font);cursor:pointer}
   .reviews-opt-out:hover{background:var(--ui-pill-hover-bg)}
 }
-.reviews-mobile-sidebar{display:none}
 .reviews-tabs{box-sizing:border-box;height:43px;flex:0 0 43px;display:flex;align-items:flex-start;gap:6px;padding:8px 8px 0}
 .reviews-tabs a,.review-detail-tabs nav a{box-sizing:border-box;height:28px;display:flex;align-items:center;padding:0 10px;font:500 12px/normal var(--font);text-decoration:none}
 .review-groups{min-height:0;flex:1;overflow-y:auto;padding:0 0 8px}
-.review-groups>section{display:flex;flex-direction:column}
+.review-groups--virtual{padding:0}
+.review-groups>section,.review-group-entry{display:flex;flex-direction:column}
 .review-group-heading{box-sizing:border-box;height:28px;flex:0 0 28px;display:flex;align-items:center;gap:5px;margin:0 8px 2px 10px;padding:0 0 0 10px;border:0;border-radius:8px;background:var(--review-group-bg);color:var(--review-fg-muted);font:500 12px/normal var(--font);text-align:left}
-.review-groups>section+section .review-group-heading{margin-top:2px}
+.review-group-entry[data-spaced],.review-groups>section+section{padding-top:2px}
 .review-group-heading small{color:inherit;font:inherit}
 .review-group-disclosure{width:16px;height:16px;display:grid;place-items:center;color:var(--review-fg-strong)}
 .review-group-disclosure::before{content:"";border-top:4px solid currentColor;border-right:3.5px solid transparent;border-left:3.5px solid transparent;opacity:.55;transition:transform .12s ease}
@@ -531,39 +521,7 @@ html:root body .review-picker-dialog.dialog-content>label>input:not([type=checkb
     background: var(--bg-panel);
     color: var(--review-fg);
   }
-  html:root body .app .reviews-topbar {
-    box-sizing: border-box;
-    height: 44px;
-    flex: 0 0 44px;
-    padding: 0 8px;
-    border-bottom: .5px solid var(--border);
-    gap: 0;
-  }
-  html:root body .app .reviews-topbar h1 {
-    margin: 0 0 0 12px;
-    border-style: none;
-    color: var(--text);
-    font: 500 13px/normal var(--font);
-  }
-  html:root body .app .reviews-topbar .reviews-mobile-sidebar[data-sidebar-trigger] {
-    display: grid;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    flex: 0 0 32px;
-    margin: 0;
-    padding: 0 2px;
-    border: .5px solid transparent;
-    border-radius: 9999px;
-    background: transparent;
-    color: var(--text);
-    font: 500 12px/normal var(--font);
-  }
-  html:root body .app .reviews-topbar [data-sidebar-trigger]::before,
-  html:root body .app .reviews-topbar [data-sidebar-trigger]::after { content: none; }
-  html:root body .app .reviews-topbar [data-sidebar-trigger] > svg,
   html:root body .app .reviews-topbar .review-ghost-button svg { opacity: .64; }
-  html:root body .app .reviews-topbar [data-sidebar-trigger] > svg { display: block; width: 14px; height: 14px; }
   html:root body .app .reviews-topbar-actions { display: flex; gap: 4px; margin-left: auto; }
   html:root body .app .reviews-topbar .review-ghost-button {
     border: .5px solid transparent;
@@ -592,7 +550,6 @@ html:root body .review-picker-dialog.dialog-content>label>input:not([type=checkb
   html:root body .app .reviews-tabs a:nth-of-type(2) { order: 1; }
   .reviews-tab-label--desktop { display: none; }
   /* The phone list: full-bleed 40px rows inside 8px insets, flat group bars with an always-visible count. */
-  html:root body .app .review-groups>section+section .review-group-heading { margin-top: 2px; }
   html:root body .app .review-groups .review-group-heading {
     position: relative;
     z-index: 10;

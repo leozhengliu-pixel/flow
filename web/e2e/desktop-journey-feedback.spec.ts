@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, type Locator, type Page } from '@playwright/test'
 import type { AccountBootstrap } from '../src/types/flow'
 import { acceptanceCrop, acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance, withinBudget, workspaceBootstrap, workspaceHeaders, workspaceRead } from './acceptance-fixture'
+import { createReview } from './review-findings-fixture'
 import { createFixtureWorkspace, test } from './workspace-fixture'
 
 // Let Playwright intercept the API requests this spec holds open in the production preview.
@@ -49,6 +50,69 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
   const crop = async (region: Locator, name: string) => {
     if (capture) await acceptanceCrop(region, `${name}-${profile.name}`)
   }
+
+  test('shows the Reviews shell while workspace bootstrap is pending', async ({ page, request, workspaceKey }) => {
+    await createReview(request, workspaceKey)
+    await setAcceptanceAppearance(page, profile, workspaceKey)
+    const bootstrap = await holdRequest(page, /^\/api\/(issue-records\/)?bootstrap$/, 'GET')
+    try {
+      await page.goto(`/${workspaceKey}/reviews`)
+      const shell = page.locator('.reviews-list-pane[aria-busy="true"]')
+      await expect(shell.getByRole('heading')).toHaveText(/^(Reviews|评审|代码评审)$/)
+      await expect(shell.locator('.skeleton-rows')).toBeVisible()
+      await expect(page.locator('.review-list-row')).toHaveCount(0)
+      await crop(shell, 'reviews-bootstrap-pending')
+      expect((await bootstrap.finish()).ok()).toBe(true)
+      await expect(shell).toHaveCount(0)
+      await expect(page.locator('.reviews-tabs')).toBeVisible()
+      await expectAcceptanceAppearance(page, profile)
+    } finally { bootstrap.release() }
+  })
+
+  test('gives immediate bulk label feedback and restores a refused row', async ({ page, request, workspaceKey }) => {
+    await setAcceptanceAppearance(page, profile, workspaceKey)
+    const names = ['QA', '\u4fdd\u7559 International customer feedback and launch readiness']
+    const labels = []
+    for (const name of names) {
+      const result = await request.post('/api/labels', { headers: workspaceHeaders(workspaceKey), data: { name, resourceType: 'issue' } })
+      expect(result.status()).toBe(201)
+      labels.push(await result.json() as { id: string })
+    }
+    await page.goto(`/${workspaceKey}/settings/labels`)
+    await expectAcceptanceAppearance(page, profile)
+    const row = (name: string) => page.getByTestId('domain-label-row').filter({ has: page.getByText(name, { exact: true }) })
+    for (const name of names) {
+      const checkbox = row(name).getByRole('checkbox')
+      await checkbox.check()
+      await expect(checkbox).toBeChecked()
+    }
+    const bulk = page.locator('.domain-label-bulk')
+    const actions = bulk.getByRole('button', { name: /^(Actions|操作)$/ })
+    await expect(bulk.locator('strong')).toHaveText('2')
+    await actions.hover()
+    await page.keyboard.press('Tab')
+    await actions.focus()
+    await expect(actions.and(page.locator(':focus-visible'))).toHaveCount(1)
+    await activate(actions)
+    const remove = page.getByRole(profile.phone ? 'option' : 'menuitem', { name: /^(Delete labels…|删除标签…)$/ })
+    await expect(remove).toBeVisible()
+    await crop(page.getByRole(profile.phone ? 'dialog' : 'menu').filter({ has: remove }), 'bulk-label-actions')
+    const accepted = await holdRequest(page, new RegExp(`^/api/labels/${labels[0].id}$`), 'DELETE')
+    const refused = await holdRequest(page, new RegExp(`^/api/labels/${labels[1].id}$`), 'DELETE', 403)
+    try {
+      await withinBudget(page, 'Confirm bulk label deletion', remove, 'click', () => activate(remove), { selector: '.domain-label-bulk', hidden: true })
+      await expect(row(names[0])).toHaveCount(0)
+      await expect(row(names[1])).toHaveCount(0)
+      await crop(page.locator('.domain-labels-page'), 'bulk-label-pending')
+      expect((await refused.finish()).status()).toBe(403)
+      await expect(row(names[1])).toBeVisible()
+      await expect(page.locator('[data-flow-toast][data-kind="error"]')).toContainText('Fixture rejected the write')
+      await crop(row(names[1]), 'bulk-label-refused')
+      expect((await accepted.finish()).status()).toBe(204)
+      await expect(row(names[0])).toHaveCount(0)
+      await expect(row(names[1])).toBeVisible()
+    } finally { accepted.release(); refused.release() }
+  })
 
   test('opens the editor from the team document create response', async ({ page, request, workspaceKey }) => {
     const { teams: [team] } = await workspaceBootstrap(request, workspaceKey)
@@ -214,6 +278,10 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
 
   test('opens and submits the composer, then commits the title on Enter and blur', async ({ page, request, workspaceKey }) => {
     const { teams: [team] } = await workspaceBootstrap(request, workspaceKey)
+    const projectName = profile.locale === 'zh-CN' ? '\u516c\u6d4b' : 'International launch readiness and partner coordination'
+    const createdProject = await request.post('/api/projects', { headers: workspaceHeaders(workspaceKey), data: { name: projectName, teamIds: [team.id] } })
+    expect(createdProject.status()).toBe(201)
+    const project = await createdProject.json() as { id: string }
     await setAcceptanceAppearance(page, profile, workspaceKey)
     const path = `/${workspaceKey}/team/${team.key}/all`
     await page.goto(path)
@@ -232,26 +300,44 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     await expect(body).toBeFocused()
     const description = 'Follow-up details'
     await body.fill(description)
+    const picker = dialog.getByRole('combobox', { name: /^(Change project|更改项目|修改项目)$/ })
+    await picker.hover()
+    await page.keyboard.press('Tab')
+    await picker.focus()
+    await expect(picker.and(page.locator(':focus-visible'))).toHaveCount(1)
+    await activate(picker)
+    await activate(page.getByRole('option', { name: projectName, exact: true }))
+    await expect(picker).toContainText(projectName)
     await shot(page, 'feedback-issue-composer')
     const issueCollection = /^\/api\/(issue-records|issues)$/
+    const creating = dialog.getByRole('button', { name: /^(Creating…|正在创建…)$/ })
+    const feedback = { selector: `${composer} button[type="submit"]:disabled`, text: profile.locale === 'zh-CN' ? '正在创建…' : 'Creating…' }
     const refused = await holdRequest(page, issueCollection, 'POST', true)
     try {
-      await withinBudget(page, 'Submit issue composer (rejected)', submit, 'click', () => activate(submit), { selector: composer, hidden: true })
-      expect((await refused.finish()).status()).toBe(422)
+      await withinBudget(page, 'Submit issue composer (rejected)', submit, 'click', () => activate(submit), feedback)
+      await expect(creating).toBeDisabled()
       await expect(title).toHaveText(draft)
       await expect(body).toHaveText(description)
+      await crop(creating, 'issue-creating')
+      expect((await refused.finish()).status()).toBe(422)
+      await expect(submit).toBeEnabled()
+      await expect(title).toHaveText(draft)
+      await expect(body).toHaveText(description)
+      await expect(picker).toContainText(projectName)
       await expect(page).toHaveURL(new RegExp(`${path}$`))
     } finally { refused.release() }
 
     const created = await holdRequest(page, issueCollection, 'POST')
     const issue = await (async () => {
       try {
-        await withinBudget(page, 'Submit issue composer', submit, 'click', () => activate(submit), { selector: composer, hidden: true })
+        await withinBudget(page, 'Submit issue composer', submit, 'click', () => activate(submit), feedback)
+        await expect(creating).toBeDisabled()
         const reply = await created.finish()
         expect(reply.status()).toBe(201)
-        return await reply.json() as { id: string; identifier: string }
+        return await reply.json() as { id: string; identifier: string; project?: { id: string } }
       } finally { created.release() }
     })()
+    expect(issue.project?.id).toBe(project.id)
     await expect(page).toHaveURL(new RegExp(`/issue/${issue.identifier}(?:/|$)`))
     const issueTitle = page.locator(`.issue-view ${titleField}`).first()
     const breadcrumb = page.locator('.issue-breadcrumb')

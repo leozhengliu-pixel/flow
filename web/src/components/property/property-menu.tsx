@@ -217,8 +217,9 @@ export function PropertyMenu({ label, value, icon, options, onChange, onCreate, 
   const labelEntry = (entry: LabelMenuEntry, checked: boolean) => entry.type === 'group'
     ? <LabelGroupOption key={`group:${entry.group.id}`} group={entry.group} open={openLabelGroupId === entry.group.id} selectedIds={selectedSet} listboxId={listboxId} onOpenChange={next => setOpenLabelGroupId(next ? entry.group.id : undefined)} onChoose={option => { command.choose(option); setOpen(false) }} onToggle={option => command.choose(option)} onClear={() => { const option = entry.group.options.find(item => selectedSet.has(item.id)); if (option) command.choose(option) }} onCreate={onCreate ? name => { setOpen(false); void onCreate(name, entry.group.id) } : undefined}/>
     : <CommandOption key={entry.option.id} option={entry.option} groupName={entry.groupName} active={entry.option.id === command.activeId} checked={checked} labelHover listboxId={listboxId} icon={iconFor(label)} multi onChoose={() => command.choose(entry.option)} onActive={() => { setOpenLabelGroupId(undefined); command.setActiveId(entry.option.id) }}/>
-  const noProject = command.filteredOptions.filter(option => !option.id)
-  const projects = command.filteredOptions.filter(option => option.id)
+  const projectOptions = open && kind === 'project' ? command.filteredOptions : []
+  const noProject = projectOptions.filter(option => !option.id)
+  const projects = projectOptions.filter(option => option.id)
   const selectedProjects = projects.filter(option => command.isSelected(option.id))
   const otherProjects = projects.filter(option => !command.isSelected(option.id))
   const createName = command.query.trim()
@@ -262,7 +263,7 @@ export function PropertyMenu({ label, value, icon, options, onChange, onCreate, 
   const menuTrigger = customTrigger
     ? <Popover.Anchor asChild>{customTrigger({ open, activeTrigger, openMenu: triggerId => { setActiveTrigger(triggerId); setHoverOpen(false); setOpen(true) } })}</Popover.Anchor>
     : tooltipContent ? <Tooltip.Trigger asChild>{popoverTrigger}</Tooltip.Trigger> : popoverTrigger
-  const content = kind === 'project-labels' ? <ProjectLabelMenuContent options={options} selectedIds={selected} groupId={labelGroupId} onChoose={id => { void onChange?.(id) }} onCreate={onCreate} onClose={() => setOpen(false)}/> : <div data-property-multiple={multiple ? kind : undefined} onKeyDown={onCommandKeyDown}>
+  const content = kind === 'project' && !open ? null : kind === 'project-labels' ? <ProjectLabelMenuContent options={options} selectedIds={selected} groupId={labelGroupId} onChoose={id => { void onChange?.(id) }} onCreate={onCreate} onClose={() => setOpen(false)}/> : <div data-property-multiple={multiple ? kind : undefined} onKeyDown={onCommandKeyDown}>
           {kind === 'standard' && groupHeading && <h3 className="sr-only">{t(groupHeading)}</h3>}
           <div className={`property-command-search${hideSearch && !command.query ? ' is-visually-hidden' : ''}`}>
             <input ref={commandInputRef} value={command.query} onFocus={() => setOpenLabelGroupId(undefined)} onChange={event => { command.onQueryChange(event.target.value); onSearchChange?.(event.target.value) }} aria-label={placeholder} aria-controls={listboxId} aria-activedescendant={command.activeId ? `${listboxId}-${command.activeId || 'none'}` : undefined} placeholder={placeholder} autoComplete="off" spellCheck={false}/>

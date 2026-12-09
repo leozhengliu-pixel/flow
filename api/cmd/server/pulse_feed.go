@@ -505,8 +505,15 @@ func (s *server) pulseRequestContext(w http.ResponseWriter, r *http.Request) (*s
 	return snapshot, newPulseRules(snapshot), viewer, true
 }
 
-func (s *server) pulseOwnedRequestContext(w http.ResponseWriter, r *http.Request) (*store.PulseRead, *pulseRules, pulseViewer, bool) {
-	read, found, err := s.store.BeginPulseRead(r.Context(), workspaceKey(r), true)
+func (s *server) pulseOwnedRequestContext(w http.ResponseWriter, r *http.Request, unreadOnly bool) (*store.PulseRead, *pulseRules, pulseViewer, bool) {
+	var read *store.PulseRead
+	var found bool
+	var err error
+	if unreadOnly {
+		read, found, err = s.store.BeginPulseUnreadRead(r.Context(), workspaceKey(r))
+	} else {
+		read, found, err = s.store.BeginPulseRead(r.Context(), workspaceKey(r), true)
+	}
 	if err != nil {
 		issueRecordsError(w, err)
 		return nil, nil, pulseViewer{}, false
@@ -537,7 +544,7 @@ func (s *server) pulseOwnedRequestContext(w http.ResponseWriter, r *http.Request
 }
 
 func (s *server) getPulseFeed(w http.ResponseWriter, r *http.Request) {
-	read, rules, viewer, ok := s.pulseOwnedRequestContext(w, r)
+	read, rules, viewer, ok := s.pulseOwnedRequestContext(w, r, false)
 	if !ok {
 		return
 	}
@@ -631,7 +638,7 @@ func (s *server) getPulseFeed(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getPulseUnread(w http.ResponseWriter, r *http.Request) {
-	read, rules, viewer, ok := s.pulseOwnedRequestContext(w, r)
+	read, rules, viewer, ok := s.pulseOwnedRequestContext(w, r, true)
 	if !ok {
 		return
 	}

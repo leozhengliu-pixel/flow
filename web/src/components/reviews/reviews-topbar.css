@@ -1,0 +1,47 @@
+.reviews-workspace{position:relative;min-width:0;height:100%;display:flex;flex-direction:column;background:var(--theme-background);color:var(--review-fg);font-family:var(--font);letter-spacing:0;overflow:hidden}
+.reviews-list-pane,.reviews-detail-pane{min-width:0;min-height:0;flex:1;display:flex;flex-direction:column;overflow:hidden}
+.reviews-list-pane[aria-busy=true] .skeleton{background-color:var(--theme-surface-active)}
+.reviews-topbar{box-sizing:border-box;height:44px;flex:0 0 44px;display:flex;align-items:center;padding:0 10px 0 18px}
+.reviews-topbar h1{margin:0;color:var(--review-fg);font:500 13px/16px var(--font)}
+.reviews-topbar-inner{display:contents}
+.reviews-desktop-icon,.reviews-mobile-sidebar{display:none}
+
+@media (min-width:768px){
+  .reviews-topbar{gap:12px;padding:0}
+  .reviews-topbar-inner{min-width:0;flex:1;height:44px;display:flex;align-items:center;gap:6px;padding:0 10px 0 18px}
+  .reviews-desktop-icon{display:block;flex:none;color:var(--review-fg)}
+}
+
+@media (max-width:767px){
+  html:root body .app .reviews-topbar {
+    box-sizing: border-box;
+    height: 44px;
+    flex: 0 0 44px;
+    padding: 0 8px;
+    border-bottom: .5px solid var(--border);
+    gap: 0;
+  }
+  html:root body .app .reviews-topbar h1 {
+    margin: 0 0 0 12px;
+    border-style: none;
+    color: var(--text);
+    font: 500 13px/normal var(--font);
+  }
+  html:root body .app .reviews-topbar .reviews-mobile-sidebar[data-sidebar-trigger] {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    flex: 0 0 32px;
+    margin: 0;
+    padding: 0 2px;
+    border: .5px solid transparent;
+    border-radius: 9999px;
+    background: transparent;
+    color: var(--text);
+    font: 500 12px/normal var(--font);
+  }
+  html:root body .app .reviews-topbar [data-sidebar-trigger]::before,
+  html:root body .app .reviews-topbar [data-sidebar-trigger]::after { content: none; }
+  html:root body .app .reviews-topbar [data-sidebar-trigger] > svg { display: block; width: 14px; height: 14px; opacity: .64; }
+}

@@ -1,10 +1,12 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { toast } from '@/lib/toast'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap } from '@/test/fixtures'
 import { deleteWorkspaceLabel } from '@/lib/api'
+import { ApiError } from '@/lib/api-client'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { DomainLabelsSettings } from './domain-settings'
 
 vi.mock('@/lib/api', async original => ({ ...await original<typeof import('@/lib/api')>(), deleteWorkspaceLabel: vi.fn() }))
@@ -51,6 +53,49 @@ it('keeps failed deletion open and retryable without hiding the label', async ()
   await userEvent.setup().click(screen.getByRole('button', { name: /^Delete$/ }))
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   expect(deleteWorkspaceLabel).toHaveBeenCalledTimes(2)
+})
+
+it('hides bulk deletions immediately and restores only the refused label', async () => {
+  let confirmDelete!: () => void
+  let rejectDelete!: (error: Error) => void
+  const accepted = new Promise<void>(resolve => { confirmDelete = resolve })
+  const refused = new Promise<void>((_resolve, reject) => { rejectDelete = reject })
+  vi.mocked(deleteWorkspaceLabel).mockImplementation(id => id === 'accepted' ? accepted : refused)
+  const reload = vi.fn().mockResolvedValue(undefined)
+  const invalidate = vi.fn()
+  window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
+  try {
+    render(<I18nProvider><DomainLabelsSettings resourceType="issue" data={makeBootstrap({
+      labels: [
+        { id: 'accepted', name: 'Disposable', color: '#aabbcc', scope: 'Workspace', resourceType: 'issue' },
+        { id: 'refused', name: 'Protected', color: '#aabbcc', scope: 'Workspace', resourceType: 'issue' },
+      ], labelGroups: [],
+    })} onReload={reload}/></I18nProvider>)
+
+    const user = userEvent.setup()
+    for (const row of screen.getAllByTestId('domain-label-row')) {
+      await user.click(within(row).getByRole('checkbox', { name: 'Select label' }))
+    }
+    await user.click(screen.getByRole('button', { name: 'Actions' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Delete labels…' }))
+    expect(screen.queryAllByTestId('domain-label-row')).toHaveLength(0)
+    expect(invalidate).not.toHaveBeenCalled()
+    expect(reload).not.toHaveBeenCalled()
+
+    await act(async () => rejectDelete(new ApiError('Delete denied', 403)))
+    expect(screen.getByRole('button', { name: 'Open Protected menu' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Open Disposable menu' })).not.toBeInTheDocument()
+    expect(toast.error).toHaveBeenCalledWith('Delete denied')
+    expect(invalidate).not.toHaveBeenCalled()
+
+    await act(async () => confirmDelete())
+    expect(reload).toHaveBeenCalledOnce()
+    expect(invalidate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      detail: expect.objectContaining({ labelIds: ['accepted'] }),
+    }))
+  } finally {
+    window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
+  }
 })
 
 it('renders initiative labels with the initiative resource and usage column', async () => {

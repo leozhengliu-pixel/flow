@@ -99,6 +99,34 @@ it('reuses the filled desktop action glyphs alongside the compact controls', asy
   }
 })
 
+it('shows submission progress, retains a refused draft, and keeps its project when creating more', async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  let rejectCreate!: (error: Error) => void
+  const pending = new Promise<Issue>((_resolve, reject) => { rejectCreate = reject })
+  const onCreate = vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce(makeIssue())
+  const onOpenChange = vi.fn()
+  mount({ initialTeamId: 'team-custom', initialProjectId: singleTeamProject.id, onCreate, onOpenChange })
+  await settle()
+  await submit(user, 'Project E2E follow-up')
+
+  expect(screen.getByRole('button', { name: 'Creating…' })).toBeDisabled()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Project E2E follow-up')
+  expect(screen.getByRole('combobox', { name: 'Change project' })).toHaveTextContent(singleTeamProject.name)
+  expect(onCreate).toHaveBeenCalledOnce()
+  expect(onOpenChange).not.toHaveBeenCalled()
+
+  await act(async () => rejectCreate(new Error('Issue create denied')))
+  expect(screen.getByRole('alert')).toHaveTextContent('Issue create denied')
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Project E2E follow-up')
+  await user.click(screen.getByRole('checkbox', { name: 'Create more' }))
+  await user.click(screen.getByRole('button', { name: 'Create issue' }))
+
+  expect(onCreate).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Project E2E follow-up', projectId: singleTeamProject.id, createMore: true }))
+  await waitFor(() => expect(screen.getByLabelText('Issue title')).toHaveTextContent(/^$/))
+  expect(screen.getByRole('combobox', { name: 'Change project' })).toHaveTextContent(singleTeamProject.name)
+  expect(onOpenChange).not.toHaveBeenCalled()
+})
+
 describe('new issue: the status comes from the target team workflow', () => {
   it('a workspace Todo handed in for a custom-workflow team becomes that team default and is never offered', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 })

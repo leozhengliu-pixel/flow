@@ -90,29 +90,31 @@ func (s *SQLiteStore) BeginPulseRead(ctx context.Context, workspace string, inde
 	return s.beginPulseRead(ctx, workspace, indexed, pulseReadSources)
 }
 
+// BeginPulseUnreadRead loads source rules only when there are updates to count.
+func (s *SQLiteStore) BeginPulseUnreadRead(ctx context.Context, workspace string) (*PulseRead, bool, error) {
+	return s.beginPulseRead(ctx, workspace, true, pulseReadUnread)
+}
+
 // BeginPulseScheduleRead first loads only identity and feature settings. A
 // disabled scheduler never visits per-user settings or update collections.
 func (s *SQLiteStore) BeginPulseScheduleRead(ctx context.Context, workspace string) (*PulseRead, bool, error) {
 	return s.beginPulseRead(ctx, workspace, false, pulseReadSchedule)
 }
 
-// pulseReadSelection is what a bounded pulse read selects when it opens: the
-// source rules (PulseSources), only identity and feature settings (the
-// scheduler), or nothing (one event source loads its own records). Off mode
-// treats nothing as the source rules.
+// pulseReadSelection controls which installed records the read opens.
 type pulseReadSelection int
 
 const (
 	pulseReadSources pulseReadSelection = iota
 	pulseReadSchedule
 	pulseReadNothing
+	pulseReadUnread
 )
 
 func (s *SQLiteStore) beginPulseRead(ctx context.Context, workspace string, indexed bool, selection pulseReadSelection) (_ *PulseRead, found bool, err error) {
-	schedule := selection == pulseReadSchedule
 	if !s.BoundedMetadataEnabled() {
 		var snapshot *PulseFeedSnapshot
-		if schedule {
+		if selection == pulseReadSchedule {
 			snapshot, found = s.legacyPulseSchedule(workspace, false)
 		} else if indexed {
 			snapshot, found = s.PulseFeed(workspace)
@@ -143,7 +145,17 @@ func (s *SQLiteStore) beginPulseRead(ctx context.Context, workspace string, inde
 		return nil, true, err
 	}
 	read.releases = append(read.releases, release)
-	if schedule {
+	if selection == pulseReadUnread {
+		if err := read.index(ctx); err != nil {
+			return nil, true, err
+		}
+		indexed = false
+		selection = pulseReadSources
+		if len(read.Snapshot.Recent) == 0 {
+			selection = pulseReadSchedule
+		}
+	}
+	if selection == pulseReadSchedule {
 		for _, item := range []struct {
 			name   string
 			target any

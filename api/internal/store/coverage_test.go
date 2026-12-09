@@ -22,7 +22,8 @@ var scaleSnapshotMethods = strings.Fields(`WorkspaceMetadata WorkspaceMetadataFo
 BeginCycleScheduleRead MutateAgentSessionLifecycle CreateChatRequestAsk BeginLoopRunStartRead MutateLoopRunStart MutateLoopNextRun CreateTeamRecords BeginColdMetadataRead beginColdMetadataRead readMetadataLogicalWorkspaceAdmitted sweepAgentLiveWorkspace mutateBoundedScopedImage
 UpdatePortfolioProject CreatePortfolioDocument DeletePortfolioDocument
 BeginWorkflowRunPage BeginWorkflowScheduleRead MutateWorkflowRun BeginIntegrationDeliveryRead MutateIntegrationDelivery BeginAdvancedScheduleRead maintainAdvancedSchedulesAt MutateUserSettings
-BeginAPIKeySettingsRead BeginWebhookSettingsRead BeginApplicationWebhookSettingsRead ApplicationWebhookWorkspaceCount WebhookVisibleTeams beginSettingsReadSource AccountSettings`)
+BeginAPIKeySettingsRead BeginWebhookSettingsRead BeginApplicationWebhookSettingsRead ApplicationWebhookWorkspaceCount WebhookVisibleTeams beginSettingsReadSource AccountSettings
+BeginPulseUnreadRead`)
 
 func scaleRouteBinding(set *token.FileSet, call *ast.CallExpr) (string, error) {
 	var handler bytes.Buffer
@@ -346,6 +347,7 @@ func TestScaleInventoryRejectsNewHandlerOrMethodValue(t *testing.T) {
 		`package probe; func request() { _ = s.BeginProjectedInstalledResourcePointRead(ctx, access, kind, ref) }`,
 		`package probe; func request() { _ = s.BeginTeamMaintenanceRead(ctx, key) }`,
 		`package probe; func request() { _ = s.BeginPulseRead(ctx, key, true) }`,
+		`package probe; func request() { _ = s.BeginPulseUnreadRead(ctx, key) }`,
 		`package probe; func request() { _ = s.BeginPulseScheduleRead(ctx, key) }`,
 		`package probe; func request() { _ = s.BeginNotificationVisibilityRead(ctx, access) }`,
 		`package probe; func request() { _ = s.BeginMemberDirectoryRead(ctx, key, true) }`,

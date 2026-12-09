@@ -1,6 +1,7 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { AlertCircle, GitMerge, GitPullRequest, RefreshCw, Search, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Virtuoso } from "react-virtuoso";
 import { toast } from "@/lib/toast";
 
 import { Avatar } from "@/components/issue/issue-row";
@@ -33,7 +34,7 @@ import {
 } from "./review-list-model";
 import { ReviewsEmptyIllustration } from "./reviews-empty-illustration";
 import { ReviewsOnboarding } from "./reviews-onboarding";
-import { SidebarLeftIcon } from "@/components/ui/view-action-icons";
+import { ReviewsTopbar } from "./reviews-topbar";
 import { useReviewListControls } from "./use-review-list-controls";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { PersonHover } from "@/components/property/person-info";
@@ -208,7 +209,46 @@ function ReviewList({
   const baseItems = useMemo(() => reviewBaseItems(data, view, display), [data, view, display]);
   const visible = useMemo(() => baseItems.filter((item) => matchesReviewFilters(item, filters)).sort((a, b) => compareReviews(a, b, display)), [baseItems, filters, display]);
   const groups = useMemo(() => groupReviews(visible, display, data.viewer.id), [visible, display, data.viewer.id]);
-  const isCollapsed = (id: string) => reviewGroupCollapsedByDefault(id) !== toggledGroups.has(id);
+  const grouped = display.grouping !== "none";
+  const sections = useMemo(() => groups.map(group => ({
+    ...group,
+    collapsed: grouped && reviewGroupCollapsedByDefault(group.id) !== toggledGroups.has(group.id),
+  })), [groups, grouped, toggledGroups]);
+  const virtual = visible.length > 0 && baseItems.length > 80;
+  const entries = useMemo(() => {
+    if (!virtual) return undefined;
+    const rows: ({ group: (typeof sections)[number]; spaced: boolean; key: string } | { item: CodeReview; key: string })[] = [];
+    sections.forEach((section, index) => {
+      if (grouped) rows.push({ group: section, spaced: index > 0, key: `group:${section.id}` });
+      if (!section.collapsed) {
+        for (const item of section.items) rows.push({ item, key: `review:${item.id}` });
+      }
+    });
+    return rows;
+  }, [sections, grouped, virtual]);
+  const renderGroupHeading = (section: (typeof sections)[number]) => (
+    <button
+      type="button"
+      aria-expanded={!section.collapsed}
+      className="review-group-heading"
+      title={t("Toggle group")}
+      onClick={() => setToggledGroups(current => {
+        const next = new Set(current);
+        if (next.has(section.id)) next.delete(section.id);
+        else next.add(section.id);
+        return next;
+      })}
+    >
+      {display.grouping === "author" || display.grouping === "repository" ? <span data-i18n-ignore>{section.label}</span> : <span>{t(section.label)}</span>}
+      <small>{section.items.length}</small>
+      <i className="review-group-disclosure" aria-hidden="true" />
+      <ReviewGroupChevron className="review-group-chevron" />
+    </button>
+  );
+  const renderRow = (item: CodeReview) => {
+    const href = reviewPath(data.workspace.urlKey, item);
+    return <ReviewRow key={item.id} item={item} display={display} href={href} onOpen={() => onNavigate(href)} />;
+  };
   const access = resolveCodeReviewAccess(data);
   // "Sync now": imports the open pull and merge requests of every connected
   // repository, for code hosts whose webhooks do not reach Flow.
@@ -228,7 +268,7 @@ function ReviewList({
       setSyncing(false);
     }
   };
-  const tabs = [
+  const tabs = useMemo(() => [
     { id: "for-you" as const, label: "For you", phoneLabel: "To review", path: reviewsPath(data.workspace.urlKey) },
     { id: "created" as const, label: "Created", phoneLabel: "Created", path: reviewsPath(data.workspace.urlKey, "created") },
   ].map((item) => ({
@@ -236,17 +276,11 @@ function ReviewList({
     // The incoming badge counts review requests; the viewer's own pull requests live under Created.
     // Keep the count independent of the selected tab so switching views cannot change its meaning.
     count: reviewBaseItems(data, item.id, defaultReviewDisplay(item.id)).filter((review) => item.id === 'created' || review.author.id !== data.viewer.id).length,
-  }));
+  })), [data]);
   return (
     <section className="reviews-list-pane">
       <div className="reviews-header">
-        <header className="reviews-topbar">
-          <div className="reviews-topbar-inner">
-          <button className="reviews-mobile-sidebar" aria-label={t("Open sidebar")} data-sidebar-trigger onClick={onOpenSidebar} type="button">
-            <SidebarLeftIcon />
-          </button>
-          <GitPullRequest aria-hidden="true" className="reviews-desktop-icon" size={16}/>
-          <h1>{t("Reviews")}</h1>
+        <ReviewsTopbar onOpenSidebar={onOpenSidebar}>
           {onboarding && <button className="reviews-get-started" type="button" onClick={() => onNavigate(integrationSettingsPath(data.workspace.urlKey, "github"))}>{t("Get started")}</button>}
           <div className="reviews-topbar-actions">
             {onboarding ? <button className="reviews-opt-out" type="button" disabled={optingOut} onClick={() => void optOut()}>{t("I don't do code review")}</button> : <>
@@ -258,8 +292,7 @@ function ReviewList({
             <ReviewDisplayMenu display={display} view={view} onChange={setDisplay} />
             </>}
           </div>
-          </div>
-        </header>
+        </ReviewsTopbar>
         {!onboarding && <nav className="reviews-tabs" aria-label={t("Reviews")}>
           {tabs.map((item) => (
             <a
@@ -280,40 +313,26 @@ function ReviewList({
         </nav>}
       </div>
       <div className="review-filter-host" ref={setFilterHost} />
-      {visible.length ? (
+      {entries ? (
+        <Virtuoso
+          className="review-groups review-groups--virtual"
+          data={entries}
+          initialItemCount={20}
+          defaultItemHeight={40}
+          increaseViewportBy={160}
+          computeItemKey={(_index, row) => row.key}
+          itemContent={(_index, row) => "item" in row ? renderRow(row.item) : (
+            <div className="review-group-entry" data-spaced={row.spaced || undefined}>{renderGroupHeading(row.group)}</div>
+          )}
+        />
+      ) : visible.length ? (
         <div className="review-groups">
-          {groups.map((group) => {
-            const collapsed = display.grouping !== "none" && isCollapsed(group.id);
-            return (
-              <section key={group.id}>
-                {display.grouping !== "none" && (
-                  <button
-                    type="button"
-                    aria-expanded={!collapsed}
-                    className="review-group-heading"
-                    title={t("Toggle group")}
-                    onClick={() =>
-                      setToggledGroups((current) => {
-                        const next = new Set(current);
-                        if (next.has(group.id)) next.delete(group.id);
-                        else next.add(group.id);
-                        return next;
-                      })
-                    }
-                  >
-                    {display.grouping === "author" || display.grouping === "repository" ? <span data-i18n-ignore>{group.label}</span> : <span>{t(group.label)}</span>}
-                    <small>{group.items.length}</small>
-                    <i className="review-group-disclosure" aria-hidden="true" />
-                    <ReviewGroupChevron className="review-group-chevron" />
-                  </button>
-                )}
-                {!collapsed &&
-                  group.items.map((item) => (
-                    <ReviewRow key={item.id} item={item} display={display} href={reviewPath(data.workspace.urlKey, item)} onOpen={() => onNavigate(reviewPath(data.workspace.urlKey, item))} />
-                  ))}
-              </section>
-            );
-          })}
+          {sections.map(section => (
+            <section key={section.id}>
+              {grouped && renderGroupHeading(section)}
+              {!section.collapsed && section.items.map(renderRow)}
+            </section>
+          ))}
         </div>
       ) : onboarding ? (
         <ReviewsOnboarding onConnect={(provider) => onNavigate(integrationSettingsPath(data.workspace.urlKey, provider))} />

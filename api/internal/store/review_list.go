@@ -36,6 +36,11 @@ func (s *SQLiteStore) ReviewListPage(ctx context.Context, workspace, principal s
 
 	var access AccessContext
 	if !authDisabled {
+		// ResolveAccess can borrow the installed team policy when it matches
+		// this snapshot. Keep its reservation until projection is complete.
+		owner := &ResourceRead{store: s}
+		defer owner.Close()
+		snapshot, _ = withResourcePolicyMemo(snapshot, owner)
 		timing := telemetry.Begin(snapshot, telemetry.ReviewListPolicy)
 		access, err = s.ResolveAccess(snapshot, workspace, principal, key)
 		timing.End()

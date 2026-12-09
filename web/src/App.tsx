@@ -187,6 +187,7 @@ import {
 import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-gate';
 import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProjectResource } from '@/lib/confirmed-write';
 import { DocumentPagePlaceholder } from '@/components/documents/document-page-placeholder';
+import { ReviewsLoading } from '@/components/reviews/reviews-topbar';
 import type { DocumentBreadcrumbRecord } from '@/components/documents/document-breadcrumb';
 import { createSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-authority';
 import { rememberChatPlatform } from '@/lib/chat-platform';
@@ -2748,27 +2749,23 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const sameWorkspace = (current: BootstrapData | null): current is BootstrapData =>
       current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id;
     const issue = await run(
-      () =>
-        createIssue({
-          ...input,
-          teamId: input.teamId || data.teams[0].id,
-        }),
+      () => createIssue({ ...input, teamId: input.teamId || data.teams[0].id }),
       "Could not create issue",
     );
-    setData((current) =>
-      sameWorkspace(current) && !current.issues.some(item => item.id === issue.id)
-        ? deriveResourceCounts({
-            ...current,
-            issues: [issue, ...current.issues],
-            activities: { ...current.activities, [issue.id]: [] },
-          })
-        : current,
-    );
-    if (sameWorkspace(dataRef.current)) {
-      const path = issuePath(data.workspace.urlKey, issue);
-      toastIssueCreated(issue, path, translateTitle);
-      if (!input.createMore && window.location.pathname === source) navigateTo(path);
-    }
+    const path = issuePath(data.workspace.urlKey, issue);
+    if (sameWorkspace(dataRef.current)) toastIssueCreated(issue, path, translateTitle);
+    startTransition(() => {
+      setData((current) =>
+        sameWorkspace(current) && !current.issues.some(item => item.id === issue.id)
+          ? deriveResourceCounts({
+              ...current,
+              issues: [issue, ...current.issues],
+              activities: { ...current.activities, [issue.id]: [] },
+            })
+          : current,
+      );
+      if (sameWorkspace(dataRef.current) && !input.createMore && window.location.pathname === source) navigateTo(path);
+    });
     return issue;
   };
   // "Create issue from selection" (a description, document or comment composer) creates the issue in place, like
@@ -5888,6 +5885,20 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }} />);
   }
   if (projectRequestKey && !error && loadedBootstrapRequestKey.current !== projectRequestKey) return withStore(<AppStartup />);
+  const reviewsLoading = (
+    <main className="flow-framed-workspace reviews-workspace">
+      <ReviewsLoading onOpenSidebar={() => setMobileSidebarOpen(true)} />
+    </main>
+  );
+  if ((route.kind === 'reviews' || route.kind === 'review') && !error) {
+    const workspace = account.workspaces.find(item => item.workspace.urlKey === requestedWorkspaceKey)?.workspace;
+    if (workspace && (data?.workspace.id !== workspace.id || data.viewer.id !== account.viewer.id)) {
+      return withStore(<WorkspaceBootShell><ReviewsLoading /></WorkspaceBootShell>);
+    }
+    if (workspace && data?.sync && data.sync.surface !== syncSurface) {
+      return withWorkspaceFrame(data, <>{workspaceSidebar(data, 'reviews', true)}{reviewsLoading}</>);
+    }
+  }
   if (data?.sync && data.sync.surface !== syncSurface) return withStore(error ? <ErrorState retry={load} /> : <AppStartup />);
   if (!data && !error && issuesRoute.current && issueRefresh?.locationKey === location.key && 'workspaceSlug' in route &&
       issueRefresh.view.workspace.urlKey === route.workspaceSlug && issueRefresh.view.viewer.id === session?.user.id &&
@@ -6655,24 +6666,23 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             />
           )}
         {page === "reviews" &&
-          (route.kind === "reviews" || route.kind === "review") && (
-            <ReviewsPage
-              data={data}
-              view={route.kind === "reviews" ? route.view : reviewsOriginView(location.state, data.workspace.urlKey)}
-              returnPath={navigationReturnPath(location.state, data.workspace.urlKey, reviewsPath(data.workspace.urlKey))}
-              review={
-                route.kind === "review"
-                  ? (selectedReview ?? undefined)
-                  : undefined
-              }
-              tab={route.kind === "review" ? route.tab : undefined}
-              agentSessionId={route.kind === "review" ? new URLSearchParams(location.search).get("agentSessionId") ?? undefined : undefined}
-              showAgent={((value) => (value === null ? undefined : value !== "false"))(new URLSearchParams(location.search).get("showAgent"))}
-              onNavigate={navigateTo}
-              onReload={() => reloadReviews(data.workspace.urlKey)}
-              onOpenSidebar={() => setMobileSidebarOpen(true)}
-            />
-          )}
+          (route.kind === "reviews" || route.kind === "review") &&
+          (loadedBootstrapRequestKey.current !== bootstrapRequestKey(data.viewer.id, data.workspace.urlKey) ? reviewsLoading : (
+            <Suspense fallback={reviewsLoading}>
+              <ReviewsPage
+                data={data}
+                view={route.kind === "reviews" ? route.view : reviewsOriginView(location.state, data.workspace.urlKey)}
+                returnPath={navigationReturnPath(location.state, data.workspace.urlKey, reviewsPath(data.workspace.urlKey))}
+                review={route.kind === "review" ? selectedReview ?? undefined : undefined}
+                tab={route.kind === "review" ? route.tab : undefined}
+                agentSessionId={route.kind === "review" ? new URLSearchParams(location.search).get("agentSessionId") ?? undefined : undefined}
+                showAgent={((value) => (value === null ? undefined : value !== "false"))(new URLSearchParams(location.search).get("showAgent"))}
+                onNavigate={navigateTo}
+                onReload={() => reloadReviews(data.workspace.urlKey)}
+                onOpenSidebar={() => setMobileSidebarOpen(true)}
+              />
+            </Suspense>
+          ))}
         {page === "asks" && !asksEnabled && (
           <RouteNotFound
             onOpenSidebar={() => setMobileSidebarOpen(true)}

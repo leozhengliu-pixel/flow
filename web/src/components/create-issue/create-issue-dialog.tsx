@@ -178,7 +178,6 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
   const [createMore, setCreateMore] = useState(false)
   const [expanded, setExpanded] = useState(initialExpanded)
   const [saving, setSaving] = useState(false)
-  const [submissionHidden, setSubmissionHidden] = useState(false)
   const submitting = useRef(false)
   const [error, setError] = useState<string>()
   const [files, setFiles] = useState<File[]>([])
@@ -350,6 +349,10 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
   const team = data.teams.find(item => item.id === teamId) ?? data.teams[0]
   const assignee = data.users.find(user => user.id === assigneeId)
   const project = data.projects.find(item => item.id === projectId)
+  const projectOptions = useMemo(() => [
+    { id: '', label: 'No project', icon: <NoProjectIcon/> },
+    ...data.projects.map(item => ({ id: item.id, label: item.name, color: item.color, icon: <ProjectGlyph project={item}/>, i18nIgnore: true })),
+  ], [data.projects])
   const projectMilestone = project?.milestones.find(item => item.id === projectMilestoneId)
   const cycle = data.cycles.find(item => item.id === cycleId)
   const cycles = data.cycles.filter(item => item.teamId === teamId && item.status !== 'completed')
@@ -508,9 +511,8 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
       return
     }
     submitting.current = true
+    // Keep the editors mounted until the receipt so saving can paint first.
     setSaving(true)
-    // Keep the draft state for rollback. Flows with follow-up work still report errors in the form.
-    setSubmissionHidden(!createMore && !serverDraftId && !files.length && !initialContext?.related)
     setError(undefined)
     try {
       const issue = await onCreate({
@@ -542,14 +544,13 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
         await deleteDraft(serverDraftId)
         await onDraftDeleted?.(serverDraftId)
       }
-      resetBody()
+      resetBody(createMore)
       if (failedUploads) setError(t(failedUploads === 1 ? 'Issue created, but 1 attachment failed to upload' : 'Issue created, but {count} attachments failed to upload').replace('{count}', () => String(failedUploads)))
       if (!createMore) onOpenChange(false)
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : t('Could not create issue'))
     } finally {
       submitting.current = false
-      setSubmissionHidden(false)
       setSaving(false)
     }
   }, [assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, draftKey, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
@@ -573,10 +574,10 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
     event.target.value = ''
   }
 
-  const createMotionRef = useCreateMotion(open && !submissionHidden);
+  const createMotionRef = useCreateMotion(open);
   const descriptionPreview = <div className={styles.descriptionField} aria-hidden="true"><div className="tiptap description-editor"><p className={description?.markdown ? undefined : 'is-editor-empty'} data-placeholder={t('Add description...')}>{description?.markdown}</p></div></div>
-  return <Dialog.Root open={open && !submissionHidden} onOpenChange={changeOpen}>
-    {!submissionHidden && <Dialog.Portal>
+  return <Dialog.Root open={open} onOpenChange={changeOpen}>
+    <Dialog.Portal>
       <Dialog.Overlay data-flow-motion="backdrop" className={styles.overlay} onPointerDown={() => changeOpen(false)}/>
       <Dialog.Content data-flow-motion="create" ref={createMotionRef} className={styles.dialog} data-expanded={expanded} aria-label="Create issue" onPointerDownOutside={event => event.preventDefault()} onInteractOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (saving) event.preventDefault() }}>
         <form onSubmit={event => { event.preventDefault(); void submit() }}>
@@ -603,7 +604,7 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
             <MiniProperty label="Status" ariaLabel={t('Change status')} phoneSurfaceClassName={styles.statusMenu} value={inTriage ? TRIAGE_STATUS.name : state?.name ?? 'Status'} selectedId={stateId} icon={inTriage || state ? <StatusIcon state={inTriage || !state ? TRIAGE_STATUS : state}/> : <CircleDashed aria-hidden="true"/>} options={[...availableStates].sort((a,b) => (a.position??0)-(b.position??0)).map((item,index) => ({ id:item.id,label:item.name,color:item.color,icon:phone ? <ComposerStatusGlyph state={item}/> : <StatusIcon state={item}/>,shortcut:index < 5 ? String(index+1) : undefined }))} onChange={pickStatus}/>
             <MiniProperty label="Priority" ariaLabel={t(priority ? 'Change priority' : 'Change priority. No priority is selected')} phoneSurfaceClassName={styles.priorityMenu} value={priority ? priorityNames[priority] : 'Priority'} selectedId={String(priority)} icon={<PriorityIcon priority={priority}/>} options={[0,1,2,3,4].map(item => ({ id:String(item),label:priorityNames[item],icon:<PriorityIcon priority={item}/>,shortcut:String(item) }))} onChange={value => setPriority(Number(value))}/>
             <MiniProperty label="Assignee" ariaLabel={t(assignee ? 'Change assignee' : 'Change assignee. Currently no one is assigned.')} menuContext={phone ? 'Assigned users' : 'New issue'} phoneSurfaceClassName={styles.assigneeMenu} value={assignee?.displayName ?? 'Assignee'} selectedId={assigneeId} icon={assignee ? <Avatar id={assignee.id} name={assignee.displayName}/> : <NoAssigneeIcon/>} options={assigneeMenuOptions(data.users.filter(user => user.active), { teamId, allowAgents: agentsAvailable(data), phoneLayout: phone ? { viewerId: data.viewer.id, assigneeId, locale } : undefined })} searchPlaceholder="Assign to…" onChange={setAssigneeId}/>
-            <MiniProperty label="Project" ariaLabel={t('Change project')} value={project?.name ?? 'Project'} valueIsEntityName={Boolean(project)} selectedId={projectId} icon={project ? <ProjectGlyph project={project}/> : <ProjectIcon/>} options={[{id:'',label:'No project',icon:<NoProjectIcon/>},...data.projects.map(item => ({id:item.id,label:item.name,color:item.color,icon:<ProjectGlyph project={item}/>,i18nIgnore:true }))]} onChange={value => { setProjectId(value); setProjectMilestoneId('') }}/>
+            <MiniProperty label="Project" ariaLabel={t('Change project')} value={project?.name ?? 'Project'} valueIsEntityName={Boolean(project)} selectedId={projectId} icon={project ? <ProjectGlyph project={project}/> : <ProjectIcon/>} options={projectOptions} onChange={value => { setProjectId(value); setProjectMilestoneId('') }}/>
             {project && project.milestones.length > 0 && <MiniProperty label="Milestone" value={projectMilestone?.name ?? 'Milestone'} valueIsEntityName={Boolean(projectMilestone)} selectedId={projectMilestoneId} icon={<Diamond size={14}/>} options={[{id:'',label:'No milestone',icon:<Diamond size={14}/>},...project.milestones.map(item => ({id:item.id,label:item.name,icon:<Diamond size={14}/>,i18nIgnore:true}))]} onChange={setProjectMilestoneId}/>}
             {estimateType!=='notUsed'&&<MiniProperty {...estimateMenuProps(estimate, estimateSettings)} value={estimate >= 0 ? estimateShortLabel(estimate, estimateType) : 'Estimate'} ariaLabel={estimate >= 0 ? `Change estimate. Current estimate is ${estimateLabel(estimate, estimateType)}` : 'Change estimate. No estimate is selected'} icon={<EstimateIcon/>} onChange={value=>setEstimate(Number(value))}/>}
             <MiniProperty multiple label="Labels" ariaLabel={t('Change labels')} value={selectedLabels.length ? selectedLabels.map(label => label.name).join(', ') : 'Labels'} selectedIds={labelIds} icon={<LabelIcon/>} groupHeading={phone ? 'Workspace labels' : undefined} searchPlaceholder={phone ? 'Add labels…' : undefined} phoneSurfaceClassName={styles.labelsMenu} options={availableLabels.map(item => ({ id: item.id, label: item.name, color: item.color, description: item.description, issueCount: item.issueCount, scope: item.scope, resourceType: item.resourceType, groupId: item.groupId, groupLabel: item.groupId ? labelGroupNames.get(item.groupId) : undefined, groupColor: item.groupId ? labelGroupColors.get(item.groupId) : undefined }))} onChange={toggleLabel} emptyLabel="Start typing to create a new label" onCreate={onCreateLabel ? async (name, groupId) => { const label = await onCreateLabel(name, groupId); setLabelIds(current => toggleGroupedLabelIds(current, label.id, [...availableLabels, label])) } : undefined}/>
@@ -656,7 +657,7 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
       }}/>
       <DraftConfirmDialog open={confirmOpen} saving={saving} onCancel={() => setConfirmOpen(false)} onDiscard={() => void discardDraft()} onSave={() => void saveDraft()}/>
       <ExistingDraftDiscardDialog open={discardConfirmOpen} saving={saving} onCancel={() => setDiscardConfirmOpen(false)} onDiscard={() => void discardDraft()}/>
-    </Dialog.Portal>}
+    </Dialog.Portal>
   </Dialog.Root>
 }
 
