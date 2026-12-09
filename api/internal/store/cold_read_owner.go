@@ -45,9 +45,8 @@ func (r *ColdMetadataRead) Close() {
 		facade := r.state.facade
 		r.state.mu.Unlock()
 		graphCleared := facade == nil
-		// A writer that panicked while holding the facade's lock (its
-		// install) never returns it: the facade is private to this flow, so
-		// its graph is dropped by reference instead of waiting.
+		// If the private facade's lock is held, drop its reference so
+		// cleanup can still release the pinned sources and the COLD slot.
 		if facade != nil && facade.mu.TryLock() {
 			facade.workspaces, facade.viewer = nil, domain.User{}
 			facade.lastWorkspaceKey = ""

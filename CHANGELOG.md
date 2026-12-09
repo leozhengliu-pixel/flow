@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Release cold workspace write locks when metadata installation panics, so later writes can proceed.
 - Wait for all request traces in the project detail SQL budget test before shutting down the exporter.
 - Bound authorization SQL and use indexed project and team lookups for stale project updates, project history and document lists. Slow request logs identify the authorization statements and their row counts (#327).
 - Count unread Pulse updates in workspaces with empty feeds without loading their project directories.

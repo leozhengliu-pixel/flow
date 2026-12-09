@@ -273,11 +273,12 @@ func (w *metadataWrite) fail() {
 // base's revision is still the one in place. The caller holds writeMu, not mu.
 func (s *SQLiteStore) installWrittenWorkspace(workspace string, data domain.Bootstrap, last bool, write *metadataWrite) {
 	s.mu.Lock()
+	// COLD publication reads the facade's copy revision during panic unwinding.
+	defer s.mu.Unlock()
 	s.installWrittenWorkspaceLocked(workspace, data, write)
 	if last {
 		s.lastWorkspaceKey = workspace
 	}
-	s.mu.Unlock()
 }
 
 // installWrittenWorkspaceLocked is installWrittenWorkspace for a caller
