@@ -79,20 +79,22 @@ func TestHotCacheRevisionForWritesWithoutIssueChanges(t *testing.T) {
 					}
 					holdCacheCommit(t, pair, func(ctx context.Context) error {
 						if event == "comment.created" {
-							return writer.MutateWorkspace(WithIssueDiscussionMutation(ctx, issue.ID, "window-comment"), workspace, event, issue.ID, nil, func(data *domain.Bootstrap) error {
-								data.Comments[issue.ID] = append(data.Comments[issue.ID], domain.Comment{ID: "window-comment", Body: "committed discussion", CreatedAt: time.Now().UTC()})
+							ctx := WithMetadataOutputOwner(ctx, func(close func()) bool { t.Cleanup(close); return true })
+							input := domain.CommentCreateInput{Body: "committed discussion"}
+							return writer.MutateIssueCommentCreation(ctx, workspace, issue.ID, input, input, func(data *domain.Bootstrap) error {
+								data.Comments[issue.ID] = append(data.Comments[issue.ID], domain.Comment{ID: "window-comment", Body: input.Body, CreatedAt: time.Now().UTC()})
 								return nil
 							})
 						}
 						if event == "release.updated" {
-							return writer.MutateWorkspace(ctx, workspace, event, releaseID, nil, func(data *domain.Bootstrap) error {
+							return writer.MutateWorkspace(WithColdWork(ctx, "cache invalidation fixture"), workspace, event, releaseID, nil, func(data *domain.Bootstrap) error {
 								data.Releases = append(data.Releases, domain.Release{ID: releaseID, IssueIDs: []string{issue.ID}})
 								return nil
 							})
 						}
 						// A no-op relationship event retires the issue caches
 						// even when its callback changes no issue record.
-						return writer.MutateWorkspace(ctx, workspace, event, issue.ID, nil, func(*domain.Bootstrap) error { return nil })
+						return writer.MutateWorkspace(WithColdWork(ctx, "cache invalidation fixture"), workspace, event, issue.ID, nil, func(*domain.Bootstrap) error { return nil })
 					}, func() {
 						after, err := reader.issueCountRevision(ctx, workspace)
 						if err != nil || after <= before {
@@ -135,7 +137,7 @@ func TestHotCacheMetadataRevisionForUsageAndMigration(t *testing.T) {
 				t.Fatal(err)
 			}
 			read := func() domain.Bootstrap {
-				readCtx, release, err := reader.BeginWorkspaceRead(ctx, workspace)
+				readCtx, release, err := reader.BeginWorkspaceRead(WithColdWork(ctx, "metadata cache read"), workspace)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -179,8 +181,10 @@ func TestHotCacheMetadataRevisionForUsageAndMigration(t *testing.T) {
 				}
 			}
 			holdCacheCommit(t, pair, func(ctx context.Context) error {
-				_, _, err := writer.migrateWorkspaceResourceSlugs(ctx, workspace)
-				return err
+				return writer.coldLegacyWrite(WithColdWork(ctx, "resource slug migration fixture"), workspace, func(ctx context.Context, facade *SQLiteStore) error {
+					_, _, err := facade.migrateWorkspaceResourceSlugs(ctx, workspace)
+					return err
+				})
 			}, func() {
 				if got := projectSlug(); got == "cache-window" || got == "(missing)" {
 					t.Fatalf("project after migration: %s", got)

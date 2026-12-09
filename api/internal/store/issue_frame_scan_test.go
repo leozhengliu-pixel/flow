@@ -192,6 +192,11 @@ func TestIssueImageUsesStreamedRawReceipts(t *testing.T) {
 		{physical: "physical-second", raw: []byte(`{"id":"embedded-other","description":"second","version":0}`), order: 0},
 	}
 	if f.dialect == "sqlite" {
+		// A pre-journal database can contain a BLOB primary key. The
+		// current journal requires a key representable in JSON.
+		if err := f.dropRecordJournalTriggers(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
 		records = append(records, issueFrameScanRow{
 			physical: "physical-first", blob: true,
 			raw: []byte(" \n" + `{"id":"embedded-blob","description":"last physical string receipt"}`), order: 0,

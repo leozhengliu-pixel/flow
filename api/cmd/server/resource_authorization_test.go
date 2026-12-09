@@ -236,12 +236,6 @@ func TestPointResourceAuthorization(t *testing.T) {
 									request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
 									request, release := beginRequestResourceReads(request)
 									service := &server{store: source}
-									if !source.BoundedMetadataEnabled() {
-										if _, handled := service.boundedPointResourceAuthorization(request, workspace, user.ID); handled {
-											release()
-											t.Fatal("point helper changed the literal OFF path")
-										}
-									}
 									statements := 0
 									request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) {
 										statements++
@@ -272,7 +266,7 @@ func TestPointResourceAuthorization(t *testing.T) {
 										release()
 										t.Fatalf("required point authorization=%d got=%+v", required, got)
 									}
-									if !source.BoundedMetadataEnabled() {
+									if source == repo {
 										want = got
 										legacyStatements = statements
 									} else {

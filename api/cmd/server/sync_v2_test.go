@@ -561,7 +561,7 @@ func TestSyncV2LargeOrgDirectoryAndPolicyBudgetResponse(t *testing.T) {
 	t.Cleanup(func() { _ = seedRepo.Close() })
 	f := setupPolicyDifferential(t, seedRepo)
 	workspace := f.data.Workspace.URLKey
-	if err := seedRepo.MutateWorkspace(t.Context(), workspace, "issue271.large_org", "", nil, func(data *domain.Bootstrap) error {
+	if err := seedRepo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "issue271.large_org", "", nil, func(data *domain.Bootstrap) error {
 		if data.TeamSettings == nil {
 			data.TeamSettings = map[string]domain.TeamSettings{}
 		}
@@ -623,7 +623,7 @@ func TestSyncV2LargeOrgDirectoryAndPolicyBudgetResponse(t *testing.T) {
 		t.Fatalf("requestErrorCode(ErrEventSourceBudget) = %q, want event_source_budget", got)
 	}
 	oversizedKey := strings.Repeat("required policy key ", 18000)
-	if err := seedRepo.MutateWorkspace(t.Context(), workspace, "issue271.oversized_policy", "", nil, func(data *domain.Bootstrap) error {
+	if err := seedRepo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "issue271.oversized_policy", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams[0].Key = oversizedKey
 		return nil
 	}); err != nil {

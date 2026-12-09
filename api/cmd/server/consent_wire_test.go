@@ -171,7 +171,6 @@ func TestConsentWireTimestampErrors(t *testing.T) {
 			return nil
 		}
 		owner := slots(repo)
-		oracle := &server{store: repo}
 		for _, source := range []*store.SQLiteStore{repo, probe} {
 			// IssueAccessMetadata exposes the installed timestamp pointers.
 			// Replace them only for this same-source wire/error fixture, then
@@ -187,7 +186,7 @@ func TestConsentWireTimestampErrors(t *testing.T) {
 					for _, cancelled := range []bool{false, true} {
 						service := &server{store: source}
 						r := consentWireRequest(f.data.Viewer, nil, workspace, "admin", cancelled)
-						response := consentWireCompareWith(t, oracle, service, r)
+						response := consentWireCompare(t, service, r)
 						if response.Code != http.StatusOK {
 							t.Fatal("encoding-error status was normalized")
 						}
@@ -195,7 +194,7 @@ func TestConsentWireTimestampErrors(t *testing.T) {
 							t.Fatal("invalid timestamp did not preserve empty JSON output")
 						}
 						denied := consentWireRequest(f.data.Viewer, nil, workspace, "member", cancelled)
-						if got := consentWireCompareWith(t, oracle, service, denied); got.Code != http.StatusForbidden {
+						if got := consentWireCompare(t, service, denied); got.Code != http.StatusForbidden {
 							t.Fatal("role check moved after wire validation")
 						}
 					}
@@ -256,6 +255,6 @@ func (s *server) oldConsentTeams(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "Administrator required to install an application")
 		return
 	}
-	metadata, _ := s.store.WorkspaceMetadata(data.Workspace.URLKey)
+	metadata, _ := s.store.IssueAccessMetadata(r.Context(), data.Workspace.URLKey)
 	writeJSON(w, 200, metadata.Teams)
 }

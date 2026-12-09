@@ -165,7 +165,7 @@ func TestTeamMemberCleanupWithBoundedMetadata(t *testing.T) {
 		ID: "team-cleanup-issue", Identifier: team.Key + "-100", Title: "Assigned and subscribed",
 		Team: team, Assignee: &user, SubscriberIDs: []string{data.Viewer.ID, user.ID},
 	}
-	if err := legacy.MutateWorkspace(ctx, workspace.URLKey, "issue.created", issue.ID, nil, func(next *domain.Bootstrap) error {
+	if err := legacy.MutateWorkspace(WithColdWork(ctx, "team cleanup fixture"), workspace.URLKey, "issue.created", issue.ID, nil, func(next *domain.Bootstrap) error {
 		next.Users = append(next.Users, user)
 		next.Issues = append(next.Issues, issue)
 		return nil

@@ -130,7 +130,7 @@ func TestHotCacheNeverServesDataOlderThanACommittedWrite(t *testing.T) {
 			// The metadata record copy, read through a read snapshot.
 			label := data.Labels[0]
 			labelName := func() string {
-				readCtx, release, err := reader.BeginWorkspaceRead(ctx, workspace)
+				readCtx, release, err := reader.BeginWorkspaceRead(WithColdWork(ctx, "metadata cache read"), workspace)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -148,7 +148,7 @@ func TestHotCacheNeverServesDataOlderThanACommittedWrite(t *testing.T) {
 			}
 			renamed := fmt.Sprintf("label renamed %d", stamp)
 			held(func(ctx context.Context) error {
-				return writer.MutateWorkspace(ctx, workspace, "label.updated", label.ID, map[string]string{"name": renamed}, func(next *domain.Bootstrap) error {
+				return writer.MutateWorkspace(WithColdWork(ctx, "label fixture"), workspace, "label.updated", label.ID, map[string]string{"name": renamed}, func(next *domain.Bootstrap) error {
 					for index := range next.Labels {
 						if next.Labels[index].ID == label.ID {
 							next.Labels[index].Name = renamed

@@ -185,12 +185,12 @@ func TestScopedTeamSettingsPatchRollbackPreservesCycleSettings(t *testing.T) {
 		t.Fatal("missing cycle settings fixture")
 	}
 	patchErr := errors.New("invalid settings patch")
-	ctx := WithTeamSettingsPatch(t.Context(), nil, nil)
+	ctx := WithTeamSettingsPatch(WithColdWork(t.Context(), "team settings fixture"), nil, nil)
 	err = repo.MutateWorkspace(ctx, workspace, "team.settings_updated", teamID, domain.TeamSettingsMutationInput{}, func(*domain.Bootstrap) error {
 		return patchErr
 	})
 	if !errors.Is(err, patchErr) {
-		t.Fatal("patch did not return its validation error")
+		t.Fatal("patch did not return its validation error", err)
 	}
 	if got := repo.Bootstrap().CycleSettings[teamID]; !reflect.DeepEqual(got, want) {
 		t.Fatal("invalid settings patch changed installed cycle settings")

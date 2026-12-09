@@ -109,7 +109,7 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		defer s.writeMu.Unlock()
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
-		if timing && s.coordinator != nil {
+		if releases || timing && s.coordinator != nil {
 			reload := context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
 			if err := s.reloadResidentWorkspace(reload, workspace); err != nil {
 				return fmt.Errorf("reload workspace before mutation: %w", err)
@@ -206,6 +206,9 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		}
 		if data.Workspace.ID != baseStamp.workspaceID {
 			return ErrResourceAccessChanged
+		}
+		if releases && stored.Stamp() != baseStamp {
+			return errMutationCopyStale
 		}
 		attempt.rows = s.newIssueMutationRows(tx, workspace)
 		records, err := attempt.rows.load(ctx, ids, true)

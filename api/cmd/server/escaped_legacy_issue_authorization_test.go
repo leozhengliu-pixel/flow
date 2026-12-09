@@ -254,7 +254,7 @@ func TestEscapedLegacyIssueAuthorization(t *testing.T) {
 								if !row.native && !row.foreign && got.Body != "{\"error\":\"This resource is outside your teams\"}\n" {
 									t.Fatal("ordinary empty-Issues path lost its exact resource refusal", got)
 								}
-								if !source.BoundedMetadataEnabled() {
+								if source == repo {
 									want, beforeSQL = got, statements
 									if !row.native && visible {
 										visibleDenials++

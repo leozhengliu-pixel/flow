@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -290,12 +292,9 @@ func TestPagedProjectBootstrapIncludesStarterTeamMembership(t *testing.T) {
 }
 
 func TestPlanningBootstrapScopesIssueDetails(t *testing.T) {
-	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer repository.Close()
-	handler := newHandler(&server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
+	database := newScaleDatabase(t)
+	repository := database.repo
+	handler := database.handler(t, true)
 	path := "/api/bootstrap"
 	initial := requestJSON[domain.Bootstrap](t, handler, http.MethodGet, path, nil, http.StatusOK)
 	team := initial.Teams[0].ID
@@ -393,6 +392,91 @@ func TestPlanningBootstrapScopesIssueDetails(t *testing.T) {
 			t.Fatal("workspace export lost issue details")
 		}
 	})
+}
+
+func TestPlanningBootstrapPreservesOutlineOrderAcrossBatches(t *testing.T) {
+	database := newScaleDatabase(t)
+	repo, workspace := database.repo, database.key
+	ctx := t.Context()
+	bodies := map[string]string{}
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), workspace, "test.seed", "", nil, func(data *domain.Bootstrap) error {
+		team := data.Teams[0]
+		for i := range 518 {
+			id := fmt.Sprintf("%s-issue-%03d", workspace, i)
+			body := "Details for " + id
+			data.Issues = append(data.Issues, domain.Issue{
+				ID: id, Identifier: fmt.Sprintf("%s-%d", team.Key, i+1000), Number: i + 1000,
+				Title: id, Description: body, Team: team, State: data.States[0], Creator: data.Viewer,
+				Version: 1, CreatedAt: at, UpdatedAt: at,
+			})
+			if i%40 != 0 {
+				bodies[id] = body
+				data.Favorites = append(data.Favorites, domain.Favorite{
+					ID: id + "-favorite", UserID: data.Viewer.ID, ResourceType: "issue", ResourceID: id, CreatedAt: at,
+				})
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	read, err := repo.BeginGeneralBootstrapRead(ctx, workspace, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	data := read.Data
+	data.Issues = slices.Clone(data.Issues)
+	slices.Reverse(data.Issues)
+	var detailIDs []string
+	for _, issue := range data.Issues {
+		if _, ok := bodies[issue.ID]; ok {
+			detailIDs = append(detailIDs, issue.ID)
+		}
+	}
+	if len(detailIDs) != len(bodies) || len(detailIDs) <= 500 {
+		t.Fatalf("outline contains %d of %d seeded details", len(detailIDs), len(bodies))
+	}
+	// The first two details share a batch. The last detail comes from a later batch.
+	orderWitness := []string{detailIDs[0], detailIDs[1], detailIDs[len(detailIDs)-1]}
+	var walked []string
+	query := store.IssueRecordQuery{Workspace: workspace, Archived: "all", RestrictToIssueIDs: true, IssueIDs: orderWitness}
+	if err := read.WalkIssueRecords(ctx, query, func(issue domain.Issue) error {
+		walked = append(walked, issue.ID)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(orderWitness)
+	if !slices.Equal(walked, orderWitness) {
+		t.Fatalf("walk order is %v, want %v", walked, orderWitness)
+	}
+	request := httptest.NewRequestWithContext(read.Context(ctx), http.MethodGet, "/api/bootstrap", nil)
+	request.Header.Set("X-Flow-Projection", "initiative-detail")
+	response := httptest.NewRecorder()
+	service := &server{store: repo, authDisabled: true}
+	service.writeGeneralBootstrapBounded(response, request, data, read)
+	var got domain.Bootstrap
+	if response.Code != http.StatusOK {
+		t.Fatalf("planning bootstrap status=%d", response.Code)
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Issues) != len(data.Issues) {
+		t.Fatalf("got %d issues for %d outlines", len(got.Issues), len(data.Issues))
+	}
+	for index, issue := range got.Issues {
+		want := data.Issues[index].ID
+		if issue.ID != want {
+			t.Fatalf("issue %d is %q, want %q", index, issue.ID, want)
+		}
+		body, detailed := bodies[want]
+		if issue.Description != body || issue.IsSummary == detailed {
+			t.Fatalf("issue %q has wrong detail scope", want)
+		}
+	}
 }
 
 func TestProjectListBootstrapStreamsFavoriteIssueHistory(t *testing.T) {

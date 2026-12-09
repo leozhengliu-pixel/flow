@@ -171,7 +171,7 @@ func TestDeferredAuditsDifferential(t *testing.T) {
 					for _, source := range []*store.SQLiteStore{repo, f.probe} {
 						repo.SetWebhookSink(nil)
 						repo.SetRealtimeSink(nil)
-						seedCtx := workspaceFixtureContext(store.ContextWithActor(t.Context(), actor))
+						seedCtx := store.WithMetadataFields(workspaceFixtureContext(store.ContextWithActor(t.Context(), actor)), "settings")
 						if err := repo.MutateWorkspace(seedCtx, workspace, "application_policy.updated", prefix, nil, func(data *domain.Bootstrap) error {
 							data.Settings[prefix] = "unchanged"
 							return nil

@@ -99,7 +99,7 @@ func TestProjectProgressFullIssueWriteReadBudget(t *testing.T) {
 				return reads, time.Since(began)
 			}
 			write(nil, false)
-			if err := f.MutateWorkspace(t.Context(), workspace, "workspace.agent_guidance_updated", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "project progress check"), workspace, "workspace.agent_guidance_updated", "", nil, func(data *domain.Bootstrap) error {
 				data.Workspace.Name += " updated"
 				return nil
 			}); err != nil {
@@ -148,7 +148,7 @@ func TestProjectProgressFullWriteRechecksUnrelatedHistory(t *testing.T) {
 	}
 	write := func(activity bool) {
 		t.Helper()
-		if err := f.MutateWorkspace(t.Context(), workspace, "issue.updated", issues[0].ID, nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "project progress check"), workspace, "issue.updated", issues[0].ID, nil, func(data *domain.Bootstrap) error {
 			for i := range data.Issues {
 				if data.Issues[i].ID == issues[0].ID {
 					data.Issues[i].Title += "!"

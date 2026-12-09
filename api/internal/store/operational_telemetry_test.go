@@ -18,7 +18,7 @@ import (
 
 func TestTelemetryStaleScopedWriteReportsFailureAndRetry(t *testing.T) {
 	f, view, workspace, _ := conflictSignalFixture(t)
-	if err := f.MutateWorkspace(t.Context(), workspace, "view.created", "peer-view", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "saved view fixture"), workspace, "view.created", "peer-view", nil, func(data *domain.Bootstrap) error {
 		data.SavedViews = append(data.SavedViews, domain.SavedView{ID: "peer-view", Name: "Peer view", Scope: "workspace"})
 		return nil
 	}); err != nil {

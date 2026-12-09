@@ -179,7 +179,7 @@ func TestColdDecodeCacheDifferential(t *testing.T) {
 		case step%5 == 3:
 			kind = "peer"
 			// A peer's write, reloaded as a peer event is.
-			if err := f.MutateWorkspace(t.Context(), workspace, "project.updated", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "peer project fixture"), "projects"), workspace, "project.updated", "", nil, func(data *domain.Bootstrap) error {
 				data.Projects[rng.IntN(len(data.Projects))].Description = fmt.Sprintf("peer %d", step)
 				return nil
 			}); err != nil {

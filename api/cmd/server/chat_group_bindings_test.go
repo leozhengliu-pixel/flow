@@ -22,24 +22,22 @@ func TestChatGroupBindingsDifferential(t *testing.T) {
 			t.Fatal(err)
 		}
 		stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw51_seed", "", nil, func(data *domain.Bootstrap) error {
+		ctx := store.WithMetadataFields(workspaceFixtureContext(t.Context()), "teams", "teamSettings", "projects", "issueTemplates")
+		if err := repo.MutateWorkspace(ctx, workspace, "issue_label.updated", "", nil, func(data *domain.Bootstrap) error {
 			data.Teams = append(data.Teams,
-				domain.Team{ID: "sw51-public"},
-				domain.Team{ID: "sw51-public", ArchivedAt: &stamp},
-				domain.Team{ID: "sw51-private", Private: true},
-				domain.Team{ID: "sw51-child"},
-				domain.Team{ID: "sw51-cycle"},
-				domain.Team{ID: "sw51-retired", RetiredAt: &stamp})
-			data.TeamSettings["sw51-child"] = domain.TeamSettings{ParentTeamID: "sw51-private"}
-			data.TeamSettings["sw51-cycle"] = domain.TeamSettings{ParentTeamID: "sw51-cycle"}
+				domain.Team{ID: "sw51-public", Key: "SW51P"},
+				domain.Team{ID: "sw51-private", Key: "SW51R", Private: true},
+				domain.Team{ID: "sw51-child", Key: "SW51C"},
+				domain.Team{ID: "sw51-cycle", Key: "SW51X"},
+				domain.Team{ID: "sw51-retired", Key: "SW51D", RetiredAt: &stamp})
+			data.TeamSettings["sw51-child"] = domain.TeamSettings{TeamID: "sw51-child", ParentTeamID: "sw51-private"}
+			data.TeamSettings["sw51-cycle"] = domain.TeamSettings{TeamID: "sw51-cycle", ParentTeamID: "sw51-cycle"}
 			data.Projects = append(data.Projects,
 				domain.Project{ID: "sw51-project", TeamIDs: []string{"sw51-public"}},
-				domain.Project{ID: "sw51-project", TeamIDs: []string{"sw51-private"}, ArchivedAt: &stamp},
 				domain.Project{ID: "sw51-mixed-project", TeamIDs: []string{"sw51-public", "sw51-private"}})
 			data.IssueTemplates = append(data.IssueTemplates,
 				domain.IssueTemplate{ID: "sw51-template", TeamID: "sw51-public", ProjectID: "sw51-project"},
 				domain.IssueTemplate{ID: "sw51-duplicate"},
-				domain.IssueTemplate{ID: "sw51-duplicate", FormFields: []domain.TemplateFormField{{ID: "field"}}},
 				domain.IssueTemplate{ID: "sw51-foreign", VisibilityTeamID: "sw51-private"})
 			return nil
 		}); err != nil {
@@ -76,6 +74,15 @@ func TestChatGroupBindingsDifferential(t *testing.T) {
 			if err := repo.PutChatBinding(t.Context(), workspace, binding); err != nil {
 				t.Fatal(err)
 			}
+		}
+		// SQL stores one row per identifier. Add duplicate rows to the two
+		// installed readers after seeding the canonical policy and bindings.
+		if err := repo.EditInstalledMetadataFixtureForTesting(t.Context(), workspace, []string{"teams", "projects", "issueTemplates"}, func(data *domain.Bootstrap) {
+			data.Teams = append(data.Teams, domain.Team{ID: "sw51-public", Key: "SW51P", ArchivedAt: &stamp})
+			data.Projects = append(data.Projects, domain.Project{ID: "sw51-project", TeamIDs: []string{"sw51-private"}, ArchivedAt: &stamp})
+			data.IssueTemplates = append(data.IssueTemplates, domain.IssueTemplate{ID: "sw51-duplicate", FormFields: []domain.TemplateFormField{{ID: "field"}}})
+		}); err != nil {
+			t.Fatal(err)
 		}
 		if err := probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 			t.Fatal(err)
@@ -135,7 +142,21 @@ func TestChatGroupBindingsDifferential(t *testing.T) {
 				var messages []string
 				for _, source := range []*store.SQLiteStore{repo, probe} {
 					before := source.WorkspaceMetadataDecodes()
-					got, err := (&server{store: source}).chatGroupBindings(ctx, current, chatID)
+					service := &server{store: source}
+					readCtx := ctx
+					closeRead := func() {}
+					if source == repo && !test.canceled {
+						coldCtx, scope := store.WithColdScope(ctx, "chat binding fixture")
+						defer scope.Close()
+						cold, err := repo.BeginColdMetadataRead(coldCtx, "")
+						if err != nil {
+							t.Fatal(err)
+						}
+						closeRead = cold.Close
+						service.store, readCtx = cold.Store(), cold.Context()
+					}
+					got, err := service.chatGroupBindings(readCtx, current, chatID)
+					closeRead()
 					if test.canceled != errors.Is(err, context.Canceled) {
 						t.Fatal("cancellation changed", source.BoundedMetadataEnabled(), err)
 					}
@@ -151,7 +172,7 @@ func TestChatGroupBindingsDifferential(t *testing.T) {
 						ids = append(ids, binding.ID)
 					}
 					if !slices.Equal(ids, test.wantIDs) {
-						t.Fatal("binding selection/order changed", ids, test.wantIDs)
+						t.Errorf("binding selection/order changed (bounded=%t): got %v, want %v", service.store.BoundedMetadataEnabled(), ids, test.wantIDs)
 					}
 					if source.MetadataWorkUsedForTesting() != 0 || source == probe && source.WorkspaceMetadataDecodes() != before {
 						t.Fatal("binding read leaked work or decoded full metadata")

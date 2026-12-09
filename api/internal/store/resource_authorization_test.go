@@ -95,17 +95,15 @@ func TestResourceAuthorizationDifferential(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, state := range []string{"warm", "sql-reloaded", "canonical"} {
-		if state == "canonical" {
-			f.mu.Lock()
-			f.forgetCopyRevisionLocked(workspace)
-			f.mu.Unlock()
-		}
 		view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 		if err != nil {
 			t.Fatal(err)
 		}
+		if state == "canonical" {
+			scaleInstallNativeSource(t, view, workspace, scaleColdTeamNative(t, f.SQLiteStore, workspace))
+		}
 		if state == "sql-reloaded" {
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21.sw308.reload", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "fixture"), "projects"), workspace, "scale_p21.sw308.reload", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.Projects {
 					if data.Projects[index].ID == target {
 						data.Projects[index].TeamIDs = []string{private}
@@ -125,14 +123,30 @@ func TestResourceAuthorizationDifferential(t *testing.T) {
 				t.Fatal("SQL-reloaded case reused its original installed generation", statements, before, after)
 			}
 		}
+		cold, err := f.beginColdMetadataRead(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cold.Close)
+		reference := cold.Store()
+		if state == "canonical" {
+			// The full-detail reader also uses canonical rows in this state.
+			// Its exact-ID fast path can differ from installed collection order.
+			reference = f.coldReceiver()
+		}
 		for userIndex, user := range users {
 			for keyIndex, key := range keys {
 				for _, item := range refs {
-					literal, err := f.ResolveAccess(t.Context(), workspace, user.ID, key)
+					literal, err := reference.ResolveAccess(cold.Context(), workspace, user.ID, key)
 					if err != nil {
 						t.Fatal(err)
 					}
-					_, want, oldErr := f.ResourceReadMetadata(t.Context(), literal, item.kind, item.ref)
+					detail, oldErr := reference.BeginResourceRead(cold.Context(), literal, item.kind, item.ref)
+					if oldErr != nil {
+						t.Fatalf("read full resource %s/%s: %v", item.kind, item.ref, oldErr)
+					}
+					want := detail.Allowed
+					detail.Close()
 					access, err := view.ResolveAccess(t.Context(), workspace, user.ID, key)
 					if err != nil {
 						t.Fatal(err)
@@ -166,6 +180,7 @@ func TestResourceAuthorizationDifferential(t *testing.T) {
 		if view.WorkspaceMetadataDecodes() != 0 {
 			t.Fatal("authorization hydrated the full workspace")
 		}
+		cold.Close()
 		view.releaseMetadataLogicalSources()
 	}
 }

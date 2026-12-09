@@ -94,7 +94,7 @@ func TestScaleHotMemberDirectoryResponseLifetime(t *testing.T) {
 	workspace, userID := f.data.Workspace.URLKey, f.data.Viewer.ID
 	seed := func(display string) {
 		t.Helper()
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "users"), workspace, "scale_p21.member_response_names", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "users"), workspace, "scale_p21.member_response_names", "", nil, func(data *domain.Bootstrap) error {
 			for index := range data.Users {
 				if data.Users[index].ID == userID {
 					data.Users[index].Name, data.Users[index].DisplayName = display, display

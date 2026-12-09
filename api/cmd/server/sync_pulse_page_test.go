@@ -46,7 +46,7 @@ func TestSyncChangesPulsePagesDifferential(t *testing.T) {
 	private := ""
 	mutate := func(target *store.SQLiteStore, name string, change func(*domain.Bootstrap) error) {
 		t.Helper()
-		if err := target.MutateWorkspace(t.Context(), workspace, name, "", nil, change); err != nil {
+		if err := target.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, name, "", nil, change); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -264,7 +264,7 @@ func TestSyncChangesReprojectsAPageRacedByAWrite(t *testing.T) {
 		project := idgen.New("sync-race-project-")
 		rename := func(name string) {
 			t.Helper()
-			if err := repo.MutateWorkspace(t.Context(), workspace, "sync_race.rename", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "sync_race.rename", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.Projects {
 					if data.Projects[index].ID == project {
 						data.Projects[index].Name = name

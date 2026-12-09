@@ -120,7 +120,6 @@ func workflowPointInstalled(t *testing.T, env *workflowCloseEnv, source *store.S
 // writer's SQL work does not grow with the workspace's issues and content,
 // and it never falls back to the full-image writer for ordinary runs.
 func TestWorkflowPointWriterBounded(t *testing.T) {
-	env := workflowCloseSetup(t)
 	cases := []workflowCloseCase{
 		{name: "schedule-notify", trigger: "schedule", dueOnly: true, defTrigger: "schedule", schedule: "* * * * *",
 			actions: workflowCloseActions(workflowCloseAction("notify")), want: "succeeded"},
@@ -133,7 +132,7 @@ func TestWorkflowPointWriterBounded(t *testing.T) {
 			}, want: "succeeded"},
 	}
 	// extra seeds n unrelated issues, each with a comment and a notification.
-	extra := func(n int) func(*domain.Bootstrap) {
+	extra := func(env *workflowCloseEnv, n int) func(*domain.Bootstrap) {
 		return func(data *domain.Bootstrap) {
 			number := 0
 			for _, issue := range data.Issues {
@@ -159,10 +158,13 @@ func TestWorkflowPointWriterBounded(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			statements := map[int]int{}
 			for _, size := range []int{0, 400} {
+				// The first workflow run initializes its collection's catalog.
+				// Start each measurement with the same catalog state.
+				env := workflowCloseSetup(t)
 				test := test
 				seed := test.seed
 				test.seed = func(env *workflowCloseEnv, data *domain.Bootstrap) {
-					extra(size)(data)
+					extra(env, size)(data)
 					if seed != nil {
 						seed(env, data)
 					}

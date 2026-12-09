@@ -303,7 +303,7 @@ func TestScaleTriageSuggestionPrimitivesDifferential(t *testing.T) {
 				if key != nil {
 					actor.APIKey = *key
 				}
-				data, legacyErr := (&server{store: repo}).mcpWorkspaceData(t.Context(), actor)
+				data, legacyErr := (&server{store: repo}).mcpWorkspaceData(workspaceFixtureContext(t.Context()), actor)
 				scope, err := installed.ViewerProjectionScope(t.Context(), user.ID)
 				if (legacyErr != nil) != (err != nil) {
 					t.Fatal("projection error changed", legacyErr, err)

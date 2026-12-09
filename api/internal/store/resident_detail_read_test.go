@@ -16,7 +16,7 @@ func TestResidentDetailReaders(t *testing.T) {
 	f, view, workspace := coldIncrementalFixture(t)
 	ctx := t.Context()
 	const documentID = "ci-doc-1"
-	if err := f.MutateWorkspace(ctx, workspace, "scale_p21.resident_detail_seed", documentID, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(ctx, "document fixture"), "documents"), workspace, "scale_p21.resident_detail_seed", documentID, nil, func(data *domain.Bootstrap) error {
 		i := slices.IndexFunc(data.Documents, func(doc domain.Document) bool { return doc.ID == documentID })
 		data.Documents[i].ProjectIDs = []string{"ci-project-05"}
 		return nil

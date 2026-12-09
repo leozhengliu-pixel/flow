@@ -58,7 +58,7 @@ func TestWebhookSelectionDifferential(t *testing.T) {
 					for range 65 {
 						connections = append(connections, domain.IntegrationConnection{ID: idgen.New("sw18-unrelated-"), Provider: "unused", Status: "connected"})
 					}
-					if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "integrationConnections"), workspace, "integration.updated", "", nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "integrationConnections"), workspace, "integration.updated", "", nil, func(data *domain.Bootstrap) error {
 						data.IntegrationConnections = connections
 						return nil
 					}); err != nil {

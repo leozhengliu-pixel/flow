@@ -156,7 +156,7 @@ func TestWorkerReplyGolden(t *testing.T) {
 						sessions = append([]domain.AgentSession{{ID: prefix + "other", UserID: userID, SlugID: id, Messages: []domain.AgentMessage{message}}}, sessions...)
 						sessions[0].Messages[0].Content = "wrong slug match"
 					}
-					if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "agentSessions"), workspace, "scale_p21.sw159_seed", "", nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "scale_p21.sw159_seed", "", nil, store.MetadataRecordScope{Fields: []string{"agentSessions"}}, func(data *domain.Bootstrap) error {
 						data.AgentSessions = sessions
 						return nil
 					}); err != nil {
@@ -186,7 +186,7 @@ func TestWorkerReplyGolden(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "agentSessions"), workspace, "scale_p21.sw159_fresh", "", nil, func(data *domain.Bootstrap) error {
+						if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "scale_p21.sw159_fresh", "", nil, store.MetadataRecordScope{Fields: []string{"agentSessions"}}, func(data *domain.Bootstrap) error {
 							data.AgentSessions[0].Messages[0].Content = "fresh contextless reply"
 							return nil
 						}); err != nil {
@@ -386,7 +386,7 @@ func TestWorkerReplyGolden(t *testing.T) {
 						cancelOutput()
 					}
 					if spec.name == "retained-after-replace" {
-						if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "agentSessions"), workspace, "scale_p21.sw159_replaced", "", nil, func(data *domain.Bootstrap) error {
+						if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "scale_p21.sw159_replaced", "", nil, store.MetadataRecordScope{Fields: []string{"agentSessions"}}, func(data *domain.Bootstrap) error {
 							data.AgentSessions[0].Messages[0].Content = "replacement"
 							data.AgentSessions[0].Messages[0].Parts[0].Text = "replacement part"
 							return nil

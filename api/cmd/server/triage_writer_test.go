@@ -105,7 +105,9 @@ func (f *scaleTriageWriterFixture) reset(t *testing.T, source string) *server {
 	if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.triage_writer_reset", "", nil, func(next *domain.Bootstrap) error {
+	// Reset progress from the restored issue rows just as an import does.
+	// The resident reset image omits the persisted histories.
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "import.triage_writer_fixture_reset", "", nil, func(next *domain.Bootstrap) error {
 		*next = data
 		return nil
 	})

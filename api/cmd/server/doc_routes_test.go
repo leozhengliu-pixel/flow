@@ -165,10 +165,10 @@ func TestScaleDocRoutesGolden(t *testing.T) {
 				for _, key := range keys {
 					for _, ref := range refs {
 						id := prefix + ref
-						// Reload adds an explicit owner grant to the seeded legacy rows.
-						creatorGrant := state == "reloaded" && principal.user.ID == f.data.Viewer.ID && (ref == "private" || ref == "inherited")
+						// The bounded source normalizes the creator's implicit grant.
+						creatorGrant := principal.user.ID == f.data.Viewer.ID && (ref == "private" || ref == "inherited")
 						// With an explicit ACL, the inherited-only document needs a grant or a filing team.
-						legacyInheritance := state == "warm" || ref != "inherited" || principal.name != "sub-team-inheritance"
+						legacyInheritance := ref != "inherited" || principal.name != "sub-team-inheritance"
 						readable := creatorGrant || legacyInheritance && slices.Contains(visible[principal.name], ref)
 						if key != nil && key.TeamRestriction == "selected" {
 							readable = readable && len(key.TeamIDs) != 0 && (ref == "team" || ref == "editor")

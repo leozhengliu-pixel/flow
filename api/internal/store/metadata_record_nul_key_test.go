@@ -16,7 +16,7 @@ func TestMetadataRecordNULKeyIsReplaced(t *testing.T) {
 	seed := func(sessions ...domain.AgentSession) {
 		t.Helper()
 		for range 2 {
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "agentSessions"), workspace, "metadata_record_nul_key.seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "session fixture"), "agentSessions"), workspace, "metadata_record_nul_key.seed", "", nil, func(data *domain.Bootstrap) error {
 				data.AgentSessions = sessions
 				return nil
 			}); err != nil {

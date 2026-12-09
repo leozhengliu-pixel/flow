@@ -77,99 +77,101 @@ func issueWriteScopeBudgetSend(handler http.Handler, workspace string, cookies [
 }
 
 func TestIssueWriteAllocations(t *testing.T) {
-	repo, err := store.OpenSQLite(t.TempDir() + "/sw244.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = repo.Close() })
-	f := resourceAccessScaleFixture(t, repo)
-	workspace, owner, team := f.data.Workspace.URLKey, f.data.Viewer, f.data.Teams[0]
-	base, err := url.Parse(f.host.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler, cookies := f.host.Config.Handler, f.admin.Jar.Cookies(base)
 	const samples = 7
-	// Three phases on the same fixture: no projects; 100 unrelated projects
-	// without progress history; the same projects with 400 points in each of
-	// their five histories (200,000 points).
+	// Use matching preimages so unrelated projects and their 200,000 progress
+	// points are the only variables. Each phase creates thread subscriptions
+	// and other issue rows that would affect the next phase's allocation.
 	type phase struct {
 		name             string
 		projects, points int
 	}
 	phases := []phase{{"empty", 0, 0}, {"projects", 100, 0}, {"histories", 100, 400}}
 	measured := map[string][]uint64{}
-	for phaseIndex, current := range phases {
-		var stateID string
-		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw244_seed", "", nil, func(data *domain.Bootstrap) error {
-			settings := data.TeamSettings[team.ID]
-			settings.IssueSharingEnabled = true
-			data.TeamSettings[team.ID] = settings
-			data.WorkspaceSettings.FeatureFlags = map[string]bool{"releases": true, "loops": true, "triage-intelligence": true}
-			data.Releases = []domain.Release{{ID: "sw244-release", Name: "Release"}}
-			stateID = data.States[1].ID
-			data.Projects = make([]domain.Project, current.projects)
-			for i := range data.Projects {
-				project := &data.Projects[i]
-				project.ID, project.Name, project.TeamIDs = fmt.Sprintf("sw244-project-%03d", i), "Unrelated project", []string{team.ID}
-				for _, series := range []*[]domain.ProjectProgressHistoryPoint{
-					&project.IssueCountHistory, &project.ScopeHistory, &project.CompletedScopeHistory, &project.InProgressScopeHistory, &project.ProgressHistory,
-				} {
-					if current.points > 0 {
-						*series = make([]domain.ProjectProgressHistoryPoint, current.points)
+	for _, current := range phases {
+		t.Run(current.name, func(t *testing.T) {
+			repo, err := store.OpenSQLite(t.TempDir() + "/sw244.db")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = repo.Close() })
+			f := resourceAccessScaleFixture(t, repo)
+			workspace, owner, team := f.data.Workspace.URLKey, f.data.Viewer, f.data.Teams[0]
+			base, err := url.Parse(f.host.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler, cookies := f.host.Config.Handler, f.admin.Jar.Cookies(base)
+			var stateID string
+			err = repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw244_seed", "", nil, func(data *domain.Bootstrap) error {
+				settings := data.TeamSettings[team.ID]
+				settings.IssueSharingEnabled = true
+				data.TeamSettings[team.ID] = settings
+				data.WorkspaceSettings.FeatureFlags = map[string]bool{"releases": true, "loops": true, "triage-intelligence": true}
+				data.Releases = []domain.Release{{ID: "sw244-release", Name: "Release"}}
+				stateID = data.States[1].ID
+				data.Projects = make([]domain.Project, current.projects)
+				for i := range data.Projects {
+					project := &data.Projects[i]
+					project.ID, project.Name, project.TeamIDs = fmt.Sprintf("sw244-project-%03d", i), "Unrelated project", []string{team.ID}
+					for _, series := range []*[]domain.ProjectProgressHistoryPoint{
+						&project.IssueCountHistory, &project.ScopeHistory, &project.CompletedScopeHistory, &project.InProgressScopeHistory, &project.ProgressHistory,
+					} {
+						if current.points > 0 {
+							*series = make([]domain.ProjectProgressHistoryPoint, current.points)
+						}
 					}
 				}
+				for route := range issueWriteScopeBudgetRoutes(stateID, owner.ID) {
+					for sample := range samples {
+						id := fmt.Sprintf("sw244-%d-%d", route, sample)
+						stamp := time.Now().UTC()
+						data.Issues = append(data.Issues, domain.Issue{
+							ID: id, Identifier: fmt.Sprintf("SW244-%d", 100*route+sample+1),
+							Title: "Initial title", Team: team, Creator: owner, State: data.States[0],
+							Version: 1, CreatedAt: stamp, UpdatedAt: stamp,
+							Attachments: []domain.Attachment{{ID: "sw244-link", IssueID: id, URL: "https://example.test/"}},
+							Permissions: []domain.IssuePermission{{ID: "sw244-permission", IssueID: id, SubjectType: "workspace", Role: "viewer"}},
+						})
+						data.Comments[id] = []domain.Comment{{ID: id + "-comment", Body: "Initial comment", User: owner, Version: 1, CreatedAt: stamp}}
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
 			}
-			for route := range issueWriteScopeBudgetRoutes(stateID, owner.ID) {
+			// One authenticated HTTP request on a fresh issue per sample. Seeding
+			// and garbage collection are outside the samples; bytes, not time.
+			for index, route := range issueWriteScopeBudgetRoutes(stateID, owner.ID) {
+				var bytes [samples]uint64
+				admitted := f.service.projectionGate.served.Load()
 				for sample := range samples {
-					id := fmt.Sprintf("sw244-%d-%d-%d", phaseIndex, route, sample)
-					stamp := time.Now().UTC()
-					data.Issues = append(data.Issues, domain.Issue{
-						ID: id, Identifier: fmt.Sprintf("SW244-%d", 10000*phaseIndex+100*route+sample+1),
-						Title: "Initial title", Team: team, Creator: owner, State: data.States[0],
-						Version: 1, CreatedAt: stamp, UpdatedAt: stamp,
-						Attachments: []domain.Attachment{{ID: "sw244-link", IssueID: id, URL: "https://example.test/"}},
-						Permissions: []domain.IssuePermission{{ID: "sw244-permission", IssueID: id, SubjectType: "workspace", Role: "viewer"}},
-					})
-					data.Comments[id] = []domain.Comment{{ID: id + "-comment", Body: "Initial comment", User: owner, Version: 1, CreatedAt: stamp}}
+					id := fmt.Sprintf("sw244-%d-%d", index, sample)
+					var from, to runtime.MemStats
+					// Two collections empty every sync.Pool (the first moves its
+					// objects to the victim cache, the second drops them): each
+					// sample then allocates its pooled buffers itself. After a
+					// single collection a sample reused them or not depending on
+					// the collections the previous request triggered, which moved
+					// a route's median by about 48 KiB between runs.
+					runtime.GC()
+					runtime.GC()
+					runtime.ReadMemStats(&from)
+					response := issueWriteScopeBudgetSend(handler, workspace, cookies, "", route, id)
+					runtime.ReadMemStats(&to)
+					bytes[sample] = to.TotalAlloc - from.TotalAlloc
+					if response.Code != route.status {
+						t.Errorf("%s: HTTP %d, want %d (%s)", route.name, response.Code, route.status, response.Body.String())
+					}
 				}
+				slices.Sort(bytes[:])
+				median := bytes[samples/2]
+				measured[route.name] = append(measured[route.name], median)
+				t.Logf("%-20s %-9s bytes/op=%10d admissions=%d", route.name, current.name, median, f.service.projectionGate.served.Load()-admitted)
 			}
-			return nil
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		// One authenticated HTTP request on a fresh issue per sample. Seeding
-		// and garbage collection are outside the samples; bytes, not time.
-		for index, route := range issueWriteScopeBudgetRoutes(stateID, owner.ID) {
-			var bytes [samples]uint64
-			admitted := f.service.projectionGate.served.Load()
-			for sample := range samples {
-				id := fmt.Sprintf("sw244-%d-%d-%d", phaseIndex, index, sample)
-				var from, to runtime.MemStats
-				// Two collections empty every sync.Pool (the first moves its
-				// objects to the victim cache, the second drops them): each
-				// sample then allocates its pooled buffers itself. After a
-				// single collection a sample reused them or not depending on
-				// the collections the previous request triggered, which moved
-				// a route's median by about 48 KiB between runs.
-				runtime.GC()
-				runtime.GC()
-				runtime.ReadMemStats(&from)
-				response := issueWriteScopeBudgetSend(handler, workspace, cookies, "", route, id)
-				runtime.ReadMemStats(&to)
-				bytes[sample] = to.TotalAlloc - from.TotalAlloc
-				if response.Code != route.status {
-					t.Errorf("%s: HTTP %d, want %d (%s)", route.name, response.Code, route.status, response.Body.String())
-				}
-			}
-			slices.Sort(bytes[:])
-			median := bytes[samples/2]
-			measured[route.name] = append(measured[route.name], median)
-			t.Logf("%-20s %-9s bytes/op=%10d admissions=%d", route.name, current.name, median, f.service.projectionGate.served.Load()-admitted)
-		}
 	}
-	if os.Getenv("FLOW_SW244_BASELINE") == "1" {
+	if t.Failed() || os.Getenv("FLOW_SW244_BASELINE") == "1" {
 		return
 	}
 	// A copy of the histories is 28 MiB here; the slack absorbs allocator

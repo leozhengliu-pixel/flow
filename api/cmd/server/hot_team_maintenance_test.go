@@ -43,6 +43,7 @@ func TestScaleHotTeamMaintenanceIdleAndAutomation(t *testing.T) {
 			}
 			for _, team := range data.Teams {
 				settings := data.TeamSettings[team.ID]
+				settings.TeamID = team.ID
 				settings.AutoCloseStale, settings.StaleMonths, settings.AutoArchiveMonths = false, -1, -1
 				settings.ProgressOrder = "noAction"
 				data.TeamSettings[team.ID] = settings

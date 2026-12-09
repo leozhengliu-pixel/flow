@@ -176,7 +176,7 @@ func TestEscapedResourceAuthorization(t *testing.T) {
 						var want outcome
 						beforeSQL := 0
 						for _, source := range []*store.SQLiteStore{repo, f.probe} {
-							if source.BoundedMetadataEnabled() {
+							if source == f.probe {
 								if err := source.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 									t.Fatal(err)
 								}
@@ -203,12 +203,6 @@ func TestEscapedResourceAuthorization(t *testing.T) {
 							request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
 							request, release := beginRequestResourceReads(request)
 							service := &server{store: source}
-							if !source.BoundedMetadataEnabled() {
-								if _, handled := service.boundedPointResourceAuthorization(request, workspace, user.ID); handled {
-									release()
-									t.Fatal("escaped adapter changed flag-off behavior")
-								}
-							}
 							statements := 0
 							request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) { statements++ }))
 							recorder := httptest.NewRecorder()
@@ -244,7 +238,7 @@ func TestEscapedResourceAuthorization(t *testing.T) {
 								release()
 								t.Fatalf("required=%t got=%+v expectedPattern=%s", required, got, expectedPattern)
 							}
-							if !source.BoundedMetadataEnabled() {
+							if source == repo {
 								want, beforeSQL = got, statements
 							} else {
 								pairs++

@@ -267,11 +267,11 @@ func TestScaleChatPointReadErrorsMergeAndCap(t *testing.T) {
 				}
 			})
 		}
-		// The wrapper forwards to the literal helper before requiring a scope
-		// or rejecting in-process bootstrap on an ordinary store.
+		// Keep the literal bootstrap encoder as the reference for the
+		// compatibility route. The point wrapper refuses this path below.
 		var bootstrap domain.Bootstrap
-		if err := (&server{store: repo}).chatAuthorizedPointRead(ctx, workspace, userID, "/api/issue-records/bootstrap", &bootstrap); err != nil || bootstrap.Workspace.URLKey != workspace {
-			t.Fatal("off wrapper changed the in-process bootstrap accessor", err)
+		if err := (&server{store: repo}).chatAuthorizedMutation(workspaceFixtureContext(ctx), workspace, userID, http.MethodGet, "/api/issue-records/bootstrap", nil, &bootstrap); err != nil || bootstrap.Workspace.URLKey != workspace {
+			t.Fatal("compatibility bootstrap accessor changed", err)
 		}
 		for _, ownerState := range []string{"absent", "closed", "bootstrap"} {
 			t.Run("owner="+ownerState, func(t *testing.T) {
@@ -303,7 +303,7 @@ func TestScaleChatPointReadErrorsMergeAndCap(t *testing.T) {
 		f.resources.users = append(f.resources.users, inactive.User)
 		for _, name := range []string{"missing-consent-time", "mismatched-consent", "missing-provider", "mfa-required", "mfa-expired", "mfa-valid", "issuer-enforced", "inactive-account"} {
 			t.Run("auth="+name, func(t *testing.T) {
-				if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "workspaceSettings", "identityProviders"), workspace, "scale_p21.point_auth_policy", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "workspaceSettings", "identityProviders"), workspace, "scale_p21.point_auth_policy", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.SessionDurationDays = 7
 					data.WorkspaceSettings.RequireTwoFactor = strings.HasPrefix(name, "mfa-")
 					data.WorkspaceSettings.DisableAdminBypass = true
@@ -358,7 +358,7 @@ func TestScaleChatPointReadErrorsMergeAndCap(t *testing.T) {
 			previous[index] = shared
 		}
 		destination := map[string]any{"kept": previous}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "workspaceSettings", "identityProviders"), workspace, "scale_p21.point_auth_reset", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "workspaceSettings", "identityProviders"), workspace, "scale_p21.point_auth_reset", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.RequireTwoFactor, data.WorkspaceSettings.DisableAdminBypass = false, false
 			data.IdentityProviders = nil
 			return nil

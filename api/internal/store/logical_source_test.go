@@ -750,7 +750,7 @@ func TestRawLogicalRecoveryOrphanOffloadValidation(t *testing.T) {
 			release()
 			t.Fatal(err)
 		}
-		_, before := f.decodeWorkspaceMetadata(ctx, workspace, root, tx)
+		_, before := f.coldReceiver().decodeWorkspaceMetadata(ctx, workspace, root, tx)
 		source, after := view.readRawMetadataLogicalSource(ctx, tx, workspace)
 		if source != nil {
 			source.Release()

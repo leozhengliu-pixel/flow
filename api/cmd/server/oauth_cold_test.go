@@ -163,6 +163,7 @@ func (f scaleTeamCreateFixture) oauthColdDifferential(t *testing.T, name string,
 				stamp.Add(24*time.Hour).Format(time.RFC3339Nano), stamp.Format(time.RFC3339Nano), stamp.Format(time.RFC3339Nano))
 		}
 		prepare(t)
+		repairFixtureJournal(t, f.repository)
 	}
 	defer func() { f.scaleTriageWriterFixture.prepare = nil }()
 	var normalized []string
@@ -304,12 +305,13 @@ func TestOAuthColdRoutes(t *testing.T) {
 	appKeys := func(t *testing.T) {
 		// The installed hook's app user and its keys: an earlier code token
 		// (superseded), its client-credentials token (kept) and a revoked one.
-		installations, err := f.repository.ListApplications(t.Context(), workspace)
+		installed, err := f.repository.BeginApplicationListRead(t.Context(), workspace)
 		if err != nil {
 			t.Fatal(err)
 		}
 		appUser := ""
-		for _, item := range installations {
+		defer installed.Close()
+		for _, item := range installed.Applications {
 			if item.ClientID == oAuthCOLDHook {
 				appUser = item.UserID
 			}
@@ -517,7 +519,7 @@ func TestOAuthColdRoutes(t *testing.T) {
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			outcomes := f.oauthColdDifferential(t, test.name, test.setup, test.call)
-			t.Logf("legacy result %s", outcomes[0].Result)
+			t.Logf("serving result %s", oAuthClientLookupSecret.ReplaceAllString(outcomes[0].Result, "flow_${1}_<secret>"))
 		})
 	}
 }

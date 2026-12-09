@@ -137,6 +137,18 @@ func TestBootstrapIssueWalkSQLOrderAndReferences(t *testing.T) {
 			bootstrapIssueWalkCompare(t, f, ctx, IssueRecordQuery{Workspace: workspace, Archived: "all"}, 73)
 			bootstrapIssueWalkCompare(t, f, ctx, IssueRecordQuery{Workspace: workspace, Text: "Case 00", Archived: "all"}, 10)
 			bootstrapIssueWalkCompare(t, f, ctx, IssueRecordQuery{Workspace: workspace, IssueIDs: []string{}, RestrictToIssueIDs: true}, 0)
+			query := IssueRecordQuery{
+				Workspace: workspace, Archived: "all", RestrictToIssueIDs: true,
+				IssueIDs: []string{prefix + "004", prefix + "001", prefix + "000"},
+			}
+			var selected []string
+			err := f.view.walkBoundedBootstrapIssueRecords(ctx, query, func(issue domain.Issue) error {
+				selected = append(selected, issue.ID)
+				return nil
+			})
+			if err != nil || !reflect.DeepEqual(selected, []string{"logical-0", "logical-1", "logical-4"}) || f.view.MetadataWorkUsedForTesting() != 0 {
+				t.Fatal("issue selection changed storage order or admission", selected, err)
+			}
 		})
 	}
 }

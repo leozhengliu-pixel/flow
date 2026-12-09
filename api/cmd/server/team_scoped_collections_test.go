@@ -258,10 +258,10 @@ func TestTeamScopedCollectionsBootstrap(t *testing.T) {
 					for _, source := range []*store.SQLiteStore{repo, f.probe} {
 						got := teamScopedBootstrap(t, f, source, principal.user, credential.key, mode.path, mode.lean).ids()
 						label := principal.name + "/" + credential.name + "/" + mode.name
-						if source.BoundedMetadataEnabled() {
-							label += "/bounded"
+						if source == f.probe {
+							label += "/replica"
 							if !jsonEqual(got, literal) {
-								t.Errorf("%s differs from flag off:\n off=%v\n  on=%v", label, literal, got)
+								t.Errorf("%s differs from the fixture owner:\n owner=%v\n replica=%v", label, literal, got)
 							}
 						} else {
 							literal = got

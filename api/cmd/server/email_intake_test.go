@@ -142,6 +142,7 @@ func TestEmailIntakeLegacyAggregateClosure(t *testing.T) {
 				repo.SetWebhookSink(func(_ string, next domain.DomainEvent) { event = next })
 				repo.SetRealtimeSink(func(_ string, next domain.RealtimeEvent) { realtime = next })
 				r := intakeRequest(f, f.data.Viewer, nil, f.public, addressID, operation.body)
+				r = r.WithContext(workspaceFixtureContext(r.Context()))
 				w := httptest.NewRecorder()
 				operation.call(&server{store: repo, authDisabled: true}, w, r)
 				if w.Code != operation.want {

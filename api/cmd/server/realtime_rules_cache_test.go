@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -10,32 +11,23 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
-// Streams share one project/initiative index per installed workspace copy; a
-// write that changes the projects installs a new copy, and the next event
-// builds a new index from it.
+// Streams sharing the same snapshot share its index. A replacement
+// snapshot builds a new index without changing the previous stream's view.
 func TestPulseRulesAreSharedPerWorkspaceCopy(t *testing.T) {
-	repo := pulseTestRepo(t)
 	hub := newRealtimeHub()
-	snapshot, _ := repo.PulseSources("test-workspace")
-	first := hub.pulseRulesFor("test-workspace", snapshot)
-	again, _ := repo.PulseSources("test-workspace")
-	if hub.pulseRulesFor("test-workspace", again) != first {
+	snapshot := store.PulseFeedSnapshot{Projects: []domain.Project{{ID: "project_team", Name: "Team only"}}}
+	first := hub.pulseRulesFor("test-workspace", &snapshot)
+	again := snapshot
+	if hub.pulseRulesFor("test-workspace", &again) != first {
 		t.Fatal("an unchanged workspace copy built a second index")
 	}
-	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), "test-workspace", "project.updated", "project_team", map[string]string{"name": "Renamed"}, func(data *domain.Bootstrap) error {
-		for index := range data.Projects {
-			if data.Projects[index].ID == "project_team" {
-				data.Projects[index].Name = "Renamed"
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	changed, _ := repo.PulseSources("test-workspace")
-	rules := hub.pulseRulesFor("test-workspace", changed)
+	changed := snapshot
+	changed.Projects = slices.Clone(snapshot.Projects)
+	changed.Projects[0].Name = "Renamed"
+	rules := hub.pulseRulesFor("test-workspace", &changed)
 	if rules == first || rules.projects["project_team"] == nil || rules.projects["project_team"].Name != "Renamed" {
 		t.Fatalf("the index did not follow the write: %+v", rules.projects["project_team"])
 	}

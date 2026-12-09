@@ -89,19 +89,19 @@ func TestChatBindablePolicyDifferential(t *testing.T) {
 			} {
 				data.Teams = append(data.Teams, team)
 			}
-			data.TeamSettings["sw19-chat-access-private"] = domain.TeamSettings{Access: " PRIVATE "}
-			data.TeamSettings["sw19-chat-access-restricted"] = domain.TeamSettings{Access: " Restricted "}
-			data.TeamSettings["sw19-chat-members"] = domain.TeamSettings{MembershipRestriction: " MEMBERS "}
-			data.TeamSettings["sw19-chat-owners"] = domain.TeamSettings{MembershipRestriction: " Owners "}
-			data.TeamSettings[excluded[2]] = domain.TeamSettings{ParentTeamID: excluded[0]}
-			data.TeamSettings[excluded[3]] = domain.TeamSettings{ParentTeamID: "sw19-nonexistent-parent"}
-			data.TeamSettings[excluded[4]] = domain.TeamSettings{ParentTeamID: excluded[5]}
-			data.TeamSettings[excluded[5]] = domain.TeamSettings{ParentTeamID: excluded[4]}
+			data.TeamSettings["sw19-chat-access-private"] = domain.TeamSettings{TeamID: "sw19-chat-access-private", Access: " PRIVATE "}
+			data.TeamSettings["sw19-chat-access-restricted"] = domain.TeamSettings{TeamID: "sw19-chat-access-restricted", Access: " Restricted "}
+			data.TeamSettings["sw19-chat-members"] = domain.TeamSettings{TeamID: "sw19-chat-members", MembershipRestriction: " MEMBERS "}
+			data.TeamSettings["sw19-chat-owners"] = domain.TeamSettings{TeamID: "sw19-chat-owners", MembershipRestriction: " Owners "}
+			data.TeamSettings[excluded[2]] = domain.TeamSettings{TeamID: excluded[2], ParentTeamID: excluded[0]}
+			data.TeamSettings[excluded[3]] = domain.TeamSettings{TeamID: excluded[3], ParentTeamID: "sw19-nonexistent-parent"}
+			data.TeamSettings[excluded[4]] = domain.TeamSettings{TeamID: excluded[4], ParentTeamID: excluded[5]}
+			data.TeamSettings[excluded[5]] = domain.TeamSettings{TeamID: excluded[5], ParentTeamID: excluded[4]}
 			parent := private
 			for i := range 75 {
 				id := fmt.Sprintf("sw19-chat-chain-%03d", i)
 				data.Teams = append(data.Teams, domain.Team{ID: id, Name: strings.Repeat("unused name ", 400)})
-				data.TeamSettings[id] = domain.TeamSettings{ParentTeamID: parent, Description: strings.Repeat("unused policy ", 250)}
+				data.TeamSettings[id] = domain.TeamSettings{TeamID: id, ParentTeamID: parent, Description: strings.Repeat("unused policy ", 250)}
 				parent = id
 			}
 			return nil

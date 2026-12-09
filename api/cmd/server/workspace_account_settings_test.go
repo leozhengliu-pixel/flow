@@ -281,6 +281,7 @@ func TestAccountSettings(t *testing.T) {
 		f.mutate(t, "scale_p21_sw602.unlisted", func(data *domain.Bootstrap) {
 			data.Users = slices.DeleteFunc(data.Users, func(user domain.User) bool { return user.ID == inside.ID })
 			delete(data.UserSettings, inside.ID)
+			delete(data.NotificationPreferences, inside.ID)
 		})
 	}
 	handles := settings(func(all map[string]domain.UserSettings) {

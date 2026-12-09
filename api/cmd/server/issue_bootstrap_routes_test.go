@@ -217,7 +217,7 @@ func issueBootstrapRoutesServe(t *testing.T, f issueBootstrapRoutesFixture, sour
 	}
 	releaseSnapshot := func() {}
 	if test.handoff {
-		ctx, release, err := f.repository.BeginWorkspaceRead(request.Context(), test.workspace)
+		ctx, release, err := f.repository.BeginWorkspaceRead(workspaceFixtureContext(request.Context()), test.workspace)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -314,11 +314,11 @@ func TestIssueBootstrapRegisteredRoutes(t *testing.T) {
 					}
 					if test.spool >= 4<<20 {
 						const firstPage = 64 << 10
-						if oldTrace.replayBytes != len(old.body) || oldTrace.directBytes != 0 ||
+						if oldTrace.directBytes != firstPage || oldTrace.replayBytes != len(old.body)-firstPage ||
 							boundedTrace.directBytes != firstPage || boundedTrace.replayBytes != len(bounded.body)-firstPage {
 							t.Fatal("full bootstrap spool did not detach after the bounded first page", oldTrace, boundedTrace)
 						}
-					} else if oldTrace.directBytes == 0 || boundedTrace.directBytes <= 64<<10 {
+					} else if oldTrace.directBytes <= 64<<10 || boundedTrace.directBytes <= 64<<10 {
 						t.Fatal("small bootstrap spool did not exercise direct overflow", oldTrace, boundedTrace)
 					}
 				}

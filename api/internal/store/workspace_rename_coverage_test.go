@@ -195,7 +195,7 @@ func TestWorkspaceKeyRepairMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { repo.Close() }()
+	t.Cleanup(func() { _ = repo.Close() })
 	data, _ := repo.BootstrapFor("test-workspace")
 	now := time.Now().UTC().Truncate(time.Second)
 	reply := strings.Repeat("Recovered after an old rename. ", 300)
@@ -247,10 +247,12 @@ func TestWorkspaceKeyRepairMigration(t *testing.T) {
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if repo, err = OpenDatabase(config); err != nil {
+	reopened, err := OpenDatabase(config)
+	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, _ := repo.WorkspaceMetadataFields("test-workspace", "agentSessions")
+	t.Cleanup(func() { _ = reopened.Close() })
+	loaded, _ := reopened.WorkspaceMetadataFields("test-workspace", "agentSessions")
 	found := false
 	for _, item := range loaded.AgentSessions {
 		if item.ID != session.ID {
@@ -260,7 +262,7 @@ func TestWorkspaceKeyRepairMigration(t *testing.T) {
 		if !AgentSessionHasOffloaded(item) {
 			t.Fatal("the reply was not offloaded")
 		}
-		full, err := repo.LoadAgentSessionBodies(ctx, "test-workspace", item)
+		full, err := reopened.LoadAgentSessionBodies(ctx, "test-workspace", item)
 		if err != nil || full.Messages[1].Content != reply {
 			t.Fatalf("body after the repair: %.60q (%v)", full.Messages[1].Content, err)
 		}

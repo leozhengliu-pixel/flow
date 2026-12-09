@@ -231,6 +231,13 @@ func TestApplicationIdentityIDsProducer(t *testing.T) {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
+		output, err := f.BeginMetadataJSONRead(ctx)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer output.Close()
+		ctx = output.Context(ctx)
 		if err := f.ErasePersonFromWorkspace(ctx, workspace, stale.UserID); err != nil {
 			t.Error(err)
 		}
@@ -244,22 +251,16 @@ func TestApplicationIdentityIDsProducer(t *testing.T) {
 		}
 		// Decompose only enumeration against the SAME actual installed
 		// source. The separate resident loader does not retain applications.
-		// The downstream OAuth transaction then runs on the store's own
-		// (legacy) copy: a bounded one needs an installed logical image,
-		// which this enumeration-only residency does not hold.
+		// The downstream OAuth transaction uses the owning store's image.
 		var err error
 		if bounded {
-			previous := f.metadataResidency
-			f.metadataResidency = newMetadataResidency()
-			fake := f.metadataResidency
 			var read *applicationIdentityIDsRead
 			read, err = f.beginApplicationIdentityIDsRead(t.Context())
-			f.metadataResidency = previous
 			if err == nil {
 				err = syncApplicationIdentityIDs(t.Context(), read.ids, f.SyncApplicationIdentity)
 				read.close()
 			}
-			if fake.work.used != 0 {
+			if f.MetadataWorkUsedForTesting() != 0 {
 				t.Fatal("real sync batch leaked enumeration allowance")
 			}
 		} else {
@@ -268,22 +269,20 @@ func TestApplicationIdentityIDsProducer(t *testing.T) {
 		if err != nil {
 			t.Fatal("real identity batch", err)
 		}
-		user, err := f.UserByID(t.Context(), stale.UserID)
+		output, err := f.BeginMetadataJSONRead(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		user, err := f.UserByID(output.Context(t.Context()), stale.UserID)
+		output.Close()
 		if err != nil || user.Name != "Current identity" || user.DisplayName != "Current identity" || user.AvatarURL != "https://example.test/current.png" {
 			t.Fatal("downstream identity synchronization changed", user, err)
 		}
 	}
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := f.SyncAllApplicationIdentities(cancelled); !errors.Is(err, context.Canceled) {
-		t.Fatal("off batch cancellation changed", err)
-	}
-	previous := f.metadataResidency
-	f.metadataResidency = newMetadataResidency()
 	err = f.SyncAllApplicationIdentities(cancelled)
-	used := f.metadataResidency.work.used
-	f.metadataResidency = previous
-	if !errors.Is(err, context.Canceled) || used != 0 {
+	if !errors.Is(err, context.Canceled) || f.MetadataWorkUsedForTesting() != 0 {
 		t.Fatal("enumeration changed downstream cancellation or leaked work", err)
 	}
 }

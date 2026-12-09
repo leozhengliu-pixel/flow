@@ -121,7 +121,8 @@ func TestLoopVersionsSourceHold(t *testing.T) {
 			ID: loopVersionID(id, 1), LoopID: id, Version: 1, PublishedAt: now, PublishedBy: f.data.Viewer,
 			Definition: domain.LoopDefinition{Name: "restore\x00name", Instructions: "restore\x00instructions", Level: "workspace", TriggerType: "schedule", TeamAccess: "allPublic"},
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "loops", "loopVersions"), workspace, "scale_p21_sw18.loop_versions", id, nil, func(data *domain.Bootstrap) error {
+		scope := store.MetadataRecordScope{Fields: []string{"loops", "loopVersions"}}
+		if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "scale_p21_sw18.loop_versions", id, nil, scope, func(data *domain.Bootstrap) error {
 			data.Loops = []domain.Loop{{
 				ID: id, Name: "current\x00name", Instructions: "current\x00instructions", Status: "published",
 				Level: "workspace", TriggerType: "schedule", TeamAccess: "allPublic",
@@ -167,7 +168,8 @@ func TestLoopVersionsSourceHold(t *testing.T) {
 			t.Fatal("version source divergence witness changed")
 		}
 		restored := httptest.NewRecorder()
-		service.restoreLoopVersion(restored, request())
+		restore := request()
+		service.restoreLoopVersion(restored, restore.WithContext(workspaceFixtureContext(restore.Context())))
 		var actual domain.Loop
 		if restored.Code != http.StatusOK || json.Unmarshal(restored.Body.Bytes(), &actual) != nil ||
 			actual.Name != first.Definition.Name || actual.Instructions != first.Definition.Instructions || actual.Version != 2 {

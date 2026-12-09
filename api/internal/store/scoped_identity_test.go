@@ -93,12 +93,17 @@ func TestScopedIdentityExactDefaultAndOffBranch(t *testing.T) {
 	if _, _, err := view.WorkspaceMetadataScoped(canceled, workspace, scope); !errors.Is(err, context.Canceled) {
 		t.Fatalf("known-key cancellation=%v", err)
 	}
-	// Off mode still calls the legacy accessor, ignoring the supplied scope
-	// and cancellation exactly as it did before this guard.
+	// The compatibility facade still forwards the literal accessor.
+	ctx, scopeOwner := WithColdScope(t.Context(), "workspace fixture")
+	defer scopeOwner.Close()
+	facade, err := f.ColdRequestView(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
 	expected, _ := f.WorkspaceMetadata(workspace)
-	actual, ok, err := f.WorkspaceMetadataScoped(canceled, workspace, MetadataRecordScope{Fields: []string{"invalid"}})
+	actual, ok, err := facade.WorkspaceMetadataScoped(canceled, workspace, MetadataRecordScope{Fields: []string{"invalid"}})
 	if err != nil || !ok || !reflect.DeepEqual(actual, expected) {
-		t.Fatal("off branch changed")
+		t.Fatal("compatibility accessor changed")
 	}
 	if view.WorkspaceMetadataDecodes() != 0 || view.metadataResidency.work.used != 0 {
 		t.Fatal("scoped identity test decoded full metadata or leaked work")

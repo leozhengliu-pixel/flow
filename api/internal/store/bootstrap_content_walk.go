@@ -38,7 +38,11 @@ func bootstrapContentKey(store *SQLiteStore, value string, blob bool) any {
 
 // The visitor borrows resource/raw through its synchronous call. Retained
 // decoded values, maps and identifiers require a separate caller-owned lease.
-func (s *SQLiteStore) walkBoundedBootstrapContentRecords(ctx context.Context, workspace, kind string, visit func(string, json.RawMessage) error) (err error) {
+func (s *SQLiteStore) walkBoundedBootstrapContentRecords(ctx context.Context, workspace, kind string, visit func(string, json.RawMessage) error) error {
+	return s.walkBoundedBootstrapContentSelection(ctx, workspace, kind, nil, visit)
+}
+
+func (s *SQLiteStore) walkBoundedBootstrapContentSelection(ctx context.Context, workspace, kind string, resources []string, visit func(string, json.RawMessage) error) (err error) {
 	if s == nil || !s.BoundedMetadataEnabled() {
 		return ErrBoundedMetadataCoverage
 	}
@@ -55,6 +59,9 @@ func (s *SQLiteStore) walkBoundedBootstrapContentRecords(ctx context.Context, wo
 	fixed := &ResourceRead{store: s}
 	defer fixed.Close()
 	bytes := uint64(len(workspace)) + uint64(len(kind))
+	for _, id := range resources {
+		bytes += uint64(len(id)) + 32
+	}
 	if bytes > (uint64(metadataWorkBytes())-(64<<10))/8 {
 		return ErrMetadataWorkBudget
 	}
@@ -83,7 +90,7 @@ func (s *SQLiteStore) walkBoundedBootstrapContentRecords(ctx context.Context, wo
 		}
 	}()
 	for {
-		headers, page, err := s.bootstrapContentHeaders(ctx, reader, workspace, kind, last)
+		headers, page, err := s.bootstrapContentHeaders(ctx, reader, workspace, kind, resources, last)
 		if err != nil {
 			return err
 		}
@@ -127,7 +134,7 @@ func (s *SQLiteStore) walkBoundedBootstrapContentRecords(ctx context.Context, wo
 	}
 }
 
-func (s *SQLiteStore) bootstrapContentHeaders(ctx context.Context, reader bootstrapContentReader, workspace, kind string, last *bootstrapContentHeader) (_ []bootstrapContentHeader, _ *ResourceRead, err error) {
+func (s *SQLiteStore) bootstrapContentHeaders(ctx context.Context, reader bootstrapContentReader, workspace, kind string, resources []string, last *bootstrapContentHeader) (_ []bootstrapContentHeader, _ *ResourceRead, err error) {
 	owner := &ResourceRead{store: s}
 	defer func() {
 		if err != nil {
@@ -136,6 +143,11 @@ func (s *SQLiteStore) bootstrapContentHeaders(ctx context.Context, reader bootst
 	}()
 	where := "workspace_key=? AND kind=?"
 	args := []any{workspace, kind}
+	if len(resources) > 0 {
+		clause, values := bindBootstrapRecordKeys("resource_id", resources, s.dialect == "sqlite")
+		where += " AND " + clause
+		args = append(args, values...)
+	}
 	if last != nil {
 		where += " AND (resource_id,created_at,id)>(?,?,?)"
 		args = append(args, bootstrapContentKey(s, last.resource, last.resourceBlob),

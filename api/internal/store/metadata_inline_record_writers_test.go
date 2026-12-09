@@ -209,7 +209,7 @@ func TestProjectUpdatesWithDuplicateIDsPersist(t *testing.T) {
 		return strings.Join(parts, ",")
 	}
 	t.Run("full-write", func(t *testing.T) {
-		if err := repo.MutateWorkspace(t.Context(), workspace, "project_updates.edit", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(WithColdWork(t.Context(), "project update fixture"), workspace, "project_updates.edit", "", nil, func(data *domain.Bootstrap) error {
 			updates := append([]domain.ProjectUpdate(nil), data.ProjectUpdates["updates-dup"]...)
 			updates[0].Body = "edited"
 			updates = append(updates, domain.ProjectUpdate{ID: "update-new", ProjectID: "updates-dup", Body: "new", Health: "onTrack", CreatedAt: at})
@@ -227,7 +227,7 @@ func TestProjectUpdatesWithDuplicateIDsPersist(t *testing.T) {
 		}
 	})
 	t.Run("project-record", func(t *testing.T) {
-		ctx := WithProjectRecordSelection(ContextWithActor(t.Context(), data.Viewer), func(domain.Bootstrap) (MetadataRecordScope, bool) {
+		ctx := WithProjectRecordSelection(WithColdWork(ContextWithActor(t.Context(), data.Viewer), "project record fixture"), func(domain.Bootstrap) (MetadataRecordScope, bool) {
 			return MetadataRecordScope{Fields: []string{"projectUpdates"}, Write: []RecordKey{{Kind: "projects", ID: "updates-dup"}}}, true
 		})
 		if err := repo.MutateWorkspace(ctx, workspace, "project.updated", "updates-dup", map[string]any{"name": "Renamed"}, func(data *domain.Bootstrap) error {

@@ -258,8 +258,10 @@ func TestDocumentDefaultAccessMigrationDropsSharedMetadataCache(t *testing.T) {
 	}
 	repo.SetWorkspaceCoordinator(connect())
 	seedLegacyDocuments(t, repo)
-	// Fill the shared metadata cache with the pre-migration records.
-	reloadFromRows(t, repo, accessWorkspace)
+	// Fill the compatibility reader's shared cache with pre-migration rows.
+	if err := repo.coldReceiver().loadMigrationWorkspaceImages(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if ready, _ := repo.hotCache().CacheGet(t.Context(), repo.metadataReadyKey(accessWorkspace)); len(ready) == 0 {
 		t.Fatal("metadata cache was not filled")
 	}

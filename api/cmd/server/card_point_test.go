@@ -100,7 +100,7 @@ func TestChatUpdateFormPointDifferential(t *testing.T) {
 					if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 						t.Fatal(err)
 					}
-					metadata, err := repo.PagedWorkspaceMetadata(t.Context(), workspace, identity.UserID)
+					metadata, err := repo.PagedWorkspaceMetadata(workspaceFixtureContext(t.Context()), workspace, identity.UserID)
 					if err != nil {
 						t.Fatal(err)
 					}

@@ -130,7 +130,7 @@ func TestSnapshotNativeWarmReloadBodyGrowth(t *testing.T) {
 				for _, unfiltered := range []bool{true, false} {
 					var oldQueries, newQueries int
 					started := time.Now()
-					want, err := f.ReadScaleSnapshot(WithSQLStatementObserver(t.Context(), func(string) { oldQueries++ }), workspace, f.data.Viewer.ID, unfiltered)
+					want, err := f.coldReceiver().ReadScaleSnapshot(WithSQLStatementObserver(t.Context(), func(string) { oldQueries++ }), workspace, f.data.Viewer.ID, unfiltered)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -187,7 +187,7 @@ func TestSnapshotNativeWarmReloadBodyGrowth(t *testing.T) {
 					if view.MetadataWorkUsedForTesting() != 0 || !reflect.DeepEqual(read.Snapshot, ScaleSnapshot{}) {
 						t.Fatal("snapshot close retained output/work")
 					}
-					current, err := f.ReadScaleSnapshot(t.Context(), workspace, f.data.Viewer.ID, unfiltered)
+					current, err := f.coldReceiver().ReadScaleSnapshot(t.Context(), workspace, f.data.Viewer.ID, unfiltered)
 					if err != nil {
 						t.Fatal("caller changed installed source", err)
 					}
@@ -244,10 +244,17 @@ func TestSnapshotPrincipalDifferential(t *testing.T) {
 	member := identity("member", []string{public})
 	guest := identity("guest", []string{public})
 	inherited := identity("member", []string{private})
-	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw112_policy", "", nil, func(data *domain.Bootstrap) error {
-		for _, user := range []domain.User{admin, member, guest, inherited} {
-			data.UserSettings[user.ID] = defaultUserSettings(user.ID)
+	for _, user := range []domain.User{admin, member, guest, inherited} {
+		if err := f.MutateUserSettings(t.Context(), workspace, user.ID, map[string]string{"language": "zh-CN"}, func(data *domain.Bootstrap) error {
+			settings := defaultUserSettings(user.ID)
+			settings.Language = "zh-CN"
+			data.UserSettings[user.ID] = settings
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
+	}
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw112_policy", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = []domain.Project{
 			{ID: prefix + "shared", Name: "Shared", SlugID: prefix + "current", PreviousSlugIDs: []string{prefix + "old"}, TeamIDs: []string{public, private},
 				DependencyIDs: []string{prefix + "hidden"}, IssueCount: 97, Creator: &admin, Lead: &admin},
@@ -287,7 +294,7 @@ func TestSnapshotPrincipalDifferential(t *testing.T) {
 		} {
 			t.Run(fmt.Sprint(reload, "/", principal.name), func(t *testing.T) {
 				started := time.Now()
-				want, err := f.ReadScaleSnapshot(t.Context(), workspace, principal.user.ID, false)
+				want, err := f.coldReceiver().ReadScaleSnapshot(t.Context(), workspace, principal.user.ID, false)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -327,7 +334,7 @@ func TestSnapshotPrincipalDifferential(t *testing.T) {
 		}
 	}
 	started := time.Now()
-	want, err := f.ReadScaleSnapshot(t.Context(), workspace, inherited.ID, false)
+	want, err := f.coldReceiver().ReadScaleSnapshot(t.Context(), workspace, inherited.ID, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +362,7 @@ func TestSnapshotPrincipalDifferential(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer otherView.releaseMetadataLogicalSources()
-	_, legacyErr := f.ReadScaleSnapshot(t.Context(), other.Workspace.URLKey, member.ID, false)
+	_, legacyErr := f.coldReceiver().ReadScaleSnapshot(t.Context(), other.Workspace.URLKey, member.ID, false)
 	cross, boundedErr := otherView.BeginSnapshotRead(t.Context(), other.Workspace.URLKey, member.ID, false)
 	if cross != nil || !errors.Is(legacyErr, ErrAuthForbidden) || !errors.Is(boundedErr, ErrAuthForbidden) {
 		t.Fatal("cross-workspace principal changed", legacyErr, boundedErr)

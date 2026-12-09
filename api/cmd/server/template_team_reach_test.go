@@ -14,7 +14,9 @@ import (
 	"flow/api/internal/store"
 )
 
-const templateReachIntakeToken = "tsc-intake-token"
+func templateReachIntakeToken(workspace string) string {
+	return "tsc-intake-" + workspace
+}
 
 // templateReachSetup is teamScopedSeed plus the public team's intake address
 // configured with the private team's template (as it could be before the
@@ -34,7 +36,7 @@ func templateReachSetup(t *testing.T, repo *store.SQLiteStore) (teamScopedFixtur
 		for index := range data.EmailIntakeAddresses {
 			if data.EmailIntakeAddresses[index].ID == "tsc-intake-pub" {
 				data.EmailIntakeAddresses[index].TemplateID = "tsc-tpl-priv"
-				data.EmailIntakeAddresses[index].InboundTokenHash = secretHash(templateReachIntakeToken)
+				data.EmailIntakeAddresses[index].InboundTokenHash = secretHash(templateReachIntakeToken(data.Workspace.URLKey))
 			}
 		}
 		return nil
@@ -144,7 +146,7 @@ func TestTemplateTeamReach(t *testing.T) {
 			}
 			// Email from the address configured with the private team's
 			// template lands in the address's team without the template.
-			code, body := templateReachCall(t, handler, workspace, "", http.MethodPost, "/api/email-intake/"+templateReachIntakeToken+"/receive", map[string]any{"messageId": "tsc-mail-" + mode, "from": "customer@example.test", "subject": "Hello", "text": "Body"})
+			code, body := templateReachCall(t, handler, workspace, "", http.MethodPost, "/api/email-intake/"+templateReachIntakeToken(workspace)+"/receive", map[string]any{"messageId": "tsc-mail-" + mode, "from": "customer@example.test", "subject": "Hello", "text": "Body"})
 			var received domain.Issue
 			if code != http.StatusCreated || json.Unmarshal([]byte(body), &received) != nil {
 				t.Errorf("%s: email intake: %d %.300s", mode, code, body)
@@ -153,7 +155,7 @@ func TestTemplateTeamReach(t *testing.T) {
 			}
 			// A team's template permission applies to its document templates
 			// whatever the workspace-wide template permission.
-			if err := repo.MutateWorkspace(t.Context(), workspace, "template_reach.owners_only", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "template_reach.owners_only", "", nil, func(data *domain.Bootstrap) error {
 				settings := data.TeamSettings[public]
 				settings.TeamID, settings.TemplatePermission = public, "owners"
 				data.TeamSettings[public] = settings

@@ -19,9 +19,18 @@ func TestPulseIndexCacheRebuildsOnlyOnUpdateChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer repo.Close()
+	// Decode committed rows into the compatibility reader while keeping
+	// its index cache across the fixture's writes.
+	compatibility := repo.coldReceiver()
+	reload := func() {
+		t.Helper()
+		if err := compatibility.loadMigrationWorkspaceImages(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const workspace = "test-workspace"
 	now := time.Now().UTC()
-	err = repo.MutateWorkspace(WithMetadataFields(t.Context(), "projectUpdates"), workspace, "project.update_updated", "project_aut", nil, func(data *domain.Bootstrap) error {
+	err = repo.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "pulse fixture"), "projectUpdates"), workspace, "project.update_updated", "project_aut", nil, func(data *domain.Bootstrap) error {
 		for i := range 50 {
 			data.ProjectUpdates["project_aut"] = append(data.ProjectUpdates["project_aut"], domain.ProjectUpdate{ID: fmt.Sprintf("u%d", i), ProjectID: "project_aut", Body: "Body", CreatedAt: now.Add(-time.Duration(i) * time.Hour), Comments: []domain.Comment{}, Reactions: map[string][]string{}})
 		}
@@ -30,10 +39,11 @@ func TestPulseIndexCacheRebuildsOnlyOnUpdateChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := repo.PulseFeed(workspace); !ok {
+	reload()
+	if _, ok := compatibility.PulseFeed(workspace); !ok {
 		t.Fatal("no feed")
 	}
-	builds := repo.PulseIndexBuilds()
+	builds := compatibility.PulseIndexBuilds()
 	// A full metadata write that copies every collection but changes no update.
 	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkspaceSettings.FiscalMonth = "March"
@@ -41,27 +51,29 @@ func TestPulseIndexCacheRebuildsOnlyOnUpdateChanges(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	reload()
 	var wait sync.WaitGroup
 	for range 8 {
 		wait.Add(1)
-		go func() { defer wait.Done(); repo.PulseFeed(workspace) }()
+		go func() { defer wait.Done(); compatibility.PulseFeed(workspace) }()
 	}
 	wait.Wait()
-	if got := repo.PulseIndexBuilds() - builds; got != 0 {
+	if got := compatibility.PulseIndexBuilds() - builds; got != 0 {
 		t.Fatalf("index rebuilt %d times after a write that changed no update", got)
 	}
 	// A comment changes the index (comment count / Popular score).
-	if err := repo.MutateWorkspace(WithMetadataFields(t.Context(), "projectUpdates"), workspace, "project.update_commented", "project_aut", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "pulse fixture"), "projectUpdates"), workspace, "project.update_commented", "project_aut", nil, func(data *domain.Bootstrap) error {
 		data.ProjectUpdates["project_aut"][3].Comments = append(data.ProjectUpdates["project_aut"][3].Comments, domain.Comment{ID: "c"})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+	reload()
 	for range 8 {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			feed, _ := repo.PulseFeed(workspace)
+			feed, _ := compatibility.PulseFeed(workspace)
 			for _, entry := range feed.Recent {
 				if entry.UpdateID == "u3" && entry.Comments != 1 {
 					t.Errorf("stale index entry %#v", entry)
@@ -70,16 +82,16 @@ func TestPulseIndexCacheRebuildsOnlyOnUpdateChanges(t *testing.T) {
 		}()
 	}
 	wait.Wait()
-	if got := repo.PulseIndexBuilds() - builds; got != 1 {
+	if got := compatibility.PulseIndexBuilds() - builds; got != 1 {
 		t.Fatalf("concurrent readers after a comment built the index %d times, want 1", got)
 	}
-	repo.pulseIndexes.mu.Lock()
-	repo.pulseIndexes.entries["gone-workspace"] = &pulseIndex{ready: make(chan struct{})}
-	repo.pulseIndexes.mu.Unlock()
-	repo.prunePulseIndexes()
-	repo.pulseIndexes.mu.Lock()
-	_, kept := repo.pulseIndexes.entries["gone-workspace"]
-	repo.pulseIndexes.mu.Unlock()
+	compatibility.pulseIndexes.mu.Lock()
+	compatibility.pulseIndexes.entries["gone-workspace"] = &pulseIndex{ready: make(chan struct{})}
+	compatibility.pulseIndexes.mu.Unlock()
+	compatibility.prunePulseIndexes()
+	compatibility.pulseIndexes.mu.Lock()
+	_, kept := compatibility.pulseIndexes.entries["gone-workspace"]
+	compatibility.pulseIndexes.mu.Unlock()
 	if kept {
 		t.Fatal("index of a removed workspace was kept")
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -109,19 +110,34 @@ func TestContentStatePermissions(t *testing.T) {
 		{ID: "sw189-empty", Scopes: []string{"read", "write", "admin"}, TeamRestriction: "selected", TeamIDs: []string{}},
 		{ID: "sw189-selected", Scopes: []string{"read", "write", "admin"}, TeamRestriction: "selected", TeamIDs: []string{f.public}},
 	}
+	// The guest has a viewer grant on the private issue. The inherited
+	// member can edit the private issue but has only public-team visibility.
+	publicStatus := []int{200, 200, 200, 200, 403}
+	privateStatus := []int{404, 200, 404, 403, 200}
 	var cases []scaleIssueUpdateCase
 	for principal, user := range users {
 		for credential, key := range keys {
 			for _, issue := range []string{f.triage.ID, f.hidden.ID} {
+				code := publicStatus[principal]
+				if issue == f.hidden.ID {
+					code = privateStatus[principal]
+				}
+				if credential == 2 || credential == 3 && issue == f.hidden.ID {
+					code = http.StatusNotFound
+				}
 				cases = append(cases, scaleIssueUpdateCase{
 					name: fmt.Sprintf("principal-%d/key-%d/%s", principal, credential, issue),
-					user: user, key: key, issue: issue, body: map[string]any{"contentState": state},
+					user: user, key: key, issue: issue, body: map[string]any{"contentState": state}, code: code,
 				})
 			}
 		}
 	}
 	cases = append(cases, scaleIssueUpdateCase{
-		name: "old-identifier", user: f.data.Viewer, issue: f.triage.Identifier, body: map[string]any{"contentState": state},
+		name: "old-identifier", user: f.data.Viewer, issue: f.triage.ID, patchIdentifier: "OLD-CONTENT-1",
+		body: map[string]any{"contentState": state}, code: http.StatusOK,
+		edit: func(issue *domain.Issue) {
+			issue.PreviousIdentifiers = append(issue.PreviousIdentifiers, "OLD-CONTENT-1")
+		},
 	})
 	f.runCases(t, cases)
 }

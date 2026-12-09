@@ -35,7 +35,7 @@ func TestScaleAgentTaskPollingCredentialMatrix(t *testing.T) {
 			tokens[principal.user.ID] = token
 		}
 		secrets := make(map[string]string)
-		if err := repo.MutateWorkspace(t.Context(), workspace.URLKey, "agent_tasks.poll_credentials", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace.URLKey, "agent_tasks.poll_credentials", "", nil, func(data *domain.Bootstrap) error {
 			documentAuthRoutesCredentials(fixture, func(name string, user domain.User, key *domain.APIKey) {
 				if key == nil {
 					return

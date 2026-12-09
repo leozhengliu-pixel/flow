@@ -321,14 +321,18 @@ func TestFacetNativeAuthorityLargePopulation(t *testing.T) {
 			data.Issues[index].ParentID = &data.Issues[index-1].ID
 		}
 	}
-	f.mu.Lock()
-	f.setWorkspaceLocked(workspace, data)
-	f.mu.Unlock()
+	literalSource := f.coldReceiver()
+	literalSource.setWorkspaceLocked(workspace, data)
+	source, err := captureMetadataLogicalSource(t.Context(), data, copyStamp{workspaceID: data.Workspace.ID, revision: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
 	view := scaleIssuePersistenceView(t, f, true, false)
+	view.installMetadataLogicalSource(workspace, source)
 	// Fixed 128 KiB retained for every row would exceed this after 128 rows.
 	// Compact authority must admit the whole population under this limit.
 	view.metadataResidency.work.limit = 16 << 20
-	literal, found, err := f.BootstrapForUser(t.Context(), workspace, f.data.Viewer.ID)
+	literal, found, err := literalSource.BootstrapForUser(t.Context(), workspace, f.data.Viewer.ID)
 	if err != nil || !found {
 		t.Fatal("literal large native population", err)
 	}

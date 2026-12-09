@@ -53,7 +53,7 @@ func TestDocumentPointFallbackReasons(t *testing.T) {
 		prepare     func(context.Context, *documentUpdateImageProfile) context.Context
 		mutate      func(*domain.Bootstrap)
 	}{
-		{name: "bounded metadata unavailable", setup: func(*testing.T) *SQLiteStore { return f.SQLiteStore }},
+		{name: "bounded metadata unavailable", setup: func(*testing.T) *SQLiteStore { return f.coldReceiver() }},
 		{name: "generation stamp unknown", setup: func(t *testing.T) *SQLiteStore {
 			source := view.metadataResidency.logical[workspace]
 			source.behind.Store(true)

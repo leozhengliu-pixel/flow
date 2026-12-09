@@ -35,7 +35,8 @@ func TestCustomerTaxonomySourceHold(t *testing.T) {
 			_, user := resourceAccessScaleJoin(t, f, "SW22 "+role, idgen.New("sw22-taxonomy-")+"@example.test", role, teamID)
 			principals = append(principals, user)
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "customerStatuses", "customerTiers"), workspace, "customer_taxonomy.updated", itemID, nil, func(data *domain.Bootstrap) error {
+		scope := store.MetadataRecordScope{Fields: []string{"customerStatuses", "customerTiers"}}
+		if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "customer_taxonomy.updated", itemID, nil, scope, func(data *domain.Bootstrap) error {
 			data.CustomerStatuses = []domain.CustomerStatus{{ID: itemID, Name: "Warm\x00Name", Position: 1}}
 			data.CustomerTiers = []domain.CustomerTier{}
 			return nil
@@ -46,7 +47,7 @@ func TestCustomerTaxonomySourceHold(t *testing.T) {
 			for _, restriction := range []string{"session", "all", "selected-empty", "selected-set"} {
 				r := httptest.NewRequest(http.MethodGet, "/api/customer-taxonomy", nil)
 				r.Header.Set("X-Workspace-Key", workspace)
-				ctx := context.WithValue(r.Context(), authUserContextKey{}, principal)
+				ctx := context.WithValue(workspaceFixtureContext(r.Context()), authUserContextKey{}, principal)
 				if restriction != "session" {
 					key := domain.APIKey{ID: "sw22-source-key", CreatorID: principal.ID, TeamRestriction: restriction, Scopes: []string{"read", "write", "admin"}}
 					if strings.HasPrefix(restriction, "selected") {
@@ -100,7 +101,7 @@ func TestCustomerTaxonomySourceHold(t *testing.T) {
 			source.SetWebhookSink(func(string, domain.DomainEvent) { events++ })
 			source.SetRealtimeSink(func(string, domain.RealtimeEvent) { realtime++ })
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "customerStatuses"), workspace, "customer_taxonomy.created", "status", nil, validate); err != nil {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "customerStatuses"), workspace, "customer_taxonomy.created", "status", nil, validate); err != nil {
 			t.Fatal("legacy accepted validation changed", err)
 		}
 		err = probe.MutateWorkspaceScoped(t.Context(), workspace, "customer_taxonomy.created", "status", nil, store.MetadataRecordScope{Fields: []string{"customerStatuses"}}, validate)
@@ -123,7 +124,7 @@ func TestCustomerTaxonomyAtomicScopeHold(t *testing.T) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
 		targetID, fallbackID := idgen.New("sw22-target-"), idgen.New("sw22-fallback-")
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "customerStatuses", "customers"), workspace, "customer_taxonomy.updated", targetID, nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "customerStatuses", "customers"), workspace, "customer_taxonomy.updated", targetID, nil, func(data *domain.Bootstrap) error {
 			data.CustomerStatuses = []domain.CustomerStatus{{ID: targetID, Name: "Before", Position: 1}, {ID: fallbackID, Name: "Fallback", Position: 0}}
 			data.Customers = nil
 			for index := range store.MetadataRecordBatchMaxKeys + 25 {
@@ -151,7 +152,7 @@ func TestCustomerTaxonomyAtomicScopeHold(t *testing.T) {
 			r := httptest.NewRequest(method, "/api/customer-statuses/"+targetID, strings.NewReader(body))
 			r.Header.Set("X-Workspace-Key", workspace)
 			r.SetPathValue("id", targetID)
-			r = r.WithContext(store.ContextWithActor(r.Context(), f.data.Viewer))
+			r = r.WithContext(store.ContextWithActor(workspaceFixtureContext(r.Context()), f.data.Viewer))
 			w := httptest.NewRecorder()
 			service := &server{store: repo}
 			if method == http.MethodDelete {
@@ -197,7 +198,7 @@ func TestCustomerTaxonomyAtomicScopeHold(t *testing.T) {
 			t.Fatal("legal legacy bulk delete failed", w.Code, w.Body.String())
 		}
 		assertAll("Fallback")
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "customerStatuses"), workspace, "customer_taxonomy.updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "customerStatuses"), workspace, "customer_taxonomy.updated", "", nil, func(data *domain.Bootstrap) error {
 			data.CustomerStatuses = nil
 			for index := range store.MetadataRecordBatchMaxKeys + 25 {
 				data.CustomerStatuses = append(data.CustomerStatuses, domain.CustomerStatus{ID: idgen.New("sw22-option-"), Name: fmt.Sprintf("Option %d", index), Position: float64(index)})
@@ -221,7 +222,7 @@ func TestCustomerTaxonomyAtomicScopeHold(t *testing.T) {
 		}
 		create := httptest.NewRequest(http.MethodPost, "/api/customer-statuses", strings.NewReader(`{"name":"Next option"}`))
 		create.Header.Set("X-Workspace-Key", workspace)
-		create = create.WithContext(store.ContextWithActor(create.Context(), f.data.Viewer))
+		create = create.WithContext(store.ContextWithActor(workspaceFixtureContext(create.Context()), f.data.Viewer))
 		created := httptest.NewRecorder()
 		(&server{store: repo}).createCustomerTaxonomy(created, create)
 		var item domain.CustomerStatus

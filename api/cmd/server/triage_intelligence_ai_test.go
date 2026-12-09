@@ -525,7 +525,7 @@ func TestScaleTriageRefreshUsesProviderForRestrictedMember(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.MutateWorkspace(store.WithIssueRecordMutations(t.Context(), f.triage.ID, f.visible.ID), workspace, "test.triage_candidate", f.triage.ID, nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.triage_candidate", f.triage.ID, nil, func(data *domain.Bootstrap) error {
 			issue, _ := issueByID(data, f.triage.ID)
 			issue.Title, issue.Description = "Marketplace preview crashes", "The marketplace preview crashes when rendering transparent product images."
 			issue.State = domain.WorkflowState{ID: "triage-backlog", Type: "backlog", TeamID: f.public}

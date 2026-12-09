@@ -68,7 +68,7 @@ func TestLogicalWrittenChildIndexesMatchTheSpool(t *testing.T) {
 			close()
 		}
 		verify(fmt.Sprintf("HOT write %d", step))
-		if err := f.MutateWorkspace(t.Context(), workspace, "project.updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "peer project fixture"), "projects"), workspace, "project.updated", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects[step].Name = fmt.Sprintf("peer %d", step)
 			return nil
 		}); err != nil {

@@ -276,8 +276,14 @@ func (s *SQLiteStore) loadIssueSuggestionInputs(ctx context.Context, source *met
 	if err := read.selectSlice(ctx, "labels", labelMatch); err != nil {
 		return nil, err
 	}
-	if err := read.selectSlice(ctx, "projects", match(projects), triageProjectFields...); err != nil {
-		return nil, err
+	if input.Complete {
+		if err := read.selectSlice(ctx, "projects", all, triageProjectFields...); err != nil {
+			return nil, err
+		}
+	} else if len(projects) != 0 {
+		if err := read.selectSliceByID(ctx, "projects", projects, triageProjectFields...); err != nil {
+			return nil, err
+		}
 	}
 	if err := read.selectSlice(ctx, "states", func(record metadataLogicalNode) (bool, error) {
 		matched, err := issueHotMatches(ctx, record, "ID", states)

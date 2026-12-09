@@ -1,6 +1,13 @@
 package store
 
-import "testing"
+import (
+	"context"
+	"reflect"
+	"slices"
+	"testing"
+
+	"flow/api/internal/domain"
+)
 
 func (s *SQLiteStore) ForgetInstalledMetadataRevisionForTesting(workspace string) error {
 	if !testing.Testing() || s == nil {
@@ -9,6 +16,62 @@ func (s *SQLiteStore) ForgetInstalledMetadataRevisionForTesting(workspace string
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.forgetCopyRevisionLocked(workspace)
+	return nil
+}
+
+// ReloadWorkspaceFromSQLForTesting exercises the full serving loader without
+// changing the shared revision observed by other stores in a differential.
+func (s *SQLiteStore) ReloadWorkspaceFromSQLForTesting(ctx context.Context, workspace string) error {
+	if !testing.Testing() || s == nil || !s.BoundedMetadataEnabled() {
+		return ErrBoundedMetadataCoverage
+	}
+	return s.ReloadWorkspace(context.WithValue(ctx, coldReloadFullKey{}, true), workspace)
+}
+
+// InstallLegacyDocumentsForTesting uses the pre-migration loader's document
+// normalization to reproduce the view of an older replica.
+func (s *SQLiteStore) InstallLegacyDocumentsForTesting(ctx context.Context, workspace string) error {
+	if !testing.Testing() || s == nil || !s.BoundedMetadataEnabled() {
+		return ErrBoundedMetadataCoverage
+	}
+	data, err := s.coldReceiver().loadWorkspaceState(ctx, workspace)
+	if err != nil {
+		return err
+	}
+	return s.EditInstalledMetadataFixtureForTesting(ctx, workspace, []string{"documents"}, func(view *domain.Bootstrap) {
+		view.Documents = data.Documents
+	})
+}
+
+// EditInstalledMetadataFixtureForTesting supplies native shapes that the
+// serving SQL format cannot represent. It edits only this replica's fixture.
+func (s *SQLiteStore) EditInstalledMetadataFixtureForTesting(ctx context.Context, workspace string, fields []string, edit func(*domain.Bootstrap)) error {
+	if !testing.Testing() || s == nil || !s.BoundedMetadataEnabled() {
+		return ErrBoundedMetadataCoverage
+	}
+	source, err := s.retainMetadataLogicalSource(ctx, workspace)
+	if err != nil {
+		return err
+	}
+	defer source.Release()
+	data, err := source.Select(ctx, MetadataRecordScope{Fields: fields}, 32<<20)
+	if err != nil {
+		return err
+	}
+	edit(&data)
+	target := reflect.ValueOf(data)
+	next, err := source.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+		if !slices.Contains(fields, name) {
+			return metadataAggregateStoredNode{value: node}, false, nil
+		}
+		index, _, _ := metadataLogicalField(name)
+		return legacyMetadataWriteNative{base: node, value: target.Field(index)}, true, nil
+	})
+	if err != nil {
+		return err
+	}
+	s.installMetadataLogicalSource(workspace, next)
+	s.metadataResidency.forgetColdImage(workspace)
 	return nil
 }
 

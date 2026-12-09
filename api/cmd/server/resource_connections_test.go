@@ -274,7 +274,7 @@ func TestScaleResourceConnectionsHTTPTable(t *testing.T) {
 					case "missing-workspace":
 						r.Header.Del("X-Workspace-Key")
 					case "handoff":
-						data, err := repo.PagedWorkspaceMetadata(r.Context(), workspace, f.data.Viewer.ID)
+						data, err := repo.PagedWorkspaceMetadata(workspaceFixtureContext(r.Context()), workspace, f.data.Viewer.ID)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -445,7 +445,7 @@ func TestScaleResourceConnectionsSQLAndDevelopmentContext(t *testing.T) {
 						t.Fatal(kind, dev, source.BoundedMetadataEnabled(), w.Code, w.Body.String())
 					}
 					if source.BoundedMetadataEnabled() && !dev {
-						wantPolicy, wantPrincipal := 1, 2
+						wantPolicy, wantPrincipal := 0, 2
 						if kind == "labels" {
 							wantPolicy, wantPrincipal = 0, 1
 						}

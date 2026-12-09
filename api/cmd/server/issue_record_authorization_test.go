@@ -195,7 +195,7 @@ func TestIssueRecordAuthorizationDifferential(t *testing.T) {
 		// Exact release membership is an existence projection. Payload fields
 		// and hidden references never enter the authorization result.
 		f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
-			expected, err := repo.PagedWorkspaceMetadata(t.Context(), workspace, user.ID)
+			expected, err := repo.PagedWorkspaceMetadata(workspaceFixtureContext(t.Context()), workspace, user.ID)
 			if err != nil {
 				t.Fatal(err)
 			}

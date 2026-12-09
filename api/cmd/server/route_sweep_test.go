@@ -390,7 +390,36 @@ func routeSweepSetup(t *testing.T) *routeSweepSweep {
 		x.principals = append(x.principals, &routeSweepPrincipal{name: spec.name, user: user, token: fx.tokens[user.ID], secret: "sw530-key-secret-" + spec.name})
 	}
 	x.seed(t)
-	if err := f.repository.ReloadWorkspace(t.Context(), x.workspace); err != nil {
+	// The fixture includes members whose defaults only exist in memory.
+	// Persist the same timestamps before comparing warm and SQL-loaded routes.
+	defaults, ok := f.repository.BootstrapFor(x.workspace)
+	if !ok {
+		t.Fatal("SW530 workspace missing")
+	}
+	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	put := func(field, id string, value any) {
+		t.Helper()
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x.exec(t, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, x.workspace, field, id)
+		x.exec(t, `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES (?,?,?,?,?)`, x.workspace, field, id, 0, raw)
+		// Raw fixture SQL bypasses application journal capture.
+		x.exec(t, `INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) VALUES ('sw530-defaults',?,?,?,'workspace_metadata_records')`, x.workspace, field, id)
+	}
+	for _, id := range slices.Sorted(maps.Keys(defaults.UserSettings)) {
+		settings := defaults.UserSettings[id]
+		settings.UpdatedAt = stamp
+		put("userSettings", id, settings)
+	}
+	for _, id := range slices.Sorted(maps.Keys(defaults.NotificationPreferences)) {
+		preferences := defaults.NotificationPreferences[id]
+		preferences.UpdatedAt = stamp
+		put("notificationPreferences", id, preferences)
+	}
+	repairFixtureJournal(t, f.repository)
+	if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), x.workspace); err != nil {
 		t.Fatal(err)
 	}
 	peer, err := store.OpenDatabaseContext(t.Context(), f.reader.config)
@@ -956,7 +985,9 @@ func (x *routeSweepSweep) run(t *testing.T, source string, request routeSweepReq
 	handler := x.warm.handler
 	if source == "reloaded" {
 		handler = x.reloaded.handler
-		metadataReloadSourceReloadSource(t, f.reader, x.reloaded.store)
+		if err := x.reloaded.store.ReloadWorkspaceFromSQLForTesting(t.Context(), x.workspace); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if request.pattern == "POST /api/auth/logout" && !request.bearer {
 		x.restoreSession(t, request.principal)

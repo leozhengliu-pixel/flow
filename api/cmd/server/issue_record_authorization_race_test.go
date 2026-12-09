@@ -26,7 +26,7 @@ func TestBoundedSQLiteIssueAuthorizationPolicyRace(t *testing.T) {
 	_, member := resourceAccessScaleJoin(t, f, "Issue writer", "issue-policy-race@example.test", "member", team)
 	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
 		map[string]string{"title": "Policy race", "teamId": team}, workspace, http.StatusCreated)
-	if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams", "teamSettings"), workspace, "team.updated", team, nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "teams", "teamSettings"), workspace, "team.updated", team, nil, func(data *domain.Bootstrap) error {
 		for i := range data.Teams {
 			if data.Teams[i].ID == team {
 				data.Teams[i].Private = true
@@ -39,11 +39,7 @@ func TestBoundedSQLiteIssueAuthorizationPolicyRace(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	service := &server{store: view}
+	service := &server{store: repo}
 	for _, test := range []struct {
 		name, method, tail, body string
 		bearer, revoke           bool
@@ -110,7 +106,7 @@ func TestBoundedSQLiteIssueAuthorizationPolicyRace(t *testing.T) {
 				wantChecks = 1
 			}
 			if policyChecks != wantChecks || w.Code != test.want {
-				t.Fatalf("authorization checked %d times and returned %d, want %d checks and status %d", policyChecks, w.Code, wantChecks, test.want)
+				t.Fatalf("authorization checked %d times and returned %d, want %d checks and status %d: %s", policyChecks, w.Code, wantChecks, test.want, w.Body.String())
 			}
 			if test.bearer && w.Header().Get("Retry-After") == "" {
 				t.Fatal("stale bearer authorization omitted Retry-After")
@@ -127,7 +123,7 @@ func TestBoundedSQLiteIssueAuthorizationPolicyRace(t *testing.T) {
 				}
 			}
 			closeReads()
-			if got := view.MetadataWorkUsedForTesting(); got != 0 {
+			if got := repo.MetadataWorkUsedForTesting(); got != 0 {
 				t.Fatalf("authorization retained %d bytes after close", got)
 			}
 		})

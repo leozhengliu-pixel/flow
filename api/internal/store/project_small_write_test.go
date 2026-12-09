@@ -150,7 +150,7 @@ func TestSmallProjectResourcesKeepProgressHistory(t *testing.T) {
 	ctx := t.Context()
 	legacy := open()
 	data := legacy.Bootstrap()
-	if err := legacy.MutateWorkspace(WithMetadataFields(ctx, "webhooks"), data.Workspace.URLKey, "webhook.created", "resource-hook", nil, func(data *domain.Bootstrap) error {
+	if err := legacy.MutateWorkspace(WithMetadataFields(WithColdWork(ctx, "webhook fixture"), "webhooks"), data.Workspace.URLKey, "webhook.created", "resource-hook", nil, func(data *domain.Bootstrap) error {
 		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: "resource-hook", URL: "https://example.test/hook", Enabled: true})
 		return nil
 	}); err != nil {

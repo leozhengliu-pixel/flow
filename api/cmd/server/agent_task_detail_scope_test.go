@@ -23,21 +23,19 @@ import (
 // request once that projection loaded. Bounded metadata never took it.
 func (s *server) agentTaskDetailOriginal(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.store.BoundedMetadataEnabled() {
-			refuse := func() {
-				if !writeProjectionRefusal(w, r) {
-					writeError(w, http.StatusForbidden, "This resource is outside your teams")
-				}
+		refuse := func() {
+			if !writeProjectionRefusal(w, r) {
+				writeError(w, http.StatusForbidden, "This resource is outside your teams")
 			}
-			if !acquireProjection(r) {
-				refuse()
-				return
-			}
-			if _, err := s.store.PagedWorkspaceMetadata(r.Context(), workspaceKey(r), authUser(r).ID); err != nil {
-				noteAuthorizationError(r, err)
-				refuse()
-				return
-			}
+		}
+		if !acquireProjection(r) {
+			refuse()
+			return
+		}
+		if _, err := s.store.PagedWorkspaceMetadata(workspaceFixtureContext(r.Context()), workspaceKey(r), authUser(r).ID); err != nil {
+			noteAuthorizationError(r, err)
+			refuse()
+			return
 		}
 		next(w, r)
 	}
@@ -124,7 +122,7 @@ func agentTaskDetailSetup(t *testing.T, repo *store.SQLiteStore) agentTaskDetail
 			at := time.Now().UTC().Add(-time.Minute)
 			key.RevokedAt = &at
 		}
-		if err := repo.MutateWorkspace(ctx, workspace, "api_key.created", key.ID, nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), workspace, "api_key.created", key.ID, nil, func(data *domain.Bootstrap) error {
 			data.APIKeys = append(data.APIKeys, key)
 			return nil
 		}); err != nil {

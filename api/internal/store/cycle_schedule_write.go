@@ -159,7 +159,16 @@ func (r *scopedImageAttempt) persistenceInputs(ctx context.Context, source *meta
 	if !absent {
 		data.Projects = []domain.Project{}
 	}
-	err = scopedImageVisit(ctx, source, "projects", func(_ int, node metadataLogicalNode) error {
+	// Issue record comparison resolves project display fields in both images.
+	projectIDs := make(map[string]bool)
+	for _, issues := range [][]domain.Issue{r.before.Issues, data.Issues} {
+		for _, issue := range issues {
+			if issue.Project != nil {
+				projectIDs[issue.Project.ID] = true
+			}
+		}
+	}
+	err = source.fields[index].visitProjectIDs(ctx, projectIDs, func(_ int, node metadataLogicalNode) error {
 		if err := r.owner.reserve(ctx, uint64(reflect.TypeFor[domain.Project]().Size())*2+64); err != nil {
 			return err
 		}

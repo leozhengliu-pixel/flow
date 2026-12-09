@@ -29,9 +29,7 @@ func TestIssueBatchCancelledSQL(t *testing.T) {
 	f.editBaseline = pinIssueFixtureAges(false, ids...)
 	var before scaleIssueUpdateState
 	outcomes := f.differential(t, "cancelled SQL argument batch", func(service *server) *httptest.ResponseRecorder {
-		if !service.store.BoundedMetadataEnabled() {
-			before = f.state(t)
-		}
+		before = f.state(t)
 		body, err := json.Marshal(map[string]any{"issueIds": ids, "update": map[string]any{"priority": 2}})
 		if err != nil {
 			t.Fatal(err)

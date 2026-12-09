@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -16,9 +15,18 @@ func TestPulseFeedIndexOrdersRecentAndPopularAndRebuildsAfterWrites(t *testing.T
 		t.Fatal(err)
 	}
 	defer repo.Close()
+	// Decode committed rows into the compatibility reader while keeping
+	// its index cache across the fixture's writes.
+	compatibility := repo.coldReceiver()
+	reload := func() {
+		t.Helper()
+		if err := compatibility.loadMigrationWorkspaceImages(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	base := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	member := domain.User{ID: "usr_member", Name: "member", DisplayName: "Test member"}
-	ctx := WithMetadataFields(context.Background(), "projectUpdates", "initiativeUpdates")
+	ctx := WithMetadataFields(WithColdWork(t.Context(), "pulse fixture"), "projectUpdates", "initiativeUpdates")
 	err = repo.MutateWorkspace(ctx, "test-workspace", "project.update_updated", "project_aut", nil, func(data *domain.Bootstrap) error {
 		data.ProjectUpdates["project_aut"] = []domain.ProjectUpdate{
 			// Newest, no engagement.
@@ -33,7 +41,8 @@ func TestPulseFeedIndexOrdersRecentAndPopularAndRebuildsAfterWrites(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	feed, ok := repo.PulseFeed("test-workspace")
+	reload()
+	feed, ok := compatibility.PulseFeed("test-workspace")
 	if !ok {
 		t.Fatal("no feed")
 	}
@@ -58,7 +67,7 @@ func TestPulseFeedIndexOrdersRecentAndPopularAndRebuildsAfterWrites(t *testing.T
 		t.Fatalf("mention by @name not indexed: %#v", feed.Recent[0].Mentions)
 	}
 	// The cached index is reused until the update collection is replaced.
-	again, _ := repo.PulseFeed("test-workspace")
+	again, _ := compatibility.PulseFeed("test-workspace")
 	if &again.Recent[0] != &feed.Recent[0] {
 		t.Fatal("index rebuilt without a write")
 	}
@@ -71,7 +80,8 @@ func TestPulseFeedIndexOrdersRecentAndPopularAndRebuildsAfterWrites(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, _ := repo.PulseFeed("test-workspace")
+	reload()
+	after, _ := compatibility.PulseFeed("test-workspace")
 	if after.Popular[0].UpdateID != "u_old" {
 		t.Fatalf("popular order after write = %v", ids(after.Popular))
 	}

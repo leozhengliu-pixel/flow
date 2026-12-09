@@ -44,6 +44,7 @@ func TestProjectTemplateWriteAggregateHold(t *testing.T) {
 			var event domain.RealtimeEvent
 			repo.SetRealtimeSink(func(_ string, next domain.RealtimeEvent) { event = next })
 			r, w := f.request(f.data.Viewer, nil, map[string]any{"name": "After"}), httptest.NewRecorder()
+			r = r.WithContext(workspaceFixtureContext(r.Context()))
 			r.SetPathValue("id", id)
 			service := &server{store: repo}
 			if deleting {
@@ -73,6 +74,7 @@ func TestProjectTemplateWriteAggregateHold(t *testing.T) {
 			var bounded domain.RealtimeEvent
 			view.SetRealtimeSink(func(_ string, next domain.RealtimeEvent) { bounded = next })
 			r, w = f.request(f.data.Viewer, nil, map[string]any{"name": "After"}), httptest.NewRecorder()
+			r = r.WithContext(workspaceFixtureContext(r.Context()))
 			r.SetPathValue("id", id)
 			if deleting {
 				(&server{store: view}).deleteProjectTemplate(w, r)

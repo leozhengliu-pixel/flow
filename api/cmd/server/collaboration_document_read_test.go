@@ -60,7 +60,7 @@ func collaborationDocumentReadLegacy(t *testing.T, f policyDifferentialFixture, 
 	var err error
 	if userID == "" {
 		var found bool
-		data, found = f.repository.WorkspaceMetadata(workspace)
+		data, found = f.repository.WorkspaceMetadataForRead(workspaceFixtureContext(ctx), workspace)
 		if !found {
 			err = store.ErrAuthForbidden
 		}
@@ -152,7 +152,8 @@ func collaborationDocumentReadSetup(t *testing.T) (notificationsFixture, string,
 		t.Fatal(err)
 	}
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw179-")
-	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw179_seed", "", nil, func(data *domain.Bootstrap) error {
+	ctx := store.WithMetadataFields(workspaceFixtureContext(t.Context()), "projects", "documents", "teamSettings")
+	if err := f.repository.MutateWorkspace(ctx, workspace, "issue_label.updated", "", nil, func(data *domain.Bootstrap) error {
 		private, child := "", ""
 		for _, project := range data.Projects {
 			if project.ID == "m2-unrelated" && len(project.TeamIDs) != 0 {
@@ -214,10 +215,31 @@ func collaborationDocumentReadSetup(t *testing.T) (notificationsFixture, string,
 func TestCollaborationDocumentSelectionMatrix(t *testing.T) {
 	f, prefix, refs := collaborationDocumentReadSetup(t)
 	workspace := f.data.Workspace.URLKey
+	if err := f.repository.EditInstalledMetadataFixtureForTesting(t.Context(), workspace, []string{"documents"}, func(data *domain.Bootstrap) {
+		for i := range data.Documents {
+			switch data.Documents[i].ID {
+			case prefix + "nil":
+				data.Documents[i].Permissions, data.Documents[i].TeamIDs = nil, nil
+			case prefix + "empty":
+				data.Documents[i].Permissions = []domain.DocumentPermission{}
+				data.Documents[i].TeamIDs = []string{}
+			case prefix + "team-grant":
+				data.Documents[i].Permissions = slices.DeleteFunc(data.Documents[i].Permissions, func(permission domain.DocumentPermission) bool {
+					return permission.SubjectType == "user" && permission.SubjectID == data.Documents[i].Creator.ID
+				})
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), f.repository, workspace); err != nil {
+		t.Fatal(err)
+	}
 	nilACL := collaborationDocumentReadPair(t, f.policyDifferentialFixture, t.Context(), workspace, f.data.Viewer.ID, prefix+"nil", nil)
 	emptyACL := collaborationDocumentReadPair(t, f.policyDifferentialFixture, t.Context(), workspace, f.data.Viewer.ID, prefix+"empty", nil)
 	if nilACL.Document.Permissions != nil || emptyACL.Document.Permissions == nil || nilACL.Document.TeamIDs != nil || emptyACL.Document.TeamIDs == nil {
-		t.Fatal("native nil/empty header shapes were collapsed")
+		t.Fatalf("native nil/empty header shapes were collapsed: permissions nil=%t/%t, teams nil=%t/%t",
+			nilACL.Document.Permissions == nil, emptyACL.Document.Permissions == nil, nilACL.Document.TeamIDs == nil, emptyACL.Document.TeamIDs == nil)
 	}
 	grant := collaborationDocumentReadPair(t, f.policyDifferentialFixture, t.Context(), workspace, f.principals[3].user.ID, prefix+"user-grant", nil)
 	if !grant.Found || grant.Role != "editor" {
@@ -231,7 +253,7 @@ func TestCollaborationDocumentSelectionMatrix(t *testing.T) {
 	for _, reloaded := range []bool{false, true} {
 		t.Run(fmt.Sprint("reloaded=", reloaded), func(t *testing.T) {
 			if reloaded {
-				if err := f.repository.ReloadWorkspace(t.Context(), workspace); err != nil {
+				if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -36,12 +36,8 @@ func TestScalePointAuthorizationBudget(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	view, err := repo.BoundedMetadataViewForTesting(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
 	counts := store.CountMetadataReadsForTesting()
-	service := &server{store: view}
+	service := &server{store: repo}
 	requests := []struct{ name, method, path, body string }{
 		{"document PATCH", http.MethodPatch, "/api/documents/" + docID, `{"content":"Saved text","contentData":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Saved text"}]}]}}`},
 		{"comments GET", http.MethodGet, "/api/documents/" + docID + "/comments", ""},
@@ -61,7 +57,7 @@ func TestScalePointAuthorizationBudget(t *testing.T) {
 		for index, req := range requests {
 			var elapsed [5]time.Duration
 			for sample := range elapsed {
-				view.ForgetResidentImageForTesting(workspace)
+				repo.ForgetResidentImageForTesting(workspace)
 				r := httptest.NewRequest(req.method, req.path, bytes.NewBufferString(req.body))
 				r.Header.Set("X-Workspace-Key", workspace)
 				r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token})
@@ -93,7 +89,7 @@ func TestScalePointAuthorizationBudget(t *testing.T) {
 				})).ServeHTTP(w, r)
 				sampleCost.decoded = counts().DecodedBytes - before.DecodedBytes
 				closeReads()
-				if w.Code != http.StatusNoContent || view.MetadataWorkUsedForTesting() != 0 {
+				if w.Code != http.StatusNoContent || repo.MetadataWorkUsedForTesting() != 0 {
 					t.Fatalf("%s returned %d or retained work: %.200s", req.name, w.Code, w.Body)
 				}
 				if sampleCost.projectionCalls != 0 {
@@ -111,7 +107,7 @@ func TestScalePointAuthorizationBudget(t *testing.T) {
 	}
 	small := measure()
 	seedPointAuthorizationBudget(t, database, team)
-	if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+	if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
 	large := measure()

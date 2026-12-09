@@ -130,6 +130,20 @@ func TestBootstrapContentSQLOrder(t *testing.T) {
 		t.Fatal("ordinary small rows regressed to individual body queries", len(want), bodyQueries)
 	}
 	t.Logf("rows=%d body_queries=%d peak_observed_work=%d", len(want), bodyQueries, peak)
+	resources := []string{"resource-00-共享", "same"}
+	var selected, wantSelected []bootstrapContentWalkRow
+	for _, row := range want {
+		if row.resource == resources[0] || row.resource == resources[1] {
+			wantSelected = append(wantSelected, row)
+		}
+	}
+	err = view.walkBoundedBootstrapContentSelection(t.Context(), workspace, "comment", resources, func(resource string, raw json.RawMessage) error {
+		selected = append(selected, bootstrapContentWalkRow{resource: resource, raw: bytes.Clone(raw), nilRaw: raw == nil})
+		return nil
+	})
+	if err != nil || !reflect.DeepEqual(selected, wantSelected) || view.MetadataWorkUsedForTesting() != 0 {
+		t.Fatal("resource selection changed raw bytes, storage order or admission", len(selected), len(wantSelected), err)
+	}
 	empty, err := bootstrapContentWalkCollect(t, view, t.Context(), workspace, "missing-kind", true)
 	if err != nil || len(empty) != 0 || view.MetadataWorkUsedForTesting() != 0 {
 		t.Fatal("empty selection changed or leaked", err)
@@ -306,7 +320,7 @@ func TestBootstrapContentLargeDenseAndPageBounds(t *testing.T) {
 			bootstrapContentWalkInsert(t, fixture, workspace, "comment", resource, "", fmt.Sprint(index), []byte(`{}`))
 		}
 	}
-	headers, owner, err := view.bootstrapContentHeaders(t.Context(), view.db, workspace, "comment", nil)
+	headers, owner, err := view.bootstrapContentHeaders(t.Context(), view.db, workspace, "comment", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

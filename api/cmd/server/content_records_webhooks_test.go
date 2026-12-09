@@ -18,7 +18,7 @@ func TestContentRecordWebhookListDifferential(t *testing.T) {
 		t.Fatal("workspace fixture missing")
 	}
 	const hookID = "content-order-hook"
-	if err := db.repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "webhooks"), db.key, "webhook.updated", hookID, nil, func(data *domain.Bootstrap) error {
+	if err := db.repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "webhooks"), db.key, "webhook.updated", hookID, nil, func(data *domain.Bootstrap) error {
 		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: hookID, Name: "Grouped content", URL: "https://example.test/hook", CreatorID: data.Viewer.ID})
 		return nil
 	}); err != nil {

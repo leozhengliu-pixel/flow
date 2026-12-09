@@ -946,8 +946,20 @@ func (s *SQLiteStore) adoptWorkspaceKey(ctx context.Context, workspaceID, oldKey
 		if err != nil {
 			return err
 		}
-		if err := s.ReloadWorkspace(ctx, current); err != nil {
-			return err
+		if s.metadataResidency != nil {
+			if err := s.ReloadWorkspace(ctx, current); err != nil {
+				return err
+			}
+		} else {
+			// The data migration runs before startup admits serving metadata.
+			if err := s.writeMu.LockContext(ctx); err != nil {
+				return err
+			}
+			err := s.refreshWorkspaceCopy(ctx, current)
+			s.writeMu.Unlock()
+			if err != nil {
+				return err
+			}
 		}
 		moved, err = s.adoptWorkspaceRows(ctx, workspaceID, oldKey, current, plans)
 		if err != nil || moved == 0 {

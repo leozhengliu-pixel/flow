@@ -24,6 +24,13 @@ func TestDocumentAuxiliaryFailureAfterCapture(t *testing.T) {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
+		output, err := f.BeginMetadataJSONRead(ctx)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer output.Close()
+		ctx = output.Context(ctx)
 		if err := f.ErasePersonFromWorkspace(ctx, workspace, app.UserID); err != nil {
 			t.Error(err)
 		}

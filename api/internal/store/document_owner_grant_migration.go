@@ -53,6 +53,17 @@ func (s *SQLiteStore) migrateDocumentOwnerGrants(ctx context.Context) error {
 
 // MigrateDocumentOwnerGrantsForTesting runs the migration on the loaded workspaces.
 func (s *SQLiteStore) MigrateDocumentOwnerGrantsForTesting(ctx context.Context) error {
+	if s.BoundedMetadataEnabled() {
+		ctx = WithColdWork(ctx, "document owner grant migration fixture")
+		for _, workspace := range s.WorkspaceKeys() {
+			if err := s.coldLegacyWrite(ctx, workspace, func(ctx context.Context, facade *SQLiteStore) error {
+				return facade.migrateDocumentOwnerGrants(ctx)
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	return s.migrateDocumentOwnerGrants(ctx)
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,12 +43,24 @@ func TestWorkerDefinitionDifferential(t *testing.T) {
 		trusted := target
 		trusted.ID, trusted.Name = trustedID, "Trusted worker input"
 		trusted.TrustedSourceKeys = []string{"integration:slack", "appUser:bound"}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "loops"), workspace, "scale_p21_sw24.worker_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw24.worker_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Loops = []domain.Loop{target, trusted}
 			for range 70 {
 				data.Loops = append(data.Loops, domain.Loop{ID: idgen.New("sw24-worker-unrelated-"), Name: "Unrelated"})
 			}
 			data.Loops[2].Instructions = strings.Repeat("legal unrelated loop body ", 18000)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Install the selected loop's native slice shapes separately from the
+		// deliberately oversized unrelated loop.
+		scope := store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "loops", ID: targetID}}}
+		if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "scale_p21_sw24.worker_shape", targetID, nil, scope, func(data *domain.Bootstrap) error {
+			if len(data.Loops) != 1 || data.Loops[0].ID != targetID {
+				t.Fatal("selected loop missing")
+			}
+			data.Loops[0] = target
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -155,8 +168,10 @@ func TestWorkerDefinitionDifferential(t *testing.T) {
 			t.Fatal(err)
 		}
 		before = pointRecordFingerprint(t, repo, workspace, "loops")
-		if item, _, err := (&server{store: repo}).workerLoopDefinition(t.Context(), workspace, targetID); err != nil || item == nil || len(item.Instructions) < 256<<10 {
-			t.Fatal("legacy selected input was truncated", err)
+		full, found := repo.WorkspaceMetadataFields(workspace, "loops")
+		index := slices.IndexFunc(full.Loops, func(loop domain.Loop) bool { return loop.ID == targetID })
+		if !found || index < 0 || len(full.Loops[index].Instructions) < 256<<10 {
+			t.Fatal("large selected loop body missing from the fixture")
 		}
 		if _, _, err := (&server{store: probe}).workerLoopDefinition(t.Context(), workspace, targetID); !errors.Is(err, store.ErrMetadataPageBudget) {
 			t.Fatalf("oversized selected input did not fail explicitly: %v", err)

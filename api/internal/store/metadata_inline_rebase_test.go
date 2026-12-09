@@ -99,7 +99,7 @@ func TestInlineMetadataFieldEditsSurviveReload(t *testing.T) {
 			if shapes["issueSuggestions"] == "array" || shapes["cycleSettings"] == "map" {
 				t.Fatalf("fixture collections are record-backed: %v", shapes)
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "inline_rebase.edit", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(WithColdWork(t.Context(), "inline metadata edit"), workspace, "inline_rebase.edit", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.IssueSuggestions {
 					if data.IssueSuggestions[index].ID == "inline-s-a" {
 						data.IssueSuggestions[index].State, data.IssueSuggestions[index].UpdatedAt = "accepted", at.Add(time.Hour)

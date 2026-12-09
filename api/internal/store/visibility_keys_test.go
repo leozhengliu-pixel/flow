@@ -72,7 +72,7 @@ func TestVisibilityKeysDifferential(t *testing.T) {
 		t.Fatal(err)
 	}
 	var extra []string
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "teamSettings"), workspace, "scale_p21_sw22.visibility_headers", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "teams", "teamSettings"), workspace, "scale_p21_sw22.visibility_headers", "", nil, func(data *domain.Bootstrap) error {
 		extra = nil
 		for index := range 140 {
 			id := idgen.New("sw22-visibility-many-")
@@ -137,7 +137,12 @@ func TestVisibilityKeysDifferential(t *testing.T) {
 	}
 	compare := func(ctx context.Context, key string, check func(map[string]string)) {
 		t.Helper()
-		want, wantErr := f.ViewerVisibilityKeys(ctx, key)
+		var want map[string]string
+		wantErr := f.withColdMetadataRead(ctx, func(ctx context.Context, facade *SQLiteStore) error {
+			var err error
+			want, err = facade.ViewerVisibilityKeys(ctx, key)
+			return err
+		})
 		read, gotErr := view.BeginViewerVisibilityKeysRead(ctx, key)
 		var got map[string]string
 		if read != nil {
@@ -386,8 +391,12 @@ func TestVisibilityKeysBoundsAndRecovery(t *testing.T) {
 			}
 		}()
 	}
-	want, err := f.ViewerVisibilityKeys(t.Context(), workspace)
-	if err != nil {
+	var want map[string]string
+	if err := f.withColdMetadataRead(t.Context(), func(ctx context.Context, facade *SQLiteStore) error {
+		var err error
+		want, err = facade.ViewerVisibilityKeys(ctx, workspace)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	read, err := view.BeginViewerVisibilityKeysRead(t.Context(), workspace)

@@ -271,7 +271,7 @@ func TestLegacyPrependDoesNotRenumberExistingIssueRows(t *testing.T) {
 	issue.ID = "prepended"
 	issue.Identifier = "PRE-10000"
 	issue.Number = 10000
-	if err := repo.MutateWorkspace(ctx, key, "issue.created", issue.ID, nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(ctx, "prepend write"), key, "issue.created", issue.ID, nil, func(data *domain.Bootstrap) error {
 		data.Issues = append([]domain.Issue{issue}, data.Issues...)
 		return nil
 	}); err != nil {
@@ -284,7 +284,7 @@ func TestLegacyPrependDoesNotRenumberExistingIssueRows(t *testing.T) {
 	if actual.Issues[0].ID != issue.ID {
 		t.Fatal("prepend order changed")
 	}
-	if err := repo.MutateWorkspace(ctx, key, "issue.deleted", issue.ID, nil, func(data *domain.Bootstrap) error { data.Issues = data.Issues[1:]; return nil }); err != nil {
+	if err := repo.MutateWorkspace(WithColdWork(ctx, "prepend write"), key, "issue.deleted", issue.ID, nil, func(data *domain.Bootstrap) error { data.Issues = data.Issues[1:]; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if changes := writes(); changes["issue_records"] != 1 {
@@ -345,7 +345,24 @@ func TestMetadataMigrationRestoresLegacyJSONWithoutMutatingIt(t *testing.T) {
 	if _, err := repo.db.ExecContext(ctx, "UPDATE workspace_states SET data=?", raw); err != nil {
 		t.Fatal(err)
 	}
-	repo.Close()
+	// A database with inline metadata predates the data migrations as well.
+	if _, err := repo.db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version>=1000`); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	maintenance, err := OpenDatabaseForMaintenance(ctx, DatabaseConfig{Driver: "sqlite", Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := maintenance.PrepareMetadata(ctx); err != nil {
+		_ = maintenance.Close()
+		t.Fatal(err)
+	}
+	if err := maintenance.Close(); err != nil {
+		t.Fatal(err)
+	}
 	repo, err = OpenSQLiteTestFixture(path)
 	if err != nil {
 		t.Fatal(err)
@@ -580,8 +597,9 @@ func TestDiscussionWritesPreserveUnrelatedMetadataWithoutRewritingIt(t *testing.
 				t.Cleanup(close)
 				return true
 			})
-			if err := repo.MutateWorkspace(ctx, workspace, "comment.created", issue.ID, nil, func(data *domain.Bootstrap) error {
-				data.Comments[issue.ID] = append(data.Comments[issue.ID], domain.Comment{ID: "isolated-comment", Body: "Only this comment changes", CreatedAt: time.Now().UTC()})
+			input := domain.CommentCreateInput{Body: "Only this comment changes"}
+			if err := repo.MutateIssueCommentCreation(ctx, workspace, issue.ID, input, input, func(data *domain.Bootstrap) error {
+				data.Comments[issue.ID] = append(data.Comments[issue.ID], domain.Comment{ID: "isolated-comment", Body: input.Body, CreatedAt: time.Now().UTC()})
 				return nil
 			}); err != nil {
 				t.Fatal(err)

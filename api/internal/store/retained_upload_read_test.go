@@ -177,7 +177,7 @@ func TestRetainedUploadWarmReloadBound(t *testing.T) {
 		}
 	}
 	want := retainedUploadReadExpected(f.SQLiteStore, workspace, names)
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "trash"), workspace, "scale_p21.sw132_drift", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "trash"), workspace, "scale_p21.sw132_drift", "", nil, func(data *domain.Bootstrap) error {
 		data.Trash = nil
 		return nil
 	}); err != nil {

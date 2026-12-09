@@ -101,18 +101,18 @@ func TestResidualProducerUploadAuthorization(t *testing.T) {
 			request.URL.Path = "/api/" + family + "s/" + parent + "/updates/" + updateID + "/attachments"
 			request.SetPathValue("id", parent)
 			request.SetPathValue("updateId", updateID)
-			producer.createPulseUpdateAttachment(family)(recorder, request)
+			producer.createPulseUpdateAttachment(family)(recorder, request.WithContext(workspaceFixtureContext(request.Context())))
 		case "project-comment":
 			request.URL.Path = "/api/projects/" + projectID + "/comment-attachments"
 			request.SetPathValue("id", projectID)
-			producer.createProjectCommentAttachment(recorder, request)
+			producer.createProjectCommentAttachment(recorder, request.WithContext(workspaceFixtureContext(request.Context())))
 		case "initiative-comment":
 			request.URL.Path = "/api/initiatives/" + initiativeID + "/comment-attachments"
 			request.SetPathValue("id", initiativeID)
-			producer.createInitiativeCommentAttachment(recorder, request)
+			producer.createInitiativeCommentAttachment(recorder, request.WithContext(workspaceFixtureContext(request.Context())))
 		case "loop":
 			request.URL.Path = "/api/loops/attachments"
-			producer.uploadLoopAttachment(recorder, request)
+			producer.uploadLoopAttachment(recorder, request.WithContext(workspaceFixtureContext(request.Context())))
 		case "agent-retained":
 			files, err := producer.saveAgentAttachments(request, []loopRunReplyAttachmentInput{{
 				Name: filename, ContentType: "text/plain", Content: string(content),
@@ -225,7 +225,7 @@ func TestResidualProducerUploadAuthorization(t *testing.T) {
 		var want outcome
 		legacyStatements := 0
 		for _, source := range []*store.SQLiteStore{repo, f.probe} {
-			if source.BoundedMetadataEnabled() {
+			if source == f.probe {
 				if err := source.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 					t.Fatal(err)
 				}
@@ -271,7 +271,7 @@ func TestResidualProducerUploadAuthorization(t *testing.T) {
 				release()
 				t.Fatalf("supported producer policy/leaf precedence changed: required=%t got=%+v", required, got)
 			}
-			if !source.BoundedMetadataEnabled() {
+			if source == repo {
 				want, legacyStatements = got, statements
 			} else {
 				pairs++
@@ -300,7 +300,6 @@ func TestResidualProducerUploadAuthorization(t *testing.T) {
 					count.increased++
 				}
 			}
-			release()
 			release()
 			if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
 				t.Fatal("residual producer auth leaked work or decoded full metadata")

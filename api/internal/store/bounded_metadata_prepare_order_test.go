@@ -250,7 +250,7 @@ func TestCatalogCollectionWalkVisitsEachOnce(t *testing.T) {
 	}
 	// Checkpoints with and without canonical rows, interleaved in both orders.
 	for _, checkpoint := range [][2]string{{"walk-a", "teamSettings"}, {"walk-a", "teams"}, {"walk-B", "labels"}, {"walk-a", "teamZ"}, {"walk-B", "cycleS"}, {"walk-gone", "teams"}, {"walk-gone", "teamSettings"}, {"Walk-c", "aOrphan"}} {
-		if _, err := repo.db.ExecContext(ctx, `INSERT INTO metadata_catalog_collections(workspace_key,field,last_record_key,started,phase,omissions,digest,revision) VALUES(?,?,'',0,2,0,'','')`, checkpoint[0], checkpoint[1]); err != nil {
+		if _, err := repo.db.ExecContext(ctx, `INSERT INTO metadata_catalog_collections(workspace_key,field,last_record_key,started,phase,omissions,digest,revision) VALUES(?,?,'',0,2,0,'','') ON CONFLICT(workspace_key,field) DO UPDATE SET last_record_key=excluded.last_record_key,started=excluded.started,phase=excluded.phase,omissions=excluded.omissions,digest=excluded.digest,revision=excluded.revision`, checkpoint[0], checkpoint[1]); err != nil {
 			t.Fatal(err)
 		}
 		want[checkpoint] = true

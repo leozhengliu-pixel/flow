@@ -228,7 +228,7 @@ func TestOwnedExportsDifferential(t *testing.T) {
 		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "exportJobs"), workspace, "scale_p21_sw24.large", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "exportJobs"), workspace, "scale_p21_sw24.large", "", nil, func(data *domain.Bootstrap) error {
 			data.ExportJobs[0].Error = strings.Repeat("selected job error ", 25000)
 			return nil
 		}); err != nil {
@@ -251,7 +251,7 @@ func TestOwnedExportsDifferential(t *testing.T) {
 		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "exportJobs"), workspace, "scale_p21_sw24.reset", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "exportJobs"), workspace, "scale_p21_sw24.reset", "", nil, func(data *domain.Bootstrap) error {
 			data.ExportJobs[0].Error = ""
 			return nil
 		}); err != nil {

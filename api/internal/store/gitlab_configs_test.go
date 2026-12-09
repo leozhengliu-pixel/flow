@@ -75,12 +75,10 @@ func TestGitLabConfigsInstalledDifferential(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The oracle is the legacy owner's image: the bounded view's image
-		// holds no connections, so its read decodes them from the installed
-		// logical source (resident image readers; it read the empty image before).
+		// Decode the full collection independently of the config projection.
 		for _, source := range []*SQLiteStore{f.SQLiteStore, probe} {
 			for _, key := range []string{workspace, "", workspace + "-missing", strings.ToUpper(workspace)} {
-				before, found := scaleResidentOracle(f.SQLiteStore, key)
+				before, found := f.WorkspaceMetadataFields(key, "integrationConnections")
 				if _, resident := scaleResidentOracle(source, key); resident != found {
 					t.Fatal(stage, "bounded view and owner disagree on the workspace", key)
 				}
@@ -102,7 +100,7 @@ func TestGitLabConfigsInstalledDifferential(t *testing.T) {
 				read.Close()
 			}
 		}
-		owner, _ := scaleResidentOracle(f.SQLiteStore, workspace)
+		owner, _ := f.WorkspaceMetadataFields(workspace, "integrationConnections")
 		cold, held := scaleResidentOracle(probe, workspace)
 		if len(owner.IntegrationConnections) == 0 || !held || len(cold.IntegrationConnections) != 0 {
 			t.Fatal("independent loader/source hold witness changed")

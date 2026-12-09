@@ -345,7 +345,6 @@ func TestProjectLinkedDocumentPointWriteDifferential(t *testing.T) {
 	for _, mode := range modes {
 		legacyMetadataPointPlansOff.Store(mode == "complete")
 		legacyMetadataPointRefusedForTesting.Store(mode == "refused")
-		plans := legacyMetadataPointPlans.Load()
 		f := journalScaleDatabase(t)
 		scaleHotDocumentSeed(t, f, 90)
 		workspace := f.data.Workspace.URLKey
@@ -381,19 +380,35 @@ func TestProjectLinkedDocumentPointWriteDifferential(t *testing.T) {
 					}
 					data.Documents[index].Title, data.Documents[index].UpdatedAt = "Renamed", clock.Add(4*time.Minute)
 					data.Documents[index].Version++
+					renamed := 0
 					for i := range data.Projects {
-						for j := range data.Projects[i].Resources {
-							if data.Projects[i].Resources[j].ID == "point-two" {
-								data.Projects[i].Resources[j].Title = "Renamed"
-							}
+						if j := slices.IndexFunc(data.Projects[i].Resources, func(resource domain.ProjectResource) bool {
+							return resource.ID == "point-two"
+						}); j >= 0 {
+							data.Projects[i].Resources = slices.Clone(data.Projects[i].Resources)
+							data.Projects[i].Resources[j].Title = "Renamed"
+							renamed++
 						}
+					}
+					if renamed != 3 {
+						return fmt.Errorf("the edit was given %d of 3 linked project resources", renamed)
 					}
 					return nil
 				})
 			},
 		}
 		for index, step := range steps {
+			beforePlans := legacyMetadataPointPlans.Load()
 			projectLinkWrite(t, step)
+			// Linked creates and deletion use the legacy point planner. The
+			// edit exercises its own scoped document profile above.
+			wantPlans := int64(0)
+			if mode != "complete" && (index == 0 || index == 1 || index == 3) {
+				wantPlans = 1
+			}
+			if planned := legacyMetadataPointPlans.Load() - beforePlans; planned != wantPlans {
+				t.Fatalf("%s mode step %d planned %d point fields, want %d", mode, index, planned, wantPlans)
+			}
 			if repo.WorkspaceMetadataDecodes() != 0 {
 				t.Fatal("a portfolio document write hydrated the workspace", mode, index)
 			}
@@ -404,11 +419,6 @@ func TestProjectLinkedDocumentPointWriteDifferential(t *testing.T) {
 			}
 			installed["trash"] = trash
 			outcome = append(outcome, installed)
-		}
-		// Each linked create, the delete and the edit plan their project rows
-		// as point rows; the complete plan plans none.
-		if planned := legacyMetadataPointPlans.Load() - plans; mode != "complete" && planned < 4 || mode == "complete" && planned != 0 {
-			t.Fatalf("%s mode planned %d point fields", mode, planned)
 		}
 		outcome = append(outcome, scaleHotDocumentRows(t, f), projectLinkEvents(t, f), realtime, projectLinkJournal(t, f))
 		if err := repo.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {

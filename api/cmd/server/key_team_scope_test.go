@@ -62,6 +62,9 @@ func keyTeamScopeServe(f policyDifferentialFixture, source *store.SQLiteStore, t
 		service.withColdMetadataRouteMux(mux, service.authenticate(mux)).ServeHTTP(w, r)
 	} else {
 		r := f.literalRequest(user, key, body)
+		if key.SecretHash != "" {
+			r.Header.Set("Authorization", "Bearer "+key.ID)
+		}
 		r.Method, r.URL.Path = method, path
 		if i := strings.IndexByte(path, '?'); i >= 0 {
 			r.URL.Path, r.URL.RawQuery = path[:i], path[i+1:]
@@ -110,6 +113,9 @@ func TestKeyTeamScopeDocuments(t *testing.T) {
 		// Every principal created one document in the private team (and one
 		// that was then deleted); the key is restricted to the public team.
 		seed := func() {
+			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
 			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "key_scope.seed", "", nil, func(data *domain.Bootstrap) error {
 				private := ""
 				for _, team := range data.Teams {
@@ -151,6 +157,30 @@ func TestKeyTeamScopeDocuments(t *testing.T) {
 			{"restricted-empty", &domain.APIKey{ID: prefix + "empty", Scopes: []string{"read", "write", "admin"}, TeamRestriction: "selected", TeamIDs: []string{}}},
 		}
 		for _, owner := range f.principals {
+			// Editor saves revalidate the bearer against the live credential
+			// row. Give each synthetic key a durable record for this owner.
+			for i := range credentials {
+				if credentials[i].key == nil {
+					continue
+				}
+				key := *credentials[i].key
+				key.ID = prefix + credentials[i].name + "-" + owner.user.ID
+				key.CreatorID = owner.user.ID
+				key.SecretHash = secretHash(key.ID)
+				key.CreatedAt = time.Now().UTC()
+				credentials[i].key = &key
+			}
+			scope := store.MetadataRecordScope{Fields: []string{"apiKeys"}}
+			if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "key_scope.credentials", "", nil, scope, func(data *domain.Bootstrap) error {
+				for _, credential := range credentials {
+					if credential.key != nil {
+						data.APIKeys = append(data.APIKeys, *credential.key)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
 			for _, doc := range []string{owner.user.ID, "gone" + owner.user.ID} {
 				id := prefix + doc
 				for _, op := range []struct {
@@ -462,7 +492,7 @@ func TestKeyTeamScopeViews(t *testing.T) {
 						run := func(source *store.SQLiteStore) scaleDocRoutesOutcome {
 							counter++
 							id := fmt.Sprintf("%sview-%d", prefix, counter)
-							if err := repo.MutateWorkspace(t.Context(), workspace, "key_scope.view_add", "", nil, func(data *domain.Bootstrap) error {
+							if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "key_scope.view_add", "", nil, func(data *domain.Bootstrap) error {
 								data.SavedViews = append(data.SavedViews, domain.SavedView{ID: id, SlugID: id, Name: "Mine", Resource: "issues", Scope: "personal", OwnerID: owner.user.ID, ProjectID: map[bool]string{true: prefix + project, false: ""}[project != ""], View: "list", Filters: json.RawMessage("{}"), Display: json.RawMessage("{}"), Insights: json.RawMessage("{}")})
 								return nil
 							}); err != nil {
@@ -502,7 +532,8 @@ func TestKeyTeamScopeLegacyGrantlessDocuments(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("keylegacy-")
-		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "key_scope.legacy_seed", "", nil, func(data *domain.Bootstrap) error {
+		fields := store.MetadataRecordScope{Fields: []string{"teams", "documents"}}
+		if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "key_scope.legacy_seed", "", nil, fields, func(data *domain.Bootstrap) error {
 			private := ""
 			for _, team := range data.Teams {
 				if strings.HasPrefix(team.ID, "m2-private-") {
@@ -590,10 +621,7 @@ func TestKeyTeamScopeLegacyGrantlessDocuments(t *testing.T) {
 		// Hold the raw bounded view at the same SQL revision while reloading
 		// the literal image. Normalize adds the grant to the latter in memory.
 		refreshProbe()
-		if err := repo.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
-			t.Fatal(err)
-		}
-		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+		if err := repo.InstallLegacyDocumentsForTesting(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
 		assertStoredGrants(0)

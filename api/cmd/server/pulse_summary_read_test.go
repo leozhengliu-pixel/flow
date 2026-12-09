@@ -171,7 +171,7 @@ func TestScalePulseSummaryReadDifferential(t *testing.T) {
 		for _, scenario := range scenarios {
 			t.Run(scenario.name, func(t *testing.T) {
 				user, notificationID := f.principals[scenario.principal].user, prefix+scenario.name
-				if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "workspaceSettings"), workspace, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "workspaceSettings"), workspace, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.FeatureFlags["pulse"], data.WorkspaceSettings.FeatureFlags["ai"] = !scenario.pulseOff, !scenario.aiOff
 					data.WorkspaceSettings.HIPAACompliance = scenario.hipaa
 					return nil

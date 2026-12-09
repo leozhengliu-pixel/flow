@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -367,10 +368,14 @@ func (s *SQLiteStore) oauthCredentialTransaction(ctx context.Context, workspace 
 			}
 			return err
 		}
-		if final, ready := capture.result(); candidate != nil && ready && final.workspaceID == base.workspaceID && final.revision == base.revision+1 {
-			if candidate.setPublicationStamp(final, final) == nil {
+		if final, ready := capture.result(); ready && final.workspaceID == base.workspaceID && final.revision > base.revision {
+			if candidate != nil && final.revision == base.revision+1 && candidate.setPublicationStamp(final, final) == nil {
 				s.installMetadataLogicalSourceTimed(ctx, workspace, candidate)
 				candidate = nil
+			} else if err := s.ReloadWorkspace(ctx, workspace); err != nil {
+				// The credential change is committed. A usage write or another
+				// credential write can leave its installed source behind SQL.
+				slog.WarnContext(ctx, "refresh workspace after credential commit", "workspace", workspace, "error", err)
 			}
 		}
 		s.dropMetadataCache(ctx, workspace)

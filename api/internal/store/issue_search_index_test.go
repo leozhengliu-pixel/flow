@@ -181,24 +181,26 @@ func TestIssueSearchCandidateProjectionTiming(t *testing.T) {
 		},
 	}
 	var statement string
-	ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+	var args []any
+	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, values []any) {
 		if strings.Contains(query, "SELECT output.list_data,") {
 			if statement != "" {
 				t.Fatal("expected a single candidate projection query")
 			}
 			statement = query
+			args = slices.Clone(values)
 		}
 	})
 	if err := f.SearchIssueCandidates(ctx, q, issueSearchProjectionTerm, nil, size, func(domain.Issue) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	prefix, projected, _ := strings.Cut(statement, "SELECT output.list_data,")
-	body, source, ok := strings.Cut(projected, " FROM (")
+	columns, source, ok := strings.Cut(projected, " FROM (")
 	if !ok || !strings.HasPrefix(prefix, "WITH RECURSIVE shared_issues") {
 		t.Fatalf("expected the shared-issue search query, got %q", statement)
 	}
-	if body != "NULL" {
-		t.Fatalf("candidate query selected %s instead of NULL", body)
+	if columns != "NULL,''" {
+		t.Fatalf("candidate query selected %s for the body and description, want NULL and an empty string", columns)
 	}
 	if f.dialect == "mysql" {
 		for _, part := range []string{
@@ -211,22 +213,6 @@ func TestIssueSearchCandidateProjectionTiming(t *testing.T) {
 			}
 		}
 	}
-	// Bind the observed query using the same scope and single text term.
-	_, args := issueAccessCTE(q)
-	selection, selectionArgs := f.issueTextSelection(q.Workspace, issueSearchProjectionTerm)
-	_, textArgs := f.issueTextVisibleSelection(q, selection, selectionArgs)
-	q.Access = nil // The full-text subquery already applies visibility.
-	_, whereArgs, err := issueRecordWhere(f.dialect, q)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f.dialect == "postgres" {
-		args = append(args, textArgs...)
-		textArgs = nil
-	}
-	args = append(args, whereArgs...)
-	args = append(args, textArgs...)
-	args = append(args, issueSearchProjectionTerm, size, workspace, issueSearchProjectionTerm)
 	from := " FROM (" + source
 	want, err := f.readIssueSearchProjections(t.Context(), prefix, from, args, false, false)
 	if err != nil || len(want) != size {

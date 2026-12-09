@@ -48,13 +48,23 @@ func TestRuntimeTypedSourceHold(t *testing.T) {
 			},
 		} {
 			t.Run(spec.name, func(t *testing.T) {
-				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "agent.session_updated", "", nil, func(data *domain.Bootstrap) error {
+				scope := store.MetadataRecordScope{Fields: []string{"agentSessions", "loops"}}
+				if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "agent.session_updated", "", nil, scope, func(data *domain.Bootstrap) error {
 					data.AgentSessions, data.Loops = spec.sessions, spec.loops
 					return nil
 				}); err != nil {
 					t.Fatal("ordinary typed producer rejected the source witness", err)
 				}
-				legacy := (&server{store: repo}).workerChatAsksLoopQuestions(run)
+				ctx, cold := store.WithColdScope(t.Context(), "runtime fixture")
+				defer cold.Close()
+				literal, err := repo.ColdRequestView(ctx, workspace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				legacy := (&server{store: literal}).workerChatAsksLoopQuestions(run)
+				if err := f.probe.ReloadWorkspace(t.Context(), workspace); err != nil {
+					t.Fatal(err)
+				}
 				bounded := (&server{store: f.probe}).workerChatAsksLoopQuestions(run)
 				if legacy != spec.legacy || bounded != spec.bounded {
 					t.Fatalf("typed source hold changed: legacy=%t bounded=%t want=%t/%t", legacy, bounded, spec.legacy, spec.bounded)

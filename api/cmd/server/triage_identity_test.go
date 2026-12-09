@@ -72,7 +72,7 @@ func TestTriageInstalledViewerFullWrite(t *testing.T) {
 		expected.ID += "\x00"
 		expected.Name, expected.DisplayName = "warm\x00name", "warm\x00display"
 		expected.AppScopes, expected.AppTeamIDs = []string{"read\x00"}, []string{"team\x00"}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "viewer"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "application_policy.updated", "", nil, store.MetadataRecordScope{Fields: []string{"viewer"}}, func(data *domain.Bootstrap) error {
 			data.Viewer = expected
 			return nil
 		}); err != nil {

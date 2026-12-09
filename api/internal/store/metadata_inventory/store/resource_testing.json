@@ -1,0 +1,14 @@
+{
+  "source": "store/resource_testing.go",
+  "unmigrated": 0,
+  "consumers": {
+    "InstallLegacyDocumentsForTesting": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The test-only SQL control uses the old loader to synthesize document creator grants. It installs just the documents on the test replica and leaves the corresponding stored rows available for separate assertions.",
+      "accessors": ["loadWorkspaceState"],
+      "temperature": "cold",
+      "temperatureReason": "The helper requires testing.Testing and only the legacy grant comparison calls it."
+    }
+  }
+}

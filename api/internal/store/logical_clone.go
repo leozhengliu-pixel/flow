@@ -114,7 +114,10 @@ func metadataLogicalSnapshotCloneNode(ctx context.Context, node metadataLogicalN
 			return visit(value)
 		})
 	} else {
-		err = node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
+		// The clone check skips bodies whose types cannot change.
+		scan := node
+		scan.sparse = true
+		err = scan.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
 			if node.typ.Kind() == reflect.Struct {
 				field, found := node.typ.FieldByName(key.String())
 				if !found {

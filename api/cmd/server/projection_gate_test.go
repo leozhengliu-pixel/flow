@@ -18,8 +18,6 @@ import (
 // one more projection. Keyed reads and COLD writes use their own admission,
 // and a request's slot is free again when it ends.
 func TestResourceReadsAreBoundedByTheProjectionGate(t *testing.T) {
-	// The initiative connection builds the whole projection in legacy mode.
-
 	repo := pulseTestRepo(t)
 	gate := newMetadataReadGate(1, 0, 50*time.Millisecond, 0)
 	host := httptest.NewServer(newHandler(&server{store: repo, uploadPath: t.TempDir(), projectionGate: gate}))
@@ -54,8 +52,14 @@ func TestResourceReadsAreBoundedByTheProjectionGate(t *testing.T) {
 	if response := get("/api/initiatives"); response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") == "" {
 		t.Fatalf("initiative read with the gate full = %d, Retry-After %q", response.StatusCode, response.Header.Get("Retry-After"))
 	}
-	if response := get("/api/customers"); response.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("customer read with the gate full = %d", response.StatusCode)
+	if response := get("/api/initiatives?first=1"); response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") == "" {
+		t.Fatalf("initiative connection with the gate full = %d, Retry-After %q", response.StatusCode, response.Header.Get("Retry-After"))
+	}
+	if response := get("/api/projects"); response.StatusCode != http.StatusOK {
+		t.Fatalf("owned project list waited on the projection gate: %d", response.StatusCode)
+	}
+	if response := get("/api/customers"); response.StatusCode != http.StatusOK {
+		t.Fatalf("COLD customer read waited on the projection gate: %d", response.StatusCode)
 	}
 	if response := get("/api/projects/project_aut"); response.StatusCode != http.StatusOK {
 		t.Fatalf("keyed project read waited for the gate: %d", response.StatusCode)

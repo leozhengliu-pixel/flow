@@ -46,7 +46,7 @@ func (s *SQLiteStore) walkBoundedBootstrapIssueRows(ctx context.Context, q Issue
 	var where, prefix string
 	var args, prefixArgs []any
 	if !outline {
-		where, args, err = issueRecordWhere(s.dialect, q)
+		where, args, err = issueRecordWhereWithKeyTypes(s.dialect, q, !standalone && s.dialect == "sqlite")
 		if err != nil {
 			return err
 		}

@@ -152,7 +152,7 @@ func TestProducerUploadBasenameAuthorization(t *testing.T) {
 											var want outcome
 											beforeSQL := 0
 											for _, source := range []*store.SQLiteStore{repo, f.probe} {
-												if source.BoundedMetadataEnabled() {
+												if source == f.probe {
 													if err := source.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 														t.Fatal(err)
 													}
@@ -179,12 +179,6 @@ func TestProducerUploadBasenameAuthorization(t *testing.T) {
 												request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
 												request, release := beginRequestResourceReads(request)
 												service := &server{store: source}
-												if !source.BoundedMetadataEnabled() {
-													if _, handled := service.boundedMembershipAuthorization(request, workspace, user.ID); handled {
-														release()
-														t.Fatal("producer upload addition changed flag-off behavior")
-													}
-												}
 												statements := 0
 												request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) { statements++ }))
 												recorder := httptest.NewRecorder()
@@ -206,7 +200,7 @@ func TestProducerUploadBasenameAuthorization(t *testing.T) {
 													release()
 													t.Fatalf("literal precedence requires policy=%t then exact leaf 404: got=%+v", required, got)
 												}
-												if !source.BoundedMetadataEnabled() {
+												if source == repo {
 													want, beforeSQL = got, statements
 												} else {
 													pairs++

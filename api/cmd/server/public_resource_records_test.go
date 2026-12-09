@@ -268,12 +268,16 @@ func TestScalePublicResourceRecordNULIdentityDifferential(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				data, allowed, err := repo.ResourceReadMetadata(t.Context(), access, kind, ref)
-				if err != nil || !allowed || len(data.Projects) != 1 {
-					t.Fatalf("legacy projection did not resolve the NUL identity: %v", err)
+				read, err := repo.BeginResourceRead(t.Context(), access, kind, ref)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer read.Close()
+				if !read.Allowed || len(read.Data.Projects) != 1 {
+					t.Fatal("projection did not resolve the NUL identity")
 				}
 				oracle := httptest.NewRecorder()
-				writeProjectDetail(oracle, data.Projects[0])
+				writeProjectDetail(oracle, read.Data.Projects[0])
 				if want.Code != oracle.Code || !reflect.DeepEqual(want.Header(), oracle.Header()) || want.Body.String() != oracle.Body.String() {
 					t.Fatalf("NUL identity compatibility route: got %d %v %s, want %d %v %s", want.Code, want.Header(), want.Body, oracle.Code, oracle.Header(), oracle.Body)
 				}

@@ -9,6 +9,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Exercise worker chat sweep outcomes with transcript fixtures accepted by PostgreSQL journal capture.
 - Keep the project detail SQL budget test stable across OAuth key activity updates and check that growing the workspace adds no statements.
+- Keep unrelated project progress history out of issue deletion and suggestion inputs.
+- Retry issue release edits when a peer changes the workspace generation.
+- Replace old metadata records whose stored keys contain NUL bytes.
+- Keep unrelated issue bodies and history out of project and initiative planning bootstraps, and preserve issue directory order when selected bodies arrive out of order.
+- Keep the installed OAuth credential view current after token exchange and revocation.
+- Repair metadata left under old workspace keys during startup migrations.
 - Fix the issue breadcrumb ancestor order: opening a parent from its sub-issue no longer puts the sub-issue before it, and board cards list parent issues outermost first.
 - Batch the team and settings records in MySQL application journal capture and check the team settings PATCH SQL budget in CI for that mode.
 - Measure project resource and workspace picker feedback from browser input. Retain both samples when browser acceptance repeats an over-budget Board selection.

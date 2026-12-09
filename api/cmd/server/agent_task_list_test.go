@@ -87,6 +87,12 @@ func TestAgentTaskListAuthorization(t *testing.T) {
 			domain.Project{ID: "poll-private-project", TeamIDs: []string{child.ID}},
 			domain.Project{ID: "poll-unscoped-project"},
 		)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fields := store.MetadataRecordScope{Fields: []string{"documents"}}
+	if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "test.poll_documents", "", nil, fields, func(next *domain.Bootstrap) error {
 		next.Documents = append(next.Documents,
 			domain.Document{ID: "poll-document", PreviousSlugIDs: []string{"poll-previous", "poll-collision"}, Creator: data.Viewer, TeamIDs: []string{team.ID}},
 			domain.Document{ID: "poll-private-document", SlugID: "poll-collision", Creator: data.Viewer, TeamIDs: []string{private.ID}},
@@ -152,11 +158,11 @@ func TestAgentTaskListAuthorization(t *testing.T) {
 	// A personal key's grants remain restricted when the key selects no team.
 	selectedKey := domain.APIKey{ID: "poll-selected-empty", CreatorID: data.Viewer.ID, SecretHash: secretHash("poll-personal"),
 		Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{}, CreatedAt: time.Now()}
-	if err := repo.MutateWorkspace(t.Context(), workspace, "api_key.created", selectedKey.ID, nil, func(next *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "api_key.created", selectedKey.ID, nil, func(next *domain.Bootstrap) error {
 		next.APIKeys = append(next.APIKeys, selectedKey)
 		return nil
 	}); err != nil {
-		t.Fatal("could not create personal key")
+		t.Fatal("could not create personal key", err)
 	}
 	var revocationTokens [2]string
 	for i := range revocationTokens {
@@ -205,7 +211,7 @@ func TestAgentTaskListAuthorization(t *testing.T) {
 				slices.Sort(actual)
 				slices.Sort(ids)
 				if !slices.Equal(actual, ids) {
-					t.Errorf("%s returned a different task set (got %d, want %d)", name, len(actual), len(ids))
+					t.Errorf("%s returned tasks %v, want %v", name, actual, ids)
 				}
 			}
 			check("empty", workspace, "", emptyToken, "", 200)

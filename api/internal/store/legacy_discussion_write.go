@@ -358,7 +358,7 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
 		traceStart(ctx, "full")
-		if s.coordinator != nil {
+		if releases || s.coordinator != nil {
 			reload := context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
 			if err := s.reloadResidentWorkspace(reload, workspace); err != nil {
 				return fmt.Errorf("reload workspace before mutation: %w", err)
@@ -497,6 +497,9 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 			return ErrResourceAccessChanged
 		}
 		exact := attempt.Stored.Stamp() == baseStamp
+		if releases && !exact {
+			return errMutationCopyStale
+		}
 		if err := attempt.base.LockForPersistence(ctx, tx, workspace, counted); err != nil {
 			return err
 		}

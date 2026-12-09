@@ -66,7 +66,7 @@ func TestBoundedSavedViewScopedCascade(t *testing.T) {
 	const target, keep = "p3-cascade", "p3-keep"
 	const cascades = MetadataRecordBatchMaxKeys + 10
 	large := strings.Repeat("x", 900<<10)
-	if err := f.MutateWorkspace(t.Context(), workspace, "view.created", target, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "saved view fixture"), workspace, "view.created", target, nil, func(data *domain.Bootstrap) error {
 		data.SavedViews = append(data.SavedViews,
 			domain.SavedView{ID: target, SlugID: "p3-cascade-slug", ShareToken: "p3-cascade-token", Description: strings.Repeat(large, 3)},
 			domain.SavedView{ID: keep, ShareToken: "p3-keep-token"},
@@ -211,7 +211,7 @@ func TestBoundedSavedViewRejectsStaleAuthorization(t *testing.T) {
 	actor := f.data.Viewer
 	ctx := ContextWithActor(t.Context(), actor)
 	const id, token = "p3-stale", "p3-stale-token"
-	if err := f.MutateWorkspace(ctx, workspace, "view.created", id, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(ctx, "saved view fixture"), workspace, "view.created", id, nil, func(data *domain.Bootstrap) error {
 		data.SavedViews = append(data.SavedViews, domain.SavedView{ID: id, OwnerID: actor.ID, Scope: "personal", ShareToken: token})
 		return nil
 	}); err != nil {
@@ -232,7 +232,7 @@ func TestBoundedSavedViewRejectsStaleAuthorization(t *testing.T) {
 	}
 	proof := NewSavedViewAuthorization(access, id, read.Data.SavedViews)
 	read.Close()
-	if err := f.MutateWorkspace(ctx, workspace, "view.updated", id, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(ctx, "saved view fixture"), workspace, "view.updated", id, nil, func(data *domain.Bootstrap) error {
 		for i := range data.SavedViews {
 			if data.SavedViews[i].ID == id {
 				data.SavedViews[i].OwnerID = "p3-other-owner"
@@ -382,7 +382,7 @@ func TestBoundedSavedViewReauthorizesUnderTheWriteLock(t *testing.T) {
 func TestBoundedSavedViewTypedShareHeaders(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "view.created", "p3-typed-view", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "saved view fixture"), workspace, "view.created", "p3-typed-view", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: "p3-typed-team", Key: "P3SHARE"})
 		data.Projects = append(data.Projects, domain.Project{ID: "p3-typed-project"})
 		data.SavedViews = append(data.SavedViews, domain.SavedView{ID: "p3-typed-view"})

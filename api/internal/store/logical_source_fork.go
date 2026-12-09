@@ -7,18 +7,26 @@ import (
 	"io"
 	"reflect"
 	"slices"
-	"sync"
 	"sync/atomic"
 
 	"flow/api/internal/domain"
 )
 
-// metadataLogicalCopyBuffers are the buffers of large frame copies (1 MiB,
-// pooled: a copy holds one only while it runs).
-var metadataLogicalCopyBuffers = sync.Pool{New: func() any {
-	buffer := make([]byte, 1<<20)
-	return &buffer
-}}
+// One large buffer keeps frame copies batched. Concurrent copies use the
+// builder's buffer while it is in use, so copies have fixed scratch memory.
+var metadataLogicalCopyScratch struct {
+	inUse  atomic.Bool
+	buffer [1 << 20]byte
+}
+
+func (b *metadataLogicalBuilder) copyRange(source *metadataLogicalStorage, offset, size int64) (int64, error) {
+	buffer := b.buffer[:]
+	if size > int64(len(buffer)) && metadataLogicalCopyScratch.inUse.CompareAndSwap(false, true) {
+		defer metadataLogicalCopyScratch.inUse.Store(false)
+		buffer = metadataLogicalCopyScratch.buffer[:]
+	}
+	return io.CopyBuffer(metadataLogicalWriter{b}, io.NewSectionReader(source, offset, size), buffer)
+}
 
 func (b *metadataLogicalBuilder) copyNode(node metadataLogicalNode) (metadataLogicalNode, error) {
 	if b.storage.genericStore == nil {
@@ -28,15 +36,7 @@ func (b *metadataLogicalBuilder) copyNode(node metadataLogicalNode) (metadataLog
 		return b.writeGenericJSONPart(node.typ, node.genericPart(), node.cost)
 	}
 	start := b.offset
-	buffer := b.buffer[:]
-	if node.size > int64(len(buffer)) {
-		// A large frame (a document body, a whole collection) is copied
-		// in large reads: each read of the copy is one pread.
-		pooled := metadataLogicalCopyBuffers.Get().(*[]byte)
-		defer metadataLogicalCopyBuffers.Put(pooled)
-		buffer = *pooled
-	}
-	count, err := io.CopyBuffer(metadataLogicalWriter{b}, io.NewSectionReader(node.source, node.offset, node.size), buffer)
+	count, err := b.copyRange(node.source, node.offset, node.size)
 	if err != nil {
 		return metadataLogicalNode{}, err
 	}
@@ -129,9 +129,7 @@ func (r *metadataLogicalCopyRun) flush() error {
 	if borrowed, err := r.b.borrowRange(r.source, r.from, size, r.borrowSmall); err != nil {
 		return err
 	} else if !borrowed {
-		pooled := metadataLogicalCopyBuffers.Get().(*[]byte)
-		defer metadataLogicalCopyBuffers.Put(pooled)
-		count, err := io.CopyBuffer(metadataLogicalWriter{r.b}, io.NewSectionReader(r.source, r.from, size), *pooled)
+		count, err := r.b.copyRange(r.source, r.from, size)
 		if err != nil {
 			return err
 		}

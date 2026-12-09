@@ -44,6 +44,7 @@ func TestLegacyWritesAndRealtimeDoNotReadUnrelatedIssues(t *testing.T) {
 	if _, err := db.Exec(`UPDATE issue_records SET data=? WHERE id<>?`, []byte("invalid-unrelated-json"), issue.ID); err != nil {
 		t.Fatal(err)
 	}
+	repairFixtureJournal(t, repo)
 	for _, endpoint := range []string{"workflows", "workflow-runs", "dashboards", "posts", "meetings", "ai/conversations", "customer-taxonomy", "imports"} {
 		authRequest[json.RawMessage](t, client, "GET", host.URL+"/api/"+endpoint, nil, "test-workspace", http.StatusOK)
 	}

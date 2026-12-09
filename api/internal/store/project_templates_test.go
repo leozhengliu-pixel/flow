@@ -276,7 +276,7 @@ func TestProjectTemplateLogicalWorkspace(t *testing.T) {
 func TestProjectTemplateLifecycleOracle(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "projectTemplates"), workspace, "scale_p21_sw16.template_nil", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspaceScoped(t.Context(), workspace, "scale_p21_sw16.template_nil", "", nil, MetadataRecordScope{Fields: []string{"projectTemplates"}}, func(data *domain.Bootstrap) error {
 		data.ProjectTemplates = nil
 		return nil
 	}); err != nil {
@@ -297,7 +297,7 @@ func TestProjectTemplateLifecycleOracle(t *testing.T) {
 	if !bytes.Equal(root(), []byte("null")) {
 		t.Fatal("supported nil mutation did not persist a nullable root")
 	}
-	warm, ok := f.BootstrapFor(workspace)
+	warm, ok := f.WorkspaceMetadataFields(workspace, "projectTemplates")
 	if !ok || warm.ProjectTemplates != nil {
 		t.Fatal("local callback state lost its warm nil slice")
 	}
@@ -306,10 +306,14 @@ func TestProjectTemplateLifecycleOracle(t *testing.T) {
 		t.Fatal("warm nil direct accessor differs", found, err)
 	}
 	read.Close()
-	// ReloadWorkspace normally skips an exact copy. Force its existing
-	// actual-decode helper so this checks the real lifecycle transition.
-	reloadFromRows(t, f.SQLiteStore, workspace)
-	cold, ok := f.BootstrapFor(workspace)
+	// Withdraw the warm native source so the next read uses the stored row.
+	if err := f.WithdrawInstalledWorkspaceForTesting(workspace); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.reloadResidentWorkspaceLogical(t.Context(), workspace, true); err != nil {
+		t.Fatal(err)
+	}
+	cold, ok := f.WorkspaceMetadataFields(workspace, "projectTemplates")
 	if !ok || cold.ProjectTemplates == nil || len(cold.ProjectTemplates) != 0 {
 		t.Fatal("actual reload did not normalize nullable templates to []")
 	}

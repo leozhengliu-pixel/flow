@@ -25,6 +25,9 @@ func TestStoredTimestampMigrationAndOrder(t *testing.T) {
 		return repo
 	}
 	repo := open()
+	// The journal fixture predates serving maintenance. Test the schema
+	// migration while the unsequenced row is still in its original state.
+	repo.db.stopRecordJournalMaintenance()
 	exec := func(query string, args ...any) {
 		t.Helper()
 		if _, err := repo.db.ExecContext(ctx, query, args...); err != nil {
@@ -96,10 +99,9 @@ func TestStoredTimestampMigrationAndOrder(t *testing.T) {
 	}
 	revisions := text(`SELECT COALESCE(SUM(revision),0) FROM workspace_cache_revisions WHERE workspace_key=?`, workspace)
 	exec(`DELETE FROM schema_migrations WHERE version=?`, storedTimeMigrationVersion)
-	if err := repo.Close(); err != nil {
+	if err := repo.WithStartupLock(ctx, "stored time test migration", repo.migrateStoredTimes); err != nil {
 		t.Fatal(err)
 	}
-	repo = open()
 	if got := text(`SELECT updated_at FROM workspace_states WHERE workspace_key=?`, workspace); got != "2026-01-02T03:04:05.371000000Z" {
 		t.Fatalf("migrated root timestamp = %q", got)
 	}

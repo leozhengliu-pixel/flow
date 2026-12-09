@@ -98,6 +98,10 @@ func TestMetadataSpoolShutdownRemovesInstalledFiles(t *testing.T) {
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatal("process spool directory survived shutdown", err)
 	}
+	// Restore the owner's installed metadata for fixture cleanup.
+	if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestMetadataSpoolShutdownRemovesLeakedFiles(t *testing.T) {

@@ -26,15 +26,34 @@ func TestResolvedReferenceDifferential(t *testing.T) {
 		if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "labels", "projects", "users", "webhooks"), workspace, "issue_label.updated", "", nil, func(data *domain.Bootstrap) error {
+		ctx := WithColdWork(t.Context(), "workspace fixture")
+		if err := f.MutateWorkspace(WithMetadataFields(ctx, "labels", "users", "webhooks"), workspace, "issue_label.updated", "", nil, func(data *domain.Bootstrap) error {
 			data.Labels = []domain.IssueLabel{{ID: projectID, Name: "Before", Scope: "workspace"}}
 			data.Users = []domain.User{fresh}
+			data.Webhooks = []domain.Webhook{{ID: idgen.New("hook_resolved_"), Enabled: true, URL: "https://example.test/hook"}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Preserve the stale embedded lead by writing the project without
+		// refreshing it from the users directory.
+		if err := f.MutateWorkspace(WithMetadataFields(ctx, "projects"), workspace, "issue_label.updated", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = []domain.Project{{ID: projectID, Name: "Aggregate", Lead: &stale}}
 			for range 65 {
 				data.Projects = append(data.Projects, domain.Project{ID: idgen.New("project_unrelated_"), Name: "Retained", Description: strings.Repeat("unrelated ", 500)})
 			}
-			data.Webhooks = []domain.Webhook{{ID: idgen.New("hook_resolved_"), Enabled: true, URL: "https://example.test/hook"}}
 			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// The serving loader refreshes display references. Restore the old
+		// embedded lead in the installed generation for the event comparison.
+		if err := f.EditInstalledMetadataFixtureForTesting(ctx, workspace, []string{"projects"}, func(data *domain.Bootstrap) {
+			for i := range data.Projects {
+				if data.Projects[i].ID == projectID {
+					data.Projects[i].Lead = &stale
+				}
+			}
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -61,6 +80,10 @@ func TestResolvedReferenceDifferential(t *testing.T) {
 			}
 		}
 		beforeProject := string(row("projects", projectID))
+		var project domain.Project
+		if err := json.Unmarshal([]byte(beforeProject), &project); err != nil || project.Lead == nil || project.Lead.Name != stale.Name {
+			t.Fatal("fixture lost the stale project lead", err)
+		}
 		repo.SetWebhookSink(func(_ string, event domain.DomainEvent) { events = append(events, event) })
 		repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { realtime = append(realtime, event) })
 		resolved := false
@@ -71,7 +94,7 @@ func TestResolvedReferenceDifferential(t *testing.T) {
 			},
 			ResolveRead: func(data domain.Bootstrap) ([]RecordKey, error) {
 				resolved = true
-				if len(data.Projects) != 1 || data.Projects[0].Lead == nil {
+				if len(data.Projects) != 1 || data.Projects[0].Lead == nil || data.Projects[0].Lead.Name != stale.Name {
 					t.Fatal("resolver did not receive the initial selection")
 				}
 				id := data.Projects[0].Lead.ID
@@ -79,13 +102,22 @@ func TestResolvedReferenceDifferential(t *testing.T) {
 				return []RecordKey{{Kind: "users", ID: id}, {Kind: "users", ID: id}}, nil
 			},
 		}
-		if err := repo.MutateWorkspaceResolved(t.Context(), workspace, "issue_label.updated", projectID, map[string]string{"name": "After"}, scope, func(data *domain.Bootstrap) error {
-			if bounded && (len(data.Projects) != 1 || len(data.Users) != 1 || data.Projects[0].Name != "Aggregate" || data.Projects[0].Lead.Name != fresh.Name) {
-				t.Fatal("resolved callback lost owned input or refreshed reference")
-			}
-			data.Labels[0].Name = "After"
-			return nil
-		}); err != nil {
+		write := func(ctx context.Context, source *SQLiteStore) error {
+			return source.MutateWorkspaceResolved(ctx, workspace, "issue_label.updated", projectID, map[string]string{"name": "After"}, scope, func(data *domain.Bootstrap) error {
+				if bounded && (len(data.Projects) != 1 || len(data.Users) != 1 || data.Projects[0].Name != "Aggregate" || data.Projects[0].Lead.Name != fresh.Name) {
+					t.Fatal("resolved callback lost owned input or refreshed reference")
+				}
+				data.Labels[0].Name = "After"
+				return nil
+			})
+		}
+		var err error
+		if bounded {
+			err = write(t.Context(), repo)
+		} else {
+			err = repo.coldLegacyWrite(t.Context(), workspace, write)
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 		if resolved != bounded || len(events) != len(outcomes)+1 || len(realtime) != len(outcomes)+1 {
@@ -107,8 +139,14 @@ func TestResolvedReferenceDifferential(t *testing.T) {
 	var payload struct {
 		Entity domain.Project `json:"entity"`
 	}
-	if err := json.Unmarshal(realtime[1].Payload, &payload); err != nil || payload.Entity.Lead == nil || payload.Entity.Lead.Name != fresh.Name || len(events[1].PreviousValues) == 0 {
-		t.Fatal("resolved event lost legacy previous/reference values", err)
+	var previous struct {
+		Lead *domain.User `json:"lead"`
+	}
+	if err := json.Unmarshal(events[1].PreviousValues, &previous); err != nil || previous.Lead == nil || previous.Lead.Name != stale.Name {
+		t.Fatal("resolved event lost the stored lead from its previous values", err)
+	}
+	if err := json.Unmarshal(realtime[1].Payload, &payload); err != nil || payload.Entity.Lead == nil || payload.Entity.Lead.Name != fresh.Name {
+		t.Fatal("resolved event lost the refreshed lead", err)
 	}
 }
 

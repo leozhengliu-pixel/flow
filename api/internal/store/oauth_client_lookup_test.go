@@ -145,18 +145,16 @@ func TestOAuthApplicationByClientIDDifferential(t *testing.T) {
 		t.Fatal(err)
 	}
 	compare("after write")
-	// The same client ID in two other workspaces: legacy returns either, in
-	// map order; bounded returns the one of the first workspace key, and
-	// skips a workspace it has not installed.
-	seen := map[string]bool{}
-	for range 64 {
-		app, found := f.OAuthApplicationByClientID("sw411-shared")
+	// A shared client ID resolves in workspace-key order. An installed
+	// workspace filter must hide that workspace even with its rows in SQL.
+	legacyView := make(map[string]domain.Bootstrap, len(others))
+	for _, key := range others {
+		data, found := f.WorkspaceMetadataFields(key, "oauthApplications")
 		if !found {
-			t.Fatal("legacy shared lookup missing")
+			t.Fatalf("missing shared client fixture in %s", key)
 		}
-		seen[app.Name] = true
+		legacyView[key] = data
 	}
-	t.Logf("legacy shared client ID resolved to %d distinct applications over 64 lookups: %v", len(seen), seen)
 	for name, view := range map[string]*SQLiteStore{"warm": probe, "reloaded": reloaded} {
 		app, found := oAuthClientLookupLookup(t, view, "sw411-shared")
 		if !found || app.Name != "Shared -a" {
@@ -167,15 +165,12 @@ func TestOAuthApplicationByClientIDDifferential(t *testing.T) {
 			held := view.workspaces[missing]
 			delete(view.workspaces, missing)
 			view.mu.Unlock()
-			legacyView := map[string]domain.Bootstrap{}
-			f.mu.RLock()
-			for key, data := range f.workspaces {
-				if key != missing {
-					legacyView[key] = data
-				}
+			remaining := others[0]
+			if remaining == missing {
+				remaining = others[1]
 			}
-			f.mu.RUnlock()
-			want, wantFound := (&SQLiteStore{workspaces: legacyView}).OAuthApplicationByClientID("sw411-shared")
+			literal := &SQLiteStore{workspaces: map[string]domain.Bootstrap{remaining: legacyView[remaining]}}
+			want, wantFound := literal.OAuthApplicationByClientID("sw411-shared")
 			got, found := oAuthClientLookupLookup(t, view, "sw411-shared")
 			view.mu.Lock()
 			view.workspaces[missing] = held

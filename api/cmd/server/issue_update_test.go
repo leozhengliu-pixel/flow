@@ -398,7 +398,7 @@ func (f scaleIssueUpdateFixture) runCases(t *testing.T, cases []scaleIssueUpdate
 						head = issueGoldenHead(t, service.store, f.data.Workspace.URLKey)
 						before = f.state(t)
 						service.authDisabled = test.authDisabled
-						w := f.patch(service, test.user, test.key, test.issue, test.body, test.stop)
+						w := f.patch(service, test.user, test.key, firstNonEmpty(test.patchIdentifier, test.issue), test.body, test.stop)
 						if w.Code != http.StatusOK && !reflect.DeepEqual(before, f.state(t)) {
 							t.Fatal("refused issue PATCH changed SQL rows")
 						}

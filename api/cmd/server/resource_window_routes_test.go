@@ -289,6 +289,11 @@ func TestDocumentRevisionDeliveryRechecksPolicy(t *testing.T) {
 			})
 			r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/documents/"+id+test.suffix, nil)
 			r.Header.Set("X-Workspace-Key", db.key)
+			if test.name == "detail" {
+				// Request buffered delivery explicitly. Checkpoint support now
+				// streams unsigned detail responses by default.
+				r.Header.Set("X-Flow-File-Urls-Expire-In", "3600")
+			}
 			w := httptest.NewRecorder()
 			var aborted any
 			func() {

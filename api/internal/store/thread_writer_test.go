@@ -83,16 +83,12 @@ func TestThreadWriterDifferential(t *testing.T) {
 						if scoped {
 							ctx = WithIssueDiscussionMutation(ctx, issue.ID, issue.ID+"-reply")
 						}
-						var owner *MetadataJSONRead
-						if bounded {
-							var err error
-							owner, err = repo.BeginMetadataJSONRead(ctx)
-							if err != nil {
-								t.Fatal(err)
-							}
-							defer owner.Close()
-							ctx = owner.Context(ctx)
+						owner, err := repo.BeginMetadataJSONRead(ctx)
+						if err != nil {
+							t.Fatal(err)
 						}
+						defer owner.Close()
+						ctx = owner.Context(ctx)
 						ctx, cancel := context.WithCancel(ctx)
 						defer cancel()
 						if mode == "cancel-before" {
@@ -120,7 +116,7 @@ func TestThreadWriterDifferential(t *testing.T) {
 								statements.Add(1)
 							}
 						})
-						err := repo.MutateWorkspace(mutationCtx, workspace, "comment.thread_subscription", issue.ID, map[string]string{"commentId": issue.ID + "-reply", "state": state}, func(data *domain.Bootstrap) error {
+						err = repo.MutateWorkspace(mutationCtx, workspace, "comment.thread_subscription", issue.ID, map[string]string{"commentId": issue.ID + "-reply", "state": state}, func(data *domain.Bootstrap) error {
 							got.Calls++
 							captured = data
 							root, ok := threadWriterRoot(data.Comments[issue.ID], issue.ID+"-reply")

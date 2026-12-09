@@ -109,7 +109,7 @@ func TestPolicyHeaders(t *testing.T) {
 	if _, err := probe.readResidentResourcePolicy(t.Context(), workspace, "foreign-workspace-id"); !errors.Is(err, ErrResourceAccessChanged) {
 		t.Fatal("policy read accepted foreign workspace binding", err)
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "teams"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
 		for i := range 3 {
 			data.Teams[i].Key = strings.Repeat("large policy key ", 6000)
 		}

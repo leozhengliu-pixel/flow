@@ -513,6 +513,18 @@ func bindList(column string, values []string) (string, []any) {
 	return column + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(values)), ",") + ")", args
 }
 
+// SQLite bootstrap walks also read older records with BLOB keys.
+func bindBootstrapRecordKeys(column string, ids []string, blobKeys bool) (string, []any) {
+	clause, args := bindList(column, ids)
+	if blobKeys && len(ids) != 0 {
+		for _, id := range ids {
+			args = append(args, []byte(id))
+		}
+		clause = "(" + clause + " OR " + clause + ")"
+	}
+	return clause, args
+}
+
 // issueFilterFieldAliases maps a filter field's other names (lower case) to
 // the name compileIssueFilter compiles.
 var issueFilterFieldAliases = map[string]string{"state": "status", "stateid": "status", "teamid": "team", "projectid": "project", "assigneeid": "assignee", "creatorid": "creator", "cycleid": "cycle", "label": "labels", "labelid": "labels", "subscriber": "subscribers", "subscriberid": "subscribers", "createdat": "createdAt", "updatedat": "updatedAt", "sortorder": "sortOrder", "myactivity": "myActivity", "statustype": "statusType"}
@@ -793,6 +805,10 @@ func issueRecordVisibilityClause(query IssueRecordQuery, alias string) (string, 
 }
 
 func issueRecordWhere(dialect string, query IssueRecordQuery) (string, []any, error) {
+	return issueRecordWhereWithKeyTypes(dialect, query, false)
+}
+
+func issueRecordWhereWithKeyTypes(dialect string, query IssueRecordQuery, blobIDs bool) (string, []any, error) {
 	if query.Workspace == "" {
 		return "", nil, ErrIssueQuery
 	}
@@ -819,7 +835,7 @@ func issueRecordWhere(dialect string, query IssueRecordQuery) (string, []any, er
 		required bool
 	}{{"team_id", query.TeamIDs, false}, {"project_id", query.ProjectIDs, false}, {"state_id", query.StateIDs, false}, {"id", query.IssueIDs, query.RestrictToIssueIDs}} {
 		if len(item.values) > 0 || item.required {
-			clause, values := bindList("i."+item.column, item.values)
+			clause, values := bindBootstrapRecordKeys("i."+item.column, item.values, blobIDs && item.column == "id")
 			clauses = append(clauses, clause)
 			args = append(args, values...)
 		}

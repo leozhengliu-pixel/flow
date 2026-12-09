@@ -56,13 +56,16 @@ func TestIssueReleasesRetry(t *testing.T) {
 			t.Cleanup(func() { completeIssueWriteReads.Store(previous) })
 			attempts, injected := 0, false
 			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
-				if strings.HasPrefix(query, "SELECT id,collection_order,data FROM issue_records WHERE workspace_key=? AND ") {
-					attempts++
-				}
-				if test.complete || injected || !strings.HasPrefix(query, "SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind=? AND ") {
+				if !strings.HasPrefix(query, "SELECT 0 AS ordinal,CASE WHEN ") ||
+					!strings.Contains(query, "AS row_bytes FROM issue_records WHERE workspace_key=? AND id=?") {
 					return
 				}
-				// Commit on another connection after the issue read. SQLite
+				attempts++
+				if test.complete || injected {
+					return
+				}
+				// Commit on another connection after the mutation started
+				// reading from its transaction snapshot. SQLite
 				// cannot upgrade that snapshot when the callback starts persisting.
 				if _, err := writer.ExecContext(t.Context(), `INSERT INTO release_retry_probe VALUES (1)`); err != nil {
 					t.Fatal(err)

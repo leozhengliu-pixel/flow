@@ -266,7 +266,7 @@ func TestAgentTaskActivityScopedAuthorizationDifferential(t *testing.T) {
 					at := time.Now().UTC().Add(-time.Minute)
 					key.RevokedAt = &at
 				}
-				if err := repo.MutateWorkspace(ctx, workspace, "api_key.created", key.ID, nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), workspace, "api_key.created", key.ID, nil, func(data *domain.Bootstrap) error {
 					data.APIKeys = append(data.APIKeys, key)
 					return nil
 				}); err != nil {

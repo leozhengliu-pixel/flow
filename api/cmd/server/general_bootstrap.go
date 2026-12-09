@@ -134,12 +134,41 @@ func (s *server) writeGeneralBootstrapBounded(w http.ResponseWriter, r *http.Req
 	}
 	visible := map[string]bool{}
 	visibleIssues := map[string]bool{}
+	var issueDetails map[string]bool
+	projection := r.Header.Get("X-Flow-Projection")
+	if !leanBootstrapRequested(r) && (projection == "initiative-detail" || strings.HasPrefix(projection, "project-detail:")) {
+		if err := reserve(4096); err != nil {
+			issueRecordsError(w, err)
+			return
+		}
+		for _, favorite := range data.Favorites {
+			if favorite.ResourceType == "issue" && favorite.UserID == data.Viewer.ID {
+				if err := entry(favorite.ResourceID, 512); err != nil {
+					issueRecordsError(w, err)
+					return
+				}
+			}
+		}
+		if strings.HasPrefix(projection, "project-detail:") {
+			for _, issue := range data.Issues {
+				if issue.Project != nil {
+					if err := entry(issue.ID, 512); err != nil {
+						issueRecordsError(w, err)
+						return
+					}
+				}
+			}
+		}
+		issueDetails = planningIssueDetails(r, data)
+	}
 	for _, issue := range data.Issues {
 		if err := entry(issue.ID, 1024); err != nil {
 			issueRecordsError(w, err)
 			return
 		}
-		visible[issue.ID] = true
+		if issueDetails == nil || issueDetails[issue.ID] {
+			visible[issue.ID] = true
+		}
 		visibleIssues[issue.ID] = true
 	}
 	for _, document := range data.Documents {
@@ -220,6 +249,7 @@ func (s *server) writeGeneralBootstrapBounded(w http.ResponseWriter, r *http.Req
 	}
 	lean := leanBootstrapRequested(r)
 	var outlines map[string]int
+	var detailIDs, contentIDs []string
 	if !lean {
 		if err := reserve(4096); err != nil {
 			issueRecordsError(w, err)
@@ -232,7 +262,17 @@ func (s *server) writeGeneralBootstrapBounded(w http.ResponseWriter, r *http.Req
 				return
 			}
 			outlines[issue.ID] = index
+			if issueDetails[issue.ID] {
+				detailIDs = append(detailIDs, issue.ID)
+			}
 		}
+	}
+	if issueDetails != nil {
+		contentIDs = make([]string, 0, len(visible))
+		for id := range visible {
+			contentIDs = append(contentIDs, id)
+		}
+		slices.Sort(contentIDs)
 	}
 	field := func(field string, buffer *bufio.Writer, _ *json.Encoder) (bool, error) {
 		if lean {
@@ -258,11 +298,23 @@ func (s *server) writeGeneralBootstrapBounded(w http.ResponseWriter, r *http.Req
 		if field == "issues" {
 			buffer.WriteByte('[')
 			count := 0
-			err := read.WalkIssueRecords(ctx, store.IssueRecordQuery{Workspace: data.Workspace.URLKey, Archived: "all"}, func(issue domain.Issue) error {
-				index, ok := outlines[issue.ID]
-				if !ok {
-					return nil
+			writeIssue := func(issue domain.Issue) error {
+				if count > 0 {
+					buffer.WriteByte(',')
 				}
+				count++
+				return encode(buffer, issue)
+			}
+			nextOutline := 0
+			writeOutlines := func(end int) error {
+				for ; nextOutline < end; nextOutline++ {
+					if err := writeIssue(data.Issues[nextOutline]); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			writeBody := func(issue domain.Issue, index int) error {
 				outline := data.Issues[index]
 				issue.Team = outline.Team
 				issue.State = outline.State
@@ -286,17 +338,79 @@ func (s *server) writeGeneralBootstrapBounded(w http.ResponseWriter, r *http.Req
 				// The outline carries the decorated agent task state (issue records store it empty).
 				issue.AgentSessionState = outline.AgentSessionState
 				issue.IsSummary = false
-				if count > 0 {
-					buffer.WriteByte(',')
+				return writeIssue(issue)
+			}
+			query := store.IssueRecordQuery{Workspace: data.Workspace.URLKey, Archived: "all"}
+			if issueDetails == nil {
+				if err := read.WalkIssueRecords(ctx, query, func(issue domain.Issue) error {
+					if index, ok := outlines[issue.ID]; ok {
+						return writeBody(issue, index)
+					}
+					return nil
+				}); err != nil {
+					return true, err
 				}
-				if err := encode(buffer, issue); err != nil {
-					return err
+			} else {
+				query.RestrictToIssueIDs = true
+				writeDetail := func(issue domain.Issue, index int) error {
+					if err := writeOutlines(index); err != nil {
+						return err
+					}
+					nextOutline = index + 1
+					return writeBody(issue, index)
 				}
-				count++
-				return nil
-			})
-			if err != nil {
-				return true, err
+				writeBatch := func(batch []string) error {
+					type retainedBody struct {
+						issue   domain.Issue
+						release func()
+					}
+					pending := map[int]retainedBody{}
+					defer func() {
+						for _, body := range pending {
+							body.release()
+						}
+					}()
+					query.IssueIDs = batch
+					if err := read.WalkIssueRecords(ctx, query, func(issue domain.Issue) error {
+						index, ok := outlines[issue.ID]
+						if !ok || index < nextOutline || pending[index].release != nil {
+							return nil
+						}
+						// Stream the matching prefix and retain out-of-order bodies
+						// only until this batch can be written in outline order.
+						if len(batch) > 0 && issue.ID == batch[0] {
+							batch = batch[1:]
+							return writeDetail(issue, index)
+						}
+						release, err := s.store.RetainIssueScanResult(ctx, issue)
+						if err != nil {
+							return err
+						}
+						pending[index] = retainedBody{issue, release}
+						return nil
+					}); err != nil {
+						return err
+					}
+					for _, id := range batch {
+						index := outlines[id]
+						if body, ok := pending[index]; ok {
+							if err := writeDetail(body.issue, index); err != nil {
+								return err
+							}
+							delete(pending, index)
+							body.release()
+						}
+					}
+					return nil
+				}
+				for batch := range slices.Chunk(detailIDs, 400) {
+					if err := writeBatch(batch); err != nil {
+						return true, err
+					}
+				}
+				if err := writeOutlines(len(data.Issues)); err != nil {
+					return true, err
+				}
 			}
 			buffer.WriteByte(']')
 			return true, nil
@@ -325,7 +439,11 @@ func (s *server) writeGeneralBootstrapBounded(w http.ResponseWriter, r *http.Req
 		resourceKey := ""
 		haveResource := false
 		count := 0
-		err := read.WalkContentRecords(ctx, data.Workspace.URLKey, kind, func(resource string, raw json.RawMessage) error {
+		var resources []string
+		if object {
+			resources = contentIDs
+		}
+		err := read.WalkContentRecordsForResources(ctx, data.Workspace.URLKey, kind, resources, func(resource string, raw json.RawMessage) error {
 			var value any
 			switch kind {
 			case "comment":

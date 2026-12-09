@@ -135,10 +135,6 @@ func TestScaleHotNotificationsDifferential(t *testing.T) {
 				outputContext, closeOutput := applicationOutputContext(t.Context())
 				defer closeOutput()
 				key := domain.APIKey{ID: idgen.New("hot-notification-key-"), CreatorID: user.ID, Actor: keySpec.actor, TeamRestriction: "selected", TeamIDs: keySpec.teams, Scopes: keySpec.scopes}
-				access, err := repo.ResolveAccess(t.Context(), workspace, user.ID, &key)
-				if err != nil {
-					t.Fatal(err)
-				}
 				source, err := repo.NotificationState(t.Context(), workspace, user.ID)
 				if err != nil {
 					t.Fatal(err)
@@ -148,7 +144,18 @@ func TestScaleHotNotificationsDifferential(t *testing.T) {
 					source.ChangedIDs[index] = strings.Replace(source.ChangedIDs[index], users[0].ID, user.ID, 1)
 				}
 				slices.Reverse(source.ChangedIDs)
-				wantState, err := f.service.scopedNotificationState(t.Context(), access, &source)
+				oracleContext, oracleScope := store.WithColdScope(t.Context(), "notification fixture")
+				defer oracleScope.Close()
+				literal, err := repo.ColdRequestView(oracleContext, workspace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				literalAccess, err := literal.ResolveAccess(oracleContext, workspace, user.ID, &key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				oracle := &server{store: literal}
+				wantState, err := oracle.scopedNotificationState(oracleContext, literalAccess, &source)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -163,10 +170,6 @@ func TestScaleHotNotificationsDifferential(t *testing.T) {
 						data.Settings["hot.notifications.canonical"] = idgen.New("canonical-")
 						return nil
 					}); err != nil {
-						t.Fatal(err)
-					}
-					access, err = repo.ResolveAccess(t.Context(), workspace, user.ID, &key)
-					if err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -187,7 +190,7 @@ func TestScaleHotNotificationsDifferential(t *testing.T) {
 				} {
 					query.Workspace, query.UserID = workspace, user.ID
 					for pageIndex := 0; pageIndex < 20; pageIndex++ {
-						want := scaleOldNotificationPage(t, f.service, user.ID, key, query)
+						want := scaleOldNotificationPage(t, oracle, user.ID, key, query)
 						read, err := view.BeginNotificationVisibilityRead(outputContext, boundedAccess)
 						if err != nil {
 							t.Fatal(err)
@@ -217,7 +220,7 @@ func TestScaleHotNotificationsDifferential(t *testing.T) {
 					{Revision: "-1", ChangedIDs: source.ChangedIDs},
 					{Revision: source.Revision, Invalidated: true, ChangedIDs: source.ChangedIDs},
 				} {
-					want, err := f.service.scopedNotificationState(t.Context(), access, &altered)
+					want, err := oracle.scopedNotificationState(oracleContext, literalAccess, &altered)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -236,7 +239,7 @@ func TestScaleHotNotificationsDifferential(t *testing.T) {
 
 func scaleOldNotificationPage(t *testing.T, service *server, principal string, key domain.APIKey, query store.NotificationQuery) store.NotificationPage {
 	t.Helper()
-	ctx, release, err := service.store.BeginWorkspaceRead(t.Context(), query.Workspace)
+	ctx, release, err := service.store.BeginWorkspaceRead(workspaceFixtureContext(t.Context()), query.Workspace)
 	if err != nil {
 		t.Fatal(err)
 	}

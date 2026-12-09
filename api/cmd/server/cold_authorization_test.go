@@ -899,10 +899,16 @@ func TestColdAuthenticationPermissionMatrix(t *testing.T) {
 				for _, source := range []*store.SQLiteStore{repo, view} {
 					restore := func(revoke bool) {
 						t.Helper()
-						if err := f.restoreGrant(t.Context(), repo, revoke); err != nil {
+						writer := repo
+						if revoke && source == repo {
+							// The request holds its own COLD read while
+							// a peer commits the revocation.
+							writer = view
+						}
+						if err := f.restoreGrant(t.Context(), writer, revoke); err != nil {
 							t.Fatal(err)
 						}
-						if source.BoundedMetadataEnabled() {
+						if source == view && !revoke {
 							if err := source.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 								t.Fatal(err)
 							}
@@ -918,6 +924,9 @@ func TestColdAuthenticationPermissionMatrix(t *testing.T) {
 						expected = bytes.Clone(response.Body.Bytes())
 					} else if !bytes.Equal(response.Body.Bytes(), expected) {
 						t.Fatal("legacy/bounded capture-to-use grant revocation differs")
+					}
+					if err := source.ReloadWorkspace(t.Context(), workspace); err != nil {
+						t.Fatal(err)
 					}
 					next, nextOutput := authMatrixServe(t, f, source, credential, workspace, nil)
 					if next.Code != http.StatusOK || hasIssue(nextOutput.Before, f.grantIssue) {

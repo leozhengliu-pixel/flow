@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -162,8 +163,29 @@ func TestTeamTemplatePermissionDefault(t *testing.T) {
 		for _, repo := range scaleServerTestStores(t) {
 			f := setupPolicyDifferential(t, repo)
 			workspace := f.data.Workspace.URLKey
-			if settings, found := repo.TeamSettingsFor(workspace, f.public); found && settings.TemplatePermission != "" {
-				t.Fatalf("fixture's public team has a stored template permission %q", settings.TemplatePermission)
+			if err := repo.MutateWorkspaceScoped(workspaceFixtureContext(t.Context()), workspace, "template_permission.seed", "", nil,
+				store.MetadataRecordScope{Fields: []string{"teamSettings"}}, func(data *domain.Bootstrap) error {
+					settings := data.TeamSettings[f.public]
+					settings.TemplatePermission = ""
+					data.TeamSettings[f.public] = settings
+					return nil
+				}); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.StreamMetadataRecords(t.Context(), workspace, "teamSettings", func(key store.RecordKey, body io.Reader) error {
+				if key.ID != f.public {
+					return nil
+				}
+				var settings domain.TeamSettings
+				if err := json.NewDecoder(body).Decode(&settings); err != nil {
+					return err
+				}
+				if settings.TemplatePermission != "" {
+					t.Fatalf("fixture's public team has a stored template permission %q", settings.TemplatePermission)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
 			}
 			if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 				t.Fatal(err)
@@ -189,7 +211,7 @@ func TestTeamTemplatePermissionDefault(t *testing.T) {
 			if code, body := templateReachCall(t, handler, workspace, token, http.MethodPost, "/api/document-templates", map[string]any{"name": "Default permission", "teamId": f.public}); code != http.StatusCreated {
 				t.Errorf("%s: document template with the default permission: %d %.300s", mode, code, body)
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "template_permission.owners", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "template_permission.owners", "", nil, func(data *domain.Bootstrap) error {
 				data.TeamSettings[f.public] = domain.TeamSettings{TeamID: f.public, Access: "public", TemplatePermission: "owners"}
 				return nil
 			}); err != nil {

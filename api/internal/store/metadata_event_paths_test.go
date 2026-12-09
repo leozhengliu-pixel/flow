@@ -135,13 +135,15 @@ func TestAuditedMetadataEventsAvoidIssueHydration(t *testing.T) {
 			data := repo.Bootstrap()
 			seedMetadataEvents(&data)
 			writeFullMetadata(t, repo, data.Workspace.URLKey, data)
-			repo.installWorkspace(data.Workspace.URLKey, collectionMetadata(data), false)
+			if err := repo.ReloadWorkspace(t.Context(), data.Workspace.URLKey); err != nil {
+				t.Fatal(err)
+			}
 			// A full-path fallback fails before the callback, not just a trace assertion.
 			if _, err := repo.db.ExecContext(t.Context(), `UPDATE issue_records SET data='not-json' WHERE workspace_key=?`, data.Workspace.URLKey); err != nil {
 				t.Fatal(err)
 			}
-			ctx, trace := startMutationTrace(t.Context())
-			err = repo.dispatchMutation(ctx, data.Workspace.URLKey, test.event, nil, func(next *domain.Bootstrap) (string, error) {
+			ctx, trace := startMutationTrace(WithColdWork(t.Context(), "audited metadata fixture"))
+			err = repo.coldLegacyMutation(ctx, data.Workspace.URLKey, test.event, nil, func(next *domain.Bootstrap) (string, error) {
 				if len(next.Issues)+len(next.Comments)+len(next.Activities)+len(next.Notifications)+len(next.NotificationDeliveries) != 0 {
 					t.Fatal("metadata callback loaded issue/content collections")
 				}
@@ -171,9 +173,12 @@ func TestAuditedMetadataEventsGolden(t *testing.T) {
 			}
 			defer repo.Close()
 			data := cloneBootstrap(base)
+			normalizeStoredMetadata(&data)
 			workspace, workspaceID := data.Workspace.URLKey, data.Workspace.ID
 			writeFullMetadata(t, repo, workspace, data)
-			repo.installWorkspace(workspace, collectionMetadata(data), false)
+			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
 			prior := eventIDs(t, repo, workspace)
 			head, err := repo.WorkspaceChangeHead(t.Context(), workspace)
 			if err != nil {
@@ -283,7 +288,7 @@ func TestIssueCountCallbacksKeepLoadedIssues(t *testing.T) {
 			defer repo.Close()
 			data := repo.Bootstrap()
 			ctx, trace := startMutationTrace(t.Context())
-			err = repo.dispatchMutation(ctx, data.Workspace.URLKey, event, nil, func(next *domain.Bootstrap) (string, error) {
+			err = repo.dispatchMutation(WithColdWork(ctx, "issue count callback"), data.Workspace.URLKey, event, nil, func(next *domain.Bootstrap) (string, error) {
 				if len(next.Issues) != len(data.Issues) || len(next.Issues) == 0 {
 					t.Fatal("membership response would silently report an empty issue count")
 				}

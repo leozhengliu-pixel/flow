@@ -77,9 +77,8 @@ func rolloutCatalogPhase(t *testing.T, repo *SQLiteStore, workspace, field strin
 func TestBoundedRolloutCatalogTextRowsAndSkips(t *testing.T) {
 	rolloutEnv(t)
 	// The rows predate the journal, as on the copy that hit this (with the
-	// journal on, its capture refuses a row that is not JSON at all). A
-	// flag-off store refuses to open on such a row, so it arrives while the
-	// store is open, as an old replica's write would.
+	// journal on, its capture refuses a row that is not JSON at all).
+	// Seed those rows with capture removed from this temporary database.
 	path := filepath.Join(t.TempDir(), "text.db")
 	repo, err := OpenSQLite(path)
 	if err != nil {
@@ -88,6 +87,9 @@ func TestBoundedRolloutCatalogTextRowsAndSkips(t *testing.T) {
 	defer func() { _ = repo.Close() }()
 	workspaces := rolloutWorkspaces(t, repo, 2)
 	workspace, other := workspaces[0], workspaces[1]
+	if err := repo.dropRecordJournalTriggers(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
 	body := strings.Repeat("会话记录：日本語のテキストと한국어 문장. ", 900) // > 64 KiB of bytes, ~3x its characters
 	session := map[string]any{"id": "agent_session_cjk", "title": "智能体会话 ✓", "createdAt": "2026-11-01T08:00:00Z", "updatedAt": "2026-11-02T08:00:00Z", "transcript": body}
 	raw, err := json.Marshal(session)
@@ -124,7 +126,7 @@ func TestBoundedRolloutCatalogTextRowsAndSkips(t *testing.T) {
 
 	// The pass normalises the row, completes every collection it can and
 	// reports the one it cannot instead of stopping.
-	report, err := repo.metadataCatalogPass(t.Context(), catalogRevisit)
+	report, err := repo.coldReceiver().metadataCatalogPass(t.Context(), catalogRevisit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +184,7 @@ func TestBoundedRolloutCatalogTextRowsAndSkips(t *testing.T) {
 		t.Fatal(err)
 	}
 	rolloutPutRaw(t, repo, other, "agentSessions", "agent_session_cjk_later", strings.Replace(string(raw), "agent_session_cjk", "agent_session_cjk_later", 1))
-	prepared, err := repo.PrepareBoundedMetadata(t.Context())
+	prepared, err := repo.coldReceiver().PrepareBoundedMetadata(t.Context())
 	if err != nil || !prepared.Ready || len(prepared.Catalog.Skipped) != 0 || len(prepared.Journal.Incomplete) != 0 || prepared.Catalog.Normalized != 1 {
 		t.Fatalf("prepare with the journal on: %+v %v", prepared, err)
 	}

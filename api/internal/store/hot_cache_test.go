@@ -31,12 +31,8 @@ func TestHotCacheIssueRecordHitAndInvalidation(t *testing.T) {
 	if err != nil || cached.Title != first.Title {
 		t.Fatalf("cache miss after first read: %+v %v", cached, err)
 	}
-	if err := repo.MutateWorkspace(ctx, key, "issue.updated", issue.ID, map[string]string{"title": "cached-new"}, func(next *domain.Bootstrap) error {
-		for i := range next.Issues {
-			if next.Issues[i].ID == issue.ID {
-				next.Issues[i].Title = "cached-new"
-			}
-		}
+	if _, err := repo.UpdateIssueRecord(ctx, key, issue.ID, nil, IssueMutationScope{}, func(_ *domain.Bootstrap, next *domain.Issue) error {
+		next.Title = "cached-new"
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -56,12 +52,8 @@ func TestHotCacheIssueQueryInvalidation(t *testing.T) {
 	if err != nil || len(first.Items) == 0 {
 		t.Fatalf("query = %+v %v", first, err)
 	}
-	if err := repo.MutateWorkspace(ctx, query.Workspace, "issue.updated", first.Items[0].ID, map[string]string{"title": "query-new"}, func(next *domain.Bootstrap) error {
-		for i := range next.Issues {
-			if next.Issues[i].ID == first.Items[0].ID {
-				next.Issues[i].Title = "query-new"
-			}
-		}
+	if _, err := repo.UpdateIssueRecord(ctx, query.Workspace, first.Items[0].ID, nil, IssueMutationScope{}, func(_ *domain.Bootstrap, next *domain.Issue) error {
+		next.Title = "query-new"
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -88,10 +80,12 @@ func TestHotCacheProjectDirectoryUsesSnapshot(t *testing.T) {
 	}
 	defer repo.Close()
 	data := repo.Bootstrap()
-	page, err := repo.QueryProjectDirectory(t.Context(), ProjectRecordQuery{Workspace: data.Workspace.URLKey, Limit: 20, IncludeTotal: true})
+	read, err := repo.BeginProjectDirectoryQuery(t.Context(), ProjectRecordQuery{Workspace: data.Workspace.URLKey, Limit: 20, IncludeTotal: true})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer read.Close()
+	page := read.Page
 	if page.Total >= 0 && int(page.Total) < len(page.Items) {
 		t.Fatalf("project directory total=%d items=%d", page.Total, len(page.Items))
 	}
@@ -170,12 +164,8 @@ func TestHotCacheIssueIdentifierInvalidation(t *testing.T) {
 	if err != nil || len(raw) == 0 {
 		t.Fatal("identifier alias was not cached")
 	}
-	if err := repo.MutateWorkspace(ctx, key, "issue.updated", issue.ID, map[string]string{"title": "ident-new"}, func(next *domain.Bootstrap) error {
-		for i := range next.Issues {
-			if next.Issues[i].ID == issue.ID {
-				next.Issues[i].Title = "ident-new"
-			}
-		}
+	if _, err := repo.UpdateIssueRecord(ctx, key, issue.ID, nil, IssueMutationScope{}, func(_ *domain.Bootstrap, next *domain.Issue) error {
+		next.Title = "ident-new"
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -198,7 +188,7 @@ func TestHotCacheCreateIssueBumpsQueryGeneration(t *testing.T) {
 	before := repo.cacheGeneration(ctx, repo.issueQueryGenKey(workspace))
 	base := data.Issues[0]
 	id := "cache-created-issue"
-	err := repo.MutateWorkspaceWithAggregate(WithIssueRecordMutations(ctx), workspace, "issue.created", map[string]any{}, func(next *domain.Bootstrap) (string, error) {
+	err := repo.MutateWorkspaceWithAggregate(WithIssueRecordMutations(scaleResourceOutputContext(t)), workspace, "issue.created", domain.IssueCreateInput{TeamID: base.Team.ID, Title: "created-through-records"}, func(next *domain.Bootstrap) (string, error) {
 		issue := base
 		issue.ID = id
 		issue.Identifier = "CACHE-1"
@@ -268,7 +258,9 @@ func TestHotCacheTeamCreatePreservesCollectionOrder(t *testing.T) {
 	}
 	createScopedTeam(t, repo, workspace, "ordered-team")
 	// The write retired the copy; the next decode refills it from the rows.
-	reloadFromRows(t, repo, workspace)
+	if err := repo.coldReceiver().loadMigrationWorkspaceImages(ctx); err != nil {
+		t.Fatal(err)
+	}
 	values, err := repo.hotCache().CacheHGetAll(ctx, repo.metadataFieldKey(workspace, "teams"))
 	if err != nil {
 		t.Fatal(err)
@@ -291,8 +283,8 @@ func TestHotCacheQueryGenerationBumpsOnWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := repo.cacheGeneration(ctx, repo.issueQueryGenKey(query.Workspace))
-	if err := repo.MutateWorkspace(ctx, query.Workspace, "issue.updated", data.Issues[0].ID, map[string]string{"title": "bump"}, func(next *domain.Bootstrap) error {
-		next.Issues[0].Title = "bump"
+	if _, err := repo.UpdateIssueRecord(ctx, query.Workspace, data.Issues[0].ID, nil, IssueMutationScope{}, func(_ *domain.Bootstrap, next *domain.Issue) error {
+		next.Title = "bump"
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -320,13 +312,8 @@ func TestHotCacheIgnoresStaleIssueCopy(t *testing.T) {
 	if err != nil || len(stale) == 0 {
 		t.Fatal("issue record was not cached under its identifier")
 	}
-	if err := repo.MutateWorkspace(ctx, key, "issue.updated", issue.ID, map[string]string{"title": "stale-race-new"}, func(next *domain.Bootstrap) error {
-		for i := range next.Issues {
-			if next.Issues[i].ID == issue.ID {
-				next.Issues[i].Title = "stale-race-new"
-				next.Issues[i].Version++
-			}
-		}
+	if _, err := repo.UpdateIssueRecord(ctx, key, issue.ID, nil, IssueMutationScope{}, func(_ *domain.Bootstrap, next *domain.Issue) error {
+		next.Title = "stale-race-new"
 		return nil
 	}); err != nil {
 		t.Fatal(err)

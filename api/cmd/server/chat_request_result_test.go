@@ -24,6 +24,13 @@ func TestScaleChatRequestResultDifferential(t *testing.T) {
 			t.Fatal(err)
 		}
 		workspace, user := f.data.Workspace.URLKey, f.principals[2].user
+		const unrelated = "request-result-unrelated"
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.request_result_seed", "", nil, func(data *domain.Bootstrap) error {
+			data.UserSettings[unrelated] = domain.UserSettings{UserID: unrelated, AgentInstructions: strings.Repeat("Unrelated settings ", 30000)}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		issue := domain.Issue{ID: idgen.New("request-result-issue-"), Identifier: "RESULT-1", Title: "Exact request title",
 			Team: domain.Team{ID: f.public, Name: "Request team"}, State: domain.WorkflowState{Name: "Triage"}, Version: 7}
 		cases := []struct {
@@ -44,6 +51,7 @@ func TestScaleChatRequestResultDifferential(t *testing.T) {
 			{name: "settings-replaced-after-card", provider: "lark", language: "en", replace: true, wantLanguage: "zh", messages: 2},
 		}
 		var active *store.SQLiteStore
+		var cold *store.ColdMetadataRead
 		var scenario int
 		var sent []map[string]any
 		mockChatTransport(t, func(request *http.Request) (*http.Response, error) {
@@ -67,14 +75,21 @@ func TestScaleChatRequestResultDifferential(t *testing.T) {
 				t.Error("language output escaped its admitted display read before sending")
 			}
 			if !personal && test.replace {
-				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.request_result_replace", "", nil, func(data *domain.Bootstrap) error {
-					data.UserSettings[user.ID] = domain.UserSettings{Language: "zh"}
+				if err := repo.MutateUserSettings(t.Context(), workspace, user.ID, map[string]string{"language": "zh"}, func(data *domain.Bootstrap) error {
+					settings := data.UserSettings[user.ID]
+					settings.UserID, settings.Language = user.ID, "zh"
+					data.UserSettings[user.ID] = settings
 					return nil
 				}); err != nil {
 					t.Fatal(err)
 				}
 				if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 					t.Fatal(err)
+				}
+				if cold != nil {
+					if err := cold.Store().RefreshColdMetadataRead(cold.Context(), workspace); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			if !personal && test.cardFail || personal && test.personalFail {
@@ -102,13 +117,12 @@ func TestScaleChatRequestResultDifferential(t *testing.T) {
 				}
 				var outputs []outcome
 				for _, source := range []*store.SQLiteStore{repo, f.probe} {
-					if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.request_result_seed", "", nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateUserSettings(t.Context(), workspace, user.ID, map[string]string{"language": test.language}, func(data *domain.Bootstrap) error {
 						if test.missing {
 							delete(data.UserSettings, user.ID)
 						} else {
-							data.UserSettings[user.ID] = domain.UserSettings{Language: test.language}
+							data.UserSettings[user.ID] = domain.UserSettings{UserID: user.ID, Language: test.language}
 						}
-						data.UserSettings["request-result-unrelated"] = domain.UserSettings{AgentInstructions: strings.Repeat("Unrelated settings ", 30000)}
 						return nil
 					}); err != nil {
 						t.Fatal(err)
@@ -132,7 +146,24 @@ func TestScaleChatRequestResultDifferential(t *testing.T) {
 					}
 					active, sent = source, nil
 					service := &server{store: source, allowedOrigin: "https://flow.example.test"}
-					err := service.chatSendRequestResult(t.Context(), record, binding, issue, domain.ChatJob{DedupKey: "request-result-dedup"}, payload)
+					ctx := t.Context()
+					if source == repo {
+						var scope *store.ColdScope
+						ctx, scope = store.WithColdScope(ctx, "chat request result fixture")
+						defer scope.Close()
+						var err error
+						cold, err = repo.BeginColdMetadataRead(ctx, "")
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer cold.Close()
+						service.store, ctx = cold.Store(), cold.Context()
+					}
+					err := service.chatSendRequestResult(ctx, record, binding, issue, domain.ChatJob{DedupKey: "request-result-dedup"}, payload)
+					if cold != nil {
+						cold.Close()
+						cold = nil
+					}
 					if source.MetadataWorkUsedForTesting() != 0 {
 						t.Fatal("request result retained output ownership after returning")
 					}
@@ -150,7 +181,7 @@ func TestScaleChatRequestResultDifferential(t *testing.T) {
 						}
 						want := chatT(test.wantLanguage, "request_saved_link", issue.Identifier, chatRequestIssueURL(service, record, issue))
 						if content["text"] != want {
-							t.Fatal("request confirmation language or link changed", content["text"])
+							t.Errorf("request confirmation language or link changed (bounded=%t): got %q, want %q", service.store.BoundedMetadataEnabled(), content["text"], want)
 						}
 					}
 					outputs = append(outputs, result)

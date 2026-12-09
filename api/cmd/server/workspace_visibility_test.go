@@ -238,7 +238,7 @@ func TestSecurityBatchDIssueTemplateAuthorization(t *testing.T) {
 		t.Fatalf("member cross-team template move: got %d %s, want 403", code, body)
 	}
 	// Promoting a team template to workspace template when workspace templatePermission is "admins".
-	if err := f.repo.MutateWorkspace(t.Context(), f.workspace, "batch_d.ws_tpl_admins", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "batch_d.ws_tpl_admins", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkspaceSettings.TemplatePermission = "admins"
 		return nil
 	}); err != nil {
@@ -334,7 +334,7 @@ func TestSecurityBatchDDocumentTemplateAuthorization(t *testing.T) {
 	}
 
 	// Team owners-only templatePermission enforced independently of workspace templatePermission.
-	if err := f.repo.MutateWorkspace(t.Context(), f.workspace, "batch_d.priv_tpl_owners", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "batch_d.priv_tpl_owners", "", nil, func(data *domain.Bootstrap) error {
 		settings := data.TeamSettings[f.privateTeam]
 		settings.TemplatePermission = "owners"
 		data.TeamSettings[f.privateTeam] = settings

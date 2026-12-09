@@ -90,7 +90,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "cd293e8b786f9a7b18f5b5f94bb528035e88fb0ddc02ce17e7f7e2ce5281b46a",
 		"issue_records.go":      "f8df937626361dc8dcfdba0927a9542bf277361b9f8d530332e54238f9c25d00",
-		"issue_query.go":        "54adb34a72b5f0e9c7c66987175f88db61e5453df36e80af0fb2d2103a0c207c",
+		"issue_query.go":        "d80844f3b00e8ae157b3e4456ab7f8d5e02b643277f389213da652b005e563d9",
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
 		// Bootstrap bodies reuse the outline's snapshot only for the same
@@ -120,7 +120,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Background comment-action generator: borrows the issue bootstrap
 		// projection for its own run; never reaches request authorization.
 		"../../cmd/server/comment_action_writes.go": "5e91ec4b24eadba1376c93e62ee3e0bfd7ffaef9b146f5528987b6af07c5b0b6",
-		"../../cmd/server/general_bootstrap.go":     "2cda7a798574f8a86d55d4e8130fcc9b1ad42d8783ec7ebdbf5f66143473e730",
+		"../../cmd/server/general_bootstrap.go":     "a3b879f7b5330af0903415391b039e34902421768f65d95cdca311b5ee4f810e",
 		// First-page delivery begins after the owned read validates its authority.
 		"../../cmd/server/issue_bootstrap_stream.go": "720596ea8a666dbb75fc66bfb09b41294d95de73c1b785b0bf4970d6a9cae2eb",
 		"../../cmd/server/issue_create_targets.go":   "4797fc2981774f90cbd94a0f00a835e5391e323bc28d5e067692b0b426172523",
@@ -152,18 +152,18 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"account_read.go":                                     "a3778caaf862c41e4211c7e0685d0a2797219e96227dfc828b769ae110699512",
 		"application_access.go":                               "dcc6600a27d0b2e4e7ec52a175efec86f465e3aabbd44a3647ff50f09a3036e8",
 		"application_task_context_read.go":                    "48e5a90eb65d9a47bfb2483098101ef66232d522895ba34136989814635b98b4",
-		"bootstrap_content_walk.go":                           "d35211614268eca617bc2a9c31d69aabe631478532235c20d46045c3ada99e18",
-		"bootstrap_issue_walk.go":                             "ca2b7b4d9123c32e2d1248923853a833c56f3566368a37fdc49fa8dbd8bd555c",
+		"bootstrap_content_walk.go":                           "de42066b3c23d0054ef7230bf72a965d0d4e5c8fbc02082b3513a0821069a043",
+		"bootstrap_issue_walk.go":                             "9c8f1ce6ae3e68c1a5226744227ed655e2794da70bda1f86502ab8b81a84251b",
 		"bootstrap_projection_read.go":                        "d2cdaa95bdd6cae5b8b4192db1d3fbb4939dc5e3c2caa0ca51bce2cbd805a600",
 		"collaboration_document_read.go":                      "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":                              "6d120e2d4192f8cdd750321996b76d2df2ff851b1c8c1b53af54363cf920bf10",
-		"cycle_schedule_write.go":                             "29a89aa6c94f2c8fa147b40b1e33a207556d824d951cd2bca9570de40ec50f22",
+		"cycle_schedule_write.go":                             "4ead7d9917f875f576fdafac5cdcc7d6ed92ee69582f7f5198ba8e0bfc25924b",
 		"delivery_context.go":                                 "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
 		"desktop_ack_write.go":                                "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":                          "3771a6248ca2e3f42da9f5b634e40ea1b50848c195fca53643e664df5177c09c",
 		"document_directory_read.go":                          "71a03e520967aca0f537a6301c2865e225b435cc0d5b62c46e8e8f8d2b63b6c7",
 		"document_read.go":                                    "4574c252d4debb9f094194a04697ecf95c68f39820d2e8957d9aa729df7f3637",
-		"general_bootstrap_read.go":                           "07ca5b2755a0a96b9eef3b92c33b3636749ce4313b318228b7a54ed9e5fb0824",
+		"general_bootstrap_read.go":                           "781fd4692d964fc8e13c075cc33af518731ff499949264b438f47945d787431c",
 		"installed_resource_point_read.go":                    "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
 		"issue_authorization_policy.go":                       "c66e70c912e84061ef7ebafb6d11213bcad9bc895caa6cd5b6c77c2a3bba3e69",
 		"issue_authorization_rows.go":                         "357fb1859481396162323ba41163fb54a25081b129d95b3e04db746835896ea9",
@@ -174,7 +174,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// database. Otherwise an owned connection measures the pool acquisition.
 		"presence_read_timing.go":     "e11b7e982f6666935815a64ad84115aa123a500dae2e8eaf63242a2006a3edcf",
 		"issue_facet_read.go":         "98b02b88f014f186111efe99880444e103e3b85b2e8ec94e83e2ce1c197f73af",
-		"legacy_discussion_write.go":  "2ee2982fff747cf416054fcd8c358356bf9fafbd5488f2b968b76a862105a878",
+		"legacy_discussion_write.go":  "2972d58ed7ab7c2b8de8c905e8afede70582d35a660623bb77e61876dc39e4e8",
 		"legacy_event_policy_read.go": "109909ff2174f6cb3aa2b639a41eb003b2547e5c0028294bddaefa9e9c3ad4d5",
 		"legacy_import_inputs.go":     "0448187a80aeeb2866c106f8a1cb80dc24def6e660e5a7af4bb2006fc0fbb3d6",
 		"native_reads.go":             "e32eb162a5c35bf1d68a071cbc2ae05273dfb999d8503408e8dd6adaaa67fcca",

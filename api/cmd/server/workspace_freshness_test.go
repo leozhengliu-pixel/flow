@@ -107,7 +107,7 @@ func TestWorkspaceFreshnessDeadlineProbeAcceptsOnlyCurrentState(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if test.mutate {
-				if err := f.repository.MutateWorkspace(t.Context(), workspace, "freshness.stale", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "freshness.stale", "", nil, func(data *domain.Bootstrap) error {
 					data.Workspace.Name = "freshness-stale"
 					return nil
 				}); err != nil {
@@ -147,7 +147,7 @@ func TestWorkspaceFreshnessDeadlineProbeHandlesCompletedRefreshRace(t *testing.T
 		t.Run(test.name, func(t *testing.T) {
 			f, workspace := routeTemperatureGuardFixture(t)
 			if test.mutate {
-				if err := f.repository.MutateWorkspace(t.Context(), workspace, "freshness.race", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "freshness.race", "", nil, func(data *domain.Bootstrap) error {
 					data.Workspace.Name = "freshness-race-stale"
 					return nil
 				}); err != nil {
@@ -187,7 +187,7 @@ func TestLegacyWorkspaceFreshnessDeadlineProbeAcceptsOnlyCurrentState(t *testing
 		t.Run(test.name, func(t *testing.T) {
 			f, workspace := routeTemperatureGuardFixture(t)
 			if test.mutate {
-				if err := f.repository.MutateWorkspace(t.Context(), workspace, "freshness.legacy-stale", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "freshness.legacy-stale", "", nil, func(data *domain.Bootstrap) error {
 					data.Workspace.Name = "freshness-legacy-stale"
 					return nil
 				}); err != nil {

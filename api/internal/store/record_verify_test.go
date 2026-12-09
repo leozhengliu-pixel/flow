@@ -32,7 +32,8 @@ func TestRecordMutationPreservesInputsAndPublication(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.AppendAuditEntries(ctx, workspace.ID, domain.AuditLogEntry{ID: "historical", ResourceID: "p"}); err != nil {
+			historicalID, editedID := idgen.New("historical-"), idgen.New("edited-")
+			if err := repo.AppendAuditEntries(ctx, workspace.ID, domain.AuditLogEntry{ID: historicalID, ResourceID: "p"}); err != nil {
 				t.Fatal(err)
 			}
 			if phase == "reopened" {
@@ -62,7 +63,7 @@ func TestRecordMutationPreservesInputsAndPublication(t *testing.T) {
 				payload.Child.ID = idgen.New("child_")
 				input.Projects[0].Description = payload.Child.ID
 				keys = append(keys, "object-to-delete")
-				input.AuditLog = []domain.AuditLogEntry{{ID: "edited", ResourceID: "p"}}
+				input.AuditLog = []domain.AuditLogEntry{{ID: editedID, ResourceID: "p"}}
 				return nil
 			}); err != nil {
 				t.Fatal(err)
@@ -95,7 +96,7 @@ func TestRecordMutationPreservesInputsAndPublication(t *testing.T) {
 				t.Fatalf("stored event lost its previous value or child identity: %+v (%v)", events, err)
 			}
 			audit, err := repo.ListAuditEntries(ctx, workspace.ID, AuditQuery{ResourceID: "p"})
-			if err != nil || len(audit) != 2 || audit[0].ID != "edited" || audit[1].ID != "historical" {
+			if err != nil || len(audit) != 2 || audit[0].ID != editedID || audit[1].ID != historicalID {
 				t.Fatalf("stored audit order = %+v (%v)", audit, err)
 			}
 		})

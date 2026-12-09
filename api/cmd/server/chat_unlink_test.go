@@ -198,10 +198,10 @@ func TestScaleChatUnlinkDifferential(t *testing.T) {
 					if err != nil || string(otherState.Data) != "preserved state" {
 						t.Fatal("unlink changed unrelated worker state", err)
 					}
-					if result.Final == nil || result.Final.Status != "stopped" || len(result.Cards) != 1 || result.Failed != (name == "platform-failure" || name == "read-canceled" && source == probe) {
+					if result.Final == nil || result.Final.Status != "stopped" || len(result.Cards) != 1 || result.Failed != (name == "platform-failure" || name == "read-canceled") {
 						t.Fatal("unlink final card/error changed", result)
 					}
-					if name == "read-canceled" && source == probe && !errors.Is(reply.deliveryErr, context.Canceled) {
+					if name == "read-canceled" && !errors.Is(reply.deliveryErr, context.Canceled) {
 						t.Fatal("bounded read cancellation became success", reply.deliveryErr)
 					}
 					if probe.MetadataWorkUsedForTesting() != 0 || probe.WorkspaceMetadataDecodes() != before {

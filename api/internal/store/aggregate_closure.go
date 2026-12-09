@@ -144,6 +144,15 @@ func metadataAggregateChild(ctx context.Context, node metadataAggregateNode, nam
 	return found, err
 }
 
+// Searches usually skip child bodies. Read their headers without a read-ahead window.
+func metadataAggregateSparse(node metadataAggregateNode) metadataAggregateNode {
+	if stored, ok := node.(metadataAggregateStoredNode); ok && stored.value.size > metadataLogicalWindowBytes {
+		stored.value.sparse = true
+		return stored
+	}
+	return node
+}
+
 func metadataAggregateUnwrap(ctx context.Context, node metadataAggregateNode, pointers bool) (metadataAggregateNode, error) {
 	for node != nil && (node.nodeType().Kind() == reflect.Interface || pointers && node.nodeType().Kind() == reflect.Pointer) {
 		var child metadataAggregateNode
@@ -166,7 +175,7 @@ func metadataAggregateIDNode(ctx context.Context, node metadataAggregateNode, pa
 		if err != nil || node == nil {
 			return nil, err
 		}
-		node, err = metadataAggregateChild(ctx, node, node.nodeType().Field(index).Name)
+		node, err = metadataAggregateChild(ctx, metadataAggregateSparse(node), node.nodeType().Field(index).Name)
 		if err != nil || node == nil {
 			return nil, err
 		}
@@ -227,7 +236,7 @@ func metadataAggregateFind(ctx context.Context, node metadataAggregateNode, id s
 			return metadataAggregateFindStoredFields(ctx, stored.value, plan.fields, id)
 		}
 		for _, index := range plan.fields {
-			child, err := metadataAggregateChild(ctx, node, kind.Field(index).Name)
+			child, err := metadataAggregateChild(ctx, metadataAggregateSparse(node), kind.Field(index).Name)
 			if err != nil {
 				return nil, err
 			}
@@ -277,10 +286,11 @@ func metadataAggregateFind(ctx context.Context, node metadataAggregateNode, id s
 		}
 		return nil
 	}
-	if lazy, ok := node.(metadataAggregateMapNode); ok && kind.Kind() == reflect.Map {
+	scan := metadataAggregateSparse(node)
+	if lazy, ok := scan.(metadataAggregateMapNode); ok && kind.Kind() == reflect.Map {
 		err = lazy.mapValues(ctx, visit)
 	} else {
-		err = node.nodeChildren(ctx, func(_ reflect.Value, child metadataAggregateNode) error {
+		err = scan.nodeChildren(ctx, func(_ reflect.Value, child metadataAggregateNode) error {
 			return visit(child)
 		})
 	}
@@ -295,6 +305,8 @@ func metadataAggregateFind(ctx context.Context, node metadataAggregateNode, id s
 // for each field that can contain an ID.
 func metadataAggregateFindStoredFields(ctx context.Context, node metadataLogicalNode, fields []int, id string) (metadataAggregateNode, error) {
 	var found metadataAggregateNode
+	// Offsets skip fields that cannot match, including large histories.
+	node.sparse = true
 	index := 0
 	err := node.Children(ctx, func(_ reflect.Value, child metadataLogicalNode) error {
 		current := index
@@ -399,7 +411,7 @@ func metadataAggregateResolve(ctx context.Context, image metadataAggregateImage,
 			if name != field {
 				return nil
 			}
-			return node.nodeChildren(ctx, func(_ reflect.Value, child metadataAggregateNode) error {
+			return metadataAggregateSparse(node).nodeChildren(ctx, func(_ reflect.Value, child metadataAggregateNode) error {
 				path, ok := child.nodeType().FieldByName("ID")
 				if !ok || path.Type.Kind() != reflect.String {
 					return nil

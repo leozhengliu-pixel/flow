@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 
 	"flow/api/internal/domain"
@@ -117,10 +118,25 @@ func (r *GeneralBootstrapRead) WalkIssueRecords(ctx context.Context, q IssueReco
 }
 
 func (r *GeneralBootstrapRead) WalkContentRecords(ctx context.Context, workspace, kind string, visit func(string, json.RawMessage) error) error {
+	return r.WalkContentRecordsForResources(ctx, workspace, kind, nil, visit)
+}
+
+// WalkContentRecordsForResources reads the content of the sorted resource selection
+// within the same snapshot. A nil selection walks the whole collection.
+func (r *GeneralBootstrapRead) WalkContentRecordsForResources(ctx context.Context, workspace, kind string, resources []string, visit func(string, json.RawMessage) error) error {
 	if r == nil || r.IssueBootstrapRead == nil || r.owner == nil || r.tx == nil || workspace != r.workspace {
 		return ErrBoundedMetadataCoverage
 	}
-	return r.owner.store.walkBoundedBootstrapContentRecords(r.Context(ctx), workspace, kind, visit)
+	ctx = r.Context(ctx)
+	if resources == nil {
+		return r.owner.store.walkBoundedBootstrapContentRecords(ctx, workspace, kind, visit)
+	}
+	for batch := range slices.Chunk(resources, 400) {
+		if err := r.owner.store.walkBoundedBootstrapContentSelection(ctx, workspace, kind, batch, visit); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 // BeginGeneralBootstrapRead preserves BeginWorkspaceRead's source distinction:
