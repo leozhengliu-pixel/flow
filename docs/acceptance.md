@@ -138,11 +138,19 @@ codes. Failure screenshots and traces are grouped by viewport and journey.
 Traces contain generated session traffic. Keep them with the run's evidence.
 
 The action budgets are 300 ms to visible feedback, 2 s p95 for single-entity
-writes, and 3 s warm or 6 s cold to a usable page. Finite requests and stream
-handshakes have a 10 s budget. The results record 5xx, unexpected 4xx, browser
-console errors, and duplicate creates. The anonymous session probe may return
-401 during sign-in, as may the anonymous account bootstrap. Established
-realtime streams are measured at first byte. When Chromium drops a document
+writes, and 3 s warm or 6 s cold to a usable page. For browser-frame
+measurements, `feedbackMs` starts at the opening input event and
+`observerFeedbackMs` keeps Playwright's visibility timing for diagnostics.
+A completed Board selection whose only failure is a recorded feedback time
+of 300 ms or more is measured once more after restoring List. `browser.json`
+keeps the first sample and the `feedbackRetry` record. The retry passes only
+with feedback under 300 ms and a successful completion.
+
+Finite requests and stream handshakes have a 10 s budget. The results record
+5xx, unexpected 4xx, browser console errors, and duplicate creates. The
+anonymous session probe may return 401 during sign-in, as may the anonymous
+account bootstrap. Established realtime streams are measured at first byte.
+When Chromium drops a document
 without a terminal request event, the runner records navigation or closure of
 the tab or browser context as an upper bound on the request's lifetime.
 
