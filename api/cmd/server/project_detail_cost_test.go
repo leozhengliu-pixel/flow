@@ -34,19 +34,21 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 		t.Fatal(err)
 	}
 	workspace := f.data.Workspace.URLKey
-	project, secret := idgen.New("project-310-"), idgen.New("fixture-310-")
-	clientID := idgen.New("fixture-oauth-")
-	key := domain.APIKey{ID: idgen.New("key-310-"), SecretHash: secretHash(secret), CreatorID: f.data.Viewer.ID,
-		OAuthClientID: clientID, AuthorizationID: idgen.New("grant-310-"), Scopes: []string{"read"}, CreatedAt: time.Now().UTC()}
+	project, clientID := idgen.New("project-310-"), idgen.New("fixture-oauth-")
+	var secret string
 	seed := func(projects, teams, apps int) {
 		t.Helper()
+		// Exercise a due last-used write at each size regardless of seed time.
+		secret = idgen.New("fixture-310-")
+		key := domain.APIKey{ID: idgen.New("key-310-"), SecretHash: secretHash(secret), CreatorID: f.data.Viewer.ID,
+			OAuthClientID: clientID, AuthorizationID: idgen.New("grant-310-"), Scopes: []string{"read"}, CreatedAt: time.Now().UTC()}
 		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.project_detail_seed", "", nil, func(data *domain.Bootstrap) error {
 			if projects == 0 {
 				data.Projects = append(data.Projects, domain.Project{ID: project, Name: "Measured project", TeamIDs: []string{f.data.Teams[0].ID}})
-				data.APIKeys = append(data.APIKeys, key)
 				data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{ID: clientID, ClientID: clientID, Scopes: []string{"read"}})
-				data.OAuthAuthorizations = append(data.OAuthAuthorizations, domain.OAuthAuthorization{ID: key.AuthorizationID, ClientID: clientID, UserID: key.CreatorID, Scopes: []string{"read"}})
 			}
+			data.APIKeys = append(data.APIKeys, key)
+			data.OAuthAuthorizations = append(data.OAuthAuthorizations, domain.OAuthAuthorization{ID: key.AuthorizationID, ClientID: clientID, UserID: key.CreatorID, Scopes: []string{"read"}})
 			body := strings.Repeat("Unrelated project description. ", 256)
 			for i := range projects {
 				id := fmt.Sprintf("%s-extra-project-%04d", project, i)
@@ -67,10 +69,11 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 			t.Fatal(err)
 		}
 	}
-	seed(0, 0, 0)
-	probe, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
+	drainActivity := func() {
+		t.Helper()
+		if err := repo.DrainCredentialActivity(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	const samples = 9
 	const staleSamples = 25
@@ -95,10 +98,13 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := &server{store: probe}
-	mux := http.NewServeMux()
-	mux.HandleFunc(pattern, service.getProjectRecord)
-	handler := telemetryHandler(rec, mux, service.authenticate(mux), false)
+	projectHandler := func(reader *store.SQLiteStore) http.Handler {
+		service := &server{store: reader}
+		mux := http.NewServeMux()
+		mux.HandleFunc(pattern, service.getProjectRecord)
+		return telemetryHandler(rec, mux, service.authenticate(mux), false)
+	}
+	handler := projectHandler(repo)
 	type observation struct {
 		name           string
 		statements     []string
@@ -107,7 +113,7 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 		indexedAliases bool
 	}
 	var measured []observation
-	request := func(bearer, fallback bool, next http.Handler) observation {
+	request := func(reader *store.SQLiteStore, next http.Handler, bearer, fallback bool) observation {
 		t.Helper()
 		r := scaleSmallReadRequest(f, "/api/projects/"+project)
 		if bearer {
@@ -135,35 +141,42 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 			}
 		}))
 		w := httptest.NewRecorder()
+		decodes := reader.WorkspaceMetadataDecodes()
 		next.ServeHTTP(w, r)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Measured project") {
 			t.Fatalf("project detail returned %d", w.Code)
 		}
-		if probe.MetadataWorkUsedForTesting() != 0 || probe.WorkspaceMetadataDecodes() != 0 {
+		if reader.MetadataWorkUsedForTesting() != 0 || reader.WorkspaceMetadataDecodes() != decodes {
 			t.Fatal("detail retained metadata work or decoded the workspace")
 		}
 		return got
 	}
-	for _, bearer := range []bool{false, true} {
-		request(bearer, false, service.authenticate(mux))
-	}
-	if err := repo.DrainCredentialActivity(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := probe.ReloadWorkspace(t.Context(), workspace); err != nil {
-		t.Fatal(err)
-	}
 	rec.Start()
 	defer rec.Close(t.Context())
-	measure := func(name string, bearer, fallback bool, count int) {
+	statementCounts := map[string]int{}
+	measure := func(reader *store.SQLiteStore, next http.Handler, name string, bearer, fallback bool, count int) {
 		t.Helper()
 		limit := map[string]int{"small/session": 11, "large/session": 11, "small/bearer": 14, "large/bearer": 14,
-			"large/fallback": 38, "stale/session": 36, "stale/bearer": 39}[name]
-		for range count {
-			got := request(bearer, fallback, handler)
+			"large/fallback": 38, "stale/small/session": 36, "stale/small/bearer": 39, "stale/large/session": 36, "stale/large/bearer": 39}[name]
+		stale := strings.HasPrefix(name, "stale/")
+		firstUse := bearer && !fallback && !stale
+		var before store.PeerWorkspaceState
+		if firstUse {
+			var err error
+			before, err = repo.WorkspacePeerState(t.Context(), workspace)
+			if err != nil || !before.Current {
+				t.Fatalf("%s did not start with current metadata: %+v, %v", name, before, err)
+			}
+		}
+		for sample := range count {
+			got := request(reader, next, bearer, fallback)
 			if len(got.statements) > limit {
 				t.Fatalf("%s issued %d SQL statements, want at most %d", name, len(got.statements), limit)
 			}
+			if sample > 0 && len(got.statements) != statementCounts[name] {
+				t.Fatalf("%s issued %d SQL statements, first sample issued %d", name, len(got.statements), statementCounts[name])
+			}
+			statementCounts[name] = len(got.statements)
 			var principals, stamps int
 			for _, query := range got.statements {
 				if strings.Contains(query, "FROM workspace_memberships m JOIN auth_users") {
@@ -176,7 +189,6 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 			if principals != 1 {
 				t.Fatalf("%s loaded resource access %d times, want 1", name, principals)
 			}
-			stale := strings.HasPrefix(name, "stale/")
 			wantStamps := 2
 			if stale {
 				wantStamps++ // Detect the stale installed stamp before taking the SQL snapshot.
@@ -192,25 +204,56 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 			}
 			got.name = name
 			measured = append(measured, got)
+			if firstUse && sample == 0 {
+				// The serving store can certify the generation after its own
+				// activity write. The next sample must still use the point reader.
+				drainActivity()
+				after, err := repo.WorkspacePeerState(t.Context(), workspace)
+				if err != nil || !after.Current || after.MetadataRevision != before.MetadataRevision+1 || after.AuthzEpoch != before.AuthzEpoch {
+					t.Fatalf("%s did not publish the last-used write: before=%+v, after=%+v, %v", name, before, after, err)
+				}
+			}
 		}
 	}
-	measure("small/session", false, false, 1)
-	measure("small/bearer", true, false, 1)
-	seed(1000, 400, 400)
-	if err := probe.ReloadWorkspace(t.Context(), workspace); err != nil {
-		t.Fatal(err)
+	measureSize := func(size string, projects, teams, apps, count, staleCount int) {
+		t.Helper()
+		seed(projects, teams, apps)
+		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+			t.Fatal(err)
+		}
+		measure(repo, handler, size+"/session", false, false, count)
+		measure(repo, handler, size+"/bearer", true, false, count)
+		if size == "large" {
+			measure(repo, handler, "large/fallback", true, true, count)
+		}
+		drainActivity()
+		// Leave an independent view behind the serving store's next write.
+		probe, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.project_detail_drift", "", nil, func(data *domain.Bootstrap) error {
+			data.WorkspaceSettings.RestrictFileUploads = !data.WorkspaceSettings.RestrictFileUploads
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		staleHandler := projectHandler(probe)
+		measure(probe, staleHandler, "stale/"+size+"/session", false, false, staleCount)
+		measure(probe, staleHandler, "stale/"+size+"/bearer", true, false, staleCount)
+		drainActivity()
 	}
-	measure("large/session", false, false, samples)
-	measure("large/bearer", true, false, samples)
-	measure("large/fallback", true, true, samples)
-	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.project_detail_drift", "", nil, func(data *domain.Bootstrap) error {
-		data.WorkspaceSettings.RestrictFileUploads = !data.WorkspaceSettings.RestrictFileUploads
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	measureSize("small", 0, 0, 0, 1, 1)
+	measureSize("large", 1000, 400, 400, samples, staleSamples)
+	for _, prefix := range []string{"", "stale/"} {
+		for _, credential := range []string{"session", "bearer"} {
+			small := statementCounts[prefix+"small/"+credential]
+			large := statementCounts[prefix+"large/"+credential]
+			if large != small {
+				t.Errorf("%slarge/%s issued %d SQL statements, small issued %d", prefix, credential, large, small)
+			}
+		}
 	}
-	measure("stale/session", false, false, staleSamples)
-	measure("stale/bearer", true, false, staleSamples)
 	rec.Close(t.Context())
 	mu.Lock()
 	defer mu.Unlock()
@@ -261,7 +304,7 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 	if traced != len(measured) {
 		t.Fatalf("project detail trace count=%d want=%d", traced, len(measured))
 	}
-	for _, name := range []string{"small/session", "small/bearer", "large/session", "large/bearer", "large/fallback", "stale/session", "stale/bearer"} {
+	for _, name := range []string{"small/session", "small/bearer", "stale/small/session", "stale/small/bearer", "large/session", "large/bearer", "large/fallback", "stale/large/session", "stale/large/bearer"} {
 		stages := durations[name]
 		credential, other := "authentication.session", "authentication.bearer"
 		if !strings.HasSuffix(name, "/session") {

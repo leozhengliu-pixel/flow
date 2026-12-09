@@ -66,7 +66,6 @@ func projectPointDecodeMallocs(stats *runtime.MemStats) uint64 {
 // Handler SQL stays flat for all routes, and updates and history do no more
 // decoding as the workspace grows.
 func TestScaleProjectPointReadBudget(t *testing.T) {
-
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{41}, 32)))
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
@@ -184,7 +183,7 @@ func TestScaleProjectPointReadBudget(t *testing.T) {
 		}
 		grow := func(t *testing.T, event string, mutate func(*domain.Bootstrap)) {
 			t.Helper()
-			if err := repo.MutateWorkspace(t.Context(), workspace, event, "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, event, "", nil, func(data *domain.Bootstrap) error {
 				mutate(data)
 				return nil
 			}); err != nil {
