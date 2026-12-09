@@ -7,7 +7,9 @@ import { navigationReturnPath, navigationTrail, workspacePath } from './navigati
 /** `team` / `project`: the crumb is drawn with that entity's icon like the reference header.
  * `issue`: an issue page this one was opened from (shown as its identifier, its title in a tooltip).
  * `tooltip`: hover label (the reference titles "Projects" as "All projects"). */
-export interface IssueBreadcrumb { label: string; href: string; entity?: boolean; tooltip?: string; team?: { color?: string; icon?: string }; project?: Project; issue?: Pick<Issue, 'identifier' | 'title'> }
+export interface IssueBreadcrumb { label: string; href: string; entity?: boolean; tooltip?: string; team?: { color?: string; icon?: string }; project?: Project; issue?: Pick<Issue, 'identifier' | 'title'>
+  /** The project crumb of an issue page that started the trail (no list origin): drawn icon-only when issue crumbs follow it. */
+  origin?: boolean; compact?: boolean }
 
 /** The list (or other page) the issue was opened from, or undefined when it was opened directly by URL
  * or from another issue: the reference header then shows only "<ID> <title>", no "Team › Issues". */
@@ -40,8 +42,9 @@ function previousIssuePath(state: unknown, workspace: string, issue?: Issue) {
  * - from a list: the list's crumbs (`Team › Issues`, `My issues`, …).
  * More than two crumbs collapse to the first and the last (`◆ Project › FLO-29 › FLO-31`).
  * `context` is the navigation trail (oldest first) or, for older callers, just the list path.
- * Opened directly by URL, an issue in a project shows that project's crumb (its overview); any other issue,
- * and an issue still in Triage, shows no crumbs before the issue.
+ * Opened directly by URL or by its parent link, an issue in a project shows that project's crumb (its overview)
+ * and a sub-issue opened from it then follows the project crumb with its parent; any other issue, and an issue
+ * still in Triage, shows no crumbs before the issue.
  */
 export function issueBreadcrumbs(data: BootstrapData, issue: Issue, context?: string | string[]): IssueBreadcrumb[] {
   const workspace = data.workspace.urlKey
@@ -53,7 +56,12 @@ export function issueBreadcrumbs(data: BootstrapData, issue: Issue, context?: st
   const keep = trail.filter(path => { const id = issueRouteIdentifier(path); return !id || id !== current && !isDescendantOf(data, issue, id) })
   trail.splice(0, trail.length, ...keep)
   const crumbs = trail.length ? trailCrumbs(data, issue, trail) : directCrumbs(data, issue)
-  return crumbs.length > 2 ? [crumbs[0], crumbs.at(-1)!] : crumbs
+  // The project crumb standing in for a list origin sits in front of the collapse: the reference shows it
+  // next to the trail's first and last issue, and draws only its icon once three crumbs are shown.
+  const origin = crumbs.filter(crumb => crumb.origin)
+  const rest = crumbs.filter(crumb => !crumb.origin)
+  const trimmed = rest.length > 2 ? [rest[0], rest.at(-1)!] : rest
+  return origin.length && origin.length + trimmed.length > 2 ? [...origin.map(crumb => ({ ...crumb, compact: true })), ...trimmed] : [...origin, ...trimmed]
 }
 
 /** Whether the loaded issue `identifier` sits below `issue`: its parent links, walked upward, reach `issue`.
@@ -86,7 +94,8 @@ function trailCrumbs(data: BootstrapData, issue: Issue, trail: string[]): IssueB
   const route = parseAppRoute(url.pathname, url.search)
   if (route.kind === 'issue') {
     const source = data.issues.find(item => item.identifier.toUpperCase() === route.identifier.toUpperCase())
-    const before = trailCrumbs(data, issue, trail.slice(0, -1))
+    // The first issue of a trail has no list behind it: an issue of a project then starts the trail with its project.
+    const before = trail.length > 1 ? trailCrumbs(data, issue, trail.slice(0, -1)) : source ? directCrumbs(data, source).map(crumb => ({ ...crumb, origin: true })) : []
     return [...before, { label: source?.identifier ?? route.identifier.toUpperCase(), href, entity: true, tooltip: source?.title, issue: source }]
   }
   if (route.kind === 'project') {
