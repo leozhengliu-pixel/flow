@@ -418,6 +418,17 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		defer cloned.Release()
 		scope, err := profile.resolve(ctx, attempt.owner, cloned)
 		if err != nil {
+			if portfolioDocument != nil && portfolioDocument.restore != nil && errors.Is(err, sql.ErrNoRows) {
+				// A peer may have just committed the trash entry. Check the
+				// source used for selection before returning a missing entry.
+				stamp, stampErr := readMetadataStamp(ctx, s.db, workspace)
+				if stampErr != nil {
+					return PreWriteDatabaseError(stampErr)
+				}
+				if stored.Stamp() != stamp || stored.behind.Load() {
+					return errMutationCopyStale
+				}
+			}
 			return err
 		}
 		family, familyScope := profile.(scopedImageIssueFamily)
@@ -480,7 +491,13 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			if authzEpoch, err = point.authorizationEpoch(ctx, ""); err != nil {
 				return err
 			}
-			if portfolioDocument.create == nil && portfolioDocument.documentOrdinal >= 0 {
+			if portfolioDocument.restore != nil {
+				// Inline trash has no separate row. Its revision is checked
+				// before the conditional workspace image write below.
+				if err := point.lockArrayRecord(ctx, "trash", portfolioDocument.ref); err != nil && !errors.Is(err, ErrMetadataFieldInline) {
+					return err
+				}
+			} else if portfolioDocument.create == nil && portfolioDocument.documentOrdinal >= 0 {
 				if err := point.lockArrayRecord(ctx, "documents", portfolioDocument.documentID); err != nil {
 					return err
 				}

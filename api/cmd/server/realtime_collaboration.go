@@ -250,6 +250,30 @@ func (h *realtimeHub) invalidateDocumentAccess(workspace, documentID string) {
 	}
 }
 
+// Trash revokes every join, irrespective of the socket's former role.
+func (h *realtimeHub) revokeDeletedDocument(workspace, documentID string) {
+	if h == nil {
+		return
+	}
+	type join struct {
+		client *realtimeSocketClient
+		id     string
+	}
+	var affected []join
+	h.mu.Lock()
+	for _, client := range h.sockets[workspace] {
+		for id, access := range client.documentAccess {
+			if (access.documentID == documentID || id == documentID) && removeDocumentJoinLocked(client, id) {
+				affected = append(affected, join{client, id})
+			}
+		}
+	}
+	h.mu.Unlock()
+	for _, item := range affected {
+		notifyDocumentRevoked(item.client, item.id, "")
+	}
+}
+
 // broadcastDocumentConflict tells every editor joined to a replaced
 // collaboration generation to reload the document.
 func (h *realtimeHub) broadcastDocumentConflict(workspace, collaborationID string) {

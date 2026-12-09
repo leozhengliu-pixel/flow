@@ -201,7 +201,7 @@ export type FlowMenuOption = { id: string; label: string; icon?: ReactNode; deta
  * The rows of a picker submenu with an optional filter field. Single-select rows show the reference app's
  * check after the label and their number key; multi-select rows lead with a checkbox.
  */
-export function FlowMenuOptions({ options, selected, multiple = false, placeholder, onChoose, keepOpen = multiple, emptyLabel = 'No results', matches, footer }: { options: FlowMenuOption[]; selected: ReadonlySet<string>; multiple?: boolean; placeholder?: string; onChoose: (id: string) => void; keepOpen?: boolean; emptyLabel?: string; matches?: (option: FlowMenuOption, query: string) => boolean; footer?: (query: string) => ReactNode }) {
+export function FlowMenuOptions({ options, selected, multiple = false, placeholder, onChoose, onQueryChange, keepOpen = multiple, emptyLabel = 'No results', matches, footer }: { options: FlowMenuOption[]; selected: ReadonlySet<string>; multiple?: boolean; placeholder?: string; onChoose: (id: string) => void; onQueryChange?: (query: string) => void; keepOpen?: boolean; emptyLabel?: string; matches?: (option: FlowMenuOption, query: string) => boolean; footer?: (query: string) => ReactNode }) {
   const { t } = useI18n()
   const [query, setQuery] = useState('')
   const normalized = query.trim().toLocaleLowerCase()
@@ -216,7 +216,7 @@ export function FlowMenuOptions({ options, selected, multiple = false, placehold
     return true
   }
   return <>
-    {placeholder && <FlowMenuSearch value={query} onChange={setQuery} placeholder={placeholder} onChoose={byKey}/>}
+    {placeholder && <FlowMenuSearch value={query} onChange={value => { setQuery(value); onQueryChange?.(value.trim()) }} placeholder={placeholder} onChoose={byKey}/>}
     <div className={placeholder ? 'flow-menu__list' : undefined} ref={list} role="presentation">
       {visible.map((option, index) => <OptionRow key={option.id || '__none'} option={option} group={option.group && option.group !== visible[index - 1]?.group ? option.group : undefined} checked={selected.has(option.id)} focusOnOpen={!placeholder && !multiple && selected.has(option.id)} multiple={multiple} keepOpen={keepOpen} onChoose={onChoose}/>)}
       {footer?.(query.trim())}

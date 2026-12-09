@@ -115,7 +115,7 @@ func resourceWindowReadSeed(t *testing.T, f scaleFixture, prefix, body string) {
 		team := data.Teams[0].ID
 		data.NextIssueNumber = 73
 		data.Projects = []domain.Project{{ID: prefix + "project", Name: "Native\x00project", SlugID: prefix + "current", PreviousSlugIDs: []string{prefix + "old"},
-			TeamIDs: []string{team}, Description: body, Resources: []domain.ProjectResource{{ID: prefix + "resource", Title: "Keep resource"}},
+			TeamIDs: []string{team}, LabelIDs: []string{prefix + "label"}, Description: body, Resources: []domain.ProjectResource{{ID: prefix + "resource", Title: "Keep resource"}},
 			Milestones: []domain.ProjectMilestone{{ID: prefix + "milestone", Description: body}}, Comments: []domain.Comment{{Body: body}},
 			DescriptionRevisions: []domain.ProjectDescriptionRevision{{Description: body}}, CreatedAt: at, UpdatedAt: at}}
 		data.Initiatives = []domain.Initiative{{ID: prefix + "initiative", Name: "Initiative", Description: body, Creator: actor,
@@ -380,6 +380,57 @@ func TestWindowBodyBoundAndCanonical(t *testing.T) {
 	}
 }
 
+func TestResourceWindowManifestDocumentScale(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.document_manifest", "", nil, func(data *domain.Bootstrap) error {
+		teamID := data.Teams[0].ID
+		for i := len(data.Teams); i < 402; i++ {
+			id := fmt.Sprintf("directory-team-%04d", i)
+			data.Teams = append(data.Teams, domain.Team{ID: id, Key: fmt.Sprintf("D%d", i), Name: id})
+			data.TeamSettings[id] = domain.TeamSettings{TeamID: id, Access: "public"}
+		}
+		for i := range 3601 {
+			id := fmt.Sprintf("directory-project-%04d", i)
+			data.Projects = append(data.Projects, domain.Project{ID: id, SlugID: id, Name: id, TeamIDs: []string{teamID}, Summary: strings.Repeat("s", 1024)})
+		}
+		for i := range 78 {
+			id := fmt.Sprintf("directory-document-%04d", i)
+			data.Documents = append(data.Documents, domain.Document{ID: id, SlugID: id, Title: id, Creator: data.Viewer, TeamIDs: []string{teamID}})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+	for _, name := range []string{"installed", "canonical"} {
+		t.Run(name, func(t *testing.T) {
+			if name == "canonical" {
+				view.releaseMetadataLogicalSources()
+			}
+			userID := f.data.Viewer.ID
+			if _, err := view.ResolveAccess(t.Context(), workspace, userID, nil); err != nil {
+				t.Fatal("sync access", err)
+			}
+			read, err := view.beginResourceWindowRead(t.Context(), workspace, userID, nil, "core", true)
+			if err != nil {
+				t.Fatal("manifest core", err)
+			}
+			defer read.Close()
+			if len(read.Data.Documents) != 78 || len(read.Data.Projects) != 3601 || len(read.Data.Teams) != 402 {
+				t.Fatal("missing projected metadata", len(read.Data.Documents), len(read.Data.Projects), len(read.Data.Teams))
+			}
+			if read.Data.Projects[0].Summary != "" || read.Data.Projects[0].Name != "" {
+				t.Fatal("manifest decoded project presentation fields")
+			}
+		})
+	}
+}
+
 func TestWindowPermissionGolden(t *testing.T) {
 	config := journalScaleDatabaseConfig(t)
 	f := openJournalScaleDatabase(t, config)
@@ -529,6 +580,45 @@ func TestWindowPermissionGolden(t *testing.T) {
 					if !slices.Equal(projects, principal.projects) {
 						t.Fatal("visible projects in order", projects, "want", principal.projects)
 					}
+					core, err := profile.repo.beginResourceWindowRead(t.Context(), workspace, principal.user.ID, key, "core", true)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer core.Close()
+					want := read.Data
+					got := core.Data
+					for _, output := range []*domain.Bootstrap{&want, &got} {
+						output.Projects, output.Trash = nil, nil
+						if profile.name == "canonical" {
+							// SQL hydration normalizes unstored defaults using the current time.
+							for index := range output.CustomerStatuses {
+								output.CustomerStatuses[index].CreatedAt, output.CustomerStatuses[index].UpdatedAt = time.Time{}, time.Time{}
+							}
+							for id, preferences := range output.NotificationPreferences {
+								preferences.UpdatedAt = time.Time{}
+								output.NotificationPreferences[id] = preferences
+							}
+							for id, settings := range output.UserSettings {
+								settings.UpdatedAt = time.Time{}
+								output.UserSettings[id] = settings
+							}
+						}
+					}
+					gotFields, wantFields := reflect.ValueOf(got), reflect.ValueOf(want)
+					for field := range gotFields.NumField() {
+						if !reflect.DeepEqual(gotFields.Field(field).Interface(), wantFields.Field(field).Interface()) {
+							t.Errorf("manifest projection differs in %s", gotFields.Type().Field(field).Name)
+						}
+					}
+					if len(read.Data.Projects) != len(core.Data.Projects) {
+						t.Fatal("manifest project count differs from the directory")
+					}
+					for index, project := range core.Data.Projects {
+						if full := read.Data.Projects[index]; project.ID != full.ID || !slices.Equal(project.TeamIDs, full.TeamIDs) {
+							t.Fatal("manifest project visibility differs from the directory", project.ID)
+						}
+					}
+					core.Close()
 					assertRows := func(kind string, ids []string, want []int) {
 						t.Helper()
 						expected := make([]string, len(want))
@@ -608,6 +698,53 @@ func TestWindowPermissionGolden(t *testing.T) {
 	}
 	if reloaded.MetadataWorkUsedForTesting() != 0 || otherView.MetadataWorkUsedForTesting() != 0 || reloaded.WorkspaceMetadataDecodes() != 0 {
 		t.Fatal("M/cross-workspace window leaked or hydrated")
+	}
+}
+
+func TestResourceWindowViewerThreadAdmission(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace, viewer := f.data.Workspace.URLKey, f.data.Viewer.ID
+	selected := domain.ThreadSubscription{ID: "window-viewer-thread", UserID: viewer, IssueID: "document", CommentID: "root", State: "muted"}
+	var baseline [2]uint64
+	for _, count := range []int{0, 4800} {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "resource_window.thread_fixture", "", nil, func(data *domain.Bootstrap) error {
+			data.ThreadSubscriptions = []domain.ThreadSubscription{selected}
+			for i := range count {
+				data.ThreadSubscriptions = append(data.ThreadSubscriptions, domain.ThreadSubscription{
+					ID: fmt.Sprint("window-other-thread-", i), UserID: "another-member", IssueID: "another-issue", CommentID: fmt.Sprint(i), State: "subscribed",
+				})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer view.releaseMetadataLogicalSources()
+		for i, canonical := range []bool{false, true} {
+			if canonical {
+				view.releaseMetadataLogicalSources()
+			}
+			read, err := view.BeginResourceWindowRead(t.Context(), workspace, viewer, nil, "core")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Close()
+			if (read.owner.source == nil) != canonical || !reflect.DeepEqual(read.Data.ThreadSubscriptions, []domain.ThreadSubscription{selected}) {
+				t.Fatalf("wrong source or viewer thread selection (canonical=%v, unrelated=%d)", canonical, count)
+			}
+			if count == 0 {
+				baseline[i] = read.work
+			} else if read.work != baseline[i] {
+				t.Fatalf("unrelated thread subscriptions changed admission (canonical=%v): %d to %d", canonical, baseline[i], read.work)
+			}
+			read.Close()
+			if view.MetadataWorkUsedForTesting() != 0 {
+				t.Fatal("window leaked work")
+			}
+		}
 	}
 }
 

@@ -9,7 +9,7 @@ export function fetchResourceDocument(workspace: string, ref: string, signal: Ab
   return request(`/api/documents/${encodeURIComponent(ref)}?history=summary&checkpoint=latest`, { headers: { 'X-Workspace-Key': workspace }, signal })
 }
 
-export async function createResourceClient(workspace: string, surface: SyncSurface, signal?: AbortSignal, quiet?: boolean) {
+export async function openResourceClient(workspace: string, surface: SyncSurface, signal?: AbortSignal, quiet?: boolean) {
   const headers = { 'X-Workspace-Key': workspace }
   const manifest = modelManifest(await request<SyncManifest>('/api/sync/manifest?surface=resource-window', { headers, signal, quiet }))
   if (manifest.schema !== 2 || !manifest.capabilities.includes('resource-windows')) throw new SyncProtocolUnavailable('Resource windows unavailable')

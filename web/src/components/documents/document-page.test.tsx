@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useRouteDocument } from '@/hooks/use-route-document'
 import { I18nProvider } from '@/i18n/i18n'
 import { ApiError } from '@/lib/api-client'
+import { SyncClient } from '@/lib/sync-client'
 import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, DocumentRevision, FlowDocument, TrashEntry } from '@/types/flow'
 import type { CollaborativeEditorProps } from './collaborative-editor'
@@ -20,9 +21,10 @@ const api = vi.hoisted(() => ({
   listDocumentPermissions: vi.fn(),
   replaceDocumentPermissions: vi.fn(),
   updateDocument: vi.fn(),
+  listProjectRecords: vi.fn(),
   restoreTrashEntry: vi.fn(),
 }))
-const toasts = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
+const toasts = vi.hoisted(() => ({ loading: vi.fn(() => 'document-write'), success: vi.fn(), error: vi.fn() }))
 const layout = vi.hoisted(() => ({ phone: false }))
 const directory = vi.hoisted(() => ({ loadResourceMembers: vi.fn() }))
 vi.mock('@/hooks/use-phone-layout', () => ({ usePhoneLayout: () => layout.phone }))
@@ -335,6 +337,35 @@ describe('DocumentPage header', () => {
     expect(menuRows()).toEqual(['Move to', 'Pin to team', 'Duplicate', 'Rename…', 'New template from document', 'Favorite', 'Copy', 'Download', 'Remind me', 'Show author names', 'Show document history', 'Share…', 'Delete'])
   })
 
+  it('loads project choices on demand and searches beyond the open document\'s project', async () => {
+    const user = userEvent.setup()
+    const document = { ...flowDocument, projectIds: [project.id] }
+    const core = makeBootstrap({ projects: [project], documents: [document] })
+    const client = new SyncClient({
+      schema: 2, workspaceId: core.workspace.id, viewerId: core.viewer.id, core,
+      authzEpoch: 'epoch', head: '1', capabilities: ['resource-windows'], collections: {},
+    }, core.workspace.urlKey)
+    client.surface = 'document-detail'
+    const other = { ...project, id: 'other-project', name: 'Future planning' }
+    api.listProjectRecords.mockRejectedValueOnce(new ApiError('Unavailable', 503))
+      .mockResolvedValueOnce({ items: [project], nextCursor: 'next' })
+      .mockResolvedValueOnce({ items: [other] })
+      .mockResolvedValueOnce({ items: [other] })
+    renderPage({ document, data: client.adapt() })
+    const menu = screen.getByRole('button', { name: 'Document options' })
+    await user.click(menu)
+    expect(api.listProjectRecords).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('menuitem', { name: 'Move to' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Retry' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Load more' }))
+    expect(await screen.findByRole('menuitem', { name: other.name })).toBeVisible()
+    fireEvent.change(screen.getByPlaceholderText('Move to…'), { target: { value: 'Future' } })
+    await waitFor(() => expect(api.listProjectRecords).toHaveBeenLastCalledWith({ q: 'Future', archived: 'false', limit: 50, cursor: undefined }, expect.any(AbortSignal), core.workspace.urlKey))
+    await user.click(await screen.findByRole('menuitem', { name: other.name }))
+    expect(api.updateDocument).toHaveBeenCalledWith(document.id, { projectIds: [other.id], teamIds: [], issueId: '' })
+    client.dispose()
+  })
+
   it('hides Share… and Delete from viewers who cannot manage the document', async () => {
     const user = userEvent.setup()
     const foreign = { ...flowDocument, creator: teammate, permissions: [{ id: 'p', documentId: 'document-1', subjectType: 'user', subjectId: teammate.id, role: 'owner' }] } as FlowDocument
@@ -591,7 +622,7 @@ describe('DocumentPage deleted state', () => {
     await user.click(screen.getByRole('menuitem', { name: 'Restore document' }))
     await waitFor(() => expect(api.restoreTrashEntry).toHaveBeenCalledWith('trash-1'))
     expect(props.onReload).toHaveBeenCalled()
-    expect(toasts.success).toHaveBeenCalledWith('Document restored')
+    expect(toasts.success).toHaveBeenCalledWith('Document restored', { id: 'document-write' })
   })
 
   it('ignores page shortcuts while deleted', () => {

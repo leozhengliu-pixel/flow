@@ -247,6 +247,115 @@ for (const width of [1440, 390]) {
       await expect(page.locator('.document-page [contenteditable="true"]')).toHaveCount(0)
     })
 
+    if (width === 1440) test('keyboard Delete stays focused while a created project document loads its authorized body', async ({ page, request, workspaceKey }) => {
+      test.setTimeout(60_000)
+      const headers = { 'X-Workspace-Key': workspaceKey }
+      const timezone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)
+      expect((await request.patch('/api/account/settings', { headers, data: { language: 'en-US', timezone, pulseSchedule: 'never' } })).ok()).toBe(true)
+      const core = await (await request.get('/api/bootstrap', { headers })).json()
+      const projectResponse = await request.post('/api/projects', { headers, data: { name: 'Document keyboard test', teamIds: [core.teams[0].id] } })
+      expect(projectResponse.status()).toBe(201)
+      const project = await projectResponse.json()
+      await page.goto(`/${workspaceKey}/project/${project.slugId}/overview`)
+      await page.getByRole('button', { name: /Add document or link/ }).click({ timeout: initialDocumentTimeout })
+
+      let releaseManifest!: () => void, releaseBody!: () => void
+      const manifestHeld = new Promise<void>(resolve => { releaseManifest = resolve })
+      const bodyHeld = new Promise<void>(resolve => { releaseBody = resolve })
+      const resourceManifest = (url: URL) => url.pathname === '/api/sync/manifest' && url.searchParams.get('surface') === 'resource-window'
+      const documentBody = (url: URL) => url.pathname.startsWith('/api/documents/') && url.searchParams.get('checkpoint') === 'latest'
+      await page.route(resourceManifest, async route => { await manifestHeld; await route.continue() })
+      await page.route(documentBody, async route => { await bodyHeld; await route.continue() })
+      const created = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/documents')
+      try {
+        await page.getByRole('menuitem', { name: /Create new document/ }).click()
+        expect((await created).status()).toBe(201)
+        await page.getByRole('button', { name: 'Document options', exact: true }).click()
+        const item = page.getByRole('menuitem', { name: 'Delete', exact: true })
+        await item.focus()
+        const point = page.waitForRequest(pending => documentBody(new URL(pending.url())))
+        releaseManifest()
+        await point
+        await expect(item).toBeFocused()
+        await capture(page, 'keyboard-delete-focused', item.locator('xpath=ancestor::*[@role="menu"][1]'))
+        await page.keyboard.press('Enter')
+        const confirmation = page.getByRole('dialog', { name: /^Delete / })
+        await expect(confirmation).toBeVisible()
+        releaseBody()
+
+        const documentPath = new URL(page.url()).pathname
+        const doc = await (await created).json()
+        const deleted = page.waitForResponse(response => response.request().method() === 'DELETE' && new URL(response.url()).pathname === `/api/documents/${doc.id}`)
+        await confirmation.getByRole('button', { name: 'Delete', exact: true }).click()
+        expect((await deleted).status()).toBe(204)
+        await page.goto(documentPath)
+        await expect(page.locator('.document-deleted-badge')).toBeVisible()
+        await expect(page.locator('.document-page [contenteditable="true"]')).toHaveCount(0)
+      } finally {
+        releaseManifest()
+        releaseBody()
+      }
+    })
+
+    if (width === 1440) test('a late overview refresh cannot close the new team document menu', async ({ page, request, workspaceKey }) => {
+      test.setTimeout(60_000)
+      const headers = { 'X-Workspace-Key': workspaceKey }
+      const timezone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)
+      expect((await request.patch('/api/account/settings', { headers, data: { language: 'en-US', timezone, pulseSchedule: 'never' } })).ok()).toBe(true)
+      const core = await (await request.get('/api/bootstrap', { headers })).json()
+      const teamPath = `/${workspaceKey}/team/${core.teams[0].key}`
+      await syncReads(page)
+      await page.goto(`${teamPath}/overview`)
+      await expect(page.locator(`a[href="${teamPath}/documents"]`).first()).toBeVisible({ timeout: initialDocumentTimeout })
+      await page.waitForFunction(() => (window as unknown as { hasOpenResourceStream: () => boolean }).hasOpenResourceStream())
+
+      let captured!: () => void, releaseStale!: () => void, releaseManifest!: () => void
+      const capturedSnapshot = new Promise<void>(resolve => { captured = resolve })
+      const heldSnapshot = new Promise<void>(resolve => { releaseStale = resolve })
+      const heldManifest = new Promise<void>(resolve => { releaseManifest = resolve })
+      let holdNextBootstrap = true
+      await page.route('**/api/issue-records/bootstrap', async route => {
+        if (!holdNextBootstrap) return route.continue()
+        holdNextBootstrap = false
+        const response = await route.fetch()
+        captured()
+        await heldSnapshot
+        await route.fulfill({ response })
+      })
+      await page.route('**/api/sync/manifest?surface=resource-window', async route => {
+        await heldManifest
+        await route.fulfill({ status: 501, json: {} })
+      })
+      try {
+        await page.evaluate(() => (window as unknown as { disconnectResourceStreams: () => void }).disconnectResourceStreams())
+        await capturedSnapshot
+        await page.locator(`a[href="${teamPath}/documents"]`).first().click()
+        const created = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/documents')
+        await page.getByRole('button', { name: 'New document', exact: true }).click()
+        expect((await created).status()).toBe(201)
+        const doc = await (await created).json()
+        const options = page.getByRole('button', { name: 'Document options', exact: true })
+        await options.click()
+        const item = page.getByRole('menuitem', { name: 'Delete', exact: true })
+        await item.focus()
+        const stale = page.waitForResponse(response => new URL(response.url()).pathname === '/api/issue-records/bootstrap')
+        releaseStale()
+        expect((await stale).ok()).toBe(true)
+        await (await stale).finished()
+
+        const changed = await request.patch(`/api/documents/${doc.id}`, { headers, data: { title: 'Authorized team document' } })
+        expect(changed.ok()).toBe(true)
+        releaseManifest()
+        await expect(page.locator('.document-title')).toHaveValue('Authorized team document')
+        await expect(item).toBeFocused()
+        await page.keyboard.press('Enter')
+        await expect(page.getByRole('dialog', { name: /^Delete / })).toBeVisible()
+      } finally {
+        releaseStale()
+        releaseManifest()
+      }
+    })
+
     if (width === 1440) test('a failed directory handoff exposes retry and recovers', async ({ page, request, workspaceKey }) => {
       const headers = { 'X-Workspace-Key': workspaceKey }
       const core = await (await request.get('/api/bootstrap', { headers })).json()

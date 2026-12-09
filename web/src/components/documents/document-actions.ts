@@ -27,8 +27,8 @@ export type Translate = (source: string) => string
 /** What an action needs from the surface that triggers it. */
 export interface DocumentActionContext {
   data: BootstrapData
-  /** Refresh workspace metadata after a write. */
-  reload: () => Promise<void>
+  /** Refresh after a write, or apply the document returned by the server. */
+  reload: (saved?: FlowDocument) => Promise<void>
   navigate: (path: string) => void
   t: Translate
 }
@@ -197,9 +197,17 @@ export async function deleteDocumentWithConfirm(ctx: DocumentActionContext, docu
     confirmLabel: ctx.t('Delete'),
   })
   if (!confirmed) return false
-  const done = await guarded(ctx, () => deleteDocument(document.id), undefined, 'Could not delete document')
-  if (done) afterDelete?.()
-  return done
+  const id = toast.loading(ctx.t('Deleting document…'))
+  try {
+    await deleteDocument(document.id)
+    toast.success(ctx.t('Document deleted'), { id })
+    refreshAfterConfirmedWrite(() => ctx.reload())
+    afterDelete?.()
+    return true
+  } catch (error) {
+    toast.error(message(error, ctx.t('Could not delete document')), { id })
+    return false
+  }
 }
 
 /** Deletes one or several documents after a single confirmation (a list selection can hold many). */
@@ -217,7 +225,16 @@ export async function deleteDocumentsWithConfirm(ctx: DocumentActionContext, doc
 
 /** Restores a deleted document from the trash (the page stays on its URL). */
 export async function restoreDeletedDocument(ctx: DocumentActionContext, trashEntryId: string) {
-  return guarded(ctx, () => restoreTrashEntry(trashEntryId), ctx.t('Document restored'), 'Could not restore document')
+  const id = toast.loading(ctx.t('Restoring document…'))
+  try {
+    const restored = await restoreTrashEntry<FlowDocument>(trashEntryId)
+    toast.success(ctx.t('Document restored'), { id })
+    refreshAfterConfirmedWrite(() => ctx.reload(restored))
+    return true
+  } catch (error) {
+    toast.error(message(error, ctx.t('Could not restore document')), { id })
+    return false
+  }
 }
 
 export async function duplicateDocument(ctx: DocumentActionContext, document: FlowDocument) {

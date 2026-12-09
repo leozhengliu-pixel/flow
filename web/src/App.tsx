@@ -393,7 +393,7 @@ import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVi
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { isConnectivityError, realtimeClientId } from '@/lib/api-client'
-import { documentBodyLoaded, fetchResourceSurfaceBootstrap, refreshResourceDocument, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
+import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceComments, refreshResourceDocument, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import { queryWindowSyncSurface } from '@/lib/query-window-surfaces'
 import type { RealtimeEvent } from '@/types/flow'
@@ -909,6 +909,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     ? syncBootstrapRequestKey(bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey, bootstrapProjection), useSyncSurface)
     : undefined;
   const localIssueRoute = localStoreRoute(route);
+  const bootstrapDocumentRef = useLatestRef(route.kind === 'document' ? route : undefined);
+  const openDocumentRefFor = useCallback((workspaceKey: string) => {
+    const open = bootstrapDocumentRef.current;
+    return open?.workspaceSlug === workspaceKey ? open.documentSlugId : undefined;
+  }, [bootstrapDocumentRef]);
   const fetchRouteBootstrap = useCallback(async (workspaceKey: string, projection?: import('@/lib/api').BootstrapProjection, signal?: AbortSignal, quiet?: boolean) => {
     if (localIssueRoute && !projection && !syncSurface) {
       const restored = await loadLocalWorkspace(account, workspaceKey, signal);
@@ -918,8 +923,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         return rememberTrashRetention(restored);
       }
     }
-    return fetchResourceSurfaceBootstrap(workspaceKey, useSyncSurface, () => fetchBootstrap(workspaceKey, projection, signal, quiet), signal, quiet);
-  }, [account, localIssueRoute, syncSurface, useSyncSurface]);
+    const openDocument = syncSurface === 'document-detail' ? () => openDocumentRefFor(workspaceKey) : undefined;
+    return fetchResourceSurfaceBootstrap(workspaceKey, useSyncSurface, () => fetchBootstrap(workspaceKey, projection, signal, quiet), signal, quiet, openDocument);
+  }, [account, openDocumentRefFor, localIssueRoute, syncSurface, useSyncSurface]);
   const { t: translateTitle, locale } = useI18n();
   const pagedInboxUnread = useInboxUnreadCount(route.kind === 'inbox' && data?.issueCollectionPaged ? loadedWorkspaceKey : undefined);
   useEffect(() => {
@@ -1912,31 +1918,41 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const selectedDocumentId = selectedDocument?.id;
   useEffect(() => selectedDocumentId && syncClient ? syncClient.retainDetail({ kind: 'document', id: selectedDocumentId }) : undefined, [selectedDocumentId, syncClient]);
   // A deleted document stays on its URL (read-only, restorable) while it is in the trash.
-  const trashedDocument = documentSlug && !selectedDocument && (!data?.resourceDetailsOmitted || syncClient) ? resourceTrashedDocument(data?.trash, documentSlug) : undefined;
+  const trashedDocument = documentSlug && (!data?.resourceDetailsOmitted || syncClient) ? resourceTrashedDocument(data?.trash, documentSlug) : undefined;
   const trashBodyLoaded = data && trashedDocument && documentBodyLoaded(data, trashedDocument.document);
-  const pageDocument = selectedDocument ?? (trashBodyLoaded ? trashedDocument?.document : undefined) ?? null;
-  const refreshOpenResourceDocument = async (client: SyncClient, documentId: string) => {
+  const pageDocument = trashedDocument ? (trashBodyLoaded ? trashedDocument.document : null) : selectedDocument;
+  const refreshOpenResourceDocument = async (client: SyncClient, ref: string, refreshComments = false) => {
     const stillOpen = (current: BootstrapData | null): current is BootstrapData =>
       current !== null && data !== null && syncScopeMatches(current, client) && current.workspace.id === data.workspace.id &&
       current.viewer.id === data.viewer.id && current.viewer.id === sessionViewerRef.current &&
-      window.location.pathname === location.pathname && client.get({ kind: 'document', id: documentId })?.completeness !== 'deleted';
+      window.location.pathname === location.pathname;
     const snapshot = dataRef.current;
     if (!stillOpen(snapshot)) return;
     try {
-      const next = await refreshResourceDocument(snapshot, documentId, client.requestSignal());
-      setData(current => {
-        if (stillOpen(current)) return next;
-        // A save and its realtime event can share the replacement.
-        if (syncClientFor(current) !== syncClientFor(next)) syncClientFor(next)?.dispose();
-        return current;
-      });
-    } catch {
-      if (stillOpen(dataRef.current)) client.requestReset();
+      const loaded = await refreshResourceDocument(snapshot, ref, client.requestSignal());
+      setData(current => stillOpen(current) ? applyResourceDocument(current, loaded) : current);
+      if (refreshComments && !loaded.entry && stillOpen(dataRef.current)) {
+        const id = loaded.document.id;
+        const comments = await loadResourceComments(snapshot.workspace.urlKey, id, client.requestSignal()).catch(error => {
+          if (error instanceof ApiError && [403, 404].includes(error.status)) return undefined;
+          throw error;
+        });
+        if (!comments) return;
+        setData(current => stillOpen(current) && !current.trash.some(entry => entry.resourceType === 'document' && entry.resourceId === id)
+          ? { ...current, comments: { ...current.comments, [id]: comments } } : current);
+      }
+    } catch (error) {
+      if (!stillOpen(dataRef.current)) return;
+      if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
+        if (pageDocument || error.status === 401) client.requestReset();
+        return;
+      }
+      throw error;
     }
   };
   const refreshDocumentOnHeadAdvance = useLatestRef((client: SyncClient) => {
     if (!syncScopeMatches(dataRef.current, client)) return;
-    if (pageDocument && !pageDocument.deletedAt) return refreshOpenResourceDocument(client, pageDocument.id);
+    if (documentSlug) return refreshOpenResourceDocument(client, pageDocument?.id ?? documentSlug);
     client.requestReset();
   });
   // A document the loaded data does not hold yet (one an Agent reply just wrote) is fetched instead of left blank.
@@ -2215,11 +2231,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           // These writes can notify the page before their responses arrive.
           // Replace the authorized document without unmounting the page during the read.
           const removed = event.payload && 'removed' in event.payload && event.payload.removed === true;
-          if (activeSync.surface === 'document-detail' && pageDocument && !pageDocument.deletedAt &&
-              event.aggregateId === pageDocument.id && !removed &&
-              (event.type === 'document.updated' || event.type === 'document.revision_restored' ||
-                /^document\.attachment_(created|saved|deleted)$/.test(event.type) || documentAccessChanged)) {
-            await refreshOpenResourceDocument(activeSync, pageDocument.id);
+          if (documentSlug && !documentAccessChanged &&
+              (event.type === 'document.created' || event.type === 'document.deleted' || event.type === 'trash.restored' ||
+                !removed && /^(document\.(updated|revision_restored|attachment_|comment_)|comment\.)/.test(event.type))) {
+            if (activeSync.surface === 'document-detail' &&
+                (!pageDocument || event.aggregateId === pageDocument.id || event.type === 'trash.restored' && pageDocument.deletedAt)) {
+              await refreshOpenResourceDocument(activeSync, pageDocument?.id ?? documentSlug, /comment[._]/.test(event.type) && Boolean(pageDocument && !pageDocument.deletedAt));
+            }
             return;
           }
           activeSync.requestReset();
@@ -2321,11 +2339,19 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const checkVisibility=data.issueCollectionPaged && requiresIssueVisibilityCheck(event.type) && !cosmeticTeamChange;
       // Directory events of a paged workspace only change the slim metadata projection.
       const slim = action.kind === 'metadata' && Boolean(data.issueCollectionPaged);
+      // A resync started on the directory cannot replace the destination's
+      // snapshot while its own authorized document bootstrap is in flight.
+      const openedDocument = () => {
+        const open = bootstrapDocumentRef.current;
+        return open && (route.kind !== 'document' || open.documentSlugId !== route.documentSlugId || open.workspaceSlug !== route.workspaceSlug);
+      };
       if(checkVisibility && /resync|member|permission|shared|unshared/.test(event.type))setDetailAccessPending(workspace);
       const projectUpdatesBefore = projectUpdatesSnapshot(dataRef.current);
       let next:BootstrapData, visibility:{ids:string[]}|undefined;
       try {
         [next,visibility]=await Promise.all([slim ? realtimeMetadataBootstrap(workspace) : fetchBootstrap(workspace,bootstrapRefreshProjection({routeProjection:bootstrapProjection,loadedRequestKey:loadedBootstrapRequestKey.current,viewerId,workspaceKey:workspace})),checkVisibility ? fetchVisibleIssueIds(workspace,checkedIds) : Promise.resolve(undefined)]);
+        if (openedDocument()) return;
+        if (route.kind === 'document') next = await loadOpenResourceDocument(next, () => openDocumentRefFor(workspace));
       } catch(error) {
         if(checkVisibility && sessionViewerRef.current===viewerId)setDetailAccessPending(workspace);
         throw error;
@@ -2341,9 +2367,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const deletedLabelIds = Array.isArray(payload?.labelIds) ? new Set(payload.labelIds as string[]) : undefined;
       const deletedWorkflowState=event.type==='workflow_state.deleted' ? payload : undefined;
       setData(current=>{
-        if(current?.workspace.urlKey!==workspace || current.viewer.id!==viewerId)return current;
+        if (current?.workspace.urlKey !== workspace || current.viewer.id !== viewerId || syncClientFor(current) || openedDocument()) return current;
         const authorized=visible?new Set([...visible,...current.issues.filter(issue=>!checked.has(issue.id)).map(issue=>issue.id)]):undefined;
-        const merged=current.sync || next.sync ? next : mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(projectUpdatesBefore,current,next),authorized);
+        const merged=mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(projectUpdatesBefore,current,next),authorized);
         if(deletedLabelIds)merged.issues=merged.issues.map(issue=>issue.labels.some(label=>deletedLabelIds.has(label.id))?{...issue,labels:issue.labels.filter(label=>!deletedLabelIds.has(label.id))}:issue);
         if(deletedWorkflowState){
           const replacement=next.states.find(state=>state.id===deletedWorkflowState.replacementStateId);
@@ -4175,6 +4201,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       };
       setProjectDocumentDraft(draft);
       void DocumentPage.preload().catch(() => undefined);
+      const notice = toast.loading(translateTitle('Creating document…'));
       try {
         return await createProjectDocument({
           projectId,
@@ -4192,6 +4219,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       } catch (error) {
         startTransition(clearDraft);
         throw error;
+      } finally {
+        toast.dismiss(notice);
       }
     }
     if (!input.url) throw new Error("A link URL is required");
@@ -5911,6 +5940,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     </>);
   }
   if (!data && !error && route.kind !== "issue" && (!previewIssue || previewIssue.isSummary)) return withStore(<AppStartup />);
+  if (!data && error && route.kind === 'document' && account.workspaces.some(({ workspace }) => workspace.urlKey === requestedWorkspaceKey)) {
+    return withStore(<AppConnectionError title="Unable to load workspace" detail="The API did not return Flow data." retry={load} />);
+  }
   if (!data)
     return withStore(
       <WorkspaceBootShell>
@@ -6776,20 +6808,23 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               // the metadata projection omits); a document the viewer can no longer open is dropped.
               const workspaceKey = data.workspace.urlKey, viewerId = data.viewer.id, documentId = pageDocument.id;
               const mine = (current: BootstrapData | null): current is BootstrapData => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId && syncScopeMatches(current, syncClient) && syncClient?.get({ kind: 'document', id: documentId })?.completeness !== 'deleted';
+              if (saved && trashedDocument) {
+                setData(current => mine(current) && current.trash.some(entry => entry.id === trashedDocument.entry.id)
+                  ? withCreatedDocument({ ...current, trash: current.trash.filter(entry => entry.id !== trashedDocument.entry.id) }, saved) : current);
+                return;
+              }
+              if (syncClient?.manifest.capabilities.includes('resource-windows')) {
+                return refreshOpenResourceDocument(syncClient, documentId, !saved);
+              }
               if (saved) {
-                if (syncClient?.manifest.capabilities.includes('resource-windows')) {
-                  return refreshOpenResourceDocument(syncClient, documentId);
-                }
                 setData(current => mine(current) ? upsertDocument(current, saved) : current);
                 return;
               }
               if (trashedDocument && syncClient) { syncClient.requestReset(!syncClient.manifest.capabilities.includes('resource-windows')); return; }
-              const [document, comments] = await Promise.all([
-                fetchResourceDocument(workspaceKey, documentId, syncClient?.requestSignal() ?? new AbortController().signal).catch(error => { if (inaccessibleResource(error)) return null; throw error; }),
-                listDocumentComments(documentId).catch(() => undefined),
-              ]);
+              const document = await fetchResourceDocument(workspaceKey, documentId, syncClient?.requestSignal() ?? new AbortController().signal).catch(error => { if (inaccessibleResource(error)) return null; throw error; });
               if (!mine(dataRef.current)) return;
               if (syncClient && (!document || document.deletedAt)) { syncClient.requestReset(Boolean(document?.deletedAt) && !syncClient.manifest.capabilities.includes('resource-windows')); return; }
+              const comments = document && !document.deletedAt ? await listDocumentComments(documentId).catch(() => undefined) : undefined;
               setData(current => {
                 if (!mine(current)) return current;
                 // A deleted document still answers (from "Recently deleted"), with deletedAt.

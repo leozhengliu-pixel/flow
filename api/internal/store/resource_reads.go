@@ -28,7 +28,9 @@ func (s *SQLiteStore) ResourceWindowMetadata(ctx context.Context, workspace, use
 		return domain.Bootstrap{}, "", ErrMetadataRecordQuery
 	}
 	if s.BoundedMetadataEnabled() {
-		read, err := s.BeginResourceWindowRead(ctx, workspace, userID, key, kind)
+		// Other windows use projects to filter linked resources and compute
+		// counts. Only the projects directory presents project headers.
+		read, err := s.beginResourceWindowRead(ctx, workspace, userID, key, kind, kind != "projects")
 		if err != nil {
 			return domain.Bootstrap{}, "", err
 		}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 func TestBoundedPortfolioDocumentsGolden(t *testing.T) {
@@ -113,6 +114,10 @@ func TestBoundedPortfolioDocumentsGolden(t *testing.T) {
 		)
 		data.Favorites = append(data.Favorites, domain.Favorite{ID: "portfolio-favorite", ResourceType: "document", ResourceID: docID, UserID: member.user.ID, CreatedAt: at})
 		data.Subscriptions = append(data.Subscriptions, domain.Subscription{ID: "portfolio-subscription", ResourceType: "document", ResourceID: docID, UserID: admin.user.ID, CreatedAt: at})
+		if data.Comments == nil {
+			data.Comments = map[string][]domain.Comment{}
+		}
+		data.Comments[docID] = []domain.Comment{{ID: "portfolio-comment", Body: "Retained thread", User: owner.user, CreatedAt: at}}
 		if data.NotificationPreferences == nil {
 			data.NotificationPreferences = map[string]domain.NotificationPreferences{}
 		}
@@ -280,8 +285,21 @@ func TestBoundedPortfolioDocumentsGolden(t *testing.T) {
 	}
 
 	t.Run("restore-links-from-bounded-delete", func(t *testing.T) {
+		restore := func(handler http.Handler, entryID string, principal *routeSweepPrincipal, bearer bool, want int) {
+			t.Helper()
+			slots, views := store.ColdSlotAcquisitionsForTesting(), store.ColdAccessorReadsForTesting()
+			w, timedOut := x.call(handler, http.MethodPost, "/api/trash/"+entryID+"/restore", "", principal, bearer)
+			if timedOut || w.Code != want {
+				t.Fatalf("restore %s status=%d timeout=%t want=%d: %.400s", principal.name, w.Code, timedOut, want, w.Body.String())
+			}
+			if slots != store.ColdSlotAcquisitionsForTesting() || views != store.ColdAccessorReadsForTesting() {
+				t.Error("document restore used a COLD decode")
+			}
+		}
 		for _, source := range []string{"warm", "reloaded"} {
-			got, _ := x.run(t, source, remove(owner, false, alias), time.Now().UTC())
+			// A document owner can delete a document they did not create, but
+			// restoring as a non-admin also requires being its creator.
+			got, _ := x.run(t, source, remove(member, false, alias), time.Now().UTC())
 			if got.Status != http.StatusNoContent {
 				t.Fatalf("%s delete status=%d", source, got.Status)
 			}
@@ -306,9 +324,16 @@ func TestBoundedPortfolioDocumentsGolden(t *testing.T) {
 					t.Errorf("trash lost the resource or team pins in project %s", projectID)
 				}
 			}
-			w, timedOut := x.call(x.warm.handler, http.MethodPost, "/api/trash/"+entry.ID+"/restore", "", owner, false)
-			if timedOut || w.Code != http.StatusOK {
-				t.Fatalf("%s restore status=%d timeout=%t", source, w.Code, timedOut)
+			restore(x.warm.handler, entry.ID, member, false, http.StatusForbidden)
+			// When warm performed the delete, the other replica's installed
+			// image does not have the trash entry yet.
+			handler := x.warm.handler
+			if source == "warm" {
+				handler = x.reloaded.handler
+			}
+			restore(handler, entry.ID, owner, false, http.StatusOK)
+			if err := x.warm.store.ReloadWorkspace(t.Context(), x.workspace); err != nil {
+				t.Fatal(err)
 			}
 			restored, _ := x.warm.store.BootstrapFor(x.workspace)
 			p, err := fullProjectByID(&restored, project)
@@ -326,8 +351,30 @@ func TestBoundedPortfolioDocumentsGolden(t *testing.T) {
 					t.Error("restore lost a draft")
 				}
 			}
+			if !slices.ContainsFunc(restored.Favorites, func(item domain.Favorite) bool { return item.ID == "portfolio-favorite" }) ||
+				!slices.ContainsFunc(restored.Subscriptions, func(item domain.Subscription) bool { return item.ID == "portfolio-subscription" }) ||
+				!slices.ContainsFunc(restored.Comments[docID], func(item domain.Comment) bool { return item.ID == "portfolio-comment" }) {
+				t.Error("restore lost favorites, subscriptions, or the comment thread")
+			}
 			x.reset(t)
 		}
+
+		got, _ := x.run(t, "warm", remove(owner, false, privateDoc), time.Now().UTC())
+		if got.Status != http.StatusNoContent {
+			t.Fatalf("delete private document status=%d", got.Status)
+		}
+		deleted, _ := x.warm.store.BootstrapFor(x.workspace)
+		index := slices.IndexFunc(deleted.Trash, func(entry domain.TrashEntry) bool { return entry.ResourceID == privateDoc })
+		if index < 0 {
+			t.Fatal("missing private trash entry")
+		}
+		id := deleted.Trash[index].ID
+		for _, credential := range privateDeletes {
+			if credential.status == http.StatusForbidden {
+				restore(x.warm.handler, id, credential.principal, credential.bearer, http.StatusForbidden)
+			}
+		}
+		restore(x.warm.handler, id, owner, false, http.StatusOK)
 	})
 }
 

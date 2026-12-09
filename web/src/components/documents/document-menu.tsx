@@ -10,7 +10,7 @@
  *   ─ Delete
  */
 import { Building2 } from 'lucide-react'
-import { Children, isValidElement, useRef, type MouseEvent, type ReactElement, type ReactNode } from 'react'
+import { Children, isValidElement, useState, useRef, type MouseEvent, type ReactElement, type ReactNode } from 'react'
 
 import { IssueActionGlyph } from '@/components/issue/issue-action-glyphs'
 import { TeamIcon } from '@/components/issue/issue-icons'
@@ -22,6 +22,7 @@ import {
 } from '@/components/ui/row-context-menu'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
 import { normalizeProjectIcon } from '@/components/views/project-icon'
+import { useDocumentProjectOptions } from '@/hooks/resource-pickers'
 import { documentPath } from '@/lib/app-routes'
 import { useI18n } from '@/i18n/i18n'
 import type { FlowDocument, Team } from '@/types/flow'
@@ -57,22 +58,35 @@ export interface DocumentMenuItemsProps {
   phone?: boolean
 }
 
+function DocumentMoveOptions({ ctx, document, teams, close }: { ctx: DocumentActionContext; document: FlowDocument; teams: Team[]; close: () => void }) {
+  const { data } = ctx
+  const [query, setQuery] = useState('')
+  const { projects, pending, action } = useDocumentProjectOptions(data, true, query)
+  const parent = documentParent(data, document)
+  const options: FlowMenuOption[] = [
+    ...teams.map(item => ({ id: `team:${item.id}`, label: item.name, translate: false, group: 'My teams', icon: <TeamIcon team={item} size={14}/>, keywords: item.key })),
+    ...projects.filter(project => !project.archivedAt).map(project => ({ id: `project:${project.id}`, label: project.name, translate: false, group: 'Projects', icon: <ViewGlyph color={project.color} icon={normalizeProjectIcon(project.icon)} style={{ width: 14, height: 14 }}/> })),
+    ...data.initiatives.map(initiative => ({ id: `initiative:${initiative.id}`, label: initiative.name, translate: false, group: 'Initiatives', icon: <ViewGlyph color={initiative.color} icon={initiative.icon || 'Initiative'} style={{ width: 14, height: 14 }}/> })),
+  ]
+  const selected = new Set(parent && parent.type !== 'issue' ? [`${parent.type}:${parent.id}`] : [])
+  return <FlowMenuOptions options={options} selected={selected} keepOpen={false} placeholder="Move to…" onQueryChange={setQuery}
+    footer={pending ? () => <FlowMenuItem label="Loading projects" disabled/>
+      : action ? () => <FlowMenuItem label={action.label} keepOpen onSelect={action.select}/> : undefined} onChoose={id => {
+    const [type, ...rest] = id.split(':')
+    close()
+    void moveDocument({ ...ctx, data: { ...data, projects } }, document, { type: type as 'team' | 'project' | 'initiative', id: rest.join(':') })
+  }}/>
+}
+
 export function DocumentMenuItems({ ctx, document, variant, team, showAuthorNames, onToggleAuthorNames, onOpenAccess, onUiAction, canDelete = true, onDeleted, query = '', phone = false }: DocumentMenuItemsProps) {
   const { locale, t } = useI18n()
   const { data } = ctx
   const favorited = data.favorites.some(item => item.userId === data.viewer.id && item.resourceType === 'document' && item.resourceId === document.id) || document.favorite
   const teams = viewerTeams(data)
-  const parent = documentParent(data, document)
   const ui = (action: DocumentUiAction) => {
     if (onUiAction) return onUiAction(action)
     if (!requestDocumentUiAction(action, document.id)) ctx.navigate(`${documentPath(data.workspace.urlKey, document)}${action === 'history' ? '?history' : ''}`)
   }
-  const moveOptions: FlowMenuOption[] = [
-    ...teams.map(item => ({ id: `team:${item.id}`, label: item.name, translate: false, group: 'My teams', icon: <TeamIcon team={item} size={14}/>, keywords: item.key })),
-    ...data.projects.filter(project => !project.archivedAt).map(project => ({ id: `project:${project.id}`, label: project.name, translate: false, group: 'Projects', icon: <ViewGlyph color={project.color} icon={normalizeProjectIcon(project.icon)} style={{ width: 14, height: 14 }}/> })),
-    ...data.initiatives.map(initiative => ({ id: `initiative:${initiative.id}`, label: initiative.name, translate: false, group: 'Initiatives', icon: <ViewGlyph color={initiative.color} icon={initiative.icon || 'Initiative'} style={{ width: 14, height: 14 }}/> })),
-  ]
-  const moveSelected = new Set(parent && parent.type !== 'issue' ? [`${parent.type}:${parent.id}`] : [])
   const templateMenu = documentTemplateOptions(ctx, document)
   const pinnedTeam = team ?? teams[0]
   const rowPinned = pinnedTeam ? Boolean(documentPinnedResource(data, pinnedTeam.id, document.id)) : false
@@ -82,11 +96,7 @@ export function DocumentMenuItems({ ctx, document, variant, team, showAuthorName
   const access = variant === 'page' && onOpenAccess && <FlowMenuItem icon={<FlowGlyph name="members"/>} label="Share…" onSelect={onOpenAccess}/>
   const items = <>
     {variant !== 'overview' && <FlowSubmenu icon={<IssueActionGlyph label="Move to" fallback={null}/>} label="Move to" shortcut="⇧ P" search>
-      {({ close }) => <FlowMenuOptions options={moveOptions} selected={moveSelected} keepOpen={false} placeholder="Move to…" emptyLabel="No results" onChoose={id => {
-        const [type, ...rest] = id.split(':')
-        close()
-        void moveDocument(ctx, document, { type: type as 'team' | 'project' | 'initiative', id: rest.join(':') })
-      }}/>}
+      {({ close }) => <DocumentMoveOptions ctx={ctx} document={document} teams={teams} close={close}/>}
     </FlowSubmenu>}
     {(variant === 'row' || variant === 'overview') && pinnedTeam
       ? <FlowMenuItem icon={<IssueActionGlyph label="Pin to team" fallback={null}/>} label={rowPinned ? pinnedLabel : 'Pin to overview'} onSelect={() => void toggleDocumentPinnedToTeam(ctx, document, pinnedTeam)}/>

@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
+import { SyncClient } from '@/lib/sync-client'
 import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, DocumentTemplate, FlowDocument } from '@/types/flow'
 import { CommandMenu } from './command-menu'
@@ -13,6 +14,7 @@ import { resetCommandContext, useRegisterCommandContext, type CommandContext } f
 const api = vi.hoisted(() => ({
   searchWorkspace: vi.fn(),
   listIssueRecords: vi.fn(),
+  listProjectRecords: vi.fn(),
   createDocument: vi.fn(),
   updateDocument: vi.fn(),
   deleteDocument: vi.fn(),
@@ -28,7 +30,7 @@ const favorites = vi.hoisted(() => ({ toggleFavoriteFor: vi.fn() }))
 vi.mock('@/lib/favorites', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/favorites')>(), ...favorites }))
 const dialogs = vi.hoisted(() => ({ confirmAction: vi.fn(), promptAction: vi.fn(), promptDateAction: vi.fn() }))
 vi.mock('@/components/ui/action-dialog-service', () => dialogs)
-vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('@/lib/toast', () => ({ toast: { loading: vi.fn(), success: vi.fn(), error: vi.fn() } }))
 
 const team = { id: 'team-1', key: 'TST', name: 'Test team', color: '#5e6ad2', icon: 'Team' }
 const second = { id: 'team-2', key: 'SEC', name: 'Second team', color: '#5e6ad2', icon: 'Team' }
@@ -344,6 +346,23 @@ describe('document commands in ⌘K', () => {
       await waitFor(() => expect(api.deleteDocument).toHaveBeenCalledWith('doc-1'))
       expect(dialogs.confirmAction).toHaveBeenCalledWith('Delete "Launch plan"?', expect.objectContaining({ description: expect.stringContaining('Recently deleted') }))
       await waitFor(() => expect(host.navigate).toHaveBeenCalledWith('/workspace/team/TST/documents'))
+    })
+
+    it('finds projects outside the open document snapshot from the Move to command', async () => {
+      const core = data({ projects: [] })
+      const client = new SyncClient({
+        schema: 2, workspaceId: core.workspace.id, viewerId: core.viewer.id, core,
+        authzEpoch: 'epoch', head: '1', capabilities: ['resource-windows'], collections: {},
+      }, core.workspace.urlKey)
+      client.surface = 'document-detail'
+      api.listProjectRecords.mockResolvedValue({ items: [project] })
+      try {
+        const { user } = setup(documentContext(), client.adapt())
+        expect(api.listProjectRecords).not.toHaveBeenCalled()
+        await user.click(option(/Move to…/))
+        await user.click(await screen.findByRole('option', { name: project.name }))
+        expect(api.updateDocument).toHaveBeenCalledWith(launch.id, expect.objectContaining({ projectIds: [project.id] }))
+      } finally { client.dispose() }
     })
 
     it('does nothing when the delete confirmation is declined', async () => {

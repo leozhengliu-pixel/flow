@@ -23,6 +23,7 @@ export const documentsPageZhCN: Record<string, string> = {
   'Change document subscribers…': '更改文档订阅者…',
   'Restore document': '恢复文档',
   'Document restored': '文档已恢复',
+  'Document deleted': '文档已删除',
   'Document actions': '文档操作',
   'Could not restore document': '无法恢复文档',
 }

@@ -267,6 +267,7 @@ export function TeamOverviewPage({
     const draft = { title: '', teamIds: [team.id], projectIds: projectId ? [projectId] : [] };
     setPendingDocument({ ...draft, source, showPreview: true });
     void DocumentPage.preload().catch(() => undefined);
+    const notice = toast.loading(t('Creating document…'));
     try {
       // New documents start untitled; lists show "Untitled" and the page a placeholder.
       const document = await createDocument({ title: '', teamIds: draft.teamIds, ...(projectId ? { projectIds: draft.projectIds } : {}) });
@@ -290,6 +291,7 @@ export function TeamOverviewPage({
         error instanceof Error ? error.message : t('Could not create document'),
       );
     } finally {
+      toast.dismiss(notice);
       creatingDocument.current = null;
     }
   };

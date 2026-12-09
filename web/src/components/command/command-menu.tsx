@@ -27,6 +27,7 @@ import { DocumentGlyph } from '@/components/documents/document-icon'
 import { StatusIcon } from '@/components/issue/issue-icons'
 import { useIssueSearch } from '@/components/issue/use-issue-search'
 import { useIssuesById } from '@/components/issue/use-issues-by-id'
+import { useDocumentProjectOptions } from '@/hooks/resource-pickers'
 import { PulseIcon } from '@/components/pulse/pulse-icon'
 import { ReleasesIcon } from '@/components/releases/release-icons'
 import { searchWorkspace } from '@/lib/api'
@@ -177,6 +178,7 @@ export function CommandMenu({
   const [query, setQuery] = useState('')
   const [pages, setPages] = useState<CommandPage[]>(() => initialPage ? [initialPage] : initialIssuePicker ? [{ id: 'issueOpen', label: 'Open issue…' }] : initialDocumentPicker ? [{ id: 'documentOpen', label: 'Open document…' }] : initialReleasePicker ? [{ id: 'releaseCreate', label: 'Create new release…' }] : [])
   const page = pages.at(-1)
+  const documentProjectPicker = useDocumentProjectOptions(data, open && (page?.id === 'documentMove' || page?.id === 'documentCreateIn' || page?.id === 'documentFromTemplateIn'), query)
   const issuePickerOptions = useIssueSearch(query, data?.issues ?? [], open && page?.id === 'issueOpen', data?.workspace.urlKey)
   const favoriteIssues = useIssuesById(open && page?.id === 'favoriteOpen' && data
     ? data.favorites.filter(favorite => favorite.userId === data.viewer.id && favorite.resourceType === 'issue').map(favorite => favorite.resourceId) : [], data)
@@ -198,7 +200,11 @@ export function CommandMenu({
   const navigate = useNavigate()
   const host = useMemo<DocumentCommandHost>(() => documentHost ?? { reload: async () => undefined, navigate: path => navigate(path) }, [documentHost, navigate])
   const issueCommands = useContextCommands({ context, data, page, query, handlers: contextHandlers, close: () => onOpenChange(false), t })
-  const documents = documentCommands({ context, data, page, query, host, close: () => onOpenChange(false), t, pathname: location.pathname })
+  const documentData = data && data.projects !== documentProjectPicker.projects ? { ...data, projects: documentProjectPicker.projects } : data
+  const documents = documentCommands({ context, data: documentData, page, query, host, close: () => onOpenChange(false), t, pathname: location.pathname })
+  const documentOptions = documentProjectPicker.action
+    ? [...documents.options, { id: 'project-picker-action', forceMount: true, ...documentProjectPicker.action }]
+    : documents.options
   const releases = releaseCommands({ data: releaseHost ? data : undefined, pathname: location.pathname, page, host: releaseHost ?? { navigate: () => undefined, createRelease: () => undefined }, close: () => onOpenChange(false) })
   const releasePage = Boolean(page && GLOBAL_RELEASE_PAGES.has(page.id))
   const issueOpenOptions: PageOption[] = page?.id === 'issueOpen' ? issuePickerOptions.filter(issue => !issue.archivedAt).map(issue => ({
@@ -214,7 +220,7 @@ export function CommandMenu({
   const contextCommands = {
     heading: context?.kind === 'document' ? 'Document' : context?.kind === 'release' ? '' : issueCommands.heading,
     actions: context?.kind === 'document' ? documents.actions : context?.kind === 'release' ? context.actions : issueCommands.actions,
-    options: page && NAVIGATION_PAGES.has(page.id) ? navigationOptions(data, page, results, host.navigate, () => onOpenChange(false), favoriteIssues) : page?.id === 'issueOpen' ? issueOpenOptions : documents.options.length ? documents.options : releasePage ? releases.options : context?.kind === 'release' ? (page && context.pageOptions?.(page, query)) || [] : issueCommands.options,
+    options: page && NAVIGATION_PAGES.has(page.id) ? navigationOptions(data, page, results, host.navigate, () => onOpenChange(false), favoriteIssues) : page?.id === 'issueOpen' ? issueOpenOptions : documentOptions.length ? documentOptions : releasePage ? releases.options : context?.kind === 'release' ? (page && context.pageOptions?.(page, query)) || [] : issueCommands.options,
   }
   const phoneSelectionContext = phone && context?.kind === 'issues' && context.source === 'selection'
   const visibleContextActions = phoneSelectionContext
@@ -412,7 +418,7 @@ export function CommandMenu({
               {option.page && <ChevronRight className="command-option-current" size={14}/>}
             </Command.Item>)}
           </Command.Group>)}
-          <Command.Empty>{t('No results found.')}</Command.Empty>
+          {documentProjectPicker.pending ? <div className="command-loading" role="status">{t('Loading projects')}</div> : <Command.Empty>{t('No results found.')}</Command.Empty>}
         </Command.List> : <Command.List>
           {loading && <div className="command-loading">Searching...</div>}
           {visibleContextActions.length > 0 && <Command.Group className={phoneSelectionContext ? 'command-context-actions' : undefined} style={phoneSelectionContext ? { height: `${visibleContextActions.length * 46}px` } : undefined} heading={contextCommands.heading ? t(contextCommands.heading) : undefined}>

@@ -2,7 +2,7 @@
   "source": "store/resource_window_read.go",
   "unmigrated": 0,
   "consumers": {
-    "BeginResourceWindowRead": {
+    "beginResourceWindowRead": {
       "owner": "P21",
       "status": "reviewed",
       "reason": "Preserves the literal native installed-summary versus canonical fallback decision, canonical snapshot order, permission projection and final revision validation. Guards SQL key transfer and admits actual typed JSON containers before decode, then retains complete summaries and encoding under a 128 MiB request ceiling/global work pool. This is not a 2 MiB page or row-count-independent graph. resource window read covers 60 M pairs, native NextIssueNumber/Via, duplicate/nil/trash payload semantics, canonical paths, strict 10x body independence, cancellation/release, persistent SQLite twice and race. resource window routes covers 382 actual resource windows route pairs and both output owners; SQL matches legacy.",

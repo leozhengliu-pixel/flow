@@ -147,7 +147,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
   }, [])
 
   const navigate = useCallback((path: string) => { if (onNavigate) onNavigate(path); else window.location.assign(path) }, [onNavigate])
-  const ctx: DocumentActionContext = { data: people === data.users ? data : { ...data, users: people }, reload: () => onReload(), navigate, t }
+  const ctx: DocumentActionContext = { data: people === data.users ? data : { ...data, users: people }, reload: onReload, navigate, t }
   const favorite = data.favorites.some(item => item.resourceType === 'document' && item.resourceId === document.id) || document.favorite
   const subscribed = data.subscriptions.some(item => item.resourceType === 'document' && item.resourceId === document.id && isActiveSubscription(item)) || document.subscriberIds.includes(data.viewer.id)
   const collaborators = [...new Map(presence.filter(user => Boolean(user.id) && user.id !== data.viewer.id).map(user => [user.id, user])).values()]

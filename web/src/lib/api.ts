@@ -2349,7 +2349,7 @@ export function addSubscription(
 export function removeSubscription(type: string, id: string): Promise<Subscription | undefined> {
   return request(`/api/subscriptions/${type}/${id}`, { method: "DELETE" });
 }
-export function restoreTrashEntry(id: string): Promise<unknown> {
+export function restoreTrashEntry<T = unknown>(id: string): Promise<T> {
   return request(`/api/trash/${id}/restore`, { method: "POST" });
 }
 export function previewImport(file: File): Promise<ImportJob> {

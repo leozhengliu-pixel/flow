@@ -849,18 +849,16 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			}
 		}
 		if ok && r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/trash/") {
-			repository := s.store
-			if repository.BoundedMetadataEnabled() {
-				var readErr error
-				repository, readErr = s.legacyColdAuthorizationRepository(r, false)
-				if readErr != nil {
-					if !writeAuthorizationReadFailure(w, r, readErr) {
-						respondMutation(w, readErr, http.StatusOK, nil)
-					}
-					return false
+			repository, err := s.trashRestoreAuthorizationRepository(r, key)
+			if err != nil {
+				if !writeAuthorizationReadFailure(w, r, err) {
+					respondMutation(w, err, http.StatusOK, nil)
 				}
+				return false
 			}
-			data.Trash = repository.TrashSnapshot(key)
+			if repository != nil {
+				data.Trash = repository.TrashSnapshot(key)
+			}
 		}
 	}
 	if !ok {
@@ -1377,6 +1375,10 @@ func guestRestrictedPath(path string) bool {
 }
 
 func (s *server) resourceAllowed(r *http.Request, workspace string, userID string) bool {
+	if documentTrashRestoreID(r) != "" {
+		// The document writer checks the actor and the trash entry together.
+		return true
+	}
 	if allowed, handled := s.projectPointAuthorization(r, workspace, userID); handled {
 		return allowed
 	}

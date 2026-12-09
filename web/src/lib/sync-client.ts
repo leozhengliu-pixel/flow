@@ -176,25 +176,25 @@ export class SyncClient {
     } catch (error) { if (this.windows.get(query) === pending) this.windows.fail(query, error); this.failRequest(error) }
   }
 
-  async loadDocument(slug: string, signal?: AbortSignal): Promise<FlowDocument> {
+  async loadDocument(slug: string, signal?: AbortSignal, refresh = false): Promise<FlowDocument> {
     const known = [...this.records.values()].find(item => item.key.kind === 'document' && (item.key.id === slug || item.value?.slugId === slug))
     const activeSignal = this.requestSignal(signal)
     // A versioned point response resolves aliases and carries the body.
     // Older servers still use the batch endpoint for the record version.
-    const point = known?.completeness !== 'detail' && this.transport.document
+    const point = (refresh || known?.completeness !== 'detail') && this.transport.document
       ? await this.transport.document(known?.key.id ?? slug, activeSignal)
       : undefined
     const resolved = point ?? (known ? undefined : await getDocument(slug, activeSignal, this.manifest.core.workspace.urlKey))
     this.assertActive()
     activeSignal.throwIfAborted()
-    if (resolved?.deletedAt) throw new SyncResetRequired('Deleted document requires the legacy trash adapter')
+    if (point?.authzEpoch) this.checkEpoch(point.authzEpoch)
+    if (resolved?.deletedAt) return resolved
     const key = known?.key ?? { kind: 'document', id: resolved!.id }
     const release = this.retainDetail(key)
     activeSignal.addEventListener('abort', release, { once: true })
     let record: SyncRecord | undefined
     try {
       if (point?.authzEpoch && point.recordRevision) {
-        this.checkEpoch(point.authzEpoch)
         const { recordRevision, authzEpoch: _epoch, ...value } = point
         this.install([{ key, version: recordRevision, completeness: 'detail', value }])
       }
@@ -203,7 +203,6 @@ export class SyncClient {
     catch (error) { activeSignal.removeEventListener('abort', release); release(); throw error }
     if (!record || record.completeness === 'deleted') throw new ApiError('Document not found', 404)
     if (record.completeness !== 'detail') throw new SyncResetRequired('Document detail requires the legacy adapter')
-    if (record.value?.deletedAt) throw new SyncResetRequired('Deleted document requires the legacy trash adapter')
     return record.value as unknown as FlowDocument
   }
 

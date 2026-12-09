@@ -110,6 +110,10 @@ func (s *server) resourceReadsScaleManifest(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return true
 	}
+	// These rows have already served the projection. The manifest carries
+	// their revisions; the directories serialize the rows on demand.
+	data.Documents, data.Projects, data.Initiatives, data.Cycles = nil, nil, nil, nil
+	data.Users, data.Members, data.TeamMembers, data.DepartedMembers, data.Invitations = nil, nil, nil, nil, nil
 	raw, _ := json.Marshal(data)
 	var core map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &core)

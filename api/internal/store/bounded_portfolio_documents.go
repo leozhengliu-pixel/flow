@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -389,8 +392,81 @@ func (s *SQLiteStore) DeletePortfolioDocument(ctx context.Context, workspace, re
 	})
 }
 
+// DocumentTrashRestoreCandidate only dispatches the mixed trash route. The
+// writer selects the entry again and checks policy against its own preimage.
+func (s *SQLiteStore) DocumentTrashRestoreCandidate(ctx context.Context, workspace, id string) (bool, error) {
+	if workspace == "" {
+		s.mu.RLock()
+		workspace = s.lastWorkspaceKey
+		s.mu.RUnlock()
+	}
+	// Use the canonical row so a stale replica can dispatch without loading
+	// the workspace. Legacy inline trash uses the installed generation.
+	var match bool
+	err := s.db.QueryRowContext(ctx, `SELECT CASE WHEN `+s.jsonText("data", "resourceType")+`='document' THEN 1 ELSE 0 END
+		FROM workspace_metadata_records WHERE workspace_key=? AND field='trash' AND `+s.metadataRecordKeyEquals("record_key", "?"), workspace, id).Scan(&match)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return match, err
+	}
+	inline, err := metadataFieldStoredInline(ctx, s.db, s.dialect, workspace, "trash")
+	if err != nil || !inline {
+		return false, err
+	}
+	if err := s.RefreshInstalledMetadataSource(ctx, workspace); err != nil {
+		return false, err
+	}
+	source, err := s.retainMetadataLogicalSource(ctx, workspace)
+	if err != nil {
+		return false, err
+	}
+	defer source.Release()
+	var document bool
+	err = visitTrashRestoreEntry(ctx, source, id, func(_ int, node metadataLogicalNode) error {
+		kind, err := issueHotField(ctx, node, "ResourceType")
+		if err == nil {
+			document, err = kind.StringEqual(ctx, "document")
+		}
+		if err != nil {
+			return err
+		}
+		return errMetadataAggregateStop
+	})
+	if errors.Is(err, errMetadataAggregateStop) {
+		err = nil
+	}
+	return document, err
+}
+
+func visitTrashRestoreEntry(ctx context.Context, source *metadataLogicalSource, id string, visit func(int, metadataLogicalNode) error) error {
+	return scopedImageVisit(ctx, source, "trash", func(ordinal int, node metadataLogicalNode) error {
+		key, err := issueHotField(ctx, node, "ID")
+		if err != nil {
+			return err
+		}
+		match, err := key.StringEqual(ctx, id)
+		if err != nil || !match {
+			return err
+		}
+		return visit(ordinal, node)
+	})
+}
+
+func (s *SQLiteStore) RestorePortfolioDocument(ctx context.Context, workspace, entryID string, mutate func(*domain.Bootstrap, *domain.Document) error) error {
+	profile := &portfolioDocumentImage{ref: entryID, restore: &portfolioDocumentRestore{}}
+	return s.writePortfolioImage(ctx, workspace, "trash.restored", entryID, nil, profile, func(data *domain.Bootstrap) (string, error) {
+		return entryID, mutate(data, profile.restore.document)
+	})
+}
+
+type portfolioDocumentRestore struct {
+	entry    domain.TrashEntry
+	document *domain.Document
+	ordinals []int
+}
+
 type portfolioDocumentImage struct {
 	create            *PortfolioDocumentCreate
+	restore           *portfolioDocumentRestore
 	point             bool
 	ref, documentID   string
 	documentOrdinal   int
@@ -415,6 +491,9 @@ func (p *portfolioDocumentImage) resolve(ctx context.Context, owner *ResourceRea
 		return MutationScope{IssueIDs: p.create.IssueIDs}, nil
 	}
 	defer telemetry.Begin(ctx, telemetry.DocumentWriteSelection).End()
+	if p.restore != nil {
+		return MutationScope{}, p.resolveRestore(ctx, owner, source)
+	}
 	p.documentOrdinal, p.documentID = -1, p.ref
 	if p.point {
 		field, _, _ := metadataLogicalField("documents")
@@ -474,11 +553,65 @@ func (p *portfolioDocumentImage) resolve(ctx context.Context, owner *ResourceRea
 	return MutationScope{Resources: []string{p.documentID}}, err
 }
 
+func (p *portfolioDocumentImage) resolveRestore(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource) error {
+	input := p.restore
+	*input = portfolioDocumentRestore{}
+	err := visitTrashRestoreEntry(ctx, source, p.ref, func(ordinal int, node metadataLogicalNode) error {
+		if err := owner.reserve(ctx, 16); err != nil {
+			return err
+		}
+		input.ordinals = append(input.ordinals, ordinal)
+		if len(input.ordinals) != 1 {
+			return nil
+		}
+		kind, err := issueHotField(ctx, node, "ResourceType")
+		if err != nil {
+			return err
+		}
+		match, err := kind.StringEqual(ctx, "document")
+		if err != nil {
+			return err
+		}
+		if !match {
+			return sql.ErrNoRows
+		}
+		value, err := cycleScheduleNativeValue(ctx, owner, node)
+		if err == nil {
+			input.entry = value.Interface().(domain.TrashEntry)
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if len(input.ordinals) == 0 {
+		return sql.ErrNoRows
+	}
+	work, err := resourceWindowTypedJSONWork(ctx, input.entry.Payload, reflect.TypeFor[domain.Document]())
+	if documentAuxiliaryInvalidJSON(err) {
+		return nil // The callback reports the invalid payload after checking the actor.
+	}
+	if err != nil {
+		return err
+	}
+	if err := owner.reserve(ctx, work+4096); err != nil {
+		return err
+	}
+	var document domain.Document
+	if json.Unmarshal(input.entry.Payload, &document) == nil {
+		input.document = &document
+	}
+	return nil
+}
+
 func (p *portfolioDocumentImage) inputs(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource) (domain.Bootstrap, error) {
 	selection := telemetry.Begin(ctx, telemetry.DocumentWriteSelection)
 	defer func() { selection.End() }()
 	p.ordinals = map[string][]int{}
 	data := domain.Bootstrap{}
+	if p.restore != nil {
+		return p.restoreInputs(ctx, owner, source)
+	}
 	if p.create != nil {
 		if err := portfolioReadFields(ctx, owner, source, &data, "workspace", "viewer", "teams"); err != nil {
 			return data, err
@@ -580,8 +713,58 @@ func (p *portfolioDocumentImage) inputs(ctx context.Context, owner *ResourceRead
 	return data, err
 }
 
+func (p *portfolioDocumentImage) restoreInputs(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource) (domain.Bootstrap, error) {
+	data := domain.Bootstrap{Trash: []domain.TrashEntry{p.restore.entry}}
+	if err := portfolioReadFields(ctx, owner, source, &data, "workspace", "viewer", "viewerRole", "teams", "teamSettings"); err != nil {
+		return data, err
+	}
+	document := p.restore.document
+	if document == nil {
+		return data, nil
+	}
+	p.documentID = document.ID
+	projects := slices.Clone(document.ProjectIDs)
+	if links := p.restore.entry.Links; links != nil {
+		for _, resource := range links.ProjectResources {
+			projects = append(projects, resource.ProjectID)
+		}
+		if err := portfolioRestorePreferences(ctx, owner, source, &data, links); err != nil {
+			return data, err
+		}
+	}
+	err := p.selectProjects(ctx, owner, source, &data, projects)
+	return data, err
+}
+
+func portfolioRestorePreferences(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, data *domain.Bootstrap, links *domain.TrashLinks) error {
+	var folders, drafts []string
+	favorites, subscriptions := map[string][]string{"ID": nil, "ResourceID": nil}, map[string][]string{"ID": nil, "ResourceID": nil}
+	for _, item := range links.Favorites {
+		favorites["ID"] = append(favorites["ID"], item.ID)
+		favorites["ResourceID"] = append(favorites["ResourceID"], item.ResourceID)
+		folders = append(folders, item.FolderID)
+	}
+	for _, item := range links.Subscriptions {
+		subscriptions["ID"] = append(subscriptions["ID"], item.ID)
+		subscriptions["ResourceID"] = append(subscriptions["ResourceID"], item.ResourceID)
+	}
+	for _, item := range links.Drafts {
+		drafts = append(drafts, item.ID)
+	}
+	if err := portfolioSelectRowsMatching(ctx, owner, source, "favorites", favorites, &data.Favorites, nil); err != nil {
+		return err
+	}
+	if err := portfolioSelectRowsMatching(ctx, owner, source, "subscriptions", subscriptions, &data.Subscriptions, nil); err != nil {
+		return err
+	}
+	if err := portfolioSelectRows(ctx, owner, source, "drafts", "ID", drafts, &data.Drafts, nil); err != nil {
+		return err
+	}
+	return portfolioSelectRows(ctx, owner, source, "favoriteFolders", "ID", folders, &data.FavoriteFolders, nil)
+}
+
 func (p *portfolioDocumentImage) pointInputs(ctx context.Context, a *smallRecordAttempt, data *domain.Bootstrap) error {
-	if p.create == nil && p.documentOrdinal < 0 {
+	if p.create == nil && p.restore == nil && p.documentOrdinal < 0 {
 		return nil
 	}
 	policy := telemetry.Begin(ctx, telemetry.DocumentWritePolicy)
@@ -647,20 +830,34 @@ func persistPortfolioDocumentNotices(ctx context.Context, tx *sqlTx, workspace s
 }
 
 func portfolioSelectRows[T any](ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, collection, field string, ids []string, selected *[]T, ordinals map[string][]int) error {
-	if len(ids) == 0 {
+	return portfolioSelectRowsMatching(ctx, owner, source, collection, map[string][]string{field: ids}, selected, ordinals)
+}
+
+func portfolioSelectRowsMatching[T any](ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, collection string, keys map[string][]string, selected *[]T, ordinals map[string][]int) error {
+	selectedKeys := false
+	for _, ids := range keys {
+		selectedKeys = selectedKeys || len(ids) > 0
+	}
+	if !selectedKeys {
 		return nil
 	}
 	return scopedImageVisit(ctx, source, collection, func(ordinal int, node metadataLogicalNode) error {
-		key, err := issueHotField(ctx, node, field)
-		if err != nil {
-			return err
-		}
-		for _, id := range ids {
-			match, err := key.StringEqual(ctx, id)
+		for field, ids := range keys {
+			if len(ids) == 0 {
+				continue
+			}
+			key, err := issueHotField(ctx, node, field)
 			if err != nil {
 				return err
 			}
-			if match {
+			for _, id := range ids {
+				match, err := key.StringEqual(ctx, id)
+				if err != nil {
+					return err
+				}
+				if !match {
+					continue
+				}
 				value, err := cycleScheduleNativeValue(ctx, owner, node)
 				if err != nil {
 					return err
@@ -707,7 +904,7 @@ func (p *portfolioDocumentImage) selectProjects(ctx context.Context, owner *Reso
 	}
 	return scopedImageVisit(ctx, source, "projects", func(ordinal int, node metadataLogicalNode) error {
 		var matched bool
-		if p.create != nil {
+		if len(projectIDs) != 0 {
 			// The ID alone: a project header decode reads the whole record.
 			id, err := legacyMetadataRecordField(ctx, node, "ID")
 			if err != nil {
@@ -721,7 +918,8 @@ func (p *portfolioDocumentImage) selectProjects(ctx context.Context, owner *Reso
 			if err != nil {
 				return err
 			}
-		} else {
+		}
+		if !matched && p.create == nil {
 			// Include reverse resources even if the document no longer names
 			// their project. Trash records keep the original link and pins.
 			resources, err := legacyMetadataRecordField(ctx, node, "Resources")
@@ -755,7 +953,7 @@ func (p *portfolioDocumentImage) reserveCallback(ctx context.Context, owner *Res
 		return err
 	}
 	// Delete stages an encoded copy of the removed document and its links.
-	if p.create == nil {
+	if p.create == nil && p.restore == nil {
 		for _, value := range []any{data.Documents, data.Projects, data.Drafts, data.Favorites, data.Subscriptions} {
 			if err := budget.reserveValue(ctx, value); err != nil {
 				return err
@@ -786,6 +984,12 @@ func (p *portfolioDocumentImage) validate(before, after domain.Bootstrap) error 
 	if p.create != nil {
 		return portfolioValidateFields(before, after, "documents", "projects")
 	}
+	if p.restore != nil {
+		if len(after.Documents) != 1 || after.Documents[0].ID != p.documentID || len(after.Trash) != 0 {
+			return ErrBoundedMetadataCoverage
+		}
+		return portfolioValidateFields(before, after, "documents", "projects", "trash", "drafts", "favorites", "subscriptions")
+	}
 	if len(before.Documents) != 1 || len(after.Documents) != 0 || len(after.Trash) != 1 || after.Trash[0].ResourceID != p.documentID {
 		return ErrBoundedMetadataCoverage
 	}
@@ -812,12 +1016,19 @@ func (p *portfolioDocumentImage) image(ctx context.Context, _ *ResourceRead, sou
 		overlay := portfolioCollection{base: original}
 		switch name {
 		case "documents":
-			if p.create == nil {
+			if p.create == nil && p.restore == nil {
 				overlay.remove = map[int]bool{p.documentOrdinal: true}
 				return overlay, true, nil
 			}
 			overlay.first = []metadataAggregateNode{legacyMetadataWriteNativeRecord{reflect.ValueOf(after.Documents[0])}}
 		case "trash":
+			if p.restore != nil {
+				overlay.remove = make(map[int]bool, len(p.restore.ordinals))
+				for _, ordinal := range p.restore.ordinals {
+					overlay.remove[ordinal] = true
+				}
+				return overlay, true, nil
+			}
 			for _, entry := range after.Trash {
 				overlay.first = append(overlay.first, legacyMetadataWriteNativeRecord{reflect.ValueOf(entry)})
 			}
@@ -830,14 +1041,24 @@ func (p *portfolioDocumentImage) image(ctx context.Context, _ *ResourceRead, sou
 			}
 			return overlay, len(overlay.fields) != 0, nil
 		case "drafts", "favorites", "subscriptions":
-			if p.create == nil {
+			if p.restore != nil {
+				index, _, _ := metadataLogicalField(name)
+				prior, next := reflect.ValueOf(before).Field(index), reflect.ValueOf(after).Field(index)
+				if next.Len() < prior.Len() || prior.Len() > 0 && !metadataValueEqual(prior, next.Slice(0, prior.Len())) {
+					return nil, false, ErrBoundedMetadataCoverage
+				}
+				for i := prior.Len(); i < next.Len(); i++ {
+					overlay.last = append(overlay.last, legacyMetadataWriteNativeRecord{next.Index(i)})
+				}
+			}
+			if p.create == nil && p.restore == nil {
 				index, _, _ := metadataLogicalField(name)
 				removed, err := portfolioRemovedOrdinals(p.ordinals[name], reflect.ValueOf(before).Field(index), reflect.ValueOf(after).Field(index))
 				overlay.remove = removed
 				return overlay, len(removed) != 0, err
 			}
 		}
-		if len(overlay.first) != 0 {
+		if len(overlay.first)+len(overlay.last) != 0 {
 			shape, err := legacyDiscussionShape(frames, original.typ, false)
 			overlay.shape = shape
 			return overlay, true, err

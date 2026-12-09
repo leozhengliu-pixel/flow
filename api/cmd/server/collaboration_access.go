@@ -542,16 +542,24 @@ func (h *realtimeHub) recheckStandaloneDocument(client *realtimeSocketClient, co
 // revokeDocument removes a document from a socket and tells its client.
 func (h *realtimeHub) revokeDocument(client *realtimeSocketClient, documentID, issueID string) {
 	h.mu.Lock()
+	joined := removeDocumentJoinLocked(client, documentID)
+	h.mu.Unlock()
+	if joined {
+		notifyDocumentRevoked(client, documentID, issueID)
+	}
+}
+
+func removeDocumentJoinLocked(client *realtimeSocketClient, documentID string) bool {
 	_, joined := client.documents[documentID]
 	delete(client.documents, documentID)
 	delete(client.issueDocuments, documentID)
 	delete(client.issueAccess, documentID)
 	client.releaseDocumentHeader(documentID)
 	delete(client.documentAccess, documentID)
-	h.mu.Unlock()
-	if !joined {
-		return
-	}
+	return joined
+}
+
+func notifyDocumentRevoked(client *realtimeSocketClient, documentID, issueID string) {
 	message := map[string]any{"type": "document.revoked", "documentId": documentID}
 	if issueID != "" {
 		message["issueId"] = issueID

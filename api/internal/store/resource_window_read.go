@@ -23,10 +23,11 @@ const resourceWindowKeyBytes = 8 << 10
 // ResourceWindowRead owns the complete admitted window summary graph. Global
 // window projection still scales with summaries; this is not a 2 MiB page.
 type ResourceWindowRead struct {
-	Data     domain.Bootstrap
-	Revision string
-	owner    *ResourceRead
-	work     uint64
+	Data              domain.Bootstrap
+	Revision          string
+	owner             *ResourceRead
+	work              uint64
+	projectPolicyOnly bool
 }
 
 func (r *ResourceWindowRead) Close() {
@@ -50,6 +51,10 @@ func (r *ResourceWindowRead) reserve(ctx context.Context, cost uint64) error {
 // A window uses one installed or SQL snapshot. Its revision binds pagination;
 // only an authorization change makes an already selected snapshot unsafe.
 func (s *SQLiteStore) BeginResourceWindowRead(ctx context.Context, workspace, userID string, key *domain.APIKey, kind string) (_ *ResourceWindowRead, err error) {
+	return s.beginResourceWindowRead(ctx, workspace, userID, key, kind, false)
+}
+
+func (s *SQLiteStore) beginResourceWindowRead(ctx context.Context, workspace, userID string, key *domain.APIKey, kind string, projectPolicyOnly bool) (_ *ResourceWindowRead, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
 	}
@@ -58,7 +63,7 @@ func (s *SQLiteStore) BeginResourceWindowRead(ctx context.Context, workspace, us
 	if err != nil {
 		return nil, err
 	}
-	r := &ResourceWindowRead{owner: &ResourceRead{store: s}}
+	r := &ResourceWindowRead{owner: &ResourceRead{store: s}, projectPolicyOnly: projectPolicyOnly}
 	defer func() {
 		if err != nil {
 			r.Close()
@@ -82,9 +87,9 @@ func (s *SQLiteStore) BeginResourceWindowRead(ctx context.Context, workspace, us
 	}
 	if current {
 		r.owner.source = source
-		err = r.installed(ctx, kind)
+		err = r.installed(ctx, kind, userID)
 	} else {
-		stamp, epoch, err = r.canonical(ctx, workspace, kind)
+		stamp, epoch, err = r.canonical(ctx, workspace, kind, userID)
 	}
 	if err != nil {
 		return nil, err
@@ -115,19 +120,25 @@ func resourceWindowCollections(kind string) ([]string, error) {
 	return nil, ErrMetadataRecordQuery
 }
 
-func resourceWindowNativeFields(typ reflect.Type) []string {
+func resourceWindowHeaderField(field string) bool {
+	return (metadataSummaryFields[field] || field == "resources") && field != "milestones"
+}
+
+var resourceWindowProjectPolicyFields = [...]string{"id", "teamIds", "labelIds", "archivedAt"}
+
+func resourceWindowNativeFields(typ reflect.Type, policyOnly bool) []string {
 	fields := []string{}
 	for i := 0; i < typ.NumField(); i++ {
 		field := typ.Field(i)
 		name := strings.Split(field.Tag.Get("json"), ",")[0]
-		if (metadataSummaryFields[name] || name == "resources") && name != "milestones" {
+		if policyOnly && slices.Contains(resourceWindowProjectPolicyFields[:], name) || !policyOnly && resourceWindowHeaderField(name) {
 			fields = append(fields, field.Name)
 		}
 	}
 	return fields
 }
 
-func (r *ResourceWindowRead) installed(ctx context.Context, kind string) error {
+func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string) error {
 	collections, err := resourceWindowCollections(kind)
 	if err != nil {
 		return err
@@ -136,68 +147,61 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind string) error {
 	fields = append(fields, collections...)
 	nextField, _ := reflect.TypeFor[domain.Bootstrap]().FieldByName("NextIssueNumber")
 	nextNode := r.owner.source.fields[nextField.Index[0]]
-	projected := uint64(4096) + nextNode.cost*8 + 128<<10
-	for _, name := range fields {
-		index, _, _ := metadataLogicalField(name)
-		node := r.owner.source.fields[index]
-		var cost uint64
-		if slices.Contains(collections, name) {
-			excluded := resourceWindowNativeFields(node.typ.Elem())
-			if name == "trash" {
-				excluded = directoryOutputFields(node.typ.Elem(), "Payload", "Links")
-			}
-			err = r.owner.nativeArray(ctx, node, func(_ int, child metadataLogicalNode) error {
-				part, err := snapshotHeaderWork(ctx, child, excluded)
-				if err != nil {
-					return err
-				}
-				if part > resourceWindowMaxWork-cost {
-					return ErrMetadataWorkBudget
-				}
-				cost += part
-				return nil
-			})
-		} else if node.cost > (resourceWindowMaxWork-(128<<10))/8 {
-			return ErrMetadataWorkBudget
-		} else {
-			cost = node.cost*8 + 128<<10
-		}
-		if err != nil {
-			return err
-		}
-		if cost > resourceWindowMaxWork-projected {
-			return ErrMetadataWorkBudget
-		}
-		projected += cost
-	}
-	if projected > (resourceWindowMaxWork-r.work)/4 {
-		return ErrMetadataWorkBudget
-	}
-	if err := r.owner.reserve(ctx, projected*3); err != nil {
+	if err := r.reserve(ctx, nextNode.cost*8+128<<10); err != nil {
 		return err
 	}
-	r.work += projected * 4
 	target := reflect.ValueOf(&r.Data).Elem()
-	header := &DocumentDirectoryRead{owner: r.owner}
 	for _, name := range fields {
 		index, field, _ := metadataLogicalField(name)
 		node := r.owner.source.fields[index]
+		value := target.Field(field.Index[0])
+		if name == "threadSubscriptions" && userID != "" {
+			r.Data.ThreadSubscriptions = []domain.ThreadSubscription{}
+			if err := r.visitViewerThreads(ctx, node, userID, func(child metadataLogicalNode) error {
+				if child.cost > (resourceWindowMaxWork-512)/8 {
+					return ErrMetadataWorkBudget
+				}
+				if err := r.reserve(ctx, child.cost*8+512); err != nil {
+					return err
+				}
+				item, err := child.WireValue(ctx, int(child.cost))
+				if err == nil {
+					r.Data.ThreadSubscriptions = append(r.Data.ThreadSubscriptions, item.Interface().(domain.ThreadSubscription))
+				}
+				return err
+			}); err != nil {
+				return err
+			}
+			continue
+		}
 		if !slices.Contains(collections, name) {
-			value, err := r.owner.node(ctx, node, false)
+			item, err := r.windowField(ctx, name, node)
 			if err != nil {
 				return err
 			}
-			target.Field(field.Index[0]).Set(value)
+			value.Set(item)
 			continue
 		}
-		value := target.Field(field.Index[0])
-		value.Set(reflect.MakeSlice(value.Type(), 0, 0))
-		selected := resourceWindowNativeFields(node.typ.Elem())
+		count, _, err := metadataLogicalCollectionSize(ctx, node)
+		if err != nil {
+			return err
+		}
+		// Allocate the owned backing slice once, and leave room for projection
+		// and response copies. Each selected child is admitted independently.
+		rowWork := uint64(value.Type().Elem().Size())*3 + 256
+		if uint64(count) > (resourceWindowMaxWork-r.work)/rowWork {
+			return ErrMetadataWorkBudget
+		}
+		if err := r.reserve(ctx, uint64(count)*rowWork+4096); err != nil {
+			return err
+		}
+		value.Set(reflect.MakeSlice(value.Type(), count, count))
+		selected := resourceWindowNativeFields(node.typ.Elem(), name == "projects" && r.projectPolicyOnly)
 		if name == "trash" {
 			selected = directoryOutputFields(node.typ.Elem(), "Payload", "Links")
 		}
-		if err := r.owner.nativeArray(ctx, node, func(_ int, child metadataLogicalNode) error {
-			item, err := header.header(ctx, child, selected)
+		if err := r.owner.nativeArray(ctx, node, func(index int, child metadataLogicalNode) error {
+			item, err := r.windowHeader(ctx, child, selected)
 			if err != nil {
 				return err
 			}
@@ -210,22 +214,95 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind string) error {
 				entry.Payload = payload
 				item = reflect.ValueOf(entry)
 			}
-			value.Set(reflect.Append(value, item))
+			value.Index(index).Set(item)
 			return nil
 		}); err != nil {
 			return err
 		}
 	}
-	next, err := r.owner.node(ctx, nextNode, false)
+	next, err := nextNode.Value(ctx, int(nextNode.cost))
 	if err != nil {
 		return err
 	}
 	r.Data.NextIssueNumber = int(next.Int())
-	// This is the same clone boundary as the literal warm path, including its
-	// intentional preservation of root Viewer.Via.
-	selected := append(slices.Clone(resourceWindowCoreFields), collections...)
-	r.Data = metadataRecordSnapshot(r.Data, MetadataRecordScope{Fields: selected}, selected)
 	return ctx.Err()
+}
+
+func (r *ResourceWindowRead) windowField(ctx context.Context, name string, node metadataLogicalNode) (reflect.Value, error) {
+	// The decoder owns its output, so projection can use it in place. The
+	// typed team fields need an allowance for decoder windows and for the
+	// derived team maps and copies. Keep the wider allowance for other core
+	// fields, including the open-ended settings map and its JSON projection.
+	copies := uint64(32)
+	switch name {
+	case "teams", "teamSettings", "teamParents", "cycleSettings":
+		copies = 4
+	}
+	if node.cost > (resourceWindowMaxWork-(128<<10))/copies {
+		return reflect.Value{}, ErrMetadataWorkBudget
+	}
+	if err := r.reserve(ctx, node.cost*copies+128<<10); err != nil {
+		return reflect.Value{}, err
+	}
+	return node.Value(ctx, int(node.cost))
+}
+
+func (r *ResourceWindowRead) windowHeader(ctx context.Context, node metadataLogicalNode, fields []string) (reflect.Value, error) {
+	node.sparse = true
+	children := make([]struct {
+		name string
+		node metadataLogicalNode
+	}, 0, len(fields))
+	cost := uint64(256)
+	if err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
+		name := key.String()
+		if !slices.Contains(fields, name) {
+			return nil
+		}
+		if child.cost > (resourceWindowMaxWork-cost)/4 {
+			return ErrMetadataWorkBudget
+		}
+		cost += child.cost * 4
+		children = append(children, struct {
+			name string
+			node metadataLogicalNode
+		}{name, child})
+		return nil
+	}); err != nil {
+		return reflect.Value{}, err
+	}
+	if err := r.reserve(ctx, cost); err != nil {
+		return reflect.Value{}, err
+	}
+	value := reflect.New(node.typ).Elem()
+	for _, child := range children {
+		var field reflect.Value
+		var err error
+		if child.node.unavailable {
+			field, err = child.node.WireValue(ctx, int(child.node.cost))
+		} else {
+			field, err = child.node.Value(ctx, int(child.node.cost))
+		}
+		if err != nil {
+			return reflect.Value{}, err
+		}
+		value.FieldByName(child.name).Set(field)
+	}
+	return value, nil
+}
+
+func (r *ResourceWindowRead) visitViewerThreads(ctx context.Context, node metadataLogicalNode, userID string, visit func(metadataLogicalNode) error) error {
+	return r.owner.nativeArray(ctx, node, func(_ int, child metadataLogicalNode) error {
+		owner, err := issueHotField(ctx, child, "UserID")
+		if err != nil {
+			return err
+		}
+		match, err := owner.StringEqual(ctx, userID)
+		if err != nil || !match {
+			return err
+		}
+		return visit(child)
+	})
 }
 
 type resourceWindowTrashHeader struct {
@@ -462,7 +539,7 @@ func (r *ResourceWindowRead) admitEncoding(ctx context.Context, value any) error
 	return r.reserve(ctx, uint64(cost)+4096)
 }
 
-func (r *ResourceWindowRead) canonical(ctx context.Context, workspace, kind string) (stamp copyStamp, epoch string, err error) {
+func (r *ResourceWindowRead) canonical(ctx context.Context, workspace, kind, userID string) (stamp copyStamp, epoch string, err error) {
 	collections, err := resourceWindowCollections(kind)
 	if err != nil {
 		return stamp, epoch, err
@@ -482,19 +559,25 @@ func (r *ResourceWindowRead) canonical(ctx context.Context, workspace, kind stri
 	if err != nil {
 		return stamp, epoch, err
 	}
-	if err := r.loadCanonical(ctx, tx, workspace, collections); err != nil {
+	if err := r.loadCanonical(ctx, tx, workspace, userID, collections); err != nil {
 		return stamp, epoch, err
 	}
 	return stamp, epoch, tx.Rollback()
 }
 
-func (r *ResourceWindowRead) loadCanonical(ctx context.Context, tx *sqlTx, workspace string, collections []string) error {
+func (r *ResourceWindowRead) loadCanonical(ctx context.Context, tx *sqlTx, workspace, userID string, collections []string) error {
 	var err error
-	r.Data, err = r.canonicalCore(ctx, tx, workspace)
+	r.Data, err = r.canonicalCore(ctx, tx, workspace, userID)
 	if err != nil {
 		return err
 	}
 	for _, collection := range collections {
+		if collection == "projects" && r.projectPolicyOnly {
+			if err := r.canonicalProjectPolicy(ctx, tx, workspace); err != nil {
+				return err
+			}
+			continue
+		}
 		for offset := 0; ; offset += 128 {
 			rows, err := tx.QueryContext(ctx, `SELECT LENGTH(record_key),CASE WHEN LENGTH(record_key)<=? THEN record_key ELSE NULL END,LENGTH(data) FROM workspace_metadata_records WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key LIMIT 128 OFFSET ?`, resourceWindowKeyBytes/4, workspace, collection, offset)
 			if err != nil {
@@ -548,7 +631,86 @@ func (r *ResourceWindowRead) loadCanonical(ctx context.Context, tx *sqlTx, works
 	return nil
 }
 
-func (r *ResourceWindowRead) canonicalCore(ctx context.Context, tx *sqlTx, workspace string) (domain.Bootstrap, error) {
+func (r *ResourceWindowRead) canonicalProjectPolicy(ctx context.Context, tx *sqlTx, workspace string) error {
+	// The manifest needs only project visibility and label counts. Project JSON
+	// bodies can be large, so extract the four fields before transferring rows.
+	s := r.owner.store
+	projectJSON := "json_object"
+	if s.dialect == "postgres" {
+		projectJSON = "jsonb_build_object"
+	}
+	var fields []string
+	for _, name := range resourceWindowProjectPolicyFields {
+		field := "json_extract(data,'$." + name + "')"
+		switch s.dialect {
+		case "mysql":
+			field = "JSON_EXTRACT(CONVERT(data USING utf8mb4),'$." + name + "')"
+		case "postgres":
+			field = "(flow_utf8(data)::jsonb -> '" + name + "')"
+		}
+		fields = append(fields, "'"+name+"'", field)
+	}
+	value := projectJSON + "(" + strings.Join(fields, ",") + ")"
+	if s.dialect == "postgres" {
+		value = "(" + value + ")::text"
+	}
+	query := `SELECT CASE WHEN LENGTH(record_key)<=? THEN record_key ELSE NULL END,CASE WHEN ` + r.owner.byteLength(value) + `<=? THEN ` + value + ` ELSE NULL END
+		FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' ORDER BY collection_order,record_key LIMIT 128 OFFSET ?`
+	type policyHeader struct {
+		ID         string     `json:"id"`
+		TeamIDs    []string   `json:"teamIds"`
+		LabelIDs   []string   `json:"labelIds"`
+		ArchivedAt *time.Time `json:"archivedAt"`
+	}
+	for offset := 0; ; offset += 128 {
+		rows, err := tx.QueryContext(ctx, query, resourceWindowKeyBytes/4, metadataSummaryMaxBytes, workspace, offset)
+		if err != nil {
+			return err
+		}
+		count := 0
+		for rows.Next() {
+			var key sql.NullString
+			var raw []byte
+			if err := rows.Scan(&key, &raw); err != nil {
+				rows.Close()
+				return err
+			}
+			if !key.Valid || len(key.String) > resourceWindowKeyBytes/4 {
+				rows.Close()
+				return ErrMetadataWorkBudget
+			}
+			if raw == nil {
+				rows.Close()
+				return ErrMetadataPageBudget
+			}
+			// The fixed SQL scratch covers the raw row. In this typed
+			// header only the strings and []string backing arrays grow
+			// with the input. Each array slot consumes at least three
+			// JSON bytes including its separator. Charge for decoding,
+			// slice growth and the copies used by project projection.
+			work := uint64(len(raw))*20 + uint64(reflect.TypeFor[domain.Project]().Size())*4 + 1024
+			if err := r.reserve(ctx, work); err != nil {
+				rows.Close()
+				return err
+			}
+			var project policyHeader
+			if err := json.Unmarshal(raw, &project); err != nil {
+				rows.Close()
+				return err
+			}
+			r.Data.Projects = append(r.Data.Projects, domain.Project{ID: project.ID, TeamIDs: project.TeamIDs, LabelIDs: project.LabelIDs, ArchivedAt: project.ArchivedAt})
+			count++
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		if count < 128 {
+			return nil
+		}
+	}
+}
+
+func (r *ResourceWindowRead) canonicalCore(ctx context.Context, tx *sqlTx, workspace, userID string) (domain.Bootstrap, error) {
 	s := r.owner.store
 	root := map[string]json.RawMessage{}
 	fields := append([]string{"workspace", "viewer", "viewerRole", metadataCollectionsKey}, resourceWindowCoreFields...)
@@ -593,8 +755,14 @@ func (r *ResourceWindowRead) canonicalCore(ctx context.Context, tx *sqlTx, works
 		}
 		array := []json.RawMessage{}
 		object := map[string]json.RawMessage{}
+		where := "workspace_key=? AND field=?"
+		args := []any{resourceWindowKeyBytes / 4, MetadataRecordPageMaxBytes, workspace, field}
+		if field == "threadSubscriptions" && userID != "" {
+			where += " AND " + s.metadataRecordKeyEquals(s.jsonText("data", "userId"), "?")
+			args = append(args, userID)
+		}
 		for offset := 0; ; offset += 128 {
-			rows, err := tx.QueryContext(ctx, `SELECT LENGTH(record_key),CASE WHEN LENGTH(record_key)<=? THEN record_key ELSE NULL END,LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key LIMIT 128 OFFSET ?`, resourceWindowKeyBytes/4, MetadataRecordPageMaxBytes, workspace, field, offset)
+			rows, err := tx.QueryContext(ctx, `SELECT LENGTH(record_key),CASE WHEN LENGTH(record_key)<=? THEN record_key ELSE NULL END,LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE `+where+` ORDER BY collection_order,record_key LIMIT 128 OFFSET ?`, append(args, offset)...)
 			if err != nil {
 				return domain.Bootstrap{}, err
 			}
@@ -658,6 +826,9 @@ func (r *ResourceWindowRead) canonicalCore(ctx context.Context, tx *sqlTx, works
 	}
 	var data domain.Bootstrap
 	err = json.Unmarshal(raw, &data)
+	if userID != "" {
+		data.ThreadSubscriptions = slices.DeleteFunc(data.ThreadSubscriptions, func(item domain.ThreadSubscription) bool { return item.UserID != userID })
+	}
 	return data, err
 }
 
@@ -678,7 +849,7 @@ func (r *ResourceWindowRead) canonicalSummary(ctx context.Context, tx *sqlTx, wo
 			if field == "payload" && !payload {
 				raw, _ := json.Marshal(project(true))
 				result[field] = raw
-			} else if (metadataSummaryFields[field] || field == "resources") && field != "milestones" {
+			} else if resourceWindowHeaderField(field) {
 				reader.boundedCapture, reader.captureLeft = true, metadataSummaryMaxBytes-used
 				raw := iter.SkipAndReturnBytes()
 				reader.boundedCapture = false

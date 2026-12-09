@@ -1150,7 +1150,7 @@ func (s *server) documentDeleteCallback(ctx context.Context, id string, director
 func (s *server) finishDocumentDelete(w http.ResponseWriter, r *http.Request, err error, workspace, removedID string) {
 	if err == nil {
 		cleanup := telemetry.Begin(r.Context(), telemetry.DocumentTrashCleanup)
-		s.realtime.invalidateDocumentAccess(workspace, removedID)
+		s.realtime.revokeDeletedDocument(workspace, removedID)
 		s.queueNotificationEmails(workspace)
 		cleanup.End()
 	}
@@ -3444,6 +3444,9 @@ func setDocumentSubscription(data *domain.Bootstrap, kind, id, userID string, su
 
 func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if s.restoreBoundedTrashDocument(w, r, id) {
+		return
+	}
 	var restored any
 	err := s.store.MutateWorkspace(trashRestoreScope(r.Context(), id), workspaceKey(r), "trash.restored", id, nil, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id })
@@ -3463,12 +3466,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if !workspaceAdminRole(data.ViewerRole) && value.Creator.ID != data.Viewer.ID {
 				return store.ErrAuthForbidden
 			}
-			value.MarkUpdated(data.Viewer, time.Now().UTC())
-			value.Version++
-			data.Documents = append([]domain.Document{value}, data.Documents...)
-			restoreDocumentLinks(data, value.ID, entry.Links)
-			syncDocumentProjectResources(data, value)
-			restored = value
+			restored = restoreTrashedDocument(data, entry, value)
 		case "release":
 			var value domain.Release
 			if json.Unmarshal(entry.Payload, &value) != nil {

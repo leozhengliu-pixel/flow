@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
+import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
 import { QueryWindowStore } from '@/lib/query-window-store'
 import { SyncClient, SyncResetRequired } from '@/lib/sync-client'
 import { ApiError } from '@/lib/api-client'
-import { documentBodyLoaded, fetchResourceSurfaceBootstrap, loadResourceDocument, loadResourceSummaries, refreshResourceDocument, resourceDocumentForAction, resourceRefreshPending, resourceSelection, resourceSyncSurface, resourceTrashedDocument, resourceWindowDocuments, resourceWindowStale } from '@/lib/resource-window-adapters'
+import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadResourceDocument, loadResourceSummaries, refreshResourceDocument, resourceDocumentForAction, resourceRefreshPending, resourceSelection, resourceSyncSurface, resourceTrashedDocument, resourceWindowDocuments, resourceWindowStale } from '@/lib/resource-window-adapters'
+import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import type { FlowDocument, SyncManifest, SyncRecord } from '@/types/flow'
 
 const api = vi.hoisted(() => ({ fetchSyncManifest: vi.fn(), fetchSyncChanges: vi.fn(), fetchSyncRecords: vi.fn(), fetchSyncBatch: vi.fn(), fetchBootstrap: vi.fn(), getDocument: vi.fn(), request: vi.fn() }))
@@ -12,10 +13,12 @@ vi.mock('@/lib/api-client', async importOriginal => ({ ...await importOriginal<o
 afterEach(() => { vi.resetAllMocks() })
 
 const document = { id: 'doc', slugId: 'current-0123456789ab', title: 'Document', content: 'Saved body', contentState: '{"type":"doc"}', creator: makeBootstrap().viewer, revisions: [], projectIds: [], teamIds: [], subscriberIds: [], favorite: false, createdAt: '2026-11-12', updatedAt: '2026-11-12' } satisfies FlowDocument
-function fixture(core = makeBootstrap()) {
+function fixture(core = makeBootstrap(), point = false) {
   const manifest: SyncManifest = { schema: 2, workspaceId: core.workspace.id, viewerId: core.viewer.id, core, authzEpoch: 'epoch', head: '1', capabilities: ['sync-v2', 'resource-windows'], collections: { document: { revision: '1', complete: false } } }
   const page = vi.fn(), batch = vi.fn(), changes = vi.fn()
-  const client = new SyncClient(manifest, core.workspace.urlKey, { page, batch, changes })
+  const client = new SyncClient(manifest, core.workspace.urlKey, { page, batch, changes,
+    document: point ? (ref, signal) => fetchResourceDocument(core.workspace.urlKey, ref, signal) : undefined,
+  })
   return { client, manifest, page, batch, changes }
 }
 const row = (id: string, completeness: SyncRecord['completeness'] = 'summary'): SyncRecord => ({ key: { kind: 'document', id }, version: '1', completeness, value: { ...document, id, ...(completeness === 'summary' ? { content: undefined } : {}) } })
@@ -92,7 +95,7 @@ describe('resource windows', () => {
   })
 
   it('coalesces a save and its realtime refresh without sharing another document\'s replacement', async () => {
-    const { client, manifest } = fixture()
+    const { client, manifest } = fixture(makeBootstrap(), true)
     api.request.mockImplementation(async (path: string) => {
       if (path.startsWith('/api/sync/manifest')) return manifest
       if (path.startsWith('/api/sync/changes')) return { next: '1', head: '1', authzEpoch: 'epoch', transactions: [], hasMore: false, resyncRequired: false }
@@ -108,9 +111,18 @@ describe('resource windows', () => {
     const other = refreshResourceDocument(data, 'second', signal)
     expect(resourceRefreshPending(client)).toBe(true)
     const [first, second] = await Promise.all([saved, other])
-    expect(first.documents.map(item => item.id)).toEqual(['first'])
-    expect(second.documents.map(item => item.id)).toEqual(['second'])
     expect(resourceRefreshPending(client)).toBe(false)
+    expect(first.document.id).toBe('first')
+    expect(second.document.id).toBe('second')
+    expect(api.request.mock.calls.map(([path]) => path)).toEqual([
+      '/api/documents/first?history=summary&checkpoint=latest',
+      '/api/documents/second?history=summary&checkpoint=latest',
+    ])
+    expect(api.request.mock.calls.map(([, options]) => options.signal.aborted)).toEqual([true, true])
+    expect(signal.aborted).toBe(false)
+    const refreshed = refreshResourceDocument(data, 'first', signal)
+    expect(refreshed).not.toBe(saved)
+    await refreshed
   })
 
   it('publishes the complete authorized people directory at the manifest cursor', async () => {
@@ -132,6 +144,29 @@ describe('resource windows', () => {
     expect(result.sync).toMatchObject({ surface: 'people-directory', authzEpoch: 'epoch', head: '1' })
     expect(reads.at(-1)).toBe('/api/sync/changes?surface=resource-window&after=1')
     expect(compatibility).not.toHaveBeenCalled()
+  })
+
+  it('publishes the open body with its visible project without paging the project directory', async () => {
+    const core = makeBootstrap({ projects: [] })
+    const { manifest } = fixture(core)
+    api.request.mockImplementation(async (path: string) => {
+      const url = new URL(path, 'http://localhost')
+      if (url.pathname.endsWith('/manifest')) return manifest
+      if (url.pathname.endsWith('/changes')) return { next: '1', head: '1', authzEpoch: 'epoch', transactions: [], hasMore: false, resyncRequired: false }
+      if (url.pathname.startsWith('/api/documents/')) return { ...document, projectIds: [project.id, project.id, 'private'], recordRevision: '1', authzEpoch: 'epoch' }
+      if (url.pathname === `/api/projects/${project.id}`) return project
+      if (url.pathname === '/api/projects/private') throw new ApiError('Forbidden', 403)
+      expect(url.searchParams.get('kind')).not.toBe('projects')
+      return { items: [], next: '', hasMore: false, revision: '1', authzEpoch: 'epoch' }
+    })
+    const legacy = vi.fn()
+    const data = await fetchResourceSurfaceBootstrap('workspace', 'document-detail', legacy, undefined, undefined, () => document.slugId)
+    expect(data.projects).toEqual([project])
+    expect(data.documents[0].content).toBe(document.content)
+    expect(api.request.mock.calls.filter(([path]) => path.startsWith('/api/projects/')).map(([path]) => path)).toEqual([
+      `/api/projects/${project.id}`, '/api/projects/private',
+    ])
+    expect(legacy).not.toHaveBeenCalled()
   })
 
   it('preserves the authorized compatibility directory when the resource capability is absent', async () => {
@@ -269,10 +304,9 @@ describe('resource windows', () => {
   })
 
   it('reads only the targeted trash entry for a deleted document without clearing its body', async () => {
-    const { client } = fixture()
+    const { client } = fixture(makeBootstrap(), true)
     const deleted = { ...document, deletedAt: '2026-11-12' }
     const entry = { id: 'trash', resourceType: 'document', resourceId: document.id, title: document.title, payload: deleted, deletedBy: document.creator, deletedAt: '2026-11-12', expiresAt: '2026-12-12', links: { favorites: ['keep'] } }
-    api.getDocument.mockResolvedValue(deleted)
     api.request.mockResolvedValueOnce(deleted).mockResolvedValueOnce(entry)
     const result = await loadResourceDocument(client.adapt(), 'old-0123456789ab', new AbortController().signal)
     expect(result.document.content).toBe('Saved body')
@@ -295,14 +329,24 @@ describe('resource windows', () => {
   })
 
   it('hydrates a partial trash payload rather than leaving a deleted direct link loading', async () => {
-    const { client } = fixture()
+    const { client } = fixture(makeBootstrap(), true)
     const entry = { id: 'trash', resourceType: 'document', resourceId: document.id, title: document.title, payload: { id: document.id, slugId: document.slugId }, deletedBy: document.creator, deletedAt: '2026-11-12', expiresAt: '2026-12-12' }
-    api.getDocument.mockResolvedValue({ ...document, deletedAt: entry.deletedAt })
     api.request.mockResolvedValueOnce({ ...document, deletedAt: entry.deletedAt }).mockResolvedValueOnce({ ...entry, payload: document })
     const result = await loadResourceDocument({ ...client.adapt(), trash: [entry] }, document.slugId, new AbortController().signal)
     expect(result.document.content).toBe(document.content)
     expect(api.fetchBootstrap).not.toHaveBeenCalled()
     client.dispose()
+  })
+
+  it('does not replace a confirmed lifecycle state with an older response', () => {
+    const live = { ...document, version: 2 }
+    const entry = { id: 'trash', resourceType: 'document', resourceId: live.id, title: live.title, payload: live, deletedBy: live.creator, deletedAt: '2026-11-12', expiresAt: '2026-12-12' }
+    const trashed = applyResourceDocument(makeBootstrap({ documents: [live] }), { document: { ...live, deletedAt: entry.deletedAt }, entry })
+    expect(trashed.documents).toEqual([])
+    expect(applyResourceDocument(trashed, { document: live })).toBe(trashed)
+    const restored = applyResourceDocument(trashed, { document: { ...live, version: 3 } })
+    expect(restored.trash).toEqual([])
+    expect(applyResourceDocument(restored, { document: live, entry })).toBe(restored)
   })
 
   it('rejects a queued page after revocation, without publishing old rows', async () => {

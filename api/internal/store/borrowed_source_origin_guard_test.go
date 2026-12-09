@@ -56,6 +56,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// source, snapshot or origin is carried.
 	// Document and project writes pass record selections into the owning
 	// mutation. Reloads install workspace data only after a stamp check.
+	// A restore miss checks the stamp without retaining a second source.
 	// A coordinated row-conflict retry clears the stamp and reloads the same
 	// workspace from SQL before reacquiring the coordinator.
 	// Record scope validation checks ambiguity within the selected fields.
@@ -84,6 +85,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// callback and clears the lookup before any result can be published.
 	// Legacy selection and resource windows refuse an enclosing SQL reader.
 	// Both release their own reader before projecting or checking live access.
+	// Project policy fields in manifest reads use the same owning reader.
 	// A legacy document page refusal hands the fallback decision back to the
 	// caller with an empty read.
 	contracts := map[string]string{
@@ -114,7 +116,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go":  "e1c054ab8cd8f03dc81c785c91b879cf165fe07af1b177836df9a4f8add69f35",
+		"../../cmd/server/advanced_features.go":  "d9acb2654a9fb8153f4fd396d4334786801b23dc023e845ee56846a62c537476",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		"../../cmd/server/main.go":               "e8140aac0f27693e4644cb3d66fd8c733e2925ce8f0bf7ee34b0fc6368351d01",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
@@ -147,7 +149,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		"query_window_metadata.go":                            "65a6d1706d8d69d998e65eca1a6bbd053b1dc6c0edbeaa68d2e60e82108246d8",
 		"record_selection.go":                                 "8a06f3d5698699c38f9256fad19b92d3ec13bfca59b84be51bfdf43571c79b69",
-		"resource_reads.go":                                   "a08fcfe09547f40d3d74fce414bc3f415f92d2fd51ae34225d6fc6a627c0c32d",
+		"resource_reads.go":                                   "3bc43483bac3c932330382b4fed6da3bdff3a36a7efed4b0e5f606c054e03663",
 		"issue_authorization_read.go":                         "84757706e36bbdedcaee67e5744c7fd79b24707d27b5eb0e5c2e6b09f60b65cc",
 		"issue_create_read.go":                                "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go":               "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
@@ -160,7 +162,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_projection_read.go":                        "d2cdaa95bdd6cae5b8b4192db1d3fbb4939dc5e3c2caa0ca51bce2cbd805a600",
 		"collaboration_document_read.go":                      "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":                              "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":                             "4ead7d9917f875f576fdafac5cdcc7d6ed92ee69582f7f5198ba8e0bfc25924b",
+		"cycle_schedule_write.go":                             "6692d83c2497b52be486900ddbe045d0e54424aa3605a440b85b82785a92777d",
 		"delivery_context.go":                                 "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
 		"desktop_ack_write.go":                                "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":                          "3771a6248ca2e3f42da9f5b634e40ea1b50848c195fca53643e664df5177c09c",
