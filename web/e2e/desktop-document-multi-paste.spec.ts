@@ -63,6 +63,7 @@ test('keeps all file cards from consecutive pastes in a collaborative document',
     completeUploads()
   }
   await page.locator('.document-title').focus()
+  await expect(editor.locator('.description-file-node:not(.is-uploading) .description-file-name')).toHaveText(names)
   await expect.poll(async () => {
     const response = await request.get(`/api/documents/${document.id}?history=summary`, { headers })
     const saved = await response.json() as FlowDocument & { attachments: Attachment[] }

@@ -15,6 +15,7 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     await page.goto(`/${workspaceKey}/project/${project.slugId}/activity`)
     const update = page.getByRole('tab', { name: /^(Update|更新)$/ })
     const composer = page.locator('.project-activity__composer')
+    await expect(composer).toBeVisible({ timeout: 15_000 })
     if (profile.name === 'desktop-en-US-light') {
       await acceptanceCrop(composer, 'activity-resting')
       await update.hover()
