@@ -39,6 +39,8 @@ interface IssueHeaderProps {
   returnPath?: string
   /** The pages the issue was opened from, oldest first (see issueBreadcrumbs); falls back to `returnPath`. */
   navigationTrail?: string[]
+  /** The issue was reached through its parent link: the reference header then shows no crumbs at all. */
+  breadcrumbsCleared?: boolean
   onUpdate: (input: IssueUpdateInput) => Promise<void>; onDelete: () => Promise<void>; onRelation: (type: IssueRelationType) => void
   /** The reference app's Accept / Decline / duplicate / snooze controls, shown while the issue is in Triage. */
   triageActions?: React.ReactNode
@@ -46,11 +48,12 @@ interface IssueHeaderProps {
   variant?: 'page' | 'triage'
 }
 
-export function IssueHeader({ issue, presence = [], saveState, onRetrySave, data, activities, issueOptionsActions, position, total, adjacent, closable = false, onClose, onNavigate, onNavigateRoot, returnPath, navigationTrail, onUpdate, onDelete, onRelation, onDeleteRelation, triageActions, variant = 'page' }: IssueHeaderProps) {
+export function IssueHeader({ issue, presence = [], saveState, onRetrySave, data, activities, issueOptionsActions, position, total, adjacent, closable = false, onClose, onNavigate, onNavigateRoot, returnPath, navigationTrail, breadcrumbsCleared, onUpdate, onDelete, onRelation, onDeleteRelation, triageActions, variant = 'page' }: IssueHeaderProps) {
   const t = useOptionalTranslate()
   const favorite=data.favorites.some(item=>item.resourceType==='issue'&&item.resourceId===issue.id)
   const canGoNext=adjacent?.next??position<total, canGoPrevious=adjacent?.previous??position>1
-  const breadcrumbs = issueBreadcrumbs(data, issue, navigationTrail?.length ? navigationTrail : returnPath)
+  // A parent-link jump drops the trail, but an issue in a project still starts from its project crumb.
+  const breadcrumbs = issueBreadcrumbs(data, issue, breadcrumbsCleared ? undefined : navigationTrail?.length ? navigationTrail : returnPath)
   // The last crumb returns to the page the issue was opened from; opened directly, the crumb (the issue's
   // project) is a plain link.
   const hasOrigin = Boolean(navigationTrail?.length || returnPath)
@@ -135,10 +138,10 @@ function PhoneWorkOptions({ tools, onOpenTool, onCopyPrompt, configurePath, onSt
  * issue crumb (the issue this one was opened from) show a tooltip, like the reference header. */
 function BreadcrumbLink({crumb,data,onClick}:{crumb:IssueBreadcrumb;data:BootstrapData;onClick?:(event:React.MouseEvent<HTMLAnchorElement>)=>void}){
   const t = useOptionalTranslate()
-  const link=<a className="issue-breadcrumb-link" href={crumb.href} data-i18n-ignore={crumb.entity || undefined} onClick={onClick}>
+  const link=<a className={crumb.compact?'issue-breadcrumb-link is-compact':'issue-breadcrumb-link'} href={crumb.href} data-i18n-ignore={crumb.entity || undefined} onClick={onClick}>
     {crumb.team&&<span className="issue-breadcrumb-team-icon" aria-hidden="true"><ViewGlyph color={crumb.team.color} icon={crumb.team.icon || 'Team'}/></span>}
     {crumb.project&&<span className="issue-breadcrumb-project-icon" aria-hidden="true"><ProjectGlyph project={crumb.project}/></span>}
-    {crumb.entity?crumb.label:t(crumb.label)}
+    {crumb.compact?<span className="sr-only" data-i18n-ignore>{crumb.label}</span>:crumb.entity?crumb.label:t(crumb.label)}
   </a>
   if(crumb.project)return <AgentEntityHover data={data} entity={{kind:'project',project:crumb.project}} side="bottom" sideOffset={8} alignOffset={4}>{link}</AgentEntityHover>
   if(crumb.tooltip)return <FlowTooltip label={crumb.entity?<span data-i18n-ignore>{crumb.tooltip}</span>:t(crumb.tooltip)}>{link}</FlowTooltip>

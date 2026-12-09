@@ -12,7 +12,8 @@
 /* Every reference crumb is padded 4px left / 5px right (with matching negative margins), icon or not. */
 .issue-breadcrumb-link { margin-right: -5px; padding: 0 5px 0 4px; }
 .issue-breadcrumb-team-icon, .issue-breadcrumb-project-icon { width: 16px; height: 16px; flex: 0 0 16px; display: grid; place-items: center; margin-right: 6px; border-radius: 8px; }
-.issue-breadcrumb-team-icon > svg, .issue-breadcrumb-team-icon > span { width: 16px; height: 16px; opacity: .9; }
+.issue-breadcrumb-link.is-compact .issue-breadcrumb-project-icon { margin-right: 0; }
+.issue-breadcrumb-team-icon > svg,.issue-breadcrumb-team-icon > span { width: 16px; height: 16px; opacity: .9; }
 .issue-breadcrumb-project-icon > svg, .issue-breadcrumb-project-icon > span { width: 16px; height: 16px; }
 
 /* Favorite and options. */

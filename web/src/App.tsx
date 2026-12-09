@@ -195,7 +195,7 @@ import { getAgentSession, listAgentSessions, listAgentSkills } from '@/lib/api';
 import type { AgentSession, ReleasePipeline } from "@/types/flow";
 import { useIssuesById, useLinkedIssue } from '@/components/issue/use-issues-by-id';
 import { creatablePipelines, releasesAvailable, routePipeline } from "@/components/command/release-command-model";
-import { navigationReturnPath, navigationLabel, navigationTrail, projectsListOriginPath, sidebarOriginPath, reviewsOriginView, issueSequenceIDs } from '@/lib/navigation-context';
+import { navigationAncestorJump, navigationReturnPath, navigationLabel, navigationTrail, projectsListOriginPath, sidebarOriginPath, reviewsOriginView, issueSequenceIDs } from '@/lib/navigation-context';
 import { issueNavigationCursor, type IssueNavigationCursor } from '@/lib/paged-issue-navigation';
 import type {
   IssueOptionsActions,
@@ -6157,6 +6157,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               onRetryHistory={()=>{void refreshActivity(selectedIssue.id, { includeIssue: false }).catch(()=>undefined)}}
               returnPath={issueListContextPath(location.state, data.workspace.urlKey)}
               navigationTrail={navigationTrail(location.state, data.workspace.urlKey)}
+              breadcrumbsCleared={navigationAncestorJump(location.state)}
               navigationIssueIds={issueSequenceIDs(location.state)}
               navigationCursor={issueNavigationCursor(location.state)}
               workspacePresence={realtime.presence}
@@ -6174,7 +6175,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               onNavigateRoot={() =>
                 navigateTo(issueReturnPath(location.state, data.workspace.urlKey, selectedIssue))
               }
-              onNavigateIssue={(issue, options) => openIssue(issue, options?.ids, options?.cursor, options?.sibling)}
+              onNavigateIssue={(issue, options) => openIssue(issue, options?.ids, options?.cursor, options?.sibling, options?.ancestor)}
               onUpdate={updateSelected}
               onIssueUpdated={replaceIssue}
               onIssueAccessLost={dropInaccessibleIssue}
@@ -6206,7 +6207,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         )}
     </>;
   };
-  const openIssue = (issue: Issue, sequence?: string[], cursor?: IssueNavigationCursor, sibling = false) => {
+  const openIssue = (issue: Issue, sequence?: string[], cursor?: IssueNavigationCursor, sibling = false, ancestor = false) => {
     const { id: workspaceId, urlKey: workspaceKey } = data.workspace;
     const viewerId = data.viewer.id;
     const retained = Boolean(localCheckpointRef.current && localSliceScope(data));
@@ -6220,7 +6221,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (data.issueCollectionPaged) setData(current => current?.workspace.id === workspaceId && current.viewer.id === viewerId && syncScopeMatches(current, syncClient)
         ? { ...current, issues: [issue, ...current.issues.filter(item => item.id !== issue.id)].slice(0, 2000) } : current);
       navigateTo(issuePath(workspaceKey, issue), {
-        state: sequence || sibling ? { issueSequence: sequence?.slice(0, 1000), issueNavigation: cursor, issueSibling: sibling } : undefined,
+        state: sequence || sibling || ancestor ? { issueSequence: sequence?.slice(0, 1000), issueNavigation: cursor, issueSibling: sibling, issueAncestor: ancestor || undefined } : undefined,
       });
     });
   };
@@ -8563,8 +8564,8 @@ function IssueDetails(
       if (event.defaultPrevented || !issue.parentId || !onNavigateIssue) return;
       event.preventDefault();
       const parent = data.issues.find(item => item.id === issue.parentId);
-      if (parent) onNavigateIssue(parent);
-      else void fetchIssueRecord(issue.parentId).then(onNavigateIssue).catch(() => undefined);
+      if (parent) onNavigateIssue(parent, { ancestor: true });
+      else void fetchIssueRecord(issue.parentId).then(record => onNavigateIssue(record, { ancestor: true })).catch(() => undefined);
     };
     window.addEventListener('flow:open-parent-issue', openParent);
     return () => window.removeEventListener('flow:open-parent-issue', openParent);
