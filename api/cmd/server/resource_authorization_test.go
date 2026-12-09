@@ -19,9 +19,6 @@ import (
 )
 
 func TestPointResourceAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Run("exact-source-resource-boundary", func(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			for _, kind := range []string{"projects", "initiatives"} {
@@ -150,7 +147,7 @@ func TestPointResourceAuthorization(t *testing.T) {
 				t.Fatal("existing M private/inherited team fixture missing")
 			}
 			project, initiative := prefix+"project", prefix+"initiative"
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw255_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw255_seed", "", nil, func(data *domain.Bootstrap) error {
 				data.Projects = append(data.Projects,
 					domain.Project{ID: project, SlugID: prefix + "project-current", PreviousSlugIDs: []string{prefix + "project-old", prefix + "project-collision"}, TeamIDs: []string{f.public}, DependencyIDs: []string{"m2-unrelated"}},
 					domain.Project{ID: prefix + "private-exact", SlugID: prefix + "project-collision", TeamIDs: []string{private}},

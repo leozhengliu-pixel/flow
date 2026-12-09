@@ -70,9 +70,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 375, height: 812 
       await capture(page, `project-selection-${viewport.width}`)
 
       await setDisplay(page, workspaceKey, { ordering: 'Name', grouping: 'Priority' })
-      await expect(page.locator('.lp-project-row').first()).toBeVisible()
-      const names = await page.locator('.lp-project-row').evaluateAll(elements => elements.map(element => element.getAttribute('aria-label')))
-      expect(names).toHaveLength(8)
+      const groupedRows = page.locator('.lp-project-row')
+      await expect(groupedRows).toHaveCount(8, { timeout: 30_000 })
+      await expect(groupedRows.first()).toBeVisible()
       await expect(page.locator('.lp-project-group__count').first()).toHaveText('2')
 
       await page.goto(`/${workspaceKey}/projects/all?status=${fixture.started.id}`)
@@ -128,13 +128,17 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 375, height: 812 
   })
 }
 
-test.describe('query windows with an unready journal', () => {
-  test.use({ journalReady: false })
+test.describe('query windows without the advertised capability', () => {
   test('loads the compatibility directories without requesting query windows', async ({ page, request, workspaceKey }) => {
     const headers = { 'X-Workspace-Key': workspaceKey }
     const core = await (await request.get('/api/bootstrap', { headers })).json()
     expect((await request.post('/api/projects', { headers, data: { name: 'Compatibility project', teamIds: [core.teams[0].id] } })).status()).toBe(201)
     expect((await request.post('/api/initiatives', { headers, data: { name: 'Compatibility initiative', status: 'active' } })).status()).toBe(201)
+    await page.route(url => url.pathname === '/api/sync/manifest' && ['projects-page', 'initiatives-page'].includes(url.searchParams.get('surface') ?? ''), async route => {
+      const response = await route.fetch()
+      expect(response.ok()).toBe(true)
+      await route.fulfill({ response, json: { ...await response.json(), capabilities: [], collections: {} } })
+    })
     const windowReads: string[] = []
     page.on('request', read => {
       const url = new URL(read.url())

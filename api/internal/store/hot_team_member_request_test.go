@@ -117,9 +117,6 @@ func TestScaleHotTeamMemberRequestNativeDevelopment(t *testing.T) {
 }
 
 func TestScaleHotTeamMemberRequestSourceAndAuthority(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, principal := f.data.Workspace.URLKey, f.data.Viewer.ID
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -128,7 +125,8 @@ func TestScaleHotTeamMemberRequestSourceAndAuthority(t *testing.T) {
 	}
 	defer view.releaseMetadataLogicalSources()
 	target := idgen.New("team_member_request_")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "teamSettings"), workspace, "scale_p21.team_member_request_seed", "", nil, func(data *domain.Bootstrap) error {
+	seed := WithColdWork(t.Context(), "team member request fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(seed, "teams", "teamSettings"), workspace, "scale_p21.team_member_request_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams,
 			domain.Team{ID: target + "-key-before-id", Key: target},
 			domain.Team{ID: target, Key: "native\x00key", Name: strings.Repeat("unused name ", 100000)},
@@ -148,7 +146,7 @@ func TestScaleHotTeamMemberRequestSourceAndAuthority(t *testing.T) {
 	if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
 		t.Fatal(err)
 	}
-	data, err := f.PagedWorkspaceMetadata(t.Context(), workspace, principal)
+	data, err := f.PagedWorkspaceMetadata(WithColdWork(t.Context(), "team member request oracle"), workspace, principal)
 	if err != nil {
 		t.Fatal(err)
 	}

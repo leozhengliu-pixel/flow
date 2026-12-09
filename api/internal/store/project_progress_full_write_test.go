@@ -11,9 +11,6 @@ import (
 )
 
 func TestProjectProgressFullIssueWriteReadBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	for _, count := range []int{1, 400, 2000} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
 			f := journalScaleDatabase(t)
@@ -27,7 +24,7 @@ func TestProjectProgressFullIssueWriteReadBudget(t *testing.T) {
 				Creator: f.data.Viewer, CreatedAt: now, UpdatedAt: now,
 				Project: &domain.ProjectSummary{ID: project.ID, Name: project.Name},
 			}
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.progress_budget_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.progress_budget_seed", "", nil, func(data *domain.Bootstrap) error {
 				data.Projects = []domain.Project{project}
 				data.Issues = []domain.Issue{issue}
 				refreshProjectProgressHistories(data, now)
@@ -125,9 +122,6 @@ func TestProjectProgressFullIssueWriteReadBudget(t *testing.T) {
 }
 
 func TestProjectProgressFullWriteRechecksUnrelatedHistory(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	now := utcDay(time.Now().UTC())
@@ -145,7 +139,7 @@ func TestProjectProgressFullWriteRechecksUnrelatedHistory(t *testing.T) {
 			Project: &domain.ProjectSummary{ID: project.ID, Name: project.Name},
 		}
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.progress_check_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.progress_check_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects, data.Issues = slices.Clone(projects), issues
 		refreshProjectProgressHistories(data, now)
 		return nil

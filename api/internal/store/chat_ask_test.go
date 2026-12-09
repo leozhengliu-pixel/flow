@@ -79,35 +79,23 @@ func chatAskStoredMetadata(t *testing.T, repo *SQLiteStore, workspace string) an
 	return result
 }
 
-func TestChatAskDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	f := journalScaleDatabase(t)
-	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw197-")
+func TestChatAskWarmReload(t *testing.T) {
 	clock := time.Date(2026, 11, 16, 2, 3, 4, 0, time.UTC)
-	input := ChatRequestAskInput{
-		ID: prefix + "ask", IssueID: prefix + "issue", TeamID: f.data.Teams[0].ID,
-		Title: "Exact chat request", Body: "Body <>& \x00 中文", Source: "feishu", TemplateID: prefix + "template",
-	}
-	actor := f.data.Viewer
-	actor.Name = "Fresh authenticated actor"
-	actor.Via = &domain.ActorBot{ID: prefix + "bot", Name: "Chat request actor"}
-	baseline, found := f.storedWorkspace(workspace)
-	if !found {
-		t.Fatal("owned Ask workspace missing")
-	}
-	payload := map[string]string{"source": input.Source, "issueId": input.IssueID}
 	for _, shape := range []string{"nil", "empty", "1001-split", "1001-inline", "large-inline", "existing-id", "existing-issue", "nested-aggregate-collision"} {
 		t.Run(shape, func(t *testing.T) {
-			var expected any
-			for _, mode := range []string{"legacy", "warm", "reloaded"} {
+			for _, mode := range []string{"warm", "reloaded"} {
 				t.Run(mode, func(t *testing.T) {
-					f.SetWebhookSink(nil)
-					f.SetRealtimeSink(nil)
-					restore := ForceFullMutationsForTesting(true)
-					err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw197_seed", "", nil, func(data *domain.Bootstrap) error {
-						*data = cloneBootstrap(baseline)
+					f := journalScaleDatabase(t)
+					workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw197-")
+					input := ChatRequestAskInput{
+						ID: prefix + "ask", IssueID: prefix + "issue", TeamID: f.data.Teams[0].ID,
+						Title: "Exact chat request", Body: "Body <>& \x00 中文", Source: "feishu", TemplateID: prefix + "template",
+					}
+					actor := f.data.Viewer
+					actor.Name = "Fresh authenticated actor"
+					actor.Via = &domain.ActorBot{ID: prefix + "bot", Name: "Chat request actor"}
+					collision := domain.CustomEmoji{ID: input.ID, Name: "Earlier aggregate family", CreatedAt: clock, UpdatedAt: clock}
+					metadataEdit(t, f.SQLiteStore, workspace, "scale_p21.sw197_seed", "", func(data *domain.Bootstrap) error {
 						for index := range data.Users {
 							if data.Users[index].ID == actor.ID {
 								data.Users[index].Name = "Stale first stored actor"
@@ -138,69 +126,42 @@ func TestChatAskDifferential(t *testing.T) {
 							data.Asks = []domain.Ask{{ID: "different-ask", IssueID: input.IssueID, Title: "Keep the existing Ask ID", CreatedAt: clock}}
 						case "nested-aggregate-collision":
 							data.Asks = []domain.Ask{}
-							data.Projects = append([]domain.Project{{ID: input.ID, Name: "Earlier aggregate family", Description: "Keep aggregate precedence"}}, data.Projects...)
+							data.CustomEmojis = append([]domain.CustomEmoji{collision}, data.CustomEmojis...)
 						}
 						return nil
 					})
-					restore()
-					if err != nil {
+					source := scaleIssuePersistenceView(t, f, true, mode == "reloaded")
+					noMutation := shape == "existing-id" || shape == "existing-issue"
+					var before any
+					if noMutation {
+						before = chatAskStoredMetadata(t, f.SQLiteStore, workspace)
+					}
+					var retained []json.RawMessage
+					if err := json.Unmarshal(inlineWriterField(t, f.SQLiteStore, workspace, "asks"), &retained); err != nil {
 						t.Fatal(err)
 					}
-					source := f.SQLiteStore
-					if mode != "legacy" {
-						if mode == "reloaded" {
-							if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
-								t.Fatal(err)
-							}
-						}
-						source, err = f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-						if err != nil {
-							t.Fatal(err)
-						}
-						defer source.releaseMetadataLogicalSources()
-					}
-					priorAudits, err := f.ListAuditEntries(t.Context(), f.data.Workspace.ID, AuditQuery{ResourceID: input.ID})
-					if err != nil {
-						t.Fatal(err)
-					}
-					auditIDs := map[string]bool{}
-					for _, entry := range priorAudits {
-						auditIDs[entry.ID] = true
-					}
-					webhooks, realtime := []any{}, []any{}
-					normalizeEvent := func(value any) any {
-						raw, err := json.Marshal(value)
-						if err != nil {
-							t.Fatal(err)
-						}
-						var fields map[string]any
-						if err := json.Unmarshal(raw, &fields); err != nil {
-							t.Fatal(err)
-						}
-						delete(fields, "id")
-						delete(fields, "createdAt")
-						return fields
-					}
-					source.SetWebhookSink(func(_ string, event domain.DomainEvent) { webhooks = append(webhooks, normalizeEvent(event)) })
-					source.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { realtime = append(realtime, normalizeEvent(event)) })
+					var webhooks []domain.DomainEvent
+					var realtime []domain.RealtimeEvent
+					source.SetWebhookSink(func(_ string, event domain.DomainEvent) { webhooks = append(webhooks, event) })
+					source.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { realtime = append(realtime, event) })
+					defer source.SetWebhookSink(nil)
+					defer source.SetRealtimeSink(nil)
 					ctx := ContextWithActor(t.Context(), actor)
 					var statements int
 					ctx = WithSQLStatementObserver(ctx, func(string) { statements++ })
-					callback := askCallback(input, actor, clock)
-					if mode == "legacy" {
-						err = source.MutateWorkspaceWithAggregate(ctx, workspace, "ask.created", payload, callback)
-					} else {
-						err = source.CreateChatRequestAsk(ctx, workspace, input, callback)
+					priorEvents := eventIDs(t, source, workspace)
+					if err := source.CreateChatRequestAsk(ctx, workspace, input, askCallback(input, actor, clock)); err != nil {
+						t.Fatal("Ask callback refused", err)
 					}
-					if err != nil {
-						t.Fatal("literal Ask callback refused", err)
-					}
-					source.SetWebhookSink(nil)
-					source.SetRealtimeSink(nil)
-					if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
+					if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0 {
 						t.Fatal("Ask mutation leaked work or hydrated full metadata", source.MetadataWorkUsedForTesting(), source.WorkspaceMetadataDecodes())
 					}
-					if source.BoundedMetadataEnabled() && shape != "existing-id" && shape != "existing-issue" {
+					want := domain.Ask{
+						ID: input.ID, Title: input.Title, Body: input.Body, Source: input.Source, Requester: actor,
+						TeamID: input.TeamID, TemplateID: input.TemplateID, Status: "approved", IssueID: input.IssueID,
+						Approvals: []domain.AskApproval{}, CreatedAt: clock, UpdatedAt: clock,
+					}
+					if !noMutation {
 						image, err := source.retainMetadataLogicalSource(t.Context(), workspace)
 						if err != nil {
 							t.Fatal(err)
@@ -216,47 +177,71 @@ func TestChatAskDifferential(t *testing.T) {
 							return ErrMetadataIterationDone
 						})
 						image.Release()
-						if !errors.Is(err, ErrMetadataIterationDone) || first.ID != input.ID ||
-							!reflect.DeepEqual(first.Requester, actor) {
-							t.Fatal("Ask lost native prepend/actor attribution", err, first.ID, first.Requester)
+						if !errors.Is(err, ErrMetadataIterationDone) {
+							t.Fatal("Ask was not installed", err)
+						}
+						if diff := firstDiff(discussionWriterJSON(t, want), discussionWriterJSON(t, first), "installed Ask"); diff != "" {
+							t.Fatal(diff)
+						}
+						var persisted []json.RawMessage
+						if err := json.Unmarshal(inlineWriterField(t, f.SQLiteStore, workspace, "asks"), &persisted); err != nil {
+							t.Fatal(err)
+						}
+						if len(persisted) != len(retained)+1 {
+							t.Fatalf("Ask count = %d, want %d", len(persisted), len(retained)+1)
+						}
+						canonical := want
+						canonical.Body = "Body <>&  中文"
+						if diff := firstDiff(discussionWriterJSON(t, canonical), discussionWriterJSON(t, persisted[0]), "persisted Ask"); diff != "" {
+							t.Fatal(diff)
+						}
+						if !slices.EqualFunc(retained, persisted[1:], func(before, after json.RawMessage) bool {
+							return reflect.DeepEqual(discussionWriterJSON(t, before), discussionWriterJSON(t, after))
+						}) {
+							t.Fatal("Ask write changed retained rows or their order")
 						}
 					}
 					audits, err := f.ListAuditEntries(t.Context(), f.data.Workspace.ID, AuditQuery{ResourceID: input.ID})
 					if err != nil {
 						t.Fatal(err)
 					}
-					createdAudits := []domain.AuditLogEntry{}
-					for _, entry := range audits {
-						if !auditIDs[entry.ID] {
-							entry.ID, entry.Seq, entry.Hash = "<generated-audit>", 0, ""
-							createdAudits = append(createdAudits, entry)
-						}
-					}
 					chain, err := f.VerifyAuditChain(t.Context(), f.data.Workspace.ID)
 					if err != nil || !chain.Valid {
 						t.Fatal("Ask audit chain invalid", err, chain)
 					}
-					noMutation := shape == "existing-id" || shape == "existing-issue"
+					events := newEvents(t, source, workspace, priorEvents)
 					if noMutation {
-						if len(createdAudits) != 0 || len(webhooks) != 0 || len(realtime) != 0 {
-							t.Fatal("existing Ask emitted a mutation", createdAudits, webhooks, realtime)
+						if len(audits) != 0 || len(events) != 0 || len(webhooks) != 0 || len(realtime) != 0 ||
+							!reflect.DeepEqual(before, chatAskStoredMetadata(t, f.SQLiteStore, workspace)) {
+							t.Fatal("existing Ask changed persisted metadata or emitted an event")
 						}
-					} else if len(createdAudits) != 1 || len(webhooks) != 1 || len(realtime) != 1 {
-						t.Fatal("Ask lost audit/event publication", len(createdAudits), len(webhooks), len(realtime))
+						return
 					}
-					outcome := []any{chatAskStoredMetadata(t, f.SQLiteStore, workspace), createdAudits, webhooks, realtime}
-					raw, err := json.Marshal(outcome)
-					if err != nil {
+					if len(audits) != 1 || len(events) != 1 || len(webhooks) != 1 || len(realtime) != 1 ||
+						audits[0].Action != "created" || audits[0].Actor.ID != actor.ID || !reflect.DeepEqual(audits[0].BotActor, actor.Via) {
+						t.Fatal("Ask lost audit attribution or event publication", len(audits), len(events), len(webhooks), len(realtime))
+					}
+					payload := map[string]string{"source": input.Source, "issueId": input.IssueID}
+					if diff := firstDiff(discussionWriterJSON(t, []any{"ask.created", input.ID, payload, nil}), discussionWriterJSON(t, events[0]), "event"); diff != "" {
+						t.Fatal(diff)
+					}
+					if webhooks[0].Type != "ask.created" || webhooks[0].AggregateID != input.ID || webhooks[0].ActorID != actor.ID ||
+						realtime[0].ID != webhooks[0].ID || realtime[0].Type != webhooks[0].Type || realtime[0].ActorID != actor.ID {
+						t.Fatal("Ask event identity changed between publication sinks")
+					}
+					if seq, err := source.RecordJournalEventSeq(t.Context(), webhooks[0].ID); err != nil || seq == "" {
+						t.Fatal("Ask event has no journal cursor", err)
+					}
+					var live struct{ Entity json.RawMessage }
+					if err := json.Unmarshal(realtime[0].Payload, &live); err != nil {
 						t.Fatal(err)
 					}
-					var normalized any
-					if err := json.Unmarshal(raw, &normalized); err != nil {
-						t.Fatal(err)
-					}
-					if mode == "legacy" {
-						expected = normalized
-					} else if !reflect.DeepEqual(expected, normalized) {
-						t.Fatalf("Ask metadata/audit/event image differs from legacy (%s/%s)", shape, mode)
+					if shape == "nested-aggregate-collision" {
+						if diff := firstDiff(discussionWriterJSON(t, collision), discussionWriterJSON(t, live.Entity), "earlier aggregate"); diff != "" {
+							t.Fatal(diff)
+						}
+					} else if diff := firstDiff(discussionWriterJSON(t, want), discussionWriterJSON(t, live.Entity), "published Ask"); diff != "" {
+						t.Fatal(diff)
 					}
 					t.Logf("Ask shape=%s mode=%s SQL=%d", shape, mode, statements)
 				})
@@ -266,9 +251,6 @@ func TestChatAskDifferential(t *testing.T) {
 }
 
 func TestChatAskCancellationAndBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {

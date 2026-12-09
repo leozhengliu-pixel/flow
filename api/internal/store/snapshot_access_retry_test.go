@@ -17,9 +17,6 @@ import (
 // Project summaries and their versions come from the same snapshot even if
 // a content edit publishes a newer installed generation during selection.
 func TestSnapshotRetriesChangedAccessMetadata(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw576-")
 	snapshotReadSeed(t, f, prefix, "Excluded P19 body.")
@@ -30,7 +27,7 @@ func TestSnapshotRetriesChangedAccessMetadata(t *testing.T) {
 	defer view.releaseMetadataLogicalSources()
 	project := prefix + "project"
 	rename := func(name string) {
-		if err := f.MutateWorkspace(context.Background(), workspace, "scale_p21.sw576_rename", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(context.Background(), "workspace fixture"), workspace, "scale_p21.sw576_rename", "", nil, func(data *domain.Bootstrap) error {
 			index := slices.IndexFunc(data.Projects, func(item domain.Project) bool { return item.ID == project })
 			if index < 0 {
 				return fmt.Errorf("project %s missing", project)
@@ -43,33 +40,32 @@ func TestSnapshotRetriesChangedAccessMetadata(t *testing.T) {
 	}
 	readers := []struct {
 		name string
+		repo *SQLiteStore
 		// change commits a write the reader's installed source has seen
 		// but its SQL snapshot has not.
 		change func(string)
-		read   func(context.Context) (ScaleSnapshot, error)
 	}{
-		{"literal", rename, func(ctx context.Context) (ScaleSnapshot, error) {
-			return f.ReadScaleSnapshot(ctx, workspace, f.data.Viewer.ID, false)
-		}},
-		{"bounded", func(name string) {
+		{"installed", f.SQLiteStore, rename},
+		{"peer-reloaded", view, func(name string) {
 			// The view installs another request's reload of the write.
 			rename(name)
 			if err := view.ReloadWorkspace(context.Background(), workspace); err != nil {
 				t.Error(err)
 			}
-		}, func(ctx context.Context) (ScaleSnapshot, error) {
-			read, err := view.BeginSnapshotRead(ctx, workspace, f.data.Viewer.ID, false)
-			if err != nil {
-				return ScaleSnapshot{}, err
-			}
-			defer read.Close()
-			return read.Snapshot, nil
 		}},
 	}
 	for _, reader := range readers {
 		t.Run(reader.name, func(t *testing.T) {
+			read := func(ctx context.Context) (ScaleSnapshot, error) {
+				result, err := reader.repo.BeginSnapshotRead(ctx, workspace, f.data.Viewer.ID, false)
+				if err != nil {
+					return ScaleSnapshot{}, err
+				}
+				defer result.Close()
+				return result.Snapshot, nil
+			}
 			started := time.Now()
-			want, err := reader.read(t.Context())
+			want, err := read(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -82,7 +78,7 @@ func TestSnapshotRetriesChangedAccessMetadata(t *testing.T) {
 				calls++
 				reader.change(fmt.Sprintf("%s-%d", reader.name, attempt))
 			})
-			got, err := reader.read(ctx)
+			got, err := read(ctx)
 			if err != nil || calls != 1 {
 				t.Fatalf("content write interrupted snapshot: err=%v attempts=%d", err, calls)
 			}
@@ -99,9 +95,6 @@ func TestSnapshotRetriesChangedAccessMetadata(t *testing.T) {
 }
 
 func TestInternalProjectPageRecoversSQLSnapshot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	ctx, workspace, viewer := t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID
 	prefix := idgen.New("mcp-project-snapshot-")
@@ -122,7 +115,7 @@ func TestInternalProjectPageRecoversSQLSnapshot(t *testing.T) {
 			}
 			name, description := reader.name+" project", reader.name+" description"
 			teamName, teamID := reader.name+" renamed team", f.data.Teams[0].ID
-			if err := f.MutateWorkspace(ctx, workspace, "test.project_page_edit", prefix+"project", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "test.project_page_edit", prefix+"project", nil, func(data *domain.Bootstrap) error {
 				data.Teams[0].Name = teamName
 				data.Projects[0].Name, data.Projects[0].Description = name, description
 				data.Projects[0].Resources = []domain.ProjectResource{{ID: prefix + "document", Type: "document"}}

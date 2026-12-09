@@ -15,8 +15,6 @@ import (
 )
 
 func TestTeamPolicyNativeTypedFallback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency()}
@@ -45,16 +43,15 @@ func TestTeamPolicyNativeTypedFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 		ctx := context.WithValue(t.Context(), workspaceReadKey{}, workspaceRead{database: f.db, workspace: workspace, reader: tx})
-		old, oldErr := f.resourcePolicyRecords(ctx, workspace, f.data.Workspace.ID)
-		native, newErr := view.readResidentResourcePolicy(ctx, workspace, f.data.Workspace.ID)
-		if (oldErr != nil) != (newErr != nil) {
+		historical := &SQLiteStore{db: f.db, dialect: f.dialect}
+		want, wantErr := historical.resourcePolicyRecords(ctx, workspace, f.data.Workspace.ID)
+		native, err := view.readResidentResourcePolicy(ctx, workspace, f.data.Workspace.ID)
+		if (wantErr != nil) != bad || (err != nil) != bad {
 			tx.Rollback()
-			t.Fatal("typed fallback error mismatch", oldErr, newErr)
+			t.Fatal("typed fallback error mismatch", wantErr, err)
 		}
-		if oldErr == nil {
-			oldJSON, _ := json.Marshal(old)
-			newJSON, _ := json.Marshal(native)
-			if string(oldJSON) != string(newJSON) {
+		if !bad {
+			if !reflect.DeepEqual(want, native) {
 				tx.Rollback()
 				t.Fatal("canonical alias/null/time/order fallback differs")
 			}
@@ -71,8 +68,6 @@ func TestTeamPolicyNativeTypedFallback(t *testing.T) {
 }
 
 func TestTeamPolicyNativeOwnedEncoding(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency()}
@@ -120,11 +115,9 @@ func TestTeamPolicyNativeOwnedEncoding(t *testing.T) {
 }
 
 func TestTeamPolicyNativePreservesInstalledRecovery(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21_sw23.installed_recovery_control", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21_sw23.installed_recovery_control", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: "installed-control", Name: "must stay installed", Key: "key", Color: "red", Icon: "circle", ArchivedByID: "actor"})
 		return nil
 	}); err != nil {
@@ -176,8 +169,6 @@ func TestTeamPolicyNativePreservesInstalledRecovery(t *testing.T) {
 }
 
 func TestTeamPolicyNativeSingleConnectionSnapshot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	f.db.SetMaxOpenConns(1)
@@ -225,8 +216,6 @@ func TestTeamPolicyNativeSingleConnectionSnapshot(t *testing.T) {
 }
 
 func TestTeamPolicyNativePagesUsePerPageBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_METADATA_WORK_BYTES", strconv.FormatInt(2<<30, 10))
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey

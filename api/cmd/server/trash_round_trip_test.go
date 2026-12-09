@@ -14,22 +14,16 @@ import (
 
 // Each trashable resource must come back from the trash exactly as it was:
 // every link the delete detached (issues in a project, sub-initiatives, a
-// customer's requests, ...) is re-attached on restore. The script runs on the
-// scoped mutation path and on the full path.
+// customer's requests, ...) is re-attached on restore, including after reload.
 func TestTrashRoundTripRestoresLinks(t *testing.T) {
-	for _, forceFull := range []bool{false, true} {
-		t.Run(fmt.Sprintf("full=%v", forceFull), func(t *testing.T) {
-			if forceFull {
-				t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			}
-			restore := store.ForceFullMutationsForTesting(forceFull)
-			defer restore()
-			runTrashRoundTrip(t)
+	for _, reload := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reload=%v", reload), func(t *testing.T) {
+			runTrashRoundTrip(t, reload)
 		})
 	}
 }
 
-func runTrashRoundTrip(t *testing.T) {
+func runTrashRoundTrip(t *testing.T, reload bool) {
 	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -50,6 +44,11 @@ func runTrashRoundTrip(t *testing.T) {
 	}
 	restoreEntry := func(resourceType, resourceID string) {
 		t.Helper()
+		if reload {
+			if err := repository.ReloadWorkspace(t.Context(), data.Workspace.URLKey); err != nil {
+				t.Fatal(err)
+			}
+		}
 		for _, entry := range boot().Trash {
 			if entry.ResourceType == resourceType && entry.ResourceID == resourceID {
 				if entry.Links != nil {

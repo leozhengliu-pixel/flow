@@ -231,14 +231,12 @@ func TestInstalledViewerWireGenerationAndCost(t *testing.T) {
 }
 
 func TestInstalledViewerWirePersistent(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	when := time.Date(2026, 11, 1, 1, 30, 0, 123456789, time.FixedZone("source-viewer-zone", -4*3600))
 	expected := viewerWireFull(&when)
 	expected.ID = f.data.Viewer.ID
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "viewer"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "viewer"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.Viewer = expected
 		return nil
 	}); err != nil {

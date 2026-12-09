@@ -133,18 +133,7 @@ var metadataResidencyFields = sync.OnceValue(func() map[string]string {
 	return fields
 })
 
-func boundedMetadataRequested(driver string) bool {
-	const setting = "FLOW_BOUNDED_METADATA"
-	if !metadataFeatureEnabled(setting, driver) {
-		return false
-	}
-	// A manual opt-in still goes through the startup guard. Implicit
-	// activation respects disabled dependencies.
-	return strings.TrimSpace(os.Getenv(setting)) != "" ||
-		recordHydrationEnabled(driver) && recordJournalMode(driver) == "on"
-}
-
-func validateBoundedMetadataCoverage(driver string) error {
+func validateBoundedMetadataCoverage() error {
 	if _, err := metadataConsumerReviews(); err != nil {
 		return fmt.Errorf("%w: %w", ErrBoundedMetadataCoverage, err)
 	}
@@ -163,13 +152,10 @@ func validateBoundedMetadataCoverage(driver string) error {
 			}
 		}
 		slices.Sort(owners)
-		return fmt.Errorf("%w: %d registered full-workspace consumers (%s); keep FLOW_BOUNDED_METADATA off", ErrBoundedMetadataCoverage, len(consumers), strings.Join(owners, ", "))
+		return fmt.Errorf("%w: %d unreviewed full-workspace consumers (%s)", ErrBoundedMetadataCoverage, len(consumers), strings.Join(owners, ", "))
 	}
 	if err := boundedcrdt.CheckRuntime(); err != nil {
 		return fmt.Errorf("%w: %w", ErrBoundedMetadataCoverage, err)
-	}
-	if !recordHydrationEnabled(driver) || recordJournalMode(driver) != "on" {
-		return fmt.Errorf("%w: record hydration and the record journal must both be on", ErrBoundedMetadataCoverage)
 	}
 	return nil
 }

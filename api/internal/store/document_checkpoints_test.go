@@ -13,9 +13,6 @@ import (
 )
 
 func TestScaleDocumentCheckpointTransactions(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := DatabaseConfig{
 		Driver: "sqlite", Path: filepath.Join(t.TempDir(), "checkpoint.db"),
 		FixtureProfile: "test", FixturePassword: "test-password", DocumentCheckpoints: new(true),
@@ -24,27 +21,29 @@ func TestScaleDocumentCheckpointTransactions(t *testing.T) {
 		config.Driver, config.URL, config.MaxOpenConns = driver, os.Getenv("FLOW_TEST_DATABASE_URL"), 4
 		config.DocumentCheckpoints = nil
 	}
+	// The MySQL capture profile runs this fixture on its own database.
+	// Changing the capture mode here would persist it for the rest of the shard.
 	t.Run(config.Driver, func(t *testing.T) {
 		testDocumentCheckpointTransactions(t, config)
 	})
-	if config.Driver == "mysql" {
-		t.Run("application-capture", func(t *testing.T) {
-			config.RecordJournalCapture = RecordJournalCaptureApplication
-			testDocumentCheckpointTransactions(t, config)
-		})
-	}
 }
 
 func testDocumentCheckpointTransactions(t *testing.T, config DatabaseConfig) {
 	ctx := t.Context()
 	open := func() *SQLiteStore {
 		t.Helper()
-		repo, err := OpenDatabase(config)
+		repo, err := OpenDatabaseContext(ctx, config)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = repo.Close() })
 		return repo
+	}
+	workspace := "test-workspace"
+	if config.Driver != "sqlite" {
+		// Shards can open the shared database before this fixture and create
+		// their own workspaces. Keep a separate owner open for cleanup.
+		workspace = openJournalScaleDatabase(t, config).data.Workspace.URLKey
 	}
 	writer := open()
 	if !writer.DocumentCheckpointsAvailable() {
@@ -66,7 +65,6 @@ func testDocumentCheckpointTransactions(t *testing.T, config DatabaseConfig) {
 			t.Fatalf("legacy SQLite synchronous=%d, err=%v", sync, err)
 		}
 	}
-	workspace := "test-workspace"
 	id := idgen.New("checkpoint-doc-")
 	if err := writer.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "checkpoint.test.seed", id, nil, func(data *domain.Bootstrap) error {
 		data.Documents = append(data.Documents, domain.Document{ID: id, SlugID: id, Title: "Checkpoint test", Content: "original", Creator: data.Viewer})
@@ -110,18 +108,6 @@ func testDocumentCheckpointTransactions(t *testing.T, config DatabaseConfig) {
 		t.Fatal(err)
 	}
 	config.DocumentCheckpoints = new(false)
-	if config.Driver == "sqlite" {
-		t.Setenv("FLOW_BOUNDED_METADATA", "off")
-		legacy, err := OpenDatabase(config)
-		if err == nil {
-			_ = legacy.Close()
-			t.Fatal("opened without recovery while checkpoints were pending")
-		}
-		if !strings.Contains(err.Error(), "pending document checkpoints require bounded metadata") {
-			t.Fatal(err)
-		}
-		t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	}
 	logs := captureSlog(t)
 	reopened := open()
 	if !strings.Contains(logs.String(), "level=WARN msg=\"document checkpoint acceptance is off and pending receipts remain") {

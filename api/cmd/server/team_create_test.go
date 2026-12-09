@@ -445,7 +445,7 @@ func (f scaleTeamCreateFixture) differential(t *testing.T, name string, call fun
 
 func (f scaleTeamCreateFixture) mutate(t *testing.T, event string, change func(*domain.Bootstrap)) {
 	t.Helper()
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, event, "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, event, "", nil, func(data *domain.Bootstrap) error {
 		change(data)
 		return nil
 	}); err != nil {
@@ -474,9 +474,6 @@ func scaleTeamCreateRecords(t *testing.T, outcome scaleTeamCreateOutcome, field,
 }
 
 func TestScaleTeamCreateDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	owner, admin, member, guest := f.data.Viewer, f.principals[1].user, f.principals[2].user, f.principals[3].user
 	workspaceID := f.data.Workspace.ID
@@ -687,9 +684,6 @@ func TestScaleTeamCreateDifferential(t *testing.T) {
 }
 
 func TestScaleTeamCreateConcurrentDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	f.scaleTriageWriterFixture.prepare = f.prepare(nil)
 	for _, test := range []struct {
@@ -781,9 +775,6 @@ func (c scaleTeamCreateCoordinator) WithWorkspaceLock(_ context.Context, _ strin
 // first take the other server's committed teams, statuses and keys (peer
 // refresh by metadata revision), as the legacy writer's copy refresh does.
 func TestScaleTeamCreatePeerDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	f.scaleTriageWriterFixture.prepare = f.prepare(nil)
 	var expected string

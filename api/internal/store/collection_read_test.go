@@ -50,8 +50,6 @@ func TestCollectionLexerMatchesJSONValidity(t *testing.T) {
 }
 
 func TestCollectionInlineArrayDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	var saved []byte
@@ -181,8 +179,6 @@ func mergeUserOccurrences(read *MetadataArrayRead) ([]domain.User, error) {
 }
 
 func TestCollectionSplitSnapshotAndMapOccurrences(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	var saved []byte
@@ -214,7 +210,7 @@ func TestCollectionSplitSnapshotAndMapOccurrences(t *testing.T) {
 		}
 	}
 	f.dropMetadataCache(t.Context(), workspace)
-	expected, err := f.decodeWorkspaceMetadata(t.Context(), workspace, []byte(rawRoot), f.db)
+	expected, err := f.coldReceiver().decodeWorkspaceMetadata(t.Context(), workspace, []byte(rawRoot), f.db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,8 +295,6 @@ func TestCollectionSplitSnapshotAndMapOccurrences(t *testing.T) {
 }
 
 func TestCollectionSpoolFailureMissingAndCancellation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	before := recordSpoolBytes.Load()
 	missing, err := f.BeginMetadataArrayRead(t.Context(), f.data.Workspace.URLKey+"-missing", "users")
@@ -343,7 +337,6 @@ func TestCollectionSpoolFailureMissingAndCancellation(t *testing.T) {
 }
 
 func TestCollectionRejectsOversizedCanonicalIndexKey(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("external schemas enforce the canonical key length at insertion")
@@ -390,7 +383,6 @@ func TestCollectionCanonicalGrammar(t *testing.T) {
 }
 
 func TestCollectionRejectsEarlierWrongRootShape(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	var saved []byte
@@ -472,8 +464,6 @@ func TestCollectionLexerAllocationDoesNotFollowIgnoredString(t *testing.T) {
 }
 
 func TestCollectionAdaptiveAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {

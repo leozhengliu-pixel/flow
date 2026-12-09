@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -16,9 +16,6 @@ import (
 )
 
 func TestImportMultipartSourceHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		var upload bytes.Buffer
@@ -33,13 +30,14 @@ func TestImportMultipartSourceHold(t *testing.T) {
 		if err := form.Close(); err != nil {
 			t.Fatal(err)
 		}
-		r := httptest.NewRequest(http.MethodPost, "/api/imports/preview", io.NopCloser(bytes.NewReader(upload.Bytes())))
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, f.host.URL+"/api/imports/preview", &upload)
 		r.Header.Set("Content-Type", form.FormDataContentType())
 		r.Header.Set("X-Workspace-Key", f.data.Workspace.URLKey)
-		r = r.WithContext(store.ContextWithActor(context.WithValue(r.Context(), authUserContextKey{}, f.data.Viewer), f.data.Viewer))
+		for _, cookie := range f.admin.Jar.Cookies(r.URL) {
+			r.AddCookie(cookie)
+		}
 		w := httptest.NewRecorder()
-		service := &server{store: repo}
-		service.previewImport(w, r)
+		f.host.Config.Handler.ServeHTTP(w, r)
 		var created domain.ImportJob
 		if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &created) != nil || created.ID == "" {
 			t.Fatalf("ordinary multipart preview status=%d body=%s", w.Code, w.Body.String())
@@ -63,41 +61,36 @@ func TestImportMultipartSourceHold(t *testing.T) {
 		}
 		for range 2 {
 			for _, list := range []bool{false, true} {
-				request := httptest.NewRequest(http.MethodGet, "/api/imports", nil)
-				request.Header.Set("X-Workspace-Key", f.data.Workspace.URLKey)
-				request.SetPathValue("id", created.ID)
-				request = request.WithContext(context.WithValue(request.Context(), authUserContextKey{}, f.data.Viewer))
-				response := httptest.NewRecorder()
+				path := "/api/imports"
+				if !list {
+					path += "/" + url.PathEscape(created.ID)
+				}
+				response := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, path, f.data.Workspace.URLKey)
 				var jobs []domain.ImportJob
 				if list {
-					service.listImports(response, request)
 					if json.Unmarshal(response.Body.Bytes(), &jobs) != nil {
-						t.Fatal("decode legacy import list", response.Body.String())
+						t.Fatal("decode import list", response.Body.String())
 					}
 				} else {
-					service.getImport(response, request)
 					jobs = make([]domain.ImportJob, 1)
 					if json.Unmarshal(response.Body.Bytes(), &jobs[0]) != nil {
-						t.Fatal("decode legacy import point", response.Body.String())
+						t.Fatal("decode import point", response.Body.String())
 					}
 				}
-				if response.Code != http.StatusOK || len(jobs) != 1 ||
-					len(jobs[0].Headers) != 1 || jobs[0].Headers[0] != "title\x00field" ||
-					jobs[0].Rows != nil {
-					t.Fatalf("legacy import source hold disappeared list=%v status=%d jobs=%+v; re-review before changing this assertion", list, response.Code, jobs)
+				if response.Code != http.StatusOK || len(jobs) != 1 || jobs[0].ID != created.ID ||
+					len(jobs[0].Headers) != 1 || jobs[0].Headers[0] != "titlefield" ||
+					jobs[0].Rows != nil || jobs[0].RowsTotal != 1 {
+					t.Fatalf("import monitor changed list=%v status=%d jobs=%+v", list, response.Code, jobs)
 				}
 				if list && response.Header().Get("X-Total-Count") != "1" {
-					t.Fatal("legacy monitor total changed")
+					t.Fatal("import monitor total changed")
 				}
 			}
 		}
-		t.Log("ordinary HTTP 201 multipart preview retains NUL header/key and complete Rows; legacy metadata point/list omit Rows but preserve NUL header, while canonical point strips the header")
 	}
 }
 
 func TestImportHandoffSource(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		service := &server{store: repo}

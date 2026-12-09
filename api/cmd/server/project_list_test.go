@@ -29,9 +29,6 @@ func (w *projectListWriter) Write(raw []byte) (int, error) {
 }
 
 func TestProjectListDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw87-list-")
@@ -40,7 +37,7 @@ func TestProjectListDifferential(t *testing.T) {
 		target, start := "2099-02-03", "2026-01-01"
 		currentSlug, previousSlug := "current-list-000000000087", "previous-list-000000000087"
 		private := ""
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw87_project_list", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw87_project_list", "", nil, func(data *domain.Bootstrap) error {
 			for _, item := range data.Projects {
 				if item.ID == "m2-unrelated" && len(item.TeamIDs) > 0 {
 					private = item.TeamIDs[0]
@@ -243,7 +240,7 @@ func TestProjectListDifferential(t *testing.T) {
 				}
 			})
 		}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw87_disable_customers", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw87_disable_customers", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.FeatureFlags["customer-requests"] = false
 			return nil
 		}); err != nil {

@@ -8,10 +8,9 @@ import (
 )
 
 func TestScaleReviewListCollectionOrder(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(WithMetadataFields(ctx, "reviews"), workspace, "test.review_list_order", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(WithMetadataFields(ctx, "reviews"), "review order fixture"), workspace, "test.review_list_order", "", nil, func(data *domain.Bootstrap) error {
 		data.Reviews = []domain.CodeReview{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}}
 		return nil
 	}); err != nil {

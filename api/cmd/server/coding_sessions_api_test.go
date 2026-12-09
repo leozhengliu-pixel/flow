@@ -12,12 +12,16 @@ import (
 
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 )
 
 func codingTestServer(t *testing.T, runtimeAddr string) (*server, http.Handler) {
 	t.Helper()
-	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "coding-api.db"))
+	return codingTestServerAt(t, filepath.Join(t.TempDir(), "coding-api.db"), runtimeAddr)
+}
+
+func codingTestServerAt(t *testing.T, path, runtimeAddr string) (*server, http.Handler) {
+	t.Helper()
+	repository, err := openServingSQLiteFixture(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -132,12 +132,11 @@ func TestScaleMySQLOAuthCredentialIndex(t *testing.T) {
 	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") != "mysql" {
 		t.Skip("requires MySQL")
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Run("startup-upgrade-from-49", testMySQLOAuthClientIndexStartupUpgrade)
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	client := idgen.New("credential-client-")
-	if err := f.MutateWorkspace(t.Context(), workspace, "test.seed_credential_lookup", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "credential lookup fixture"), workspace, "test.seed_credential_lookup", "", nil, func(data *domain.Bootstrap) error {
 		for i := range 400 {
 			id := fmt.Sprintf("%s-%d", client, i)
 			data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{ID: id, ClientID: id})

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -27,7 +28,12 @@ type codingAccessFixture struct {
 
 func newCodingAccessFixture(t *testing.T) *codingAccessFixture {
 	t.Helper()
-	s, handler := codingTestServer(t, "")
+	return newCodingAccessFixtureAt(t, filepath.Join(t.TempDir(), "coding-access.db"))
+}
+
+func newCodingAccessFixtureAt(t *testing.T, path string) *codingAccessFixture {
+	t.Helper()
+	s, handler := codingTestServerAt(t, path, "")
 	requestJSON[codingSettingsView](t, handler, http.MethodPatch, "/api/coding/settings", map[string]any{"enabled": true}, http.StatusOK)
 	data := s.store.Bootstrap()
 	f := &codingAccessFixture{t: t, s: s, handler: handler, workspace: data, secrets: map[string]string{}}

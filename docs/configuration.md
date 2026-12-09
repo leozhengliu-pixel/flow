@@ -292,9 +292,8 @@ server:
     level: info                             # FLOW_LOG_LEVEL: debug | info | warn | error
     format: json                            # FLOW_LOG_FORMAT: text | json
   database:
-    # Remove FLOW_SQLITE_SNAPSHOT_POOL, FLOW_NARROW_MUTATION_VERIFY and
-    # FLOW_METADATA_CATALOG=shadow from the deployment environment. Bounded
-    # startup prepares the database. Use server metadata-prepare to run it ahead of time.
+    # Startup requires a ready journal and catalog. Use server metadata-prepare
+    # to verify readiness before upgrading the deployment.
     # Drop FLOW_SYNC_V2, FLOW_SYNC_MANIFEST and FLOW_INDEXED_READS from server.env
     # and the deployment environment. Clients negotiate ready sync capabilities.
     # Replace FLOW_RECORD_PEER_SYNC=shadow with off before rolling upgrades.
@@ -351,8 +350,6 @@ server:
   # Any other non-secret FLOW_* or OTEL_* variable by name.
   env:
     FLOW_CODING_MAX_SESSIONS: "20"
-    # SQLite, MySQL, and PostgreSQL prepare bounded metadata by default.
-    # FLOW_BOUNDED_METADATA: "off"          # Opt out of bounded metadata residency.
 
 # Defaults for objects Flow creates. They apply when the object is created
 # (a new workspace, a new team, a member's settings the first time they
@@ -632,8 +629,8 @@ override them. The settings above keep their variables.
 behind bounded metadata and Sync V2. `auto` keeps database triggers where the
 database account may create them, and otherwise records the changes in the
 application, in the same transaction as each write, without any trigger DDL.
-`triggers` always uses triggers (without trigger authority a default start
-keeps legacy reads). `application` never creates triggers. PostgreSQL and
+`triggers` requires trigger authority and refuses startup when it is missing.
+`application` never creates triggers. PostgreSQL and
 SQLite always use triggers. With the Helm chart, set
 `database.recordJournalCapture`. See the
 [activation runbook](bounded-metadata-activation.md#mysql-without-trigger-authority)
@@ -818,18 +815,18 @@ automatically at startup for all three drivers.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `FLOW_BOUNDED_METADATA` | `on` on SQLite, MySQL, and PostgreSQL | Uses bounded metadata residency with hydration, journal coverage, and a complete catalog. Set `off` to use legacy reads and writes. |
-| `FLOW_RECORD_HYDRATION` | `on` on SQLite, MySQL, and PostgreSQL | Loads selected metadata records for scoped reads and writes. |
-| `FLOW_RECORD_JOURNAL` | `on` on SQLite, MySQL, and PostgreSQL | Captures record changes and authorization epochs. A MySQL start without trigger authority falls back to legacy metadata and sync until trigger creation succeeds. Set `off` consistently across replicas because it removes database triggers. |
-| `FLOW_METADATA_CATALOG` | Automatic with bounded metadata | Completes journal repair and missing catalog checkpoints at startup. `on` requests preparation even with bounded metadata off. `off` skips startup preparation. The retired `shadow` value logs a warning and uses the default. |
 | `FLOW_RECORD_PEER_SYNC` | `off` | `off` uses classic Redis event envelopes. `on` uses compact journal hints and requires a ready journal and a coordinated switch of all replicas. |
 | `FLOW_LOCAL_STORE` | `on` | The browser uses its local issue store when the server advertises support. Set `off` on every API replica to opt out. |
-| `FLOW_METADATA_MEMORY_BYTES` | 70% of available RAM, with a 1 GiB floor where it fits | Uses the smaller of the cgroup limit and physical RAM, caps the target at 80% of available RAM, and honors a lower `GOMEMLIMIT`. A 1 GiB container uses about 819 MiB and a 2 GiB container uses about 1.4 GiB. With bounded metadata off, issue bootstrap and resource reads share half the target for workspace projections. See [all tier overrides](bounded-metadata.md#tuning). |
+| `FLOW_METADATA_MEMORY_BYTES` | 70% of available RAM, with a 1 GiB floor where it fits | Uses the smaller of the cgroup limit and physical RAM, caps the target at 80% of available RAM, and honors a lower `GOMEMLIMIT`. A 1 GiB container uses about 819 MiB and a 2 GiB container uses about 1.4 GiB. See [all tier overrides](bounded-metadata.md#tuning). |
 
-Remove `FLOW_SQLITE_SNAPSHOT_POOL` and `FLOW_NARROW_MUTATION_VERIFY` from
-your deployment environment. Flow ignores both retired variables. Remove
-`FLOW_METADATA_CATALOG=shadow` and use automatic startup preparation, or run
-`server metadata-prepare` before activation and check for `ready: true`.
+Remove `FLOW_BOUNDED_METADATA`, `FLOW_RECORD_JOURNAL`, `FLOW_RECORD_HYDRATION`,
+`FLOW_METADATA_CATALOG`, `FLOW_SQLITE_SNAPSHOT_POOL`, `FLOW_NARROW_MUTATION_INPUTS`,
+and `FLOW_NARROW_MUTATION_VERIFY` from process environments, `server.env` and Helm
+environment entries. Startup on all three databases requires journal capture,
+record hydration and a complete catalog. On MySQL, use the YAML setting
+`server.database.recordJournalCapture` with `auto` or `application` if the
+database account cannot create triggers. Run `server metadata-prepare` on a
+restored backup and check for `ready: true` before upgrading.
 See the [upgrade and rollback runbook](bounded-metadata-activation.md).
 
 Remove `FLOW_SYNC_V2`, `FLOW_SYNC_MANIFEST` and `FLOW_INDEXED_READS` from
@@ -1018,14 +1015,14 @@ pause the importer before the disk reserve is exhausted. Keep the retention
 window longer than the required backup recovery period and replica outage lag.
 See the [official MySQL binary log configuration reference](https://dev.mysql.com/doc/refman/8.4/en/replication-options-binary-log.html).
 
-The opt-in regression test uses a **fresh, isolated** MySQL database and measures
-actual `SHOW BINARY LOGS` byte increments with `ROW/FULL` enabled. It refuses a
-database that already has tables. Run it with an account that has DDL rights on
-that isolated database and `REPLICATION CLIENT`:
+The opt-in regression test uses a **fresh, isolated** MySQL database and checks
+fixed limits on row and binlog work with `ROW/FULL` enabled. It refuses a
+database that already has tables. Remove `FLOW_ASSERT_WRITE_BOUNDS` from the
+test environment. Run the test with an account that has DDL rights on that
+isolated database and `REPLICATION CLIENT`.
 
 ```sh
 FLOW_TEST_WRITE_MYSQL_DSN='user:password@tcp(127.0.0.1:3306)/empty_test_database?parseTime=true' \
-FLOW_ASSERT_WRITE_BOUNDS=1 \
 go test ./cmd/server -run '^TestMySQLImportWriteAmplification$' -count=1 -v
 ```
 

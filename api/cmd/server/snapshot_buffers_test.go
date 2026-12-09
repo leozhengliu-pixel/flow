@@ -43,9 +43,10 @@ func TestScaleReusedBootstrapPermissionDifferential(t *testing.T) {
 			for range 2 {
 				for _, client := range []*http.Client{f.admin, member} {
 					for _, path := range []string{"/api/bootstrap", "/api/issue-records/bootstrap"} {
-						t.Setenv("FLOW_RECORD_HYDRATION", "off")
 						old := resourceAccessScaleRead(t, f, client, "", http.MethodGet, path, workspace)
-						t.Setenv("FLOW_RECORD_HYDRATION", "on")
+						if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+							t.Fatal(err)
+						}
 						got := resourceAccessScaleRead(t, f, client, "", http.MethodGet, path, workspace)
 						var left, right any
 						if err := json.Unmarshal(old.Body.Bytes(), &left); err != nil {

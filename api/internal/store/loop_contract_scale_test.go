@@ -117,7 +117,7 @@ func TestLoopContractScaleSeed(t *testing.T) {
 
 func TestLoopContractScaleMeasure(t *testing.T) {
 	mode := os.Getenv("FLOW_LOOP_CONTRACT_GATE")
-	if mode != "full" && mode != "narrow" && mode != "repeat" && mode != "stale" {
+	if mode != "narrow" && mode != "repeat" && mode != "stale" {
 		t.Skip("opt-in contract write gate")
 	}
 	repo := contractScaleStore(t)
@@ -236,13 +236,7 @@ func TestLoopContractScaleMeasure(t *testing.T) {
 		}
 		return "contract_loop", nil
 	}
-	// Call the old dispatcher directly for the baseline, without forcing the
-	// legacy persistence algorithm (which would exaggerate the old row writes).
-	if mode == "full" {
-		err = repo.mutateFull(traceCtx, contractScaleWorkspace, "loop.output_contract", nil, apply)
-	} else {
-		err = repo.dispatchMutation(withMutationAggregateID(traceCtx, "contract_loop"), contractScaleWorkspace, "loop.output_contract", nil, apply)
-	}
+	err = repo.dispatchMutation(withMutationAggregateID(traceCtx, "contract_loop"), contractScaleWorkspace, "loop.output_contract", nil, apply)
 	elapsed := time.Since(begin)
 	close(stop)
 	peak = <-peakResult

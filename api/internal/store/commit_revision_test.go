@@ -9,40 +9,34 @@ import (
 )
 
 func TestScaleFinalFlushPreservesCopyRevision(t *testing.T) {
-	for _, mode := range []string{"shadow", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_JOURNAL", mode)
-			f := journalScaleDatabase(t)
-			workspace := f.data.Workspace.URLKey
-			before, err := readMetadataStamp(t.Context(), f.db, workspace)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ctx, write := f.watchMetadataWriteFrom(t.Context(), workspace, copyRevision{workspaceID: before.workspaceID, revision: before.revision}, true)
-			tx, err := f.db.BeginTx(ctx, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback()
-			journalScalePut(t, tx, workspace, "projects", "revision-project", map[string]string{"id": "revision-project", "name": "Committed"})
-			if err := tx.Commit(); err != nil {
-				t.Fatal(err)
-			}
-			after, err := readMetadataStamp(t.Context(), f.db, workspace)
-			if err != nil || after.revision != before.revision+1 {
-				t.Fatalf("metadata revision advanced more than once: before=%+v after=%+v err=%v", before, after, err)
-			}
-			write.mu.Lock()
-			defer write.mu.Unlock()
-			if !write.exact || write.next != after.revision {
-				t.Fatalf("copy lost the preincrement stamp: exact=%v next=%d revision=%d", write.exact, write.next, after.revision)
-			}
-		})
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	before, err := readMetadataStamp(t.Context(), f.db, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, write := f.watchMetadataWriteFrom(t.Context(), workspace, copyRevision{workspaceID: before.workspaceID, revision: before.revision}, true)
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	journalScalePut(t, tx, workspace, "projects", "revision-project", map[string]string{"id": "revision-project", "name": "Committed"})
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := readMetadataStamp(t.Context(), f.db, workspace)
+	if err != nil || after.revision != before.revision+1 {
+		t.Fatalf("metadata revision advanced more than once: before=%+v after=%+v err=%v", before, after, err)
+	}
+	write.mu.Lock()
+	defer write.mu.Unlock()
+	if !write.exact || write.next != after.revision {
+		t.Fatalf("copy lost the preincrement stamp: exact=%v next=%d revision=%d", write.exact, write.next, after.revision)
 	}
 }
 
 func TestScaleFinalFlushFailureRollsBackRevisions(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite fused statement failure")

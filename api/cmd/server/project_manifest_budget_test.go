@@ -17,7 +17,6 @@ import (
 
 func TestScaleProjectsManifestBudget(t *testing.T) {
 	scaleOptions(t)
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)

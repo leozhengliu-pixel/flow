@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"slices"
 	"testing"
 
@@ -19,9 +18,6 @@ import (
 )
 
 func TestLegacyIssueReadAndLabelAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	t.Run("label-only-hook-and-literal-denial-boundary", func(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
@@ -90,42 +86,6 @@ func TestLegacyIssueReadAndLabelAuthorization(t *testing.T) {
 	}
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
-			type sqlCounts struct {
-				pairs, legacy, bounded, legacyMax, boundedMax       int
-				regressions, maxIncrease, worstLegacy, worstBounded int
-			}
-			var totalSQL sqlCounts
-			routeSQL := map[string]*sqlCounts{}
-			var sqlRoutes []string
-			recordSQL := func(route string, legacy, bounded int) {
-				if routeSQL[route] == nil {
-					routeSQL[route] = &sqlCounts{}
-					sqlRoutes = append(sqlRoutes, route)
-				}
-				for _, counts := range []*sqlCounts{&totalSQL, routeSQL[route]} {
-					counts.pairs++
-					counts.legacy += legacy
-					counts.bounded += bounded
-					counts.legacyMax = max(counts.legacyMax, legacy)
-					counts.boundedMax = max(counts.boundedMax, bounded)
-					if bounded > legacy {
-						counts.regressions++
-						if bounded-legacy > counts.maxIncrease {
-							counts.maxIncrease = bounded - legacy
-							counts.worstLegacy, counts.worstBounded = legacy, bounded
-						}
-					}
-				}
-			}
-			defer func() {
-				for _, route := range append([]string{"TOTAL"}, sqlRoutes...) {
-					counts := &totalSQL
-					if route != "TOTAL" {
-						counts = routeSQL[route]
-					}
-					t.Logf("authorization SQL %s pairs=%d legacy/bounded=%d/%d max=%d/%d regressed-pairs=%d worst-pair=%d/%d increase=%d", route, counts.pairs, counts.legacy, counts.bounded, counts.legacyMax, counts.boundedMax, counts.regressions, counts.worstLegacy, counts.worstBounded, counts.maxIncrease)
-				}
-			}()
 			other := resourceAccessScaleFixture(t, repo)
 			f := setupPolicyDifferential(t, repo)
 			workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw256-")
@@ -157,7 +117,7 @@ func TestLegacyIssueReadAndLabelAuthorization(t *testing.T) {
 				t.Fatal("existing M fixture's private issue with explicit guest grant is missing")
 			}
 			label := prefix + "label"
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw256_label", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw256_label", "", nil, func(data *domain.Bootstrap) error {
 				data.Labels = append(data.Labels, domain.IssueLabel{ID: label, Name: "SW256 label", Scope: "workspace"})
 				if data.WorkspaceSettings.FeatureFlags == nil {
 					data.WorkspaceSettings.FeatureFlags = map[string]bool{}
@@ -200,84 +160,68 @@ func TestLegacyIssueReadAndLabelAuthorization(t *testing.T) {
 				for _, method := range row.methods {
 					t.Run(method+" "+row.name, func(t *testing.T) {
 						f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
-							var want outcome
-							legacyStatements := 0
-							for _, source := range []*store.SQLiteStore{repo, f.probe} {
-								request := f.literalRequest(user, key, nil)
-								request.Method = method
-								var err error
-								request.URL, err = url.Parse(row.path)
+							source := f.probe
+							request := f.literalRequest(user, key, nil)
+							request.Method = method
+							var err error
+							request.URL, err = url.Parse(row.path)
+							if err != nil {
+								t.Fatal(err)
+							}
+							if row.foreign {
+								request.Header.Set("X-Workspace-Key", other.data.Workspace.URLKey)
+							}
+							request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
+							request, release := beginRequestResourceReads(request)
+							defer release()
+							service := &server{store: source}
+							sqlVisible := false
+							if row.issueID != "" && !row.foreign {
+								data, access, err := service.requestIssueQueryAccess(request)
 								if err != nil {
 									t.Fatal(err)
 								}
-								if row.foreign {
-									request.Header.Set("X-Workspace-Key", other.data.Workspace.URLKey)
+								query := store.IssueRecordQuery{Workspace: workspace, Archived: "all"}
+								query.Access, query.AllowedTeamIDs = service.issueRecordAccess(request, data, access)
+								visible, err := source.VisibleIssueRecordIDs(request.Context(), query, []string{row.issueID})
+								if err != nil {
+									t.Fatal(err)
 								}
-								request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
-								request, release := beginRequestResourceReads(request)
-								service := &server{store: source}
-								sqlVisible := false
-								if row.issueID != "" && !row.foreign {
-									data, access, err := service.requestIssueQueryAccess(request)
-									if err != nil {
-										release()
-										t.Fatal(err)
-									}
-									query := store.IssueRecordQuery{Workspace: workspace, Archived: "all"}
-									query.Access, query.AllowedTeamIDs = service.issueRecordAccess(request, data, access)
-									visible, err := source.VisibleIssueRecordIDs(request.Context(), query, []string{row.issueID})
-									if err != nil {
-										release()
-										t.Fatal(err)
-									}
-									sqlVisible = visible[row.issueID]
-								}
-								statements := 0
-								request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) {
-									statements++
-								}))
-								recorder := httptest.NewRecorder()
-								allowed := service.authorizeWorkspaceRequest(recorder, request, user)
-								if allowed {
-									recorder.WriteHeader(http.StatusNoContent)
-								}
-								got := outcome{allowed, recorder.Code, recorder.Body.String()}
-								expected := row.label && !row.foreign
-								if allowed != expected || !allowed && recorder.Code != http.StatusForbidden {
-									release()
-									t.Fatalf("literal compatibility requires authorization=%t got=%+v SQL-visible=%t", expected, got, sqlVisible)
-								}
-								if !source.BoundedMetadataEnabled() {
-									want = got
-									legacyStatements = statements
-									if sqlVisible {
-										visibleDenials++
-										if handoff, ok := request.Context().Value(pagedMetadataHandoffKey{}).(*pagedMetadataHandoff); !ok || handoff == nil || len(handoff.data.Issues) != 0 {
-											release()
-											t.Fatal("visible literal denial no longer comes from the ordinary empty issue projection")
-										}
-									}
-								} else {
-									recordSQL(""+method+" "+row.name, legacyStatements, statements)
-									if !reflect.DeepEqual(want, got) {
-										release()
-										t.Fatalf("ordinary legacy read or label authorization differs: literal=%+v bounded=%+v", want, got)
-									}
-									if row.label && allowed && request.Context().Value(issueRequestAccessKey{}) == nil {
-										release()
-										t.Fatal("label authorization did not reuse existing query access")
-									}
-									if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
-										release()
-										t.Fatal("bounded authorization created a complete paged handoff")
-									}
-								}
-								release()
-								release()
-								if source.BoundedMetadataEnabled() &&
-									(source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
-									t.Fatal("authorization leaked work or decoded complete workspace metadata")
-								}
+								sqlVisible = visible[row.issueID]
+							}
+							statements := 0
+							request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) {
+								statements++
+							}))
+							recorder := httptest.NewRecorder()
+							allowed := service.authorizeWorkspaceRequest(recorder, request, user)
+							if allowed {
+								recorder.WriteHeader(http.StatusNoContent)
+							}
+							got := outcome{allowed, recorder.Code, recorder.Body.String()}
+							expected := row.label && !row.foreign
+							wantStatus := http.StatusForbidden
+							if expected {
+								wantStatus = http.StatusNoContent
+							}
+							if got.Allowed != expected || got.Status != wantStatus {
+								t.Fatalf("literal compatibility requires authorization=%t got=%+v SQL-visible=%t", expected, got, sqlVisible)
+							}
+							if sqlVisible && !allowed {
+								visibleDenials++
+							}
+							if row.label && allowed && request.Context().Value(issueRequestAccessKey{}) == nil {
+								t.Fatal("label authorization did not reuse existing query access")
+							}
+							if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
+								t.Fatal("bounded authorization created a complete paged handoff")
+							}
+							if statements > 32 {
+								t.Fatalf("point authorization exceeded its SQL budget: %d statements", statements)
+							}
+							release()
+							if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0 {
+								t.Fatal("authorization leaked work or decoded complete workspace metadata")
 							}
 						})
 					})
@@ -287,7 +231,7 @@ func TestLegacyIssueReadAndLabelAuthorization(t *testing.T) {
 				t.Fatal("ordinary legacy-denial table never exercised an SQL-visible target")
 			}
 			t.Run("feature-off-exact-refusal", func(t *testing.T) {
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw256_feature_off", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw256_feature_off", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.FeatureFlags["triage-intelligence"] = false
 					return nil
 				}); err != nil {
@@ -297,40 +241,29 @@ func TestLegacyIssueReadAndLabelAuthorization(t *testing.T) {
 					t.Fatal(err)
 				}
 				user := f.principals[2].user
-				var want outcome
-				legacyStatements := 0
-				for _, source := range []*store.SQLiteStore{repo, f.probe} {
-					request := f.literalRequest(user, nil, nil)
-					request.Method, request.URL.Path = http.MethodGet, "/api/issues/"+public.ID+"/suggestions"
-					request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
-					request, release := beginRequestResourceReads(request)
-					statements := 0
-					request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) { statements++ }))
-					recorder := httptest.NewRecorder()
-					allowed := (&server{store: source}).authorizeWorkspaceRequest(recorder, request, user)
-					got := outcome{allowed, recorder.Code, recorder.Body.String()}
-					if allowed || recorder.Code != http.StatusForbidden || !bytes.Contains(recorder.Body.Bytes(), []byte("This workspace feature is disabled")) {
-						release()
-						t.Fatalf("feature-off route did not retain its outer refusal: %+v", got)
-					}
-					if !source.BoundedMetadataEnabled() {
-						want, legacyStatements = got, statements
-					} else {
-						recordSQL("GET issue-suggestions feature-off", legacyStatements, statements)
-						if !reflect.DeepEqual(want, got) {
-							release()
-							t.Fatalf("feature-off refusal differs: literal=%+v bounded=%+v", want, got)
-						}
-					}
-					if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
-						release()
-						t.Fatal("feature-off refusal reached the whole projection")
-					}
-					release()
-					release()
-					if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
-						t.Fatal("feature-off refusal retained work or decoded complete metadata")
-					}
+				source := f.probe
+				request := f.literalRequest(user, nil, nil)
+				request.Method, request.URL.Path = http.MethodGet, "/api/issues/"+public.ID+"/suggestions"
+				request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
+				request, release := beginRequestResourceReads(request)
+				defer release()
+				statements := 0
+				request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) { statements++ }))
+				recorder := httptest.NewRecorder()
+				allowed := (&server{store: source}).authorizeWorkspaceRequest(recorder, request, user)
+				got := outcome{allowed, recorder.Code, recorder.Body.String()}
+				if allowed || recorder.Code != http.StatusForbidden || !bytes.Contains(recorder.Body.Bytes(), []byte("This workspace feature is disabled")) {
+					t.Fatalf("feature-off route did not retain its outer refusal: %+v", got)
+				}
+				if statements > 32 {
+					t.Fatalf("feature refusal exceeded its SQL budget: %d statements", statements)
+				}
+				if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
+					t.Fatal("feature-off refusal reached the whole projection")
+				}
+				release()
+				if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0 {
+					t.Fatal("feature-off refusal retained work or decoded complete metadata")
 				}
 			})
 		})

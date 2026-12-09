@@ -415,11 +415,11 @@ EOF
   fi
   chmod 644 "$gateway_dir/server.yaml" || return
   api="$prefix-$dialect-api"
-  FLOW_DATABASE_DRIVER=$dialect FLOW_DATABASE_URL=$container_dsn FLOW_APP_URL=$base FLOW_BOUNDED_METADATA=on \
+  FLOW_DATABASE_DRIVER=$dialect FLOW_DATABASE_URL=$container_dsn FLOW_APP_URL=$base \
     logged "start $label API" docker run -d --pull=never --name "$api" --network "$network" --memory 1800m \
       --log-opt max-size=40m --log-opt max-file=2 -p 127.0.0.1::8080 ${db_args[@]+"${db_args[@]}"} \
       --read-only --cap-drop ALL --security-opt no-new-privileges --volume /app/data -e TMPDIR=/app/data \
-      -e FLOW_DATABASE_DRIVER -e FLOW_DATABASE_URL -e FLOW_APP_URL -e FLOW_BOUNDED_METADATA \
+      -e FLOW_DATABASE_DRIVER -e FLOW_DATABASE_URL -e FLOW_APP_URL \
       --mount "type=bind,src=$gateway_dir/server.yaml,dst=/etc/flow/config.yaml,readonly" \
       ${mounts[@]+"${mounts[@]}"} "$image" /app/flow-api --config /etc/flow/config.yaml >/dev/null || return
   local api_addr

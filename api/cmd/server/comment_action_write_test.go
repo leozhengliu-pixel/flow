@@ -146,16 +146,28 @@ func (c scaleCommentActionSetup) seed(t *testing.T, change func(*domain.Bootstra
 	})
 }
 
+func (c scaleCommentActionSetup) disableSuggestions(t *testing.T) {
+	t.Helper()
+	workspace := c.f.data.Workspace.URLKey
+	if err := c.f.repository.MutateUserSettings(t.Context(), workspace, c.member.ID, map[string]bool{"suggestedActionsOnComments": false}, func(data *domain.Bootstrap) error {
+		settings := data.UserSettings[c.member.ID]
+		disabled := false
+		settings.SuggestedActionsOnComments = &disabled
+		data.UserSettings[c.member.ID] = settings
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // race changes the workspace while the model request is in flight: through
 // the literal full writer (never holding a store lock), then a bounded
 // source reloads that committed state from SQL.
 func (c scaleCommentActionSetup) race(t *testing.T, service *server, change func(*domain.Bootstrap)) {
-	restore := store.ForceFullMutationsForTesting(true)
-	err := c.f.repository.MutateWorkspace(context.Background(), c.f.data.Workspace.URLKey, "scale_p21.comment_action_race", "", nil, func(data *domain.Bootstrap) error {
+	err := c.f.repository.MutateWorkspace(workspaceFixtureContext(context.Background()), c.f.data.Workspace.URLKey, "scale_p21.comment_action_race", "", nil, func(data *domain.Bootstrap) error {
 		change(data)
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Error(err)
 	}
@@ -166,19 +178,7 @@ func (c scaleCommentActionSetup) race(t *testing.T, service *server, change func
 	}
 }
 
-func TestScaleCommentActionGenerationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	for _, narrow := range []string{"off", "on"} {
-		t.Run("narrow-"+narrow, func(t *testing.T) {
-			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", narrow)
-			scaleCommentActionGeneration(t)
-		})
-	}
-}
-
-func scaleCommentActionGeneration(t *testing.T) {
+func TestScaleCommentActionGenerationOutcomes(t *testing.T) {
 	c := scaleCommentActionFixture(t)
 	f, workspace := c.f, c.f.data.Workspace.URLKey
 	provider := newScaleCommentActionProvider(t)
@@ -274,7 +274,7 @@ func scaleCommentActionGeneration(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			f.scaleTriageWriterFixture.prepare = func(t *testing.T) { c.seed(t, test.change) }
 			defer func() { f.scaleTriageWriterFixture.prepare = nil }()
-			outcomes := f.writerDifferential(t, test.name, func(service *server) (*httptest.ResponseRecorder, any) {
+			warm := f.writerOutcomes(t, test.name, func(service *server) (*httptest.ResponseRecorder, any) {
 				provider.configure(service)
 				provider.mu.Lock()
 				provider.calls, provider.requests = proposals[test.script], nil
@@ -289,13 +289,12 @@ func scaleCommentActionGeneration(t *testing.T) {
 				defer provider.mu.Unlock()
 				return nil, provider.requests
 			})
-			legacy := outcomes[0]
-			t.Logf("legacy: %d events, %d model requests", len(legacy.State.Events), len(legacy.Extra.([]json.RawMessage)))
+			t.Logf("warm: %d events, %d model requests", len(warm.State.Events), len(warm.Extra.([]json.RawMessage)))
 			// parent-only-grant: the guest edits only through the parent's
 			// grant, which the read inherits; the claim and append must too.
 			if test.name == "update" || test.name == "link-subissue" || test.name == "parent-only-grant" {
-				if len(legacy.State.Events) != 2 || !strings.Contains(string(legacy.Installed), "comment_action_") {
-					t.Fatalf("legacy did not claim and append: %v", legacy.State.Events)
+				if len(warm.State.Events) != 2 || !strings.Contains(string(warm.Installed), "comment_action_") {
+					t.Fatalf("warm did not claim and append: %v", warm.State.Events)
 				}
 			}
 		})
@@ -304,75 +303,69 @@ func scaleCommentActionGeneration(t *testing.T) {
 
 // The claim callback's own races: a comment stamped or rewritten between the
 // generation read and the claim transaction.
-func TestScaleCommentActionClaimRaceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	for _, narrow := range []string{"off", "on"} {
-		t.Run("narrow-"+narrow, func(t *testing.T) {
-			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", narrow)
-			c := scaleCommentActionFixture(t)
-			f, workspace := c.f, c.f.data.Workspace.URLKey
-			for _, shape := range []string{"claims", "stamped", "body-changed", "missing-comment", "not-allowed"} {
-				t.Run(shape, func(t *testing.T) {
-					f.scaleTriageWriterFixture.prepare = func(t *testing.T) {
-						c.seed(t, func(data *domain.Bootstrap) {
-							for index := range data.Comments[c.issue] {
-								comment := &data.Comments[c.issue][index]
-								if comment.ID != c.comment.ID {
-									continue
-								}
-								switch shape {
-								case "stamped":
-									comment.ActionsGeneratedAt = &c.at
-								case "body-changed":
-									comment.Body = "Rewritten"
-								case "missing-comment":
-									comment.ID = "ca-other"
-								}
-							}
-							if shape == "not-allowed" {
-								off := false
-								settings := data.UserSettings[c.member.ID]
-								settings.SuggestedActionsOnComments = &off
-								data.UserSettings[c.member.ID] = settings
-							}
-						})
-					}
-					defer func() { f.scaleTriageWriterFixture.prepare = nil }()
-					outcomes := f.writerDifferential(t, shape, func(service *server) (*httptest.ResponseRecorder, any) {
-						service.agent = appconfig.AgentConfig{Enabled: true, ToolsEnabled: true, WriteTools: true}
-						ctx, closeOutput := beginIndependentMetadataOutputReads(store.ContextWithActor(t.Context(), c.member))
-						defer closeOutput()
-						claimed := false
-						claimCtx := store.WithIssueDiscussionMutation(ctx, c.issue, c.comment.ID)
-						claimCtx = store.ContextWithMutationResults(claimCtx, &claimed)
-						if service.store.BoundedMetadataEnabled() {
-							claimCtx = store.ContextWithCommentActionProposal(claimCtx, store.CommentActionProposal{IssueID: c.issue, CommentID: c.comment.ID})
+func TestScaleCommentActionClaimRaceOutcomes(t *testing.T) {
+	c := scaleCommentActionFixture(t)
+	f, workspace := c.f, c.f.data.Workspace.URLKey
+	for _, shape := range []string{"claims", "stamped", "body-changed", "missing-comment", "not-allowed"} {
+		t.Run(shape, func(t *testing.T) {
+			f.scaleTriageWriterFixture.prepare = func(t *testing.T) {
+				c.seed(t, func(data *domain.Bootstrap) {
+					for index := range data.Comments[c.issue] {
+						comment := &data.Comments[c.issue][index]
+						if comment.ID != c.comment.ID {
+							continue
 						}
-						err := service.store.MutateWorkspace(claimCtx, workspace, "comment.actions_started", c.issue, nil, func(next *domain.Bootstrap) error {
-							claimed = false
-							current, e := issueByID(next, c.issue)
-							if e != nil || !service.commentActionsAllowed(*next, *current) {
-								return store.ErrNoMutation
-							}
-							for i, comment := range next.Comments[c.issue] {
-								if comment.ID == c.comment.ID && comment.ActionsGeneratedAt == nil && comment.Body == c.comment.Body {
-									now := time.Now().UTC()
-									next.Comments[c.issue][i].ActionsGeneratedAt = &now
-									claimed = true
-									return nil
-								}
-							}
-							return store.ErrNoMutation
-						})
-						return nil, map[string]any{"claimed": claimed, "error": scaleChatPointError(err)}
-					})
-					legacy := outcomes[0].Extra.(map[string]any)
-					if (shape == "claims") != (legacy["claimed"] == true) {
-						t.Fatalf("legacy claim outcome %v", legacy)
+						switch shape {
+						case "stamped":
+							comment.ActionsGeneratedAt = &c.at
+						case "body-changed":
+							comment.Body = "Rewritten"
+						case "missing-comment":
+							comment.ID = "ca-other"
+						}
 					}
 				})
+				if shape == "not-allowed" {
+					c.disableSuggestions(t)
+				}
+			}
+			defer func() { f.scaleTriageWriterFixture.prepare = nil }()
+			warm := f.writerOutcomes(t, shape, func(service *server) (*httptest.ResponseRecorder, any) {
+				service.agent = appconfig.AgentConfig{Enabled: true, ToolsEnabled: true, WriteTools: true}
+				ctx, closeOutput := beginIndependentMetadataOutputReads(store.ContextWithActor(t.Context(), c.member))
+				defer closeOutput()
+				if shape == "not-allowed" {
+					settings, found, err := service.requestAccountSettings(ctx, workspace, c.member.ID)
+					if err != nil || !found || settings.CommentActionsEnabled() {
+						t.Fatal("disabled preference missing from installed account settings", found, err)
+					}
+				}
+				claimed := false
+				claimCtx := store.WithIssueDiscussionMutation(ctx, c.issue, c.comment.ID)
+				if service.store.BoundedMetadataEnabled() {
+					claimCtx = store.ContextWithCommentActionProposal(claimCtx, store.CommentActionProposal{IssueID: c.issue, CommentID: c.comment.ID})
+				}
+				err := service.store.MutateWorkspace(claimCtx, workspace, "comment.actions_started", c.issue, nil, func(next *domain.Bootstrap) error {
+					claimed = false
+					current, e := issueByID(next, c.issue)
+					if e != nil || !service.commentActionsAllowed(*next, *current) {
+						return store.ErrNoMutation
+					}
+					for i, comment := range next.Comments[c.issue] {
+						if comment.ID == c.comment.ID && comment.ActionsGeneratedAt == nil && comment.Body == c.comment.Body {
+							now := time.Now().UTC()
+							next.Comments[c.issue][i].ActionsGeneratedAt = &now
+							claimed = true
+							return nil
+						}
+					}
+					return store.ErrNoMutation
+				})
+				return nil, map[string]any{"claimed": claimed, "error": scaleChatPointError(err)}
+			})
+			extra := warm.Extra.(map[string]any)
+			if (shape == "claims") != (extra["claimed"] == true) {
+				t.Fatalf("warm claim outcome %v", extra)
 			}
 		})
 	}
@@ -398,19 +391,7 @@ func (c scaleCommentActionSetup) resolveRequest(service *server, user domain.Use
 	return w
 }
 
-func TestScaleCommentActionResolutionDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	for _, narrow := range []string{"off", "on"} {
-		t.Run("narrow-"+narrow, func(t *testing.T) {
-			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", narrow)
-			scaleCommentActionResolution(t)
-		})
-	}
-}
-
-func scaleCommentActionResolution(t *testing.T) {
+func TestScaleCommentActionResolutionOutcomes(t *testing.T) {
 	c := scaleCommentActionFixture(t)
 	f := c.f
 	priority, same := 1, 3
@@ -461,13 +442,8 @@ func scaleCommentActionResolution(t *testing.T) {
 		{name: "accept-same-state", action: "ca-same-state", status: "accepted", code: 409},
 		{name: "missing-comment", action: "ca-no-comment", status: "accepted", code: 404},
 		{name: "missing-action", action: "ca-unknown", status: "accepted", code: 404},
-		{name: "setting-off", action: "ca-priority", status: "accepted", code: 403, change: func(data *domain.Bootstrap) {
-			off := false
-			settings := data.UserSettings[c.member.ID]
-			settings.SuggestedActionsOnComments = &off
-			data.UserSettings[c.member.ID] = settings
-		}},
-		{name: "subissue-rolls-back", action: "ca-subissue", status: "accepted", change: func(data *domain.Bootstrap) {
+		{name: "setting-off", action: "ca-priority", status: "accepted", code: 403},
+		{name: "subissue-rolls-back", action: "ca-subissue", status: "accepted", code: 400, change: func(data *domain.Bootstrap) {
 			for index := range data.Teams {
 				if data.Teams[index].ID == f.public {
 					data.Teams[index].RetiredAt = &c.at
@@ -493,22 +469,32 @@ func scaleCommentActionResolution(t *testing.T) {
 						test.change(data)
 					}
 				})
+				if test.name == "setting-off" {
+					c.disableSuggestions(t)
+				}
 			}
 			defer func() { f.scaleTriageWriterFixture.prepare = nil }()
-			outcomes := f.writerDifferential(t, test.name, func(service *server) (*httptest.ResponseRecorder, any) {
+			warm := f.writerOutcomes(t, test.name, func(service *server) (*httptest.ResponseRecorder, any) {
 				service.agent = appconfig.AgentConfig{Enabled: true, ToolsEnabled: true, WriteTools: true}
+				if test.name == "setting-off" {
+					ctx, closeOutput := beginIndependentMetadataOutputReads(t.Context())
+					defer closeOutput()
+					settings, found, err := service.requestAccountSettings(ctx, f.data.Workspace.URLKey, user.ID)
+					if err != nil || !found || settings.CommentActionsEnabled() {
+						t.Fatal("disabled preference missing from installed account settings", found, err)
+					}
+				}
 				return c.resolveRequest(service, user, c.issue, test.action, test.status), nil
 			})
-			legacy := outcomes[0]
-			t.Logf("legacy %d %s", legacy.Code, legacy.Body)
-			if test.code != 0 && legacy.Code != test.code {
-				t.Fatalf("legacy status %d, want %d: %s", legacy.Code, test.code, legacy.Body)
+			t.Logf("warm %d %s", warm.Code, warm.Body)
+			if test.code != 0 && warm.Code != test.code {
+				t.Fatalf("warm status %d, want %d: %s", warm.Code, test.code, warm.Body)
 			}
-			if legacy.Code != http.StatusOK && len(legacy.State.Events) != 0 {
-				t.Fatalf("legacy failure published %d events", len(legacy.State.Events))
+			if warm.Code != http.StatusOK && len(warm.State.Events) != 0 {
+				t.Fatalf("warm failure published %d events", len(warm.State.Events))
 			}
 			if user.ID == c.owner.ID {
-				updated := slices.ContainsFunc(legacy.State.Content, func(row []any) bool {
+				updated := slices.ContainsFunc(warm.State.Content, func(row []any) bool {
 					if row[0] != "activity" || row[1] != c.issue {
 						return false
 					}

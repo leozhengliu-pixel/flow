@@ -239,9 +239,6 @@ func TestInstalledWorkspaceConstantWork(t *testing.T) {
 }
 
 func TestInstalledWorkspaceProducer(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect == "postgres" {
 		t.Skip("PostgreSQL text columns cannot retain a physical NUL key")
@@ -269,9 +266,10 @@ func TestInstalledWorkspaceProducer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy, ok := f.WorkspaceMetadata("")
+	installed, ok := f.WorkspaceMetadata("")
 	canonical, found, err := canonicalMetadataWitness(t.Context(), probe, "", MetadataRecordScope{})
-	if !ok || !found || err != nil || legacy.Workspace.URLKey != physical || canonical.Workspace.URLKey != strings.ReplaceAll(physical, "\x00", "") {
+	cleanKey := strings.ReplaceAll(physical, "\x00", "")
+	if !ok || !found || err != nil || installed.Workspace.URLKey != cleanKey || canonical.Workspace.URLKey != cleanKey {
 		t.Fatal("producer did not exercise physical/body distinction", err)
 	}
 	for _, source := range []*SQLiteStore{f.SQLiteStore, probe} {

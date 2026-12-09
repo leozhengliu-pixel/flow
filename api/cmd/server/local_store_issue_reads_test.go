@@ -113,7 +113,6 @@ func TestLocalStoreIssuePageResetsRacedCheckpoint(t *testing.T) {
 
 func TestLocalStoreIssueReadSeparatesSourceRaceFromRevocation(t *testing.T) {
 	enableLocalStoreShadowTest(t)
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := setupPolicyDifferential(t, repo)
@@ -323,7 +322,6 @@ func TestLocalStoreIssueReadsDifferential(t *testing.T) {
 
 func TestLocalStoreIssueChangesIgnorePulseCursor(t *testing.T) {
 	enableLocalStoreShadowTest(t)
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			fixture := resourceAccessScaleFixture(t, repo)
@@ -349,17 +347,15 @@ func TestLocalStoreIssueChangesIgnorePulseCursor(t *testing.T) {
 					t.Fatal(err)
 				}
 				end := time.Date(2026, time.November, 23+i, 6, 0, 0, 0, time.UTC)
-				if service.store.BoundedMetadataEnabled() {
-					err = service.store.CommitPulseSummaries(t.Context(), workspace, []store.PulseSummaryCandidate{{
-						UserID: principal.user.ID, Schedule: "daily", End: end,
-					}}, scalePulseDispatch)
-				} else {
-					err = scalePulseLegacyWrite(t.Context(), repo, workspace, []pulseDue{{
-						user: principal.user, schedule: "daily", end: end,
-					}}, end.Add(time.Hour))
-				}
-				if err != nil {
+				if err := service.store.CommitPulseSummaries(t.Context(), workspace, []store.PulseSummaryCandidate{{
+					UserID: principal.user.ID, Schedule: "daily", End: end,
+				}}, pulseSummaryDispatch); err != nil {
 					t.Fatal(err)
+				}
+				if service.store != repo {
+					if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+						t.Fatal(err)
+					}
 				}
 				authRequest[domain.Issue](t, fixture.admin, http.MethodPatch, fixture.host.URL+"/api/issue-records/"+issue.ID, map[string]string{"title": "Edited after Pulse " + strconv.Itoa(i)}, workspace, http.StatusOK)
 				query := r.URL.Query()
@@ -375,7 +371,7 @@ func TestLocalStoreIssueChangesIgnorePulseCursor(t *testing.T) {
 				var delta localStoreIssueDelta
 				if err := json.Unmarshal(w.Body.Bytes(), &delta); w.Code != http.StatusOK || err != nil ||
 					delta.AuthzEpoch != access.AuthzEpoch || delta.ResyncRequired || len(delta.Transactions) != 2 {
-					t.Fatalf("expected the pulse cursor and issue edit (bounded=%t, epoch=%s): %d %s", service.store.BoundedMetadataEnabled(), access.AuthzEpoch, w.Code, w.Body.String())
+					t.Fatalf("expected the pulse cursor and issue edit (epoch=%s): %d %s", access.AuthzEpoch, w.Code, w.Body.String())
 				}
 				if !reflect.DeepEqual(delta.Transactions[0].Invalidations, []string{localStorePulseCursor}) ||
 					len(delta.Transactions[0].Upserts) != 0 || len(delta.Transactions[1].Upserts) != 1 ||
@@ -393,7 +389,6 @@ func TestLocalStoreIssueChangesIgnorePulseCursor(t *testing.T) {
 
 func TestLocalStoreIssueChangesIgnoreNotificationSideEffects(t *testing.T) {
 	enableLocalStoreShadowTest(t)
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			fixture := resourceAccessScaleFixture(t, repo)

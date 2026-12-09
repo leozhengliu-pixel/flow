@@ -19,9 +19,6 @@ import (
 // Invoke the real handlers with the harness's authenticated actor context so
 // this table reaches the ordinary Tier A writer without an issue-record marker.
 func TestDiscussionRoutesGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -33,8 +30,8 @@ func TestDiscussionRoutesGolden(t *testing.T) {
 	prefix := idgen.New("sw106-")
 	rootID, replyID := prefix+"root", prefix+"reply"
 	stamp := time.Now().UTC().Add(-time.Minute)
-	restore := store.ForceFullMutationsForTesting(true)
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw106_seed", "", nil, func(data *domain.Bootstrap) error {
+	channel := domain.NotificationChannelPreferences{Enabled: true, Categories: map[string]bool{"comments": true, "mentions": true}}
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw106_seed", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Issues {
 			if data.Issues[index].ID == issue.ID {
 				data.Issues[index].SubscriberIDs = []string{owner.ID, member.ID}
@@ -53,12 +50,6 @@ func TestDiscussionRoutesGolden(t *testing.T) {
 		settings := data.TeamSettings[f.public]
 		settings.ResolvedSummaries = true
 		data.TeamSettings[f.public] = settings
-		channel := domain.NotificationChannelPreferences{Enabled: true, Categories: map[string]bool{"comments": true, "mentions": true}}
-		for _, user := range []domain.User{owner, member} {
-			data.NotificationPreferences[user.ID] = domain.NotificationPreferences{
-				UserID: user.ID, Inbox: channel, Desktop: channel, Chat: &channel, EmailFormat: "immediate", UpdatedAt: stamp,
-			}
-		}
 		data.Notifications = []domain.Notification{{
 			ID: prefix + "notification", RecipientID: member.ID, IssueID: issue.ID, CommentID: rootID,
 			Actor: owner, Category: "comments", Type: "comment", GroupKey: member.ID + ":" + issue.ID + ":comments",
@@ -70,7 +61,6 @@ func TestDiscussionRoutesGolden(t *testing.T) {
 		}}
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,17 +86,32 @@ func TestDiscussionRoutesGolden(t *testing.T) {
 			data.Comments[issue.ID][0].Resolved = true
 			data.Comments[issue.ID][0].ThreadSummary = &domain.CommentThreadSummary{Content: "Existing summary"}
 		}
-		restore := store.ForceFullMutationsForTesting(true)
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw106_reset", "", nil, func(next *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw106_reset", "", nil, func(next *domain.Bootstrap) error {
 			*next = data
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}
+		for _, user := range []domain.User{owner, member} {
+			prefs := domain.NotificationPreferences{
+				UserID: user.ID, Inbox: channel, Desktop: channel, Chat: &channel, EmailFormat: "immediate", UpdatedAt: stamp,
+			}
+			scope := store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "notificationPreferences", ID: user.ID}}}
+			if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "notification_preferences.updated", user.ID, nil, scope, func(data *domain.Bootstrap) error {
+				data.NotificationPreferences[user.ID] = prefs
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 			t.Fatal(err)
+		}
+		scope := store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "notificationPreferences", ID: member.ID}}}
+		prefs, found, err := f.probe.WorkspaceMetadataScoped(t.Context(), workspace, scope)
+		if chat := prefs.NotificationPreferences[member.ID].Chat; err != nil || !found || chat == nil || !chat.Enabled || !chat.Categories["mentions"] {
+			t.Fatal("installed preference did not enable chat mentions", found, err)
 		}
 	}
 	mention := map[string]any{"type": "doc", "content": []any{map[string]any{

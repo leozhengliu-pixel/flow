@@ -13,9 +13,6 @@ import (
 )
 
 func TestScaleHotTeamMaintenanceIdleAndAutomation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +37,7 @@ func TestScaleHotTeamMaintenanceIdleAndAutomation(t *testing.T) {
 	projectID := prefix + "completed-project"
 	seed := func(active bool) {
 		t.Helper()
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams", "teamSettings", "states", "issues", "projects", "activities", "notifications"), workspace, "scale_p21.team_maintenance_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "teams", "teamSettings", "states", "issues", "projects", "activities", "notifications"), workspace, "scale_p21.team_maintenance_seed", "", nil, func(data *domain.Bootstrap) error {
 			if !slicesContainsTeam(data.Teams, private) {
 				data.Teams = append(data.Teams, domain.Team{ID: private, Key: "HMP", Private: true})
 			}

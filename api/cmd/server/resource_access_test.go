@@ -273,8 +273,6 @@ func TestScaleNarrowResourceRoutes(t *testing.T) {
 }
 
 func TestScaleResourceReadHandoffRevocation(t *testing.T) {
-	// The unbounded store remains supported while residency can be disabled.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -289,10 +287,17 @@ func TestScaleResourceReadHandoffRevocation(t *testing.T) {
 			t.Fatal(err)
 		}
 		member, user := resourceAccessScaleJoin(t, f, "P03 revoke", fmt.Sprintf("p03-revoke-%d@example.com", time.Now().UnixNano()), "member", "p03-revoke")
-		r := httptest.NewRequest(http.MethodGet, "/api/projects/p03-revoke", nil)
+		const path = "/api/projects/p03-revoke"
+		if before := resourceAccessScaleRead(t, f, member, "", http.MethodGet, path, workspace); before.Code != http.StatusOK {
+			t.Fatalf("member could not read the project before revocation: %d %s", before.Code, before.Body)
+		}
+		r := httptest.NewRequest(http.MethodGet, f.host.URL+path, nil)
 		r.SetPathValue("id", "p03-revoke")
 		r = r.WithContext(context.WithValue(r.Context(), authUserContextKey{}, user))
 		r.Header.Set("X-Workspace-Key", workspace)
+		for _, cookie := range member.Jar.Cookies(r.URL) {
+			r.AddCookie(cookie)
+		}
 		r, release := beginRequestResourceReads(r)
 		defer release()
 		if !f.service.resourceAllowed(r, workspace, user.ID) {
@@ -307,21 +312,22 @@ func TestScaleResourceReadHandoffRevocation(t *testing.T) {
 		if w.Code != http.StatusForbidden {
 			t.Fatalf("retained detail survived revocation: %d %s", w.Code, w.Body)
 		}
-		if next := resourceAccessScaleRead(t, f, member, "", http.MethodGet, "/api/projects/p03-revoke", workspace); next.Code != http.StatusForbidden {
+		if next := resourceAccessScaleRead(t, f, member, "", http.MethodGet, path, workspace); next.Code != http.StatusForbidden {
 			t.Fatalf("next request survived revocation: %d", next.Code)
 		}
 	}
 }
 
 func TestResourceReadDeliveryRechecksAdmittedAPIKey(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	db := newScaleDatabase(t)
 	repo, owner, actor := db.repo, db.users[0], db.users[1]
+	if !repo.RecordJournalReady() {
+		t.Fatal("serving store opened without journal capture")
+	}
 	service := &server{store: repo}
 	const id, slug, description = "key-delivery-project", "renamed-000000000003", "Key delivery detail"
 	var teamID string
-	if err := repo.MutateWorkspace(t.Context(), db.key, "test.key_delivery_project", id, nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.key_delivery_project", id, nil, func(data *domain.Bootstrap) error {
 		teamID = data.Teams[0].ID
 		data.Projects = append(data.Projects, domain.Project{ID: id, SlugID: slug, PreviousSlugIDs: []string{"previous-name"}, TeamIDs: []string{teamID}, Description: description})
 		return nil
@@ -335,11 +341,15 @@ func TestResourceReadDeliveryRechecksAdmittedAPIKey(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			keyID := "key-delivery-" + change
 			bearer := "test-bearer-" + change
-			if err := repo.MutateWorkspace(t.Context(), db.key, "test.key_delivery", id, nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.key_delivery", id, nil, func(data *domain.Bootstrap) error {
 				data.APIKeys = append(data.APIKeys, domain.APIKey{ID: keyID, CreatorID: owner.ID, SecretHash: secretHash(bearer), Scopes: []string{"read"}, TeamRestriction: "all"})
 				return nil
 			}); err != nil {
 				t.Fatal(err)
+			}
+			before, err := repo.AuthzEpoch(t.Context(), db.workspaceID)
+			if err != nil || before == "" {
+				t.Fatalf("read admitted authorization epoch: %q, %v", before, err)
 			}
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/projects/"+slug, nil)
 			r.Header.Set("X-Workspace-Key", db.key)
@@ -366,7 +376,7 @@ func TestResourceReadDeliveryRechecksAdmittedAPIKey(t *testing.T) {
 						writeUnrelatedAgentSkill(t, db, "during-project-delivery")
 						return
 					}
-					if err := repo.MutateWorkspace(t.Context(), db.key, "test.key_delivery_update", keyID, nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.key_delivery_update", keyID, nil, func(data *domain.Bootstrap) error {
 						for i := range data.APIKeys {
 							key := &data.APIKeys[i]
 							if key.ID != keyID {
@@ -402,12 +412,12 @@ func TestResourceReadDeliveryRechecksAdmittedAPIKey(t *testing.T) {
 			if w.Code != want || strings.Contains(w.Body.String(), description) != (want == http.StatusOK) {
 				t.Fatalf("project delivery status=%d, want %d: %.200s", w.Code, want, w.Body)
 			}
-			wantLookups := 1
-			if change == "usage" || change == "metadata" {
-				wantLookups = 2
+			if lookups != 1 {
+				t.Fatalf("delivery checked credential %d times, want one live check", lookups)
 			}
-			if lookups != wantLookups {
-				t.Fatalf("delivery checked credential %d times, want %d", lookups, wantLookups)
+			after, err := repo.AuthzEpoch(t.Context(), db.workspaceID)
+			if err != nil || (before != after) != (want == http.StatusForbidden) {
+				t.Fatalf("authorization epoch after %s: %q -> %q, %v", change, before, after, err)
 			}
 		})
 	}

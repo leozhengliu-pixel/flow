@@ -16,9 +16,6 @@ import (
 )
 
 func TestLoopReadsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, targetID, runID := f.data.Workspace.URLKey, idgen.New("loop_sw24_"), idgen.New("run_sw24_")
@@ -28,7 +25,7 @@ func TestLoopReadsDifferential(t *testing.T) {
 			Level: "team", TeamID: "hidden-team-reference", TeamAccess: "selected", ConnectorIDs: []string{"hidden-connector-reference"},
 			Instructions: "Read and report.", Creator: f.data.Viewer, CreatedAt: now, UpdatedAt: now,
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "loops"), workspace, "scale_p21_sw24.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "loops"), workspace, "scale_p21_sw24.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Loops = []domain.Loop{target}
 			for range 70 {
 				data.Loops = append(data.Loops, domain.Loop{ID: idgen.New("sw24-unrelated-loop-"), Name: "Unrelated"})
@@ -158,7 +155,7 @@ func TestLoopReadsDifferential(t *testing.T) {
 		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "loops"), workspace, "scale_p21_sw24.large", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "loops"), workspace, "scale_p21_sw24.large", "", nil, func(data *domain.Bootstrap) error {
 			data.Loops[0].Instructions = strings.Repeat("large target loop ", 20000)
 			return nil
 		}); err != nil {

@@ -15,8 +15,6 @@ import (
 )
 
 func TestScaleHotWebhookFailureAdapter(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +44,7 @@ func TestScaleHotWebhookFailureAdapter(t *testing.T) {
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "webhooks", "webhookFailureEvents"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "webhooks", "webhookFailureEvents"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 				data.Webhooks = []domain.Webhook{{ID: target, Enabled: true, URL: "https://example.test/canonical"}}
 				data.WebhookFailureEvents = nil
 				for index := range 55 {

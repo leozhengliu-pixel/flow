@@ -172,8 +172,6 @@ func TestScaleApplicationWebhookSweepCapturedAndFailure(t *testing.T) {
 }
 
 func TestScaleApplicationWebhookSweepWarmReloadBodyBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	now := time.Date(2026, 11, 14, 1, 2, 3, 4, time.UTC)
@@ -184,7 +182,7 @@ func TestScaleApplicationWebhookSweepWarmReloadBodyBound(t *testing.T) {
 	defer view.releaseMetadataLogicalSources()
 	wantWork := map[bool]int{}
 	for _, scale := range []int{1, 10} {
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "webhooks", "issueSlas", "slaEvents", "documents"), workspace, "scale_p21.application_sweep_fixture", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "webhooks", "issueSlas", "slaEvents", "documents"), workspace, "scale_p21.application_sweep_fixture", "", nil, func(data *domain.Bootstrap) error {
 			data.Webhooks = []domain.Webhook{{ID: "sweep-hook", Enabled: true, AuditLog: true, TeamRestriction: "all", ManagedBy: "application", ResourceTypes: []string{"app_user_notifications"}, Name: strings.Repeat("unrelated name ", scale*20000)}}
 			data.Documents = []domain.Document{{ID: "sweep-document", Content: strings.Repeat("unrelated body ", scale*20000)}}
 			data.IssueSLAs = []domain.IssueSLA{{ID: "sweep-sla", RuleID: "rule", IssueID: "issue", Status: "active", StartedAt: now.Add(-5 * time.Hour), DueAt: now.Add(time.Hour)}}

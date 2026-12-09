@@ -28,9 +28,6 @@ import (
 )
 
 func TestWebhookSelectionDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_INTEGRATION_SW18_WEBHOOK", "environment-webhook")
 	t.Setenv("FLOW_INTEGRATION_SW18_SLACK", "environment-slack")
 	for _, repo := range scaleServerTestStores(t) {
@@ -162,9 +159,6 @@ func TestWebhookSelectionDifferential(t *testing.T) {
 }
 
 func TestTeamResourcesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "sw18-test-key")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -183,7 +177,7 @@ func TestTeamResourcesDifferential(t *testing.T) {
 		sections[4].Name = strings.Repeat("large legal section 数据 <>& ", 20000)
 		resources[6].Title = strings.Repeat("large legal title 数据 <>& ", 20000)
 		resources[7].URL = "/uploads/sw18-resource.png"
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teamResourceSections", "teamPinnedResources"), workspace, "team.resource_updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "teamResourceSections", "teamPinnedResources"), workspace, "team.resource_updated", "", nil, func(data *domain.Bootstrap) error {
 			data.TeamResourceSections = append(slices.Clone(sections), domain.TeamResourceSection{ID: "sw18-unrelated-section", TeamID: "other", Name: strings.Repeat("unrelated ", 40000)})
 			data.TeamPinnedResources = append(slices.Clone(resources), domain.TeamPinnedResource{ID: "sw18-unrelated-resource", TeamID: "other", Title: strings.Repeat("unrelated ", 40000)})
 			return nil

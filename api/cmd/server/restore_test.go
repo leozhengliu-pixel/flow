@@ -17,9 +17,6 @@ import (
 )
 
 func TestRestoreTeamDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -44,7 +41,7 @@ func TestRestoreTeamDifferential(t *testing.T) {
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams", "teamSettings", "documents"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
 				target := domain.Team{ID: targetID, Key: "SW20", Name: "Restorable", Private: true}
 				if archived {
 					target.ArchivedAt, target.UpdatedAt = &stamp, &stamp
@@ -198,7 +195,7 @@ func TestRestoreTeamDifferential(t *testing.T) {
 		})
 		t.Run("budget-and-recovery", func(t *testing.T) {
 			reset(true)
-			if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
 				for i := range data.Teams {
 					if data.Teams[i].ID == targetID {
 						data.Teams[i].ExternalSource = strings.Repeat("large selected source ", 15000)

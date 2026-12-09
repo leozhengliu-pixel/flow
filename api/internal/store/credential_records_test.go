@@ -102,35 +102,50 @@ func TestCredentialTypedDifferential(t *testing.T) {
 }
 
 func TestCredentialInline(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	probe, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer probe.releaseMetadataLogicalSources()
+	var raw []byte
+	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
 	for _, mode := range []string{"nil", "empty", "empty-id", "duplicate-id", "long-id"} {
 		t.Run(mode, func(t *testing.T) {
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "oauthApplications"), workspace, "oauth_application.updated", "", nil, func(data *domain.Bootstrap) error {
-				data.OAuthApplications = nil
-				if mode == "empty" {
-					data.OAuthApplications = []domain.OAuthApplication{}
-				} else if mode != "nil" {
-					id := ""
-					if mode == "duplicate-id" {
-						id = "duplicate"
-					} else if mode == "long-id" {
-						id = strings.Repeat("x", 192)
-					}
-					data.OAuthApplications = []domain.OAuthApplication{{ID: id, Name: "first"}, {ID: id, Name: "second"}}
+			var want []domain.OAuthApplication
+			switch mode {
+			case "nil":
+			case "empty":
+				want = []domain.OAuthApplication{}
+			default:
+				id := ""
+				if mode == "duplicate-id" {
+					id = "duplicate"
+				} else if mode == "long-id" {
+					id = strings.Repeat("x", 192)
 				}
-				return nil
-			}); err != nil {
+				want = []domain.OAuthApplication{{ID: id, Name: "first"}, {ID: id, Name: "second"}}
+			}
+			// Seed canonical inline JSON before the resident writer normalizes nil slices.
+			applications, err := json.Marshal(want)
+			if err != nil {
 				t.Fatal(err)
 			}
-			legacy, _ := f.WorkspaceMetadata(workspace)
+			fields["oauthApplications"] = applications
+			encoded, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_states SET data=? WHERE workspace_key=?`, encoded, workspace); err != nil {
+				t.Fatal(err)
+			}
 			var actual []domain.OAuthApplication
 			shape, err := probe.VisitCanonicalCredentialSettings(t.Context(), workspace, "oauthApplications", nil, func(_ context.Context, data domain.Bootstrap) error {
 				actual = append(actual, data.OAuthApplications...)
@@ -142,8 +157,8 @@ func TestCredentialInline(t *testing.T) {
 			if !shape.Nil && actual == nil {
 				actual = []domain.OAuthApplication{}
 			}
-			if !reflect.DeepEqual(legacy.OAuthApplications, actual) {
-				t.Fatal("inline collection shape/order changed")
+			if !shape.WorkspaceFound || !shape.FieldPresent || shape.Nil != (want == nil) || !reflect.DeepEqual(want, actual) {
+				t.Fatal("inline collection shape/order changed", shape, len(actual))
 			}
 		})
 	}
@@ -184,9 +199,6 @@ func TestCredentialEscapingAdmission(t *testing.T) {
 }
 
 func TestCredentialCanonicalVisitor(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	probe, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -206,17 +218,20 @@ func TestCredentialCanonicalVisitor(t *testing.T) {
 	if err := json.Unmarshal(fixtures["integrationConnections"], &connection); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "apiKeys", "oauthApplications", "integrationConnections"), workspace, "scale_p21_sw17.credential_fixture", "", nil, func(data *domain.Bootstrap) error {
+	apps := []domain.OAuthApplication{app}
+	for index := range 61 {
+		apps = append(apps, domain.OAuthApplication{ID: fmt.Sprintf("small-%03d", index), Name: fmt.Sprintf("position-%03d", index)})
+	}
+	want := map[string]any{
+		"apiKeys": []domain.APIKey{key}, "oauthApplications": apps, "integrationConnections": []domain.IntegrationConnection{connection},
+	}
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "apiKeys", "oauthApplications", "integrationConnections"), workspace, "scale_p21_sw17.credential_fixture", "", nil, func(data *domain.Bootstrap) error {
 		data.APIKeys, data.IntegrationConnections = []domain.APIKey{key}, []domain.IntegrationConnection{connection}
-		data.OAuthApplications = []domain.OAuthApplication{app}
-		for index := range 61 {
-			data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{ID: fmt.Sprintf("small-%03d", index), Name: fmt.Sprintf("position-%03d", index)})
-		}
+		data.OAuthApplications = apps
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	legacy, _ := f.WorkspaceMetadata(workspace)
 	spoolBefore := recordSpoolBytes.Load()
 	events := 0
 	probe.SetWebhookSink(func(string, domain.DomainEvent) { events++ })
@@ -253,16 +268,7 @@ func TestCredentialCanonicalVisitor(t *testing.T) {
 		if err != nil || !shape.WorkspaceFound || shape.Nil {
 			t.Fatal("canonical visitor failed", kind, shape, err)
 		}
-		var want any
-		switch kind {
-		case "apiKeys":
-			want = legacy.APIKeys
-		case "oauthApplications":
-			want = legacy.OAuthApplications
-		default:
-			want = legacy.IntegrationConnections
-		}
-		left, _ := json.Marshal(want)
+		left, _ := json.Marshal(want[kind])
 		right, _ := json.Marshal(got)
 		if !bytes.Equal(left, right) {
 			t.Fatal("canonical typed family/order changed", kind)

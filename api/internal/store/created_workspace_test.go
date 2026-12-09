@@ -12,30 +12,20 @@ import (
 // Every way a bounded store creates a workspace leaves it served: its
 // installed logical source and resident policy image are in place before the
 // creation returns, a peer store sharing the database installs it on its
-// reload, and a flag-on restart's coverage check accepts it.
+// reload, and a restart's coverage check accepts it.
 func TestCreatedWorkspaceIsInstalled(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	path := filepath.Join(t.TempDir(), "sw602.db")
-	open := func(bounded bool) *SQLiteStore {
+	open := func() *SQLiteStore {
 		t.Helper()
-		value := "off"
-		if bounded {
-			value = "on"
-		}
-		t.Setenv("FLOW_BOUNDED_METADATA", value)
-		repo, err := OpenDatabase(DatabaseConfig{Driver: "sqlite", Path: path})
+		repo, err := OpenDatabaseContext(t.Context(), DatabaseConfig{Driver: "sqlite", Path: path})
 		if err != nil {
-			t.Fatalf("open bounded=%v: %v", bounded, err)
+			t.Fatal(err)
 		}
-		if repo.BoundedMetadataEnabled() != bounded {
-			t.Fatalf("bounded=%v store opened with bounded=%v", bounded, repo.BoundedMetadataEnabled())
-		}
+		t.Cleanup(func() { _ = repo.Close() })
 		return repo
 	}
 	ctx := t.Context()
-	repo := open(false)
+	repo := open()
 	user, token, err := repo.Register(ctx, "SW602 owner", idgen.New("sw602-")+"@example.test", "sw602-fixture-password")
 	if err != nil {
 		t.Fatal(err)
@@ -45,18 +35,16 @@ func TestCreatedWorkspaceIsInstalled(t *testing.T) {
 	}
 	user.EmailVerified = true
 	actor := ContextWithActor(ctx, user)
-	if _, err := repo.CreateWorkspace(actor, "SW602 legacy", "sw602-legacy", "us"); err != nil {
-		t.Fatal(err)
-	}
-	if err := completeCatalog(ctx, repo); err != nil {
+	baseline, err := repo.CreateWorkspace(actor, "SW602 legacy", "sw602-legacy", "us")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	repo = open(true)
-	peer := open(true)
+	repo = open()
+	peer := open()
 	created := map[string]domain.Bootstrap{}
 	// The plain creation (request context, no COLD marker) and the seeded
 	// one (onboarding's tutorial, perf-seed).
@@ -84,8 +72,7 @@ func TestCreatedWorkspaceIsInstalled(t *testing.T) {
 		if !ok || stored.Workspace.ID != data.Workspace.ID || len(stored.Teams) != len(data.Teams) {
 			t.Errorf("%s: resident image %v %+v does not hold the created workspace", key, ok, stored.Workspace)
 		}
-		// The resident image holds core and policy fields only, as a
-		// flag-on start installs it.
+		// Startup and creation keep only core and policy fields resident.
 		if len(stored.Labels) != 0 || len(stored.States) != 0 {
 			t.Errorf("%s: the resident image holds record fields (%d labels, %d states)", key, len(stored.Labels), len(stored.States))
 		}
@@ -117,11 +104,17 @@ func TestCreatedWorkspaceIsInstalled(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The restart's coverage check accepts the created workspaces.
-	repo = open(true)
-	defer repo.Close()
+	repo = open()
 	for key := range created {
 		if !repo.InstalledWorkspaceForTesting(key) {
 			t.Errorf("%s: not installed after the restart", key)
 		}
+	}
+	if stored, found := repo.storedWorkspace(baseline.Workspace.URLKey); !found || stored.Workspace.ID != baseline.Workspace.ID {
+		t.Fatal("restart lost the workspace present before the two creations")
+	}
+	data, found := repo.WorkspaceMetadataFields("sw602-seeded", "labels")
+	if !found || len(data.Labels) != len(seeded.Labels) || data.Labels[len(data.Labels)-1].ID != seeded.Labels[len(seeded.Labels)-1].ID {
+		t.Fatal("restart lost the seeded label or its position")
 	}
 }

@@ -151,9 +151,6 @@ func (f scaleTeamCreateFixture) apiKeysColdDifferential(t *testing.T, name strin
 }
 
 func TestAPIKeyAndMCPSettingsRoutes(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	oldSlots := webhookDeliverySlots
 	webhookDeliverySlots = make(chan struct{})

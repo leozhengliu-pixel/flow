@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,13 +23,10 @@ func scaleDirectoryJSON(t *testing.T, value any) string {
 }
 
 func TestScaleDocumentDirectorySourcesOrdinalsAndSearch(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-directory-")
 	at := time.Date(2025, 3, 4, 5, 6, 7, 8, time.FixedZone("directory", 8*3600))
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = []domain.Document{
 			{ID: target, Title: "Boundary", Content: "Start " + strings.Repeat("x", 32761) + "\u03a9 \u1e9e\xff", ContentState: "state-only", ContentData: map[string]any{"native": int64(7)}, Creator: data.Viewer, UpdatedAt: at, Revisions: []domain.DocumentRevision{{ID: "history", Content: "Full history", Author: data.Viewer}}},
 			{ID: target + "-second", Title: "Second", Content: "second body", Creator: data.Viewer, UpdatedAt: at},
@@ -52,21 +48,22 @@ func TestScaleDocumentDirectorySourcesOrdinalsAndSearch(t *testing.T) {
 				f.forgetCopyRevisionLocked(workspace)
 				f.mu.Unlock()
 			}
-			if state == "duplicate" {
-				f.mu.Lock()
-				data := f.workspaces[workspace]
-				duplicate := data.Documents[0]
-				duplicate.Title, duplicate.Content = "Other occurrence", "other body"
-				data.Documents = append(slices.Clone(data.Documents), duplicate)
-				f.workspaces[workspace] = data
-				f.mu.Unlock()
-			}
 			view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer view.releaseMetadataLogicalSources()
-			literal, err := f.PagedWorkspaceMetadata(t.Context(), workspace, f.data.Viewer.ID)
+			if state == "duplicate" {
+				// Canonical rows have unique IDs. Repeated occurrences are
+				// legal in a caller's installed native input.
+				data := scaleColdTeamNative(t, view, workspace)
+				duplicate := data.Documents[0]
+				duplicate.Title, duplicate.Content = "Other occurrence", "other body"
+				data.Documents = append(data.Documents, duplicate)
+				scaleInstallNativeSource(t, view, workspace, data)
+			}
+			ctx := WithColdWork(t.Context(), "document directory projection oracle")
+			literal, err := view.PagedWorkspaceMetadata(ctx, workspace, f.data.Viewer.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,14 +123,11 @@ func TestScaleDocumentDirectorySourcesOrdinalsAndSearch(t *testing.T) {
 }
 
 func TestScaleDocumentDirectoryBodyGrowthAndFailure(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-directory-growth-")
 	held := 0
 	for _, size := range []int{16 << 10, 160 << 10} {
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_growth", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_growth", "", nil, func(data *domain.Bootstrap) error {
 			data.Documents = []domain.Document{{ID: target, Title: "Stable", Content: strings.Repeat("x", size), ContentState: strings.Repeat("y", size), ContentData: map[string]any{"body": strings.Repeat("z", size)}, Creator: data.Viewer, Revisions: []domain.DocumentRevision{{ID: "history", Content: strings.Repeat("h", size), Author: data.Viewer}}}}
 			return nil
 		}); err != nil {
@@ -192,16 +186,14 @@ func TestScaleDocumentDirectoryBodyGrowthAndFailure(t *testing.T) {
 func TestScaleDocumentDirectoryRevisionBodies(t *testing.T) {
 	for _, mode := range []string{"large", "missing", "invalid-json", "bad-gzip", "empty-key", "cache"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := journalScaleDatabase(t)
 			workspace, target := f.data.Workspace.URLKey, idgen.New("p21-directory-revisions-")
 			key := target + "-body"
 			if mode == "empty-key" {
 				key = ""
 			}
-			body := []byte(`{"content":"` + strings.Repeat("full history ", 6000) + `","contentState":"state","contentData":{"rows":[{},{},{}]}}`)
+			content := strings.Repeat("full history ", 6000)
+			body := []byte(`{"content":"` + content + `","contentState":"state","contentData":{"rows":[{},{},{}]}}`)
 			stored := gzipBody(body)
 			if mode == "invalid-json" {
 				stored = gzipBody([]byte(`{"content":`))
@@ -217,7 +209,7 @@ func TestScaleDocumentDirectoryRevisionBodies(t *testing.T) {
 			if mode == "cache" {
 				f.db.content.cache.put(workspace+"/"+key, body)
 			}
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_revisions", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_revisions", "", nil, func(data *domain.Bootstrap) error {
 				data.Documents = []domain.Document{{ID: target, Creator: data.Viewer, Revisions: []domain.DocumentRevision{
 					{ID: "inline", Content: "Original", Author: data.Viewer},
 					{ID: "offloaded", Author: data.Viewer, Offloaded: domain.OffloadedContent{"body": {Key: key, Size: 1}}},
@@ -227,12 +219,6 @@ func TestScaleDocumentDirectoryRevisionBodies(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			want, err := f.PagedWorkspaceMetadata(t.Context(), workspace, f.data.Viewer.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			wantDoc := want.Documents[0]
-			wantDoc.Revisions = slices.Clone(wantDoc.Revisions)
 			view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 			if err != nil {
 				t.Fatal(err)
@@ -247,9 +233,27 @@ func TestScaleDocumentDirectoryRevisionBodies(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			legacyErr := f.LoadDocumentRevisionBodies(t.Context(), workspace, wantDoc.Revisions)
-			if scaleDirectoryJSON(t, wantDoc) != scaleDirectoryJSON(t, value.Document) || (legacyErr == nil) != (value.RevisionError == nil) {
-				t.Fatalf("revision behavior differs: literal=%v bounded=%v", legacyErr, value.RevisionError)
+			corrupt := mode == "invalid-json" || mode == "bad-gzip"
+			if (value.RevisionError != nil) != corrupt {
+				t.Fatalf("revision error for %s = %v", mode, value.RevisionError)
+			}
+			revisions := value.Document.Revisions
+			if value.Document.ID != target || len(revisions) != 3 || revisions[0].ID != "inline" || revisions[0].Content != "Original" {
+				t.Fatal("directory lost the document or its inline revision")
+			}
+			for index, id := range []string{"offloaded", "duplicate"} {
+				revision := revisions[index+1]
+				if revision.ID != id || revision.Author.ID != f.data.Viewer.ID {
+					t.Fatalf("revision %d lost its ID or author", index+1)
+				}
+				if corrupt || mode == "missing" {
+					if ref, found := revision.Offloaded["body"]; !found || ref.Key != key || ref.Size != 1 || revision.Content != "" {
+						t.Fatalf("unreadable revision %s lost its stored reference", id)
+					}
+				} else if revision.Content != content || revision.ContentState != "state" || revision.Offloaded != nil ||
+					scaleDirectoryJSON(t, revision.ContentData) != `{"rows":[{},{},{}]}` {
+					t.Fatalf("revision %s did not restore its body", id)
+				}
 			}
 			if mode == "large" && view.MetadataWorkUsedForTesting() <= base+len(body)*16 {
 				t.Fatal("actual inflated body was not admitted")
@@ -276,12 +280,9 @@ func TestScaleDocumentDirectoryRevisionBodies(t *testing.T) {
 }
 
 func TestScaleDocumentDirectoryBorrowedSnapshotAndRevocation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("p21-directory-snapshot-")
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_snapshot", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_snapshot", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = []domain.Document{{ID: target, Title: "Original", Creator: data.Viewer}}
 		return nil
 	}); err != nil {
@@ -290,33 +291,27 @@ func TestScaleDocumentDirectoryBorrowedSnapshotAndRevocation(t *testing.T) {
 	if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	ctx, release, err := f.BeginWorkspaceRead(t.Context(), workspace)
+	ctx, release, err := f.BeginWorkspaceRead(WithColdWork(t.Context(), "document directory caller snapshot"), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	f.mu.Lock()
-	originalSource := f.workspaces[workspace]
-	duplicateSource := originalSource
-	duplicate := duplicateSource.Documents[0]
-	duplicate.Title = "Duplicate installed occurrence"
-	duplicateSource.Documents = append(slices.Clone(duplicateSource.Documents), duplicate)
-	f.workspaces[workspace] = duplicateSource
-	f.mu.Unlock()
 	certified, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
+	duplicateSource := scaleColdTeamNative(t, certified, workspace)
+	duplicate := duplicateSource.Documents[0]
+	duplicate.Title = "Duplicate installed occurrence"
+	duplicateSource.Documents = append(duplicateSource.Documents, duplicate)
+	scaleInstallNativeSource(t, certified, workspace, duplicateSource)
 	certifiedRead, err := certified.BeginDocumentDirectoryRead(ctx, workspace, f.data.Viewer.ID, nil)
 	if err != nil || len(certifiedRead.Entries) != 1 || certifiedRead.Entries[0].Document.Title != "Original" {
 		t.Fatal("duplicate certified source did not retain the literal caller-snapshot fallback", err)
 	}
 	certifiedRead.Close()
 	certified.releaseMetadataLogicalSources()
-	f.mu.Lock()
-	f.workspaces[workspace] = originalSource
-	f.mu.Unlock()
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_later", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_later", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents[0].Title = "Later"
 		return nil
 	}); err != nil {

@@ -11,9 +11,6 @@ import (
 )
 
 func TestAppendingAggregateUsesCreatedRecords(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	firstID, secondID := idgen.New("conversation_sw28_first_"), idgen.New("conversation_sw28_second_")
@@ -32,7 +29,7 @@ func TestAppendingAggregateUsesCreatedRecords(t *testing.T) {
 		if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "aiConversations", "webhooks"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "aiConversations", "webhooks"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 			data.AIConversations = []domain.AIConversation{{ID: "existing_sw28", Title: "Before"}}
 			data.Webhooks = []domain.Webhook{{ID: "hook_sw28_append", URL: "https://example.test/sw28-append", Enabled: true}}
 			return nil

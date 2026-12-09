@@ -20,15 +20,12 @@ import (
 // The remaining HTTP authorization adapter stays separately registered as a
 // blocker; this fixture must not bypass the production activation guard.
 func TestScaleScopedAccessorWorkedExamples(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	enableConnectorSecrets(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
 		public, private, child := idgen.New("p21-public-"), idgen.New("p21-private-"), idgen.New("p21-child-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Teams = append(data.Teams, domain.Team{ID: public, Key: public}, domain.Team{ID: private, Key: private, Private: true}, domain.Team{ID: child, Key: child})
 			data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
 			data.TeamSettings[child] = domain.TeamSettings{TeamID: child, ParentTeamID: private, Access: "public"}
@@ -118,7 +115,7 @@ func TestScaleScopedAccessorWorkedExamples(t *testing.T) {
 							if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 								t.Fatal(err)
 							}
-							if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.policy_reset", "", nil, func(data *domain.Bootstrap) error {
+							if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.policy_reset", "", nil, func(data *domain.Bootstrap) error {
 								data.Settings["applicationPolicies"] = []applicationPolicy{{ID: "p21-shared", Name: "Before", Kind: "oauth", Shared: true, Status: "approved", OwnerID: f.data.Viewer.ID}}
 								return nil
 							}); err != nil {

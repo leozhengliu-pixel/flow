@@ -26,7 +26,7 @@ func legacyPublicationSetup(t *testing.T, reload bool) legacyPublicationFixture 
 	t.Helper()
 	f, _, _ := warmLogicalFixture(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "users"), workspace, "scale_p21.sw95_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "users"), workspace, "scale_p21.sw95_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Viewer.Name = "SW95 resident preimage"
 		data.Users = []domain.User{data.Viewer, {ID: "sw95-untouched-user", Name: "Untouched directory actor", AppScopes: []string{}}}
 		return nil

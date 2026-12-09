@@ -24,8 +24,7 @@ func generalBootstrapSeed(t *testing.T, repo *store.SQLiteStore) issueBootstrapR
 	t.Helper()
 	f := issueBootstrapRoutesSeed(t, repo)
 	at := time.Date(2026, 11, 15, 12, 13, 14, 123456789, time.UTC)
-	restore := store.ForceFullMutationsForTesting(true)
-	err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw164_seed", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw164_seed", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Projects {
 			data.Projects[index].UpdateSchedule = &domain.ProjectUpdateSchedule{Mode: "never"}
 			if data.Projects[index].ID == f.project {
@@ -71,7 +70,6 @@ func generalBootstrapSeed(t *testing.T, repo *store.SQLiteStore) issueBootstrapR
 		}}
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,8 +269,7 @@ func developmentClock(t *testing.T, value any, trace generalBootstrapTrace) {
 
 func generalBootstrapMembers(t *testing.T, repo, view *store.SQLiteStore, workspace string, synthesized bool) {
 	t.Helper()
-	restore := store.ForceFullMutationsForTesting(true)
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw164_members", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw164_members", "", nil, func(data *domain.Bootstrap) error {
 		data.Members = nil
 		if synthesized {
 			return nil
@@ -287,7 +284,6 @@ func generalBootstrapMembers(t *testing.T, repo, view *store.SQLiteStore, worksp
 		}
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,9 +293,6 @@ func generalBootstrapMembers(t *testing.T, repo, view *store.SQLiteStore, worksp
 }
 
 func TestGeneralBootstrapHTTP(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "sw164-fixed-signing-fixture")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo, err := store.OpenDatabase(config)
@@ -466,8 +459,7 @@ func TestGeneralBootstrapHTTP(t *testing.T) {
 		test := generalBootstrapCase{issueBootstrapRoutesCase: issueBootstrapRoutesCase{workspace: workspace, user: f.data.Viewer, spool: 0}}
 		test.atHeader = func() {
 			changed = true
-			restore := store.ForceFullMutationsForTesting(true)
-			err := peer.MutateWorkspace(t.Context(), workspace, "scale_p21.sw164_peer", "", nil, func(data *domain.Bootstrap) error {
+			err := peer.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw164_peer", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.Issues {
 					if data.Issues[index].ID == f.issue {
 						data.Issues[index].Description = "SW164_ISSUE_AFTER"
@@ -478,7 +470,6 @@ func TestGeneralBootstrapHTTP(t *testing.T) {
 				data.Notifications[0].Title, data.NotificationDeliveries[0].Error = "SW164_NOTIFICATION_AFTER", "SW164_DELIVERY_AFTER"
 				return nil
 			})
-			restore()
 			if err != nil {
 				t.Fatal("peer snapshot interleave failed", err)
 			}

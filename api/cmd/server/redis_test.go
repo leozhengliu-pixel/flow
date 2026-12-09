@@ -72,7 +72,6 @@ func TestRealtimeReceiptDoesNotWaitForRedisPublish(t *testing.T) {
 
 func TestScaleCompactHeadAndMixedReaderEnvelope(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleNewFixture(t, 1)
 	event := scaleRename(t, f, "compact hint")
 	event.ClientID = "p11-browser"

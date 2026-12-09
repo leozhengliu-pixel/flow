@@ -15,15 +15,12 @@ import (
 // answer exactly as the hydrated literal copy, also on their canonical
 // (non-resident) path.
 func TestResourceReadInlineCollections(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	prefix := idgen.New("sw540-")
 	public, private := prefix+"public", prefix+"private"
 	project, initiative := prefix+"project", prefix+"initiative"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw540_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw540_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public}, domain.Team{ID: private, Private: true})
 		data.TeamSettings[public] = domain.TeamSettings{TeamID: public, Access: "public"}
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
@@ -88,12 +85,9 @@ func TestResourceReadInlineCollections(t *testing.T) {
 		allowed bool
 	}
 	literals := func() map[string]literal {
-		// The literal answer comes from the current hydrated copy.
-		f.mu.RLock()
-		known, exact := f.copyRevisionLocked(workspace)
-		f.mu.RUnlock()
-		if stamp, err := readMetadataStamp(t.Context(), f.db, workspace); err != nil || !exact || known.revision != stamp.revision {
-			t.Fatal("literal copy is not current", known, stamp, exact, err)
+		current, found := f.WorkspaceMetadata(workspace)
+		if !found {
+			t.Fatal("missing current inline metadata")
 		}
 		want := map[string]literal{}
 		for _, user := range users {
@@ -103,7 +97,7 @@ func TestResourceReadInlineCollections(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					data, allowed, err := f.ResourceReadMetadata(t.Context(), access, item.kind, item.ref)
+					data, allowed, err := resourceReadMetadata(access.policy, current, item.kind, item.ref)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -131,8 +125,8 @@ func TestResourceReadInlineCollections(t *testing.T) {
 		if state == "canonical" {
 			// Another writer moves the stored revision on: the view's
 			// installed source is stale, so its point readers take their
-			// canonical SQL path while the literal copy stays current.
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw540_unrelated", "", nil, func(data *domain.Bootstrap) error {
+			// canonical SQL path for the current outcome.
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw540_unrelated", "", nil, func(data *domain.Bootstrap) error {
 				data.Labels = append(data.Labels, domain.IssueLabel{ID: prefix + "label", Name: "Unrelated"})
 				return nil
 			}); err != nil {

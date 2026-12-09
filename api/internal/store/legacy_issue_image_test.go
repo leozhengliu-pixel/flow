@@ -147,7 +147,7 @@ func TestLegacyIssueImageWarmReloadBodyBound(t *testing.T) {
 	peaks := map[bool]int{}
 	for _, size := range []int{2000, 20000} {
 		f.db.SetMaxOpenConns(4)
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "documents", "settings"), workspace, "scale_p21.sw72_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "documents", "settings"), workspace, "scale_p21.sw72_seed", "", nil, func(data *domain.Bootstrap) error {
 			unused := strings.Repeat("Unrelated full installed document/settings body. ", size)
 			data.Documents = []domain.Document{{ID: "unrelated", Content: unused}}
 			data.Settings["sw72-unrelated"] = unused

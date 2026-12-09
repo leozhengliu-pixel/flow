@@ -50,16 +50,13 @@ func TestOrdinalKernelValidatesBeforeWork(t *testing.T) {
 }
 
 func TestOrdinalKernelCapturesErrorsAndRestoresServices(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, mode := range []string{"success", "callback-error", "actor-error", "cancel", "merge-error", "output-error"} {
 		t.Run(mode, func(t *testing.T) {
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey
 			id, connection := "sw202-kernel-"+mode, "sw202-kernel-connection-"+mode
 			at := time.Date(2026, 11, 16, 3, 4, 5, 6, time.UTC)
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw202_kernel_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw202_kernel_seed", "", nil, func(data *domain.Bootstrap) error {
 				*data = integrationDeliveryData(*data, id, connection, at)
 				return nil
 			}); err != nil {
@@ -164,9 +161,6 @@ func TestOrdinalKernelCapturesErrorsAndRestoresServices(t *testing.T) {
 }
 
 func TestOrdinalKernelDisplayBeforeActorAndCompleteFactory(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
 			f := journalScaleDatabase(t)
@@ -175,7 +169,7 @@ func TestOrdinalKernelDisplayBeforeActorAndCompleteFactory(t *testing.T) {
 			actor := f.data.Viewer
 			storedActor := actor
 			storedActor.Name = "Stored directory name"
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw202_kernel_display_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw202_kernel_display_seed", "", nil, func(data *domain.Bootstrap) error {
 				*data = integrationDeliveryData(*data, id, connection, at)
 				index := slices.IndexFunc(data.Users, func(user domain.User) bool { return user.ID == actor.ID })
 				if index < 0 {
@@ -233,9 +227,6 @@ func TestOrdinalKernelDisplayBeforeActorAndCompleteFactory(t *testing.T) {
 }
 
 func TestOrdinalKernelRetriesWithCapturedLargeOutput(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	id, connection := "sw202-kernel-retry-"+f.data.Workspace.ID, "sw202-kernel-retry-connection"
@@ -244,262 +235,236 @@ func TestOrdinalKernelRetriesWithCapturedLargeOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	type outcome struct {
-		Inputs                     []string
-		Captured                   []domain.IntegrationDelivery
-		State                      []json.RawMessage
-		Events, Webhooks, Realtime []any
+	const event = "integration_delivery.retry"
+	var warm domain.Bootstrap
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
+		*data = integrationDeliveryData(*data, id, connection, at)
+		data.IntegrationDeliveries = data.IntegrationDeliveries[:2]
+		data.IntegrationDeliveries[1].Status = "delivering"
+		data.IntegrationDeliveries[1].Payload = payload
+		data.IntegrationConnections = data.IntegrationConnections[:2]
+		data.IntegrationConnections[1].Config = map[string]string{"deliveryURL": "https://example.invalid/retry"}
+		// This supported warm value differs from SQL's NUL-stripped
+		// row, producing the same real scalar conflict as retry.
+		data.IntegrationConnections[1].LastError = "warm\x00before"
+		data.Documents = []domain.Document{{ID: "document_sw202_retry", ContentData: map[string]any{"id": id, "marker": "earlier retry aggregate"}}}
+		data.Webhooks = []domain.Webhook{{ID: "hook_sw202_retry", Enabled: true, URL: "https://example.invalid/hook"}}
+		warm = cloneBootstrap(*data)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	var outcomes []any
-	for _, bounded := range []bool{false, true} {
-		f.SetWorkspaceCoordinator(nil)
-		f.SetWebhookSink(nil)
-		f.SetRealtimeSink(nil)
-		if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.MutateWorkspace(t.Context(), workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
-			*data = integrationDeliveryData(*data, id, connection, at)
-			data.IntegrationDeliveries = data.IntegrationDeliveries[:2]
-			data.IntegrationDeliveries[1].Status = "delivering"
-			data.IntegrationDeliveries[1].Payload = payload
-			data.IntegrationConnections = data.IntegrationConnections[:2]
-			data.IntegrationConnections[1].Config = map[string]string{"deliveryURL": "https://example.invalid/retry"}
-			// This supported warm value differs from SQL's NUL-stripped
-			// row, producing the same real scalar conflict as retry.
-			data.IntegrationConnections[1].LastError = "warm\x00before"
-			data.Documents = []domain.Document{{ID: "document_sw202_retry", ContentData: map[string]any{"id": id, "marker": "earlier retry aggregate"}}}
-			data.Webhooks = []domain.Webhook{{ID: "hook_sw202_retry", Enabled: true, URL: "https://example.invalid/hook"}}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		warm, found := f.WorkspaceMetadata(workspace)
-		if !found || warm.IntegrationConnections[1].LastError != "warm\x00before" {
-			t.Fatal("seed did not retain the supported warm conflict")
-		}
-		known, exact := f.copyRevisionOf(workspace)
-		canonical, err := readMetadataStamp(t.Context(), f.db, workspace)
-		if err != nil || !exact || known.workspaceID != canonical.workspaceID || known.revision != canonical.revision {
-			t.Fatal("warm seed did not retain an exact generation", known, exact, canonical, err)
-		}
-		var raw []byte
-		if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='integrationConnections' AND record_key=?`, workspace, connection).Scan(&raw); err != nil {
-			t.Fatal(err)
-		}
-		var stored domain.IntegrationConnection
-		if err := json.Unmarshal(raw, &stored); err != nil || stored.LastError != "warmbefore" {
-			t.Fatal("canonical row did not exercise the NUL boundary", stored.LastError, err)
-		}
-		repo := scaleIssuePersistenceView(t, f, bounded, false)
-		t.Cleanup(func() {
-			repo.SetWorkspaceCoordinator(nil)
-			repo.SetWebhookSink(nil)
-			repo.SetRealtimeSink(nil)
-		})
-		prior := eventIDs(t, repo, workspace)
-		got := outcome{}
-		var profiles []*checkedOrdinalProfile
-		var outputCloses []func()
-		releaseConcurrent := func() {}
-		defer func() { releaseConcurrent() }()
-		t.Cleanup(func() {
-			for _, close := range outputCloses {
-				close()
-			}
-		})
-		var diagnosticMu sync.Mutex
-		phase, lastSQL, lastSQLPhase := "before-attempt", "", ""
-		lastSQLWork, lastSQLLimit := 0, 0
-		lastAdmission, lastAdmissionPhase, lastAdmissionWork := "", "", 0
-		markPhase := func(value string) {
-			diagnosticMu.Lock()
-			phase = value
-			diagnosticMu.Unlock()
-		}
-		ctx := WithMetadataOutputOwner(t.Context(), func(close func()) bool {
-			outputCloses = append(outputCloses, close)
-			return true
-		})
-		ctx = WithSQLStatementObserver(ctx, func(query string) {
-			used, limit := 0, 0
-			if bounded {
-				budget := repo.metadataResidency.work
-				budget.mu.Lock()
-				used, limit = budget.used, budget.limit
-				budget.mu.Unlock()
-			}
-			diagnosticMu.Lock()
-			lastSQL, lastSQLPhase = query, phase
-			lastSQLWork, lastSQLLimit = used, limit
-			diagnosticMu.Unlock()
-		})
-		if bounded {
-			ctx = scaleHotWebhookContext{Context: ctx, check: func() {
-				var callers [48]uintptr
-				count := runtime.Callers(2, callers[:])
-				admission := false
-				for _, caller := range callers[:count] {
-					if function := runtime.FuncForPC(caller); function != nil && strings.Contains(function.Name(), "tryAdmitAdditionalMetadataWork") {
-						admission = true
-						break
-					}
-				}
-				if !admission {
-					return
-				}
-				budget := repo.metadataResidency.work
-				if !budget.mu.TryLock() {
-					return
-				}
-				used := budget.used
-				budget.mu.Unlock()
-				var trace []string
-				frames := runtime.CallersFrames(callers[:count])
-				for {
-					frame, more := frames.Next()
-					trace = append(trace, fmt.Sprintf("%s:%d %s", frame.File, frame.Line, frame.Function))
-					if !more {
-						break
-					}
-				}
-				diagnosticMu.Lock()
-				lastAdmission, lastAdmissionPhase, lastAdmissionWork = strings.Join(trace, " <- "), phase, used
-				diagnosticMu.Unlock()
-			}}
-		}
-		locks, callbacks, webhooks, realtime := 0, 0, 0, 0
-		repo.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, key string, apply func() error) error {
-			locks++
-			markPhase(fmt.Sprintf("coordinator-%d-before-apply", locks))
-			if key != workspace {
-				t.Fatal("retry changed workspace")
-			}
-			if locks == 2 {
-				if len(got.Captured) != 1 || !bytes.Equal(got.Captured[0].Payload, payload) {
-					t.Fatal("failed callback lost its captured large output")
-				}
-				if bounded {
-					if len(profiles) != 1 || profiles[0].closed.Load() != 0 ||
-						!bytes.Equal(profiles[0].Input().IntegrationDeliveries[0].Payload, payload) {
-						t.Fatal("failed attempt closed its output before coordinator reload")
-					}
-					if used := repo.MetadataWorkUsedForTesting(); used <= metadataWorkBytes()-(metadataPolicyBytes+2<<20) {
-						t.Fatal("retry does not distinguish actual reload work from the former maximum allowance", used)
-					}
-				}
-			}
-			err := apply()
-			markPhase(fmt.Sprintf("coordinator-%d-after-apply", locks))
-			return err
-		}))
-		repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
-			webhooks++
-			got.Webhooks = append(got.Webhooks, []any{event.Type, event.AggregateID, event.ActorID, event.Payload, event.PreviousValues, event.Snapshot})
-		})
-		repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
-			realtime++
-			got.Realtime = append(got.Realtime, []any{event.Type, event.AggregateID, event.ActorID, event.Payload})
-			if bounded {
-				if len(profiles) != 2 || profiles[0].closed.Load() != 0 || profiles[1].closed.Load() != 0 {
-					t.Error("retry output profiles closed before publication returned")
-				}
-			}
-		})
-		factory := func(ctx context.Context, source *metadataLogicalSource) (metadataOrdinalProfile, error) {
-			markPhase(fmt.Sprintf("factory-%d", len(profiles)+1))
-			value, err := repo.prepareIntegrationDeliveryProfile(ctx, source, id, "integration_delivery.retry")
-			if err != nil {
-				return nil, err
-			}
-			profile := &checkedOrdinalProfile{metadataOrdinalProfile: value, nativeRole: value.Input().ViewerRole}
-			profiles = append(profiles, profile)
-			markPhase(fmt.Sprintf("factory-%d-ready", len(profiles)))
-			return profile, nil
-		}
-		mutate := integrationDeliveryMutation(id, "integration_delivery.retry", at.Add(time.Hour))
-		callback := func(data *domain.Bootstrap) error {
-			callbacks++
-			markPhase(fmt.Sprintf("callback-%d", callbacks))
-			index := slices.IndexFunc(data.IntegrationConnections, func(value domain.IntegrationConnection) bool { return value.ID == connection })
-			if index < 0 {
-				t.Fatal("retry connection missing")
-			}
-			got.Inputs = append(got.Inputs, data.IntegrationConnections[index].LastError)
-			if err := mutate(data); err != nil {
-				return err
-			}
-			index = slices.IndexFunc(data.IntegrationDeliveries, func(value domain.IntegrationDelivery) bool { return value.ID == id })
-			if index < 0 {
-				t.Fatal("retry delivery missing")
-			}
-			got.Captured = append(got.Captured, data.IntegrationDeliveries[index])
-			if bounded && callbacks == 1 {
-				// Model concurrent work arriving after the first reload.
-				// Keep it live through conflict refresh, retry and sinks.
-				_, release, err := repo.tryAdmitAdditionalMetadataWork(t.Context(), 64<<20)
-				if err != nil {
-					return err
-				}
-				releaseConcurrent = release
-			}
-			markPhase(fmt.Sprintf("callback-%d-complete", callbacks))
-			return nil
-		}
-		if bounded {
-			err = repo.mutateMetadataOrdinalProfile(withIntegrationDeliveryStream(ctx, "integration_delivery.retry"), workspace, "integration_delivery.retry", id, nil, factory, callback)
-		} else {
-			err = repo.MutateWorkspace(ctx, workspace, "integration_delivery.retry", id, nil, callback)
-		}
+	canonical, err := readMetadataStamp(t.Context(), f.db, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='integrationConnections' AND record_key=?`, workspace, connection).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var stored domain.IntegrationConnection
+	if err := json.Unmarshal(raw, &stored); err != nil || stored.LastError != "warmbefore" {
+		t.Fatal("canonical row did not exercise the NUL boundary", stored.LastError, err)
+	}
+	repo := scaleIssuePersistenceView(t, f, true, false)
+	source, err := captureMetadataLogicalSource(t.Context(), collectionMetadata(warm), canonical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.installMetadataLogicalSource(workspace, source)
+	t.Cleanup(func() {
 		repo.SetWorkspaceCoordinator(nil)
 		repo.SetWebhookSink(nil)
 		repo.SetRealtimeSink(nil)
-		if err != nil || locks != 2 || callbacks != 2 || webhooks != 1 || realtime != 1 {
-			if bounded {
-				budget := repo.metadataResidency.work
-				budget.mu.Lock()
-				used, limit := budget.used, budget.limit
-				budget.mu.Unlock()
-				repo.metadataResidency.mu.Lock()
-				hasLogical := repo.metadataResidency.logical[workspace] != nil
-				repo.metadataResidency.mu.Unlock()
-				diagnosticMu.Lock()
-				t.Logf("admission diagnostic phase=%s currentWork=%d limit=%d hasLogical=%t lastSQLPhase=%s lastSQLWork=%d lastSQLLimit=%d lastSQL=%q", phase, used, limit, hasLogical, lastSQLPhase, lastSQLWork, lastSQLLimit, lastSQL)
-				t.Logf("last independent admission phase=%s work=%d stack=%s", lastAdmissionPhase, lastAdmissionWork, lastAdmission)
-				diagnosticMu.Unlock()
-			}
-			t.Fatalf("required retry/publication success changed: bounded=%t err=%v locks=%d callbacks=%d hooks=%d realtime=%d", bounded, err, locks, callbacks, webhooks, realtime)
-		}
-		if !reflect.DeepEqual(got.Inputs, []string{"warm\x00before", "warmbefore"}) {
-			t.Fatal("real conflict did not refresh canonical inputs", got.Inputs)
-		}
-		got.State = []json.RawMessage{
-			inlineWriterField(t, repo, workspace, "integrationDeliveries"),
-			inlineWriterField(t, repo, workspace, "integrationConnections"),
-		}
-		got.Events = newEvents(t, repo, workspace, prior)
-		if len(got.Events) != 1 || len(got.Captured) != 2 ||
-			!bytes.Equal(got.Captured[0].Payload, payload) || !bytes.Equal(got.Captured[1].Payload, payload) {
-			t.Fatal("failed attempt committed an event or lost native output")
-		}
-		outcomes = append(outcomes, discussionWriterJSON(t, got))
+	})
+	prior := eventIDs(t, repo, workspace)
+	var inputs []string
+	var captured []domain.IntegrationDelivery
+	var webhooks []domain.DomainEvent
+	var realtime []domain.RealtimeEvent
+	var profiles []*checkedOrdinalProfile
+	var outputCloses []func()
+	releaseConcurrent := func() {}
+	defer func() { releaseConcurrent() }()
+	t.Cleanup(func() {
 		for _, close := range outputCloses {
 			close()
-			close()
 		}
-		if bounded {
-			if len(profiles) != 2 || profiles[0].closed.Load() != 1 || profiles[1].closed.Load() != 1 ||
-				repo.MetadataWorkUsedForTesting() != 64<<20 || repo.WorkspaceMetadataDecodes() != 0 {
-				t.Fatal("output release retained profiles, borrowed concurrent work or full-decoded metadata")
-			}
-			releaseConcurrent()
-			if repo.MetadataWorkUsedForTesting() != 0 {
-				t.Fatal("retry retained work after all owners closed")
-			}
-		}
+	})
+	var diagnosticMu sync.Mutex
+	phase, lastSQL, lastSQLPhase := "before-attempt", "", ""
+	lastSQLWork, lastSQLLimit := 0, 0
+	lastAdmission, lastAdmissionPhase, lastAdmissionWork := "", "", 0
+	markPhase := func(value string) {
+		diagnosticMu.Lock()
+		phase = value
+		diagnosticMu.Unlock()
 	}
-	if !reflect.DeepEqual(outcomes[0], outcomes[1]) {
-		t.Fatal("literal/bounded retry changed callbacks, SQL, events or synchronous sinks")
+	ctx := WithMetadataOutputOwner(t.Context(), func(close func()) bool {
+		outputCloses = append(outputCloses, close)
+		return true
+	})
+	ctx = WithSQLStatementObserver(ctx, func(query string) {
+		budget := repo.metadataResidency.work
+		budget.mu.Lock()
+		used, limit := budget.used, budget.limit
+		budget.mu.Unlock()
+		diagnosticMu.Lock()
+		lastSQL, lastSQLPhase = query, phase
+		lastSQLWork, lastSQLLimit = used, limit
+		diagnosticMu.Unlock()
+	})
+	ctx = scaleHotWebhookContext{Context: ctx, check: func() {
+		var callers [48]uintptr
+		count := runtime.Callers(2, callers[:])
+		admission := false
+		for _, caller := range callers[:count] {
+			if function := runtime.FuncForPC(caller); function != nil && strings.Contains(function.Name(), "tryAdmitAdditionalMetadataWork") {
+				admission = true
+				break
+			}
+		}
+		if !admission {
+			return
+		}
+		budget := repo.metadataResidency.work
+		if !budget.mu.TryLock() {
+			return
+		}
+		used := budget.used
+		budget.mu.Unlock()
+		var trace []string
+		frames := runtime.CallersFrames(callers[:count])
+		for {
+			frame, more := frames.Next()
+			trace = append(trace, fmt.Sprintf("%s:%d %s", frame.File, frame.Line, frame.Function))
+			if !more {
+				break
+			}
+		}
+		diagnosticMu.Lock()
+		lastAdmission, lastAdmissionPhase, lastAdmissionWork = strings.Join(trace, " <- "), phase, used
+		diagnosticMu.Unlock()
+	}}
+	locks, callbacks := 0, 0
+	repo.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, key string, apply func() error) error {
+		locks++
+		markPhase(fmt.Sprintf("coordinator-%d-before-apply", locks))
+		if key != workspace {
+			t.Fatal("retry changed workspace")
+		}
+		if locks == 2 {
+			if len(captured) != 1 || !bytes.Equal(captured[0].Payload, payload) {
+				t.Fatal("failed callback lost its captured large output")
+			}
+			if len(profiles) != 1 || profiles[0].closed.Load() != 0 ||
+				!bytes.Equal(profiles[0].Input().IntegrationDeliveries[0].Payload, payload) {
+				t.Fatal("failed attempt closed its output before coordinator reload")
+			}
+			if used := repo.MetadataWorkUsedForTesting(); used <= metadataWorkBytes()-(metadataPolicyBytes+2<<20) {
+				t.Fatal("retry does not distinguish actual reload work from the former maximum allowance", used)
+			}
+		}
+		err := apply()
+		markPhase(fmt.Sprintf("coordinator-%d-after-apply", locks))
+		return err
+	}))
+	repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+		webhooks = append(webhooks, event)
+	})
+	repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		realtime = append(realtime, event)
+		if len(profiles) != 2 || profiles[0].closed.Load() != 0 || profiles[1].closed.Load() != 0 {
+			t.Error("retry output profiles closed before publication returned")
+		}
+	})
+	factory := func(ctx context.Context, source *metadataLogicalSource) (metadataOrdinalProfile, error) {
+		markPhase(fmt.Sprintf("factory-%d", len(profiles)+1))
+		value, err := repo.prepareIntegrationDeliveryProfile(ctx, source, id, event)
+		if err != nil {
+			return nil, err
+		}
+		profile := &checkedOrdinalProfile{metadataOrdinalProfile: value, nativeRole: value.Input().ViewerRole}
+		profiles = append(profiles, profile)
+		markPhase(fmt.Sprintf("factory-%d-ready", len(profiles)))
+		return profile, nil
+	}
+	mutate := integrationDeliveryMutation(id, event, at.Add(time.Hour))
+	callback := func(data *domain.Bootstrap) error {
+		callbacks++
+		markPhase(fmt.Sprintf("callback-%d", callbacks))
+		index := slices.IndexFunc(data.IntegrationConnections, func(value domain.IntegrationConnection) bool { return value.ID == connection })
+		if index < 0 {
+			t.Fatal("retry connection missing")
+		}
+		inputs = append(inputs, data.IntegrationConnections[index].LastError)
+		if err := mutate(data); err != nil {
+			return err
+		}
+		index = slices.IndexFunc(data.IntegrationDeliveries, func(value domain.IntegrationDelivery) bool { return value.ID == id })
+		if index < 0 {
+			t.Fatal("retry delivery missing")
+		}
+		captured = append(captured, data.IntegrationDeliveries[index])
+		if callbacks == 1 {
+			// Model concurrent work arriving after the first reload.
+			// Keep it live through conflict refresh, retry and sinks.
+			_, release, err := repo.tryAdmitAdditionalMetadataWork(t.Context(), 64<<20)
+			if err != nil {
+				return err
+			}
+			releaseConcurrent = release
+		}
+		markPhase(fmt.Sprintf("callback-%d-complete", callbacks))
+		return nil
+	}
+	err = repo.mutateMetadataOrdinalProfile(withIntegrationDeliveryStream(ctx, event), workspace, event, id, nil, factory, callback)
+	repo.SetWorkspaceCoordinator(nil)
+	repo.SetWebhookSink(nil)
+	repo.SetRealtimeSink(nil)
+	if err != nil || locks != 2 || callbacks != 2 || len(webhooks) != 1 || len(realtime) != 1 {
+		budget := repo.metadataResidency.work
+		budget.mu.Lock()
+		used, limit := budget.used, budget.limit
+		budget.mu.Unlock()
+		repo.metadataResidency.mu.Lock()
+		hasLogical := repo.metadataResidency.logical[workspace] != nil
+		repo.metadataResidency.mu.Unlock()
+		diagnosticMu.Lock()
+		t.Logf("admission diagnostic phase=%s currentWork=%d limit=%d hasLogical=%t lastSQLPhase=%s lastSQLWork=%d lastSQLLimit=%d lastSQL=%q", phase, used, limit, hasLogical, lastSQLPhase, lastSQLWork, lastSQLLimit, lastSQL)
+		t.Logf("last independent admission phase=%s work=%d stack=%s", lastAdmissionPhase, lastAdmissionWork, lastAdmission)
+		diagnosticMu.Unlock()
+		t.Fatalf("retry/publication changed: err=%v locks=%d callbacks=%d hooks=%d realtime=%d", err, locks, callbacks, len(webhooks), len(realtime))
+	}
+	if !slices.Equal(inputs, []string{"warm\x00before", "warmbefore"}) {
+		t.Fatal("conflict did not refresh canonical inputs", inputs)
+	}
+	var deliveries []domain.IntegrationDelivery
+	if err := json.Unmarshal(inlineWriterField(t, repo, workspace, "integrationDeliveries"), &deliveries); err != nil || len(deliveries) != 2 ||
+		deliveries[0].ID != "sw202-foreign" || deliveries[1].ID != id || deliveries[1].Status != "failed" || deliveries[1].Attempts != 2 || !bytes.Equal(deliveries[1].Payload, payload) {
+		t.Fatal("persisted delivery order or retry outcome changed", err)
+	}
+	var connections []domain.IntegrationConnection
+	if err := json.Unmarshal(inlineWriterField(t, repo, workspace, "integrationConnections"), &connections); err != nil || len(connections) != 2 ||
+		connections[0].ID != "sw202-foreign" || connections[1].ID != connection || connections[1].DeliveryAttempts != 4 || connections[1].LastError != "HTTP 502" {
+		t.Fatal("persisted connection order or retry outcome changed", err)
+	}
+	if len(newEvents(t, repo, workspace, prior)) != 1 || len(captured) != 2 ||
+		!bytes.Equal(captured[0].Payload, payload) || !bytes.Equal(captured[1].Payload, payload) ||
+		webhooks[0].Type != event || webhooks[0].AggregateID != id || realtime[0].Type != event || realtime[0].AggregateID != id || webhooks[0].ID != realtime[0].ID {
+		t.Fatal("failed attempt committed an event or lost native output")
+	}
+	for _, close := range outputCloses {
+		close()
+		close()
+	}
+	if len(profiles) != 2 || profiles[0].closed.Load() != 1 || profiles[1].closed.Load() != 1 ||
+		repo.MetadataWorkUsedForTesting() != 64<<20 || repo.WorkspaceMetadataDecodes() != 0 {
+		t.Fatal("output release retained profiles, borrowed concurrent work or full-decoded metadata")
+	}
+	releaseConcurrent()
+	if repo.MetadataWorkUsedForTesting() != 0 {
+		t.Fatal("retry retained work after all owners closed")
 	}
 }
 

@@ -137,13 +137,9 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 	return scope
 }
 
-func projectRecordScope(ctx context.Context, kind, operation, id string, input any, results ...any) context.Context {
-	if !store.RecordHydrationEnabled(ctx) {
-		return ctx
-	}
+func projectRecordScope(ctx context.Context, kind, operation, id string, input any) context.Context {
 	requirements := projectRecordRequirements(kind, operation, id, input)
 	ctx = store.WithMetadataRecords(ctx, requirements)
-	ctx = store.ContextWithMutationResults(ctx, results...)
 	if slices.Contains([]string{"edit", "delete", "resource", "comment", "milestone", "update", "relation"}, operation) {
 		ctx = store.WithProjectRecordSelection(ctx, func(data domain.Bootstrap) (store.MetadataRecordScope, bool) {
 			scope := requirements

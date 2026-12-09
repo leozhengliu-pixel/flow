@@ -89,9 +89,6 @@ func readLeafRoutesStored(t *testing.T, database *scaleDatabase, workspace strin
 }
 
 func TestReadLeafRoutesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo, err := store.OpenDatabase(config)
 	if err != nil {
@@ -121,8 +118,7 @@ func TestReadLeafRoutesDifferential(t *testing.T) {
 	selected, archivedTeam, orphanTeam := prefix+"selected", prefix+"archived-team", prefix+"orphan-team"
 	at := time.Date(2026, 11, 16, 7, 8, 9, 10, time.UTC)
 	edited := at.Add(time.Minute)
-	restore := store.ForceFullMutationsForTesting(true)
-	err = repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw240_routes", "", nil, func(data *domain.Bootstrap) error {
+	err = repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw240_routes", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Teams {
 			data.Teams[index].Name = "Team " + data.Teams[index].ID
 		}
@@ -236,7 +232,7 @@ func TestReadLeafRoutesDifferential(t *testing.T) {
 	})
 	if err == nil {
 		// Revoke one token after it was issued.
-		err = repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw240_revoke", "", nil, func(data *domain.Bootstrap) error {
+		err = repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw240_revoke", "", nil, func(data *domain.Bootstrap) error {
 			for index := range data.Issues {
 				if data.Issues[index].ShareToken == revokedToken {
 					data.Issues[index].ShareToken, data.Issues[index].SharedAt = "", nil
@@ -245,7 +241,6 @@ func TestReadLeafRoutesDifferential(t *testing.T) {
 			return nil
 		})
 	}
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}

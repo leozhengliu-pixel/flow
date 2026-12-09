@@ -100,9 +100,6 @@ func TestExternalMetadataSearchCacheDifferential(t *testing.T) {
 	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") == "" || os.Getenv("FLOW_TEST_DATABASE_URL") == "" {
 		t.Skip("isolated external database required")
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	repo := openPreparationDatabase(t, preparationDatabase(t))
 	defer repo.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)

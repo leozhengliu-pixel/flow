@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -21,17 +22,15 @@ import (
 // The OAuth/application metadata transaction (application install,
 // deactivation and uninstall, credential issue and revocation, refresh-family
 // revocation, grants, application policies and the built-in agent) on the
-// legacy store, a warm bounded view and a bounded view loaded from SQL. The
+// installed generation and a reopened SQL store. The
 // callbacks' results, every metadata row and its order, the root, the
 // membership/installation/user/lookup/departure tables, domain events,
 // webhook and realtime publications, the installed records they change and a
-// reload must agree byte for byte except generated IDs and clocks; bounded,
-// the installed image must also equal the reload exactly.
+// reload must agree byte for byte except generated IDs and clocks.
 
 var oauthMetadataFields = []string{"users", "apiKeys", "oauthAuthorizations", "settings", "webhooks", "oauthApplications"}
 
-// exactFields are compared between a bounded installed image and
-// a reload; the legacy snapshot does not derive a new user's settings.
+// exactFields also check the related member and preference records after reopen.
 var exactFields = append(slices.Clone(oauthMetadataFields), "userSettings", "notificationPreferences", "members", "teamMembers")
 
 type oauthMetadataOutcome struct {
@@ -172,23 +171,62 @@ func (f scaleTeamCreateFixture) oAuthMetadataExtra(t *testing.T) map[string][][]
 
 // oauthMetadataPrepare restores the fixture (team-create prepare: team-move seed,
 // installations and their memberships, audit rows), clears the auxiliary rows
-// earlier runs wrote and applies the case's setup through the legacy store.
+// earlier runs wrote and applies the case's setup through the fixture store.
 func (f scaleTeamCreateFixture) oauthMetadataPrepare(setup func(*testing.T)) func(*testing.T) {
 	return f.prepare(func(t *testing.T) {
 		workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 		f.exec(t, `DELETE FROM api_key_lookup WHERE workspace_key=? AND key_id LIKE ?`, workspace, "sw294-%")
 		f.exec(t, `DELETE FROM workspace_departures WHERE workspace_id=? AND user_id LIKE ?`, workspaceID, "app_%")
 		f.exec(t, `DELETE FROM webhook_deliveries WHERE workspace_key=?`, workspace)
+		// The reset removes memberships and lookup rows directly. Complete
+		// the captured journal work before running a serving reader or writer.
+		repairFixtureJournal(t, f.repository)
+		if err := f.repository.ReloadWorkspace(t.Context(), workspace); err != nil {
+			t.Fatal(err)
+		}
 		if setup != nil {
 			setup(t)
 		}
 	})
 }
 
+// An absent preference row gets its clock from whichever generation supplied
+// the default. Persisted preference rows keep their clocks in the comparison.
+func oauthMetadataPreferenceDefaults(t *testing.T, image map[string]json.RawMessage, rows [][]any) {
+	t.Helper()
+	for _, field := range []string{"userSettings", "notificationPreferences"} {
+		persisted := map[string]bool{}
+		for _, row := range rows {
+			if row[0] == field {
+				persisted[row[1].(string)] = true
+			}
+		}
+		var values map[string]map[string]json.RawMessage
+		if err := json.Unmarshal(image[field], &values); err != nil {
+			t.Fatal(field, err)
+		}
+		for user, value := range values {
+			if !persisted[user] {
+				delete(value, "updatedAt")
+			}
+		}
+		var err error
+		image[field], err = json.Marshal(values)
+		if err != nil {
+			t.Fatal(field, err)
+		}
+	}
+}
+
 func (f scaleTeamCreateFixture) oauthMetadataRun(t *testing.T, source string, call func(*server) string) (oauthMetadataOutcome, time.Time) {
 	t.Helper()
 	started := time.Now().UTC()
-	service := f.service(t, source)
+	installedSource := source
+	if installedSource == "warm" {
+		installedSource = "installed"
+	}
+	repairFixtureJournal(t, f.repository)
+	service := f.reset(t, installedSource)
 	workspace := f.data.Workspace.URLKey
 	got := oauthMetadataOutcome{}
 	var mu sync.Mutex
@@ -208,8 +246,9 @@ func (f scaleTeamCreateFixture) oauthMetadataRun(t *testing.T, source string, ca
 			"clientId": event.ClientID, "payload": event.Payload,
 		}))
 	})
+	priorState := f.state(t)
 	prior := map[any]bool{}
-	for _, event := range f.state(t).Events {
+	for _, event := range priorState.Events {
 		prior[event[0]] = true
 	}
 	before := oauthMetadataImage(t, service.store, workspace, oauthMetadataFields...)
@@ -218,6 +257,12 @@ func (f scaleTeamCreateFixture) oauthMetadataRun(t *testing.T, source string, ca
 	service.store.SetWebhookSink(nil)
 	service.store.SetRealtimeSink(nil)
 	got.State = f.state(t)
+	// Account state is shared across workspaces. Check its raw bytes before
+	// normalizing the generated timestamps of this workspace's OAuth writes.
+	if !reflect.DeepEqual(priorState.Account, got.State.Account) {
+		t.Fatal("OAuth operation changed the shared account state")
+	}
+	got.State.Account = nil
 	var events [][]any
 	for _, event := range got.State.Events {
 		if !prior[event[0]] {
@@ -244,8 +289,8 @@ func (f scaleTeamCreateFixture) oauthMetadataRun(t *testing.T, source string, ca
 		t.Fatal(err)
 	}
 	if service.store.BoundedMetadataEnabled() {
-		// The installed image is exactly what a reload reads, in its order
-		// (a load derives settings it never stored with its own clock).
+		oauthMetadataPreferenceDefaults(t, installed, got.State.Metadata)
+		oauthMetadataPreferenceDefaults(t, fresh, got.State.Metadata)
 		for _, name := range exactFields {
 			want, have := scaleTriageNormalize(t, fresh[name], started), scaleTriageNormalize(t, installed[name], started)
 			if want != have {
@@ -263,13 +308,13 @@ func (f scaleTeamCreateFixture) oauthMetadataRun(t *testing.T, source string, ca
 	return got, started
 }
 
-func (f scaleTeamCreateFixture) oauthMetadataDifferential(t *testing.T, name string, setup func(*testing.T), call func(*server) string) []oauthMetadataOutcome {
+func (f scaleTeamCreateFixture) oauthMetadataOutcomes(t *testing.T, name string, setup func(*testing.T), call func(*server) string) []oauthMetadataOutcome {
 	t.Helper()
 	f.scaleTriageWriterFixture.prepare = f.oauthMetadataPrepare(setup)
 	defer func() { f.scaleTriageWriterFixture.prepare = nil }()
 	var normalized []string
 	var outcomes []oauthMetadataOutcome
-	for _, source := range []string{"legacy", "warm", "reloaded"} {
+	for _, source := range []string{"warm", "reopened"} {
 		got, started := f.oauthMetadataRun(t, source, call)
 		outcomes = append(outcomes, got)
 		normalized = append(normalized, scaleTriageNormalize(t, got, started))
@@ -317,10 +362,7 @@ type oauthMetadataCase struct {
 	interleaved bool
 }
 
-func TestOAuthMetadataDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestOAuthMetadataOutcomes(t *testing.T) {
 	f := scaleTeamCreateSetup(t)
 	workspace := f.data.Workspace.URLKey
 	owner, admin, member := f.data.Viewer, f.principals[1].user, f.principals[2].user
@@ -467,12 +509,33 @@ func TestOAuthMetadataDifferential(t *testing.T) {
 			seedApp(t)
 			credentials(t)
 			refreshToken = idgen.New("sw294-refresh-")
-			if err := f.repository.CreateOAuthRefreshToken(t.Context(), refreshToken, domain.OAuthRefreshGrant{ClientID: client, WorkspaceKey: workspace, UserID: member.ID, Scopes: []string{"read"}, ExpiresAt: later, FamilyID: "sw294-family"}); err != nil {
+			if err := f.repository.CreateOAuthRefreshToken(t.Context(), refreshToken, domain.OAuthRefreshGrant{ClientID: client, WorkspaceKey: workspace, UserID: member.ID, Scopes: []string{"read"}, ExpiresAt: time.Now().UTC().Add(time.Hour), FamilyID: "sw294-family"}); err != nil {
 				t.Fatal(err)
 			}
 		}, call: func(s *server) string {
-			return oauthMetadataResult(s.store.RevokeOAuthRefreshToken(t.Context(), refreshToken))
+			ctx := t.Context()
+			state, found, err := s.store.OAuthRefreshToken(ctx, refreshToken)
+			if err != nil || !found || !state.Active {
+				return fmt.Sprintf("refresh token missing before revocation: found=%t error=%v", found, err)
+			}
+			if err := s.store.RevokeOAuthRefreshToken(ctx, refreshToken); err != nil {
+				return oauthMetadataResult(err)
+			}
+			state, found, err = s.store.OAuthRefreshToken(ctx, refreshToken)
+			if err != nil || !found || state.Active {
+				return fmt.Sprintf("refresh token still live or missing: found=%t error=%v", found, err)
+			}
+			for _, suffix := range []string{"a", "b", "other"} {
+				_, _, found, err := s.store.LookupAPIKey(ctx, "sw294-hash-family-"+suffix)
+				if err != nil || found != (suffix == "other") {
+					return fmt.Sprintf("access token %s: found=%t error=%v", suffix, found, err)
+				}
+			}
+			return oauthMetadataResult(nil)
 		}, check: func(t *testing.T, outcome oauthMetadataOutcome) {
+			if outcome.Result != "ok" {
+				t.Fatal(outcome.Result)
+			}
 			if !strings.Contains(string(outcome.Installed), "sw294-key-family-a") || !strings.Contains(string(outcome.Installed), "sw294-key-family-b") || strings.Contains(string(outcome.Installed), "sw294-key-family-other") {
 				t.Fatalf("family revocation changed %s", outcome.Installed)
 			}
@@ -546,8 +609,7 @@ func TestOAuthMetadataDifferential(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			outcomes := f.oauthMetadataDifferential(t, test.name, test.setup, test.call)
-			t.Logf("legacy result %s", outcomes[0].Result)
+			outcomes := f.oauthMetadataOutcomes(t, test.name, test.setup, test.call)
 			if test.check != nil {
 				test.check(t, outcomes[0])
 			}
@@ -560,9 +622,6 @@ func TestOAuthMetadataDifferential(t *testing.T) {
 // token revocation and an approval request. Each commits whole; the final
 // rows, events and installed records agree whatever order they ran in.
 func TestOAuthMetadataConcurrent(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	workspace := f.data.Workspace.URLKey
 	owner := f.data.Viewer
@@ -576,7 +635,7 @@ func TestOAuthMetadataConcurrent(t *testing.T) {
 			data.APIKeys = append(data.APIKeys, domain.APIKey{ID: "sw294-key-concurrent", Name: "Concurrent", SubjectUserID: owner.ID, CreatorID: owner.ID, Scopes: []string{"read"}, SecretHash: "sw294-hash-concurrent", CreatedAt: at})
 		})
 	}
-	f.oauthMetadataDifferential(t, "concurrent", setup, func(s *server) string {
+	f.oauthMetadataOutcomes(t, "concurrent", setup, func(s *server) string {
 		var group sync.WaitGroup
 		results := make([]string, 8)
 		run := func(index int, call func() string) {
@@ -614,12 +673,12 @@ func TestOAuthMetadataConcurrent(t *testing.T) {
 
 // A bounded transaction whose selected records exceed the metadata work
 // budget refuses before writing (ErrMetadataWorkBudget): no row, event or
-// installed record changes and no work is retained. Legacy holds the whole
-// workspace and revokes; the refusal is the bounded store's budget contract.
+// installed record changes and no work is retained.
 func TestOAuthMetadataBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	const requestWorkLimit = 256 << 20
+	// Allow the seed and SQL reopen to normalize the large keys. Test the
+	// deactivation itself with the original request limit.
+	t.Setenv("FLOW_METADATA_WORK_BYTES", "1073741824")
 	f := scaleTeamCreateSetup(t)
 	workspace := f.data.Workspace.URLKey
 	owner := f.data.Viewer
@@ -633,10 +692,8 @@ func TestOAuthMetadataBudget(t *testing.T) {
 		if _, err := f.repository.InstallApplication(t.Context(), workspace, install(true), ""); err != nil {
 			t.Fatal(err)
 		}
-		// Three 15 MiB revoked keys of the app user, each written by its own
-		// transaction (a transaction writes at most 32 MiB). The callback
-		// reads them (and leaves them revoked); handing them to it needs more
-		// than the 256 MiB process work budget.
+		// Each transaction can persist one 15 MiB revoked key. The
+		// deactivation callback must hold all three selected keys at once.
 		for index := range 3 {
 			f.mutate(t, "scale_p21_sw294.budget", func(data *domain.Bootstrap) {
 				data.APIKeys = append(data.APIKeys, domain.APIKey{ID: fmt.Sprint("sw294-key-large-", index), Name: strings.Repeat("h", 15<<20), SubjectUserID: appUser, CreatorID: owner.ID, Scopes: []string{"read"}, SecretHash: fmt.Sprint("sw294-hash-large-", index), CreatedAt: at, RevokedAt: &at})
@@ -647,32 +704,36 @@ func TestOAuthMetadataBudget(t *testing.T) {
 		})
 	})
 	defer func() { f.scaleTriageWriterFixture.prepare = nil }()
-	for _, source := range []string{"legacy", "warm", "reloaded"} {
-		service := f.service(t, source)
-		before := f.state(t)
-		image := oauthMetadataImage(t, service.store, workspace, oauthMetadataFields...)
-		published := 0
-		service.store.SetWebhookSink(func(string, domain.DomainEvent) { published++ })
-		_, err := service.store.InstallApplication(t.Context(), workspace, install(false), "")
-		service.store.SetWebhookSink(nil)
-		after := f.state(t)
-		if source == "legacy" {
-			if err != nil || len(after.Events) == len(before.Events) {
-				t.Fatalf("legacy deactivation %v", err)
+	warm := f.reset(t, "warm").store
+	reopened := openScaleServerTestStore(t, f.reader.config)
+	for _, source := range []struct {
+		name string
+		repo *store.SQLiteStore
+	}{{"warm", warm}, {"reopened", reopened}} {
+		t.Run(source.name, func(t *testing.T) {
+			repo := source.repo
+			before := f.state(t)
+			image := oauthMetadataImage(t, repo, workspace, oauthMetadataFields...)
+			decodes := repo.WorkspaceMetadataDecodes()
+			published := 0
+			repo.SetWebhookSink(func(string, domain.DomainEvent) { published++ })
+			restore := repo.SetMetadataWorkLimitForTesting(requestWorkLimit)
+			_, err := repo.InstallApplication(t.Context(), workspace, install(false), "")
+			restore()
+			repo.SetWebhookSink(nil)
+			after := f.state(t)
+			if !errors.Is(err, store.ErrMetadataWorkBudget) {
+				t.Fatalf("over-budget selection returned %v", err)
 			}
-			continue
-		}
-		if !errors.Is(err, store.ErrMetadataWorkBudget) {
-			t.Fatalf("%s: over-budget selection returned %v", source, err)
-		}
-		if fmt.Sprint(before) != fmt.Sprint(after) || published != 0 {
-			t.Fatalf("%s: refused transaction changed rows or published %d events", source, published)
-		}
-		if fmt.Sprint(image) != fmt.Sprint(oauthMetadataImage(t, service.store, workspace, oauthMetadataFields...)) {
-			t.Fatalf("%s: refused transaction changed the installed image", source)
-		}
-		if service.store.MetadataWorkUsedForTesting() != 0 || service.store.WorkspaceMetadataDecodes() != 0 {
-			t.Fatalf("%s: refusal retained work or decoded the workspace", source)
-		}
+			if !reflect.DeepEqual(before, after) || published != 0 {
+				t.Fatalf("refused transaction changed rows or published %d events", published)
+			}
+			if !reflect.DeepEqual(image, oauthMetadataImage(t, repo, workspace, oauthMetadataFields...)) {
+				t.Fatal("refused transaction changed the installed image")
+			}
+			if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != decodes {
+				t.Fatal("refusal retained work or decoded the workspace")
+			}
+		})
 	}
 }

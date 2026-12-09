@@ -103,50 +103,52 @@ func scaleNewFixture(t *testing.T, records int) peerScaleFixture {
 
 // Only the receiving replica's work is measured. Writer cost and fixture setup
 // are excluded; the canonical body bytes and measurement method stay fixed.
-func TestScalePeerAllocation(t *testing.T) {
-	// Measure the original in-memory peer projection's incremental application.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	for _, mode := range []string{"off", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_PEER_SYNC", mode)
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
-			f := scaleNewFixture(t, 256)
-			var allocated uint64
-			var elapsed time.Duration
-			beforeDecodes := f.peer.WorkspaceMetadataDecodes()
-			for i := range 5 {
-				var event domain.RealtimeEvent
-				f.writer.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) { event = e })
-				if err := f.writer.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), f.owner)), f.workspace, "project.updated", "p11-project-0", map[string]string{"name": fmt.Sprint(i)}, func(data *domain.Bootstrap) error {
-					data.Projects[0].Name = fmt.Sprint(i)
-					return nil
-				}); err != nil {
-					t.Fatal(err)
-				}
-				event.Seq = f.writer.DomainEventSeq(t.Context(), event.ID)
-				f.service.remoteEvents.push(f.workspace, event, mode != "off", func(string) {})
-				runtime.GC()
-				var before, after runtime.MemStats
-				runtime.ReadMemStats(&before)
-				started := time.Now()
-				f.service.applyRemoteEvents(f.workspace)
-				elapsed += time.Since(started)
-				runtime.ReadMemStats(&after)
-				allocated += after.TotalAlloc - before.TotalAlloc
-			}
-			t.Logf("peer: records=256 bodyBytesEach=%d operations=5 bytes/op=%d duration/op=%s fullDecodes=%d", len(strings.Repeat("p11 canonical body ", 512)), allocated/5, elapsed/5, f.peer.WorkspaceMetadataDecodes()-beforeDecodes)
-			if mode == "on" {
-				if allocated/5 > 2<<20 || f.peer.WorkspaceMetadataDecodes() != beforeDecodes {
-					t.Fatal("small peer replacement exceeded 2 MiB or decoded the full workspace")
-				}
-			}
-		})
+
+func TestScalePeerApplyWithinAllocationBudget(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
+	f := scaleNewFixture(t, 256)
+	var allocated uint64
+	var elapsed time.Duration
+	beforeDecodes := f.peer.WorkspaceMetadataDecodes()
+	for i := range 5 {
+		name := fmt.Sprint(i)
+		event := scaleRename(t, f, name)
+		f.service.remoteEvents.push(f.workspace, event, true, func(string) {})
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		started := time.Now()
+		f.service.applyRemoteEvents(f.workspace)
+		elapsed += time.Since(started)
+		runtime.ReadMemStats(&after)
+		allocated += after.TotalAlloc - before.TotalAlloc
+		if event.Seq == 0 || f.service.remoteEvents.consumer(f.workspace).eventCursor != event.Seq || scaleName(t, f) != name {
+			t.Fatalf("peer did not install project name %q at event %d", name, event.Seq)
+		}
+	}
+	t.Logf("peer: records=256 bodyBytesEach=%d operations=5 bytes/op=%d duration/op=%s fullDecodes=%d", len(strings.Repeat("p11 canonical body ", 512)), allocated/5, elapsed/5, f.peer.WorkspaceMetadataDecodes()-beforeDecodes)
+	if allocated/5 > 8<<20 || f.peer.WorkspaceMetadataDecodes() != beforeDecodes {
+		t.Fatal("resident peer replacement exceeded 8 MiB or decoded the full workspace")
+	}
+	repo, err := store.OpenDatabase(f.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	data, ok := repo.WorkspaceMetadataFields(f.workspace, "projects")
+	if !ok || len(data.Projects) != 256 || data.Projects[0].Name != "4" {
+		t.Fatal("reopened workspace lost the project update")
+	}
+	for i, project := range data.Projects {
+		if project.ID != fmt.Sprintf("p11-project-%d", i) {
+			t.Fatalf("reopened project %d has ID %q", i, project.ID)
+		}
 	}
 }
 
 func TestScalePeerSyncReusesCurrentInstalledGeneration(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+
 	f := scaleNewFixture(t, 256)
 	service := &server{store: f.peer, coordinator: f.service.coordinator, realtime: newRealtimeHub()}
 	before := f.peer.WorkspaceMetadataDecodes()
@@ -215,7 +217,7 @@ func TestScaleQueueBoundsAndCoalescesHeads(t *testing.T) {
 
 func TestScaleRedisLossDuplicationAndReordering(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+
 	f := scaleNewFixture(t, 1)
 	events := []domain.RealtimeEvent{scaleRename(t, f, "first"), scaleRename(t, f, "second"), scaleRename(t, f, "third")}
 	for i := range events {
@@ -265,7 +267,7 @@ func TestScaleRedisLossDuplicationAndReordering(t *testing.T) {
 
 func TestScaleFreshnessWithoutRedisAndFailureClosed(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+
 	f := scaleNewFixture(t, 1)
 	scaleRename(t, f, "commit without Redis")
 	f.redis.Close()
@@ -298,22 +300,22 @@ func TestScaleReloadWaitReturnsTimeoutAndSharedError(t *testing.T) {
 	}
 }
 
-func TestPeerJournalOldWriterAndTombstone(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+func TestPeerJournalRepairsCoverageAndReplaysTombstone(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+
 	f := scaleNewFixture(t, 1)
 	consumer := f.service.remoteEvents.consumer(f.workspace)
 	baseline := strconv.FormatInt(consumer.cursor, 10)
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	old := scaleRename(t, f, "old writer")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	if _, err := f.writer.ReadCommittedChanges(t.Context(), consumer.workspaceID, baseline, 100, peerChangePageBytes); !errors.Is(err, store.ErrRecordJournalCoverage) {
-		t.Fatalf("old writer did not invalidate journal coverage: %v", err)
+	edit := scaleRename(t, f, "edit before repair")
+	if count, err := f.writer.ScheduleRecordJournalResync(t.Context(), f.workspace); err != nil || count != 1 {
+		t.Fatalf("schedule workspace journal repair: %d, %v", count, err)
 	}
-	f.service.remoteEvents.push(f.workspace, old, true, func(string) {})
-	if err := f.service.syncPeerWorkspace(t.Context(), f.workspace); err != nil || scaleName(t, f) != "old writer" {
-		t.Fatalf("old writer was skipped: %v", err)
+	if _, err := f.writer.ReadCommittedChanges(t.Context(), consumer.workspaceID, baseline, 100, peerChangePageBytes); !errors.Is(err, store.ErrRecordJournalCoverage) {
+		t.Fatalf("uncovered workspace served committed changes: %v", err)
+	}
+	f.service.remoteEvents.push(f.workspace, edit, true, func(string) {})
+	if err := f.service.syncPeerWorkspace(t.Context(), f.workspace); err != nil || scaleName(t, f) != "edit before repair" {
+		t.Fatalf("peer did not recover the committed row: %v", err)
 	}
 	if remaining, err := f.writer.RepairRecordJournal(t.Context(), consumer.workspaceID); err != nil || remaining {
 		t.Fatalf("journal repair did not finish: remaining=%t error=%v", remaining, err)
@@ -353,7 +355,7 @@ func TestPeerJournalOldWriterAndTombstone(t *testing.T) {
 		t.Fatalf("expected one deletion event after install: %+v", got)
 	}
 	// Delayed old notifications are hints; they cannot resurrect the record.
-	f.service.remoteEvents.push(f.workspace, old, true, func(string) {})
+	f.service.remoteEvents.push(f.workspace, edit, true, func(string) {})
 	f.service.applyRemoteEvents(f.workspace)
 	data, _ = f.peer.WorkspaceMetadata(f.workspace)
 	if len(data.Projects) != 0 || len(channel) != 0 || strconv.FormatInt(consumer.cursor, 10) != page.Next || consumer.eventCursor != deleted.Seq {
@@ -363,7 +365,7 @@ func TestPeerJournalOldWriterAndTombstone(t *testing.T) {
 
 func TestPeerPrunedReplayResyncsAfterInstall(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+
 	f := scaleNewFixture(t, 1)
 	channel, stop := f.service.realtime.subscribe(f.workspace)
 	defer stop()
@@ -403,10 +405,9 @@ func TestScaleFlagDefaultsToOff(t *testing.T) {
 	}
 }
 
-func TestScaleLargeCollectionKeepsExactFallback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+func TestScaleLargeCollectionRecoversInOrder(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+
 	f := scaleNewFixture(t, 0)
 	count := (1<<20)/int(reflect.TypeFor[domain.Project]().Size()) + 1
 	if err := f.writer.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "test.p11_large", "", nil, func(data *domain.Bootstrap) error {
@@ -422,11 +423,27 @@ func TestScaleLargeCollectionKeepsExactFallback(t *testing.T) {
 	}
 	before := f.peer.WorkspaceMetadataDecodes()
 	scaleRename(t, f, "large collection fallback")
+	if count, err := f.writer.ScheduleRecordJournalResync(t.Context(), f.workspace); err != nil || count != 1 {
+		t.Fatalf("schedule large collection journal repair: %d, %v", count, err)
+	}
 	if err := f.service.syncPeerWorkspace(t.Context(), f.workspace); err != nil || scaleName(t, f) != "large collection fallback" {
 		t.Fatalf("large collection lost the committed replacement: %v", err)
 	}
-	if f.peer.WorkspaceMetadataDecodes() <= before {
-		t.Fatal("large collection unexpectedly bypassed the compatibility snapshot")
+	if f.peer.WorkspaceMetadataDecodes() != before {
+		t.Fatal("large collection recovery decoded a full workspace")
+	}
+	data, ok := f.peer.WorkspaceMetadataFields(f.workspace, "projects")
+	if !ok || len(data.Projects) != count {
+		t.Fatalf("large collection recovered %d projects, want %d", len(data.Projects), count)
+	}
+	for i, project := range data.Projects {
+		name := "before"
+		if i == 0 {
+			name = "large collection fallback"
+		}
+		if project.ID != fmt.Sprintf("p11-project-%d", i) || project.Name != name {
+			t.Fatalf("project %d recovered out of order: %q %q", i, project.ID, project.Name)
+		}
 	}
 }
 
@@ -446,7 +463,7 @@ func TestScaleClientHintsAreBounded(t *testing.T) {
 
 func TestScaleRoutineCredentialEventsStaySilent(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+
 	f := scaleNewFixture(t, 1)
 	f.service.realtime.ordered = true
 	f.service.realtime.followPeerReplay(f.workspace, f.service.remoteEvents.consumer(f.workspace).eventCursor)

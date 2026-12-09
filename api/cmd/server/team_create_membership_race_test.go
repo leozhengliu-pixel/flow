@@ -68,9 +68,6 @@ func (race *teamCreateMembershipRaceRace) release() {
 }
 
 func teamCreateMembershipRaceDifferential(t *testing.T, cases []scaleTeamCreateCase) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	if f.reader.config.Driver != "sqlite" {
 		t.Skip("the injected lost write race is SQLite's refused read-to-write upgrade")

@@ -23,15 +23,12 @@ func intakeRequest(f policyDifferentialFixture, user domain.User, key *domain.AP
 }
 
 func TestEmailIntakeLegacySourceMatrix(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
 		addressID := idgen.New("email_intake_sw15_")
 		stamp := time.Date(2026, 11, 13, 1, 2, 3, 4, time.FixedZone("wire-zone", 3661))
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw15.intake_fixture", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw15.intake_fixture", "", nil, func(data *domain.Bootstrap) error {
 			data.EmailIntakeAddresses = []domain.EmailIntakeAddress{{
 				ID: addressID, TeamID: f.public, LocalPart: "help", Domain: "intake.example.test", Address: "help@intake.example.test",
 				InboundTokenHash: "private-current-token", VerificationToken: "verification", VerificationState: "verified",
@@ -44,13 +41,18 @@ func TestEmailIntakeLegacySourceMatrix(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		service := &server{store: repo}
+		list := func(service *server) http.Handler {
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/teams/{id}/email-intake-addresses", service.listEmailIntakeAddresses)
+			return service.withColdMetadataRouteMux(mux, mux)
+		}
+		handler := list(&server{store: repo})
 		var expected []byte
 		f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
 			r := intakeRequest(f, user, key, f.public, addressID, nil)
 			r.Method = http.MethodGet
 			w := httptest.NewRecorder()
-			service.listEmailIntakeAddresses(w, r)
+			handler.ServeHTTP(w, r)
 			var result []emailIntakeAddressView
 			// Team intake addresses are team settings: a key whose team
 			// selection leaves the team out sees none of them (records
@@ -64,7 +66,8 @@ func TestEmailIntakeLegacySourceMatrix(t *testing.T) {
 			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result) != 1 {
 				t.Fatal("legacy active workspace principal lost unfiltered intake directory", w.Code, w.Body.String())
 			}
-			if result[0].InboundTokenHash != "" || result[0].Aliases[0].TokenHash != "" || result[0].TemplateID != "hidden-template-reference" {
+			if result[0].ID != addressID || result[0].InboundTokenHash != "" || len(result[0].Aliases) != 1 ||
+				result[0].Aliases[0].TokenHash != "" || result[0].TemplateID != "hidden-template-reference" {
 				t.Fatal("legacy token redaction/reference semantics changed")
 			}
 			if expected == nil {
@@ -80,18 +83,18 @@ func TestEmailIntakeLegacySourceMatrix(t *testing.T) {
 		w := httptest.NewRecorder()
 		r := intakeRequest(f, f.data.Viewer, nil, f.public, addressID, nil)
 		r.Method = http.MethodGet
-		(&server{store: probe, authDisabled: true}).listEmailIntakeAddresses(w, r)
-		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "[]" {
-			t.Fatal("cold installed fixture no longer demonstrates missing email source", w.Code, w.Body.String())
+		list(&server{store: probe, authDisabled: true}).ServeHTTP(w, r)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), addressID) {
+			t.Fatal("admitted intake route lost its address", w.Code, w.Body.String())
 		}
 		owner := httptest.NewRecorder()
-		(&server{store: repo, authDisabled: true}).listEmailIntakeAddresses(owner, r)
-		if strings.TrimSpace(owner.Body.String()) == "[]" {
-			t.Fatal("owner fixture unexpectedly dropped installed email source")
+		list(&server{store: repo, authDisabled: true}).ServeHTTP(owner, r)
+		if owner.Code != w.Code || owner.Body.String() != w.Body.String() {
+			t.Fatal("intake output differed across installed generations", owner.Code, owner.Body.String())
 		}
 		allocations := testing.AllocsPerRun(3, func() {
 			response := httptest.NewRecorder()
-			service.listEmailIntakeAddresses(response, r.Clone(r.Context()))
+			handler.ServeHTTP(response, r.Clone(r.Context()))
 			if response.Code != http.StatusOK {
 				t.Fatal(response.Code)
 			}
@@ -101,9 +104,6 @@ func TestEmailIntakeLegacySourceMatrix(t *testing.T) {
 }
 
 func TestEmailIntakeLegacyAggregateClosure(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -123,7 +123,7 @@ func TestEmailIntakeLegacyAggregateClosure(t *testing.T) {
 			t.Run(operation.name, func(t *testing.T) {
 				repo.SetWebhookSink(nil)
 				repo.SetRealtimeSink(nil)
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw15.intake_reset", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw15.intake_reset", "", nil, func(data *domain.Bootstrap) error {
 					data.Documents = []domain.Document{{
 						ID: idgen.New("doc_sw15_"), Title: "Earlier aggregate reference", Creator: f.data.Viewer,
 						ContentData: map[string]any{"id": addressID, "marker": "earlier-typed-document-map", "hiddenCount": 37},

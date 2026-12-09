@@ -22,9 +22,6 @@ type legacyImportInputsRow struct {
 
 func legacyImportInputsFixture(t *testing.T) (scaleFixture, *SQLiteStore) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {
@@ -218,12 +215,10 @@ func TestLegacyImportInputsWarmReloadHeaderBound(t *testing.T) {
 				data.MigrationJobs[index].Mappings = []domain.MigrationEntityMapping{{ID: "mapping", Metadata: map[string]any{"unrelated": body}}}
 			}
 			f.db.SetMaxOpenConns(4)
-			restore := ForceFullMutationsForTesting(true)
-			err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw100_seed", "", nil, func(next *domain.Bootstrap) error {
+			err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw100_seed", "", nil, func(next *domain.Bootstrap) error {
 				next.ImportJobs, next.MigrationJobs = data.ImportJobs, data.MigrationJobs
 				return nil
 			})
-			restore()
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -28,9 +28,6 @@ func webhooksEffects(t *testing.T, webhooks []domain.DomainEvent, realtime []dom
 }
 
 func TestApplicationWebhookDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	enableConnectorSecrets(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -39,7 +36,7 @@ func TestApplicationWebhookDifferential(t *testing.T) {
 		app.WebhookURL, app.WebhookEnabled, app.WebhookSecretPrefix = "https://example.test/sw22", true, "before-prefix"
 		app.WebhookResourceTypes = nil
 		accessOauthReset(t, repo, workspace, app)
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "webhooks"), workspace, "webhook.updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "webhook.updated", "", nil, func(data *domain.Bootstrap) error {
 			data.Webhooks = []domain.Webhook{
 				{ID: idgen.New("sw22-matching-"), ManagedBy: "application", ApplicationClientID: app.ClientID, Enabled: true, URL: "https://example.test/hook"},
 				{ID: idgen.New("sw22-duplicate-"), ManagedBy: "application", ApplicationClientID: app.ClientID},
@@ -232,8 +229,6 @@ func TestApplicationWebhookDifferential(t *testing.T) {
 }
 
 func TestCodingArtifactWorkspaceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey

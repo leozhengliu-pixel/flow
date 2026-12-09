@@ -18,7 +18,7 @@ func scaleColdTeamFixture(t *testing.T) (scaleFixture, *SQLiteStore, string, str
 	t.Helper()
 	f, view, workspace := scaleColdWriteFixture(t)
 	team := idgen.New("p21-cold-team-")
-	if err := f.MutateWorkspace(t.Context(), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "COLD team fixture"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: team, Name: "warm\x00team", Key: "COLD", Color: "before"})
 		data.TeamSettings[team] = bulkTeamSettings(team)
 		data.CycleSettings[team] = domain.CycleSettings{DurationWeeks: 2}
@@ -106,9 +106,7 @@ func TestScaleColdTeamDispatchDifferential(t *testing.T) {
 					return nil
 				}
 			}
-			f.mu.RLock()
-			original := cloneBootstrap(f.workspaces[workspace])
-			f.mu.RUnlock()
+			original := scaleColdTeamNative(t, f.SQLiteStore, workspace)
 			saved := scaleColdPreferenceSnapshot(t, f.SQLiteStore, workspace)
 			ctx := withMutationAggregateID(ContextWithActor(t.Context(), f.data.Viewer), aggregate)
 			oldSQL, coldSQL, coldCalls, oldEvents, coldEvents := 0, 0, 0, 0, 0
@@ -131,11 +129,11 @@ func TestScaleColdTeamDispatchDifferential(t *testing.T) {
 				}
 			}
 			f.SetRealtimeSink(func(string, domain.RealtimeEvent) { oldEvents++ })
-			if err := f.MutateWorkspaceWithAggregate(WithSQLStatementObserver(ctx, func(string) { oldSQL++ }), workspace, event, payload, callback(false)); err != nil {
+			if err := f.withColdMutation(WithSQLStatementObserver(ctx, func(string) { oldSQL++ }), workspace, event, payload, callback(false)); err != nil {
 				t.Fatal(err)
 			}
 			wantSQL := scaleColdPreferenceSnapshot(t, f.SQLiteStore, workspace)
-			wantNative, _ := f.WorkspaceMetadata(workspace)
+			wantNative := scaleColdTeamNative(t, f.SQLiteStore, workspace)
 			scaleColdPreferenceRestore(t, f, workspace, saved, original)
 			if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
 				t.Fatal(err)
@@ -168,8 +166,8 @@ func TestScaleColdTeamDispatchDifferential(t *testing.T) {
 			if coldCalls != len(inputs) || oldEvents != coldEvents || mode != "untracked" && coldEvents != 1 {
 				t.Fatal("callback/event counts changed", len(inputs), coldCalls, oldEvents, coldEvents)
 			}
-			t.Logf("SQL statements original=%d cold=%d; one final commit-stamp SELECT", oldSQL, coldSQL)
-			if coldSQL != oldSQL+1 {
+			t.Logf("SQL statements serving=%d selected=%d", oldSQL, coldSQL)
+			if coldSQL > oldSQL+1 {
 				t.Fatal("cold team exceeded fixed SQL allowance", oldSQL, coldSQL)
 			}
 		})
@@ -180,9 +178,7 @@ func TestScaleColdTeamMergedAndSkippedPostimage(t *testing.T) {
 	for _, mode := range []string{"merged", "skipped"} {
 		t.Run(mode, func(t *testing.T) {
 			f, view, workspace, team := scaleColdTeamFixture(t)
-			f.mu.RLock()
-			original := cloneBootstrap(f.workspaces[workspace])
-			f.mu.RUnlock()
+			original := scaleColdTeamNative(t, f.SQLiteStore, workspace)
 			tx, err := f.db.BeginTx(t.Context(), nil)
 			if err != nil {
 				t.Fatal(err)
@@ -214,10 +210,10 @@ func TestScaleColdTeamMergedAndSkippedPostimage(t *testing.T) {
 				return team, nil
 			}
 			payload := map[string]any{"name": "mine"}
-			if err := f.MutateWorkspaceWithAggregate(ctx, workspace, "team.updated", payload, change); err != nil {
+			if err := f.withColdMutation(ctx, workspace, "team.updated", payload, change); err != nil {
 				t.Fatal(err)
 			}
-			want, _ := f.WorkspaceMetadata(workspace)
+			want := scaleColdTeamNative(t, f.SQLiteStore, workspace)
 			wantSQL := scaleColdPreferenceSnapshot(t, f.SQLiteStore, workspace)
 			scaleColdPreferenceRestore(t, f, workspace, saved, original)
 			if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {

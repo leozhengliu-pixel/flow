@@ -22,9 +22,6 @@ import (
 // empty omitempty field of every history point were written (about 400 times
 // the record's encoded size). Together they exceeded the whole work budget.
 func TestIssueCreateInProjectWithDecadesOfProgressHistory(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
 	if err != nil {
 		t.Fatal(err)

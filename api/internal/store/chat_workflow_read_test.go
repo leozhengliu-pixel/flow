@@ -75,11 +75,9 @@ func workflowCheck(t *testing.T, view *SQLiteStore, workspace string, request Ch
 }
 
 func TestWorkflowLegacyWarmReload(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "states", "teamSettings"), workspace, "scale_p21.sw54_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workflow fixture"), "states", "teamSettings"), workspace, "scale_p21.sw54_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.TeamSettings = map[string]domain.TeamSettings{
 			"local":                {TeamID: "saved-local-id", ParentTeamID: "unused-parent", DefaultStateID: "local-default", Timezone: "Asia/Tokyo", Access: "private", MembershipRestriction: "owners"},
 			"child":                {TeamID: "child", ParentTeamID: "parent", InheritWorkflowStatuses: true, DefaultStateID: "parent-default"},
@@ -211,8 +209,6 @@ func TestWorkflowNativeOrderAndNoCap(t *testing.T) {
 }
 
 func TestWorkflowIgnoredBodiesWarmReload(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -225,7 +221,7 @@ func TestWorkflowIgnoredBodiesWarmReload(t *testing.T) {
 	expected := map[bool]int{}
 	for _, size := range []int{10000, 100000} {
 		body := strings.Repeat("ignored body ", size)
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "states", "teamSettings"), workspace, "scale_p21.sw54_body_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workflow body fixture"), "states", "teamSettings"), workspace, "scale_p21.sw54_body_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.TeamSettings = map[string]domain.TeamSettings{
 				team:      {TeamID: team, ParentTeamID: stateTeam, InheritWorkflowStatuses: true, DefaultStateID: "parent-default", Description: body, AgentGuidance: body},
 				stateTeam: {TeamID: stateTeam, EstimateType: "flow", Description: body, AgentGuidance: body},
@@ -330,14 +326,12 @@ func TestWorkflowBudgetCancellationAndRelease(t *testing.T) {
 }
 
 func TestWorkflowPinnedGeneration(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	const team, parent = "pinned-child", "pinned-parent"
 	seed := func(name string) {
 		t.Helper()
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "states", "teamSettings"), workspace, "scale_p21.sw54_generation_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workflow generation fixture"), "states", "teamSettings"), workspace, "scale_p21.sw54_generation_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.TeamSettings = map[string]domain.TeamSettings{
 				team:   {TeamID: team, ParentTeamID: parent, InheritWorkflowStatuses: true, DefaultStateID: name, Timezone: name},
 				parent: {TeamID: parent, EstimateType: name},

@@ -16,7 +16,7 @@ import (
 	"flow/api/internal/store"
 )
 
-type pointDifferentialOperation struct {
+type pointOperation struct {
 	name, kind, id, body string
 	seed                 func(*domain.Bootstrap, domain.User)
 	handler              func(*server, http.ResponseWriter, *http.Request)
@@ -68,12 +68,37 @@ func normalizePointOperationJSON(t *testing.T, value any) any {
 	return result
 }
 
-func checkPointOperationDifferential(t *testing.T, operations []pointDifferentialOperation) {
+func seedPointOperation(t *testing.T, repo *store.SQLiteStore, workspace string, user domain.User, operation pointOperation) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	for _, repo := range scaleServerTestStores(t) {
+	if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
+	seed := func(data *domain.Bootstrap) error {
+		operation.seed(data, user)
+		return nil
+	}
+	ctx := workspaceFixtureContext(t.Context())
+	var err error
+	if operation.kind == "notificationPreferences" {
+		scope := store.MetadataRecordScope{Fields: []string{operation.kind}}
+		err = repo.MutateWorkspaceScoped(ctx, workspace, "scale_p21.reset", "", nil, scope, seed)
+	} else {
+		err = repo.MutateWorkspace(ctx, workspace, "scale_p21.reset", "", nil, seed)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkPointOperationsSurviveReload(t *testing.T, operations []pointOperation) {
+	t.Helper()
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo, err := store.OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+	t.Run(config.Driver, func(t *testing.T) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
 		principals := pointSettingsPrincipals(t, f)
@@ -82,10 +107,11 @@ func checkPointOperationDifferential(t *testing.T, operations []pointDifferentia
 			t.Fatal(err)
 		}
 		f.resources.workspaces = append(f.resources.workspaces, foreign.Workspace.URLKey)
-		probe, err := repo.BoundedMetadataViewForTesting(t.Context())
+		probe, err := store.OpenDatabaseContext(t.Context(), config)
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = probe.Close() })
 		unrelated := pointRecordFingerprint(t, probe, workspace, "projects")
 		for _, operation := range operations {
 			for _, principal := range principals {
@@ -94,17 +120,11 @@ func checkPointOperationDifferential(t *testing.T, operations []pointDifferentia
 						for _, missing := range []bool{false, true} {
 							var responses, effects, events, audits []any
 							for _, current := range []*store.SQLiteStore{repo, probe} {
-								if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
-									t.Fatal(err)
-								}
-								if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.reset", "", nil, func(data *domain.Bootstrap) error {
-									operation.seed(data, principal.user)
-									return nil
-								}); err != nil {
-									t.Fatal(err)
-								}
-								if err := probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-									t.Fatal(err)
+								seedPointOperation(t, repo, workspace, principal.user, operation)
+								if current == probe {
+									if err := probe.ReloadWorkspace(t.Context(), workspace); err != nil {
+										t.Fatal(err)
+									}
 								}
 								var webhook domain.DomainEvent
 								var realtime domain.RealtimeEvent
@@ -140,7 +160,7 @@ func checkPointOperationDifferential(t *testing.T, operations []pointDifferentia
 										}
 									default:
 										if w.Code < 200 || w.Code >= 300 {
-											t.Fatalf("legacy fixture did not succeed: status=%d body=%s", w.Code, w.Body.String())
+											t.Fatalf("warm fixture did not succeed: status=%d body=%s", w.Code, w.Body.String())
 										}
 									}
 								}
@@ -168,10 +188,10 @@ func checkPointOperationDifferential(t *testing.T, operations []pointDifferentia
 									}
 								}
 								if baseline && operation.name == "oauth-integration-error" && (len(data.IntegrationConnections) != 1 || data.IntegrationConnections[0].LastError != "after") {
-									t.Fatal("legacy error updater did not change its target")
+									t.Fatal("error updater did not change its target")
 								}
 								if baseline && operation.name == "export-completion" && (len(data.ExportJobs) != 1 || data.ExportJobs[0].Status != "completed" || data.ExportJobs[0].CompletedAt == nil) {
-									t.Fatal("legacy export completion did not change its target")
+									t.Fatal("export completion did not change its target")
 								}
 								effects = append(effects, normalizePointOperationJSON(t, data))
 								events = append(events, []any{
@@ -183,7 +203,7 @@ func checkPointOperationDifferential(t *testing.T, operations []pointDifferentia
 									t.Fatal(err)
 								}
 								if baseline && (operation.name == "personal-connection-audit" || operation.name == "coding-mcp-audit") && len(entries) != 1 {
-									t.Fatalf("legacy audit producer wrote %d entries", len(entries))
+									t.Fatalf("audit producer wrote %d entries", len(entries))
 								}
 								for index := range entries {
 									if credential.key != nil && credential.key.TeamRestriction == "all" && operation.name != "coding-mcp-audit" && operation.name != "export-completion" {
@@ -206,16 +226,24 @@ func checkPointOperationDifferential(t *testing.T, operations []pointDifferentia
 			}
 		}
 		member := principals[len(principals)-1].user
+		epochBefore, err := repo.AuthzEpoch(t.Context(), f.data.Workspace.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, phase := range []string{"cross-workspace", "missing-workspace", "queued-revocation", "replay-revocation"} {
 			key := workspace
+			workspaceID := f.data.Workspace.ID
 			switch phase {
 			case "cross-workspace":
-				key = foreign.Workspace.URLKey
+				key, workspaceID = foreign.Workspace.URLKey, foreign.Workspace.ID
 			case "missing-workspace":
 				key = "m3-missing-" + foreign.Workspace.URLKey
 			case "queued-revocation":
 				if err := repo.SuspendMember(t.Context(), f.data.Workspace.ID, member.ID); err != nil {
 					t.Fatal(err)
+				}
+				if epoch, err := repo.AuthzEpoch(t.Context(), workspaceID); err != nil || epoch == epochBefore {
+					t.Fatalf("suspension left the policy epoch unchanged: %s, %v", epoch, err)
 				}
 			}
 			for _, credential := range pointSettingsCredentialCases() {
@@ -223,20 +251,27 @@ func checkPointOperationDifferential(t *testing.T, operations []pointDifferentia
 					var responses []any
 					for _, current := range []*store.SQLiteStore{repo, probe} {
 						if phase != "missing-workspace" {
-							if err := repo.ReloadWorkspace(t.Context(), key); err != nil {
-								t.Fatal(err)
+							seedPointOperation(t, repo, key, f.data.Viewer, operation)
+							if current == probe {
+								if err := probe.ReloadWorkspace(t.Context(), key); err != nil {
+									t.Fatal(err)
+								}
 							}
-							if err := repo.MutateWorkspace(t.Context(), key, "scale_p21.reset", "", nil, func(data *domain.Bootstrap) error {
-								operation.seed(data, f.data.Viewer)
-								return nil
-							}); err != nil {
-								t.Fatal(err)
-							}
+						}
+						head, err := current.RecordJournalHead(t.Context(), workspaceID)
+						if err != nil {
+							t.Fatal(err)
 						}
 						r := pointSettingsRequest(key, member, credential.key, operation.body)
 						r.SetPathValue("id", operation.id)
 						w := httptest.NewRecorder()
 						callPointSettingsHandler(&server{store: current}, w, r, operation.handler)
+						if w.Code != http.StatusForbidden {
+							t.Fatalf("%s/%s/%s: status=%d, want 403", phase, operation.name, credential.name, w.Code)
+						}
+						if after, err := current.RecordJournalHead(t.Context(), workspaceID); err != nil || after != head {
+							t.Fatalf("%s/%s/%s: denied write changed cursor %s to %s: %v", phase, operation.name, credential.name, head, after, err)
+						}
 						responses = append(responses, []any{w.Code, normalizePointOperationJSON(t, normalizeSettingsPointJSON(t, w.Body.Bytes()))})
 					}
 					if !reflect.DeepEqual(responses[0], responses[1]) {
@@ -251,11 +286,11 @@ func checkPointOperationDifferential(t *testing.T, operations []pointDifferentia
 		if pointRecordFingerprint(t, probe, workspace, "projects") != unrelated {
 			t.Fatal("point handlers changed unrelated canonical bodies")
 		}
-	}
+	})
 }
 
-func TestScaleAdvancedPointDifferential(t *testing.T) {
-	checkPointOperationDifferential(t, []pointDifferentialOperation{
+func TestScaleAdvancedPointSurvivesReload(t *testing.T) {
+	checkPointOperationsSurviveReload(t, []pointOperation{
 		{
 			name: "project-update-settings", kind: "settings", id: "projectUpdates", body: `{"cadenceDays":14}`,
 			seed: func(data *domain.Bootstrap, _ domain.User) {

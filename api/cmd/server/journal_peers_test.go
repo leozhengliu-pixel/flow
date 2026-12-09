@@ -14,7 +14,6 @@ import (
 )
 
 func TestScaleCanonicalWriterAndBoundedReplica(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("p", 32))))
 	peers := newScalePeerServers(t)
 	f := scaleCreateFixture(t, peers.stores[0], peers.servers[0], peers.first)
@@ -49,7 +48,6 @@ func TestScaleCanonicalWriterAndBoundedReplica(t *testing.T) {
 }
 
 func TestScaleQueuedVersionRevocation(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	peers := newScalePeerServers(t)
 	f := scaleCreateFixture(t, peers.stores[0], peers.servers[0], peers.first)
 	workspace := f.data.Workspace.URLKey

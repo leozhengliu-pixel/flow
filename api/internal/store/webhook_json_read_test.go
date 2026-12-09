@@ -269,14 +269,12 @@ func TestScaleWebhookJSONFreshObjectTraversalAndLargeValues(t *testing.T) {
 }
 
 func TestScaleWebhookJSONWarmReloadAndBodyBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("webhook-json-target-")
 	for _, reload := range []bool{false, true} {
 		var costs []int
 		for _, size := range []int{16 << 10, 160 << 10} {
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "settings"), workspace, "scale_p21.webhook_json_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "settings"), workspace, "scale_p21.webhook_json_seed", "", nil, func(data *domain.Bootstrap) error {
 				data.Settings = map[string]any{"id": target, "teamId": "allowed", "body": strings.Repeat("unrelated 界", size)}
 				return nil
 			}); err != nil {

@@ -60,8 +60,6 @@ func integrationDeliveryMutation(id, event string, at time.Time) func(*domain.Bo
 }
 
 func TestDeliveryProfileOrdinalPostimages(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view := scaleIssuePersistenceView(t, f, true, false)
 	at := time.Date(2026, 11, 16, 2, 3, 4, 5, time.UTC)
@@ -128,8 +126,6 @@ func TestDeliveryProfileOrdinalPostimages(t *testing.T) {
 }
 
 func TestDeliveryProfileRejectsUndeclaredEdits(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view := scaleIssuePersistenceView(t, f, true, false)
 	data, _ := f.WorkspaceMetadata(f.data.Workspace.URLKey)
@@ -181,8 +177,6 @@ func TestDeliveryProfileRejectsUndeclaredEdits(t *testing.T) {
 }
 
 func TestDeliveryProfileLargeRawPayload(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view := scaleIssuePersistenceView(t, f, true, false)
 	data, _ := f.WorkspaceMetadata(f.data.Workspace.URLKey)
@@ -219,104 +213,100 @@ func TestDeliveryProfileLargeRawPayload(t *testing.T) {
 	}
 }
 
-func TestActualDeliveryWriterDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestActualDeliveryWriterWarmReload(t *testing.T) {
 	for _, reload := range []bool{false, true} {
 		for _, shadow := range []bool{false, true} {
 			t.Run(fmt.Sprintf("reload=%t/shadow=%t", reload, shadow), func(t *testing.T) {
 				f := journalScaleDatabase(t)
 				workspace, id, connection := f.data.Workspace.URLKey, "sw202-actual", "sw202-actual-connection"
 				at := time.Date(2026, 11, 16, 2, 3, 4, 5, time.UTC)
-				type outcome struct {
-					State                      []json.RawMessage
-					Events, Webhooks, Realtime []any
-					Result                     domain.IntegrationDelivery
+				metadataEdit(t, f.SQLiteStore, workspace, "scale_p21.sw202_actual_seed", "", func(data *domain.Bootstrap) error {
+					*data = integrationDeliveryData(*data, id, connection, at)
+					data.Webhooks = []domain.Webhook{{ID: "sw202-hook", Enabled: true, URL: "https://example.invalid/hook"}}
+					if shadow {
+						data.Documents = []domain.Document{{
+							ID: "sw202-shadow-document", ContentData: map[string]any{"id": id, "marker": "earlier aggregate occurrence"},
+						}}
+					}
+					return nil
+				})
+				want := storedState(t, f.SQLiteStore, workspace)
+				if len(want.IntegrationDeliveries) != 3 || len(want.IntegrationConnections) != 3 ||
+					want.IntegrationDeliveries[1].ID != id || want.IntegrationDeliveries[2].ID != id ||
+					want.IntegrationConnections[1].ID != connection || want.IntegrationConnections[2].ID != connection {
+					t.Fatal("delivery seed lost the ordered duplicate rows")
 				}
-				var results []any
-				for _, bounded := range []bool{false, true} {
-					f.SetWebhookSink(nil)
-					f.SetRealtimeSink(nil)
-					if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw202_actual_seed", "", nil, func(data *domain.Bootstrap) error {
-						*data = integrationDeliveryData(*data, id, connection, at)
-						data.Webhooks = []domain.Webhook{{ID: "sw202-hook", Enabled: true, URL: "https://example.invalid/hook"}}
-						if shadow {
-							data.Documents = []domain.Document{{
-								ID: "sw202-shadow-document", ContentData: map[string]any{"id": id, "marker": "earlier aggregate occurrence"},
-							}}
-						}
-						return nil
-					}); err != nil {
-						t.Fatal(err)
-					}
-					repo := scaleIssuePersistenceView(t, f, bounded, reload)
-					prior := eventIDs(t, repo, workspace)
-					got := outcome{}
-					repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
-						got.Webhooks = append(got.Webhooks, []any{event.Type, event.AggregateID, event.ActorID, event.Payload, event.PreviousValues, event.Snapshot})
-					})
-					repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
-						got.Realtime = append(got.Realtime, []any{event.Type, event.AggregateID, event.ActorID, event.Payload})
-					})
-					var closes []func()
-					bind := func(ctx context.Context) context.Context {
-						return WithMetadataOutputOwner(ctx, func(close func()) bool {
-							closes = append(closes, close)
-							return true
-						})
-					}
-					for index, event := range []string{"integration_delivery.claimed", "integration_delivery.retry"} {
-						ctx := bind(t.Context())
-						if index == 0 {
-							actor := f.data.Viewer
-							actor.Via = &domain.ActorBot{ID: "sw202-proxy", Name: "Claim attribution", Type: domain.ActorBotTypeOAuthApplication}
-							ctx = ContextWithActor(ctx, actor)
-						}
-						mutate := integrationDeliveryMutation(id, event, at.Add(time.Duration(index+1)*time.Hour))
-						callback := func(data *domain.Bootstrap) error {
-							if err := mutate(data); err != nil {
-								return err
-							}
-							if index == 1 {
-								got.Result = data.IntegrationDeliveries[slices.IndexFunc(data.IntegrationDeliveries, func(value domain.IntegrationDelivery) bool { return value.ID == id })]
-							}
-							return nil
-						}
-						var err error
-						if bounded {
-							err = repo.MutateIntegrationDelivery(ctx, workspace, id, event, callback)
-						} else {
-							err = repo.MutateWorkspace(ctx, workspace, event, id, nil, callback)
-						}
-						if err != nil {
-							t.Fatal("actual delivery mutation", bounded, event, err)
-						}
-					}
-					repo.SetWebhookSink(nil)
-					repo.SetRealtimeSink(nil)
-					got.State = []json.RawMessage{
-						inlineWriterField(t, repo, workspace, "integrationDeliveries"),
-						inlineWriterField(t, repo, workspace, "integrationConnections"),
-					}
-					got.Events = newEvents(t, repo, workspace, prior)
-					if len(got.Events) != 2 || len(got.Webhooks) != 2 || len(got.Realtime) != 2 {
-						t.Fatal("delivery event/publication count changed", len(got.Events), len(got.Webhooks), len(got.Realtime))
-					}
-					results = append(results, discussionWriterJSON(t, got))
-					if bounded && (len(closes) < 2 || repo.MetadataWorkUsedForTesting() == 0) {
-						t.Fatal("delivery callback results escaped their containing output owner")
-					}
+				repo := scaleIssuePersistenceView(t, f, true, reload)
+				prior := eventIDs(t, repo, workspace)
+				var hooks []domain.DomainEvent
+				var realtime []domain.RealtimeEvent
+				repo.SetWebhookSink(func(_ string, event domain.DomainEvent) { hooks = append(hooks, event) })
+				repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { realtime = append(realtime, event) })
+				defer repo.SetWebhookSink(nil)
+				defer repo.SetRealtimeSink(nil)
+				var closes []func()
+				defer func() {
 					for _, close := range closes {
 						close()
-						close()
 					}
-					if bounded && (repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != 0) {
-						t.Fatal("delivery writer retained work or decoded full metadata")
+				}()
+				ctx := WithMetadataOutputOwner(t.Context(), func(close func()) bool {
+					closes = append(closes, close)
+					return true
+				})
+				var result domain.IntegrationDelivery
+				kinds := []string{"integration_delivery.claimed", "integration_delivery.retry"}
+				for index, event := range kinds {
+					callCtx := ctx
+					if index == 0 {
+						actor := f.data.Viewer
+						actor.Via = &domain.ActorBot{ID: "sw202-proxy", Name: "Claim attribution", Type: domain.ActorBotTypeOAuthApplication}
+						callCtx = ContextWithActor(ctx, actor)
+					}
+					mutate := integrationDeliveryMutation(id, event, at.Add(time.Duration(index+1)*time.Hour))
+					if err := repo.MutateIntegrationDelivery(callCtx, workspace, id, event, func(data *domain.Bootstrap) error {
+						if err := mutate(data); err != nil {
+							return err
+						}
+						result = data.IntegrationDeliveries[slices.IndexFunc(data.IntegrationDeliveries, func(value domain.IntegrationDelivery) bool { return value.ID == id })]
+						return nil
+					}); err != nil {
+						t.Fatal("actual delivery mutation", event, err)
 					}
 				}
-				if !reflect.DeepEqual(results[0], results[1]) {
-					t.Fatal("literal/bounded delivery writer differs", firstDiff(results[0], results[1], "delivery"))
+				retriedAt := at.Add(2 * time.Hour)
+				delivery := &want.IntegrationDeliveries[1]
+				delivery.Attempts, delivery.Status, delivery.LastError, delivery.UpdatedAt = 2, "failed", "HTTP 502", retriedAt
+				delivery.NextAttemptAt = new(retriedAt.Add(4 * time.Minute))
+				firstConnection := &want.IntegrationConnections[1]
+				firstConnection.DeliveryAttempts, firstConnection.LastDeliveryAt, firstConnection.LastError = 4, &retriedAt, "HTTP 502"
+				for field, expected := range map[string]any{"integrationDeliveries": want.IntegrationDeliveries, "integrationConnections": want.IntegrationConnections} {
+					got := discussionWriterJSON(t, inlineWriterField(t, repo, workspace, field))
+					if diff := firstDiff(discussionWriterJSON(t, expected), got, field); diff != "" {
+						t.Fatal(diff)
+					}
+				}
+				if !reflect.DeepEqual(discussionWriterJSON(t, result), discussionWriterJSON(t, want.IntegrationDeliveries[1])) {
+					t.Fatal("retry returned the wrong delivery or deadline")
+				}
+				if events := newEvents(t, repo, workspace, prior); len(events) != 2 || len(hooks) != 2 || len(realtime) != 2 {
+					t.Fatal("delivery event/publication count changed", len(events), len(hooks), len(realtime))
+				}
+				for index, event := range kinds {
+					if hooks[index].Type != event || hooks[index].AggregateID != id || realtime[index].Type != event || realtime[index].ID != hooks[index].ID ||
+						strings.Contains(string(hooks[index].Snapshot), "earlier aggregate occurrence") != shadow {
+						t.Fatal("delivery event identity or aggregate precedence changed", event)
+					}
+				}
+				if hooks[0].ActorID != f.data.Viewer.ID || len(closes) < 2 || repo.MetadataWorkUsedForTesting() == 0 {
+					t.Fatal("delivery lost actor attribution or callback output ownership")
+				}
+				for _, close := range closes {
+					close()
+					close()
+				}
+				if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != 0 {
+					t.Fatal("delivery writer retained work or decoded full metadata")
 				}
 			})
 		}
@@ -324,8 +314,6 @@ func TestActualDeliveryWriterDifferential(t *testing.T) {
 }
 
 func TestDeliveryEntrySourceAndPrecedence(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	data, _ := f.WorkspaceMetadata(workspace)
@@ -345,10 +333,8 @@ func TestDeliveryEntrySourceAndPrecedence(t *testing.T) {
 			case "connection-missing":
 				current.IntegrationDeliveries[1].ConnectionID = "missing-connection"
 			}
-			f.mu.Lock()
-			f.setWorkspaceLocked(workspace, current)
-			f.mu.Unlock()
 			view := scaleIssuePersistenceView(t, f, true, false)
+			scaleInstallNativeSource(t, view, workspace, current)
 			view.metadataResidency.work.limit = 2 << 20
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
@@ -380,16 +366,12 @@ func TestDeliveryEntrySourceAndPrecedence(t *testing.T) {
 }
 
 func TestDeliveryClaimUsesCurrentConnection(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	data, _ := f.WorkspaceMetadata(workspace)
 	data = integrationDeliveryData(data, "sw202-rebound", "sw202-old-connection", time.Date(2026, 11, 16, 1, 2, 3, 4, time.UTC))
-	f.mu.Lock()
-	f.setWorkspaceLocked(workspace, data)
-	f.mu.Unlock()
 	view := scaleIssuePersistenceView(t, f, true, false)
+	scaleInstallNativeSource(t, view, workspace, data)
 	entry, found, err := view.BeginIntegrationDeliveryRead(t.Context(), workspace, "sw202-rebound")
 	if err != nil || !found || !entry.ConnectionFound {
 		t.Fatal(err)

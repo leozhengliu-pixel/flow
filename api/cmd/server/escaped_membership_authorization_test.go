@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -20,10 +19,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestEscapedMembershipAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestEscapedMembershipAuthorizationGolden(t *testing.T) {
 	t.Run("finite-opaque-post-boundary", func(t *testing.T) {
 		for _, path := range []string{
 			"/api/agent/sessions/a%2Fb/messages/stream",
@@ -144,7 +140,7 @@ func TestEscapedMembershipAuthorization(t *testing.T) {
 		if privateTeam == "" {
 			t.Fatal("M private team missing")
 		}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw332_aliases", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw332_aliases", "", nil, func(data *domain.Bootstrap) error {
 			for index := range data.Teams {
 				switch data.Teams[index].ID {
 				case f.public:
@@ -188,7 +184,7 @@ func TestEscapedMembershipAuthorization(t *testing.T) {
 				writeJSON(w, http.StatusOK, value)
 			})
 		}
-		pairs, successes, refusals, legacySQL, boundedSQL := 0, 0, 0, 0, 0
+		checks, successes, refusals, totalSQL, maxSQL := 0, 0, 0, 0, 0
 		privateAdminAllows, partialSetPublicAllows, partialSetPrivateDenials := 0, 0, 0
 		for _, row := range []struct {
 			name, kind, ref, approval, gate string
@@ -223,7 +219,7 @@ func TestEscapedMembershipAuthorization(t *testing.T) {
 		} {
 			t.Run(row.name, func(t *testing.T) {
 
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw332_policy", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw332_policy", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.TeamCreatePermission = "members"
 					if row.gate == "team-admins" {
 						data.WorkspaceSettings.TeamCreatePermission = "admins"
@@ -241,145 +237,125 @@ func TestEscapedMembershipAuthorization(t *testing.T) {
 				}
 				for _, phase := range []string{"warm", "reloaded"} {
 					t.Run(phase, func(t *testing.T) {
+						source := repo
+						if phase == "reloaded" {
+							source = f.probe
+							metadataReloadSourceReloadSource(t, f.reader, source)
+						}
 						f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
-							var want outcome
-							beforeSQL := 0
-							for _, source := range []*store.SQLiteStore{repo, f.probe} {
-								if source.BoundedMetadataEnabled() {
-									if err := source.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-										t.Fatal(err)
-									}
+							request := f.literalRequest(user, key, nil)
+							path := "/api/agent/sessions/" + url.PathEscape(row.ref) + "/messages/stream"
+							expected := output{ID: row.ref}
+							if row.kind == "approvals" {
+								path = "/api/agent/sessions/" + url.PathEscape(row.ref) + "/approvals/" + url.PathEscape(row.approval)
+								expected.Approval = row.approval
+							} else if row.kind == "teams" {
+								path = "/api/workspaces/" + url.PathEscape(row.ref) + "/teams"
+								expected = output{Workspace: row.ref}
+							}
+							if row.encoded {
+								path = strings.Replace(path, "/api/", "/%61pi/", 1)
+								path = strings.Replace(path, "/agent/sessions/", "/%61gent/%73essions/", 1)
+								path = strings.Replace(path, "/workspaces/", "/%77orkspaces/", 1)
+								path = strings.Replace(path, "/messages/stream", "/%6dessages/%73tream", 1)
+								path = strings.Replace(path, "/approvals/", "/%61pprovals/", 1)
+								if strings.HasSuffix(path, "/teams") {
+									path = strings.TrimSuffix(path, "/teams") + "/%74eams"
 								}
-								if phase == "reloaded" {
-									metadataReloadSourceReloadSource(t, f.reader, source)
+								path = strings.ReplaceAll(path, "%2F", "%2f")
+							}
+							var err error
+							request.URL, err = url.Parse(path)
+							if err != nil {
+								t.Fatal(err)
+							}
+							request.Method = http.MethodPost
+							// Workspace path values belong to the real mux leaf. Retain
+							// the literal middleware's decoded path/header selection.
+							request.SetPathValue("workspaceKey", "")
+							request.SetPathValue("workspace", "")
+							if row.foreign {
+								request.Header.Set("X-Workspace-Key", foreign.data.Workspace.URLKey)
+							}
+							request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
+							request, release := beginRequestResourceReads(request)
+							service := &server{store: source}
+							statements := 0
+							request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) { statements++ }))
+							recorder := httptest.NewRecorder()
+							allowed := service.authorizeWorkspaceRequest(recorder, request, user)
+							pattern := ""
+							if allowed {
+								_, pattern = mux.Handler(request)
+								mux.ServeHTTP(recorder, request)
+							}
+							got := outcome{allowed, recorder.Code, recorder.Body.String(), pattern}
+							guest := user.ID == f.principals[3].user.ID
+							admin := user.ID == f.principals[0].user.ID || user.ID == f.principals[1].user.ID
+							required := !row.foreign && row.name != "workspace-foreign-path"
+							if row.kind == "teams" || row.gate == "guest-agent" {
+								required = required && !guest
+							}
+							if row.gate == "admin" || row.gate == "team-admins" {
+								required = required && admin
+							}
+							if strings.HasSuffix(row.gate, "-row") {
+								target := f.public
+								if row.gate == "private-row" {
+									target = privateTeam
 								}
-								request := f.literalRequest(user, key, nil)
-								path := "/api/agent/sessions/" + url.PathEscape(row.ref) + "/messages/stream"
-								expected := output{ID: row.ref}
-								if row.kind == "approvals" {
-									path = "/api/agent/sessions/" + url.PathEscape(row.ref) + "/approvals/" + url.PathEscape(row.approval)
-									expected.Approval = row.approval
-								} else if row.kind == "teams" {
-									path = "/api/workspaces/" + url.PathEscape(row.ref) + "/teams"
-									expected = output{Workspace: row.ref}
+								required = required && admin && row.gate != "missing-row"
+								if key != nil && apiKeyTeamRestrictionSelected(*key) {
+									required = required && slices.Contains(key.TeamIDs, target)
 								}
-								if row.encoded {
-									path = strings.Replace(path, "/api/", "/%61pi/", 1)
-									path = strings.Replace(path, "/agent/sessions/", "/%61gent/%73essions/", 1)
-									path = strings.Replace(path, "/workspaces/", "/%77orkspaces/", 1)
-									path = strings.Replace(path, "/messages/stream", "/%6dessages/%73tream", 1)
-									path = strings.Replace(path, "/approvals/", "/%61pprovals/", 1)
-									if strings.HasSuffix(path, "/teams") {
-										path = strings.TrimSuffix(path, "/teams") + "/%74eams"
-									}
-									path = strings.ReplaceAll(path, "%2F", "%2f")
-								}
-								var err error
-								request.URL, err = url.Parse(path)
-								if err != nil {
-									t.Fatal(err)
-								}
-								request.Method = http.MethodPost
-								// Workspace path values belong to the real mux leaf. Retain
-								// the literal middleware's decoded path/header selection.
-								request.SetPathValue("workspaceKey", "")
-								request.SetPathValue("workspace", "")
-								if row.foreign {
-									request.Header.Set("X-Workspace-Key", foreign.data.Workspace.URLKey)
-								}
-								request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
-								request, release := beginRequestResourceReads(request)
-								service := &server{store: source}
-								if !source.BoundedMetadataEnabled() {
-									if _, handled := service.boundedMembershipAuthorization(request, workspace, user.ID); handled {
-										release()
-										t.Fatal("opaque membership adapter changed flag-off behavior")
-									}
-								}
-								statements := 0
-								request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) { statements++ }))
-								recorder := httptest.NewRecorder()
-								allowed := service.authorizeWorkspaceRequest(recorder, request, user)
-								pattern := ""
-								if allowed {
-									_, pattern = mux.Handler(request)
-									mux.ServeHTTP(recorder, request)
-								}
-								got := outcome{allowed, recorder.Code, recorder.Body.String(), pattern}
-								guest := user.ID == f.principals[3].user.ID
-								admin := user.ID == f.principals[0].user.ID || user.ID == f.principals[1].user.ID
-								required := !row.foreign && row.name != "workspace-foreign-path"
-								if row.kind == "teams" || row.gate == "guest-agent" {
-									required = required && !guest
-								}
-								if row.gate == "admin" || row.gate == "team-admins" {
-									required = required && admin
-								}
-								if strings.HasSuffix(row.gate, "-row") {
-									target := f.public
-									if row.gate == "private-row" {
-										target = privateTeam
-									}
-									required = required && admin && row.gate != "missing-row"
-									if key != nil && apiKeyTeamRestrictionSelected(*key) {
-										required = required && slices.Contains(key.TeamIDs, target)
-									}
-								}
-								if row.gate == "ai-off" {
-									required = false
-								}
-								var payload output
-								leafMatches := recorder.Code == http.StatusOK && pattern == patterns[row.kind] && json.Unmarshal(recorder.Body.Bytes(), &payload) == nil && payload == expected
-								if row.name == "messages-root" || row.name == "approvals-root" || row.name == "workspace-root" {
-									// GoMux rejects "/" as a single wildcard after unescaping.
-									leafMatches = recorder.Code == http.StatusNotFound && recorder.Body.String() == "404 page not found\n" && pattern == ""
-								}
-								if allowed != required || allowed && !leafMatches || !allowed && recorder.Code != http.StatusForbidden {
-									release()
-									t.Fatalf("required=%t exact opaque output=%+v got=%+v", required, expected, got)
-								}
-								if !source.BoundedMetadataEnabled() {
-									want, beforeSQL = got, statements
-								} else {
-									pairs++
-									legacySQL, boundedSQL = legacySQL+beforeSQL, boundedSQL+statements
-									if !reflect.DeepEqual(want, got) {
-										release()
-										t.Fatalf("opaque membership policy/output differs: literal=%+v bounded=%+v", want, got)
-									}
-									if allowed {
-										successes++
-										if row.gate == "private-row" && user.ID == f.principals[0].user.ID {
-											privateAdminAllows++
-										}
-										if row.gate == "public-row" && key != nil && apiKeyTeamRestrictionSelected(*key) && len(key.TeamIDs) != 0 {
-											partialSetPublicAllows++
-										}
-									} else {
-										refusals++
-										if row.gate == "private-row" && admin && key != nil && apiKeyTeamRestrictionSelected(*key) && len(key.TeamIDs) != 0 {
-											partialSetPrivateDenials++
-										}
-									}
-									if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
-										release()
-										t.Fatal("opaque membership auth created a complete paged handoff")
-									}
-								}
+							}
+							if row.gate == "ai-off" {
+								required = false
+							}
+							var payload output
+							leafMatches := recorder.Code == http.StatusOK && pattern == patterns[row.kind] && json.Unmarshal(recorder.Body.Bytes(), &payload) == nil && payload == expected
+							if row.name == "messages-root" || row.name == "approvals-root" || row.name == "workspace-root" {
+								// GoMux rejects "/" as a single wildcard after unescaping.
+								leafMatches = recorder.Code == http.StatusNotFound && recorder.Body.String() == "404 page not found\n" && pattern == ""
+							}
+							if allowed != required || allowed && !leafMatches || !allowed && recorder.Code != http.StatusForbidden {
 								release()
-								release()
-								if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
-									t.Fatal("opaque membership auth leaked work or decoded complete metadata")
+								t.Fatalf("required=%t exact opaque output=%+v got=%+v", required, expected, got)
+							}
+							checks++
+							totalSQL += statements
+							maxSQL = max(maxSQL, statements)
+							if allowed {
+								successes++
+								if row.gate == "private-row" && user.ID == f.principals[0].user.ID {
+									privateAdminAllows++
 								}
+								if row.gate == "public-row" && key != nil && apiKeyTeamRestrictionSelected(*key) && len(key.TeamIDs) != 0 {
+									partialSetPublicAllows++
+								}
+							} else {
+								refusals++
+								if row.gate == "private-row" && admin && key != nil && apiKeyTeamRestrictionSelected(*key) && len(key.TeamIDs) != 0 {
+									partialSetPrivateDenials++
+								}
+							}
+							if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
+								release()
+								t.Fatal("opaque membership auth created a complete paged handoff")
+							}
+							release()
+							release()
+							if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0 {
+								t.Fatal("opaque membership auth leaked work or decoded complete metadata")
 							}
 						})
 					})
 				}
 			})
 		}
-		if pairs != 1040 || successes == 0 || refusals == 0 || privateAdminAllows == 0 || partialSetPublicAllows == 0 || partialSetPrivateDenials == 0 {
-			t.Fatal("opaque membership M table lost required controls", pairs, successes, refusals)
+		if checks != 1040 || successes == 0 || refusals == 0 || privateAdminAllows == 0 || partialSetPublicAllows == 0 || partialSetPrivateDenials == 0 || maxSQL > 40 {
+			t.Fatal("opaque membership matrix lost required controls or exceeded SQL budget", checks, successes, refusals, maxSQL)
 		}
-		t.Logf("SW332 opaque POST policy/output pairs=%d SQL literal/bounded=%d/%d success/refusal=%d/%d", pairs, legacySQL, boundedSQL, successes, refusals)
+		t.Logf("SW332 opaque POST policy/output checks=%d SQL=%d max=%d success/refusal=%d/%d", checks, totalSQL, maxSQL, successes, refusals)
 	})
 }

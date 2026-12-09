@@ -35,7 +35,7 @@ func triageBatchBulk(t *testing.T, f scaleIssueUpdateFixture, size int) []string
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	ids := []string{f.triage.ID, f.visible.ID}
 	member := f.principals[2].user
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw400_bulk", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkspaceSettings.FeatureFlags["triage-intelligence"] = true
 		public := domain.Team{ID: f.public, Key: f.public}
 		for _, existing := range data.Teams {
@@ -161,7 +161,7 @@ func triageBatchBulk(t *testing.T, f scaleIssueUpdateFixture, size int) []string
 
 func triageBatchActions(f scaleIssueUpdateFixture, edit func(*domain.TriageIntelligenceSettings)) func(*testing.T) {
 	return func(t *testing.T) {
-		if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw400_actions", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw400_actions", "", nil, func(data *domain.Bootstrap) error {
 			edit(&data.WorkspaceSettings.FeatureSettings.TriageIntelligence)
 			return nil
 		}); err != nil {
@@ -201,9 +201,6 @@ func TestThousandIssueBatchTriageMoveIntoTriageReloadedGolden(t *testing.T) {
 
 func triageBatchRun(t *testing.T, name string, sources ...string) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	ids := triageBatchBulk(t, f, 1000)
 	owner := f.data.Viewer
@@ -333,14 +330,11 @@ func (f scaleIssueUpdateFixture) checkBatchTriageRows(t *testing.T, receipt []do
 // an update history (activities and notifications to their subscribers):
 // the batch writer preserves every historical row.
 func TestThousandIssueBatchWithHistoryGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	ids := triageBatchBulk(t, f, 1000)
 	at := time.Date(2026, 1, 3, 4, 5, 6, 0, time.UTC)
 	member := f.principals[2].user
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw402_history", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw402_history", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkspaceSettings.FeatureFlags["triage-intelligence"] = false
 		for index, id := range ids {
 			for step := range 2 {

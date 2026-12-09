@@ -5,7 +5,7 @@
     "WorkspaceMetadataFields": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Closed by reachability: TestStoreWrapperHotBoundaries (with the store wrapper boundary probe) finds no HOT consumer reaching WorkspaceMetadataFields with FLOW_BOUNDED_METADATA on. The application-webhook reconcile is bounded: applicationWebhookClients reads BeginApplicationWebhookClientsRead and reconcileApplicationWebhooksWith reads BeginApplicationWebhookReconcileRead with the flag on (TestApplicationWebhookClients and TestApplicationWebhookReconcileDifferential); oauthApplicationsByClient is a guard-closed consumer that nothing references with the flag on. Pulse scheduling reads only through its retained source (pinned by pulse schedule source). The literal wrapper is unchanged for flag-off callers.",
+      "reason": "TestStoreWrapperHotBoundaries checks that the serving application-webhook reconcile reads through BeginApplicationWebhookClientsRead and BeginApplicationWebhookReconcileRead. Pulse scheduling uses its retained source. WorkspaceMetadataFields still supports scoped COLD callers.",
       "accessors": [
         "Bootstrap"
       ],
@@ -77,7 +77,6 @@
         "server/server.startLoopRun",
         "server/loopScope.check",
         "server/loopScope.teamKeyAllowed",
-        "server/server.runDueLoops",
         "server/server.dispatchLoopTriggers",
         "server/server.listLoops",
         "server/server.withLoopRef",

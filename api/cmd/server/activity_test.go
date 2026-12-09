@@ -35,9 +35,6 @@ func recordHash(t *testing.T, repo *store.SQLiteStore, workspace, kind, id strin
 }
 
 func TestAgentActivityDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -66,7 +63,7 @@ func TestAgentActivityDifferential(t *testing.T) {
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "agentActivities"), workspace, "agent.activity_updated", targetID, nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "agent.activity_updated", targetID, nil, func(data *domain.Bootstrap) error {
 				data.AgentActivities = activities
 				return nil
 			}); err != nil {
@@ -82,7 +79,7 @@ func TestAgentActivityDifferential(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.resources.workspaces = append(f.resources.workspaces, foreign.Workspace.URLKey)
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "agentActivities"), foreign.Workspace.URLKey, "agent.activity_created", foreignID, nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), foreign.Workspace.URLKey, "agent.activity_created", foreignID, nil, func(data *domain.Bootstrap) error {
 			data.AgentActivities = []domain.AgentActivity{{ID: foreignID, SessionID: "other", Body: "Foreign", CreatedAt: now, UpdatedAt: now}}
 			return nil
 		}); err != nil {

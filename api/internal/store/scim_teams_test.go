@@ -17,8 +17,6 @@ import (
 )
 
 func TestNativeSCIMTeamRead(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -32,7 +30,7 @@ func TestNativeSCIMTeamRead(t *testing.T) {
 	for index := range 125 {
 		teams = append(teams, domain.Team{ID: fmt.Sprintf("team_sw19_native_%03d", index), Key: fmt.Sprintf("KEY%d", index), Name: "Retained"})
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "workspaceSettings"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "test.scim_team_policy", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = slices.Clone(teams)
 		data.WorkspaceSettings.SCIMTeamGroupMapping = map[string]string{
 			mapped: "  named group  ", "not-a-real-team": "missing mapping", second: "external-map",

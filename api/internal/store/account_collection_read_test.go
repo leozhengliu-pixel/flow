@@ -225,9 +225,6 @@ func TestAccountCollectionAdmission(t *testing.T) {
 }
 
 func TestAccountCollectionWarmReloadBodyBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, user := f.data.Workspace.URLKey, f.data.Viewer.ID
 	prefix := idgen.New("sw122-")
@@ -240,7 +237,7 @@ func TestAccountCollectionWarmReloadBodyBound(t *testing.T) {
 	at := time.Date(2026, 11, 15, 12, 0, 0, 123, time.UTC)
 	for _, size := range []int{2000, 20000} {
 		unused := strings.Repeat("Unrelated account content. ", size)
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw122_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw122_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.UserSettings[user] = domain.UserSettings{UserID: user, AgentInstructions: "selected", EnabledCodingTools: []string{}, UpdatedAt: at,
 				CommitSigningKey: &domain.CommitSigningKey{Name: "selected", Type: "ssh", AddedAt: at}}
 			data.UserSettings[prefix+"other"] = domain.UserSettings{UserID: prefix + "other", AgentInstructions: unused, UpdatedAt: at}
@@ -272,8 +269,16 @@ func TestAccountCollectionWarmReloadBodyBound(t *testing.T) {
 			if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
 				t.Fatal(err)
 			}
+			data := scaleColdTeamNative(t, f.SQLiteStore, workspace)
+			literal := &SQLiteStore{workspaces: map[string]domain.Bootstrap{workspace: data}}
 			for _, keys := range []bool{false, true} {
-				read := accountCollectionReadEqual(t, view, f.SQLiteStore, t.Context(), workspace, user, keys)
+				read := accountCollectionReadEqual(t, view, literal, t.Context(), workspace, user, keys)
+				if read.Settings.UserID != user || read.Settings.AgentInstructions != "selected" {
+					t.Fatal("account settings lost their selected record")
+				}
+				if keys && (len(read.Passkeys) != 2 || read.Passkeys[0].ID != prefix+"first" || read.Passkeys[1].ID != prefix+"second") {
+					t.Fatal("selected passkey order changed")
+				}
 				held := view.MetadataWorkUsedForTesting()
 				if expected[reload][keys] == 0 {
 					expected[reload][keys] = held

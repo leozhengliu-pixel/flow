@@ -61,9 +61,6 @@ func coldReadThreadSubscriptionsNormalized(t *testing.T, got discussionWriteOutc
 }
 
 func TestThreadSubscriptionRoutesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -90,8 +87,7 @@ func TestThreadSubscriptionRoutesDifferential(t *testing.T) {
 	authRequest[[]domain.IssuePermission](t, privateAdmin, http.MethodPut, f.host.URL+"/api/issues/"+private.ID+"/permissions",
 		map[string]any{"permissions": []map[string]string{{"subjectType": "user", "subjectId": f.principals[3].user.ID, "role": "viewer"}}}, workspace, http.StatusOK)
 	at := time.Now().UTC().Add(-time.Minute)
-	restore := store.ForceFullMutationsForTesting(true)
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw108_seed", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw108_seed", "", nil, func(data *domain.Bootstrap) error {
 		for _, issue := range []domain.Issue{public, private} {
 			root := issue.ID + "-root"
 			data.Comments[issue.ID] = []domain.Comment{
@@ -102,7 +98,6 @@ func TestThreadSubscriptionRoutesDifferential(t *testing.T) {
 		}
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,12 +163,10 @@ func TestThreadSubscriptionRoutesDifferential(t *testing.T) {
 			reply := target + "-reply"
 			data.Comments[target][0].ParentID = &reply
 		}
-		restore := store.ForceFullMutationsForTesting(true)
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw108_reset", "", nil, func(next *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw108_reset", "", nil, func(next *domain.Bootstrap) error {
 			*next = data
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}

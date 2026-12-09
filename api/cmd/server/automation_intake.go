@@ -617,14 +617,9 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 		return nil
 	}
 	payload := map[string]string{"trigger": trigger}
-	var err error
-	if s.store.BoundedMetadataEnabled() {
-		ctx, finish := beginMetadataOutputReads(ctx)
-		defer finish()
-		err = s.store.MutateWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)
-	} else {
-		err = s.store.MutateLegacyWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)
-	}
+	ctx, finish := beginMetadataOutputReads(ctx)
+	defer finish()
+	err := s.store.MutateWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)
 	return run, err
 }
 
@@ -867,16 +862,7 @@ func (s *server) startWorkflowScheduler() {
 				return
 			case <-ticker.C:
 			}
-			now := time.Now().UTC()
-			if s.store.BoundedMetadataEnabled() {
-				s.boundedWorkflowScheduleTick(ctx, now)
-				continue
-			}
-			for _, key := range s.store.WorkspaceKeys() {
-				for _, item := range s.store.DueWorkflowScheduleItems(key, now) {
-					_, _ = s.runWorkflow(ctx, key, item.WorkflowID, item.Trigger, item.ResourceType, item.ResourceID, true)
-				}
-			}
+			s.boundedWorkflowScheduleTick(ctx, time.Now().UTC())
 		}
 	})
 }

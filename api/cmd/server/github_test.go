@@ -106,9 +106,6 @@ func gitHubResponse(t *testing.T, service *server, w *httptest.ResponseRecorder,
 }
 
 func TestGitHubIdentityDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	enableConnectorSecrets(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -129,7 +126,7 @@ func TestGitHubIdentityDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "loops"), workspace, "scale_p21_sw24.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "loops"), workspace, "scale_p21_sw24.seed", "", nil, func(data *domain.Bootstrap) error {
 			for range 70 {
 				data.Loops = append(data.Loops, domain.Loop{ID: idgen.New("sw24-unused-loop-"), Instructions: "Unused"})
 			}

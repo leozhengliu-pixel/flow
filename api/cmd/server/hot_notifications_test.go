@@ -16,9 +16,6 @@ import (
 )
 
 func TestScaleHotNotificationsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	config.MaxOpenConns = 1
 	repo, err := store.OpenDatabase(config)
@@ -44,7 +41,7 @@ func TestScaleHotNotificationsDifferential(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	past, future := now.Add(-time.Hour), now.Add(time.Hour)
 	var changed []string
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.notification_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.notification_seed", "", nil, func(data *domain.Bootstrap) error {
 		child := domain.Team{ID: "hot-notification-child", Key: "HNC", Name: "Inherited"}
 		data.Teams = append(data.Teams, child)
 		data.TeamSettings[child.ID] = domain.TeamSettings{TeamID: child.ID, ParentTeamID: "scope-private", Access: "public"}
@@ -162,7 +159,7 @@ func TestScaleHotNotificationsDifferential(t *testing.T) {
 				if keySpec.canonical {
 					// A supported metadata write after pinning the installed
 					// source forces this reader's canonical reference path.
-					if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "settings"), workspace, "scale_p21.notification_canonical", "", nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "settings"), workspace, "scale_p21.notification_canonical", "", nil, func(data *domain.Bootstrap) error {
 						data.Settings["hot.notifications.canonical"] = idgen.New("canonical-")
 						return nil
 					}); err != nil {

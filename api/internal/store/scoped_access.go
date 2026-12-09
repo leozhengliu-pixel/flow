@@ -76,9 +76,6 @@ func (s *SQLiteStore) readScopedMetadataWithOrigin(ctx context.Context, workspac
 }
 
 func (s *SQLiteStore) readScopedMetadataResult(ctx context.Context, workspace string, scope MetadataRecordScope, origin *metadataLogicalOrigin) (domain.Bootstrap, error) {
-	if !recordHydrationEnabled(s.dialect) {
-		return domain.Bootstrap{}, ErrBoundedMetadataCoverage
-	}
 	if read, handled, err := installedMetadataReadFromContext(ctx, s, workspace); handled {
 		if err != nil {
 			return domain.Bootstrap{}, err
@@ -191,9 +188,6 @@ func (s *SQLiteStore) MutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 }
 
 func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, workspace, event string, payload any, scope MetadataRecordScope, mutate func(*domain.Bootstrap) (string, error), profileFactory metadataOrdinalProfileFactory) (err error) {
-	if !recordHydrationEnabled(s.dialect) {
-		return ErrBoundedMetadataCoverage
-	}
 	// Traced as a workspace mutation (slow-mutation log, stage telemetry)
 	// unless a caller already traces it.
 	if mutationTraceFrom(ctx) == nil {
@@ -204,7 +198,6 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	traceStart(ctx, "scoped-records")
 	ctx = telemetry.WithWork(ctx, telemetry.WorkWrite)
 	defer telemetry.BeginMutation(ctx, event).End()
-	ctx = s.ContextWithDatabaseFeatures(ctx)
 	ctx = trackMetadataWorkDemand(metadataLogicalUnpinnedContext(ctx))
 	actor, hasActor := actorFromContext(ctx)
 	actor = mutationInputActor(actor)

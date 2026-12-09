@@ -158,7 +158,7 @@ func oidcProviderVerificationProviders(t *testing.T, repo *store.SQLiteStore, wo
 		RoleMapping: map[string]string{"developer": "member"},
 		CreatedAt:   at, UpdatedAt: at,
 	}
-	if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "identityProviders"), workspace, "scale_p21_sw9.seed", target.ID, nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "identityProviders"), workspace, "scale_p21_sw9.seed", target.ID, nil, func(data *domain.Bootstrap) error {
 		data.IdentityProviders = []domain.IdentityProvider{target}
 		for range 75 {
 			data.IdentityProviders = append(data.IdentityProviders, domain.IdentityProvider{
@@ -179,7 +179,8 @@ func oidcProviderVerificationReset(t *testing.T, repo *store.SQLiteStore, worksp
 	if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "identityProviders"), workspace, "scale_p21_sw9.reset", target.ID, nil, func(data *domain.Bootstrap) error {
+	ctx := store.WithMetadataFields(workspaceFixtureContext(t.Context()), "identityProviders")
+	if err := repo.MutateWorkspace(ctx, workspace, "scale_p21_sw9.reset", target.ID, nil, func(data *domain.Bootstrap) error {
 		for i := range data.IdentityProviders {
 			if data.IdentityProviders[i].ID == target.ID {
 				data.IdentityProviders[i] = target
@@ -194,9 +195,6 @@ func oidcProviderVerificationReset(t *testing.T, repo *store.SQLiteStore, worksp
 }
 
 func TestEnterpriseOIDCClientDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_IDP_SW9_FIXTURE", "sw9-fake-client-secret")
 	t.Setenv("FLOW_IDP_SW9_MISSING", "")
 	upstream := oidcProviderVerificationOutbound(t)
@@ -323,9 +321,6 @@ func TestEnterpriseOIDCClientDifferential(t *testing.T) {
 }
 
 func TestProviderVerificationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	upstream := oidcProviderVerificationOutbound(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -420,9 +415,6 @@ func TestProviderVerificationDifferential(t *testing.T) {
 }
 
 func TestProviderVerificationRacesAndBoundaries(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	upstream := oidcProviderVerificationOutbound(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)

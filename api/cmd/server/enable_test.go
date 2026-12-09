@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -141,8 +142,6 @@ func scaleDatabaseState(t *testing.T, db *scaleDatabase) map[string]string {
 }
 
 func TestScalePortfolioCascadesGolden(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	db := newScaleDatabase(t)
 	project, initiative, team := scaleCascadeFixture(t, db)
 	handler := db.handler(t, true)
@@ -256,7 +255,6 @@ func TestScaleCascadeCrashResume(t *testing.T) {
 		handler.ServeHTTP(httptest.NewRecorder(), request.WithContext(ctx))
 		t.Fatal("crash probe did not reach the second issue page")
 	}
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	db := newScaleDatabase(t)
 	project, _, _ := scaleCascadeFixture(t, db)
 	_ = db.handler(t, true)
@@ -328,7 +326,6 @@ func TestScaleCascadeCrashResume(t *testing.T) {
 }
 
 func TestScalePortfolioUpdateNotificationsGolden(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	{
 		db := newScaleDatabase(t)
 		data, _ := db.repo.BootstrapFor(db.key)
@@ -365,8 +362,8 @@ func TestScalePortfolioUpdateNotificationsGolden(t *testing.T) {
 	}
 }
 
-func TestScaleMixedReplicaWrites(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+func TestScaleReplicaWritesSurviveRestart(t *testing.T) {
+	ctx := t.Context()
 	db := newScaleDatabase(t)
 	data, _ := db.repo.BootstrapFor(db.key)
 	other, err := store.OpenDatabase(db.config)
@@ -378,17 +375,32 @@ func TestScaleMixedReplicaWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := &server{store: other, uploadPath: t.TempDir()}
-	second := newHandler(service)
-	if err := service.stopDeliveryScheduler(t.Context()); err != nil {
+	handler := func(repo *store.SQLiteStore) http.Handler {
+		service := &server{store: repo, uploadPath: t.TempDir()}
+		base := newTestHandler(t, service)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set("X-Workspace-Key", db.key)
+			r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token})
+			base.ServeHTTP(w, r)
+		})
+	}
+	handlers := []http.Handler{db.handler(t, true), handler(other)}
+	projectID := data.Projects[0].ID
+	path := "/api/projects/" + projectID
+	head, err := db.repo.RecordJournalHead(ctx, db.workspaceID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	handlers := []http.Handler{db.handler(t, true), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Header.Set("X-Workspace-Key", db.key)
-		r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token})
-		second.ServeHTTP(w, r)
-	})}
-	path := "/api/projects/" + data.Projects[0].ID
+	epoch, err := db.repo.AuthzEpoch(ctx, db.workspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertProject := func(project domain.Project) {
+		t.Helper()
+		if project.ID != projectID || project.Name != "First replica" || project.Description != "Second replica" || project.Priority != 3 || project.Color != "#123456" {
+			t.Fatalf("replica writes lost fields: %+v", project)
+		}
+	}
 	for i, input := range []any{
 		map[string]string{"name": "First replica"},
 		map[string]string{"description": "Second replica"},
@@ -397,26 +409,58 @@ func TestScaleMixedReplicaWrites(t *testing.T) {
 	} {
 		requestJSON[domain.Project](t, handlers[i%2], "PATCH", path, input, 200)
 	}
-	rows := db.query(t, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key='project_aut'", db.key)
+	for _, peer := range handlers {
+		assertProject(requestJSON[domain.Project](t, peer, http.MethodGet, path, nil, http.StatusOK))
+	}
+	db.reopen(t)
+	assertProject(requestJSON[domain.Project](t, handler(db.repo), http.MethodGet, path, nil, http.StatusOK))
+
+	rows := db.query(t, `SELECT record_key,data FROM workspace_metadata_records
+		WHERE workspace_key=? AND field='projects' ORDER BY collection_order,record_key`, db.key)
 	defer rows.Close()
-	if !rows.Next() {
-		t.Fatal("mixed writer lost the project")
+	var order []string
+	for rows.Next() {
+		var id string
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			t.Fatal(err)
+		}
+		order = append(order, id)
+		if id == projectID {
+			var project domain.Project
+			if err := json.Unmarshal(raw, &project); err != nil {
+				t.Fatal(err)
+			}
+			assertProject(project)
+		}
 	}
-	var raw []byte
-	if err := rows.Scan(&raw); err != nil {
+	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	var project domain.Project
-	if err := json.Unmarshal(raw, &project); err != nil {
-		t.Fatal(err)
+	wantOrder := make([]string, len(data.Projects))
+	for i, project := range data.Projects {
+		wantOrder[i] = project.ID
 	}
-	if project.Name != "First replica" || project.Description != "Second replica" || project.Priority != 3 || project.Color != "#123456" {
-		t.Fatalf("replica writes lost fields: %+v", project)
+	if !slices.Equal(order, wantOrder) {
+		t.Fatalf("persisted project order = %v, want %v", order, wantOrder)
+	}
+	page, err := db.repo.ReadCommittedChanges(ctx, db.workspaceID, head, 10, 256<<10)
+	if err != nil || page.ResyncRequired || page.HasMore || len(page.Transactions) != 4 || page.Next != page.Head || page.AuthzEpoch != epoch {
+		t.Fatalf("reopened project journal = %+v, err=%v", page, err)
+	}
+	previous, _ := strconv.ParseInt(head, 10, 64)
+	for _, change := range page.Transactions {
+		seq, err := strconv.ParseInt(change.Seq, 10, 64)
+		if err != nil || seq <= previous || change.AuthzEpoch != epoch || !slices.ContainsFunc(change.Records, func(delta store.RecordDelta) bool {
+			return delta.Key == (store.RecordKey{Kind: "projects", ID: projectID}) && !delta.Deleted
+		}) {
+			t.Fatalf("project change after %d = %+v, err=%v", previous, change, err)
+		}
+		previous = seq
 	}
 }
 
 func TestScaleTeamMoveWithEarlierValidationRecord(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	db := newScaleDatabase(t)
 	data, _ := db.repo.BootstrapFor(db.key)
 	ctx := store.ContextWithActor(t.Context(), db.users[0])

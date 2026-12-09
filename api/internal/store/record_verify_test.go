@@ -1,9 +1,10 @@
 package store
 
 import (
-	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,57 +14,91 @@ import (
 	"flow/api/internal/idgen"
 )
 
-func TestScaleOracleResetsCapturesAndKeepsPayloadAliases(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	data := domain.Bootstrap{Projects: []domain.Project{{ID: "p", Name: "before"}, {ID: "other", Name: "unrelated"}}, AuditLog: []domain.AuditLogEntry{{ID: "historical"}}}
-	payload := struct{ Child *struct{ ID string } }{Child: &struct{ ID string }{}}
-	alias := payload.Child
-	keys := []string{"existing"}
-	ctx := WithMetadataRecords(context.Background(), MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: "p"}}})
-	ctx = WithMetadataRecordVerification(EnableMetadataRecordVerificationForTesting(ctx), &payload, &keys)
-	callback := verifiedMetadataRecordMutationAdapter(ctx, "project.updated", payload, func(input *domain.Bootstrap) (string, error) {
-		payload.Child.ID = idgen.New("child_")
-		input.Projects[0].Description = payload.Child.ID
-		keys = append(keys, "object-to-delete")
-		return "p", nil
-	})
-	if _, err := callback(&data); err != nil {
-		t.Fatal(err)
-	}
-	if len(keys) != 2 || payload.Child != alias || alias.ID != data.Projects[0].Description {
-		t.Fatalf("oracle duplicated captures or broke the persisted child alias: keys=%v", keys)
-	}
-	if len(data.Projects) != 2 || data.Projects[1].Name != "unrelated" {
-		t.Fatal("oracle lost an unloaded record")
-	}
-	if len(data.AuditLog) != 1 || data.AuditLog[0].ID != "historical" {
-		t.Fatal("oracle changed the collector's historical input")
-	}
-}
-
-func TestScaleOracleDetectsMissingInputsAndPreviousValues(t *testing.T) {
-	before := domain.Bootstrap{Projects: []domain.Project{{ID: "p"}, {ID: "dependency", Name: "must be present"}}}
-	ctx := WithMetadataRecords(context.Background(), MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: "p"}}})
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	callback := func(data *domain.Bootstrap) (string, error) {
-		for _, project := range data.Projects {
-			if project.ID == "dependency" {
-				data.Projects[0].Description = project.Name
+func TestRecordMutationPreservesInputsAndPublication(t *testing.T) {
+	for _, phase := range []string{"warm", "reopened"} {
+		t.Run(phase, func(t *testing.T) {
+			repo, config := scaleOwnedStore(t)
+			ctx := t.Context()
+			workspace := repo.Bootstrap().Workspace
+			const slug = "new-123456789012"
+			if err := repo.MutateWorkspace(WithColdWork(ctx, "project record fixture"), workspace.URLKey, "project_record.seed", "", nil, func(data *domain.Bootstrap) error {
+				data.Projects = []domain.Project{
+					{ID: "p", Name: "target", Description: "before", SlugID: slug},
+					{ID: "other", Name: "unrelated"},
+					{ID: "dependency", Name: "must be present"},
+				}
+				data.Webhooks = []domain.Webhook{{ID: "project-webhook", Enabled: true, URL: "https://example.test/workflow"}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
 			}
-		}
-		return "p", nil
-	}
-	narrow, full := cloneCallbackInput(before), cloneCallbackInput(before)
-	a, _, _ := runVerifiedCallback(&narrow, nil, nil, nil, metadataRecordMutationAdapter(ctx, callback))
-	b, _, _ := runVerifiedCallback(&full, nil, nil, nil, callback)
-	protected, _ := json.Marshal(before)
-	if path := compareMetadataRecordCallbacks(a, b, protected); !strings.Contains(path, "description") {
-		t.Fatalf("missing dependency escaped the oracle: %q", path)
-	}
-	left, right := a, a
-	left.Payload, right.Payload = json.RawMessage(`{"previous":"old"}`), json.RawMessage(`{"previous":"wrong"}`)
-	if compareMetadataRecordCallbacks(left, right, protected) == "" {
-		t.Fatal("previous-value difference escaped the oracle")
+			if err := repo.AppendAuditEntries(ctx, workspace.ID, domain.AuditLogEntry{ID: "historical", ResourceID: "p"}); err != nil {
+				t.Fatal(err)
+			}
+			if phase == "reopened" {
+				var err error
+				repo, err = OpenDatabaseContext(ctx, config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = repo.Close() })
+			}
+			scope := MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: "p"}}, Read: []RecordKey{{Kind: "projects", ID: "dependency"}}}
+			writeCtx := WithMetadataRecords(ctx, scope)
+			var publishedEvents []domain.DomainEvent
+			repo.SetWebhookSink(func(_ string, event domain.DomainEvent) { publishedEvents = append(publishedEvents, event) })
+			before, err := repo.RecordJournalHead(ctx, workspace.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			type child struct{ ID string }
+			alias := &child{}
+			payload := struct{ Child *child }{Child: alias}
+			keys := []string{"existing"}
+			if err := repo.MutateWorkspace(writeCtx, workspace.URLKey, "project.updated", "p", payload, func(input *domain.Bootstrap) error {
+				if len(input.Projects) != 2 || input.Projects[0].ID != "p" || input.Projects[1].Name != "must be present" {
+					t.Fatalf("callback inputs = %+v", input.Projects)
+				}
+				payload.Child.ID = idgen.New("child_")
+				input.Projects[0].Description = payload.Child.ID
+				keys = append(keys, "object-to-delete")
+				input.AuditLog = []domain.AuditLogEntry{{ID: "edited", ResourceID: "p"}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			head, err := repo.RecordJournalHead(ctx, workspace.ID)
+			if err != nil || head == before || !slices.Equal(keys, []string{"existing", "object-to-delete"}) || alias.ID == "" {
+				t.Fatalf("committed cursor and callback output = %q, %v, %q (%v)", head, keys, alias.ID, err)
+			}
+			refused := errors.New("reject project edit")
+			if err := repo.MutateWorkspace(writeCtx, workspace.URLKey, "project.updated", "p", nil, func(input *domain.Bootstrap) error {
+				input.Projects[0].Description = "must not persist"
+				return refused
+			}); !errors.Is(err, refused) {
+				t.Fatalf("discarded callback returned %v", err)
+			}
+			if after, err := repo.RecordJournalHead(ctx, workspace.ID); err != nil || head != after {
+				t.Fatalf("refused callback advanced the journal %q to %q (%v)", head, after, err)
+			}
+			projects := storedState(t, repo, workspace.URLKey).Projects
+			if len(projects) != 3 || projects[0].ID != "p" || projects[0].Description != alias.ID || projects[0].SlugID != slug ||
+				projects[1].Name != "unrelated" || projects[2].Name != "must be present" {
+				t.Fatalf("stored projects lost order, identity or committed data: %+v", projects)
+			}
+			events, _, err := repo.EventsPage(ctx, workspace.ID, "p", "", 2)
+			var published struct{ Child *child }
+			var previous map[string]string
+			if err != nil || len(events) != 1 || len(publishedEvents) != 1 || publishedEvents[0].ID != events[0].ID ||
+				events[0].Type != "project.updated" || json.Unmarshal(events[0].Payload, &published) != nil ||
+				published.Child == nil || published.Child.ID != alias.ID || json.Unmarshal(events[0].PreviousValues, &previous) != nil || previous["description"] != "before" {
+				t.Fatalf("stored event lost its previous value or child identity: %+v (%v)", events, err)
+			}
+			audit, err := repo.ListAuditEntries(ctx, workspace.ID, AuditQuery{ResourceID: "p"})
+			if err != nil || len(audit) != 2 || audit[0].ID != "edited" || audit[1].ID != "historical" {
+				t.Fatalf("stored audit order = %+v (%v)", audit, err)
+			}
+		})
 	}
 }
 
@@ -79,63 +114,69 @@ func TestScaleRecordInputOwnershipAtTwentyThousandProjects(t *testing.T) {
 	}
 }
 
-func TestScaleOracleNormalizesGeneratedSlugsOnly(t *testing.T) {
-	first := mutationCallbackResult{Data: domain.Bootstrap{Projects: []domain.Project{{ID: "p", SlugID: "new-123456789012"}}}}
-	second := mutationCallbackResult{Data: domain.Bootstrap{Projects: []domain.Project{{ID: "p", SlugID: "new-abcdef123456"}}}}
-	if path := compareMetadataRecordCallbacks(first, second, nil); path != "" {
-		t.Fatalf("new slug suffixes differ at %s", path)
-	}
-	protected, _ := json.Marshal(first.Data)
-	if compareMetadataRecordCallbacks(first, second, protected) == "" {
-		t.Fatal("changed existing slug escaped the oracle")
-	}
-}
-
 func TestScaleRecordInputsPreserveOwnedAttribution(t *testing.T) {
-	for _, mode := range []string{"off", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", mode)
-			data := domain.Bootstrap{Viewer: domain.User{ID: "viewer", Via: &domain.ActorBot{ID: "agent", Type: "agent", OnBehalfOfID: "viewer", OnBehalfOfName: "Original"}}}
-			selected := metadataRecordSnapshot(data, MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: "target"}}}, []string{"projects"})
-			if selected.Viewer.Via == data.Viewer.Via || !reflect.DeepEqual(selected.Viewer.Via, data.Viewer.Via) {
-				t.Fatal("record callback lost attribution or shares the request's actor pointer")
-			}
-			selected.Viewer.Via.OnBehalfOfName = "Changed"
-			if data.Viewer.Via.OnBehalfOfName != "Original" {
-				t.Fatal("record callback changed request attribution")
-			}
-		})
+	data := domain.Bootstrap{Viewer: domain.User{ID: "viewer", Via: &domain.ActorBot{ID: "agent", Type: "agent", OnBehalfOfID: "viewer", OnBehalfOfName: "Original"}}}
+	selected := metadataRecordSnapshot(data, MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: "target"}}}, []string{"projects"})
+	if selected.Viewer.Via == data.Viewer.Via || !reflect.DeepEqual(selected.Viewer.Via, data.Viewer.Via) {
+		t.Fatal("record callback lost attribution or shares the request's actor pointer")
+	}
+	selected.Viewer.Via.OnBehalfOfName = "Changed"
+	if data.Viewer.Via.OnBehalfOfName != "Original" {
+		t.Fatal("record callback changed request attribution")
 	}
 }
 
-func TestScaleOracleRepeatedClocksRetainExactSemantics(t *testing.T) {
+func TestStartupRetainsRepeatedProjectTimestamps(t *testing.T) {
 	known := time.Date(2026, 11, 12, 8, 0, 0, 123, time.UTC)
-	generated := known.Add(time.Hour)
-	result := mutationCallbackResult{Data: domain.Bootstrap{Projects: make([]domain.Project, 128)}}
-	for i := range result.Data.Projects {
-		result.Data.Projects[i].CreatedAt = known
+	later := known.Add(time.Hour)
+	config := journalScaleDatabaseConfig(t)
+	repo, err := OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := seedJournalScaleDatabase(t, repo)
+	workspace := f.data.Workspace.URLKey
+	projects := make([]domain.Project, 128)
+	for i := range projects {
+		projects[i] = domain.Project{ID: "timestamp-" + strconv.Itoa(i), CreatedAt: known, Description: "existing description: " + known.Format(time.RFC3339Nano)}
 		if i%2 == 1 {
-			result.Data.Projects[i].CreatedAt = generated
+			projects[i].CreatedAt = later
 		}
 	}
-	// A timestamp embedded inside an existing string was protected before
-	// caching, just like a complete timestamp field, and must remain exact.
-	protected := []byte("existing description: " + known.Format(time.RFC3339Nano) + " remains exact")
-	value := normalizedMutationResult(result, protected).(map[string]any)
-	projects := value["data"].(map[string]any)["projects"].([]any)
-	for i, project := range projects {
-		want := known.Format(time.RFC3339Nano)
-		if i%2 == 1 {
-			want = "<callback clock>"
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "timestamp fixture"), workspace, "test.project_timestamps", workspace, nil, func(data *domain.Bootstrap) error {
+		data.Projects = projects
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	check := func(data domain.Bootstrap) {
+		t.Helper()
+		if len(data.Projects) != len(projects) {
+			t.Fatalf("got %d project rows, expected %d", len(data.Projects), len(projects))
 		}
-		if got := project.(map[string]any)["createdAt"]; got != want {
-			t.Fatalf("clock %d: got %v, want %s", i, got, want)
+		for i, got := range data.Projects {
+			want := projects[i]
+			if got.ID != want.ID || !got.CreatedAt.Equal(want.CreatedAt) || got.Description != want.Description {
+				t.Fatalf("project %d = %s %v %q, want %s %v %q", i, got.ID, got.CreatedAt, got.Description, want.ID, want.CreatedAt, want.Description)
+			}
 		}
+	}
+	check(storedState(t, repo, workspace))
+	for _, source := range []*SQLiteStore{repo, peer} {
+		data, found := source.WorkspaceMetadataForRead(t.Context(), workspace)
+		if !found {
+			t.Fatal("fixture workspace is missing")
+		}
+		check(data)
 	}
 }
 
 func TestScaleRecordReloadScopeIsolation(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	fixture := repo.Bootstrap()
 	workspace, target := fixture.Workspace.URLKey, fixture.Projects[0].ID

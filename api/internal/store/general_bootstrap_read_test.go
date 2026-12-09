@@ -25,13 +25,35 @@ func generalBootstrapReadFixture(t *testing.T) (scaleFixture, string) {
 	at := time.Date(2026, 11, 15, 4, 5, 6, 789, time.UTC)
 	discussionWriterSeed(t, f, issue, at)
 	bootstrapProjectionReadSeed(t, f, prefix, "Small bootstrap body <>&")
-	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw165_activity", "", nil, func(data *domain.Bootstrap) error {
+	seed := WithColdWork(t.Context(), "bootstrap activity fixture")
+	if err := f.MutateWorkspace(seed, f.data.Workspace.URLKey, "scale_p21.sw165_activity", "", nil, func(data *domain.Bootstrap) error {
 		data.Activities[issue.ID] = []domain.ActivityEvent{{
 			ID: prefix + "activity", Type: "comment.created", Actor: data.Viewer,
 			CreatedAt: at, Metadata: domain.ActivityMetadata{"commentId": issue.ID + "-root"},
 		}}
 		return nil
 	}); err != nil {
+		t.Fatal(err)
+	}
+	// Persist the defaults with fixed clocks for both users so the independent
+	// SQL snapshot and installed generation can be compared byte for byte.
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, id := range []string{f.data.Viewer.ID, issue.Creator.ID} {
+		settings := defaultUserSettings(id)
+		settings.UpdatedAt = at
+		journalScalePut(t, tx, f.data.Workspace.URLKey, "userSettings", id, settings)
+		preference := defaultNotificationPreferences(id)
+		preference.UpdatedAt = at
+		journalScalePut(t, tx, f.data.Workspace.URLKey, "notificationPreferences", id, preference)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ReloadWorkspace(t.Context(), f.data.Workspace.URLKey); err != nil {
 		t.Fatal(err)
 	}
 	return f, prefix
@@ -57,7 +79,7 @@ func generalBootstrapReadCompare(t *testing.T, ctx context.Context, want domain.
 		for position < min(len(expected), actual.Len()) && expected[position] == actual.Bytes()[position] {
 			position++
 		}
-		t.Fatalf("general bootstrap outline differs at byte %d, lengths %d/%d: legacy=%q bounded=%q",
+		t.Fatalf("general bootstrap outline differs at byte %d, lengths %d/%d: canonical=%q bounded=%q",
 			position, len(expected), actual.Len(),
 			expected[max(0, position-80):min(len(expected), position+140)],
 			actual.Bytes()[max(0, position-80):min(actual.Len(), position+140)])
@@ -67,6 +89,7 @@ func generalBootstrapReadCompare(t *testing.T, ctx context.Context, want domain.
 func TestGeneralBootstrapSnapshotChoice(t *testing.T) {
 	f, prefix := generalBootstrapReadFixture(t)
 	workspace := f.data.Workspace.URLKey
+	cold := WithColdWork(t.Context(), "bootstrap fixture")
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
@@ -75,8 +98,27 @@ func TestGeneralBootstrapSnapshotChoice(t *testing.T) {
 	for _, phase := range []string{"warm-exact", "stale-installed", "unknown-installed", "same-version-reloaded"} {
 		t.Run(phase, func(t *testing.T) {
 			switch phase {
+			case "warm-exact", "unknown-installed":
+				data, found := f.WorkspaceMetadataForRead(cold, workspace)
+				if !found {
+					t.Fatal("source-choice fixture missing")
+				}
+				data.Settings[prefix+"native"] = bootstrapProjectionNativeSetting()
+				stamp, err := readMetadataStamp(t.Context(), f.db, workspace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if phase == "unknown-installed" {
+					stamp.revision = -1
+					data.Settings[prefix+"unknown"] = "uncertified installed value"
+				}
+				source, err := captureMetadataLogicalSource(t.Context(), collectionMetadata(data), stamp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.installMetadataLogicalSource(workspace, source)
 			case "stale-installed":
-				canonical, found := f.WorkspaceMetadata(workspace)
+				canonical, found := f.WorkspaceMetadataForRead(cold, workspace)
 				if !found {
 					t.Fatal("canonical source-choice fixture missing")
 				}
@@ -84,10 +126,6 @@ func TestGeneralBootstrapSnapshotChoice(t *testing.T) {
 				// Deliberately leave the owner's installed snapshot and its
 				// known revision behind this canonical write.
 				writeFullMetadata(t, f.SQLiteStore, workspace, canonical)
-			case "unknown-installed":
-				f.mu.Lock()
-				f.forgetCopyRevisionLocked(workspace)
-				f.mu.Unlock()
 			case "same-version-reloaded":
 				if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
@@ -98,7 +136,7 @@ func TestGeneralBootstrapSnapshotChoice(t *testing.T) {
 			}
 			for _, userID := range []string{"", f.data.Viewer.ID} {
 				t.Run(fmt.Sprint("authenticated=", userID != ""), func(t *testing.T) {
-					literal, release, err := f.BeginWorkspaceRead(t.Context(), workspace)
+					literal, release, err := f.BeginWorkspaceRead(cold, workspace)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -107,15 +145,7 @@ func TestGeneralBootstrapSnapshotChoice(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					native, ok := want.Settings[prefix+"native"].(map[string]any)
-					if !ok {
-						t.Fatal("source-choice native map fixture missing")
-					}
-					if phase == "warm-exact" {
-						if _, nativeInteger := native["integer"].(int64); !nativeInteger {
-							t.Fatalf("warm oracle did not retain native integer: %T", native["integer"])
-						}
-					} else if want.Settings[prefix+"source-choice"] != "canonical SQL metadata" {
+					if phase != "warm-exact" && want.Settings[prefix+"source-choice"] != "canonical SQL metadata" {
 						t.Fatal("stale/unknown oracle did not choose canonical SQL metadata")
 					}
 					beforeWork, peakWork := view.MetadataWorkUsedForTesting(), view.MetadataWorkUsedForTesting()
@@ -128,6 +158,18 @@ func TestGeneralBootstrapSnapshotChoice(t *testing.T) {
 							err, beforeWork, peakWork, view.MetadataWorkUsedForTesting(), view.metadataResidency.work.limit, view.maxStateBytes)
 					}
 					defer read.Close()
+					if _, present := read.Data.Settings[prefix+"unknown"]; present {
+						t.Fatal("SQL snapshot read an uncertified installed value")
+					}
+					if phase == "warm-exact" {
+						value, ok := read.Data.Settings[prefix+"native"].(map[string]any)
+						if !ok || value["integer"] != int64(9007199254740993) {
+							t.Fatal("warm read lost the exact native integer", value)
+						}
+						// Use the native value in the wire oracle. The independent
+						// compatibility SQL reader decodes generic numbers.
+						want.Settings[prefix+"native"] = bootstrapProjectionNativeSetting()
+					}
 					generalBootstrapReadCompare(t, t.Context(), want, read)
 					read.Close()
 					read.Close()
@@ -137,9 +179,6 @@ func TestGeneralBootstrapSnapshotChoice(t *testing.T) {
 				})
 			}
 		})
-	}
-	if read, err := f.BeginGeneralBootstrapRead(t.Context(), workspace, "", nil); read != nil || !errors.Is(err, ErrBoundedMetadataCoverage) {
-		t.Fatal("flag-off general constructor activated", err)
 	}
 }
 
@@ -156,7 +195,7 @@ func TestGeneralBootstrapWalkersRetainSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer view.releaseMetadataLogicalSources()
-	literal, release, err := f.BeginWorkspaceRead(t.Context(), workspace)
+	literal, release, err := f.BeginWorkspaceRead(WithColdWork(t.Context(), "bootstrap walker fixture"), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +291,7 @@ func TestGeneralBootstrapRejectsNestedCallerSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer view.releaseMetadataLogicalSources()
-	literal, release, err := f.BeginWorkspaceRead(t.Context(), workspace)
+	literal, release, err := f.BeginWorkspaceRead(WithColdWork(t.Context(), "nested bootstrap fixture"), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,16 +306,12 @@ func TestGeneralBootstrapRejectsNestedCallerSnapshot(t *testing.T) {
 				handed.workspace = prefix + "other"
 			}
 			ctx := context.WithValue(t.Context(), workspaceReadKey{}, handed)
-			_, nestedRelease, literalErr := f.BeginWorkspaceRead(ctx, workspace)
-			if nestedRelease != nil {
-				nestedRelease()
-			}
 			read, err := view.BeginGeneralBootstrapRead(ctx, workspace, "", nil)
 			if read != nil {
 				read.Close()
 			}
-			if literalErr == nil || read != nil || err == nil || reflect.TypeOf(literalErr) != reflect.TypeOf(err) || literalErr.Error() != err.Error() {
-				t.Fatal("nested snapshot constructor changed the literal rejection", literalErr, err)
+			if read != nil || err == nil || err.Error() != "cannot start a transaction inside a workspace read snapshot" {
+				t.Fatal("nested snapshot constructor accepted a caller snapshot", err)
 			}
 			var one int
 			if err := caller.reader.QueryRowContext(t.Context(), `SELECT 1`).Scan(&one); err != nil || one != 1 {
@@ -364,8 +399,9 @@ func TestGeneralBootstrapRetainedNativeMaps(t *testing.T) {
 	}
 	defer view.releaseMetadataLogicalSources()
 	priorWork, priorNative := 0, uint64(0)
+	seed := WithColdWork(t.Context(), "native settings fixture")
 	for _, copies := range []int{1, 10} {
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw165_native_maps", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(seed, "settings"), workspace, "scale_p21.sw165_native_maps", "", nil, func(data *domain.Bootstrap) error {
 			native := map[string]any{
 				"nativeInteger": int64(9007199254740993), "nativeNumber": json.Number("1e30"),
 				"nil": []string(nil), "empty": []string{},

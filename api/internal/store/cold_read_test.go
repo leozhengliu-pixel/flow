@@ -16,13 +16,10 @@ import (
 
 func scaleColdReadFixture(t *testing.T) (scaleFixture, *SQLiteStore, string) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	stamp := time.Now()
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.cold_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.cold_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Settings["cold-typed"] = map[string]any{
 			"integer": int64(9007199254740993), "bytes": []byte{0, 255},
 			"nil": []string(nil), "empty": []string{}, "native": stamp,
@@ -41,6 +38,8 @@ func scaleColdReadFixture(t *testing.T) (scaleFixture, *SQLiteStore, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(view.releaseMetadataLogicalSources)
+	// The lifetime checks retire the view's spool independently of its owner.
+	scaleInstallNativeSource(t, view, workspace, scaleColdTeamNative(t, view, workspace))
 	view.metadataResidency.work.limit = 1
 	return f, view, workspace
 }

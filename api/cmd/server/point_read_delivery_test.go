@@ -29,7 +29,7 @@ func TestPointReadDeliveryRechecksCredential(t *testing.T) {
 	if err := repo.UpdateMemberRole(t.Context(), db.workspaceID, admin.ID, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.MutateWorkspace(t.Context(), db.key, "test.point_delivery", id, nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.point_delivery", id, nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: id, Name: "Point delivery", Description: description, TeamIDs: []string{data.Teams[0].ID}})
 		data.ProjectUpdates[id] = []domain.ProjectUpdate{{ID: "update", ProjectID: id, Body: description, User: viewer, CreatedAt: time.Now().UTC()}}
 		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: id, Name: "Point delivery", Description: description, ProjectIDs: []string{id}})
@@ -87,7 +87,7 @@ func TestPointReadDeliveryRechecksCredential(t *testing.T) {
 				t.Fatal(err)
 			}
 			if test.stale {
-				if err := repo.MutateWorkspace(t.Context(), db.key, "test.point_detail_stale", id, nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.point_detail_stale", id, nil, func(data *domain.Bootstrap) error {
 					data.Projects[len(data.Projects)-1].Summary = test.name
 					return nil
 				}); err != nil {
@@ -133,7 +133,7 @@ func TestPointReadDeliveryRechecksCredential(t *testing.T) {
 					} else if revoke {
 						revoked = true
 						if test.keyChange != "" {
-							err := repo.MutateWorkspace(t.Context(), db.key, "test.point_scope", keyID, nil, func(data *domain.Bootstrap) error {
+							err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.point_scope", keyID, nil, func(data *domain.Bootstrap) error {
 								for i := range data.APIKeys {
 									key := &data.APIKeys[i]
 									if key.ID != keyID+"-"+test.keyChange {
@@ -192,7 +192,7 @@ func TestPointProjectUpdatesRecoverSQLSnapshot(t *testing.T) {
 	db := newScaleDatabase(t)
 	repo, viewer := db.repo, db.users[0]
 	const projectID = "point-update-project"
-	if err := repo.MutateWorkspace(t.Context(), db.key, "test.seed_point_update", projectID, nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.seed_point_update", projectID, nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: projectID, Name: "Point updates", TeamIDs: []string{data.Teams[0].ID}})
 		data.ProjectUpdates[projectID] = []domain.ProjectUpdate{{ID: "point-update", ProjectID: projectID, Body: "old body", User: viewer, CreatedAt: time.Now().UTC()}}
 		return nil
@@ -214,7 +214,7 @@ func TestPointProjectUpdatesRecoverSQLSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.MutateWorkspace(t.Context(), db.key, "test.edit_point_update", projectID, nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.edit_point_update", projectID, nil, func(data *domain.Bootstrap) error {
 		data.ProjectUpdates[projectID][0].Body = "current update body"
 		return nil
 	}); err != nil {
@@ -258,7 +258,7 @@ func TestScaleProjectDetailStalePolicyChanges(t *testing.T) {
 	const description = "Protected detail body"
 	mutate := func(edit func(*domain.Bootstrap)) {
 		t.Helper()
-		check(repo.MutateWorkspace(ctx, db.key, "test.stale_project_policy", id, nil, func(data *domain.Bootstrap) error {
+		check(repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "test.stale_project_policy", id, nil, func(data *domain.Bootstrap) error {
 			edit(data)
 			return nil
 		}))

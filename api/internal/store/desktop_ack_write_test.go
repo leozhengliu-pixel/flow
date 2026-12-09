@@ -79,7 +79,7 @@ func desktopAckWriteSeed(t *testing.T, f scaleFixture, issue domain.Issue, at ti
 	if mode == "large-unrelated" {
 		deliveries[2].Error = strings.Repeat("Unrelated legal delivery detail. ", 10000)
 	}
-	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw134_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), f.data.Workspace.URLKey, "scale_p21.sw134_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.NotificationDeliveries = deliveries
 		return nil
 	}); err != nil {
@@ -94,10 +94,7 @@ func desktopAckWriteSeed(t *testing.T, f scaleFixture, issue domain.Issue, at ti
 	f.mu.Unlock()
 }
 
-func TestDesktopAcknowledgementDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestDesktopAcknowledgementOutcomes(t *testing.T) {
 	for _, reload := range []bool{false, true} {
 		for _, mode := range []string{"selected", "empty-input", "nil-input", "empty-id", "duplicate-input", "duplicate-native", "large-unrelated", "empty-viewer", "canonical-merge", "retry", "noop", "cancel-before", "cancel-callback", "cancel-persist", "callback-error", "audit", "audit-cancel-persist"} {
 			t.Run(fmt.Sprintf("reload=%t/%s", reload, mode), func(t *testing.T) {
@@ -142,20 +139,13 @@ func TestDesktopAcknowledgementDifferential(t *testing.T) {
 					beforeMetadata := metadataImage(t, repo.db, workspace)
 					beforeIndexes := legacyDiscussionWriteIndexes(t, repo, workspace)
 					prior := eventIDs(t, repo, workspace)
-					ctx := ContextWithActor(t.Context(), actor)
-					if bounded {
-						ctx = ContextWithDesktopNotificationAcknowledgement(ctx)
+					ctx := ContextWithDesktopNotificationAcknowledgement(ContextWithActor(t.Context(), actor))
+					owner, err := repo.BeginMetadataJSONRead(ctx)
+					if err != nil {
+						t.Fatal(err)
 					}
-					var owner *MetadataJSONRead
-					if bounded {
-						var err error
-						owner, err = repo.BeginMetadataJSONRead(ctx)
-						if err != nil {
-							t.Fatal(err)
-						}
-						defer owner.Close()
-						ctx = owner.Context(ctx)
-					}
+					defer owner.Close()
+					ctx = owner.Context(ctx)
 					ctx, cancel := context.WithCancel(ctx)
 					defer cancel()
 					if mode == "cancel-before" {
@@ -176,13 +166,13 @@ func TestDesktopAcknowledgementDifferential(t *testing.T) {
 					auditID := fmt.Sprintf("sw134-audit-%s-%t", f.data.Viewer.ID, bounded)
 					var captured []*domain.Bootstrap
 					repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
-						if bounded && repo.MetadataWorkUsedForTesting() == 0 {
+						if repo.MetadataWorkUsedForTesting() == 0 {
 							t.Error("desktop webhook escaped owned output")
 						}
 						got.Webhooks = append(got.Webhooks, []any{event.Type, event.AggregateID, event.ActorID, event.Payload, event.PreviousValues, event.Snapshot})
 					})
 					repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
-						if bounded && repo.MetadataWorkUsedForTesting() == 0 {
+						if repo.MetadataWorkUsedForTesting() == 0 {
 							t.Error("desktop realtime escaped owned output")
 						}
 						got.Realtime = append(got.Realtime, []any{event.Type, event.AggregateID, event.ActorID, event.ClientID, event.Payload})
@@ -200,7 +190,7 @@ func TestDesktopAcknowledgementDifferential(t *testing.T) {
 							}
 						}
 					})
-					err := repo.MutateWorkspace(mutationCtx, workspace, "notification.desktop_acknowledged", viewer, input, func(data *domain.Bootstrap) error {
+					err = repo.MutateWorkspace(mutationCtx, workspace, "notification.desktop_acknowledged", viewer, input, func(data *domain.Bootstrap) error {
 						got.Calls++
 						captured = append(captured, data)
 						for index := range data.NotificationDeliveries {
@@ -251,7 +241,7 @@ func TestDesktopAcknowledgementDifferential(t *testing.T) {
 					}
 					failed := mode == "cancel-before" || mode == "cancel-callback" || strings.HasSuffix(mode, "cancel-persist") || mode == "callback-error"
 					if failed && err == nil || !failed && err != nil {
-						t.Fatal("desktop literal/bounded success changed", bounded, got.Calls, err)
+						t.Fatal("desktop acknowledgement result changed", bounded, got.Calls, err)
 					}
 					if strings.HasSuffix(mode, "cancel-persist") && !persistCancelled {
 						t.Fatal("desktop cancellation missed final event write")
@@ -331,22 +321,20 @@ func TestDesktopAcknowledgementDifferential(t *testing.T) {
 						t.Fatal("desktop callback/publication count changed", bounded, got.Calls, len(got.Events), len(got.Webhooks), len(got.Realtime))
 					}
 					outputs = append(outputs, discussionWriterJSON(t, got))
-					if bounded {
-						for _, data := range captured {
-							if repo.MetadataWorkUsedForTesting() == 0 || reflect.DeepEqual(*data, domain.Bootstrap{}) {
-								t.Fatal("desktop callback released before caller last use")
-							}
+					for _, data := range captured {
+						if repo.MetadataWorkUsedForTesting() == 0 || reflect.DeepEqual(*data, domain.Bootstrap{}) {
+							t.Fatal("desktop callback released before caller last use")
 						}
-						owner.Close()
-						owner.Close()
-						for _, data := range captured {
-							if !reflect.DeepEqual(*data, domain.Bootstrap{}) {
-								t.Fatal("desktop callback survived response release")
-							}
+					}
+					owner.Close()
+					owner.Close()
+					for _, data := range captured {
+						if !reflect.DeepEqual(*data, domain.Bootstrap{}) {
+							t.Fatal("desktop callback survived response release")
 						}
-						if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != 0 {
-							t.Fatal("desktop writer leaked work or hydrated complete metadata")
-						}
+					}
+					if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != 0 {
+						t.Fatal("desktop writer leaked work or hydrated complete metadata")
 					}
 				}
 				if !reflect.DeepEqual(outputs[0], outputs[1]) {
@@ -359,8 +347,6 @@ func TestDesktopAcknowledgementDifferential(t *testing.T) {
 }
 
 func TestDesktopAcknowledgementRequiresOptIn(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 11, 15, 2, 3, 4, 567, time.UTC)

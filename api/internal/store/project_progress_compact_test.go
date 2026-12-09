@@ -193,7 +193,7 @@ func TestProjectProgressCompactWriter(t *testing.T) {
 	issue := domain.Issue{ID: "compact-writer-issue", Title: "Issue", Identifier: "PROG-1", Number: 1, Version: 1,
 		Team: f.data.Teams[0], Project: &domain.ProjectSummary{ID: project.ID, Name: project.Name}, State: started,
 		CreatedAt: today.AddDate(-3, 0, 0), UpdatedAt: today, Creator: f.data.Viewer}
-	if err := f.MutateWorkspace(ctx, workspace, "issue.created", issue.ID, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(ctx, "project progress fixture"), workspace, "issue.created", issue.ID, nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, project)
 		data.States = append(data.States, started, completed)
 		data.Issues = append(data.Issues, issue)
@@ -235,7 +235,7 @@ func TestProjectProgressCompactWriter(t *testing.T) {
 	}
 	newStart := today.AddDate(0, 0, -10)
 	input := domain.ProjectMutationInput{StartDate: stringPtr(newStart.Format(time.DateOnly))}
-	if err := f.UpdatePortfolioProject(ctx, workspace, project.ID, input, func(data *domain.Bootstrap) error {
+	if err := f.UpdatePortfolioProject(scaleResourceOutputContext(t), workspace, project.ID, input, func(data *domain.Bootstrap) error {
 		for i := range data.Projects {
 			if data.Projects[i].ID == project.ID {
 				data.Projects[i].StartDate = input.StartDate
@@ -258,10 +258,13 @@ func TestProjectProgressCompactionMaintenance(t *testing.T) {
 	start := end.AddDate(-3, 0, 0).Format(time.DateOnly)
 	project := domain.Project{ID: "compact-maintenance", Name: "Compact maintenance", StartDate: &start}
 	refreshProjectProgress(&project, nil, nil, nil, nil, end)
-	if err := s.MutateWorkspace(ctx, workspace, "test.seed_progress", "", nil, func(data *domain.Bootstrap) error {
-		data.Projects = append(data.Projects, project)
-		return nil
-	}); err != nil {
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	journalScalePut(t, tx, workspace, "projects", project.ID, project)
+	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	var report ProjectProgressMaintenanceReport
@@ -315,7 +318,7 @@ func TestProjectProgressInlineHistoryRebase(t *testing.T) {
 	}
 	mutate := func(fn func(*domain.Bootstrap)) {
 		t.Helper()
-		if err := f.MutateWorkspace(ctx, workspace, "test.inline_progress", "", nil, func(data *domain.Bootstrap) error { fn(data); return nil }); err != nil {
+		if err := f.MutateWorkspace(WithColdWork(ctx, "inline progress fixture"), workspace, "test.inline_progress", "", nil, func(data *domain.Bootstrap) error { fn(data); return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -355,7 +358,7 @@ func TestProjectProgressStoreAuthorization(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	public, private := f.data.Teams[0].ID, "progress-private"
-	if err := f.MutateWorkspace(t.Context(), workspace, "test.progress_access", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "test.progress_access", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: private, Key: "PPH", Private: true})
 		for id, teams := range map[string][]string{"public": {public}, "private": {private}, "shared": {public, private}} {
 			data.Projects = append(data.Projects, domain.Project{ID: id, Name: id, TeamIDs: teams, ProgressHistory: []domain.ProjectProgressHistoryPoint{{Date: utcDay(time.Now()), Value: 1}}})

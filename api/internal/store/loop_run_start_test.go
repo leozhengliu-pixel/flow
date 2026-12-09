@@ -77,6 +77,166 @@ type loopRunStartOwner struct {
 	closed bool
 }
 
+type loopStampState struct {
+	loops    []domain.Loop
+	versions []domain.LoopVersion
+	root     map[string]json.RawMessage
+	shapes   map[string]string
+	search   []string
+}
+
+func captureLoopStampState(t *testing.T, f scaleFixture, workspace string) loopStampState {
+	t.Helper()
+	var out loopStampState
+	rows, err := f.db.QueryContext(t.Context(), `SELECT field,record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('loops','loopVersions') ORDER BY field,collection_order,record_key`, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var field, key string
+		var raw []byte
+		if err := rows.Scan(&field, &key, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if field == "loops" {
+			var record domain.Loop
+			if err := json.Unmarshal(raw, &record); err != nil || record.ID != key {
+				t.Fatalf("invalid loop %s: %v", key, err)
+			}
+			out.loops = append(out.loops, record)
+		} else {
+			var record domain.LoopVersion
+			if err := json.Unmarshal(raw, &record); err != nil || record.ID != key {
+				t.Fatalf("invalid loop version %s: %v", key, err)
+			}
+			out.versions = append(out.versions, record)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	var raw []byte
+	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &out.root); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(out.root[metadataCollectionsKey], &out.shapes); err != nil {
+		t.Fatal(err)
+	}
+	delete(out.root, metadataCollectionsKey)
+	for field, target := range map[string]any{"loops": &out.loops, "loopVersions": &out.versions} {
+		if inline := out.root[field]; len(inline) != 0 && string(inline) != "null" && string(inline) != "[]" {
+			if err := json.Unmarshal(inline, target); err != nil {
+				t.Fatal(err)
+			}
+		}
+		delete(out.root, field)
+	}
+	search, err := f.db.QueryContext(t.Context(), `SELECT content FROM metadata_search_documents WHERE workspace_key=? AND field='loops' ORDER BY record_key`, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer search.Close()
+	for search.Next() {
+		var content string
+		if err := search.Scan(&content); err != nil {
+			t.Fatal(err)
+		}
+		out.search = append(out.search, content)
+	}
+	if err := search.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func loopStampJournal(t *testing.T, repo *SQLiteStore, workspaceID, cursor string) CommittedPage {
+	t.Helper()
+	if cursor == "" {
+		var err error
+		cursor, err = repo.RecordJournalHead(t.Context(), workspaceID)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := repo.ReadCommittedChanges(t.Context(), workspaceID, cursor, 10, MetadataRecordPageMaxBytes)
+	if err != nil || page.ResyncRequired || page.HasMore || page.AuthzEpoch == "" {
+		t.Fatalf("loop stamp journal unavailable: resync=%t more=%t error=%v", page.ResyncRequired, page.HasMore, err)
+	}
+	return page
+}
+
+func checkLoopStamp(t *testing.T, f scaleFixture, target string, now time.Time, prior loopStampState, journal CommittedPage, hooks []domain.DomainEvent, live []domain.RealtimeEvent, version domain.LoopVersion, want string, refused bool, captured *domain.Loop) {
+	t.Helper()
+	after := captureLoopStampState(t, f, f.data.Workspace.URLKey)
+	page := loopStampJournal(t, f.SQLiteStore, f.data.Workspace.ID, journal.Head)
+	if refused {
+		if !reflect.DeepEqual(prior, after) || !reflect.DeepEqual(journal, page) || len(hooks)+len(live) != 0 {
+			t.Fatal("refused stamp changed persisted rows, journal, or publications")
+		}
+		return
+	}
+	if version.ID != want || page.AuthzEpoch != journal.AuthzEpoch || len(page.Transactions) != 1 || page.Head == journal.Head || len(hooks) != 1 || len(live) != 1 {
+		t.Fatalf("stamp version=%q want=%q, transactions=%d, publications=%d/%d", version.ID, want, len(page.Transactions), len(hooks), len(live))
+	}
+	hook := hooks[0]
+	if hook.Type != "loop.run_started" || hook.AggregateID != target || live[0].ID != hook.ID || live[0].Type != hook.Type || live[0].AggregateID != target || string(hook.Snapshot) != string(live[0].Payload) {
+		t.Fatal("run-start publication did not identify the stamped loop")
+	}
+	seq, err := f.RecordJournalEventSeq(t.Context(), hook.ID)
+	if err != nil || seq != page.Head || seq != page.Next || seq != page.Transactions[0].Seq {
+		t.Fatalf("run-start event did not advance the cursor: %s %v", seq, err)
+	}
+	events, err := f.Events(t.Context(), target)
+	if err != nil || !slices.ContainsFunc(events, func(event domain.DomainEvent) bool {
+		return event.ID == hook.ID && event.Type == hook.Type && event.AggregateID == target && string(event.Payload) == string(hook.Payload)
+	}) {
+		t.Fatal("run-start publication does not match its persisted event", err)
+	}
+	index := slices.IndexFunc(prior.loops, func(item domain.Loop) bool { return item.ID == target })
+	if index < 0 {
+		t.Fatal("loop stamp fixture is missing the target")
+	}
+	loop := &prior.loops[index]
+	loop.LastRunAt = &now
+	if want != "" && !slices.ContainsFunc(prior.versions, func(item domain.LoopVersion) bool { return item.ID == want && item.LoopID == target }) {
+		loop.VersionID, loop.Version = want, 1
+		if captured == nil {
+			captured = loop
+		}
+		if version.Version != 1 || version.LoopID != target || version.Definition.Instructions != captured.Instructions || version.Definition.Name != captured.Name {
+			t.Fatal("the appended v1 did not snapshot the stamped loop")
+		}
+		// Callback-owned generic values and SQL-decoded values use different Go number types.
+		raw, err := json.Marshal(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved domain.LoopVersion
+		if err := json.Unmarshal(raw, &saved); err != nil {
+			t.Fatal(err)
+		}
+		prior.versions = append(prior.versions, saved)
+		prior.shapes["loopVersions"] = "array"
+		if slices.ContainsFunc(prior.versions[:len(prior.versions)-1], func(item domain.LoopVersion) bool { return item.ID == want }) {
+			delete(prior.shapes, "loopVersions")
+		}
+	}
+	if root, shapes, search := reflect.DeepEqual(prior.root, after.root), reflect.DeepEqual(prior.shapes, after.shapes), reflect.DeepEqual(prior.search, after.search); !root || !shapes || !search {
+		t.Fatalf("loop stamp changed workspace root, collection shapes, or search documents: root=%t shapes=%t search=%t", root, shapes, search)
+	}
+	if !slices.EqualFunc(prior.loops, after.loops, func(a, b domain.Loop) bool { return reflect.DeepEqual(a, b) }) {
+		t.Fatal("loop stamp changed loop fields or loop order")
+	}
+	if !slices.EqualFunc(prior.versions, after.versions, func(a, b domain.LoopVersion) bool { return reflect.DeepEqual(a, b) }) {
+		t.Fatalf("loop stamp changed version fields or order: got %d versions, want %d", len(after.versions), len(prior.versions))
+	}
+}
+
 func (o *loopRunStartOwner) context(ctx context.Context) context.Context {
 	return WithMetadataOutputOwner(ctx, func(close func()) bool {
 		o.mu.Lock()
@@ -99,17 +259,10 @@ func (o *loopRunStartOwner) Close() {
 	}
 }
 
-func TestLoopRunStampDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	f := journalScaleDatabase(t)
+func TestLoopRunStampOutcomes(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
 	workspace := f.data.Workspace.URLKey
-	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer view.releaseMetadataLogicalSources()
 	prefix := idgen.New("sw261-")
 	target, other := prefix+"target", prefix+"other"
 	at := time.Date(2026, 11, 16, 1, 2, 3, 0, time.UTC)
@@ -121,13 +274,12 @@ func TestLoopRunStampDifferential(t *testing.T) {
 	}
 	body := strings.Repeat("retained immutable version body ", 6000)
 	cases := []struct {
-		name      string
-		seed      func(*domain.Bootstrap)
-		want      string
-		wantErr   error
-		maxWork   int
-		mutate    func(*domain.Bootstrap)
-		published bool
+		name    string
+		seed    func(*domain.Bootstrap)
+		want    string
+		wantErr error
+		maxWork int
+		mutate  func(*domain.Bootstrap)
 	}{
 		{name: "create-v1", want: target + "_v1"},
 		{name: "current-version-ties", want: target + "-seven-b", maxWork: 4 << 20, seed: func(data *domain.Bootstrap) {
@@ -160,7 +312,8 @@ func TestLoopRunStampDifferential(t *testing.T) {
 	}
 	reset := func(seed func(*domain.Bootstrap)) {
 		t.Helper()
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "loops", "loopVersions"), workspace, "scale_p21.sw261_reset", "", nil, func(data *domain.Bootstrap) error {
+		ctx := WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "loops", "loopVersions")
+		if err := f.MutateWorkspace(ctx, workspace, "scale_p21.sw261_reset", "", nil, func(data *domain.Bootstrap) error {
 			data.Loops = []domain.Loop{base(other), base(target)}
 			data.Loops[0].Instructions = strings.Repeat("unrelated loop body ", 20000)
 			data.LoopVersions = nil
@@ -172,155 +325,62 @@ func TestLoopRunStampDifferential(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	capture := func(source *SQLiteStore, prior map[string]bool, hooks []domain.DomainEvent, live []domain.RealtimeEvent) string {
-		t.Helper()
-		var rows []any
-		result, err := f.db.QueryContext(t.Context(), `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('loops','loopVersions') ORDER BY field,collection_order,record_key`, workspace)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for result.Next() {
-			var field, key string
-			var order int
-			var raw []byte
-			if err := result.Scan(&field, &key, &order, &raw); err != nil {
-				t.Fatal(err)
-			}
-			rows = append(rows, []any{field, key, order, json.RawMessage(raw)})
-		}
-		if err := result.Err(); err != nil {
-			t.Fatal(err)
-		}
-		_ = result.Close()
-		var root []byte
-		if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&root); err != nil {
-			t.Fatal(err)
-		}
-		events, err := f.Events(t.Context(), target)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var written []any
-		for _, event := range events {
-			if !prior[event.ID] {
-				written = append(written, []any{event.Type, event.AggregateID, event.Payload, event.PreviousValues})
-			}
-		}
-		var published []any
-		for _, event := range hooks {
-			published = append(published, []any{event.Type, event.AggregateID, event.Payload, event.PreviousValues})
-		}
-		for _, event := range live {
-			published = append(published, []any{event.Type, event.AggregateID, event.ActorID, event.Payload})
-		}
-		raw, err := json.Marshal([]any{rows, json.RawMessage(root), written, published})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(raw)
-	}
 	for _, spec := range cases {
 		for _, reload := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/reload=%t", spec.name, reload), func(t *testing.T) {
-				var want string
-				var wantVersion domain.LoopVersion
-				var wantErr error
-				for _, source := range []*SQLiteStore{f.SQLiteStore, view} {
-					if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
-						t.Fatal(err)
-					}
-					reset(spec.seed)
-					if reload {
-						if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
-							t.Fatal(err)
-						}
-					}
-					if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
-						t.Fatal(err)
-					}
-					prior := map[string]bool{}
-					events, err := f.Events(t.Context(), target)
+				if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
+					t.Fatal(err)
+				}
+				reset(spec.seed)
+				source := f.SQLiteStore
+				if reload {
+					var err error
+					source, err = OpenDatabaseContext(t.Context(), config)
 					if err != nil {
 						t.Fatal(err)
 					}
-					for _, event := range events {
-						prior[event.ID] = true
-					}
-					var hooks []domain.DomainEvent
-					var live []domain.RealtimeEvent
-					source.SetWebhookSink(func(_ string, event domain.DomainEvent) { hooks = append(hooks, event) })
-					source.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { live = append(live, event) })
-					owner := &loopRunStartOwner{}
-					var version domain.LoopVersion
-					peak := 0
-					stamp := loopRunStartStamp(target, now, &version, func(data *domain.Bootstrap) {
-						if len(data.Users) != 0 || len(data.Documents) != 0 {
-							t.Error("the run-start callback received unlisted metadata")
-						}
-						if source.metadataResidency != nil {
-							peak = source.metadataResidency.work.used
-						}
-						if spec.mutate != nil {
-							spec.mutate(data)
-						}
-					})
-					err = source.MutateLoopRunStart(owner.context(t.Context()), workspace, target, map[string]any{"runId": "run", "trigger": "manual"}, stamp)
-					source.SetWebhookSink(nil)
-					source.SetRealtimeSink(nil)
-					got := capture(source, prior, hooks, live)
-					if source.metadataResidency != nil {
-						if source.metadataResidency.work.used == 0 && err == nil {
-							t.Error("the stamp's callback inputs were not owned by the output owner")
-						}
-						owner.Close()
-						if used := source.metadataResidency.work.used; used != 0 {
-							t.Fatalf("closed output owner left %d work bytes", used)
-						}
-						if spec.maxWork > 0 && peak > spec.maxWork {
-							t.Fatalf("existing version bodies entered the stamp: %d work bytes", peak)
-						}
-						if source.WorkspaceMetadataDecodes() != 0 {
-							t.Fatal("bounded stamp decoded complete metadata")
-						}
-					}
-					if source == f.SQLiteStore {
-						want, wantVersion, wantErr = got, version, err
-						if spec.mutate == nil && (!errors.Is(err, spec.wantErr) || err == nil && version.ID != spec.want) {
-							t.Fatalf("literal stamp err=%v version=%q, want %v %q", err, version.ID, spec.wantErr, spec.want)
-						}
-						continue
-					}
-					if spec.mutate != nil {
-						if !errors.Is(err, ErrBoundedMetadataCoverage) {
-							t.Fatal("callback edit outside the closed stamp was accepted", err)
-						}
-						reset(spec.seed)
-						continue
-					}
-					if !errors.Is(err, wantErr) || version.ID != wantVersion.ID || version.Version != wantVersion.Version {
-						t.Fatalf("bounded stamp err=%v version=%+v, literal err=%v version=%+v", err, version, wantErr, wantVersion)
-					}
-					if got != want {
-						t.Fatalf("bounded stamp effects differ\nliteral: %s\nbounded: %s", clip(want), clip(got))
-					}
+					t.Cleanup(func() { _ = source.Close() })
 				}
+				prior := captureLoopStampState(t, f, workspace)
+				journal := loopStampJournal(t, source, f.data.Workspace.ID, "")
+				var hooks []domain.DomainEvent
+				var live []domain.RealtimeEvent
+				source.SetWebhookSink(func(_ string, event domain.DomainEvent) { hooks = append(hooks, event) })
+				source.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { live = append(live, event) })
+				owner := &loopRunStartOwner{}
+				var version domain.LoopVersion
+				peak, decodes := 0, source.WorkspaceMetadataDecodes()
+				stamp := loopRunStartStamp(target, now, &version, func(data *domain.Bootstrap) {
+					if len(data.Users) != 0 || len(data.Documents) != 0 {
+						t.Error("the run-start callback received unlisted metadata")
+					}
+					peak = source.MetadataWorkUsedForTesting()
+					if spec.mutate != nil {
+						spec.mutate(data)
+					}
+				})
+				err := source.MutateLoopRunStart(owner.context(t.Context()), workspace, target, map[string]any{"runId": "run", "trigger": "manual"}, stamp)
+				source.SetWebhookSink(nil)
+				source.SetRealtimeSink(nil)
+				if source.MetadataWorkUsedForTesting() == 0 && err == nil {
+					t.Error("the stamp's inputs were released before the output owner closed")
+				}
+				owner.Close()
+				if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != decodes || spec.maxWork > 0 && peak > spec.maxWork {
+					t.Fatalf("run-start work leaked, decoded the workspace, or exceeded its budget: peak=%d", peak)
+				}
+				if !errors.Is(err, spec.wantErr) {
+					t.Fatalf("stamp error %v, want %v", err, spec.wantErr)
+				}
+				checkLoopStamp(t, f, target, now, prior, journal, hooks, live, version, spec.want, spec.wantErr != nil, nil)
 			})
 		}
 	}
 }
 
-func clip(text string) string {
-	if len(text) > 4000 {
-		return text[:2000] + " ... " + text[len(text)-2000:]
-	}
-	return text
-}
-
 // The stamp selects the versions current in its own transaction, not those
 // of the installed generation the start read pinned earlier.
 func TestLoopRunStampReadsCurrentVersions(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -331,7 +391,8 @@ func TestLoopRunStampReadsCurrentVersions(t *testing.T) {
 	loop := domain.Loop{ID: "sw261-race", Status: "published", Enabled: true, Instructions: "Reply."}
 	write := func(versions ...domain.LoopVersion) {
 		t.Helper()
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "loops", "loopVersions"), workspace, "scale_p21.sw261_publish", "", nil, func(data *domain.Bootstrap) error {
+		ctx := WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "loops", "loopVersions")
+		if err := f.MutateWorkspace(ctx, workspace, "scale_p21.sw261_publish", "", nil, func(data *domain.Bootstrap) error {
 			data.Loops, data.LoopVersions = []domain.Loop{loop}, versions
 			return nil
 		}); err != nil {

@@ -13,9 +13,6 @@ import (
 )
 
 func TestLegacyResourceCounts(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw71-counts-")
 	at := time.Date(2026, 11, 14, 1, 2, 3, 456, time.UTC)
@@ -289,7 +286,7 @@ func TestLegacyResourceCounts(t *testing.T) {
 	t.Run("warm-reloaded-and-10x-unrelated-bodies", func(t *testing.T) {
 		for _, size := range []int{2000, 20000} {
 			seed := directory(size)
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "labels", "projects", "initiatives", "documents"), workspace, "scale_p21.sw71_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "labels", "projects", "initiatives", "documents"), workspace, "scale_p21.sw71_seed", "", nil, func(data *domain.Bootstrap) error {
 				data.Labels, data.Projects, data.Initiatives, data.Documents = seed.Labels, seed.Projects, seed.Initiatives, seed.Documents
 				return nil
 			}); err != nil {

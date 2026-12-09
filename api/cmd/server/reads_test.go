@@ -20,9 +20,6 @@ import (
 )
 
 func TestLoopRunReadsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, loopID := f.data.Workspace.URLKey, idgen.New("sw23-loop-")
@@ -31,7 +28,7 @@ func TestLoopRunReadsDifferential(t *testing.T) {
 		for range 60 {
 			loops = append(loops, domain.Loop{ID: idgen.New("sw23-other-loop-"), Name: "Retained"})
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "loops"), workspace, "scale_p21_sw23.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "loops"), workspace, "scale_p21_sw23.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Loops = loops
 			return nil
 		}); err != nil {
@@ -157,9 +154,6 @@ func TestLoopRunReadsDifferential(t *testing.T) {
 }
 
 func TestInternalConversationIdentityGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, sessionID := f.data.Workspace.URLKey, idgen.New("sw23-session-")
@@ -168,7 +162,7 @@ func TestInternalConversationIdentityGolden(t *testing.T) {
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "agentSessions"), workspace, "scale_p21_sw23.seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "agentSessions"), workspace, "scale_p21_sw23.seed", "", nil, func(data *domain.Bootstrap) error {
 				data.AgentSessions = []domain.AgentSession{
 					{ID: sessionID, SlugID: "sw23-session-old", UserID: owner, Messages: []domain.AgentMessage{{ID: "sw23-message", Role: "user", Content: "Complete request"}}},
 					{ID: sessionID + "-unrelated", UserID: owner, Title: strings.Repeat("unrelated large session ", 16000)},
@@ -280,9 +274,6 @@ func (f *readsCodingStore) SessionsForChangeRequest(context.Context, string, str
 }
 
 func TestCodingSettingsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	fake := &readsCodingStore{fakeCodingStore: newFakeCodingStore()}
 	previous := codingTriggerStore
 	codingTriggerStore = func(*server) any { return fake }
@@ -298,7 +289,7 @@ func TestCodingSettingsDifferential(t *testing.T) {
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "workspaceSettings"), workspace, "scale_p21_sw23.seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "workspaceSettings"), workspace, "scale_p21_sw23.seed", "", nil, func(data *domain.Bootstrap) error {
 				data.WorkspaceSettings = settings
 				data.WorkspaceSettings.FeatureFlags = maps.Clone(settings.FeatureFlags)
 				data.WorkspaceSettings.FeatureFlags["coding-sessions"] = enabled

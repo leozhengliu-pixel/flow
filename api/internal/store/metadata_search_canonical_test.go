@@ -14,17 +14,16 @@ import (
 // application writes Go's compact JSON. The metadata search repair, which
 // runs on every start, compared the two, so it rewrote every such document on
 // every start. It now writes the application's text byte for byte: after a
-// start repairs a stale and a missing document, the next start (flag off and
-// bounded) rewrites none.
+// start repairs a stale and a missing document, the next start rewrites none.
 func TestMetadataSearchRepairKeepsApplicationText(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	f := journalScaleDatabase(t)
-	if f.dialect != "mysql" {
+	config := journalScaleDatabaseConfig(t)
+	if config.Driver != "mysql" {
 		t.Skip("SQLite and PostgreSQL repairs keep their database text")
 	}
+	f := openJournalScaleDatabase(t, config)
 	ctx, workspace, prefix := t.Context(), f.data.Workspace.URLKey, idgen.New("sw470-")
-	if err := f.MutateWorkspace(WithMetadataFields(ctx, "projects", "customers"), workspace, "scale_p21_sw470.search", "", nil, func(data *domain.Bootstrap) error {
+	seed := WithMetadataFields(WithColdWork(ctx, "workspace fixture"), "projects", "customers")
+	if err := f.MutateWorkspace(seed, workspace, "scale_p21_sw470.search", "", nil, func(data *domain.Bootstrap) error {
 		for i := range 6 {
 			data.Projects = append(data.Projects, domain.Project{
 				ID: fmt.Sprintf("%s-p%02d", prefix, i), Name: fmt.Sprintf("Kestrel03 plan%02d", i), Description: "Body \"quoted\" <b>&</b> 界",
@@ -106,48 +105,31 @@ func TestMetadataSearchRepairKeepsApplicationText(t *testing.T) {
 		}
 	}
 	check("written")
-	bounded, err := f.BoundedMetadataViewForTesting(ctx)
-	if err != nil {
+	if _, err := f.db.ExecContext(ctx, `UPDATE metadata_search_documents SET content='Kestrel03 stale' WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, prefix+"-p02"); err != nil {
 		t.Fatal(err)
 	}
-	for _, source := range []*SQLiteStore{f.SQLiteStore, bounded} {
-		repair := func() {
-			t.Helper()
-			// The production repair owns the whole catalog; this fixture
-			// limits it to its own workspace on shared databases.
-			source.mu.Lock()
-			catalog := source.workspaces
-			source.workspaces = map[string]domain.Bootstrap{workspace: catalog[workspace]}
-			source.mu.Unlock()
-			err := source.migrateMetadataSearchIndex(ctx)
-			source.mu.Lock()
-			source.workspaces = catalog
-			source.mu.Unlock()
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := f.db.ExecContext(ctx, `UPDATE metadata_search_documents SET content='Kestrel03 stale' WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, prefix+"-p02"); err != nil {
+	if _, err := f.db.ExecContext(ctx, `DELETE FROM metadata_search_documents WHERE workspace_key=? AND field='customers' AND record_key=?`, workspace, prefix+"-c03"); err != nil {
+		t.Fatal(err)
+	}
+	written()
+	// A start reconciles a completed field only under changed rules (#238).
+	if _, err := f.db.ExecContext(ctx, `DELETE FROM metadata_search_index_rules WHERE workspace_key=?`, workspace); err != nil {
+		t.Fatal(err)
+	}
+	for _, start := range []struct {
+		stage  string
+		writes int
+	}{{"first start", 2}, {"second start", 0}} {
+		reopened, err := OpenDatabaseContext(ctx, config)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.db.ExecContext(ctx, `DELETE FROM metadata_search_documents WHERE workspace_key=? AND field='customers' AND record_key=?`, workspace, prefix+"-c03"); err != nil {
+		if err := reopened.Close(); err != nil {
 			t.Fatal(err)
 		}
-		written()
-		// A start reconciles a field again only under changed rules (#238);
-		// the other source's run above completed under the current ones.
-		if _, err := f.db.ExecContext(ctx, `DELETE FROM metadata_search_index_rules WHERE workspace_key=?`, workspace); err != nil {
-			t.Fatal(err)
+		if count := written(); count != start.writes {
+			t.Fatalf("%s wrote %d documents, want %d", start.stage, count, start.writes)
 		}
-		repair()
-		if count := written(); count != 2 {
-			t.Fatalf("bounded=%v: the first start wrote %d documents, want the stale and the missing one", source != f.SQLiteStore, count)
-		}
-		check("first start")
-		repair()
-		if count := written(); count != 0 {
-			t.Fatalf("bounded=%v: the second start rewrote %d unchanged documents", source != f.SQLiteStore, count)
-		}
-		check("second start")
+		check(start.stage)
 	}
 }

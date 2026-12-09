@@ -2,11 +2,12 @@ package main
 
 import (
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"flow/api/internal/store"
 )
 
 func TestInitiativeHierarchyMutationContracts(t *testing.T) {

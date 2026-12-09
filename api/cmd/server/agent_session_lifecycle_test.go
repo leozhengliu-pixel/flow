@@ -149,7 +149,23 @@ func agentSessionLifecycleSeed(t *testing.T, f scaleIssueUpdateFixture, owner do
 	case "local-active":
 		// The operation installs the same message in the local-reply map.
 	}
-	err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw198_seed", "", nil, func(data *domain.Bootstrap) error {
+	workspace := f.data.Workspace.URLKey
+	// The previous case may have used a root-inline collection with a
+	// malformed or repeated ID. Replace both representations in the seed.
+	rows := f.rows(t, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace)
+	var root map[string]json.RawMessage
+	if len(rows) != 1 || json.Unmarshal([]byte(rows[0][0].(string)), &root) != nil {
+		t.Fatal("missing workspace root for session seed")
+	}
+	root["agentSessions"] = json.RawMessage(`[]`)
+	raw, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions'`, workspace)
+	f.exec(t, `UPDATE workspace_states SET data=? WHERE workspace_key=?`, raw, workspace)
+	agentSessionLifecycleReloadSource(t, f, f.repository)
+	err = f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw198_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.AgentSessions = sessions
 		data.AgentActivities = []domain.AgentActivity{{ID: "sw198-old-activity", SessionID: session.ID, Type: "response", Body: "keep old", CreatedAt: at, UpdatedAt: at}}
 		// The read marker's unscoped display refresh must remain observable;
@@ -183,9 +199,6 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 	var sessionID string
 	f.scaleTriageWriterFixture.prepare = func(t *testing.T) {
 		saved, sessionID = agentSessionLifecycleSeed(t, f, owner, operation, shape)
-		if reload {
-			agentSessionLifecycleReloadSource(t, f, f.repository)
-		}
 	}
 	defer func() { f.scaleTriageWriterFixture.prepare = nil }()
 	var event, aggregate string
@@ -206,11 +219,7 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 	const inlineSQL = `SELECT data FROM workspace_states WHERE workspace_key=?`
 	const sessionsSQL = `SELECT record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' ORDER BY record_key`
 	call := func(service *server) *httptest.ResponseRecorder {
-		if reload && service.store.BoundedMetadataEnabled() {
-			// Reuse the owned view instead of retaining a fresh complete
-			// test generation for every matrix row. A distinct SQL stamp
-			// forces the actual bounded loader, rather than its exact-copy
-			// early exit or the test-view constructor's owner capture.
+		if reload {
 			agentSessionLifecycleReloadSource(t, f, service.store)
 		}
 		before = stateFor(t, f, service.store)
@@ -258,7 +267,7 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 		switch operation {
 		case "marker":
 			event = "agent.session_read"
-			if slices.Contains([]string{"already-read", "old-slug", "missing-session", "foreign-workspace", "cancel-before", "cancel-persist"}, shape) {
+			if slices.Contains([]string{"already-read", "old-slug", "missing-session", "foreign-workspace", "cancel-before", "cancel-persist", "nul-id"}, shape) {
 				wantCommits = 0
 			}
 			service.chatDMMarkSessionRead(ctx, workspace, owner.ID, sessionID)
@@ -332,9 +341,6 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 				swept = service.sweepAgentLiveWorkspace(ctx, workspace, time.Now().Add(time.Hour))
 			}
 		}
-		if operation == "marker" && reload && shape == "nul-id" {
-			wantCommits = 0
-		}
 		if operation == "sweep" && shape != "cancel-persist" && swept != wantCommits {
 			t.Fatalf("swept %d replies, want %d", swept, wantCommits)
 		}
@@ -367,7 +373,7 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 		}
 		return w
 	}
-	got, _ := f.run(t, "warm", call)
+	got, _ := f.run(t, "installed", call)
 	if len(got.State.Events) != wantCommits {
 		t.Fatalf("committed %d events, want %d", len(got.State.Events), wantCommits)
 	}
@@ -431,11 +437,29 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 	}) {
 		t.Fatal("terminal reply lost its linked response activity")
 	}
-	if operation == "sweep" && shape == "nul-id" && reload {
+	if operation == "sweep" && shape == "nul-id" {
 		if !slices.ContainsFunc(activities, func(a domain.AgentActivity) bool {
 			return a.SessionID == aggregate && a.Status == agentOutcomeInterrupted && a.Metadata["messageId"] == saved.ID
 		}) {
-			t.Fatal("reloaded inline session lost its interruption activity")
+			t.Fatal("stored inline session lost its interruption activity")
+		}
+		return
+	}
+	if shape == "duplicate-message" && operation != "sweep" {
+		var prior []domain.AgentSession
+		if err := json.Unmarshal(before.Native["agentSessions"], &prior); err != nil {
+			t.Fatal(err)
+		}
+		if len(prior) != 1 || len(prior[0].Messages) != 2 || len(sessions) != 1 || sessions[0].ID != sessionID || len(sessions[0].Messages) != 2 {
+			t.Fatal("lifecycle save changed duplicate message cardinality")
+		}
+		first, second := sessions[0].Messages[0], sessions[0].Messages[1]
+		if first.ID != saved.ID || len(first.Parts) == 0 || first.Parts[0].Text != "new text" || !reflect.DeepEqual(second, prior[0].Messages[1]) {
+			t.Fatal("lifecycle save did not update only the first duplicate")
+		}
+		if operation == "worker" && first.Status != agentMessageStreaming ||
+			operation == "terminal" && (first.Status != "" || first.Outcome == nil || first.Outcome.Status != agentOutcomeCompleted) {
+			t.Fatal("first duplicate has the wrong reply status")
 		}
 		return
 	}
@@ -447,10 +471,6 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 			if operation == "sweep" {
 				return m.Outcome != nil && m.Outcome.Status == agentOutcomeInterrupted
 			}
-			if shape == "duplicate-message" && !reload {
-				// The SQL rebase of a warm duplicate retains its last occurrence.
-				return len(s.Messages) == 1 && m.Status == saved.Status && len(m.Parts) == len(saved.Parts) && m.Parts[0].Text == saved.Parts[0].Text && reflect.DeepEqual(m.WorkerCursor, saved.WorkerCursor)
-			}
 			return len(m.Parts) > 0 && m.Parts[0].Text == "new text" && (m.Status == agentMessageStreaming) == (operation == "worker")
 		})
 	}) {
@@ -460,9 +480,6 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 
 // Keep each operation independently selectable by the CI shards.
 func agentSessionLifecycleGolden(t *testing.T, operation string) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	for _, shape := range []string{
 		"native", "first-missing-message", "first-finished-message", "duplicate-message", "deleted-first",
@@ -509,9 +526,6 @@ func TestAgentSessionLifecycleGoldenSweep(t *testing.T) {
 }
 
 func agentSessionLifecycleMatrix(t *testing.T, operation string) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
 		t.Run(operation, func(t *testing.T) {
@@ -539,9 +553,6 @@ func TestAgentSessionLifecycleMatrixSweep(t *testing.T) {
 // This is an activation gate, not an expected-budget-refusal test. Keep its
 // consumers pending until the complete native/row ownership plan passes.
 func TestLargeSessionLifecycleGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	for _, operation := range []string{"marker", "worker", "terminal", "sweep"} {
 		for _, shape := range []string{"large-user-message", "large-user-message-duplicate-id"} {
@@ -553,9 +564,6 @@ func TestLargeSessionLifecycleGolden(t *testing.T) {
 }
 
 func TestSessionLifecycleConcurrentCAS(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	t.Run("warm-source", func(t *testing.T) {
 		concurrentCAS(t, f, false, false)
@@ -677,9 +685,6 @@ func concurrentCAS(t *testing.T, f scaleIssueUpdateFixture, reload, advanceRevis
 }
 
 func TestSessionLifecycleRevokedMembership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	member := f.principals[2].user
 	f.exec(t, `UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, member.ID)

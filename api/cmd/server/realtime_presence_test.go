@@ -49,9 +49,6 @@ func presenceJSON(t *testing.T, value any) any {
 }
 
 func TestPresenceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -65,7 +62,7 @@ func TestPresenceDifferential(t *testing.T) {
 		issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
 			map[string]any{"title": "Presence issue", "teamId": f.public}, workspace, http.StatusCreated)
 		privateTeam, childTeam := "", ""
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw62_presence_fixture", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw62_presence_fixture", "", nil, func(data *domain.Bootstrap) error {
 			for _, project := range data.Projects {
 				if project.ID == "m2-unrelated" {
 					privateTeam = project.TeamIDs[0]

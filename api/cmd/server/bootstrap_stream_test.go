@@ -20,9 +20,6 @@ import (
 )
 
 func TestCompatibilityBootstrapConcurrentAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
 	if err != nil {
 		t.Fatal(err)
@@ -31,7 +28,7 @@ func TestCompatibilityBootstrapConcurrentAdmission(t *testing.T) {
 	f := issueBootstrapRoutesSeed(t, repo)
 	workspace := f.data.Workspace.URLKey
 	member, viewer := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Checking admission", idgen.New("admission-")+"@example.test", "member", f.public)
-	if err := repo.MutateWorkspace(t.Context(), workspace, "test.bootstrap_admission", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.bootstrap_admission", "", nil, func(data *domain.Bootstrap) error {
 		data.ExportJobs = append(data.ExportJobs, domain.ExportJob{ID: "admission-export", UserID: f.data.Viewer.ID, Format: "csv", Status: "completed", Filename: "test.csv"})
 		return nil
 	}); err != nil {
@@ -136,7 +133,6 @@ func assertDownloadBusy(t *testing.T, status int, header http.Header, body []byt
 }
 
 func TestCompatibilityBootstrapCancellationReleasesAdmission(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_SPOOL_MAX_BYTES", "1048576")
 	t.Setenv("TMPDIR", t.TempDir())
 	mux := http.NewServeMux()
@@ -189,7 +185,6 @@ func TestCompatibilityBootstrapCancellationReleasesAdmission(t *testing.T) {
 }
 
 func TestCompatibilityBootstrapDeadline(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("TMPDIR", t.TempDir())
 	for _, spool := range []string{"1048576", "0"} {
 		t.Run("spool="+spool, func(t *testing.T) {

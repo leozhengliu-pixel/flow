@@ -73,9 +73,6 @@ func creationState(t *testing.T, repo *store.SQLiteStore, workspace, kind string
 }
 
 func TestCreatorDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -114,7 +111,7 @@ func TestCreatorDifferential(t *testing.T) {
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "aiPromptProgress", "releaseNotes", "releaseHistory", "aiConversations", "releases"), workspace, "agent.activity_updated", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "agent.activity_updated", "", nil, func(data *domain.Bootstrap) error {
 				data.AIPromptProgress = slices.Clone(progress)
 				data.ReleaseNotes = slices.Clone(notes)
 				data.ReleaseHistory = slices.Clone(history)
@@ -143,7 +140,7 @@ func TestCreatorDifferential(t *testing.T) {
 		}
 		f.resources.workspaces = append(f.resources.workspaces, foreign.Workspace.URLKey)
 		foreignConversationID, foreignReleaseID := idgen.New("ai_conversation_"), idgen.New("release_")
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "aiConversations", "releases"), foreign.Workspace.URLKey, "agent.activity_updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), foreign.Workspace.URLKey, "agent.activity_updated", "", nil, func(data *domain.Bootstrap) error {
 			data.AIConversations = []domain.AIConversation{{ID: foreignConversationID, UserID: f.data.Viewer.ID, Title: "Foreign", CreatedAt: now, UpdatedAt: now}}
 			data.Releases = []domain.Release{{ID: foreignReleaseID, Name: "Foreign", Creator: f.data.Viewer, CreatedAt: now, UpdatedAt: now}}
 			return nil

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
@@ -119,9 +118,6 @@ func (s *server) preparePulseSummaries(ctx context.Context, key string, now time
 		return nil
 	}
 	if err := read.LoadSchedule(ctx); err != nil {
-		if !s.store.BoundedMetadataEnabled() && errors.Is(err, store.ErrResourceAccessChanged) {
-			return nil
-		}
 		return err
 	}
 	metadata := domain.Bootstrap{Workspace: read.Snapshot.Workspace, WorkspaceSettings: read.Snapshot.WorkspaceSettings,
@@ -193,9 +189,6 @@ func (s *server) preparePulseSummaries(ctx context.Context, key string, now time
 		return nil
 	}
 	if err := read.LoadFeed(ctx); err != nil {
-		if !s.store.BoundedMetadataEnabled() && errors.Is(err, store.ErrResourceAccessChanged) {
-			return nil
-		}
 		return err
 	}
 	{
@@ -220,67 +213,32 @@ func (s *server) preparePulseSummaries(ctx context.Context, key string, now time
 	}
 	// One write for every due member: cursors live in one settings value, so
 	// per-member writes would each rewrite it.
-	if s.store.BoundedMetadataEnabled() {
-		candidates := make([]store.PulseSummaryCandidate, 0, len(due))
-		for _, item := range due {
-			candidate := store.PulseSummaryCandidate{UserID: item.user.ID, Schedule: item.schedule, End: item.end}
-			if item.eligible && item.total > 0 {
-				notification := newPulseSummaryNotification(item, now)
-				candidate.Notification = &notification
-			}
-			candidates = append(candidates, candidate)
+	candidatesForWrite := make([]store.PulseSummaryCandidate, 0, len(due))
+	for _, item := range due {
+		candidate := store.PulseSummaryCandidate{UserID: item.user.ID, Schedule: item.schedule, End: item.end}
+		if item.eligible && item.total > 0 {
+			notification := newPulseSummaryNotification(item, now)
+			candidate.Notification = &notification
 		}
-		return s.store.CommitPulseSummaries(ctx, key, candidates, func(input store.PulseSummaryDispatchInput) (store.PulseSummaryDispatch, error) {
-			preferences := input.Preferences
-			if !input.HasPreferences {
-				preferences = defaultPreferences(input.Notification.RecipientID)
-			}
-			if !preferences.Inbox.Enabled || !categoryEnabled(preferences.Inbox, "pulse") {
-				return store.PulseSummaryDispatch{}, nil
-			}
-			data := domain.Bootstrap{}
-			if input.PushEnabled {
-				data.PushSubscriptions = []domain.PushSubscription{{UserID: input.Notification.RecipientID, Enabled: true}}
-			}
-			enqueueNotificationDeliveries(&data, input.Notification, preferences)
-			return store.PulseSummaryDispatch{Send: true, Deliveries: data.NotificationDeliveries}, nil
-		})
+		candidatesForWrite = append(candidatesForWrite, candidate)
 	}
-	pulseCtx := store.WithMetadataFields(ctx, "settings", "workspaceSettings", "userSettings", "notificationPreferences", "pushSubscriptions")
-	return s.store.MutateWorkspace(pulseCtx, key, "pulse.summary_scheduled", "", nil, func(data *domain.Bootstrap) error {
-		if !workspaceFeatureEnabled(data.WorkspaceSettings, "pulse") {
-			return store.ErrNoMutation
-		}
-		current := pulseCursors(data)
-		changed := false
-		for _, item := range due {
-			user := item.user
-			if !current[user.ID].Before(item.end) {
-				continue
-			}
-			if effectivePulseSchedule(data.UserSettings[user.ID].PulseSchedule, data.WorkspaceSettings.FeatureSettings.PulseWorkspaceSchedule) != item.schedule {
-				continue
-			}
-			preferences, ok := data.NotificationPreferences[user.ID]
-			if !ok {
-				preferences = defaultPreferences(user.ID)
-			}
-			if item.eligible && item.total > 0 && preferences.Inbox.Enabled && categoryEnabled(preferences.Inbox, "pulse") {
-				data.Notifications = append(data.Notifications, newPulseSummaryNotification(item, now))
-				enqueueNotificationDeliveries(data, data.Notifications[len(data.Notifications)-1], preferences)
-			}
-			current[user.ID] = item.end
-			changed = true
-		}
-		if !changed {
-			return store.ErrNoMutation
-		}
-		if data.Settings == nil {
-			data.Settings = map[string]any{}
-		}
-		data.Settings["pulseDeliveryCursors"] = current
-		return nil
-	})
+	return s.store.CommitPulseSummaries(ctx, key, candidatesForWrite, pulseSummaryDispatch)
+}
+
+func pulseSummaryDispatch(input store.PulseSummaryDispatchInput) (store.PulseSummaryDispatch, error) {
+	preferences := input.Preferences
+	if !input.HasPreferences {
+		preferences = defaultPreferences(input.Notification.RecipientID)
+	}
+	if !preferences.Inbox.Enabled || !categoryEnabled(preferences.Inbox, "pulse") {
+		return store.PulseSummaryDispatch{}, nil
+	}
+	data := domain.Bootstrap{}
+	if input.PushEnabled {
+		data.PushSubscriptions = []domain.PushSubscription{{UserID: input.Notification.RecipientID, Enabled: true}}
+	}
+	enqueueNotificationDeliveries(&data, input.Notification, preferences)
+	return store.PulseSummaryDispatch{Send: true, Deliveries: data.NotificationDeliveries}, nil
 }
 
 func newPulseSummaryNotification(item pulseDue, now time.Time) domain.Notification {

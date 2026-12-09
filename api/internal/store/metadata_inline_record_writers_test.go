@@ -64,14 +64,12 @@ func inlineMetadataReloadEqual(t *testing.T, repo *SQLiteStore, config DatabaseC
 // was missing. They now persist inline fields whole, like the legacy delta
 // writer, or fall back to it.
 func TestInlineMetadataRecordWritersPersist(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	// Project record writes need record hydration.
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, config, data := inlineRebaseStore(t)
 	workspace := data.Workspace.URLKey
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	long := strings.Repeat("u", 200)
-	if err := repo.MutateWorkspace(t.Context(), workspace, "inline_writers.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "inline_writers.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Labels = append(data.Labels,
 			domain.IssueLabel{ID: "inline-label-dup", Name: "First", CreatedAt: at},
 			domain.IssueLabel{ID: "inline-label-dup", Name: "Second", CreatedAt: at})
@@ -179,12 +177,10 @@ func TestInlineMetadataRecordWritersPersist(t *testing.T) {
 // (one row holding the project's update list). Writes used to fail decoding
 // that row as a single update; they now persist and reload unchanged.
 func TestProjectUpdatesWithDuplicateIDsPersist(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, config, data := inlineRebaseStore(t)
 	workspace := data.Workspace.URLKey
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-	if err := repo.MutateWorkspace(t.Context(), workspace, "project_updates.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "project_updates.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "updates-dup", Name: "Duplicates", TeamIDs: []string{}},
 			domain.Project{ID: "updates-unique", Name: "Unique", TeamIDs: []string{}})
 		if data.ProjectUpdates == nil {

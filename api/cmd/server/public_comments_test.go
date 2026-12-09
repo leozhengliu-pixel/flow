@@ -15,9 +15,6 @@ import (
 )
 
 func TestPublicCommentsHTTPDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo, err := store.OpenDatabase(config)
 	if err != nil {
@@ -38,8 +35,7 @@ func TestPublicCommentsHTTPDifferential(t *testing.T) {
 			{ID: prefix + kind + "-third", Body: "Third comment", User: f.data.Viewer, CreatedAt: at.Add(2 * time.Minute)},
 		}
 	}
-	restore := store.ForceFullMutationsForTesting(true)
-	err = repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw167_seed", "", nil, func(data *domain.Bootstrap) error {
+	err = repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw167_seed", "", nil, func(data *domain.Bootstrap) error {
 		for _, team := range data.Teams {
 			if strings.HasPrefix(team.ID, "m2-private-") {
 				private = team.ID
@@ -67,7 +63,6 @@ func TestPublicCommentsHTTPDifferential(t *testing.T) {
 		data.Comments[issue] = comments("issue")
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,8 +213,7 @@ func TestPublicCommentsHTTPDifferential(t *testing.T) {
 				_ = peer.Close()
 				t.Fatal(err)
 			}
-			restore := store.ForceFullMutationsForTesting(true)
-			err = peer.MutateWorkspace(t.Context(), workspace, "scale_p21.sw167_peer", "", nil, func(data *domain.Bootstrap) error {
+			err = peer.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw167_peer", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.Projects {
 					if data.Projects[index].ID == project {
 						data.Projects[index].Comments[0].Body = "Later canonical project comment"
@@ -232,7 +226,6 @@ func TestPublicCommentsHTTPDifferential(t *testing.T) {
 				}
 				return nil
 			})
-			restore()
 			_ = peer.Close()
 			if err != nil {
 				t.Fatal(err)

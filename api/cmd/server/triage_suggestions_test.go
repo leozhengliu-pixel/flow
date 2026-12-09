@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -92,7 +93,7 @@ func scaleTriageSeed(t *testing.T, m2 policyDifferentialFixture) scaleTriageFixt
 		return item
 	}
 	f.projects = []string{"triage-p-public", "triage-p-private", "triage-p-child", "triage-p-mixed", "triage-p-unscoped", "triage-p-archived", "triage-p-ghost", "m2-unrelated"}
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.triage_seed", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.triage_seed", "", nil, func(data *domain.Bootstrap) error {
 		if data.WorkspaceSettings.FeatureFlags == nil {
 			data.WorkspaceSettings.FeatureFlags = map[string]bool{}
 		}
@@ -142,7 +143,7 @@ func scaleTriageSeed(t *testing.T, m2 policyDifferentialFixture) scaleTriageFixt
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = repo.MutateWorkspace(store.WithIssueRecordMutations(t.Context(), f.triage.ID), workspace, "scale_p21.triage_seed_issue", f.triage.ID, nil, func(data *domain.Bootstrap) error {
+	err = repo.MutateWorkspace(store.WithIssueRecordMutations(workspaceFixtureContext(t.Context()), f.triage.ID), workspace, "scale_p21.triage_seed_issue", f.triage.ID, nil, func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, f.triage.ID)
 		if err != nil {
 			return err
@@ -176,9 +177,6 @@ func (f scaleTriageFixture) services(agent bool) []*server {
 }
 
 func TestScaleTriageListSuggestionsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := scaleTriageSetup(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -274,9 +272,6 @@ func TestScaleTriageListSuggestionsDifferential(t *testing.T) {
 // replace: all states, duplicates and order of one issue's suggestions, and
 // the paged projection's team rows and project filter for every principal.
 func TestScaleTriageSuggestionPrimitivesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := scaleTriageSetup(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -374,19 +369,14 @@ func scaleTriageJSON(t *testing.T, value any) string {
 	return string(raw)
 }
 
-// The bounded projector equals mcpWorkspaceData for every collection the
-// triage scorers read, for every principal and credential, including an
-// application key without initiative scope; the AI prompt and the preview
-// response built from it are byte-identical.
-func TestScaleTriageProjectedWorkspaceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+// The triage scorer sees the same authorized collections and guidance after
+// a reload, including with an application key that lacks initiative scope.
+func TestScaleTriageProjectedWorkspaceOutcomes(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := scaleTriageSetup(t, repo)
 		workspace := f.data.Workspace.URLKey
 		at := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.triage_projection_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.triage_projection_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.FeatureSettings.TriageIntelligence.WorkspaceGuidance = "Route preview work to the marketplace project."
 			data.LabelGroups = append(data.LabelGroups, domain.LabelGroup{ID: "triage-g-private", Name: "Private group", Scope: f.private})
 			data.Labels = append(data.Labels,
@@ -415,15 +405,11 @@ func TestScaleTriageProjectedWorkspaceDifferential(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		views := []*store.SQLiteStore{f.probe}
-		if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-			t.Fatal(err)
-		}
 		reloaded, err := repo.BoundedMetadataViewForTesting(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
-		views = append(views, reloaded)
+		views := []*store.SQLiteStore{repo, reloaded}
 		pick := func(data domain.Bootstrap) string {
 			projects := make([]domain.Project, 0, len(data.Projects))
 			for _, project := range data.Projects {
@@ -446,32 +432,38 @@ func TestScaleTriageProjectedWorkspaceDifferential(t *testing.T) {
 			if key != nil {
 				actor.APIKey = *key
 			}
-			legacy, legacyErr := (&server{store: repo}).mcpWorkspaceData(t.Context(), actor)
 			issue := f.triage
 			pool := []domain.Issue{f.visible, f.hidden}
+			wantAllowed := user.ID != "" && user.ID != "triage-not-a-member"
+			var projections, prompts []string
 			for _, view := range views {
-				installed, found, err := view.BeginInstalledMetadataRead(t.Context(), workspace)
-				if err != nil || !found {
-					t.Fatal("installed read", found, err)
-				}
-				bounded, release, err := (&server{store: view}).mcpWorkspaceDataProjected(t.Context(), actor, installed.TriageProjectedWorkspace)
-				if (legacyErr == nil) != (err == nil) || legacyErr != nil && legacyErr.Error() != err.Error() {
-					t.Fatalf("projection error changed: %v / %v", legacyErr, err)
-				}
-				if err == nil {
-					if a, b := pick(legacy), pick(bounded); a != b {
-						t.Fatalf("projected workspace changed: %s", policyFirstDifference(a, b))
+				func() {
+					installed, found, err := view.BeginInstalledMetadataRead(t.Context(), workspace)
+					if err != nil || !found {
+						t.Fatal("installed read", found, err)
 					}
-					left, right := buildTriageAIContext(&legacy, issue, pool), buildTriageAIContext(&bounded, issue, pool)
-					if a, b := triageAIPrompt(&left), triageAIPrompt(&right); a != b {
-						t.Fatalf("triage AI prompt changed: %s", policyFirstDifference(a, b))
+					defer installed.Close()
+					data, release, err := (&server{store: view}).mcpWorkspaceDataProjected(t.Context(), actor, installed.TriageProjectedWorkspace)
+					defer release()
+					if (err == nil) != wantAllowed || !wantAllowed && !errors.Is(err, store.ErrAuthForbidden) {
+						t.Fatalf("projected workspace allowed=%t want=%t err=%v", err == nil, wantAllowed, err)
 					}
-				}
-				release()
-				installed.Close()
+					if err != nil {
+						return
+					}
+					if data.Viewer.ID != user.ID || data.WorkspaceSettings.FeatureSettings.TriageIntelligence.WorkspaceGuidance != "Route preview work to the marketplace project." {
+						t.Fatal("projected workspace lost its requester or guidance")
+					}
+					input := buildTriageAIContext(&data, issue, pool)
+					projections = append(projections, pick(data))
+					prompts = append(prompts, triageAIPrompt(&input))
+				}()
 				if view.WorkspaceMetadataDecodes() != 0 {
 					t.Fatal("projected workspace decoded complete metadata")
 				}
+			}
+			if wantAllowed && (projections[0] != projections[1] || prompts[0] != prompts[1]) {
+				t.Fatal("SQL reload changed the triage projection or prompt")
 			}
 			pairs++
 		}
@@ -486,14 +478,14 @@ func TestScaleTriageProjectedWorkspaceDifferential(t *testing.T) {
 		for _, query := range []string{"text=Marketplace+image+preview", "text=Marketplace+image+preview&teamId=" + f.private, "text=", "text=" + strings.Repeat("x", 501)} {
 			for _, principal := range f.principals {
 				var outcomes []string
-				for _, service := range []*server{{store: repo}, {store: f.probe}, {store: reloaded}} {
+				for _, service := range []*server{{store: repo}, {store: reloaded}} {
 					r := f.request(principal.user, nil, nil)
 					r.URL.RawQuery = query
 					w := httptest.NewRecorder()
 					service.previewIssueSuggestions(w, r)
 					outcomes = append(outcomes, w.Result().Status+"\n"+w.Body.String())
 				}
-				if outcomes[1] != outcomes[0] || outcomes[2] != outcomes[0] {
+				if outcomes[1] != outcomes[0] {
 					t.Fatalf("preview %q for %s changed: %v", query, principal.name, outcomes)
 				}
 			}

@@ -18,9 +18,6 @@ import (
 )
 
 func TestAttachmentMigrationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw16-attachment-")
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -67,7 +64,7 @@ func TestAttachmentMigrationDifferential(t *testing.T) {
 	}
 	slices.Sort(expected[issues[5].ID])
 	expected[issues[5].ID] = slices.Compact(expected[issues[5].ID])
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21_sw16.attachments_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21_sw16.attachments_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Issues = issues
 		return nil
 	}); err != nil {

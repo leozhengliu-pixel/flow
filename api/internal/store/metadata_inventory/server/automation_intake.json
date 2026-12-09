@@ -58,7 +58,7 @@
     "deletePushSubscription": {
       "owner": "P21",
       "status": "unmigrated",
-      "reason": "Pending legacy aggregate-reference closure: the scoped image omits legal earlier aggregate matches, changing realtime entity, webhook Snapshot or PreviousValues despite canonical mutation parity. The existing target ID can match an unrelated Document.ContentData object earlier in Bootstrap traversal. Previous review: Uses the identity-only scoped projection and deletes pushSubscriptions/id only, preserving the original viewer ownership and missing-ID predicates. TestScalePushSubscriptionDifferential compares own/other subscriptions across principal/credential classes, canonical rows, untouched subscriptions, missing IDs and event/audit effects. Creation ordering and list projection remain separate blockers.",
+      "reason": "Pending legacy aggregate-reference closure: the scoped image omits legal earlier aggregate matches, changing realtime entity, webhook Snapshot or PreviousValues despite canonical mutation parity. The existing target ID can match an unrelated Document.ContentData object earlier in Bootstrap traversal. Previous review: Uses the identity-only scoped projection and deletes pushSubscriptions/id only, preserving the original viewer ownership and missing-ID predicates. TestScalePushSubscriptionSurvivesReload compares own/other subscriptions across principal/credential classes, canonical rows, untouched subscriptions, missing IDs and event/audit effects. Creation ordering and list projection remain separate blockers.",
       "accessors": [
         "Bootstrap",
         "MutateWorkspace",
@@ -201,28 +201,14 @@
     "runWorkflow": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Both writers take the same callback, aggregate ID and payload, with dispatch pinned by TestWorkflowSchedulerDispatchGuard. A resource-free manual run whose locked definition cannot create an issue writes workflow metadata and appends notifications without issue bookkeeping. TestIntegrationHotspotSQL checks that branch in both modes. Workflow close compares outcomes, SQL rows, root, events and publications for action and failure postimages, retry history, the 500-run tail, schedule rules, large rows and peer writes, on warm and SQL-reloaded sources. Workflow tick close covers cancellation. Definitions above the aggregate-plan budget still fail atomically in bounded mode.",
+      "reason": "TestWorkflowSchedulerDispatchGuard pins the selected writer, including the callback, aggregate ID and payload. TestIntegrationHotspotSQL checks the work limit for resource-free manual runs on warm and SQL-reloaded sources. Workflow outcomes cover actions, failure, retry history, the 500-run tail, scheduling, cancellation and journal publication. Definitions above the aggregate-plan budget fail atomically.",
       "accessors": [
-        "MutateLegacyWorkflowRun",
         "MutateWorkflowRun"
       ],
       "temperature": "hot",
       "temperatureReason": "Manual runs and the 15-second workflow ticker use the workflow writers.",
       "callers": [
         "POST /api/workflows/{id}/run -> runWorkflowDefinition -> executeWorkflow -> runWorkflow",
-        "newHandler -> startWorkflowScheduler -> runWorkflow"
-      ]
-    },
-    "startWorkflowScheduler": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "Bounded mode dispatches each 15-second tick to boundedWorkflowScheduleTick. Off mode uses DueWorkflowScheduleItems to retain only due inputs in the original order. TestWorkflowSchedulerDispatchGuard pins both dispatch paths and the legacy loop used by the differential. TestWorkflowDueSchedulerWeekdayAndSunday compares warm and SQL-reloaded sources at exact and one-nanosecond-late schedule boundaries, disabled and manual definitions, duplicate IDs and stale retries, including run order, rows, events and publication.",
-      "accessors": [
-        "DueWorkflowScheduleItems"
-      ],
-      "temperature": "hot",
-      "temperatureReason": "15-second workflow ticker reads definitions/runs and executes due or retried work; setup CRUD remains cold.",
-      "callers": [
         "newHandler -> startWorkflowScheduler -> runWorkflow"
       ]
     },

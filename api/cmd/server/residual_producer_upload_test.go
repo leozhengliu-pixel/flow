@@ -25,9 +25,6 @@ import (
 // producer upload authorization covers issue/customer-request uploads. This table covers the other
 // actual producers that preserve a literal percent-slash filename in their URL.
 func TestResidualProducerUploadAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -39,7 +36,7 @@ func TestResidualProducerUploadAuthorization(t *testing.T) {
 	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
 		map[string]any{"title": "SW346 MCP upload", "teamId": f.public}, workspace, http.StatusCreated)
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw346_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw346_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = append(data.Documents, domain.Document{
 			ID: documentID, Title: "SW346 document", Version: 1, Creator: f.data.Viewer, TeamIDs: []string{f.public},
 		})

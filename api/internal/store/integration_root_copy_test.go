@@ -260,7 +260,6 @@ func TestCanonicalReceiptGuardsAndCancellation(t *testing.T) {
 }
 
 func TestIntegrationCanonicalReceiptConstructor(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {

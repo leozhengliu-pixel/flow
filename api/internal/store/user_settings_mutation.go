@@ -19,7 +19,7 @@ import (
 // changes the actor's own userSettings entry. Username changes stay on the
 // workspace path, which validates uniqueness against a fresh snapshot.
 func userSettingsRecordMutation(eventType string, payload any) bool {
-	if eventType != "user_settings.updated" || fullMutationsForced.Load() {
+	if eventType != "user_settings.updated" {
 		return false
 	}
 	raw, err := json.Marshal(payload)

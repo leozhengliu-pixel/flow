@@ -145,18 +145,11 @@ func TestApplicationCredentialIssuanceIsAtomic(t *testing.T) {
 }
 
 func TestApplicationCredentialIssuanceWithConcurrentSessionTouch(t *testing.T) {
-	for _, mode := range []string{"legacy", "bounded", "no journal"} {
+	for _, mode := range []string{"serving", "snapshot"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
-			journal := "on"
-			if mode == "no journal" {
-				journal = "off"
-			}
-			t.Setenv("FLOW_RECORD_JOURNAL", journal)
 			repo, data, app := applicationCredentialFixture(t)
 			view := repo
-			if mode == "bounded" {
+			if mode == "snapshot" {
 				var err error
 				view, err = repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), data.Workspace.URLKey)
 				if err != nil {

@@ -16,7 +16,6 @@ import (
 )
 
 func TestFingerprintDecision(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	bounded, err := fixture.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {
@@ -114,7 +113,6 @@ func TestFingerprintCancellationAndRelease(t *testing.T) {
 	if advancedScheduleFingerprintJSONError(io.EOF) || advancedScheduleFingerprintJSONError(io.ErrUnexpectedEOF) {
 		t.Fatal("backing IO failure was classified as a literal JSON marshal failure")
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	bounded, err := fixture.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {
@@ -155,7 +153,6 @@ func TestFingerprintCancellationAndRelease(t *testing.T) {
 }
 
 func TestCallbackRecipientAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	bounded, err := fixture.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {
@@ -224,7 +221,6 @@ func TestCallbackRecipientAdmission(t *testing.T) {
 }
 
 func TestCallbackRuleMultiplicityAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	bounded, err := fixture.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {

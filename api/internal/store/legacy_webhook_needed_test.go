@@ -156,7 +156,6 @@ func TestLegacyWebhookIdentityPinsAndFailures(t *testing.T) {
 }
 
 func TestLegacyWebhookAuthoritativeChatFallback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, connection := idgen.New("sw97-chat-workspace-"), idgen.New("sw97-chat-")
 	off := &SQLiteStore{db: f.db, dialect: f.dialect, workspaces: map[string]domain.Bootstrap{}}
@@ -242,22 +241,20 @@ func TestLegacyWebhookRetainedGeneration(t *testing.T) {
 }
 
 func TestLegacyWebhookWarmAndReloaded(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	for _, item := range []struct {
 		name string
 		data domain.Bootstrap
+		want bool
 	}{
-		{"audit", domain.Bootstrap{Webhooks: []domain.Webhook{{ID: idgen.New("sw97-hook-"), Enabled: true, AuditLog: true, URL: "url"}}}},
-		{"warm-nul", domain.Bootstrap{Loops: []domain.Loop{{ID: idgen.New("sw97-loop-"), Enabled: true, Status: "dra\x00ft", TriggerType: "event"}}}},
-		{"lark", domain.Bootstrap{IntegrationConnections: []domain.IntegrationConnection{{ID: idgen.New("sw97-connection-"), Provider: "lark", Status: "connected"}}}},
-		{"empty", domain.Bootstrap{}},
+		{"audit", domain.Bootstrap{Webhooks: []domain.Webhook{{ID: idgen.New("sw97-hook-"), Enabled: true, AuditLog: true, URL: "url"}}}, true},
+		{"nul-status", domain.Bootstrap{Loops: []domain.Loop{{ID: idgen.New("sw97-loop-"), Enabled: true, Status: "dra\x00ft", TriggerType: "event"}}}, false},
+		{"lark", domain.Bootstrap{IntegrationConnections: []domain.IntegrationConnection{{ID: idgen.New("sw97-connection-"), Provider: "lark", Status: "connected"}}}, true},
+		{"empty", domain.Bootstrap{}, false},
 	} {
 		t.Run(item.name, func(t *testing.T) {
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "webhooks", "loops", "integrationConnections"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "webhooks", "loops", "integrationConnections"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 				data.Webhooks, data.Loops, data.IntegrationConnections = item.data.Webhooks, item.data.Loops, item.data.IntegrationConnections
 				return nil
 			}); err != nil {
@@ -272,16 +269,14 @@ func TestLegacyWebhookWarmAndReloaded(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				f.chatSnapshotFlags.Store(workspace, false)
-				want := f.webhookNeeded(t.Context(), workspace)
 				view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 				if err != nil {
 					t.Fatal(err)
 				}
 				view.chatSnapshotFlags.Store(workspace, false)
 				got, err := view.boundedLegacyWebhookNeeded(t.Context(), workspace)
-				if err != nil || got != want {
-					t.Fatalf("%s bounded=%v literal=%v err=%v", state, got, want, err)
+				if err != nil || got != item.want {
+					t.Fatalf("%s webhook needed=%v want=%v err=%v", state, got, item.want, err)
 				}
 				if view.metadataResidency.work.used != 0 {
 					t.Fatal("warm/reloaded predicate leaked work")

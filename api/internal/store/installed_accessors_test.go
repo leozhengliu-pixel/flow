@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,17 +12,9 @@ import (
 	"flow/api/internal/idgen"
 )
 
-// resident image readers differentials: the store accessors that read a record field from the
-// installed image (which a bounded store holds without it) answer, bounded,
-// what the legacy store answers. A flag-off fixture holds a cycle with a
-// calendar token, a document, a project with an update, a trash entry and
-// its member directory; a bounded test view of it is taken from the
-// owner's installed generation (warm) and again after the owner reloaded the
-// workspace from SQL (reloaded). Every accessor must encode the same answer.
-func TestInstalledAccessorsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+// Installed accessors read record fields from the logical source and keep
+// their results after rebuilding it from SQL.
+func TestInstalledAccessorsSurviveReload(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
 	workspace := f.data.Workspace.URLKey
@@ -31,7 +22,8 @@ func TestInstalledAccessorsDifferential(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	cycleID, documentID, projectID, trashID := idgen.New("sw559-cycle-"), idgen.New("sw559-document-"), idgen.New("sw559-project-"), idgen.New("sw559-trash-")
 	const token = "flow_cycle_sw559_calendar"
-	if err := f.MutateWorkspace(WithMetadataFields(ctx, "cycles", "documents", "projects", "projectUpdates", "trash"), workspace, "scale_p21_sw559.accessors", "", nil, func(data *domain.Bootstrap) error {
+	seed := WithMetadataFields(WithColdWork(ctx, "installed accessor fixture"), "cycles", "documents", "projects", "projectUpdates", "trash")
+	if err := f.MutateWorkspace(seed, workspace, "scale_p21_sw559.accessors", "", nil, func(data *domain.Bootstrap) error {
 		data.Cycles = append(data.Cycles, domain.Cycle{ID: cycleID, TeamID: team, Number: 59, Name: "SW559 cycle", Description: "calendar; feed", StartsAt: now, EndsAt: now.Add(14 * 24 * time.Hour), CalendarToken: token})
 		data.Documents = append(data.Documents, domain.Document{ID: documentID, Title: "SW559 document", Content: "body", TeamIDs: []string{team}, CreatedAt: now, UpdatedAt: now})
 		data.Projects = append(data.Projects, domain.Project{ID: projectID, Name: "SW559 project", TeamIDs: []string{team}, CreatedAt: now, UpdatedAt: now})
@@ -81,146 +73,108 @@ func TestInstalledAccessorsDifferential(t *testing.T) {
 		result["legacyAuditLogPending"] = fmt.Sprint(pending)
 		return result
 	}
-	legacy := answers(f.SQLiteStore)
+	warm := answers(f.SQLiteStore)
 	for _, key := range []string{"CycleForCalendar " + cycleID + " " + token, "DocumentByID " + workspace + " " + documentID, "ProjectByID " + workspace + " " + projectID} {
-		if !strings.HasPrefix(legacy[key], "true") {
-			t.Fatalf("legacy fixture lacks %s: %s", key, legacy[key])
+		if !strings.HasPrefix(warm[key], "true") {
+			t.Fatalf("installed fixture lacks %s: %s", key, warm[key])
 		}
 	}
-	if !strings.Contains(legacy["TrashSnapshot "+workspace], trashID) {
-		t.Fatalf("legacy fixture lacks the trash entry: %s", legacy["TrashSnapshot "+workspace])
+	for _, key := range []string{"CycleForCalendar " + cycleID + " wrong", "CycleForCalendar missing " + token, "DocumentByID " + workspace + " missing", "ProjectByID " + workspace + " missing"} {
+		if !strings.HasPrefix(warm[key], "false") {
+			t.Fatalf("invalid lookup %s returned %s", key, warm[key])
+		}
+	}
+	if !strings.Contains(warm["TrashSnapshot "+workspace], trashID) {
+		t.Fatalf("installed fixture lacks the trash entry: %s", warm["TrashSnapshot "+workspace])
 	}
 	for _, stage := range []string{"warm", "reloaded"} {
 		if stage == "reloaded" {
-			f.mu.Lock()
-			delete(f.copyRevisions, workspace)
-			f.mu.Unlock()
-			if err := f.ReloadWorkspace(ctx, workspace); err != nil {
+			f.dropResidentWorkspace(workspace)
+			if err := f.ReloadAllWorkspaces(ctx); err != nil {
 				t.Fatal(err)
 			}
-			legacy = answers(f.SQLiteStore)
 		}
-		probe, err := f.BoundedMetadataViewForTesting(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		bounded := answers(probe)
-		for key, want := range legacy {
-			if bounded[key] != want {
-				t.Errorf("%s %s: bounded %s, legacy %s", stage, key, bounded[key], want)
+		got := answers(f.SQLiteStore)
+		for key, want := range warm {
+			if got[key] != want {
+				t.Errorf("%s %s = %s, want %s", stage, key, got[key], want)
 			}
 		}
 		// The skeleton itself still holds none of them: the answers came
 		// from the installed source.
-		skeleton, _ := scaleResidentOracle(probe, workspace)
+		skeleton, _ := scaleResidentOracle(f.SQLiteStore, workspace)
 		if len(skeleton.Cycles)+len(skeleton.Documents)+len(skeleton.Projects)+len(skeleton.Trash)+len(skeleton.Users) != 0 {
 			t.Fatal("the bounded view holds record fields in its image")
 		}
 		// A directory that holds every member writes nothing bounded either.
-		if added, err := probe.syncMemberDirectory(ctx, workspace); err != nil || added != 0 {
+		if added, err := f.syncMemberDirectory(ctx, workspace); err != nil || added != 0 {
 			t.Fatalf("%s bounded directory sync added %d members of a complete directory: %v", stage, added, err)
 		}
 	}
 }
 
-// The storage maintenance pass moves audit entries an older server left
-// in the workspace document into the audit table. Bounded, the image holds no
-// audit log, so the pass never moved them. One database seeded flag off with
-// two such entries is copied; the copies opened flag off and flag on (the
-// production bounded store) must move the same entries and leave none.
-func TestLegacyAuditLogMigrationDifferential(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
+// An upgrade moves historical workspace audit entries into their durable chain.
+func TestStartupMigratesLegacyAuditLogOnce(t *testing.T) {
 	ctx := t.Context()
-	dir := t.TempDir()
-	seed := filepath.Join(dir, "seed.db")
-	open := func(path string, bounded bool) *SQLiteStore {
+	path := filepath.Join(t.TempDir(), "seed.db")
+	open := func() *SQLiteStore {
 		t.Helper()
-		value := "off"
-		if bounded {
-			value = "on"
-		}
-		t.Setenv("FLOW_BOUNDED_METADATA", value)
 		repo, err := OpenSQLiteTestFixture(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if repo.BoundedMetadataEnabled() != bounded {
-			t.Fatalf("store opened with bounded=%v, want %v", repo.BoundedMetadataEnabled(), bounded)
-		}
+		t.Cleanup(func() { _ = repo.Close() })
 		return repo
 	}
-	repo := open(seed, false)
+	repo := open()
+	workspaceID := auditTestWorkspaceID(t, repo)
 	base := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
 	entries := []domain.AuditLogEntry{
 		{ID: "audit_sw559_newer", Action: "updated", ResourceType: "project", ResourceID: "p1", CreatedAt: base.Add(time.Hour), Actor: domain.User{ID: "usr_a"}, Metadata: map[string]any{"ip": "198.51.100.7"}},
 		{ID: "audit_sw559_older", Action: "created", ResourceType: "project", ResourceID: "p1", CreatedAt: base, Actor: domain.User{ID: "usr_a"}},
 	}
-	repo.writeMu.Lock()
-	before, _ := repo.storedWorkspace(accessWorkspace)
-	after := before
-	after.AuditLog = entries
 	tx, err := repo.db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.persistMetadataTx(ctx, tx, accessWorkspace, before, &after); err != nil {
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=?`, auditLegacyMigrationVersion); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE workspace_states SET data=CAST(json_set(CAST(data AS TEXT),'$._flowCollections.auditLog','array') AS BLOB) WHERE workspace_key=?`, accessWorkspace); err != nil {
+		t.Fatal(err)
+	}
+	for i, entry := range entries {
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,'auditLog',?,?,?)`, accessWorkspace, entry.ID, i, raw); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	repo.installWorkspace(accessWorkspace, after, false)
-	repo.writeMu.Unlock()
-	if err := repo.CompleteMetadataCatalogForTesting(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	type outcome struct{ moved, left string }
-	results := map[bool]outcome{}
-	for _, bounded := range []bool{false, true} {
-		path := filepath.Join(dir, fmt.Sprintf("copy-%v.db", bounded))
-		copyDatabase(t, seed, path)
-		repo := open(path, bounded)
-		work := ctx
-		if bounded {
-			work = WithColdWork(ctx, "sw559")
-			if !repo.legacyAuditLogPending(ctx, accessWorkspace) {
-				t.Fatal("bounded store does not see the document's audit entries")
-			}
-		}
-		if err := repo.MigrateLegacyAuditLog(work); err != nil {
-			t.Fatalf("bounded=%v: %v", bounded, err)
-		}
-		// A second pass finds nothing left.
-		if err := repo.MigrateLegacyAuditLog(work); err != nil {
-			t.Fatalf("bounded=%v second pass: %v", bounded, err)
-		}
-		listed, err := repo.ListAuditEntries(ctx, auditTestWorkspaceID(t, repo), AuditQuery{})
+	for _, stage := range []string{"upgrade", "restart"} {
+		repo := open()
+		listed, err := repo.ListAuditEntries(ctx, workspaceID, AuditQuery{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		ids := []string{}
-		for _, entry := range listed {
-			ids = append(ids, fmt.Sprint(entry.ID, " ", entry.Seq, " ", entry.IP, " ", entry.Action))
+		if len(listed) != 2 || listed[0].ID != entries[0].ID || listed[1].ID != entries[1].ID ||
+			listed[0].Seq != listed[1].Seq+1 || listed[0].Action != "updated" || listed[1].Action != "created" || listed[0].IP != "198.51.100.7" {
+			t.Fatalf("%s audit chain lost rows or order: %+v", stage, listed)
 		}
-		slices.Sort(ids)
 		data, found := repo.WorkspaceMetadataFields(accessWorkspace, "auditLog")
-		if !found {
-			t.Fatal("workspace missing")
+		if !found || len(data.AuditLog) != 0 || repo.legacyAuditLogPending(ctx, accessWorkspace) {
+			t.Fatalf("%s retained the original audit entries", stage)
 		}
-		results[bounded] = outcome{moved: fmt.Sprint(ids), left: fmt.Sprint(len(data.AuditLog), repo.legacyAuditLogPending(ctx, accessWorkspace))}
 		if err := repo.Close(); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if results[false] != results[true] {
-		t.Fatalf("bounded audit log migration %+v, legacy %+v", results[true], results[false])
-	}
-	if results[false].left != "0 false" || results[false].moved == "[]" {
-		t.Fatalf("legacy migration did not move the entries: %+v", results[false])
 	}
 }

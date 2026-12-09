@@ -143,35 +143,19 @@ func TestScaleIssueWorkflowStatesInstalledSnapshotChoice(t *testing.T) {
 }
 
 func TestScaleIssueWorkflowStatesUpdateCommitAndRollback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	team := f.data.Teams[0]
 	state := domain.WorkflowState{ID: "state_p21_issue_workflow", TeamID: team.ID, Name: "Done", Type: "completed"}
 	issue := domain.Issue{ID: "issue_p21_workflow", Identifier: team.Key + "-1", Number: 1, Version: 1, Team: team, State: f.data.States[0], Creator: f.data.Viewer, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.workflow_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.workflow_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.States = append(data.States, state)
 		data.Issues = append(data.Issues, issue)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	literal, _ := f.storedWorkspace(workspace)
-	if _, err := f.UpdateIssueRecord(t.Context(), workspace, issue.ID, &issue.Version, IssueMutationScope{}, func(data *domain.Bootstrap, _ *domain.Issue) error {
-		if !reflect.DeepEqual(data.States, literal.States) {
-			t.Fatal("flag-off callback state inputs changed")
-		}
-		return ErrNoMutation
-	}); err != nil {
-		t.Fatal(err)
-	}
-	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer view.releaseMetadataLogicalSources()
+	view := f.SQLiteStore
 	beforeDecodes := view.WorkspaceMetadataDecodes()
 	heldAtCommit := false
 	f.db.commitHooks.Store(&commitHooks{beforeCommit: func(*sqlTx) {
@@ -185,13 +169,10 @@ func TestScaleIssueWorkflowStatesUpdateCommitAndRollback(t *testing.T) {
 		if view.metadataResidency.work.used == 0 {
 			t.Fatal("callback states lack an owned allowance")
 		}
-		for _, candidate := range data.States {
-			if candidate.ID == state.ID {
-				current.State = candidate
-				return nil
-			}
+		if !reflect.DeepEqual(data.States, []domain.WorkflowState{state}) {
+			t.Fatalf("expected only the affected team's workflow states: %+v", data.States)
 		}
-		t.Fatal("affected team states absent")
+		current.State = data.States[0]
 		return nil
 	})
 	if err != nil || updated.State != state || updated.Version != issue.Version+1 {
@@ -203,6 +184,7 @@ func TestScaleIssueWorkflowStatesUpdateCommitAndRollback(t *testing.T) {
 	if !heldAtCommit || view.metadataResidency.work.used != 0 || view.WorkspaceMetadataDecodes() != beforeDecodes {
 		t.Fatal("workflow lease/decode contract changed", heldAtCommit, view.metadataResidency.work.used)
 	}
+	head := scaleHead(t, f)
 	sentinel := errors.New("callback rollback")
 	_, err = view.UpdateIssueRecord(t.Context(), workspace, issue.ID, &updated.Version, IssueMutationScope{}, func(data *domain.Bootstrap, current *domain.Issue) error {
 		data.States[0].Name = "uncommitted"
@@ -222,11 +204,15 @@ func TestScaleIssueWorkflowStatesUpdateCommitAndRollback(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || view.metadataResidency.work.used != 0 {
 		t.Fatal("canceled callback committed or leaked work", err)
 	}
-	var raw []byte
-	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM issue_records WHERE workspace_key=? AND id=?`, workspace, issue.ID).Scan(&raw); err != nil {
+	if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), "uncommitted") {
-		t.Fatal("callback failure committed issue mutation")
+	stored, err := f.IssueRecord(t.Context(), workspace, issue.ID)
+	if err != nil || stored.State != state || stored.Title != updated.Title || stored.Version != updated.Version || scaleHead(t, f) != head {
+		t.Fatal("callback failure changed the committed issue or journal head", err)
+	}
+	states, ok, err := f.WorkspaceMetadataScoped(t.Context(), workspace, MetadataRecordScope{Read: []RecordKey{{"states", state.ID}}})
+	if err != nil || !ok || !reflect.DeepEqual(states.States, []domain.WorkflowState{state}) {
+		t.Fatal("callback failure changed the reloaded workflow state", err)
 	}
 }

@@ -16,39 +16,30 @@ const (
 	coldDispatchWrite = "server/settings_features.go:createProjectStatus"
 )
 
-func TestColdDispatchOffAndRegistration(t *testing.T) {
-	repo := &SQLiteStore{}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	want := errors.New("literal result")
-	for _, write := range []bool{false, true} {
-		called := false
-		run := func(actual context.Context, source *SQLiteStore) error {
-			called = true
-			if actual != ctx || source != repo {
-				t.Fatal("off dispatch changed the receiver or context")
-			}
-			return want
-		}
-		var err error
-		if write {
-			err = repo.WithColdMetadataMutation(ctx, "unregistered", "", "unregistered", nil, run)
-		} else {
-			err = repo.WithColdMetadataRead(ctx, "unregistered", run)
-		}
-		if !called || err != want {
-			t.Fatal("off dispatch changed the literal result", err)
-		}
+func TestColdDispatchRegistrationAndCancellation(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	before := scaleHead(t, f)
+	run := func(context.Context, *SQLiteStore) error {
+		t.Fatal("refused consumer entered the cold lifetime")
+		return nil
 	}
-	_, view, _ := scaleColdReadFixture(t)
 	for _, consumer := range []string{"missing", "server/issue_record_aliases.go:buildIssueRecordAuthorizationData"} {
-		err := view.WithColdMetadataRead(t.Context(), consumer, func(context.Context, *SQLiteStore) error {
-			t.Fatal("unregistered or HOT consumer entered the cold lifetime")
-			return nil
-		})
-		if !errors.Is(err, ErrBoundedMetadataCoverage) || len(view.metadataResidency.coldSlot) != 0 {
+		err := f.WithColdMetadataRead(t.Context(), consumer, run)
+		if !errors.Is(err, ErrBoundedMetadataCoverage) {
 			t.Fatal("invalid cold registration was admitted", consumer, err)
 		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := f.WithColdMetadataRead(ctx, coldDispatchRead, run); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled cold read returned %v", err)
+	}
+	if err := f.WithColdMetadataMutation(ctx, coldDispatchWrite, workspace, "project_status.created", nil, run); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled cold write returned %v", err)
+	}
+	if len(f.metadataResidency.coldSlot) != 0 || scaleHead(t, f) != before {
+		t.Fatal("cold refusal retained the slot or advanced the journal")
 	}
 }
 

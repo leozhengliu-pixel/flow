@@ -462,21 +462,17 @@ func TestScaleRevokeWhileDeltaReadAndDurableReplay(t *testing.T) {
 	}
 }
 
-func TestSyncWireFallbackWithoutJournal(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
+func TestSyncClassicWireWithRequiredJournal(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := newScaleFixture(t, repo)
 		request := f.principals[0].request(f.data.Workspace.URLKey)
-		request.Header.Set("X-Flow-Sync", "summary")
 		event := domain.RealtimeEvent{ID: "legacy-shape", Type: "issue.updated", AggregateID: f.open.ID, Payload: json.RawMessage(`{"title":"Title"}`)}
 		w := httptest.NewRecorder()
 		if !f.service.writeProjectedRealtime(w, request, event) || !strings.Contains(w.Body.String(), `"type":"issue.updated"`) || !strings.Contains(w.Body.String(), f.open.ID) {
 			t.Fatalf("classic SSE event missing: %s", w.Body)
 		}
 		w = httptest.NewRecorder()
-		f.service.syncChanges(w, request)
+		(&server{}).syncChanges(w, request)
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("unavailable journal advertised delta: %d", w.Code)
 		}
@@ -484,9 +480,6 @@ func TestSyncWireFallbackWithoutJournal(t *testing.T) {
 }
 
 func TestScaleSyncRaceProofAndCoverageReset(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		access, err := repo.ResolveEventAccess(t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID, nil)
@@ -560,9 +553,6 @@ func TestScaleSyncRaceProofAndCoverageReset(t *testing.T) {
 }
 
 func TestSyncV2LargeOrgDirectoryAndPolicyBudgetResponse(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	dbPath := t.TempDir() + "/sync-v2-large-org.db"
 	seedRepo, err := store.OpenSQLite(dbPath)
 	if err != nil {
@@ -602,7 +592,6 @@ func TestSyncV2LargeOrgDirectoryAndPolicyBudgetResponse(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	boundedRepo, err := store.OpenSQLite(dbPath)
 	if err != nil {
 		t.Fatal(err)

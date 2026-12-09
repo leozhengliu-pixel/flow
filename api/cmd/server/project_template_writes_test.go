@@ -15,16 +15,13 @@ import (
 )
 
 func TestProjectTemplateWriteAggregateHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		id := idgen.New("sw16-template-collision-")
 		stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		seed := func(deleting bool) {
 			t.Helper()
-			if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "sw16.template_collision", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "sw16.template_collision", "", nil, func(data *domain.Bootstrap) error {
 				data.ProjectTemplates = []domain.ProjectTemplate{{ID: id, Name: "Before", CreatedAt: stamp, UpdatedAt: stamp, Creator: data.Viewer}}
 				data.IssueTemplates = nil
 				if !deleting {

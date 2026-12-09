@@ -12,14 +12,11 @@ import (
 )
 
 func TestGitLabRotationSnapshotCancellation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	enableConnectorSecrets(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "integrationConnections"), workspace, "scale_p21_sw19.rotation_context", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "integrationConnections"), workspace, "scale_p21_sw19.rotation_context", "", nil, func(data *domain.Bootstrap) error {
 			data.IntegrationConnections = []domain.IntegrationConnection{{
 				ID: "sw19-not-due", Provider: "gitlab", Config: map[string]string{
 					"rotationEnabled": "true", "canSelfRotate": "true", "nextRotationAt": "2027-01-01",

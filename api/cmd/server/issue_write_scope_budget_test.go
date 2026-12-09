@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+
 	"flow/api/internal/store"
 )
 
@@ -76,10 +77,6 @@ func issueWriteScopeBudgetSend(handler http.Handler, workspace string, cookies [
 }
 
 func TestIssueWriteAllocations(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	repo, err := store.OpenSQLite(t.TempDir() + "/sw244.db")
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +101,7 @@ func TestIssueWriteAllocations(t *testing.T) {
 	measured := map[string][]uint64{}
 	for phaseIndex, current := range phases {
 		var stateID string
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw244_seed", "", nil, func(data *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw244_seed", "", nil, func(data *domain.Bootstrap) error {
 			settings := data.TeamSettings[team.ID]
 			settings.IssueSharingEnabled = true
 			data.TeamSettings[team.ID] = settings

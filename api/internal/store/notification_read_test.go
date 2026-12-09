@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,11 +31,10 @@ func (c *dueSwitchContext) Err() error {
 var pendingDeliverySelection = NotificationDeliverySelection{Statuses: []string{"pending"}}
 
 func TestBrowserNotificationSelections(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace, viewer := f.data.Workspace.URLKey, f.data.Viewer
 	now := time.Now().UTC()
-	err := f.MutateWorkspace(t.Context(), workspace, "fixture.notifications", "", nil, func(data *domain.Bootstrap) error {
+	err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "fixture.notifications", "", nil, func(data *domain.Bootstrap) error {
 		data.Notifications = []domain.Notification{
 			{ID: "desktop-one", RecipientID: viewer.ID, Actor: viewer, Type: "comment", CreatedAt: now},
 			{ID: "desktop-two", RecipientID: viewer.ID, Actor: viewer, Type: "comment", CreatedAt: now.Add(time.Second)},
@@ -67,12 +67,10 @@ func TestBrowserNotificationSelections(t *testing.T) {
 
 func dueFixture(t *testing.T) (scaleFixture, *SQLiteStore, time.Time) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	now := time.Date(2026, 11, 13, 8, 0, 0, 0, time.UTC)
 	past, future := now.Add(-time.Hour), now.Add(time.Hour)
-	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21_sw15.delivery_fixture", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), f.data.Workspace.URLKey, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.NotificationDeliveries = []domain.NotificationDelivery{
 			{ID: "sw15-delivery-a", NotificationID: "sw15-notification", RecipientID: "recipient", Channel: "email", Status: "pending", NextAttemptAt: &past, CreatedAt: now, UpdatedAt: now},
 			{ID: "sw15-delivery-b", NotificationID: "sw15-missing", RecipientID: "recipient", Channel: "email", Status: "pending", NextAttemptAt: &past, CreatedAt: now, UpdatedAt: now},
@@ -91,7 +89,7 @@ func dueFixture(t *testing.T) (scaleFixture, *SQLiteStore, time.Time) {
 	return f, view, now
 }
 
-func TestNotificationReadDueDifferential(t *testing.T) {
+func TestNotificationReadDueOutcomes(t *testing.T) {
 	kind := reflect.TypeFor[domain.NotificationDelivery]()
 	for index := range kind.NumField() {
 		field := kind.Field(index)
@@ -102,17 +100,35 @@ func TestNotificationReadDueDifferential(t *testing.T) {
 	}
 	f, view, now := dueFixture(t)
 	workspace := f.data.Workspace.URLKey
-	for _, statuses := range [][]string{{"pending"}, {"failed"}, {"pending", "failed"}, {"missing"}, {}} {
-		selection := NotificationDeliverySelection{Statuses: statuses}
-		expected, err := f.NotificationDeliveries(t.Context(), workspace, selection, now)
-		if err != nil {
-			t.Fatal(err)
-		}
+	for _, check := range []struct{ statuses, ids []string }{
+		{[]string{"pending"}, []string{"c", "a", "b"}},
+		{[]string{"failed"}, []string{"failed"}},
+		{[]string{"pending", "failed"}, []string{"c", "a", "b", "failed"}},
+		{[]string{"missing"}, nil},
+		{nil, nil},
+	} {
+		selection := NotificationDeliverySelection{Statuses: check.statuses}
+		var expected []domain.NotificationDelivery
 		for _, source := range []*SQLiteStore{f.SQLiteStore, view} {
 			for _, key := range []string{workspace, ""} {
 				read, err := source.BeginDueNotificationDeliveryRead(t.Context(), key, selection, now)
-				if err != nil || !reflect.DeepEqual(read.Deliveries, expected.NotificationDeliveries) {
-					t.Fatal("due delivery selection/order/typed fields changed", err)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var ids []string
+				for _, delivery := range read.Deliveries {
+					ids = append(ids, strings.TrimPrefix(delivery.ID, "sw15-delivery-"))
+					if delivery.RecipientID != "recipient" || !delivery.CreatedAt.Equal(now) || !delivery.UpdatedAt.Equal(now) {
+						t.Fatal("due delivery changed persisted fields", delivery)
+					}
+				}
+				if !slices.Equal(ids, check.ids) {
+					t.Fatalf("statuses %v returned %v, want %v", check.statuses, ids, check.ids)
+				}
+				if source == f.SQLiteStore && key == workspace {
+					expected = slices.Clone(read.Deliveries)
+				} else if !reflect.DeepEqual(read.Deliveries, expected) {
+					t.Fatal("due delivery read changed persisted order or typed fields")
 				}
 				read.Close()
 				read.Close()
@@ -123,27 +139,21 @@ func TestNotificationReadDueDifferential(t *testing.T) {
 		}
 	}
 	for _, key := range []string{"missing", workspace + "\x00", strings.ToUpper(workspace)} {
-		_, expectedErr := f.NotificationDeliveries(t.Context(), key, pendingDeliverySelection, now)
-		if read, err := view.BeginDueNotificationDeliveryRead(t.Context(), key, pendingDeliverySelection, now); read != nil || err == nil || err.Error() != expectedErr.Error() {
-			t.Fatal("physical installed lookup changed", key, err, expectedErr)
+		if read, err := view.BeginDueNotificationDeliveryRead(t.Context(), key, pendingDeliverySelection, now); read != nil || err == nil || err.Error() != "workspace not found" {
+			t.Fatal("physical installed lookup changed", key, err)
 		}
 	}
 	if view.WorkspaceMetadataDecodes() != 0 {
 		t.Fatal("native due selection decoded metadata")
 	}
-	before := testing.AllocsPerRun(3, func() {
-		if _, err := f.NotificationDeliveries(t.Context(), workspace, pendingDeliverySelection, now); err != nil {
-			t.Fatal(err)
-		}
-	})
-	after := testing.AllocsPerRun(3, func() {
+	allocs := testing.AllocsPerRun(3, func() {
 		read, err := view.BeginDueNotificationDeliveryRead(t.Context(), workspace, pendingDeliverySelection, now)
 		if err != nil {
 			t.Fatal(err)
 		}
 		read.Close()
 	})
-	t.Logf("due selection allocations/op: legacy=%.0f owned=%.0f; lifetime bound, no speed claim", before, after)
+	t.Logf("due selection allocations/op: %.0f", allocs)
 }
 
 func TestNotificationReadDueOwnershipErrorsAndBounds(t *testing.T) {
@@ -212,14 +222,17 @@ func TestNotificationReadDueOwnershipErrorsAndBounds(t *testing.T) {
 		if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_content_records SET data=? WHERE workspace_key=? AND kind='delivery' AND id=?`, []byte(raw), workspace, "sw15-delivery-a"); err != nil {
 			t.Fatal(err)
 		}
-		_, legacyErr := f.NotificationDeliveries(t.Context(), workspace, pendingDeliverySelection, now)
 		read, err := view.BeginDueNotificationDeliveryRead(t.Context(), workspace, pendingDeliverySelection, now)
 		if len(raw) > MetadataRecordPageMaxBytes {
 			if read != nil || !errors.Is(err, ErrMetadataWorkBudget) {
 				t.Fatal("large due row cloned instead of bounded refusal", err)
 			}
-		} else if read != nil || err == nil || legacyErr == nil || err.Error() != legacyErr.Error() {
-			t.Fatal("typed delivery decode error changed", err, legacyErr)
+		} else {
+			var syntax *json.SyntaxError
+			var wrongType *json.UnmarshalTypeError
+			if read != nil || raw == "" && !errors.As(err, &syntax) || raw != "" && !errors.As(err, &wrongType) {
+				t.Fatal("typed delivery decode error changed", err)
+			}
 		}
 		if dueUsed(view) != 0 {
 			t.Fatal("failed reader leaked allowance")
@@ -255,12 +268,9 @@ func TestNotificationReadDueLimitAndOffConnections(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	expected, err := f.NotificationDeliveries(t.Context(), workspace, pendingDeliverySelection, now)
-	if err != nil || len(expected.NotificationDeliveries) != 1000 {
-		t.Fatal("legacy due-limit fixture failed", err)
-	}
 	read, err := view.BeginDueNotificationDeliveryRead(t.Context(), workspace, pendingDeliverySelection, now)
-	if err != nil || !reflect.DeepEqual(read.Deliveries, expected.NotificationDeliveries) {
+	if err != nil || len(read.Deliveries) != 1000 || read.Deliveries[0].ID != "sw15-delivery-c" ||
+		read.Deliveries[1].ID != "sw15-limit-0000" || read.Deliveries[999].ID != "sw15-limit-0998" {
 		t.Fatal("due 1000-row limit or ordering changed", err)
 	}
 	read.Close()
@@ -340,9 +350,8 @@ func TestNotificationReadDefaultSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer read.Close()
-	expected, err := f.NotificationDeliveries(t.Context(), workspace, pendingDeliverySelection, now)
-	if err != nil || !reflect.DeepEqual(read.Deliveries, expected.NotificationDeliveries) {
-		t.Fatal("default/key source was not re-resolved atomically after admission", err)
+	if len(read.Deliveries) != 3 || read.Deliveries[0].ID != "sw15-delivery-c" || read.Deliveries[1].ID != "sw15-delivery-a" || read.Deliveries[2].ID != "sw15-delivery-b" {
+		t.Fatal("default/key source was not re-resolved atomically after admission")
 	}
 }
 

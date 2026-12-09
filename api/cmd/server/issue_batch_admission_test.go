@@ -14,9 +14,6 @@ import (
 )
 
 func TestThousandIssueBatchDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	ids := scaleIssueBatchBulk(t, f, 1000)
 	f.runBatchCases(t, []scaleIssueBatchCase{
@@ -27,9 +24,6 @@ func TestThousandIssueBatchDifferential(t *testing.T) {
 }
 
 func TestIssueBatchCancelledSQL(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	ids := []string{f.triage.ID, f.visible.ID}
 	f.editBaseline = pinIssueFixtureAges(false, ids...)

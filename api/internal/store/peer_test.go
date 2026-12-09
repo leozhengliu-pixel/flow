@@ -17,9 +17,6 @@ import (
 
 func peerScaleStores(t *testing.T) (*SQLiteStore, *SQLiteStore, string) {
 	t.Helper()
-	// The original peer installer updates a decoded workspace.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := DatabaseConfig{Driver: os.Getenv("FLOW_TEST_DATABASE_DRIVER"), URL: os.Getenv("FLOW_TEST_DATABASE_URL"), MaxOpenConns: 4}
 	if (config.Driver == "") != (config.URL == "") {
 		t.Fatal("both database test variables are required")
@@ -52,7 +49,7 @@ func peerScaleStores(t *testing.T) (*SQLiteStore, *SQLiteStore, string) {
 	if _, err := writer.CreateWorkspace(ContextWithActor(t.Context(), user), "P11 store workspace", workspace, "us"); err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.MutateWorkspace(t.Context(), workspace, "test.p11_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := writer.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "test.p11_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "p11-record", Name: "before", Description: "body", TeamIDs: []string{}})
 		return nil
 	}); err != nil {
@@ -79,7 +76,8 @@ func TestScaleStoreInstallsCommittedPageWithoutFullDecode(t *testing.T) {
 	if _, err := peer.ApplyCommittedPage(t.Context(), state.WorkspaceID, CommittedPage{Next: baseline, Head: baseline}); err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.MutateWorkspace(t.Context(), workspace, "project.updated", "p11-record", map[string]string{"name": "after"}, func(data *domain.Bootstrap) error {
+	scope := MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: "p11-record"}}}
+	if err := writer.MutateWorkspaceScoped(t.Context(), workspace, "project.updated", "p11-record", map[string]string{"name": "after"}, scope, func(data *domain.Bootstrap) error {
 		data.Projects[0].Name = "after"
 		return nil
 	}); err != nil {
@@ -103,21 +101,29 @@ func TestScaleStoreInstallsCommittedPageWithoutFullDecode(t *testing.T) {
 	if _, err := peer.ApplyCommittedPage(t.Context(), state.WorkspaceID, partial); !errors.Is(err, ErrPeerSnapshotRequired) {
 		t.Fatalf("incomplete transaction was accepted: %v", err)
 	}
+	if _, err := peer.ApplyCommittedPage(t.Context(), state.WorkspaceID, page); !errors.Is(err, ErrPeerSnapshotRequired) {
+		t.Fatalf("page advanced a stale logical generation: %v", err)
+	}
+	if stale, ok := peer.WorkspaceMetadata(workspace); !ok || len(stale.Projects) != 1 || stale.Projects[0].Name != "before" {
+		t.Fatal("rejected page changed the installed project")
+	}
+	if err := peer.ReloadWorkspace(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
 	applied, err := peer.ApplyCommittedPage(t.Context(), state.WorkspaceID, page)
-	if err != nil || applied != page.Next {
-		t.Fatalf("apply=%s next=%s error=%v", applied, page.Next, err)
+	if err != nil || applied != page.Next || page.Next == baseline {
+		t.Fatalf("reloaded apply=%s next=%s baseline=%s error=%v", applied, page.Next, baseline, err)
 	}
 	if peer.WorkspaceMetadataDecodes() != decodes {
 		t.Fatal("record install decoded the full workspace")
 	}
 	state, err = peer.WorkspacePeerState(t.Context(), workspace)
-	if err != nil || !state.Current {
+	if err != nil || !state.Current || strconv.FormatInt(state.InstalledPolicyHead, 10) != page.Next {
 		t.Fatalf("installed copy is not exact at the SQL revision: %+v %v", state, err)
 	}
-	want, _ := writer.WorkspaceMetadata(workspace)
-	got, _ := peer.WorkspaceMetadata(workspace)
-	if got.Projects[0].Name != want.Projects[0].Name || got.Projects[0].Description != want.Projects[0].Description {
-		t.Fatal("installed record differs from the writer")
+	got, ok := peer.WorkspaceMetadata(workspace)
+	if !ok || len(got.Projects) != 1 || got.Projects[0].ID != "p11-record" || got.Projects[0].Name != "after" || got.Projects[0].Description != "body" {
+		t.Fatal("reloaded project differs from the committed row")
 	}
 }
 
@@ -142,12 +148,14 @@ func TestScaleStoreRejectsPartialOrUnknownPage(t *testing.T) {
 
 func TestScaleAuthorityRejectsPinnedRead(t *testing.T) {
 	writer, peer, workspace := peerScaleStores(t)
-	readCtx, release, err := peer.BeginWorkspaceRead(t.Context(), workspace)
+	project := RecordKey{Kind: "projects", ID: "p11-record"}
+	readCtx, release, err := peer.BeginWorkspaceRead(WithMetadataRecords(t.Context(), MetadataRecordScope{Read: []RecordKey{project}}), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	if err := writer.MutateWorkspace(t.Context(), workspace, "project.updated", "p11-record", nil, func(data *domain.Bootstrap) error {
+	scope := MetadataRecordScope{Write: []RecordKey{project}}
+	if err := writer.MutateWorkspaceScoped(t.Context(), workspace, "project.updated", "p11-record", nil, scope, func(data *domain.Bootstrap) error {
 		data.Projects[0].Name = "committed after read snapshot"
 		return nil
 	}); err != nil {
@@ -160,8 +168,8 @@ func TestScaleAuthorityRejectsPinnedRead(t *testing.T) {
 
 func TestScaleProjectReplacementKeepsCurrentStatusReference(t *testing.T) {
 	writer, peer, workspace := peerScaleStores(t)
-	old := domain.ProjectStatus{ID: "p11-status", Name: "old status"}
-	if err := writer.MutateWorkspace(t.Context(), workspace, "test.p11_status", "", nil, func(data *domain.Bootstrap) error {
+	old := domain.ProjectStatus{ID: "p11-status", Name: "old status", Color: "#94a3b8", Type: "started", Position: 10}
+	if err := writer.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "test.p11_status", "", nil, func(data *domain.Bootstrap) error {
 		data.ProjectStatuses = append(data.ProjectStatuses, old)
 		data.Projects[0].Status = old
 		return nil
@@ -189,18 +197,34 @@ func TestScaleProjectReplacementKeepsCurrentStatusReference(t *testing.T) {
 	if _, err := peer.ApplyCommittedPage(t.Context(), state.WorkspaceID, CommittedPage{Next: head, Head: head}); err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.MutateWorkspace(t.Context(), workspace, "project.updated", "p11-record", nil, func(data *domain.Bootstrap) error { data.Projects[0].Name = "renamed"; return nil }); err != nil {
+	scope := MetadataRecordScope{
+		Read:  []RecordKey{{Kind: "projectStatuses", ID: old.ID}},
+		Write: []RecordKey{{Kind: "projects", ID: "p11-record"}},
+	}
+	if err := writer.MutateWorkspaceScoped(t.Context(), workspace, "project.updated", "p11-record", nil, scope, func(data *domain.Bootstrap) error {
+		data.Projects[0].Name = "renamed"
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	page, err := peer.ReadCommittedChanges(t.Context(), state.WorkspaceID, head, 100, 256<<10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := peer.ApplyCommittedPage(t.Context(), state.WorkspaceID, page); err != nil {
+	if _, err := peer.ApplyCommittedPage(t.Context(), state.WorkspaceID, page); !errors.Is(err, ErrPeerSnapshotRequired) {
+		t.Fatalf("page advanced a stale logical generation: %v", err)
+	}
+	if err := peer.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	data, _ := peer.WorkspaceMetadata(workspace)
-	if data.Projects[0].Status.Name != updated.Name || data.Projects[0].Name != "renamed" {
-		t.Fatal("small replacement restored an obsolete embedded status")
+	if applied, err := peer.ApplyCommittedPage(t.Context(), state.WorkspaceID, page); err != nil || applied != page.Next {
+		t.Fatalf("reloaded apply=%s next=%s error=%v", applied, page.Next, err)
+	}
+	data, ok := peer.WorkspaceMetadata(workspace)
+	if !ok || len(data.Projects) != 1 {
+		t.Fatal("project reload lost the project")
+	}
+	if got := data.Projects[0]; got.Status != updated || got.Name != "renamed" {
+		t.Fatalf("reloaded project name=%q status=%+v want status=%+v", got.Name, got.Status, updated)
 	}
 }

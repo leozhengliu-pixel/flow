@@ -13,14 +13,14 @@ import (
 )
 
 func TestDeliverySweepRecoversTriage(t *testing.T) {
-	for _, bounded := range []bool{false, true} {
-		t.Run(fmt.Sprintf("bounded=%t", bounded), func(t *testing.T) {
+	for _, reload := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Minute)
 			old := now.Add(-time.Hour)
 			var workspace string
-			repo := deliveryMaintenanceStore(t, bounded, func(seed *store.SQLiteStore) {
+			repo := deliveryMaintenanceStore(t, reload, func(seed *store.SQLiteStore) {
 				workspace = seed.Bootstrap().Workspace.URLKey
-				if err := seed.MutateWorkspace(t.Context(), workspace, "test.triage_recovery", "", nil, func(data *domain.Bootstrap) error {
+				if err := seed.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.triage_recovery", "", nil, func(data *domain.Bootstrap) error {
 					team := data.Teams[0]
 					settings := teamSettings(data, team.ID)
 					settings.TriageEnabled = true

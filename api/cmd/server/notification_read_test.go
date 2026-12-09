@@ -10,8 +10,6 @@ import (
 )
 
 func TestNotificationReadCallerEffects(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -24,7 +22,7 @@ func TestNotificationReadCallerEffects(t *testing.T) {
 		var expected any
 		for _, source := range []*store.SQLiteStore{repo, view} {
 			for iteration := range 5 {
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw15.caller_reset", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw15.caller_reset", "", nil, func(data *domain.Bootstrap) error {
 					data.NotificationDeliveries = []domain.NotificationDelivery{
 						{ID: "sw15-failed-email", Channel: "email", Status: "failed", NextAttemptAt: &past, CreatedAt: now, UpdatedAt: now},
 						{ID: "sw15-pending-email", Channel: "email", Status: "pending", CreatedAt: now, UpdatedAt: now},
@@ -42,14 +40,15 @@ func TestNotificationReadCallerEffects(t *testing.T) {
 				}
 				service.dispatchNotificationEmails(t.Context(), workspace)
 				service.dispatchChatNotifications(t.Context(), workspace)
-				result, err := repo.NotificationDeliveries(t.Context(), workspace, store.NotificationDeliverySelection{Statuses: []string{"pending", "failed", "pending-disabled"}}, future.Add(time.Hour))
+				result, err := repo.BeginDueNotificationDeliveryRead(t.Context(), workspace, store.NotificationDeliverySelection{Statuses: []string{"pending", "failed", "pending-disabled"}}, future.Add(time.Hour))
 				if err != nil {
 					t.Fatal(err)
 				}
 				effects := map[string]any{}
-				for _, delivery := range result.NotificationDeliveries {
+				for _, delivery := range result.Deliveries {
 					effects[delivery.ID] = []any{delivery.Channel, delivery.Status, delivery.Attempts, delivery.Error, delivery.NextAttemptAt != nil}
 				}
+				result.Close()
 				if len(effects) != 5 ||
 					!reflect.DeepEqual(effects["sw15-failed-email"], []any{"email", "pending-disabled", 1, "", false}) ||
 					!reflect.DeepEqual(effects["sw15-pending-chat"], []any{"chat", "failed", 1, chatPersonalNotLinked, false}) {
@@ -58,7 +57,7 @@ func TestNotificationReadCallerEffects(t *testing.T) {
 				if expected == nil {
 					expected = effects
 				} else if !reflect.DeepEqual(expected, effects) {
-					t.Fatal("off/bounded scheduling state changed or retained allowance leaked", iteration, effects, expected)
+					t.Fatal("scheduling state changed or retained allowance leaked", iteration, effects, expected)
 				}
 			}
 		}

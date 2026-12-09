@@ -166,8 +166,6 @@ func TestScaleHotLoopScheduleInstalledProjection(t *testing.T) {
 }
 
 func TestScaleHotLoopScheduleWarmReloadBodyBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -176,8 +174,9 @@ func TestScaleHotLoopScheduleWarmReloadBodyBound(t *testing.T) {
 	}
 	defer view.releaseMetadataLogicalSources()
 	expectedWork := map[bool]int{}
+	seed := WithColdWork(t.Context(), "loop schedule fixture")
 	for _, size := range []int{10000, 100000} {
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "loops"), workspace, "scale_p21.loop_tick_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(seed, "loops"), workspace, "scale_p21.loop_tick_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Loops = []domain.Loop{
 				{ID: "schedule", Enabled: true, Status: "published", TriggerType: "schedule", CreatedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Instructions: strings.Repeat("unrelated ", size), TriggerConfig: map[string]any{"interval": int(2), "unit": "day", "unknown": strings.Repeat("opaque ", size)}},
 				{ID: "event", Enabled: true, Status: "published", TriggerType: "issue", TriggerConfig: map[string]any{"event": "created"}, Description: strings.Repeat("unrelated ", size)},

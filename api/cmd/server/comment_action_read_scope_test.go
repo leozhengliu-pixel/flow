@@ -20,13 +20,9 @@ import (
 
 // Supply a principal as authentication would, then exercise authorization and
 // alias dispatch before ServeMux populates the path values.
-func commentActionReadScopeHandler(s *server, gate *metadataReadGate, original bool) http.Handler {
+func commentActionReadScopeHandler(s *server, gate *metadataReadGate) http.Handler {
 	mux := http.NewServeMux()
-	list := s.listCommentActions
-	if original {
-		list = s.originalList
-	}
-	mux.HandleFunc("GET /api/issue-records/{id}/comment-actions", s.issueRecordAlias(list))
+	mux.HandleFunc("GET /api/issue-records/{id}/comment-actions", s.issueRecordAlias(s.listCommentActions))
 	return boundedLegacyIssueWrites(gate.holdProjections(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r, release := beginRequestResourceReads(r)
 		defer release()
@@ -34,67 +30,11 @@ func commentActionReadScopeHandler(s *server, gate *metadataReadGate, original b
 			return
 		}
 		workspace, userID := workspaceKey(r), authUser(r).ID
-		var originalData domain.Bootstrap
-		var handoff *issueRecordAuthorization
-		if original {
-			// Restore the two pre-fix workspace reads while exercising the
-			// same issue query, resource policy and alias handoff.
-			_, query, err := s.issueRecordsQuery(r)
-			if err == nil {
-				originalData, err = s.store.PagedWorkspaceMetadata(r.Context(), query.Workspace, userID)
-			}
-			if err == nil {
-				filterBootstrapForAPIKey(&originalData, r)
-				originalData, err = s.issueRecordAuthorizationRows(r, originalData, query, false)
-			}
-			if err != nil {
-				if !writeAuthorizationReadFailure(w, r, err) {
-					writeError(w, http.StatusForbidden, "This resource is outside your teams")
-				}
-				return
-			}
-			handoff = &issueRecordAuthorization{path: r.URL.Path, workspace: workspace, userID: userID, data: originalData}
-			*r = *r.WithContext(context.WithValue(r.Context(), issueRecordAuthorizationKey{}, handoff))
-		}
 		if !s.authorizeResourceRequest(w, r, workspace, userID) {
 			return
 		}
-		if handoff != nil {
-			handoff.data = originalData
-			handoff.taken.Store(false)
-		}
 		mux.ServeHTTP(w, r)
 	})))
-}
-
-func (s *server) originalList(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
-	data.Viewer = requestActor(s, r)
-	if _, settings, ok := s.accountCollections(r.Context(), data.Workspace.URLKey, data.Viewer.ID, false); ok && settings.UserID != "" {
-		data.UserSettings = map[string]domain.UserSettings{data.Viewer.ID: settings}
-	}
-	issue, err := issueByID(&data, r.PathValue("id"))
-	if err != nil {
-		respondMutation(w, err, http.StatusOK, nil)
-		return
-	}
-	result := []domain.CommentAction{}
-	if s.commentActionsAllowed(data, *issue) {
-		raw, _ := s.store.WorkspaceMetadata(data.Workspace.URLKey)
-		for _, action := range raw.CommentActions {
-			if action.IssueID != issue.ID || action.Status == "dismissed" {
-				continue
-			}
-			comment, err := s.store.ResourceComment(r.Context(), data.Workspace.URLKey, issue.ID, action.CommentID)
-			if err != nil || action.Status == "pending" && comment.Version != action.CommentVersion {
-				continue
-			}
-			if action.Status == "accepted" || validateCommentAction(&raw, *issue, action) == nil {
-				result = append(result, action)
-			}
-		}
-	}
-	writeJSON(w, http.StatusOK, result)
 }
 
 func commentActionReadScopeRequest(workspace, path string, user domain.User, key *domain.APIKey) *http.Request {
@@ -107,10 +47,7 @@ func commentActionReadScopeRequest(workspace, path string, user domain.User, key
 	return r.WithContext(store.ContextWithActor(ctx, user))
 }
 
-func TestLegacyCommentActionReadAllocations(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestCommentActionReadAllocations(t *testing.T) {
 	repo, err := store.OpenSQLite(t.TempDir() + "/sw240.db")
 	if err != nil {
 		t.Fatal(err)
@@ -124,11 +61,11 @@ func TestLegacyCommentActionReadAllocations(t *testing.T) {
 	service := &server{store: repo, agent: appconfig.AgentConfig{Enabled: true, ToolsEnabled: true, WriteTools: true}}
 	path := "/api/issue-records/" + issue.ID + "/comment-actions"
 	gate := newMetadataReadGate(1, 0, time.Second, 0)
-	handlers := []http.Handler{commentActionReadScopeHandler(service, gate, true), commentActionReadScopeHandler(service, gate, false)}
-	var allocated [2][2]int64
+	handler := commentActionReadScopeHandler(service, gate)
+	var allocated [2]int64
 	var escapedAllocs [2]float64
 	for i, count := range []int{0, 100} {
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw240_projects", "", nil, func(data *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw240_projects", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = make([]domain.Project, 0, count)
 			for index := range count {
 				data.Projects = append(data.Projects, domain.Project{
@@ -142,33 +79,28 @@ func TestLegacyCommentActionReadAllocations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for j, handler := range handlers {
-			result := testing.Benchmark(func(b *testing.B) {
-				for b.Loop() {
-					response := httptest.NewRecorder()
-					handler.ServeHTTP(response, commentActionReadScopeRequest(workspace, path, owner, nil))
-					if response.Code != http.StatusOK || response.Body.String() != "[]\n" {
-						b.Fatal(response.Code, response.Body.String())
-					}
+		result := testing.Benchmark(func(b *testing.B) {
+			for b.Loop() {
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, commentActionReadScopeRequest(workspace, path, owner, nil))
+				if response.Code != http.StatusOK || response.Body.String() != "[]\n" {
+					b.Fatal(response.Code, response.Body.String())
 				}
-			})
-			allocated[i][j] = result.AllocedBytesPerOp()
-			t.Logf("unrelated_projects=%d original=%t bytes/read=%d allocs/read=%d", count, j == 0, allocated[i][j], result.AllocsPerOp())
-		}
+			}
+		})
+		allocated[i] = result.AllocedBytesPerOp()
+		t.Logf("unrelated_projects=%d bytes/read=%d allocs/read=%d", count, allocated[i], result.AllocsPerOp())
 		// ServeMux treats the escaped reference as one path segment.
 		escapedPath := "/api/issue-records/" + issue.ID + "%2Fmissing/comment-actions"
 		escapedAllocs[i] = testing.AllocsPerRun(20, func() {
 			response := httptest.NewRecorder()
-			handlers[1].ServeHTTP(response, commentActionReadScopeRequest(workspace, escapedPath, owner, nil))
+			handler.ServeHTTP(response, commentActionReadScopeRequest(workspace, escapedPath, owner, nil))
 			if response.Code != http.StatusNotFound {
 				t.Fatalf("escaped issue reference: HTTP %d (%s)", response.Code, response.Body.String())
 			}
 		})
 	}
-	if growth := allocated[1][0] - allocated[0][0]; growth < 64<<10 {
-		t.Fatalf("original route did not reproduce allocation growth: %d bytes/read", growth)
-	}
-	if delta := allocated[1][1] - allocated[0][1]; delta < -(8<<10) || delta > 8<<10 {
+	if delta := allocated[1] - allocated[0]; delta < -(8<<10) || delta > 8<<10 {
 		t.Fatalf("scoped route allocation changed by %d bytes/read with 100 unrelated projects", delta)
 	}
 	if delta := escapedAllocs[1] - escapedAllocs[0]; delta < -128 || delta > 128 {
@@ -178,31 +110,29 @@ func TestLegacyCommentActionReadAllocations(t *testing.T) {
 		t.Fatalf("empty comment-action reads used %d projection slots", admissions)
 	}
 
-	// Keep a slot free and exhaust only the shared byte budget. The
-	// development HEAD alias and explicit broader selections must use it.
-	development := &server{store: repo, authDisabled: true, agent: service.agent}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/issues/{id}/comment-actions", development.listCommentActions)
+	// The point reader remains usable with the shared projection budget exhausted.
 	fallbackGate := newMetadataReadGate(2, 0, time.Second, 0)
 	fallbackGate.projectionBudget = newLegacyProjectionBudget(func(*http.Request) int64 { return 1 }, 1)
 	if !fallbackGate.projectionBudget.used.TryAcquire(1) {
 		t.Fatal("could not set up shared projection budget")
 	}
 	defer fallbackGate.projectionBudget.used.Release(1)
-	authenticated := commentActionReadScopeHandler(service, fallbackGate, false)
+	authenticated := commentActionReadScopeHandler(service, fallbackGate)
+	development := newTestHandler(t, &server{store: repo, authDisabled: true, agent: service.agent, projectionGate: fallbackGate})
 	for _, test := range []struct {
 		name, method, path string
 		handler            http.Handler
+		status             int
 	}{
-		{name: "development HEAD", method: http.MethodHead, path: "/api/issues/" + issue.ID + "/comment-actions", handler: fallbackGate.holdProjections(mux)},
-		{name: "release filter", method: http.MethodGet, path: path + "?releaseId=missing-release", handler: authenticated},
+		{name: "development HEAD", method: http.MethodHead, path: "/api/issues/" + issue.ID + "/comment-actions", handler: development, status: http.StatusForbidden},
+		{name: "missing release filter", method: http.MethodGet, path: path + "?releaseId=missing-release", handler: authenticated, status: http.StatusForbidden},
 	} {
 		request := commentActionReadScopeRequest(workspace, test.path, owner, nil)
 		request.Method = test.method
 		response := httptest.NewRecorder()
 		test.handler.ServeHTTP(response, request)
-		if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") == "" {
-			t.Fatalf("%s bypassed projection budget: HTTP %d (%s)", test.name, response.Code, response.Body.String())
+		if response.Code != test.status || response.Header().Get("Retry-After") != "" {
+			t.Fatalf("%s: HTTP %d, want %d (%s)", test.name, response.Code, test.status, response.Body.String())
 		}
 	}
 
@@ -218,10 +148,7 @@ func TestLegacyCommentActionReadAllocations(t *testing.T) {
 	}
 }
 
-func TestCommentActionReadDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestCommentActionReadOutcomes(t *testing.T) {
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	outsider, admin := f.principals[0].user, f.principals[1].user
@@ -253,7 +180,7 @@ func TestCommentActionReadDifferential(t *testing.T) {
 		action("dismissed", "dismissed", "labels", 3, domain.CommentActionArguments{LabelIDs: &labels}),
 		action("invalid", "pending", "unknown", 3, domain.CommentActionArguments{}),
 	)
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw240_actions", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw240_actions", "", nil, func(data *domain.Bootstrap) error {
 		data.Issues = append(data.Issues,
 			domain.Issue{ID: parentID, Identifier: "SW240-41", Team: private, Creator: admin, CreatedAt: stamp, UpdatedAt: stamp,
 				Permissions: []domain.IssuePermission{{ID: prefix + "grant", IssueID: parentID, SubjectType: "user", SubjectID: member.ID, Role: "editor"}}},
@@ -285,13 +212,11 @@ func TestCommentActionReadDifferential(t *testing.T) {
 	selected := &domain.APIKey{Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{private.ID}}
 	excluded := &domain.APIKey{Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}
 	empty := &domain.APIKey{Scopes: []string{"read"}, TeamRestriction: "selected"}
-	legacy := &server{store: repo, agent: appconfig.AgentConfig{Enabled: true, ToolsEnabled: true, WriteTools: true}}
-	bounded := &server{store: f.probe, agent: legacy.agent}
+	config := appconfig.AgentConfig{Enabled: true, ToolsEnabled: true, WriteTools: true}
 	gate := newMetadataReadGate(1, 0, time.Second, 0)
 	handlers := []http.Handler{
-		commentActionReadScopeHandler(legacy, gate, true),
-		commentActionReadScopeHandler(legacy, gate, false),
-		commentActionReadScopeHandler(bounded, gate, false),
+		commentActionReadScopeHandler(&server{store: repo, agent: config}, gate),
+		commentActionReadScopeHandler(&server{store: f.probe, agent: config}, gate),
 	}
 	for _, test := range []struct {
 		name, ref, query string
@@ -320,7 +245,7 @@ func TestCommentActionReadDifferential(t *testing.T) {
 			}
 			for _, base := range []string{"/api/issue-records/", "/api/issues/"} {
 				path := base + test.ref + "/comment-actions" + test.query
-				var original *httptest.ResponseRecorder
+				var warm *httptest.ResponseRecorder
 				for mode, handler := range handlers {
 					w := httptest.NewRecorder()
 					handler.ServeHTTP(w, commentActionReadScopeRequest(workspace, path, test.user, test.key))
@@ -333,10 +258,10 @@ func TestCommentActionReadDifferential(t *testing.T) {
 							t.Fatalf("%s mode %d: unexpected visible actions %s (%v)", path, mode, w.Body.String(), err)
 						}
 					}
-					if original == nil {
-						original = w
-					} else if w.Body.String() != original.Body.String() || !reflect.DeepEqual(w.Header(), original.Header()) {
-						t.Fatalf("%s mode %d: response differs from original: %s vs %s", path, mode, w.Body.String(), original.Body.String())
+					if warm == nil {
+						warm = w
+					} else if w.Body.String() != warm.Body.String() || !reflect.DeepEqual(w.Header(), warm.Header()) {
+						t.Fatalf("%s mode %d: response differs from warm: %s vs %s", path, mode, w.Body.String(), warm.Body.String())
 					}
 				}
 			}

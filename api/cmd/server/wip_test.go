@@ -23,8 +23,6 @@ func wipError(err error) string {
 }
 
 func TestSelectedConnectorFailuresDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	var calls atomic.Int32
 	var failing atomic.Bool
 	upstream := fakeRuntimeConnector(t, &calls, &failing)
@@ -32,7 +30,7 @@ func TestSelectedConnectorFailuresDifferential(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Settings["applicationPolicies"] = []applicationPolicy{
 				{ID: "sw1-shared", Name: "Shared", Kind: "mcp", Status: "approved", Shared: true, URL: upstream.URL},
 				{ID: "sw1-rejected", Name: "Rejected", Kind: "mcp", Status: "rejected", Shared: true, URL: upstream.URL},
@@ -61,7 +59,7 @@ func TestSelectedConnectorFailuresDifferential(t *testing.T) {
 			},
 		}
 		for _, enabled := range []bool{true, false} {
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.switch", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.switch", "", nil, func(data *domain.Bootstrap) error {
 				data.WorkspaceSettings.MCPConnectors = &enabled
 				return nil
 			}); err != nil {
@@ -152,13 +150,11 @@ func TestSelectedConnectorFailuresDifferential(t *testing.T) {
 }
 
 func TestLoopReplyAndTimeoutDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
 		loopID, runID, replyID, workerID := idgen.New("sw1-loop-"), idgen.New("sw1-run-"), idgen.New("sw1-reply-"), idgen.New("sw1-worker-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Loops = append(data.Loops, domain.Loop{ID: loopID, OwnerID: f.data.Viewer.ID, Instructions: strings.Repeat("unused body ", 40000)})
 			return nil
 		}); err != nil {

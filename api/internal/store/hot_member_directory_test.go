@@ -132,8 +132,6 @@ func TestScaleHotMemberDirectoryInstallationProjection(t *testing.T) {
 }
 
 func TestScaleHotMemberDirectoryMembershipOverlay(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	f.db.SetMaxOpenConns(1)
 	workspace := f.data.Workspace.URLKey
@@ -164,7 +162,8 @@ func TestScaleHotMemberDirectoryMembershipOverlay(t *testing.T) {
 	if _, err := f.db.ExecContext(t.Context(), `UPDATE auth_users SET name='member account',display_name='member profile' WHERE id=?`, f.data.Viewer.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "users"), workspace, "scale_p21.member_names_seed", "", nil, func(data *domain.Bootstrap) error {
+	fixtureCtx := WithColdWork(t.Context(), "member directory fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(fixtureCtx, "users"), workspace, "scale_p21.member_names_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Users = []domain.User{
 			{ID: f.data.Viewer.ID, Name: "installed owner", DisplayName: "installed fallback", Email: "installed@example.test"},
 			{ID: appID, Name: "installed app", DisplayName: "installed app fallback"},
@@ -173,7 +172,7 @@ func TestScaleHotMemberDirectoryMembershipOverlay(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "oauthApplications"), foreign.Workspace.URLKey, "scale_p21.member_global_app", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(fixtureCtx, "oauthApplications"), foreign.Workspace.URLKey, "scale_p21.member_global_app", "", nil, func(data *domain.Bootstrap) error {
 		data.OAuthApplications = []domain.OAuthApplication{
 			{ID: idgen.New("member-app-"), ClientID: clientID, Name: strings.Repeat("overridden global name ", 100000)},
 			{ID: idgen.New("member-app-"), ClientID: clientID, Name: "global final"},
@@ -203,12 +202,21 @@ func TestScaleHotMemberDirectoryMembershipOverlay(t *testing.T) {
 		if _, err := f.db.ExecContext(t.Context(), `UPDATE application_installations SET data=? WHERE id=?`, fixture.raw, installationID); err != nil {
 			t.Fatal(err)
 		}
-		data, _ := f.WorkspaceMetadataFields(workspace, "users", "teams")
-		members, listErr := f.ListMembers(t.Context(), data.Workspace.ID)
+		data, found := f.WorkspaceMetadataFields(workspace, "users", "teams")
+		if !found || data.Workspace.ID != f.data.Workspace.ID {
+			t.Fatal("fixture metadata missing")
+		}
+		owner, err := f.BeginMetadataJSONRead(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer owner.Close()
+		members, listErr := f.ListMembers(owner.Context(t.Context()), data.Workspace.ID)
 		if fixture.malformed != (listErr != nil) {
 			t.Fatal("fixture lost all-or-none member error", listErr)
 		}
 		users, teams := scaleMemberDirectoryExpected(data, members)
+		owner.Close()
 		var queries []string
 		readCtx := WithSQLStatementObserver(t.Context(), func(query string) { queries = append(queries, query) })
 		read, found, err := view.BeginMemberDirectoryRead(readCtx, workspace, true)

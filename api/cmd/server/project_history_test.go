@@ -3,11 +3,12 @@ package main
 import (
 	"encoding/json"
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+
+	"flow/api/internal/store"
 )
 
 func TestCreateProjectRecordsCreator(t *testing.T) {

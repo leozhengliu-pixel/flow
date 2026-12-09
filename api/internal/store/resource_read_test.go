@@ -15,15 +15,13 @@ import (
 )
 
 func TestScaleResourceReadDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	prefix := idgen.New("hot-resource-")
 	public, private, child := prefix+"public", prefix+"private", prefix+"child"
 	target, secret, linked := prefix+"target", prefix+"secret", prefix+"initiative"
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "teamSettings", "projects", "initiatives", "initiativeRelations", "favorites"), workspace, "scale_p21.resource_seed", "", nil, func(data *domain.Bootstrap) error {
+	fixture := WithColdWork(t.Context(), "resource read fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(fixture, "teams", "teamSettings", "projects", "initiatives", "initiativeRelations", "favorites"), workspace, "scale_p21.resource_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public}, domain.Team{ID: private, Private: true}, domain.Team{ID: child})
 		data.TeamSettings[public] = domain.TeamSettings{TeamID: public, Access: "public"}
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
@@ -110,16 +108,21 @@ func TestScaleResourceReadDifferential(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					want, allowed, wantErr := f.ResourceReadMetadata(t.Context(), oldAccess, item.kind, item.ref)
+					want, err := f.BeginResourceRead(t.Context(), oldAccess, item.kind, item.ref)
+					if err != nil {
+						t.Fatal(err)
+					}
+					before, beforeErr := json.Marshal(want.Data)
+					allowed := want.Allowed
+					want.Close()
 					access, err := view.ResolveAccess(t.Context(), workspace, user.ID, key)
 					if err != nil {
 						t.Fatal(err)
 					}
 					read, err := view.BeginResourceRead(t.Context(), access, item.kind, item.ref)
-					if err != nil || wantErr != nil {
-						t.Fatalf("state=%s kind=%s ref=%s bounded=%v literal=%v", state, item.kind, item.ref, err, wantErr)
+					if err != nil {
+						t.Fatalf("state=%s kind=%s ref=%s err=%v", state, item.kind, item.ref, err)
 					}
-					before, beforeErr := json.Marshal(want)
 					after, afterErr := json.Marshal(read.Data)
 					if read.Allowed != allowed || beforeErr != nil || afterErr != nil || string(before) != string(after) {
 						read.Close()
@@ -141,15 +144,12 @@ func TestScaleResourceReadDifferential(t *testing.T) {
 }
 
 func TestScalePointProjectDetailRecovery(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, user, team := f.data.Workspace.URLKey, f.data.Viewer.ID, f.data.Teams[0].ID
 	prefix := idgen.New("point-recovery-")
 	id, slug, alias := prefix+"project", prefix+"current-0123456789ab", prefix+"previous"
 	dependency, collision, docID := prefix+"dependency", prefix+"collision", prefix+"restricted-document"
-	if err := f.MutateWorkspace(t.Context(), workspace, "test.point_project_recovery", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "project detail recovery fixture"), workspace, "test.point_project_recovery", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects,
 			domain.Project{ID: id, SlugID: slug, PreviousSlugIDs: []string{alias}, Name: "Selected detail",
 				TeamIDs: []string{team}, Status: data.ProjectStatuses[0], Lead: &data.Viewer, DependencyIDs: []string{dependency},
@@ -216,7 +216,7 @@ func TestScalePointProjectDetailRecovery(t *testing.T) {
 	for index, ref := range refs {
 		before[ref] = read(ref, want[index], false)
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "test.point_project_recovery_drift", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "project detail recovery fixture"), workspace, "test.point_project_recovery_drift", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkspaceSettings.RestrictFileUploads = !data.WorkspaceSettings.RestrictFileUploads
 		return nil
 	}); err != nil {
@@ -250,9 +250,6 @@ func TestScalePointProjectDetailRecovery(t *testing.T) {
 }
 
 func TestScaleProjectDetailCatalogGaps(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
 	workspace, user, team := f.data.Workspace.URLKey, f.data.Viewer.ID, f.data.Teams[0].ID
@@ -260,7 +257,7 @@ func TestScaleProjectDetailCatalogGaps(t *testing.T) {
 	// a complete catalog checkpoint cannot account for external writers.
 	wantIndex := f.dialect != "mysql" || !f.db.appCapture.Load() || f.db.captureTriggers.Load()
 	project, ref := idgen.New("catalog-gap-project-"), idgen.New("catalog-gap-ref-")
-	if err := f.MutateWorkspace(ctx, workspace, "test.project_catalog_gap", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(ctx, "project catalog gap fixture"), workspace, "test.project_catalog_gap", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects,
 			domain.Project{ID: project, SlugID: ref, TeamIDs: []string{team}},
 			domain.Project{ID: ref, TeamIDs: []string{team}},
@@ -298,6 +295,7 @@ func TestScaleProjectDetailCatalogGaps(t *testing.T) {
 	}
 	exec(`DELETE FROM metadata_catalog_relations WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, project)
 	exec(`DELETE FROM metadata_catalog WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, project)
+	exec(`DELETE FROM metadata_catalog_collections WHERE workspace_key=? AND field='projects'`, workspace)
 	t.Run("missing", read)
 	for {
 		progress, err := f.BackfillMetadataCatalog(ctx, workspace, "projects")
@@ -315,13 +313,11 @@ func TestScaleProjectDetailCatalogGaps(t *testing.T) {
 }
 
 func TestScaleResourceReadLargeOwnershipAndErrors(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	target := idgen.New("hot-resource-large-")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21.resource_large", "", nil, func(data *domain.Bootstrap) error {
+	fixture := WithColdWork(t.Context(), "large resource fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(fixture, "projects"), workspace, "scale_p21.resource_large", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: target, Name: "large", Description: strings.Repeat("body", 800000), TeamIDs: []string{data.Teams[0].ID}, Comments: []domain.Comment{{ID: "owned", Body: "unchanged", Reactions: map[string][]string{"like": {data.Viewer.ID}}}}})
 		return nil
 	}); err != nil {
@@ -348,10 +344,12 @@ func TestScaleResourceReadLargeOwnershipAndErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		legacySQL, boundedSQL := 0, 0
-		if _, _, err := f.ResourceReadMetadata(WithSQLStatementObserver(t.Context(), func(string) { legacySQL++ }), oldAccess, "projects", target); err != nil {
+		warmSQL, boundedSQL := 0, 0
+		warm, err := f.BeginResourceRead(WithSQLStatementObserver(t.Context(), func(string) { warmSQL++ }), oldAccess, "projects", target)
+		if err != nil {
 			t.Fatal(err)
 		}
+		warm.Close()
 		read, err := view.BeginResourceRead(WithSQLStatementObserver(t.Context(), func(string) { boundedSQL++ }), access, "projects", target)
 		if err != nil || !read.Allowed || len(read.Data.Projects[0].Description) != 3200000 {
 			t.Fatal("legal large detail rejected/truncated", canonical, err)
@@ -359,7 +357,7 @@ func TestScaleResourceReadLargeOwnershipAndErrors(t *testing.T) {
 		if read.Data.Projects[0].IssueCount != 0 || view.metadataResidency.work.used == 0 {
 			t.Fatal("paged count or owned admission changed")
 		}
-		t.Logf("large detail canonical=%t SQL literal=%d bounded=%d; extra canonical statements are byte preflights inside the extraction snapshot", canonical, legacySQL, boundedSQL)
+		t.Logf("large detail canonical=%t SQL serving=%d view=%d", canonical, warmSQL, boundedSQL)
 		read.Data.Projects[0].Comments[0].Reactions["like"][0] = "edited"
 		read.Close()
 		again, err := view.BeginResourceRead(t.Context(), access, "projects", target)
@@ -391,18 +389,10 @@ func TestScaleResourceReadLargeOwnershipAndErrors(t *testing.T) {
 }
 
 func TestScaleResourceReadInheritedSnapshotPoolOne(t *testing.T) {
-	for _, journal := range []string{"off", "on"} {
-		t.Run(journal, func(t *testing.T) { scaleResourceReadInheritedSnapshot(t, journal) })
-	}
-}
-
-func scaleResourceReadInheritedSnapshot(t *testing.T, journal string) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", journal)
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("hot-resource-snapshot-")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21.resource_snapshot", "", nil, func(data *domain.Bootstrap) error {
+	fixture := WithColdWork(t.Context(), "resource snapshot fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(fixture, "projects"), workspace, "scale_p21.resource_snapshot", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: target, Name: "Caller snapshot", TeamIDs: []string{data.Teams[0].ID}})
 		return nil
 	}); err != nil {
@@ -431,17 +421,11 @@ func scaleResourceReadInheritedSnapshot(t *testing.T, journal string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, allowed, wantErr := f.ResourceReadMetadata(ctx, literalAccess, "projects", target)
+	warm, wantErr := f.BeginResourceRead(ctx, literalAccess, "projects", target)
+	warm.Close()
 	read, err := view.BeginResourceRead(ctx, access, "projects", target)
-	if journal == "on" {
-		if !errors.Is(wantErr, ErrRecordJournalUnavailable) || !errors.Is(err, wantErr) || read != nil {
-			t.Fatal("pool-one live authority boundary changed", err, wantErr)
-		}
-	} else {
-		if err != nil || wantErr != nil || read.Allowed != allowed || !reflect.DeepEqual(read.Data, want) {
-			t.Fatal("borrowed read snapshot failed", err, wantErr)
-		}
-		read.Close()
+	if !errors.Is(wantErr, ErrRecordJournalUnavailable) || !errors.Is(err, wantErr) || read != nil {
+		t.Fatal("pool-one live authority boundary changed", err, wantErr)
 	}
 	var alive int
 	if err := tx.QueryRowContext(t.Context(), "SELECT 1").Scan(&alive); err != nil || alive != 1 {
@@ -450,14 +434,21 @@ func scaleResourceReadInheritedSnapshot(t *testing.T, journal string) {
 	if view.metadataResidency.work.used != 0 {
 		t.Fatal("borrowed snapshot leaked output admission")
 	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	read, err = view.BeginResourceRead(t.Context(), access, "projects", target)
+	if err != nil || !read.Allowed || len(read.Data.Projects) != 1 || read.Data.Projects[0].Name != "Caller snapshot" {
+		t.Fatalf("detail after snapshot release: %+v, %v", read, err)
+	}
+	read.Close()
 }
 
 func TestScaleResourceReadNativeWireTarget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("hot-resource-native-")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21.resource_native", "", nil, func(data *domain.Bootstrap) error {
+	fixture := WithColdWork(t.Context(), "native resource fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(fixture, "projects"), workspace, "scale_p21.resource_native", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: target, CreatedAt: time.Date(2026, 11, 14, 0, 0, 0, 0, time.FixedZone("unsupported", 7*3600+123))})
 		return nil
 	}); err != nil {
@@ -476,17 +467,18 @@ func TestScaleResourceReadNativeWireTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, allowed, err := f.ResourceReadMetadata(t.Context(), oldAccess, "projects", target)
+	want, err := f.BeginResourceRead(t.Context(), oldAccess, "projects", target)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer want.Close()
 	read, err := view.BeginResourceRead(t.Context(), access, "projects", target)
 	if err != nil {
 		t.Fatal("native wire detail rejected", err)
 	}
-	before, beforeErr := json.Marshal(want)
+	before, beforeErr := json.Marshal(want.Data)
 	after, afterErr := json.Marshal(read.Data)
-	if read.Allowed != allowed || beforeErr != nil || afterErr != nil || string(before) != string(after) {
+	if read.Allowed != want.Allowed || beforeErr != nil || afterErr != nil || string(before) != string(after) {
 		t.Fatal("native wire detail changed JSON", string(before), string(after), beforeErr, afterErr)
 	}
 	read.Close()
@@ -496,13 +488,11 @@ func TestScaleResourceReadNativeWireTarget(t *testing.T) {
 }
 
 func TestScaleResourceReadRevokedAuthority(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	target := idgen.New("hot-resource-revoke-")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21.resource_revoke", "", nil, func(data *domain.Bootstrap) error {
+	fixture := WithColdWork(t.Context(), "resource revocation fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(fixture, "projects"), workspace, "scale_p21.resource_revoke", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: target, TeamIDs: []string{data.Teams[0].ID}})
 		return nil
 	}); err != nil {
@@ -528,7 +518,8 @@ func TestScaleResourceReadRevokedAuthority(t *testing.T) {
 		_, _ = f.db.ExecContext(context.Background(), `UPDATE workspace_memberships SET status='active' WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, f.data.Viewer.ID)
 	}()
 	for _, stage := range []string{"queued", "replayed"} {
-		_, _, oldErr := f.ResourceReadMetadata(t.Context(), literal, "projects", target)
+		warm, oldErr := f.BeginResourceRead(t.Context(), literal, "projects", target)
+		warm.Close()
 		if _, err := view.BeginResourceRead(t.Context(), access, "projects", target); !errors.Is(err, ErrResourceAccessChanged) || !errors.Is(err, ErrAuthForbidden) || !errors.Is(oldErr, ErrResourceAccessChanged) {
 			t.Fatal("retained authority survived revocation", stage, err, oldErr)
 		}
@@ -539,22 +530,17 @@ func TestScaleResourceReadRevokedAuthority(t *testing.T) {
 }
 
 func TestScaleResourceReadUnrelatedCountBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, "target--00000001"
 	alias := "old-small-target"
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21.resource_count", "", nil, func(data *domain.Bootstrap) error {
+	fixture := WithColdWork(t.Context(), "resource count fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(fixture, "projects"), workspace, "scale_p21.resource_count", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: target, Name: "small", PreviousSlugIDs: []string{alias}, TeamIDs: []string{data.Teams[0].ID}})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	base, found := f.WorkspaceMetadata(workspace)
-	if !found {
-		t.Fatal("missing fixture")
-	}
+	base := collectionMetadata(scaleColdTeamNative(t, f.SQLiteStore, workspace))
 	var selected domain.Project
 	for _, item := range base.Projects {
 		if item.ID == target {
@@ -643,9 +629,6 @@ func TestScaleResourceReadUnrelatedCountBound(t *testing.T) {
 }
 
 func TestScaleResourceReadNativeDuplicateReferences(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -687,15 +670,12 @@ func TestScaleResourceReadNativeDuplicateReferences(t *testing.T) {
 	}
 }
 
-func TestScaleProjectDetailJournalOff(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
+func TestScaleProjectDetailInlineTeamRevocation(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
 	workspace, workspaceID, viewer := f.data.Workspace.URLKey, f.data.Workspace.ID, f.data.Viewer.ID
 	id, team, parent := idgen.New("legacy-detail-"), idgen.New("legacy-team-"), idgen.New("legacy-parent-")
-	if err := f.MutateWorkspace(ctx, workspace, "test.project_legacy_policy", id, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(ctx, "inline team policy fixture"), workspace, "test.project_legacy_policy", id, nil, func(data *domain.Bootstrap) error {
 		// Older imports with duplicate keys keep the team array inline.
 		data.Teams = append(data.Teams, domain.Team{ID: parent}, domain.Team{ID: team}, domain.Team{ID: parent, Private: true})
 		data.TeamSettings[parent] = domain.TeamSettings{TeamID: parent, Access: "public"}
@@ -708,32 +688,38 @@ func TestScaleProjectDetailJournalOff(t *testing.T) {
 	if inline, err := metadataFieldStoredInline(ctx, f.db, f.dialect, workspace, "teams"); err != nil || !inline {
 		t.Fatal("fixture does not have inline team policy", err)
 	}
-	if err := f.SetTeamMembership(ctx, workspaceID, team, viewer, "member", true); err != nil {
-		t.Fatal(err)
+	// Model the imported memberships, including the inherited parent row.
+	for _, teamID := range []string{team, parent} {
+		if _, err := f.db.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,?,?,?,?)`,
+			workspaceID, teamID, viewer, "member", formatStoredTime(time.Now())); err != nil {
+			t.Fatal(err)
+		}
 	}
 	read, access, err := f.PrepareProjectRead(ctx, workspace, viewer, nil, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer read.Close()
-	if !read.Allowed || !strings.HasPrefix(access.AuthzEpoch, "compat:") {
-		t.Fatal("compatibility read refused a private team member")
+	if !read.Allowed || access.AuthzEpoch == "" || strings.HasPrefix(access.AuthzEpoch, "compat:") {
+		t.Fatal("inline team policy did not admit a member at a journal epoch")
 	}
 	if err := f.ValidateAccess(ctx, access); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.ExecContext(ctx, "DELETE FROM team_memberships WHERE workspace_id=? AND team_id IN (?,?) AND user_id=?", workspaceID, team, parent, viewer); err != nil {
-		t.Fatal(err)
+	for _, teamID := range []string{team, parent} {
+		if _, err := f.db.ExecContext(ctx, `DELETE FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, teamID, viewer); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := f.ValidateAccess(ctx, access); !errors.Is(err, ErrAuthForbidden) {
-		t.Fatal("compatibility delivery accepted removed team membership", err)
+		t.Fatal("inline team delivery accepted removed team membership", err)
 	}
-	retry, _, err := f.PrepareProjectRead(ctx, workspace, viewer, nil, id)
+	retry, current, err := f.PrepareProjectRead(ctx, workspace, viewer, nil, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer retry.Close()
-	if retry.Allowed || len(retry.Data.Projects) != 0 {
-		t.Fatal("compatibility read still admitted the former member")
+	if retry.Allowed || len(retry.Data.Projects) != 0 || current.AuthzEpoch == access.AuthzEpoch {
+		t.Fatal("inline team read lost the membership revocation or its new epoch")
 	}
 }

@@ -14,9 +14,10 @@ import (
 
 	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 
 	"github.com/alicebob/miniredis/v2"
+
+	"flow/api/internal/store"
 )
 
 func TestScaleActivateAOldAndNewBinariesShareCanonicalRecords(t *testing.T) {
@@ -24,7 +25,6 @@ func TestScaleActivateAOldAndNewBinariesShareCanonicalRecords(t *testing.T) {
 	if binary == "" {
 		t.Skip("set SCALE_ACTIVATE_A_OLD_API to the API built from the starting main commit")
 	}
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	if config.Driver != "sqlite" {
 		t.Skip("the local binary compatibility fixture uses a shared SQLite database")

@@ -122,7 +122,6 @@ func TestScaleHotOAuthLogoAtomicRegistryAndErrors(t *testing.T) {
 }
 
 func TestScaleHotOAuthLogoInstallationsDetached(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	f.db.SetMaxOpenConns(1)
 	clientID := "hot-logo-client-" + f.data.Viewer.ID
@@ -180,45 +179,41 @@ func TestScaleHotOAuthLogoInstallationsDetached(t *testing.T) {
 }
 
 func TestScaleHotOAuthLogoWarmAndReloaded(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	logo := "/uploads/" + f.data.Viewer.ID + "\x00.png"
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "oauthApplications"), workspace, "scale_p21.hot_logo_seed", "", nil, func(data *domain.Bootstrap) error {
-		data.OAuthApplications = []domain.OAuthApplication{{ID: "hot-logo-" + f.data.Viewer.ID, ClientID: "client\x00native", LogoURL: logo, PublicEnabled: true}}
+	canonicalLogo := strings.ReplaceAll(logo, "\x00", "")
+	app := domain.OAuthApplication{ID: "hot-logo-" + f.data.Viewer.ID, ClientID: "client\x00native", LogoURL: logo, PublicEnabled: true}
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "oauthApplications"), workspace, "scale_p21.hot_logo_seed", "", nil, func(data *domain.Bootstrap) error {
+		data.OAuthApplications = []domain.OAuthApplication{app}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, reload := range []bool{false, true} {
-		if reload {
-			f.mu.Lock()
-			f.forgetCopyRevisionLocked(workspace)
-			f.mu.Unlock()
-			if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
-				t.Fatal(err)
+	check := func(repo *SQLiteStore, matchingLogo, clientID string) {
+		t.Helper()
+		for _, selected := range []string{logo, canonicalLogo} {
+			var want []string
+			if selected == matchingLogo {
+				want = []string{clientID}
 			}
-		}
-		view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, selected := range []string{logo, strings.ReplaceAll(logo, "\x00", "")} {
-			want := f.OAuthApplicationsWithLogo(selected)
 			var got []string
-			found, err := view.VisitOAuthApplicationLogos(t.Context(), selected, nil, func(match OAuthApplicationLogoMatch) (bool, error) {
+			found, err := repo.VisitOAuthApplicationLogos(t.Context(), selected, &workspace, func(match OAuthApplicationLogoMatch) (bool, error) {
+				if match.WorkspaceKey != workspace || !match.PublicEnabled {
+					t.Fatalf("unexpected logo match: workspace=%q public=%v", match.WorkspaceKey, match.PublicEnabled)
+				}
 				return false, match.WithClientID(func(clientID string) error { got = append(got, clientID); return nil })
 			})
-			if err != nil || found != (len(want) > 0) || len(got) != len(want) {
-				t.Fatal("warm/reloaded membership differs", reload, found, got, want, err)
-			}
-			for i := range want {
-				if got[i] != want[i].Application.ClientID {
-					t.Fatal("canonical normalization replaced installed native client identity", reload, got[i], want[i].Application.ClientID)
-				}
+			if err != nil || found != (len(want) > 0) || !slices.Equal(got, want) {
+				t.Fatalf("logo %q: found=%v clients=%q want=%q error=%v", selected, found, got, want, err)
 			}
 		}
-		view.releaseMetadataLogicalSources()
 	}
+	native := scaleHotLogoStore(t, map[string]domain.Bootstrap{workspace: {OAuthApplications: []domain.OAuthApplication{app}}})
+	check(native, logo, app.ClientID)
+	check(f.SQLiteStore, canonicalLogo, "clientnative")
+	if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
+	check(f.SQLiteStore, canonicalLogo, "clientnative")
 }

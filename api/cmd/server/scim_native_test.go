@@ -19,14 +19,11 @@ import (
 )
 
 func TestSCIMNativeDirectoryDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
 		first, second, mapped, unicode := idgen.New("team_sw19_first_"), idgen.New("team_sw19_second_"), idgen.New("team_sw19_mapped_"), idgen.New("team_sw19_unicode_")
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams", "workspaceSettings"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "teams", "workspaceSettings"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
 			now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 			data.Teams = append(data.Teams,
 				domain.Team{ID: first, Key: "SHARED", Name: "First duplicate", Private: true, CreatedAt: &now},

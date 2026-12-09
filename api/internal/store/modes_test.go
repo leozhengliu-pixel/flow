@@ -5,84 +5,50 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestScaleUnreadyJournalPreservesLegacyRecords(t *testing.T) {
-	for _, schema := range []string{"absent", "disabled"} {
-		t.Run(schema, func(t *testing.T) {
-			var legacyJSON []byte
-			var legacySQL []string
-			for _, mode := range []string{"off", "", "shadow", "on"} {
-				t.Run(fmt.Sprintf("mode-%q", mode), func(t *testing.T) {
-					t.Setenv("FLOW_RECORD_JOURNAL", "off")
-					var s *SQLiteStore
-					var workspace string
-					if schema == "absent" {
-						s, workspace = catalogScaleDatabase(t)
-					} else {
-						f := journalScaleDatabase(t)
-						s, workspace = f.SQLiteStore, f.data.Workspace.URLKey
-					}
-					t.Setenv("FLOW_RECORD_JOURNAL", mode)
-					if s.db.journalReady.Load() {
-						t.Fatal("fixture unexpectedly has a ready journal")
-					}
-					var statements []string
-					ctx := WithSQLStatementObserver(t.Context(), func(query string) { statements = append(statements, query) })
-					key := RecordKey{"projects", "unready-project"}
-					raw := []byte(`{"id":"unready-project","name":"Legacy project","description":"Canonical body"}`)
-					if _, err := s.db.ExecContext(ctx, `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,0,?)`, workspace, key.Kind, key.ID, raw); err != nil {
-						t.Fatal(err)
-					}
-					for pass := 0; ; pass++ {
-						progress, err := s.BackfillMetadataCatalog(ctx, workspace, key.Kind)
-						if err != nil || pass >= 5 {
-							t.Fatalf("catalog backfill: pass=%d err=%v", pass, err)
-						}
-						if progress.Complete {
-							break
-						}
-					}
-					detail, err := s.ReadCanonicalRecords(ctx, workspace, []RecordKey{key, {Kind: key.Kind, ID: "missing"}}, "detail")
-					if err != nil || len(detail.Items) != 2 || detail.Items[0].Version != metadataFingerprint(raw) || !bytes.Equal(detail.Items[0].Data, raw) || !detail.Items[1].Missing {
-						t.Fatalf("canonical detail: %+v err=%v", detail, err)
-					}
-					summary, err := s.ReadCanonicalRecords(ctx, workspace, []RecordKey{key}, "summary")
-					if err != nil {
-						t.Fatal(err)
-					}
-					canonical, err := s.ReadCanonicalRecordPage(ctx, workspace, PageRequest{Kind: key.Kind})
-					if err != nil {
-						t.Fatal(err)
-					}
-					catalog, err := s.ReadMetadataCatalogPage(ctx, workspace, PageRequest{Kind: key.Kind})
-					if err != nil || len(catalog.Items) != 1 || catalog.Items[0].Version != metadataFingerprint(raw) {
-						t.Fatalf("catalog page: %+v err=%v", catalog, err)
-					}
-					version, err := s.RealtimeMetadataVersion(ctx, workspace, key)
-					if err != nil || version != metadataFingerprint(raw) {
-						t.Fatalf("realtime version: %s err=%v", version, err)
-					}
-					encoded, err := json.Marshal([]any{detail, summary, canonical, catalog, version})
-					if err != nil {
-						t.Fatal(err)
-					}
-					if mode == "off" {
-						legacyJSON, legacySQL = encoded, statements
-					} else if !bytes.Equal(encoded, legacyJSON) || !slices.Equal(statements, legacySQL) {
-						t.Fatalf("unready journal changed legacy JSON or SQL in mode %q", mode)
-					}
-				})
-			}
-		})
+	s, workspace := catalogScaleDatabase(t)
+	if s.RecordJournalReady() {
+		t.Fatal("catalog-only fixture unexpectedly has a ready journal")
+	}
+	key := RecordKey{"projects", "unready-project"}
+	raw := []byte(`{"id":"unready-project","name":"Legacy project","description":"Canonical body"}`)
+	if _, err := s.db.ExecContext(t.Context(), `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,0,?)`, workspace, key.Kind, key.ID, raw); err != nil {
+		t.Fatal(err)
+	}
+	scaleFinish(t, s, workspace, key.Kind)
+	ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+		if strings.Contains(query, "record_versions") || strings.Contains(query, "record_journal") {
+			t.Errorf("historical reader used a journal table: %s", query)
+		}
+	})
+	wantVersion := metadataFingerprint(raw)
+	detail, err := s.ReadCanonicalRecords(ctx, workspace, []RecordKey{key, {Kind: key.Kind, ID: "missing"}}, "detail")
+	if err != nil || len(detail.Items) != 2 || detail.Items[0].Version != wantVersion || !bytes.Equal(detail.Items[0].Data, raw) || !detail.Items[1].Missing {
+		t.Fatalf("canonical detail: %+v, %v", detail, err)
+	}
+	summary, err := s.ReadCanonicalRecords(ctx, workspace, []RecordKey{key}, "summary")
+	if err != nil || len(summary.Items) != 1 || summary.Items[0].Version != wantVersion || bytes.Contains(summary.Items[0].Data, []byte("Canonical body")) {
+		t.Fatalf("canonical summary: %+v, %v", summary, err)
+	}
+	canonical, err := s.ReadCanonicalRecordPage(ctx, workspace, PageRequest{Kind: key.Kind})
+	if err != nil || len(canonical.Items) != 1 || canonical.Items[0].Version != wantVersion {
+		t.Fatalf("canonical page: %+v, %v", canonical, err)
+	}
+	catalog, err := s.ReadMetadataCatalogPage(ctx, workspace, PageRequest{Kind: key.Kind})
+	if err != nil || len(catalog.Items) != 1 || catalog.Items[0].Version != wantVersion {
+		t.Fatalf("catalog page: %+v, %v", catalog, err)
+	}
+	if version, err := s.RealtimeMetadataVersion(ctx, workspace, key); err != nil || version != wantVersion {
+		t.Fatalf("realtime version: %s, %v", version, err)
 	}
 }
 
 func TestScaleCatalogExplainIndexesModes(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	t.Cleanup(func() {
 		for _, table := range []string{"metadata_catalog_relations", "metadata_catalog"} {
@@ -95,7 +61,6 @@ func TestScaleCatalogExplainIndexesModes(t *testing.T) {
 }
 
 func TestScaleCatalogCursorOrder(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	tx, err := f.db.BeginTx(t.Context(), nil)

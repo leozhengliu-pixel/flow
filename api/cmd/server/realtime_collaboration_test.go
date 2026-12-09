@@ -14,9 +14,10 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 
 	"github.com/coder/websocket"
+
+	"flow/api/internal/store"
 )
 
 func TestRealtimeOverflowCollapsesToResync(t *testing.T) {

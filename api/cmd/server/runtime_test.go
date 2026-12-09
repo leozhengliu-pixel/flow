@@ -12,9 +12,6 @@ import (
 )
 
 func TestWorkerDraftLoopGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw16-runtime-")
@@ -40,7 +37,7 @@ func TestWorkerDraftLoopGolden(t *testing.T) {
 			sessions = append(sessions, domain.AgentSession{ID: id, UserID: f.data.Viewer.ID, LoopIDs: []string{id}})
 			loops = append(loops, domain.Loop{ID: id, Status: "draft"})
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "agentSessions", "loops"), workspace, "agent.session_updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "agent.session_updated", "", nil, func(data *domain.Bootstrap) error {
 			data.AgentSessions, data.Loops = sessions, loops
 			return nil
 		}); err != nil {

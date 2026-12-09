@@ -224,15 +224,14 @@ func TestScaleAgentSessionNativeOwnership(t *testing.T) {
 }
 
 func TestScaleAgentSessionWarmReloadAndPin(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	sessionID, userID := "session-selected", f.data.Viewer.ID
 	at := time.Date(2026, 11, 14, 1, 2, 3, 456, time.UTC)
 	seed := func(size int, replacement bool) {
 		t.Helper()
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "agentSessions", "documents"), workspace, "scale_p21.agent_sessions", "", nil, func(data *domain.Bootstrap) error {
+		ctx := WithColdWork(t.Context(), "agent session fixture")
+		if err := f.MutateWorkspace(WithMetadataFields(ctx, "agentSessions", "documents"), workspace, "scale_p21.agent_sessions", "", nil, func(data *domain.Bootstrap) error {
 			text := "selected"
 			if replacement {
 				text = "replacement"

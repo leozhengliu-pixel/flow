@@ -2,22 +2,20 @@ package store
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"runtime"
 	"testing"
 
 	"flow/api/internal/domain"
 )
 
-func TestStartupMigrationInstalledSource(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	f := journalScaleDatabase(t)
-	workspace := f.data.Workspace.URLKey
-	cycleID := "sw17-startup-source-cycle"
-	ctx := WithMetadataFields(t.Context(), "cycles", "cycleSettings", "userSettings")
-	if err := f.MutateWorkspace(ctx, workspace, "test.sw17.startup_source", "", nil, func(data *domain.Bootstrap) error {
+func TestStartupMigratesHistoricalCycleAndPreferencesOnce(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
+	const cycleID = "sw17-startup-source-cycle"
+	ctx := t.Context()
+	seed := WithColdWork(ctx, "startup source fixture")
+	if err := f.MutateWorkspace(seed, workspace, "test.sw17.startup_source", "", nil, func(data *domain.Bootstrap) error {
 		data.Cycles = []domain.Cycle{{ID: cycleID, TeamID: data.Teams[0].ID, Capacity: 9}}
 		data.CycleSettings[data.Teams[0].ID] = domain.CycleSettings{Capacity: 4}
 		delete(data.UserSettings, data.Viewer.ID)
@@ -25,100 +23,64 @@ func TestStartupMigrationInstalledSource(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	warm, ok := f.storedWorkspace(workspace)
-	if !ok {
-		t.Fatal("installed fixture missing")
+	readCycle := func() ([]byte, domain.Cycle) {
+		t.Helper()
+		var raw []byte
+		var cycle domain.Cycle
+		if err := f.db.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='cycles' AND record_key=?`, workspace, cycleID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &cycle); err != nil {
+			t.Fatal(err)
+		}
+		return raw, cycle
 	}
-	cold := cloneBootstrap(warm)
-	normalize(&cold)
-	if len(warm.Cycles) != 1 || warm.Cycles[0].Resources != nil || warm.Cycles[0].Insight != nil ||
-		cold.Cycles[0].Resources == nil || cold.Cycles[0].Insight == nil {
-		t.Fatal("fixture did not retain distinct accepted warm/cold cycle normalization")
+	counts := func() (events, preferences int) {
+		t.Helper()
+		if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='user_settings.comment_actions_migrated'`, workspaceID).Scan(&events); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='userSettings' AND record_key=?`, workspace, f.data.Viewer.ID).Scan(&preferences); err != nil {
+			t.Fatal(err)
+		}
+		return events, preferences
 	}
-	if _, exists := warm.UserSettings[warm.Viewer.ID]; exists {
-		t.Fatal("accepted warm preference removal was unexpectedly normalized")
+	if _, cycle := readCycle(); cycle.Resources != nil || cycle.Insight != nil || cycle.CapacityOverride != nil {
+		t.Fatal("stored cycle did not retain the historical layout")
 	}
-	if _, exists := cold.UserSettings[cold.Viewer.ID]; !exists {
-		t.Fatal("cold normalization did not synthesize the user's preference")
+	events, preferences := counts()
+	if preferences != 0 {
+		t.Fatal("historical fixture contains a comment action preference")
 	}
-	var canonicalCycle []byte
-	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='cycles' AND record_key=?`, workspace, cycleID).Scan(&canonicalCycle); err != nil {
+	if _, err := f.db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version IN (?,?)`, cycleCapacityOverrideMigrationVersion, commentActionsMigrationVersion); err != nil {
 		t.Fatal(err)
 	}
-	var rawCycle domain.Cycle
-	if err := json.Unmarshal(canonicalCycle, &rawCycle); err != nil {
-		t.Fatal(err)
-	}
-	if rawCycle.Resources != nil || rawCycle.Insight != nil {
-		t.Fatal("canonical source lost the warm nil collection witness")
-	}
-	outputs := make([][]byte, 0, 2)
-	for _, data := range []domain.Bootstrap{warm, cold} {
-		if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='cycles' AND record_key=?`, canonicalCycle, workspace, cycleID); err != nil {
+	open := func() *SQLiteStore {
+		t.Helper()
+		repo, err := OpenDatabaseContext(ctx, config)
+		if err != nil {
 			t.Fatal(err)
 		}
-		source := &SQLiteStore{db: f.db, dialect: f.dialect, maxStateBytes: f.maxStateBytes,
-			workspaces: map[string]domain.Bootstrap{workspace: data}}
-		runtime.GC()
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		count, err := source.migrateWorkspaceCycleCapacity(context.Background(), workspace)
-		runtime.ReadMemStats(&after)
-		if err != nil || count != 1 {
-			t.Fatal("legacy cycle migration witness failed", count, err)
+		t.Cleanup(func() { _ = repo.Close() })
+		if !repo.RecordJournalReady() {
+			t.Fatal("startup returned before the journal was ready")
 		}
-		var output []byte
-		if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='cycles' AND record_key=?`, workspace, cycleID).Scan(&output); err != nil {
-			t.Fatal(err)
-		}
-		outputs = append(outputs, output)
-		t.Logf("legacy cycle warm=%v migrated=%d allocated-bytes=%d allocations=%d", len(outputs) == 1, count,
-			after.TotalAlloc-before.TotalAlloc, after.Mallocs-before.Mallocs)
+		return repo
 	}
-	if bytes.Equal(outputs[0], outputs[1]) {
-		t.Fatal("canonical-only source unexpectedly predicts both accepted installed cycle outputs")
+	upgraded := open()
+	committed, cycle := readCycle()
+	if cycle.CapacityOverride == nil || *cycle.CapacityOverride != 9 || cycle.Capacity != 9 || cycle.Resources == nil || cycle.Insight == nil {
+		t.Fatalf("upgraded cycle lost its typed capacity or normalized collections: %+v", cycle)
 	}
-	var warmOutput, coldOutput domain.Cycle
-	if json.Unmarshal(outputs[0], &warmOutput) != nil || json.Unmarshal(outputs[1], &coldOutput) != nil ||
-		warmOutput.Resources != nil || coldOutput.Resources == nil || warmOutput.Insight != nil || coldOutput.Insight == nil {
-		t.Fatal("legacy cycle output difference did not preserve installed normalization")
+	if got, rows := counts(); got != events+1 || rows != 0 {
+		t.Fatalf("migration events = %d, stored preferences = %d", got-events, rows)
 	}
-	for index, data := range []domain.Bootstrap{warm, cold} {
-		var beforeEvents, afterEvents, beforeRows, afterRows int
-		eventCount := func(out *int) {
-			t.Helper()
-			if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='user_settings.comment_actions_migrated'`, warm.Workspace.ID).Scan(out); err != nil {
-				t.Fatal(err)
-			}
-		}
-		preferenceCount := func(out *int) {
-			t.Helper()
-			if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='userSettings' AND record_key=?`, workspace, warm.Viewer.ID).Scan(out); err != nil {
-				t.Fatal(err)
-			}
-		}
-		eventCount(&beforeEvents)
-		preferenceCount(&beforeRows)
-		if beforeRows != 0 {
-			t.Fatal("comment migration oracle did not begin from the same absent canonical preference")
-		}
-		source := &SQLiteStore{db: f.db, dialect: f.dialect, maxStateBytes: f.maxStateBytes,
-			workspaces: map[string]domain.Bootstrap{workspace: data}}
-		runtime.GC()
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		if err := source.migrateCommentActions(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		runtime.ReadMemStats(&after)
-		eventCount(&afterEvents)
-		preferenceCount(&afterRows)
-		// The native record merge preserves the canonical deletion in both
-		// cases, but only the cold logical callback emits a migration event.
-		if afterRows != 0 || afterEvents-beforeEvents != index {
-			t.Fatal("legacy comment migration lost installed normalization difference", index, afterRows, afterEvents-beforeEvents)
-		}
-		t.Logf("legacy comment warm=%v rows-created=%d events-created=%d allocated-bytes=%d allocations=%d", index == 0,
-			afterRows, afterEvents-beforeEvents, after.TotalAlloc-before.TotalAlloc, after.Mallocs-before.Mallocs)
+	head := scaleHeadOf(t, upgraded, workspaceID)
+	reopened := open()
+	if raw, _ := readCycle(); !bytes.Equal(raw, committed) || scaleHeadOf(t, reopened, workspaceID) != head || reopened.WorkspaceMetadataDecodes() != 0 {
+		t.Fatal("reopening repeated migration work or changed stored data")
+	}
+	if got, rows := counts(); got != events+1 || rows != 0 {
+		t.Fatalf("reopen changed migration events or preferences: events=%d rows=%d", got-events, rows)
 	}
 }

@@ -13,9 +13,6 @@ import (
 )
 
 func TestReleaseKeyScalars(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	now := time.Date(2026, 1, 2, 3, 4, 5, 123456789, time.UTC)
@@ -35,7 +32,7 @@ func TestReleaseKeyScalars(t *testing.T) {
 		domain.ReleasePipeline{ID: "sw25-previous-missing", PreviousAccessKeyHash: "previous-missing"},
 		domain.ReleasePipeline{ID: "sw25-no-current", AccessKeyRevokedAt: &after},
 	)
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "releasePipelines"), workspace, "scale_p21_sw25.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "releasePipelines"), workspace, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.ReleasePipelines = pipelines
 		return nil
 	}); err != nil {

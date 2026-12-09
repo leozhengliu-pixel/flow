@@ -18,10 +18,6 @@ import (
 // of the generic typed bootstrap. Flag off both are the same literal call;
 // bounded, the header contract owns the read. Compare every durable effect.
 func TestGroupToolRequestDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	f, database, issue := chatFixture(t)
 	repo, workspace := database.repo, database.key
 	prefix := idgen.New("sw267-")
@@ -63,8 +59,7 @@ func TestGroupToolRequestDifferential(t *testing.T) {
 					repo.SetRealtimeSink(nil)
 					probe.SetWebhookSink(nil)
 					probe.SetRealtimeSink(nil)
-					restore := store.ForceFullMutationsForTesting(true)
-					err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw267_seed", "", nil, func(data *domain.Bootstrap) error {
+					err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw267_seed", "", nil, func(data *domain.Bootstrap) error {
 						var original domain.Bootstrap
 						if err := json.Unmarshal(saved, &original); err != nil {
 							return err
@@ -74,7 +69,6 @@ func TestGroupToolRequestDifferential(t *testing.T) {
 						data.Asks = []domain.Ask{}
 						return nil
 					})
-					restore()
 					if err != nil {
 						t.Fatal(err)
 					}

@@ -87,8 +87,6 @@ func legacyProgressImageSource(t *testing.T, data domain.Bootstrap, reload bool)
 }
 
 func TestLegacyProgressImageDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {
@@ -142,9 +140,6 @@ func TestLegacyProgressImageDifferential(t *testing.T) {
 }
 
 func TestLegacyProgressSQLRebuildDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, []domain.Project{
@@ -153,7 +148,7 @@ func TestLegacyProgressSQLRebuildDifferential(t *testing.T) {
 			}, nil)
 			workspace := f.data.Workspace.URLKey
 			now := utcDay(time.Now().UTC()).Add(12 * time.Hour)
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw119_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw119_seed", "", nil, func(data *domain.Bootstrap) error {
 				data.Activities[issue.ID] = []domain.ActivityEvent{{
 					ID: "sw119-transition", Type: "issue.updated", CreatedAt: issue.CreatedAt.Add(8 * 24 * time.Hour),
 					Metadata: domain.ActivityMetadata{"stateBeforeId": "sw119-history", "estimateBefore": "7"},
@@ -253,8 +248,6 @@ func TestLegacyProgressSQLRebuildDifferential(t *testing.T) {
 }
 
 func TestLegacyProgressBoundsCancellationRelease(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {
@@ -319,8 +312,6 @@ func TestLegacyProgressBoundsCancellationRelease(t *testing.T) {
 }
 
 func TestLegacyProgressIndexScale(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {

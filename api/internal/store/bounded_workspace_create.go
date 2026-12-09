@@ -37,9 +37,8 @@ func (s *SQLiteStore) createResidentWorkspace(ctx context.Context, name, urlKey,
 	data, err := s.createWorkspaceLocked(ctx, name, urlKey, region, seed, &persisted)
 	s.mu.Unlock()
 	defer s.writeMu.Unlock()
-	// The legacy creation keeps a workspace whose metadata committed even
-	// when a later membership write fails; so does the bounded one. A
-	// creation refused before its write (a taken key) installs nothing.
+	// Install committed metadata even when a later membership write fails.
+	// A creation refused before the commit installs nothing.
 	if !persisted {
 		return data, err
 	}

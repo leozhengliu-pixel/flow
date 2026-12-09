@@ -80,8 +80,6 @@ func TestUnusedProjectLabelDeletionDoesNotReadOrRewriteUnrelatedCollections(t *t
 }
 
 func TestLabelDeletionUpdatesOnlyAssociatedEntitiesAndPersists(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	path := filepath.Join(t.TempDir(), "labels.db")
 	repo, err := OpenSQLiteTestFixture(path)
 	if err != nil {
@@ -183,15 +181,13 @@ func TestLabelDeletionRollbackLeavesAllRowsAndCacheUntouched(t *testing.T) {
 }
 
 func TestLabelDeletionCatalogReferences(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, mode := range []string{"complete", "incomplete", "omitted", "missing"} {
 		t.Run(mode, func(t *testing.T) {
 			f := journalScaleDatabase(t)
 			ctx, workspace := t.Context(), f.data.Workspace.URLKey
+			seed := WithColdWork(ctx, "label catalog fixture")
 			const labelID, projectID, initiativeID = "cascade-label", "cascade-project", "cascade-initiative"
-			if err := f.MutateWorkspace(ctx, workspace, "directory.labels", labelID, nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(seed, workspace, "directory.labels", labelID, nil, func(data *domain.Bootstrap) error {
 				data.Labels = append(data.Labels, domain.IssueLabel{ID: labelID, Name: "Cascade label", Scope: "Workspace", ResourceType: "project"})
 				data.Projects = append(data.Projects, domain.Project{ID: projectID, LabelIDs: []string{labelID, "keep"}})
 				data.Initiatives = append(data.Initiatives, domain.Initiative{ID: initiativeID, LabelIDs: []string{"keep"}, ProjectIDs: []string{projectID}})
@@ -210,7 +206,7 @@ func TestLabelDeletionCatalogReferences(t *testing.T) {
 			}
 			view := coldIncrementalReloadedView(t, f, workspace)
 			// Advance the SQL snapshot past the view's installed generation.
-			if err := f.MutateWorkspace(ctx, workspace, "initiative.updated", initiativeID, nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(seed, workspace, "initiative.updated", initiativeID, nil, func(data *domain.Bootstrap) error {
 				for i := range data.Initiatives {
 					if data.Initiatives[i].ID == initiativeID {
 						data.Initiatives[i].LabelIDs = []string{labelID, "keep"}

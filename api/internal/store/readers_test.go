@@ -43,9 +43,6 @@ func rootCollection(t *testing.T, repo *SQLiteStore, workspace, field string, va
 }
 
 func TestWebhookCredentials(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	target := domain.IntegrationConnection{
@@ -62,7 +59,7 @@ func TestWebhookCredentials(t *testing.T) {
 	for range 75 {
 		connections = append(connections, domain.IntegrationConnection{ID: idgen.New("sw18-other-"), Provider: "unused", Status: "connected", Config: map[string]string{"ignored": "retained"}})
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "integrationConnections"), workspace, "integration.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "integrationConnections"), workspace, "integration.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.IntegrationConnections = connections
 		return nil
 	}); err != nil {
@@ -107,7 +104,7 @@ func TestWebhookCredentials(t *testing.T) {
 	}
 	for _, config := range []map[string]string{nil, {}, {"webhookSecret": strings.Repeat("large selected secret 数据 ", 20000)}} {
 		target.Config = config
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "integrationConnections"), workspace, "integration.updated", target.ID, nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "integrationConnections"), workspace, "integration.updated", target.ID, nil, func(data *domain.Bootstrap) error {
 			data.IntegrationConnections[3] = target
 			return nil
 		}); err != nil {
@@ -148,9 +145,6 @@ func TestWebhookCredentials(t *testing.T) {
 }
 
 func TestTeamResourceVisitors(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, teamID := f.data.Workspace.URLKey, idgen.New("team_sw18_")
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -170,7 +164,7 @@ func TestTeamResourceVisitors(t *testing.T) {
 	sections[20].Name = strings.Repeat("legal selected section 数据 <&> ", 25000)
 	resources[40].Title = strings.Repeat("legal selected resource 数据 <&> ", 25000)
 	link := domain.ProjectResource{ID: "sw18-project-link", ProjectID: "sw18-project", Type: "link", Title: "Project handbook", URL: "https://example.test/project", CreatedAt: at, PinnedTeamIDs: []string{teamID}}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "teamResourceSections", "teamPinnedResources", "projects"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "test.team_resources", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: teamID, Key: "SW18"})
 		data.TeamResourceSections = append(slices.Clone(sections), domain.TeamResourceSection{ID: "sw18-hidden-section", TeamID: "other", Name: strings.Repeat("unrelated ", 30000)})
 		data.TeamPinnedResources = append(slices.Clone(resources), domain.TeamPinnedResource{ID: "sw18-hidden-resource", TeamID: "other", Title: strings.Repeat("unrelated ", 30000)})
@@ -233,7 +227,7 @@ func TestTeamResourceVisitors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teamPinnedResources", "projects"), workspace, "team.resource_updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "teamPinnedResources", "projects"), workspace, "team.resource_updated", "", nil, func(data *domain.Bootstrap) error {
 		data.TeamPinnedResources[0].Title = "Changed after read snapshot"
 		for i := range data.Projects {
 			if data.Projects[i].ID == link.ProjectID {
@@ -344,12 +338,9 @@ func TestTeamResourceVisitors(t *testing.T) {
 }
 
 func TestTeamResourceTypedDefaults(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, teamID, sectionID := f.data.Workspace.URLKey, idgen.New("team_sw18_"), idgen.New("sw18-schema-section-")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "teamResourceSections"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "teams", "teamResourceSections"), workspace, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: teamID, Key: "SW18"})
 		data.TeamResourceSections = []domain.TeamResourceSection{{ID: sectionID, TeamID: teamID}}
 		return nil

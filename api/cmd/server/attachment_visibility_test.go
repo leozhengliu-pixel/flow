@@ -46,8 +46,7 @@ func attachmentVisibilitySeed(t *testing.T, repo *store.SQLiteStore) attachmentV
 		return result
 	}
 	urls := []string{attachmentVisibilityURL("unreferenced"), "/uploads/agent_upload_" + agentUploadOwner(member.ID) + "_sw268.png"}
-	restore := store.ForceFullMutationsForTesting(true)
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw268_seed", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw268_seed", "", nil, func(data *domain.Bootstrap) error {
 		private, public := "", f.public
 		var publicTeam, privateTeam domain.Team
 		for _, team := range data.Teams {
@@ -144,7 +143,6 @@ func attachmentVisibilitySeed(t *testing.T, repo *store.SQLiteStore) attachmentV
 		)
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,12 +163,10 @@ func attachmentVisibilitySeed(t *testing.T, repo *store.SQLiteStore) attachmentV
 		t.Fatal(err)
 	}
 	f.resources.workspaces = append(f.resources.workspaces, other.Workspace.URLKey)
-	restore = store.ForceFullMutationsForTesting(true)
-	err = repo.MutateWorkspace(store.ContextWithActor(t.Context(), member), other.Workspace.URLKey, "scale_p21.sw268_other", "", nil, func(data *domain.Bootstrap) error {
+	err = repo.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), member)), other.Workspace.URLKey, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: prefix + "other-project", Name: "Other", SlugID: prefix + "other", CommentAttachments: attachments("other-workspace"), CreatedAt: stamp, UpdatedAt: stamp})
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,10 +178,12 @@ func attachmentVisibilitySeed(t *testing.T, repo *store.SQLiteStore) attachmentV
 		t.Fatal(err)
 	}
 	f.resources.appUsers = append(f.resources.appUsers, struct{ workspace, id string }{workspace, installed.UserID})
-	app, err := repo.UserByID(t.Context(), installed.UserID)
+	read, err := repo.BeginApplicationAccessRead(t.Context(), installed.UserID, "user")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read the installed attachment principal: %v", err)
 	}
+	app := read.User
+	defer read.Close()
 	uploads := t.TempDir()
 	for _, url := range urls {
 		name := strings.TrimPrefix(url, "/uploads/")
@@ -232,9 +230,6 @@ func attachmentVisibilityServe(t *testing.T, f attachmentVisibilityFixture, sour
 }
 
 func TestAttachmentVisibilityDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := attachmentVisibilitySeed(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -358,9 +353,6 @@ func TestAttachmentVisibilityDifferential(t *testing.T) {
 }
 
 func TestAttachmentVisibilityRetriesPolicyChange(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := attachmentVisibilitySeed(t, repo)

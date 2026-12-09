@@ -17,16 +17,13 @@ import (
 )
 
 func TestSCIMGroupOrTeamDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
 		targetID := idgen.New("team_sw19_")
 		stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		target := domain.Team{ID: targetID, Key: "SW19", Name: "SW19 linked team", Private: true, CreatedAt: &stamp, UpdatedAt: &stamp}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams", "workspaceSettings"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
 			data.Teams = append(data.Teams, target)
 			for range 75 {
 				data.Teams = append(data.Teams, domain.Team{ID: idgen.New("team_sw19_other_"), Key: "OTHER", Name: "Retained", CreatedAt: &stamp})
@@ -176,7 +173,7 @@ func TestSCIMGroupOrTeamDifferential(t *testing.T) {
 				t.Fatalf("team escaped workspace binding: %v", err)
 			}
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams"), workspace, "team.updated", targetID, nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "team.updated", targetID, nil, func(data *domain.Bootstrap) error {
 			for i := range data.Teams {
 				if data.Teams[i].ID == targetID {
 					data.Teams[i].Name = strings.Repeat("selected team ", 24000)
@@ -196,7 +193,7 @@ func TestSCIMGroupOrTeamDifferential(t *testing.T) {
 		if group, team, err := (&server{store: f.probe}).scimGroupOrTeam(t.Context(), workspace, f.data.Workspace.ID, existing.ID, true); err != nil || team != nil || group.ID != existing.ID {
 			t.Fatalf("existing group lost precedence over metadata: %v", err)
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams"), workspace, "team.updated", targetID, nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "team.updated", targetID, nil, func(data *domain.Bootstrap) error {
 			for i := range data.Teams {
 				if data.Teams[i].ID == targetID {
 					data.Teams[i] = target

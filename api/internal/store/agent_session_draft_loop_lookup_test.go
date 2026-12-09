@@ -13,9 +13,6 @@ import (
 )
 
 func TestAgentSessionDraftLoop(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, userID := f.data.Workspace.URLKey, f.data.Viewer.ID
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -42,7 +39,7 @@ func TestAgentSessionDraftLoop(t *testing.T) {
 		sessions = append(sessions, domain.AgentSession{ID: id, UserID: userID, Title: "Retained"})
 		loops = append(loops, domain.Loop{ID: id, Status: "draft"})
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "agentSessions", "loops"), workspace, "agent.session_updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "agent.session_updated", "", nil, func(data *domain.Bootstrap) error {
 		data.AgentSessions, data.Loops = sessions, loops
 		return nil
 	}); err != nil {

@@ -3,7 +3,9 @@ package store
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,11 +14,9 @@ import (
 )
 
 func TestScaleHotWebhookInstalledDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, unrelated := f.data.Workspace.URLKey, idgen.New("hot-webhook-unrelated-")
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.hot_webhook_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.hot_webhook_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: unrelated, Description: strings.Repeat("unrelated body ", 30000)})
 		return nil
 	}); err != nil {
@@ -49,7 +49,8 @@ func TestScaleHotWebhookInstalledDifferential(t *testing.T) {
 		{"warm-status", domain.Bootstrap{IntegrationConnections: []domain.IntegrationConnection{{Provider: "lark", Status: "con\x00nected"}}}, false},
 	} {
 		t.Run(item.name, func(t *testing.T) {
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "webhooks", "loops", "integrationConnections"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+			seedCtx := WithColdWork(t.Context(), "webhook policy fixture")
+			if err := f.MutateWorkspace(WithMetadataFields(seedCtx, "webhooks", "loops", "integrationConnections"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 				data.Webhooks, data.Loops, data.IntegrationConnections = item.data.Webhooks, item.data.Loops, item.data.IntegrationConnections
 				for i := range data.Webhooks {
 					data.Webhooks[i].ID = idgen.New("hot-webhook-")
@@ -64,16 +65,18 @@ func TestScaleHotWebhookInstalledDifferential(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			f.chatSnapshotFlags.Store(workspace, false)
-			want := f.webhookNeeded(t.Context(), workspace)
-			if want != item.want {
-				t.Fatalf("warm installed oracle=%v want=%v", want, item.want)
-			}
 			view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer view.releaseMetadataLogicalSources()
+			// A warm generation can carry strings that canonical storage normalizes.
+			item.data.Workspace = f.data.Workspace
+			source, err := captureMetadataLogicalSource(t.Context(), item.data, copyStamp{workspaceID: f.data.Workspace.ID, revision: -1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			view.installMetadataLogicalSource(workspace, source)
 			view.chatSnapshotFlags.Store(workspace, false)
 			queries := 0
 			ctx := WithSQLStatementObserver(t.Context(), func(query string) {
@@ -81,8 +84,8 @@ func TestScaleHotWebhookInstalledDifferential(t *testing.T) {
 				t.Errorf("installed predicate unexpectedly queried SQL: %s", query)
 			})
 			got, err := view.residentWebhookNeeded(ctx, workspace)
-			if err != nil || got != want {
-				t.Fatalf("bounded predicate=%v literal=%v error=%v", got, want, err)
+			if err != nil || got != item.want {
+				t.Fatalf("warm predicate=%v want=%v error=%v", got, item.want, err)
 			}
 			view.chatSnapshotFlags.Store(workspace, true)
 			if got, err := view.residentWebhookNeeded(ctx, workspace); err != nil || !got {
@@ -93,28 +96,28 @@ func TestScaleHotWebhookInstalledDifferential(t *testing.T) {
 			}
 			for _, flag := range []bool{false, true} {
 				missing := workspace + "-missing"
-				f.chatSnapshotFlags.Store(missing, flag)
 				view.chatSnapshotFlags.Store(missing, flag)
-				want, offErr := f.residentWebhookNeeded(t.Context(), missing)
 				got, err := view.residentWebhookNeeded(ctx, missing)
-				if offErr != nil || err != nil || got != want || got != flag {
-					t.Fatalf("missing workspace chat fallback changed: got=%v want=%v flag=%v errors=%v/%v", got, want, flag, err, offErr)
+				if err != nil || got != flag {
+					t.Fatalf("missing workspace chat fallback: got=%v flag=%v error=%v", got, flag, err)
 				}
 			}
-			// Off mode retains the canonical SQL predicate, including its
-			// existing distinction from warm installed strings.
-			offQueries := 0
-			off := WithSQLStatementObserver(t.Context(), func(query string) {
-				if strings.Contains(query, "SELECT CASE WHEN EXISTS(SELECT 1 FROM workspace_metadata_records") {
-					offQueries++
-				}
-			})
-			canonical, err := f.residentWebhookNeeded(off, workspace)
-			if err != nil || offQueries != 1 {
-				t.Fatalf("off predicate did not retain literal SQL: count=%d error=%v", offQueries, err)
+			f.mu.Lock()
+			f.forgetCopyRevisionLocked(workspace)
+			f.mu.Unlock()
+			if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
 			}
-			if item.name == "warm-nul-loop" && canonical || item.name == "unicode-space" && f.dialect == "sqlite" && !canonical {
-				t.Fatal("fixture no longer distinguishes warm and canonical predicates")
+			wantReloaded := item.want
+			switch item.name {
+			case "warm-nul-loop", "warm-trigger":
+				wantReloaded = false
+			case "warm-provider", "warm-status":
+				wantReloaded = true
+			}
+			f.chatSnapshotFlags.Store(workspace, false)
+			if got, err := f.residentWebhookNeeded(ctx, workspace); err != nil || got != wantReloaded {
+				t.Fatalf("reloaded predicate=%v want=%v error=%v", got, wantReloaded, err)
 			}
 			if !bytes.Equal(before, row()) {
 				t.Fatal("predicate changed unrelated canonical bytes")
@@ -279,23 +282,17 @@ func TestScaleHotWebhookRetainedTraversal(t *testing.T) {
 }
 
 func TestScaleHotWebhookPointWriterWarmPreviousValues(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("hot-webhook-target-")
 	loop := idgen.New("hot-webhook-loop-")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects", "loops", "webhooks", "integrationConnections"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	nativeLoop := domain.Loop{ID: loop, Enabled: true, Status: "dra\x00ft", TriggerType: "event"}
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "projects", "loops", "webhooks", "integrationConnections"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: target, Name: "Before", TeamIDs: []string{f.data.Teams[0].ID}})
-		data.Loops = []domain.Loop{{ID: loop, Enabled: true, Status: "dra\x00ft", TriggerType: "event"}}
+		data.Loops = []domain.Loop{nativeLoop}
 		data.Webhooks, data.IntegrationConnections = nil, nil
 		return nil
 	}); err != nil {
 		t.Fatal(err)
-	}
-	preimage, found := f.WorkspaceMetadata(workspace)
-	if !found {
-		t.Fatal("owned workspace missing")
 	}
 	row := func(field, id string) []byte {
 		t.Helper()
@@ -305,12 +302,17 @@ func TestScaleHotWebhookPointWriterWarmPreviousValues(t *testing.T) {
 		}
 		return raw
 	}
-	original, loopRow := row("projects", target), row("loops", loop)
-	if canonical, err := f.residentWebhookNeeded(t.Context(), workspace); err != nil || canonical {
-		t.Fatal("canonical fixture unexpectedly retained the warm loop predicate", canonical, err)
+	loopRow := row("loops", loop)
+	var persistedLoop domain.Loop
+	if err := json.Unmarshal(loopRow, &persistedLoop); err != nil || persistedLoop.Status != "draft" {
+		t.Fatal("SQL loop must be normalized to draft", persistedLoop.Status, err)
 	}
-	var legacy, bounded domain.DomainEvent
-	f.SetWebhookSink(func(_ string, event domain.DomainEvent) { legacy = event })
+	native, found := f.WorkspaceMetadata(workspace)
+	if !found || len(native.Loops) != 1 || native.Loops[0].ID != loop {
+		t.Fatal("fixture did not install its loop")
+	}
+	native.Loops[0] = nativeLoop
+	scaleInstallNativeSource(t, f.SQLiteStore, workspace, native)
 	scope := MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: target}}}
 	ctx := WithMetadataRecords(t.Context(), scope)
 	mutate := func(data *domain.Bootstrap) error {
@@ -321,45 +323,32 @@ func TestScaleHotWebhookPointWriterWarmPreviousValues(t *testing.T) {
 		return nil
 	}
 	payload := map[string]string{"name": "After"}
-	if err := f.MutateWorkspace(ctx, workspace, "project.updated", target, payload, mutate); err != nil {
-		t.Fatal(err)
-	}
-	if len(legacy.PreviousValues) == 0 {
-		t.Fatal("literal point writer did not emit previous values")
-	}
-	want := row("projects", target)
-	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='projects' AND record_key=?`, original, workspace, target); err != nil {
-		t.Fatal(err)
-	}
-	f.mu.Lock()
-	f.setWorkspaceLocked(workspace, preimage)
-	f.mu.Unlock()
-	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer view.releaseMetadataLogicalSources()
-	view.SetWebhookSink(func(_ string, event domain.DomainEvent) { bounded = event })
-	view.chatSnapshotFlags.Store(workspace, false)
+	var emitted []domain.DomainEvent
+	f.SetWebhookSink(func(_ string, event domain.DomainEvent) { emitted = append(emitted, event) })
+	f.chatSnapshotFlags.Store(workspace, false)
 	observed := WithSQLStatementObserver(ctx, func(query string) {
 		if strings.Contains(query, "SELECT CASE WHEN EXISTS(SELECT 1 FROM workspace_metadata_records") {
 			t.Error("bounded point writer used canonical webhook predicate")
 		}
 	})
-	if err := view.MutateWorkspace(observed, workspace, "project.updated", target, payload, mutate); err != nil {
+	if err := f.MutateWorkspace(observed, workspace, "project.updated", target, payload, mutate); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(legacy.PreviousValues, bounded.PreviousValues) || !bytes.Equal(legacy.Payload, bounded.Payload) ||
-		!bytes.Equal(want, row("projects", target)) || !bytes.Equal(loopRow, row("loops", loop)) {
-		t.Fatalf("point writer changed rows or publication: previous=%s/%s", legacy.PreviousValues, bounded.PreviousValues)
+	if len(emitted) != 1 || emitted[0].Type != "project.updated" || emitted[0].AggregateID != target ||
+		!bytes.Equal(emitted[0].PreviousValues, []byte(`{"name":"Before"}`)) || !bytes.Equal(emitted[0].Payload, []byte(`{"name":"After"}`)) {
+		t.Fatalf("warm loop predicate lost the point update event: %+v", emitted)
 	}
-	if view.WorkspaceMetadataDecodes() != 0 || view.metadataResidency.work.used != 0 {
+	var project domain.Project
+	if err := json.Unmarshal(row("projects", target), &project); err != nil || project.ID != target || project.Name != "After" ||
+		!slices.Equal(project.TeamIDs, []string{f.data.Teams[0].ID}) || !bytes.Equal(loopRow, row("loops", loop)) {
+		t.Fatal("point writer did not preserve the project and loop rows", err)
+	}
+	if f.WorkspaceMetadataDecodes() != 0 || f.metadataResidency.work.used != 0 {
 		t.Fatal("point writer decoded complete metadata or leaked predicate work")
 	}
 }
 
 func TestScaleHotWebhookMissingApplicationFallback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	if err := f.EnsureChatIntegrationsSchema(t.Context()); err != nil {
 		t.Fatal(err)

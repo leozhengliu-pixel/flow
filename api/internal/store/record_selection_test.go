@@ -14,14 +14,13 @@ import (
 )
 
 func TestScaleDocumentDeleteRestorePreservesOtherRecords(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	key := initial.Workspace.URLKey
-	ctx := WithMutationScope(ContextWithActor(t.Context(), initial.Viewer), MutationScope{Resources: []string{"p17-target"}})
+	ctx := WithColdWork(ContextWithActor(t.Context(), initial.Viewer), "document compatibility fixture")
+	ctx = WithMutationScope(ctx, MutationScope{Resources: []string{"p17-target"}})
 	previous := domain.TrashEntry{ID: "p17-previous", ResourceType: "document", Payload: json.RawMessage(`{"id":"p17-deleted","content":"preserved trash"}`)}
-	if err := repo.MutateWorkspace(t.Context(), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = []domain.Document{{ID: "p17-other", Content: strings.Repeat("other body", 8192), ContentData: map[string]any{"nested": []any{"preserved"}}}, {ID: "p17-target", Content: "target", Creator: data.Viewer}, {ID: "p17-last", Content: "last"}}
 		data.Trash = []domain.TrashEntry{previous}
 		return nil
@@ -78,14 +77,12 @@ func TestScaleDocumentDeleteRestorePreservesOtherRecords(t *testing.T) {
 }
 
 func TestScaleDocumentMutationRefreshesReferencesBeforeActor(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	key := initial.Workspace.URLKey
 	stored, request, stale := initial.Viewer, initial.Viewer, initial.Viewer
 	stored.Name, request.Name, stale.Name = "Stored actor", "Request actor", "Previous"
-	if err := repo.MutateWorkspace(t.Context(), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
 		data.Users = []domain.User{stored}
 		data.Projects = []domain.Project{{ID: "unrelated", Creator: &stale}}
 		data.Documents = []domain.Document{{ID: "target", Title: "Before"}}
@@ -93,7 +90,8 @@ func TestScaleDocumentMutationRefreshesReferencesBeforeActor(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ctx := WithMutationScope(ContextWithActor(t.Context(), request), MutationScope{Resources: []string{"target"}})
+	ctx := WithColdWork(ContextWithActor(t.Context(), request), "document compatibility fixture")
+	ctx = WithMutationScope(ctx, MutationScope{Resources: []string{"target"}})
 	if err := repo.MutateWorkspace(ctx, key, "document.updated", "target", nil, func(data *domain.Bootstrap) error {
 		if data.Projects[0].Creator.Name != stored.Name || data.Users[0].Name != request.Name {
 			t.Fatal("reference refresh used the stale project author or the request actor")
@@ -118,14 +116,11 @@ func TestScaleDocumentMutationRefreshesReferencesBeforeActor(t *testing.T) {
 }
 
 func TestScaleDirectoryBodyGrowthDoesNotIncreaseAllocations(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	key := initial.Workspace.URLKey
 	measure := func(size int) uint64 {
-		if err := repo.MutateWorkspace(t.Context(), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
 			data.Documents = []domain.Document{{ID: "p17-directory", Creator: data.Viewer, Content: strings.Repeat("x", size), ContentState: strings.Repeat("y", size), ContentData: map[string]any{"body": strings.Repeat("z", size)}, Revisions: []domain.DocumentRevision{{ID: "history", Content: strings.Repeat("h", size)}}}}
 			return nil
 		}); err != nil {
@@ -187,35 +182,11 @@ func TestScaleDirectoryBodyGrowthDoesNotIncreaseAllocations(t *testing.T) {
 	}
 }
 
-func TestScaleDifferentialOracleChecksSideEffects(t *testing.T) {
-	before := domain.Bootstrap{Documents: []domain.Document{{ID: "target"}, {ID: "hidden"}}, Subscriptions: []domain.Subscription{{ID: "subscription", ResourceID: "target"}}}
-	full := cloneCallbackInput(before)
-	narrow := cloneCallbackInput(before)
-	narrow.Documents = slices.Clone(narrow.Documents[:1])
-	callback := func(data *domain.Bootstrap) (string, error) {
-		data.Subscriptions[0].Events = []string{strings.Repeat("x", len(data.Documents))}
-		return "target", nil
-	}
-	a, _, _ := runVerifiedCallback(&narrow, nil, nil, nil, callback)
-	b, _, _ := runVerifiedCallback(&full, nil, nil, nil, callback)
-	a.Data.Documents = b.Data.Documents
-	protected, _ := json.Marshal(before)
-	if path := compareMutationCallbacks(t.Context(), a, b, protected); !strings.Contains(path, "subscriptions") {
-		t.Fatalf("oracle missed an association side effect: %s", path)
-	}
-	a.Data.Subscriptions = b.Data.Subscriptions
-	if path := compareMutationCallbacks(t.Context(), a, b, protected); path != "" || !reflect.DeepEqual(a.Data, b.Data) {
-		t.Fatalf("oracle rejected equivalent data: %s", path)
-	}
-}
-
 func TestScaleCanonicalReadDoesNotDecodeOtherPayloads(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	initial := repo.Bootstrap()
 	key := initial.Workspace.URLKey
-	if err := repo.MutateWorkspace(t.Context(), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), key, "p17.fixture", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = []domain.Document{{ID: "target", Content: "complete target", Creator: data.Viewer}, {ID: "unrelated", Content: "other document", Creator: data.Viewer}}
 		return nil
 	}); err != nil {
@@ -224,23 +195,18 @@ func TestScaleCanonicalReadDoesNotDecodeOtherPayloads(t *testing.T) {
 	if _, err := repo.db.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='documents' AND record_key='unrelated'`, []byte(`{"id":"unrelated","content":{"invalid":"document body"}}`), key); err != nil {
 		t.Fatal(err)
 	}
-	data, err := repo.SelectedDocumentMetadata(t.Context(), key, "", nil, []string{"documents"}, func(domain.Bootstrap) (MetadataRecordScope, bool) {
-		return MetadataRecordScope{Read: []RecordKey{{Kind: "documents", ID: "target"}}}, true
-	})
-	if err != nil || len(data.Documents) != 1 || data.Documents[0].Content != "complete target" {
+	selection, err := repo.HydrateWorkspaceMetadata(t.Context(), key, MetadataRecordScope{Read: []RecordKey{{Kind: "documents", ID: "target"}}})
+	if err != nil || len(selection.Data.Documents) != 1 || selection.Data.Documents[0].Content != "complete target" {
 		t.Fatalf("target canonical read decoded an unrelated payload: %v", err)
 	}
 }
 
 func TestLegacyRecordSelectionSnapshotAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	ctx, workspace, principal := t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID
 	at := time.Now().UTC()
 	doc := domain.Document{ID: "selected-document", SlugID: "original-ref", Title: "Original", Content: "Selected body", Creator: f.data.Viewer, CreatedAt: at, UpdatedAt: at}
-	if err := f.MutateWorkspace(ctx, workspace, "document.created", doc.ID, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "document.created", doc.ID, nil, func(data *domain.Bootstrap) error {
 		data.Documents = append(data.Documents, doc)
 		return nil
 	}); err != nil {
@@ -298,7 +264,7 @@ func TestLegacyRecordSelectionSnapshotAuthorization(t *testing.T) {
 				}
 				changed = true
 				if test.policyWrite {
-					if err := f.MutateWorkspace(WithMetadataFields(ctx, "teams"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
+					if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(ctx, "workspace fixture"), "teams"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
 						data.Teams[0].Private = true
 						return nil
 					}); err != nil {
@@ -316,7 +282,7 @@ func TestLegacyRecordSelectionSnapshotAuthorization(t *testing.T) {
 				t.Fatalf("write did not interleave as planned: %t, stamp %v -> %v, epoch %q -> %q, err=%v", changed, stamp, current, epoch, currentEpoch, checkErr)
 			}
 			if test.policyWrite {
-				if !errors.Is(err, ErrAuthForbidden) || !errors.Is(err, ErrResourceAccessChanged) || len(read.Data.Documents) != 0 {
+				if !errors.Is(err, ErrAuthForbidden) || !errors.Is(err, ErrResourceAccessChanged) || read != nil && len(read.Data.Documents) != 0 {
 					t.Fatalf("document returned after a policy change: %v", err)
 				}
 				return
@@ -329,10 +295,8 @@ func TestLegacyRecordSelectionSnapshotAuthorization(t *testing.T) {
 }
 
 func TestLegacySelectionsFromInlineSnapshot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	f := journalScaleDatabase(t)
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
 	ctx, workspace, principal := t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID
 	doc := domain.Document{ID: "inline-selection", SlugID: "inline-selection-slug", Title: "Inline document", Content: "Inline body", Creator: f.data.Viewer}
 	var raw []byte
@@ -362,8 +326,25 @@ func TestLegacySelectionsFromInlineSnapshot(t *testing.T) {
 	if err != nil || len(read.Data.Documents) != 1 || read.Data.Documents[0].Content != doc.Content {
 		t.Fatalf("inline document was not selected from SQL: %v", err)
 	}
-	window, _, err := f.ResourceWindowMetadata(ctx, workspace, principal, nil, "documents")
-	if err != nil || len(window.Documents) != 1 || window.Documents[0].ID != doc.ID || window.Documents[0].Content != "" {
-		t.Fatalf("inline window did not return the document header: count=%d, err=%v", len(window.Documents), err)
+	data, stamp, epoch, err := f.resourceWindowCanonicalMetadata(ctx, workspace, "documents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _, err = f.resourceWindowProjectAt(ctx, workspace, principal, nil, data, stamp, epoch)
+	if err != nil || len(data.Documents) != 1 || data.Documents[0].ID != doc.ID || data.Documents[0].Content != "" {
+		t.Fatalf("historical snapshot did not return the document header: count=%d, err=%v", len(data.Documents), err)
+	}
+	reopened, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	window, err := reopened.BeginResourceWindowRead(ctx, workspace, principal, nil, "documents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer window.Close()
+	if got := window.Data.Documents; len(got) != 1 || got[0].ID != doc.ID || got[0].Content != "" {
+		t.Fatalf("inline window did not return the document header: count=%d", len(got))
 	}
 }

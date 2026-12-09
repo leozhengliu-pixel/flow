@@ -51,13 +51,10 @@ func TestBackgroundOutputScope(t *testing.T) {
 }
 
 func TestWebhookChildOutputFailure(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, project := f.data.Workspace.URLKey, idgen.New("child-output-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.child_output", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.child_output", "", nil, func(data *domain.Bootstrap) error {
 			data.ProjectUpdates[project] = []domain.ProjectUpdate{{ID: "child", ProjectID: project, Body: "Complete child"}}
 			return nil
 		}); err != nil {

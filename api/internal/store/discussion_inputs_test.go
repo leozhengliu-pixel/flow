@@ -47,9 +47,6 @@ func discussionInputsPreference(value domain.NotificationPreferences) domain.Not
 }
 
 func TestDiscussionInputsLiteralReferences(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off") // The bounded loader always selects its own inputs.
 	f := journalScaleDatabase(t)
 	workspace, actorID := f.data.Workspace.URLKey, f.data.Viewer.ID
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -58,7 +55,8 @@ func TestDiscussionInputsLiteralReferences(t *testing.T) {
 	}
 	defer view.releaseMetadataLogicalSources()
 	at := time.Now()
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw61_seed", "", nil, func(data *domain.Bootstrap) error {
+	var native domain.Bootstrap
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw61_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Users = []domain.User{
 			{ID: actorID, Name: "Stored actor", JobTitle: "Full stored actor"},
 			{ID: "duplicate", Name: "First duplicate", JobTitle: "First full body"},
@@ -110,26 +108,25 @@ func TestDiscussionInputsLiteralReferences(t *testing.T) {
 			{ID: "foreign-thread", IssueID: "foreign-issue", UserID: "nonrecipient"},
 		}
 		data.IssueSLAs = []domain.IssueSLA{{ID: "selected-sla", IssueID: "selected-issue", Status: "breached", DueAt: at}, {ID: "comment-sla", IssueID: "comment-only", Status: "running"}, {ID: "foreign-sla", IssueID: "foreign-issue"}}
+		native = cloneBootstrap(*data)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	for _, reload := range []bool{false, true} {
+		stored := native
 		if reload {
-			f.mu.Lock()
-			f.forgetCopyRevisionLocked(workspace)
-			f.mu.Unlock()
-			if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
+			// The historical duplicates leave a policy collection inline.
+			if err := view.ReloadWorkspace(t.Context(), workspace); !errors.Is(err, ErrBoundedMetadataCoverage) {
+				t.Fatal("normal reload accepted unsplit historical policy", err)
+			}
+			var err error
+			stored, _, err = f.coldReceiver().loadWorkspaceStamped(t.Context(), workspace)
+			if err != nil {
 				t.Fatal(err)
 			}
 		}
-		stored, found := f.storedWorkspace(workspace)
-		if !found {
-			t.Fatal("missing literal source")
-		}
-		if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
-			t.Fatal(err)
-		}
+		scaleInstallNativeSource(t, view, workspace, stored)
 		t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
 			sqlInput := discussionInputsSqlInput(actorID)
 			actual := cloneBootstrap(sqlInput)
@@ -226,7 +223,6 @@ func TestDiscussionInputsLiteralReferences(t *testing.T) {
 }
 
 func TestDiscussionInputsDirectoryBound(t *testing.T) {
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	held := 0
 	for _, bodySize := range []int{32, 320} {
 		body := strings.Repeat("unused ", bodySize)
@@ -273,7 +269,6 @@ func TestDiscussionInputsDirectoryBound(t *testing.T) {
 }
 
 func TestDiscussionInputsOwnership(t *testing.T) {
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
 	view := scaleHotLogoStore(t, map[string]domain.Bootstrap{"physical": {Users: []domain.User{{ID: "actor", Name: "First generation"}}}})
 	view.writeMu.Lock()
 	defer view.writeMu.Unlock()

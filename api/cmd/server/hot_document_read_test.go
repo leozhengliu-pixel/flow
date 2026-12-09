@@ -14,14 +14,11 @@ import (
 )
 
 func TestScaleHotDocumentReadHTTPMatrix(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-document-http-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.document_http_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.document_http_seed", "", nil, func(data *domain.Bootstrap) error {
 			private, child := "", ""
 			for _, team := range data.Teams {
 				if strings.HasPrefix(team.ID, "m2-private-") {
@@ -149,14 +146,11 @@ func TestScaleHotDocumentReadHTTPMatrix(t *testing.T) {
 }
 
 func TestScaleHotDocumentReadEncodingLifetime(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		target := idgen.New("p21-document-lifetime-")
-		if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.document_lifetime", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.document_lifetime", "", nil, func(data *domain.Bootstrap) error {
 			document := domain.Document{ID: target, Title: "Lifetime", Content: strings.Repeat("body ", 100000), Creator: data.Viewer, TeamIDs: []string{f.public}, Revisions: []domain.DocumentRevision{{ID: target + "-revision", Content: "Earlier body", Author: data.Viewer}}}
 			data.Documents = append(data.Documents, document)
 			document.ID += "-deleted"
@@ -248,13 +242,10 @@ func TestScaleHotDocumentReadEncodingLifetime(t *testing.T) {
 }
 
 func TestScaleHotDocumentReadBatch50(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		target := idgen.New("p21-document-batch-")
-		if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.document_batch", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.document_batch", "", nil, func(data *domain.Bootstrap) error {
 			data.Documents = append(data.Documents, domain.Document{ID: target, Title: "Large batch detail", Content: strings.Repeat("body ", 140000), Creator: data.Viewer, TeamIDs: []string{f.public}})
 			return nil
 		}); err != nil {

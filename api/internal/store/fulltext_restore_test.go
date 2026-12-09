@@ -19,9 +19,6 @@ import (
 // (issueSearchRestoreMigrationVersion, metadataSearchRestoreMigrationVersion)
 // and every document is found again; a later startup rebuilds nothing.
 func TestStartupRestoresLostFullTextEntries(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "mysql" {
 		t.Skip("the restore rebuilds MySQL FULLTEXT indexes only")
@@ -42,7 +39,7 @@ func TestStartupRestoresLostFullTextEntries(t *testing.T) {
 	if err := f.ImportIssues(ctx, workspace, issues); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(ctx, "projects"), workspace, "scale_p21_sw469.search", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(ctx, "search restore fixture"), "projects"), workspace, "scale_p21_sw469.search", "", nil, func(data *domain.Bootstrap) error {
 		for i := range 12 {
 			id := fmt.Sprintf("%sp%02d", prefix, i)
 			projectIDs = append(projectIDs, id)

@@ -6,7 +6,11 @@ formats, public routes and wire negotiation also appear where they constrain a
 deletion. Trace those callers before deleting any code shared with bounded
 production traffic.
 
-## Settings
+The settings table and indexes preserve the baseline for the retirement work. See
+[Bounded Metadata](bounded-metadata.md) for current startup, preparation and
+recovery procedures.
+
+## Baseline Settings
 
 SQLite, MySQL and PostgreSQL all default to the new residency, hydration, journal
 and server Sync V2 settings. Several optional adapters and browser capabilities
@@ -138,7 +142,7 @@ after editing timings and verify all selected/known tests still exist.
 | `realtime-sync-negotiation.test.tsx`, `sync-record-state.test.ts`, `resource-windows.test.ts` and query-window/handoff component suites | Web coverage profiles. Retain request negotiation and explicit older-server fixtures during browser Sync V2 work. |
 | Upgrade and MySQL write baseline | Infrastructure steps at `.github/workflows/ci.yml:1067` and `:1098`, and MySQL dialect shard 1 capture checks at `:1245`. Keep versioned migrations, journal permission behavior and a fixed binlog/write-amplification threshold. |
 | Pinned acceptance seed/gateway and load rig | `.github/workflows/browser-acceptance.yml:40` runs one MySQL build in CI. The full acceptance command runs two equivalent web builds on each DB. Keep the pinned historical seed for upgrade testing. `scripts/ci/go-test-bounded-activation.sh` and `scripts/loadrig/loadrig.sh:13` are explicit/operator-run profiles. |
-| Load and loader comparisons | `TestLoadUsers` selects the roughly 370-line `scaleLegacyUsers` fixture. It and `TestScaleWriteAllocations` require `loadtest` and have no CI shard or timing. `TestScaleRecoveryPrimitiveMeasurement` skips without a fixture path and maps to store shards `1/10/2/2` (SQLite unmeasured, dialect weight 0). The weight totals count the main index below. |
+| Load and loader comparisons | `TestLoadUsers` selects the roughly 370-line `scaleLegacyUsers` fixture. It and `TestScaleWriteAllocations` require `loadtest` and have no CI shard or timing. `TestScaleRecoveryStartupGolden` skips without a fixture path and maps to store shards `1/10/2/2` (SQLite unmeasured, dialect weight 0). The weight totals count the main index below. |
 
 ## Landing Order
 
@@ -247,7 +251,7 @@ callers and borrowed-source pins only when the corresponding source changes.
    startup fallback with explicit readiness/failure and tested journal repair,
    including MySQL application capture when trigger privileges are absent.
    Preserve the typed capture choice on MySQL while both supported capture
-   methods are needed. Convert `TestBoundedStartupMatchesLegacy`,
+   methods are needed. Convert `TestStartupRepairsCatalogAndApplicationIdentity`,
    `TestScaleRollbackRoundTrip`, metadata upgrade, and residual bounded/full
    matrices to seeded upgrade, warm/reloaded outcome and failure goldens.
    Use the existing recovery probe seed with fixed startup expectations. Keep
@@ -655,7 +659,6 @@ visibility_keys.go (276) | 47:BeginViewerVisibilityKeysRead/21 [residency]
 webhook_delivery_read.go (218) | 41:BeginWebhookDeliveryRead/69 [residency]
 webhook_disable_write.go (820) | 303:webhookDisableInputs/127 [full]; 483:MutateFailingWebhookDisable/315 [residency,hydration,full]
 webhook_failure_write.go (492) | 273:RecordWebhookDeliveryFailure/220 [residency,hydration]
-workflow_run_legacy.go (52) | 18:MutateLegacyWorkflowRun/9 [residency]; 31:legacyWorkflowRunMetadataOnly/22 [full]
 workflow_run_read.go (127) | 29:BeginWorkflowRunPage/90 [residency]
 workflow_run_write.go (483) | 76:MutateWorkflowRun/85 [residency]
 workflow_schedule_read.go (118) | 20:DueWorkflowScheduleItems/30 [residency]; 60:BeginWorkflowScheduleRead/10 [residency]
@@ -677,7 +680,7 @@ The index has 1,908 top-level tests, including 609 with a comparison, mode matri
 Source:line | test | selector families | reason | plain/race/PG/MySQL | SQLite/dialect seconds
 access_former_members_test.go:19 | TestFormerMemberRequestMatrix | residency,hydration,journal | selector | 1/27/4/4 | 17.18/2.88
 access_former_members_test.go:65 | TestFormerMemberCollaborationLease | residency,hydration | selector | 1/7/1/1 | 29.84/5.8
-access_identity_test.go:13 | TestScaleIdentityProviderDifferential | residency,hydration,journal | comparison,fixture | 4/17/1/1 | 52.27/18.59
+access_identity_test.go:13 | TestScaleIdentityProviderSurvivesReload | residency,hydration,journal | comparison,fixture | 4/17/1/1 | 52.27/18.59
 access_oauth_test.go:113 | TestSecretRotationDifferential | residency,hydration,journal | comparison,selector | 1/13/10/10 | 24.48/8.35
 access_oauth_test.go:212 | TestLogoInputDifferential | residency,hydration | comparison,selector | 6/11/11/11 | 28.16/4.94
 access_oauth_test.go:286 | TestIconUploadDifferential | residency,hydration | comparison,selector | 7/27/3/3 | 16.62/2.6
@@ -690,10 +693,10 @@ account_policy_scope_test.go:292 | TestEnforcedSSOCrossWorkspaceHeaderSpoofingAn
 account_routes_test.go:206 | TestAccountRoutesDifferential | residency,hydration | comparison,selector | 5/14/7/7 | 6.55/1.49
 account_routes_test.go:290 | TestAccountNativeIconProducerWitness | residency,hydration | selector | 7/16/10/10 | 7.16/0.95
 account_settings_test.go:18 | TestAccountSettingsAdapter | residency,hydration,journal | selector | 8/11/2/2 | 4.28/0.7
-activation_issue_writes_test.go:124 | TestScaleActivationIssueWritesDifferential | residency,hydration,journal,catalog,sync,peer | comparison,fixture | 2/6/8/8 | 17.02/- | bounded-activation
+activation_issue_writes_test.go:124 | TestScaleActivationIssueWritesSurviveReload | residency,hydration,journal,catalog,sync,peer | comparison,fixture | 2/6/8/8 | 17.02/- | bounded-activation
 activation_issue_writes_test.go:195 | TestScaleActivationIssueWriteBudget | residency,hydration,journal,catalog,sync,peer,full | fixture | 4/7/7/7 | 18.19/- | bounded-activation
-activation_pulse_test.go:13 | TestScaleActivationPulseDifferential | residency,hydration,journal,catalog,sync,peer | comparison,fixture | 8/26/8/8 | 19.06/- | bounded-activation
-activation_realtime_test.go:13 | TestScaleActivationRealtimeDifferential | residency,hydration,journal,catalog,sync,peer | comparison,fixture | 3/18/12/12 | 19.05/- | bounded-activation
+activation_pulse_test.go:13 | TestScaleActivationPulseReplaysCommittedUpdate | residency,hydration,journal,catalog,sync,peer | comparison,fixture | 8/26/8/8 | 19.06/- | bounded-activation
+activation_realtime_test.go:13 | TestScaleActivationRealtimeReplaysDelayedAndMissingHints | residency,hydration,journal,catalog,sync,peer | comparison,fixture | 3/18/12/12 | 19.05/- | bounded-activation
 activity_test.go:37 | TestAgentActivityDifferential | residency,hydration,journal,full | comparison,selector | 8/28/12/12 | 35.13/14.23
 actor_test.go:13 | TestRequestActorDifferential | residency,hydration | comparison,selector | 5/24/9/9 | 16.2/1.66
 admission_test.go:105 | TestScaleRecordReadsBypassSaturatedProjectionGate | residency,access | selector | 4/3/9/9 | 4.86/0.88
@@ -704,7 +707,7 @@ advanced_schedule_test.go:267 | TestAdvancedScheduleTickerLargeMapDifferential |
 advanced_schedule_test.go:271 | TestAdvancedScheduleTickerLargeInlineWarmDifferential | residency,hydration,journal,narrow,full | comparison,fixture | 8/18/tracked/tracked | 123.57/4.07
 advanced_schedule_test.go:275 | TestAdvancedScheduleTickerLargeInlineReloadedDifferential | residency,hydration,journal,narrow,full | comparison,reload,fixture | 8/5/tracked/tracked | 151.85/4.41
 agent_document_link_test.go:103 | TestAgentWriteCallReplayReturnsTheSameDocument | full | fixture | 6/12/-/- | 4.93/-
-agent_reply_write_test.go:22 | TestScaleAgentReplyNotificationsDifferential | residency,hydration,journal,narrow,full | comparison,selector | 3/20/10/10 | 300.21/113.35
+agent_reply_write_test.go:22 | TestScaleAgentReplyNotificationOutcomes | residency,hydration,journal,narrow,full | comparison,selector | 3/20/10/10 | 300.21/113.35
 agent_session_lifecycle_test.go:369 | TestAgentSessionLifecycleDifferentialMarker | residency,hydration,journal | comparison,fixture | 6/27/6/6 | 79.73/41.04
 agent_session_lifecycle_test.go:373 | TestAgentSessionLifecycleDifferentialWorker | residency,hydration,journal | comparison,fixture | 1/23/9/9 | 75.8/41.1
 agent_session_lifecycle_test.go:377 | TestAgentSessionLifecycleDifferentialTerminal | residency,hydration,journal | comparison,fixture | 6/12/5/5 | 65.49/32.92
@@ -722,7 +725,7 @@ agent_task_detail_scope_test.go:215 | TestAgentTaskDetailReadsWithoutWorkspacePr
 agent_task_detail_scope_test.go:341 | TestAgentTaskDetailScopedAuthorizationDifferential | residency,hydration,journal,access | comparison,modes,fixture | 7/4/-/- | 35.96/-
 agent_task_list_test.go:65 | TestAgentTaskListAuthorization | residency,hydration,journal | modes,selector | 4/1/-/- | 4.99/-
 agent_task_list_test.go:269 | TestAgentTaskEmptyPollAllocation | residency | selector | 4/17/-/- | 34.19/-
-aggregate_test.go:13 | TestAggregateCollisionEvidence | residency,hydration,journal | selector | 2/3/4/4 | 15.6/1.59
+aggregate_test.go:14 | TestAggregateCollisionEvidence | residency,hydration,journal | selector | 2/3/4/4 | 14.21/1.59
 ai_policy_test.go:295 | TestAIEntryPointsHonourWorkspaceAIPolicy | full | fixture | 2/25/-/- | 316.99/-
 alloc_test.go:21 | TestScaleWriteAllocations | hydration,narrow,record | selector | -/-/-/- | -/- | build tag loadtest
 allocations_test.go:10 | TestScaleRequestAllocations | access | fixture | 3/7/4/4 | -/0
@@ -730,37 +733,37 @@ api_key_projection_test.go:166 | TestScaleAPIKeyTeamScopeReferencesAndCounts | a
 api_keys_cold_test.go:153 | TestAPIKeyAndMCPSettingsRoutes | residency,hydration,journal,full | selector | 8/17/8/8 | 612.6/194.51
 application_access_test.go:14 | TestScaleApplicationAccessServerLifetimeDifferential | residency,hydration,journal | comparison,reload,selector | 7/19/8/8 | 12.47/7.42
 application_source_audit_test.go:19 | TestApplicationConsentSourceDifferential | residency,hydration,journal | comparison,selector | 4/14/10/10 | 4.72/0.86
-application_source_audit_test.go:81 | TestApplicationDefaultSourceDifferential | residency,hydration,journal | comparison,selector | 5/24/4/4 | 4.38/0.87
+application_source_audit_test.go:82 | TestApplicationDefaultTaskOutcomes | residency,hydration,journal | outcome,selector | 5/24/4/4 | 0.35/0.97
 application_source_audit_test.go:141 | TestWorkerDefinitionSourceHold | residency,hydration,journal | selector | 1/19/7/7 | 4.24/0.63
 application_source_audit_test.go:207 | TestExportNamespaceSourceDifferential | residency,hydration,journal | comparison,selector | 3/7/5/5 | 4.31/0.79
 application_task_context_test.go:18 | TestScaleApplicationTaskContextDifferential | residency,hydration,journal | comparison,selector | 8/19/5/5 | 61.37/18.49
 application_task_context_test.go:173 | TestScaleApplicationTaskContextOutputOwner | residency | selector | 3/26/10/10 | 13.25/1.43
-application_webhook_reconcile_test.go:99 | TestApplicationWebhookReconcileDifferential | residency,hydration,journal | comparison,selector | 1/7/7/7 | 201.52/58.66
+application_webhook_reconcile_test.go | TestApplicationWebhookReconcileOutcomes | residency,hydration,journal | ordered rows, deliveries, repeated reconcile | 1/7/7/7 | 201.52/58.66
 application_webhook_reconcile_test.go:283 | TestApplicationWebhookClients | residency,hydration,journal,full | selector | 5/5/4/4 | 19.73/3.6
 application_webhook_sweep_test.go:17 | TestScaleApplicationWebhookSweepQueueDifferential | residency,hydration | comparison,modes,reload,selector | 3/1/4/4 | 9.09/1.67
 attachment_visibility_test.go:234 | TestAttachmentVisibilityDifferential | residency,hydration,journal,full | comparison,reload,selector | 6/13/11/11 | 87.04/33.95
 attachments_test.go:48 | TestAttachmentCreationDifferential | residency,hydration,journal | comparison,selector | 7/7/11/11 | 27.84/6.68
-audit_test.go:12 | TestScaleAuditDifferential | residency,hydration,journal | comparison,fixture | 5/19/2/2 | 17.15/6.18
+audit_test.go:12 | TestScaleAuditSurvivesReload | residency,hydration,journal | comparison,fixture | 5/19/2/2 | 17.15/6.18
 audits_test.go:16 | TestDeferredAuditsDifferential | residency,hydration,journal,full | comparison,selector | 7/9/12/12 | 75.91/37.79
 auth_database_outage_integration_test.go:22 | TestExternalDatabaseAuthOutage | residency,hydration,journal,catalog,peer | fixture | -/-/-/- | -/- | build tag integration
 auth_database_outage_test.go:328 | TestAuthDatabaseOutageSQLite | residency,hydration,journal,catalog,peer | modes,fixture | 1/22/-/- | 16.14/-
 auth_database_outage_test.go:341 | TestAuthDatabaseOutageDeadlineAndExpiredSession | residency,hydration,journal,catalog,peer | fixture | 8/6/-/- | 4.05/-
-auth_fallback_closure_test.go:75 | TestAuthorizationFallbackClosure | residency,hydration,journal | selector | 1/13/1/1 | 171.65/61.98
+auth_fallback_closure_test.go:75 | TestAuthorizationFallbackClosure | residency,hydration,journal | golden | 1/13/1/1 | 93.51/61.98
 auth_policy_test.go:14 | TestAuthenticationPolicyDifferential | residency,hydration,journal | comparison,selector | 2/8/3/3 | 42.73/22.52
 authorization_request_body_test.go:18 | TestAuthorizationBodyRouteFamilies | residency,hydration,journal,catalog | selector | 3/22/-/- | 87.08/-
-automation_cycle_schedule_test.go:1022 | TestCycleScheduleTickerDifferential | residency,hydration,journal | comparison,reload,selector | 2/24/10/10 | 87.16/21.45
-automation_cycle_schedule_test.go:1052 | TestCycleScheduleFullScopeFallback | residency,hydration,journal | reload,selector | 3/14/5/5 | 393.02/304.64
-automation_cycle_schedule_test.go:1077 | TestCycleScheduleAdmissionShape | residency,hydration,journal | selector | 3/14/2/2 | 153.49/119.52
-automation_cycle_schedule_test.go:1116 | TestCycleScheduleRefusalRollbackAndRelease | residency,hydration,journal,full | selector | 1/17/10/10 | 13.28/2.23
+automation_cycle_schedule_test.go:999 | TestCycleScheduleTickerOutcomes | residency,hydration,journal | outcome,reload | 2/24/10/10 | 5.63/15.14 (MySQL)
+automation_cycle_schedule_test.go:1026 | TestCycleScheduleFullScopeFallback | residency,hydration,journal | outcome,reload | 3/14/5/5 | 26.81/113.34 (MySQL)
+automation_cycle_schedule_test.go:1048 | TestCycleScheduleAdmissionShape | residency,hydration,journal | outcome,admission | 3/14/2/2 | 4.01/119.52 (prior dialect)
+automation_cycle_schedule_test.go:1084 | TestCycleScheduleRefusalRollbackAndRelease | residency,hydration,journal | failure,rollback | 1/17/10/10 | 0.85/2.23 (prior dialect)
 background_output_test.go:53 | TestWebhookChildOutputFailure | residency,hydration,journal | selector | 4/17/3/3 | 4.67/0.77
 background_test.go:85 | TestBackgroundWorkersStopAfterCleanup | journal,peer | selector | 2/22/-/- | 4.51/-
 background_test.go:144 | TestStoreCloseJoinsServerWork | residency,hydration | selector | 2/17/-/- | 2.74/-
-body_authorization_test.go:114 | TestBodyAuthorizationDifferential | inspect fixture | comparison | 3/19/10/10 | 178.37/390.92
-body_authorization_test.go:116 | TestBodyAuthorizationDifferentialPart2 | inspect fixture | comparison | 7/16/11/11 | 132.24/390.92
-body_authorization_test.go:118 | TestBodyAuthorizationDifferentialPart3 | inspect fixture | comparison | 4/24/12/12 | 141.28/390.92
+body_authorization_test.go:114 | TestBodyAuthorizationOutcomes | inspect fixture | comparison | 3/19/10/10 | 178.37/390.92
+body_authorization_test.go:116 | TestBodyAuthorizationOutcomesPart2 | inspect fixture | comparison | 7/16/11/11 | 132.24/390.92
+body_authorization_test.go:118 | TestBodyAuthorizationOutcomesPart3 | inspect fixture | comparison | 4/24/12/12 | 141.28/390.92
 bootstrap_heap_budget_test.go:31 | TestScaleHeapConcurrent10x | hydration | selector | 8/16/9/9 | -/0
 bootstrap_heap_budget_test.go:208 | TestScaleHeapDownloadsShareAdmission | hydration | selector | 2/2/2/2 | 1.71/0.22
-bootstrap_heap_budget_test.go:289 | TestScaleHeapAdmissionOffKeepsConcurrentProducers | hydration | selector | 6/11/6/6 | 0/0
+bootstrap_heap_budget_test.go:289 | TestScaleHeapAdmissionLeavesOtherRequestsConcurrent | hydration | selector | 6/11/6/6 | 0/0
 bootstrap_heap_budget_test.go:316 | TestScaleHeapAdmissionReleasesAfterPanic | hydration | selector | 7/14/8/8 | 0/0
 bootstrap_heap_budget_test.go:370 | TestScaleHeapDetachedStreamReleasesSnapshotBuffers | hydration | selector | 3/10/7/7 | 0.25/0.01
 bootstrap_heap_budget_test.go:399 | TestScaleHeapScalarJSONDifferential | hydration | comparison,selector | 2/25/3/3 | 0/0
@@ -775,18 +778,18 @@ bootstrap_refusal_test.go:70 | TestIssueBootstrapBoundedRefusals | residency,hyd
 bounded_catalog_mutations_test.go:19 | TestScaleActivationConcurrentCatalogMutations | residency,hydration,journal,catalog,sync,peer | fixture | 2/1/4/4 | 8.14/- | bounded-activation
 bounded_catalog_mutations_test.go:105 | TestScaleActivationIssueDeleteStaleAuthorization | residency,hydration,journal,catalog,sync,peer | fixture | 3/21/12/12 | 8.96/- | bounded-activation
 bounded_child_payload_test.go:14 | TestBoundedChildMutationPayloads | residency,hydration,journal,narrow,record | selector | 6/27/-/- | 0.29/-
-bounded_issue_lifecycle_test.go:230 | TestBoundedIssueLifecycleDifferential | residency,hydration,journal,full | comparison,selector | 4/17/-/- | 161.91/-
+bounded_issue_lifecycle_test.go:230 | TestIssueLifecycleOutcomes | residency,hydration,journal,full | comparison,selector | 4/17/-/- | 161.91/-
 bounded_peer_activation_test.go:13 | TestScaleBoundedPeerActivation | residency,hydration,journal,catalog,sync,peer | selector | 2/28/12/12 | 6.8/- | bounded-activation
 bounded_portfolio_documents_test.go:15 | TestBoundedPortfolioDocumentsDifferential | residency,hydration,journal,access,full | comparison,selector | 6/28/-/- | 68.5/-
-bounded_views_personal_test.go:29 | TestBoundedSavedViewDifferential | residency,hydration,journal,access,full | comparison,selector | 6/12/-/- | 132.51/-
+bounded_views_personal_test.go:29 | TestBoundedSavedViewOutcomes | residency,hydration,journal,access,full | comparison,selector | 6/12/-/- | 132.51/-
 business_test.go:15 | TestScaleDocumentBusinessDifferential | hydration,record | comparison,selector | 5/9/3/3 | 119.56/13.59
 card_point_test.go:19 | TestChatUpdateFormPointDifferential | residency,hydration,journal | comparison,selector | 8/26/1/1 | 14.49/-
 chat_dm_reply_owner_test.go:18 | TestChatDMReplyIndependentOutputLifetime | residency,hydration,journal | selector | 6/28/6/6 | 39.6/6.58
 chat_event_policy_test.go:19 | TestScaleChatEventAdaptersDifferential | residency,hydration,journal | comparison,selector | 4/6/1/1 | 20.92/6.42
 chat_group_bindings_test.go:16 | TestChatGroupBindingsDifferential | residency,hydration | comparison,selector | 1/23/6/6 | 4.82/0.93
 chat_headers_test.go:95 | TestChatBootstrapHeadersDifferential | residency,hydration,journal,internal | comparison,reload,selector | 5/28/2/2 | 184.24/163.96
-chat_health_test.go:16 | TestChatHealthMutationDifferential | residency,hydration,journal,full | comparison,selector | 2/3/11/11 | 8.11/2.17
-chat_inbound_headers_test.go:23 | TestChatInboundWorkflowHeaderDifferential | residency,hydration,journal | comparison,selector | 1/10/9/9 | 15.12/6.47
+chat_health_test.go:17 | TestChatHealthMutationOutcomes | residency,hydration,journal | outcome,selector | 2/3/11/11 | 8.11/2.17
+chat_inbound_headers_test.go:24 | TestChatInboundWorkflowHeaderOutcomes | residency,hydration,journal | outcome,selector | 1/10/9/9 | 15.12/6.47
 chat_job_scope_test.go:269 | TestChatClaimedJobScopeLifecycle | residency,hydration | selector | 5/17/11/11 | 138.04/10.12
 chat_link_headers_test.go:20 | TestLinkedChatPreviewHeadersDifferential | residency,hydration,journal | comparison,selector | 8/24/10/10 | 23.43/10.61
 chat_mutations_test.go:60 | TestChatMutationAdaptersDifferential | residency,hydration,journal,narrow,full | comparison,selector | 5/8/2/2 | 21.17/6.08
@@ -804,7 +807,7 @@ chat_sync_comments_test.go:21 | TestChatSyncCommentsDifferential | residency,hyd
 chat_team_scope_test.go:144 | TestChatBindingSkipReasonsBoundedAndLegacy | residency,hydration,journal | selector | 4/16/-/- | 11.51/-
 chat_thread_reply_test.go:15 | TestChatThreadReplyDifferential | residency,hydration,journal,narrow,full | comparison,selector | 8/8/12/12 | 15.35/5.51
 chat_unlink_test.go:20 | TestScaleChatUnlinkDifferential | residency,hydration | comparison,selector | 6/6/6/6 | 9.08/1.89
-chat_workflow_test.go:17 | TestChatWorkflowCardsDifferential | residency,hydration,journal | comparison,selector | 5/5/1/1 | 6.18/2.25
+chat_workflow_test.go:17 | TestChatWorkflowCardOutcomes | residency,hydration,journal | outcome,selector | 5/5/1/1 | 6.18/2.25
 coding_actor_access_test.go:120 | TestCodingStartRefusesUnreadableIssue | hydration,journal | fixture | 5/7/-/- | 8.46/-
 coding_actor_access_test.go:152 | TestCodingStartHonorsAPIKeyTeamScope | hydration,journal | fixture | 6/24/-/- | 13.55/-
 coding_actor_access_test.go:166 | TestCodingStartValidatesEnvironment | hydration,journal | fixture | 1/21/-/- | 13.6/-
@@ -813,18 +816,18 @@ coding_actor_access_test.go:212 | TestCodingStartRechecksActorAtRunTime | hydrat
 coding_actor_access_test.go:259 | TestCodingPromptAndModelRequestsRecheckCreator | hydration,journal | fixture | 3/22/-/- | 8.21/-
 coding_actor_access_test.go:296 | TestCodingEnvironmentPermissionEnforcedAtCredentialInjection | hydration,journal | fixture | 4/28/-/- | -/-
 coding_actor_access_test.go:397 | TestCodingSessionContextEnforcesSourceIssueVisibility | hydration,journal | fixture | 2/10/-/- | -/-
-coding_test.go:12 | TestScaleCodingSettingsDifferential | residency,hydration,journal | comparison,fixture | 6/17/2/2 | 30.75/9.28
+coding_test.go:12 | TestScaleCodingSettingsSurvivesReload | residency,hydration,journal | comparison,fixture | 6/17/2/2 | 30.75/9.28
 cold_authorization_test.go:82 | TestUnregisteredColdPagedAuthorizationReusesRequestView | residency,hydration,journal,access | selector | 1/14/10/10 | 3.89/-
 cold_authorization_test.go:152 | TestUnregisteredColdPagedAuthorizationViewRace | residency,hydration,journal | selector | 3/3/1/1 | 5.16/-
 cold_authorization_test.go:215 | TestColdAuthorizationFullHTTPHandoff | residency,hydration,journal,access | reload,selector | 1/23/10/10 | 4.39/0.82
 cold_authorization_test.go:306 | TestColdAuthorizationEarlyRefusalIsLazy | residency,hydration | selector | 7/20/7/7 | 3.97/0.45
-cold_authorization_test.go:339 | TestColdAuthorizationHandoffThenFreshAccessor | residency,hydration,journal,access | modes,selector | 8/25/1/1 | 3.86/0.83
+cold_authorization_test.go:339 | TestColdAuthorizationHandoffThenFreshAccessor | residency,hydration,journal,access | outcome,selector | 8/25/1/1 | 3.86/0.83
 cold_authorization_test.go:419 | TestColdQueryCacheAndDraftFreshAccessors | residency,hydration,journal | selector | 3/24/8/8 | 4.23/0.68
 cold_authorization_test.go:824 | TestColdAuthenticationPermissionMatrix | residency,hydration,journal,access,full | reload,selector | 5/11/4/4 | 34.47/5.94
 cold_drafts_test.go:89 | TestColdDraftValidatorDifferential | residency,hydration,journal,full | comparison,reload,selector | 5/20/9/9 | 15.6/4.92
 cold_drafts_test.go:193 | TestColdDraftRoutesAndCaptureTiming | residency,hydration,journal,full | reload,selector | 3/15/10/10 | 24.22/5.36
 cold_limit_test.go:23 | TestColdLimitAndHotIsolation | residency,hydration | fixture | 7/23/9/9 | 7.74/-
-cold_read_point_test.go:16 | TestPointDeletesDifferential | residency,hydration,journal | comparison,fixture | 3/20/1/1 | 40.24/15.11
+cold_read_point_test.go:16 | TestPointDeletesSurvivesReload | residency,hydration,journal | comparison,fixture | 3/20/1/1 | 40.24/15.11
 cold_read_point_test.go:79 | TestForeignDraftAndPointBudgets | residency,hydration,journal | selector | 4/18/5/5 | 15.72/2.54
 cold_read_thread_subscriptions_test.go:63 | TestThreadSubscriptionRoutesDifferential | residency,hydration,journal,narrow,full | comparison,selector | 4/2/8/8 | 94.58/18.81
 cold_routes_test.go:103 | TestColdLoopRoutesDifferential | residency,hydration,journal,full | comparison,modes,reload,selector | 2/4/10/10 | 16.5/3.54
@@ -841,13 +844,13 @@ collaboration_document_read_test.go:437 | TestCollaborationDocumentAuthorityAndL
 collaboration_document_test.go:153 | TestCollaborationDocumentDifferential | residency,hydration,journal,full | comparison,selector | 3/17/1/1 | 27.65/3.56
 collaboration_edit_access_test.go:212 | TestCollaborationIssueDescriptionFollowsPermissionChanges | full | fixture | 3/13/-/- | 18.24/-
 collection_authorization_test.go:20 | TestHotCollectionAuthorization | residency,hydration,access | selector | 5/10/7/7 | 30.1/4.42
-comment_action_read_scope_test.go:106 | TestLegacyCommentActionReadAllocations | residency,hydration,journal | selector | 4/8/5/5 | 11.53/-
-comment_action_read_scope_test.go:217 | TestCommentActionReadDifferential | residency,hydration,journal | comparison,selector | 5/25/3/3 | 17.52/-
+comment_action_read_scope_test.go:106 | TestCommentActionReadAllocations | residency,hydration,journal | selector | 4/8/5/5 | 11.53/-
+comment_action_read_scope_test.go:217 | TestCommentActionReadOutcomes | residency,hydration,journal | comparison,selector | 5/25/3/3 | 17.52/-
 comment_action_reads_test.go:59 | TestCommentActionReadRoutesDifferential | residency,hydration,journal,narrow,full | comparison,selector | 1/26/3/3 | 49.63/7.61
-comment_action_setting_start_test.go:20 | TestScaleCommentActionSettingStartDifferential | residency,hydration,journal | comparison,selector | 6/14/11/11 | 14.88/-
-comment_action_write_test.go:169 | TestScaleCommentActionGenerationDifferential | residency,hydration,journal,narrow,full | comparison,selector | 5/2/8/8 | 143.33/49.96
-comment_action_write_test.go:307 | TestScaleCommentActionClaimRaceDifferential | residency,hydration,journal,narrow | comparison,selector | 1/1/1/1 | 70.47/18.41
-comment_action_write_test.go:401 | TestScaleCommentActionResolutionDifferential | residency,hydration,journal,narrow | comparison,selector | 5/6/8/8 | 196.59/64.68
+comment_action_setting_start_test.go:20 | TestScaleCommentActionSettingStartsGenerationAfterReopen | residency,hydration,journal | comparison,selector | 6/14/11/11 | 14.88/-
+comment_action_write_test.go:169 | TestScaleCommentActionGenerationOutcomes | residency,hydration,journal,narrow,full | comparison,selector | 5/2/8/8 | 143.33/49.96
+comment_action_write_test.go:307 | TestScaleCommentActionClaimRaceOutcomes | residency,hydration,journal,narrow | comparison,selector | 1/1/1/1 | 70.47/18.41
+comment_action_write_test.go:401 | TestScaleCommentActionResolutionOutcomes | residency,hydration,journal,narrow | comparison,selector | 5/6/8/8 | 196.59/64.68
 compat_wrapper_boundary_test.go:812 | TestGuardRejectsFlagOnReachCompatWrapperBoundary | residency | rollout | 4/3/6/6 | 0/0
 compat_wrapper_routes_test.go:108 | TestIssuePermissionListHeadAndGetDifferential | residency,hydration | comparison,selector | 7/27/8/8 | 52.01/11.39
 compat_wrapper_routes_test.go:250 | TestSnapshotReservationDifferential | residency,hydration | comparison,selector | 2/22/6/6 | 11.76/1.32
@@ -869,13 +872,13 @@ coverage_loops_test.go:18 | TestLoopReadsDifferential | residency,hydration,jour
 coverage_scim_test.go:19 | TestSCIMGroupOrTeamDifferential | residency,hydration,journal | comparison,selector | 1/16/3/3 | 26.66/8.72
 creators_test.go:75 | TestCreatorDifferential | residency,hydration,journal,full | comparison,selector | 1/1/10/10 | 85.69/27.15
 credential_scope_test.go:14 | TestScaleSyncAPIKeyTeamScopeRoutes | sync | selector | 1/7/5/5 | 11.56/0.94
-credentials_test.go:10 | TestScaleCredentialRevocationDifferential | residency,hydration,journal | comparison,fixture | 3/19/1/1 | 30.91/11.14
-credentials_test.go:35 | TestScaleNotificationPreferencesDifferential | residency,hydration,journal | comparison,fixture | 2/26/10/10 | 21.76/7.43
-credentials_test.go:55 | TestScalePushSubscriptionDifferential | residency,hydration,journal | comparison,fixture | 5/25/9/9 | 31.93/9.33
+credentials_test.go:10 | TestScaleCredentialRevocationSurvivesReload | residency,hydration,journal | comparison,fixture | 3/19/1/1 | 30.91/11.14
+credentials_test.go:35 | TestScaleNotificationPreferencesSurvivesReload | residency,hydration,journal | comparison,fixture | 2/26/10/10 | 21.76/7.43
+credentials_test.go:55 | TestScalePushSubscriptionSurvivesReload | residency,hydration,journal | comparison,fixture | 5/25/9/9 | 31.93/9.33
 customer_merge_test.go:90 | TestCustomerWriteAuthorizationConsistentAcrossMergeDeleteAndInAppAgent | full | fixture | 7/7/-/- | -/-
 customer_taxonomy_test.go:21 | TestCustomerTaxonomySourceHold | residency,hydration,journal | selector | 4/17/7/7 | 8.07/1.26
 customer_taxonomy_test.go:124 | TestCustomerTaxonomyAtomicScopeHold | residency,hydration,journal | selector | 3/24/12/12 | 9.19/2.46
-cycle_authorization_test.go:16 | TestCycleAuthorizationDifferential | residency,hydration,journal,full | comparison,fixture | 2/6/10/10 | 151.39/40.65
+cycle_authorization_test.go:16 | TestCycleAuthorizationOutcomes | residency,hydration,journal,full | comparison,fixture | 2/6/10/10 | 151.39/40.65
 cycle_settings_persist_test.go:84 | TestCycleSettingsPersistAutoCreateOff | residency,hydration,journal | modes,fixture | 7/7/-/- | 11.82/-
 cycle_settings_persist_test.go:93 | TestCycleSettingsPersistEveryField | residency,hydration,journal | modes,fixture | 3/15/-/- | 7.5/-
 cycle_settings_persist_test.go:105 | TestCycleSettingsAutoCreateOnCreatesCycles | residency,hydration,journal | modes,fixture | 4/27/-/- | 7.54/-
@@ -883,17 +886,17 @@ cycle_settings_persist_test.go:118 | TestCycleSettingsLegacyRowsUpgradeOnce | re
 cycle_settings_persist_test.go:181 | TestCycleSettingsExplicitZeroCapacityRowIsKept | residency,hydration,journal | modes,fixture | 6/22/-/- | 4.16/-
 default_viewer_auth_test.go:123 | TestDefaultViewerAuthenticationDifferential | residency,hydration | comparison,selector | 3/23/6/6 | 3.88/0.54
 default_viewer_auth_test.go:167 | TestOAuthRequestUserLiteralDifferential | residency,hydration | comparison,selector | 4/6/8/8 | 4.54/0.49
-delivery_audit_test.go:15 | TestDeliveryAuditDifferential | residency,hydration,journal | comparison,selector | 8/6/3/3 | 16.6/5.19
-delivery_outcomes_test.go:227 | TestDeliveryOutcomesDifferential | residency,hydration,journal | comparison,modes,reload,selector | 7/14/4/4 | 35.17/-
+delivery_audit_test.go:15 | TestDeliveryAuditOutcomes | residency,hydration,journal | outcome,selector | 8/6/3/3 | 16.6/5.19
+delivery_outcomes_test.go:227 | TestDeliveryRetryOutcomes | residency,hydration,journal | comparison,modes,reload,selector | 7/14/4/4 | 35.17/-
 delivery_outcomes_test.go:395 | TestConcurrentWorkers | residency,hydration,journal,full | modes,selector | 6/24/12/12 | 5.41/-
 delivery_scheduler_test.go:17 | TestDeliverySchedulerIdleWorkspaceWork | residency,hydration,journal | selector | 2/2/-/- | -/-
 delivery_scheduler_test.go:129 | TestDeliverySchedulerIdleClonesAndEmailDigests | residency,hydration,journal | selector | 4/12/4/4 | -/-
 delivery_worker_test.go:27 | TestIntegrationEnvelopeDifferential | residency | comparison,selector | 4/13/4/4 | 4.84/-
 delivery_worker_test.go:249 | TestDeliveryWorkerNetworkAndCAS | residency,hydration,journal | fixture | 8/24/6/6 | 56.22/-
-desktop_ack_routes_test.go:18 | TestDesktopAcknowledgementRoutesDifferential | residency,hydration,journal,full | comparison,selector | 2/25/11/11 | 93.27/17.78 | bounded-activation
+desktop_ack_routes_test.go:17 | TestDesktopAcknowledgementRoutesOutcomes | residency,hydration,journal | outcome,reload | 2/25/11/11 | 9.21/21.73 (MySQL) | bounded-activation
 direct_comment_baseline_test.go:20 | TestDirectCommentBaseline | residency,hydration,journal,full | selector | 8/5/12/12 | 25.73/3.48
 discussion_routes_test.go:20 | TestDiscussionRoutesDifferential | residency,hydration,journal,full | comparison,selector | 3/22/4/4 | 28.29/5.47
-discussion_write_test.go:279 | TestNativeDiscussionWriteDifferential | residency,hydration,journal,full | comparison,reload,selector | 7/28/6/6 | 63.73/12.19
+discussion_write_test.go:279 | TestNativeDiscussionWriteGolden | residency,hydration,journal,full | comparison,reload,selector | 7/28/6/6 | 63.73/12.19
 dm_inbox_test.go:17 | TestDMInboxDifferential | residency,hydration | comparison,selector | 7/6/6/6 | 6.88/3.88
 dm_point_test.go:21 | TestDMPointOutputDifferential | residency,hydration,journal | comparison,selector | 7/27/1/1 | 30.46/10.7
 doc_routes_test.go:91 | TestScaleDocRoutesDifferential | residency,hydration,journal,record | comparison,selector | 6/9/9/9 | 48.81/- | bounded-activation
@@ -941,7 +944,7 @@ enable_test.go:23 | TestScaleEnabledPermissionsAndSideEffects | narrow | selecto
 enable_test.go:144 | TestScalePaginatedCascadesDifferential | hydration,narrow,record | comparison,selector | 5/3/4/4 | 65.97/4.6
 enable_test.go:180 | TestScaleCascadeCrashResume | hydration,narrow,record | selector | 1/6/6/6 | 44.89/2.84
 enable_test.go:285 | TestScaleUpdateNotificationsDifferential | hydration,narrow,record | comparison,selector | 8/3/12/12 | 25.53/2.09
-enable_test.go:337 | TestScaleMixedReplicaWrites | hydration,narrow,record | selector | 3/16/7/7 | 13.06/0.99
+enable_test.go:337 | TestScaleReplicaWritesSurviveRestart | hydration,narrow,record | selector | 3/16/7/7 | 13.06/0.99
 enable_test.go:392 | TestScaleTeamMoveWithEarlierValidationRecord | hydration,narrow,record | selector | 5/10/5/5 | 14.48/0.87
 epoch_budget_test.go:16 | TestScaleRealtimeBurstWaitsForProjectionBudget | journal,sync | selector | 2/21/10/10 | 12.36/-
 epoch_cache_test.go:20 | TestScaleEpochContextsReuseAcrossEvents | journal,sync | selector | 1/10/3/3 | 11.2/1.73
@@ -958,13 +961,13 @@ epoch_measure_test.go:20 | TestScaleEpochFanoutMeasurements | journal,sync | sel
 epoch_measure_test.go:65 | TestScaleLiveFanoutMeasurements | journal,sync,full | selector | 4/4/12/12 | -/0
 epoch_unique_test.go:17 | TestScaleEpochTwoThousandCredentialContextsRemainReusable | journal,sync | selector | 2/15/9/9 | 70.47/22.71
 erasure_test.go:18 | TestErasureIdentityDifferential | residency,hydration,journal | comparison,selector | 1/3/3/3 | 14.74/3.4
-erasure_test.go:126 | TestErasureLegacySuccessAndRemainingWriter | residency,hydration,journal | selector | 6/2/1/1 | 12.98/1.96
+erasure_test.go:123 | TestErasureServingRouteOutcomes | residency,hydration,journal | outcome,selector | 6/2/1/1 | 12.98/1.96
 erasure_test.go:173 | TestErasureIdentityBaseline | residency,hydration,journal,full | selector | 3/28/2/2 | 15.46/1.94
 escaped_label_authorization_test.go:16 | TestEscapedLabelAuthorization | residency,hydration,journal,access | comparison,selector | 6/3/10/10 | 106.21/123.34
 escaped_legacy_issue_authorization_test.go:16 | TestEscapedLegacyIssueAuthorization | residency,hydration,journal,access | selector | 5/5/10/10 | 25.16/4.66
-escaped_membership_authorization_test.go:23 | TestEscapedMembershipAuthorization | residency,hydration,journal,access | comparison,selector | 5/9/7/7 | 92.13/132.46
+escaped_membership_authorization_test.go:23 | TestEscapedMembershipAuthorizationGolden | residency,hydration,journal,access | comparison,selector | 5/9/7/7 | 92.13/132.46
 escaped_resource_authorization_test.go:16 | TestEscapedResourceAuthorization | residency,hydration,journal,access | selector | 5/9/8/8 | 58.06/23.51
-escaped_team_authorization_test.go:19 | TestEscapedTeamAuthorizationDifferential | residency,hydration,journal,access,full | comparison,selector | 6/18/2/2 | 39.46/8.99
+escaped_team_authorization_test.go:19 | TestEscapedTeamAuthorizationGolden | residency,hydration,journal,access,full | comparison,selector | 6/18/2/2 | 39.46/8.99
 event_source_test.go:136 | TestScalePermissionDifferentialEventSource | sync | comparison,selector | 3/1/2/2 | 13.55/2.01
 event_source_test.go:183 | TestScaleSourceFramesAreImmutableAndRevocationIsFresh | sync | selector | 7/4/8/8 | 13.6/1.46
 event_source_test.go:341 | TestScaleFlagsAndFallback | sync | selector | 8/23/1/1 | 0/0
@@ -974,27 +977,27 @@ failure_test.go:104 | TestScaleConcurrentFreshnessUsesOneConsumer | journal,peer
 failure_test.go:133 | TestScaleCommitChild | journal | selector | 3/27/7/7 | -/0 | bounded-activation
 failure_test.go:158 | TestScaleFailedApplyKeepsCursorAndPublishesNothing | journal,peer | selector | 1/3/4/4 | 6.5/1.1 | bounded-activation
 failure_test.go:193 | TestScaleAuthorizationStopsOnFreshnessError | journal,peer | selector | 3/3/3/3 | 4.6/0.77 | bounded-activation
-fallback_authorization_test.go:13 | TestFallbackAuthorizationDifferential | residency,hydration,journal,full | comparison,fixture | 4/1/10/10 | 186.03/53.18
+fallback_authorization_test.go:13 | TestFallbackAuthorizationOutcomes | residency,hydration,journal,full | comparison,fixture | 4/1/10/10 | 186.03/53.18
 file_preview_test.go:241 | TestFilePreviewPublicGitHubFileWithRange | full | fixture | 6/3/-/- | 5.23/-
 file_preview_test.go:276 | TestFilePreviewPrivateRepoUsesIntegrationTokenWithoutLeakingIt | full | fixture | 7/22/-/- | 3.48/-
 file_preview_test.go:322 | TestFilePreviewRejectsLargeBinaryAndRateLimitedFiles | full | fixture | 1/7/-/- | 5.45/-
 file_preview_test.go:349 | TestFilePreviewGitLabUsesConnectedInstanceToken | full | fixture | 3/28/-/- | 3.65/-
 file_signing_authorization_test.go:23 | TestSignedFileLinksFollowReadAuthorization | hydration,journal | selector | 7/22/-/- | 29.22/-
-filter_auth_test.go:19 | TestFilterSuggestionAuthorizationDifferential | residency,hydration,access | comparison,selector | 2/3/1/1 | 22.47/2.28
+filter_auth_test.go:19 | TestFilterSuggestionAuthorizationGolden | residency,hydration,access | comparison,selector | 2/3/1/1 | 22.47/2.28
 flags_test.go:10 | TestScaleFamilyRollbackAndHydrationGate | hydration,record | selector | 3/10/12/12 | 0/0
 former_member_document_test.go:44 | TestFormerMemberDocumentDifferential | residency,hydration,journal,full | comparison,selector | 6/6/11/11 | 24.94/-
 general_bootstrap_test.go:299 | TestGeneralBootstrapHTTP | residency,hydration,journal,full | selector | 5/27/7/7 | 312.41/35.75
 github_test.go:108 | TestGitHubIdentityDifferential | residency,hydration,journal,full | comparison,selector | 8/18/3/3 | 24.44/10
 gitlab_rotation_test.go:14 | TestGitLabRotationSnapshotCancellation | residency,hydration,journal | selector | 5/25/5/5 | 4.11/0.73
-gitlab_source_test.go:17 | TestGitLabInstalledSourceHold | residency,hydration,journal | selector | 6/12/3/3 | 3.91/0.89
-gitlab_source_test.go:97 | TestGitLabAggregateSourceHold | residency,hydration,journal,full | modes,selector | 4/22/8/8 | 5.33/0.84
+gitlab_source_test.go:17 | TestGitLabInstalledSourceOutcomes | residency,hydration,journal | outcome,reload | 6/12/3/3 | 0.34/2.70 (MySQL)
+gitlab_source_test.go:77 | TestGitLabAggregateSourceHold | residency,hydration,journal,full | modes,selector | 4/22/8/8 | 5.33/0.84
 grants_test.go:13 | TestScaleGuestGrantAndRevocation | internal | selector | 6/1/7/7 | 7.69/0.96
 grants_test.go:53 | TestScaleQueuedKeyRechecksCurrentScope | internal | selector | 1/20/3/3 | 5.22/0.48
 group_tool_request_test.go:20 | TestGroupToolRequestDifferential | residency,hydration,journal,narrow,full | comparison,selector | 4/6/3/3 | 13.12/2.24
 guidance_test.go:15 | TestGuidanceProperties | residency,hydration,journal,full | selector | 2/12/12/12 | 27.1/6.36
-history_authorization_test.go:18 | TestHistoryAuthorizationDifferential | residency,hydration,journal,access | comparison,selector | 6/20/12/12 | 18.39/4.1
-hot_auth_closure_test.go:21 | TestHotAuthorizationClosure | residency,hydration,journal,access | selector | 6/21/2/2 | 43.13/12.26
-hot_chat_sources_test.go:22 | TestScaleHotChatSourcesQueueDifferential | residency,hydration,journal | comparison,selector | 1/25/6/6 | 12.57/2.24
+history_authorization_test.go:17 | TestHistoryAuthorizationOutcomes | residency,hydration,journal,access | outcome,reload | 6/20/12/12 | 1.50/4.07 (MySQL)
+hot_auth_closure_test.go:20 | TestHotAuthorizationClosureGolden | residency,hydration,journal,access | selector | 6/21/2/2 | 43.13/12.26
+hot_chat_sources_test.go:22 | TestScaleHotChatSourcesQueueOutcomes | residency,hydration,journal | golden,selector | 1/25/6/6 | 12.57/2.24
 hot_chat_sources_test.go:130 | TestScaleHotChatSourcesRenderingDifferential | residency,hydration,journal | comparison,selector | 3/27/11/11 | 14.52/4.52
 hot_delivery_email_test.go:17 | TestScaleHotDeliveryEmailDifferential | residency,hydration | comparison,modes,selector | 8/25/12/12 | 19.92/2.08
 hot_document_read_test.go:16 | TestScaleHotDocumentReadHTTPMatrix | residency,hydration,journal,sync,record | selector | 2/15/1/1 | 621.21/208.72
@@ -1021,7 +1024,7 @@ hot_webhook_disable_test.go:16 | TestScaleHotWebhookDisableCallbackDifferential 
 hot_webhook_failure_test.go:17 | TestScaleHotWebhookFailureAdapter | residency,hydration | modes,selector | 8/23/11/11 | 7.41/0.91
 http_alloc_test.go:17 | TestScaleHTTPAllocations | narrow | selector | -/-/-/- | -/- | build tag loadtest
 identity_test.go:15 | TestScaleIdentityDifferential | residency,hydration,journal | comparison,selector | 8/24/7/7 | 14.31/2.73
-import_source_hold_test.go:18 | TestImportMultipartSourceHold | residency,hydration,journal | selector | 7/19/4/4 | 3.84/2.8
+import_source_hold_test.go:18 | TestImportMultipartSourceHold | residency,hydration,journal | golden | 7/19/4/4 | 5.03/2.8
 import_source_hold_test.go:98 | TestImportHandoffSource | residency,hydration | selector | 7/23/2/2 | 4.16/0.5
 installed_identity_remigration_test.go:32 | TestInstalledDefaultTaskSourceDifferential | residency,hydration,journal | comparison,selector | 4/19/11/11 | 6.53/0.99
 installed_identity_remigration_test.go:109 | TestInstalledExportNamespaceDifferential | residency,hydration,journal | comparison,selector | 5/12/12/12 | 6.05/1.36
@@ -1029,8 +1032,8 @@ installed_identity_remigration_test.go:166 | TestInstalledExportIdentityLifetime
 installed_identity_remigration_test.go:197 | TestExportCompletionSourceHold | residency,hydration,journal | selector | 5/10/12/12 | 5.95/0.6
 integration_application_identity_test.go:21 | TestApplicationIdentityDifferential | residency,hydration,journal | comparison,selector | 2/28/6/6 | 22.23/8.07
 integration_application_identity_test.go:157 | TestApplicationTaskIdentityDifferential | residency,hydration,journal | comparison,selector | 7/18/9/9 | 18.72/5.51
-integration_gitlab_rotation_test.go:31 | TestGitLabRotationDifferential | residency,hydration,journal,full | comparison,selector | 1/8/12/12 | 6.83/-
-integration_hotspot_sql_test.go:20 | TestIntegrationHotspotSQL | residency,hydration,journal | selector | 2/22/-/- | -/-
+integration_gitlab_rotation_test.go:31 | TestGitLabRotationOutcomes | residency,hydration,journal,full | comparison,selector | 1/8/12/12 | 6.83/-
+integration_hotspot_sql_test.go | TestIntegrationHotspotSQL | required startup | warm/reloaded SQL limits | 2/22/-/- | 1.55/-
 integration_oauth_test.go:44 | TestIntegrationOAuthDifferential | residency,hydration,journal,full | comparison,selector | 4/24/2/2 | 77.16/23.04
 integration_ownership_test.go:24 | TestIntegrationEnvelopeFallbacksAndOwnership | residency | selector | 4/20/8/8 | 4.21/-
 integration_ownership_test.go:112 | TestIntegrationWorkerNearLimit | residency,hydration,journal | reload,fixture | 6/11/3/3 | 692/-
@@ -1038,8 +1041,8 @@ integration_ownership_test.go:158 | TestResultAdmissionFailureBeforeRetryCommit 
 integration_probe_test.go:14 | TestIntegrationProbeWithoutConnectionDifferential | residency,hydration,journal | comparison,selector | 3/5/8/8 | 17.91/3.26
 integration_raw_utf8_test.go:211 | TestIntegrationHTTPRawUTF8 | residency,hydration,journal | fixture | 7/21/12/12 | 11.27/-
 integration_team_slack_notifications_test.go:37 | TestScaleTeamSlackNotificationsDifferential | residency,hydration,journal | comparison,selector | 1/18/3/3 | 26.95/4.3
-integration_test.go:11 | TestScaleIntegrationErrorDifferential | residency,hydration,journal | comparison,fixture | 7/11/8/8 | 23.32/5.23
-integration_test.go:29 | TestScaleJiraLinkDifferential | residency,hydration,journal | comparison,fixture | 6/19/4/4 | 36.95/11.71
+integration_test.go:11 | TestScaleIntegrationErrorSurvivesReload | residency,hydration,journal | comparison,fixture | 7/11/8/8 | 23.32/5.23
+integration_test.go:29 | TestScaleJiraLinkSurvivesReload | residency,hydration,journal | comparison,fixture | 6/19/4/4 | 36.95/11.71
 integrations_test.go:21 | TestScaleIntegrationDifferential | residency,hydration,journal | comparison,selector | 7/6/9/9 | 53.58/13.3
 integrations_test.go:100 | TestScaleConnectorDifferential | residency,hydration,journal,full | comparison,selector | 4/20/1/1 | 13.77/2.55
 integrations_test.go:172 | TestScaleAgentWebhookScanDifferential | residency,hydration,journal | comparison,selector | 8/4/5/5 | 17.06/2.31
@@ -1060,7 +1063,7 @@ issue_bootstrap_deadline_test.go:25 | TestIssueBootstrapFirstByteBound | residen
 issue_bootstrap_deadline_test.go:174 | TestDetachedBootstrapSendsStatusBeforeBody | hydration | selector | 2/10/10/10 | -/-
 issue_bootstrap_routes_test.go:280 | TestIssueBootstrapRegisteredRoutes | residency,hydration,journal,full | reload,selector | 5/9/12/12 | 32.25/7.55 | bounded-activation
 issue_bootstrap_team_policy_scale_test.go:15 | TestIssueRecordsBootstrapUsesCanonicalTeamPolicyPages | residency,hydration,journal | selector | 7/7/-/- | 10.55/-
-issue_cascade_scope_test.go:32 | TestIssueCascadeScopesMatchFullPath | residency,full | comparison,fixture | 3/16/-/- | 16.58/-
+issue_cascade_scope_test.go:32 | TestIssueCascadeWarmAndReloaded | residency,full | comparison,fixture | 3/16/-/- | 16.58/-
 issue_child_authorization_test.go:176 | TestIssueChildAuthorization | residency,hydration | reload,selector | 5/15/12/12 | 101.23/52.44
 issue_collaboration_join_test.go:105 | TestScaleIssueCollaborationJoinDifferential | residency,hydration,journal,full | comparison,reload,selector | 6/12/11/11 | 13.94/-
 issue_creation_test.go:135 | TestCreationProjectionScope | residency,hydration,journal,full | selector | 5/16/2/2 | 14.92/2.67
@@ -1073,7 +1076,7 @@ issue_permission_read_test.go:172 | TestIssuePermissionGETMiddlewareDifferential
 issue_query_errors_test.go:60 | TestIssueQueryConnectionFailureRetryClassification | inspect fixture | reload | 7/14/-/- | 0/-
 issue_reaction_routes_test.go:22 | TestIssueReactionRoutesDifferential | residency,hydration,journal,narrow,full | comparison,selector | 5/20/3/3 | 27.72/7.27
 issue_read_authorization_test.go:21 | TestLegacyIssueReadAndLabelAuthorization | residency,hydration,journal,access | selector | 2/5/6/6 | 32.33/4.69
-issue_read_freshness_test.go:19 | TestIssueReadFreshnessDifferential | residency,hydration,journal,catalog,peer | comparison,selector | 6/20/-/- | 9.37/-
+issue_read_freshness_test.go:19 | TestIssueReadFreshnessDuringPeerLag | residency,hydration,journal,catalog,peer | comparison,selector | 6/20/-/- | 9.37/-
 issue_record_authorization_race_test.go:16 | TestBoundedSQLiteIssueAuthorizationPolicyRace | residency,hydration,journal | selector | 6/2/-/- | 5.77/-
 issue_record_authorization_test.go:17 | TestIssueRecordAuthorizationDifferential | residency,hydration,full | comparison,reload,selector | 5/21/12/12 | 176.55/106.17
 issue_relation_routes_test.go:114 | TestIssueRelationRoutesDifferential | residency,hydration,journal,narrow | comparison,selector | 7/11/6/6 | 218.39/47.41
@@ -1083,17 +1086,17 @@ issue_releases_test.go:438 | TestIssueReleasesConcurrent | residency,hydration,j
 issue_update_snapshot_move_test.go:135 | TestIssueUpdateStoredMoveAudienceDifferential | residency,hydration,journal | comparison,reload,fixture | 1/4/3/3 | 83.3/24.53
 issue_update_snapshot_move_test.go:251 | TestIssueUpdateStalePeerRouteDifferential | residency,hydration,journal | comparison,reload,fixture | 4/13/4/4 | 65.17/14.1
 issue_update_test.go:397 | TestScaleIssueUpdateFieldsDifferential | residency,hydration,journal | comparison,selector | 6/2/6/6 | 324.02/80.62
-issue_update_test.go:478 | TestScaleIssueUpdateTeamMoveDifferential | residency,hydration,journal | comparison,selector | 2/10/3/3 | 201.68/34.91
+issue_update_test.go:478 | TestScaleIssueUpdateTeamMoveOutcomes | residency,hydration,journal | comparison,selector | 2/10/3/3 | 201.68/34.91
 issue_update_test.go:579 | TestScaleIssueUpdateStoreBoundaries | residency,hydration,journal,full | selector | 3/12/7/7 | 21.8/3.22
-issue_update_test.go:616 | TestScaleIssueUpdateSchedulerDifferential | residency,hydration,journal | comparison,selector | 8/23/4/4 | 27.44/7.6
+issue_update_test.go:616 | TestScaleIssueUpdateSchedulerOutcomes | residency,hydration,journal | comparison,selector | 8/23/4/4 | 27.44/7.6
 issue_update_test.go:685 | TestScaleIssueUpdateConcurrentSameIssue | residency,hydration,journal,full | comparison,selector | 8/19/9/9 | 51.86/8.97
 issue_update_test.go:762 | TestScaleIssueUpdateInlineCollections | residency,hydration,journal,full | selector | 3/16/7/7 | 33.76/6.99
-issue_update_test.go:803 | TestScaleIssueUpdateWithoutAuthDifferential | residency,hydration,journal | comparison,selector | 5/5/4/4 | 83.47/22.86
+issue_update_test.go:803 | TestScaleIssueUpdateWithoutAuthOutcomes | residency,hydration,journal | comparison,selector | 5/5/4/4 | 83.47/22.86
 issue_write_differential_test.go:67 | TestIssueWriteDifferential | residency,hydration,journal | comparison,selector | 2/2/8/8 | 903.53/-
 issue_write_scope_budget_test.go:78 | TestIssueWriteAllocations | residency,hydration,journal,narrow | selector | 1/2/9/9 | 70.51/-
 jira_source_test.go:18 | TestJiraRemoteInstalledSourceHold | residency,hydration,journal | selector | 3/26/8/8 | 15.07/3.1
 jira_source_test.go:90 | TestJiraLinksInstalledSourceHold | residency,hydration,journal | selector | 7/27/10/10 | 13.22/3.06
-journal_fallback_test.go:14 | TestScaleJournalFallbackKeepsDeliveryAndFreshPermissions | journal,sync | selector | 7/23/1/1 | 34.25/5.62
+journal_fallback_test.go:14 | TestScaleJournalGapPreservesLiveRevocation | journal,sync | selector | 7/23/1/1 | 34.25/5.62
 journal_peers_test.go:16 | TestScaleCanonicalWriterAndBoundedReplica | hydration,record | selector | 2/28/8/8 | 5.85/0.9
 journal_peers_test.go:52 | TestScaleQueuedVersionRevocation | hydration | selector | 1/10/10/10 | 7.81/1.06
 key_team_scope_realtime_test.go:26 | TestKeyTeamScopeRealtimeDocuments | residency,hydration,journal | modes,selector | 8/14/-/- | 8.32/-
@@ -1123,7 +1126,7 @@ large_issue_releases_test.go:223 | TestLargeIssueReleasesRemoveDescriptionAtMaxD
 large_issue_releases_test.go:227 | TestLargeIssueReleasesPlainDescriptionDifferential | residency,hydration,journal,narrow | comparison,fixture | 6/16/10/10 | 236.94/75
 large_issue_releases_test.go:231 | TestLargeIssueReleasesOverLimitDescriptionDifferential | residency,hydration,journal,narrow | comparison,fixture | 6/27/1/1 | 484.7/80
 large_issue_releases_test.go:235 | TestLargeIssueReleasesPeerDifferential | residency,hydration,journal,narrow | comparison,fixture | 1/24/11/11 | 524.12/363.25
-legacy_issue_denial_test.go:21 | TestEmptyLegacyIssueAuthorization | residency,hydration,journal,access | selector | 4/18/11/11 | 31.07/5.48
+legacy_issue_denial_test.go:20 | TestEmptyLegacyIssueAuthorizationGolden | exact authorization outcomes and SQL visibility | golden | 4/18/11/11 | 31.07/5.48
 legacy_issue_memory_test.go:24 | TestLegacyWritesAndRealtimeDoNotReadUnrelatedIssues | residency,sync | selector | 3/15/-/- | 4.22/-
 legacy_issue_memory_test.go:105 | TestLegacyIssueMemoryAt75675Rows | residency | selector | 1/9/-/- | -/-
 legacy_projection_budget_test.go:27 | TestLegacyBootstrapAndResourceShareProjectionBudget | residency,hydration,access | selector | 8/24/-/- | 4.16/-
@@ -1154,11 +1157,11 @@ loop_contract_busy_test.go:20 | TestScaleLoopContractStoreWaitsOutBusyColdSlot |
 loop_document_occurrence_test.go:144 | TestLoopOccurrenceClaimsAcrossRuns | full | fixture | 6/2/-/- | 3.64/-
 loop_finish_test.go:15 | TestScaleLoopFinishDifferential | residency,hydration | comparison,selector | 3/27/5/5 | 5.42/0.52
 loop_key_test.go:13 | TestLoopTeamKeyDispatchDifferential | residency,hydration | comparison,selector | 2/25/5/5 | 15.47/1.5
-loop_next_run_test.go:61 | TestLoopNextRunDifferential | residency,hydration,journal | comparison,fixture | 6/23/12/12 | 435.93/55
-loop_next_run_test.go:65 | TestLoopNextRunReloadedDifferential | residency,hydration,journal | comparison,reload,fixture | 3/25/11/11 | 497.73/55
+loop_next_run_test.go:61 | TestLoopNextRunOutcomes | residency,hydration,journal | comparison,fixture | 6/23/12/12 | 435.93/55
+loop_next_run_test.go:65 | TestLoopNextRunReopenedOutcomes | residency,hydration,journal | comparison,reload,fixture | 3/25/11/11 | 497.73/55
 loop_no_output_test.go:13 | TestLoopNoOutputIsMissingOutputNotAnEmptyReply | full | fixture | 1/28/-/- | 5.67/-
 loop_run_scale_test.go:39 | TestLoopRunAtScale | full | selector | 4/4/-/- | -/-
-loop_run_start_test.go:88 | TestLoopRunStartDifferential | residency,hydration,journal | comparison,reload,selector | 3/18/7/7 | 79.54/15.45
+loop_run_start_test.go:88 | TestLoopRunStartOutcomes | residency,hydration,journal | comparison,reload,selector | 3/18/7/7 | 79.54/15.45
 loop_runs_read_test.go:23 | TestLoopRunReads | hydration,full | selector | 8/5/2/2 | 14.81/-
 loop_source_test.go:18 | TestLoopSettingsSourceHold | residency,hydration,journal | selector | 4/25/4/4 | 3.83/0.8
 loop_source_test.go:112 | TestLoopVersionsSourceHold | residency,hydration,journal | selector | 4/9/11/11 | 4.08/0.66
@@ -1174,32 +1177,32 @@ measure_test.go:16 | TestScaleMeasurementsMeasure | presence | selector | 5/9/4/
 member_directory_test.go:21 | TestMemberDirectoryDifferential | residency,hydration,journal | comparison,selector | 7/10/3/3 | 13.12/2.26
 member_directory_test.go:155 | TestMemberDirectoryAllocationSample | residency,hydration | selector | 2/19/6/6 | 5.25/0.5
 member_transport_test.go:18 | TestScaleThousandMemberTransport | hydration | selector | 5/14/4/4 | 29.78/3.97
-membership_authorization_test.go:22 | TestMembershipAuthorization | residency,hydration,access | selector | 5/7/1/1 | 37.92/7.53
+membership_authorization_test.go:22 | TestMembershipAuthorizationGolden | residency,hydration,access | selector | 5/7/1/1 | 37.92/7.53
 mentions_test.go:41 | TestMentionDifferential | inspect fixture | comparison | 1/23/3/3 | 0.01/0
 mentions_test.go:102 | TestContentStatePermissions | residency,hydration,journal | selector | 8/28/4/4 | 312.72/77.42
 mentions_test.go:150 | TestContentStateRouteDifferential | residency,hydration,journal | comparison,selector | 4/8/2/2 | 59.01/17.21
 message_point_test.go:21 | TestMessagePointDifferential | residency,hydration,journal | comparison,selector | 7/4/12/12 | 32.52/21
 metadata_event_paths_test.go:21 | TestMetadataEventHandlerFullPathParity | residency,full | comparison,modes,selector | 4/10/-/- | 116.19/-
 metadata_prepare_test.go:89 | TestMetadataPrepareCommandReadiesBoundedStart | residency,hydration,journal,catalog | selector | 8/2/-/- | 18.3/-
-metadata_upgrade_mysql_integration_test.go:29 | TestDefaultMetadataUpgradeWithRestrictedMySQL | inspect fixture | rollout | -/-/-/- | -/- | build tag integration
-metadata_upgrade_test.go:34 | TestDefaultMetadataUpgrade | inspect fixture | rollout | 7/28/-/- | 12.15/-
-mode_test.go:17 | TestScaleOffPreservesLegacyCoordination | residency,journal,peer | selector | 3/2/8/8 | 46.46/8.44 | bounded-activation
+metadata_upgrade_mysql_integration_test.go:29 | TestStartupUpgradeWithRestrictedMySQL | inspect fixture | rollout | -/-/-/- | -/- | build tag integration
+metadata_upgrade_test.go:34 | TestStartupUpgradePreservesWorkspaceOutcomes | inspect fixture | rollout | 7/28/-/- | 12.15/-
+mode_test.go:17 | TestScaleLegacyRedisReloadsResidentWorkspace | residency,journal,peer | selector | 3/2/8/8 | 46.46/8.44 | bounded-activation
 mode_test.go:108 | TestScaleLegacyFreshnessChecksSQLBeforeReload | residency,journal,peer | selector | 6/15/9/9 | 8.56/- | bounded-activation
 mode_test.go:170 | TestScaleOffKeepsLegacyQueue | peer | selector | 8/6/5/5 | 0/0 | bounded-activation
 mode_test.go:188 | TestScaleOffFreshnessDuringRedisOutage | journal,peer | selector | 5/16/9/9 | 2.6/0.74 | bounded-activation
 mode_test.go:205 | TestScaleUnavailableJournalLogsOnce | peer | selector | 6/1/9/9 | 0/0 | bounded-activation
 mutation_database_outage_test.go:22 | TestDatabaseOutageMutationRoutes | residency,hydration,journal,catalog,peer | fixture | 5/13/-/- | 5.51/-
 mutation_fast_path_test.go:25 | TestMutationFastPathsMatchFullPath | residency,full | comparison,fixture | 1/1/-/- | 17.43/-
-mutation_inputs_test.go:22 | TestScaleMutationSideEffectsDifferentialMutationInputs | residency,narrow,full | comparison,selector | 7/7/4/4 | 101.79/4.91
+mutation_inputs_test.go:22 | TestScaleMutationSideEffectsOutcomes | residency,narrow,full | comparison,selector | 7/7/4/4 | 101.79/4.91
 mutation_inputs_test.go:242 | TestScalePermissionMatrixMutationInputs | narrow | selector | 2/23/11/11 | 297.94/19.5
 mutation_inputs_test.go:268 | TestScaleRequestAttribution | narrow | selector | 3/12/4/4 | 66.86/2.34
 mutations_test.go:21 | TestScaleMutationSideEffectsDifferentialMutations | hydration,journal,record | comparison,selector | 7/20/2/2 | 91.33/11.81
 mutations_test.go:268 | TestScaleInvalidRecordKeysKeepBusinessErrors | hydration,record | selector | 4/26/4/4 | 9.69/0.66
 native_readers_test.go:22 | TestClassicHTTPConfiguration | residency,hydration,journal | selector | 7/12/5/5 | 12.29/1.78
 native_readers_test.go:87 | TestOwnedExportsDifferential | residency,hydration,journal | comparison,selector | 6/14/2/2 | 79/28.54
-new_workspace_test.go:240 | TestCreatedWorkspaceMatchesLegacy | inspect fixture | comparison | 7/21/7/7 | 46.92/-
-notification_card_test.go:18 | TestPersonalNotificationCardDifferential | residency,hydration,journal | comparison,selector | 3/19/10/10 | 14.24/2.26
-notification_point_test.go:20 | TestNotificationPointDifferential | residency,hydration,journal | comparison,selector | 7/15/1/1 | 19.13/7.02
+new_workspace_test.go:190 | TestCreatedWorkspaceSurvivesRestart | residency,hydration,journal | outcome,reload | 7/21/7/7 | -/-
+notification_card_test.go:18 | TestPersonalNotificationCardOutcomes | residency,hydration,journal | outcome,reload | 3/19/10/10 | 1.24/4.61 (MySQL)
+notification_point_test.go:20 | TestNotificationPointOutcomes | residency,hydration,journal | comparison,selector | 7/15/1/1 | 19.13/7.02
 notification_read_test.go:12 | TestNotificationReadCallerEffects | residency,hydration | selector | 7/9/7/7 | 5.52/0.7
 notification_state_test.go:26 | TestScaleRecipientPermissionDifferential | inspect fixture | comparison | 3/26/1/1 | 15.66/1.74
 notifications_test.go:176 | TestPreferencesDifferential | residency,hydration,journal,full | comparison,selector | 2/8/8/8 | 32.14/5.13
@@ -1212,7 +1215,7 @@ oauth_authorization_performance_test.go:427 | TestOAuthAuthorizationHTTPConcurre
 oauth_authorization_performance_test.go:509 | TestOAuthAuthorizationHTTPAllocationsDoNotScaleWithProjectDirectory | residency | fixture | 2/17/-/- | 79.11/-
 oauth_client_lookup_test.go:227 | TestOAuthApplicationByClientIDRoutes | residency,hydration,journal | selector | 1/6/7/7 | 343.97/109.53
 oauth_cold_test.go:217 | TestOAuthColdRoutes | residency,hydration,journal,full | selector | 6/15/11/11 | 397.94/119.43
-oauth_metadata_test.go:320 | TestOAuthMetadataDifferential | residency,hydration,journal | comparison,selector | 5/14/11/11 | 265.83/67.51
+oauth_metadata_test.go:320 | TestOAuthMetadataOutcomes | residency,hydration,journal | comparison,selector | 5/14/11/11 | 265.83/67.51
 oauth_metadata_test.go:562 | TestOAuthMetadataConcurrent | residency,hydration,journal,full | selector | 2/9/3/3 | 26.22/6.16
 oauth_metadata_test.go:619 | TestOAuthMetadataBudget | residency,hydration,journal,full | selector | 8/3/3/3 | 190.73/62.22
 oauth_test.go:15 | TestScaleOAuthDifferential | residency,hydration,journal | comparison,selector | 5/26/12/12 | 18.8/4.56
@@ -1225,14 +1228,14 @@ outage_full_chain_test.go:328 | TestLegacyDatabaseOutageDuringWriteAuthorization
 output_boundary_test.go:23 | TestScaleRequestStoreOutputOwnership | residency,hydration,journal | selector | 3/28/11/11 | 3.94/0.84
 owner_test.go:15 | TestAgentRunOwnerDifferential | residency,hydration,journal | comparison,selector | 4/28/2/2 | 17.14/4.97
 parity_core_test.go:17 | TestParityCoreEntityLifecycles | inspect fixture | comparison | 8/28/-/- | 8.13/-
-peer_test.go:105 | TestScalePeerAllocation | residency,journal,peer | selector | 2/22/4/4 | 71.1/8.88 | bounded-activation
+peer_test.go:105 | TestScalePeerApplyWithinAllocationBudget | residency,journal,peer | selector | 2/22/4/4 | 71.1/8.88 | bounded-activation
 peer_test.go:146 | TestScalePeerSyncReusesCurrentInstalledGeneration | journal,peer | selector | 3/4/8/8 | 31.81/- | bounded-activation
 peer_test.go:191 | TestScaleQueueBoundsAndCoalescesHeads | peer | selector | 5/7/6/6 | 0.03/0 | bounded-activation
 peer_test.go:215 | TestScaleRedisLossDuplicationAndReordering | journal,peer | selector | 6/17/8/8 | 6.64/0.99 | bounded-activation
 peer_test.go:258 | TestScaleFreshnessWithoutRedisAndFailureClosed | journal,peer | selector | 3/11/2/2 | 3.78/0.85 | bounded-activation
 peer_test.go:293 | TestScaleOldWriterAndTombstoneFallback | residency,journal,peer | selector | 7/13/7/7 | 4.4/0.91 | bounded-activation
 peer_test.go:326 | TestScaleFlagDefaultsToOff | peer | selector | 1/17/11/11 | 0/0 | bounded-activation
-peer_test.go:342 | TestScaleLargeCollectionKeepsExactFallback | residency,journal,peer | selector | 7/24/10/10 | 21.98/6.15 | bounded-activation
+peer_test.go:342 | TestScaleLargeCollectionRecoversInOrder | residency,journal,peer | selector | 7/24/10/10 | 21.98/6.15 | bounded-activation
 peer_test.go:369 | TestScaleClientHintsAreBounded | peer | selector | 5/13/2/2 | 0.04/0 | bounded-activation
 peer_test.go:383 | TestScaleRoutineCredentialEventsStaySilent | journal,peer | selector | 6/18/2/2 | 4.41/0.96 | bounded-activation
 peers_test.go:12 | TestScaleCanonicalAndSelectedWritersInterleave | hydration,record | selector | 2/13/10/10 | 9.5/1.3
@@ -1242,7 +1245,7 @@ permission_test.go:24 | TestScaleSharedEpochKeepsPrincipalScopes | journal | sel
 permissions_test.go:18 | TestScalePermissionDifferentialPermissions | hydration,full,record | comparison,fixture | 3/17/3/3 | 22.45/3.09
 permissions_test.go:152 | TestScaleQueuedAndReplayRevocationPermissions | record | selector | 4/28/9/9 | 28.1/2.1
 point_authorization_budget_test.go:19 | TestScalePointAuthorizationBudget | residency,hydration,journal | fixture | 2/26/6/6 | -/-
-point_test.go:257 | TestScaleAdvancedPointDifferential | residency,hydration,journal | comparison,fixture | 3/2/8/8 | 43.21/18.28
+point_test.go:257 | TestScaleAdvancedPointSurvivesReload | residency,hydration,journal | comparison,fixture | 3/2/8/8 | 43.21/18.28
 policy_test.go:231 | TestScalePolicyDifferential | residency,hydration,journal,full | comparison,selector | 1/1/6/6 | 41.22/14.93
 policy_test.go:355 | TestScaleSCIMProfileAndAudit | residency,hydration,journal | selector | 5/11/10/10 | 14.23/1.77
 policy_test.go:429 | TestScaleCredentialsAndUploadDifferential | residency,hydration,journal | comparison,selector | 5/11/11/11 | 11.65/2.28
@@ -1264,8 +1267,8 @@ project_progress_read_test.go:15 | TestProjectProgressHistoryAuthorization | res
 project_template_issues_test.go:265 | TestCreateProjectFromTemplateCreatesIssuesOnFullMutationPath | residency,full | selector | 4/1/-/- | 3.64/-
 project_template_writes_test.go:17 | TestProjectTemplateWriteAggregateHold | residency,hydration,journal | selector | 1/9/5/5 | 11.75/2.01
 project_templates_test.go:21 | TestProjectTemplateListDifferential | residency,hydration | comparison,selector | 6/11/2/2 | 17.44/2.16
-project_templates_test.go:152 | TestProjectTemplateLegacyLargeBaseline | residency,hydration | selector | 3/11/11/11 | 79.13/3.07
-project_update_test.go:244 | TestScaleProjectUpdateDifferential | residency,hydration,journal,full,record | comparison,selector | 5/7/2/2 | 347.91/- | bounded-activation
+project_templates_test.go:150 | TestProjectTemplateLargeReadOutcomes | residency,hydration | outcome,selector | 3/11/11/11 | 79.13/3.07
+project_update_test.go:237 | TestScaleProjectUpdateOutcomes | residency,hydration,journal,record | outcome,selector | 5/7/2/2 | 347.91/25.61 | bounded-activation
 project_visibility_test.go:155 | TestProjectVisibilityDifferential | residency,hydration,journal,sync | comparison,selector | 6/15/12/12 | 15.74/2.72
 projection_gate_test.go:20 | TestResourceReadsAreBoundedByTheProjectionGate | residency,access | selector | 6/27/-/- | 3.98/-
 projection_proof_test.go:50 | TestScaleAPIDocumentProjectionMatchesLegacy | sync | comparison,selector | 7/12/11/11 | 15.81/1.41
@@ -1280,8 +1283,8 @@ pulse_history_test.go:20 | TestScalePulseHistoryDifferential | residency,hydrati
 pulse_remaining_test.go:19 | TestScalePulseRemainingChildDifferential | residency,hydration,journal | comparison,selector | 6/9/9/9 | 17.23/2.07
 pulse_remaining_test.go:109 | TestScalePulseRemainingRequestDifferential | residency,hydration,journal | comparison,selector | 6/7/12/12 | 13.43/2.4
 pulse_summary_read_test.go:32 | TestScalePulseSummaryReadDifferential | residency,hydration,journal | comparison,modes,selector | 5/26/9/9 | 39.72/5.83
-pulse_summary_write_test.go:72 | TestScalePulseSummaryWriterServerPolicyDifferential | residency,hydration,journal | comparison,modes,selector | 8/11/12/12 | 22.09/5.85
-pulse_summary_write_test.go:224 | TestScalePulseSummaryWriterSchedulerDifferential | residency,hydration,journal | comparison,modes,selector | 3/2/12/12 | 4.25/0.73
+pulse_summary_write_test.go:72 | TestScalePulseSummaryWriterServerPolicyOutcomes | residency,hydration,journal | comparison,modes,selector | 8/11/12/12 | 22.09/5.85
+pulse_summary_write_test.go:224 | TestScalePulseSummaryWriterSchedulerOutcomes | residency,hydration,journal | comparison,modes,selector | 3/2/12/12 | 4.25/0.73
 query_window_routes_test.go:78 | TestRoutesDifferential | residency,hydration,journal,sync | comparison,selector | 8/9/7/7 | 42.33/11.52
 read_leaf_routes_test.go:91 | TestReadLeafRoutesDifferential | residency,hydration,journal,full | comparison,reload,selector | 3/5/3/3 | 193.33/42.43
 readers_test.go:30 | TestWebhookSelectionDifferential | residency,hydration,journal | comparison,selector | 6/4/5/5 | 52.6/12.01
@@ -1296,21 +1299,21 @@ realtime_rules_cache_test.go:18 | TestPulseRulesAreSharedPerWorkspaceCopy | resi
 record_hydration_permissions_test.go:19 | TestScalePermissionDifferentialRecordHydrationPermissions | hydration | comparison,selector | 8/23/11/11 | 30.8/1.75
 record_hydration_permissions_test.go:166 | TestScaleReadSnapshotReleasedBeforeSocket | residency,hydration | selector | 5/26/4/4 | 3.77/0.46
 record_journal_capture_test.go:12 | TestRecordJournalCaptureCommand | residency,journal,catalog | selector | 6/15/-/- | 3.31/-
-record_kind_authorization_test.go:201 | TestRecordKindAuthorizationDifferential | inspect fixture | comparison | 2/11/1/1 | 159.7/417
-record_kind_authorization_test.go:203 | TestRecordKindAuthorizationDifferentialPart2 | residency,hydration,journal,access | comparison,fixture | 7/8/2/2 | 154.81/417
-record_kind_authorization_test.go:207 | TestRecordKindAuthorizationDifferentialPart3 | residency,hydration,journal,access | comparison,fixture | 1/12/3/3 | 159.37/417
+record_kind_authorization_test.go:201 | TestRecordKindAuthorizationOutcomes | inspect fixture | comparison | 2/11/1/1 | 159.7/417
+record_kind_authorization_test.go:203 | TestRecordKindAuthorizationOutcomesPart2 | residency,hydration,journal,access | comparison,fixture | 7/8/2/2 | 154.81/417
+record_kind_authorization_test.go:207 | TestRecordKindAuthorizationOutcomesPart3 | residency,hydration,journal,access | comparison,fixture | 1/12/3/3 | 159.37/417
 record_selection_measurement_test.go:21 | TestScaleMeasurementsRecordSelectionMeasurement | journal,full,record | fixture | 7/7/10/10 | -/0
 records_test.go:16 | TestScaleRecordWritesDifferential | residency,hydration,journal,full | comparison,selector | 1/25/5/5 | 118.63/43.96
 records_test.go:123 | TestScaleWebhookDeliveryDifferential | residency,hydration,journal | comparison,selector | 4/1/6/6 | 12.07/1.97
 records_test.go:183 | TestScaleLoopFeedbackDifferential | residency,hydration,journal | comparison,selector | 6/28/8/8 | 16.41/2.34
-recurrence_normalization_test.go:40 | TestRecurringNormalizationTickerDifferential | residency,hydration,journal,narrow,full | comparison,selector | 1/14/10/10 | 6.61/1.41
+recurrence_normalization_test.go:40 | TestRecurringNormalizationTickerOutcomes | residency,hydration,journal,narrow,full | comparison,selector | 1/14/10/10 | 6.61/1.41
 recurring_large_test.go:13 | TestRecurringFourMiBDescriptionRequiredSuccess | residency,hydration,journal,full | modes,reload,selector | 6/10/3/3 | 158.35/11.57
-recurring_occurrence_test.go:379 | TestRecurringOccurrenceDifferential | residency,hydration,journal,full | comparison,modes,reload,selector | 6/14/7/7 | 88.71/17.86
-recurring_occurrence_test.go:672 | TestRecurringOccurrenceFullFallback | residency,hydration,journal,full | selector | 3/3/2/2 | 849.62/242.45
+recurring_occurrence_test.go:379 | TestRecurringOccurrenceOutcomes | residency,hydration,journal,full | comparison,modes,reload,selector | 6/14/7/7 | 88.71/17.86
+recurring_occurrence_test.go:672 | TestRecurringOccurrenceOverLimitLeavesScheduleDue | residency,hydration,journal,full | selector | 3/3/2/2 | 849.62/242.45
 redis_test.go:21 | TestRealtimeReceiptDoesNotWaitForRedisPublish | peer | selector | 1/17/-/- | -/-
 redis_test.go:73 | TestScaleCompactHeadAndMixedReaderEnvelope | journal,peer | selector | 3/24/1/1 | 5.09/0.95 | bounded-activation
-reference_authorization_test.go:15 | TestReferenceAuthorizationDifferential | residency,hydration,journal,access | comparison,fixture | 7/26/10/10 | 311.32/175
-reference_authorization_test.go:19 | TestReferenceAuthorizationDifferentialPart2 | residency,hydration,journal,access | comparison,fixture | 8/10/11/11 | 356.13/175
+reference_authorization_test.go:15 | TestReferenceAuthorizationOutcomes | residency,hydration,journal,access | comparison,fixture | 7/26/10/10 | 311.32/175
+reference_authorization_test.go:19 | TestReferenceAuthorizationOutcomesPart2 | residency,hydration,journal,access | comparison,fixture | 8/10/11/11 | 356.13/175
 release_ci_scope_test.go:15 | TestReleaseCIOutOfScopeIssuesAreUnknown | residency,hydration,journal | selector | 3/27/-/- | 12/-
 release_ci_scope_test.go:73 | TestReleaseCIAutomationsAndOutputsIsolatePrivateIssues | residency,hydration,journal | selector | 3/27/-/- | -/-
 release_source_test.go:19 | TestReleaseKeySourceCompatibilityHold | residency,hydration,journal | selector | 4/19/7/7 | 15.37/1.83
@@ -1321,7 +1324,7 @@ resident_bootstrap_test.go:112 | TestScaleResidentBootstrapImage | residency,hyd
 resident_document_write_test.go:81 | TestScaleResidentDocumentWrite | residency,hydration,journal,record | selector | 5/10/9/9 | 23.28/-
 resident_document_write_test.go:150 | TestScaleResidentDocumentWriteStale | residency,hydration,journal,record | selector | 2/27/12/12 | 27.81/-
 resident_document_write_test.go:223 | TestScaleResidentDocumentWriteConcurrent | residency,hydration,journal,record | selector | 8/2/9/9 | 33.59/-
-resident_image_callers_test.go:50 | TestFlagOffAccessorCallers | inspect fixture | rollout | 7/15/3/3 | 4.72/-
+resident_image_callers_test.go:50 | TestServingResidentImageAccessorCallers | inspect fixture | rollout | 7/15/3/3 | 4.72/-
 resident_image_oversize_test.go:26 | TestIssueBootstrapOversizeResidentImage | residency,hydration,journal | selector | 2/10/10/10 | -/- | bounded-activation
 residual_producer_upload_test.go:27 | TestResidualProducerUploadAuthorization | residency,hydration,journal,access | comparison,selector | 1/27/4/4 | 23.05/7.11
 resource_access_test.go:64 | TestScalePermissionDifferentialResourceAccess | access | comparison,selector | 3/24/10/10 | 187.14/14.84
@@ -1340,17 +1343,17 @@ resource_connections_test.go:420 | TestScaleResourceConnectionsSQLAndDevelopment
 resource_relation_list_test.go:18 | TestScaleResourceRelationListDifferential | residency,hydration,journal | comparison,reload,selector | 6/20/10/10 | 180.09/51.07
 resource_relation_list_test.go:184 | TestScaleResourceRelationListBorrowedSQLPoolOne | residency,hydration,journal | selector | 2/6/9/9 | 4.74/0.92
 resource_request_test.go:82 | TestScaleResourceRequestLifetime | residency,hydration,journal,access | selector | 8/10/7/7 | 17.77/2.31
-resource_request_test.go:316 | TestScaleResourceRequestOffContextAndHTTPParity | residency,hydration,journal,access | comparison,selector | 6/4/7/7 | 12.36/2.06
+resource_request_test.go:316 | TestScaleResourceRequestWireOutcomes | residency,hydration,journal,access | comparison,selector | 6/4/7/7 | 12.36/2.06
 resource_window_permissions_test.go:18 | TestScalePermissionDifferentialResourceWindowPermissions | hydration,sync | comparison,selector | 5/3/9/9 | 52.46/6.73
-resource_window_routes_test.go:135 | TestResourceWindowRoutesDifferential | residency,hydration,journal,sync | comparison,selector | 6/28/10/10 | 122.16/31.4
+resource_window_routes_test.go:135 | TestResourceWindowRoutesOutcomes | residency,hydration,journal,sync | comparison,selector | 6/28/10/10 | 122.16/31.4
 restore_test.go:19 | TestRestoreTeamDifferential | residency,hydration,journal,full | comparison,selector | 3/10/2/2 | 72.54/28.46
 retained_upload_release_test.go:51 | TestRetainedUploadReleaseDifferential | residency,hydration,journal | comparison,selector | 6/2/6/6 | 5.05/1.65
 review_import_test.go:305 | TestReviewImportCreatesOpenPullRequestsAndSkipsUnchangedOnes | full | fixture | 1/4/-/- | 8.93/-
 revocation_test.go:15 | TestScaleQueuedAndReplayedDocumentRevocation | hydration,record | selector | 7/9/12/12 | 6.35/1.28
-rollback_roundtrip_test.go:992 | TestScaleRollbackRoundTrip | residency,hydration,journal,catalog | rollout,fixture | 4/28/6/6 | 50.15/-
-rollback_roundtrip_test.go:1012 | TestScaleRollbackReopenWithoutCatalogCompletion | residency,hydration,journal,catalog | selector | 5/16/4/4 | 39.42/-
+rollback_roundtrip_test.go:593 | TestWorkspaceRoundTripJournalGolden | residency,hydration,journal,catalog | persisted outcomes,reload | - | 0.96/7.18
+rollback_roundtrip_test.go:703 | TestStartupRepairsCatalogBeforeServingLateWrites | residency,hydration,journal,catalog | repair,reload | 5/16/4/4 | -/-
 rotation_test.go:16 | TestScaleCredentialRotationDifferential | residency,hydration,journal | comparison,selector | 7/21/4/4 | 20.48/6.31
-route_sweep_test.go:238 | TestAllRoutesFlagOnDifferential | residency,hydration,journal,access | comparison,rollout,selector | 4/4/4/4 | 805.89/212.09 | bounded-activation
+route_sweep_test.go:238 | TestAllRouteOutcomes | residency,hydration,journal,access | comparison,rollout,selector | 4/4/4/4 | 805.89/212.09 | bounded-activation
 route_temperature_guard_test.go:260 | TestColdRoutingFollowsTheTable | residency,hydration | modes,fixture | 1/24/5/5 | 12.02/-
 runtime_source_hold_test.go:14 | TestRuntimeTypedSourceHold | residency,hydration,journal,internal | selector | 6/15/7/7 | 11.81/1.74
 runtime_test.go:15 | TestWorkerDraftLoopDifferential | residency,hydration,journal,internal | comparison,selector | 2/10/2/2 | 34.53/6.96
@@ -1359,7 +1362,6 @@ scale_activate_a_flags_test.go:44 | TestScaleActivateASyncV2CapabilityGate | syn
 scale_activate_a_integration_test.go:51 | TestScaleActivateALegacyReadRollback | hydration,sync | selector | 5/10/-/- | 7.41/-
 scale_activate_a_integration_test.go:119 | TestScaleActivateAManifestKeepsIncompleteProtocolDisabled | journal,sync | selector | 6/28/-/- | 3.76/-
 scale_activate_a_replicas_test.go:22 | TestScaleActivateAOldAndNewBinariesShareCanonicalRecords | hydration,sync | selector | 3/19/-/- | -/-
-scale_activate_b1_realtime_test.go:5 | TestScaleActivateB1CredentialTelemetryWithUnreadyJournal | journal,sync | rollout,selector | 8/19/10/10 | 0/0
 scale_activate_b1_replicas_test.go:22 | TestScaleActivateB1MixedBinaryRollback | residency,hydration,journal,sync,peer | fixture | 8/12/1/1 | -/0
 scale_activate_b1_replicas_test.go:26 | TestScaleActivateB1JournalMixedBinaryRollback | residency,hydration,journal,sync,peer | fixture | 3/11/11/11 | -/0
 scale_permission_matrix_point_test.go:15 | TestScalePermissionMatrixPointAuthorization | residency,hydration,journal,access | fixture | 8/24/8/8 | -/-
@@ -1377,7 +1379,7 @@ security_batch_d_test.go:615 | TestSecurityBatchDPrivateDocumentMentionNotificat
 session_touch_test.go:79 | TestScaleSessionTouchPermissionDifferential | inspect fixture | comparison | 5/1/6/6 | 33.46/5.74
 settings_budget_test.go:73 | TestSettingsPropertyBudgetDifferential | residency,hydration,journal,full | comparison,selector | 4/14/8/8 | 38.79/13
 settings_reads_test.go:19 | TestSettingsReadsSQLBudget | residency,hydration,journal | selector | 4/4/-/- | -/-
-settings_settings_test.go:19 | TestSettingsPointDifferential | residency,hydration,journal | comparison,fixture | 3/19/8/8 | 269.06/86.67
+settings_settings_test.go:19 | TestSettingsPointSurvivesReload | residency,hydration,journal | comparison,fixture | 3/19/8/8 | 269.06/86.67
 settings_settings_test.go:152 | TestSettingsPointFailures | residency,hydration,full | selector | 7/8/5/5 | 17.31/4.25
 settings_test.go:53 | TestScaleGuidanceMeasurement | residency,hydration,journal,full | selector | 7/21/6/6 | 6.72/1.1
 settings_test.go:170 | TestScaleGuidanceDifferential | residency,hydration,journal,full | comparison,selector | 8/5/5/5 | 21.39/6.43
@@ -1430,12 +1432,12 @@ team_create_test.go:678 | TestScaleTeamCreateConcurrentDifferential | residency,
 team_create_test.go:772 | TestScaleTeamCreatePeerDifferential | residency,hydration,journal,full | comparison,modes,selector | 1/24/11/11 | 27.7/6.67
 team_handler_test.go:21 | TestTeamHandlerDifferential | residency,hydration,journal | comparison,selector | 1/11/2/2 | 134.26/41.32
 team_handler_test.go:223 | TestTeamLargeBodyAndCurrentKey | residency,hydration,journal | selector | 5/12/10/10 | 11.83/1.93
-team_membership_authorization_test.go:23 | TestTeamMembershipAuthorization | residency,hydration,journal,access | selector | 1/12/10/10 | 32.91/5.01
+team_membership_authorization_test.go:23 | TestTeamMembershipAuthorizationGolden | residency,hydration,journal,access | selector | 1/12/10/10 | 32.91/5.01
 team_move_test.go:405 | TestScaleTeamMoveAcceptDifferential | residency,hydration,journal | comparison,selector | 7/16/8/8 | 84.31/36.47
 team_move_test.go:508 | TestScaleTeamMoveConcurrentSameTeam | residency,hydration,journal,full | selector | 1/11/6/6 | 30.07/9.2
 team_move_test.go:572 | TestScaleTeamMoveAutoApplyDifferential | residency,hydration,journal | comparison,selector | 7/1/7/7 | 49.08/24.12
 team_move_test.go:642 | TestScaleTeamMoveKernelRefusals | residency,hydration,journal,full | selector | 1/12/7/7 | 19.19/4.26
-team_mutation_fast_path_test.go:24 | TestTeamAdministrationFastPathsMatchFullPath | residency,full | comparison,selector | 5/4/-/- | 26.17/-
+team_mutation_fast_path_test.go:24 | TestTeamAdministrationWarmAndReloaded | residency,full | comparison,selector | 5/4/-/- | 26.17/-
 team_purge_test.go:17 | TestPurgeExpiredTeamInputs | residency,hydration,journal | selector | 2/25/3/3 | 13.43/2.6
 team_resource_authorization_test.go:19 | TestTeamResourceRouteDifferential | residency,hydration,journal,access,full | comparison,reload,selector | 8/25/12/12 | 74.07/17.71
 team_resource_authorization_test.go:225 | TestAuthorizationCancellationAndBoundaries | residency,hydration,journal | selector | 2/13/8/8 | 12.14/1.81
@@ -1453,8 +1455,8 @@ trash_authorization_test.go:20 | TestTrashAuthorizationDifferential | residency,
 trash_round_trip_test.go:19 | TestTrashRoundTripRestoresLinks | residency,full | modes,selector | 6/26/-/- | 28.19/-
 triage_admission_test.go:18 | TestTriageAccumulatedCandidateOrder | residency,hydration,journal | modes,selector | 3/9/8/8 | 15.02/2.09
 triage_admission_test.go:90 | TestTriageScoringProjection | residency,hydration,journal | selector | 5/22/4/4 | 13/1.9
-triage_admission_test.go:149 | TestTriageLargeGenerationDifferential | residency,hydration,journal | comparison,fixture | 8/26/9/9 | 98.62/144.49
-triage_admission_test.go:157 | TestTriageThousandGenerationDifferential | residency,hydration,journal | comparison,fixture | 4/24/7/7 | 270/400.11
+triage_admission_test.go:149 | TestTriageLargeGenerationGolden | residency,hydration,journal | comparison,fixture | 8/26/9/9 | 98.62/144.49
+triage_admission_test.go:157 | TestTriageThousandGenerationGolden | residency,hydration,journal | comparison,fixture | 4/24/7/7 | 270/400.11
 triage_batch_test.go:175 | TestThousandIssueBatchTriageDifferential | residency,hydration,journal | comparison,fixture | 8/9/6/6 | 726.65/219.79
 triage_batch_test.go:179 | TestThousandIssueBatchTriageAutoDifferential | residency,hydration,journal | comparison,fixture | 6/22/3/3 | 530.03/225
 triage_batch_test.go:183 | TestThousandIssueBatchTriageAutoReloadedDifferential | residency,hydration,journal | comparison,reload,fixture | 1/17/3/3 | 413.24/225
@@ -1465,20 +1467,20 @@ triage_batch_test.go:199 | TestThousandIssueBatchTriageMoveIntoTriageReloadedDif
 triage_batch_test.go:311 | TestThousandIssueBatchWithHistoryDifferential | residency,hydration,journal | comparison,selector | 5/11/12/12 | 360.29/78.14
 triage_identity_test.go:14 | TestTriageRefreshIdentityDifferential | residency,hydration,journal | comparison,selector | 1/2/9/9 | 14.84/2.49
 triage_identity_test.go:70 | TestTriageInstalledViewerFullWrite | residency,hydration,journal | selector | 6/17/4/4 | 14.51/1.81
-triage_leftovers_test.go:141 | TestTriageUntouchedPeerWriteMatchesLegacyServer | residency,hydration,journal | comparison,selector | 8/26/12/12 | 64.06/23.86
-triage_leftovers_test.go:356 | TestTriageSuggestionListReorderDifferential | residency,hydration,journal | comparison,fixture | 1/16/12/12 | 616.86/170
-triage_leftovers_test.go:360 | TestTriageSuggestionListReorderReloadedDifferential | residency,hydration,journal | comparison,reload,fixture | 7/27/3/3 | 461.63/170
-triage_leftovers_test.go:364 | TestTriageSuggestionListReorderBulkDifferential | residency,hydration,journal | comparison,fixture | 7/10/6/6 | 725.14/285
-triage_leftovers_test.go:368 | TestTriageSuggestionListReorderBulkReloadedDifferential | residency,hydration,journal | comparison,reload,fixture | 6/6/4/4 | 797.73/285
+triage_leftovers_test.go:141 | TestTriageUntouchedPeerWriteSurvivesReload | residency,hydration,journal | comparison,selector | 8/26/12/12 | 64.06/23.86
+triage_leftovers_test.go:356 | TestTriageSuggestionListReorderGolden | residency,hydration,journal | comparison,fixture | 1/16/12/12 | 616.86/170
+triage_leftovers_test.go:360 | TestTriageSuggestionListReorderReloadedGolden | residency,hydration,journal | comparison,reload,fixture | 7/27/3/3 | 461.63/170
+triage_leftovers_test.go:364 | TestTriageSuggestionListReorderBulkGolden | residency,hydration,journal | comparison,fixture | 7/10/6/6 | 725.14/285
+triage_leftovers_test.go:368 | TestTriageSuggestionListReorderBulkReloadedGolden | residency,hydration,journal | comparison,reload,fixture | 6/6/4/4 | 797.73/285
 triage_leftovers_test.go:466 | TestTriageSuggestionReorderOverPeerRows | residency,hydration,journal | selector | 8/16/6/6 | 76.68/27.88
 triage_leftovers_test.go:542 | TestTriageRerunReturnsOneResultPerIssue | residency,hydration,journal | selector | 3/5/5/5 | 106.61/26.7
 triage_member_snapshots_test.go:79 | TestTriageTeamMoveMemberSnapshots | residency,hydration,journal,full | selector | 1/23/8/8 | 98.78/37.11
-triage_member_snapshots_test.go:221 | TestTriageTeamMoveMembershipRemovedConcurrently | residency,hydration,journal,full | selector | 8/27/7/7 | 38.71/12.76
+triage_member_snapshots_test.go:214 | TestTriageTeamMoveMembershipRemovedConcurrently | residency,hydration,journal | outcome,reload,revocation | 8/27/7/7 | -/29.44-31.25 (MySQL)
 triage_members_test.go:51 | TestTriageTeamMoveKeepsStaleMemberSnapshots | residency,hydration,journal,full | selector | 4/10/2/2 | 19.69/3.86
-triage_scan_test.go:217 | TestLowScoreTriageGenerationDifferential | residency,hydration,journal,full | comparison,selector | 5/12/8/8 | 671.33/82.85
+triage_scan_test.go:218 | TestLowScoreTriageGenerationOutcomes | residency,hydration,journal | outcome,selector | 5/12/8/8 | 671.33/82.85
 triage_suggestions_test.go:178 | TestScaleTriageListSuggestionsDifferential | residency,hydration,journal | comparison,selector | 2/17/12/12 | 53.82/12.34
 triage_suggestions_test.go:271 | TestScaleTriageSuggestionPrimitivesDifferential | residency,hydration,journal | comparison,selector | 6/8/11/11 | 14.3/2.64
-triage_suggestions_test.go:376 | TestScaleTriageProjectedWorkspaceDifferential | residency,hydration,journal | comparison,selector | 4/21/8/8 | 26.6/4.27
+triage_suggestions_test.go:376 | TestScaleTriageProjectedWorkspaceOutcomes | residency,hydration,journal | outcome,selector | 4/21/8/8 | 26.6/4.27
 triage_writer_budget_test.go:207 | TestThousandIssueTriageGenerationDifferential | residency,hydration,journal | comparison,fixture | 1/25/9/9 | 442.81/200
 triage_writer_budget_test.go:211 | TestThousandIssueTriageAutoActionsDifferential | residency,hydration,journal | comparison,fixture | 3/21/5/5 | 537.18/205
 triage_writer_budget_test.go:218 | TestThousandIssueTriageTeamAutoMoveDifferential | residency,hydration,journal | comparison,fixture | 7/7/2/2 | 735.23/225
@@ -1487,40 +1489,38 @@ triage_writer_budget_test.go:333 | TestThousandIssueTriageBudgetCeiling | reside
 triage_writer_budget_test.go:337 | TestThousandIssueTriageReloadedBudgetCeiling | residency,hydration,journal | reload,fixture | 2/23/7/7 | 526.5/200
 triage_writer_budget_test.go:341 | TestThousandIssueTriageBudgetRefusal | residency,hydration,journal | fixture | 4/13/4/4 | 391.72/105
 triage_writer_budget_test.go:345 | TestThousandIssueTriageReloadedBudgetRefusal | residency,hydration,journal | reload,fixture | 7/12/5/5 | 370.86/145
-triage_writer_test.go:269 | TestScaleTriageSuggestionStateWriterDifferential | residency,hydration,journal | comparison,selector | 2/19/11/11 | 35.72/12.95
-triage_writer_test.go:327 | TestScaleTriagePruneWriterDifferential | residency,hydration,journal | comparison,selector | 2/6/2/2 | 20.33/4.75
+triage_writer_test.go:269 | TestScaleTriageSuggestionStateWriterOutcomes | residency,hydration,journal | comparison,selector | 2/19/11/11 | 35.72/12.95
+triage_writer_test.go:327 | TestScaleTriagePruneWriterOutcomes | residency,hydration,journal | comparison,selector | 2/6/2/2 | 20.33/4.75
 triage_writer_test.go:363 | TestScaleTriageWriterConcurrentSameIssue | residency,hydration,journal,full | selector | 1/20/3/3 | 19.18/5.19
-triage_writer_test.go:413 | TestScaleTriageRegenerationWriterDifferential | residency,hydration,journal | comparison,selector | 1/4/5/5 | 24.97/5.92
-triage_writer_test.go:508 | TestScaleTriageGenerateWriterDifferential | residency,hydration,journal | comparison,selector | 3/5/8/8 | 36.37/7.15
-triage_writer_test.go:604 | TestScaleTriageRunWriterDifferential | residency,hydration,journal | comparison,selector | 8/14/11/11 | 27.84/5.7
+triage_writer_test.go:413 | TestScaleTriageRegenerationWriterOutcomes | residency,hydration,journal | comparison,selector | 1/4/5/5 | 24.97/5.92
+triage_writer_test.go:508 | TestScaleTriageGenerateWriterOutcomes | residency,hydration,journal | comparison,selector | 3/5/8/8 | 36.37/7.15
+triage_writer_test.go:604 | TestScaleTriageRunWriterOutcomes | residency,hydration,journal | comparison,selector | 8/14/11/11 | 27.84/5.7
 upload_test.go:12 | TestUploadSettingsBudgetDifferential | residency,hydration | comparison,selector | 2/11/12/12 | 5.2/0.57
-view_dashboard_authorization_test.go:133 | TestViewDashboardAuthorizationDifferential | residency,hydration,journal,access | comparison,fixture | 1/4/5/5 | 147.89/407.64
-view_dashboard_authorization_test.go:137 | TestViewDashboardAuthorizationDifferentialPart2 | residency,hydration,journal,access | comparison,fixture | 3/13/6/6 | 129.84/407.64
+view_dashboard_authorization_test.go:133 | TestViewDashboardAuthorizationOutcomes | residency,hydration,journal,access | comparison,fixture | 1/4/5/5 | 147.89/407.64
+view_dashboard_authorization_test.go:137 | TestViewDashboardAuthorizationOutcomesPart2 | residency,hydration,journal,access | comparison,fixture | 3/13/6/6 | 129.84/407.64
 webhook_json_routing_test.go:17 | TestScaleWebhookJSONRoutingDifferential | residency,hydration | comparison,modes,selector | 6/27/12/12 | 6.37/0.99
 webhooks_test.go:30 | TestApplicationWebhookDifferential | residency,hydration,journal,full | comparison,selector | 1/7/2/2 | 21.86/8.17
 webhooks_test.go:234 | TestCodingArtifactWorkspaceDifferential | residency,hydration | comparison,selector | 4/12/2/2 | 13.84/2.31
 wip_test.go:25 | TestSelectedConnectorFailuresDifferential | residency,hydration | comparison,selector | 2/10/4/4 | 7.06/0.72
 wip_test.go:154 | TestLoopReplyAndTimeoutDifferential | residency,hydration | comparison,selector | 2/2/4/4 | 4.7/0.5
-worker_chat_sweep_test.go:17 | TestScaleWorkerChatSweepDifferential | residency,hydration,internal | comparison,selector | 8/15/11/11 | 33.29/-
+worker_chat_sweep_test.go:17 | TestScaleWorkerChatSweepOutcomes | residency,hydration,internal | comparison,selector | 8/15/11/11 | 33.29/-
 worker_point_test.go:18 | TestWorkerDefinitionDifferential | residency,hydration,journal | comparison,selector | 7/19/10/10 | 16.43/3.94
 worker_point_test.go:176 | TestWorkerContextPreconditions | residency,hydration,journal | selector | 8/23/6/6 | 6.38/1.18
 worker_reply_test.go:59 | TestWorkerReplyDifferential | residency,hydration,journal,internal | comparison,selector | 6/16/1/1 | 9.16/3.05
-workflow_close_test.go:959 | TestWorkflowActionTriggerDifferential | residency,hydration,journal,narrow,full | comparison,fixture | 4/4/11/11 | 339.86/51
+workflow_close_test.go:959 | TestWorkflowActionTriggerOutcomes | residency,hydration,journal,narrow,full | comparison,fixture | 4/4/11/11 | 339.86/51
 workflow_headers_test.go:148 | TestWorkflowHeadersDifferential | residency,hydration,journal,internal | comparison,reload,selector | 4/13/8/8 | 45.61/6.04
 workflow_matrix_test.go:22 | TestWorkflowPermissionAndOutputMatrix | residency,hydration,journal,narrow,full | selector | 6/4/5/5 | 193.21/62.79
 workflow_point_test.go:123 | TestWorkflowPointWriterBounded | residency,hydration,journal,narrow,full | fixture | 7/7/6/6 | 61.64/-
 workflow_tick_close_test.go:31 | TestWorkflowDueSchedulerWeekdayAndSunday | residency,hydration,journal,narrow,full | fixture | 3/6/1/1 | 26.32/-
-workflow_tick_close_test.go:156 | TestWorkflowRunCancellationAtomicity | residency,hydration,journal,narrow,full | comparison,fixture | 4/9/5/5 | 25.16/-
-workflow_tick_test.go:15 | TestWorkflowScheduleTickDifferential | residency,hydration,journal,narrow,full | comparison,selector | 4/23/3/3 | 14.73/6.06
-workflow_write_test.go:161 | TestWorkflowRunDifferential | residency,hydration,journal,narrow,full | comparison,selector | 2/16/1/1 | 411.72/280.3
+workflow_tick_close_test.go | TestWorkflowRunCancellationAtomicity | required startup | warm/reloaded refusal | 4/9/5/5 | 0.99/-
 workspace_account_settings_test.go:230 | TestAccountSettings | residency,hydration,journal,full | selector | 4/8/9/9 | 74.94/-
 workspace_freshness_test.go:27 | TestBoundedWorkspaceReloadWaitsForTarget | residency,hydration | fixture | 8/24/-/- | 4.48/-
 workspace_freshness_test.go:69 | TestWorkspaceReloadPanicBecomesRequestError | residency,hydration | fixture | 2/27/-/- | 4.18/-
 workspace_freshness_test.go:97 | TestWorkspaceFreshnessDeadlineProbeAcceptsOnlyCurrentState | residency,hydration | fixture | 5/11/-/- | 3.92/-
 workspace_freshness_test.go:137 | TestWorkspaceFreshnessDeadlineProbeHandlesCompletedRefreshRace | residency,hydration | fixture | 8/12/-/- | 10.3/-
 workspace_freshness_test.go:178 | TestLegacyWorkspaceFreshnessDeadlineProbeAcceptsOnlyCurrentState | residency,hydration | fixture | 5/13/-/- | 8.02/-
-workspace_purge_test.go:14 | TestWorkspacePurgeIdentityDifferential | residency,hydration,journal | comparison,selector | 1/4/3/3 | 10.85/1.4
-workspace_rename_test.go:18 | TestWorkspaceRenameColdDifferential | residency,hydration | comparison,fixture | 4/11/5/5 | 8.57/-
+workspace_purge_test.go | TestWorkspacePurgeRejectsReusedKey | required startup | warm/reloaded refusal | -/-/-/- | -/-
+workspace_rename_test.go | TestWorkspaceRenamePreservesColdRecordsAfterReopen | required startup | warm/reloaded metadata | -/-/-/- | -/-
 write_admission_test.go:74 | TestWriteAdmissionReadsSaturatingWorkBudget | residency,hydration,journal,catalog,sync,peer | fixture | 6/14/10/10 | -/- | bounded-activation
 write_admission_test.go:127 | TestWriteAdmissionLockWaitIsBounded | residency,hydration,journal,catalog,sync,peer | fixture | 8/4/4/4 | -/- | bounded-activation
 write_admission_test.go:155 | TestWriteAdmissionInterleavesWithLongBackgroundWrite | residency,hydration,journal,catalog,sync,peer | fixture | 2/6/6/6 | -/- | bounded-activation
@@ -1544,7 +1544,7 @@ account_read_test.go:274 | TestAccountGuardedLargeKeysAndRows | residency | sele
 account_read_test.go:435 | TestAccountCountsPrecedeInstalledLock | residency | selector | 1/12/2/2 | 3.34/0.24
 activation_guard_test.go:11 | TestScaleActivationGuardAcceptsColdConsumers | hydration,journal,peer | selector | 3/13/2/2 | 0.09/-
 activation_test.go:17 | TestScaleSmallCommitUsesOneStatement | journal | selector | 2/13/1/1 | 7.28/1.86 | mysql-capture
-activation_test.go:57 | TestScaleOffHasNoRowTriggers | journal | selector | 1/13/4/4 | 2.34/0.25 | mysql-capture
+activation_test.go:57 | TestScaleCanonicalWritePublishesJournalAndCatalog | journal | selector | 1/13/4/4 | 2.34/0.25 | mysql-capture
 activation_test.go:89 | TestScaleSmallCommitFaultRollsBackEverySidecar | journal | selector | 1/1/2/2 | 2.95/0.35 | mysql-capture
 activation_test.go:123 | TestScaleUnchangedSummaryKeepsRelations | journal | selector | 2/13/2/2 | 4.21/0.36 | mysql-capture
 activation_test.go:147 | TestScaleContentKeysMatchGoEncoding | journal | selector | 1/9/2/2 | 3.46/0.91 | mysql-capture
@@ -1558,7 +1558,7 @@ activation_test.go:411 | TestScaleInlineKeysAreBoundedAndSpillIsAtomic | journal
 activation_test.go:446 | TestScaleInlineProtocolBypassFailsCoverageAndRepairs | journal | selector | 3/1/3/3 | 3/0.34 | mysql-capture
 activation_test.go:475 | TestScaleLockedOrderIsReusedAndInvalidatedByWrites | journal | selector | 3/2/4/4 | 4.29/0.7 | mysql-capture
 activation_test.go:518 | TestScaleAccountNoopPreservesTimestampAndWriteBudget | journal | selector | 2/9/4/4 | 3.01/0.34 | mysql-capture
-activation_test.go:560 | TestScaleEnableRequiresBoundedRepair | journal | selector | 2/14/4/4 | 8.22/1.02 | mysql-capture
+activation_test.go:560 | TestScaleJournalResyncRepairsTombstonesAndRevokes | journal | selector | 2/14/4/4 | 8.22/1.02 | mysql-capture
 activation_test.go:643 | TestScaleSmallSummaryMatchesStreaming | journal | selector | 2/11/1/1 | 3.8/0.69 | mysql-capture
 activation_test.go:691 | TestScaleActivationRepairMakesProgressWithinWriteBudget | journal | selector | 3/4/2/2 | 6.15/1.95 | mysql-capture
 actor_test.go:19 | TestImplicitActorDifferential | residency,hydration,journal | comparison,modes,selector | 3/5/4/4 | 8/2.11
@@ -1579,7 +1579,7 @@ alloc_test.go:60 | TestScaleCallbackAllocationBudget | narrow | selector | -/-/-
 appending_test.go:47 | TestAppendingDifferential | residency,hydration,journal | comparison,modes,selector | 2/7/4/4 | 4.73/1.19
 appending_test.go:146 | TestAppendingRejectsAndRollsBack | residency,hydration | selector | 2/7/2/2 | 3.41/0.51
 appending_test.go:234 | TestAppendingFirstShapeAndConcurrent | residency,hydration | selector | 1/10/4/4 | 3.69/0.58
-appending_test.go:296 | TestAppendingLegacyDispatch | residency,hydration | selector | 2/10/3/3 | 3.7/0.45
+appending_test.go:289 | TestAppendingInvalidScopeOutcomes | invalid scope, unchanged rows and journal | outcome | 2/10/3/3 | 3.7/0.45
 application_access_test.go:77 | TestScaleApplicationAccessNativeAndOutputOwnership | residency,hydration | reload,selector | 1/7/1/1 | 3.72/0.66
 application_access_test.go:190 | TestScaleApplicationAccessSnapshotBudgetAndIgnoredBodies | residency,hydration | selector | 2/11/4/4 | 9.34/1
 application_access_test.go:322 | TestScaleApplicationWebhookInstallationsReadUsesOnlyHomePolicy | residency | selector | 1/2/2/2 | -/-
@@ -1640,7 +1640,7 @@ bounded_metadata_rollout_test.go:291 | TestBoundedRolloutFastCatalogEqualsStepwi
 bounded_portfolio_documents_test.go:71 | TestBoundedPortfolioDocumentRollbackAndReplay | residency,hydration,journal | selector | 2/11/-/- | 5.19/-
 bounded_startup_history_test.go:107 | TestBoundedMetadataStartupHistoryHeavy | residency,hydration,journal,catalog,sync | fixture | 1/2/-/- | 118.01/-
 bounded_startup_history_test.go:143 | TestBoundedMetadataStartupHistoryHeavyMySQL | residency,hydration,journal,catalog,sync | fixture | 2/10/-/- | -/-
-bounded_startup_test.go:33 | TestBoundedStartupMatchesLegacy | residency,hydration,journal | comparison,modes,selector | 2/6/2/2 | 8.57/-
+bounded_startup_test.go:33 | TestStartupRepairsCatalogAndApplicationIdentity | residency,hydration,journal | comparison,modes,selector | 2/6/2/2 | 8.57/-
 bounded_views_personal_test.go:13 | TestBoundedSavedViewScopedCascade | residency,hydration,journal | selector | 2/11/-/- | 37.22/-
 bounded_views_personal_test.go:161 | TestBoundedSavedViewRejectsStaleAuthorization | residency,hydration,journal | selector | 3/7/-/- | 4.93/-
 bounded_views_personal_test.go:219 | TestBoundedSavedViewSQLiteCredentialChurn | residency,hydration,journal | selector | 3/5/-/- | 3.88/-
@@ -1660,8 +1660,8 @@ catalog_test.go:173 | TestScaleCatalogDifferentialFiltersOrdersAndSlugs | journa
 catalog_test.go:241 | TestScaleResumeDeleteAndHalfBackfill | journal | fixture | 3/13/2/2 | 8.01/7.3
 catalog_test.go:304 | TestScaleCustomerFilterDifferential | journal | comparison,fixture | 3/5/1/1 | 0.23/0.11
 catalog_test.go:335 | TestScaleFailedBatchRollsBackCheckpointAndRelations | journal | fixture | 3/9/4/4 | 0.28/0.14
-chat_ask_test.go:82 | TestChatAskDifferential | residency,hydration,journal,full | comparison,selector | 3/6/3/3 | 104.29/116.37
-chat_ask_test.go:268 | TestChatAskCancellationAndBudget | residency,hydration,journal | selector | 1/6/1/1 | 3.27/0.99
+chat_ask_test.go:82 | TestChatAskWarmReload | residency,hydration,journal | golden,reload | 3/6/3/3 | 110.38/116.37
+chat_ask_test.go:248 | TestChatAskCancellationAndBudget | residency,hydration,journal | selector | 1/6/1/1 | 3.27/0.99
 chat_display_read_test.go:171 | TestScaleChatDisplayComposedGeneration | residency,hydration | selector | 3/8/4/4 | 3.39/0.27
 chat_display_read_test.go:271 | TestScaleChatDisplayPinnedReview | residency,hydration | selector | 3/11/1/1 | 3.78/0.53
 chat_display_read_test.go:308 | TestScaleChatDisplayWarmReloadBodyBound | residency,hydration | reload,selector | 2/13/4/4 | 6.06/1.47
@@ -1685,7 +1685,7 @@ cold_decode_cache_test.go:236 | TestColdDecodeCacheStaleGeneration | residency,h
 cold_decode_cache_test.go:280 | TestColdDecodeCacheConcurrentReaders | residency,hydration,journal | fixture | 2/8/-/- | 9.99/-
 cold_decode_cache_test.go:323 | TestColdProjectionSharedImage | residency,hydration,journal | fixture | 1/6/-/- | 14.57/-
 cold_decode_cache_test.go:432 | TestColdDecodeCacheBudgetAndIdle | residency,hydration,journal | fixture | 2/2/-/- | 11.34/-
-cold_dispatch_test.go:19 | TestColdDispatchOffAndRegistration | residency,hydration,journal | fixture | 2/9/3/3 | 4.23/0.59
+cold_dispatch_test.go:19 | TestColdDispatchRegistrationAndCancellation | residency,hydration,journal | fixture | 2/9/3/3 | 4.23/0.59
 cold_dispatch_test.go:55 | TestColdDispatchNestedAndPublication | residency,hydration,journal | fixture | 2/5/3/3 | 5.54/1.17
 cold_dispatch_test.go:148 | TestColdDispatchCancellationAndLifetime | residency,hydration,journal | fixture | 3/8/3/3 | 5.39/1.08
 cold_facade_revision_test.go:19 | TestColdFacadeCopyRevisionSkipsCurrentReload | residency,hydration,journal | fixture | 2/3/-/- | 9.56/-
@@ -1737,7 +1737,7 @@ cold_write_panic_test.go:18 | TestPanickingColdWriteReleasesItsLocks | residency
 cold_write_test.go:53 | TestScaleColdFullWriteNativePublication | residency,hydration,journal | fixture | 2/14/1/1 | 3.62/0.4
 cold_write_test.go:144 | TestScaleColdFullWriteRollbackAndRejectedDispatch | residency,hydration,journal | fixture | 1/2/1/1 | 3.43/0.39
 cold_write_test.go:232 | TestScaleColdFullWriteRefreshAndStamps | residency,hydration,journal | fixture | 2/11/4/4 | 3.6/1.01
-cold_write_test.go:301 | TestScaleColdFullWriteOffAndMutex | residency,hydration,journal | fixture | 1/3/3/3 | 3.7/0.36
+cold_write_test.go:301 | TestColdFullWritePreservesCallbackErrorAndSharesMutex | residency,hydration,journal | fixture | 1/3/3/3 | 3.7/0.36
 cold_write_test.go:324 | TestScaleColdFullWriteConflictRefresh | residency,hydration,journal | fixture | 3/4/2/2 | 3.52/0.78
 cold_write_test.go:361 | TestScaleColdFullWriteDefaultCoordinatorBinding | residency,hydration,journal | fixture | 3/9/3/3 | 3.94/0.52
 cold_write_test.go:400 | TestScaleColdLegacyWriteRetriesBusyWorkspaceLock | residency,hydration,journal | fixture | 2/8/1/1 | 4.45/-
@@ -1788,14 +1788,13 @@ credential_records_test.go:29 | TestCredentialTypedDifferential | inspect fixtur
 credential_records_test.go:104 | TestCredentialInline | residency,hydration,journal | selector | 3/6/1/1 | 3.75/0.78
 credential_records_test.go:186 | TestCredentialCanonicalVisitor | residency,hydration,journal | selector | 3/2/1/1 | 25.96/4.32
 cycle_native_test.go:14 | TestCycleCloneNativeOwnership | narrow | selector | 2/2/1/1 | 0/0
-database_features_test.go:8 | TestMetadataFeatureDefaultsByDatabaseDriver | residency,hydration,journal,catalog,sync,peer | selector | 3/14/-/- | 0/-
-database_features_test.go:62 | TestImplicitBoundedMetadataRespectsDisabledDependencies | residency,hydration,journal,catalog,peer | selector | 3/7/-/- | 0/-
+database_features_test.go:8 | TestServingStartupRequiresMetadataReadiness | residency,hydration,journal,catalog,sync,peer | selector | 3/14/-/- | 0/-
 default_viewer_test.go:58 | TestDefaultViewerLiteralOracle | residency,hydration | selector | 2/10/3/3 | 2.71/0.5
 default_viewer_test.go:103 | TestDefaultViewerWarmReloadAndRevocation | residency,hydration | selector | 3/11/2/2 | 4.71/1.25
 default_viewer_test.go:154 | TestDefaultViewerShallowOwnership | residency | selector | 1/14/3/3 | 2.95/0.56
 default_viewer_test.go:209 | TestDefaultViewerConcurrentReplacement | residency | selector | 2/10/3/3 | 3.46/0.24
 delivery_ownership_test.go:285 | TestIntegrationProfileNearLimitSourceModes | residency,hydration,full | reload,selector | 2/8/1/1 | 109.51/44.45
-desktop_ack_write_test.go:97 | TestDesktopAcknowledgementDifferential | residency,hydration,journal | comparison,modes,reload,selector | 2/13/1/1 | 169.26/39.34
+desktop_ack_write_test.go:97 | TestDesktopAcknowledgementOutcomes | residency,hydration,journal | comparison,modes,reload,selector | 2/13/1/1 | 169.26/39.34
 desktop_ack_write_test.go:361 | TestDesktopAcknowledgementRequiresOptIn | residency,hydration | selector | 3/1/1/1 | 4.6/0.28
 directory_test.go:24 | TestScaleDirectoryDifferential | journal | comparison,fixture | 2/2/2/2 | 65.24/6.74
 directory_test.go:81 | TestScaleDirectoryUnreadyFallback | journal,sync | selector | 1/13/1/1 | 0.22/0.15
@@ -1816,7 +1815,7 @@ document_auxiliary_read_test.go:90 | TestDocumentAuxiliaryLiteralAndOwnership | 
 document_auxiliary_read_test.go:252 | TestDocumentAuxiliaryTypedTrashAdmission | residency,hydration,journal | selector | 3/13/2/2 | 16.26/0.54
 document_auxiliary_read_test.go:380 | TestDocumentAuxiliaryCallerAndOutputOwner | residency,hydration,journal | selector | 2/6/4/4 | 3.57/0.73
 document_body_packing_test.go:16 | TestScalePackedDocumentCompatibility | residency,hydration,journal,checkpoint | selector | 3/12/-/- | -/-
-document_checkpoints_test.go:15 | TestScaleDocumentCheckpointTransactions | residency,hydration,journal,checkpoint | selector | 1/4/4/4 | -/-
+document_checkpoints_test.go:15 | TestScaleDocumentCheckpointTransactions | residency,hydration,journal,checkpoint | selector | 1/4/4/4 | 8.19/3.67 | mysql-capture
 document_detail_read_test.go:14 | TestDocumentDetailReadDuringAPIKeyUse | residency,hydration,journal,point | selector | 1/14/-/- | -/-
 document_directory_read_test.go:26 | TestScaleDocumentDirectorySourcesOrdinalsAndSearch | residency,hydration,journal | comparison,selector | 2/8/3/3 | 5.56/0.98
 document_directory_read_test.go:128 | TestScaleDocumentDirectoryBodyGrowthAndFailure | residency,hydration,journal | selector | 3/4/4/4 | 4.34/0.47
@@ -1829,17 +1828,17 @@ document_update_profile_test.go:124 | TestDocumentCapturedConflictOwnership | re
 editor_work_test.go:12 | TestEditorWorkLifetime | residency,hydration | selector | 3/11/2/2 | 3.1/0.55
 editor_work_test.go:67 | TestEditorWorkBudget | residency,hydration | selector | 2/6/2/2 | 3.83/0.47
 epoch_context_test.go:8 | TestScaleLiveEventContextRejectsTheSoleHeldConnection | residency,journal | selector | 1/9/4/4 | 3.67/0.9
-epoch_context_test.go:31 | TestScaleLiveEventContextWithoutJournalKeepsLegacySnapshot | journal | selector | 2/8/1/1 | 2.33/0.24
-event_policy_source_test.go:17 | TestEventPolicySourceDifferential | residency,hydration,journal | comparison,selector | 1/10/4/4 | 5.07/0.64
+epoch_context_test.go:31 | TestScaleLiveEventContextBeforeJournalInitialization | journal | selector | 2/8/1/1 | 2.33/0.24
+event_policy_source_test.go:17 | TestEventPolicySourceOutcomes | residency,hydration,journal | outcome,selector | 1/10/4/4 | 5.07/0.64
 event_policy_source_test.go:405 | TestEventPolicySourceSupportsLargeOrganizationDirectory | residency,hydration,journal | selector | 2/9/-/- | -/-
 facade_services_test.go:15 | TestFacadeSharesWakersAndAPIKeyUses | residency,hydration,journal | fixture | 1/7/3/3 | 5.9/-
 fingerprint_test.go:18 | TestFingerprintDecision | residency | selector | 1/13/4/4 | 28.56/3.19
 fingerprint_test.go:113 | TestFingerprintCancellationAndRelease | residency | selector | 2/6/3/3 | 4.82/0.31
 fingerprint_test.go:157 | TestCallbackRecipientAdmission | residency | selector | 2/8/2/2 | 3.72/0.46
 fingerprint_test.go:226 | TestCallbackRuleMultiplicityAdmission | residency | selector | 1/4/1/1 | 3.49/0.45
-former_member_logical_test.go:15 | TestFormerMembersInstalledLogicalDifferential | residency,hydration,journal | comparison,reload,selector | 3/8/1/1 | 10.88/1.56
+former_member_logical_test.go:15 | TestFormerMembersInstalledLogicalOutcomes | residency,hydration,journal | comparison,reload,selector | 3/8/1/1 | 10.88/1.56
 former_member_logical_test.go:123 | TestFormerMembersPinsBeforeMembershipQuery | residency | selector | 2/7/4/4 | 3.81/0.67
-former_members_test.go:60 | TestFormerMembersDifferential | residency,hydration,journal | comparison,selector | 1/13/1/1 | 67.53/20.62
+former_members_test.go:60 | TestFormerMembersOutcomes | residency,hydration,journal | comparison,selector | 1/13/1/1 | 67.53/20.62
 former_members_test.go:284 | TestFormerMembersRepeatedRoot | residency,hydration | selector | 2/13/1/1 | 4.72/0.57
 former_members_test.go:336 | TestFormerMembersHandleLifetime | residency,hydration | selector | 1/8/4/4 | 3.47/0.24
 fulltext_restore_test.go:21 | TestStartupRestoresLostFullTextEntries | residency,hydration,journal | selector | 3/1/3/3 | -/-
@@ -1900,12 +1899,11 @@ hot_webhook_test.go:362 | TestScaleHotWebhookMissingApplicationFallback | reside
 hydration_test.go:19 | TestScaleUnloadedMutationKeepsStoredValues | residency,hydration | selector | 3/6/2/2 | 3.7/0.59
 hydration_test.go:106 | TestScaleRecordScopeNilEmptyAndIsolation | hydration | selector | 3/6/1/1 | 0/0
 hydration_test.go:129 | TestScaleHydratesOnlyDeclaredRecords | hydration | selector | 2/3/4/4 | 21.12/2.44
-hydration_test.go:172 | TestScaleFlagOffRestoresFullCallback | hydration | rollout,selector | 3/1/3/3 | 4.45/0.31
+hydration_test.go:172 | TestScaleMissingRecordMutationLeavesUnselectedRows | hydration | rollout,selector | 3/1/3/3 | 4.45/0.31
 hydration_test.go:256 | TestScaleScopePreservesRecordOrder | hydration | selector | 2/8/4/4 | 0/0
 hydration_test.go:272 | TestScaleOldAndScopedWritersKeepBothChanges | hydration | selector | 3/1/1/1 | 5.09/1.51
 hydration_test.go:309 | TestScaleCanonicalLargeRecordStream | hydration | selector | 3/7/2/2 | 14.27/1.75
 hydration_test.go:341 | TestScaleRecordMutationPreservesUnloadedRevisionBodies | hydration | selector | 1/11/3/3 | 4.37/0.74
-hydration_test.go:381 | TestScaleHydrationDefaultAndOptOut | hydration | selector | 2/1/2/2 | 0/-
 hydration_test.go:394 | TestScaleScopeFailureIsAtomic | hydration | selector | 1/4/3/3 | 7.64/0.55
 hydration_test.go:418 | TestScalePointCallbacksRejectUnavailableRequirements | hydration | selector | 3/3/2/2 | 0/0
 hydration_test.go:434 | TestScaleDecodedContainersAreBudgeted | hydration | selector | 2/2/2/2 | 5.66/0.65
@@ -1917,7 +1915,7 @@ inline_fields_test.go:224 | TestInlineEligibilityAndTransitions | residency,hydr
 inline_fields_test.go:277 | TestInlineUpdateEligibilityAndTransitions | residency,hydration,journal | fixture | 3/10/3/3 | 56.63/11.96
 inline_fields_test.go:368 | TestInlineUpdateCancellationAndRelease | residency,hydration,journal | fixture | 3/1/4/4 | 10.74/1.6
 inline_fields_test.go:411 | TestInlineCancellationAndRelease | residency,hydration,journal | fixture | 1/3/3/3 | 17.9/2.63
-inline_refresh_test.go:17 | TestInlineMembersRefreshDifferential | residency,hydration,journal | comparison,modes,selector | 2/7/3/3 | 13.12/1.59
+inline_refresh_test.go:15 | TestInlineMembersRefreshOutcomes | residency,hydration,journal | selector | 2/7/3/3 | 13.12/1.59
 inline_refresh_test.go:151 | TestInlineMembersBudgetAndCancellation | residency,hydration,journal | selector | 1/12/4/4 | 3.71/0.36
 inline_resident_test.go:63 | TestInlineResidentDifferential | residency,hydration,journal | comparison,fixture | 3/5/1/1 | 4.62/0.52
 inline_resident_test.go:128 | TestInlineResidentCancellation | residency,hydration,journal | fixture | 2/5/3/3 | 4.26/0.81
@@ -1933,15 +1931,15 @@ inline_root_writer_test.go:12 | TestInlineRootWriterTwoCapturesDifferential | re
 inline_unicode_test.go:13 | TestScaleInlinePostimageUnicodeBytes | residency,hydration | modes,selector | 1/1/2/2 | 8.71/1.03
 inline_write_test.go:45 | TestLargeInlineWriteDifferential | residency,hydration,journal | comparison,reload,fixture | 1/8/3/3 | 13.62/0.87
 inline_write_test.go:135 | TestLargeInlineWriteCancellation | residency,hydration,journal | fixture | 2/1/3/3 | 3.79/0.44
-inline_write_test.go:200 | TestScopedInlineDifferential | residency,hydration,journal | comparison,modes,reload,fixture | 3/12/1/1 | 10.58/1.08
-inline_write_test.go:331 | TestScopedInlineCancellation | residency,hydration,journal | fixture | 3/5/2/2 | 4.62/0.95
-inline_write_test.go:363 | TestScopedInlineReadOnlyOccurrence | residency,hydration,journal | fixture | 2/7/4/4 | 4.55/0.41
-inline_write_test.go:391 | TestInlineRootSQLBound | residency,hydration,journal | fixture | 3/10/1/1 | 4.05/0.4
+inline_write_test.go:199 | TestScopedInlineWarmReload | residency,hydration,journal | golden,reload | 3/12/1/1 | 23.39/1.08
+inline_write_test.go:275 | TestScopedInlineCancellation | residency,hydration,journal | fixture | 3/5/2/2 | 4.62/0.95
+inline_write_test.go:307 | TestScopedInlineReadOnlyOccurrence | residency,hydration,journal | fixture | 2/7/4/4 | 4.55/0.41
+inline_write_test.go:335 | TestInlineRootSQLBound | residency,hydration,journal | fixture | 3/10/1/1 | 4.05/0.4
 inline_writer_test.go:62 | TestPulseInlineSettings | residency,hydration,journal | selector | 1/12/2/2 | 57.76/9.41
 inline_writer_test.go:180 | TestPulseInlineCancellationAndBudget | residency,hydration,journal | selector | 3/5/3/3 | 23.47/3.61
 inline_writer_test.go:238 | TestDiscussionInlinePostimage | residency,hydration,journal | comparison,selector | 2/3/1/1 | 92.41/17.99
-installed_accessors_test.go:23 | TestInstalledAccessorsDifferential | residency,hydration,journal | comparison,selector | 2/11/3/3 | 3.2/-
-installed_accessors_test.go:131 | TestLegacyAuditLogMigrationDifferential | residency,hydration,journal | comparison,modes,selector | 2/4/3/3 | 4.99/-
+installed_accessors_test.go:23 | TestInstalledAccessorsSurviveReload | residency,hydration,journal | comparison,selector | 2/11/3/3 | 3.2/-
+installed_accessors_test.go:131 | TestStartupMigratesLegacyAuditLogOnce | residency,hydration,journal | comparison,modes,selector | 2/4/3/3 | 4.99/-
 installed_policy_memo_test.go:103 | TestInstalledPolicyMemoPermissionMatrix | residency,hydration,journal | selector | 1/12/1/1 | 7.81/1.09
 installed_policy_memo_test.go:307 | TestInstalledPolicyMemoSourcesAndSnapshots | residency,hydration,journal | selector | 2/13/4/4 | 4.21/0.83
 installed_resource_point_read_test.go:172 | TestScaleInstalledResourcePointReadWarmReloadBodyBound | residency,hydration | selector | 1/13/1/1 | 25.78/1.92
@@ -1957,9 +1955,9 @@ integration_catalog_pages_test.go:16 | TestIntegrationCatalogPages | residency,j
 integration_delivery_test.go:62 | TestDeliveryProfileOrdinalPostimages | residency,hydration | reload,selector | 3/14/2/2 | 4.23/0.29
 integration_delivery_test.go:130 | TestDeliveryProfileRejectsUndeclaredEdits | residency,hydration | selector | 2/7/4/4 | 3.47/0.71
 integration_delivery_test.go:183 | TestDeliveryProfileLargeRawPayload | residency,hydration | selector | 3/2/1/1 | 4.17/0.55
-integration_delivery_test.go:222 | TestActualDeliveryWriterDifferential | residency,hydration,journal | comparison,modes,reload,selector | 2/4/4/4 | 20.49/2.41
-integration_delivery_test.go:326 | TestDeliveryEntrySourceAndPrecedence | residency,hydration | selector | 1/10/2/2 | 6.45/0.66
-integration_delivery_test.go:382 | TestDeliveryClaimUsesCurrentConnection | residency,hydration | selector | 1/1/2/2 | 4.38/0.44
+integration_delivery_test.go:216 | TestActualDeliveryWriterWarmReload | residency,hydration,journal | golden,reload | 2/4/4/4 | 14.43/2.41
+integration_delivery_test.go:307 | TestDeliveryEntrySourceAndPrecedence | residency,hydration | selector | 1/10/2/2 | 6.45/0.66
+integration_delivery_test.go:361 | TestDeliveryClaimUsesCurrentConnection | residency,hydration | selector | 1/1/2/2 | 4.38/0.44
 integration_root_copy_test.go:262 | TestIntegrationCanonicalReceiptConstructor | residency | selector | 1/14/2/2 | 3.08/0.24
 integration_root_reuse_test.go:95 | TestIntegrationRootFieldMapMatchesOriginal | residency,hydration,journal | fixture | 2/12/1/1 | 8.11/1.98
 integration_root_reuse_test.go:163 | TestIntegrationRootFieldMapGuards | residency,hydration,journal | fixture | 3/3/1/1 | 3.68/0.43
@@ -1973,7 +1971,7 @@ integration_stream_test.go:956 | TestIntegrationRowStreamDifferential | residenc
 integration_test.go:15 | TestScaleResidentPointWriterMatchesLegacyRowsAndHooks | residency,hydration,journal,narrow | comparison,selector | 3/1/2/2 | 7.53/0.57
 integration_test.go:112 | TestScaleConversationReadsAndBackgroundWritesShareAdmission | residency,hydration,journal,narrow | selector | 3/12/3/3 | 4.03/0.41
 issue_activity_test.go:107 | TestIssueActivityRulesPersistAcrossStores | hydration,journal,narrow,record | selector | 2/2/-/- | 47.51/-
-issue_attachment_write_test.go:191 | TestIssueAttachmentWriterDifferential | residency,hydration,journal,narrow | comparison,modes,reload,fixture | 1/14/1/1 | 326.17/84.04
+issue_attachment_write_test.go:180 | TestIssueAttachmentWriterOutcomes | required runtime | owned callback, persisted rows, cancellation, retry, reload | 1/14/1/1 | 28.13/84.04
 issue_attachment_write_test.go:452 | TestIssueAttachmentQuotaAndProfile | residency,hydration,journal,narrow | fixture | 3/13/3/3 | 102.21/19.28
 issue_attribute_checkpoint_test.go:16 | TestAttributeMigrationLongUTF8Checkpoint | residency,hydration,journal | fixture | 3/7/1/1 | 41.25/5.28
 issue_attribute_migration_test.go:90 | TestAttributeMigrationDifferential | residency,hydration,journal | comparison,fixture | 1/7/4/4 | 103.4/6.15
@@ -1999,7 +1997,7 @@ issue_editor_lookups_test.go:187 | TestScaleIssueEditorNativeBodyFraming | resid
 issue_editor_lookups_test.go:223 | TestScaleIssueEditorNativeDynamicAdmission | residency,hydration | selector | 1/8/2/2 | 3.53/0.53
 issue_editor_lookups_test.go:255 | TestScaleIssueEditorCollaboration | residency,hydration | selector | 1/4/3/3 | 7.2/1.04
 issue_editor_lookups_test.go:312 | TestScaleIssueEditorDefaultsAndFailure | residency,hydration | selector | 1/4/2/2 | 28.36/2.07
-issue_editor_lookups_test.go:381 | TestScaleIssueEditorVerifierOwnedLookups | residency,hydration | selector | 3/2/3/3 | 3.74/0.53
+issue_editor_lookups_test.go:381 | TestScaleIssueEditorLookupLifetime | residency,hydration | selector | 3/2/3/3 | 3.74/0.53
 issue_frame_compare_test.go:91 | TestIssueFrameCompareDifferential | inspect fixture | comparison | 2/13/4/4 | 1.05/0.82
 issue_frame_scan_test.go:83 | TestIssueFrameScanOracleAndPhysicalOrder | residency | selector | 3/3/3/3 | 136.09/0.56
 issue_frame_scan_test.go:189 | TestIssueImageUsesStreamedRawReceipts | residency,journal | selector | 3/12/2/2 | 2.34/0.52
@@ -2008,8 +2006,8 @@ issue_frame_scan_test.go:333 | TestIssueFrameScanSupportedEditorRow | residency 
 issue_frame_scan_test.go:419 | TestIssueFrameScanCancellationIOAndChangedSize | residency | selector | 3/6/4/4 | 5.15/0.39
 issue_frame_values_test.go:98 | TestIssueFrameValuesDifferential | inspect fixture | comparison | 2/3/2/2 | 0.56/0.31
 issue_metadata_callset_test.go:203 | TestBoundedIssueMetadataRefusal | residency,hydration,journal | selector | 2/3/1/1 | 3.07/0.82
-issue_metadata_large_retry_test.go:23 | TestIssueMetadataLargeConflictRetryDifferential | residency,hydration,journal,narrow | comparison,modes,selector | 3/9/2/2 | 10.51/3.15
-issue_metadata_retry_test.go:115 | TestIssueMetadataConflictRetryDifferential | residency,hydration,journal,narrow | comparison,modes,selector | 1/7/4/4 | 10.09/4.24
+issue_metadata_retry_test.go:44 | TestIssueMetadataConflictRetryGolden | residency,hydration,journal,narrow | keyed retry,peer merge | 1/7/4/4 | 0.28/1.75
+issue_metadata_retry_test.go:48 | TestIssueMetadataLargeConflictRetryGolden | residency,hydration,journal,narrow | keyed retry,large persisted row | 3/9/2/2 | 10.51/3.15
 issue_mutation_rows_test.go:20 | TestIssueMutationRows | residency,hydration,journal | comparison,selector | 2/10/1/1 | 9.29/3.37
 issue_permission_value_test.go:120 | TestIssuePermissionValueMatrix | residency,hydration | modes,reload,selector | 1/7/3/3 | 76.82/9.71
 issue_permission_value_test.go:216 | TestIssuePermissionBodyAndListBounds | residency,hydration | selector | 1/6/3/3 | 17.16/2.15
@@ -2027,9 +2025,9 @@ issue_persistence_test.go:752 | TestScaleIssuePersistenceCanonicalIdentityBounda
 issue_progress_work_test.go:15 | TestScaleIssueProjectProgressSQLAdmission | residency,hydration | selector | 3/5/4/4 | 9.27/0.85
 issue_project_inputs_test.go:142 | TestScaleIssueProjectInputsWarmReload | residency,hydration | reload,selector | 1/7/2/2 | 4.01/0.6
 issue_query_test.go:17 | TestBoundedIssueScanIgnoresUnrelatedProjectBodies | residency,hydration,journal | selector | 2/14/-/- | 17.25/-
-issue_reaction_write_test.go:161 | TestIssueReactionWriterDifferential | residency,hydration,journal,narrow,full | comparison,modes,reload,selector | 2/14/4/4 | 328.53/80.56
+issue_reaction_write_test.go:142 | TestIssueReactionWriterGolden | residency,hydration,journal,narrow | golden,reload,selector | 2/14/4/4 | 13.16/56.67
 issue_record_comparison_work_test.go:31 | TestIssueRecordRewriteWorkCoversAllocation | residency | selector | 1/11/-/- | 42.32/-
-issue_recurrence_timing_test.go:40 | TestIssueRecurrenceTimingDifferential | residency,hydration,journal,narrow | comparison,modes,reload,fixture | 1/8/2/2 | 153.12/40.83
+issue_recurrence_timing_test.go:25 | TestIssueRecurrenceTimingOutcomes | required runtime | owned callback, persisted rows, cancellation, retry, reload | 1/8/2/2 | 12.57/40.83
 issue_recurrence_timing_test.go:328 | TestIssueRecurrenceTimingQuotaAndProfile | residency,hydration,journal,narrow | fixture | 1/3/3/3 | 5.97/1.48
 issue_relation_validation_test.go:56 | TestRelationAdmissionRollbackAndRelease | residency,hydration,journal | selector | 2/9/1/1 | 19.88/4.1
 issue_row_ownership_test.go:18 | TestIssueRowOwnership | residency,hydration,journal | selector | 2/12/1/1 | 6.4/0.55
@@ -2045,7 +2043,7 @@ journal_test.go:233 | TestScaleOldWritersFailCoverageAndRevokeAccess | journal |
 journal_test.go:273 | TestScaleAuthorizationWriters | journal | selector | 2/1/2/2 | 3.74/0.93 | mysql-capture
 journal_test.go:334 | TestScalePulseCursorKeepsAuthorization | journal | selector | 2/1/4/4 | 4.09/- | mysql-capture
 journal_test.go:362 | TestScaleBoundedTransactions | journal | selector | 2/9/3/3 | 19.38/4.13 | mysql-capture
-journal_test.go:397 | TestScaleOffRestoresLegacyWrites | journal | selector | 1/2/2/2 | 3/0.56 | mysql-capture
+journal_test.go:397 | TestScaleJournalPersistsPolicyWriteAndCursor | journal | selector | 1/2/2/2 | 3/0.56 | mysql-capture
 journal_test.go:418 | TestScaleCommitBeforeNotificationRecovery | journal | selector | 2/11/2/2 | 3.25/0.74 | mysql-capture
 journal_test.go:446 | TestScaleLegacySequencesRemainGapFree | journal | selector | 2/2/4/4 | 3.25/0.72 | mysql-capture
 journal_test.go:482 | TestScaleOrderedPagesAndRetention | journal | selector | 3/1/2/2 | 3.88/0.38 | mysql-capture
@@ -2061,11 +2059,11 @@ json_encoding_work_test.go:388 | TestMetadataJSONEncodingResidentRecordPublicati
 json_output_read_test.go:471 | TestScaleJSONOutputActualPointLifetime | residency,hydration | reload,selector | 1/7/1/1 | 6.48/0.54
 json_string_chunks_test.go:52 | TestJSONStringDifferential | inspect fixture | comparison | 1/13/4/4 | 0.04/0.01
 json_string_chunks_test.go:139 | TestJSONStringRandomDifferential | inspect fixture | comparison | 3/7/2/2 | 0.32/0.02
-large_loop_run_stamp_test.go:102 | TestLargeLoopRunStampDifferential | residency,hydration,journal | comparison,fixture | 3/7/1/1 | 452.7/80
-large_loop_run_stamp_test.go:106 | TestLargeLoopRunStampDifferentialPart2 | residency,hydration,journal | comparison,fixture | 2/9/1/1 | 305.09/45
-large_loop_run_stamp_test.go:110 | TestLargeLoopRunStampDifferentialPart2Reloaded | residency,hydration,journal | comparison,reload,fixture | 3/13/3/3 | 261.56/45
-large_loop_run_stamp_test.go:114 | TestLargeLoopRunStampDifferentialPart3 | residency,hydration,journal | comparison,fixture | 1/6/2/2 | 459.38/60
-large_loop_run_stamp_test.go:118 | TestLargeLoopRunStampDifferentialPart4 | residency,hydration,journal | comparison,fixture | 3/10/4/4 | 414.62/60
+large_loop_run_stamp_test.go:102 | TestLargeLoopRunStampGolden | residency,hydration,journal | comparison,fixture | 3/7/1/1 | 452.7/80
+large_loop_run_stamp_test.go:106 | TestLargeLoopRunStampGoldenPart2 | residency,hydration,journal | comparison,fixture | 2/9/1/1 | 305.09/45
+large_loop_run_stamp_test.go:110 | TestLargeLoopRunStampGoldenPart2Reloaded | residency,hydration,journal | comparison,reload,fixture | 3/13/3/3 | 261.56/45
+large_loop_run_stamp_test.go:114 | TestLargeLoopRunStampGoldenPart3 | residency,hydration,journal | comparison,fixture | 1/6/2/2 | 459.38/60
+large_loop_run_stamp_test.go:118 | TestLargeLoopRunStampGoldenPart4 | residency,hydration,journal | comparison,fixture | 3/10/4/4 | 414.62/60
 large_root_test.go:50 | TestLargeInlineRootColdDifferential | residency,hydration,journal | comparison,fixture | 2/6/1/1 | 9.09/4.13
 large_root_test.go:107 | TestLargeInlineRootPeerReload | residency,hydration,journal | fixture | 1/3/3/3 | 10.67/4.53
 large_root_test.go:159 | TestLargeInlineRootCancellation | residency,hydration,journal | fixture | 3/14/2/2 | 4.31/0.84
@@ -2148,7 +2146,7 @@ legacy_webhook_needed_test.go:40 | TestLegacyWebhookPredicateDifferential | insp
 legacy_webhook_needed_test.go:158 | TestLegacyWebhookAuthoritativeChatFallback | residency | selector | 3/13/3/3 | 3.69/0.24
 legacy_webhook_needed_test.go:244 | TestLegacyWebhookWarmAndReloaded | residency,hydration,journal | reload,selector | 1/14/4/4 | 3.71/1.16
 loadtest_seed_scale_test.go:19 | TestBoundedSeedScale | residency,hydration,journal | selector | -/-/-/- | -/- | build tag loadtest
-loadtest_seed_test.go:120 | TestSyntheticSeedDifferential | residency,hydration,journal | comparison,modes,selector | -/-/-/- | -/- | build tag loadtest
+loadtest_seed_test.go:45 | TestSyntheticSeedSurvivesRestart | residency,hydration,journal | outcome,reload | -/-/-/- | -/- | build tag loadtest
 logical_authority_test.go:11 | TestOwnedAuthorityRecreatedKey | residency,hydration,journal | fixture | 3/6/3/3 | 3.99/0.52
 logical_authority_test.go:76 | TestOwnedAuthorityPostgresNativeIdentity | residency,hydration,journal | selector | 3/9/3/3 | -/0.37
 logical_clone_test.go:381 | TestLogicalCloneWarmReload | residency,hydration | reload,selector | 3/14/2/2 | 3.4/0.52
@@ -2189,14 +2187,11 @@ logical_webhook_test.go:13 | TestLogicalWebhookPredicates | residency | selector
 logical_webhook_test.go:56 | TestLogicalWebhookWarmLoopProducer | residency,hydration,journal | selector | 1/2/4/4 | 3.84/0.4
 logical_written_index_test.go:15 | TestLogicalWrittenChildIndexesMatchTheSpool | residency,hydration,journal | fixture | 1/1/-/- | 19.98/-
 loop_exists_test.go:15 | TestLoopRecordExists | residency,hydration,journal | selector | 2/9/1/1 | 4.24/1.39
-loop_run_start_test.go:102 | TestLoopRunStampDifferential | residency,hydration,journal | comparison,reload,selector | 3/6/4/4 | 29.1/6.92
+loop_run_start_test.go:102 | TestLoopRunStampOutcomes | residency,hydration,journal | comparison,reload,selector | 3/6/4/4 | 29.1/6.92
 loop_run_start_test.go:321 | TestLoopRunStampReadsCurrentVersions | residency,hydration | selector | 2/10/3/3 | 3.64/0.77
 loop_team_key_test.go:25 | TestLoopTeamKeyInstalledDifferential | inspect fixture | comparison | 3/9/3/3 | 0.4/0.03
-metadata_copy_revision_test.go:98 | TestWorkspaceReloadBuildsBeforeWriteLock | residency | fixture | 2/11/-/- | -/-
-metadata_copy_revision_test.go:146 | TestUnchangedMetadataRevisionSkipsTheDecode | residency | fixture | 3/4/-/- | 3.2/-
-metadata_copy_revision_test.go:184 | TestMetadataChangeOnAnotherServerIsReloaded | residency | reload,fixture | 3/1/-/- | 3.62/-
-metadata_copy_revision_test.go:251 | TestInterleavedCommitLeavesNoStaleRevision | residency | fixture | 2/2/-/- | 6.29/-
-metadata_copy_revision_test.go:322 | TestOtherCopyChangesForgetTheRevision | residency | fixture | 3/5/-/- | 4.05/-
+resident_reload_revision_test.go:77 | TestResidentReloadKeepsCurrentGenerationAndInstallsPeerRows | residency | reload,outcome | -/-/-/- | -/-
+resident_reload_revision_test.go:123 | TestResidentReloadKeepsInterleavedCommits | residency | reload,outcome | -/-/-/- | -/-
 metadata_delta_test.go:100 | TestWorkspaceMetadataDeltaMatchesFullWrite | inspect fixture | comparison | 2/14/-/- | 99.42/-
 metadata_event_paths_test.go:124 | TestAuditedMetadataEventsAvoidIssueHydration | residency | selector | 2/3/-/- | 80.23/-
 metadata_event_paths_test.go:156 | TestAuditedMetadataEventsMatchFullPath | residency,full | comparison,modes,selector | 1/4/-/- | 116.97/-
@@ -2213,9 +2208,9 @@ metadata_record_races_test.go:181 | TestIssueTeamMoveKeepsADocumentEditFromAnoth
 metadata_search_canonical_test.go:19 | TestMetadataSearchRepairKeepsApplicationText | residency,hydration | selector | 1/8/2/2 | -/-
 metadata_search_rewrite_test.go:27 | TestLegacyMetadataSearchRepairKeepsDocumentsFindable | residency,hydration | fixture | 3/14/1/1 | 4.06/-
 metadata_search_rewrite_test.go:33 | TestBoundedMetadataSearchRepairKeepsDocumentsFindable | residency,hydration | fixture | 1/14/1/1 | 3.86/-
-metadata_upgrade_test.go:16 | TestDefaultMetadataUpgradeUsesLegacyWhenAdmissionFails | residency,hydration,journal,catalog,peer | rollout,selector | 3/10/-/- | 4.38/-
+metadata_upgrade_test.go:16 | TestRequiredStartupRefusesAdmissionAndCanRetry | residency,hydration,journal,catalog,peer | rollout,selector | 3/10/-/- | 4.38/-
 metadata_upgrade_test.go:72 | TestDefaultMetadataUpgradeReplacesSQLiteContentTriggers | residency,hydration,journal,catalog | rollout,selector | 3/10/-/- | 5.55/-
-metadata_upgrade_test.go:138 | TestDefaultMetadataUpgradeResumesLegacyWrites | residency,hydration,journal,catalog | rollout,selector | 2/4/-/- | 12.06/-
+metadata_upgrade_test.go:138 | TestStartupResumesJournalAndCatalogRepair | residency,hydration,journal,catalog | rollout,selector | 2/4/-/- | 12.06/-
 metadata_write_appending_test.go:13 | TestAppendingAggregateUsesCreatedRecords | residency,hydration,journal | modes,selector | 3/11/2/2 | 3.89/0.49
 metadata_writer_races_test.go:66 | TestProjectUpdateCommentsAndReactionsFromTwoServersAreKept | residency | selector | 1/10/-/- | 3.32/-
 metadata_writer_races_test.go:129 | TestImportJobProgressFromAnotherServerIsKept | residency | selector | 2/9/-/- | 4.14/-
@@ -2234,15 +2229,13 @@ mutation_inputs_test.go:30 | TestScaleMetadataFieldsDifferential | narrow | comp
 mutation_inputs_test.go:52 | TestScaleActorAttributionIsOwned | narrow | selector | 1/2/2/2 | 0/0
 mutation_inputs_test.go:65 | TestScaleTeamsRetainLegacyInputs | narrow | selector | 1/2/4/4 | 0/0
 mutation_inputs_test.go:78 | TestScaleCallbacksOwnSnapshots | residency,narrow | selector | 3/12/4/4 | 5.57/0.61
-mutation_inputs_test.go:143 | TestScaleMixedReplicaWrites | narrow | selector | 3/10/3/3 | 8.57/0.45
-mutation_inputs_test.go:170 | TestScaleFlagDefaultsOnWithLegacyRollback | narrow,full | selector | 1/11/4/4 | 0/0
+mutation_inputs_test.go:143 | TestScaleReplicaWritesSurviveRestart | narrow | selector | 3/10/3/3 | 8.57/0.45
+mutation_inputs_test.go:170 | TestScaleIssueUpdateMetadataOwnsNestedFields | narrow,full | selector | 1/11/4/4 | 0/0
 mutation_inputs_test.go:198 | TestScaleCommittedWritesKeepSnapshots | narrow | selector | 3/14/2/2 | 7.94/0.62
-mutation_verify_test.go:14 | TestScaleVerificationDetectsOmittedReadsAndWrites | narrow | selector | 1/12/1/1 | 13.03/1.12
-mutation_verify_test.go:46 | TestScaleVerificationProductionFallback | narrow | selector | 3/10/4/4 | 7.6/0.31
-mutation_verify_test.go:69 | TestScaleVerificationDetectsResponseOnlyDifferences | narrow | selector | 3/4/1/1 | 7.24/0.62
+mutation_outcomes_test.go:10 | TestSelectedCallbackPersistsDeclaredFieldsAndResponse | narrow | outcome | -/-/-/- | -/-
 native_issue_stats_test.go:16 | TestNativeIssueStatsMigration | residency,hydration | modes,selector | 3/4/2/2 | 6.78/0.32
 notification_read_test.go:32 | TestBrowserNotificationSelections | residency | selector | 2/14/-/- | -/-
-notification_read_test.go:94 | TestNotificationReadDueDifferential | residency,hydration | comparison,fixture | 2/8/3/3 | 3.57/0.54
+notification_read_test.go:94 | TestNotificationReadDueOutcomes | residency,hydration | comparison,fixture | 2/8/3/3 | 3.57/0.54
 notification_read_test.go:149 | TestNotificationReadDueOwnershipErrorsAndBounds | residency,hydration | fixture | 1/3/2/2 | 3.59/0.53
 notification_read_test.go:230 | TestNotificationReadDueLimitAndOffConnections | residency,hydration | fixture | 3/11/4/4 | 16.43/0.65
 notification_read_test.go:321 | TestNotificationReadDefaultSwitch | residency,hydration | fixture | 1/1/2/2 | 3.54/0.28
@@ -2254,7 +2247,7 @@ oauth_logo_read_test.go:124 | TestScaleHotOAuthLogoInstallationsDetached | resid
 oauth_logo_read_test.go:182 | TestScaleHotOAuthLogoWarmAndReloaded | residency,hydration | reload,selector | 3/2/2/2 | 3.12/0.51
 oauth_test.go:18 | TestOAuthClientSkipsUnloadedWorkspace | residency,hydration | selector | 3/14/3/3 | 6.82/1.06
 oauth_test.go:101 | TestNativeOAuthDifferential | residency,hydration | comparison,selector | 1/3/1/1 | 13.96/2.23
-off_revision_test.go:5 | TestScaleOffPreservesNoopCacheRevision | journal | selector | 1/8/1/1 | 2.36/0.23 | mysql-capture
+off_revision_test.go:5 | TestScaleNoopKeepsCacheRevisionAndCursor | journal | selector | 1/8/1/1 | 2.36/0.23 | mysql-capture
 operational_telemetry_test.go:19 | TestTelemetryStaleScopedWriteReportsFailureAndRetry | residency,hydration,journal | fixture | 1/1/-/- | -/-
 ordinal_kernel_test.go:52 | TestOrdinalKernelCapturesErrorsAndRestoresServices | residency,hydration,journal | selector | 2/10/4/4 | 23.43/4.84
 ordinal_kernel_test.go:166 | TestOrdinalKernelDisplayBeforeActorAndCompleteFactory | residency,hydration,journal | reload,selector | 1/5/2/2 | 8.59/8.04
@@ -2290,8 +2283,8 @@ personal_scrub_test.go:223 | TestPersonalScrubDifferential | residency,hydration
 personal_scrub_test.go:284 | TestPersonalScrubAtomicAdmission | residency,hydration,journal | fixture | 3/13/4/4 | 60.05/15.77
 personal_scrub_test.go:409 | TestPersonalScrubNestedLease | residency,hydration,journal | selector | 2/1/4/4 | 5.02/0.45
 policy_headers_test.go:16 | TestPolicyHeaders | residency,hydration | selector | 2/1/1/1 | 6.44/0.9
-portfolio_mutation_records_test.go:13 | TestLegacyPortfolioMutationsSelectRecords | residency,hydration | selector | 3/8/-/- | -/-
-portfolio_mutation_records_test.go:128 | TestLegacyPortfolioMutationWithoutRecordHydration | residency,hydration | selector | 3/3/-/- | -/-
+portfolio_mutation_records_test.go:13 | TestPortfolioMutationsSelectRecordsAfterPeerWrite | residency,hydration | selector | 3/8/-/- | -/-
+portfolio_mutation_records_test.go:128 | TestPortfolioMutationPreservesUnselectedProjectOnReload | residency,hydration | selector | 3/3/-/- | -/-
 presence_document_read_test.go:193 | TestPresenceDocumentWarmReloadBodyBoundPresenceDocumentRead | residency,hydration,journal | reload,selector | 2/1/3/3 | 19.13/3.3
 presence_document_value_test.go:163 | TestPresenceDocumentWarmReloadBodyBoundPresenceDocumentValue | residency,hydration,journal | reload,selector | 2/5/1/1 | 4.35/0.44
 probe_test.go:12 | TestScaleJournalSurvivesLoadProbePoolReplacement | residency,journal | selector | -/-/-/- | -/- | build tag loadtest
@@ -2303,7 +2296,7 @@ project_directory_query_test.go:446 | TestProjectDirectoryCanonicalBodyBound | j
 project_display_stream_test.go:96 | TestProjectDisplayLegacyDifferential | residency,hydration,journal | comparison,reload,selector | 2/2/2/2 | 840.51/59.57
 project_document_link_write_test.go:109 | TestScaleProjectLinkedDocumentCreateBudget | residency,hydration,journal | selector | 1/6/2/2 | -/-
 project_document_link_write_test.go:184 | TestProjectLinkedDocumentPointWriteDifferential | residency,hydration,journal,point | comparison,selector | 2/3/3/3 | -/-
-project_progress_backfill_bounded_test.go:21 | TestProjectProgressStartupBackfillBoundedMatchesLegacy | residency,hydration,journal | comparison,fixture | 3/7/-/- | 31.69/-
+project_progress_backfill_bounded_test.go:21 | TestProjectProgressStartupBackfillSurvivesRestart | residency,hydration,journal | comparison,fixture | 3/7/-/- | 31.69/-
 project_progress_compact_test.go:19 | TestProjectProgressCompactDifferential | inspect fixture | comparison | 1/8/2/2 | -/-
 project_progress_compact_test.go:83 | TestProjectProgressMixedStorage | residency,hydration,journal | fixture | 3/2/4/4 | -/-
 project_progress_compact_test.go:183 | TestProjectProgressCompactWriter | residency,hydration,journal | fixture | 2/3/1/1 | -/-
@@ -2362,12 +2355,9 @@ record_capture_mysql_test.go:470 | TestRecordCaptureTriggerMigrationAndRollback 
 record_reads_test.go:24 | TestScaleRecordPermissionDifferential | residency,catalog | comparison,selector | 3/1/3/3 | 8.99/1.32
 record_selection_test.go:14 | TestScaleSelectedWritesPreserveOmittedRecordsAndOrder | residency,hydration,record | selector | 2/14/4/4 | 4.31/0.61
 record_selection_test.go:74 | TestScaleDirectoryBodyGrowthDoesNotIncreaseAllocations | residency,hydration | selector | 3/5/3/3 | 6.86/0.75
-record_selection_test.go:128 | TestScaleDifferentialOracleChecksSideEffects | inspect fixture | comparison | 3/2/1/1 | 0.02/0
 record_selection_test.go:150 | TestScaleStaleReferencesAndAmbiguousRecordsKeepCanonicalInput | hydration | selector | 2/14/2/2 | 0/0
 record_selection_test.go:169 | TestScaleCanonicalReadDoesNotDecodeOtherPayloads | residency,hydration | selector | 2/3/3/3 | 4.62/0.63
 record_selection_test.go:192 | TestScaleOracleKeepsCanonicalActorRefreshOrdering | hydration,record | selector | 1/13/2/2 | 0.01/0
-record_verify_test.go:16 | TestScaleOracleResetsCapturesAndKeepsPayloadAliases | hydration,narrow | selector | 2/14/1/1 | 0.01/0
-record_verify_test.go:45 | TestScaleOracleDetectsMissingInputsAndPreviousValues | hydration | selector | 1/9/1/1 | 0.02/0
 record_verify_test.go:95 | TestScaleRecordInputsPreserveOwnedAttribution | narrow | selector | 2/5/4/4 | 0/0
 record_verify_test.go:138 | TestScaleRecordReloadScopeIsolation | hydration | selector | 3/9/1/1 | 7.48/0.36
 recurrence_normalization_read_test.go:95 | TestRecurringNormalizationWarmReload | residency,hydration | selector | 2/8/1/1 | 3.67/0.68
@@ -2384,7 +2374,7 @@ reload_admission_test.go:71 | TestReloadActualPolicyWarmStaleCancellation | resi
 reload_admission_test.go:172 | TestReloadLargePolicyRefusesBeforeDecode | residency,hydration,journal | selector | 3/9/1/1 | 15.79/1.62
 reload_admission_test.go:260 | TestReloadLargeNormalizationBase | residency,hydration,journal | fixture | 3/13/2/2 | 4.14/1.11
 reload_admission_test.go:292 | TestReloadPolicyOnlyProbeKeepsLiteralAdmission | residency | selector | 3/14/3/3 | 3.72/0.63
-residency_test.go:19 | TestScaleBoundedActivationFailsBeforeOpeningDatabase | residency,hydration | selector | 3/7/2/2 | 0/0.02
+residency_test.go:19 | TestRequiredStartupRetriesAbortedJournalRepair | residency,hydration | selector | 3/7/2/2 | 0/0.02
 residency_test.go:44 | TestScaleResidentRecoveryKeepsPolicyAndEvictsRecords | residency,hydration | selector | 1/7/4/4 | 11.97/1.06
 residency_test.go:132 | TestScaleResidentRecoveryRejectsUnknownFieldsAndPreservesInstalledCopy | residency | selector | 2/5/2/2 | 3.7/0.48
 residency_test.go:163 | TestScalePolicyBudgetIsSharedAcrossWorkspaces | residency | selector | 1/2/3/3 | 4.45/0.58
@@ -2436,22 +2426,22 @@ resource_relation_read_test.go:254 | TestScaleResourceRelationBorrowedSQLPoolOne
 resource_slug_test.go:15 | TestResourceSlugWarmColdBeforeImage | residency,hydration | selector | 3/11/1/1 | 3.41/0.25
 resource_window_read_test.go:191 | TestWindowNativeSourceAndPayload | residency,hydration,journal | selector | 3/4/2/2 | 4.51/1.02
 resource_window_read_test.go:311 | TestWindowBodyBoundAndCanonical | residency,hydration,journal | selector | 1/12/4/4 | 11.75/2.74
-resource_window_read_test.go:384 | TestWindowPermissionDifferential | residency,hydration,journal | comparison,selector | 1/2/3/3 | 19.56/2.54
+resource_window_read_test.go | TestWindowPermissionGolden | residency,hydration,journal | serving,canonical,reopened | 1/2/3/3 | 19.56/2.54 (prior profile)
 resource_window_read_test.go:571 | TestWindowCancellationBudgetAndRevision | residency,hydration,journal | selector | 3/3/2/2 | 4.27/0.7
 resource_window_read_test.go:651 | TestWindowCanonicalKeyTransferGuard | residency,hydration,journal | selector | 3/11/4/4 | 4.13/0.71
 retained_upload_read_test.go:46 | TestRetainedUploadNativeDifferential | inspect fixture | comparison | 1/2/1/1 | 0.04/0.01
 retained_upload_read_test.go:120 | TestRetainedUploadWarmReloadBound | residency,hydration,journal | reload,selector | 2/10/1/1 | 14.12/2.73
 retry_adversaries_test.go:183 | TestSharedRetryFramingAdversaries | residency,hydration,journal,narrow | modes,reload,selector | 3/10/2/2 | 315.11/84.99
-retry_test.go:21 | TestRetryAndMergedInstallDifferential | residency,hydration,journal | comparison,modes,selector | 2/14/4/4 | 31.71/9.45
+retry_test.go:21 | TestRetryAndMergedInstallOutcomes | residency,hydration,journal | comparison,modes,selector | 2/14/4/4 | 31.71/9.45
 review_reference_test.go:14 | TestScaleHotReviewReferenceInstalled | residency,hydration,journal | selector | 1/12/2/2 | 5.62/0.99
 review_sources_test.go:10 | TestReviewSourceTrustedMutationHold | residency,hydration | selector | 2/6/4/4 | 3.18/0.66
 scale_activate_a_flags_test.go:8 | TestScaleActivateAIndexedReadsDefault | sync | selector | 1/13/-/- | 0/-
 scale_activate_b1_journal_test.go:12 | TestScaleActivateB1PointCommitMatchesGeneric | journal | selector | 1/6/4/4 | 3.42/1.99 | mysql-capture
 scale_activate_b1_journal_test.go:120 | TestScaleActivateB1PointCommitUsesIndexes | journal | selector | 1/2/4/4 | 6.51/0.35 | mysql-capture
-scale_activate_b1_readiness_test.go:8 | TestScaleActivateB1UnreadyEpochsFallBack | journal | selector | 2/14/1/1 | 0/0
+scale_activate_b1_readiness_test.go:8 | TestScaleUninitializedStoreDoesNotReuseEpochs | journal | selector | 2/14/1/1 | 0/0
 scale_key_leak_test.go:10 | TestScaleCredentialReadDetectsMetadataDrift | residency,journal | selector | 1/8/1/1 | 3.04/2.56
 scim_teams_test.go:19 | TestNativeSCIMTeamRead | residency,hydration | selector | 2/2/2/2 | 9.1/1.37
-scoped_access_test.go:18 | TestScaleScopedMetadataLegacyBranch | residency,hydration | selector | 1/4/3/3 | 3.25/0.24
+scoped_access_test.go:18 | TestScaleScopedMetadataRejectsUnknownSelectors | residency,hydration | selector | 1/4/3/3 | 2.86/1.2
 scoped_access_test.go:46 | TestScaleScopedMetadataWritesMatchCanonicalHooks | residency,hydration,journal | selector | 2/9/3/3 | 4.8/0.46
 scoped_access_test.go:142 | TestScaleScopedMetadataCompleteFieldAndPolicy | residency,hydration,journal | selector | 3/3/4/4 | 3.25/0.86
 scoped_access_test.go:206 | TestScaleScopedMetadataScanBoundsAndCancellation | residency,hydration | selector | 2/12/2/2 | 4.61/0.39
@@ -2466,7 +2456,7 @@ search_metadata_cache_test.go:15 | TestMetadataSearchCacheRetiresOnIndexOnlyRepa
 search_metadata_integration_test.go:99 | TestExternalMetadataSearchCacheDifferential | residency,hydration,journal | comparison,selector | -/-/-/- | -/- | build tag integration
 search_metadata_test.go:316 | TestMetadataSearchProjectionDifferential | residency,hydration,journal | comparison,selector | 2/4/-/- | 43.03/-
 search_search_test.go:17 | TestIssueSearchMigrationDifferential | residency,hydration,journal | comparison,selector | 3/14/3/3 | 39.97/4.13
-search_test.go:16 | TestNativeSearchRepairDifferential | residency,hydration | comparison,selector | 2/4/4/4 | 18.74/2.91
+search_test.go:16 | TestNativeSearchRepairOutcomes | residency,hydration | outcome,selector | 2/4/4/4 | 18.74/2.91
 selected_test_view_test.go:33 | TestSelectedTestViewIsolatesMalformedWorkspace | residency,hydration | selector | 3/11/4/4 | 3.64/0.3
 selected_test_view_test.go:106 | TestSelectedTestViewDefaultsViewerAndExactKeys | residency,hydration | selector | 3/8/3/3 | 4.55/0.3
 selected_test_view_test.go:173 | TestSelectedTestViewPhysicalNULAndPoolOne | residency,hydration | selector | 3/8/4/4 | 4.39/0.51
@@ -2484,7 +2474,7 @@ slack_notification_read_test.go:251 | TestScaleSlackNotificationWarmReloadAndGen
 snapshot_access_retry_test.go:20 | TestSnapshotRetriesChangedAccessMetadata | residency,hydration,journal | comparison,selector | 2/14/2/2 | 17.49/-
 snapshot_buffers_test.go:13 | TestScaleSnapshotBuffersPreserveIsolation | hydration | selector | 1/4/3/3 | 0.15/0.01
 snapshot_buffers_test.go:73 | TestScaleSnapshotBuffersConcurrentLifetimes | hydration | selector | 2/2/2/2 | 0.1/0.01
-snapshot_buffers_test.go:91 | TestScaleSnapshotReuseExplicitOff | hydration | selector | 1/13/2/2 | 0/-
+snapshot_buffers_test.go:91 | TestScaleSnapshotReuseKeepsOuterLease | hydration | selector | 1/13/2/2 | 0/-
 snapshot_buffers_test.go:100 | TestScaleSnapshotScopedReadsRemainOwned | hydration | selector | 2/1/1/1 | 0.06/0.01
 snapshot_read_test.go:108 | TestSnapshotNativeWarmReloadBodyGrowth | residency,hydration,journal | reload,selector | 2/4/1/1 | 22.38/4.57
 snapshot_read_test.go:207 | TestSnapshotPrincipalDifferential | residency,hydration,journal | comparison,reload,selector | 2/4/2/2 | 9.24/2.15
@@ -2503,7 +2493,7 @@ sql_stage_test.go:244 | TestSQLStageOpenCommitRefused | residency | selector | 3
 sqlite_snapshot_pool_test.go:23 | TestSQLiteSnapshotPool | residency,hydration,journal,pool | selector | 2/3/1/1 | 4.34/-
 sqlite_snapshot_pool_test.go:169 | TestSQLiteSearchReadsUseWAL | residency,pool | selector | 1/4/-/- | -/-
 staged_write_measure_test.go:14 | TestScaleStagedWriteLargeRow | residency | selector | 1/13/4/4 | 4.57/-
-startup_source_test.go:13 | TestStartupMigrationInstalledSource | residency,hydration | selector | 1/3/1/1 | 3.86/0.5
+startup_source_test.go | TestStartupMigratesHistoricalCycleAndPreferencesOnce | required startup | seeded upgrade | 1/3/1/1 | 0.19/-
 stored_time_order_test.go:19 | TestStoredTimestampMigrationAndOrder | residency,journal | selector | 3/14/-/- | 4.36/-
 stored_workspace_test.go:12 | TestStoredWorkspaceResidentBoundary | residency,hydration,journal | selector | 2/13/3/3 | 12.74/0.79
 string_encoding_test.go:36 | TestStringEncodingDifferential | inspect fixture | comparison | 2/10/3/3 | 1.13/0.04
@@ -2520,8 +2510,8 @@ team_policy_native_test.go:73 | TestTeamPolicyNativeOwnedEncoding | residency,hy
 team_policy_native_test.go:122 | TestTeamPolicyNativePreservesInstalledRecovery | residency,hydration | selector | 3/3/4/4 | 3.5/0.52
 team_policy_native_test.go:178 | TestTeamPolicyNativeSingleConnectionSnapshot | residency,hydration | selector | 1/3/4/4 | 3.12/0.56
 team_policy_native_test.go:227 | TestTeamPolicyNativePagesUsePerPageBudget | residency,hydration | selector | 1/5/-/- | 41.55/-
-team_policy_order_test.go:16 | TestTeamPolicyPhysicalKeyOrderDifferential | residency,hydration,journal | comparison,selector | 1/9/4/4 | 2.79/0.47
-team_policy_order_test.go:160 | TestTeamPolicyNamespacePredicateDifferential | residency,hydration | comparison,selector | 1/8/1/1 | -/0.51
+team_policy_order_test.go:17 | TestTeamPolicyPhysicalKeyOrder | residency,hydration,journal | outcome,selector | 1/9/4/4 | 2.79/0.47
+team_policy_order_test.go:162 | TestTeamPolicyNamespacePredicate | residency,hydration | outcome,selector | 1/8/1/1 | -/0.51
 team_policy_physical_keys_test.go:11 | TestScaleTeamPolicyPhysicalKeys | residency,hydration | selector | 2/9/1/1 | 3.53/0.25
 team_policy_transport_test.go:119 | TestTeamPolicySmallRowTransport | residency,hydration | selector | 1/4/1/1 | 6.82/0.33
 team_projection_test.go:209 | TestTeamProjectionCanonicalReader | residency,hydration | selector | 1/13/3/3 | 7.48/0.96
@@ -2550,7 +2540,6 @@ update_parent_test.go:268 | TestParentMapCancellationAndRelease | residency,hydr
 update_parent_test.go:324 | TestParentHashArrayErrorDifferential | residency,hydration,journal | comparison,modes,fixture | 3/5/1/1 | 19.48/3.44
 update_parent_test.go:381 | TestParentMapClosedEligibility | residency,hydration,journal | fixture | 3/11/3/3 | 3.42/0.83
 update_stream_test.go:135 | TestProjectUpdateStreamDifferential | residency,hydration,journal | comparison,reload,selector | 1/10/4/4 | 160.12/116.53
-verify_comparison_test.go:9 | TestScaleEqualCollectionsKeepGeneratedReferenceBindings | hydration,record | selector | 3/4/4/4 | 0.04/0.01
 visibility_keys_test.go:17 | TestVisibilityKeysDifferential | residency,hydration,journal | comparison,selector | 2/1/3/3 | 22.85/1.92
 visibility_keys_test.go:344 | TestVisibilityKeysBoundsAndRecovery | residency,hydration,journal | selector | 1/9/3/3 | 4.48/0.72
 web_history_test.go:17 | TestHistoryPayloadDifferential | inspect fixture | comparison | 3/8/3/3 | 1.88/0.06
@@ -2577,9 +2566,10 @@ workflow_stream_test.go:503 | TestWorkflowInlineRootLifecycleFieldDifferential |
 workspace_keys_test.go:39 | TestRenameEventProjectionDifferential | residency | comparison,selector | 1/5/4/4 | 4.44/0.38
 workspace_keys_test.go:89 | TestRenameStageAggregationAndResume | residency | selector | 2/8/1/1 | 3.87/0.36
 workspace_keys_test.go:206 | TestRenameEventPagesBounded | residency | selector | 2/8/4/4 | 6.1/1.37
-workspace_reload_cancel_test.go:14 | TestWorkspaceMutationReloadCanceledAtCommit | residency | selector | 3/5/-/- | 3.12/-
+workspace_reload_cancel_test.go:14 | TestWorkspaceReloadCanceledAtCommit | residency | selector | 3/5/-/- | 3.12/-
 workspace_reload_test.go:9 | TestWorkspaceReloadKeepsDeltaAfterInstallRaces | residency,hydration,journal | fixture | 1/11/-/- | 5.82/-
 workspace_rename_integration_test.go:22 | TestExternalDatabaseWorkspaceRename | residency,journal | selector | -/-/-/- | -/- | build tag integration
+workspace_rename_integration_test.go:153 | TestExternalDatabaseWorkspaceRenameJournal | residency,journal | golden,reload | -/-/-/- | -/- | build tag integration
 workspace_rename_test.go:93 | TestWorkspaceRenameMovesEveryKeyedRowAndObject | residency,hydration,journal,sync | selector | 3/14/-/- | 2.77/-
 workspace_settings_alias_test.go:26 | TestWorkspaceSettingsAliasOrder | residency,hydration,journal | fixture | 2/14/4/4 | 2.23/0.79
 write_amplification_test.go:260 | TestLegacyPrependDoesNotRenumberExistingIssueRows | residency | selector | 1/11/-/- | 4.05/-

@@ -196,19 +196,15 @@ func callNamed(expression ast.Expr, name string) bool {
 	return found
 }
 
-// TestBoundedIssueMetadataRefusal shows the bounded writer
-// neither reads past the policy copy nor skips a change the legacy writer
-// would make: project-less issues produce no metadata (as legacy), project
-// progress and team moves are refused.
+// The non-project writer accepts metadata-free edits and requires the
+// selected writer for project progress and team moves.
 func TestBoundedIssueMetadataRefusal(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)
 	project := domain.Project{ID: "sw278-project", Name: "SW278", TeamIDs: []string{f.data.Teams[0].ID}, CreatedAt: at, UpdatedAt: at}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	fixture := WithColdWork(t.Context(), "issue metadata refusal fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(fixture, "projects"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, project)
 		return nil
 	}); err != nil {
@@ -227,44 +223,31 @@ func TestBoundedIssueMetadataRefusal(t *testing.T) {
 		name          string
 		before, after []domain.Issue
 		documents     []domain.Document
-		legacyChanged bool
 		refused       bool
 	}{
-		{"plain edit", []domain.Issue{plain}, []domain.Issue{edited}, nil, false, false},
-		{"duplicate family rows", []domain.Issue{plain, plain}, []domain.Issue{edited, edited}, nil, false, false},
-		{"empty family", nil, nil, nil, false, false},
-		{"project progress", []domain.Issue{completed}, []domain.Issue{done}, nil, true, true},
-		{"project joined", []domain.Issue{plain}, []domain.Issue{completed}, nil, true, true},
-		{"team move without documents", []domain.Issue{plain}, []domain.Issue{moved}, nil, false, true},
-		{"team move with documents", []domain.Issue{plain}, []domain.Issue{moved}, []domain.Document{}, false, true},
+		{"plain edit", []domain.Issue{plain}, []domain.Issue{edited}, nil, false},
+		{"duplicate family rows", []domain.Issue{plain, plain}, []domain.Issue{edited, edited}, nil, false},
+		{"empty family", nil, nil, nil, false},
+		{"project progress", []domain.Issue{completed}, []domain.Issue{done}, nil, true},
+		{"project joined", []domain.Issue{plain}, []domain.Issue{completed}, nil, true},
+		{"team move without documents", []domain.Issue{plain}, []domain.Issue{moved}, nil, true},
+		{"team move with documents", []domain.Issue{plain}, []domain.Issue{moved}, []domain.Document{}, true},
 	}
-	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer view.releaseMetadataLogicalSources()
+	decodes := f.WorkspaceMetadataDecodes()
 	for _, test := range cases {
-		for _, repo := range []*SQLiteStore{f.SQLiteStore, view} {
-			tx, err := repo.db.BeginTx(t.Context(), repo.recordTxOptions())
-			if err != nil {
-				t.Fatal(err)
-			}
-			repo.writeMu.Lock()
-			metadata, err := repo.persistIssueMetadata(t.Context(), tx, workspace, test.before, test.after, test.documents)
-			repo.writeMu.Unlock()
-			_ = tx.Rollback()
-			if repo == view {
-				if test.refused != errors.Is(err, ErrBoundedMetadataCoverage) || metadata != nil || test.refused == (err == nil) {
-					t.Fatalf("%s bounded: metadata=%v err=%v", test.name, metadata != nil, err)
-				}
-				continue
-			}
-			if err != nil || test.legacyChanged != (metadata != nil) {
-				t.Fatalf("%s legacy: metadata=%v err=%v", test.name, metadata != nil, err)
-			}
+		tx, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.writeMu.Lock()
+		metadata, err := f.persistIssueMetadata(t.Context(), tx, workspace, test.before, test.after, test.documents)
+		f.writeMu.Unlock()
+		_ = tx.Rollback()
+		if metadata != nil || test.refused != errors.Is(err, ErrBoundedMetadataCoverage) || test.refused == (err == nil) {
+			t.Fatalf("%s: metadata=%v err=%v", test.name, metadata != nil, err)
 		}
 	}
-	if view.WorkspaceMetadataDecodes() != 0 || view.metadataResidency.work.used != 0 {
+	if f.WorkspaceMetadataDecodes() != decodes || f.metadataResidency.work.used != 0 {
 		t.Fatal("bounded issue metadata decoded the workspace or leaked work")
 	}
 }

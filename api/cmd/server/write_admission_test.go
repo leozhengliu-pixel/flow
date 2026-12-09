@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
 
@@ -72,7 +73,7 @@ func writeAdmissionRequest(t *testing.T, client *http.Client, method, url, works
 // retry wait with a retryable 503 naming the admission stage and the cause,
 // and nothing is written.
 func TestWriteAdmissionReadsSaturatingWorkBudget(t *testing.T) {
-	peers, f, _, _ := scaleActivationHTTPPeers(t, "current")
+	peers, f, _, _ := scaleActivationHTTPPeers(t)
 	peer := peers[0]
 	repo, workspace, team := peer.service.store, f.data.Workspace.URLKey, f.data.Teams[0].ID
 	restore := store.SetMetadataWorkRetryWaitForTesting(300 * time.Millisecond)
@@ -125,11 +126,15 @@ func TestWriteAdmissionReadsSaturatingWorkBudget(t *testing.T) {
 // A write that waits for the write lock past its admission deadline is
 // refused with a retryable 503 naming write.lock_wait.
 func TestWriteAdmissionLockWaitIsBounded(t *testing.T) {
-	peers, f, _, project := scaleActivationHTTPPeers(t, "current")
+	peers, f, _, project := scaleActivationHTTPPeers(t)
 	peer := peers[0]
 	repo, workspace := peer.service.store, f.data.Workspace.URLKey
 	restore := store.SetInteractiveWriteAdmissionBudgetForTesting(time.Second)
 	defer restore()
+	beforeHead, err := repo.RecordJournalHead(t.Context(), f.data.Workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	before := loadErrorsEventCount(t, repo, "project.updated")
 	release := repo.HoldWriteLockForTesting()
 	defer release()
@@ -147,13 +152,35 @@ func TestWriteAdmissionLockWaitIsBounded(t *testing.T) {
 	if got.refusedStage != "write.lock_wait" || got.refused != "write_lock_busy" || !strings.Contains(got.timing, "write-lock;dur=") {
 		t.Fatalf("the refusal named %q/%q (Server-Timing %q)", got.refusedStage, got.refused, got.timing)
 	}
+	if head, err := repo.RecordJournalHead(t.Context(), f.data.Workspace.ID); err != nil || head != beforeHead {
+		t.Fatalf("refused edit changed journal head from %s to %s: %v", beforeHead, head, err)
+	}
+	projectRoute := "/api/projects/" + project
+	readPeer := func(name string) {
+		t.Helper()
+		if err := peers[1].service.store.ReloadWorkspace(t.Context(), workspace); err != nil {
+			t.Fatal(err)
+		}
+		got := authRequest[domain.Project](t, f.admin, http.MethodGet, peers[1].URL+projectRoute, nil, workspace, http.StatusOK)
+		if got.ID != project || got.Name != name {
+			t.Fatalf("reloaded project = %s/%q, want %s/%q", got.ID, got.Name, project, name)
+		}
+	}
+	readPeer("Activation project")
+	if got := writeAdmissionRequest(t, f.admin, http.MethodPatch, peer.URL+projectRoute, workspace, map[string]any{"name": "After lock release"}); got.status != http.StatusOK {
+		t.Fatalf("retry after lock release = %d: %s", got.status, got.body)
+	}
+	readPeer("After lock release")
+	if head, err := repo.RecordJournalHead(t.Context(), f.data.Workspace.ID); err != nil || head == beforeHead {
+		t.Fatalf("successful retry did not advance journal head: %s, %v", head, err)
+	}
 }
 
 // A long background write (as a scheduled workflow run is) that holds the
 // write lock gives it back to a person's write at its next checkpoint: the
 // write is made promptly instead of after the background write.
 func TestWriteAdmissionInterleavesWithLongBackgroundWrite(t *testing.T) {
-	peers, f, _, project := scaleActivationHTTPPeers(t, "current")
+	peers, f, _, project := scaleActivationHTTPPeers(t)
 	peer := peers[0]
 	repo, workspace := peer.service.store, f.data.Workspace.URLKey
 	ctx, cancel := context.WithCancel(t.Context())
@@ -190,13 +217,20 @@ func TestWriteAdmissionInterleavesWithLongBackgroundWrite(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the background write did not end")
 	}
+	if err := peers[1].service.store.ReloadWorkspace(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
+	stored := authRequest[domain.Project](t, f.admin, http.MethodGet, peers[1].URL+"/api/projects/"+project, nil, workspace, http.StatusOK)
+	if stored.ID != project || stored.Name != "Beside a background write" {
+		t.Fatalf("reloaded project has id %s and name %q", stored.ID, stored.Name)
+	}
 }
 
 // Session and account reads answer promptly while metadata reads and writes
 // hold the work budget, every metadata read and projection slot, and the
 // write lock.
 func TestWriteAdmissionSessionReadsStayFastUnderMetadataLoad(t *testing.T) {
-	peers, f, _, _ := scaleActivationHTTPPeers(t, "current")
+	peers, f, _, _ := scaleActivationHTTPPeers(t)
 	peer := peers[0]
 	repo := peer.service.store
 	releaseWork, err := repo.HoldMetadataWorkForTesting(repo.MetadataWorkLimitForTesting() - repo.MetadataWorkUsedForTesting())

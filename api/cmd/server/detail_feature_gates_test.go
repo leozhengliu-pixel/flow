@@ -2,9 +2,10 @@ package main
 
 import (
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 	"path/filepath"
 	"testing"
+
+	"flow/api/internal/store"
 )
 
 func TestDetailMutationsRespectFeatureFlags(t *testing.T) {

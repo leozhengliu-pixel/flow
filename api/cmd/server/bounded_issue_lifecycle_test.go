@@ -27,13 +27,13 @@ func seedIssueDelete(t *testing.T, x *routeSweepSweep) {
 	t.Helper()
 	owner, member, inherited := x.principals[0].user, x.principals[2].user, x.principals[4].user
 	workspaceID := x.fx.f.data.Workspace.ID
-	if err := x.legacy.store.SetTeamMembership(t.Context(), workspaceID, x.ids["private-team"], inherited.ID, "owner", true); err != nil {
+	if err := x.warm.store.SetTeamMembership(t.Context(), workspaceID, x.ids["private-team"], inherited.ID, "owner", true); err != nil {
 		t.Fatal(err)
 	}
 	table := routeSweepTable{"team_memberships", "workspace_id"}
 	x.sidecars[table] = x.sidecarRows(t, table)
 	at := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
-	if err := x.legacy.store.MutateWorkspace(t.Context(), x.workspace, "issue-delete.fixture", "", nil, func(data *domain.Bootstrap) error {
+	if err := x.warm.store.MutateWorkspace(workspaceFixtureContext(t.Context()), x.workspace, "issue-delete.fixture", "", nil, func(data *domain.Bootstrap) error {
 		team := func(name string) domain.Team {
 			return data.Teams[slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == x.ids[name] })]
 		}
@@ -94,17 +94,17 @@ func seedIssueDelete(t *testing.T, x *routeSweepSweep) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	metadataReloadSourceReloadSource(t, x.fx.f.reader, x.legacy.store)
+	metadataReloadSourceReloadSource(t, x.fx.f.reader, x.warm.store)
 	reloadIssueDeleteBaseline(t, x)
 	x.reset(t)
 }
 
 func reloadIssueDeleteBaseline(t *testing.T, x *routeSweepSweep) {
 	t.Helper()
-	if err := x.legacy.store.ReloadWorkspace(t.Context(), x.workspace); err != nil {
+	if err := x.warm.store.ReloadWorkspace(t.Context(), x.workspace); err != nil {
 		t.Fatal(err)
 	}
-	data, found := x.legacy.store.BootstrapFor(x.workspace)
+	data, found := x.warm.store.BootstrapFor(x.workspace)
 	if !found {
 		t.Fatal("missing issue delete fixture")
 	}
@@ -114,7 +114,6 @@ func reloadIssueDeleteBaseline(t *testing.T, x *routeSweepSweep) {
 		t.Fatal(err)
 	}
 	x.numbers = x.rows(t, `SELECT last_number FROM issue_number_sequences WHERE workspace_key=?`, x.workspace)
-	x.probeStale = true
 }
 
 func issueDeleteRequest(family, ref, query, body string, principal *routeSweepPrincipal, bearer bool) routeSweepRequest {
@@ -127,23 +126,28 @@ func checkIssueDelete(t *testing.T, x *routeSweepSweep, request routeSweepReques
 	slots, views := x.totalSlots, x.totalViews
 	got := map[string]routeSweepOutcome{}
 	started := time.Now().UTC()
-	for _, source := range []string{"legacy", "warm", "reloaded"} {
-		// Reset writes a hydrated bootstrap with derived project counts. Use
-		// the record-backed SQL preimage for the comparison in every mode.
-		metadataReloadSourceReloadSource(t, x.fx.f.reader, x.legacy.store)
-		x.probeStale = true
+	repo, workspaceID := x.warm.store, x.fx.f.data.Workspace.ID
+	for _, source := range []string{"warm", "reloaded"} {
+		head, err := repo.RecordJournalHead(t.Context(), workspaceID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		outcome, dirty := x.run(t, source, request, started)
 		got[source] = outcome
+		after, err := repo.RecordJournalHead(t.Context(), workspaceID)
+		if err != nil || (after != head) != (expected == http.StatusNoContent) {
+			t.Errorf("%s: journal head moved from %q to %q on HTTP %d: %v", source, head, after, outcome.Status, err)
+		}
 		if dirty {
 			x.reset(t)
 		}
 	}
-	for _, source := range []string{"legacy", "warm", "reloaded"} {
+	for _, source := range []string{"warm", "reloaded"} {
 		outcome := got[source]
 		if outcome.TimedOut || outcome.Status != expected {
 			t.Errorf("%s: status %d, want %d (timeout=%t)", source, outcome.Status, expected, outcome.TimedOut)
 		}
-		if kind, want, actual := routeSweepDifferences(got["legacy"], outcome); kind != "" {
+		if kind, want, actual := routeSweepDifferences(got["warm"], outcome); kind != "" {
 			t.Errorf("%s differs in %s%s", source, kind, issueDeleteDifferenceFields(kind, want, actual))
 		}
 		if expected == http.StatusNoContent {
@@ -161,7 +165,7 @@ func checkIssueDelete(t *testing.T, x *routeSweepSweep, request routeSweepReques
 			t.Errorf("%s failed deletion produced side effects", source)
 		}
 	}
-	if slots != x.totalSlots || views != x.totalViews || x.bounded.store.MetadataWorkUsedForTesting() != 0 {
+	if slots != x.totalSlots || views != x.totalViews || x.reloaded.store.MetadataWorkUsedForTesting() != 0 {
 		t.Errorf("issue delete used %d COLD slots, %d legacy views or retained metadata work", x.totalSlots-slots, x.totalViews-views)
 	}
 }
@@ -205,8 +209,11 @@ func issueDeleteDifferenceFields(kind, a, b string) string {
 	}
 	key, rowA, ok := strings.Cut(firstA, " = ")
 	keyB, rowB, match := strings.Cut(firstB, " = ")
-	if !ok || !match || key != keyB || !strings.HasPrefix(key, "metadata|projects|") {
-		return ""
+	if !ok || !match || key != keyB {
+		return fmt.Sprintf(" (row keys %q and %q)", key, keyB)
+	}
+	if !strings.HasPrefix(key, "metadata|projects|") {
+		return fmt.Sprintf(" (row %q)", key)
 	}
 	fields := func(row string) map[string]json.RawMessage {
 		var tuple []json.RawMessage
@@ -227,7 +234,7 @@ func issueDeleteDifferenceFields(kind, a, b string) string {
 	return fmt.Sprintf(" (project fields %v)", changed)
 }
 
-func TestBoundedIssueLifecycleDifferential(t *testing.T) {
+func TestIssueLifecycleOutcomes(t *testing.T) {
 	t.Setenv("FLOW_API_RATE_LIMIT", "off")
 	x := routeSweepSetup(t)
 	// The 1,000-child fixture takes over 8s with race and coverage on CI.
@@ -273,10 +280,10 @@ func TestBoundedIssueLifecycleDifferential(t *testing.T) {
 		if got.Status != http.StatusNoContent {
 			t.Fatalf("delete status=%d", got.Status)
 		}
-		if err := x.legacy.store.ReloadWorkspace(t.Context(), x.workspace); err != nil {
+		if err := x.warm.store.ReloadWorkspace(t.Context(), x.workspace); err != nil {
 			t.Fatal(err)
 		}
-		deleted, _ := x.legacy.store.BootstrapFor(x.workspace)
+		deleted, _ := x.warm.store.BootstrapFor(x.workspace)
 		index := slices.IndexFunc(deleted.Trash, func(entry domain.TrashEntry) bool { return entry.ResourceID == issueDeleteRoot })
 		if index < 0 {
 			t.Fatal("missing issue trash entry on peer")
@@ -294,11 +301,11 @@ func TestBoundedIssueLifecycleDifferential(t *testing.T) {
 			len(payload.Activities) != 1 || len(payload.Issue.Attachments) != 1 || entry.Links == nil || len(entry.Links.InverseRelations) != 1 {
 			t.Fatal("missing typed issue preimage or captured links")
 		}
-		w, timeout := x.call(x.legacy.handler, http.MethodPost, "/api/trash/"+entry.ID+"/restore", "", owner, false)
+		w, timeout := x.call(x.warm.handler, http.MethodPost, "/api/trash/"+entry.ID+"/restore", "", owner, false)
 		if timeout || w.Code != http.StatusOK {
 			t.Fatalf("peer restoration status=%d (timeout=%t)", w.Code, timeout)
 		}
-		restored, _ := x.legacy.store.BootstrapFor(x.workspace)
+		restored, _ := x.warm.store.BootstrapFor(x.workspace)
 		parent, child, grandchild := issueIndexByID(&restored, issueDeleteRoot), issueIndexByID(&restored, issueDeleteChild), issueIndexByID(&restored, issueDeleteGrandchild)
 		sibling := issueIndexByID(&restored, issueDeleteSibling)
 		if parent < 0 || child < 0 || grandchild < 0 || sibling < 0 ||
@@ -327,14 +334,18 @@ func TestBoundedIssueLifecycleDifferential(t *testing.T) {
 		x.reset(t)
 	})
 	t.Run("development-alias", func(t *testing.T) {
-		viewer := x.legacy.store.DefaultViewer()
+		x := routeSweepSetup(t)
+		x.requestContext = t.Context()
+		seedIssueDelete(t, x)
+		owner := x.principals[0]
+		viewer := x.warm.store.DefaultViewer()
 		if len(x.rows(t, `SELECT id FROM auth_users WHERE id=?`, viewer.ID)) == 0 {
 			at := time.Now().UTC().Format(time.RFC3339Nano)
 			x.exec(t, `INSERT INTO auth_users(id,name,display_name,password_hash,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`,
 				viewer.ID, viewer.Name, viewer.DisplayName, "", 1, at, at)
 		}
-		for _, source := range []*routeSweepSource{&x.legacy, &x.bounded} {
-			if err := x.legacy.store.EnsureWorkspaceMembership(t.Context(), x.fx.f.data.Workspace.ID, source.store.DefaultViewer().ID); err != nil {
+		for _, source := range []*routeSweepSource{&x.warm, &x.reloaded} {
+			if err := x.warm.store.EnsureWorkspaceMembership(t.Context(), x.fx.f.data.Workspace.ID, source.store.DefaultViewer().ID); err != nil {
 				t.Fatal(err)
 			}
 			source.handler = issueDeleteDevHandler(t, x, source.store)
@@ -342,6 +353,8 @@ func TestBoundedIssueLifecycleDifferential(t *testing.T) {
 		table := routeSweepTable{"workspace_memberships", "workspace_id"}
 		x.sidecars[table] = x.sidecarRows(t, table)
 		reloadIssueDeleteBaseline(t, x)
+		// Restore the same canonical project counts before both requests.
+		x.reset(t)
 		for _, tc := range []struct {
 			name, ref, query string
 			status           int
@@ -378,13 +391,13 @@ func checkIssueDeleteCollaboration(t *testing.T, x *routeSweepSweep, owner *rout
 	started := time.Now().UTC()
 	got := map[string]routeSweepOutcome{}
 	slots, views := x.totalSlots, x.totalViews
-	for _, source := range []string{"legacy", "warm", "reloaded"} {
+	for _, source := range []string{"warm", "reloaded"} {
 		x.exec(t, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='documents' AND record_key='delete-document'`, raw, x.workspace)
-		metadataReloadSourceReloadSource(t, x.fx.f.reader, x.legacy.store)
-		x.probeStale = true
+		repairFixtureJournal(t, x.warm.store)
+		metadataReloadSourceReloadSource(t, x.fx.f.reader, x.warm.store)
 		for _, id := range documents {
 			update := store.DocumentCollaborationUpdate{ID: "update_" + id, DocumentID: id, Data: []byte{1, 2, 3}, CreatedAt: started}
-			if _, err := x.legacy.store.AppendDocumentCollaborationUpdate(t.Context(), x.workspace, update); err != nil {
+			if _, err := x.warm.store.AppendDocumentCollaborationUpdate(t.Context(), x.workspace, update); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -392,14 +405,14 @@ func checkIssueDeleteCollaboration(t *testing.T, x *routeSweepSweep, owner *rout
 		if got[source].Status != http.StatusNoContent {
 			t.Errorf("%s collaboration fixture status %d", source, got[source].Status)
 		}
-		drainPostCommitJobs(t, &server{store: x.legacy.store})
+		drainPostCommitJobs(t, &server{store: x.warm.store})
 		for i, id := range documents {
-			updates, err := x.legacy.store.DocumentCollaborationUpdates(t.Context(), x.workspace, id)
+			updates, err := x.warm.store.DocumentCollaborationUpdates(t.Context(), x.workspace, id)
 			if err != nil || len(updates) != i/3 {
 				t.Errorf("%s collaboration cleanup changed the wrong rows", source)
 			}
 		}
-		if kind, _, _ := routeSweepDifferences(got["legacy"], got[source]); kind != "" {
+		if kind, _, _ := routeSweepDifferences(got["warm"], got[source]); kind != "" {
 			t.Errorf("%s old-document deletion differs in %s", source, kind)
 		}
 		x.reset(t)
@@ -412,7 +425,7 @@ func checkIssueDeleteCollaboration(t *testing.T, x *routeSweepSweep, owner *rout
 func checkIssueDeleteLargeFamily(t *testing.T, x *routeSweepSweep, owner *routeSweepPrincipal, children []string) {
 	t.Helper()
 	const largeRoot, nestedRoot, nestedMiddle = "issue_delete_large_root", "issue_delete_nested_root", "issue_delete_nested_middle"
-	err := x.legacy.store.MutateWorkspace(t.Context(), x.workspace, "issue-delete.large-fixture", "", nil, func(data *domain.Bootstrap) error {
+	err := x.warm.store.MutateWorkspace(workspaceFixtureContext(t.Context()), x.workspace, "issue-delete.large-fixture", "", nil, func(data *domain.Bootstrap) error {
 		parent := data.Issues[issueIndexByID(data, issueDeleteRoot)]
 		parent.ID, parent.Identifier, parent.Number = largeRoot, "DEL-8200", 8200
 		parent.SubIssueIDs, parent.Relations, parent.PreviousIdentifiers = nil, nil, nil

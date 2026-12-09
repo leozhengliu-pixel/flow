@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -18,15 +20,22 @@ import (
 	"flow/api/internal/idgen"
 )
 
+func scaleInstallNativeSource(t *testing.T, view *SQLiteStore, workspace string, data domain.Bootstrap) {
+	t.Helper()
+	source, err := captureMetadataLogicalSource(t.Context(), collectionMetadata(data), copyStamp{workspaceID: data.Workspace.ID, revision: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view.installMetadataLogicalSource(workspace, source)
+}
+
 func warmLogicalFixture(t *testing.T) (scaleFixture, domain.Bootstrap, copyStamp) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	stamp := time.Date(2026, 11, 13, 12, 34, 56, 789, time.UTC)
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21_sw27.source_seed", "", nil, func(data *domain.Bootstrap) error {
+	var warm domain.Bootstrap
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21_sw27.source_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.IntegrationConnections = []domain.IntegrationConnection{{
 			ID: idgen.New("sw27-connection-"), Provider: "git\x00hub",
 			Name: string([]byte{'n', 0xff, 'm'}), Status: "configured",
@@ -46,13 +55,10 @@ func warmLogicalFixture(t *testing.T) (scaleFixture, domain.Bootstrap, copyStamp
 			"emptyMap":     map[string]any{},
 			"time":         stamp,
 		}
+		warm = cloneBootstrap(*data)
 		return nil
 	}); err != nil {
 		t.Fatal("accepted typed metadata producer", err)
-	}
-	warm, found := f.WorkspaceMetadata(workspace)
-	if !found {
-		t.Fatal("literal installed metadata accessor lost owned workspace")
 	}
 	storedStamp, err := readMetadataStamp(t.Context(), f.db, workspace)
 	if err != nil {
@@ -110,7 +116,7 @@ func TestLiteralLogicalLifecycleBaseline(t *testing.T) {
 	if canonical.Provider != "github" || canonical.Name == warm.IntegrationConnections[0].Name {
 		t.Fatal("fixture no longer distinguishes accepted typed state from canonical JSON")
 	}
-	cold, coldStamp, err := f.loadWorkspaceStamped(t.Context(), workspace)
+	cold, coldStamp, err := f.coldReceiver().loadWorkspaceStamped(t.Context(), workspace)
 	if err != nil || coldStamp != stamp {
 		t.Fatal("literal cold load", coldStamp, stamp, err)
 	}
@@ -124,68 +130,53 @@ func TestLiteralLogicalLifecycleBaseline(t *testing.T) {
 	if reflect.DeepEqual(cold.Settings["sw27Typed"], warm.Settings["sw27Typed"]) {
 		t.Fatal("canonical JSON unexpectedly preserved the accepted typed interface graph")
 	}
-	known, exact := f.copyRevisionOf(workspace)
-	expectedSnapshot := cold
-	if exact && known.workspaceID == stamp.workspaceID && known.revision == stamp.revision {
-		expectedSnapshot = warm
-	}
-	snapshotStarted := time.Now().UTC()
-	snapshotCtx, release, err := f.BeginWorkspaceRead(t.Context(), workspace)
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 	if err != nil {
-		t.Fatal("literal request snapshot", err)
+		t.Fatal(err)
 	}
-	defer release()
-	snapshot := snapshotCtx.Value(workspaceReadKey{}).(workspaceRead)
-	if !exact || known.workspaceID != stamp.workspaceID || known.revision != stamp.revision {
-		observed := snapshot.metadata.UserSettings[warm.Viewer.ID]
-		if observed.UpdatedAt.Before(snapshotStarted) || observed.UpdatedAt.After(time.Now().UTC()) {
-			t.Fatal("literal cold handoff did not create its missing preference during normalization")
-		}
-		// Each independent old cold load synthesizes this timestamp at load
-		// time; every business/default field remains in the exact comparison.
-		expected := expectedSnapshot.UserSettings[warm.Viewer.ID]
-		expected.UpdatedAt = observed.UpdatedAt
-		expectedSnapshot.UserSettings[warm.Viewer.ID] = expected
+	defer view.releaseMetadataLogicalSources()
+	source, err := captureMetadataLogicalSource(t.Context(), collectionMetadata(warm), stamp)
+	if err != nil {
+		t.Fatal(err)
 	}
+	view.installMetadataLogicalSource(workspace, source)
+	read, found, err := view.BeginInstalledMetadataRead(t.Context(), workspace)
+	if err != nil || !found {
+		t.Fatal("historical handoff missing", found, err)
+	}
+	defer read.Close()
 	fields := []string{"integrationConnections", "cycles", "settings", "userSettings"}
-	if !reflect.DeepEqual(metadataFieldSnapshot(snapshot.metadata, fields), metadataFieldSnapshot(expectedSnapshot, fields)) {
-		t.Fatal("literal request snapshot changed its installed-stamp versus cold-load source decision")
-	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "integrationConnections"), workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
+	scope := MetadataRecordScope{Fields: fields}
+	ctx := WithColdWork(t.Context(), "workspace fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(ctx, "integrationConnections"), workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
 		data.IntegrationConnections[0].Status = "newer-generation"
 		return nil
 	}); err != nil {
 		t.Fatal("next installed generation", err)
 	}
-	_, pinned, found := f.workspaceReadSource(snapshotCtx, workspace)
-	if !found || pinned.IntegrationConnections[0].Status != "configured" {
-		t.Fatal("literal request handoff stopped retaining its earlier generation")
-	}
-	live, found := f.WorkspaceMetadata(workspace)
-	if !found || live.IntegrationConnections[0].Status != "newer-generation" {
-		t.Fatal("literal live accessor did not advance separately from its handoff")
-	}
-	before, err := json.Marshal(metadataFieldSnapshot(snapshot.metadata, fields))
-	if err != nil {
+	if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
 		t.Fatal(err)
 	}
-	after, err := json.Marshal(metadataFieldSnapshot(pinned, fields))
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatal("literal pinned source changed after a newer installed generation", err)
+	pinned, err := read.source.Select(t.Context(), scope, 2<<20)
+	if err != nil || !reflect.DeepEqual(pinned, metadataRecordSnapshot(warm, scope, fields)) {
+		t.Fatal("earlier native handoff changed after publication", err)
+	}
+	live, found, err := view.WorkspaceMetadataScoped(t.Context(), workspace, scope)
+	if err != nil || !found || len(live.IntegrationConnections) != 1 || live.IntegrationConnections[0].Status != "newer-generation" {
+		t.Fatal("live accessor did not advance separately from its handoff", found, err)
 	}
 	var measurement runtime.MemStats
 	runtime.ReadMemStats(&measurement)
 	allocated, mallocs := measurement.TotalAlloc, measurement.Mallocs
 	for range 10 {
-		owned, ok := f.WorkspaceMetadata(workspace)
-		if !ok || owned.IntegrationConnections[0].Status != "newer-generation" {
-			t.Fatal("literal baseline selection failed")
+		owned, ok, err := view.WorkspaceMetadataScoped(t.Context(), workspace, scope)
+		if err != nil || !ok || owned.IntegrationConnections[0].Status != "newer-generation" {
+			t.Fatal("selected logical source failed", ok, err)
 		}
 	}
 	runtime.ReadMemStats(&measurement)
-	t.Logf("literal installed metadata read baseline: bytes/op=%d allocs/op=%d metadata-decodes=%d",
-		(measurement.TotalAlloc-allocated)/10, (measurement.Mallocs-mallocs)/10, f.WorkspaceMetadataDecodes())
-	t.Logf("literal request snapshot used exact installed source=%v", exact && known.workspaceID == stamp.workspaceID && known.revision == stamp.revision)
+	t.Logf("installed metadata selection: bytes/op=%d allocs/op=%d metadata-decodes=%d",
+		(measurement.TotalAlloc-allocated)/10, (measurement.Mallocs-mallocs)/10, view.WorkspaceMetadataDecodes())
 }
 
 func cancelledContext(t *testing.T) context.Context {
@@ -198,7 +189,7 @@ func cancelledContext(t *testing.T) context.Context {
 func TestCapturedLogicalSourceWarmAndReloaded(t *testing.T) {
 	f, warm, stamp := warmLogicalFixture(t)
 	workspace := f.data.Workspace.URLKey
-	cold, coldStamp, err := f.loadWorkspaceStamped(t.Context(), workspace)
+	cold, coldStamp, err := f.coldReceiver().loadWorkspaceStamped(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +250,7 @@ func TestCapturedLogicalSourceRetainedGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	source.Release()
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "integrationConnections", "settings"), workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "integrationConnections", "settings"), workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
 		data.IntegrationConnections[0].Status = "newer-current-generation"
 		data.Settings["sw27Typed"] = "newer-current-generation"
 		return nil
@@ -330,6 +321,7 @@ func TestLogicalSourceIntegratedWarmHandoff(t *testing.T) {
 		t.Fatal("capture owner-installed logical view", err)
 	}
 	t.Cleanup(view.releaseMetadataLogicalSources)
+	scaleInstallNativeSource(t, view, workspace, warm)
 	scope := MetadataRecordScope{Fields: []string{"integrationConnections", "cycles", "settings", "userSettings"}}
 	expected := metadataRecordSnapshot(warm, scope, metadataRecordFields(scope))
 	read := func(label string) {
@@ -341,7 +333,7 @@ func TestLogicalSourceIntegratedWarmHandoff(t *testing.T) {
 		assertWarmSource(t, actual)
 	}
 	read("initial")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "integrationConnections", "settings"), workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "integrationConnections", "settings"), workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
 		data.IntegrationConnections[0].Provider = "peer-current"
 		data.Settings["sw27Typed"] = map[string]any{"new": true}
 		return nil
@@ -352,14 +344,8 @@ func TestLogicalSourceIntegratedWarmHandoff(t *testing.T) {
 	if view.WorkspaceMetadataDecodes() != 0 || view.metadataResidency.work.used != 0 {
 		t.Fatal("integrated logical source decoded full metadata or leaked request admission")
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	offExpected, found := f.WorkspaceMetadata(workspace)
-	if !found {
-		t.Fatal("old store lost workspace")
-	}
-	actual, found, err := f.WorkspaceMetadataScoped(cancelledContext(t), workspace, MetadataRecordScope{Fields: []string{"not-a-real-field"}})
-	if err != nil || !found || !reflect.DeepEqual(actual, offExpected) {
-		t.Fatal("flag-off store stopped forwarding literal original accessor before context/scope validation", found, err)
+	if _, _, err := f.WorkspaceMetadataScoped(cancelledContext(t), workspace, scope); !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled selection was admitted", err)
 	}
 }
 
@@ -477,20 +463,10 @@ func TestLogicalSourceForkPreservesUnselectedGraph(t *testing.T) {
 }
 
 func TestLogicalSourceAcceptedOpaqueTimestampHold(t *testing.T) {
-	f, _, stamp := warmLogicalFixture(t)
-	workspace := f.data.Workspace.URLKey
+	_, native, stamp := warmLogicalFixture(t)
 	fixed := time.Date(2026, 11, 13, 9, 8, 7, 6, time.FixedZone("sw27-owned-zone", 3456))
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "settings"), workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
-		data.Settings["sw27OpaqueTime"] = fixed
-		return nil
-	}); err != nil {
-		t.Fatal("literal accepted native timestamp producer", err)
-	}
-	literal, found := f.WorkspaceMetadata(workspace)
-	if !found || literal.Settings["sw27OpaqueTime"] != fixed {
-		t.Fatal("literal accessor changed accepted opaque native time")
-	}
-	unsupported, err := captureMetadataLogicalSource(t.Context(), literal, stamp)
+	native.Settings["sw27OpaqueTime"] = fixed
+	unsupported, err := captureMetadataLogicalSource(t.Context(), native, stamp)
 	if err != nil || unsupported == nil {
 		t.Fatal("unselected opaque timestamp prevented other source records", err)
 	}
@@ -523,7 +499,7 @@ func compareRawLogicalRecovery(t *testing.T, f scaleFixture) {
 	if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
-	oracle, err := f.decodeWorkspaceMetadata(ctx, workspace, raw, tx)
+	oracle, err := f.coldReceiver().decodeWorkspaceMetadata(ctx, workspace, raw, tx)
 	if err != nil {
 		t.Fatal("literal raw metadata decode", err)
 	}
@@ -574,8 +550,6 @@ func TestRawLogicalRecoveryMatchesLegacyRows(t *testing.T) {
 }
 
 func TestRawLogicalRecoveryRepeatedInlineAndUpdates(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=?`, workspace); err != nil {
@@ -658,8 +632,6 @@ func TestRawLogicalRecoveryCancellationAndQuotas(t *testing.T) {
 }
 
 func TestRawLogicalRecoveryLegalLargeRecord(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	for _, size := range []int{5 << 20, 8 << 20} {
@@ -712,19 +684,22 @@ func TestRawLogicalRecoveryLegalLargeRecord(t *testing.T) {
 }
 
 func TestRawLogicalRecoveryPhysicalOrder(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	f := journalScaleDatabase(t)
-	if f.dialect != "sqlite" {
+	if driver := normalizeDatabaseDriver(os.Getenv("FLOW_TEST_DATABASE_DRIVER")); driver != "sqlite" {
 		t.Skip("mixed TEXT/BLOB physical record identities are a SQLite storage case")
 	}
+	f := openJournalScaleDatabase(t, DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "physical-order.db")})
 	workspace := f.data.Workspace.URLKey
-	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=?`, workspace); err != nil {
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	dropHistoricalSQLiteMetadataTriggers(t, tx)
+	if _, err := tx.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=?`, workspace); err != nil {
 		t.Fatal(err)
 	}
 	root := []byte(`{"_flowCollections":{"users":"array"}}`)
-	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_states SET data=? WHERE workspace_key=?`, root, workspace); err != nil {
+	if _, err := tx.ExecContext(t.Context(), `UPDATE workspace_states SET data=? WHERE workspace_key=?`, root, workspace); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []struct {
@@ -741,16 +716,17 @@ func TestRawLogicalRecoveryPhysicalOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.db.ExecContext(t.Context(), `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,'users',?,0,?)`, workspace, row.key, raw); err != nil {
+		if _, err := tx.ExecContext(t.Context(), `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,'users',?,0,?)`, workspace, row.key, raw); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 	compareRawLogicalRecovery(t, f)
 }
 
 func TestRawLogicalRecoveryOrphanOffloadValidation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=?`, workspace); err != nil {
@@ -791,8 +767,6 @@ func TestRawLogicalRecoveryOrphanOffloadValidation(t *testing.T) {
 }
 
 func TestRawLogicalRecoveryJSONFixedZones(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	tx, err := f.db.BeginTx(t.Context(), nil)
@@ -817,7 +791,8 @@ func TestLogicalSourceNativeMonotonicTime(t *testing.T) {
 	f, _, stamp := warmLogicalFixture(t)
 	first := time.Now()
 	second := first.Add(37*time.Second + 123*time.Nanosecond)
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "settings"), f.data.Workspace.URLKey, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
+	scope := MetadataRecordScope{Write: []RecordKey{{Kind: "settings", ID: "sw27Monotonic"}}}
+	if err := f.MutateWorkspaceScoped(t.Context(), f.data.Workspace.URLKey, "integration.adapter_configured", "sw27Monotonic", nil, scope, func(data *domain.Bootstrap) error {
 		data.Settings["sw27Monotonic"] = []time.Time{first, second}
 		return nil
 	}); err != nil {
@@ -915,8 +890,18 @@ func TestLogicalSourceCaptureQuotasAndCleanup(t *testing.T) {
 }
 
 func TestLogicalSourceUnknownOwnerDoesNotClaimPeerStamp(t *testing.T) {
-	f, warm, originalStamp := warmLogicalFixture(t)
+	f, _, originalStamp := warmLogicalFixture(t)
 	workspace := f.data.Workspace.URLKey
+	installed, err := f.retainMetadataLogicalSource(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer installed.Release()
+	scope := MetadataRecordScope{Fields: []string{"settings"}}
+	warm, err := installed.Select(t.Context(), scope, 2<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
 	peer, err := f.db.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -936,10 +921,6 @@ func TestLogicalSourceUnknownOwnerDoesNotClaimPeerStamp(t *testing.T) {
 	f.mu.Lock()
 	f.forgetCopyRevisionLocked(workspace)
 	f.mu.Unlock()
-	literal, found := f.WorkspaceMetadata(workspace)
-	if !found || !reflect.DeepEqual(literal.Settings, warm.Settings) {
-		t.Fatal("old installed source unexpectedly followed independent peer write")
-	}
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 	if err != nil {
 		if !errors.Is(err, ErrBoundedMetadataCoverage) && !errors.Is(err, ErrConcurrentWrite) {
@@ -956,9 +937,9 @@ func TestLogicalSourceUnknownOwnerDoesNotClaimPeerStamp(t *testing.T) {
 	if source.Stamp() == currentStamp {
 		t.Fatal("unknown owner installed source was certified at a latest canonical stamp whose peer-only record it lacks")
 	}
-	selected, err := source.Select(t.Context(), MetadataRecordScope{Fields: []string{"settings"}}, 2<<20)
+	selected, err := source.Select(t.Context(), scope, 2<<20)
 	if err != nil || !reflect.DeepEqual(selected.Settings, warm.Settings) {
-		t.Fatal("source provenance correction substituted latest SQL for literal installed data", err)
+		t.Fatal("source provenance correction substituted latest SQL for its installed generation", err)
 	}
 }
 
@@ -969,7 +950,7 @@ func TestLogicalSourceStaleUncoordinatedWriterDifferential(t *testing.T) {
 	scope := MetadataRecordScope{Write: []RecordKey{{Kind: "settings", ID: "sw27Counter"}}}
 	seed := func() {
 		t.Helper()
-		if err := f.MutateWorkspace(ctx, workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspaceScoped(ctx, workspace, "integration.adapter_configured", "", nil, MetadataRecordScope{Fields: []string{"settings"}}, func(data *domain.Bootstrap) error {
 			data.Settings["sw27Counter"] = int(7)
 			delete(data.Settings, "sw27PeerOnly")
 			return nil
@@ -1048,30 +1029,17 @@ func TestLogicalSourceStaleUncoordinatedWriterDifferential(t *testing.T) {
 			t.Fatal(err)
 		}
 		rows.Close()
-		if bounded {
-			source, err := repo.retainMetadataLogicalSource(t.Context(), workspace)
-			if err != nil {
-				t.Fatal(err)
-			}
-			selected, err := source.Select(t.Context(), MetadataRecordScope{Fields: []string{"settings"}}, 2<<20)
-			if err != nil {
-				source.Release()
-				t.Fatal(err)
-			}
-			got.counter = selected.Settings["sw27Counter"]
-			_, got.peer = selected.Settings["sw27PeerOnly"]
-			if source.Stamp().revision != -1 {
-				t.Error("stale uncoordinated publication invented an exact source stamp", source.Stamp())
-			}
-			source.Release()
-		} else {
-			selected, found := repo.WorkspaceMetadata(workspace)
-			if !found {
-				t.Fatal("literal postwrite installed source missing")
-			}
-			got.counter = selected.Settings["sw27Counter"]
-			_, got.peer = selected.Settings["sw27PeerOnly"]
+		source, err := repo.retainMetadataLogicalSource(t.Context(), workspace)
+		if err != nil {
+			t.Fatal(err)
 		}
+		selected, err := source.Select(t.Context(), MetadataRecordScope{Fields: []string{"settings"}}, 2<<20)
+		source.Release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got.counter = selected.Settings["sw27Counter"]
+		_, got.peer = selected.Settings["sw27PeerOnly"]
 		outputs = append(outputs, got)
 	}
 	if !reflect.DeepEqual(outputs[0], outputs[1]) || outputs[0].counter != int(8) || outputs[0].peer ||

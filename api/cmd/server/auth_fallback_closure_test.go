@@ -73,9 +73,6 @@ func authFallbackClosurePatterns(t *testing.T) []string {
 }
 
 func TestAuthorizationFallbackClosure(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	text := func(node ast.Node) string {
 		var output bytes.Buffer
 		if err := format.Node(&output, token.NewFileSet(), node); err != nil {
@@ -235,7 +232,7 @@ func TestAuthorizationFallbackClosure(t *testing.T) {
 			for _, pattern := range patterns {
 				mux.HandleFunc(pattern, func(http.ResponseWriter, *http.Request) {})
 			}
-			literal, bounded := &server{store: repo}, &server{store: f.probe}
+			service := &server{store: repo}
 			plain, escapedOnly, cold := map[string]bool{}, map[string]bool{}, map[string]bool{}
 			requests := 0
 			for _, pattern := range patterns {
@@ -274,47 +271,35 @@ func TestAuthorizationFallbackClosure(t *testing.T) {
 							continue // Never reaches workspace authorization.
 						}
 						for _, principal := range []int{0, 2, 3} {
-							for _, service := range []*server{literal, bounded} {
-								user := f.principals[principal].user
-								request := httptest.NewRequest(method, target.String(), strings.NewReader(`{}`))
-								request.Header.Set("X-Workspace-Key", workspace)
-								request = request.WithContext(f.literalRequest(user, nil, nil).Context())
-								// Production rewrites legacy issue writes before routing.
-								boundedLegacyIssueWrites(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { request = r })).ServeHTTP(nil, request)
-								hold := &projectionHold{gate: newMetadataReadGate(64, 64, time.Minute, 0)}
-								ctx := context.WithValue(request.Context(), projectionHoldKey{}, hold)
-								if service == bounded {
-									ctx = context.WithValue(ctx, coldAuthorizationMuxKey{}, mux)
+							user := f.principals[principal].user
+							request := httptest.NewRequest(method, target.String(), strings.NewReader(`{}`))
+							request.Header.Set("X-Workspace-Key", workspace)
+							request = request.WithContext(f.literalRequest(user, nil, nil).Context())
+							// Production rewrites legacy issue writes before routing.
+							boundedLegacyIssueWrites(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { request = r })).ServeHTTP(nil, request)
+							hold := &projectionHold{gate: newMetadataReadGate(64, 64, time.Minute, 0)}
+							ctx := context.WithValue(request.Context(), projectionHoldKey{}, hold)
+							ctx = context.WithValue(ctx, coldAuthorizationMuxKey{}, mux)
+							request = request.WithContext(ctx)
+							request, release := beginRequestResourceReads(request)
+							service.resolveIssuePathReference(request)
+							requests++
+							_ = service.resourceAllowed(request, workspace, user.ID)
+							if hold.held {
+								<-hold.gate.slots
+								key := method + " " + path
+								if method == http.MethodHead && found {
+									key = http.MethodGet + " " + path
 								}
-								request = request.WithContext(ctx)
-								request, release := beginRequestResourceReads(request)
-								service.resolveIssuePathReference(request)
-								if service == literal {
-									if _, handled := service.boundedFallbackAuthorization(request, workspace, user.ID); handled {
-										release()
-										t.Fatal("fallback adapter changed flag-off authorization", method, target)
-									}
-									release()
-									continue
+								if _, selected := scaleColdAuthorizationRoute(request); selected {
+									cold[key] = true
+								} else if strings.Contains(value, "%") {
+									escapedOnly[key] = true
+								} else {
+									plain[key] = true
 								}
-								requests++
-								_ = service.resourceAllowed(request, workspace, user.ID)
-								if hold.held {
-									<-hold.gate.slots
-									key := method + " " + path
-									if method == http.MethodHead && found {
-										key = http.MethodGet + " " + path
-									}
-									if _, selected := scaleColdAuthorizationRoute(request); selected {
-										cold[key] = true
-									} else if strings.Contains(value, "%") {
-										escapedOnly[key] = true
-									} else {
-										plain[key] = true
-									}
-								}
-								release()
 							}
+							release()
 						}
 					}
 				}

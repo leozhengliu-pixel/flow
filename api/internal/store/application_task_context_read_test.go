@@ -161,9 +161,6 @@ func TestScaleApplicationTaskContextReadPinned(t *testing.T) {
 }
 
 func TestScaleApplicationTaskContextReadDatabase(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-task-reader-")
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -173,7 +170,7 @@ func TestScaleApplicationTaskContextReadDatabase(t *testing.T) {
 	defer view.releaseMetadataLogicalSources()
 	var baseline map[string]int
 	for _, repetitions := range []int{1000, 10000} {
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.task_reader_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.task_reader_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = []domain.Project{
 				{ID: prefix + "project", Name: "Target project", TeamIDs: []string{data.Teams[0].ID}, Creator: &domain.User{ID: data.Viewer.ID, Name: "Old actor"}},
 				{ID: prefix + "unrelated", Description: strings.Repeat("Unrelated project body ", repetitions)},

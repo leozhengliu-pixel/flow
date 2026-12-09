@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -52,10 +53,6 @@ func scaleCompleteWorkspaceCatalog(t *testing.T, f scaleFixture, workspace strin
 // checkpoint. A flag-on writer with an older snapshot must count those
 // summaries when it publishes the first checkpoint.
 func TestRecordJournalMySQLCheckpointUsesCurrentOmissions(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := captureMySQLFixture(t)
 	workspace, field := f.data.Workspace.URLKey, "emailIntakeMessages"
 	ctx := t.Context()
@@ -96,10 +93,6 @@ func TestRecordJournalMySQLBackfillLockOrder(t *testing.T) {
 		{"flag-off-writer", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_METADATA_CATALOG", "off")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := captureMySQLFixture(t)
 			workspace, field := f.data.Workspace.URLKey, "emailIntakeMessages"
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -181,19 +174,13 @@ func scaleCatalogCheckpoint(t *testing.T, f scaleFixture, workspace, field strin
 
 // A collection whose first record a bounded (point) writer creates after the
 // catalog pass gets a complete catalog checkpoint in that write, so a COLD
-// write that follows publishes its workspace: the installed image equals a
-// fresh SQL reload and the legacy result. Flag off, the same writes open no
-// checkpoint. Before, every reload of the workspace was refused ("canonical
-// records, catalog or old-writer repair is incomplete") and the installed
-// copy stayed stale.
+// write that follows publishes its workspace and a fresh SQL reload can
+// admit both writes.
 func TestScaleCatalogFirstRecordThenColdWrite(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	workflowID := "catalog-first-" + f.data.Workspace.ID
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.catalog_first_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.catalog_first_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkflowDefinitions = []domain.WorkflowDefinition{{ID: workflowID, Name: "First run", Enabled: true}}
 		data.WorkflowRuns = nil
 		data.Settings["catalog-first-target"] = map[string]any{"value": "before"}
@@ -221,43 +208,12 @@ func TestScaleCatalogFirstRecordThenColdWrite(t *testing.T) {
 		return "", nil
 	}
 
-	// Legacy (flag off): the same two writes on the literal store.
-	f.mu.RLock()
-	original := cloneBootstrap(f.workspaces[workspace])
-	f.mu.RUnlock()
-	saved := scaleColdPreferenceSnapshot(t, f.SQLiteStore, workspace)
-	if err := f.MutateWorkspace(t.Context(), workspace, "workflow_run.executed", workflowID, nil, addRun); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.mutateFull(t.Context(), workspace, "application_policy.updated", nil, setTarget); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, found := scaleCatalogCheckpoint(t, f, workspace, "workflowRuns"); found {
-		t.Fatal("a flag-off write opened a catalog checkpoint")
-	}
-	wantSQL := scaleColdPreferenceSnapshot(t, f.SQLiteStore, workspace)
-	wantNative, _ := f.WorkspaceMetadata(workspace)
-	wantNative = cloneBootstrap(wantNative)
-	scaleColdPreferenceRestore(t, f, workspace, saved, original)
-	if err := scaleCatalogReady(t, f, workspace); err != nil {
-		t.Fatal("restored catalog is not ready", err)
-	}
-
-	// Bounded: a bounded store serves the database (production coverage).
-	f.db.boundedCatalog.Store(true)
-	t.Cleanup(func() { f.db.boundedCatalog.Store(false) })
-	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(view.releaseMetadataLogicalSources)
-	view.metadataResidency.requireCoverage = true
 	var closes []func()
 	output := WithMetadataOutputOwner(t.Context(), func(close func()) bool {
 		closes = append(closes, close)
 		return true
 	})
-	err = view.MutateWorkflowRun(output, workspace, workflowID, "", "", nil, addRun)
+	err := f.MutateWorkflowRun(output, workspace, workflowID, "", "", nil, addRun)
 	for _, close := range closes {
 		close()
 	}
@@ -270,13 +226,19 @@ func TestScaleCatalogFirstRecordThenColdWrite(t *testing.T) {
 	if err := scaleCatalogReady(t, f, workspace); err != nil {
 		t.Fatal("catalog incomplete after the first workflow run", err)
 	}
-	if err := view.coldLegacyMutation(t.Context(), workspace, "application_policy.updated", nil, setTarget); err != nil {
+	if err := f.MutateWorkspaceWithAggregate(WithColdWork(t.Context(), "catalog COLD write fixture"), workspace, "application_policy.updated", nil, setTarget); err != nil {
 		t.Fatal("COLD legacy write", err)
 	}
-	if got := scaleColdPreferenceSnapshot(t, f.SQLiteStore, workspace); !reflect.DeepEqual(got.rows, wantSQL.rows) {
-		t.Fatal("bounded canonical records differ from legacy")
+	var order int64
+	var raw []byte
+	if err := f.db.QueryRowContext(t.Context(), `SELECT collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND field='workflowRuns' AND record_key=?`, workspace, run.ID).Scan(&order, &raw); err != nil {
+		t.Fatal(err)
 	}
-	warm := scaleColdTeamNative(t, view, workspace)
+	var stored domain.WorkflowRun
+	if err := json.Unmarshal(raw, &stored); err != nil || order != 0 || !reflect.DeepEqual(stored, run) {
+		t.Fatalf("first workflow run at ordinal %d: %+v, %v", order, stored, err)
+	}
+	warm := scaleColdTeamNative(t, f.SQLiteStore, workspace)
 
 	// A fresh bounded view hydrated from SQL with production coverage.
 	fresh, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -293,17 +255,9 @@ func TestScaleCatalogFirstRecordThenColdWrite(t *testing.T) {
 		t.Fatal("SQL reload with coverage", err)
 	}
 	reloaded := scaleColdTeamNative(t, fresh, workspace)
-	legacyReload, _, err := f.loadWorkspaceStamped(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if target := warm.Settings["catalog-first-target"]; !reflect.DeepEqual(target, map[string]any{"value": "after"}) || len(warm.WorkflowRuns) != 1 {
-		t.Fatal("the installed image is stale after the COLD write", target, len(warm.WorkflowRuns))
-	}
 	for name, image := range map[string]domain.Bootstrap{"warm": warm, "reloaded": reloaded} {
-		if !reflect.DeepEqual(image.WorkflowRuns, wantNative.WorkflowRuns) || !reflect.DeepEqual(image.Settings, wantNative.Settings) ||
-			!reflect.DeepEqual(image.WorkflowRuns, legacyReload.WorkflowRuns) || !reflect.DeepEqual(image.Settings, legacyReload.Settings) {
-			t.Fatalf("%s image differs from legacy", name)
+		if !reflect.DeepEqual(image.WorkflowRuns, []domain.WorkflowRun{run}) || !reflect.DeepEqual(image.Settings["catalog-first-target"], map[string]any{"value": "after"}) {
+			t.Fatalf("%s image lost a committed write", name)
 		}
 	}
 	if !reflect.DeepEqual(warm, reloaded) {
@@ -315,9 +269,6 @@ func TestScaleCatalogFirstRecordThenColdWrite(t *testing.T) {
 // omission count, and a collection with older uncatalogued records is left
 // to the backfill.
 func TestScaleCatalogNewCollectionCheckpointBounds(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	scaleCompleteWorkspaceCatalog(t, f, workspace)

@@ -65,7 +65,7 @@ func TestAddingBacklogIssueToCycleUsesFirstUnstartedState(t *testing.T) {
 			const cycle = "planned-cycle"
 			repo := deliveryMaintenanceStore(t, bounded, func(seed *store.SQLiteStore) {
 				workspace = seed.Bootstrap().Workspace.URLKey
-				err := seed.MutateWorkspace(t.Context(), workspace, "test.cycle_backlog", "", nil, func(data *domain.Bootstrap) error {
+				err := seed.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.cycle_backlog", "", nil, func(data *domain.Bootstrap) error {
 					issue := &data.Issues[0]
 					issueID = issue.ID
 					state := func(id, name, kind string, pos float64) domain.WorkflowState {

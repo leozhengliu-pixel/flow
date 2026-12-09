@@ -55,7 +55,7 @@ import (
 var reviewed = map[string]string{
 	"server/main -> server/server.runRecurringIssueScheduler: background context.Background()": "HOT ticker on shutdownSignal. " +
 		"Its only store needs are createRecurringOccurrence (issue.created with store.ContextWithRecurringOccurrenceWrite: mutateBoundedRecurringOccurrence) " +
-		"and normalizeRecurringIssueTimingBounded (issue.updated with store.ContextWithIssueRecurrenceTimingMutation: mutateBoundedIssueRecurrenceTiming), " +
+		"and normalizeRecurringIssueTiming (issue.updated with store.ContextWithIssueRecurrenceTimingMutation: mutateBoundedIssueRecurrenceTiming), " +
 		"each with its own metadata output owner; both are selected before the COLD fallback in dispatchMutation.",
 	"server/main -> server/server.runReviewImportScheduler: background context.Background()": "The ticker scans due leases in SQL. " +
 		"runReviewImport wraps the per-workspace context with store.WithColdWork before executing an import.",
@@ -75,17 +75,18 @@ var reviewed = map[string]string{
 	"server/server.queueCommentActions -> server/server.generateCommentActions: background context.Background()": "The comment-action generator " +
 		"outlives its request. Its writes select the bounded proposal writer (store.ContextWithCommentActionProposal with IsIssueDiscussionMutation: " +
 		"mutateBoundedCommentActionProposal) and its read is BeginIssueBootstrapRead's bounded projection.",
-	"server/main -> store/OpenDatabaseContext: background context.Background()":            openStage,
-	"server/metadataPrepare -> store/OpenDatabaseContext: background context.Background()": openStage,
-	"store/OpenDatabase -> store/OpenDatabaseContext: background context.Background()":     openStage,
-	"store/OpenDatabaseContext -> store/SQLiteStore.dataMigrationsPending: unknown function literal value": "Startup reads migration versions from SQL " +
+	"server/main -> store/OpenDatabaseContext: background context.Background()":                               openStage,
+	"server/metadataPrepare -> store/OpenDatabaseForMaintenance: background context.Background()":             openStage,
+	"server/recordJournalCaptureCommand -> store/OpenDatabaseForMaintenance: background context.Background()": openStage,
+	"store/OpenDatabase -> store/OpenDatabaseContext: background context.Background()":                        openStage,
+	"store/openDatabase -> store/SQLiteStore.historicalStartupPending: unknown function literal value": "Startup reads migration versions and layout from SQL " +
 		"under the schema lock. runDataMigrations later invokes the registered callbacks with WithColdWork.",
 }
 
 // openStage is the review of an OpenDatabaseContext entry point, stage, or data
 // migration referenced as a value (stage.run / migration.apply).
-const openStage = "OpenDatabaseContext runs the startup stages under the schema lock before the store serves. Pending data migrations can use the legacy image " +
-	"before admission. The resident loader requires complete coverage. The bounded-startup test checks the persisted rows across startup modes."
+const openStage = "Startup stages hold the schema lock. Pending data migrations can use a temporary decoded image. " +
+	"Maintenance discards that copy and normal startup requires complete coverage. The startup goldens check the repaired SQL rows and cursor."
 
 // backgroundCOLDContextCallbacks names every function that reaches a COLD consumer or
 // store need, takes a context and is referenced as a value no traced call

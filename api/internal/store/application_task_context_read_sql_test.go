@@ -16,8 +16,6 @@ import (
 )
 
 func TestScaleApplicationTaskContextReadContentProducerDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {
@@ -105,12 +103,9 @@ func checkTaskContentProducer[T any](t *testing.T, f scaleFixture, view *SQLiteS
 }
 
 func TestScaleApplicationTaskContextReadRawBatches(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-task-batches-")
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.task_batches", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.task_batches", "", nil, func(data *domain.Bootstrap) error {
 		data.Issues = nil
 		for index := range 51 {
 			data.Issues = append(data.Issues, domain.Issue{ID: fmt.Sprintf("%s%03d", prefix, index), Identifier: fmt.Sprintf("BATCH-%d", index+1), Team: data.Teams[0], State: data.States[0], Creator: data.Viewer})
@@ -183,15 +178,12 @@ func TestScaleApplicationTaskContextReadRawBatches(t *testing.T) {
 }
 
 func TestScaleApplicationTaskContextReadPhysicalBatch(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite storage-class identity")
 	}
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-task-physical-")
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.task_physical_batch", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.task_physical_batch", "", nil, func(data *domain.Bootstrap) error {
 		data.Issues = nil
 		for index := range 5 {
 			data.Issues = append(data.Issues, domain.Issue{ID: fmt.Sprintf("%s%d", prefix, index), Identifier: fmt.Sprintf("PHYS-%d", index+1), Team: data.Teams[0], State: data.States[0], Creator: data.Viewer})
@@ -208,7 +200,6 @@ func TestScaleApplicationTaskContextReadPhysicalBatch(t *testing.T) {
 	f.db.SetMaxOpenConns(1)
 	// Keep the old/raw SQLite writer's BLOB keys and journal context entirely
 	// inside a rolled-back transaction; the inline JSON journal rejects them.
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	tx, err := f.db.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -264,13 +255,10 @@ func TestScaleApplicationTaskContextReadPhysicalBatch(t *testing.T) {
 }
 
 func TestScaleApplicationTaskContextReadSQLDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-task-count-hold-")
 	at := time.Now().UTC()
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.task_count_sql_hold", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.task_count_sql_hold", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: prefix + "private", Private: true})
 		data.TeamSettings[prefix+"private"] = domain.TeamSettings{Access: "private"}
 		data.Projects = []domain.Project{{ID: prefix + "project", TeamIDs: []string{data.Teams[0].ID}}}

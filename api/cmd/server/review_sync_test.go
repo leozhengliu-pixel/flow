@@ -28,11 +28,6 @@ func TestMain(m *testing.M) {
 	// Background review syncs never run in tests unless a test asks for them.
 	reviewSyncRunner = func(*server, func(context.Context)) bool { return false }
 	code := m.Run()
-	comparisons, differences := store.NarrowMutationVerificationCounts()
-	fmt.Fprintf(os.Stderr, "P04 verification callbacks=%d mismatches=%d\n", comparisons, differences)
-	if differences != 0 {
-		code = 1
-	}
 	if workers := remainingWorkers(append(slices.Clone(serverWorkerFrames), storeWorkerFrames...)); len(workers) != 0 {
 		fmt.Fprintf(os.Stderr, "background workers survived test cleanup:\n%s\n", strings.Join(workers, "\n\n"))
 		code = 1

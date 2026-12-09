@@ -34,7 +34,7 @@ func checkPointAuthorizationMatrix(t *testing.T, repo *store.SQLiteStore) {
 	const formerAlias = "P284-419"
 	projectAlias := d.prefix + "project-former-slug"
 	var privateTeam, childTeam string
-	if err := repo.MutateWorkspace(t.Context(), workspace, "point_authorization.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "point_authorization.seed", "", nil, func(data *domain.Bootstrap) error {
 		var public, private, child domain.Team
 		for _, team := range data.Teams {
 			switch {
@@ -147,7 +147,7 @@ func checkPointAuthorizationMatrix(t *testing.T, repo *store.SQLiteStore) {
 			})
 		}
 	})
-	if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "workspaceSettings"), workspace, "point_authorization.require_mfa", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "point_authorization.require_mfa", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkspaceSettings.RequireTwoFactor, data.WorkspaceSettings.DisableAdminBypass = true, true
 		return nil
 	}); err != nil {

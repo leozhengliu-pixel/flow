@@ -3,11 +3,12 @@ package main
 import (
 	"encoding/json"
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"flow/api/internal/store"
 )
 
 func TestIssueDetailBootstrapOmitsUnrelatedBodiesWithoutChangingStoredData(t *testing.T) {

@@ -88,9 +88,7 @@ func scaleColdPreferenceRestore(t *testing.T, f scaleFixture, workspace string, 
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	f.mu.Lock()
-	f.setWorkspaceLocked(workspace, data)
-	f.mu.Unlock()
+	scaleInstallNativeSource(t, f.SQLiteStore, workspace, data)
 }
 
 type coldPreferenceCase struct {
@@ -127,7 +125,7 @@ func scaleColdPreferenceCases(user string) []coldPreferenceCase {
 func scaleColdPreferenceFixture(t *testing.T) (scaleFixture, *SQLiteStore, string) {
 	t.Helper()
 	f, view, workspace := scaleColdWriteFixture(t)
-	if err := f.MutateWorkspace(t.Context(), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "COLD preference fixture"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		stamp := time.Date(2026, 11, 13, 11, 0, 0, 0, time.UTC)
 		data.Favorites = []domain.Favorite{
 			{ID: "cold-preference-root", UserID: f.data.Viewer.ID, ResourceType: "release", ResourceID: "cold-preference-release", CreatedAt: stamp},
@@ -150,9 +148,7 @@ func TestScaleColdPreferencesDispatchDifferential(t *testing.T) {
 		t.Run(scaleColdPreferenceCases("")[index].name, func(t *testing.T) {
 			f, view, workspace := scaleColdPreferenceFixture(t)
 			test := scaleColdPreferenceCases(f.data.Viewer.ID)[index]
-			f.mu.RLock()
-			original := cloneBootstrap(f.workspaces[workspace])
-			f.mu.RUnlock()
+			original := scaleColdTeamNative(t, f.SQLiteStore, workspace)
 			saved := scaleColdPreferenceSnapshot(t, f.SQLiteStore, workspace)
 			type effects struct {
 				webhooks []domain.DomainEvent
@@ -187,11 +183,11 @@ func TestScaleColdPreferencesDispatchDifferential(t *testing.T) {
 				}
 			}
 			ctx := withMutationAggregateID(ContextWithActor(t.Context(), f.data.Viewer), test.aggregate)
-			if err := f.MutateWorkspaceWithAggregate(ctx, workspace, test.event, test.payload, callback(false)); err != nil {
+			if err := f.withColdMutation(ctx, workspace, test.event, test.payload, callback(false)); err != nil {
 				t.Fatal(err)
 			}
 			want := scaleColdPreferenceSnapshot(t, f.SQLiteStore, workspace)
-			wantNative, _ := f.WorkspaceMetadata(workspace)
+			wantNative := scaleColdTeamNative(t, f.SQLiteStore, workspace)
 			scaleColdPreferenceRestore(t, f, workspace, saved, original)
 			if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
 				t.Fatal(err)
@@ -405,7 +401,7 @@ func TestScaleColdPreferencesLatestParentAndDefaultBinding(t *testing.T) {
 func TestScaleColdPreferencesUserSettingsConflictRetry(t *testing.T) {
 	f, view, workspace := scaleColdPreferenceFixture(t)
 	other := idgen.New("p21-cold-pref-other-")
-	if err := f.MutateWorkspace(t.Context(), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "peer settings fixture"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.UserSettings[other] = domain.UserSettings{UserID: other, Language: "before"}
 		return nil
 	}); err != nil {
@@ -414,11 +410,11 @@ func TestScaleColdPreferencesUserSettingsConflictRetry(t *testing.T) {
 	if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(ContextWithActor(t.Context(), f.data.Viewer), workspace, "user_settings.updated", other, map[string]any{"language": "peer"}, func(data *domain.Bootstrap) error {
+	if err := f.withColdMutation(withMutationAggregateID(ContextWithActor(t.Context(), f.data.Viewer), other), workspace, "user_settings.updated", map[string]any{"language": "peer"}, func(data *domain.Bootstrap) (string, error) {
 		value := data.UserSettings[other]
 		value.Language = "peer"
 		data.UserSettings[other] = value
-		return nil
+		return other, nil
 	}); err != nil {
 		t.Fatal(err)
 	}

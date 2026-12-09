@@ -37,17 +37,18 @@ func filler(seed string, n int) string {
 }
 
 // syntheticSeedClock and syntheticSeedBatchBytes are the seed's clock and
-// per-transaction write budget; differential tests pin them.
+// per-transaction write budget. The seed fixture pins both.
 var (
 	syntheticSeedClock      = time.Now
 	syntheticSeedBatchBytes = 6 << 20
 )
 
 // SeedSyntheticMetadata appends synthetic projects, trash entries, documents
-// and AI conversations through the normal persistence path, in batches that
-// stay under the per-transaction write budget. A bounded store appends each
-// batch through seedSyntheticBatchBounded instead of the full mutation.
+// and AI conversations in batches under the per-transaction write budget.
 func (s *SQLiteStore) SeedSyntheticMetadata(ctx context.Context, workspace string, spec SyntheticMetadata) error {
+	if !s.BoundedMetadataEnabled() {
+		return ErrBoundedMetadataCoverage
+	}
 	var err error
 	spec, err = scaleSyntheticSpec(spec)
 	if err != nil {
@@ -95,16 +96,10 @@ func (s *SQLiteStore) SeedSyntheticMetadata(ctx context.Context, workspace strin
 				}
 				return "loadtest.seeded", nil
 			}
-			var err error
-			if s.BoundedMetadataEnabled() {
-				err = s.seedSyntheticBatchBounded(ctx, workspace, kind.field, mutate)
-				seeded = true
-			} else {
-				err = s.mutateFull(ctx, workspace, "loadtest.seeded", nil, mutate)
-			}
-			if err != nil {
+			if err := s.seedSyntheticBatchBounded(ctx, workspace, kind.field, mutate); err != nil {
 				return fmt.Errorf("seed batch %d-%d: %w", first, end, err)
 			}
+			seeded = true
 		}
 	}
 	if seeded {
@@ -154,17 +149,8 @@ func syntheticConversation(creator domain.User, i, size int, now time.Time) doma
 // WorkspaceStateBytes reports the stored state row size and the serialized
 // size of the large metadata collections, for load-test reporting.
 func (s *SQLiteStore) WorkspaceStateBytes(ctx context.Context, workspace string) (map[string]int, error) {
-	if s.BoundedMetadataEnabled() {
-		return s.workspaceStateBytesBounded(ctx, workspace)
+	if !s.BoundedMetadataEnabled() {
+		return nil, ErrBoundedMetadataCoverage
 	}
-	var raw []byte
-	if err := s.db.QueryRowContext(ctx, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&raw); err != nil {
-		return nil, err
-	}
-	data, ok := s.WorkspaceMetadata(workspace)
-	if !ok {
-		return nil, ErrAuthForbidden
-	}
-	size := func(v any) int { b, _ := json.Marshal(v); return len(b) }
-	return map[string]int{"stateRow": len(raw), "projects": size(data.Projects), "trash": size(data.Trash), "documents": size(data.Documents), "conversations": size(data.AIConversations)}, nil
+	return s.workspaceStateBytesBounded(ctx, workspace)
 }

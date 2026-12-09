@@ -19,13 +19,11 @@ import (
 )
 
 func TestProjectTemplateListDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "sw16-template-signing")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		stamp := time.Date(2026, 1, 2, 3, 4, 5, 123, time.FixedZone("source-zone", 7*3600+123))
-		if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "sw16.template_list_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "sw16.template_list_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.ProjectTemplates = []domain.ProjectTemplate{
 				{ID: "template-native", Name: "Native\xff", Description: "body <>&\x00\xff /uploads/sw16-native.png",
 					CreatedAt: stamp, UpdatedAt: stamp, TeamIDs: []string{}, LabelIDs: nil,
@@ -149,91 +147,72 @@ func TestProjectTemplateListDifferential(t *testing.T) {
 	}
 }
 
-func TestProjectTemplateLegacyLargeBaseline(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+func TestProjectTemplateLargeReadOutcomes(t *testing.T) {
 	t.Setenv("FLOW_FILE_URL_SIGNING_KEY", "sw16-template-signing")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		body := strings.Repeat("x", 2<<20) + " /uploads/sw16-description.png"
-		r, w := f.literalRequest(f.data.Viewer, nil, map[string]any{"name": "Large template", "description": body}), httptest.NewRecorder()
-		(&server{store: repo}).createProjectTemplate(w, r)
-		if w.Code != http.StatusCreated {
-			t.Fatalf("legal 2 MiB description rejected by existing writer: %d %.160s", w.Code, w.Body.String())
+		workspace := f.data.Workspace.URLKey
+		created := authRequest[domain.ProjectTemplate](t, f.admin, http.MethodPost, f.host.URL+"/api/project-templates", map[string]any{"name": "Large template", "description": body}, workspace, http.StatusCreated)
+		if created.ID == "" || created.Name != "Large template" || created.Description != body {
+			t.Fatal("creation did not preserve the complete template")
 		}
-		var created domain.ProjectTemplate
-		if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.Description != body {
-			t.Fatal("legacy creation did not preserve the complete description", err)
-		}
-		call := func(signed bool) *httptest.ResponseRecorder {
+		want := httptest.NewRecorder()
+		writeJSON(want, http.StatusOK, []domain.ProjectTemplate{created})
+		call := func(signed bool) (*httptest.ResponseRecorder, int) {
 			t.Helper()
 			r, w := f.literalRequest(f.data.Viewer, nil, nil), httptest.NewRecorder()
 			r.Method, r.URL.Path = http.MethodGet, "/api/project-templates"
 			if signed {
 				r.Header.Set("X-Flow-File-Urls-Expire-In", "3600")
 			}
+			statements := 0
+			r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) { statements++ }))
 			service := &server{store: repo, fileSigningAllowAll: true}
 			service.signedFileURLs(http.HandlerFunc(service.listProjectTemplates)).ServeHTTP(w, r)
-			return w
+			return w, statements
 		}
-		runtime.GC()
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		baseline := call(false)
-		runtime.ReadMemStats(&after)
-		t.Logf("legacy large template list bytes=%d allocated-bytes=%d allocations=%d", baseline.Body.Len(), after.TotalAlloc-before.TotalAlloc, after.Mallocs-before.Mallocs)
-		if baseline.Code != http.StatusOK || !bytes.Contains(baseline.Body.Bytes(), []byte(body)) {
-			t.Fatal("legacy list truncated legal large description", baseline.Code)
-		}
-		oldSQL, newSQL := 0, 0
-		if _, found := repo.BootstrapForContext(store.WithSQLStatementObserver(t.Context(), func(string) { oldSQL++ }), f.data.Workspace.URLKey); !found {
-			t.Fatal("observed uncancelled original Bootstrap implementation failed")
-		}
-		read, found, err := repo.BeginProjectTemplatesRead(store.WithSQLStatementObserver(t.Context(), func(string) { newSQL++ }), f.data.Workspace.URLKey)
-		if err != nil || !found {
-			t.Fatal("observed template source failed", found, err)
-		}
-		read.Close()
-		t.Logf("equivalent active-context SQL legacy=%d candidate=%d (BootstrapFor itself replaces context with Background)", oldSQL, newSQL)
-		for pair := 0; pair < 3; pair++ {
-			for _, candidate := range []bool{false, true} {
-				runtime.GC()
-				runtime.ReadMemStats(&before)
-				sql := 0
-				r, w := f.literalRequest(f.data.Viewer, nil, nil), httptest.NewRecorder()
-				r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) { sql++ }))
-				if candidate {
-					(&server{store: repo}).listBoundedProjectTemplates(w, r)
-				} else {
-					(&server{store: repo}).listProjectTemplates(w, r)
+		for _, reload := range []bool{false, true} {
+			if reload {
+				if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+					t.Fatal(err)
 				}
-				runtime.ReadMemStats(&after)
-				t.Logf("pair=%d candidate=%t bytes=%d allocs=%d observed-request-SQL=%d", pair, candidate, after.TotalAlloc-before.TotalAlloc, after.Mallocs-before.Mallocs, sql)
-				if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), baseline.Body.Bytes()) {
-					t.Fatal("large admitted native template list differs", candidate, w.Code)
-				}
+			}
+			before := repo.WorkspaceMetadataDecodes()
+			var beforeMem, afterMem runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&beforeMem)
+			response, statements := call(false)
+			runtime.ReadMemStats(&afterMem)
+			t.Logf("reload=%v bytes=%d allocs=%d SQL=%d", reload, afterMem.TotalAlloc-beforeMem.TotalAlloc, afterMem.Mallocs-beforeMem.Mallocs, statements)
+			if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), want.Body.Bytes()) {
+				t.Fatalf("reload=%v lost the stored large template, status=%d", reload, response.Code)
+			}
+			if repo.WorkspaceMetadataDecodes() != before || repo.MetadataWorkUsedForTesting() != 0 {
+				t.Fatal("template read decoded complete metadata or retained work")
 			}
 		}
 		for _, budget := range []int{0, 64 << 10, 16 << 20} {
 			t.Run("spool="+strconv.Itoa(budget), func(t *testing.T) {
 				t.Setenv("FLOW_RECORD_SPOOL_MAX_BYTES", strconv.Itoa(budget))
-				plain, signed := call(false), call(true)
-				if plain.Code != http.StatusOK || !bytes.Equal(plain.Body.Bytes(), baseline.Body.Bytes()) {
-					t.Fatal("spool cap changed unsigned legacy list")
+				plain, _ := call(false)
+				signed, _ := call(true)
+				if plain.Code != http.StatusOK || !bytes.Equal(plain.Body.Bytes(), want.Body.Bytes()) {
+					t.Fatal("spool cap changed unsigned list")
 				}
 				if signed.Code != http.StatusOK || !json.Valid(signed.Body.Bytes()) ||
 					bytes.Contains(signed.Body.Bytes(), []byte(` /uploads/sw16-description.png`)) ||
 					!bytes.Contains(signed.Body.Bytes(), []byte("sw16-description.png?")) {
-					t.Fatal("legacy signing failed with bounded/no spool", signed.Code)
+					t.Fatal("signing failed with this spool cap", signed.Code)
 				}
 			})
 		}
 		t.Run("temporary-directory-unavailable", func(t *testing.T) {
 			t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
 			for _, signed := range []bool{false, true} {
-				response := call(signed)
+				response, _ := call(signed)
 				if response.Code != http.StatusOK || !json.Valid(response.Body.Bytes()) {
-					t.Fatal("temporary directory failure changed legacy list status")
+					t.Fatal("temporary directory failure changed list status")
 				}
 			}
 		})

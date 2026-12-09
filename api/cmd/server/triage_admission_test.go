@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -16,9 +15,6 @@ import (
 )
 
 func TestTriageAccumulatedCandidateOrder(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTriageWriterSetup(t)
 	var seed domain.Bootstrap
 	if err := json.Unmarshal(f.baseline, &seed); err != nil {
@@ -88,9 +84,6 @@ func TestTriageAccumulatedCandidateOrder(t *testing.T) {
 }
 
 func TestTriageScoringProjection(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTriageWriterSetup(t)
 	var data domain.Bootstrap
 	if err := json.Unmarshal(f.baseline, &data); err != nil {
@@ -139,14 +132,14 @@ func TestTriageScoringProjection(t *testing.T) {
 }
 
 // Every issue searches up to 500 candidates in each of three legs, so a dense
-// generation costs about count x min(count, 500) candidate rows per leg; it is
-// linear in count (143 s at 350 issues and 396 s at 1000 without the race
+// generation costs about count x min(count, 500) candidate rows per leg
+// (143 s at 350 issues and 396 s at 1000 without the race
 // detector). The 1000-issue batch limit runs as its own test, without the race
 // detector. What the race detector checks does not grow with the batch, so its
 // run keeps one dense size that still crosses the first-2000 qualification
 // cutoff: 119 other scoped issues plus 119 accumulated candidates per
 // encountered issue pass 2000 from the 16th issue on.
-func TestTriageLargeGenerationDifferential(t *testing.T) {
+func TestTriageLargeGenerationGolden(t *testing.T) {
 	size := 350
 	if raceDetector {
 		size = 120
@@ -154,17 +147,14 @@ func TestTriageLargeGenerationDifferential(t *testing.T) {
 	largeGeneration(t, size)
 }
 
-func TestTriageThousandGenerationDifferential(t *testing.T) {
+func TestTriageThousandGenerationGolden(t *testing.T) {
 	if raceDetector {
-		t.Skip("the 1000-issue batch runs without the race detector (see TestTriageLargeGenerationDifferential)")
+		t.Skip("the 1000-issue batch runs without the race detector (see TestTriageLargeGenerationGolden)")
 	}
 	largeGeneration(t, 1000)
 }
 
 func largeGeneration(t *testing.T, sizes ...int) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTriageWriterSetup(t)
 	workspace := f.data.Workspace.URLKey
 	for _, count := range sizes {
@@ -174,7 +164,7 @@ func largeGeneration(t *testing.T, sizes ...int) {
 				ids[index] = fmt.Sprintf("sw185-issue-%04d", index)
 			}
 			f.prepare = func(t *testing.T) {
-				if err := f.repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw185_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw185_seed", "", nil, func(data *domain.Bootstrap) error {
 					settings := &data.WorkspaceSettings.FeatureSettings.TriageIntelligence
 					settings.AssigneeAction, settings.ProjectAction, settings.LabelAction = "suggest", "suggest", "suggest"
 					settings.DuplicateAction, settings.RelatedAction, settings.TeamAction = "hide", "hide", "hide"
@@ -193,76 +183,71 @@ func largeGeneration(t *testing.T, sizes ...int) {
 				}
 			}
 			defer func() { f.prepare = nil }()
-			outcomes := f.differential(t, "large generation", func(service *server) *httptest.ResponseRecorder {
-				r := f.literalRequest(f.data.Viewer, nil, nil)
-				queries, peakWork := 0, 0
-				r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) {
-					queries++
-					peakWork = max(peakWork, service.store.MetadataWorkUsedForTesting())
-				}))
-				r, closeOutput := beginRequestResourceReads(r)
-				defer closeOutput()
-				started := time.Now()
-				results, err := service.generateTriageIntelligenceForIssues(r.Context(), workspace, ids)
-				t.Logf("bounded=%t issues=%d SQL=%d SQL_sampled_peak_admitted_bytes=%d elapsed=%s", service.store.BoundedMetadataEnabled(), count, queries, peakWork, time.Since(started))
-				if err != nil {
-					t.Fatalf("generation bounded=%t count=%d: %v", service.store.BoundedMetadataEnabled(), count, err)
-				}
-				if len(results) != count {
-					t.Fatalf("generated %d issues, want %d", len(results), count)
-				}
-				var suggestions []domain.IssueSuggestion
-				if service.store.BoundedMetadataEnabled() {
-					read, found, err := service.store.BeginInstalledMetadataRead(t.Context(), workspace)
-					if err != nil || !found {
-						t.Fatal("read generated suggestions", err)
-					}
-					var raw strings.Builder
-					err = read.StreamFieldJSON(t.Context(), "issueSuggestions", &raw)
-					read.Close()
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := json.Unmarshal([]byte(raw.String()), &suggestions); err != nil {
-						t.Fatal(err)
-					}
-				} else {
-					data, found := service.store.WorkspaceMetadataForRead(t.Context(), workspace)
-					if !found {
-						t.Fatal("generated suggestions workspace missing")
-					}
-					suggestions = data.IssueSuggestions
-				}
-				if len(suggestions) < count {
-					t.Fatalf("generated %d suggestions, want at least %d", len(suggestions), count)
-				}
-				rootRows := f.rows(t, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace)
-				if len(rootRows) != 1 {
-					t.Fatal("generated suggestions root missing")
-				}
-				var persisted struct {
-					Suggestions []domain.IssueSuggestion `json:"issueSuggestions"`
-					Shapes      map[string]string        `json:"_flowCollections"`
-				}
-				if err := json.Unmarshal([]byte(rootRows[0][0].(string)), &persisted); err != nil {
-					t.Fatal(err)
-				}
-				if persisted.Shapes["issueSuggestions"] != "array" {
-					expected, _ := json.Marshal(suggestions)
-					actual, _ := json.Marshal(persisted.Suggestions)
-					// The existing PostgreSQL writer removes NUL from stored
-					// JSON while installed native values keep it until reload.
-					nul := strings.NewReplacer(`\u0000`, "")
-					if nul.Replace(string(expected)) != nul.Replace(string(actual)) {
-						t.Fatal("installed generated suggestions differ from persisted inline JSON")
-					}
-				}
-				w := httptest.NewRecorder()
-				writeJSON(w, http.StatusOK, map[string]any{"issues": results, "suggestions": suggestions})
-				return w
-			})
-			if len(outcomes[0].State.Events) != 1 {
-				t.Fatalf("generated %d events, want 1", len(outcomes[0].State.Events))
+			for _, source := range []string{"warm", "reopened"} {
+				t.Run(source, func(t *testing.T) {
+					var head int64
+					got, _ := f.run(t, source, func(service *server) *httptest.ResponseRecorder {
+						head = issueGoldenHead(t, service.store, workspace)
+						r := f.literalRequest(f.data.Viewer, nil, nil)
+						queries, peakWork := 0, 0
+						r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) {
+							queries++
+							peakWork = max(peakWork, service.store.MetadataWorkUsedForTesting())
+						}))
+						r, closeOutput := beginRequestResourceReads(r)
+						defer closeOutput()
+						started := time.Now()
+						results, err := service.generateTriageIntelligenceForIssues(r.Context(), workspace, ids)
+						t.Logf("bounded=%t issues=%d SQL=%d SQL_sampled_peak_admitted_bytes=%d elapsed=%s", service.store.BoundedMetadataEnabled(), count, queries, peakWork, time.Since(started))
+						if err != nil {
+							t.Fatalf("generation bounded=%t count=%d: %v", service.store.BoundedMetadataEnabled(), count, err)
+						}
+						if len(results) != count {
+							t.Fatalf("generated %d issues, want %d", len(results), count)
+						}
+						for i, issue := range results {
+							if issue.ID != ids[i] || issue.SuggestionsSource != triageSourceHeuristic || issue.SuggestionsGeneratedAt == nil {
+								t.Fatalf("generation result %d: id=%s source=%s", i, issue.ID, issue.SuggestionsSource)
+							}
+						}
+						var want []triageSuggestionOutcome
+						for _, id := range ids {
+							want = append(want, triageSuggestionOutcome{id, "label", "active", "sw185-label"})
+						}
+						stored := f.storedSuggestions(t)
+						var actual []triageSuggestionOutcome
+						for _, item := range stored {
+							if strings.HasPrefix(item.IssueID, "sw185-issue-") {
+								actual = append(actual, triageSuggestionOutcome{item.IssueID, item.Type, item.State, triageSuggestionTarget(&item)})
+							}
+						}
+						if !slices.Equal(actual, want) {
+							t.Fatalf("generated %d ordered seeded labels, want %d", len(actual), count)
+						}
+						read, found, err := service.store.BeginInstalledMetadataRead(t.Context(), workspace)
+						if err != nil || !found {
+							t.Fatal("read generated suggestions", err)
+						}
+						defer read.Close()
+						var raw strings.Builder
+						if err := read.StreamFieldJSON(t.Context(), "issueSuggestions", &raw); err != nil {
+							t.Fatal(err)
+						}
+						var installed []domain.IssueSuggestion
+						if err := json.Unmarshal([]byte(raw.String()), &installed); err != nil {
+							t.Fatal(err)
+						}
+						// PostgreSQL removes NUL from durable JSON.
+						encoded, _ := json.Marshal(installed)
+						persisted, _ := json.Marshal(stored)
+						nul := strings.NewReplacer(`\u0000`, "")
+						if nul.Replace(string(encoded)) != nul.Replace(string(persisted)) {
+							t.Fatal("installed suggestions differ from stored rows")
+						}
+						return nil
+					})
+					f.checkPublication(t, head, got, "issue.suggestions_generated")
+				})
 			}
 		})
 	}

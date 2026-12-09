@@ -147,9 +147,6 @@ func TestOriginScopedRemovalDryRunAndOwnerProtection(t *testing.T) {
 }
 
 func TestTeamMemberCleanupWithBoundedMetadata(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	path := filepath.Join(t.TempDir(), "team-cleanup.db")
 	legacy, err := OpenSQLiteTestFixture(path)
 	if err != nil {
@@ -180,7 +177,6 @@ func TestTeamMemberCleanupWithBoundedMetadata(t *testing.T) {
 		t.Fatal("fixture is missing the member's assignment or subscription", err)
 	}
 
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	bounded, err := OpenSQLiteTestFixture(path)
 	if err != nil {
 		t.Fatal(err)

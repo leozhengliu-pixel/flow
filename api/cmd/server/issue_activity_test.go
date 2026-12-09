@@ -28,31 +28,8 @@ func ageIssueForActivityTest(t *testing.T, repo *store.SQLiteStore, workspace st
 }
 
 func TestIssueActivityPATCHBurstAndGrace(t *testing.T) {
-	for _, mode := range []string{"on", "off", "records"} {
-		t.Run(mode, func(t *testing.T) {
-			setActivityMutationMode(t, mode)
-			testIssueActivityPATCHBurstAndGrace(t)
-		})
-	}
-}
-
-func setActivityMutationMode(t *testing.T, mode string) {
-	t.Helper()
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", mode)
-	if mode == "records" {
-		// Enable journal and hydration with the narrow mutation inputs.
-		t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "on")
-		t.Setenv("FLOW_RECORD_JOURNAL", "on")
-		t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	}
-}
-
-func testIssueActivityPATCHBurstAndGrace(t *testing.T) {
-	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "activity.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer repo.Close()
+	config := sqliteFixtureConfig(filepath.Join(t.TempDir(), "activity.db"))
+	repo := openScaleServerTestStore(t, config)
 	handler := newHandler(&server{store: repo, uploadPath: t.TempDir(), authDisabled: true})
 	var hooks []domain.DomainEvent
 	repo.SetWebhookSink(func(_ string, event domain.DomainEvent) { hooks = append(hooks, event) })
@@ -133,23 +110,17 @@ func testIssueActivityPATCHBurstAndGrace(t *testing.T) {
 	if _, remains := last["labels"]; remains {
 		t.Fatalf("label round trip remained in mixed-field burst: %+v", last)
 	}
+	reopened := openScaleServerTestStore(t, config)
+	assertIssueActivityReopens(t, repo, reopened, data.Workspace, issue.ID)
+	stored, err := reopened.IssueRecord(t.Context(), data.Workspace.URLKey, issue.ID)
+	if err != nil || stored.Title != "Activity final" || stored.State.ID != todo.ID || stored.Priority != 2 || len(stored.Labels) != 0 {
+		t.Fatalf("reopened issue does not match the final patch: %+v %v", stored, err)
+	}
 }
 
 func TestIssueActivityRelationsAndLinks(t *testing.T) {
-	for _, mode := range []string{"on", "off", "records"} {
-		t.Run(mode, func(t *testing.T) {
-			setActivityMutationMode(t, mode)
-			testIssueActivityRelationsAndLinks(t)
-		})
-	}
-}
-
-func testIssueActivityRelationsAndLinks(t *testing.T) {
-	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "relations.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer repo.Close()
+	config := sqliteFixtureConfig(filepath.Join(t.TempDir(), "relations.db"))
+	repo := openScaleServerTestStore(t, config)
 	handler := newHandler(&server{store: repo, uploadPath: t.TempDir(), authDisabled: true})
 	data := repo.Bootstrap()
 	create := func(title string) domain.Issue {
@@ -213,93 +184,112 @@ func testIssueActivityRelationsAndLinks(t *testing.T) {
 	if got := len(history(issue.ID)); got != before+6 {
 		t.Fatalf("links merged: got %d events, want %d", got, before+6)
 	}
+	assertIssueActivityReopens(t, repo, openScaleServerTestStore(t, config), data.Workspace, issue.ID, target.ID)
 }
 
 func TestIssueActivityPrivateRelationDelivery(t *testing.T) {
-	for _, mode := range []string{"on", "off", "records"} {
-		t.Run(mode, func(t *testing.T) {
-			setActivityMutationMode(t, mode)
-			// The fixture's cleanup needs the store open: it closes last.
-			var repo *store.SQLiteStore
-			for _, opened := range scaleServerTestStores(t) {
-				repo = opened
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	f := newScaleFixture(t, repo)
+	workspace := f.data.Workspace.URLKey
+	insider := f.principals[4]
+	ageIssueForActivityTest(t, repo, workspace, f.secret)
+	authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+"/api/issue-records/"+f.secret.ID, map[string]any{"subscriberIds": []string{insider.user.ID}}, workspace, http.StatusOK)
+	var mu sync.Mutex
+	var published []domain.RealtimeEvent
+	repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		mu.Lock()
+		published = append(published, event)
+		mu.Unlock()
+	})
+	relation := authRequest[domain.IssueRelation](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records/"+f.secret.ID+"/relations", map[string]any{"type": "blocks", "relatedIssueId": f.open.ID}, workspace, http.StatusCreated)
+	for _, id := range []string{f.secret.ID, f.open.ID} {
+		history, err := repo.IssueHistoryPage(t.Context(), workspace, id, "", "")
+		if err != nil || !slices.ContainsFunc(history.Activities, func(event domain.ActivityEvent) bool { return event.Metadata["relationId"] == relation.ID }) {
+			t.Fatalf("missing relation side for %s: %+v %v", id, history.Activities, err)
+		}
+	}
+	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/issue-records/"+f.secret.ID+"/relations/"+relation.ID, nil, workspace, http.StatusNoContent)
+	authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+"/api/issue-records/"+f.secret.ID, map[string]any{"title": "Private activity first"}, workspace, http.StatusOK)
+	authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+"/api/issue-records/"+f.secret.ID, map[string]any{"title": "Private activity final"}, workspace, http.StatusOK)
+	mu.Lock()
+	events := slices.Clone(published)
+	mu.Unlock()
+	notifications := 0
+	for _, event := range events {
+		if !strings.HasPrefix(event.Type, "issue.") && event.Type != "notification.created" {
+			continue
+		}
+		if event.Type == "notification.created" {
+			notifications++
+		}
+		for _, outsider := range f.principals[1:3] {
+			_, visible, err := f.service.pagedRealtimeEvent(outsider.request(workspace), event)
+			if err != nil || visible {
+				t.Fatalf("%s received private %s: visible=%t err=%v", outsider.name, event.Type, visible, err)
 			}
-			f := newScaleFixture(t, repo)
-			workspace := f.data.Workspace.URLKey
-			insider := f.principals[4]
-			ageIssueForActivityTest(t, repo, workspace, f.secret)
-			authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+"/api/issue-records/"+f.secret.ID, map[string]any{"subscriberIds": []string{insider.user.ID}}, workspace, http.StatusOK)
-			var mu sync.Mutex
-			var published []domain.RealtimeEvent
-			repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
-				mu.Lock()
-				published = append(published, event)
-				mu.Unlock()
-			})
-			relation := authRequest[domain.IssueRelation](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records/"+f.secret.ID+"/relations", map[string]any{"type": "blocks", "relatedIssueId": f.open.ID}, workspace, http.StatusCreated)
-			for _, id := range []string{f.secret.ID, f.open.ID} {
-				history, err := repo.IssueHistoryPage(t.Context(), workspace, id, "", "")
-				if err != nil || !slices.ContainsFunc(history.Activities, func(event domain.ActivityEvent) bool { return event.Metadata["relationId"] == relation.ID }) {
-					t.Fatalf("missing relation side for %s: %+v %v", id, history.Activities, err)
-				}
+		}
+		_, visible, err := f.service.pagedRealtimeEvent(insider.request(workspace), event)
+		if err != nil || !visible {
+			t.Fatalf("authorized viewer lost %s: visible=%t err=%v", event.Type, visible, err)
+		}
+	}
+	if notifications == 0 {
+		t.Fatal("private issue did not produce its subscriber notification")
+	}
+	// Starting from the public side must not place the private
+	// inverse activity in its authorized realtime envelope.
+	authRequest[domain.IssueRelation](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records/"+f.open.ID+"/relations", map[string]any{"type": "blocks", "relatedIssueId": f.secret.ID}, workspace, http.StatusCreated)
+	mu.Lock()
+	publicEvent := published[len(published)-1]
+	mu.Unlock()
+	for _, outsider := range f.principals[1:3] {
+		projected, visible, err := f.service.pagedRealtimeEvent(outsider.request(workspace), publicEvent)
+		if err != nil || !visible {
+			t.Fatalf("public relation visibility=%t err=%v", visible, err)
+		}
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal(projected.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := payload["activities"]; exists {
+			t.Fatal("public event included private inverse activity")
+		}
+	}
+	reopened := openScaleServerTestStore(t, config)
+	assertIssueActivityReopens(t, repo, reopened, f.data.Workspace, f.secret.ID, f.open.ID)
+	for _, reader := range []*server{f.service, {store: reopened}} {
+		for _, outsider := range f.principals[1:3] {
+			r := outsider.request(workspace)
+			r.SetPathValue("id", f.secret.ID)
+			w := httptest.NewRecorder()
+			reader.getIssueRecordHistory(w, r)
+			if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), `"issue not found"`) {
+				t.Fatalf("%s private history response = %d, want issue not found", outsider.name, w.Code)
 			}
-			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/issue-records/"+f.secret.ID+"/relations/"+relation.ID, nil, workspace, http.StatusNoContent)
-			authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+"/api/issue-records/"+f.secret.ID, map[string]any{"title": "Private activity first"}, workspace, http.StatusOK)
-			authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+"/api/issue-records/"+f.secret.ID, map[string]any{"title": "Private activity final"}, workspace, http.StatusOK)
-			mu.Lock()
-			events := slices.Clone(published)
-			mu.Unlock()
-			notifications := 0
-			for _, event := range events {
-				if !strings.HasPrefix(event.Type, "issue.") && event.Type != "notification.created" {
-					continue
-				}
-				if event.Type == "notification.created" {
-					notifications++
-				}
-				for _, outsider := range f.principals[1:3] {
-					_, visible, err := f.service.pagedRealtimeEvent(outsider.request(workspace), event)
-					if err != nil || visible {
-						t.Fatalf("%s received private %s: visible=%t err=%v", outsider.name, event.Type, visible, err)
-					}
-				}
-				_, visible, err := f.service.pagedRealtimeEvent(insider.request(workspace), event)
-				if err != nil || !visible {
-					t.Fatalf("authorized viewer lost %s: visible=%t err=%v", event.Type, visible, err)
-				}
-			}
-			if notifications == 0 {
-				t.Fatal("private issue did not produce its subscriber notification")
-			}
-			// Starting from the public side must not place the private
-			// inverse activity in its authorized realtime envelope.
-			authRequest[domain.IssueRelation](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records/"+f.open.ID+"/relations", map[string]any{"type": "blocks", "relatedIssueId": f.secret.ID}, workspace, http.StatusCreated)
-			mu.Lock()
-			publicEvent := published[len(published)-1]
-			mu.Unlock()
-			for _, outsider := range f.principals[1:3] {
-				projected, visible, err := f.service.pagedRealtimeEvent(outsider.request(workspace), publicEvent)
-				if err != nil || !visible {
-					t.Fatalf("public relation visibility=%t err=%v", visible, err)
-				}
-				var payload map[string]json.RawMessage
-				if err := json.Unmarshal(projected.Payload, &payload); err != nil {
-					t.Fatal(err)
-				}
-				if _, exists := payload["activities"]; exists {
-					t.Fatal("public event included private inverse activity")
-				}
-			}
-			for _, outsider := range f.principals[1:3] {
-				r := outsider.request(workspace)
-				r.SetPathValue("id", f.secret.ID)
-				w := httptest.NewRecorder()
-				f.service.getIssueRecordHistory(w, r)
-				if w.Code == http.StatusOK {
-					t.Fatal("private activity history was returned to an outsider")
-				}
-			}
-		})
+		}
+	}
+}
+
+func assertIssueActivityReopens(t *testing.T, writer, reopened *store.SQLiteStore, workspace domain.Workspace, issueIDs ...string) {
+	t.Helper()
+	for _, id := range issueIDs {
+		before, err := writer.IssueHistoryPage(t.Context(), workspace.URLKey, id, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, err := reopened.IssueHistoryPage(t.Context(), workspace.URLKey, id, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		scaleEqualJSON(t, before, after)
+	}
+	head, err := writer.RecordJournalHead(t.Context(), workspace.ID)
+	if err != nil || head == "" || head == "0" {
+		t.Fatalf("missing committed activity cursor: %q %v", head, err)
+	}
+	if got, err := reopened.RecordJournalHead(t.Context(), workspace.ID); err != nil || got != head {
+		t.Fatalf("reopening changed activity cursor from %q to %q: %v", head, got, err)
 	}
 }
 

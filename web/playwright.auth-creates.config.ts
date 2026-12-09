@@ -39,10 +39,6 @@ export default defineConfig({
         // Sign-up and invitation tokens come back in the responses instead of by email (local test host only).
         FLOW_DEV_AUTH_TOKENS: 'true',
         FLOW_WORKSPACE_TUTORIAL: 'off',
-        FLOW_RECORD_JOURNAL: 'on',
-        FLOW_RECORD_HYDRATION: 'on',
-        FLOW_BOUNDED_METADATA: 'on',
-        FLOW_METADATA_CATALOG: 'on',
         FLOW_LOCAL_STORE: 'on',
       },
       url: `${api}/api/health`,

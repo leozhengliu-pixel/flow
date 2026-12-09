@@ -36,7 +36,6 @@ func oAuthClientLookupLookup(t *testing.T, repo *SQLiteStore, client string) (do
 }
 
 func TestOAuthApplicationByClientIDDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	ctx := ContextWithActor(t.Context(), f.data.Viewer)
 	workspace := f.data.Workspace.URLKey
@@ -58,7 +57,7 @@ func TestOAuthApplicationByClientIDDifferential(t *testing.T) {
 		{ID: "sw411-space", ClientID: " sw411-space ", Name: "Spaced"},
 		{ID: "sw411-unicode", ClientID: "sw411-界", Name: "Unicode"},
 	}
-	if err := f.MutateWorkspace(ctx, workspace, "scale_p21_sw411.apps", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "scale_p21_sw411.apps", "", nil, func(data *domain.Bootstrap) error {
 		data.OAuthApplications = append(data.OAuthApplications, apps...)
 		return nil
 	}); err != nil {
@@ -81,7 +80,7 @@ func TestOAuthApplicationByClientIDDifferential(t *testing.T) {
 			t.Fatal(err)
 		}
 		others = append(others, data.Workspace.URLKey)
-		if err := f.MutateWorkspace(ctx, data.Workspace.URLKey, "scale_p21_sw411.shared", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), data.Workspace.URLKey, "scale_p21_sw411.shared", "", nil, func(data *domain.Bootstrap) error {
 			data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{ID: "sw411-shared" + suffix, ClientID: "sw411-shared", Name: "Shared " + suffix, ClientSecret: "shared-secret", Scopes: []string{suffix}})
 			return nil
 		}); err != nil {
@@ -130,7 +129,7 @@ func TestOAuthApplicationByClientIDDifferential(t *testing.T) {
 	compare("seeded")
 	// The bounded lookup reads canonical SQL: a later write is seen without a
 	// peer reload, as the legacy store sees its own writes.
-	if err := f.MutateWorkspace(ctx, workspace, "scale_p21_sw411.rename", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "scale_p21_sw411.rename", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.OAuthApplications {
 			switch data.OAuthApplications[index].ID {
 			case "sw411-full":
@@ -193,7 +192,7 @@ func TestOAuthApplicationByClientIDDifferential(t *testing.T) {
 		t.Fatal("refused admission returned an application or retained work")
 	}
 	probe.metadataResidency.work.limit = limit
-	if err := f.MutateWorkspace(ctx, workspace, "scale_p21_sw411.remove", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "scale_p21_sw411.remove", "", nil, func(data *domain.Bootstrap) error {
 		data.OAuthApplications = slices.DeleteFunc(data.OAuthApplications, func(app domain.OAuthApplication) bool { return strings.HasPrefix(app.ID, "sw411-") })
 		return nil
 	}); err != nil {

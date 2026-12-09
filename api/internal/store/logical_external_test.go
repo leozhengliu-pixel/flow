@@ -13,14 +13,9 @@ import (
 )
 
 func TestLogicalExternalHydrationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
-	warm, found := f.storedWorkspace(workspace)
-	if !found {
-		t.Fatal("fixture workspace missing")
-	}
-	warm = cloneBootstrap(warm)
+	warm := collectionMetadata(scaleColdTeamNative(t, f.SQLiteStore, workspace))
 	now := time.Date(2026, 11, 13, 2, 3, 4, 5, time.UTC)
 	stale := warm.Viewer
 	stale.Name = "stale external copy"
@@ -77,6 +72,11 @@ func TestLogicalExternalHydrationDifferential(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer source.Release()
+	ctx, release, err := f.admitMetadataWork(ctx, metadataLogicalExternalWork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
 	read, err := f.db.BeginTx(ctx, metadataReadOptions(f.dialect))
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +121,6 @@ func TestLogicalExternalHydrationDifferential(t *testing.T) {
 }
 
 func TestLogicalExternalUnrelatedInputError(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
 	tx, err := f.db.BeginTx(ctx, nil)
@@ -159,6 +158,11 @@ func TestLogicalExternalUnrelatedInputError(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer source.Release()
+	ctx, release, err := f.admitMetadataWork(ctx, metadataLogicalExternalWork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
 	disk, descriptors := metadataLogicalDiskUsed.Load(), metadataLogicalDescriptorsUsed.Load()
 	read, err := f.db.BeginTx(ctx, metadataReadOptions(f.dialect))
 	if err != nil {

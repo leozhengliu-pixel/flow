@@ -37,7 +37,6 @@ func newMigrationStageTest(t *testing.T) *migrationStage {
 }
 
 func TestRenameEventProjectionDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	fixtures := []string{
 		`{"urlKey":"before"}`,
@@ -87,7 +86,6 @@ func TestRenameEventProjectionDifferential(t *testing.T) {
 }
 
 func TestRenameStageAggregationAndResume(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	stage := newMigrationStageTest(t)
 	id := f.data.Workspace.ID
@@ -204,7 +202,6 @@ func TestMigrationStageQuotaAndCleanup(t *testing.T) {
 }
 
 func TestRenameEventPagesBounded(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	stage := newMigrationStageTest(t)
 	prefix := idgen.New("sw26-event-key-")

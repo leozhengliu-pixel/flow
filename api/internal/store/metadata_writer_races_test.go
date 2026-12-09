@@ -20,28 +20,30 @@ import (
 // second write must keep the first's change (merged field by field), rerun on
 // the stored record, or fail with ErrConcurrentWrite, never silently undo it.
 
-// staleMetadataWrite persists edit from repo's in-memory copy, as every
-// metadata writer does after its load: the copy may lack what another server
-// committed since.
+// staleMetadataWrite exercises record rebase from a COLD facade pinned to
+// the replica's installed generation. The peer may have committed since
+// that generation was installed.
 func staleMetadataWrite(t *testing.T, repo *SQLiteStore, workspace string, edit func(*domain.Bootstrap)) error {
 	t.Helper()
-	if repo.BoundedMetadataEnabled() {
-		t.Fatal("stale installed-copy writes exercise the legacy writer")
+	ctx := WithColdWork(t.Context(), "stale workspace fixture")
+	view, release, _, err := repo.coldAccessorViewKept(ctx, "stale metadata fixture", workspace, nil, false, false)
+	if err != nil {
+		return err
 	}
-	repo.writeMu.Lock()
-	defer repo.writeMu.Unlock()
-	before, ok := repo.storedWorkspace(workspace)
+	if view == nil {
+		t.Fatal("workspace COLD facade missing")
+	}
+	defer release()
+	before, ok := view.storedWorkspace(workspace)
 	if !ok {
 		t.Fatal("workspace missing")
 	}
 	after := cloneBootstrap(before)
 	edit(&after)
-	if err := repo.persistWorkspaceOnto(t.Context(), workspace, &before, &after, nil, nil); err != nil {
+	if err := view.persistWorkspaceOnto(ctx, workspace, &before, &after, nil, nil); err != nil {
 		return err
 	}
-	// Writers install what they wrote, merged records included.
-	repo.installWorkspace(workspace, collectionMetadata(after), false)
-	return nil
+	return repo.ReloadWorkspace(ctx, workspace)
 }
 
 func metadataEdit(t *testing.T, repo *SQLiteStore, workspace, event, id string, edit func(*domain.Bootstrap) error) {
@@ -64,7 +66,6 @@ func storedState(t *testing.T, repo *SQLiteStore, workspace string) domain.Boots
 // all kept: updates are merged per update, comments by id and reactions key
 // by key.
 func TestProjectUpdateCommentsAndReactionsFromTwoServersAreKept(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, _ := racePair(t, pair)
@@ -127,7 +128,6 @@ func TestProjectUpdateCommentsAndReactionsFromTwoServersAreKept(t *testing.T) {
 // An import job's progress written on one server survives another server's
 // edit of the job from an older copy, and the job keeps its input rows.
 func TestImportJobProgressFromAnotherServerIsKept(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, _ := racePair(t, pair)
@@ -174,7 +174,6 @@ func TestImportJobProgressFromAnotherServerIsKept(t *testing.T) {
 // A project field both servers changed is not overwritten silently: the
 // write from the older copy fails with ErrConcurrentWrite.
 func TestStaleWriteOfAFieldAnotherServerChangedConflicts(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, _ := racePair(t, pair)
@@ -205,7 +204,6 @@ func TestStaleWriteOfAFieldAnotherServerChangedConflicts(t *testing.T) {
 // Two servers adding different keys to one nested map (a team's chat
 // notification switches) keep both.
 func TestNestedMapKeysAddedOnTwoServersAreBothKept(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, template := racePair(t, pair)
@@ -240,7 +238,6 @@ func TestNestedMapKeysAddedOnTwoServersAreBothKept(t *testing.T) {
 // A team rename loads the team, another server's unlocked write changes the
 // team's color, then the rename writes: both changes are kept.
 func TestTeamRenameKeepsAColorChangedMeanwhile(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, template := racePair(t, pair)
@@ -310,30 +307,24 @@ func TestMigrationRerunsInsteadOfOverwritingAnotherServersValue(t *testing.T) {
 	}
 }
 
-// The legacy issue writer retries a callback that edits a stale attached
-// document. Bounded team moves update inherited scope from the current rows.
+// A move retries after a peer changes an attached document's inherited scope.
 func TestIssueRecordWriteRerunsOnAMetadataConflict(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, template := racePair(t, pair)
 			issue := createPeerIssue(t, first, workspace, "race-rerun-issue-"+raceStamp(), template)
 			documentID := "race_rerun_document_" + raceStamp()
-			metadataEdit(t, first, workspace, "document.permissions_updated", documentID, func(data *domain.Bootstrap) error {
-				data.Documents = append(data.Documents, domain.Document{ID: documentID, SlugID: documentID, Title: "Attached", Creator: data.Viewer, ProjectIDs: []string{}, TeamIDs: []string{}, IssueID: issue.ID, IssueTeamID: issue.Team.ID, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()})
-				return nil
-			})
+			team, state := seedPeerIssueMove(t, first, workspace, issue, documentID)
 			reloadPeers(t, second)
 			metadataEdit(t, first, workspace, "document.permissions_updated", documentID, func(data *domain.Bootstrap) error {
 				index := slices.IndexFunc(data.Documents, func(document domain.Document) bool { return document.ID == documentID })
 				data.Documents[index].IssueTeamID = "team_elsewhere"
 				return nil
 			})
-			team := issue.Team
-			team.ID, team.Name = "race_team_"+raceStamp(), "Race team"
 			seen := []string{}
-			if _, err := second.UpdateIssueRecord(t.Context(), workspace, issue.ID, nil, IssueMutationScope{}, func(data *domain.Bootstrap, moved *domain.Issue) error {
-				moved.Team = team
+			scope := IssueMutationScope{Payload: domain.IssueUpdateInput{TeamID: &team.ID, StateID: &state.ID}}
+			if _, err := second.UpdateIssueRecord(WithIssueRenumbering(t.Context()), workspace, issue.ID, nil, scope, func(data *domain.Bootstrap, moved *domain.Issue) error {
+				moved.Team, moved.State = team, state
 				index := slices.IndexFunc(data.Documents, func(document domain.Document) bool { return document.ID == documentID })
 				if index < 0 {
 					return errors.New("attached document missing")
@@ -345,8 +336,14 @@ func TestIssueRecordWriteRerunsOnAMetadataConflict(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if len(seen) < 2 || seen[len(seen)-1] != "team_elsewhere" {
+			if !slices.Equal(seen, []string{issue.Team.ID, "team_elsewhere"}) {
 				t.Fatalf("callback saw issue teams %v; want a rerun that saw the first server's change", seen)
+			}
+			reloadPeers(t, second)
+			documents := storedState(t, second, workspace).Documents
+			index := slices.IndexFunc(documents, func(document domain.Document) bool { return document.ID == documentID })
+			if index < 0 || documents[index].IssueTeamID != team.ID || !slices.Equal(documents[index].InheritedTeamIDs, []string{team.ID}) {
+				t.Fatal("attached document did not retain the new inherited team in SQL")
 			}
 		})
 	}

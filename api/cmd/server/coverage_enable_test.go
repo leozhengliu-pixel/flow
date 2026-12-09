@@ -21,7 +21,6 @@ import (
 func scaleOptions(t *testing.T) {
 	t.Helper()
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{19}, 32)))
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 }
 func scalePath(kind string, query scaleQuery, cursor string, limit int) string {
 	raw, _ := json.Marshal(query)

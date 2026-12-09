@@ -13,9 +13,6 @@ import (
 )
 
 func TestTypedSyncRequestVisitor(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	syncManifest(t, f)
@@ -137,8 +134,6 @@ func TestTypedSyncRequestVisitor(t *testing.T) {
 }
 
 func TestSyncRequestSnapshot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	syncManifest(t, f)
@@ -173,7 +168,7 @@ func TestSyncRequestSnapshot(t *testing.T) {
 
 func syncManifest(t *testing.T, f scaleFixture) {
 	t.Helper()
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "oauthSyncGroupRequests"), f.data.Workspace.URLKey, "scale_p21_sw21.manifest", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "oauthSyncGroupRequests"), f.data.Workspace.URLKey, "scale_p21_sw21.manifest", "", nil, func(data *domain.Bootstrap) error {
 		data.OAuthSyncGroupRequests = []domain.OAuthSyncGroupRequest{{ID: "sw21-manifest", ApplicationID: "unused"}}
 		return nil
 	}); err != nil {

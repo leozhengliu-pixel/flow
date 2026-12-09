@@ -14,9 +14,6 @@ import (
 )
 
 func TestIntegrationCatalogPages(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	f := journalScaleDatabase(t)
 	foreign := journalScaleDatabase(t)
 	view := scaleResidentProbe(f.SQLiteStore)
@@ -153,9 +150,6 @@ func TestIntegrationCatalogPages(t *testing.T) {
 			if err != nil || bytes != 0 {
 				t.Fatal("default or event-only context changed literal physical pages", bytes, err)
 			}
-		}
-		if ctx, close, err := f.integrationDeliveryPageContext(event); !errors.Is(err, ErrBoundedMetadataCoverage) || ctx != nil || close != nil {
-			t.Fatal("off-mode store admitted a private integration page owner", err)
 		}
 		if ctx, close, err := view.integrationDeliveryPageContext(base); !errors.Is(err, ErrBoundedMetadataCoverage) || ctx != nil || close != nil {
 			t.Fatal("missing event admitted a private integration page owner", err)

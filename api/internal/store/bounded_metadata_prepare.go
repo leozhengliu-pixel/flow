@@ -6,103 +6,61 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"strings"
 	"time"
 
 	"flow/api/internal/telemetry"
 )
 
-func metadataCatalogAutoEnabled(bounded bool) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("FLOW_METADATA_CATALOG"))) {
-	case "on":
-		return true
-	case "shadow":
-		slog.Warn("FLOW_METADATA_CATALOG=shadow is retired; using default startup preparation", "command", "server metadata-prepare")
-		return bounded
-	case "":
-		return bounded
-	default:
-		return false
+func (s *SQLiteStore) requireStartupMetadata(ctx context.Context) error {
+	ready, err := s.prepareStartupMetadata(ctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
+	if err != nil || !ready {
+		if err == nil {
+			err = ErrBoundedMetadataCoverage
+		}
+		boundedAdmissionFailure("startup metadata preparation failed", err)
+		return fmt.Errorf("startup metadata preparation: %w", err)
+	}
+	return nil
 }
 
-func (s *SQLiteStore) loadStartupMetadata(ctx context.Context, bounded, prepare, requireCoverage bool) error {
-	// The old singleton root and the test fixture still need the existing
-	// seeding path before the bounded loader can read workspace_states.
-	if bounded && prepare {
-		var populated, legacy int
-		if err := s.db.QueryRowContext(ctx, `SELECT
-			CASE WHEN EXISTS(SELECT 1 FROM workspace_states) THEN 1 ELSE 0 END,
-			CASE WHEN EXISTS(SELECT 1 FROM workspace_state WHERE id=1) THEN 1 ELSE 0 END`).Scan(&populated, &legacy); err != nil {
-			return err
-		}
-		if populated == 0 && (legacy != 0 || strings.EqualFold(s.fixtureProfile, "test")) {
-			if err := s.loadOrSeed(ctx); err != nil {
-				return err
-			}
-			s.workspaces = nil
-		}
+func (s *SQLiteStore) loadStartupMetadata(ctx context.Context) error {
+	if err := s.requireStartupMetadata(ctx); err != nil {
+		return err
 	}
-	if prepare {
-		ready, err := s.prepareStartupMetadata(ctx)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil || !ready {
-			if bounded && requireCoverage {
-				if err == nil {
-					err = ErrBoundedMetadataCoverage
-				}
-				return fmt.Errorf("startup metadata preparation: %w", err)
-			}
-			boundedAdmissionFailure("startup metadata preparation incomplete; using legacy reads", err)
-			bounded = false
-		}
+	if err := checkMetadataSpoolSpace(0); err != nil {
+		return err
 	}
-	if bounded {
-		if err := checkMetadataSpoolSpace(0); err != nil {
-			return err
-		}
-		// A legacy image may have been loaded for historical migrations.
-		// Admission must still account for every workspace and its viewer.
-		s.workspaces, s.copyRevisions = nil, nil
-		s.metadataResidency = newMetadataResidency()
-		budget := s.metadataResidency.work
-		if recorder := telemetry.FromContext(ctx); recorder != nil {
-			budget.recorder = recorder
-			recorder.SetSource(func(bool) telemetry.LocalStats {
-				return telemetry.LocalStats{Work: budget.telemetryStats()}
-			})
-		}
-		// One operation (and one record) may use the whole work budget.
-		setMetadataOperationWork(s.metadataResidency.work.limit)
-		err := telemetry.RunStartupPhase(ctx, telemetry.StartupMetadataAdmission, func() error {
-			if err := s.loadOrSeed(ctx); err != nil {
-				return err
-			}
-			return checkMetadataSpoolSpace(s.metadataResidency.startupSpoolReserve())
+	// Discard any temporary image used for historical migrations before
+	// admitting the workspace from SQL.
+	s.workspaces, s.copyRevisions = nil, nil
+	s.metadataResidency = newMetadataResidency()
+	budget := s.metadataResidency.work
+	if recorder := telemetry.FromContext(ctx); recorder != nil {
+		budget.recorder = recorder
+		recorder.SetSource(func(bool) telemetry.LocalStats {
+			return telemetry.LocalStats{Work: budget.telemetryStats()}
 		})
-		if err == nil {
-			applyMetadataMemoryPlan()
-			return nil
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if requireCoverage || !prepare && strings.TrimSpace(os.Getenv("FLOW_BOUNDED_METADATA")) != "" {
-			boundedAdmissionFailure("startup metadata: bounded workspace admission failed", err)
+	}
+	// One operation (and one record) may use the whole work budget.
+	setMetadataOperationWork(budget.limit)
+	err := telemetry.RunStartupPhase(ctx, telemetry.StartupMetadataAdmission, func() error {
+		if err := s.loadResidentWorkspaces(ctx); err != nil {
 			return err
 		}
-		s.releaseMetadataLogicalSources()
-		s.metadataResidency = nil
-		if budget.recorder != nil {
-			budget.recorder.SetSource(nil)
-		}
-		setMetadataOperationWork(0)
-		boundedAdmissionFailure("startup metadata: bounded workspace admission failed; using legacy reads", err)
+		return checkMetadataSpoolSpace(s.metadataResidency.startupSpoolReserve())
+	})
+	if err == nil {
+		applyMetadataMemoryPlan()
+		return nil
 	}
-	return s.loadOrSeed(ctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	boundedAdmissionFailure("startup metadata: bounded workspace admission failed", err)
+	return err
 }
 
 // Reload can encounter writes from a replica that was already serving when
@@ -118,7 +76,7 @@ func (s *SQLiteStore) repairJournalBeforeReload(ctx context.Context, workspace s
 			WHERE w.workspace_key=? AND EXISTS(SELECT 1 FROM record_journal_mode WHERE id=1 AND enabled=1)
 			AND (EXISTS(SELECT 1 FROM record_journal_coverage WHERE workspace_key=w.workspace_key)
 				OR EXISTS(SELECT 1 FROM record_journal_dirty WHERE workspace_key=w.workspace_key)
-				OR EXISTS(SELECT 1 FROM record_journal_event_pending WHERE workspace_id=`+recordJournalIdentitySQL(s.dialect, "w.workspace_id")+`))`,
+				OR `+s.recordJournalWorkspaceMarkersSQL()+`)`,
 			workspace).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", nil
@@ -204,14 +162,12 @@ func (s *SQLiteStore) prepareStartupMetadata(ctx context.Context) (bool, error) 
 	return report.Ready, nil
 }
 
-// A clean stop leaves no activation cursor, old-writer keys or pending
-// events. Check those durable markers before running any journal repair.
+// Check durable journal gaps before running any repair.
 func (s *SQLiteStore) recordJournalStartupPending(ctx context.Context) (bool, error) {
 	var pending bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM record_journal_coverage)
 		OR EXISTS(SELECT 1 FROM record_journal_dirty)
-		OR EXISTS(SELECT 1 FROM record_journal_event_pending p JOIN workspace_states w ON w.workspace_id=`+
-		recordJournalIdentitySQL(s.dialect, "p.workspace_id")+`)`).Scan(&pending)
+		OR EXISTS(SELECT 1 FROM workspace_states w WHERE `+s.recordJournalWorkspaceMarkersSQL()+`)`).Scan(&pending)
 	return pending, err
 }
 
@@ -260,10 +216,10 @@ type RecordJournalPendingScope struct {
 const uncoveredReportLimit = 20
 
 // PrepareBoundedMetadata runs, once and to the end, the maintenance a
-// bounded (FLOW_BOUNDED_METADATA=on) start needs: the record journal repair
+// serving startup needs: the record journal repair
 // over every workspace that still needs it, then the metadata catalog over
 // every collection, in bounded, checkpointed transactions. It is safe on a
-// database that flag-off replicas are serving, idempotent, and resumable
+// database that older replicas are serving, idempotent, and resumable
 // after an interruption. Rows it cannot catalog are reported, not fatal.
 func (s *SQLiteStore) PrepareBoundedMetadata(ctx context.Context) (BoundedMetadataPreparation, error) {
 	var result BoundedMetadataPreparation
@@ -289,15 +245,12 @@ func (s *SQLiteStore) boundedMetadataReadiness(ctx context.Context, result *Boun
 	for _, catalog := range catalogs {
 		result.IncompleteCollections += catalog.Incomplete
 	}
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
-		SELECT workspace_key FROM record_journal_coverage UNION SELECT workspace_key FROM record_journal_dirty
-		UNION SELECT w.workspace_key FROM record_journal_event_pending p JOIN workspace_states w ON w.workspace_id=`+recordJournalIdentitySQL(s.dialect, "p.workspace_id")+`
-	) uncovered`).Scan(&result.UncoveredWorkspaces); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+s.recordJournalUncoveredSQL("")+`) uncovered`).Scan(&result.UncoveredWorkspaces); err != nil {
 		return err
 	}
 	result.Uncovered = []RecordJournalUncovered{}
 	if result.UncoveredWorkspaces > 0 {
-		keys, err := queryStrings(ctx, s.db, `SELECT workspace_key FROM record_journal_coverage UNION SELECT workspace_key FROM record_journal_dirty ORDER BY 1 LIMIT `+fmt.Sprint(uncoveredReportLimit))
+		keys, err := queryStrings(ctx, s.db, s.recordJournalUncoveredSQL("")+` ORDER BY 1 LIMIT `+fmt.Sprint(uncoveredReportLimit))
 		if err != nil {
 			return err
 		}

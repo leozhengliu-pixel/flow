@@ -20,13 +20,11 @@ func scaleResourceOutputContext(t *testing.T) context.Context {
 }
 
 func TestScaleResourceReadMetadataAdapter(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	project, initiative := idgen.New("resource-adapter-project-"), idgen.New("resource-adapter-initiative-")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects", "initiatives"), workspace, "scale_p21.resource_adapter", "", nil, func(data *domain.Bootstrap) error {
+	fixture := WithColdWork(t.Context(), "resource adapter fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(fixture, "projects", "initiatives"), workspace, "scale_p21.resource_adapter", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: project, SlugID: project + "-new", PreviousSlugIDs: []string{project + "-old"}, TeamIDs: []string{data.Teams[0].ID}})
 		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: initiative, ProjectIDs: []string{project}, Creator: data.Viewer})
 		return nil
@@ -51,7 +49,13 @@ func TestScaleResourceReadMetadataAdapter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want, wantAllowed, wantErr := f.ResourceReadMetadata(t.Context(), oldAccess, target.kind, target.ref)
+			want, err := f.BeginResourceRead(t.Context(), oldAccess, target.kind, target.ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, beforeErr := json.Marshal(want.Data)
+			wantAllowed := want.Allowed
+			want.Close()
 			access, err := view.ResolveAccess(t.Context(), workspace, f.data.Viewer.ID, key)
 			if err != nil {
 				t.Fatal(err)
@@ -62,10 +66,9 @@ func TestScaleResourceReadMetadataAdapter(t *testing.T) {
 				return true
 			})
 			actual, allowed, err := view.ResourceReadMetadata(ctx, access, target.kind, target.ref)
-			before, beforeErr := json.Marshal(want)
 			after, afterErr := json.Marshal(actual)
-			if !errors.Is(err, wantErr) || allowed != wantAllowed || beforeErr != nil || afterErr != nil || !bytes.Equal(before, after) {
-				t.Fatalf("adapter differs for %s/%s: %v/%v allowed=%v/%v\n%s\n%s", target.kind, target.ref, err, wantErr, allowed, wantAllowed, before, after)
+			if err != nil || allowed != wantAllowed || beforeErr != nil || afterErr != nil || !bytes.Equal(before, after) {
+				t.Fatalf("adapter differs for %s/%s: %v allowed=%v/%v\n%s\n%s", target.kind, target.ref, err, allowed, wantAllowed, before, after)
 			}
 			if len(closes) != 1 || view.metadataResidency.work.used == 0 {
 				t.Fatal("adapter released output before its containing operation")

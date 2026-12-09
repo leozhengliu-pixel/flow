@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"strconv"
 	"testing"
 
@@ -18,10 +17,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestHotAuthorizationClosure(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestHotAuthorizationClosureGolden(t *testing.T) {
 	t.Run("finite-registered-shapes-and-literal-decisions", func(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			if !membershipAuthorizationRequest(httptest.NewRequest(method, "/api/files/sign?url=/uploads/image.png", nil)) {
@@ -182,7 +178,7 @@ func TestHotAuthorizationClosure(t *testing.T) {
 			f := setupPolicyDifferential(t, repo)
 			workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw323-")
 			project, initiative := prefix+"project", prefix+"initiative"
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw323_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw323_seed", "", nil, func(data *domain.Bootstrap) error {
 				data.Projects = append(data.Projects,
 					domain.Project{ID: project, SlugID: prefix + "project-current", PreviousSlugIDs: []string{prefix + "project-old"}, TeamIDs: []string{f.public}},
 					domain.Project{ID: prefix + "unscoped-project", TeamIDs: []string{}},
@@ -216,9 +212,9 @@ func TestHotAuthorizationClosure(t *testing.T) {
 					}
 				})
 			}
-			pairs, successes, denials, legacySQL, boundedSQL, increased := 0, 0, 0, 0, 0, 0
+			checks, successes, denials, maxSQL := 0, 0, 0, 0
 			for _, row := range []struct {
-				name, kind, ref, mode               string
+				name, kind, ref                     string
 				foreign, missing, unscoped, private bool
 			}{
 				{name: "sign-membership"},
@@ -239,26 +235,48 @@ func TestHotAuthorizationClosure(t *testing.T) {
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					methods := []string{http.MethodGet, http.MethodHead}
+					path, pattern := "/api/files/sign?url=/uploads/sw323-policy-only.png", "GET /api/files/sign"
+					status := http.StatusNoContent
 					if row.kind == "workflows" {
 						methods = []string{http.MethodPost}
+						path = "/api/workflows/" + url.PathEscape(row.ref) + "/run"
+						pattern, status = "POST /api/workflows/{id}/run", http.StatusAccepted
+					} else if row.kind != "" {
+						path = "/api/" + row.kind + "/" + row.ref + "/updates/diff-preview"
+						pattern = "GET /api/" + row.kind + "/{id}/updates/diff-preview"
 					}
 					for _, method := range methods {
 						t.Run(method, func(t *testing.T) {
 							f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
-								var want outcome
-								beforeSQL := 0
-								for _, source := range []*store.SQLiteStore{repo, f.probe} {
-									request := f.literalRequest(user, key, nil)
-									path := "/api/files/sign?url=/uploads/sw323-policy-only.png"
-									pattern := "GET /api/files/sign"
-									status := http.StatusNoContent
-									if row.kind == "workflows" {
-										path = "/api/workflows/" + url.PathEscape(row.ref) + "/run"
-										pattern, status = "POST /api/workflows/{id}/run", http.StatusAccepted
-									} else if row.kind != "" {
-										path = "/api/" + row.kind + "/" + row.ref + "/updates/diff-preview"
-										pattern = "GET /api/" + row.kind + "/{id}/updates/diff-preview"
+								guest := user.ID == f.principals[3].user.ID
+								admin := user.ID == f.principals[0].user.ID || user.ID == f.principals[1].user.ID
+								privateMember := user.ID == f.principals[1].user.ID || user.ID == f.principals[4].user.ID
+								selected := key != nil && apiKeyTeamRestrictionSelected(*key)
+								denial := ""
+								switch {
+								case row.foreign:
+									denial = "You don't have access to this workspace"
+								case row.kind == "workflows":
+									if !admin {
+										denial = "Workspace admin access required"
 									}
+								case row.kind == "initiatives" && guest:
+									denial = "Guests cannot access this workspace resource"
+								case row.missing, row.private && (!privateMember || selected):
+									denial = "This resource is outside your teams"
+								case row.kind != "" && !row.unscoped && selected && len(key.TeamIDs) == 0:
+									denial = "This resource is outside your teams"
+								}
+								want := outcome{Allowed: true, Status: status, Pattern: pattern}
+								if denial != "" {
+									want = outcome{Status: http.StatusForbidden, Body: "{\"error\":" + strconv.Quote(denial) + "}\n"}
+								}
+								for _, view := range []struct {
+									name   string
+									source *store.SQLiteStore
+								}{{"serving", repo}, {"snapshot", f.probe}} {
+									source := view.source
+									request := f.literalRequest(user, key, nil)
 									request.Method = method
 									var err error
 									request.URL, err = url.Parse(path)
@@ -271,19 +289,6 @@ func TestHotAuthorizationClosure(t *testing.T) {
 									request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
 									request, release := beginRequestResourceReads(request)
 									service := &server{store: source}
-									if !source.BoundedMetadataEnabled() {
-										probe := request.Clone(request.Context())
-										var handled bool
-										if row.kind == "" || row.kind == "workflows" {
-											_, handled = service.boundedMembershipAuthorization(probe, workspace, user.ID)
-										} else {
-											_, handled = service.boundedPointResourceAuthorization(probe, workspace, user.ID)
-										}
-										if handled != (row.kind == "workflows") {
-											release()
-											t.Fatal("only manual workflow runs in this matrix use the adapter with the flag off")
-										}
-									}
 									statements := 0
 									request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) { statements++ }))
 									recorder := httptest.NewRecorder()
@@ -294,57 +299,20 @@ func TestHotAuthorizationClosure(t *testing.T) {
 										mux.ServeHTTP(recorder, request)
 									}
 									got := outcome{allowed, recorder.Code, recorder.Body.String(), actualPattern}
-									guest := user.ID == f.principals[3].user.ID
-									selectedEmpty := key != nil && apiKeyTeamRestrictionSelected(*key) && len(key.TeamIDs) == 0
-									required := -1
-									switch {
-									case row.foreign || row.missing || row.kind == "initiatives" && guest:
-										required = 0
-									case row.kind == "workflows":
-										required = 0
-										if user.ID == f.principals[0].user.ID || user.ID == f.principals[1].user.ID {
-											required = 1
-										}
-									case row.kind == "" || row.unscoped:
-										required = 1
-									case !row.private:
-										required = 1
-										if selectedEmpty {
-											required = 0
-										}
-									case user.ID == f.principals[1].user.ID && (key == nil || !apiKeyTeamRestrictionSelected(*key)):
-										required = 1
+									handoff := request.Context().Value(pagedMetadataHandoffKey{})
+									release()
+									if got != want {
+										t.Fatalf("%s authorization got %+v, want %+v", view.name, got, want)
 									}
-									if required >= 0 && allowed != (required == 1) || allowed && (recorder.Code != status || actualPattern != pattern) || !allowed && recorder.Code != http.StatusForbidden {
-										release()
-										t.Fatalf("required=%d actual=%+v expectedPattern=%s", required, got, pattern)
-									}
-									if !source.BoundedMetadataEnabled() {
-										want, beforeSQL = got, statements
+									checks++
+									maxSQL = max(maxSQL, statements)
+									if allowed {
+										successes++
 									} else {
-										pairs++
-										legacySQL, boundedSQL = legacySQL+beforeSQL, boundedSQL+statements
-										if statements > beforeSQL {
-											increased++
-										}
-										if !reflect.DeepEqual(want, got) {
-											release()
-											t.Fatalf("literal/bounded policy differs: literal=%+v bounded=%+v", want, got)
-										}
-										if allowed {
-											successes++
-										} else {
-											denials++
-										}
-										if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
-											release()
-											t.Fatal("bounded policy created complete paged metadata")
-										}
+										denials++
 									}
-									release()
-									release()
-									if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
-										t.Fatal("bounded policy leaked work or decoded complete metadata")
+									if handoff != nil || source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0 {
+										t.Fatal("bounded policy leaked work or decoded complete metadata", view.name)
 									}
 								}
 							})
@@ -352,10 +320,10 @@ func TestHotAuthorizationClosure(t *testing.T) {
 					}
 				})
 			}
-			if pairs != 540 || successes == 0 || denials == 0 {
-				t.Fatal("grouped policy table lost cells or required controls", pairs, successes, denials)
+			if !t.Failed() && (checks != 1080 || successes != 488 || denials != 592) {
+				t.Fatal("grouped policy table lost cells or required controls", checks, successes, denials)
 			}
-			t.Logf("SW323 policy pairs=%d SQL literal/bounded=%d/%d increased=%d success/denial=%d/%d", pairs, legacySQL, boundedSQL, increased, successes, denials)
+			t.Logf("authorization cases=%d allows=%d denials=%d max SQL per case=%d", checks, successes, denials, maxSQL)
 		})
 	}
 }

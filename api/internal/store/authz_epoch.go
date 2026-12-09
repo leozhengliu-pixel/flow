@@ -42,7 +42,7 @@ func (s *SQLiteStore) AuthzEpoch(ctx context.Context, workspaceID string) (strin
 // ReadMemberJournalStamp returns the journal position alongside live workspace
 // membership and its epoch. Changes endpoints authorize record delivery separately.
 func (s *SQLiteStore) ReadMemberJournalStamp(ctx context.Context, workspace, viewer string) (workspaceID, epoch, head string, err error) {
-	if !s.RecordJournalReady() || !s.RecordJournalEnabled() {
+	if !s.RecordJournalReady() {
 		return "", "", "", ErrRecordJournalUnavailable
 	}
 	ctx, err = s.LiveEventContext(ctx)

@@ -14,14 +14,11 @@ import (
 )
 
 func TestScaleHotNotificationsPagingAndAuthority(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, principal := f.data.Workspace.URLKey, f.data.Viewer.ID
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	var ids []string
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.hot_notifications", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.hot_notifications", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: "not-selected", Private: true})
 		data.TeamSettings["not-selected"] = domain.TeamSettings{TeamID: "not-selected", Access: "private"}
 		data.Projects = append(data.Projects,
@@ -151,13 +148,10 @@ func TestScaleHotNotificationsPagingAndAuthority(t *testing.T) {
 }
 
 func TestScaleHotNotificationsSourceChoiceAndBudgets(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, principal := f.data.Workspace.URLKey, f.data.Viewer.ID
 	team := f.data.Teams[0].ID
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.hot_notifications_source", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.hot_notifications_source", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = []domain.Project{{ID: "hot-source-project", TeamIDs: []string{team}}}
 		data.Documents = []domain.Document{{ID: "hot-source-document", Creator: data.Viewer, TeamIDs: []string{team}, Restricted: true}}
 		now := time.Now().UTC()
@@ -173,22 +167,28 @@ func TestScaleHotNotificationsSourceChoiceAndBudgets(t *testing.T) {
 	if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	f.mu.Lock()
-	installed := f.workspaces[workspace]
+	installed := storedState(t, f.SQLiteStore, workspace)
 	installed.Projects[0].TeamIDs = []string{"not-selected"}
-	f.workspaces[workspace] = installed
-	f.mu.Unlock()
+	stamp, err := readMetadataStamp(t.Context(), f.db, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
 	key := &domain.APIKey{ID: "hot-source-key", TeamRestriction: "selected", TeamIDs: []string{team}, Scopes: []string{"read"}}
 	for _, exact := range []bool{true, false} {
-		if !exact {
-			f.mu.Lock()
-			f.forgetCopyRevisionLocked(workspace)
-			f.mu.Unlock()
-		}
 		view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(view.releaseMetadataLogicalSources)
+		sourceStamp := stamp
+		if !exact {
+			sourceStamp.revision--
+		}
+		source, err := captureMetadataLogicalSource(t.Context(), collectionMetadata(installed), sourceStamp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view.installMetadataLogicalSource(workspace, source)
 		access, err := view.ResolveAccess(t.Context(), workspace, principal, key)
 		if err != nil {
 			t.Fatal(err)
@@ -243,15 +243,12 @@ func TestScaleHotNotificationsSourceChoiceAndBudgets(t *testing.T) {
 }
 
 func TestScaleHotNotificationsUnrelatedCountBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, principal := f.data.Workspace.URLKey, f.data.Viewer.ID
 	key := &domain.APIKey{ID: "hot-notification-count-key", TeamRestriction: "selected", TeamIDs: []string{f.data.Teams[0].ID}, Scopes: []string{"read"}}
 	held := map[bool]int{}
 	for _, count := range []int{100, 1000} {
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.hot_notification_count", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.hot_notification_count", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = []domain.Project{{ID: "hot-count-target", TeamIDs: []string{f.data.Teams[0].ID}}}
 			for index := range count {
 				data.Projects = append(data.Projects, domain.Project{ID: fmt.Sprintf("hot-count-unrelated-%04d", index), TeamIDs: []string{f.data.Teams[0].ID}, Description: "unrelated"})

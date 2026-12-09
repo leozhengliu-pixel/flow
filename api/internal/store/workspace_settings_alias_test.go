@@ -85,18 +85,8 @@ func TestWorkspaceSettingsAliasOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f.dropMetadataCache(t.Context(), workspace)
-	want, err := f.decodeWorkspaceMetadata(t.Context(), workspace, raw, tx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want.WorkspaceSettings.WelcomeMessage == "inline" || want.WorkspaceSettings.HIPAACompliance ||
-		want.WorkspaceSettings.AllowedDomains != nil || want.WorkspaceSettings.AgentWebAccess != nil ||
-		!want.WorkspaceSettings.FeatureFlags["second"] || want.WorkspaceSettings.FeatureFlags["inline"] ||
-		want.WorkspaceSettings.APIKeyPermission != "unicode-kelvin" || !want.WorkspaceSettings.AgentWebSearchDisabled {
-		t.Fatal("typed order/null/map fixture lost its distinguishing effects")
-	}
 	var cost int
+	var first domain.WorkspaceSettings
 	for pass := range 3 {
 		if pass == 2 {
 			view.metadataResidency.mu.Lock()
@@ -112,8 +102,19 @@ func TestWorkspaceSettingsAliasOrder(t *testing.T) {
 			view.metadataResidency.mu.Unlock()
 		}
 		got, _, currentCost, err := view.readResidentWorkspace(t.Context(), tx, workspace)
-		if err != nil || !reflect.DeepEqual(got.WorkspaceSettings, want.WorkspaceSettings) {
-			t.Fatalf("cold/warm/mixed alias pass=%d mismatch: got=%+v want=%+v err=%v", pass, got.WorkspaceSettings, want.WorkspaceSettings, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		settings := got.WorkspaceSettings
+		if settings.WelcomeMessage != "value-048" || settings.HIPAACompliance || settings.AllowedDomains != nil || settings.AgentWebAccess != nil ||
+			!reflect.DeepEqual(settings.FeatureFlags, map[string]bool{"first": true, "inline": false, "second": true}) ||
+			settings.APIKeyPermission != "unicode-kelvin" || !settings.AgentWebSearchDisabled {
+			t.Fatalf("typed order/null/map outcome changed: %+v", settings)
+		}
+		if pass == 0 {
+			first = settings
+		} else if !reflect.DeepEqual(settings, first) {
+			t.Fatal("cache pass changed policy fields")
 		}
 		if pass > 0 && currentCost != cost {
 			t.Fatal("cache pass changed policy accounting")

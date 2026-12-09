@@ -40,7 +40,7 @@ func queryWindowRoutesFixture(t *testing.T, repo *store.SQLiteStore) policyDiffe
 	f := resourceAccessScaleFixture(t, repo)
 	prefix := idgen.New("sw115-policy-")
 	public, private, child := prefix+"public", prefix+"private", prefix+"child"
-	if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw115_policy", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public, Key: public}, domain.Team{ID: private, Key: private, Private: true}, domain.Team{ID: child, Key: child})
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
 		data.TeamSettings[child] = domain.TeamSettings{TeamID: child, ParentTeamID: private}
@@ -77,15 +77,13 @@ func queryWindowRoutesFixture(t *testing.T, repo *store.SQLiteStore) policyDiffe
 
 func TestRoutesDifferential(t *testing.T) {
 	scaleOptions(t)
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := queryWindowRoutesFixture(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw115-p19-")
 		at := time.Date(2026, 11, 15, 12, 0, 0, 123, time.UTC)
 		project, hidden, childProject := prefix+"project", prefix+"hidden", prefix+"child-project"
 		parent, child, hiddenParent := prefix+"parent", prefix+"child", prefix+"hidden-parent"
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw115_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw115_seed", "", nil, func(data *domain.Bootstrap) error {
 			privateTeam, childTeam := "", ""
 			for _, item := range data.Projects {
 				if item.ID == "m2-unrelated" {

@@ -57,9 +57,6 @@ func messageFields(before, after domain.AgentMessage) []string {
 }
 
 func TestWorkerReplyGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -159,7 +156,7 @@ func TestWorkerReplyGolden(t *testing.T) {
 						sessions = append([]domain.AgentSession{{ID: prefix + "other", UserID: userID, SlugID: id, Messages: []domain.AgentMessage{message}}}, sessions...)
 						sessions[0].Messages[0].Content = "wrong slug match"
 					}
-					if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "agentSessions"), workspace, "scale_p21.sw159_seed", "", nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "agentSessions"), workspace, "scale_p21.sw159_seed", "", nil, func(data *domain.Bootstrap) error {
 						data.AgentSessions = sessions
 						return nil
 					}); err != nil {

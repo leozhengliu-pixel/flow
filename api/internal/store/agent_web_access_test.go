@@ -83,9 +83,6 @@ func migrationSettings(settings domain.WorkspaceSettings) domain.WorkspaceSettin
 }
 
 func TestAgentWebAccessMigrationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	enabledAt := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
@@ -126,7 +123,7 @@ func TestAgentWebAccessMigrationDifferential(t *testing.T) {
 				if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
-				if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "workspaceSettings"), workspace, "scale_p21_sw23.reset_web", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "workspaceSettings"), workspace, "scale_p21_sw23.reset_web", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings = settings
 					return nil
 				}); err != nil {
@@ -224,9 +221,6 @@ func TestAgentWebAccessMigrationDifferential(t *testing.T) {
 }
 
 func TestAgentWebAccessFreshPolicyAndCapacity(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	seed := func() {
@@ -234,7 +228,7 @@ func TestAgentWebAccessFreshPolicyAndCapacity(t *testing.T) {
 		if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "workspaceSettings"), workspace, "scale_p21_sw23.web_capacity", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "workspaceSettings"), workspace, "scale_p21_sw23.web_capacity", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.AgentWebAccess = nil
 			data.WorkspaceSettings.AgentWebSearch, data.WorkspaceSettings.AgentWebSearchDisabled = true, false
 			data.WorkspaceSettings.WelcomeMessage = "Before peer change"
@@ -250,7 +244,7 @@ func TestAgentWebAccessFreshPolicyAndCapacity(t *testing.T) {
 	}
 	// A peer's unrelated policy change is already committed while this view
 	// retains its old policy. Stage the complete fresh candidate in the write.
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "workspaceSettings"), workspace, "scale_p21_sw23.peer_policy", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "workspaceSettings"), workspace, "scale_p21_sw23.peer_policy", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkspaceSettings.WelcomeMessage = "Peer policy must survive"
 		return nil
 	}); err != nil {
@@ -288,12 +282,10 @@ func TestAgentWebAccessFreshPolicyAndCapacity(t *testing.T) {
 }
 
 func TestAgentWebAccessMigrationRollback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "workspaceSettings"), workspace, "scale_p21_sw23.web_failure", "", nil, func(data *domain.Bootstrap) error {
+	fixture := WithColdWork(t.Context(), "agent web access migration fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(fixture, "workspaceSettings"), workspace, "scale_p21_sw23.web_failure", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkspaceSettings.AgentWebAccess = nil
 		data.WorkspaceSettings.AgentWebSearch, data.WorkspaceSettings.AgentWebSearchDisabled = false, true
 		return nil

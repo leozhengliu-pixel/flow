@@ -221,9 +221,9 @@ func boundedAdmissionAction(err error) string {
 	var record *metadataRecordWorkError
 	switch {
 	case errors.As(err, &record):
-		return "one record needs more work than the per-record limit, which is FLOW_METADATA_WORK_BYTES (Helm config.env; defaults to a quarter of FLOW_METADATA_MEMORY_BYTES): raise it to at least record_work_bytes; until then bounded admission keeps falling back to legacy reads"
+		return "raise FLOW_METADATA_WORK_BYTES (Helm config.env) to at least record_work_bytes and retry startup"
 	case errors.As(err, &capacity) && capacity.kind == metadataLogicalCapacityFile:
-		return "the workspace's logical source exceeds the hard per-file capacity of the spool encoding; it keeps legacy reads"
+		return "contact support to recover the workspace whose logical source exceeds the spool encoding's hard per-file capacity"
 	case errors.As(err, &capacity):
 		return "raise server.database.metadataSpoolBytes (Helm database.metadataSpoolBytes) above the workspaces' spooled sources and check free space in the metadata spool directory"
 	case errors.Is(err, ErrRecordSpoolBudget), errors.Is(err, ErrRecordSpoolContended):

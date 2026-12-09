@@ -17,16 +17,13 @@ import (
 
 func labelBurstFixture(t *testing.T, labels int) (scaleFixture, []domain.IssueLabel) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	values := make([]domain.IssueLabel, labels)
 	for i := range values {
 		id := fmt.Sprintf("burst-label-%02d", i)
 		values[i] = domain.IssueLabel{ID: id, Name: id, Scope: "Workspace", ResourceType: "issue"}
 	}
-	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "label.created", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "label burst fixture"), f.data.Workspace.URLKey, "label.created", "", nil, func(data *domain.Bootstrap) error {
 		data.Labels = append(data.Labels, values...)
 		return nil
 	}); err != nil {
@@ -336,7 +333,7 @@ func TestLabelDeletionBurstAndCancelledCommit(t *testing.T) {
 	}
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
 	keep := labels[deletes]
-	if err := f.MutateWorkspace(ctx, workspace, "directory.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(ctx, "label directory fixture"), workspace, "directory.seed", "", nil, func(data *domain.Bootstrap) error {
 		name := strings.Repeat("project name ", 360)
 		for i := range 128 {
 			project := domain.Project{ID: fmt.Sprintf("burst-project-%03d", i), Name: name}

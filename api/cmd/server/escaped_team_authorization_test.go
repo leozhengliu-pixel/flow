@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -16,11 +15,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestEscapedTeamAuthorizationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-
+func TestEscapedTeamAuthorizationGolden(t *testing.T) {
 	for driver, repository := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			foreign := resourceAccessScaleFixture(t, repository)
@@ -45,8 +40,7 @@ func TestEscapedTeamAuthorizationDifferential(t *testing.T) {
 				t.Fatal("fixture lacks private and inherited team boundaries")
 			}
 			at := time.Date(2026, 11, 17, 1, 2, 3, 0, time.UTC)
-			full := store.ForceFullMutationsForTesting(true)
-			err := repository.MutateWorkspace(t.Context(), workspace, "scale_p21.sw330_seed", "", nil, func(data *domain.Bootstrap) error {
+			err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw330_seed", "", nil, func(data *domain.Bootstrap) error {
 				for index, row := range []struct {
 					id      string
 					private bool
@@ -80,7 +74,6 @@ func TestEscapedTeamAuthorizationDifferential(t *testing.T) {
 				}
 				return nil
 			})
-			full()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -93,36 +86,49 @@ func TestEscapedTeamAuthorizationDifferential(t *testing.T) {
 				Body, Pattern    string
 			}
 			pairs, rowAdminAllows, contentAdminDenials, resourceNoHandoffs := 0, 0, 0, 0
-			legacySQL, boundedSQL, maxBoundedSQL := 0, 0, 0
+			totalSQL, maxSQL := 0, 0
 			families := map[string]int{}
 			for _, row := range []struct {
 				name, method, ref, tail string
 				encodedFixed, foreign   bool
+				acl                     string
+				leafStatus              int
 			}{
-				{name: "plain-members", method: http.MethodGet, ref: f.public, tail: "/members"},
-				{name: "public-prefix-private-full", method: http.MethodGet, ref: f.public + "/b", tail: "/members"},
-				{name: "private-prefix-public-full", method: http.MethodGet, ref: private + "/b", tail: "/members"},
-				{name: "injected-content-members", method: http.MethodGet, ref: private + "/resources", tail: "/members"},
-				{name: "injected-sections-members", method: http.MethodHead, ref: private + "/resource-sections", tail: "/members"},
-				{name: "slash-public-resource-row", method: http.MethodGet, ref: f.public + "/b", tail: "/resources"},
-				{name: "slash-private-resource-row", method: http.MethodGet, ref: private + "/b", tail: "/resources"},
-				{name: "injected-content-resource", method: http.MethodGet, ref: private + "/resources", tail: "/resources"},
-				{name: "public-content-private-full", method: http.MethodGet, ref: f.public + "/resources", tail: "/resources"},
-				{name: "plain-resource-output", method: http.MethodGet, ref: f.public, tail: "/resources"},
-				{name: "plain-resource-head", method: http.MethodHead, ref: f.public, tail: "/resources"},
-				{name: "inherited-members", method: http.MethodGet, ref: child, tail: "/members"},
+				{name: "plain-members", method: http.MethodGet, ref: f.public, tail: "/members", acl: "public", leafStatus: http.StatusOK},
+				{name: "public-prefix-private-full", method: http.MethodGet, ref: f.public + "/b", tail: "/members", acl: "public", leafStatus: http.StatusNotFound},
+				{name: "private-prefix-public-full", method: http.MethodGet, ref: private + "/b", tail: "/members", acl: "private-row", leafStatus: http.StatusNotFound},
+				{name: "injected-content-members", method: http.MethodGet, ref: private + "/resources", tail: "/members", acl: "private-content", leafStatus: http.StatusNotFound},
+				{name: "injected-sections-members", method: http.MethodHead, ref: private + "/resource-sections", tail: "/members", acl: "private-content", leafStatus: http.StatusNotFound},
+				{name: "slash-public-resource-row", method: http.MethodGet, ref: f.public + "/b", tail: "/resources", acl: "public", leafStatus: http.StatusForbidden},
+				{name: "slash-private-resource-row", method: http.MethodGet, ref: private + "/b", tail: "/resources", acl: "private-row", leafStatus: http.StatusForbidden},
+				{name: "injected-content-resource", method: http.MethodGet, ref: private + "/resources", tail: "/resources", acl: "private-content", leafStatus: http.StatusForbidden},
+				{name: "public-content-private-full", method: http.MethodGet, ref: f.public + "/resources", tail: "/resources", acl: "public", leafStatus: http.StatusForbidden},
+				{name: "plain-resource-output", method: http.MethodGet, ref: f.public, tail: "/resources", acl: "public", leafStatus: http.StatusOK},
+				{name: "plain-resource-head", method: http.MethodHead, ref: f.public, tail: "/resources", acl: "public", leafStatus: http.StatusForbidden},
+				{name: "inherited-members", method: http.MethodGet, ref: child, tail: "/members", acl: "private-row", leafStatus: http.StatusOK},
 				{name: "empty-decoded-prefix", method: http.MethodGet, ref: "/b", tail: "/members"},
-				{name: "encoded-fixed-members", method: http.MethodGet, ref: f.public + "/b", tail: "/members", encodedFixed: true},
-				{name: "encoded-fixed-resources", method: http.MethodGet, ref: f.public, tail: "/resources", encodedFixed: true},
-				{name: "slash-team-put", method: http.MethodPut, ref: f.public + "/b", tail: "/members/" + url.PathEscape(prefix+"missing/resources")},
-				{name: "slash-team-delete", method: http.MethodDelete, ref: private + "/b", tail: "/members/" + url.PathEscape(prefix+"missing/resources")},
-				{name: "injected-content-sync", method: http.MethodPost, ref: private + "/resources", tail: "/members/sync"},
-				{name: "slash-user-put", method: http.MethodPut, ref: f.public, tail: "/members/" + url.PathEscape(prefix+"missing/resources")},
+				{name: "encoded-fixed-members", method: http.MethodGet, ref: f.public + "/b", tail: "/members", encodedFixed: true, acl: "public", leafStatus: http.StatusNotFound},
+				{name: "encoded-fixed-resources", method: http.MethodGet, ref: f.public, tail: "/resources", encodedFixed: true, acl: "public", leafStatus: http.StatusOK},
+				{name: "slash-team-put", method: http.MethodPut, ref: f.public + "/b", tail: "/members/" + url.PathEscape(prefix+"missing/resources"), acl: "public", leafStatus: http.StatusNotFound},
+				{name: "slash-team-delete", method: http.MethodDelete, ref: private + "/b", tail: "/members/" + url.PathEscape(prefix+"missing/resources"), acl: "private-row", leafStatus: http.StatusNotFound},
+				{name: "injected-content-sync", method: http.MethodPost, ref: private + "/resources", tail: "/members/sync", acl: "private-content", leafStatus: http.StatusNotFound},
+				{name: "slash-user-put", method: http.MethodPut, ref: f.public, tail: "/members/" + url.PathEscape(prefix+"missing/resources"), acl: "public", leafStatus: http.StatusBadRequest},
 				{name: "foreign-workspace", method: http.MethodGet, ref: f.public + "/b", tail: "/members", foreign: true},
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
-						var expected outcome
+						var warm outcome
+						unrestricted := key == nil || !apiKeyTeamRestrictionSelected(*key)
+						privateMember := user.ID == f.principals[1].user.ID || user.ID == f.principals[4].user.ID
+						wantAllowed := false
+						switch row.acl {
+						case "public":
+							wantAllowed = unrestricted || len(key.TeamIDs) != 0
+						case "private-row":
+							wantAllowed = unrestricted && (privateMember || user.ID == f.principals[0].user.ID)
+						case "private-content":
+							wantAllowed = unrestricted && privateMember
+						}
 						for _, source := range []*store.SQLiteStore{repository, f.probe} {
 							request := f.literalRequest(user, key, map[string]any{"role": "invalid", "members": "invalid"})
 							request.Method = row.method
@@ -152,25 +158,15 @@ func TestEscapedTeamAuthorizationDifferential(t *testing.T) {
 							statements := 0
 							request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(string) { statements++ }))
 							service := &server{store: source}
-							if !source.BoundedMetadataEnabled() {
-								if _, handled := service.boundedTeamMembershipAuthorization(request, selectedWorkspace, user.ID); handled {
-									t.Fatal("membership adapter changed the literal off path")
-								}
-								if _, handled := service.boundedTeamResourceAuthorization(request, selectedWorkspace, user.ID); handled {
-									t.Fatal("resource adapter changed the literal off path")
-								}
-							} else {
-								memberRef, member := teamMembershipAuthorizationRequest(request)
-								resourceRef, resource := teamResourceAuthorizationRequest(request)
-								parts := strings.Split(strings.Trim(request.URL.Path, "/"), "/")
-								if member == resource || member && memberRef != parts[2] || resource && resourceRef != parts[2] {
-									t.Fatal("escaped family failed to select its literal decoded first reference")
-								}
+							memberRef, member := teamMembershipAuthorizationRequest(request)
+							resourceRef, resource := teamResourceAuthorizationRequest(request)
+							parts := strings.Split(strings.Trim(request.URL.Path, "/"), "/")
+							if member == resource || member && memberRef != parts[2] || resource && resourceRef != parts[2] {
+								t.Fatal("escaped family failed to select its decoded first reference")
 							}
 							got := outcome{Allowed: service.resourceAllowedLegacy(request, selectedWorkspace, user.ID)}
 							_, got.Handoff = request.Context().Value(teamResourcesReadKey{}).(teamResourcesRead)
-							parts := strings.Split(strings.Trim(request.URL.Path, "/"), "/")
-							wantHandoff := got.Allowed && row.method == http.MethodGet && len(parts) == 4 && parts[3] == "resources"
+							wantHandoff := wantAllowed && row.method == http.MethodGet && len(parts) == 4 && parts[3] == "resources"
 							if got.Handoff != wantHandoff {
 								t.Fatal("registered raw suffix invented or lost a literal decoded handoff", got.Handoff, wantHandoff)
 							}
@@ -199,18 +195,22 @@ func TestEscapedTeamAuthorizationDifferential(t *testing.T) {
 							if got.Allowed && got.Pattern == "" {
 								t.Fatal("allowed escaped route never reached its production leaf")
 							}
-							if !source.BoundedMetadataEnabled() {
-								expected = got
-								legacySQL += statements
+							wantStatus := http.StatusForbidden
+							if wantAllowed {
+								wantStatus = row.leafStatus
+							}
+							if got.Allowed != wantAllowed || got.Status != wantStatus {
+								t.Fatalf("escaped team route allowed=%t status=%d, want %t/%d", got.Allowed, got.Status, wantAllowed, wantStatus)
+							}
+							if source == repository {
+								warm = got
 								if got.Allowed {
 									families[row.method]++
 								}
 							} else {
 								pairs++
-								boundedSQL += statements
-								maxBoundedSQL = max(maxBoundedSQL, statements)
-								if !reflect.DeepEqual(expected, got) {
-									t.Fatalf("escaped team route differs: literal=%+v bounded=%+v", expected, got)
+								if warm != got {
+									t.Fatalf("escaped team route differs: serving=%+v selected=%+v", warm, got)
 								}
 								unrestricted := key == nil || !apiKeyTeamRestrictionSelected(*key)
 								if user.ID == f.principals[0].user.ID && unrestricted {
@@ -234,6 +234,8 @@ func TestEscapedTeamAuthorizationDifferential(t *testing.T) {
 									resourceNoHandoffs++
 								}
 							}
+							totalSQL += statements
+							maxSQL = max(maxSQL, statements)
 							release()
 							if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
 								t.Fatal("team adapter retained work or hydrated unrelated metadata")
@@ -242,7 +244,7 @@ func TestEscapedTeamAuthorizationDifferential(t *testing.T) {
 					})
 				})
 			}
-			if pairs == 0 || rowAdminAllows == 0 || contentAdminDenials == 0 || resourceNoHandoffs == 0 {
+			if pairs != 400 || rowAdminAllows == 0 || contentAdminDenials == 0 || resourceNoHandoffs == 0 || maxSQL > 30 {
 				t.Fatal("escaped team table lost row/content/handoff witnesses")
 			}
 			for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete, http.MethodPost} {
@@ -250,8 +252,8 @@ func TestEscapedTeamAuthorizationDifferential(t *testing.T) {
 					t.Fatal("registered method family never reached a production leaf", method)
 				}
 			}
-			t.Logf("pairs=%d row-admin=%d content-admin-denials=%d no-invented-output=%d SQL legacy=%d bounded=%d max-bounded-per-route=%d",
-				pairs, rowAdminAllows, contentAdminDenials, resourceNoHandoffs, legacySQL, boundedSQL, maxBoundedSQL)
+			t.Logf("pairs=%d row-admin=%d content-admin-denials=%d no-invented-output=%d SQL=%d max-per-route=%d",
+				pairs, rowAdminAllows, contentAdminDenials, resourceNoHandoffs, totalSQL, maxSQL)
 		})
 	}
 }

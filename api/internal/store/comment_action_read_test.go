@@ -90,18 +90,13 @@ func commentActionReadParent(t *testing.T, repo *SQLiteStore, workspace string) 
 }
 
 func TestCommentActionsWarmReload(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw152-")
 	fixture := commentActionReadData(prefix, strings.Repeat("excluded body ", 1000))
-	restore := ForceFullMutationsForTesting(true)
-	err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw152_seed", "", nil, func(data *domain.Bootstrap) error {
+	err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw152_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.CommentActions = fixture.CommentActions
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}

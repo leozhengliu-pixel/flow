@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -121,40 +120,19 @@ func TestCycleMaintenanceCatchesUpAfterCooldown(t *testing.T) {
 // The delivery scheduler's settings sweep maintains cycles: an ended current cycle completes
 // and its open issues move on without anyone loading the workspace.
 func TestDeliverySweepMaintainsCycles(t *testing.T) {
-	for _, bounded := range []bool{false, true} {
-		t.Run(map[bool]string{false: "bounded-off", true: "bounded-on"}[bounded], func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			path := filepath.Join(t.TempDir(), "flow.db")
-			seed, err := store.OpenSQLiteTestFixture(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			workspace := seed.Bootstrap().Workspace.URLKey
-			before, _ := seed.WorkspaceMetadataFields(workspace, "cycles")
-			ended := currentCycle(&before, "team_test")
-			if ended == nil {
-				t.Fatal("fixture has no current cycle")
-			}
-			expireCurrentCycle(t, seed, workspace, "team_test")
-			if bounded {
-				if report, err := seed.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
-					t.Fatalf("prepare: %v %+v", err, report)
+	for _, reload := range []bool{false, true} {
+		t.Run(map[bool]string{false: "warm", true: "reopened"}[reload], func(t *testing.T) {
+			var workspace, endedID string
+			repository := deliveryMaintenanceStore(t, reload, func(seed *store.SQLiteStore) {
+				workspace = seed.Bootstrap().Workspace.URLKey
+				before, _ := seed.WorkspaceMetadataFields(workspace, "cycles")
+				ended := currentCycle(&before, "team_test")
+				if ended == nil {
+					t.Fatal("fixture has no current cycle")
 				}
-			}
-			if err := seed.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if bounded {
-				t.Setenv("FLOW_BOUNDED_METADATA", "on")
-			}
-			repository, err := store.OpenSQLiteTestFixture(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer repository.Close()
-			if repository.BoundedMetadataEnabled() != bounded {
-				t.Fatalf("bounded metadata = %v", repository.BoundedMetadataEnabled())
-			}
+				endedID = ended.ID
+				expireCurrentCycle(t, seed, workspace, "team_test")
+			})
 			api := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
@@ -162,7 +140,7 @@ func TestDeliverySweepMaintainsCycles(t *testing.T) {
 				t.Fatal(err)
 			}
 			after, _ := repository.WorkspaceMetadataFields(workspace, "cycles")
-			cycle, err := cycleByID(&after, ended.ID)
+			cycle, err := cycleByID(&after, endedID)
 			if err != nil {
 				t.Fatal(err)
 			}

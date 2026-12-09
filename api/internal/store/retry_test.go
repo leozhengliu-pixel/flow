@@ -18,7 +18,7 @@ func (retryCoordinator) WithWorkspaceLock(_ context.Context, _ string, run func(
 	return run()
 }
 
-func TestRetryAndMergedInstallDifferential(t *testing.T) {
+func TestRetryAndMergedInstallOutcomes(t *testing.T) {
 	for _, test := range []struct {
 		name                                                             string
 		warm, peerConflict, peerMerge, deleted, image, coordinator, full bool
@@ -37,9 +37,6 @@ func TestRetryAndMergedInstallDifferential(t *testing.T) {
 		{name: "full-peer-deletion-skipped-install", deleted: true, full: true, calls: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey
 			stamp := time.Date(2026, 11, 13, 10, 20, 30, 0, time.UTC)
@@ -55,7 +52,7 @@ func TestRetryAndMergedInstallDifferential(t *testing.T) {
 				webhooks, broadcasts int
 			}
 			var results []outcome
-			for _, bounded := range []bool{false, true} {
+			for _, selected := range []bool{false, true} {
 				f.SetWebhookSink(nil)
 				f.SetRealtimeSink(nil)
 				f.SetWorkspaceCoordinator(nil)
@@ -66,7 +63,9 @@ func TestRetryAndMergedInstallDifferential(t *testing.T) {
 				if test.warm {
 					name = "warm\x00before"
 				}
-				if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "customEmojis", "settings", "webhooks"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+				fields := []string{"customEmojis", "settings", "webhooks"}
+				seed := WithMetadataFields(t.Context(), fields...)
+				if err := f.MutateWorkspaceScoped(seed, workspace, "application_policy.updated", "", nil, MetadataRecordScope{Fields: fields}, func(data *domain.Bootstrap) error {
 					data.CustomEmojis = []domain.CustomEmoji{
 						{ID: "sw36-target", Name: name, ImageURL: "before", CreatedAt: stamp, UpdatedAt: stamp},
 						{ID: "sw36-untouched", Name: "untouched\x00native", CreatedAt: native, UpdatedAt: stamp},
@@ -75,15 +74,16 @@ func TestRetryAndMergedInstallDifferential(t *testing.T) {
 					data.Webhooks = []domain.Webhook{{ID: "sw36-hook", Enabled: true, URL: "https://example.test/sw36"}}
 					return nil
 				}); err != nil {
-					t.Fatal("reset literal preimage", err)
+					t.Fatal("reset retry preimage", err)
 				}
 				repo := f.SQLiteStore
-				if bounded {
+				if selected {
 					var err error
 					repo, err = f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 					if err != nil {
 						t.Fatal(err)
 					}
+					t.Cleanup(repo.releaseMetadataLogicalSources)
 				}
 				if test.peerConflict || test.peerMerge || test.deleted {
 					tx, err := f.db.BeginTx(t.Context(), nil)
@@ -121,13 +121,17 @@ func TestRetryAndMergedInstallDifferential(t *testing.T) {
 				result := outcome{}
 				repo.SetWebhookSink(func(_ string, event domain.DomainEvent) { result.event = event; result.webhooks++ })
 				repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { result.realtime = event; result.broadcasts++ })
-				ctx := WithMetadataFields(t.Context(), "customEmojis")
+				deadline, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				ctx := WithMetadataFields(deadline, "customEmojis")
 				scope := MetadataRecordScope{Write: []RecordKey{{Kind: "customEmojis", ID: "sw36-target"}}}
 				if test.full {
 					scope = MetadataRecordScope{Fields: []string{"customEmojis"}}
 				}
 				err := repo.MutateWorkspaceScoped(ctx, workspace, "custom_emoji.updated", "sw36-target", map[string]any{"value": "after"},
 					scope, func(data *domain.Bootstrap) error {
+						if len(data.CustomEmojis) == 0 || data.CustomEmojis[0].ID != "sw36-target" {
+							t.Fatalf("retry callback lost its first row: %+v", data.CustomEmojis)
+						}
 						target := &data.CustomEmojis[0]
 						result.callbacks = append(result.callbacks, *target)
 						if test.image {
@@ -138,18 +142,13 @@ func TestRetryAndMergedInstallDifferential(t *testing.T) {
 						result.returned = *target
 						return nil
 					})
+				cancel()
 				if err != nil {
-					t.Fatal("producer", bounded, err)
+					t.Fatal("producer", selected, err)
 				}
-				var data domain.Bootstrap
-				if bounded {
-					var found bool
-					data, found, err = repo.WorkspaceMetadataScoped(t.Context(), workspace, MetadataRecordScope{Fields: []string{"customEmojis", "settings"}})
-					if err != nil || !found {
-						t.Fatal(found, err)
-					}
-				} else {
-					data, _ = repo.WorkspaceMetadata(workspace)
+				data, found, err := repo.WorkspaceMetadataScoped(t.Context(), workspace, MetadataRecordScope{Fields: []string{"customEmojis", "settings"}})
+				if err != nil || !found {
+					t.Fatal(found, err)
 				}
 				result.installed, result.settings = data.CustomEmojis, data.Settings
 				var raw []byte
@@ -162,16 +161,25 @@ func TestRetryAndMergedInstallDifferential(t *testing.T) {
 					result.canonical = string(raw)
 				}
 				if len(result.callbacks) != test.calls || result.webhooks != 1 || result.broadcasts != 1 {
-					t.Fatal("retry/publication count", bounded, len(result.callbacks), result.webhooks, result.broadcasts)
+					t.Fatal("retry/publication count", selected, len(result.callbacks), result.webhooks, result.broadcasts)
+				}
+				for _, got := range result.callbacks {
+					if got.UpdatedAt != stamp || !got.CreatedAt.Equal(stamp) {
+						t.Fatal("retry callback changed a stored clock", got)
+					}
+				}
+				if test.image && result.returned.ImageURL != "after" || !test.image && result.returned.Name != "after" {
+					t.Fatal("callback result lost the edit", result.returned)
+				}
+				if result.event.Type != "custom_emoji.updated" || result.event.AggregateID != "sw36-target" ||
+					result.realtime.Type != result.event.Type || result.realtime.AggregateID != result.event.AggregateID {
+					t.Fatal("retry published the wrong event")
 				}
 				repo.SetWebhookSink(nil)
 				repo.SetRealtimeSink(nil)
 				repo.SetWorkspaceCoordinator(nil)
-				if bounded {
-					if repo.WorkspaceMetadataDecodes() != 0 || repo.metadataResidency.work.used != 0 {
-						t.Fatal("bounded producer full decoded or leaked work")
-					}
-					repo.releaseMetadataLogicalSources()
+				if repo.WorkspaceMetadataDecodes() != 0 || repo.MetadataWorkUsedForTesting() != 0 {
+					t.Fatal("producer decoded full metadata or leaked work")
 				}
 				results = append(results, result)
 			}

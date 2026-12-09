@@ -16,9 +16,6 @@ import (
 )
 
 func TestWorkerDefinitionDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, targetID, trustedID := f.data.Workspace.URLKey, idgen.New("sw24-worker-loop-"), idgen.New("sw24-trusted-loop-")
@@ -45,7 +42,7 @@ func TestWorkerDefinitionDifferential(t *testing.T) {
 		trusted := target
 		trusted.ID, trusted.Name = trustedID, "Trusted worker input"
 		trusted.TrustedSourceKeys = []string{"integration:slack", "appUser:bound"}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "loops"), workspace, "scale_p21_sw24.worker_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "loops"), workspace, "scale_p21_sw24.worker_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Loops = []domain.Loop{target, trusted}
 			for range 70 {
 				data.Loops = append(data.Loops, domain.Loop{ID: idgen.New("sw24-worker-unrelated-"), Name: "Unrelated"})
@@ -147,7 +144,7 @@ func TestWorkerDefinitionDifferential(t *testing.T) {
 		if _, _, err := (&server{store: probe}).workerLoopDefinition(cancelled, workspace, targetID); !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancelled definition read: %v", err)
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "loops"), workspace, "scale_p21_sw24.worker_large", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "loops"), workspace, "scale_p21_sw24.worker_large", "", nil, func(data *domain.Bootstrap) error {
 			data.Loops[0].Instructions = strings.Repeat("legal selected loop body ", 18000)
 			return nil
 		}); err != nil {
@@ -174,14 +171,11 @@ func TestWorkerDefinitionDifferential(t *testing.T) {
 }
 
 func TestWorkerContextPreconditions(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, loopID := f.data.Workspace.URLKey, idgen.New("sw24-precondition-loop-")
 		ownerID := idgen.New("sw24-missing-owner-")
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "loops"), workspace, "scale_p21_sw24.worker_preconditions", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "loops"), workspace, "scale_p21_sw24.worker_preconditions", "", nil, func(data *domain.Bootstrap) error {
 			data.Loops = append(data.Loops, domain.Loop{ID: loopID, OwnerID: ownerID, Name: "Preconditions"})
 			data.Loops = append(data.Loops, domain.Loop{ID: idgen.New("sw24-large-loop-"), Instructions: strings.Repeat("unrelated ", 50000)})
 			return nil
@@ -208,7 +202,7 @@ func TestWorkerContextPreconditions(t *testing.T) {
 			t.Run(spec.name, func(t *testing.T) {
 				if spec.missingRun || spec.missingReply || spec.status != "running" || spec.replyStatus != "" {
 					setInstructions := func(ctx context.Context, instructions string) error {
-						return repo.MutateWorkspace(store.WithMetadataFields(ctx, "loops"), workspace, "scale_p21_sw24.worker_order", "", nil, func(data *domain.Bootstrap) error {
+						return repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(ctx), "loops"), workspace, "scale_p21_sw24.worker_order", "", nil, func(data *domain.Bootstrap) error {
 							for index := range data.Loops {
 								if data.Loops[index].ID == loopID {
 									data.Loops[index].Instructions = instructions

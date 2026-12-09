@@ -191,9 +191,6 @@ func TestPresenceDocumentCurrentGeneration(t *testing.T) {
 }
 
 func TestPresenceDocumentWarmReloadBodyBoundPresenceDocumentRead(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -204,7 +201,7 @@ func TestPresenceDocumentWarmReloadBodyBoundPresenceDocumentRead(t *testing.T) {
 	expected := map[bool]int{}
 	for _, size := range []int{2000, 20000} {
 		unused := strings.Repeat("Unused selected or unrelated document body. ", size)
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "documents"), workspace, "scale_p21.sw64_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "documents"), workspace, "scale_p21.sw64_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Documents = []domain.Document{
 				{ID: "sw64-target", SlugID: "sw64-current", PreviousSlugIDs: []string{"sw64-old"}, Title: unused, Content: unused,
 					ContentState: unused, ContentData: map[string]any{"body": unused}, Creator: domain.User{ID: "creator", Name: unused, JobTitle: unused},

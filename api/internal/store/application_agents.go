@@ -176,7 +176,10 @@ func (s *SQLiteStore) writeApplicationInstallationTx(ctx context.Context, tx *sq
 	for _, id := range a.TeamIDs {
 		var raw []byte
 		if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='teams' AND record_key=?`, a.WorkspaceKey, id).Scan(&raw); err != nil {
-			return current, a, ErrAuthForbidden
+			if errors.Is(err, sql.ErrNoRows) {
+				return current, a, ErrAuthForbidden
+			}
+			return current, a, PreWriteDatabaseError(err)
 		}
 	}
 	var raw []byte

@@ -464,18 +464,8 @@ func setRebasedField(field metadataField, destination, source reflect.Value) {
 	destination.Set(merged)
 }
 
-// persistMetadataTx writes after's metadata as a delta from before (the
-// stored state). ForceFullMutationsForTesting switches it to the full write so
-// tests can compare both.
+// persistMetadataTx writes the metadata delta relative to the stored state.
 func (s *SQLiteStore) persistMetadataTx(ctx context.Context, tx *sqlTx, workspace string, before domain.Bootstrap, after *domain.Bootstrap) error {
-	if fullMutationsForced.Load() {
-		raw, err := s.encodeWorkspaceMetadata(*after)
-		if err != nil {
-			return err
-		}
-		tx.metadataWritten = true
-		return writeWorkspaceMetadata(ctx, tx, workspace, after.Workspace.ID, raw)
-	}
 	_, err := s.writeWorkspaceMetadataDelta(ctx, tx, workspace, before, after)
 	return err
 }

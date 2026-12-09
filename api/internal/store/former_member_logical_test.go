@@ -12,10 +12,7 @@ import (
 	"flow/api/internal/idgen"
 )
 
-func TestFormerMembersInstalledLogicalDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestFormerMembersInstalledLogicalOutcomes(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_memberships WHERE workspace_id=?`, f.data.Workspace.ID); err != nil {
@@ -31,34 +28,37 @@ func TestFormerMembersInstalledLogicalDifferential(t *testing.T) {
 		{User: domain.User{ID: strings.Repeat("long-id", 40)}, Status: "suspended"},
 		{User: domain.User{ID: prefix + "case"}, Status: "Suspended"},
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "members"), workspace, "scale_p21.sw211_members", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "members"), workspace, "scale_p21.sw211_members", "", nil, func(data *domain.Bootstrap) error {
 		data.Members = members
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	updatedWorkspace := f.data.Workspace
-	updatedWorkspace.Name = prefix + "supported full write"
-	if _, err := f.UpdateWorkspace(t.Context(), workspace, updatedWorkspace); err != nil {
+	warm, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
 		t.Fatal(err)
 	}
-	warmWant, err := f.FormerMembers(t.Context(), workspace)
-	if err != nil || !warmWant[prefix+"nul\x00id"] || warmWant[prefix+"status"] {
-		t.Fatal("supported warm source no longer witnesses native ID/status provenance", warmWant, err)
+	t.Cleanup(warm.releaseMetadataLogicalSources)
+	native, err := captureMetadataLogicalSource(t.Context(), domain.Bootstrap{Workspace: f.data.Workspace, Members: members}, copyStamp{revision: -1})
+	if err != nil {
+		t.Fatal(err)
 	}
+	warm.installMetadataLogicalSource(workspace, native)
+	warmWant := map[string]bool{prefix + "nul\x00id": true, "": true, prefix + "duplicate": true, strings.Repeat("long-id", 40): true}
+	reloadedWant := maps.Clone(warmWant)
+	delete(reloadedWant, prefix+"nul\x00id")
+	reloadedWant[prefix+"nulid"], reloadedWant[prefix+"status"] = true, true
 	for _, reload := range []bool{false, true} {
+		probe, want := warm, warmWant
 		if reload {
 			reloadFromRows(t, f.SQLiteStore, workspace)
+			probe, err = f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(probe.releaseMetadataLogicalSources)
+			want = reloadedWant
 		}
-		want, err := f.FormerMembers(t.Context(), workspace)
-		if err != nil {
-			t.Fatal(err)
-		}
-		probe, err := f.BoundedMetadataViewForTesting(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { probe.releaseMetadataLogicalSources() })
 		for _, key := range []string{workspace, "", workspace + "-missing", workspace + "\x00"} {
 			expected := want
 			if key != "" && key != workspace {
@@ -79,9 +79,6 @@ func TestFormerMembersInstalledLogicalDifferential(t *testing.T) {
 			if probe.MetadataWorkUsedForTesting() != 0 || probe.WorkspaceMetadataDecodes() != 0 {
 				t.Fatal("logical former-member read retained work or decoded full metadata")
 			}
-		}
-		if reload && reflect.DeepEqual(warmWant, want) {
-			t.Fatal("canonical reload no longer witnesses the supported native/canonical distinction")
 		}
 		f.db.SetMaxOpenConns(1)
 		tx, err := f.db.BeginTx(t.Context(), metadataReadOptions(f.dialect))
@@ -121,13 +118,13 @@ func TestFormerMembersInstalledLogicalDifferential(t *testing.T) {
 }
 
 func TestFormerMembersPinsBeforeMembershipQuery(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_memberships WHERE workspace_id=?`, f.data.Workspace.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "members"), workspace, "scale_p21.sw211_pin", "", nil, func(data *domain.Bootstrap) error {
+	seed := WithColdWork(t.Context(), "former member pin fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(seed, "members"), workspace, "scale_p21.sw211_pin", "", nil, func(data *domain.Bootstrap) error {
 		data.Members = []domain.WorkspaceMember{{User: domain.User{ID: "sw211-before"}, Status: "suspended"}}
 		return nil
 	}); err != nil {

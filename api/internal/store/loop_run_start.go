@@ -445,14 +445,11 @@ func (r *loopRunStampInputs) image(ctx context.Context, source *metadataLogicalS
 	})
 }
 
-// MutateLoopRunStart is the closed loop.run_started transaction of a loop run
-// start: the original MutateWorkspace with its loops/loopVersions callback
-// when bounded metadata is off; otherwise the callback runs on the selected
-// stamp inputs and its result is written as one logical metadata image,
-// with the original event, webhook and realtime publication.
+// MutateLoopRunStart commits the selected loop and version stamp with its
+// event, webhook and realtime publication.
 func (s *SQLiteStore) MutateLoopRunStart(ctx context.Context, workspace, loopID string, payload any, mutate func(*domain.Bootstrap) error) error {
 	if !s.BoundedMetadataEnabled() {
-		return s.MutateWorkspace(WithMetadataFields(ctx, "loops", "loopVersions"), workspace, "loop.run_started", loopID, payload, mutate)
+		return ErrBoundedMetadataCoverage
 	}
 	if !metadataOutputOwnerPresent(ctx) {
 		return ErrBoundedMetadataCoverage
@@ -460,16 +457,12 @@ func (s *SQLiteStore) MutateLoopRunStart(ctx context.Context, workspace, loopID 
 	return s.mutateLoopStamp(ctx, workspace, "loop.run_started", loopID, payload, mutate, false)
 }
 
-// MutateLoopNextRun is the loop.scheduled stamp of the schedule runner: the
-// original MutateWorkspace with its loops callback when bounded metadata is
-// off; otherwise the callback receives the first loop with the ID (its ID
-// only) and may change only its NextRunAt, written as one logical metadata
-// image (a large loop row through the large-row kernels) with the original
-// event, webhook and realtime publication. The callback's inputs end with
-// the call.
+// MutateLoopNextRun commits a schedule stamp with its event, webhook and
+// realtime publication. The callback receives the first matching loop's ID
+// and may change its NextRunAt. The callback's inputs end with the call.
 func (s *SQLiteStore) MutateLoopNextRun(ctx context.Context, workspace, loopID string, mutate func(*domain.Bootstrap) error) error {
 	if !s.BoundedMetadataEnabled() {
-		return s.MutateWorkspace(WithMetadataFields(ctx, "loops"), workspace, "loop.scheduled", loopID, nil, mutate)
+		return ErrBoundedMetadataCoverage
 	}
 	var closes []func()
 	var mu sync.Mutex

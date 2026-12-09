@@ -432,11 +432,13 @@ func discussionWriteNormalized(t *testing.T, result discussionWriteOutcome, befo
 }
 
 func TestNativeDiscussionWriteGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	f := notificationsSetup(t)
-	repo, workspace := f.repository, f.data.Workspace.URLKey
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo, err := store.OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := notificationsSetupWithStore(t, config, repo)
+	workspace := f.data.Workspace.URLKey
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -477,6 +479,22 @@ func TestNativeDiscussionWriteGolden(t *testing.T) {
 		sessions[principal.user.ID] = token
 	}
 	stamp := time.Now().UTC().Add(-time.Minute)
+	channel := domain.NotificationChannelPreferences{Enabled: true, Categories: map[string]bool{"comments": true, "mentions": true}}
+	var preferenceKeys []store.RecordKey
+	for _, user := range []domain.User{owner, member, guest, muted, former} {
+		key := store.RecordKey{Kind: "notificationPreferences", ID: user.ID}
+		preferenceKeys = append(preferenceKeys, key)
+		scope := store.MetadataRecordScope{Write: []store.RecordKey{key}}
+		if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "notification_preferences.updated", user.ID, nil, scope, func(data *domain.Bootstrap) error {
+			if data.NotificationPreferences == nil {
+				data.NotificationPreferences = make(map[string]domain.NotificationPreferences)
+			}
+			data.NotificationPreferences[user.ID] = domain.NotificationPreferences{UserID: user.ID, Inbox: channel, Desktop: channel, Chat: &channel, EmailFormat: "immediate", UpdatedAt: stamp}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	mention := func(user domain.User) map[string]any {
 		return map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": []any{
 			map[string]any{"type": "userMention", "attrs": map[string]any{"userId": user.ID, "label": user.Name}},
@@ -517,20 +535,14 @@ func TestNativeDiscussionWriteGolden(t *testing.T) {
 		{name: "deterministic-create-retry", operation: "retry", actor: 0, credential: "session", code: http.StatusCreated},
 		{name: "previous-identifier-create", operation: "create", actor: 0, credential: "session", alias: true, code: http.StatusCreated, events: 1},
 	}
-	reset := func(test testCase, reload bool) {
+	reset := func(t *testing.T, test testCase) {
 		t.Helper()
-		for _, source := range []*store.SQLiteStore{repo, f.probe} {
-			source.SetWebhookSink(nil)
-			source.SetRealtimeSink(nil)
-		}
 		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		// Seed normalized defaults as canonical rows before comparing writers.
+		// Seed normalized defaults as canonical rows for each request.
 		err := func() error {
-			restore := store.ForceFullMutationsForTesting(true)
-			defer restore()
-			return repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw59_fixture", "", nil, func(data *domain.Bootstrap) error {
+			return repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw59_fixture", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.Issues {
 					switch data.Issues[index].ID {
 					case public.ID:
@@ -571,15 +583,6 @@ func TestNativeDiscussionWriteGolden(t *testing.T) {
 						domain.ThreadSubscription{ID: id + "-mute", UserID: muted.ID, IssueID: id, CommentID: rootID, State: "muted", CreatedAt: stamp, UpdatedAt: stamp},
 						domain.ThreadSubscription{ID: id + "-watch", UserID: member.ID, IssueID: id, CommentID: rootID, State: "subscribed", CreatedAt: stamp, UpdatedAt: stamp})
 				}
-				for _, teamID := range []string{f.public, privateTeam} {
-					settings := data.TeamSettings[teamID]
-					settings.ResolvedSummaries = !test.noSummary
-					data.TeamSettings[teamID] = settings
-				}
-				channel := domain.NotificationChannelPreferences{Enabled: true, Categories: map[string]bool{"comments": true, "mentions": true}}
-				for _, user := range []domain.User{owner, member, guest, muted, former} {
-					data.NotificationPreferences[user.ID] = domain.NotificationPreferences{UserID: user.ID, Inbox: channel, Desktop: channel, Chat: &channel, EmailFormat: "immediate", UpdatedAt: stamp}
-				}
 				id := prefix + "existing-notification"
 				data.Notifications = []domain.Notification{{ID: id, RecipientID: owner.ID, IssueID: public.ID, CommentID: public.ID + "-root",
 					ActivityID: prefix + "old-activity", Actor: muted, Type: "comment", Category: "comments", GroupKey: owner.ID + ":" + public.ID + ":comments",
@@ -591,23 +594,50 @@ func TestNativeDiscussionWriteGolden(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		preferences, found := repo.WorkspaceMetadataFields(workspace, "notificationPreferences")
-		if !found {
-			t.Fatal("seeded discussion preferences missing")
-		}
-		var keys []store.RecordKey
-		for _, user := range []domain.User{owner, member, guest, muted, former} {
-			preference, found := preferences.NotificationPreferences[user.ID]
-			if !found || preference.Chat == nil || !preference.Chat.Enabled || !preference.Desktop.Enabled || preference.Email.Enabled || preference.EmailFormat != "immediate" {
-				t.Fatal("fixture did not install configured discussion preferences", user.ID)
+		teams := []store.RecordKey{{Kind: "teamSettings", ID: public.Team.ID}, {Kind: "teamSettings", ID: privateTeam}}
+		if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "application_policy.updated", "", nil, store.MetadataRecordScope{Write: teams}, func(data *domain.Bootstrap) error {
+			if data.TeamSettings == nil {
+				data.TeamSettings = make(map[string]domain.TeamSettings)
 			}
-			keys = append(keys, store.RecordKey{Kind: "notificationPreferences", ID: user.ID})
+			for _, key := range teams {
+				settings := data.TeamSettings[key.ID]
+				settings.TeamID, settings.ResolvedSummaries = key.ID, !test.noSummary
+				data.TeamSettings[key.ID] = settings
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		canonical, err := repo.ReadCanonicalRecords(t.Context(), workspace, keys, "detail")
+		storedTeams, err := repo.ReadCanonicalRecords(t.Context(), workspace, teams, "detail")
+		if err != nil || len(storedTeams.Items) != len(teams) {
+			t.Fatalf("read persisted team settings: %v", err)
+		}
+		for _, record := range storedTeams.Items {
+			// An enabled default does not require a stored team settings row.
+			if record.Missing && !test.noSummary {
+				continue
+			}
+			var settings domain.TeamSettings
+			if record.Missing || record.Omitted || json.Unmarshal(record.Data, &settings) != nil ||
+				settings.TeamID != record.Key.ID || settings.ResolvedSummaries == test.noSummary {
+				t.Fatalf("summary preference was not persisted: %+v", record.Key)
+			}
+		}
+		preferences, found, err := repo.WorkspaceMetadataScoped(t.Context(), workspace, store.MetadataRecordScope{Read: preferenceKeys})
+		if err != nil || !found {
+			t.Fatalf("seeded discussion preferences missing: %v", err)
+		}
+		for _, key := range preferenceKeys {
+			preference, found := preferences.NotificationPreferences[key.ID]
+			if !found || preference.Chat == nil || !preference.Chat.Enabled || !preference.Desktop.Enabled || preference.Email.Enabled || preference.EmailFormat != "immediate" {
+				t.Fatalf("fixture preference %s installed=%t chat=%t desktop=%t email=%t format=%q", key.ID, found, preference.Chat != nil && preference.Chat.Enabled, preference.Desktop.Enabled, preference.Email.Enabled, preference.EmailFormat)
+			}
+		}
+		canonical, err := repo.ReadCanonicalRecords(t.Context(), workspace, preferenceKeys, "detail")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(canonical.Items) != len(keys) {
+		if len(canonical.Items) != len(preferenceKeys) {
 			t.Fatal("fixture preference precondition omitted requested canonical rows")
 		}
 		for _, record := range canonical.Items {
@@ -617,20 +647,23 @@ func TestNativeDiscussionWriteGolden(t *testing.T) {
 				t.Fatal("fixture did not persist configured discussion preferences", record.Key)
 			}
 		}
-		if reload {
-			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-			t.Fatal(err)
-		}
 	}
 	for _, reload := range []bool{false, true} {
+		source := repo
+		if reload {
+			source, err = store.OpenDatabaseContext(t.Context(), config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = source.Close() })
+		}
 		for _, test := range tests {
 			t.Run(fmt.Sprintf("reload=%t/%s", reload, test.name), func(t *testing.T) {
-				source := f.probe
-				reset(test, reload)
+				reset(t, test)
+				if reload {
+					f.reader.key = workspace
+					metadataReloadSourceReloadSource(t, f.reader, source)
+				}
 				target := public.ID
 				if test.private {
 					target = child.ID
@@ -702,7 +735,7 @@ func TestNativeDiscussionWriteGolden(t *testing.T) {
 				}
 				r := makeRequest()
 				if test.revoked {
-					if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "issues"), workspace, "scale_p21.sw59_revoke", parent.ID, nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "issues"), workspace, "scale_p21.sw59_revoke", parent.ID, nil, func(data *domain.Bootstrap) error {
 						for index := range data.Issues {
 							if data.Issues[index].ID == parent.ID {
 								data.Issues[index].Permissions = nil
@@ -712,8 +745,8 @@ func TestNativeDiscussionWriteGolden(t *testing.T) {
 					}); err != nil {
 						t.Fatal(err)
 					}
-					if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-						t.Fatal(err)
+					if reload {
+						metadataReloadSourceReloadSource(t, f.reader, source)
 					}
 					if test.replay {
 						r = makeRequest()
@@ -764,11 +797,6 @@ func TestNativeDiscussionWriteGolden(t *testing.T) {
 					got.Realtime = append(got.Realtime, json.RawMessage(raw))
 				}
 				source.SetRealtimeSink(captureRealtime)
-				if source != repo {
-					// The shared SQL fixture's committed-notification callback
-					// belongs to its original store, while the writer uses source.
-					repo.SetRealtimeSink(captureRealtime)
-				}
 				r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) {
 					statements++
 					sampleWork()
@@ -804,8 +832,7 @@ func TestNativeDiscussionWriteGolden(t *testing.T) {
 				}()
 				source.SetWebhookSink(nil)
 				source.SetRealtimeSink(nil)
-				repo.SetRealtimeSink(nil)
-				t.Logf("bounded=%t request_SQL=%d observed_peak_work=%d", source.BoundedMetadataEnabled(), statements, observedPeakWork)
+				t.Logf("request_SQL=%d observed_peak_work=%d", statements, observedPeakWork)
 				got.Rows = discussionWriteSql(t, f)
 				events, err := repo.Events(t.Context(), target)
 				if err != nil {
@@ -841,7 +868,7 @@ func TestNativeDiscussionWriteGolden(t *testing.T) {
 						t.Fatal("discussion notified a former member or muted thread participant")
 					}
 				}
-				if source == f.probe && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
+				if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0 {
 					t.Fatal("native discussion write leaked work or decoded complete workspace metadata")
 				}
 				operations := map[string]string{"create": "created", "reply": "created", "update": "updated", "former-update": "updated", "delete": "deleted", "delete-reply": "deleted", "resolve": "resolved", "reopen": "unresolved", "comment-reaction": "reaction_toggled"}

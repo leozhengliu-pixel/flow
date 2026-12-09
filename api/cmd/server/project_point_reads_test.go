@@ -35,9 +35,6 @@ type projectPointReadOutcome struct {
 // projects. Responses must be identical. A final case revokes the authority
 // between authorization and handler.
 func TestScaleProjectPointReadsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{43}, 32)))
 	for _, repo := range scaleServerTestStores(t) {
@@ -52,7 +49,7 @@ func TestScaleProjectPointReadsDifferential(t *testing.T) {
 		visibleInitiative, hiddenInitiative := prefix+"visible-initiative", prefix+"hidden-initiative"
 		at := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
 		var privateTeam, childTeam string
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.point_reads_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.point_reads_seed", "", nil, func(data *domain.Bootstrap) error {
 			for _, project := range data.Projects {
 				if project.ID == "m2-unrelated" {
 					privateTeam = project.TeamIDs[0]

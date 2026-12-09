@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,57 +13,63 @@ import (
 )
 
 func TestScaleMigrateResidentPolicyReaders(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.policy_fixture", "", nil, func(data *domain.Bootstrap) error {
-		data.Teams = append(data.Teams, domain.Team{ID: "p21-migrate-private", Key: "Private", Name: "Private", Private: true}, domain.Team{ID: "p21-migrate-child", Key: "Child", Name: "Child"})
-		data.TeamSettings["p21-migrate-private"] = domain.TeamSettings{TeamID: "p21-migrate-private", Access: "private", AgentGuidance: "private guidance"}
-		data.TeamSettings["p21-migrate-child"] = domain.TeamSettings{TeamID: "p21-migrate-child", ParentTeamID: "p21-migrate-private", Access: "public", AgentGuidance: "child guidance"}
+	const private, child = "p21-migrate-private", "p21-migrate-child"
+	seed := f.data.Teams[0]
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.policy_fixture", "", nil, func(data *domain.Bootstrap) error {
+		data.Teams = append(data.Teams, domain.Team{ID: private, Key: "Private", Name: "Private", Private: true}, domain.Team{ID: child, Key: "Child", Name: "Child"})
+		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private", AgentGuidance: "private guidance"}
+		data.TeamSettings[child] = domain.TeamSettings{TeamID: child, ParentTeamID: private, Access: "public", AgentGuidance: "child guidance"}
+		data.WorkspaceSettings.FiscalMonth = "April"
 		data.Projects = append(data.Projects, domain.Project{ID: "p21-migrate-unrelated", Description: strings.Repeat("unrelated body ", 20000)})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	probe := scaleResidentProbe(f.SQLiteStore)
+	t.Cleanup(probe.releaseMetadataLogicalSources)
 	if err := probe.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
 	probe.lastWorkspaceKey = workspace
-	for _, key := range []string{workspace, "", "p21-migrate-missing"} {
-		t.Run("workspace/"+key, func(t *testing.T) {
-			before, beforeOK := f.WorkspaceSettingsMetadata(key)
-			after, afterOK := probe.WorkspaceSettingsMetadata(key)
-			if beforeOK != afterOK || !reflect.DeepEqual(before, after) {
-				t.Fatal("workspace settings changed")
+	const missing = "p21-migrate-missing"
+	for _, repo := range []*SQLiteStore{f.SQLiteStore, probe} {
+		for _, key := range []string{workspace, ""} {
+			settings, ok := repo.WorkspaceSettingsMetadata(key)
+			if !ok || settings.Workspace.ID != f.data.Workspace.ID || settings.WorkspaceSettings.FiscalMonth != "April" {
+				t.Fatal("workspace settings lost the seeded identity or fiscal month")
 			}
-			before, beforeOK = f.IssueAccessMetadata(t.Context(), key)
-			after, afterOK = probe.IssueAccessMetadata(t.Context(), key)
-			if beforeOK != afterOK || !reflect.DeepEqual(before, after) {
-				t.Fatal("issue policy changed")
+			policy, ok := repo.IssueAccessMetadata(t.Context(), key)
+			if !ok || policy.Workspace.URLKey != workspace || len(policy.Teams) != 3 || policy.Teams[0].ID != seed.ID ||
+				policy.Teams[1].ID != private || !policy.Teams[1].Private || policy.Teams[2].ID != child || len(policy.Projects) != 0 {
+				t.Fatal("issue policy lost the seeded team order or retained unrelated records")
 			}
-			for _, team := range []string{f.data.Teams[0].ID, "p21-migrate-private", "p21-migrate-child", "p21-migrate-missing"} {
-				left, leftOK := f.TeamSettingsFor(key, team)
-				right, rightOK := probe.TeamSettingsFor(key, team)
-				if leftOK != rightOK || !reflect.DeepEqual(left, right) {
-					t.Fatalf("team settings changed for %s", team)
+			for _, want := range []struct{ id, parent, access, guidance string }{
+				{private, "", "private", "private guidance"}, {child, private, "public", "child guidance"},
+			} {
+				for _, got := range []domain.TeamSettings{policy.TeamSettings[want.id], teamSettingsForPolicyTest(t, repo, key, want.id)} {
+					if got.TeamID != want.id || got.ParentTeamID != want.parent || got.Access != want.access || got.AgentGuidance != want.guidance {
+						t.Fatalf("team policy differs for %s", want.id)
+					}
 				}
 			}
-			for _, ref := range []string{"", f.data.Teams[0].ID, f.data.Teams[0].Key, "private", "PRIVATE", "child", "p21-migrate-private", "p21-migrate-missing"} {
-				if f.ResolveTeamID(key, ref) != probe.ResolveTeamID(key, ref) {
-					t.Fatalf("team key resolution changed for %s", ref)
+			for ref, want := range map[string]string{"": "", seed.ID: seed.ID, seed.Key: seed.ID, "private": private, "PRIVATE": private, "child": child, private: private, missing: missing} {
+				if repo.ResolveTeamID(key, ref) != want {
+					t.Fatalf("team reference %q did not resolve to %q", ref, want)
 				}
 			}
-		})
-	}
-	for _, key := range []string{workspace, "p21-migrate-missing"} {
-		if f.HasWorkspace(key) != probe.HasWorkspace(key) {
-			t.Fatal("workspace existence changed")
 		}
-	}
-	for _, key := range []string{workspace, " " + workspace + " ", "", "p21-migrate-missing"} {
-		if f.MustWorkspaceID(key) != probe.MustWorkspaceID(key) {
-			t.Fatal("SCIM workspace identity changed")
+		_, settingsFound := repo.WorkspaceSettingsMetadata(missing)
+		_, policyFound := repo.IssueAccessMetadata(t.Context(), missing)
+		_, teamFound := repo.TeamSettingsFor(workspace, missing)
+		if settingsFound || policyFound || teamFound || repo.HasWorkspace(missing) || !repo.HasWorkspace(workspace) || repo.MustWorkspaceID(missing) != "" {
+			t.Fatal("missing workspace or team resolved")
+		}
+		for _, key := range []string{workspace, " " + workspace + " ", ""} {
+			if repo.MustWorkspaceID(key) != f.data.Workspace.ID {
+				t.Fatal("SCIM workspace identity changed")
+			}
 		}
 	}
 	before, _ := probe.IssueAccessMetadata(t.Context(), workspace)
@@ -78,13 +85,20 @@ func TestScaleMigrateResidentPolicyReaders(t *testing.T) {
 	}
 }
 
+func teamSettingsForPolicyTest(t *testing.T, repo *SQLiteStore, workspace, team string) domain.TeamSettings {
+	t.Helper()
+	settings, ok := repo.TeamSettingsFor(workspace, team)
+	if !ok {
+		t.Fatalf("team %s has no settings", team)
+	}
+	return settings
+}
+
 func TestScaleMigratePolicyPermissionDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	public, private, child := "p21-migrate-public", "p21-migrate-private", "p21-migrate-child"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.policy_matrix", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.policy_matrix", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public, Key: "Public"}, domain.Team{ID: private, Key: "Private", Private: true}, domain.Team{ID: child, Key: "Child"})
 		data.TeamSettings[public] = domain.TeamSettings{TeamID: public, Access: "public"}
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
@@ -128,16 +142,19 @@ func TestScaleMigratePolicyPermissionDifferential(t *testing.T) {
 	guest := identity("guest", []string{public})
 	inherited := identity("member", []string{private})
 	probe := scaleResidentProbe(f.SQLiteStore)
+	t.Cleanup(probe.releaseMetadataLogicalSources)
 	if err := probe.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	var queuedLegacy, queuedResident AccessContext
+	var queued [2]AccessContext
+	owned := [2]*SQLiteStore{f.SQLiteStore, probe}
 	for _, principal := range []struct {
-		name string
-		user domain.User
+		name        string
+		user        domain.User
+		privateRead bool
 	}{
-		{"admin", admin}, {"admin-outside-private", f.data.Viewer},
-		{"member-private-outsider", member}, {"guest-explicit-team-grant", guest}, {"sub-team-inheritance", inherited},
+		{"admin", admin, true}, {"admin-outside-private", f.data.Viewer, false},
+		{"member-private-outsider", member, false}, {"guest-explicit-team-grant", guest, false}, {"sub-team-inheritance", inherited, true},
 	} {
 		for _, credential := range []struct {
 			name string
@@ -149,7 +166,6 @@ func TestScaleMigratePolicyPermissionDifferential(t *testing.T) {
 			{"selected-set", &domain.APIKey{ID: "p21-migrate-key", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{public}}},
 		} {
 			t.Run(principal.name+"/"+credential.name, func(t *testing.T) {
-				outputContext := scaleResourceOutputContext(t)
 				before, err := f.ResolveAccess(t.Context(), workspace, principal.user.ID, credential.key)
 				if err != nil {
 					t.Fatal(err)
@@ -172,27 +188,54 @@ func TestScaleMigratePolicyPermissionDifferential(t *testing.T) {
 						t.Fatal("workspace selection changed missing or whitespace-key authorization")
 					}
 				}
-				for _, key := range []string{"p21-migrate-shared", "p21-migrate-old", "p21-migrate-hidden", "p21-migrate-inherited"} {
-					left, leftAllowed, leftErr := f.ResourceReadMetadata(t.Context(), before, "projects", key)
-					right, rightAllowed, rightErr := probe.ResourceReadMetadata(outputContext, after, "projects", key)
-					if leftErr != nil || rightErr != nil || leftAllowed != rightAllowed || !reflect.DeepEqual(left, right) {
-						t.Fatalf("detail authorization, hidden references, counts or actors changed for %s", key)
+				privateRead := principal.privateRead && (credential.name == "session" || credential.name == "unrestricted")
+				for index, access := range [2]AccessContext{before, after} {
+					repo := owned[index]
+					for _, target := range []struct {
+						ref, id string
+						allowed bool
+					}{
+						{"p21-migrate-shared", "p21-migrate-shared", credential.name != "selected-empty"},
+						{"p21-migrate-old", "p21-migrate-shared", credential.name != "selected-empty"},
+						{"p21-migrate-hidden", "p21-migrate-hidden", privateRead},
+						{"p21-migrate-inherited", "p21-migrate-inherited", privateRead},
+					} {
+						read, err := repo.BeginResourceRead(t.Context(), access, "projects", target.ref)
+						if err != nil {
+							t.Fatal(err)
+						}
+						allowed := read.Allowed
+						ids := len(read.Data.Projects)
+						var project domain.Project
+						if ids == 1 {
+							project = read.Data.Projects[0]
+						}
+						if allowed != target.allowed || (!allowed && ids != 0) || (allowed && (ids != 1 || project.ID != target.id || project.IssueCount != 0)) {
+							read.Close()
+							t.Fatalf("project %s: allowed=%t records=%d id=%s count=%d", target.ref, allowed, ids, project.ID, project.IssueCount)
+						}
+						if allowed && target.id == "p21-migrate-shared" {
+							wantTeams, wantDeps := []string{public}, []string(nil)
+							if privateRead {
+								wantTeams, wantDeps = append(wantTeams, private), []string{"p21-migrate-hidden"}
+							}
+							if !slices.Equal(project.TeamIDs, wantTeams) || !slices.Equal(project.DependencyIDs, wantDeps) ||
+								project.Creator == nil || project.Creator.ID != f.data.Viewer.ID {
+								read.Close()
+								t.Fatalf("project %s has incorrect team, dependency or actor projection", target.ref)
+							}
+						}
+						read.Close()
 					}
-				}
-				for _, team := range []string{public, private, child} {
-					left, leftOK := f.TeamSettingsFor(workspace, team)
-					right, rightOK := probe.TeamSettingsFor(workspace, team)
-					if leftOK != rightOK || !reflect.DeepEqual(left, right) || f.ResolveTeamID(workspace, strings.ToUpper(left.TeamID)) != probe.ResolveTeamID(workspace, strings.ToUpper(right.TeamID)) {
-						t.Fatal("trusted policy record changed across a principal or scope")
+					forged := access
+					forged.WorkspaceID = "p21-migrate-other-workspace"
+					if read, err := repo.BeginResourceRead(t.Context(), forged, "projects", "p21-migrate-shared"); !errors.Is(err, ErrAuthForbidden) {
+						read.Close()
+						t.Fatalf("cross-workspace binding accepted: %v", err)
 					}
-				}
-				forged := after
-				forged.WorkspaceID = "p21-migrate-other-workspace"
-				if _, _, err := probe.ResourceReadMetadata(t.Context(), forged, "projects", "p21-migrate-shared"); !errors.Is(err, ErrAuthForbidden) {
-					t.Fatalf("cross-workspace binding accepted: %v", err)
-				}
-				if principal.user.ID == inherited.ID && credential.key == nil {
-					queuedLegacy, queuedResident = before, after
+					if principal.user.ID == inherited.ID && credential.key == nil {
+						queued[index] = access
+					}
 				}
 			})
 		}
@@ -202,8 +245,10 @@ func TestScaleMigratePolicyPermissionDifferential(t *testing.T) {
 	}
 	for _, phase := range []string{"queued", "replay"} {
 		t.Run(phase, func(t *testing.T) {
-			if !errors.Is(f.ValidateAccess(t.Context(), queuedLegacy), ErrAuthForbidden) || !errors.Is(probe.ValidateAccess(t.Context(), queuedResident), ErrAuthForbidden) {
-				t.Fatal("revoked policy survived a queued or replayed batch")
+			for i, repo := range owned {
+				if !errors.Is(repo.ValidateAccess(t.Context(), queued[i]), ErrAuthForbidden) {
+					t.Fatal("revoked policy survived a queued or replayed batch")
+				}
 			}
 		})
 	}

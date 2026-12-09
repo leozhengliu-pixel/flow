@@ -14,8 +14,6 @@ import (
 )
 
 func TestPolicyHeaders(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	probe, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -23,7 +21,7 @@ func TestPolicyHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	archived := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.policy_headers", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.policy_headers", "", nil, func(data *domain.Bootstrap) error {
 		for i := range 70 {
 			id := idgen.New("team_sw0_policy_")
 			team := domain.Team{ID: id, Key: id, Name: strings.Repeat("unused name ", 200), Private: i%2 == 0, ExternalSource: "source"}

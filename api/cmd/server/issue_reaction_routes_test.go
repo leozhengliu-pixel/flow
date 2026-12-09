@@ -20,9 +20,6 @@ import (
 // tables. The alias must retain its ordinary issue-record marker, never the
 // discussion marker used by comment routes.
 func TestIssueReactionRoutesGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -34,8 +31,7 @@ func TestIssueReactionRoutesGolden(t *testing.T) {
 	prefix := idgen.New("sw117-")
 	retainedDescription := strings.Repeat("Retained issue description. ", 100)
 	stamp := time.Now().UTC().Add(-time.Hour)
-	restore := store.ForceFullMutationsForTesting(true)
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw117_seed", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw117_seed", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Issues {
 			if data.Issues[index].ID != issue.ID {
 				continue
@@ -51,7 +47,6 @@ func TestIssueReactionRoutesGolden(t *testing.T) {
 		data.Activities[issue.ID] = []domain.ActivityEvent{}
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,12 +80,10 @@ func TestIssueReactionRoutesGolden(t *testing.T) {
 				}
 			}
 		}
-		restore := store.ForceFullMutationsForTesting(true)
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw117_reset", "", nil, func(next *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw117_reset", "", nil, func(next *domain.Bootstrap) error {
 			*next = data
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}

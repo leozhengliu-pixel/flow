@@ -15,7 +15,6 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
-	"flow/api/internal/store"
 )
 
 // A loop's uploads follow the loop's read rule. Workspace loops are
@@ -27,9 +26,6 @@ import (
 // uploader. A pending upload stays its uploader's. Legacy and bounded checks
 // answer identically, warm and SQL-reloaded.
 func TestLoopAttachmentVisibility(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := attachmentVisibilitySeed(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -45,8 +41,7 @@ func TestLoopAttachmentVisibility(t *testing.T) {
 		loopAttachment := func(name, loopID string, creator domain.User) domain.LoopAttachment {
 			return domain.LoopAttachment{ID: prefix + name, LoopID: loopID, Name: name + ".txt", ContentType: "text/plain", Size: 4, URL: url(name), CreatorID: creator.ID, CreatedAt: stamp}
 		}
-		restore := store.ForceFullMutationsForTesting(true)
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw291_seed", "", nil, func(data *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw291_seed", "", nil, func(data *domain.Bootstrap) error {
 			for _, team := range data.Teams {
 				if team.Private && private == "" {
 					private = team.ID
@@ -78,7 +73,6 @@ func TestLoopAttachmentVisibility(t *testing.T) {
 			data.LoopAttachments = append(data.LoopAttachments, loopAttachment("guest-pending", "", guest))
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -91,12 +85,22 @@ func TestLoopAttachmentVisibility(t *testing.T) {
 		// The loop list every principal reads names the private team's loop
 		// and its file: the rule the upload check follows.
 		service := &server{store: repo, uploadPath: f.uploads}
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/loops", service.listLoops)
+		mux.HandleFunc("DELETE /api/loops/{id}", service.withLoopRef(service.deleteLoop))
+		routes := service.withColdMetadataRouteMux(mux, mux)
+		serve := func(r *http.Request) *httptest.ResponseRecorder {
+			r, closeReads := beginRequestResourceReads(r)
+			defer closeReads()
+			w := httptest.NewRecorder()
+			routes.ServeHTTP(w, r)
+			return w
+		}
 		readsPrivate := map[string]bool{}
 		for _, principal := range f.principals {
-			writer := httptest.NewRecorder()
 			r := f.literalRequest(principal.user, nil, nil)
 			r.Method, r.URL.Path = http.MethodGet, "/api/loops"
-			service.listLoops(writer, r)
+			writer := serve(r)
 			var loops []domain.Loop
 			if writer.Code != http.StatusOK || json.Unmarshal(writer.Body.Bytes(), &loops) != nil {
 				t.Fatalf("%s: list loops %d %s", principal.name, writer.Code, writer.Body.String())
@@ -115,11 +119,9 @@ func TestLoopAttachmentVisibility(t *testing.T) {
 		}
 		// Delete through the app's own handler: the loop goes, its claimed
 		// upload records stay behind.
-		writer := httptest.NewRecorder()
 		r := f.literalRequest(owner, nil, nil)
 		r.Method, r.URL.Path = http.MethodDelete, "/api/loops/"+prefix+"deleted"
-		r.SetPathValue("id", prefix+"deleted")
-		service.deleteLoop(writer, r)
+		writer := serve(r)
 		if writer.Code != http.StatusNoContent {
 			t.Fatalf("delete loop %d %s", writer.Code, writer.Body.String())
 		}

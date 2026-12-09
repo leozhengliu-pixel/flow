@@ -122,7 +122,6 @@ func TestBearerAuthorizationAfterMetadataWrite(t *testing.T) {
 }
 
 func TestMCPProjectReadReauthorizesAfterMetadataWrite(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	db := newScaleDatabase(t)
 	s := &server{store: db.repo, uploadPath: t.TempDir()}
 	s.agent.Enabled, s.agent.ToolsEnabled, s.agent.WorkerSecret = true, true, testWorkerSecret
@@ -152,11 +151,19 @@ func TestMCPProjectReadReauthorizesAfterMetadataWrite(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			before, err := db.repo.AuthzEpoch(t.Context(), db.workspaceID)
+			if err != nil || before == "" {
+				t.Fatalf("read admitted authorization epoch: %q, %v", before, err)
+			}
+			head, err := db.repo.WorkspaceChangeHead(t.Context(), db.key)
+			if err != nil {
+				t.Fatal(err)
+			}
 			observations := 0
 			deny := tc.name == "scope-removed" || tc.name == "revoked"
 			observed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				ctx := store.WithSQLStatementObserver(r.Context(), func(query string) {
-					// ResolveAccess has read the compatibility stamp and is
+					// ResolveAccess has read the journal epoch and is
 					// about to read the principal. No snapshot is pinned yet.
 					if !strings.Contains(query, "m.role,m.status,t.team_id,t.role") {
 						return
@@ -199,8 +206,23 @@ func TestMCPProjectReadReauthorizesAfterMetadataWrite(t *testing.T) {
 			if status != http.StatusOK || !ok || result["isError"] != deny || strings.Contains(string(body), "mcp-recheck-project") == deny {
 				t.Fatalf("list_projects returned %d after %d policy reads: %v", status, observations, response)
 			}
-			if deny && !strings.Contains(runToolText(result), "credential access was revoked") || !deny && observations < 3 {
-				t.Fatalf("list_projects did not reauthorize: observations=%d result=%v", observations, result)
+			if observations == 0 || deny && (runToolText(result) != store.ErrAuthForbidden.Error() || result["structuredContent"] != nil) {
+				t.Fatalf("list_projects authorization: observations=%d result=%v", observations, result)
+			}
+			after, err := db.repo.AuthzEpoch(t.Context(), db.workspaceID)
+			if err != nil || (after != before) != deny {
+				t.Fatalf("authorization epoch after %s: %q to %q, %v", tc.name, before, after, err)
+			}
+			changes, err := db.repo.WorkspaceChanges(t.Context(), db.workspaceID, head, 2)
+			if err != nil || changes.ResyncRequired || changes.HasMore || changes.Head != head+1 || len(changes.Records) != 1 {
+				t.Fatalf("expected one committed interleaved write after %d: %+v, %v", head, changes, err)
+			}
+			wantType, wantID := "test.personal_skill_saved", "during-"+tc.name
+			if deny {
+				wantType, wantID = "test.project_recheck_denied", id
+			}
+			if change := changes.Records[0]; change.Seq != changes.Head || change.Event.Type != wantType || change.Event.AggregateID != wantID {
+				t.Fatalf("interleaved write: %+v, want %s for %s", change, wantType, wantID)
 			}
 		})
 	}
