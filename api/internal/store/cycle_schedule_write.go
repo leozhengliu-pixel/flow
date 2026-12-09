@@ -406,12 +406,18 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return err
 		}
 		attempt.owner.source = stored
-		current, err := metadataLogicalInstalledCandidate(ctx, stored)
-		if err != nil {
-			return err
+		var cloned *metadataLogicalSource
+		if pointDocument && portfolioDocument.standaloneCreate() {
+			cloned, err = cloneStandaloneDocumentCreateSource(ctx, stored)
+		} else {
+			var current *metadataLogicalSource
+			current, err = metadataLogicalInstalledCandidate(ctx, stored)
+			if err != nil {
+				return err
+			}
+			defer current.Release()
+			cloned, err = cloneMetadataLogicalSnapshot(ctx, current)
 		}
-		defer current.Release()
-		cloned, err := cloneMetadataLogicalSnapshot(ctx, current)
 		if err != nil {
 			return err
 		}
@@ -874,15 +880,26 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		eventScratch.Close()
 
-		if err := tx.Commit(); err != nil {
-			if pointDocument && errors.Is(err, ErrConcurrentWrite) {
-				return errors.Join(errMutationCopyStale, err)
-			}
-			return err
+		install := func() error {
+			written = true
+			return publication.Install()
 		}
-		written = true
-		if err := publication.Install(); err != nil {
-			return err
+		if pointDocument {
+			// Install before event numbering so that work does not delay the
+			// next writer's use of the committed generation.
+			if err := tx.commit(install); err != nil {
+				if !written && errors.Is(err, ErrConcurrentWrite) {
+					return errors.Join(errMutationCopyStale, err)
+				}
+				return err
+			}
+		} else {
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			if err := install(); err != nil {
+				return err
+			}
 		}
 		changedIssues, committed, realtime = append(changed, deleted...), event, nextRealtime
 		traceMark(ctx, "commit")

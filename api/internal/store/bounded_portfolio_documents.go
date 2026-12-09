@@ -486,6 +486,24 @@ func (p *portfolioDocumentImage) extraFields() []string {
 	return []string{"documents", "drafts", "favorites", "subscriptions", "trash"}
 }
 
+func (p *portfolioDocumentImage) standaloneCreate() bool {
+	return p.create != nil && p.create.TemplateID == "" && len(p.create.ProjectIDs) == 0 &&
+		len(p.create.IssueIDs) == 0 && len(p.create.SubscriberIDs) == 0
+}
+
+var portfolioDocumentCreateFields = []string{"workspace", "viewer", "teams"}
+
+func cloneStandaloneDocumentCreateSource(ctx context.Context, source *metadataLogicalSource) (*metadataLogicalSource, error) {
+	// Clone the callback inputs and share the rest of the installed frames.
+	ctx = metadataLogicalSourceScratchContext(ctx, source)
+	return source.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+		if slices.Contains(portfolioDocumentCreateFields, name) {
+			return metadataLogicalSnapshotCloneNode(ctx, node)
+		}
+		return metadataAggregateStoredNode{node}, false, nil
+	})
+}
+
 func (p *portfolioDocumentImage) resolve(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource) (MutationScope, error) {
 	if p.create != nil {
 		return MutationScope{IssueIDs: p.create.IssueIDs}, nil
@@ -613,7 +631,7 @@ func (p *portfolioDocumentImage) inputs(ctx context.Context, owner *ResourceRead
 		return p.restoreInputs(ctx, owner, source)
 	}
 	if p.create != nil {
-		if err := portfolioReadFields(ctx, owner, source, &data, "workspace", "viewer", "teams"); err != nil {
+		if err := portfolioReadFields(ctx, owner, source, &data, portfolioDocumentCreateFields...); err != nil {
 			return data, err
 		}
 		if id := p.create.TemplateID; id != "" {

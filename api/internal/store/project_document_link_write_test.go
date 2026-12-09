@@ -99,6 +99,67 @@ func TestPortfolioDocumentCreateLocksAuthorizationAfterCallback(t *testing.T) {
 	}
 }
 
+func TestPortfolioDocumentCreateSkipsUnrelatedSnapshotFrames(t *testing.T) {
+	metadataLogicalSpoolCounting.Store(true)
+	t.Cleanup(func() { metadataLogicalSpoolCounting.Store(false) })
+	measure := func(records int) projectLinkWriteCost {
+		f := journalScaleDatabase(t)
+		workspace := f.data.Workspace.URLKey
+		at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.hot_document_seed", "", nil, func(data *domain.Bootstrap) error {
+			data.Documents = append(data.Documents, domain.Document{ID: "first-document", SlugID: "first-document", Title: "First", CreatedAt: at})
+			for i := range records {
+				id := fmt.Sprintf("unrelated-%04d", i)
+				data.Projects = append(data.Projects, domain.Project{ID: id, Name: id, Lead: &data.Viewer,
+					Description: strings.Repeat("Project description. ", 300), CreatedAt: at})
+				data.Trash = append(data.Trash, domain.TrashEntry{ID: id, ResourceType: "project", ResourceID: id,
+					Payload: json.RawMessage(`{"title":"` + id + `"}`), DeletedBy: data.Viewer, DeletedAt: at})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		view := documentPointView(t, f)
+		view.metadataResidency.requireCoverage = true
+		cost := projectLinkWrite(t, projectLinkCreate(view, workspace, "standalone-document", nil, at))
+		if view.WorkspaceMetadataDecodes() != 0 || view.MetadataWorkUsedForTesting() != 0 {
+			t.Fatal("document creation filled a workspace snapshot or retained work")
+		}
+		t.Logf("%d unrelated projects and trash entries: scanned %d spool bytes, sent %d SQL bytes in %d statements (%s)",
+			records, cost.read, cost.written, cost.statements, cost.elapsed)
+		return cost
+	}
+	small, large := measure(8), measure(256)
+	if large.statements != small.statements || large.written > small.written+256 || large.read > small.read+8192 {
+		t.Fatalf("unrelated metadata increased document creation work: small %+v, large %+v", small, large)
+	}
+}
+
+func TestPortfolioDocumentPublishesBeforeEventNumbering(t *testing.T) {
+	f := journalScaleDatabase(t)
+	view := documentPointView(t, f)
+	view.metadataResidency.requireCoverage = true
+	workspace := f.data.Workspace.URLKey
+	var observed int
+	f.db.commitHooks.Store(&commitHooks{afterSequence: func(tx *sqlTx) {
+		if tx.metadataCommitStamps[workspace] == nil {
+			return
+		}
+		observed++
+		stamp, err := readMetadataStamp(t.Context(), f.db, workspace)
+		if err != nil || !view.residentPeerSourceCurrent(workspace, stamp) {
+			t.Errorf("event numbering completed before its committed document generation was visible: %v", err)
+		}
+	}})
+	t.Cleanup(func() { f.db.commitHooks.Store(nil) })
+	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	projectLinkWrite(t, projectLinkCreate(view, workspace, "sequenced-document", nil, at))
+	projectLinkWrite(t, projectLinkDelete(view, workspace, "sequenced-document", at.Add(time.Minute)))
+	if observed != 2 {
+		t.Fatalf("observed %d document commits, want 2", observed)
+	}
+}
+
 func TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces(t *testing.T) {
 	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") != "mysql" {
 		t.Skip("requires read-committed MySQL transactions")

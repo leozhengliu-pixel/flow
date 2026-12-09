@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Skip unrelated workspace records when creating a standalone document (#300).
+- Publish document writes before numbering their events so concurrent writers can reuse the committed workspace generation (#300).
 - Keep the Share popover open while a document's access change refreshes the authorized snapshot.
 - Keep the open document Template menu mounted while the startup timezone update refreshes the workspace snapshot.
 - Show Document not found when the document read is refused, and keep the Deleted view available for documents in the trash.
