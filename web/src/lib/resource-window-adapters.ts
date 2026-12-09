@@ -10,6 +10,14 @@ import { modelRecordKind } from '@/lib/sync-wire'
 import { openResourceClient, readResourceCollection, readResourceDirectory, resourceEndpointUnavailable } from '@/lib/resource-window-transport'
 import { removeDocument, upsertDocument } from '@/lib/realtime-entity-sync'
 
+type DocumentRoute = Extract<AppRoute, { kind: 'document' }>
+const missingDocumentRoute = Symbol('missingDocumentRoute')
+type ResourceBootstrapData = BootstrapData & { [missingDocumentRoute]?: DocumentRoute }
+
+export function openResourceDocumentMissing(data: ResourceBootstrapData | null | undefined, route: AppRoute) {
+  return data?.[missingDocumentRoute] === route
+}
+
 const documentRefreshes = new WeakMap<SyncClient, Map<string, Promise<LoadedResourceDocument>>>()
 
 export function resourceRefreshPending(client?: SyncClient): boolean {
@@ -67,7 +75,7 @@ export async function loadResourceSummaries(data: BootstrapData, query: SyncPage
   throw new SyncProtocolUnavailable('Complete selection exceeds the resource window budget')
 }
 
-export async function fetchResourceSurfaceBootstrap(workspaceKey: string, surface: SyncSurface | undefined, legacy: () => Promise<BootstrapData>, signal?: AbortSignal, quiet?: boolean, openDocument?: () => string | undefined): Promise<BootstrapData> {
+export async function fetchResourceSurfaceBootstrap(workspaceKey: string, surface: SyncSurface | undefined, legacy: () => Promise<BootstrapData>, signal?: AbortSignal, quiet?: boolean, openDocument?: () => DocumentRoute | undefined): Promise<BootstrapData> {
   const withDocument = (data: BootstrapData) => loadOpenResourceDocument(data, openDocument, signal)
   if (surface === 'people-directory' || surface === 'document-detail' || surface === 'document-directory' || surface === 'trash-directory') {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -113,19 +121,21 @@ export async function fetchResourceSurfaceBootstrap(workspaceKey: string, surfac
 }
 
 /** Publish the directory with the authorized body so replacing a snapshot keeps the editor mounted. */
-export async function loadOpenResourceDocument(data: BootstrapData, openDocument?: () => string | undefined, signal = new AbortController().signal): Promise<BootstrapData> {
-  const ref = openDocument?.()
-  if (!ref) return data
+export async function loadOpenResourceDocument(data: BootstrapData, openDocument?: () => DocumentRoute | undefined, signal = new AbortController().signal): Promise<ResourceBootstrapData> {
+  const route = openDocument?.()
+  if (!route) return data
+  const ref = route.documentSlugId
   try {
     const loaded = await loadResourceDocument(data, ref, signal)
-    return ref === openDocument?.() ? applyResourceDocument(data, loaded) : data
+    return route === openDocument?.() ? applyResourceDocument(data, loaded) : data
   } catch (error) {
     if (!(error instanceof ApiError && [403, 404].includes(error.status))) throw error
+    if (route !== openDocument?.()) return data
     const trashed = resourceTrashedDocument(data.trash, ref)
     const document = trashed?.document ?? data.documents.find(item => item.slugId === ref || item.id === ref) ?? findDocumentBySlugSuffix(data.documents, ref)
-    if (!document) return data
-    const next = removeDocument(data, document.id)
-    return trashed ? { ...next, trash: next.trash.filter(entry => entry.id !== trashed.entry.id) } : next
+    const next = document ? removeDocument(data, document.id) : data
+    // Carry the authoritative refusal with the snapshot for this navigation.
+    return { ...next, [missingDocumentRoute]: route, ...(trashed && { trash: next.trash.filter(entry => entry.id !== trashed.entry.id) }) }
   }
 }
 

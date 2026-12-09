@@ -393,7 +393,7 @@ import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVi
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { isConnectivityError, realtimeClientId } from '@/lib/api-client'
-import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceComments, refreshResourceDocument, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
+import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import { queryWindowSyncSurface } from '@/lib/query-window-surfaces'
 import type { RealtimeEvent } from '@/types/flow'
@@ -910,9 +910,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     : undefined;
   const localIssueRoute = localStoreRoute(route);
   const bootstrapDocumentRef = useLatestRef(route.kind === 'document' ? route : undefined);
-  const openDocumentRefFor = useCallback((workspaceKey: string) => {
+  const openDocumentFor = useCallback((workspaceKey: string) => {
     const open = bootstrapDocumentRef.current;
-    return open?.workspaceSlug === workspaceKey ? open.documentSlugId : undefined;
+    return open?.workspaceSlug === workspaceKey ? open : undefined;
   }, [bootstrapDocumentRef]);
   const fetchRouteBootstrap = useCallback(async (workspaceKey: string, projection?: import('@/lib/api').BootstrapProjection, signal?: AbortSignal, quiet?: boolean) => {
     if (localIssueRoute && !projection && !syncSurface) {
@@ -923,9 +923,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         return rememberTrashRetention(restored);
       }
     }
-    const openDocument = syncSurface === 'document-detail' ? () => openDocumentRefFor(workspaceKey) : undefined;
+    const openDocument = syncSurface === 'document-detail' ? () => openDocumentFor(workspaceKey) : undefined;
     return fetchResourceSurfaceBootstrap(workspaceKey, useSyncSurface, () => fetchBootstrap(workspaceKey, projection, signal, quiet), signal, quiet, openDocument);
-  }, [account, openDocumentRefFor, localIssueRoute, syncSurface, useSyncSurface]);
+  }, [account, openDocumentFor, localIssueRoute, syncSurface, useSyncSurface]);
   const { t: translateTitle, locale } = useI18n();
   const pagedInboxUnread = useInboxUnreadCount(route.kind === 'inbox' && data?.issueCollectionPaged ? loadedWorkspaceKey : undefined);
   useEffect(() => {
@@ -1956,7 +1956,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     client.requestReset();
   });
   // A document the loaded data does not hold yet (one an Agent reply just wrote) is fetched instead of left blank.
-  const routeDocument = useRouteDocument({ data, slugId: documentSlug, found: Boolean(pageDocument) && documentCompleteness !== 'stale', setData });
+  const routeDocument = useRouteDocument({
+    data, slugId: documentSlug, found: Boolean(pageDocument) && documentCompleteness !== 'stale',
+    missingFromBootstrap: !pageDocument && openResourceDocumentMissing(data, route), setData,
+  });
   const openingSearchDocument = !snapshotUnconfirmed && routeDocument !== 'missing' ? searchDocumentRoute?.document : undefined;
   useEffect(() => {
     if (searchDocument && !searchDocumentRoute) setSearchDocument(undefined);
@@ -2351,7 +2354,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       try {
         [next,visibility]=await Promise.all([slim ? realtimeMetadataBootstrap(workspace) : fetchBootstrap(workspace,bootstrapRefreshProjection({routeProjection:bootstrapProjection,loadedRequestKey:loadedBootstrapRequestKey.current,viewerId,workspaceKey:workspace})),checkVisibility ? fetchVisibleIssueIds(workspace,checkedIds) : Promise.resolve(undefined)]);
         if (openedDocument()) return;
-        if (route.kind === 'document') next = await loadOpenResourceDocument(next, () => openDocumentRefFor(workspace));
+        if (route.kind === 'document') next = await loadOpenResourceDocument(next, () => openDocumentFor(workspace));
       } catch(error) {
         if(checkVisibility && sessionViewerRef.current===viewerId)setDetailAccessPending(workspace);
         throw error;
@@ -4201,7 +4204,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       };
       setProjectDocumentDraft(draft);
       void DocumentPage.preload().catch(() => undefined);
-      const notice = toast.loading(translateTitle('Creating document…'));
       try {
         return await createProjectDocument({
           projectId,
@@ -4219,8 +4221,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       } catch (error) {
         startTransition(clearDraft);
         throw error;
-      } finally {
-        toast.dismiss(notice);
       }
     }
     if (!input.url) throw new Error("A link URL is required");

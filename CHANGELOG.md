@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Show Document not found when the document read is refused, and keep the Deleted view available for documents in the trash.
+- Show the project document canvas during creation and return to the project overview when creation is refused.
 - Wait for the project Activity composer to render before checking its controls in browser acceptance.
 - Check that pasted file cards finish uploading after a peer renames the open document.
 - Release cold workspace write locks when metadata installation panics, so later writes can proceed.

@@ -3,7 +3,7 @@ import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
 import { QueryWindowStore } from '@/lib/query-window-store'
 import { SyncClient, SyncResetRequired } from '@/lib/sync-client'
 import { ApiError } from '@/lib/api-client'
-import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadResourceDocument, loadResourceSummaries, refreshResourceDocument, resourceDocumentForAction, resourceRefreshPending, resourceSelection, resourceSyncSurface, resourceTrashedDocument, resourceWindowDocuments, resourceWindowStale } from '@/lib/resource-window-adapters'
+import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceSummaries, openResourceDocumentMissing, refreshResourceDocument, resourceDocumentForAction, resourceRefreshPending, resourceSelection, resourceSyncSurface, resourceTrashedDocument, resourceWindowDocuments, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import type { FlowDocument, SyncManifest, SyncRecord } from '@/types/flow'
 
@@ -160,13 +160,25 @@ describe('resource windows', () => {
       return { items: [], next: '', hasMore: false, revision: '1', authzEpoch: 'epoch' }
     })
     const legacy = vi.fn()
-    const data = await fetchResourceSurfaceBootstrap('workspace', 'document-detail', legacy, undefined, undefined, () => document.slugId)
+    const route = { kind: 'document', workspaceSlug: 'workspace', documentSlugId: document.slugId } as const
+    const data = await fetchResourceSurfaceBootstrap('workspace', 'document-detail', legacy, undefined, undefined, () => route)
     expect(data.projects).toEqual([project])
     expect(data.documents[0].content).toBe(document.content)
     expect(api.request.mock.calls.filter(([path]) => path.startsWith('/api/projects/')).map(([path]) => path)).toEqual([
       `/api/projects/${project.id}`, '/api/projects/private',
     ])
     expect(legacy).not.toHaveBeenCalled()
+  })
+
+  it.each([403, 404])('carries a refused open-document read only for the navigation that made it (%s)', async status => {
+    const snapshot = makeBootstrap({ documents: [document] })
+    const route = { kind: 'document', workspaceSlug: 'workspace', documentSlugId: document.slugId } as const
+    api.getDocument.mockRejectedValue(new ApiError('Read refused', status))
+    const data = await loadOpenResourceDocument(snapshot, () => route)
+
+    expect(data.documents).toEqual([])
+    expect(openResourceDocumentMissing({ ...data }, route)).toBe(true)
+    expect(openResourceDocumentMissing(data, { ...route })).toBe(false)
   })
 
   it('preserves the authorized compatibility directory when the resource capability is absent', async () => {

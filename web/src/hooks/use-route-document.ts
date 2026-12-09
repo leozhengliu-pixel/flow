@@ -18,12 +18,13 @@ export const hasLoadedRouteDocumentBody = (document: FlowDocument) => loadedRout
  * workspace data instead of showing nothing; only a document the server does not know (or the viewer may not open)
  * reads as not found.
  */
-export function useRouteDocument({ data, slugId, found, setData }: {
+export function useRouteDocument({ data, slugId, found, missingFromBootstrap, setData }: {
   data: BootstrapData | null | undefined
   /** The document route's slug, or undefined on any other route. */
   slugId: string | undefined
   /** The page already has the document (or its trash entry). */
   found: boolean
+  missingFromBootstrap?: boolean
   setData: Dispatch<SetStateAction<BootstrapData | null>>
 }): RouteDocumentState {
   const workspaceKey = data?.workspace.urlKey
@@ -61,7 +62,8 @@ export function useRouteDocument({ data, slugId, found, setData }: {
     })
     return () => controller.abort()
   }, [candidateId, client, commentScope, latestData, setData, workspaceKey])
-  const wanted = slugId && workspaceKey && data && (!data.resourceDetailsOmitted || client) && !found ? JSON.stringify([data.workspace.id, data.viewer.id, data.sync?.authzEpoch, slugId, record?.version, record?.completeness]) : undefined
+  const missing = slugId && missingFromBootstrap
+  const wanted = slugId && workspaceKey && data && (!data.resourceDetailsOmitted || client) && !found && !missing ? JSON.stringify([data.workspace.id, data.viewer.id, data.sync?.authzEpoch, slugId, record?.version, record?.completeness]) : undefined
   const [result, setResult] = useState<{ key: string; state: 'missing' }>()
   useEffect(() => {
     if (!wanted) return
@@ -92,6 +94,7 @@ export function useRouteDocument({ data, slugId, found, setData }: {
     })
     return () => { active = false; controller.abort() }
   }, [wanted, setData, client, slugId, candidateId, data?.workspace.id, data?.viewer.id, latestData])
+  if (missing) return 'missing'
   if (!wanted) return undefined
   return result?.key === wanted ? result.state : 'loading'
 }
