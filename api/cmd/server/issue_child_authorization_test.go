@@ -174,8 +174,6 @@ func issueChildAuthorizationCall(t *testing.T, source *store.SQLiteStore, reques
 }
 
 func TestIssueChildAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -207,7 +205,7 @@ func TestIssueChildAuthorization(t *testing.T) {
 			}
 		}
 		setGrant("commenter")
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "issues", "comments"), workspace, "scale_p21.sw47_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "issues", "comments"), workspace, "scale_p21.sw47_seed", "", nil, func(data *domain.Bootstrap) error {
 			for index := range data.Issues {
 				issue := &data.Issues[index]
 				if issue.ID == public.ID {

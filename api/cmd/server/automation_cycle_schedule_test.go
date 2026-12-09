@@ -51,20 +51,11 @@ type metadataRow struct {
 }
 
 type automationCycleScheduleRun struct {
-	Normalized any
-	Before     discussionWriteRows
-	After      discussionWriteRows
-	BeforeMeta []metadataRow
-	Metadata   []metadataRow
-	PriorCycle []domain.Cycle
-	Cycles     []domain.Cycle
-	Started    time.Time
-	Finished   time.Time
-	Peak       int
-	Events     int
-	Stopped    bool
-	Writes     int
-	SQL        int
+	Before discussionWriteRows
+	After  discussionWriteRows
+	Cycles []domain.Cycle
+	Peak   int
+	Events int
 }
 
 func automationCycleScheduleSetup(t *testing.T) automationCycleScheduleFixture {
@@ -77,10 +68,6 @@ func automationCycleScheduleSetup(t *testing.T) automationCycleScheduleFixture {
 	t.Cleanup(func() { _ = repo.Close() })
 	platform := resourceAccessScaleFixture(t, repo)
 	_, actor := resourceAccessScaleJoin(t, platform, "SW182 inherited actor", idgen.New("sw182-actor-")+"@example.test", "member")
-	probe, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), platform.data.Workspace.URLKey)
-	if err != nil {
-		t.Fatal(err)
-	}
 	reader := &scaleDatabase{config: config}
 	t.Cleanup(func() {
 		if reader.reader != nil {
@@ -98,19 +85,15 @@ func automationCycleScheduleSetup(t *testing.T) automationCycleScheduleFixture {
 	prefix := idgen.New("sw182-")
 	return automationCycleScheduleFixture{
 		notificationsFixture: notificationsFixture{
-			policyDifferentialFixture: policyDifferentialFixture{scalePlatformFixture: platform, probe: probe, testingT: t},
+			policyDifferentialFixture: policyDifferentialFixture{scalePlatformFixture: platform, testingT: t},
 			reader:                    reader,
 		},
 		prefix: prefix, team: prefix + "team", other: prefix + "other", project: prefix + "project", base: base, actor: actor,
 	}
 }
 
-func automationCycleScheduleSeed(t *testing.T, f automationCycleScheduleFixture, test automationCycleScheduleCase, now time.Time, reload bool) (domain.Bootstrap, time.Time) {
+func automationCycleScheduleSeed(t *testing.T, f automationCycleScheduleFixture, test automationCycleScheduleCase, now time.Time, reload bool) (domain.Bootstrap, time.Time, func()) {
 	t.Helper()
-	for _, source := range []*store.SQLiteStore{f.repository, f.probe} {
-		source.SetWebhookSink(nil)
-		source.SetRealtimeSink(nil)
-	}
 	if err := f.repository.ReloadWorkspace(t.Context(), f.data.Workspace.URLKey); err != nil {
 		t.Fatal(err)
 	}
@@ -121,16 +104,21 @@ func automationCycleScheduleSeed(t *testing.T, f automationCycleScheduleFixture,
 		upcoming = 2
 	}
 	var freshAt time.Time
-	restore := store.ForceFullMutationsForTesting(true)
-	err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw182_fixture", "", nil, func(data *domain.Bootstrap) error {
+	team := domain.Team{ID: f.team, Key: "TICK", Name: "Ticker team"}
+	teamRowKey := func(index int) string { return fmt.Sprintf("%s-occurrence-%d", f.team, index) }
+	err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Viewer, data.ViewerRole = f.base.Viewer, f.base.ViewerRole
 		historyActor := data.Viewer
 		if test.inherited {
 			historyActor = f.actor
 		}
 		data.Teams = []domain.Team{{ID: f.other, Key: "OTHER", Name: "Other team"}}
-		for range duplicates {
-			data.Teams = append(data.Teams, domain.Team{ID: f.team, Key: "TICK", Name: "Ticker team"})
+		for index := range duplicates {
+			row := team
+			if index > 0 {
+				row.ID = teamRowKey(index)
+			}
+			data.Teams = append(data.Teams, row)
 		}
 		data.CycleSettings = map[string]domain.CycleSettings{
 			f.team:  {Enabled: true, AutoCreate: true, AutoMigrate: true, DurationWeeks: 2, UpcomingCount: upcoming},
@@ -262,9 +250,49 @@ func automationCycleScheduleSeed(t *testing.T, f automationCycleScheduleFixture,
 		}
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
+	}
+	restoreTeams := func() {}
+	if duplicates > 1 {
+		// Keep ordered occurrences in the split collection. New writes of
+		// duplicate team IDs leave an inline root that serving opens refuse.
+		query := "UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='teams' AND record_key=?"
+		switch f.reader.config.Driver {
+		case "postgres", "postgresql":
+			query = "UPDATE workspace_metadata_records SET data=$1 WHERE workspace_key=$2 AND field='teams' AND record_key=$3"
+		}
+		db := f.reader.sqlDB(t)
+		writeTeams := func(ctx context.Context, duplicate bool) {
+			t.Helper()
+			for index := 1; index < duplicates; index++ {
+				row, key := team, teamRowKey(index)
+				if !duplicate {
+					row.ID = key
+				}
+				raw, err := json.Marshal(row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				written, err := db.ExecContext(ctx, query, raw, f.data.Workspace.URLKey, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if count, err := written.RowsAffected(); err != nil || duplicate && count != 1 {
+					t.Fatal("could not rewrite team occurrence", index, count, err)
+				}
+			}
+			if err := f.repository.ReloadWorkspace(ctx, f.data.Workspace.URLKey); err != nil {
+				t.Fatal(err)
+			}
+		}
+		restoreTeams = sync.OnceFunc(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			writeTeams(ctx, false)
+		})
+		t.Cleanup(restoreTeams)
+		writeTeams(t.Context(), true)
 	}
 	if test.poisonCount {
 		automationCycleSchedulePoisonCount(t, f)
@@ -274,14 +302,19 @@ func automationCycleScheduleSeed(t *testing.T, f automationCycleScheduleFixture,
 			t.Fatal(err)
 		}
 	}
-	if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), f.repository, f.data.Workspace.URLKey); err != nil {
-		t.Fatal(err)
-	}
 	before, found := f.repository.WorkspaceMetadataFields(f.data.Workspace.URLKey, "teams", "cycles", "cycleSettings", "viewerRole")
 	if !found {
 		t.Fatal("missing seeded ticker metadata")
 	}
-	return before, freshAt
+	if len(before.Teams) != duplicates+1 || before.Teams[0].ID != f.other {
+		t.Fatal("seeded ticker team occurrence order changed", before.Teams)
+	}
+	for _, occurrence := range before.Teams[1:] {
+		if occurrence.ID != f.team {
+			t.Fatal("seeded ticker lost a duplicate team occurrence", occurrence)
+		}
+	}
+	return before, freshAt, restoreTeams
 }
 
 func automationCycleSchedulePoisonCount(t *testing.T, f automationCycleScheduleFixture) {
@@ -523,67 +556,11 @@ func canonicalProject(t *testing.T, f automationCycleScheduleFixture) map[string
 	return nil
 }
 
-func automationCycleScheduleNormalize(t *testing.T, got discussionWriteOutcome, before discussionWriteRows, metadata []metadataRow, native, prior domain.Bootstrap, project any, started, finished time.Time, freshID string, freshAt time.Time) any {
+func automationCycleScheduleTick(t *testing.T, f automationCycleScheduleFixture, test automationCycleScheduleCase, now time.Time, reload bool, key, failure string) automationCycleScheduleRun {
 	t.Helper()
-	value := discussionWriteNormalized(t, got, before, started, finished).(map[string]any)
-	value["Metadata"] = notificationsJSON(t, metadata)
-	value["Native"] = notificationsJSON(t, native)
-	value["NativeProject"] = project
-	if publications, ok := value["Realtime"].([]any); ok {
-		for _, publication := range publications {
-			object := publication.(map[string]any)
-			if cursor, ok := object["seq"].(json.Number); ok && cursor.String() != "0" {
-				object["seq"] = "<committed-cursor>"
-			}
-		}
-	}
-	existing := map[string]bool{}
-	for _, cycle := range prior.Cycles {
-		existing[cycle.ID] = true
-	}
-	generated := map[string]string{}
-	for _, cycle := range native.Cycles {
-		if !existing[cycle.ID] {
-			generated[cycle.ID] = fmt.Sprintf("<generated-cycle:%d>", len(generated))
-		}
-	}
-	freshStamp := freshAt.Format(time.RFC3339Nano)
-	var visit func(any, string) any
-	visit = func(value any, field string) any {
-		switch item := value.(type) {
-		case string:
-			if replacement, found := generated[item]; found {
-				return replacement
-			}
-			switch strings.ToLower(field) {
-			case "createdat", "updatedat", "editedat", "nextattemptat":
-				if clock, err := time.Parse(time.RFC3339Nano, item); err == nil && !clock.Before(started) && !clock.After(finished) {
-					return "<generated-clock>"
-				}
-			}
-		case map[string]any:
-			for key, child := range item {
-				// Account for the per-arm fixture timestamp only after
-				// verifying it was preserved in the canonical issue row.
-				if !freshAt.IsZero() && key == "createdAt" && item["id"] == freshID && child == freshStamp {
-					item[key] = "<fresh-fixture-clock>"
-					continue
-				}
-				item[key] = visit(child, key)
-			}
-		case []any:
-			for index := range item {
-				item[index] = visit(item[index], field)
-			}
-		}
-		return value
-	}
-	return visit(value, "")
-}
-
-func automationCycleScheduleTick(t *testing.T, f automationCycleScheduleFixture, source *store.SQLiteStore, test automationCycleScheduleCase, now time.Time, reload bool, key, failure string) automationCycleScheduleRun {
-	t.Helper()
-	nativeBefore, freshAt := automationCycleScheduleSeed(t, f, test, now, reload)
+	source := f.repository
+	nativeBefore, freshAt, restoreTeams := automationCycleScheduleSeed(t, f, test, now, reload)
+	defer restoreTeams()
 	if test.poisonCount {
 		// Reload normalizes native counts against its unloaded issue slice.
 		// The canonical marker distinguishes writes by the actual branches.
@@ -597,7 +574,7 @@ func automationCycleScheduleTick(t *testing.T, f automationCycleScheduleFixture,
 	for _, event := range automationCycleScheduleEvents(t, f) {
 		priorIDs[event.ID] = true
 	}
-	got, result := discussionWriteOutcome{}, automationCycleScheduleRun{Before: before, BeforeMeta: metadataBefore, PriorCycle: nativeBefore.Cycles}
+	got, result := discussionWriteOutcome{}, automationCycleScheduleRun{Before: before}
 	var peak, statements, writes atomic.Int64
 	var stopped atomic.Bool
 	var peakMu sync.Mutex
@@ -663,13 +640,9 @@ func automationCycleScheduleTick(t *testing.T, f automationCycleScheduleFixture,
 		got.Realtime = append(got.Realtime, json.RawMessage(raw))
 	}
 	source.SetRealtimeSink(captureRealtime)
-	if source != f.repository {
-		f.repository.SetRealtimeSink(captureRealtime)
-	}
 	defer func() {
 		source.SetWebhookSink(nil)
 		source.SetRealtimeSink(nil)
-		f.repository.SetRealtimeSink(nil)
 	}()
 	ctx := t.Context()
 	if test.background {
@@ -721,13 +694,14 @@ func automationCycleScheduleTick(t *testing.T, f automationCycleScheduleFixture,
 		}
 	})
 	started := time.Now().UTC()
-	// Deliberately no caller-installed metadata frame or ForceFull override:
-	// the original ticker's actual scope resolver is part of this contract.
-	(&server{store: source}).maintainCycleSchedule(ctx, key, time.Now().UTC())
+	// Let the scheduler select its own metadata inputs.
+	err := (&server{store: source}).maintainCycleSchedule(ctx, key, time.Now().UTC())
+	if err != nil && (failure == "" || failure == "missing-workspace") {
+		t.Fatal("cycle schedule", err)
+	}
 	finished := time.Now().UTC()
-	result.Started, result.Finished = started, finished
-	result.SQL, result.Peak, result.Writes, result.Stopped = int(statements.Load()), int(peak.Load()), int(writes.Load()), stopped.Load()
-	t.Logf("ticker bounded=%t SQL=%d writes=%d peak=%d failure=%s", source.BoundedMetadataEnabled(), result.SQL, result.Writes, result.Peak, failure)
+	result.Peak = int(peak.Load())
+	t.Logf("ticker SQL=%d writes=%d peak=%d failure=%s", statements.Load(), writes.Load(), result.Peak, failure)
 	if tracePeaks {
 		peakMu.Lock()
 		for _, entry := range peakStatements {
@@ -760,7 +734,8 @@ func automationCycleScheduleTick(t *testing.T, f automationCycleScheduleFixture,
 		}
 	}
 	got.Rows = discussionWriteSql(t, f.notificationsFixture)
-	result.After, result.Metadata = got.Rows, automationCycleScheduleMetadata(t, f)
+	result.After = got.Rows
+	metadataAfter := automationCycleScheduleMetadata(t, f)
 	for _, event := range automationCycleScheduleEvents(t, f) {
 		if !priorIDs[event.ID] {
 			got.Events = append(got.Events, event)
@@ -769,11 +744,9 @@ func automationCycleScheduleTick(t *testing.T, f automationCycleScheduleFixture,
 	result.Events = len(got.Events)
 	wantedEvents := 0
 	if failure == "" {
-		for _, team := range nativeBefore.Teams {
-			if cycleScheduleDue(&nativeBefore, team.ID, now) {
-				wantedEvents = 1
-				break
-			}
+		switch test.schedule {
+		case "cooldown", "immediate", "duplicates", "empty":
+			wantedEvents = 1
 		}
 	}
 	if len(got.Events) != wantedEvents || len(got.Webhooks) != wantedEvents || len(got.Realtime) != wantedEvents {
@@ -799,14 +772,17 @@ func automationCycleScheduleTick(t *testing.T, f automationCycleScheduleFixture,
 			t.Fatal("cycle realtime event was not the persisted event", event.ID)
 		}
 	}
-	if failure == "rollback" && (!result.Stopped || result.Writes == 0) {
-		t.Fatal("rollback fixture did not reach event insertion after canonical writes", result.Stopped, result.Writes)
+	if failure == "rollback" && (!stopped.Load() || writes.Load() == 0) {
+		t.Fatal("rollback fixture did not reach event insertion after canonical writes", stopped.Load(), writes.Load())
 	}
-	if wantedEvents == 0 && (!reflect.DeepEqual(before, got.Rows) || !reflect.DeepEqual(metadataBefore, result.Metadata)) {
+	if wantedEvents == 0 && (!reflect.DeepEqual(before, got.Rows) || !reflect.DeepEqual(metadataBefore, metadataAfter)) {
 		t.Fatal("no-op/refused/rolled-back ticker changed business SQL rows")
 	}
 	native := automationCycleScheduleNative(t, f, source, nativeBefore)
 	result.Cycles = native.Cycles
+	if wantedEvents != 0 {
+		automationCycleScheduleCheckRows(t, f, test, nativeBefore, native, metadataBefore, metadataAfter)
+	}
 	if test.collision && wantedEvents != 0 {
 		var publication struct {
 			Snapshot struct {
@@ -839,7 +815,7 @@ func automationCycleScheduleTick(t *testing.T, f automationCycleScheduleFixture,
 		}
 		object := canonicalProject(t, f)
 		if object["issueCount"] != float64(expected) {
-			t.Fatal("ticker did not take the literal scoped/full count-repair branch", test.fullFallback, expected, object)
+			t.Fatal("ticker persisted an unexpected project count", test.fullFallback, expected, object["issueCount"])
 		}
 	} else if test.bulk > 1000 {
 		object, ok := project.(map[string]any)
@@ -861,7 +837,9 @@ func automationCycleScheduleTick(t *testing.T, f automationCycleScheduleFixture,
 			t.Fatalf("ticker changed issue creation time: got %s, want %s", issue.CreatedAt, freshAt)
 		}
 	}
-	result.Normalized = automationCycleScheduleNormalize(t, got, before, result.Metadata, native, nativeBefore, project, started, finished, freshID, freshAt)
+	if wantedEvents != 0 && test.schedule != "empty" {
+		automationCycleScheduleHistory(t, f, result, test)
+	}
 	if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
 		t.Fatal("ticker/native verification leaked ownership or decoded a full workspace", source.MetadataWorkUsedForTesting(), source.WorkspaceMetadataDecodes())
 	}
@@ -930,99 +908,95 @@ func automationCycleScheduleHistory(t *testing.T, f automationCycleScheduleFixtu
 	}
 }
 
-func automationCycleSchedulePair(t *testing.T, f automationCycleScheduleFixture, test automationCycleScheduleCase, reload bool, key string) automationCycleScheduleRun {
+func automationCycleScheduleCheckRows(t *testing.T, f automationCycleScheduleFixture, test automationCycleScheduleCase, before, after domain.Bootstrap, metadataBefore, metadataAfter []metadataRow) {
 	t.Helper()
-	now := time.Now().UTC()
-	old := automationCycleScheduleTick(t, f, f.repository, test, now, reload, key, "")
-	bounded := automationCycleScheduleTick(t, f, f.probe, test, now, reload, key, "")
-	if !reflect.DeepEqual(old.Normalized, bounded.Normalized) {
-		if !reflect.DeepEqual(old.Before, bounded.Before) {
-			t.Log("ticker fixture SQL preimages differ", policyFirstDifference(old.Before, bounded.Before))
-		}
-		t.Fatal("actual cycle ticker native/SQL/publication differential", policyFirstDifference(old.Normalized, bounded.Normalized))
+	if !slices.Equal(before.Teams, after.Teams) || !reflect.DeepEqual(before.CycleSettings, after.CycleSettings) {
+		t.Fatal("cycle maintenance changed team order or cycle settings")
 	}
-	// The seed's native values come back from the legacy in-memory copy as
-	// time.Local, while the bounded side decodes the identical stored JSON.
-	// With a non-zero process offset encoding/json maps that offset back to
-	// time.Local, but on a UTC process the stored value is "Z" and decodes to
-	// time.UTC: same instant, offset and zone name, differing only in the
-	// *Location pointer, which no response, stored row or event can carry
-	// (those are compared byte for byte above). Canonicalize only that
-	// zero-offset Local alias before the typed comparisons.
-	canonicalZone := func(source []domain.Cycle) []domain.Cycle {
-		cycles := slices.Clone(source)
-		for index := range cycles {
-			for _, clock := range []*time.Time{&cycles[index].StartsAt, &cycles[index].EndsAt, &cycles[index].CreatedAt, &cycles[index].UpdatedAt} {
-				if name, offset := clock.Zone(); clock.Location() == time.Local && offset == 0 && name == "UTC" {
-					*clock = clock.UTC()
-				}
-			}
-		}
-		return cycles
+	retained := func(rows []metadataRow) []metadataRow {
+		return slices.DeleteFunc(slices.Clone(rows), func(row metadataRow) bool {
+			return row.Field == "cycles" || row.Field == "projects"
+		})
 	}
-	normalizeNative := func(result automationCycleScheduleRun) []domain.Cycle {
-		cycles := canonicalZone(result.Cycles)
-		existing, generated := map[string]bool{}, map[string]string{}
-		for _, prior := range result.PriorCycle {
-			existing[prior.ID] = true
-		}
-		for index := range cycles {
-			if id := cycles[index].ID; !existing[id] {
-				if _, found := generated[id]; !found {
-					generated[id] = fmt.Sprintf("<generated-cycle:%d>", len(generated))
-				}
-				cycles[index].ID = generated[id]
-			}
-			for _, clock := range []*time.Time{&cycles[index].CreatedAt, &cycles[index].UpdatedAt} {
-				if !clock.Before(result.Started) && !clock.After(result.Finished) {
-					*clock = time.Time{}
-				}
-			}
-		}
-		return cycles
+	if !reflect.DeepEqual(retained(metadataBefore), retained(metadataAfter)) {
+		t.Fatal("cycle maintenance changed unrelated canonical metadata")
 	}
-	// The original scoped writer normalizes NUL strings during its changed
-	// cycle rebase. Preserve that actual AFTER value; never sanitize either
-	// side or demand seed-to-after invariance for a changed occurrence.
-	if !reflect.DeepEqual(normalizeNative(old), normalizeNative(bounded)) {
-		t.Fatal("typed native cycle AFTER values differ", policyFirstDifference(normalizeNative(old), normalizeNative(bounded)))
+	wantUpcoming := test.upcoming
+	if wantUpcoming == 0 {
+		wantUpcoming = 2
 	}
-	oldPrior, oldCycles := canonicalZone(old.PriorCycle), canonicalZone(old.Cycles)
-	boundedPrior, boundedCycles := canonicalZone(bounded.PriorCycle), canonicalZone(bounded.Cycles)
-	for index, before := range oldPrior {
-		// The literal scoped writer can rebase duplicate IDs into one native
-		// occurrence. Only demand seed invariance where it preserved an ordinal.
-		if index < len(oldCycles) && reflect.DeepEqual(before, oldCycles[index]) &&
-			!reflect.DeepEqual(boundedPrior[index], boundedCycles[index]) {
-			t.Fatal("bounded ticker changed a native cycle the literal ticker preserved", index, before.ID)
+	upcoming := 0
+	for _, cycle := range after.Cycles {
+		if cycle.TeamID == f.team && cycle.Status == "upcoming" {
+			upcoming++
 		}
 	}
-	oldAfter, boundedAfter := map[string]metadataRow{}, map[string]metadataRow{}
-	for _, row := range old.Metadata {
-		oldAfter[row.Field+"\n"+row.Key] = row
+	if upcoming < wantUpcoming || test.schedule == "empty" && upcoming != wantUpcoming {
+		t.Fatalf("cycle maintenance kept %d upcoming cycles, want %d", upcoming, wantUpcoming)
 	}
-	for _, row := range bounded.Metadata {
-		boundedAfter[row.Field+"\n"+row.Key] = row
-	}
-	for _, row := range old.BeforeMeta {
-		key := row.Field + "\n" + row.Key
-		if reflect.DeepEqual(row, oldAfter[key]) {
-			if !reflect.DeepEqual(row, boundedAfter[key]) {
-				t.Fatal("bounded ticker changed a canonical row the literal ticker preserved", row.Field, row.Key)
-			}
+	for index, cycle := range before.Cycles {
+		if test.fullFallback && index >= 4 {
+			break
+		}
+		if index >= len(after.Cycles) || after.Cycles[index].ID != cycle.ID || after.Cycles[index].TeamID != cycle.TeamID {
+			t.Fatal("cycle maintenance reordered existing cycle occurrences", index, cycle.ID)
+		}
+		wantStatus := cycle.Status
+		switch {
+		case index == 0 && test.schedule != "empty":
+			wantStatus = "completed"
+		case index == 1 && (test.schedule == "immediate" || test.schedule == "duplicates"):
+			wantStatus = "current"
+		}
+		got := after.Cycles[index]
+		if got.Status != wantStatus || !got.StartsAt.Equal(cycle.StartsAt) || !got.EndsAt.Equal(cycle.EndsAt) {
+			t.Fatalf("cycle occurrence %d changed dates or status: got %s, want %s", index, got.Status, wantStatus)
+		}
+		if got.Status == cycle.Status && !got.UpdatedAt.Equal(cycle.UpdatedAt) {
+			t.Fatal("unchanged cycle received a new update time", index, cycle.ID)
 		}
 	}
-	if test.schedule == "cooldown" || test.schedule == "immediate" || test.schedule == "duplicates" {
-		automationCycleScheduleHistory(t, f, old, test)
-		automationCycleScheduleHistory(t, f, bounded, test)
+	var stored []domain.Cycle
+	for _, row := range metadataAfter {
+		if row.Field != "cycles" {
+			continue
+		}
+		var cycle domain.Cycle
+		if err := json.Unmarshal(row.Data, &cycle); err != nil {
+			t.Fatal(err)
+		}
+		stored = append(stored, cycle)
 	}
-	return bounded
+	if len(stored) == 0 {
+		// Duplicate cycle IDs are persisted in the inline array.
+		rows := f.reader.query(t, `SELECT data FROM workspace_states WHERE workspace_key=?`, f.data.Workspace.URLKey)
+		defer rows.Close()
+		var root struct{ Cycles []domain.Cycle }
+		if !rows.Next() {
+			t.Fatal("cycle workspace root missing", rows.Err())
+		}
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &root); err != nil {
+			t.Fatal(err)
+		}
+		stored = root.Cycles
+	}
+	if len(stored) != len(after.Cycles) {
+		t.Fatal("stored and installed cycle counts differ", len(stored), len(after.Cycles))
+	}
+	for index, row := range stored {
+		cycle := after.Cycles[index]
+		if row.ID != cycle.ID || row.TeamID != cycle.TeamID || row.Status != cycle.Status ||
+			!row.StartsAt.Equal(cycle.StartsAt) || !row.EndsAt.Equal(cycle.EndsAt) || !row.UpdatedAt.Equal(cycle.UpdatedAt) {
+			t.Fatalf("stored cycle occurrence %d differs from installed cycle %s", index, cycle.ID)
+		}
+	}
 }
 
-func TestCycleScheduleTickerDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestCycleScheduleTickerOutcomes(t *testing.T) {
 	f := automationCycleScheduleSetup(t)
 	for _, reload := range []bool{false, true} {
 		for _, key := range []string{f.data.Workspace.URLKey, ""} {
@@ -1042,7 +1016,7 @@ func TestCycleScheduleTickerDifferential(t *testing.T) {
 				{name: "independent-of-parent-frame", schedule: "immediate", parentOwner: true},
 			} {
 				t.Run(fmt.Sprintf("reload=%t/default=%t/%s", reload, key == "", test.name), func(t *testing.T) {
-					automationCycleSchedulePair(t, f, test, reload, key)
+					automationCycleScheduleTick(t, f, test, time.Now().UTC(), reload, key, "")
 				})
 			}
 		}
@@ -1050,14 +1024,11 @@ func TestCycleScheduleTickerDifferential(t *testing.T) {
 }
 
 func TestCycleScheduleFullScopeFallback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := automationCycleScheduleSetup(t)
 	t.Run("1000-batch-boundary-remains-scoped", func(t *testing.T) {
 		test := automationCycleScheduleCase{name: "scoped-control", schedule: "immediate", bulk: 1001,
 			collision: true, background: true, inherited: true, poisonCount: true, minimal: true}
-		automationCycleSchedulePair(t, f, test, false, f.data.Workspace.URLKey)
+		automationCycleScheduleTick(t, f, test, time.Now().UTC(), false, f.data.Workspace.URLKey, "")
 	})
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprintf("raw-20000-threshold/reload=%t/inherited-member", reload), func(t *testing.T) {
@@ -1066,7 +1037,7 @@ func TestCycleScheduleFullScopeFallback(t *testing.T) {
 			// the literal raw pre-dedup total exceeds maxScopedIssues=20,000.
 			test := automationCycleScheduleCase{name: "full-scope", schedule: "immediate", bulk: 1001, rawHeaders: 10500,
 				collision: true, background: true, inherited: true, poisonCount: true, fullFallback: true, minimal: true, stableHistory: true}
-			result := automationCycleSchedulePair(t, f, test, reload, "")
+			result := automationCycleScheduleTick(t, f, test, time.Now().UTC(), reload, "", "")
 			if len(result.After.Issues) != 1011 || result.Events != 1 || result.Peak == 0 {
 				t.Fatal("full fallback omitted native rows or its publication owner", len(result.After.Issues), result.Events, result.Peak)
 			}
@@ -1075,15 +1046,12 @@ func TestCycleScheduleFullScopeFallback(t *testing.T) {
 }
 
 func TestCycleScheduleAdmissionShape(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := automationCycleScheduleSetup(t)
 	var singlePeak int
 	for _, duplicates := range []int{1, 64} {
 		t.Run(fmt.Sprintf("duplicate-teams=%d", duplicates), func(t *testing.T) {
 			test := automationCycleScheduleCase{name: "future-batch", schedule: "empty", duplicates: duplicates, upcoming: 256}
-			result := automationCycleSchedulePair(t, f, test, false, f.data.Workspace.URLKey)
+			result := automationCycleScheduleTick(t, f, test, time.Now().UTC(), false, f.data.Workspace.URLKey, "")
 			if len(result.Cycles) != 257 {
 				t.Fatal("literal duplicate headers generated a second future batch", len(result.Cycles))
 			}
@@ -1102,7 +1070,7 @@ func TestCycleScheduleAdmissionShape(t *testing.T) {
 			// window. Prove explicit appended history there; the small table
 			// still proves suppression inside the initial three minutes.
 			test := automationCycleScheduleCase{name: "unrelated-growth", schedule: "cooldown", bodyCopies: copies, stableHistory: copies > 1}
-			result := automationCycleSchedulePair(t, f, test, true, f.data.Workspace.URLKey)
+			result := automationCycleScheduleTick(t, f, test, time.Now().UTC(), true, f.data.Workspace.URLKey, "")
 			if smallPeak == 0 {
 				smallPeak = result.Peak
 			}
@@ -1114,9 +1082,6 @@ func TestCycleScheduleAdmissionShape(t *testing.T) {
 }
 
 func TestCycleScheduleRefusalRollbackAndRelease(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := automationCycleScheduleSetup(t)
 	test := automationCycleScheduleCase{name: "failure", schedule: "immediate", collision: true}
 	for _, failure := range []string{"cancelled", "rollback", "missing-workspace"} {
@@ -1125,19 +1090,15 @@ func TestCycleScheduleRefusalRollbackAndRelease(t *testing.T) {
 			if failure == "missing-workspace" {
 				key = f.prefix + "missing-workspace"
 			}
-			old := automationCycleScheduleTick(t, f, f.repository, test, now, false, key, failure)
-			bounded := automationCycleScheduleTick(t, f, f.probe, test, now, false, key, failure)
-			if !reflect.DeepEqual(old.Normalized, bounded.Normalized) {
-				t.Fatal("refused ticker differs from literal state/publications", policyFirstDifference(old.Normalized, bounded.Normalized))
-			}
+			automationCycleScheduleTick(t, f, test, now, false, key, failure)
 		})
 	}
 	t.Run("aggregate-admission-refusal", func(t *testing.T) {
-		result := automationCycleScheduleTick(t, f, f.probe, test, time.Now().UTC(), false, f.data.Workspace.URLKey, "budget")
+		result := automationCycleScheduleTick(t, f, test, time.Now().UTC(), false, f.data.Workspace.URLKey, "budget")
 		if result.Events != 0 || !reflect.DeepEqual(result.Before, result.After) {
 			t.Fatal("admission refusal committed a cycle/issue/history mutation")
 		}
 	})
 	// The same bounded store remains usable after cancellation and rollback.
-	automationCycleSchedulePair(t, f, automationCycleScheduleCase{name: "after-refusal", schedule: "immediate", background: true}, false, "")
+	automationCycleScheduleTick(t, f, automationCycleScheduleCase{name: "after-refusal", schedule: "immediate", background: true}, time.Now().UTC(), false, "", "")
 }

@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -49,16 +48,16 @@ func (h outageMutationHandlers) forCase(tc outageMutationCase) http.Handler {
 }
 
 func TestFullChainDatabaseOutageSQLite(t *testing.T) {
-	for _, bounded := range []bool{false, true} {
-		t.Run("bounded="+strconv.FormatBool(bounded), func(t *testing.T) {
+	for _, phase := range []string{"warm", "reloaded"} {
+		t.Run(phase, func(t *testing.T) {
 			config := store.DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "outage.db")}
-			repo := openOutageStore(t, config, bounded)
+			repo := openOutageStore(t, config, phase == "reloaded")
 			handlers := newOutageMutationHandlers(t, repo)
 			cases := fullChainOutageFixture(t, repo, handlers.authenticated)
 			db := openOutageVerificationDB(t, config)
 			ready := checkHealthyOutageMutations(t, db, handlers, cases)
 			t.Run("writer-deadline", func(t *testing.T) {
-				checkWriterOutage(t, handlers, cases, bounded, 250*time.Millisecond, func(ctx context.Context) { <-ctx.Done() }, nil)
+				checkWriterOutage(t, handlers, cases, 250*time.Millisecond, func(ctx context.Context) { <-ctx.Done() }, nil)
 			})
 			t.Run("closed-pool", func(t *testing.T) {
 				if err := repo.CloseDatabasePoolForTesting(); err != nil {
@@ -201,7 +200,7 @@ func issueOutageOAuthToken(t *testing.T, handler http.Handler, cookie func(*http
 	return token.AccessToken
 }
 
-func checkHealthyOutageMutations(t *testing.T, db *sql.DB, handlers outageMutationHandlers, cases []outageMutationCase) [5]int {
+func checkHealthyOutageMutations(t *testing.T, db *sql.DB, handlers outageMutationHandlers, cases []outageMutationCase) [6]int {
 	t.Helper()
 	before := outageMutationCounts(t, db)
 	if !t.Run("healthy", func(t *testing.T) {
@@ -241,22 +240,16 @@ func checkFullChainOutage(t *testing.T, handlers outageMutationHandlers, cases [
 	}
 }
 
-func checkWriterOutage(t *testing.T, handlers outageMutationHandlers, cases []outageMutationCase, bounded bool, timeout time.Duration, failRead func(context.Context), recoverDB func()) {
+func checkWriterOutage(t *testing.T, handlers outageMutationHandlers, cases []outageMutationCase, timeout time.Duration, failRead func(context.Context), recoverDB func()) {
 	t.Helper()
 	for _, tc := range cases {
 		if tc.healthy != http.StatusCreated {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
-			writer, query := "mutateIssueScope", outageRoleRead
+			writer, query := "mutateBoundedIssueDiscussion", "FROM workspace_memberships "
 			if strings.HasSuffix(tc.name, "/personal-key") {
-				writer = "mutateFull"
-				if bounded {
-					writer = "mutateWorkspaceScopedWithAggregate"
-				}
-			} else if bounded {
-				// The HTTP wrapper sends both comment aliases to this writer.
-				writer, query = "mutateBoundedIssueDiscussion", "FROM workspace_memberships "
+				writer, query = "mutateWorkspaceScopedWithAggregate", outageRoleRead
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), timeout)
 			defer cancel()
@@ -273,6 +266,10 @@ func serveAtWriterRead(t *testing.T, ctx context.Context, handler http.Handler, 
 	t.Helper()
 	reachedRead, attemptedWrite := false, false
 	ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+		// An issue move locks the sequence row before selecting its audience.
+		if writer == "UpdateIssueRecord" && !reachedRead && strings.HasPrefix(query, "INSERT INTO issue_number_sequences(") {
+			return
+		}
 		for _, verb := range []string{"INSERT ", "UPDATE ", "DELETE ", "REPLACE "} {
 			attemptedWrite = attemptedWrite || strings.HasPrefix(strings.TrimSpace(query), verb)
 		}
@@ -308,15 +305,16 @@ func openOutageVerificationDB(t *testing.T, config store.DatabaseConfig) *sql.DB
 	return db
 }
 
-func outageMutationCounts(t *testing.T, db *sql.DB) [5]int {
+func outageMutationCounts(t *testing.T, db *sql.DB) [6]int {
 	t.Helper()
-	var counts [5]int
+	var counts [6]int
 	for i, query := range []string{
 		`SELECT COUNT(*) FROM workspace_content_records WHERE kind='comment'`,
 		`SELECT COUNT(*) FROM workspace_metadata_records WHERE field='apiKeys'`,
 		`SELECT COUNT(*) FROM api_key_lookup`,
 		`SELECT COUNT(*) FROM domain_events WHERE event_type IN ('comment.created','api_key.created')`,
 		`SELECT COUNT(*) FROM domain_events`,
+		`SELECT COUNT(*) FROM record_journal`,
 	} {
 		if err := db.QueryRowContext(t.Context(), query).Scan(&counts[i]); err != nil {
 			t.Fatal("could not verify persisted mutations")
@@ -374,7 +372,7 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 		fmt.Sprintf(`{"title":"Outage issue","teamId":%q}`, teams[0].ID), cookie}
 	issue := outageResponse[domain.Issue](t, handler, createIssue, http.StatusCreated)
 	const reviewPath = "/api/reviews/outage-review"
-	if err := repo.MutateWorkspace(t.Context(), workspace, "review.outage_fixture", "outage-review", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "review.outage_fixture", "outage-review", nil, func(data *domain.Bootstrap) error {
 		data.WorkspaceSettings.SCIMEnabled = true
 		data.Reviews = append(data.Reviews, domain.CodeReview{
 			ID: "outage-review", Title: "Outage review", Status: "open", IssueIDs: []string{issue.ID},
@@ -411,7 +409,7 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 		t.Fatal("could not create the chat integration")
 	}
 	const integrationState = "outage-integration-state"
-	if err := repo.MutateWorkspace(t.Context(), workspace, "integration.oauth_started", "slack", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "integration.oauth_started", "slack", nil, func(data *domain.Bootstrap) error {
 		now := time.Now().UTC()
 		data.IntegrationConnections = append(data.IntegrationConnections, domain.IntegrationConnection{
 			ID: "outage-integration", Provider: "slack", Status: "oauth_pending",
@@ -438,12 +436,12 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 		name, writer, query string
 		request             outageRequest
 	}{
-		{"issue-record-comment", "mutateIssueScope", roleRead, outageComment("issue-records", issue.ID, cookie)},
-		{"issue-comment", "mutateIssueScope", roleRead, outageComment("issues", issue.ID, cookie)},
-		{"issue-move-member-directory", "loadMemberAccess", membersRead, moveIssue},
-		{"personal-key", "mutateFull", roleRead, outageRequest{http.MethodPost, "/api/api-keys", `{"name":"Outage request","scopes":["read"]}`, cookie}},
-		{"personal-key-teams", "mutateFull", teamIDsRead, outageRequest{http.MethodPost, "/api/api-keys", `{"name":"Outage request","scopes":["read"]}`, cookie}},
-		{"issue-create", "createIssueRecords", roleRead, createIssue},
+		{"issue-record-comment", "mutateBoundedIssueDiscussion", roleRead, outageComment("issue-records", issue.ID, cookie)},
+		{"issue-comment", "mutateBoundedIssueDiscussion", roleRead, outageComment("issues", issue.ID, cookie)},
+		{"issue-move-member-directory", "UpdateIssueRecord", "FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id", moveIssue},
+		{"personal-key", "mutateWorkspaceScopedWithAggregate", roleRead, outageRequest{http.MethodPost, "/api/api-keys", `{"name":"Outage request","scopes":["read"]}`, cookie}},
+		{"personal-key-teams", "mutateWorkspaceScopedWithAggregate", teamIDsRead, outageRequest{http.MethodPost, "/api/api-keys", `{"name":"Outage request","scopes":["read"]}`, cookie}},
+		{"issue-create", "createBoundedIssueRecords", roleRead, createIssue},
 		{"issue-create-default-team", "createIssue", "FROM workspace_memberships ", outageRequest{http.MethodPost, "/api/issue-records", `{"title":"Outage issue"}`, cookie}},
 		{"issue-edit", "UpdateIssueRecord", roleRead, outageRequest{http.MethodPatch, "/api/issue-records/" + issue.ID, `{"title":"Outage edit"}`, cookie}},
 		{"issue-permissions", "mutateIssueScope", roleRead, outageRequest{http.MethodPut, "/api/issues/" + issue.ID + "/permissions", `{"permissions":[]}`, cookie}},
@@ -452,18 +450,18 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 		{"review-submit", "submitReview", roleRead, outageRequest{http.MethodPost, reviewPath + "/submit", `{"decision":"approve"}`, cookie}},
 		{"review-comment", "commentOnReview", roleRead, outageRequest{http.MethodPost, reviewPath + "/comments", `{"body":"Outage review comment"}`, cookie}},
 		{"review-resolve", "resolveReviewThread", roleRead, outageRequest{http.MethodPatch, reviewPath + "/comments/outage-thread", `{"resolved":true}`, cookie}},
-		{"project-record", "UpdatePortfolioProject", teamIDsRead, outageRequest{http.MethodPatch, "/api/projects/" + project.ID, `{"summary":"Outage edit"}`, cookie}},
+		{"project-record", "mutateWorkspaceScopedWithAggregate", roleRead, outageRequest{http.MethodPatch, "/api/projects/" + project.ID, `{"summary":"Outage edit"}`, cookie}},
 		{"scoped-workflow-state", "mutateScoped", roleRead, outageRequest{http.MethodPost, teamPath + "/states", `{"name":"Outage state","type":"started"}`, cookie}},
-		{"team-create", "mutateTeamMetadata", roleRead, outageRequest{http.MethodPost, workspacePath + "/teams", `{"name":"Outage team","key":"OUT"}`, cookie}},
+		{"team-create", "CreateTeamRecords", roleRead, outageRequest{http.MethodPost, workspacePath + "/teams", `{"name":"Outage team","key":"OUT"}`, cookie}},
 		{"team-create-members", "createTeam", teamMembersRead, outageRequest{http.MethodPost, workspacePath + "/teams", `{"name":"Outage team","key":"OUT"}`, cookie}},
 		{"team-edit", "updateTeam", teamMembersRead, outageRequest{http.MethodPatch, workspaceTeamPath, `{"name":"Outage team"}`, cookie}},
 		{"team-settings", "authorizeTeamSettingsWrite", "FROM team_memberships WHERE workspace_id=? AND user_id=? AND team_id IN (", teamSettings},
-		{"account-settings", "mutateUserSettingsRecord", roleRead, outageRequest{http.MethodPatch, "/api/account/settings", `{"timezone":"Etc/UTC"}`, cookie}},
+		{"account-settings", "mutateBoundedUserSettingsRecord", roleRead, outageRequest{http.MethodPatch, "/api/account/settings", `{"timezone":"Etc/UTC"}`, cookie}},
 		{"last-workspace", "SetLastWorkspace", roleRead, outageRequest{http.MethodPut, "/api/account/last-workspace", fmt.Sprintf(`{"workspaceKey":%q}`, workspace), cookie}},
 		{"team-member-actor", "changeTeamMember", roleRead, outageRequest{http.MethodPut, teamPath + "/members/usr_member", `{"role":"member"}`, cookie}},
 		{"team-member-target", "changeTeamMembership", roleRead, outageRequest{http.MethodPut, teamPath + "/members/usr_member", `{"role":"member"}`, cookie}},
-		{"team-member-projection", "publicMetadata", membersRead, outageRequest{http.MethodPut, teamPath + "/members/usr_member", `{"role":"member"}`, cookie}},
-		{"team-member-sync", "syncTeamMemberships", membersRead, outageRequest{http.MethodPost, teamPath + "/members/sync", `{"members":[]}`, cookie}},
+		{"team-member-projection", "putTeamMembership", "FROM workspace_memberships ", outageRequest{http.MethodPut, teamPath + "/members/usr_member", `{"role":"member"}`, cookie}},
+		{"team-member-sync", "ListMembers", membersRead, outageRequest{http.MethodPost, teamPath + "/members/sync", `{"members":[]}`, cookie}},
 		{"workspace-member-role", "UpdateMemberRole", "SELECT role FROM workspace_memberships ", outageRequest{http.MethodPatch, workspacePath + "/members/usr_member", `{"role":"member"}`, cookie}},
 		{"workspace-member-role-audit", "updateMemberRole", roleRead, outageRequest{http.MethodPatch, workspacePath + "/members/usr_member", `{"username":"outage","role":"member"}`, cookie}},
 		{"workspace-member-identity", "updateMemberRole", membersRead, outageRequest{http.MethodPatch, workspacePath + "/members/usr_member", `{"username":"outage","displayName":"Outage member"}`, cookie}},
@@ -486,19 +484,27 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 		{"integration-oauth-finish", "finishIntegrationOAuth", roleRead, outageRequest{http.MethodPost, "/api/integrations/slack/oauth/finish",
 			outageFixtureJSON(t, map[string]string{"code": "outage-code", "state": integrationState}), cookie}},
 		{"member-erasure", "eraseMember", roleRead, outageRequest{http.MethodPost, workspacePath + "/members/usr_member/erase", `{"confirmation":"member@example.test"}`, cookie}},
-		{"former-member-erasure", "readFormerMembers", "SELECT 1 FROM workspace_memberships ", outageRequest{http.MethodPost, workspacePath + "/members/" + outsider.ID + "/erase", `{"confirmation":"outsider@example.test"}`, cookie}},
+		{"former-member-erasure", "BeginFormerMembersRead", "SELECT 1 FROM workspace_memberships ", outageRequest{http.MethodPost, workspacePath + "/members/" + outsider.ID + "/erase", `{"confirmation":"outsider@example.test"}`, cookie}},
 		{"member-erasure-workspace-count", "OtherWorkspaceMemberships", "FROM workspace_memberships WHERE ", outageRequest{http.MethodPost, workspacePath + "/members/usr_member/erase", `{"confirmation":"member@example.test"}`, cookie}},
 		{"application-installation", "installApplicationTx", roleRead, outageRequest{http.MethodPost, "/api/application-installations",
 			fmt.Sprintf(`{"clientId":%q,"teamIds":[%q],"scopes":["read"],"active":true}`, app.ClientID, teams[0].ID), cookie}},
 		{"application-installation-projection", "configureApplicationInstallation", roleRead, outageRequest{http.MethodPost, "/api/application-installations",
 			fmt.Sprintf(`{"clientId":%q,"teamIds":[%q],"scopes":["read"],"active":true}`, app.ClientID, teams[0].ID), cookie}},
-		{"application-installation-team-directory", "configureApplicationInstallation", teamMembersRead, outageRequest{http.MethodPost, "/api/application-installations",
+		{"application-installation-team-directory", "writeApplicationInstallationTx", "AND field='teams' AND record_key=?", outageRequest{http.MethodPost, "/api/application-installations",
 			fmt.Sprintf(`{"clientId":%q,"teamIds":[%q],"scopes":["read"],"active":true}`, app.ClientID, teams[0].ID), cookie}},
 		{"oauth-authorization-revocation", "RevokeOAuthAuthorizationRecords", roleRead, outageRequest{http.MethodDelete, "/api/oauth/authorizations/" + grantID, "", cookie}},
 		{"developer-token", "developerTokenApplication", roleRead, outageRequest{http.MethodPost, "/api/oauth-applications/" + app.ID + "/developer-token", `{"actor":"user"}`, cookie}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := outageMutationCounts(t, db)
+			sequence := func() int {
+				var last int
+				if err := db.QueryRowContext(t.Context(), `SELECT last_number FROM issue_number_sequences WHERE workspace_key=?`, workspace).Scan(&last); err != nil {
+					t.Fatal("could not check the issue sequence", err)
+				}
+				return last
+			}
+			last := sequence()
 			denied := tc.request
 			denied.headers = outsiderCookie
 			if w := denied.serve(t.Context(), handler); w.Code != http.StatusForbidden || w.Header().Get("Retry-After") != "" {
@@ -520,16 +526,23 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 			if outageMutationCounts(t, db) != before {
 				t.Error("a failed authorization read persisted a mutation")
 			}
-			assertDatabaseOutage(t, w)
+			if sequence() != last {
+				t.Error("a failed authorization read advanced the issue sequence")
+			}
+			if tc.name == "team-member-projection" {
+				assertRetryableOutage(t, w)
+			} else {
+				assertDatabaseOutage(t, w)
+			}
 		})
 	}
 	for _, tc := range []struct {
 		name, writer string
 		request      outageRequest
 	}{
-		{"issue-record-comment", "mutateIssueScope", outageComment("issue-records", issue.ID, cookie)},
-		{"issue-comment", "mutateIssueScope", outageComment("issues", issue.ID, cookie)},
-		{"personal-key", "mutateFull", outageRequest{http.MethodPost, "/api/api-keys", `{"name":"Outage request","scopes":["read"]}`, cookie}},
+		{"issue-record-comment", "mutateBoundedIssueDiscussion", outageComment("issue-records", issue.ID, cookie)},
+		{"issue-comment", "mutateBoundedIssueDiscussion", outageComment("issues", issue.ID, cookie)},
+		{"personal-key", "mutateWorkspaceScopedWithAggregate", outageRequest{http.MethodPost, "/api/api-keys", `{"name":"Outage request","scopes":["read"]}`, cookie}},
 		{"team-settings", "authorizeTeamSettingsWrite", teamSettings},
 	} {
 		t.Run(tc.name+"-suspended-at-write", func(t *testing.T) {

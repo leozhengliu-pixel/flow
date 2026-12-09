@@ -25,6 +25,11 @@ type scaleFixture struct {
 
 func journalScaleDatabase(t *testing.T) scaleFixture {
 	t.Helper()
+	return openJournalScaleDatabase(t, journalScaleDatabaseConfig(t))
+}
+
+func journalScaleDatabaseConfig(t *testing.T) DatabaseConfig {
+	t.Helper()
 	driver, databaseURL := os.Getenv("FLOW_TEST_DATABASE_DRIVER"), os.Getenv("FLOW_TEST_DATABASE_URL")
 	if (driver == "") != (databaseURL == "") {
 		t.Fatal("P09 requires both FLOW_TEST_DATABASE_DRIVER and FLOW_TEST_DATABASE_URL")
@@ -35,10 +40,20 @@ func journalScaleDatabase(t *testing.T) scaleFixture {
 	} else if driver == "sqlite" {
 		config.Path = databaseURL
 	}
-	repo, err := OpenDatabase(config)
+	return config
+}
+
+func openJournalScaleDatabase(t *testing.T, config DatabaseConfig) scaleFixture {
+	t.Helper()
+	repo, err := OpenDatabaseContext(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return seedJournalScaleDatabase(t, repo)
+}
+
+func seedJournalScaleDatabase(t *testing.T, repo *SQLiteStore) scaleFixture {
+	t.Helper()
 	t.Cleanup(func() { _ = repo.Close() })
 	user, token, err := repo.Register(t.Context(), "P09 owner", idgen.New("scale-p09-")+"@example.test", "p09-fixture-password")
 	if err != nil {
@@ -104,65 +119,59 @@ func scaleEvent(t *testing.T, f scaleFixture, tx *sqlTx, payload []byte) string 
 }
 
 func TestScaleTransactionalJournal(t *testing.T) {
-	for _, mode := range []string{"shadow", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_JOURNAL", mode)
-			f := journalScaleDatabase(t)
-			workspace := f.data.Workspace.URLKey
-			after := scaleHead(t, f)
-			tx, err := f.db.BeginTx(t.Context(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback()
-			project := domain.Project{ID: "p09-project", Name: "First", Description: "private full body"}
-			raw, _ := json.Marshal(project)
-			if err := writeMetadataRecordRow(t.Context(), tx, workspace, metadataRecordKey{"projects", project.ID}, metadataRecord{data: raw}, nil); err != nil {
-				t.Fatal(err)
-			}
-			// The separate team/bulk helper must share the same journal.
-			if err := writeMetadataRecordUpserts(t.Context(), tx, workspace, []metadataRecordChange{{field: "teamSettings", key: "p09-team", raw: json.RawMessage(`{"teamId":"p09-team","timezone":"UTC"}`)}}); err != nil {
-				t.Fatal(err)
-			}
-			payload := []byte(`{"name":"First","legacy":null}`)
-			event := scaleEvent(t, f, tx, payload)
-			second := scaleEvent(t, f, tx, []byte(`{"second":true}`))
-			if err := tx.Commit(); err != nil {
-				t.Fatal(err)
-			}
-			page, err := f.ReadCommittedChanges(t.Context(), f.data.Workspace.ID, after, 100, 256<<10)
-			if err != nil || len(page.Transactions) != 1 || page.ResyncRequired || page.HasMore {
-				t.Fatalf("transaction page: %+v %v", page, err)
-			}
-			change := page.Transactions[0]
-			secondCursor, cursorErr := f.RecordJournalEventSeq(t.Context(), second)
-			if cursorErr != nil || len(change.Records) != 2 || change.Seq != secondCursor || page.Next != change.Seq || change.AuthzEpoch != page.AuthzEpoch {
-				t.Fatalf("journal contract: %+v", page)
-			}
-			encoded, _ := json.Marshal(change)
-			if len(encoded) > 2048 || bytes.Contains(encoded, []byte("private full body")) {
-				t.Fatalf("journal copied full row or exceeded small-write budget: %d bytes", len(encoded))
-			}
-			var canonical, eventRaw, summary []byte
-			if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, project.ID).Scan(&canonical); err != nil {
-				t.Fatal(err)
-			}
-			if err := f.db.QueryRowContext(t.Context(), `SELECT payload FROM domain_events WHERE id=?`, event).Scan(&eventRaw); err != nil {
-				t.Fatal(err)
-			}
-			if err := f.db.QueryRowContext(t.Context(), `SELECT summary FROM metadata_catalog WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, project.ID).Scan(&summary); err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(canonical, raw) || !bytes.Equal(payload, eventRaw) || bytes.Contains(summary, []byte("private full body")) || !bytes.Contains(summary, []byte("First")) {
-				t.Fatal("canonical/event payload changed or summary is not bounded")
-			}
-			t.Logf("small_write_journal_bytes=%d records=%d", len(encoded), len(change.Records))
-		})
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	after := scaleHead(t, f)
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer tx.Rollback()
+	project := domain.Project{ID: "p09-project", Name: "First", Description: "private full body"}
+	raw, _ := json.Marshal(project)
+	if err := writeMetadataRecordRow(t.Context(), tx, workspace, metadataRecordKey{"projects", project.ID}, metadataRecord{data: raw}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The separate team/bulk helper must share the same journal.
+	if err := writeMetadataRecordUpserts(t.Context(), tx, workspace, []metadataRecordChange{{field: "teamSettings", key: "p09-team", raw: json.RawMessage(`{"teamId":"p09-team","timezone":"UTC"}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte(`{"name":"First","legacy":null}`)
+	event := scaleEvent(t, f, tx, payload)
+	second := scaleEvent(t, f, tx, []byte(`{"second":true}`))
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	page, err := f.ReadCommittedChanges(t.Context(), f.data.Workspace.ID, after, 100, 256<<10)
+	if err != nil || len(page.Transactions) != 1 || page.ResyncRequired || page.HasMore {
+		t.Fatalf("transaction page: %+v %v", page, err)
+	}
+	change := page.Transactions[0]
+	secondCursor, cursorErr := f.RecordJournalEventSeq(t.Context(), second)
+	if cursorErr != nil || len(change.Records) != 2 || change.Seq != secondCursor || page.Next != change.Seq || change.AuthzEpoch != page.AuthzEpoch {
+		t.Fatalf("journal contract: %+v", page)
+	}
+	encoded, _ := json.Marshal(change)
+	if len(encoded) > 2048 || bytes.Contains(encoded, []byte("private full body")) {
+		t.Fatalf("journal copied full row or exceeded small-write budget: %d bytes", len(encoded))
+	}
+	var canonical, eventRaw, summary []byte
+	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, project.ID).Scan(&canonical); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.QueryRowContext(t.Context(), `SELECT payload FROM domain_events WHERE id=?`, event).Scan(&eventRaw); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.QueryRowContext(t.Context(), `SELECT summary FROM metadata_catalog WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, project.ID).Scan(&summary); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(canonical, raw) || !bytes.Equal(payload, eventRaw) || bytes.Contains(summary, []byte("private full body")) || !bytes.Contains(summary, []byte("First")) {
+		t.Fatal("canonical/event payload changed or summary is not bounded")
+	}
+	t.Logf("small_write_journal_bytes=%d records=%d", len(encoded), len(change.Records))
 }
 
 func TestScaleRollbackIsAtomic(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	after := scaleHead(t, f)
@@ -202,7 +211,6 @@ func TestScaleRollbackIsAtomic(t *testing.T) {
 }
 
 func TestScaleDirectSQLVersionsAndTombstones(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	after := scaleHead(t, f)
@@ -231,7 +239,6 @@ func TestScaleDirectSQLVersionsAndTombstones(t *testing.T) {
 }
 
 func TestScaleOldWritersFailCoverageAndRevokeAccess(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	access, err := f.ResolveAccess(t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID, nil)
 	if err != nil || strings.HasPrefix(access.AuthzEpoch, "p03:") {
@@ -271,7 +278,6 @@ func TestScaleOldWritersFailCoverageAndRevokeAccess(t *testing.T) {
 }
 
 func TestScaleAuthorizationWriters(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID, user := f.data.Workspace.URLKey, f.data.Workspace.ID, f.data.Viewer.ID
 	checkWrite := func(name string, advance bool, query string, args ...any) {
@@ -358,7 +364,6 @@ func TestScaleAuthorizationWriters(t *testing.T) {
 }
 
 func TestScalePulseCursorKeepsAuthorization(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, id := f.data.Workspace.URLKey, f.data.Workspace.ID
 	epoch, err := f.AuthzEpoch(t.Context(), id)
@@ -386,7 +391,6 @@ func TestScalePulseCursorKeepsAuthorization(t *testing.T) {
 }
 
 func TestScaleBoundedTransactions(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	observed := 0
 	f.setRecordJournalCommitHook(func(_ context.Context, _ *sqlTx, _ string, records []RecordDelta) error {
@@ -420,29 +424,28 @@ func TestScaleBoundedTransactions(t *testing.T) {
 	}
 }
 
-func TestScaleOffRestoresLegacyWrites(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
+func TestScaleJournalPersistsPolicyWriteAndCursor(t *testing.T) {
 	f := journalScaleDatabase(t)
 	after := scaleHead(t, f)
+	beforeEpoch, err := f.AuthzEpoch(t.Context(), f.data.Workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_memberships SET role='admin' WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, f.data.Viewer.ID); err != nil {
 		t.Fatal(err)
 	}
-	if scaleHead(t, f) != after {
-		t.Fatal("disabled journal allocated a cursor")
+	page, err := f.ReadCommittedChanges(t.Context(), f.data.Workspace.ID, after, 100, 4096)
+	if err != nil || page.HasMore || page.ResyncRequired || len(page.Transactions) != 1 || page.Next == after ||
+		page.AuthzEpoch == beforeEpoch || page.Transactions[0].AuthzEpoch != page.AuthzEpoch || page.Transactions[0].Seq != page.Next {
+		t.Fatalf("membership policy write did not publish exactly once: %+v, %v", page, err)
 	}
-	if _, err := f.ReadCommittedChanges(t.Context(), f.data.Workspace.ID, after, 100, 4096); !errors.Is(err, ErrRecordJournalUnavailable) {
-		t.Fatalf("disabled journal served changes: %v", err)
-	}
-	for input, want := range map[string]string{"unknown": "off", "on": "on", "shadow": "shadow", "off": "off"} {
-		t.Setenv("FLOW_RECORD_JOURNAL", input)
-		if got := recordJournalMode(f.dialect); got != want {
-			t.Fatalf("mode %q = %q, want %q", input, got, want)
-		}
+	var role string
+	if err := f.db.QueryRowContext(t.Context(), `SELECT role FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, f.data.Viewer.ID).Scan(&role); err != nil || role != "admin" {
+		t.Fatalf("persisted membership role = %q, %v", role, err)
 	}
 }
 
 func TestScaleCommitBeforeNotificationRecovery(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	after := scaleHead(t, f)
 	// Simulate losing the writer after durable commit, before sequencing and
@@ -470,7 +473,6 @@ func TestScaleCommitBeforeNotificationRecovery(t *testing.T) {
 }
 
 func TestScaleLegacySequencesRemainGapFree(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	legacy, err := f.WorkspaceChangeHead(t.Context(), f.data.Workspace.URLKey)
 	if err != nil {
@@ -506,7 +508,6 @@ func TestScaleLegacySequencesRemainGapFree(t *testing.T) {
 }
 
 func TestScaleOrderedPagesAndRetention(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	after := scaleHead(t, f)
@@ -551,7 +552,6 @@ func TestScaleOrderedPagesAndRetention(t *testing.T) {
 }
 
 func TestScaleUsageTelemetryDoesNotRevoke(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	tx, err := f.db.BeginTx(t.Context(), nil)
 	if err != nil {
@@ -577,37 +577,84 @@ func TestScaleUsageTelemetryDoesNotRevoke(t *testing.T) {
 	if err != nil || before != after {
 		t.Fatalf("credential usage revoked policy: %s -> %s %v", before, after, err)
 	}
-	if _, allowed, err := f.ResourceReadMetadata(t.Context(), access, "projects", "p09-use-project"); err != nil || !allowed {
-		t.Fatalf("usage-only metadata revision denied an authorized read: %t %v", allowed, err)
+	read, err := f.BeginResourceRead(t.Context(), access, "projects", "p09-use-project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if !read.Allowed || len(read.Data.Projects) != 1 || read.Data.Projects[0].Name != "Still authorized" {
+		t.Fatal("usage-only metadata revision changed the authorized project read")
 	}
 }
 
 func TestScaleRepairStrandedJournal(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
-	f := journalScaleDatabase(t)
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	workspaceID := f.data.Workspace.ID
+	member, _, err := f.Register(t.Context(), "Repair member", idgen.New("repair-member-")+"@example.test", "p09-fixture-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := f.ErasePersonFromWorkspace(ctx, f.data.Workspace.URLKey, member.ID); err != nil {
+			t.Errorf("remove repair member from workspace: %v", err)
+			return
+		}
+		if err := f.EraseAccount(ctx, member.ID); err != nil {
+			t.Errorf("clean up repair member: %v", err)
+		}
+	})
+	if err := f.EnsureWorkspaceMembership(t.Context(), workspaceID, member.ID); err != nil {
+		t.Fatal(err)
+	}
 	after := scaleHead(t, f)
-	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_memberships SET role='admin' WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, f.data.Viewer.ID); err != nil {
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_memberships SET role='admin' WHERE workspace_id=? AND user_id=?`, workspaceID, member.ID); err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := f.AuthzEpoch(t.Context(), workspaceID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	// An old sequencer discarded the journal marker, while the original
 	// transaction and its event association remained durable.
-	if _, err := f.db.ExecContext(t.Context(), `UPDATE record_journal SET seq=NULL WHERE workspace_id=? AND seq=(SELECT head FROM workspace_record_journal_heads WHERE workspace_id=?)`, f.data.Workspace.ID, f.data.Workspace.ID); err != nil {
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE record_journal SET seq=NULL WHERE workspace_id=? AND seq=(SELECT head FROM workspace_record_journal_heads WHERE workspace_id=?)`, workspaceID, workspaceID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.ReadCommittedChanges(t.Context(), f.data.Workspace.ID, after, 100, 4096); !errors.Is(err, ErrRecordJournalCoverage) {
+	if _, err := f.ReadCommittedChanges(t.Context(), workspaceID, after, 100, 4096); !errors.Is(err, ErrRecordJournalCoverage) {
 		t.Fatalf("stranded journal silently skipped: %v", err)
 	}
-	if remaining, err := f.RepairRecordJournal(t.Context(), f.data.Workspace.ID); err != nil || remaining {
-		t.Fatalf("stranded journal repair: remaining=%t %v", remaining, err)
+	status, err := f.RecordJournalCaptureStatus(t.Context())
+	if err != nil || status.UncoveredWorkspaces != 1 {
+		t.Fatalf("stranded journal was not reported: %+v %v", status, err)
 	}
-	page, err := f.ReadCommittedChanges(t.Context(), f.data.Workspace.ID, after, 100, 4096)
-	if err != nil || len(page.Transactions) != 1 || len(page.Transactions[0].Records) != 0 || !slices.Contains(page.Transactions[0].Invalidations, "workspace") {
-		t.Fatalf("stranded journal did not become one complete invalidation: %+v %v", page, err)
+	for range 2 {
+		reopened, err := OpenDatabaseContext(t.Context(), config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkRepaired := func() {
+			defer reopened.Close()
+			status, err := reopened.RecordJournalCaptureStatus(t.Context())
+			if err != nil || status.UncoveredWorkspaces != 0 {
+				t.Fatalf("startup did not clear the stranded journal: %+v %v", status, err)
+			}
+			page, err := reopened.ReadCommittedChanges(t.Context(), workspaceID, after, 100, 4096)
+			if err != nil || len(page.Transactions) != 1 || page.Next == after || page.HasMore || len(page.Transactions[0].Records) != 0 ||
+				!slices.Equal(page.Transactions[0].Invalidations, []string{"workspace"}) || page.Transactions[0].AuthzEpoch != epoch {
+				t.Fatalf("stranded journal did not become one complete invalidation: %+v %v", page, err)
+			}
+			var role string
+			if err := reopened.db.QueryRowContext(t.Context(), `SELECT role FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, member.ID).Scan(&role); err != nil || role != "admin" {
+				t.Fatalf("persisted membership after repair = %q, %v", role, err)
+			}
+		}
+		checkRepaired()
 	}
 }
 
 func TestScaleContentKeysRetainParentScope(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	after := scaleHead(t, f)
 	tx, err := f.db.BeginTx(t.Context(), nil)
@@ -641,7 +688,6 @@ func TestScaleContentKeysRetainParentScope(t *testing.T) {
 }
 
 func TestScaleMySQLStaleSessionToken(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") != "mysql" {
 		t.Skip("requires the shared CI MySQL database")
 	}
@@ -650,7 +696,7 @@ func TestScaleMySQLStaleSessionToken(t *testing.T) {
 		t.Skip("application capture without triggers sets no session token")
 	}
 	const teamID, projectID = "p09-session-team", "p09-session-project"
-	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p09.seeded", projectID, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), f.data.Workspace.URLKey, "scale_p09.seeded", projectID, nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: teamID, Key: "P9S", Name: "Session policy"})
 		data.TeamSettings[teamID] = domain.TeamSettings{TeamID: teamID, Access: "public"}
 		data.Projects = append(data.Projects, domain.Project{ID: projectID, TeamIDs: []string{teamID}})
@@ -662,6 +708,7 @@ func TestScaleMySQLStaleSessionToken(t *testing.T) {
 	if err != nil || !access.policy.teams.Content[teamID] {
 		t.Fatalf("public team setup: %v", err)
 	}
+	after := scaleHead(t, f)
 	conn, err := f.db.DB.Conn(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -681,14 +728,30 @@ func TestScaleMySQLStaleSessionToken(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := conn.ExecContext(t.Context(), `SET @flow_record_tx=''`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ResolveAccess(t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID, nil); !errors.Is(err, ErrRecordJournalCoverage) {
+		t.Fatalf("uncovered write with a stale session token served policy: %v", err)
+	}
+	if err := f.ValidateAccess(t.Context(), access); !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("access installed before the untracked write remains valid: %v", err)
+	}
+	if remaining, err := f.RepairRecordJournal(t.Context(), f.data.Workspace.ID); err != nil || remaining {
+		t.Fatalf("repair untracked session write: remaining=%v err=%v", remaining, err)
+	}
 	fresh, err := f.ResolveAccess(t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID, nil)
 	if err != nil || fresh.policy.teams.Content[teamID] || fresh.AuthzEpoch == access.AuthzEpoch {
 		t.Fatalf("stale session token retained old installed policy: %v", err)
 	}
+	page, err := f.ReadCommittedChanges(t.Context(), f.data.Workspace.ID, after, 100, 4096)
+	if err != nil || page.ResyncRequired || page.Next != page.Head || page.Next == after || page.AuthzEpoch != fresh.AuthzEpoch ||
+		len(page.Transactions) != 1 || !slices.Equal(page.Transactions[0].Invalidations, []string{"workspace"}) {
+		t.Fatalf("repair did not advance the journal and publish the new epoch: %+v %v", page, err)
+	}
 }
 
 func TestScaleRetentionWorkerStops(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	if f.db.journalStop == nil {
 		t.Fatal("journal retention worker was not started")
@@ -707,7 +770,6 @@ func TestScaleRetentionWorkerStops(t *testing.T) {
 }
 
 func TestScaleJournalPreservesLegacyWriteBudget(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	for _, phase := range []string{"journal", "audit"} {
 		t.Run(phase, func(t *testing.T) {
 			f := journalScaleDatabase(t)
@@ -783,7 +845,12 @@ func TestScaleJournalPreservesLegacyWriteBudget(t *testing.T) {
 			if _, err := f.ReadCommittedChanges(t.Context(), f.data.Workspace.ID, after, 100, 4096); !errors.Is(err, ErrRecordJournalCoverage) {
 				t.Fatalf("deferred sidecars falsely claimed complete coverage: %v", err)
 			}
-			if _, err := f.ReadMetadataCatalogPage(t.Context(), workspace, PageRequest{Kind: "projects"}); !errors.Is(err, ErrMetadataCatalogGap) {
+			status, err := f.MetadataCatalogStatus(t.Context(), workspace, "projects")
+			if err != nil || status.Complete {
+				t.Fatalf("deferred catalog checkpoint is still complete: %+v %v", status, err)
+			}
+			page, err := f.ReadMetadataCatalogPage(t.Context(), workspace, PageRequest{Kind: "projects"})
+			if len(page.Items) != 0 || !errors.Is(err, ErrRecordJournalCoverage) && !errors.Is(err, ErrMetadataCatalogGap) {
 				t.Fatalf("deferred catalog served a stale summary: %v", err)
 			}
 			if f.DomainEventSeq(t.Context(), eventID) == 0 {

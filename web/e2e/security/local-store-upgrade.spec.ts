@@ -12,11 +12,7 @@ async function switchWorkspace(page: Page, name: string) {
 
 test.describe('upgrade from the startup snapshot', () => {
   let api: RunningApi
-  test.beforeAll(async () => {
-    api = await startApi({ env: {
-      FLOW_RECORD_JOURNAL: 'on', FLOW_RECORD_HYDRATION: 'on', FLOW_LOCAL_STORE: 'on',
-    } })
-  })
+  test.beforeAll(async () => { api = await startApi() })
   test.afterAll(async () => { await api?.stop() })
 
   test('removes the snapshot database and waits for live authorization before showing issues', async ({ page, context }) => {
@@ -74,8 +70,7 @@ test.describe('upgrade from the startup snapshot', () => {
 
 test.describe('unconfirmed in-app workspace switch', () => {
   let api: RunningApi
-  // Keep the navigation cache while forcing the network bootstrap.
-  test.beforeAll(async () => { api = await startApi({ env: { FLOW_RECORD_JOURNAL: 'off' } }) })
+  test.beforeAll(async () => { api = await startApi() })
   test.afterAll(async () => { await api?.stop() })
 
   test('waits for destination write authority while the workspace bootstrap is held', async ({ page, context, playwright }) => {
@@ -83,6 +78,10 @@ test.describe('unconfirmed in-app workspace switch', () => {
     const request = await playwright.request.newContext({ baseURL: api.origin, storageState: await context.storageState() })
     const other = await createFixtureWorkspace(request, 'Other workspace', 'sec-navigation-other').finally(() => request.dispose())
     await page.addInitScript(() => localStorage.setItem('flow:locale', 'en-US'))
+    // Keep the navigation cache while the local store has no checkpoint.
+    await page.route(url => url.pathname === '/api/sync/manifest' && url.searchParams.get('surface') === 'local-store',
+      route => route.fulfill({ status: 404, json: {} }),
+    )
     await page.goto(`${api.origin}/${workspaceKey}/agent`)
     await expect(page.locator('.workspace-menu-trigger strong')).toHaveText('Security workspace')
     await expect.poll(() => page.evaluate(key => {

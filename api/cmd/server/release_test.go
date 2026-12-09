@@ -17,9 +17,6 @@ import (
 )
 
 func TestReleaseKeyDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -30,7 +27,7 @@ func TestReleaseKeyDifferential(t *testing.T) {
 		targetID := prefix + "-target"
 		seed := func(workspace, id, secret string) {
 			t.Helper()
-			if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "releasePipelines"), workspace, "release_pipeline.updated", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "release_pipeline.updated", "", nil, func(data *domain.Bootstrap) error {
 				data.ReleasePipelines = []domain.ReleasePipeline{}
 				for range 73 {
 					data.ReleasePipelines = append(data.ReleasePipelines, domain.ReleasePipeline{
@@ -122,7 +119,7 @@ func TestReleaseKeyDifferential(t *testing.T) {
 				t.Fatal("ordinary membership revocation changed independent CI key authority")
 			}
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "releasePipelines"), workspace, "release_pipeline.access_key_revoked", targetID, nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "release_pipeline.access_key_revoked", targetID, nil, func(data *domain.Bootstrap) error {
 			for index := range data.ReleasePipelines {
 				if data.ReleasePipelines[index].ID == targetID {
 					data.ReleasePipelines[index].AccessKeyRevokedAt = &past

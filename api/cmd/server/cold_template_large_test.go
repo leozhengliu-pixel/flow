@@ -15,9 +15,6 @@ import (
 )
 
 func TestColdTemplateLargeDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
@@ -42,7 +39,7 @@ func TestColdTemplateLargeDifferential(t *testing.T) {
 		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw244_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw244_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.DocumentTemplates = []domain.DocumentTemplate{
 				{ID: target, Name: "Before", Title: "Retained title", Creator: f.data.Viewer,
 					Content: large, ContentState: "retained target state",

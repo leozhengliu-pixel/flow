@@ -97,8 +97,6 @@ func TestScaleHotTeamMaintenanceInstalledProjection(t *testing.T) {
 }
 
 func TestScaleHotTeamMaintenanceWarmReloadAndBodyBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -107,7 +105,7 @@ func TestScaleHotTeamMaintenanceWarmReloadAndBodyBound(t *testing.T) {
 	}
 	defer view.releaseMetadataLogicalSources()
 	for _, size := range []int{10000, 100000} {
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teamSettings"), workspace, "scale_p21.team_maintenance_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "teamSettings"), workspace, "scale_p21.team_maintenance_seed", "", nil, func(data *domain.Bootstrap) error {
 			id := data.Teams[0].ID
 			settings := data.TeamSettings[id]
 			settings.AutoCloseStale, settings.StaleMonths, settings.AutoArchiveMonths, settings.StaleStatusID = true, 6, 8, "native\x00status"

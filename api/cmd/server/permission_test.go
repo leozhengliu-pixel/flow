@@ -4,12 +4,7 @@ import "testing"
 
 // Pin the resource permissions and field redaction across journal epochs.
 func TestScalePermissionDifferentialPermission(t *testing.T) {
-	for _, mode := range []string{"shadow", "on", "off"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_JOURNAL", mode)
-			TestScaleResourceAccessGolden(t)
-		})
-	}
+	TestScaleResourceAccessGolden(t)
 }
 
 func TestScaleQueuedAndReplayRevocationPermission(t *testing.T) {
@@ -21,11 +16,6 @@ func TestScalePeerCompatibilityPermission(t *testing.T) {
 }
 
 func TestScaleSharedEpochKeepsPrincipalScopes(t *testing.T) {
-	for _, mode := range []string{"off", "shadow", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_JOURNAL", mode)
-			TestScalePermissionDifferentialEventSource(t)
-			TestScaleAPIDocumentProjectionMatchesLegacy(t)
-		})
-	}
+	t.Run("source", TestScalePermissionDifferentialEventSource)
+	t.Run("document", TestScaleAPIDocumentProjectionMatchesLegacy)
 }

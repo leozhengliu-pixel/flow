@@ -129,7 +129,6 @@ func TestDocumentBodySocketAppendFoldAndReplay(t *testing.T) {
 }
 
 func TestDocumentBodyFoldPreservesDevelopmentMember(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("w", 32))))
 	repo, handler := newDocumentLifecycleServer(t)
 	service := &server{store: repo, authDisabled: true, realtime: newRealtimeHub()}
@@ -199,7 +198,6 @@ func TestDocumentBodySocketRevokesEditors(t *testing.T) {
 }
 
 func TestDocumentBodySocketRetriesStaleDenial(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) { testDocumentBodySocketRetriesStaleDenial(t, repo) })
 	}
@@ -294,9 +292,6 @@ func TestDocumentBodyPatchMergesLiveGenerationBySlug(t *testing.T) {
 }
 
 func TestDocumentBodyFoldAfterCheckpoint(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	f := newCheckpointHTTPFixture(t)
 	doc := f.grant(t, f.create(t, "Checkpoint and body deltas"), "editor")

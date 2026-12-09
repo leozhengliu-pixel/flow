@@ -170,9 +170,6 @@ func TestReloadActualPolicyWarmStaleCancellation(t *testing.T) {
 }
 
 func TestReloadLargePolicyRefusesBeforeDecode(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	fixture := journalScaleDatabase(t)
 	workspace := fixture.data.Workspace.URLKey
 	view, err := fixture.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -189,7 +186,7 @@ func TestReloadLargePolicyRefusesBeforeDecode(t *testing.T) {
 	// Each individual normalized team fits comfortably in the free 8MiB.
 	// The whole native policy does not: 128x64KiB names require at least
 	// 16MiB of policy value ownership before directory topology.
-	if err := fixture.MutateWorkspace(WithMetadataFields(t.Context(), "teams"), workspace, "scale_p21.sw216_policy", "", nil,
+	if err := fixture.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "teams"), workspace, "scale_p21.sw216_policy", "", nil,
 		func(data *domain.Bootstrap) error {
 			for index := 0; index < 128; index++ {
 				data.Teams = append(data.Teams, domain.Team{
@@ -261,7 +258,7 @@ func TestReloadLargeNormalizationBase(t *testing.T) {
 	fixture, view, _ := knownWarmReloadFixture(t)
 	workspace := fixture.data.Workspace.URLKey
 	welcome := strings.Repeat("supported welcome text ", 36<<10) + "end"
-	if err := fixture.MutateWorkspace(WithMetadataFields(t.Context(), "workspaceSettings"), workspace, "scale_p21.sw216_base", "", nil,
+	if err := fixture.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "workspaceSettings"), workspace, "scale_p21.sw216_base", "", nil,
 		func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.WelcomeMessage = welcome
 			return nil
@@ -290,7 +287,6 @@ func TestReloadLargeNormalizationBase(t *testing.T) {
 }
 
 func TestReloadPolicyOnlyProbeKeepsLiteralAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	probe := &SQLiteStore{db: fixture.db, dialect: fixture.dialect, maxStateBytes: fixture.maxStateBytes,
 		workspaces: map[string]domain.Bootstrap{}, metadataResidency: newMetadataResidency()}

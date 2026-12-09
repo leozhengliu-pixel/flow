@@ -19,7 +19,6 @@ func TestIssueWriteLatencyMySQL(t *testing.T) {
 	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") != "mysql" {
 		t.Skip("requires a disposable MySQL test database")
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	repository, err := store.OpenDatabase(metadataPrepareDatabase(t))
 	if err != nil {
 		t.Fatal(err)

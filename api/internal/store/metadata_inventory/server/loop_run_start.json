@@ -2,10 +2,10 @@
   "source": "server/loop_run_start.go",
   "unmigrated": 0,
   "consumers": {
-    "startBoundedLoopRun": {
+    "startLoopRun": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "startLoopRun's bounded branch: BeginLoopRunStartRead replaces the loops/loopVersions/settings/entity field read, MutateLoopRunStart the loop.run_started MutateWorkspace; the runnable check, guard claim, issue identifier read, entity label, occurrence, notices, contract outputs, worker in-flight check and budget reservation, stamp, failure unwinding, failed-budget record, worker queueing and local registration/record/goroutine handoff keep the literal order. A local run holds an execution lease on the captured loop until its goroutine ends. TestLoopRunStartDifferential compares results, run records and lease columns, queued agent runs and principals, stored events, webhooks, realtime events, loops/loopVersions/documents rows and the root byte for byte (generated IDs and clocks normalized) between the literal start and bounded starts on warm and SQL-reloaded installed metadata.",
+      "reason": "BeginLoopRunStartRead selects the first matching loop, its feature flag and its target label. MutateLoopRunStart commits the version and timestamp after guard claim and budget reservation. A local run owns the captured loop until its goroutine completes. TestLoopRunStartOutcomes checks warm and reopened manual, scheduled and event starts, stored runs and worker principals, version order, publications, cursor, authorization epoch and failure unwinding.",
       "accessors": [
         "BeginLoopRunStartRead",
         "MutateLoopRunStart"
@@ -13,7 +13,9 @@
       "temperature": "hot",
       "temperatureReason": "Actual run start after a due schedule loop or a matching event loop.",
       "callers": [
-        "server/loop_runtime.go:startLoopRun"
+        "server/server.runLoopNow",
+        "server/server.runDueLoops",
+        "server/server.dispatchLoopTriggers"
       ]
     }
   }

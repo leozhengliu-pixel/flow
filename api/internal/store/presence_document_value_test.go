@@ -161,9 +161,6 @@ func TestPresenceDocumentPinnedGeneration(t *testing.T) {
 }
 
 func TestPresenceDocumentWarmReloadBodyBoundPresenceDocumentValue(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -175,7 +172,7 @@ func TestPresenceDocumentWarmReloadBodyBoundPresenceDocumentValue(t *testing.T) 
 	stamp := time.Date(2026, 11, 15, 12, 34, 56, 789, time.UTC)
 	for _, size := range []int{2000, 20000} {
 		body := strings.Repeat("Unrelated document body. ", size)
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "documents"), workspace, "scale_p21.sw105_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "documents"), workspace, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Documents = []domain.Document{
 				{ID: "sw105-target", SlugID: "sw105-current", PreviousSlugIDs: []string{"sw105-old"}, Content: "selected",
 					TeamIDs: []string{data.Teams[0].ID}, Creator: domain.User{ID: data.Viewer.ID},

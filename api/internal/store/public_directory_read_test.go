@@ -11,8 +11,6 @@ import (
 )
 
 func TestScalePublicDirectoryPageBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -114,8 +112,6 @@ func TestScalePublicDirectoryPageBudget(t *testing.T) {
 }
 
 func TestScalePublicDirectoryUserOrder(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -183,8 +179,6 @@ func TestScalePublicDirectoryUserOrder(t *testing.T) {
 }
 
 func TestScalePublicDirectoryLiveAuthority(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
 	workspace, viewer := f.data.Workspace.URLKey, f.data.Viewer.ID
@@ -202,7 +196,7 @@ func TestScalePublicDirectoryLiveAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer read.Close()
-	if err := f.MutateWorkspace(ctx, workspace, "directory.team_visibility", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "directory.team_visibility", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams[0].Private = true
 		return nil
 	}); err != nil {
@@ -214,13 +208,11 @@ func TestScalePublicDirectoryLiveAuthority(t *testing.T) {
 }
 
 func TestScaleIssueLabelPageCountIndex(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
 	workspace, viewer := f.data.Workspace.URLKey, f.data.Viewer.ID
 	const labelID = "directory-count-label"
-	if err := f.MutateWorkspace(ctx, workspace, "directory.labels", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "directory.labels", "", nil, func(data *domain.Bootstrap) error {
 		data.Labels = append(data.Labels, domain.IssueLabel{ID: labelID, Name: "Project label", Scope: "workspace"})
 		data.Projects = append(data.Projects, domain.Project{ID: "directory-count-project", LabelIDs: []string{labelID, labelID}})
 		for i := range 128 {

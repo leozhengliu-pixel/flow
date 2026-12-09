@@ -169,15 +169,13 @@ func TestScaleChatDisplayNativeOwnership(t *testing.T) {
 }
 
 func TestScaleChatDisplayComposedGeneration(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 11, 14, 1, 2, 3, 0, time.UTC)
 	const projectID, initiativeID, teamID = "composed-project", "composed-initiative", "composed-team"
 	seed := func(name string, private bool) {
 		t.Helper()
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.chat_composition", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.chat_composition", "", nil, func(data *domain.Bootstrap) error {
 			data.Workspace.Name = name
 			data.WorkspaceSettings.HIPAACompliance = private
 			for index := range data.Users {
@@ -269,13 +267,12 @@ func TestScaleChatDisplayComposedGeneration(t *testing.T) {
 }
 
 func TestScaleChatDisplayPinnedReview(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	seed := func(title string) {
 		t.Helper()
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "reviews"), workspace, "scale_p21.chat_review_seed", "", nil, func(data *domain.Bootstrap) error {
+		ctx := WithColdWork(t.Context(), "chat review fixture")
+		if err := f.MutateWorkspace(WithMetadataFields(ctx, "reviews"), workspace, "scale_p21.chat_review_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Reviews = []domain.CodeReview{{ID: "pinned-review", SlugID: "pinned-current", Title: title}}
 			return nil
 		}); err != nil {
@@ -306,8 +303,6 @@ func TestScaleChatDisplayPinnedReview(t *testing.T) {
 }
 
 func TestScaleChatDisplayWarmReloadBodyBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -319,7 +314,8 @@ func TestScaleChatDisplayWarmReloadBodyBound(t *testing.T) {
 	expectedWork := map[bool]int{}
 	expectedPolicyWork := map[bool]int{}
 	for _, size := range []int{10000, 100000} {
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "users", "userSettings", "teamSettings", "reviews"), workspace, "scale_p21.chat_display_seed", "", nil, func(data *domain.Bootstrap) error {
+		ctx := WithColdWork(t.Context(), "chat display fixture")
+		if err := f.MutateWorkspace(WithMetadataFields(ctx, "users", "userSettings", "teamSettings", "reviews"), workspace, "scale_p21.chat_display_seed", "", nil, func(data *domain.Bootstrap) error {
 			for index := range data.Users {
 				data.Users[index].JobTitle = strings.Repeat("unused profile ", size)
 			}

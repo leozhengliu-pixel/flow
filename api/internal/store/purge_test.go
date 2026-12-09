@@ -26,10 +26,8 @@ func (deletionCoordinator) WithWorkspaceLock(ctx context.Context, _ string, acti
 }
 
 func TestPurgeMeasurement(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
-	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21_sw17.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), f.data.Workspace.URLKey, "scale_p21_sw17.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Issues = append(data.Issues, domain.Issue{ID: idgen.New("issue_sw17_"), Title: "Retained issue", Description: strings.Repeat("unrelated issue body ", 65000)})
 		return nil
 	}); err != nil {
@@ -59,8 +57,6 @@ func TestPurgeMeasurement(t *testing.T) {
 }
 
 func TestPurgeLifecycleDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	ctx := ContextWithActor(t.Context(), f.data.Viewer)
 	primary := f.data.Workspace.URLKey
@@ -92,7 +88,7 @@ func TestPurgeLifecycleDifferential(t *testing.T) {
 						t.Error(err)
 					}
 				})
-				if err := f.MutateWorkspace(ctx, target.Key, "scale_p21_sw17.seed", "", nil, func(next *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), target.Key, "scale_p21_sw17.seed", "", nil, func(next *domain.Bootstrap) error {
 					next.Issues = append(next.Issues, domain.Issue{ID: idgen.New("issue_sw17_"), Title: "Retained until purge", Description: strings.Repeat("legal unrelated issue ", 65000)})
 					for range 65 {
 						next.Projects = append(next.Projects, domain.Project{ID: idgen.New("project_sw17_"), Name: "Retained until purge"})
@@ -250,8 +246,6 @@ func TestPurgeLifecycleDifferential(t *testing.T) {
 }
 
 func TestPurgeMissingAndCancellation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	bounded, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {

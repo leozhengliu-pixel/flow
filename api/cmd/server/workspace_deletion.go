@@ -79,23 +79,13 @@ func (s *server) purgeWorkspace(ctx context.Context, receipt store.WorkspaceDele
 		_ = s.store.SaveWorkspaceDeletionReceipt(context.WithoutCancel(ctx), receipt)
 		return false
 	}
-	inCatalog := false
-	var identity domain.Bootstrap
-	var catalogExists bool
-	if s.store.BoundedMetadataEnabled() {
-		var err error
-		identity, catalogExists, err = s.store.WorkspaceMetadataScoped(ctx, target.Key, store.MetadataRecordScope{})
-		if err != nil {
-			return fail("catalog", err)
-		}
-	} else {
-		identity, catalogExists = s.store.BootstrapFor(target.Key)
+	workspaceID, err := s.store.WorkspaceIDForKey(ctx, target.Key)
+	if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
+		return fail("catalog", err)
 	}
-	if catalogExists {
-		if identity.Workspace.ID != target.ID {
-			return fail("catalog", store.ErrWorkspaceKeyReused)
-		}
-		inCatalog = true
+	inCatalog := err == nil
+	if inCatalog && workspaceID != target.ID {
+		return fail("catalog", store.ErrWorkspaceKeyReused)
 	}
 	if inCatalog {
 		// Per-user and provider credentials are named after the workspace's

@@ -44,7 +44,6 @@ func cloneHeldTeamView(view heldTeamView) heldTeamView {
 // snapshot a reader already holds never changes under it (in place writes to
 // the installed maps were a concurrent map read/write with such readers).
 func TestTeamMutationLeavesHeldSnapshotUntouched(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	ctx := WithColdWork(context.Background(), "team copy-on-write")
 	for _, test := range []struct {
 		name    string
@@ -138,7 +137,6 @@ func TestTeamMutationLeavesHeldSnapshotUntouched(t *testing.T) {
 // their settings from the installed map while the reader walked it. Run
 // under -race.
 func TestTeamCreateRollbackRacesMembershipReaders(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {
 		t.Fatal(err)

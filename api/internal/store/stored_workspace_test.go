@@ -10,12 +10,9 @@ import (
 )
 
 func TestStoredWorkspaceResidentBoundary(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "project.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "projects"), workspace, "project.updated", "", nil, func(data *domain.Bootstrap) error {
 		for range 75 {
 			data.Projects = append(data.Projects, domain.Project{ID: idgen.New("sw18-stored-"), Name: "unrelated", Description: strings.Repeat("body ", 4000)})
 		}

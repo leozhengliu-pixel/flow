@@ -19,8 +19,6 @@ import (
 )
 
 func TestChatSyncCommentsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := newChatWorkflowFixture(t)
 	repo, workspace := f.s.store, f.record.WorkspaceKey
 	data, found := repo.BootstrapFor(workspace)
@@ -140,7 +138,7 @@ func TestChatSyncCommentsDifferential(t *testing.T) {
 				} else if !errors.Is(err, sql.ErrNoRows) {
 					t.Fatal(err)
 				}
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw65_seed", "", nil, func(next *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw65_seed", "", nil, func(next *domain.Bootstrap) error {
 					next.Comments[issue.ID] = comments
 					first := data.Viewer
 					first.DisplayName = "Directory first <name>\x00\u51c6"

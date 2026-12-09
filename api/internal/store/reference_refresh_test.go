@@ -12,13 +12,10 @@ import (
 )
 
 func TestAggregateUnselectedReferenceRefresh(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, fieldScoped := range []bool{false, true} {
 		name := "full-metadata-only"
 		if fieldScoped {
-			name = "legacy-field-scoped"
+			name = "field-scoped"
 		}
 		t.Run(name, func(t *testing.T) {
 			f := journalScaleDatabase(t)
@@ -38,7 +35,7 @@ func TestAggregateUnselectedReferenceRefresh(t *testing.T) {
 				t.Helper()
 				f.SetWebhookSink(nil)
 				f.SetRealtimeSink(nil)
-				err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects", "users", "settings", "webhooks"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+				err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "projects", "users", "settings", "webhooks"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 					data.Users = append(slices.DeleteFunc(data.Users, func(user domain.User) bool { return user.ID == personID }), fresh)
 					data.Projects = []domain.Project{{ID: id, Name: "Unselected aggregate", Lead: &stale, Creator: &stale}}
 					data.Settings["sw28-refresh"] = "before"
@@ -60,6 +57,7 @@ func TestAggregateUnselectedReferenceRefresh(t *testing.T) {
 			var results []outcome
 			for _, bounded := range []bool{false, true} {
 				reset()
+				projectBefore := row("projects", id)
 				repo := f.SQLiteStore
 				if bounded {
 					var err error
@@ -85,6 +83,9 @@ func TestAggregateUnselectedReferenceRefresh(t *testing.T) {
 					t.Fatal(err)
 				}
 				got.setting, got.project = row("settings", "sw28-refresh"), row("projects", id)
+				if got.setting != `"after"` || got.project != projectBefore {
+					t.Fatal("settings write changed the unselected project or missed its target")
+				}
 				if !fieldScoped {
 					repo.SetWebhookSink(nil)
 					repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { got.followup = event })
@@ -102,18 +103,12 @@ func TestAggregateUnselectedReferenceRefresh(t *testing.T) {
 				}
 				results = append(results, got)
 			}
-			var oldEnvelope struct {
+			var envelope struct {
 				Entity domain.Project `json:"entity"`
 			}
-			if err := json.Unmarshal(results[0].realtime.Payload, &oldEnvelope); err != nil || oldEnvelope.Entity.Lead == nil {
-				t.Fatalf("old path did not emit project: %v", err)
-			}
-			want := fresh.Name
-			if fieldScoped {
-				want = stale.Name
-			}
-			if oldEnvelope.Entity.Lead.Name != want {
-				t.Fatalf("old oracle setup lost refresh boundary: got=%q want=%q", oldEnvelope.Entity.Lead.Name, want)
+			if err := json.Unmarshal(results[0].realtime.Payload, &envelope); err != nil || envelope.Entity.ID != id ||
+				envelope.Entity.Lead == nil || envelope.Entity.Lead.Name != fresh.Name {
+				t.Fatal("settings publication did not use the installed project reference", err)
 			}
 			if results[0].setting != results[1].setting || results[0].project != results[1].project {
 				t.Fatal("bounded mutation changed canonical target/reference records")

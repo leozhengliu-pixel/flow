@@ -314,8 +314,6 @@ func TestLogicalJSONLifetimeAndFailure(t *testing.T) {
 }
 
 func TestLogicalJSONWarmReloadAndLargeBodies(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -325,7 +323,8 @@ func TestLogicalJSONWarmReloadAndLargeBodies(t *testing.T) {
 	defer view.releaseMetadataLogicalSources()
 	var peak int
 	for _, repetitions := range []int{10000, 100000} {
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "savedViews"), workspace, "scale_p21.sw88", "", nil, func(data *domain.Bootstrap) error {
+		fixture := WithColdWork(t.Context(), "logical JSON fixture")
+		if err := f.MutateWorkspace(WithMetadataFields(fixture, "savedViews"), workspace, "scale_p21.sw88", "", nil, func(data *domain.Bootstrap) error {
 			data.SavedViews = []domain.SavedView{{ID: "streamed", TeamID: "team", Description: strings.Repeat("body <>& ", repetitions), Filters: json.RawMessage(`{"raw":"` + strings.Repeat("raw body ", repetitions) + `"}`)}}
 			return nil
 		}); err != nil {
@@ -340,9 +339,7 @@ func TestLogicalJSONWarmReloadAndLargeBodies(t *testing.T) {
 			if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
 				t.Fatal(err)
 			}
-			f.mu.RLock()
-			literal := f.workspaces[workspace]
-			f.mu.RUnlock()
+			literal := scaleColdTeamNative(t, f.SQLiteStore, workspace)
 			gotPeak := jsonOracle(t, view, literal, "savedViews", workspace)
 			if peak == 0 {
 				peak = gotPeak

@@ -437,9 +437,6 @@ func TestAggregateAllPrefixBranches(t *testing.T) {
 }
 
 func TestAggregateScopedProducerDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, operation := range []string{"emoji-update", "template-delete", "emoji-update-large-winner"} {
 		t.Run(operation, func(t *testing.T) {
 			f := journalScaleDatabase(t)
@@ -456,7 +453,8 @@ func TestAggregateScopedProducerDifferential(t *testing.T) {
 				t.Helper()
 				f.SetWebhookSink(nil)
 				f.SetRealtimeSink(nil)
-				err := f.MutateWorkspace(WithMetadataFields(t.Context(), "documents", "customEmojis", "issueTemplates", "webhooks"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+				fixture := WithColdWork(t.Context(), "aggregate producer fixture")
+				err := f.MutateWorkspace(WithMetadataFields(fixture, "documents", "customEmojis", "issueTemplates", "webhooks"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 					data.Documents = []domain.Document{{ID: documentID, Title: "Hidden unrelated source", ContentData: map[string]any{"id": id, "marker": "nested source"}, Creator: f.data.Viewer}}
 					if operation == "emoji-update-large-winner" {
 						data.Documents[0].ContentData["body"] = strings.Repeat("large logical winner ", 20000)
@@ -545,12 +543,9 @@ func TestAggregateScopedProducerDifferential(t *testing.T) {
 }
 
 func TestAggregateCanceledProducer(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, id := f.data.Workspace.URLKey, idgen.New("emoji_sw28_cancel_")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "customEmojis"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "customEmojis"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.CustomEmojis = []domain.CustomEmoji{{ID: id, Name: "Before"}}
 		return nil
 	}); err != nil {

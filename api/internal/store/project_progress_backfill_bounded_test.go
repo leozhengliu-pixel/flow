@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,39 +13,25 @@ import (
 	"flow/api/internal/idgen"
 )
 
-// Ignore random journal transaction IDs when comparing the durable results.
-var projectProgressJournalIDs = regexp.MustCompile(`rj[0-9a-f]{32}`)
-
-func TestProjectProgressStartupBackfillBoundedMatchesLegacy(t *testing.T) {
+func TestProjectProgressStartupBackfillSurvivesRestart(t *testing.T) {
 	t.Run("record-backed", func(t *testing.T) { testProjectProgressStartupBackfill(t, false) })
 	t.Run("inline", func(t *testing.T) { testProjectProgressStartupBackfill(t, true) })
 }
 
 func testProjectProgressStartupBackfill(t *testing.T, inline bool) {
 	t.Helper()
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	dir := t.TempDir()
-	seed := filepath.Join(dir, "seed.db")
-	open := func(path string, bounded bool) *SQLiteStore {
+	seed := filepath.Join(t.TempDir(), "progress.db")
+	ctx := t.Context()
+	open := func() *SQLiteStore {
 		t.Helper()
-		value := "off"
-		if bounded {
-			value = "on"
-		}
-		t.Setenv("FLOW_BOUNDED_METADATA", value)
-		repo, err := OpenDatabase(DatabaseConfig{Driver: "sqlite", Path: path})
+		repo, err := OpenDatabaseContext(ctx, DatabaseConfig{Driver: "sqlite", Path: seed})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if repo.BoundedMetadataEnabled() != bounded {
-			t.Fatalf("bounded=%v store opened with bounded=%v", bounded, repo.BoundedMetadataEnabled())
-		}
+		t.Cleanup(func() { _ = repo.Close() })
 		return repo
 	}
-	ctx := t.Context()
-	repo := open(seed, false)
+	repo := open()
 	user, token, err := repo.Register(ctx, "Progress owner", idgen.New("progress-")+"@example.test", "progress-fixture-password")
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +48,7 @@ func testProjectProgressStartupBackfill(t *testing.T, inline bool) {
 	now := time.Now().UTC()
 	start := now.AddDate(0, 0, -3500).Format("2006-01-02")
 	built := []domain.ProjectProgressHistoryPoint{{Date: now.AddDate(0, 0, -7).Truncate(24 * time.Hour), Value: 0.5}}
-	if err := repo.MutateWorkspace(ctx, workspace, "test.progress_backfill_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(ctx, "project progress fixture"), workspace, "test.progress_backfill_seed", "", nil, func(data *domain.Bootstrap) error {
 		team := data.Teams[0]
 		var started, done domain.WorkflowState
 		for _, state := range data.States {
@@ -122,28 +106,26 @@ func testProjectProgressStartupBackfill(t *testing.T, inline bool) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// A bounded store starts once the metadata catalog covers every record.
-	if err := completeCatalog(ctx, repo); err != nil {
-		t.Fatal(err)
-	}
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
 	// The stored histories, read without opening a store (an open runs the
 	// backfill).
-	history := func(path string) map[string]string {
+	history := func() ([]string, map[string]string) {
 		t.Helper()
-		db, err := sql.Open("sqlite", path)
+		db, err := sql.Open("sqlite", seed)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer db.Close()
 		result := map[string]string{}
+		var order []string
 		add := func(project domain.Project) {
 			encoded, err := json.Marshal(project.ProgressHistory)
 			if err != nil {
 				t.Fatal(err)
 			}
+			order = append(order, project.Name)
 			result[project.Name] = string(encoded)
 		}
 		if inline {
@@ -158,9 +140,9 @@ func testProjectProgressStartupBackfill(t *testing.T, inline bool) {
 			for _, project := range projects.Projects {
 				add(project)
 			}
-			return result
+			return order, result
 		}
-		rows, err := db.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects'`, workspace)
+		rows, err := db.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' ORDER BY collection_order,record_key`, workspace)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -179,79 +161,85 @@ func testProjectProgressStartupBackfill(t *testing.T, inline bool) {
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		return result
+		return order, result
 	}
-	seeded := history(seed)
+	seedOrder, seeded := history()
+	wantOrder := []string{"Pending history", "Built history", "Second pending history", "No issues or start date"}
+	if inline {
+		wantOrder = append(wantOrder, "Second occurrence")
+	}
+	if !slices.Equal(seedOrder, wantOrder) {
+		t.Fatalf("seed order = %v, want %v", seedOrder, wantOrder)
+	}
 	if seeded["Pending history"] != "null" || seeded["Built history"] == "null" {
 		t.Fatalf("seeded histories: %v", seeded)
 	}
-	dumps := map[bool]string{}
-	for _, bounded := range []bool{false, true} {
-		path := filepath.Join(dir, fmt.Sprintf("copy-%v.db", bounded))
-		copyDatabase(t, seed, path)
-		beforeViews := ColdAccessorReadsForTesting()
-		beforeFacades, _, _ := ColdHydrationForTesting()
-		repo := open(path, bounded)
-		if bounded {
-			facades, _, _ := ColdHydrationForTesting()
-			if beforeViews != ColdAccessorReadsForTesting() || beforeFacades != facades {
-				t.Fatal("bounded startup decoded a legacy image")
-			}
-			stamp, err := readMetadataStamp(ctx, repo.db, workspace)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := repo.backfillAllProjectProgress(ctx); err != nil {
-				t.Fatal(err)
-			}
-			again, err := readMetadataStamp(ctx, repo.db, workspace)
-			if err != nil || stamp != again || repo.MetadataWorkUsedForTesting() != 0 {
-				t.Fatalf("second backfill was not a no-op: stamps %v and %v, error %v, work %d", stamp, again, err, repo.MetadataWorkUsedForTesting())
-			}
-		}
-		if err := repo.Close(); err != nil {
-			t.Fatal(err)
-		}
-		stored := history(path)
-		for _, name := range []string{"Pending history", "Second pending history"} {
-			if stored[name] == "" || stored[name] == "null" {
-				t.Errorf("bounded=%v open did not backfill %s", bounded, name)
-			}
-		}
-		if stored["Built history"] != seeded["Built history"] || stored["No issues or start date"] != "null" {
-			t.Errorf("bounded=%v open changed a project that needed no write", bounded)
-		}
-		if inline && stored["Second occurrence"] != "null" {
-			t.Errorf("bounded=%v open applied the first occurrence's progress to the duplicate ID", bounded)
-		}
-		// Journal transaction ids are random (lines sorted once masked).
-		lines := strings.Split(projectProgressJournalIDs.ReplaceAllString(boundedStartupDump(t, path), "rj<id>"), "\n")
-		slices.Sort(lines)
-		dumps[bounded] = strings.Join(lines, "\n")
+	beforeViews := ColdAccessorReadsForTesting()
+	beforeFacades, _, _ := ColdHydrationForTesting()
+	repo = open()
+	facades, _, _ := ColdHydrationForTesting()
+	if beforeViews != ColdAccessorReadsForTesting() || beforeFacades != facades || repo.WorkspaceMetadataDecodes() != 0 {
+		t.Fatal("startup decoded a full workspace image")
 	}
-	if dumps[false] != dumps[true] {
-		legacy, bounded := strings.Split(dumps[false], "\n"), strings.Split(dumps[true], "\n")
-		for _, line := range legacy {
-			if !slices.Contains(bounded, line) {
-				t.Errorf("only flag off: %.240s", line)
-			}
+	order, stored := history()
+	if !slices.Equal(order, wantOrder) {
+		t.Fatalf("backfilled order = %v, want %v", order, wantOrder)
+	}
+	for _, name := range []string{"Pending history", "Second pending history"} {
+		var points []domain.ProjectProgressHistoryPoint
+		if err := json.Unmarshal([]byte(stored[name]), &points); err != nil || len(points) < 501 || len(points) > 502 {
+			t.Fatalf("%s history has %d points: %v", name, len(points), err)
 		}
-		for _, line := range bounded {
-			if !slices.Contains(legacy, line) {
-				t.Errorf("only flag on: %.240s", line)
-			}
+		if got := points[0].Date.Format("2006-01-02"); got != start {
+			t.Fatalf("%s history starts at %s, want %s", name, got, start)
 		}
-		t.Fatal("bounded startup backfill wrote a different database than legacy startup")
+		wantScope, wantCompleted := 0, 0
+		if name == "Pending history" {
+			wantScope, wantCompleted = 3, 2
+		}
+		if last := points[len(points)-1]; last.ScopeCount != wantScope || last.CompletedIssueCount != wantCompleted {
+			t.Fatalf("%s final point = %+v, want scope %d and completed %d", name, last, wantScope, wantCompleted)
+		}
+	}
+	if stored["Built history"] != seeded["Built history"] || stored["No issues or start date"] != "null" || inline && stored["Second occurrence"] != "null" {
+		t.Fatal("startup changed a project that needed no backfill")
+	}
+	stamp, err := readMetadataStamp(ctx, repo.db, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := repo.RecordJournalHead(ctx, created.Workspace.ID)
+	if err != nil || head == "" {
+		t.Fatalf("backfill journal head = %q: %v", head, err)
+	}
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	repo = open()
+	if err := repo.ReloadWorkspace(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	again, err := readMetadataStamp(ctx, repo.db, workspace)
+	if err != nil || stamp != again || repo.MetadataWorkUsedForTesting() != 0 {
+		t.Fatalf("restart and reload changed the backfill: stamps %v and %v, error %v, work %d", stamp, again, err, repo.MetadataWorkUsedForTesting())
+	}
+	if after, err := repo.RecordJournalHead(ctx, created.Workspace.ID); err != nil || after != head {
+		t.Fatalf("restart and reload moved journal head %q to %q: %v", head, after, err)
+	}
+	order, after := history()
+	if !slices.Equal(order, wantOrder) {
+		t.Fatalf("reopened order = %v, want %v", order, wantOrder)
+	}
+	for _, name := range wantOrder {
+		if after[name] != stored[name] {
+			t.Fatalf("restart changed the history of %s", name)
+		}
 	}
 	if !inline {
 		t.Run("stale-generation", func(t *testing.T) {
-			path := filepath.Join(dir, "copy-true.db")
 			// Load both copies before creating missing history. Reload only
-			// the bounded peer at that revision, then fill it on the other.
-			repo := open(path, true)
-			defer repo.Close()
-			peer := open(path, false)
-			defer peer.Close()
+			// one peer at that revision, then fill it on the other.
+			peer := open()
 			edit := func(history []domain.ProjectProgressHistoryPoint) {
 				t.Helper()
 				var raw []byte

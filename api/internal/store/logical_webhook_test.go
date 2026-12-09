@@ -2,7 +2,7 @@ package store
 
 import (
 	"bytes"
-	"reflect"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -11,7 +11,6 @@ import (
 )
 
 func TestLogicalWebhookPredicates(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	for _, item := range []struct {
@@ -54,36 +53,38 @@ func TestLogicalWebhookPredicates(t *testing.T) {
 }
 
 func TestLogicalWebhookWarmLoopProducer(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, target, loopID := f.data.Workspace.URLKey, idgen.New("sw29-target_"), idgen.New("loop_")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "settings", "loops"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	loop := domain.Loop{ID: loopID, Enabled: true, Status: "dra\x00ft", TriggerType: "event"}
+	seedCtx := WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "settings", "loops", "webhooks", "integrationConnections")
+	if err := f.MutateWorkspace(seedCtx, workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.Settings[target] = map[string]any{"id": target, "name": "before"}
-		data.Loops = []domain.Loop{{ID: loopID, Enabled: true, Status: "dra\x00ft", TriggerType: "event"}}
+		data.Loops = []domain.Loop{loop}
 		data.Webhooks = nil
 		data.IntegrationConnections = nil
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	preimage, _ := f.WorkspaceMetadata(workspace)
-	var original, loopRow []byte
-	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='settings' AND record_key=?`, workspace, target).Scan(&original); err != nil {
-		t.Fatal(err)
-	}
+	f.chatSnapshotFlags.Store(workspace, false)
+	var loopRow []byte
 	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='loops' AND record_key=?`, workspace, loopID).Scan(&loopRow); err != nil {
 		t.Fatal(err)
-	}
-	if !f.webhookNeeded(t.Context(), workspace) {
-		t.Fatal("literal warm installed loop did not request previous values")
 	}
 	if canonical, err := f.residentWebhookNeeded(t.Context(), workspace); err != nil || canonical {
 		t.Fatalf("fixture failed to distinguish canonical draft loop: %v %v", canonical, err)
 	}
-	var legacy, bounded domain.DomainEvent
-	f.SetWebhookSink(func(_ string, event domain.DomainEvent) { legacy = event })
+	native, found := f.WorkspaceMetadata(workspace)
+	if !found || len(native.Loops) != 1 || native.Loops[0].ID != loopID {
+		t.Fatal("fixture did not install its loop")
+	}
+	native.Loops[0] = loop
+	scaleInstallNativeSource(t, f.SQLiteStore, workspace, native)
+	if needed, err := f.residentWebhookNeeded(t.Context(), workspace); err != nil || !needed {
+		t.Fatalf("native loop did not request previous values: %v %v", needed, err)
+	}
+	var sent []domain.DomainEvent
+	f.SetWebhookSink(func(_ string, event domain.DomainEvent) { sent = append(sent, event) })
 	scope := MetadataRecordScope{Write: []RecordKey{{Kind: "settings", ID: target}}}
 	callback := func(data *domain.Bootstrap) error {
 		data.Settings[target].(map[string]any)["name"] = "after"
@@ -93,25 +94,17 @@ func TestLogicalWebhookWarmLoopProducer(t *testing.T) {
 	if err := f.MutateWorkspaceScoped(ctx, workspace, "application_policy.updated", target, nil, scope, callback); err != nil {
 		t.Fatal(err)
 	}
-	if len(legacy.PreviousValues) == 0 {
-		t.Fatal("literal producer did not emit previous values")
+	if len(sent) != 1 || sent[0].Type != "application_policy.updated" || sent[0].AggregateID != target ||
+		!bytes.Equal(sent[0].PreviousValues, []byte(`{"name":"before"}`)) {
+		t.Fatalf("scoped writer lost previous values for %q: %+v", target, sent)
 	}
-	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='settings' AND record_key=?`, original, workspace, target); err != nil {
+	var raw []byte
+	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='settings' AND record_key=?`, workspace, target).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
-	f.mu.Lock()
-	f.setWorkspaceLocked(workspace, preimage)
-	f.mu.Unlock()
-	view, err := f.BoundedMetadataViewForTesting(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	view.SetWebhookSink(func(_ string, event domain.DomainEvent) { bounded = event })
-	if err := view.MutateWorkspaceScoped(ctx, workspace, "application_policy.updated", target, nil, scope, callback); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(legacy.PreviousValues, bounded.PreviousValues) || !reflect.DeepEqual(legacy.Payload, bounded.Payload) {
-		t.Fatalf("warm loop changed producer previous values: old=%s bounded=%s", legacy.PreviousValues, bounded.PreviousValues)
+	var persisted map[string]string
+	if err := json.Unmarshal(raw, &persisted); err != nil || len(persisted) != 2 || persisted["id"] != target || persisted["name"] != "after" {
+		t.Fatalf("scoped writer changed the wrong settings row: %s, %v", raw, err)
 	}
 	var afterLoop []byte
 	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='loops' AND record_key=?`, workspace, loopID).Scan(&afterLoop); err != nil || !bytes.Equal(afterLoop, loopRow) {

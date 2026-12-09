@@ -170,8 +170,6 @@ func TestScaleInstalledResourcePointReadPinnedAndConcurrent(t *testing.T) {
 }
 
 func TestScaleInstalledResourcePointReadWarmReloadBodyBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -181,8 +179,9 @@ func TestScaleInstalledResourcePointReadWarmReloadBodyBound(t *testing.T) {
 	defer view.releaseMetadataLogicalSources()
 	prefix := idgen.New("p21-installed-resource-")
 	held := map[string]int{}
+	seed := WithColdWork(t.Context(), "installed resource point fixture")
 	for _, count := range []int{10000, 100000} {
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects", "initiatives"), workspace, "scale_p21.installed_resource_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(seed, "projects", "initiatives"), workspace, "scale_p21.installed_resource_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = []domain.Project{
 				{ID: prefix + "project", SlugID: prefix + "current-project", PreviousSlugIDs: []string{prefix + "old-project"}, Name: "Warm\x00project", Description: strings.Repeat("selected body ", 22000), IssueCount: 81, Creator: &domain.User{ID: data.Viewer.ID, Name: "Stored actor"}},
 				{ID: prefix + "unrelated", Name: strings.Repeat("ignored ", count), Description: strings.Repeat("unrelated body ", count)},
@@ -240,9 +239,6 @@ func TestScaleInstalledResourcePointReadWarmReloadBodyBound(t *testing.T) {
 }
 
 func TestScaleInstalledResourcePointReadProjectedComposition(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, userID := f.data.Workspace.URLKey, f.data.Viewer.ID
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -252,30 +248,28 @@ func TestScaleInstalledResourcePointReadProjectedComposition(t *testing.T) {
 	defer view.releaseMetadataLogicalSources()
 	prefix := idgen.New("p21-projected-point-")
 	teamID := prefix + "team"
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "teamSettings", "projects", "initiatives"), workspace, "scale_p21.projected_point_seed", "", nil, func(data *domain.Bootstrap) error {
-		data.Teams = append(data.Teams, domain.Team{ID: teamID}, domain.Team{ID: prefix + "private", Private: true}, domain.Team{ID: ""})
-		data.TeamSettings[teamID] = domain.TeamSettings{Access: "private\x00"}
-		data.TeamSettings[prefix+"private"] = domain.TeamSettings{Access: "private"}
-		data.TeamSettings[""] = domain.TeamSettings{Access: "private"}
-		data.Projects = []domain.Project{
-			{ID: prefix + "hidden", SlugID: prefix + "alias", TeamIDs: []string{prefix + "private"}},
-			{ID: prefix + "target", SlugID: prefix + "current", PreviousSlugIDs: []string{prefix + "alias"}, Name: "Native\x00target", TeamIDs: []string{teamID}, Creator: &domain.User{ID: userID, Name: "Stored actor"}},
-			{ID: prefix + "empty-team-project", TeamIDs: []string{""}},
-		}
-		data.Initiatives = []domain.Initiative{
-			{ID: prefix + "initiative", Name: "Native\x00initiative", ProjectIDs: []string{prefix + "target"}, Creator: domain.User{ID: userID, Name: "Stored actor"}, Favorite: true},
-			{ID: prefix + "empty-team-initiative", ProjectIDs: []string{prefix + "empty-team-project"}},
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	seed, ok := f.WorkspaceMetadataForRead(WithColdWork(t.Context(), "resource projection fixture"), workspace)
+	if !ok {
+		t.Fatal("missing workspace fixture")
 	}
-	if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
-		t.Fatal(err)
+	// The empty team identity is a native input. It cannot be a canonical row.
+	seed.Teams = append(seed.Teams, domain.Team{ID: teamID}, domain.Team{ID: prefix + "private", Private: true}, domain.Team{ID: ""})
+	seed.TeamSettings[teamID] = domain.TeamSettings{Access: "private\x00"}
+	seed.TeamSettings[prefix+"private"] = domain.TeamSettings{Access: "private"}
+	seed.TeamSettings[""] = domain.TeamSettings{Access: "private"}
+	seed.Projects = []domain.Project{
+		{ID: prefix + "hidden", SlugID: prefix + "alias", TeamIDs: []string{prefix + "private"}},
+		{ID: prefix + "target", SlugID: prefix + "current", PreviousSlugIDs: []string{prefix + "alias"}, Name: "Native\x00target", TeamIDs: []string{teamID}, Creator: &domain.User{ID: userID, Name: "Stored actor"}},
+		{ID: prefix + "empty-team-project", TeamIDs: []string{""}},
 	}
+	seed.Initiatives = []domain.Initiative{
+		{ID: prefix + "initiative", Name: "Native\x00initiative", ProjectIDs: []string{prefix + "target"}, Creator: domain.User{ID: userID, Name: "Stored actor"}, Favorite: true},
+		{ID: prefix + "empty-team-initiative", ProjectIDs: []string{prefix + "empty-team-project"}},
+	}
+	scaleInstallNativeSource(t, view, workspace, seed)
 	resources := []struct{ kind, ref string }{{"projects", prefix + "target"}, {"projects", prefix + "alias"}, {"initiatives", prefix + "initiative"}, {"projects", prefix + "empty-team-project"}, {"initiatives", prefix + "empty-team-initiative"}, {"projects", "missing"}}
 	for _, provenance := range []string{"installed", "caller", "caller-private-policy", "pinned"} {
-		prior, _ := f.WorkspaceMetadata(workspace)
+		prior := cloneBootstrap(seed)
 		ctx := t.Context()
 		closeSource := func() {}
 		switch provenance {
@@ -308,18 +302,14 @@ func TestScaleInstalledResourcePointReadProjectedComposition(t *testing.T) {
 			closeSource = parent.Close
 			after := cloneBootstrap(prior)
 			after.Projects[1].Name = "Later installed value"
-			source, err := captureMetadataLogicalSource(t.Context(), after, copyStamp{workspaceID: prior.Workspace.ID, revision: -1})
-			if err != nil {
-				t.Fatal(err)
-			}
-			view.installMetadataLogicalSource(workspace, source)
+			scaleInstallNativeSource(t, view, workspace, after)
 		}
 		for _, resource := range resources {
 			literalCtx := ctx
 			closeLiteral := func() {}
 			// The old accessor has no logical-pin mechanism; give it the
 			// identical retained generation as its supported caller snapshot.
-			if provenance == "pinned" {
+			if provenance == "installed" || provenance == "pinned" {
 				tx, err := f.db.BeginTx(t.Context(), metadataReadOptions(f.dialect))
 				if err != nil {
 					t.Fatal(err)
@@ -327,7 +317,7 @@ func TestScaleInstalledResourcePointReadProjectedComposition(t *testing.T) {
 				closeLiteral = func() { _ = tx.Rollback() }
 				literalCtx = context.WithValue(t.Context(), workspaceReadKey{}, workspaceRead{database: f.db, workspace: workspace, reader: tx, metadata: prior})
 			}
-			want, err := f.PagedWorkspaceMetadata(literalCtx, workspace, userID)
+			want, err := f.PagedWorkspaceMetadata(WithColdWork(literalCtx, "resource projection oracle"), workspace, userID)
 			closeLiteral()
 			if err != nil {
 				t.Fatal(err)
@@ -361,9 +351,6 @@ func TestScaleInstalledResourcePointReadProjectedComposition(t *testing.T) {
 		if view.MetadataWorkUsedForTesting() != 0 {
 			t.Fatal("projected source provenance retained work")
 		}
-		if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
-			t.Fatal(err)
-		}
 	}
 	access, err := view.ResolveAccess(t.Context(), workspace, userID, nil)
 	if err != nil {
@@ -381,9 +368,6 @@ func TestScaleInstalledResourcePointReadProjectedComposition(t *testing.T) {
 }
 
 func TestScaleInstalledResourcePointReadSQLIdentityDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	if f.dialect == "postgres" {
 		t.Skip("PostgreSQL text parameters cannot retain the NUL record key")
@@ -395,7 +379,8 @@ func TestScaleInstalledResourcePointReadSQLIdentityDifferential(t *testing.T) {
 	}
 	defer view.releaseMetadataLogicalSources()
 	teamID, sqlKey := prefix+"team", prefix+"\x00team"
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "projects", "initiatives"), workspace, "scale_p21.sql_point_seed", "", nil, func(data *domain.Bootstrap) error {
+	seed := WithColdWork(t.Context(), "SQL resource identity fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(seed, "teams", "projects", "initiatives"), workspace, "scale_p21.sql_point_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: teamID})
 		data.Projects = append(data.Projects, domain.Project{ID: prefix + "project", Name: "SQL identity project", TeamIDs: []string{teamID}})
 		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: prefix + "initiative", Name: "SQL identity initiative", ProjectIDs: []string{prefix + "project"}})
@@ -413,13 +398,16 @@ func TestScaleInstalledResourcePointReadSQLIdentityDifferential(t *testing.T) {
 			t.Error(err)
 		}
 	}()
+	if _, err := f.ScheduleRecordJournalResync(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
 	if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
 		t.Fatal(err)
 	}
-	prior, err := f.PagedWorkspaceMetadata(t.Context(), workspace, f.data.Viewer.ID)
+	prior, err := f.PagedWorkspaceMetadata(seed, workspace, f.data.Viewer.ID)
 	if err != nil {
 		t.Fatal("literal projected source rejected the supported SQL state", err)
 	}

@@ -19,10 +19,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestScaleHotChatSourcesQueueDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestScaleHotChatSourcesQueueOutcomes(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -41,17 +38,18 @@ func TestScaleHotChatSourcesQueueDifferential(t *testing.T) {
 			t.Run(test.name, func(t *testing.T) {
 				teamID := idgen.New("chat-team-")
 				owner := f.principals[2].user
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.chat_source_seed", "", nil, func(data *domain.Bootstrap) error {
+				seed := store.WithMetadataFields(workspaceFixtureContext(t.Context()), "workspaceSettings", "teams", "teamSettings", "initiatives")
+				if err := repo.MutateWorkspace(seed, workspace, "scale_p21.chat_source_seed", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.HIPAACompliance = test.name == "hipaa"
-					team := domain.Team{ID: teamID, Private: test.name == "private-lead"}
+					team := domain.Team{ID: teamID, Key: teamID, Private: test.name == "private-lead"}
 					if test.name == "retired-lead" {
 						team.RetiredAt = &at
 					}
 					data.Teams = append(data.Teams, team)
-					settings := domain.TeamSettings{}
+					settings := domain.TeamSettings{TeamID: teamID}
 					if test.name == "private-parent" {
 						settings.ParentTeamID = teamID + "-parent"
-						data.Teams = append(data.Teams, domain.Team{ID: settings.ParentTeamID, Private: true})
+						data.Teams = append(data.Teams, domain.Team{ID: settings.ParentTeamID, Key: settings.ParentTeamID, Private: true})
 					}
 					data.TeamSettings[teamID] = settings
 					initiative := domain.Initiative{ID: initiativeID, Name: "Queued initiative", Owner: &owner}
@@ -90,47 +88,58 @@ func TestScaleHotChatSourcesQueueDifferential(t *testing.T) {
 				if test.name == "wrong-event" {
 					event.Type = "initiative.updated"
 				}
-				var outputs [][]domain.ChatJob
-				for _, source := range []*store.SQLiteStore{repo, f.probe} {
-					if err := repo.PutChatIntegration(t.Context(), record); err != nil {
-						t.Fatal(err)
-					}
-					if err := repo.PutChatInitiativeBinding(t.Context(), workspace, binding); err != nil {
-						t.Fatal(err)
-					}
-					if err := (&server{store: source}).queueChatInitiativeBindingEvent(t.Context(), workspace, record, event); err != nil {
-						t.Fatal(err)
-					}
-					jobs, err := repo.ClaimChatJobs(t.Context(), workspace, "notification", 100, time.Now().Add(time.Second))
-					if err != nil || len(jobs) != test.want {
-						t.Fatalf("queued jobs=%d want=%d err=%v", len(jobs), test.want, err)
-					}
-					for index := range jobs {
-						jobs[index].RunAt, jobs[index].LeaseUntil = time.Time{}, time.Time{}
-					}
-					outputs = append(outputs, jobs)
-					if source.MetadataWorkUsedForTesting() != 0 {
-						t.Fatal("queued output leaked metadata work")
-					}
-					if err := repo.DeleteChatIntegration(t.Context(), workspace, record.ConnectionID); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if !reflect.DeepEqual(outputs[0], outputs[1]) {
-					t.Fatal("exact queued job changed", policyFirstDifference(outputs[0], outputs[1]))
+				for _, phase := range []struct {
+					name   string
+					source *store.SQLiteStore
+				}{{"serving", repo}, {"snapshot", f.probe}} {
+					t.Run(phase.name, func(t *testing.T) {
+						ctx := t.Context()
+						if err := repo.PutChatIntegration(ctx, record); err != nil {
+							t.Fatal(err)
+						}
+						t.Cleanup(func() {
+							if err := repo.DeleteChatIntegration(context.Background(), workspace, record.ConnectionID); err != nil {
+								t.Error(err)
+							}
+						})
+						if err := repo.PutChatInitiativeBinding(ctx, workspace, binding); err != nil {
+							t.Fatal(err)
+						}
+						if err := (&server{store: phase.source}).queueChatInitiativeBindingEvent(ctx, workspace, record, event); err != nil {
+							t.Fatal(err)
+						}
+						jobs, err := repo.ClaimChatJobs(ctx, workspace, "notification", 100, time.Now().Add(time.Second))
+						if err != nil || len(jobs) != test.want {
+							t.Fatalf("queued jobs=%d want=%d err=%v", len(jobs), test.want, err)
+						}
+						if len(jobs) == 1 {
+							job := jobs[0]
+							key := chatKey(record.ConnectionID, "initiative-binding", binding.ID, event.ID)
+							if job.ID != "chat_job_"+key || job.DedupKey != key || job.WorkspaceKey != workspace ||
+								job.ConnectionID != record.ConnectionID || job.Kind != "notification" || job.Status != "processing" ||
+								job.Attempts != 1 || job.LastError != "" {
+								t.Fatal("queued notification lost its identity or claim state")
+							}
+							var payload chatNotificationJob
+							want := chatNotificationJob{
+								InitiativeBindingID: binding.ID, InitiativeID: initiativeID, UpdateID: "exact-update",
+								EventAt: at, Kind: "initiative.update_created",
+							}
+							if err := json.Unmarshal(job.Payload, &payload); err != nil || !reflect.DeepEqual(payload, want) {
+								t.Fatalf("queued notification payload = %+v, want %+v (%v)", payload, want, err)
+							}
+						}
+						if phase.source.MetadataWorkUsedForTesting() != 0 || phase.source.WorkspaceMetadataDecodes() != 0 {
+							t.Fatal("queued output leaked work or decoded complete metadata")
+						}
+					})
 				}
 			})
-		}
-		if f.probe.WorkspaceMetadataDecodes() != 0 {
-			t.Fatal("bounded chat queue decoded full metadata")
 		}
 	}
 }
 
 func TestScaleHotChatSourcesRenderingDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -175,7 +184,7 @@ func TestScaleHotChatSourcesRenderingDifferential(t *testing.T) {
 		} {
 			t.Run(test.kind+"/"+test.variant, func(t *testing.T) {
 				notificationID := idgen.New("chat-notification-")
-				if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.chat_render_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.chat_render_seed", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.HIPAACompliance = test.variant == "hipaa"
 					for index := range data.Users {
 						if data.Users[index].ID == actor.ID {

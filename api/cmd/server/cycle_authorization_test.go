@@ -13,7 +13,7 @@ import (
 // Cycles by ID. The literal projection keeps a cycle only for a team
 // whose content the viewer reads; cycleAllowed then requires teamAllowed of
 // that team. The bounded reader decides it from the unfiltered cycle header.
-func TestCycleAuthorizationDifferential(t *testing.T) {
+func TestCycleAuthorizationOutcomes(t *testing.T) {
 	fx := harnessSetup(t, func(fx *harnessFixture, data *domain.Bootstrap) {
 		start := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
 		cycle := func(id, team string, number int) domain.Cycle {

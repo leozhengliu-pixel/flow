@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -24,29 +25,21 @@ type codingActorFixture struct {
 	publicIssue  domain.Issue
 }
 
-// codingActorModes runs a test against the legacy store and against the
-// bounded-metadata store view; the results must be equal.
+// Assert the same authorization outcomes on warm and SQL-reopened workspaces.
 func codingActorModes(t *testing.T, run func(t *testing.T, f *codingActorFixture)) {
-	for _, bounded := range []bool{false, true} {
-		name := "unbounded"
-		if bounded {
-			name = "bounded"
-		}
-		t.Run(name, func(t *testing.T) {
-			if bounded {
-				t.Setenv("FLOW_RECORD_HYDRATION", "on")
-				t.Setenv("FLOW_RECORD_JOURNAL", "on")
-			}
-			run(t, newCodingActorFixture(t, bounded))
+	for _, phase := range []string{"warm", "reopened"} {
+		t.Run(phase, func(t *testing.T) {
+			run(t, newCodingActorFixture(t, phase == "reopened"))
 		})
 	}
 }
 
 const codingScopedKeySecret = "coding-scoped-key"
 
-func newCodingActorFixture(t *testing.T, bounded bool) *codingActorFixture {
+func newCodingActorFixture(t *testing.T, reopen bool) *codingActorFixture {
 	t.Helper()
-	f := &codingActorFixture{codingAccessFixture: newCodingAccessFixture(t)}
+	path := filepath.Join(t.TempDir(), "coding-actor.db")
+	f := &codingActorFixture{codingAccessFixture: newCodingAccessFixtureAt(t, path)}
 	workspace := f.workspace.Workspace.URLKey
 	if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "coding_actor.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: "coding-private", Name: "Hidden", Key: "HID", Private: true})
@@ -66,19 +59,14 @@ func newCodingActorFixture(t *testing.T, bounded bool) *codingActorFixture {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if bounded {
-		// Serve the same database through the bounded-metadata view.
-		view, err := f.s.store.BoundedMetadataViewForTesting(t.Context())
-		if err != nil {
+	if reopen {
+		if err := f.s.Shutdown(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		bs := &server{store: view, uploadPath: t.TempDir(), authDisabled: true}
-		bs.agent.Enabled = true
-		for _, key := range view.WorkspaceKeys() {
-			bs.ensureBuiltinApplication(t.Context(), key)
+		if err := f.s.store.Close(); err != nil {
+			t.Fatal(err)
 		}
-		bs.initCoding(f.s.coding.config)
-		f.s, f.handler = bs, newHandler(bs)
+		f.s, f.handler = codingTestServerAt(t, path, "")
 	}
 	return f
 }

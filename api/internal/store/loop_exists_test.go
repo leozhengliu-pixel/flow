@@ -13,16 +13,13 @@ import (
 )
 
 func TestLoopRecordExists(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	loops := []domain.Loop{{ID: "sw23-target", SlugID: "sw23-old-slug", Description: strings.Repeat("legal large loop ", 22000)}}
 	for i := range 80 {
 		loops = append(loops, domain.Loop{ID: fmt.Sprintf("sw23-retained-%d", i), Name: "Retained"})
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "loops"), workspace, "scale_p21_sw23.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "loops"), workspace, "scale_p21_sw23.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Loops = loops
 		return nil
 	}); err != nil {
@@ -77,7 +74,7 @@ func TestLoopRecordExists(t *testing.T) {
 	// Legacy duplicate/long IDs keep the whole field inline instead of
 	// generating canonical rows. The predicate must retain exact ID behavior.
 	inline := []domain.Loop{{ID: "sw23-inline"}, {ID: "sw23-inline"}, {ID: strings.Repeat("x", 192)}}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "loops"), workspace, "scale_p21_sw23.inline", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "loops"), workspace, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Loops = inline
 		return nil
 	}); err != nil {

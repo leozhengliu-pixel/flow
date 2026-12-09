@@ -143,7 +143,7 @@ func TestLegacyImageCountsFrozenSource(t *testing.T) {
 	workspace := f.data.Workspace.URLKey
 	seed := legacyImageCountsData(f.data.Workspace, 100)
 	f.db.SetMaxOpenConns(4)
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "labels", "projects", "initiatives", "documents"), workspace,
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "labels", "projects", "initiatives", "documents"), workspace,
 		"scale_p21.sw92_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Labels, data.Projects, data.Initiatives, data.Documents = seed.Labels, seed.Projects, seed.Initiatives, seed.Documents
 			return nil

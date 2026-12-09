@@ -20,7 +20,7 @@ import (
 func integrationRawUTF8AcceptedPayload(t *testing.T, repo *store.SQLiteStore, f scalePlatformFixture, connection string) json.RawMessage {
 	t.Helper()
 	workspace := f.data.Workspace.URLKey
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw345_producer_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw345_producer_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.IntegrationConnections = []domain.IntegrationConnection{
 			{ID: connection, Provider: "fixture", Status: "configured", Scopes: []string{"events:write"}},
 		}
@@ -77,7 +77,7 @@ func integrationRawUTF8AcceptedPayload(t *testing.T, repo *store.SQLiteStore, f 
 		t.Fatal("HTTP producer delivery disappeared", phase)
 	}
 	checkStored("warm")
-	deliveryWorkerReloadOracle(t, repo, workspace)
+	reloadDeliveryWorkspace(t, repo, workspace)
 	checkStored("actual SQL reload")
 	t.Logf("HTTP producer accepted status=%d payload_bytes=%d invalid_UTF8_preserved_warm_and_SQL=true", response.StatusCode, len(payload))
 	return bytes.Clone(payload)
@@ -186,7 +186,7 @@ func rawWitnesses(t *testing.T, value any) []string {
 func unrelatedWrite(t *testing.T, repo *store.SQLiteStore, workspace, connection string) {
 	t.Helper()
 	renamed := false
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw345_unrelated_write", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw345_unrelated_write", "", nil, func(data *domain.Bootstrap) error {
 		for i := range data.IntegrationConnections {
 			if data.IntegrationConnections[i].ID == connection {
 				data.IntegrationConnections[i].Name = "renamed after raw delivery"

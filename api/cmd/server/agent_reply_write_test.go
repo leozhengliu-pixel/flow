@@ -12,26 +12,12 @@ import (
 	"flow/api/internal/store"
 )
 
-// notifyAgentReply on its closed bounded writers (the issue-record point
-// writer for issues, the resource-scope image writer for documents and
-// projects), compared with the legacy scoped writers: new and refreshed
-// notifications (issue key then session key, read/archived/deleted reset,
+// Verify the issue, document and project writers on warm and SQL-reloaded
+// stores. Cover new and refreshed notifications (issue key then session key, read/archived/deleted reset,
 // occurrence count), generated delivery replacement, email digest timing and
 // urgency, muted threads, thread subscribers, app and former-member
 // recipients, document access, a missing anchor and an inactive agent.
-func TestScaleAgentReplyNotificationsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	for _, narrow := range []string{"off", "on"} {
-		t.Run("narrow-"+narrow, func(t *testing.T) {
-			t.Setenv("FLOW_NARROW_MUTATION_INPUTS", narrow)
-			scaleAgentReplyDifferential(t)
-		})
-	}
-}
-
-func scaleAgentReplyDifferential(t *testing.T) {
+func TestScaleAgentReplyNotificationOutcomes(t *testing.T) {
 	f := scaleIssueUpdateSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -86,25 +72,14 @@ func scaleAgentReplyDifferential(t *testing.T) {
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	seed := func(kind, shape string) func(*testing.T) {
 		return func(t *testing.T) {
-			if shape == "urgent" {
-				if err := repo.MutateWorkspace(store.WithIssueRecordMutations(t.Context(), issueID), workspace, "scale_p21.agent_reply_issue", issueID, nil, func(data *domain.Bootstrap) error {
+			f.seedWriter(t, func(data *domain.Bootstrap) {
+				if shape == "urgent" {
 					issue, err := issueByID(data, issueID)
 					if err != nil {
-						return err
+						t.Fatal(err)
 					}
 					issue.Assignee, issue.Priority = &owner, 1
-					return nil
-				}); err != nil {
-					t.Fatal(err)
 				}
-			}
-			if shape == "inactive-agent" {
-				f.exec(t, `UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, app.UserID)
-				t.Cleanup(func() {
-					f.exec(t, `UPDATE workspace_memberships SET status='active' WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, app.UserID)
-				})
-			}
-			f.seedWriter(t, func(data *domain.Bootstrap) {
 				root := "ar-root"
 				comments := []domain.Comment{
 					{ID: root, Version: 1, Body: "Root", User: owner, CreatedAt: at},
@@ -195,6 +170,12 @@ func scaleAgentReplyDifferential(t *testing.T) {
 						domain.NotificationDelivery{ID: "delivery_ar-existing_push", NotificationID: "ar-existing", RecipientID: owner.ID, Channel: "push", Status: "sent", CreatedAt: at, UpdatedAt: at})
 				}
 			})
+			if shape == "inactive-agent" {
+				f.exec(t, `UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, app.UserID)
+				if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
 	}
 	cases := []struct{ kind, shape string }{}
@@ -209,6 +190,9 @@ func scaleAgentReplyDifferential(t *testing.T) {
 		struct{ kind, shape string }{"missing", "fresh"})
 	for _, test := range cases {
 		t.Run(test.kind+"/"+test.shape, func(t *testing.T) {
+			if test.shape == "inactive-agent" {
+				defer f.exec(t, `UPDATE workspace_memberships SET status='active' WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, app.UserID)
+			}
 			seedKind := test.kind
 			if seedKind == "missing" {
 				seedKind = "document"
@@ -219,23 +203,22 @@ func scaleAgentReplyDifferential(t *testing.T) {
 				{ID: "ar-activity", ActorID: app.UserID, Type: "response", Body: "**Done**: [fixed](https://example.test) it.\n\n```suggestions\nMore\n```"},
 				{ID: "ar-question", ActorID: app.UserID, Type: "elicitation", Body: "Which one?"},
 			} {
-				outcomes := f.writerDifferential(t, test.kind+"/"+test.shape+"/"+activity.Type, func(service *server) (*httptest.ResponseRecorder, any) {
+				warm := f.writerOutcomes(t, test.kind+"/"+test.shape+"/"+activity.Type, func(service *server) (*httptest.ResponseRecorder, any) {
 					service.notifyAgentReply(t.Context(), tasks[test.kind], activity)
 					// Compare delivery rows and work usage after the email dispatch
 					// has finished, before resetting the fixture for the next writer.
 					waitForCondition(t, func() bool { return !service.notificationEmailPending.Load() })
 					return nil, nil
 				})
-				legacy := outcomes[0]
-				notifications := scaleWriterContent(legacy, "notification")
+				notifications := scaleWriterContent(warm, "notification")
 				agent := slices.DeleteFunc(notifications, func(item map[string]any) bool { return item["type"] != agentReplyNotificationType })
 				switch {
 				case test.kind == "missing" || test.shape == "inactive-agent":
-					if len(legacy.State.Events) != 0 {
-						t.Fatalf("legacy wrote for %s: %v", test.shape, legacy.State.Events)
+					if len(warm.State.Events) != 0 {
+						t.Fatalf("warm wrote for %s: %v", test.shape, warm.State.Events)
 					}
-				case len(legacy.State.Events) != 1 || len(agent) == 0:
-					t.Fatalf("legacy did not notify: events=%d notifications=%v", len(legacy.State.Events), agent)
+				case len(warm.State.Events) != 1 || len(agent) == 0:
+					t.Fatalf("warm did not notify: events=%d notifications=%v", len(warm.State.Events), agent)
 				}
 				if test.shape == "restricted" {
 					// The agent is on the document's team; a recipient is not
@@ -257,7 +240,7 @@ func scaleAgentReplyDifferential(t *testing.T) {
 						}
 					}
 					if !found {
-						t.Fatalf("legacy did not refresh the existing notification: %v", agent)
+						t.Fatalf("warm did not refresh the existing notification: %v", agent)
 					}
 				}
 			}

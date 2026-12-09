@@ -11,7 +11,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"flow/api/internal/domain"
@@ -136,25 +135,12 @@ const maxScopedIssues = 20000
 
 type mutationScopeKey struct{}
 
-var fullMutationsForced atomic.Bool
-
-// ForceFullMutationsForTesting routes every mutation that would use a
-// metadata-only or scoped fast path through the full workspace path, so tests
-// can check that both produce the same result. It returns a restore func.
-func ForceFullMutationsForTesting(force bool) func() {
-	previous := fullMutationsForced.Swap(force)
-	return func() { fullMutationsForced.Store(previous) }
-}
-
 // WithMutationScope attaches a bounded record scope to a workspace mutation.
 func WithMutationScope(ctx context.Context, scope MutationScope) context.Context {
 	return context.WithValue(ctx, mutationScopeKey{}, scope)
 }
 
 func mutationScopeFromContext(ctx context.Context) (MutationScope, bool) {
-	if fullMutationsForced.Load() {
-		return MutationScope{}, false
-	}
 	scope, ok := ctx.Value(mutationScopeKey{}).(MutationScope)
 	return scope, ok
 }
@@ -189,13 +175,9 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		defer s.writeMu.Unlock()
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
-		if s.coordinator != nil {
-			if s.coldWrite != nil {
-				if err := s.refreshWorkspaceCopy(ctx, workspaceKey); err != nil {
-					return fmt.Errorf("reload workspace before mutation: %w", err)
-				}
-			} else if err := s.checkMutationCopy(ctx, workspaceKey); err != nil {
-				return err
+		if s.coordinator != nil && s.coldWrite != nil {
+			if err := s.refreshWorkspaceCopy(ctx, workspaceKey); err != nil {
+				return fmt.Errorf("reload workspace before mutation: %w", err)
 			}
 		}
 		stored, ok := s.storedWorkspace(workspaceKey)
@@ -206,7 +188,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		ctx, copyWrite := s.watchMetadataWrite(ctx, workspaceKey)
 		var portfolioRecords MetadataRecordScope
 		narrowPortfolio := false
-		if portfolioWrite && RecordHydrationEnabled(ctx) && !metadataRecordVerificationEnabled(ctx) {
+		if portfolioWrite {
 			portfolioRecords, narrowPortfolio = legacyPortfolioRecords(ctx, stored, eventType)
 		}
 		discussionOnly := IsIssueDiscussionMutation(ctx)
@@ -215,7 +197,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if narrowPortfolio {
 			traceStart(ctx, "scoped portfolio records")
 			current = metadataRecordSnapshot(stored, portfolioRecords, metadataRecordFields(portfolioRecords))
-		} else if narrowMutationInputs() && discussionOnly && scope.Resolve == nil && scope.Expand == nil && !scope.StatusAutomation && !scope.CreateIssues {
+		} else if discussionOnly && scope.Resolve == nil && scope.Expand == nil && !scope.StatusAutomation && !scope.CreateIssues {
 			fields = discussionCallbackFields
 			current = metadataFieldSnapshot(stored, fields)
 		} else {
@@ -375,15 +357,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		traceMark(ctx, "load")
 		next.FormerMembers = s.formerMemberLookup(ctx, tx, &next)
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspaceKey)
-		mutate := s.documentSubscriberCallback(ctx, tx, mutate)
-		var aggregateID string
-		if len(fields) > 0 && s.verifyMixedSourceMutation() {
-			aggregateID, err = s.verifyMutationCallback(ctx, tx, "scoped discussion", stored, &next, fields, payload, mutate)
-			restoreUnlistedMetadata(&current, stored, fields)
-			fields = nil
-		} else {
-			aggregateID, err = mutate(&next)
-		}
+		aggregateID, err := s.documentSubscriberCallback(ctx, tx, mutate)(&next)
 		next.CollaborationUpdates = nil
 		if len(fields) > 0 {
 			restoreUnlistedMetadata(&current, stored, fields)
@@ -513,7 +487,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			return s.coordinator.WithWorkspaceLock(ctx, workspaceKey, func() error { return apply(ctx) })
 		}
 		return apply(ctx)
-	}, s.refreshConflictedMutationCopy(ctx, workspaceKey))
+	}, s.refreshConflictedMetadata(ctx, workspaceKey))
 	if errors.Is(err, errScopeTooLarge) {
 		return s.mutateFull(ctx, workspaceKey, eventType, payload, mutate)
 	}

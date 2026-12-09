@@ -58,8 +58,6 @@ func scaleDisableContent(t *testing.T, repo *SQLiteStore, workspace string) [][]
 }
 
 func TestScaleWebhookDisableWriteDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("wh-disable-")
 	at := time.Date(2026, 11, 14, 3, 4, 5, 6, time.UTC)
@@ -76,7 +74,7 @@ func TestScaleWebhookDisableWriteDifferential(t *testing.T) {
 			if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "webhooks", "documents", "notificationPreferences", "pushSubscriptions"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "webhooks", "documents", "notificationPreferences", "pushSubscriptions"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 				data.Webhooks = []domain.Webhook{{ID: target, Enabled: true, TeamRestriction: "all", Name: "Native\x00name", URL: "https://example.test", CreatorID: f.data.Viewer.ID}}
 				data.Documents = []domain.Document{{ID: target + "-document", Content: strings.Repeat("unrelated ", 50000), ContentData: map[string]any{"object": map[string]any{"id": target, "name": "Earlier metadata winner"}}}}
 				data.NotificationPreferences = map[string]domain.NotificationPreferences{f.data.Viewer.ID: {Email: domain.NotificationChannelPreferences{Enabled: true, Categories: map[string]bool{}}, EmailFormat: "digest"}}
@@ -147,7 +145,7 @@ func TestScaleWebhookDisableWriteDifferential(t *testing.T) {
 			if bounded {
 				err = source.MutateFailingWebhookDisable(ctx, workspace, target, mutate)
 			} else {
-				err = source.MutateWorkspace(ctx, workspace, "webhook.auto_disabled", target, map[string]any{"reason": "deliveryFailures"}, mutate)
+				err = source.MutateWorkspace(WithColdWork(ctx, "webhook fixture"), workspace, "webhook.auto_disabled", target, map[string]any{"reason": "deliveryFailures"}, mutate)
 			}
 			source.SetWebhookSink(nil)
 			source.SetRealtimeSink(nil)
@@ -210,12 +208,10 @@ func TestScaleWebhookDisableWriteDifferential(t *testing.T) {
 }
 
 func TestScaleWebhookDisableWriteRollbackAndExactlyOnce(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("wh-disable-atomic-")
 	now := time.Date(2026, 11, 14, 3, 4, 5, 0, time.UTC)
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "webhooks"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "webhooks"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.Webhooks = []domain.Webhook{{ID: target, Enabled: true, TeamRestriction: "all", CreatorID: f.data.Viewer.ID}}
 		return nil
 	}); err != nil {
@@ -294,8 +290,6 @@ func TestScaleWebhookDisableWriteRollbackAndExactlyOnce(t *testing.T) {
 }
 
 func TestScaleWebhookDisableWriteInlineNative(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	notificationID := idgen.New("inline-disable-")
@@ -310,15 +304,13 @@ func TestScaleWebhookDisableWriteInlineNative(t *testing.T) {
 				if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
-				restore := ForceFullMutationsForTesting(true)
-				err := f.MutateWorkspace(t.Context(), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+				err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 					data.Webhooks = []domain.Webhook{
 						{ID: target, Name: "First\x00native", Enabled: true, TeamRestriction: "all", CreatorID: f.data.Viewer.ID, CreatedAt: now},
 						{ID: target, Name: "Second", Enabled: true, TeamRestriction: "all", CreatorID: f.data.Viewer.ID, CreatedAt: now},
 					}
 					return nil
 				})
-				restore()
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -351,7 +343,7 @@ func TestScaleWebhookDisableWriteInlineNative(t *testing.T) {
 				if bounded {
 					err = source.MutateFailingWebhookDisable(ctx, workspace, target, mutate)
 				} else {
-					err = source.MutateWorkspace(ctx, workspace, "webhook.auto_disabled", target, map[string]any{"reason": "deliveryFailures"}, mutate)
+					err = source.MutateWorkspace(WithColdWork(ctx, "webhook fixture"), workspace, "webhook.auto_disabled", target, map[string]any{"reason": "deliveryFailures"}, mutate)
 				}
 				source.SetWebhookSink(nil)
 				if err != nil {
@@ -400,8 +392,6 @@ func TestScaleWebhookDisableWriteInlineNative(t *testing.T) {
 }
 
 func TestScaleWebhookDisableWriteBodyBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("wh-disable-body-")
 	now := time.Date(2026, 11, 14, 3, 4, 5, 0, time.UTC)
@@ -411,7 +401,7 @@ func TestScaleWebhookDisableWriteBodyBound(t *testing.T) {
 			if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "webhooks", "documents"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "webhooks", "documents"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 				data.Webhooks = []domain.Webhook{{ID: target, Enabled: true, TeamRestriction: "all", CreatorID: f.data.Viewer.ID}}
 				data.Documents = []domain.Document{{ID: target + "-document", Content: strings.Repeat("unrelated body ", scale*20000)}}
 				return nil

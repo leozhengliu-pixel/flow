@@ -2,6 +2,8 @@ import { expect, type Locator, type Page } from '@playwright/test'
 import { test } from './resource-window-fixture'
 
 const artifacts = process.env.FLOW_SCALE_P20_ARTIFACTS ?? '/tmp/codex-scale-p20-enable'
+// The first page loads from an isolated, cold Vite server.
+const initialDocumentTimeout = 30_000
 
 async function capture(page: Page, name: string, crop?: Locator) {
   await page.evaluate(() => document.fonts.ready)
@@ -61,14 +63,15 @@ for (const width of [1440, 390]) {
         language: width < 500 ? 'zh-CN' : 'en-US', interfaceTheme: width < 500 ? 'Light' : 'Dark',
         timezone, pulseSchedule: 'never',
       } })).ok()).toBe(true)
-      let core = await (await request.get('/api/bootstrap', { headers })).json()
-      const profile = await request.patch('/api/account/profile', { headers, data: { displayName: width < 500 ? '王明' : 'Alexandra Montgomery', username: 'p20-viewer' } })
+      const displayName = width < 500 ? '王明' : 'Alexandra Montgomery'
+      const profile = await request.patch('/api/account/profile', { headers, data: { displayName, username: 'p20-viewer' } })
       expect(profile.ok(), await profile.text()).toBe(true)
-      core = await (await request.get('/api/bootstrap', { headers })).json()
+      let core = await (await request.get('/api/bootstrap', { headers })).json()
       const team = core.teams[0]
       const response = await request.post('/api/documents', { headers, data: { title: 'P20 document', content: 'P20 saved body survives metadata edits.', teamIds: [team.id] } })
       expect(response.status()).toBe(201)
       const doc = await response.json()
+      expect(doc.creator.id).toBe(core.viewer.id)
       expect((await request.patch(`/api/documents/${doc.id}`, { headers, data: { content: 'P20 current body survives metadata edits.' } })).ok()).toBe(true)
       let records = 0
       page.on('request', request => {
@@ -77,7 +80,7 @@ for (const width of [1440, 390]) {
       })
       await page.route('**/api/sync/manifest?surface=resource-window', route => route.fulfill({ status: 501, json: {} }))
       await page.goto(`/${workspaceKey}/document/${doc.slugId}`)
-      await expect(page.locator('.document-page')).toContainText('P20 current body survives metadata edits.', { timeout: 15_000 })
+      await expect(page.locator('.document-page')).toContainText('P20 current body survives metadata edits.', { timeout: initialDocumentTimeout })
       expect(records).toBe(0)
       await capture(page, `compatibility-${suffix}`, page.locator('.document-page'))
       await page.unroute('**/api/sync/manifest?surface=resource-window')
@@ -108,7 +111,7 @@ for (const width of [1440, 390]) {
       const ownerSearch = page.getByRole('textbox', { name: /Change owner|更改所有者/ })
       const creatorName = doc.creator.displayName || doc.creator.name
       await ownerSearch.fill(creatorName)
-      await expect(page.getByRole('option').filter({ hasText: creatorName })).toBeVisible()
+      await expect(page.getByRole('option', { name: creatorName, exact: true, selected: true })).toBeVisible()
       await capture(page, `owner-${suffix}`, ownerSearch.locator('xpath=ancestor::*[@role="dialog"][1]'))
       await page.keyboard.press('Escape')
       await page.keyboard.press('Escape')
@@ -121,9 +124,9 @@ for (const width of [1440, 390]) {
         await subscribers.focus()
         await subscribers.press('Enter')
       }
-      const subscriber = page.getByRole('checkbox', { name: creatorName, exact: true })
+      const subscriber = page.getByRole('checkbox', { name: displayName, exact: true })
       await expect(subscriber).toBeVisible()
-      await page.locator('.document-subscribers__filter').fill(creatorName)
+      await page.locator('.document-subscribers__filter').fill(displayName)
       await expect(subscriber).toBeVisible()
       await page.locator('.document-subscribers__filter').fill('')
       if (await subscriber.getAttribute('aria-checked') !== 'true') await subscriber.click()
@@ -134,7 +137,7 @@ for (const width of [1440, 390]) {
       await page.getByRole('button', { name: /^(Share|分享)$/ }).click()
       const share = page.getByRole('dialog', { name: /^(Share|分享)$/ })
       await expect(share.getByRole('combobox', { name: /^(Add people|添加成员)$/ })).toBeEnabled()
-      await expect(share.getByRole('list', { name: /^(People with access|有权访问的成员)$/ })).toContainText(creatorName)
+      await expect(share.getByRole('list', { name: /^(People with access|有权访问的成员)$/ })).toContainText(displayName)
       await expect(share.getByRole('button', { name: /^(Share|分享)$/ })).toHaveCount(0)
       await capture(page, `share-${suffix}`, share)
       await page.keyboard.press('Escape')
@@ -214,7 +217,7 @@ for (const width of [1440, 390]) {
       const doc = await created.json()
       await syncReads(page)
       await page.goto(`/${workspaceKey}/document/${doc.slugId}`)
-      await expect(page.locator('.document-page')).toContainText('Body kept in trash', { timeout: 15_000 })
+      await expect(page.locator('.document-page')).toContainText('Body kept in trash', { timeout: initialDocumentTimeout })
       await expect.poll(() => page.evaluate(() =>
         (window as unknown as { hasOpenResourceStream: () => boolean }).hasOpenResourceStream(),
       )).toBe(true)
@@ -254,7 +257,7 @@ for (const width of [1440, 390]) {
       let fail = false
       await page.route('**/api/sync/manifest**', route => fail ? route.fulfill({ status: 503, json: {} }) : route.fallback())
       await page.goto(`/${workspaceKey}/document/${doc.slugId}`)
-      await expect(page.locator('.document-page')).toContainText('Retry body', { timeout: 15_000 })
+      await expect(page.locator('.document-page')).toContainText('Retry body', { timeout: initialDocumentTimeout })
       fail = true
       await page.locator('.document-breadcrumb-documents').click()
       await expect(page.getByText('Unable to load workspace', { exact: true })).toBeVisible({ timeout: 15000 })

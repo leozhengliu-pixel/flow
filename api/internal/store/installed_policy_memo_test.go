@@ -101,13 +101,10 @@ func installedPolicyMemoCompare(t *testing.T, old, bounded AccessContext, source
 }
 
 func TestInstalledPolicyMemoPermissionMatrix(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID, prefix := f.data.Workspace.URLKey, f.data.Workspace.ID, idgen.New("sw137-")
 	public, private, child := prefix+"public", prefix+"private", prefix+"child"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw137_teams", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw137_teams", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public, Key: "PUBLIC"}, domain.Team{ID: private, Key: "PRIVATE", Private: true}, domain.Team{ID: child, Key: "CHILD"})
 		for _, id := range []string{public, private, child} {
 			data.TeamSettings[id] = domain.TeamSettings{TeamID: id, Access: "public", SettingsPermission: "teamMembers", LabelPermission: "teamMembers", MemberPermission: "teamMembers"}
@@ -162,7 +159,7 @@ func TestInstalledPolicyMemoPermissionMatrix(t *testing.T) {
 		{ID: prefix + "set", TeamRestriction: "selected", TeamIDs: []string{public}, Scopes: []string{"read"}},
 		{ID: prefix + "app", Actor: "app", TeamRestriction: "selected", TeamIDs: []string{public}, Scopes: []string{"read"}},
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw137_resources", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw137_resources", "", nil, func(data *domain.Bootstrap) error {
 		actor := admin
 		actor.AppTeamIDs = []string{public, private}
 		data.Projects = []domain.Project{
@@ -200,7 +197,7 @@ func TestInstalledPolicyMemoPermissionMatrix(t *testing.T) {
 				installedPolicyMemoInstall(t, view, workspace, data, copyStamp{workspaceID: workspaceID, revision: -1})
 			}
 			if state == "sql-drift" {
-				if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw137_changed", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw137_changed", "", nil, func(data *domain.Bootstrap) error {
 					for i := range data.Teams {
 						if data.Teams[i].ID == private {
 							data.Teams[i].Private = false
@@ -305,12 +302,9 @@ func TestInstalledPolicyMemoPermissionMatrix(t *testing.T) {
 }
 
 func TestInstalledPolicyMemoSourcesAndSnapshots(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, principal := f.data.Workspace.URLKey, f.data.Viewer.ID
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw137_canonical", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw137_canonical", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams[0].Key = "CANONICAL"
 		return nil
 	}); err != nil {
@@ -330,11 +324,6 @@ func TestInstalledPolicyMemoSourcesAndSnapshots(t *testing.T) {
 	// Ordinary callback-native domain values can differ from recovery rows.
 	// A certified installed generation must keep the literal source precedence.
 	native.Teams[0].Key = "CALLBACK"
-	f.mu.Lock()
-	f.workspaces[workspace] = cloneBootstrap(native)
-	f.setCopyRevisionLocked(workspace, stamp)
-	f.mu.Unlock()
-	installedPolicyMemoInstall(t, view, workspace, native, stamp)
 	for _, state := range []string{"matching", "unknown", "stale", "newer", "wrong-workspace"} {
 		t.Run(state, func(t *testing.T) {
 			selected := stamp
@@ -357,9 +346,8 @@ func TestInstalledPolicyMemoSourcesAndSnapshots(t *testing.T) {
 				t.Fatal(err)
 			}
 			if state == "matching" {
-				want, err := f.ResolveAccess(ctx, workspace, principal, nil)
-				if err != nil || !reflect.DeepEqual(resourcePolicyMetadata(got.policy.metadata), resourcePolicyMetadata(want.policy.metadata)) || queries.policy != 0 {
-					t.Fatal("matching native policy lost literal precedence", queries, err)
+				if !reflect.DeepEqual(resourcePolicyMetadata(got.policy.metadata), resourcePolicyMetadata(native)) || queries.policy != 0 {
+					t.Fatal("matching native policy lost literal precedence", queries)
 				}
 			} else {
 				canonical, err := view.ResolveAccess(t.Context(), workspace, principal, nil)

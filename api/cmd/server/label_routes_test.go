@@ -356,7 +356,7 @@ func (f scaleTeamCreateFixture) labelRoutesLabels(t *testing.T) {
 		if item.id == "" {
 			continue
 		}
-		if err := f.repository.MutateWorkspace(store.WithIssueRecordMutations(t.Context(), item.id), workspace, "scale_p21_sw600.issue", item.id, nil, func(data *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(store.WithIssueRecordMutations(workspaceFixtureContext(t.Context()), item.id), workspace, "scale_p21_sw600.issue", item.id, nil, func(data *domain.Bootstrap) error {
 			issue, err := issueByID(data, item.id)
 			if err != nil {
 				return err
@@ -376,9 +376,6 @@ func (f scaleTeamCreateFixture) labelRoutesLabels(t *testing.T) {
 }
 
 func TestLabelRoutes(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	oldSlots := webhookDeliverySlots
 	webhookDeliverySlots = make(chan struct{})
@@ -524,9 +521,6 @@ func TestLabelRoutes(t *testing.T) {
 }
 
 func TestLabelRoutesAfterPeerDelete(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	f.scaleTriageWriterFixture.prepare = f.labelRoutesLabels
 	peer := f.service(t, "reloaded")

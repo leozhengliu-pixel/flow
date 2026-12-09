@@ -14,10 +14,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestChatWorkflowCardsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestChatWorkflowCardOutcomes(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -68,7 +65,8 @@ func TestChatWorkflowCardsDifferential(t *testing.T) {
 			{name: "provider-language", wantDefault: "zero", selected: "active", language: "system", wantOptions: 3},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "states", "teamSettings", "users", "userSettings"), workspace, "scale_p21.sw53_workflow", "", nil, func(data *domain.Bootstrap) error {
+				scope := store.MetadataRecordScope{Fields: []string{"states", "teamSettings", "users", "userSettings"}}
+				if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "scale_p21.sw53_workflow", "", nil, scope, func(data *domain.Bootstrap) error {
 					data.States = []domain.WorkflowState{
 						{ID: "done", TeamID: teamID, Name: "Done", Position: 2, Default: true},
 						{ID: "global", Name: "Global", Default: true},
@@ -166,28 +164,22 @@ func TestChatWorkflowCardsDifferential(t *testing.T) {
 				var outputs []outcome
 				for _, source := range []*store.SQLiteStore{repo, probe} {
 					var got outcome
+					decodes := source.WorkspaceMetadataDecodes()
 					func() {
 						ctx, closeOutput := beginMetadataOutputReads(t.Context())
 						defer closeOutput()
-						var data domain.Bootstrap
-						if source == probe {
-							read, found, err := source.BeginChatDisplayRead(ctx, workspace, store.ChatDisplayRequest{})
-							if err != nil || !found {
-								t.Fatal(found, err)
-							}
-							defer read.Close()
-							if err := read.LoadWorkflow(ctx, teamID); err != nil {
-								t.Fatal(err)
-							}
-							data = read.Data
-						} else {
-							data, _ = source.WorkspaceMetadataFields(workspace, "states", "teamSettings")
+						read, found, err := source.BeginChatDisplayRead(ctx, workspace, store.ChatDisplayRequest{})
+						if err != nil || !found {
+							t.Fatal(found, err)
 						}
-						options, ids, defaultID := chatStateOptions(data, teamID)
+						defer read.Close()
+						if err := read.LoadWorkflow(ctx, teamID); err != nil {
+							t.Fatal(err)
+						}
+						options, ids, defaultID := chatStateOptions(read.Data, teamID)
 						if len(options) != test.wantOptions || defaultID != test.wantDefault {
-							t.Fatal("workflow options/default changed", len(options), defaultID)
+							t.Fatalf("workflow options/default = %v/%q, want %d/%q", ids, defaultID, test.wantOptions, test.wantDefault)
 						}
-						var err error
 						got.Options, err = json.Marshal(optionResult{options, ids, defaultID})
 						if err != nil {
 							t.Fatal(err)
@@ -200,7 +192,7 @@ func TestChatWorkflowCardsDifferential(t *testing.T) {
 							defer closeOutput()
 							heldAtWrite := true
 							ctx = store.WithSQLStatementObserver(ctx, func(query string) {
-								if source == probe && strings.HasPrefix(query, "INSERT INTO chat_actions") && source.MetadataWorkUsedForTesting() == 0 {
+								if strings.HasPrefix(query, "INSERT INTO chat_actions") && source.MetadataWorkUsedForTesting() == 0 {
 									heldAtWrite = false
 								}
 							})
@@ -222,7 +214,7 @@ func TestChatWorkflowCardsDifferential(t *testing.T) {
 							if kind == "group" {
 								count = 4
 							}
-							if len(actions) != count || !heldAtWrite || source == probe && source.MetadataWorkUsedForTesting() == 0 {
+							if len(actions) != count || !heldAtWrite || source.MetadataWorkUsedForTesting() == 0 {
 								t.Fatal("enabled card actions or output ownership changed", len(actions))
 							}
 							elements := card["elements"].([]map[string]any)
@@ -269,7 +261,7 @@ func TestChatWorkflowCardsDifferential(t *testing.T) {
 							t.Fatal("card output owner leaked work")
 						}
 					}
-					if source == probe && source.WorkspaceMetadataDecodes() != 0 {
+					if source.WorkspaceMetadataDecodes() != decodes {
 						t.Fatal("workflow card decoded complete workspace metadata")
 					}
 					outputs = append(outputs, got)
@@ -277,7 +269,7 @@ func TestChatWorkflowCardsDifferential(t *testing.T) {
 				want, _ := json.Marshal(outputs[0])
 				got, _ := json.Marshal(outputs[1])
 				if !bytes.Equal(want, got) {
-					t.Fatal("actual enabled group/personal workflow card differential", policyFirstDifference(outputs[0], outputs[1]))
+					t.Fatal("workflow card changed across installed views", policyFirstDifference(outputs[0], outputs[1]))
 				}
 			})
 		}

@@ -15,9 +15,6 @@ import (
 )
 
 func TestImportedTeamAggregateCollision(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		targetID := idgen.New("sw20-imported-")
@@ -32,7 +29,7 @@ func TestImportedTeamAggregateCollision(t *testing.T) {
 				if err := repo.ReloadWorkspace(t.Context(), f.data.Workspace.URLKey); err != nil {
 					t.Fatal(err)
 				}
-				if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams", "documents", "users", "providerJobs"), f.data.Workspace.URLKey, "scale_p21_sw20.reset", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "teams", "documents", "users", "providerJobs"), f.data.Workspace.URLKey, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 					data.Teams = []domain.Team{{ID: targetID, Key: "IMPORTED", Name: "Imported", ArchivedAt: &stamp, UpdatedAt: &stamp}}
 					data.Users = append(slices.DeleteFunc(data.Users, func(user domain.User) bool { return user.ID == targetID }), domain.User{
 						ID: targetID, Name: "Earlier imported user", DisplayName: "Earlier imported user", Active: true,
@@ -87,9 +84,6 @@ func TestImportedTeamAggregateCollision(t *testing.T) {
 }
 
 func TestRestoreTeamTypedPrefixes(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -123,7 +117,7 @@ func TestRestoreTeamTypedPrefixes(t *testing.T) {
 						if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 							t.Fatal(err)
 						}
-						if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), fields...), workspace, "team.unarchived", "", nil, func(data *domain.Bootstrap) error {
+						if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), fields...), workspace, "team.unarchived", "", nil, func(data *domain.Bootstrap) error {
 							data.Teams = append(slices.Clone(baseline.Teams), domain.Team{ID: id, Name: "Imported restore", Key: "IMPORTED", ArchivedAt: &stamp, UpdatedAt: &stamp})
 							data.Users = slices.Clone(baseline.Users)
 							data.ProviderJobs = nil

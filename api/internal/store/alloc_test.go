@@ -28,7 +28,10 @@ func scaleAllocationFixture(t testing.TB) domain.Bootstrap {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	data, _ := repo.storedWorkspace("test-workspace")
+	data, found := repo.BootstrapFor("test-workspace")
+	if !found || len(data.Projects) < 2321 || len(data.Trash) < 210 {
+		t.Fatal("allocation fixture is missing its unselected records")
+	}
 	return data
 }
 
@@ -61,8 +64,7 @@ func TestScaleCallbackAllocationBudget(t *testing.T) {
 	data := scaleAllocationFixture(t)
 	for _, kind := range []string{"issue", "comment"} {
 		t.Run(kind, func(t *testing.T) {
-			measure := func(mode string) uint64 {
-				t.Setenv("FLOW_NARROW_MUTATION_INPUTS", mode)
+			measure := func() uint64 {
 				fields := issueRecordCallbackFields(domain.IssueUpdateInput{})
 				apply := func() {
 					if kind == "issue" {
@@ -81,10 +83,11 @@ func TestScaleCallbackAllocationBudget(t *testing.T) {
 				runtime.ReadMemStats(&after)
 				return (after.TotalAlloc - before.TotalAlloc) / 20
 			}
-			legacy, narrow := measure("off"), measure("on")
-			t.Logf("%s callback input: legacy=%d B/op narrow=%d B/op reduction=%.2f%%", kind, legacy, narrow, 100*(1-float64(narrow)/float64(legacy)))
-			if narrow*5 > legacy {
-				t.Fatal("callback input allocation reduction is below 80%")
+			const limit = 256 << 10
+			if copied := measure(); copied > limit {
+				t.Fatalf("%s callback allocated %d B/op, limit %d", kind, copied, limit)
+			} else {
+				t.Logf("%s callback input: %d B/op", kind, copied)
 			}
 		})
 	}

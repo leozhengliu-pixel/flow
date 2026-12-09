@@ -23,7 +23,7 @@ func TestChatDomainReplayRetainsUnacknowledgedEventsAcrossRestart(t *testing.T) 
 		t.Fatal(err)
 	}
 	repository.SetWebhookSink(func(string, domain.DomainEvent) {})
-	if err := repository.MutateWorkspace(ctx, workspace, "integration.fixture", "chat", nil, func(data *domain.Bootstrap) error {
+	if err := repository.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "integration.fixture", "chat", nil, func(data *domain.Bootstrap) error {
 		data.IntegrationConnections = append(data.IntegrationConnections, domain.IntegrationConnection{ID: "chat", Provider: "feishu", Status: "connected"})
 		return nil
 	}); err != nil {
@@ -165,7 +165,6 @@ func TestChatSnapshotsSurviveInterruptedDisplayMetadataSync(t *testing.T) {
 
 func TestChatSnapshotFlagFollowsIntegrationWritesWithoutPerMutationQueries(t *testing.T) {
 	// This cache belongs to the legacy webhook snapshot policy.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repository, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "chat-snapshot-flag.db"))
 	if err != nil {
 		t.Fatal(err)

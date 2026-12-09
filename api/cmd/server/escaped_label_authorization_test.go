@@ -14,9 +14,6 @@ import (
 )
 
 func TestEscapedLabelAuthorization(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Run("finite-escaped-label-boundary", func(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			for _, path := range []string{
@@ -79,7 +76,7 @@ func TestEscapedLabelAuthorization(t *testing.T) {
 		if privateTeam == "" {
 			t.Fatal("M private team missing")
 		}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw329_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw329_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Labels = append(data.Labels,
 				domain.IssueLabel{ID: label, Name: "SW329 workspace label", Scope: "workspace"},
 				// Scope opposes the decoded prefix, but neither is an auth predicate.

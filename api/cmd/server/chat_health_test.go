@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,17 +14,10 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestChatHealthMutationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestChatHealthMutationOutcomes(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, target := f.data.Workspace.URLKey, idgen.New("sw46-chat-health-")
-		probe, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-		if err != nil {
-			t.Fatal(err)
-		}
 		old := time.Date(2025, 3, 4, 5, 6, 7, 0, time.UTC)
 		platformFailure := &chatPlatformError{Status: 503, Code: 999, Retryable: true}
 		processingFailure := &chatOperationError{Path: "/api/issue-records/{id}", Reason: "response_invalid"}
@@ -55,24 +49,13 @@ func TestChatHealthMutationDifferential(t *testing.T) {
 					Connections any
 					Domain      []any
 					Realtime    []any
-					Error       string
-					Noop        bool
 				}
 				var outputs []outcome
-				var counts []int
-				var decodes []int64
-				for _, source := range []*store.SQLiteStore{repo, probe} {
+				for _, reload := range []bool{false, true} {
 					repo.SetWebhookSink(nil)
 					repo.SetRealtimeSink(nil)
-					probe.SetWebhookSink(nil)
-					probe.SetRealtimeSink(nil)
-					if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
-						t.Fatal(err)
-					}
 					if err := func() error {
-						restore := store.ForceFullMutationsForTesting(true)
-						defer restore()
-						return repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw46_seed", "", nil, func(data *domain.Bootstrap) error {
+						return repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw46_seed", "", nil, func(data *domain.Bootstrap) error {
 							data.Documents = nil
 							if test.nested {
 								data.Documents = []domain.Document{{
@@ -105,16 +88,18 @@ func TestChatHealthMutationDifferential(t *testing.T) {
 					} else if err := repo.PutChatIntegration(t.Context(), record); err != nil {
 						t.Fatal(err)
 					}
-					if err := probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-						t.Fatal(err)
+					if reload {
+						if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+							t.Fatal(err)
+						}
 					}
 					beforeDocuments := pointRecordFingerprint(t, repo, workspace, "documents")
 					beforeProjects := pointRecordFingerprint(t, repo, workspace, "projects")
 					var got outcome
-					source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+					repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
 						got.Domain = append(got.Domain, []any{event.Type, event.AggregateID, event.ActorID, event.Payload, event.PreviousValues, event.Snapshot})
 					})
-					source.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+					repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
 						got.Realtime = append(got.Realtime, []any{event.Type, event.AggregateID, event.ActorID, event.ClientID, event.Payload})
 					})
 					statements, fullHydrationReads := 0, 0
@@ -125,34 +110,35 @@ func TestChatHealthMutationDifferential(t *testing.T) {
 						}
 					})
 					started := time.Now().UTC()
-					beforeDecodes := source.WorkspaceMetadataDecodes()
+					beforeDecodes := repo.WorkspaceMetadataDecodes()
 					err := func() error {
-						restore := store.ForceFullMutationsForTesting(source == repo)
-						defer restore()
-						service := &server{store: source}
+						service := &server{store: repo}
 						if test.operation == "sync" {
 							return service.syncChatConnection(ctx, record, f.data.Viewer.ID, "configured", test.testStatus, test.lastError)
 						}
 						return service.recordChatDeliveryResultLocked(ctx, record, test.deliveryErr)
 					}()
-					source.SetWebhookSink(nil)
-					source.SetRealtimeSink(nil)
-					got.Noop = len(got.Domain) == 0 && len(got.Realtime) == 0
-					if err != nil {
-						got.Error = err.Error()
+					repo.SetWebhookSink(nil)
+					repo.SetRealtimeSink(nil)
+					wantEvents := 1
+					if test.wantNoop || test.missingCurrent || test.disconnected {
+						wantEvents = 0
 					}
-					if got.Error != "" || test.wantNoop && !got.Noop {
-						t.Fatal("chat health result differs", source.BoundedMetadataEnabled(), got.Noop, err)
+					if err != nil || len(got.Domain) != wantEvents || len(got.Realtime) != wantEvents {
+						t.Fatalf("reload=%v: domain events=%d realtime events=%d want=%d err=%v", reload, len(got.Domain), len(got.Realtime), wantEvents, err)
+					}
+					if wantEvents == 1 {
+						for _, event := range []any{got.Domain[0], got.Realtime[0]} {
+							if fields := event.([]any); fields[0] != "integration.updated" || fields[1] != target {
+								t.Fatal("chat health event identity changed", fields[:2])
+							}
+						}
 					}
 					if beforeDocuments != pointRecordFingerprint(t, repo, workspace, "documents") || beforeProjects != pointRecordFingerprint(t, repo, workspace, "projects") {
 						t.Fatal("health write changed unrelated canonical records")
 					}
-					decoded := source.WorkspaceMetadataDecodes() - beforeDecodes
-					if source.MetadataWorkUsedForTesting() != 0 || source.BoundedMetadataEnabled() && decoded != 0 {
-						t.Fatal("health write leaked admission or decoded complete metadata")
-					}
-					if source == repo && !test.missingCurrent && !test.disconnected && fullHydrationReads == 0 {
-						t.Fatal("literal oracle did not take the forced full hydration path")
+					if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != beforeDecodes || fullHydrationReads != 0 {
+						t.Fatal("health write leaked admission or hydrated complete state")
 					}
 					connections := []domain.IntegrationConnection{}
 					if err := repo.StreamMetadataRecords(t.Context(), workspace, "integrationConnections", func(_ store.RecordKey, reader io.Reader) error {
@@ -165,8 +151,54 @@ func TestChatHealthMutationDifferential(t *testing.T) {
 					}); err != nil {
 						t.Fatal(err)
 					}
-					if test.operation == "sync" && test.missingTarget && connections[len(connections)-1].ID != target {
-						t.Fatal("missing connection was not appended after existing records")
+					wantIDs := []string{target + "-before", target, target + "-after"}
+					if test.missingTarget {
+						wantIDs = []string{target + "-before", target + "-after"}
+						if test.operation == "sync" {
+							wantIDs = append(wantIDs, target)
+						}
+					}
+					ids := make([]string, 0, len(connections))
+					for _, connection := range connections {
+						ids = append(ids, connection.ID)
+					}
+					if !slices.Equal(ids, wantIDs) {
+						t.Fatalf("stored connections=%v want=%v", ids, wantIDs)
+					}
+					if index := slices.Index(ids, target); index >= 0 {
+						connection := connections[index]
+						wantError := test.lastError
+						switch {
+						case test.operation == "sync":
+							wantTest := "original-test"
+							switch test.testStatus {
+							case "success":
+								wantTest = "ready"
+							case "failed":
+								wantTest = "error"
+							}
+							if connection.Name != record.Name || connection.Status != "configured" || connection.Config["appId"] != record.AppID || connection.OAuthAuthorized || connection.OAuthState != "" || connection.LastTestStatus != wantTest {
+								t.Fatal("synchronized connection differs from configured values")
+							}
+						case wantEvents == 0:
+							if !connection.UpdatedAt.Equal(old) || connection.LastDeliveryAt == nil || !connection.LastDeliveryAt.Equal(old) {
+								t.Fatal("no-op changed stored delivery timestamps")
+							}
+						case test.deliveryErr == platformFailure:
+							wantError = "Chat delivery: " + platformFailure.Error()
+						case test.deliveryErr == processingFailure:
+							wantError = chatProcessingErrorMessage(processingFailure)
+						default:
+							if strings.HasPrefix(wantError, "Chat delivery: ") {
+								wantError = ""
+							}
+							if connection.LastDeliveryAt == nil || connection.LastDeliveryAt.Before(started) {
+								t.Fatal("successful delivery did not advance its timestamp")
+							}
+						}
+						if connection.LastError != wantError {
+							t.Fatalf("stored last error=%q want=%q", connection.LastError, wantError)
+						}
 					}
 					got.Connections = connections
 					raw, err := json.Marshal(got)
@@ -214,13 +246,11 @@ func TestChatHealthMutationDifferential(t *testing.T) {
 						}
 					}
 					outputs = append(outputs, got)
-					counts = append(counts, statements)
-					decodes = append(decodes, decoded)
+					t.Logf("reload=%v SQL=%d", reload, statements)
 				}
 				if !reflect.DeepEqual(outputs[0], outputs[1]) {
-					t.Fatal("full legacy/bounded chat health effects differ", policyFirstDifference(outputs[0], outputs[1]))
+					t.Fatal("warm/reloaded chat health effects differ", policyFirstDifference(outputs[0], outputs[1]))
 				}
-				t.Logf("SQL full_legacy=%d bounded=%d full_decodes=%d/%d", counts[0], counts[1], decodes[0], decodes[1])
 			})
 		}
 	}

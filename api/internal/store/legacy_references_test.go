@@ -153,9 +153,6 @@ func TestLegacyReferencesLiteral(t *testing.T) {
 }
 
 func TestLegacyReferencesWarmReload(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -164,7 +161,7 @@ func TestLegacyReferencesWarmReload(t *testing.T) {
 	}
 	defer view.releaseMetadataLogicalSources()
 	for _, size := range []int{2000, 20000} {
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "users", "projects", "members", "documents"), workspace, "scale_p21.sw81_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "users", "projects", "members", "documents"), workspace, "scale_p21.sw81_seed", "", nil, func(data *domain.Bootstrap) error {
 			user := data.Viewer
 			user.Name = "Current directory name"
 			stale := user

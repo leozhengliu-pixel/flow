@@ -35,17 +35,6 @@ type issueAttachmentWriteOutcome struct {
 	Calls                      int
 }
 
-func issueAttachmentWriteSetup(t *testing.T) {
-	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
-	if fullMutationsForced.Load() {
-		t.Fatal("attachment differential requires ordinary literal dispatch")
-	}
-}
-
 func issueAttachmentWriteIssue(issue domain.Issue, at time.Time, mode string) domain.Issue {
 	issue.Description, issue.DescriptionState = "Before markdown\n", "old-rich-text"
 	issue.DocumentContent = &domain.DocumentContent{
@@ -188,8 +177,7 @@ func issueAttachmentWriteMutate(data *domain.Bootstrap, issueID string, test iss
 	return attachment, nil
 }
 
-func TestIssueAttachmentWriterDifferential(t *testing.T) {
-	issueAttachmentWriteSetup(t)
+func TestIssueAttachmentWriterOutcomes(t *testing.T) {
 	cases := []issueAttachmentWriteCase{
 		{"file-nil", "attachment.created", "file", "nil-attachments", true},
 		{"file-empty", "attachment.created", "file", "empty-attachments", true},
@@ -248,10 +236,10 @@ func TestIssueAttachmentWriterDifferential(t *testing.T) {
 				var outcomes []any
 				var beforeContent, afterContent [][]string
 				var queries []int64
-				for _, bounded := range []bool{false, true} {
+				for _, selected := range []bool{false, true} {
 					writeFullMetadata(t, f.SQLiteStore, workspace, cloneBootstrap(metadata))
 					issueAttachmentWriteSeed(t, f, issue, at, test.mode)
-					repo := scaleIssuePersistenceView(t, f, bounded, reload)
+					repo := scaleIssuePersistenceView(t, f, selected, reload)
 					repo.mu.Lock()
 					repo.lastWorkspaceKey = ""
 					repo.mu.Unlock()
@@ -267,25 +255,18 @@ func TestIssueAttachmentWriterDifferential(t *testing.T) {
 					if test.scoped {
 						ctx = WithIssueRecordMutations(ctx, issue.ID)
 					}
-					// Both flag states carry the same marker; off mode must
-					// dispatch to the literal original before inspecting it.
 					if strings.HasPrefix(test.mode, "upsert-event-") {
 						ctx = ContextWithIssueAttachmentUpsertMutation(ctx)
 					} else {
 						ctx = ContextWithIssueAttachmentMutation(ctx)
 					}
-					var owner *MetadataJSONRead
-					outerWork := 0
-					if bounded {
-						var err error
-						owner, err = repo.BeginMetadataJSONRead(ctx)
-						if err != nil {
-							t.Fatal(err)
-						}
-						defer owner.Close()
-						ctx = owner.Context(ctx)
-						outerWork = repo.MetadataWorkUsedForTesting()
+					owner, err := repo.BeginMetadataJSONRead(ctx)
+					if err != nil {
+						t.Fatal(err)
 					}
+					defer owner.Close()
+					ctx = owner.Context(ctx)
+					outerWork := repo.MetadataWorkUsedForTesting()
 					ctx, cancel := context.WithCancel(ctx)
 					defer cancel()
 					if test.mode == "cancel-before" {
@@ -294,7 +275,7 @@ func TestIssueAttachmentWriterDifferential(t *testing.T) {
 					got := issueAttachmentWriteOutcome{}
 					var captured []*domain.Bootstrap
 					checkOwner := func() {
-						if bounded && repo.MetadataWorkUsedForTesting() <= outerWork {
+						if repo.MetadataWorkUsedForTesting() <= outerWork {
 							t.Error("attachment publication lost output ownership")
 						}
 					}
@@ -323,7 +304,7 @@ func TestIssueAttachmentWriterDifferential(t *testing.T) {
 					if test.operation == "upsert" {
 						payload["url"] = "https://example.test/existing"
 					}
-					err := repo.MutateWorkspace(mutationCtx, workspace, test.event, issue.ID, payload, func(data *domain.Bootstrap) error {
+					err = repo.MutateWorkspace(mutationCtx, workspace, test.event, issue.ID, payload, func(data *domain.Bootstrap) error {
 						got.Calls++
 						captured = append(captured, data)
 						if test.mode == "noop" {
@@ -359,14 +340,14 @@ func TestIssueAttachmentWriterDifferential(t *testing.T) {
 						got.ErrorType, got.ErrorText = fmt.Sprintf("%T", err), err.Error()
 					}
 					if test.mode == "cancel-before" && (!errors.Is(err, context.Canceled) || got.Calls != 0 || statements.Load() != 0) {
-						t.Fatalf("pre-cancelled attachment: bounded=%t calls=%d SQL=%d error=%v", bounded, got.Calls, statements.Load(), err)
+						t.Fatalf("pre-cancelled attachment: calls=%d SQL=%d error=%v", got.Calls, statements.Load(), err)
 					}
 					if test.mode == "callback-error" && !errors.Is(err, ErrIssueQuery) ||
 						(test.mode == "cancel-callback" || test.mode == "cancel-persist") && !errors.Is(err, context.Canceled) {
 						t.Fatal("attachment callback/cancellation error changed", err)
 					}
 					if err != nil && !slices.Contains([]string{"cancel-before", "cancel-callback", "cancel-persist", "callback-error", "foreign-actor", "physical-activity"}, test.mode) {
-						t.Fatal("ordinary attachment failed", bounded, got.Calls, err)
+						t.Fatal("ordinary attachment failed", got.Calls, err)
 					}
 					if test.mode == "cancel-persist" && !persistCanceled {
 						t.Fatal("cancellation did not reach event persistence")
@@ -398,6 +379,13 @@ func TestIssueAttachmentWriterDifferential(t *testing.T) {
 					if len(got.Events) != wantEvents || len(got.Webhooks) != wantEvents || len(got.Realtime) != wantEvents {
 						t.Fatal("attachment event/webhook/realtime count changed", got.Calls, len(got.Events), len(got.Webhooks), len(got.Realtime))
 					}
+					if wantEvents == 1 {
+						event := got.Events[0].([]any)
+						emptyID := test.mode == "empty-attachment-id"
+						if event[0] != test.event || event[1] != issue.ID || (got.Saved.ID == "") != emptyID || got.Saved.IssueID != issue.ID {
+							t.Fatal("attachment event or saved identity changed", event[0], event[1], got.Saved.ID)
+						}
+					}
 					if test.scoped || failed || test.mode == "noop" {
 						if got.LastWorkspace != "" {
 							t.Fatal("attachment added full-writer last-workspace effects")
@@ -405,7 +393,7 @@ func TestIssueAttachmentWriterDifferential(t *testing.T) {
 					} else if got.LastWorkspace != workspace {
 						t.Fatal("legacy attachment lost last-workspace effect")
 					}
-					if bounded && got.Calls != 0 {
+					if got.Calls != 0 {
 						checkOwner()
 						for _, data := range captured {
 							if reflect.DeepEqual(*data, domain.Bootstrap{}) {
@@ -417,24 +405,22 @@ func TestIssueAttachmentWriterDifferential(t *testing.T) {
 						}
 					}
 					outcomes = append(outcomes, discussionWriterJSON(t, got))
-					if bounded {
-						owner.Close()
-						owner.Close()
-						for _, data := range captured {
-							if !reflect.DeepEqual(*data, domain.Bootstrap{}) {
-								t.Fatal("attachment callback survived output release")
-							}
+					owner.Close()
+					owner.Close()
+					for _, data := range captured {
+						if !reflect.DeepEqual(*data, domain.Bootstrap{}) {
+							t.Fatal("attachment callback survived output release")
 						}
-						if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != 0 {
-							t.Fatal("attachment writer leaked work or hydrated full metadata")
-						}
+					}
+					if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != 0 {
+						t.Fatal("attachment writer leaked work or hydrated full metadata")
 					}
 				}
 				if !reflect.DeepEqual(outcomes[0], outcomes[1]) {
-					t.Logf("content keys before legacy=%q bounded=%q; after legacy=%q bounded=%q", beforeContent[0], beforeContent[1], afterContent[0], afterContent[1])
-					t.Fatal("literal/bounded attachment differs", firstDiff(outcomes[0], outcomes[1], "attachment"))
+					t.Logf("content keys before serving=%q selected=%q; after serving=%q selected=%q", beforeContent[0], beforeContent[1], afterContent[0], afterContent[1])
+					t.Fatal("attachment outcome differs between serving and selected views", firstDiff(outcomes[0], outcomes[1], "attachment"))
 				}
-				t.Logf("scoped=%t reload=%t operation=%s mode=%s legacy_SQL=%d bounded_SQL=%d", test.scoped, reload, test.operation, test.mode, queries[0], queries[1])
+				t.Logf("scoped=%t reload=%t operation=%s mode=%s serving_SQL=%d selected_SQL=%d", test.scoped, reload, test.operation, test.mode, queries[0], queries[1])
 			})
 		}
 	}
@@ -450,7 +436,6 @@ func contentKeys(rows []any) []string {
 }
 
 func TestIssueAttachmentQuotaAndProfile(t *testing.T) {
-	issueAttachmentWriteSetup(t)
 	for _, scoped := range []bool{false, true} {
 		for _, mode := range []string{"quota", "unowned", "title", "reactions", "notifications", "comments", "version",
 			"updated-description", "updated-document-content", "updated-activity", "unscoped-description", "unscoped-document-content",

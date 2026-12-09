@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -69,13 +68,14 @@ func TestScalePermissionDifferentialRecordHydrationPermissions(t *testing.T) {
 			}
 			compare := func(t *testing.T, client *http.Client, token, path, key string) {
 				t.Helper()
-				t.Setenv("FLOW_RECORD_HYDRATION", "off")
 				old := resourceAccessScaleRead(t, f, client, token, http.MethodGet, path, key)
-				t.Setenv("FLOW_RECORD_HYDRATION", "on")
+				if err := repo.ReloadWorkspace(t.Context(), key); err != nil {
+					t.Fatal(err)
+				}
 				got := resourceAccessScaleRead(t, f, client, token, http.MethodGet, path, key)
 				var left, right any
 				if err := json.Unmarshal(old.Body.Bytes(), &left); err != nil {
-					t.Fatalf("legacy JSON: %v", err)
+					t.Fatalf("warm JSON: %v", err)
 				}
 				if err := json.Unmarshal(got.Body.Bytes(), &right); err != nil {
 					t.Fatalf("new JSON: %v", err)
@@ -91,13 +91,12 @@ func TestScalePermissionDifferentialRecordHydrationPermissions(t *testing.T) {
 						}
 					}
 					slices.Sort(changed)
-					t.Fatalf("permission differential for %s: legacy status=%d new status=%d fields=%v", path, old.Code, got.Code, changed)
+					t.Fatalf("permission after reloading %s: warm status=%d reloaded status=%d fields=%v", path, old.Code, got.Code, changed)
 				}
 			}
 			for _, principal := range principals {
 				t.Run(principal.name, func(t *testing.T) {
 					if principal.token != "" {
-						t.Setenv("FLOW_RECORD_HYDRATION", "off")
 						_ = resourceAccessScaleRead(t, f, principal.client, principal.token, http.MethodGet, "/api/bootstrap", workspace)
 						deadline := time.Now().Add(2 * time.Second)
 						for {
@@ -135,18 +134,15 @@ func TestScalePermissionDifferentialRecordHydrationPermissions(t *testing.T) {
 				t.Fatal(err)
 			}
 			compare(t, member, "", "/api/bootstrap", workspace)
-			t.Setenv("FLOW_RECORD_HYDRATION", "off")
-			projected, visible, err := f.service.pagedRealtimeEvent(request, queued)
+			_, visible, err := f.service.pagedRealtimeEvent(request, queued)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := httptest.NewRecorder()
 			if visible {
-				writeSSE(want, projected, f.service.realtime.node)
+				t.Fatal("revoked member can project the private event")
 			}
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			got := httptest.NewRecorder()
-			if !f.service.writeRealtimeBatch(got, request, subscriber, []domain.RealtimeEvent{queued}, false, 0) || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) || bytes.Contains(got.Body.Bytes(), []byte("p15-hidden")) {
+			if !f.service.writeRealtimeBatch(got, request, subscriber, []domain.RealtimeEvent{queued}, false, 0) || got.Body.Len() != 0 {
 				t.Fatal("queued event reused stale permissions or exposed hidden fields")
 			}
 			stop()
@@ -156,7 +152,7 @@ func TestScalePermissionDifferentialRecordHydrationPermissions(t *testing.T) {
 			defer stopReplay()
 			replayed := <-replay.channel
 			got = httptest.NewRecorder()
-			if !f.service.writeRealtimeBatch(got, request, replay, []domain.RealtimeEvent{replayed}, false, 0) || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
+			if !f.service.writeRealtimeBatch(got, request, replay, []domain.RealtimeEvent{replayed}, false, 0) || got.Body.Len() != 0 {
 				t.Fatal("replayed event reused pre-revocation permissions")
 			}
 		})
@@ -165,8 +161,6 @@ func TestScalePermissionDifferentialRecordHydrationPermissions(t *testing.T) {
 
 func TestScaleReadSnapshotReleasedBeforeSocket(t *testing.T) {
 	// This exercises the legacy bootstrap serializer and SQL read snapshot.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("TMPDIR", t.TempDir())
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
@@ -179,7 +173,7 @@ func TestScaleReadSnapshotReleasedBeforeSocket(t *testing.T) {
 			return err
 		}}
 		detachLegacyDownload(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, release, err := repo.BeginWorkspaceRead(r.Context(), f.data.Workspace.URLKey)
+			_, release, err := repo.BeginWorkspaceRead(workspaceFixtureContext(r.Context()), f.data.Workspace.URLKey)
 			if err != nil {
 				t.Fatal(err)
 			}

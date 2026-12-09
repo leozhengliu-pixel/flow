@@ -96,23 +96,33 @@ func recordUnrelatedKeyUse(ctx context.Context, repo *store.SQLiteStore, workspa
 	return syncAccessRaceError("API key usage did not advance the metadata revision")
 }
 
-func syncAccessRaceStores(t *testing.T, run func(t *testing.T, repo *store.SQLiteStore)) {
-	for _, bounded := range []string{"off", "on"} {
-		t.Run("bounded-"+bounded, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", bounded)
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
-			for driver, repo := range scaleServerTestStores(t) {
-				t.Run(driver, func(t *testing.T) {
-					if driver == "mysql" {
-						t.Logf("record journal capture: %s", repo.RecordJournalCapture())
-					}
-					if !repo.RecordJournalReady() || !repo.RecordJournalEnabled() {
-						t.Fatal("record journal and Sync V2 must be ready")
-					}
-					run(t, repo)
-				})
+func syncAccessRaceStores(t *testing.T, run func(*testing.T, *store.SQLiteStore, func(scalePlatformFixture) scalePlatformFixture)) {
+	t.Helper()
+	for _, state := range []string{"warm", "reopened"} {
+		t.Run(state, func(t *testing.T) {
+			config := platformDatabaseFixtureScaleDatabaseConfig(t)
+			open := func() *store.SQLiteStore {
+				t.Helper()
+				repo, err := store.OpenDatabaseContext(t.Context(), config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = repo.Close() })
+				if !repo.BoundedMetadataEnabled() || !repo.RecordJournalReady() {
+					t.Fatal("required metadata and journal are not ready")
+				}
+				return repo
 			}
+			run(t, open(), func(f scalePlatformFixture) scalePlatformFixture {
+				if state == "reopened" {
+					repo := open()
+					f.repository = repo
+					f.service = &server{store: repo, uploadPath: f.service.uploadPath}
+					f.host = httptest.NewServer(newTestHandler(t, f.service))
+					t.Cleanup(f.host.Close)
+				}
+				return f
+			})
 		})
 	}
 }
@@ -141,7 +151,7 @@ func syncAccessRaceKeys(t *testing.T, f scalePlatformFixture, count int) []syncA
 // from it is a revision race, not a denial. The request re-resolves against
 // current authority and answers 200 with the pending changes.
 func TestSyncChangesAccessRaceWithAPIKeyUse(t *testing.T) {
-	syncAccessRaceStores(t, func(t *testing.T, repo *store.SQLiteStore) {
+	syncAccessRaceStores(t, func(t *testing.T, repo *store.SQLiteStore, reader func(scalePlatformFixture) scalePlatformFixture) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
 		key := syncAccessRaceKeys(t, f, 1)[0]
@@ -150,6 +160,7 @@ func TestSyncChangesAccessRaceWithAPIKeyUse(t *testing.T) {
 		authRequest[syncV2ChangesResponse](t, f.admin, http.MethodGet, f.host.URL+"/api/sync/changes?after="+cursor, nil, workspace, http.StatusOK)
 		created := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records", map[string]any{"title": "Pending sync change", "teamId": f.data.Teams[0].ID}, workspace, http.StatusCreated)
 
+		f = reader(f)
 		resetSyncAccessCache(f.service)
 		var fired atomic.Bool
 		attempts, failure := setSyncAccessRaceHook(t, func(ctx context.Context, attempt int) error {
@@ -194,8 +205,8 @@ func TestSyncChangesResetAfterDocumentScopeRace(t *testing.T) {
 }
 
 func TestScaleSyncFirstDocumentInsertKeepsEpoch(t *testing.T) {
-	syncAccessRaceStores(t, func(t *testing.T, repo *store.SQLiteStore) {
-		f := resourceAccessScaleFixture(t, repo)
+	syncAccessRaceStores(t, func(t *testing.T, seed *store.SQLiteStore, reader func(scalePlatformFixture) scalePlatformFixture) {
+		f := reader(resourceAccessScaleFixture(t, seed))
 		workspace := f.data.Workspace.URLKey
 		team := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+workspace+"/teams",
 			map[string]any{"name": "Private document team", "key": "PDT", "private": true}, "", http.StatusCreated)
@@ -251,8 +262,9 @@ func TestScaleSyncFirstDocumentInsertKeepsEpoch(t *testing.T) {
 
 func testSyncChangesResetAfterDocumentScopeRace(t *testing.T, surface string) {
 	t.Helper()
-	syncAccessRaceStores(t, func(t *testing.T, repo *store.SQLiteStore) {
-		f := resourceAccessScaleFixture(t, repo)
+	syncAccessRaceStores(t, func(t *testing.T, seed *store.SQLiteStore, reader func(scalePlatformFixture) scalePlatformFixture) {
+		f := reader(resourceAccessScaleFixture(t, seed))
+		repo := f.repository
 		workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 		document := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents",
 			map[string]any{"title": "Document whose scope changes", "teamIds": []string{f.data.Teams[0].ID}}, workspace, http.StatusCreated)
@@ -325,11 +337,12 @@ func syncAccessRaceShape(page syncV2ChangesResponse) []string {
 // A race that persists through every bounded attempt answers a retryable 503
 // with Retry-After, never 403.
 func TestSyncChangesAccessRaceExhaustedIsRetryable(t *testing.T) {
-	syncAccessRaceStores(t, func(t *testing.T, repo *store.SQLiteStore) {
+	syncAccessRaceStores(t, func(t *testing.T, repo *store.SQLiteStore, reader func(scalePlatformFixture) scalePlatformFixture) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
 		keys := syncAccessRaceKeys(t, f, syncAccessAttempts)
 		cursor := syncAccessRaceCursor(t, f)
+		f = reader(f)
 		attempts, failure := setSyncAccessRaceHook(t, func(ctx context.Context, attempt int) error {
 			if attempt > len(keys) {
 				return syncAccessRaceError("resolution exceeded its attempt bound")
@@ -353,13 +366,14 @@ func TestSyncChangesAccessRaceExhaustedIsRetryable(t *testing.T) {
 // the workspace, and an API key revoked, between source selection and access
 // resolution.
 func TestSyncChangesAccessRaceKeepsGenuineDenials(t *testing.T) {
-	syncAccessRaceStores(t, func(t *testing.T, repo *store.SQLiteStore) {
+	syncAccessRaceStores(t, func(t *testing.T, repo *store.SQLiteStore, reader func(scalePlatformFixture) scalePlatformFixture) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
 		cursor := syncAccessRaceCursor(t, f)
 
 		t.Run("removed-member", func(t *testing.T) {
 			client, member := resourceAccessScaleJoin(t, f, "Sync race member", "sync-race-"+strconv.FormatInt(time.Now().UnixNano(), 10)+"@example.test", "member", f.data.Teams[0].ID)
+			f := reader(f)
 			authRequest[syncV2ChangesResponse](t, client, http.MethodGet, f.host.URL+"/api/sync/changes?after="+cursor, nil, workspace, http.StatusOK)
 			resetSyncAccessCache(f.service)
 			var fired atomic.Bool
@@ -376,10 +390,15 @@ func TestSyncChangesAccessRaceKeepsGenuineDenials(t *testing.T) {
 			if !fired.Load() || w.Code != http.StatusForbidden {
 				t.Fatalf("removed member: fired=%v %d %s", fired.Load(), w.Code, w.Body)
 			}
+			if _, status, _ := repo.WorkspaceRole(t.Context(), f.data.Workspace.ID, member.ID); status == "active" {
+				t.Fatal("removed member is still active in SQL")
+			}
 		})
 
 		t.Run("revoked-key", func(t *testing.T) {
 			key := syncAccessRaceKeys(t, f, 1)[0]
+			writer := f
+			f := reader(f)
 			if w := resourceAccessScaleRead(t, f, nil, key.Secret, http.MethodGet, "/api/sync/changes?after="+cursor, workspace); w.Code != http.StatusOK {
 				t.Fatalf("key read before revocation: %d %s", w.Code, w.Body)
 			}
@@ -389,7 +408,7 @@ func TestSyncChangesAccessRaceKeepsGenuineDenials(t *testing.T) {
 				if !fired.CompareAndSwap(false, true) {
 					return nil
 				}
-				if status := authRequestStatus(t, f.admin, http.MethodDelete, f.host.URL+"/api/api-keys/"+key.Key.ID, nil, workspace); status != http.StatusNoContent {
+				if status := authRequestStatus(t, writer.admin, http.MethodDelete, writer.host.URL+"/api/api-keys/"+key.Key.ID, nil, workspace); status != http.StatusNoContent {
 					return syncAccessRaceError("revoke answered " + strconv.Itoa(status))
 				}
 				return nil
@@ -400,6 +419,9 @@ func TestSyncChangesAccessRaceKeepsGenuineDenials(t *testing.T) {
 			}
 			if !fired.Load() || w.Code != http.StatusForbidden {
 				t.Fatalf("revoked key: fired=%v %d %s", fired.Load(), w.Code, w.Body)
+			}
+			if w := resourceAccessScaleRead(t, f, nil, key.Secret, http.MethodGet, "/api/sync/changes?after="+cursor, workspace); w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
+				t.Fatalf("revoked key was accepted on a new request: %d", w.Code)
 			}
 		})
 	})

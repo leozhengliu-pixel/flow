@@ -11,7 +11,7 @@
     "captureLogicalTestView": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Testing-only source transfer captures the owning store's exact typed installed generation under its read lock into a process-budgeted immutable disk source. Unknown copy revisions stay explicitly unknown; no SQL latest-generation substitution is used. logical source tests compare warm and reloaded values, selected-view reads, retained handoffs, large streaming, cancellation and source accounting. Owning store Close releases view references without closing shared SQL.",
+      "reason": "Testing-only source transfer retains the serving owner's installed logical generation under its read lock. Decoded fixture owners still capture their typed image into a budgeted immutable source, with unknown copy revisions kept explicit. The selected view test pins ordered labels across an owner write and refresh. Owning store Close releases view references without closing shared SQL.",
       "accessors": ["resident-state"]
     }
   }

@@ -14,9 +14,6 @@ import (
 )
 
 func TestAgentSessionOwnedBy(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, owner := f.data.Workspace.URLKey, f.data.Viewer.ID
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -29,7 +26,7 @@ func TestAgentSessionOwnedBy(t *testing.T) {
 	for i := range 75 {
 		sessions = append(sessions, domain.AgentSession{ID: fmt.Sprintf("sw11-unused-%d", i), UserID: owner + "-other", Title: "Unrelated"})
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "agentSessions"), workspace, "agent.session_updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "agentSessions"), workspace, "agent.session_updated", "", nil, func(data *domain.Bootstrap) error {
 		data.AgentSessions = sessions
 		return nil
 	}); err != nil {

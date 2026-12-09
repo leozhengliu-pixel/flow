@@ -355,25 +355,11 @@ func TestPublicationPredecodeAdmission(t *testing.T) {
 func TestPublicationInvalidUTF8DirectoryAdmission(t *testing.T) {
 	f := legacyPublicationSetup(t, false)
 	key := strings.Repeat("A\xff", 2048)
-	if err := f.f.MutateWorkspace(WithMetadataFields(t.Context(), "teams"), f.workspace, "scale_p21.sw183_team_key", "", nil, func(data *domain.Bootstrap) error {
-		data.Teams[0].Key = key
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.view.RefreshInstalledMetadataViewForTesting(t.Context(), f.f.SQLiteStore, f.workspace); err != nil {
-		t.Fatal(err)
-	}
-	var found bool
-	f.native, found = f.f.WorkspaceMetadata(f.workspace)
-	if !found || f.native.Teams[0].Key != key {
-		t.Fatal("typed team producer did not preserve the native key")
-	}
+	// Exercise policy admission on a typed candidate before JSON replaces
+	// invalid UTF-8 with the replacement rune.
+	f.native.Teams[0].Key = key
+	scaleInstallNativeSource(t, f.view, f.workspace, f.native)
 	var err error
-	f.base, err = readMetadataStamp(t.Context(), f.f.db, f.workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
 	f.prior, err = f.view.retainMetadataLogicalSource(t.Context(), f.workspace)
 	if err != nil {
 		t.Fatal(err)
@@ -419,32 +405,34 @@ func TestPublicationLegacyInlineTeams(t *testing.T) {
 	for _, shape := range []string{"duplicate-id", "empty-id", "long-id"} {
 		t.Run(shape, func(t *testing.T) {
 			f := legacyPublicationSetup(t, false)
-			if err := f.f.MutateWorkspace(WithMetadataFields(t.Context(), "teams"), f.workspace, "scale_p21.sw183_inline_teams", "", nil, func(data *domain.Bootstrap) error {
-				team := domain.Team{Key: "SW183INLINE", Name: "Legal legacy inline team"}
-				switch shape {
-				case "duplicate-id":
-					team.ID = data.Teams[0].ID
-				case "long-id":
-					team.ID = strings.Repeat("long", 48)
-				}
-				data.Teams = append(data.Teams, team)
-				return nil
-			}); err != nil {
-				t.Fatal("legacy team producer rejected its inline-compatible identity", err)
+			team := domain.Team{Key: "SW183INLINE", Name: "Historical inline team"}
+			switch shape {
+			case "duplicate-id":
+				team.ID = f.native.Teams[0].ID
+			case "long-id":
+				team.ID = strings.Repeat("long", 48)
 			}
-			if err := f.view.RefreshInstalledMetadataViewForTesting(t.Context(), f.f.SQLiteStore, f.workspace); err != nil {
+			f.native.Teams = append(f.native.Teams, team)
+			seed, err := json.Marshal(f.native)
+			if err != nil {
 				t.Fatal(err)
 			}
-			var found bool
-			f.native, found = f.f.WorkspaceMetadata(f.workspace)
-			if !found {
-				t.Fatal("legacy producer lost its native workspace")
+			txSeed := legacyActorWriteBegin(t, f.f)
+			if err := writeWorkspaceMetadata(t.Context(), txSeed, f.workspace, f.native.Workspace.ID, seed); err != nil {
+				t.Fatal("seed historical inline teams", err)
 			}
-			var err error
+			if err := txSeed.Commit(); err != nil {
+				t.Fatal(err)
+			}
 			f.base, err = readMetadataStamp(t.Context(), f.f.db, f.workspace)
 			if err != nil {
 				t.Fatal(err)
 			}
+			source, err := captureMetadataLogicalSource(t.Context(), f.native, f.base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.view.installMetadataLogicalSource(f.workspace, source)
 			f.prior, err = f.view.retainMetadataLogicalSource(t.Context(), f.workspace)
 			if err != nil {
 				t.Fatal(err)

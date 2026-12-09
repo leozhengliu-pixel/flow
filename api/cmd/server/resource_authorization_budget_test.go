@@ -35,7 +35,7 @@ func resourceAuthorizationRequest(t *testing.T, handler http.Handler, workspace,
 }
 
 func TestBoundedSavedViewMutationAuthorizationBudget(t *testing.T) {
-	peers, f, _, project := scaleActivationHTTPPeers(t, "current")
+	peers, f, _, project := scaleActivationHTTPPeers(t)
 	peer := peers[0]
 	s := peer.service
 	repo, workspace := s.store, f.data.Workspace.URLKey

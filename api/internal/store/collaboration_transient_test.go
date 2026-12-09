@@ -70,9 +70,6 @@ func roleInputs(data domain.Bootstrap, document domain.Document) domain.Bootstra
 }
 
 func TestCollaborationBorrowedSnapshotDropsTransientTeams(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	prefix := idgen.New("sw181-")
@@ -97,7 +94,7 @@ func TestCollaborationBorrowedSnapshotDropsTransientTeams(t *testing.T) {
 	if err := f.EnsureWorkspaceMembership(t.Context(), workspaceID, actor.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw181_fixture", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw181_fixture", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: teamID, Key: prefix + "PUBLIC", Name: "SW181 public team"})
 		data.TeamSettings[teamID] = domain.TeamSettings{TeamID: teamID, Access: "public"}
 		data.Documents = append(data.Documents, domain.Document{

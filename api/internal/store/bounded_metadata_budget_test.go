@@ -26,7 +26,6 @@ func TestBoundedRolloutStartupBudgets(t *testing.T) {
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 
 	t.Setenv("FLOW_METADATA_SOURCE_BYTES", fmt.Sprint(metadataSourceReloadHeadroom+metadataLogicalDescriptorBytes))
 	if _, err := OpenSQLite(path); !errors.Is(err, ErrMetadataWorkBudget) || !strings.Contains(err.Error(), "FLOW_METADATA_SOURCE_BYTES") || !strings.Contains(err.Error(), fmt.Sprintf("%d workspaces need", len(workspaces))) {

@@ -151,9 +151,6 @@ func socketRun(t *testing.T, selected *store.SQLiteStore, f policyDifferentialFi
 }
 
 func TestCollaborationDocumentDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw178-")
@@ -163,8 +160,7 @@ func TestCollaborationDocumentDifferential(t *testing.T) {
 		privateDocument, explicitDocument := prefix+"private", prefix+"explicit"
 		baseState, firstState := base64.StdEncoding.EncodeToString([]byte("SW178 canonical base")), base64.StdEncoding.EncodeToString([]byte("SW178 first duplicate"))
 		private := ""
-		restore := store.ForceFullMutationsForTesting(true)
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw178_seed", "", nil, func(data *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw178_seed", "", nil, func(data *domain.Bootstrap) error {
 			for _, team := range data.Teams {
 				if strings.HasPrefix(team.ID, "m2-private-") {
 					private = team.ID
@@ -200,7 +196,6 @@ func TestCollaborationDocumentDifferential(t *testing.T) {
 			)
 			return nil
 		})
-		restore()
 		if err != nil || private == "" {
 			t.Fatal("seed collaboration document fixture", err)
 		}

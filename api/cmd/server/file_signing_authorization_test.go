@@ -15,25 +15,14 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+
 	"flow/api/internal/store"
 )
 
 // Signed download links are issued only after authentication and file-read
 // authorization, bind the signer, and are authorized again when they are used.
 func TestSignedFileLinksFollowReadAuthorization(t *testing.T) {
-	for _, mode := range []struct{ name, bounded, hydration string }{
-		{"legacy reads, buffered signing", "off", "off"},
-		{"legacy reads, streaming signing", "off", "on"},
-		{"bounded reads, streaming signing", "on", "on"},
-	} {
-		t.Run(mode.name, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_HYDRATION", mode.hydration)
-			if mode.hydration == "on" {
-				t.Setenv("FLOW_RECORD_JOURNAL", "on")
-			}
-			runSignedFileScenario(t, mode.bounded == "on")
-		})
-	}
+	runSignedFileScenario(t, true)
 }
 
 func runSignedFileScenario(t *testing.T, bounded bool) {

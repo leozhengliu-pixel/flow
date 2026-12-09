@@ -14,10 +14,7 @@ import (
 	"flow/api/internal/domain"
 )
 
-func TestEventPolicySourceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestEventPolicySourceOutcomes(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	credentials := []struct {
@@ -92,50 +89,24 @@ func TestEventPolicySourceDifferential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	epoch, err := f.AuthzEpoch(t.Context(), version.WorkspaceID)
+	if err != nil || epoch == "" {
+		t.Fatal("missing live authorization epoch", err)
+	}
 	beforeRoot, beforeRows := migrationRows(t, f.SQLiteStore, workspace)
 	document := domain.Document{InheritedTeamIDs: []string{"sw73-child", "sw73-public"}}
-	type accessOutcome struct {
-		Error, Workspace, Fingerprint string
-		Access                        [4]string
-		Version                       EventSourceVersion
-		Policy, Query                 json.RawMessage
-	}
-	resolve := func(ctx context.Context, source *SQLiteStore, policy *EventPolicySource, key *domain.APIKey) accessOutcome {
-		t.Helper()
-		access, err := source.ResolveEventAccessFromSource(ctx, policy, f.data.Viewer.ID, key)
-		if err != nil {
-			return accessOutcome{Error: err.Error()}
-		}
-		data, query, err := access.RealtimePolicy()
-		if err != nil {
-			t.Fatal(err)
-		}
-		policyJSON, err := json.Marshal(data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		queryJSON, err := json.Marshal(query)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return accessOutcome{
-			Access:    [4]string{access.WorkspaceID, access.PrincipalID, access.CredentialScope, access.AuthzEpoch},
-			Workspace: access.WorkspaceKey(), Version: access.SourceVersion(), Fingerprint: access.PermissionFingerprint(),
-			Policy: policyJSON, Query: queryJSON,
-		}
-	}
 	for _, test := range []struct {
 		name                                            string
 		uncertified, reload, oldVersion, unknownVersion bool
 		previousWorkspace, emptyLabel, missing          bool
-		borrowed, crossNamespace, legacyCurrent         bool
+		borrowed, crossNamespace, installed             bool
 	}{
-		{name: "current-copy", legacyCurrent: true},
-		{name: "current-native-sparse-default-settings", legacyCurrent: true},
-		{name: "current-root-inline-teams-prefix", legacyCurrent: true},
+		{name: "current-logical-source", installed: true},
+		{name: "current-native-sparse-default-settings", installed: true},
+		{name: "current-root-inline-teams-prefix", installed: true},
 		{name: "uncertified-source", uncertified: true},
 		{name: "uncertified-negative-version", uncertified: true, unknownVersion: true},
-		{name: "independent-canonical-recovery", reload: true, legacyCurrent: true},
+		{name: "independent-canonical-recovery", reload: true, installed: true},
 		{name: "retained-metadata-version", oldVersion: true},
 		{name: "retained-previous-workspace-version", previousWorkspace: true},
 		{name: "empty-workspace-id-label", emptyLabel: true},
@@ -144,24 +115,15 @@ func TestEventPolicySourceDifferential(t *testing.T) {
 		{name: "borrowed-cross-namespace-snapshot", uncertified: true, borrowed: true, crossNamespace: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
-				t.Fatal(err)
-			}
-			if test.uncertified || test.reload {
-				f.mu.Lock()
-				f.forgetCopyRevisionLocked(workspace)
-				f.mu.Unlock()
-			}
-			// Mirror the actual native owner generation, including whether
-			// it is certified. Canonical recovery below reloads independently.
-			if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
-				t.Fatal(err)
-			}
-			if test.reload {
-				if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
+			switch {
+			case test.uncertified:
+				view.releaseMetadataLogicalSources()
+			case test.reload:
+				if err := view.reloadResidentWorkspaceLogical(t.Context(), workspace, true); err != nil {
 					t.Fatal(err)
 				}
-				if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
+			default:
+				if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -198,11 +160,6 @@ func TestEventPolicySourceDifferential(t *testing.T) {
 				}
 				ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: f.db, workspace: snapshotWorkspace, reader: snapshot})
 			}
-			known, exact := f.copyRevisionOf(readWorkspace)
-			current := exact && known.workspaceID == requested.WorkspaceID && known.revision == requested.Metadata
-			if current != test.legacyCurrent {
-				t.Fatal("event source fixture did not select the intended legacy branch")
-			}
 			if _, exact := view.copyRevisionOf(readWorkspace); exact {
 				t.Fatal("bounded policy recovery certified a complete workspace copy")
 			}
@@ -214,34 +171,18 @@ func TestEventPolicySourceDifferential(t *testing.T) {
 				logical.Stamp() == (copyStamp{workspaceID: requested.WorkspaceID, revision: requested.Metadata})
 			view.metadataResidency.mu.Unlock()
 			view.mu.RUnlock()
-			if nativeCurrent != current {
-				t.Fatal("event source fixture did not mirror the native installed source stamp")
+			if nativeCurrent != test.installed {
+				t.Fatal("fixture selected the wrong logical source stamp")
 			}
-			oldSQL, newSQL := 0, 0
-			old, oldErr := f.ReadEventPolicySource(WithSQLStatementObserver(ctx, func(string) { oldSQL++ }), readWorkspace, requested)
-			got, gotErr := view.ReadEventPolicySource(WithSQLStatementObserver(ctx, func(string) { newSQL++ }), readWorkspace, requested)
-			if (oldErr != nil) != (gotErr != nil) {
-				t.Fatalf("event policy source error differential: legacy=%v bounded=%v", oldErr, gotErr)
-			}
-			if oldErr != nil {
-				t.Fatal("event policy source fixture unexpectedly failed", oldErr, gotErr)
-			}
-			if current && (oldSQL != 0 || newSQL != 0) || !current && (oldSQL == 0 || newSQL == 0) {
-				t.Fatal("event source changed native-versus-canonical construction", oldSQL, newSQL)
-			}
-			oldJSON, err := json.Marshal(old.metadata)
+			statements := 0
+			got, err := view.ReadEventPolicySource(WithSQLStatementObserver(ctx, func(string) { statements++ }), readWorkspace, requested)
 			if err != nil {
 				t.Fatal(err)
 			}
-			gotJSON, err := json.Marshal(got.metadata)
-			if err != nil {
-				t.Fatal(err)
+			if (statements == 0) != test.installed {
+				t.Fatal("event source used the wrong reader", statements)
 			}
-			if !bytes.Equal(oldJSON, gotJSON) || !reflect.DeepEqual(old.metadata, got.metadata) {
-				t.Fatalf("event source policy differs: legacy=%s bounded=%s", oldJSON, gotJSON)
-			}
-			if old.workspace != readWorkspace || got.workspace != readWorkspace || old.version != requested || got.version != requested ||
-				old.Bytes() != eventPolicySourcePayloadBytes(old.metadata)*3+1024 || got.Bytes() != old.Bytes() {
+			if got.workspace != readWorkspace || got.version != requested || got.Bytes() != eventPolicySourcePayloadBytes(got.metadata)*3+1024 {
 				t.Fatal("event policy source namespace, supplied version or exact encoded byte charge changed")
 			}
 			closed := []string{"sw73-child"}
@@ -251,10 +192,10 @@ func TestEventPolicySourceDifferential(t *testing.T) {
 					got.metadata.Teams != nil || got.metadata.TeamSettings == nil || len(got.metadata.TeamSettings) != 0 {
 					t.Fatal("missing namespace did not retain its supplied label and allocated empty settings")
 				}
-			} else if !old.HasTeam("sw73-parent") || !got.HasTeam("sw73-child") || got.HasTeam("sw73-physical-parent") {
+			} else if !got.HasTeam("sw73-parent") || !got.HasTeam("sw73-child") || got.HasTeam("sw73-physical-parent") {
 				t.Fatal("event source lost native team identity")
 			}
-			if current {
+			if test.installed {
 				if !got.HasTeam("sw73-inline") || len(got.metadata.Teams) == 0 || got.metadata.Teams[0].ID != "sw73-inline" ||
 					got.metadata.TeamSettings["sw73-sparse"].Access != "public" ||
 					got.metadata.TeamSettings["sw73-sparse"].MembershipRestriction != "open" ||
@@ -268,20 +209,24 @@ func TestEventPolicySourceDifferential(t *testing.T) {
 					t.Fatal("trusted SQL fallback injected native inline teams or synthesized settings")
 				}
 			}
-			if !slices.Equal(old.DocumentClosedTeams(document), closed) ||
-				!slices.Equal(got.DocumentClosedTeams(document), old.DocumentClosedTeams(document)) {
+			if !slices.Equal(got.DocumentClosedTeams(document), closed) {
 				t.Fatal("event source lost private-parent policy or native team identity")
 			}
 			for _, credential := range credentials {
-				left := resolve(ctx, f.SQLiteStore, old, credential.key)
-				right := resolve(ctx, view, got, credential.key)
-				if !reflect.DeepEqual(left, right) {
-					t.Fatalf("source access differs for %s: legacy=%+v bounded=%+v", credential.name, left, right)
-				}
+				access, err := view.ResolveEventAccessFromSource(ctx, got, f.data.Viewer.ID, credential.key)
 				wantAccess := !test.oldVersion && !test.unknownVersion && !test.previousWorkspace && !test.emptyLabel && !test.missing &&
 					(!test.borrowed || !f.RealtimeEpochsReady())
-				if (left.Error == "") != wantAccess {
-					t.Fatal("source construction changed live authorization", credential.name, left.Error)
+				if (err == nil) != wantAccess {
+					t.Fatal("source construction changed live authorization", credential.name, err)
+				}
+				if wantAccess {
+					policy, query, err := access.RealtimePolicy()
+					if err != nil || access.WorkspaceID != version.WorkspaceID || access.WorkspaceKey() != workspace ||
+						access.PrincipalID != f.data.Viewer.ID || policy.Viewer.ID != f.data.Viewer.ID || query.Access == nil ||
+						access.AuthzEpoch != epoch || access.SourceVersion() != requested || access.PermissionFingerprint() == "" ||
+						!access.MatchesCredential(credential.key) {
+						t.Fatal("source construction changed the authorized policy binding", credential.name, err)
+					}
 				}
 			}
 			if snapshot != nil {
@@ -366,7 +311,7 @@ func TestEventPolicySourceDifferential(t *testing.T) {
 	}
 	budgetTeamID := f.data.Teams[0].ID
 	oversizedKey := strings.Repeat("required policy key ", 18000)
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw73_source_budget", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw73_source_budget", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Teams {
 			if data.Teams[index].ID == budgetTeamID {
 				data.Teams[index].Key = oversizedKey
@@ -403,13 +348,10 @@ func TestEventPolicySourceDifferential(t *testing.T) {
 }
 
 func TestEventPolicySourceSupportsLargeOrganizationDirectory(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	const totalExtraTeams = 500
-	if err := f.MutateWorkspace(t.Context(), workspace, "issue271.large_org_directory", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "issue271.large_org_directory", "", nil, func(data *domain.Bootstrap) error {
 		if data.TeamSettings == nil {
 			data.TeamSettings = map[string]domain.TeamSettings{}
 		}

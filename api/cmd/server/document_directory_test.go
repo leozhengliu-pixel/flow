@@ -15,13 +15,10 @@ import (
 )
 
 func TestScaleDocumentDirectoryHTTPTable(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-directory-http-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.directory_http", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.directory_http", "", nil, func(data *domain.Bootstrap) error {
 			private, child := "", ""
 			for _, team := range data.Teams {
 				if strings.HasPrefix(team.ID, "m2-private-") {
@@ -104,12 +101,9 @@ func TestScaleDocumentDirectoryHTTPTable(t *testing.T) {
 }
 
 func TestScaleDocumentDirectoryEncodingLifetime(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
-		if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.directory_encoder", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.directory_encoder", "", nil, func(data *domain.Bootstrap) error {
 			data.Documents = []domain.Document{{ID: idgen.New("p21-directory-encoder-"), Title: "Owned", Content: strings.Repeat("full body ", 10000), Creator: data.Viewer, TeamIDs: []string{f.public}}}
 			return nil
 		}); err != nil {
@@ -172,9 +166,6 @@ func TestScaleDocumentDirectoryEncodingLifetime(t *testing.T) {
 }
 
 func TestScaleDocumentDirectoryUnknownDevelopmentWorkspace(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		r := f.literalRequest(f.data.Viewer, nil, nil)

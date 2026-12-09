@@ -13,13 +13,10 @@ import (
 )
 
 func TestScaleIdentityDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_m2.auth_policy", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_m2.auth_policy", "", nil, func(data *domain.Bootstrap) error {
 			data.IdentityProviders = []domain.IdentityProvider{{ID: "m2-idp", Enabled: true, Enforced: true, Issuer: "https://idp.example.test"}}
 			data.WorkspaceSettings.SCIMDefaultRole = "guest"
 			data.WorkspaceSettings.SCIMRoleMapping = map[string]string{"developer": "member"}

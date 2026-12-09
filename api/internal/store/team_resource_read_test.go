@@ -39,15 +39,11 @@ func resourceOutput(data domain.Bootstrap, team string) domain.Bootstrap {
 }
 
 func TestOwnedNativeInlineResources(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, userID, team := f.data.Workspace.URLKey, f.data.Viewer.ID, f.data.Teams[0].ID
 	prefix := idgen.New("sw307-store-")
 	at := time.Date(2026, 11, 17, 1, 2, 3, 456, time.FixedZone("native-sw307", 7*3600+123))
-	release := ForceFullMutationsForTesting(true)
-	err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw307_rows", "", nil, func(data *domain.Bootstrap) error {
+	err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw307_rows", "", nil, func(data *domain.Bootstrap) error {
 		data.TeamResourceSections = []domain.TeamResourceSection{
 			{ID: prefix, TeamID: team, Name: "later", Position: 2, CreatedAt: at},
 			{ID: prefix, TeamID: team, Name: "first tie", Position: 1, CreatedAt: at},
@@ -61,7 +57,6 @@ func TestOwnedNativeInlineResources(t *testing.T) {
 		}
 		return nil
 	})
-	release()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +94,7 @@ func TestOwnedNativeInlineResources(t *testing.T) {
 				data.TeamPinnedResources[0].Title = "caller-only native source"
 				ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: f.db, workspace: workspace, reader: tx, metadata: data})
 			}
-			literal, err := f.PagedWorkspaceMetadata(ctx, workspace, userID)
+			literal, err := f.PagedWorkspaceMetadata(WithColdWork(ctx, "team resource fixture"), workspace, userID)
 			if err != nil {
 				t.Fatal(err)
 			}

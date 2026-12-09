@@ -58,10 +58,6 @@ func statusClock(value any, started, finished time.Time) {
 }
 
 func TestChatMutationGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_NARROW_MUTATION_INPUTS", "off")
 	defaultTransport := http.DefaultTransport
 	f, database, issue := chatFixture(t)
 	repo, workspace := database.repo, database.key
@@ -110,8 +106,7 @@ func TestChatMutationGolden(t *testing.T) {
 					repo.SetRealtimeSink(nil)
 					probe.SetWebhookSink(nil)
 					probe.SetRealtimeSink(nil)
-					restore := store.ForceFullMutationsForTesting(true)
-					err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw197_seed", "", nil, func(data *domain.Bootstrap) error {
+					err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw197_seed", "", nil, func(data *domain.Bootstrap) error {
 						var original domain.Bootstrap
 						if err := json.Unmarshal(saved, &original); err != nil {
 							return err
@@ -121,7 +116,6 @@ func TestChatMutationGolden(t *testing.T) {
 						data.Asks = []domain.Ask{}
 						return nil
 					})
-					restore()
 					if err != nil {
 						t.Fatal(err)
 					}

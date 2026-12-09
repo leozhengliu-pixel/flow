@@ -40,8 +40,9 @@ func setupPolicyDifferential(t *testing.T, repo *store.SQLiteStore) policyDiffer
 	repo.SetWebhookSink(func(string, domain.DomainEvent) {})
 	repo.SetRealtimeSink(func(string, domain.RealtimeEvent) {})
 	public, private, child := idgen.New("m2-public-"), idgen.New("m2-private-"), idgen.New("m2-child-")
-	if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21_m2.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21_m2.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public, Key: public}, domain.Team{ID: private, Key: private, Private: true}, domain.Team{ID: child, Key: child})
+		data.TeamSettings[public] = domain.TeamSettings{TeamID: public, Access: "public"}
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
 		data.TeamSettings[child] = domain.TeamSettings{TeamID: child, ParentTeamID: private}
 		data.Projects = append(data.Projects, domain.Project{ID: "m2-unrelated", Name: "Hidden", SlugID: "renamed-000000000021", PreviousSlugIDs: []string{"old-name"}, TeamIDs: []string{private}, Description: strings.Repeat("unrelated body ", 30000), IssueCount: 99, Lead: &data.Viewer})
@@ -229,9 +230,6 @@ func policyFirstDifference(before, after any) string {
 }
 
 func TestScalePolicyDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -270,7 +268,7 @@ func TestScalePolicyDifferential(t *testing.T) {
 						if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 							t.Fatal(err)
 						}
-						if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_m2.reset", "", nil, func(data *domain.Bootstrap) error {
+						if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_m2.reset", "", nil, func(data *domain.Bootstrap) error {
 							data.WorkspaceInviteLink = &domain.WorkspaceInviteLink{Token: "m2-original", Enabled: true}
 							data.OAuthSyncGroupRequests = []domain.OAuthSyncGroupRequest{{ID: "m2-request", ApplicationID: "m2-app", Status: "pending"}, {ID: "m2-other-request", ApplicationID: "other", Status: "pending"}}
 							return nil
@@ -353,9 +351,6 @@ func TestScalePolicyDifferential(t *testing.T) {
 }
 
 func TestScaleSCIMProfileAndAudit(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, userID := f.data.Workspace.URLKey, f.data.Viewer.ID
@@ -364,7 +359,7 @@ func TestScaleSCIMProfileAndAudit(t *testing.T) {
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_m2.reset_profile", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_m2.reset_profile", "", nil, func(data *domain.Bootstrap) error {
 				data.UserSettings[userID] = domain.UserSettings{UserID: userID, JobTitle: "Before"}
 				return nil
 			}); err != nil {
@@ -427,9 +422,6 @@ func TestScaleSCIMProfileAndAudit(t *testing.T) {
 }
 
 func TestScaleCredentialsAndUploadDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		var results []any
@@ -492,7 +484,7 @@ func TestScaleCredentialsAndUploadDifferential(t *testing.T) {
 		}
 		// Oversized policy is rejected before the invite callback can replace
 		// the link. This is an explicit budget error, with no full-read fallback.
-		if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21_m2.large_policy", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.TrustedSourcesAllowlist = []string{strings.Repeat("x", 300<<10)}
 			return nil
 		}); err != nil {

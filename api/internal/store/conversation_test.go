@@ -12,14 +12,13 @@ import (
 )
 
 func TestScaleConversationTargetsAndRecovery(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, _ := scaleOwnedStore(t)
 	data := repo.Bootstrap()
 	workspace, owner := data.Workspace.URLKey, data.Viewer.ID
 	body := strings.Repeat("complete reply and tool result ", 1000)
 	session := domain.AgentSession{ID: "p18-session", SlugID: "p18-slug", UserID: owner, Messages: []domain.AgentMessage{{ID: "p18-reply", Role: "assistant", Content: body, Status: "completed", Outcome: &domain.AgentReplyOutcome{Status: "completed"}}}}
 	conversation := domain.AIConversation{ID: "p18-ai", UserID: owner, Context: map[string]any{"history": body, "preserved": true}}
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p18.seeded", "", nil, func(next *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p18.seeded", "", nil, func(next *domain.Bootstrap) error {
 		next.AgentSessions = append(next.AgentSessions, session, domain.AgentSession{ID: "p18-other-owner", UserID: "someone-else", Messages: session.Messages})
 		next.AIConversations = append(next.AIConversations, conversation, domain.AIConversation{ID: "p18-other-ai", UserID: "someone-else", Context: conversation.Context})
 		return nil
@@ -31,17 +30,24 @@ func TestScaleConversationTargetsAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ref := range []string{session.ID, session.SlugID} {
-		loaded, err := repo.AgentConversationRecord(t.Context(), access, ref, true)
-		if err != nil || len(loaded.Messages) != 1 || loaded.Messages[0].Content != body || !reflect.DeepEqual(loaded.Messages[0].Outcome, session.Messages[0].Outcome) {
+		read, err := repo.ReadAgentConversation(t.Context(), workspace, owner, ref, true)
+		if err != nil {
 			t.Fatalf("transcript/recovery outcome changed: ref=%s err=%v", ref, err)
 		}
-		loaded.Messages[0].Content = "caller edit"
+		valid := len(read.Session.Messages) == 1 && read.Session.Messages[0].Content == body && reflect.DeepEqual(read.Session.Messages[0].Outcome, session.Messages[0].Outcome)
+		if valid {
+			read.Session.Messages[0].Content = "caller edit"
+		}
+		read.Close()
+		if !valid {
+			t.Fatalf("transcript/recovery payload changed: ref=%s", ref)
+		}
 	}
 	loaded, err := repo.AIConversationRecord(t.Context(), access, conversation.ID)
 	if err != nil || !reflect.DeepEqual(loaded.Context, conversation.Context) {
 		t.Fatalf("long AI context changed: %v", err)
 	}
-	if _, err := repo.AgentConversationRecord(t.Context(), access, "p18-other-owner", true); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := repo.ReadAgentConversation(t.Context(), workspace, owner, "p18-other-owner", true); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("other owner's session: %v", err)
 	}
 	if _, err := repo.AIConversationRecord(t.Context(), access, "p18-other-ai"); !errors.Is(err, sql.ErrNoRows) {
@@ -65,7 +71,6 @@ func TestScaleConversationTargetsAndRecovery(t *testing.T) {
 }
 
 func TestScaleConversationScopePreservesUnloadedContexts(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, _ := scaleOwnedStore(t)
 	data := repo.Bootstrap()
 	workspace := data.Workspace.URLKey

@@ -10,7 +10,6 @@ import (
 )
 
 func TestScaleActivateB1PointCommitMatchesGeneric(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite commit plan; other dialects retain their existing path")
@@ -118,7 +117,6 @@ func compareRecordJournalPointRelation(a, b recordJournalRelation) int {
 }
 
 func TestScaleActivateB1PointCommitUsesIndexes(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "shadow")
 	f := journalScaleDatabase(t)
 	if f.dialect != "sqlite" {
 		t.Skip("SQLite commit plan")

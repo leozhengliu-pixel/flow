@@ -107,8 +107,6 @@ func TestScaleHotWebhookDeliveryNativeProjection(t *testing.T) {
 }
 
 func TestScaleHotWebhookDeliveryWarmReloadBodyBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -118,7 +116,7 @@ func TestScaleHotWebhookDeliveryWarmReloadBodyBound(t *testing.T) {
 	defer view.releaseMetadataLogicalSources()
 	expectedWork := map[bool]int{}
 	for _, size := range []int{10000, 100000} {
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "webhooks", "users"), workspace, "scale_p21.webhook_delivery_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "webhooks", "users"), workspace, "scale_p21.webhook_delivery_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Webhooks = []domain.Webhook{{ID: "routing", URL: "https://example.test/hook", Enabled: true, PayloadVersion: 2, ResourceTypes: []string{"issues"}, TeamRestriction: "all", Name: strings.Repeat("unrelated ", size)}}
 			for index := range data.Users {
 				data.Users[index].JobTitle = strings.Repeat("unrelated job ", size)

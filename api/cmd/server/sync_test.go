@@ -18,31 +18,44 @@ import (
 
 func TestSyncManifestWithUncoveredWriter(t *testing.T) {
 	scaleOptions(t)
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
 			workspace := f.data.Workspace.URLKey
-			response := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, "/api/sync/manifest", workspace)
-			var manifest syncManifestResponse
-			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &manifest) != nil {
-				t.Fatalf("manifest status=%d", response.Code)
+			read := func(path string) *httptest.ResponseRecorder {
+				return resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, path, workspace)
 			}
-			if slices.Contains(manifest.Capabilities, "sync-v2") || manifest.Collections["projects"].Ready {
-				t.Fatal("uncovered writer or incomplete sync protocol was advertised")
+			manifestPath := "/api/sync/manifest"
+			var before syncManifestResponse
+			response := read(manifestPath)
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &before) != nil || before.AuthzEpoch == "" {
+				t.Fatalf("manifest before the journal gap: %d %.500s", response.Code, response.Body)
 			}
-			response = resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, "/api/sync/manifest?surface=projects-page", workspace)
-			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &manifest) != nil || manifest.Capabilities == nil || len(manifest.Capabilities) != 0 {
-				t.Fatalf("uncovered query manifest: %d %.500s", response.Code, response.Body.String())
+			if count, err := repo.ScheduleRecordJournalResync(t.Context(), workspace); err != nil || count != 1 {
+				t.Fatalf("schedule uncovered writer: count=%d err=%v", count, err)
 			}
 			for path, want := range map[string]int{
-				"/api/sync/changes?after=0":        http.StatusNotFound,
-				"/api/sync/records?kind=projects":  http.StatusServiceUnavailable,
-				"/api/sync/records?kind=documents": http.StatusBadRequest,
+				manifestPath:                            http.StatusServiceUnavailable,
+				manifestPath + "?surface=projects-page": http.StatusServiceUnavailable,
+				"/api/sync/records?kind=projects":       http.StatusServiceUnavailable,
+				"/api/sync/records?kind=documents":      http.StatusServiceUnavailable,
 			} {
-				if got := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, path, workspace); got.Code != want {
-					t.Fatalf("%s status=%d, want %d", path, got.Code, want)
+				if got := read(path); got.Code != want || strings.Contains(got.Body.String(), `"capabilities"`) {
+					t.Fatalf("%s status=%d, want %d without a manifest: %.500s", path, got.Code, want, got.Body)
 				}
+			}
+			if remaining, err := repo.RepairRecordJournal(t.Context(), f.data.Workspace.ID); err != nil || remaining {
+				t.Fatalf("repair uncovered writer: remaining=%t err=%v", remaining, err)
+			}
+			var after syncManifestResponse
+			response = read(manifestPath)
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &after) != nil ||
+				after.WorkspaceID != before.WorkspaceID || after.ViewerID != before.ViewerID ||
+				after.AuthzEpoch == "" || after.AuthzEpoch == before.AuthzEpoch || after.Head == "" {
+				t.Fatalf("manifest after journal repair: %d %.500s", response.Code, response.Body)
+			}
+			if got := read("/api/sync/records?kind=documents"); got.Code != http.StatusBadRequest {
+				t.Fatalf("unsupported kind after journal repair: %d %.500s", got.Code, got.Body)
 			}
 		})
 	}
@@ -284,7 +297,7 @@ func TestScaleSyncResponseBudget(t *testing.T) {
 }
 
 func TestScaleSyncResponseEncodingAdmission(t *testing.T) {
-	peers, _, _, _ := scaleActivationHTTPPeers(t, "current")
+	peers, _, _, _ := scaleActivationHTTPPeers(t)
 	s := peers[0].service
 	body := map[string]string{"title": strings.Repeat("x", 128<<10)}
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)

@@ -17,7 +17,8 @@ import (
 )
 
 func TestScaleActivationConcurrentCatalogMutations(t *testing.T) {
-	peers, fixture, issue, project := scaleActivationHTTPPeers(t, "full")
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
+	peers, fixture, issue, project := scaleActivationHTTPPeers(t)
 	workspace := fixture.data.Workspace.URLKey
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -103,7 +104,8 @@ func TestScaleActivationConcurrentCatalogMutations(t *testing.T) {
 }
 
 func TestScaleActivationIssueDeleteStaleAuthorization(t *testing.T) {
-	peers, fixture, issue, _ := scaleActivationHTTPPeers(t, "full")
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
+	peers, fixture, issue, _ := scaleActivationHTTPPeers(t)
 	workspace := fixture.data.Workspace.URLKey
 	before := loadErrorsEventCount(t, peers[0].service.store, "issue.deleted")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)

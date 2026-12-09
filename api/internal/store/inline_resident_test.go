@@ -15,11 +15,9 @@ import (
 
 func inlineResidentInlineProjects(t *testing.T) (scaleFixture, *SQLiteStore, []byte) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects", "teams", "teamSettings"), f.data.Workspace.URLKey, "scale_p21_sw188.seed", "", nil, func(data *domain.Bootstrap) error {
+	seed := WithColdWork(t.Context(), "historical inline projects fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(seed, "projects", "teams", "teamSettings"), f.data.Workspace.URLKey, "scale_p21_sw188.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = []domain.Project{
 			{ID: "sw188-duplicate", Name: "First", Description: strings.Repeat("first", 32000)},
 			{ID: "sw188-duplicate", Name: "Second", Description: strings.Repeat("second", 32000)},
@@ -65,7 +63,7 @@ func comparePolicy(t *testing.T, got, want domain.Bootstrap) {
 func TestInlineResidentDifferential(t *testing.T) {
 	f, probe, raw := inlineResidentInlineProjects(t)
 	workspace := f.data.Workspace.URLKey
-	legacy, _, err := f.loadWorkspaceStamped(t.Context(), workspace)
+	legacy, _, err := f.coldReceiver().loadWorkspaceStamped(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +82,7 @@ func TestInlineResidentDifferential(t *testing.T) {
 			if _, err := f.db.ExecContext(t.Context(), "UPDATE workspace_states SET data=? WHERE workspace_key=?", stored, workspace); err != nil {
 				t.Fatal(err)
 			}
-			_, stamp, err := f.loadWorkspaceStamped(t.Context(), workspace)
+			_, stamp, err := f.coldReceiver().loadWorkspaceStamped(t.Context(), workspace)
 			if err != nil {
 				t.Fatal(err)
 			}

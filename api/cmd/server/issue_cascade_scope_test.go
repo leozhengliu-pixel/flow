@@ -18,32 +18,28 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+
 	"flow/api/internal/store"
 )
 
-// TestIssueCascadeScopesMatchFullPath runs the writes that cascade into a
-// bounded set of issues — project and milestone deletion, cycle start,
-// settings, maintenance and deletion, SLA rules, label archive
-// and move-to-team, workflow status create/edit/reorder, recurring issues,
-// trash restore, asks, email intake, code review and Slack webhooks, and
-// project templates — once through their issue scopes and once forced
-// through the full workspace path, and requires the same realtime events,
-// webhook events (with previous values) and persisted workspace.
-func TestIssueCascadeScopesMatchFullPath(t *testing.T) {
-	fast := runIssueCascadeScript(t, false)
-	full := runIssueCascadeScript(t, true)
-	if len(fast.events) < 40 {
-		t.Fatalf("captured %d realtime events; the sinks are not wired", len(fast.events))
+// Check cascading writes, their publications, and persisted state after SQL reload.
+func TestIssueCascadeWarmAndReloaded(t *testing.T) {
+	warm := runIssueCascadeScript(t, false)
+	reloaded := runIssueCascadeScript(t, true)
+	if len(warm.events) < 40 {
+		t.Fatalf("captured %d realtime events", len(warm.events))
 	}
-	compareMutationLists(t, "realtime", fast.events, full.events)
-	compareMutationLists(t, "webhook", fast.webhooks, full.webhooks)
-	for key, value := range full.state {
-		if fast.state[key] != value {
-			t.Errorf("%q differs:\nfast %.3000s\nfull %.3000s", key, fast.state[key], value)
+	compareMutationLists(t, "realtime", warm.events, reloaded.events)
+	compareMutationLists(t, "webhook", warm.webhooks, reloaded.webhooks)
+	for key, value := range reloaded.state {
+		if warm.state[key] != value {
+			t.Errorf("%q differs:\nwarm %.3000s\nreloaded %.3000s", key, warm.state[key], value)
 		}
 	}
-	for _, check := range fast.checks {
-		t.Error(check)
+	for _, result := range []cascadeScriptResult{warm, reloaded} {
+		for _, check := range result.checks {
+			t.Error(check)
+		}
 	}
 }
 
@@ -53,14 +49,8 @@ type cascadeScriptResult struct {
 	checks           []string
 }
 
-func runIssueCascadeScript(t *testing.T, forceFull bool) cascadeScriptResult {
+func runIssueCascadeScript(t *testing.T, reload bool) cascadeScriptResult {
 	t.Helper()
-	if forceFull {
-		// Forcing the literal writer is an explicit legacy configuration.
-		t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	}
-	restore := store.ForceFullMutationsForTesting(forceFull)
-	defer restore()
 	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +66,11 @@ func runIssueCascadeScript(t *testing.T, forceFull bool) cascadeScriptResult {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if reload {
+		if err := repository.ReloadWorkspace(t.Context(), fixture.Workspace.URLKey); err != nil {
+			t.Fatal(err)
+		}
 	}
 	result := cascadeScriptResult{state: map[string]string{}}
 	api := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
@@ -175,7 +170,7 @@ func runIssueCascadeScript(t *testing.T, forceFull bool) cascadeScriptResult {
 	active, upcoming := cycles()
 	switch {
 	case active.ID == current.ID:
-		t.Fatalf("maintenance left the expired cycle current (full path=%t)", forceFull)
+		t.Fatalf("maintenance left the expired cycle current (reloaded=%t)", reload)
 	case active.ID != "":
 		check(issueByID(inCycle).CycleID != nil && *issueByID(inCycle).CycleID == active.ID, "scheduled completion did not migrate the open issue to the current cycle")
 	case len(upcoming) > 0:

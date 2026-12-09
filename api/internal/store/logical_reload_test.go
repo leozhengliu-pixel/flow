@@ -20,37 +20,47 @@ func knownWarmReloadFixture(t *testing.T) (scaleFixture, *SQLiteStore, MetadataR
 	if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "integrationConnections", "cycles", "userSettings"), workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
+	fields := []string{"integrationConnections", "cycles", "userSettings"}
+	var accepted domain.Bootstrap
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), fields...), workspace, "integration.adapter_configured", "", nil, func(data *domain.Bootstrap) error {
 		data.IntegrationConnections[0].Provider = "warm\x00provider"
 		data.IntegrationConnections[0].Scopes = nil
 		data.Cycles[0].Resources, data.Cycles[0].Insight = nil, nil
 		preference := data.UserSettings[data.Viewer.ID]
 		preference.UpdatedAt = time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
 		data.UserSettings[data.Viewer.ID] = preference
+		accepted = cloneBootstrap(*data)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	known, exact := f.copyRevisionOf(workspace)
 	stored, err := readMetadataStamp(t.Context(), f.db, workspace)
-	if err != nil || !exact || known.workspaceID != stored.workspaceID || known.revision != stored.revision {
-		t.Fatal("actual old metadata-only producer did not retain an exact generation for warm reload control", known, exact, stored, err)
+	if err != nil {
+		t.Fatal(err)
 	}
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(view.releaseMetadataLogicalSources)
-	return f, view, MetadataRecordScope{Fields: []string{"integrationConnections", "cycles", "userSettings"}}
+	// Exercise a retained generation with the historical, typed callback values.
+	native := scaleColdTeamNative(t, f.SQLiteStore, workspace)
+	native.IntegrationConnections, native.Cycles, native.UserSettings = accepted.IntegrationConnections, accepted.Cycles, accepted.UserSettings
+	source, err := captureMetadataLogicalSource(t.Context(), collectionMetadata(native), stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view.installMetadataLogicalSource(workspace, source)
+	return f, view, MetadataRecordScope{Fields: fields}
 }
 
 func TestLogicalReloadWarmPeerAndRetainedHandoff(t *testing.T) {
 	f, view, scope := knownWarmReloadFixture(t)
 	workspace := f.data.Workspace.URLKey
-	full, found := f.WorkspaceMetadata(workspace)
-	expected := metadataRecordSnapshot(full, scope, metadataRecordFields(scope))
-	if !found || expected.IntegrationConnections[0].Provider != "warm\x00provider" || expected.Cycles[0].Insight != nil {
-		t.Fatal("warm literal reload fixture lost typed source")
+	expected, found, err := view.WorkspaceMetadataScoped(t.Context(), workspace, scope)
+	if err != nil || !found || len(expected.IntegrationConnections) != 1 || expected.IntegrationConnections[0].Provider != "warm\x00provider" ||
+		len(expected.Cycles) != 1 || expected.Cycles[0].Insight != nil {
+		t.Fatal("warm reload fixture lost typed source", err)
 	}
 	oldSource, err := view.retainMetadataLogicalSource(t.Context(), workspace)
 	if err != nil {
@@ -97,8 +107,11 @@ func TestLogicalReloadWarmPeerAndRetainedHandoff(t *testing.T) {
 			t.Fatal("changed peer stamp reload", err)
 		}
 	}
-	full, _ = f.WorkspaceMetadata(workspace)
-	expected = metadataRecordSnapshot(full, scope, metadataRecordFields(scope))
+	cold, _, err := f.coldReceiver().loadWorkspaceStamped(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected = metadataRecordSnapshot(cold, scope, metadataRecordFields(scope))
 	actual, found, err = view.WorkspaceMetadataScoped(t.Context(), workspace, scope)
 	for userID, preference := range expected.UserSettings {
 		var count int
@@ -253,11 +266,11 @@ func TestLogicalReloadFailureLeavesPublishedPair(t *testing.T) {
 }
 
 func TestLogicalReloadPrivateScratchDirectory(t *testing.T) {
-	f, view, _ := knownWarmReloadFixture(t)
+	f, view, scope := knownWarmReloadFixture(t)
 	workspace := f.data.Workspace.URLKey
-	before, found := f.WorkspaceMetadata(workspace)
-	if !found {
-		t.Fatal("literal source missing")
+	before, found, err := view.WorkspaceMetadataScoped(t.Context(), workspace, scope)
+	if err != nil || !found {
+		t.Fatal("warm source missing", err)
 	}
 	connection := before.IntegrationConnections[0]
 	connection.Provider, connection.Status = "tmp-directory-peer", "updated"
@@ -284,12 +297,11 @@ func TestLogicalReloadPrivateScratchDirectory(t *testing.T) {
 			t.Fatal("reload coupled installed metadata to optional spooling or current TMPDIR", err)
 		}
 	}
-	scope := MetadataRecordScope{Fields: []string{"integrationConnections", "cycles"}}
-	literal, _ := f.WorkspaceMetadata(workspace)
-	expected := metadataRecordSnapshot(literal, scope, metadataRecordFields(scope))
+	scope = MetadataRecordScope{Fields: []string{"integrationConnections", "cycles"}}
 	actual, found, err := view.WorkspaceMetadataScoped(t.Context(), workspace, scope)
-	if err != nil || !found || !reflect.DeepEqual(actual, expected) || actual.IntegrationConnections[0].Provider != "tmp-directory-peer" {
-		t.Fatal("private-directory reload changed old cold normalization", found, err)
+	if err != nil || !found || len(actual.IntegrationConnections) != 1 || actual.IntegrationConnections[0].Provider != "tmp-directory-peer" ||
+		actual.IntegrationConnections[0].Status != "updated" || len(actual.Cycles) != 1 || actual.Cycles[0].Insight == nil {
+		t.Fatal("private-directory reload lost peer values or normalization", found, err)
 	}
 	if recordSpoolBytes.Load() != optionalSpool || view.WorkspaceMetadataDecodes() != 0 || view.metadataResidency.work.used != 0 {
 		t.Fatal("private reload used optional download budget, decoded full metadata, or leaked work")

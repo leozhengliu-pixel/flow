@@ -469,14 +469,12 @@ func TestScaleJSONOutputConcurrentGrowthAndClose(t *testing.T) {
 }
 
 func TestScaleJSONOutputActualPointLifetime(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, reload := range []bool{false, true} {
 		t.Run(fmt.Sprint("reload=", reload), func(t *testing.T) {
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey
 			projectID := idgen.New("json-point-")
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects"), workspace, "scale_p21.json_point", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "projects"), workspace, "scale_p21.json_point", "", nil, func(data *domain.Bootstrap) error {
 				data.Projects = append(data.Projects, domain.Project{
 					ID: projectID, Name: "Owned point", Description: strings.Repeat("selected body ", 10000), TeamIDs: []string{data.Teams[0].ID},
 				})

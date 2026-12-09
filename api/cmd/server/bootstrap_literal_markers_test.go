@@ -9,18 +9,15 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 )
 
 func TestBootstrapDerivedLiteralMarker(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	literal := "Keep \x00flow-p21-bootstrap-body:" + strings.Repeat("a", 32) + ":7 as ordinary text"
+	want := strings.ReplaceAll(literal, "\x00", "")
 	for _, repo := range scaleServerTestStores(t) {
 		f := issueBootstrapRoutesSeed(t, repo)
-		restore := store.ForceFullMutationsForTesting(true)
-		err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw151_seed", "", nil, func(data *domain.Bootstrap) error {
+		workspace := f.data.Workspace.URLKey
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw151_seed", "", nil, func(data *domain.Bootstrap) error {
 			for index := range data.Loops {
 				if data.Loops[index].ID == f.loop {
 					data.Loops[index].Instructions = literal
@@ -30,37 +27,42 @@ func TestBootstrapDerivedLiteralMarker(t *testing.T) {
 			}
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}
-		view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
+		view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 		if err != nil {
+			t.Fatal(err)
+		}
+		if err := view.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
 		for _, signed := range []bool{false, true} {
 			test := issueBootstrapRoutesCase{
-				workspace: f.data.Workspace.URLKey, development: true,
+				workspace: workspace, development: true,
 				status: http.StatusOK, spool: 4 << 20, signed: signed,
 			}
-			old, _ := issueBootstrapRoutesServe(t, f, repo, test)
-			bounded, _ := issueBootstrapRoutesServe(t, f, view, test)
-			if old.status != http.StatusOK || bounded.status != old.status ||
-				!reflect.DeepEqual(old.header, bounded.header) || !bytes.Equal(old.body, bounded.body) {
-				t.Fatal("literal instruction-derived marker changed the registered response", old.status, bounded.status)
+			warm, _ := issueBootstrapRoutesServe(t, f, repo, test)
+			reloaded, _ := issueBootstrapRoutesServe(t, f, view, test)
+			if warm.status != http.StatusOK || reloaded.status != warm.status ||
+				!reflect.DeepEqual(warm.header, reloaded.header) || !bytes.Equal(warm.body, reloaded.body) {
+				t.Fatal("bootstrap response changed after reload", warm.status, reloaded.status)
 			}
 			var data domain.Bootstrap
-			if err := json.Unmarshal(old.body, &data); err != nil {
+			if err := json.Unmarshal(warm.body, &data); err != nil {
 				t.Fatal(err)
 			}
 			witness := false
 			for _, loop := range data.Loops {
-				if loop.ID == f.loop && strings.Contains(loop.Description, literal) {
+				if loop.ID == f.loop && loop.Description == want {
 					witness = true
 				}
 			}
 			if !witness {
-				t.Fatal("legacy loop presenter did not derive the literal marker witness")
+				t.Fatal("loop description did not preserve the stored instruction text")
 			}
 		}
 	}

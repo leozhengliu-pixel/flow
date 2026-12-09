@@ -44,7 +44,7 @@ func coldDecodeFixture(t *testing.T) (scaleFixture, *SQLiteStore, string) {
 	t.Helper()
 	f, _, workspace := coldIncrementalFixture(t)
 	at := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.cold_decode_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.cold_decode_seed", "", nil, func(data *domain.Bootstrap) error {
 		for i := range 160 {
 			data.Projects = append(data.Projects, domain.Project{ID: fmt.Sprintf("cd-project-%03d", i), Name: fmt.Sprintf("Decode %d", i),
 				SlugID: fmt.Sprintf("decode-%d-%012x", i, i), Color: "#223344", Description: strings.Repeat(fmt.Sprintf("decode %d ", i), 80),

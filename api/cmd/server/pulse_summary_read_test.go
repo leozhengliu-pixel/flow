@@ -30,9 +30,6 @@ func (w *scalePulseSummaryResponse) Write(value []byte) (int, error) {
 }
 
 func TestScalePulseSummaryReadDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -73,7 +70,7 @@ func TestScalePulseSummaryReadDifferential(t *testing.T) {
 			{name: "wrong-workspace", wrongKey: true},
 			{name: "default-workspace", development: true, defaultKey: true},
 		}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.pulse_summary_fixture", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.pulse_summary_fixture", "", nil, func(data *domain.Bootstrap) error {
 			privateTeam := ""
 			for _, project := range data.Projects {
 				if project.ID == "m2-unrelated" {

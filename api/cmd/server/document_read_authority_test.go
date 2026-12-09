@@ -28,9 +28,6 @@ import (
 // ceiling instead of the host's physical memory.
 func documentReadAuthorityEnv(t *testing.T) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_METADATA_MEMORY_BYTES", "1073741824")
 	t.Cleanup(func() {
 		documentListEncodedHook, documentReadPreparedHook = nil, nil
@@ -184,7 +181,7 @@ func TestDocumentHistoryPageBounds(t *testing.T) {
 		path := "/api/documents/" + d.granted
 		var pageWork map[string]int
 		for _, total := range []int{3, 100} {
-			if err := repo.MutateWorkspace(t.Context(), workspace, "document_history.page_bounds", d.granted, nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "document_history.page_bounds", d.granted, nil, func(data *domain.Bootstrap) error {
 				for index := range data.Documents {
 					doc := &data.Documents[index]
 					if doc.ID != d.granted {
@@ -276,7 +273,7 @@ func seedDocumentReadAuthority(t *testing.T, repo *store.SQLiteStore, bodyBytes 
 		granted: prefix + "granted", deleted: prefix + "deleted", plain: prefix + "plain",
 	}
 	at := time.Date(2026, time.March, 4, 5, 6, 7, 0, time.UTC)
-	if err := repo.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "document_authority.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "document_authority.seed", "", nil, func(data *domain.Bootstrap) error {
 		privateTeam := ""
 		for _, team := range data.Teams {
 			if strings.HasPrefix(team.ID, "m2-private-") {
@@ -382,7 +379,7 @@ func TestScaleDocumentReadAuthorityGolden(t *testing.T) {
 			case "warm":
 				// A write leaves the installed source behind the rows until it
 				// is reloaded: document reads select from canonical rows.
-				if err := repo.MutateWorkspace(t.Context(), d.data.Workspace.URLKey, "document_authority.warm", "", nil, func(data *domain.Bootstrap) error {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), d.data.Workspace.URLKey, "document_authority.warm", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.InviteLinksEnabled = !data.WorkspaceSettings.InviteLinksEnabled
 					return nil
 				}); err != nil {
@@ -547,7 +544,7 @@ func TestScaleDocumentReadAuthorityWorkBudget(t *testing.T) {
 		type cost struct{ statements, authority int }
 		costs := map[string]cost{}
 		for _, target := range []int{3, 8, 32} {
-			if err := repo.MutateWorkspace(t.Context(), d.data.Workspace.URLKey, "document_authority.budget", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), d.data.Workspace.URLKey, "document_authority.budget", "", nil, func(data *domain.Bootstrap) error {
 				for ; visible < target; visible++ {
 					id := fmt.Sprintf("%sbudget-%d", d.prefix, visible)
 					data.Documents = append(data.Documents, domain.Document{ID: id, Title: id, Content: "budget body", Creator: data.Viewer, TeamIDs: []string{team}, UpdatedAt: time.Date(2026, 1, 1, 0, visible, 0, 0, time.UTC)})
@@ -591,7 +588,7 @@ func TestScaleDocumentReadAuthorityChangedDuringResponse(t *testing.T) {
 		grant := domain.DocumentPermission{SubjectType: "user", SubjectID: viewer.user.ID, Role: "viewer"}
 		setGrant := func(granted bool) {
 			t.Helper()
-			if err := repo.MutateWorkspace(t.Context(), workspace, "document_authority.grant", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "document_authority.grant", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.Documents {
 					if data.Documents[index].ID != d.granted {
 						continue
@@ -614,7 +611,7 @@ func TestScaleDocumentReadAuthorityChangedDuringResponse(t *testing.T) {
 		}
 		unrelated := func() {
 			t.Helper()
-			if err := repo.MutateWorkspace(t.Context(), workspace, "document_authority.unrelated", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "document_authority.unrelated", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.Documents {
 					if data.Documents[index].ID == d.private {
 						data.Documents[index].Title += " renamed"
@@ -704,8 +701,7 @@ func TestScaleDocumentReadAuthorityChangedDuringResponse(t *testing.T) {
 // document grant in the canonical store while the bounded reader's installed
 // source still holds it, and refuses the reader's canonical hydration. With
 // no source of the current generation to authorize from, the comment list
-// and history answer a retryable refusal in both comparison modes, never
-// the comments or versions the stale grant allowed. It asserts separately
+// and history answer a retryable refusal. It asserts separately
 // that the canonical store holds the revocation, which source each read
 // selected, and what the viewer receives; once the installed source catches
 // up, the revocation answers 403, and a restored grant answers 200 again.
@@ -718,7 +714,7 @@ func TestScaleDocumentReadAuthorityStaleInstalledSource(t *testing.T) {
 		t.Cleanup(func() { d.probe.RefuseDocumentCanonicalHydrationForTesting(false) })
 		setGrant := func(granted bool) {
 			t.Helper()
-			if err := repo.MutateWorkspace(t.Context(), workspace, "document_authority.stale_grant", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "document_authority.stale_grant", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.Documents {
 					if data.Documents[index].ID != d.granted {
 						continue

@@ -9,13 +9,9 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
-	"flow/api/internal/store"
 )
 
 func TestAgentRunOwnerDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw11-owner-")
@@ -31,7 +27,7 @@ func TestAgentRunOwnerDifferential(t *testing.T) {
 		for range 60 {
 			sessions = append(sessions, domain.AgentSession{ID: idgen.New("sw11-unrelated-"), UserID: prefix + "-unrelated", Title: "Unrelated"})
 		}
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "agentSessions"), workspace, "agent.session_updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "agent.session_updated", "", nil, func(data *domain.Bootstrap) error {
 			data.AgentSessions = sessions
 			return nil
 		}); err != nil {
@@ -85,7 +81,7 @@ func TestAgentRunOwnerDifferential(t *testing.T) {
 		// Ownership revocation is checked when the queued stop is applied.
 		target, originalOwner := sessions[0].ID, sessions[0].UserID
 		payload, _ := json.Marshal(agentForwardedAnswer{Kind: "stop", SessionID: target, UserID: originalOwner})
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "agentSessions"), workspace, "agent.session_updated", target, nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "agent.session_updated", target, nil, func(data *domain.Bootstrap) error {
 			for i := range data.AgentSessions {
 				if data.AgentSessions[i].ID == target {
 					data.AgentSessions[i].UserID = originalOwner + "-transferred"

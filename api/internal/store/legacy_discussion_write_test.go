@@ -192,12 +192,6 @@ func withoutInstalledProjectProgress(data domain.Bootstrap) domain.Bootstrap {
 }
 
 func TestOrdinaryDiscussionWriterGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	if fullMutationsForced.Load() {
-		t.Fatal("ordinary discussion golden requires the normal dispatcher")
-	}
 	for _, reload := range []bool{false, true} {
 		for _, test := range []struct {
 			name, operation, role, status, peer        string
@@ -246,7 +240,7 @@ func TestOrdinaryDiscussionWriterGolden(t *testing.T) {
 				metadataSeed = withStoredProjectProgress(t, f.SQLiteStore, workspace, metadataSeed)
 				writeFullMetadata(t, f.SQLiteStore, workspace, cloneBootstrap(metadataSeed))
 				discussionWriterSeed(t, f, issue, at)
-				if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw98_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw98_seed", "", nil, func(data *domain.Bootstrap) error {
 					data.Viewer = actorBase
 					if index := slices.IndexFunc(data.Users, func(user domain.User) bool { return user.ID == actorBase.ID }); index >= 0 {
 						data.Users[index] = actorBase

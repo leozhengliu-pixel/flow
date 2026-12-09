@@ -25,7 +25,7 @@ import (
 // WorkspaceMetadata, WorkspaceMetadataForRead, WorkspaceMetadataFields) by
 // reachability across cmd/server and internal/store together. The wrappers
 // stay as literal hydrating APIs; the guard proves which HOT routes and
-// tickers can still execute them with FLOW_BOUNDED_METADATA on.
+// tickers can still execute them on the serving path.
 //
 // Both packages are parsed (non-test files only) and type-checked with
 // go/types: internal/store first, then cmd/server against that exact store
@@ -1038,8 +1038,6 @@ type storeWrapperBoundaryBoundary struct {
 var storeWrapperBoundaryBoundaries = map[string]storeWrapperBoundaryBoundary{
 	"server/server.startLoopRun->server/server.executeLoopRun": {mode: "async",
 		reason: "the loop AI run (model and tool calls: executeLoopRun -> runToolCall -> callFlowTool -> runFlowTool, COLD in the inventory) runs on its worker after the HOT start boundary"},
-	"server/server.startBoundedLoopRun->server/server.executeLoopRun": {mode: "async",
-		reason: "the loop AI run (model and tool calls: executeLoopRun -> runToolCall -> callFlowTool -> runFlowTool, COLD in the inventory) runs on its worker after the HOT start boundary"},
 	"server/server.chatDMAgentCall->server/server.createAgentSessionStream": {mode: "handler",
 		reason: "chat DM agent chat dispatches to POST /api/agent/sessions/stream"},
 	"server/server.chatDMAgentCall->server/server.createAgentSessionMessageStream": {mode: "handler",
@@ -1445,7 +1443,7 @@ func (g *storeWrapperBoundaryGraph) unclassified(inventory map[string]storeWrapp
 
 // TestStoreWrapperHotBoundaries computes, for each of the seven
 // store compatibility read wrappers, every HOT inventory consumer that can
-// reach it with FLOW_BOUNDED_METADATA on, and fails on any not explained by
+// reach it on the serving path, and fails on any not explained by
 // the named allow-list (and on any allow-list entry that no longer reaches
 // its wrapper). A wrapper is reviewed in the inventory exactly when no
 // allow-list entry names it, and a pending wrapper's reason names every
@@ -1476,10 +1474,10 @@ func TestStoreWrapperHotBoundaries(t *testing.T) {
 		}
 		reachers, met, relays := graph.reach(inventory, wrapper, stop)
 		for _, reacher := range reachers {
-			t.Errorf("HOT %s reaches %s with FLOW_BOUNDED_METADATA on and is not allow-listed:\n  %s", reacher.key, short, reacher.path)
+			t.Errorf("HOT %s reaches %s on the serving path and is not allow-listed:\n  %s", reacher.key, short, reacher.path)
 		}
 		for _, entry := range graph.unclassified(inventory, wrapper, stop) {
-			t.Errorf("unclassified entry point reaches %s with FLOW_BOUNDED_METADATA on: %s", short, entry)
+			t.Errorf("unclassified entry point reaches %s on the serving path: %s", short, entry)
 		}
 		for relay := range relays {
 			passedRelays[relay] = true
@@ -1592,8 +1590,6 @@ func (s *SQLiteStore) residencyOpen() {
 }
 `)
 	write(filepath.Join(root, "cmd/server/main.go"), `package main
-
-import "flow/api/internal/store"
 
 type server struct {
 	store        *store.SQLiteStore

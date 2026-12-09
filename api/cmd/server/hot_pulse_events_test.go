@@ -14,16 +14,13 @@ import (
 )
 
 func TestScaleHotPulseEventsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
 		project, hidden := idgen.New("pulse-event-project-"), idgen.New("pulse-event-hidden-")
 		initiative, parent := idgen.New("pulse-event-initiative-"), idgen.New("pulse-event-parent-")
 		at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.FixedZone("producer-zone", 3600))
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.pulse_events_seed", "", nil, func(data *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.pulse_events_seed", "", nil, func(data *domain.Bootstrap) error {
 			private := ""
 			for _, item := range data.Projects {
 				if item.ID == "m2-unrelated" && len(item.TeamIDs) != 0 {
@@ -75,7 +72,12 @@ func TestScaleHotPulseEventsDifferential(t *testing.T) {
 			}
 			f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
 				r := f.literalRequest(user, key, nil)
-				data, err := repo.PagedWorkspaceMetadata(r.Context(), workspace, user.ID)
+				canonical, closeCanonical, err := repo.BeginWorkspaceRead(workspaceFixtureContext(r.Context()), workspace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := repo.PagedWorkspaceMetadata(canonical, workspace, user.ID)
+				closeCanonical()
 				if err != nil {
 					t.Fatal(err)
 				}

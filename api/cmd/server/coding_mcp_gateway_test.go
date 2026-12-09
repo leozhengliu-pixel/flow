@@ -18,9 +18,10 @@ import (
 	"flow/api/internal/coding"
 	"flow/api/internal/domain"
 	"flow/api/internal/outbound"
-	"flow/api/internal/store"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"flow/api/internal/store"
 )
 
 // intranetDNS resolves test host names to fixed addresses.

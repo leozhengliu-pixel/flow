@@ -24,29 +24,9 @@ import (
 // act in a team they are not in, run a loop on what they cannot see, or read
 // a private team's loops and runs.
 func TestLoopAuthorizationFollowsTeamAccess(t *testing.T) {
-	for _, bounded := range []string{"off", "on"} {
-		t.Run("bounded metadata "+bounded, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
-			runLoopAuthorizationScenario(t, bounded == "on")
-		})
-	}
-}
-
-func runLoopAuthorizationScenario(t *testing.T, bounded bool) {
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
-	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "loop-authorization.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer repository.Close()
-	serving := repository
-	if bounded {
-		if serving, err = repository.BoundedMetadataViewForTesting(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	host := httptest.NewServer(newHandler(&server{store: serving, uploadPath: t.TempDir()}))
-	defer host.Close()
+	dbPath := filepath.Join(t.TempDir(), "loop-authorization.db")
+	serving, host := openSQLiteFixtureHost(t, dbPath)
 	const workspace = "test-workspace"
 	url := func(path string) string { return host.URL + path }
 
@@ -116,6 +96,11 @@ func runLoopAuthorizationScenario(t *testing.T, bounded bool) {
 	call(insider, http.MethodPost, "/api/loops/"+mine.ID+"/duplicate", nil, http.StatusCreated)
 	if code := authRequestStatus(t, insider, http.MethodPost, url("/api/loops/"+mine.ID+"/runs"), nil, workspace); code == http.StatusForbidden || code == http.StatusNotFound {
 		t.Fatalf("team member manual run = %d", code)
+	}
+	host.Close()
+	serving, host = openSQLiteFixtureHost(t, dbPath)
+	if reloaded := call(insider, http.MethodGet, "/api/loops/"+mine.ID, nil, http.StatusOK); reloaded.Name != "Weekly again" || reloaded.OwnerID != insiderUser.ID || reloaded.TeamID != private.ID {
+		t.Fatal("reopened loop lost its name, owner, or team")
 	}
 
 	// Reading: a private team's loops, runs and events are hidden from people outside it.
@@ -317,6 +302,7 @@ func runLoopAuthorizationScenario(t *testing.T, bounded bool) {
 	if err := asOwner(); err == nil {
 		t.Fatal("a loop whose owner left the team is still runnable")
 	}
+	call(insider, http.MethodGet, "/api/loops/"+mine.ID, nil, http.StatusNotFound)
 }
 
 // Non-members, guests, unauthorized team members and team-restricted keys

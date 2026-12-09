@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -16,9 +15,6 @@ import (
 )
 
 func TestErasureIdentityDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -123,10 +119,7 @@ func TestErasureIdentityDifferential(t *testing.T) {
 	}
 }
 
-func TestErasureLegacySuccessAndRemainingWriter(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestErasureServingRouteOutcomes(t *testing.T) {
 	logs := captureServerLogs(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -155,25 +148,17 @@ func TestErasureLegacySuccessAndRemainingWriter(t *testing.T) {
 		if before != pointRecordFingerprint(t, repo, workspace, "users") {
 			t.Fatal("unported bounded erasure changed users before refusing")
 		}
-		legacy := httptest.NewRecorder()
-		(&server{store: repo}).eraseMember(legacy, request())
-		if legacy.Code != http.StatusOK {
-			t.Fatal("off-mode erasure success regressed", legacy.Code, legacy.Body.String())
-		}
-		var result map[string]string
-		if err := json.Unmarshal(legacy.Body.Bytes(), &result); err != nil || result["userId"] != target.ID || result["scope"] != "account" {
-			t.Fatal("off-mode erasure result", result, err)
+		result := authRequest[map[string]string](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+workspace+"/members/"+target.ID+"/erase", map[string]string{"confirmation": target.Email}, workspace, http.StatusOK)
+		if result["userId"] != target.ID || result["scope"] != "account" {
+			t.Fatal("unexpected erasure result", result)
 		}
 		if erased, err := repo.ErasedFromWorkspace(t.Context(), f.data.Workspace.ID, target.ID); err != nil || !erased {
-			t.Fatal("off-mode erasure did not retain its effect", erased, err)
+			t.Fatal("erasure was not persisted", erased, err)
 		}
 	}
 }
 
 func TestErasureIdentityBaseline(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		run := func(source *store.SQLiteStore) {

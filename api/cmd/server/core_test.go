@@ -16,13 +16,11 @@ import (
 )
 
 func TestScaleCoreReadsDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
 		public, private, child := idgen.New("m1-public-"), idgen.New("m1-private-"), idgen.New("m1-child-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Workspace.LogoURL = "/uploads/m1-logo.png"
 			data.WorkspaceSettings.FeatureFlags["coding-sessions"] = true
 			data.Teams = append(data.Teams, domain.Team{ID: public, Key: public}, domain.Team{ID: private, Key: private, Private: true}, domain.Team{ID: child, Key: child})
@@ -52,7 +50,7 @@ func TestScaleCoreReadsDifferential(t *testing.T) {
 		}
 		foreign := resourceAccessScaleFixture(t, repo)
 		principals = append(principals, foreign.data.Viewer)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.keys", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.keys", "", nil, func(data *domain.Bootstrap) error {
 			for _, principal := range principals {
 				for _, restriction := range []string{"all", "selected-empty", "selected-set"} {
 					data.APIKeys = append(data.APIKeys, *coreAccessKeyFixture(principal.ID, restriction, public))

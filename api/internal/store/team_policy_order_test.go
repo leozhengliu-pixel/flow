@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,10 +14,7 @@ import (
 	"flow/api/internal/domain"
 )
 
-func TestTeamPolicyPhysicalKeyOrderDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+func TestTeamPolicyPhysicalKeyOrder(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	type row struct {
@@ -77,6 +75,9 @@ func TestTeamPolicyPhysicalKeyOrderDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback()
+			if spec.mixedTypes {
+				dropHistoricalSQLiteMetadataTriggers(t, tx)
+			}
 			if _, err := tx.ExecContext(t.Context(), `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='teams'`, workspace); err != nil {
 				t.Fatal(err)
 			}
@@ -101,11 +102,11 @@ func TestTeamPolicyPhysicalKeyOrderDifferential(t *testing.T) {
 				}
 			}
 			ctx := context.WithValue(t.Context(), workspaceReadKey{}, workspaceRead{database: f.db, workspace: workspace, reader: tx})
-			// This is the literal old SQL/typed implementation, not a Go or
-			// forced-C re-sort used as a substitute oracle.
-			old, err := f.resourcePolicyRecords(ctx, workspace, f.data.Workspace.ID)
-			if err != nil || len(old.Teams) != len(spec.rows) {
-				t.Fatal("legacy physical-row oracle", len(old.Teams), err)
+			// The historical reader scans the physical rows in their SQL order.
+			historical := &SQLiteStore{db: f.db, dialect: f.dialect}
+			want, err := historical.resourcePolicyRecords(ctx, workspace, f.data.Workspace.ID)
+			if err != nil || len(want.Teams) != len(spec.rows) {
+				t.Fatal("ordered physical rows", len(want.Teams), err)
 			}
 			view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency()}
 			view.metadataResidency.requireCoverage = false
@@ -120,7 +121,7 @@ func TestTeamPolicyPhysicalKeyOrderDifferential(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			expected, err := json.Marshal(old.Teams)
+			expected, err := json.Marshal(want.Teams)
 			if err != nil {
 				read.Close()
 				t.Fatal(err)
@@ -128,38 +129,37 @@ func TestTeamPolicyPhysicalKeyOrderDifferential(t *testing.T) {
 			actual, err := json.Marshal(projected.Teams)
 			if err != nil || string(actual) != string(expected) {
 				read.Close()
-				t.Fatalf("physical collection order differs: dialect=%s old=%s new=%s err=%v", f.dialect, expected, actual, err)
+				t.Fatalf("physical collection order differs: dialect=%s want=%s got=%s err=%v", f.dialect, expected, actual, err)
 			}
-			oldVisible := teamVisibleToUser(domain.Bootstrap{Teams: old.Teams}, "sw20-order-duplicate-body", "outside", "member")
-			newVisible := teamVisibleToUser(projected, "sw20-order-duplicate-body", "outside", "member")
-			if oldVisible != newVisible || spec.mixedTypes && oldVisible {
+			duplicate := "sw20-order-duplicate-body"
+			first := slices.IndexFunc(want.Teams, func(team domain.Team) bool { return team.ID == duplicate })
+			visible := teamVisibleToUser(projected, duplicate, "outside", "member")
+			if first < 0 || visible != (want.Teams[first].ArchivedAt == nil) || spec.mixedTypes && visible {
 				read.Close()
-				t.Fatal("first duplicate body's archived state changed visibility", oldVisible, newVisible)
+				t.Fatal("first duplicate body's archived state changed visibility", visible)
 			}
 			read.Close()
 			native, err := view.readResidentResourcePolicy(ctx, workspace, f.data.Workspace.ID)
 			if err != nil {
 				t.Fatal("native policy integration", err)
 			}
-			expectedPolicy, err := json.Marshal(old)
+			expectedPolicy, err := json.Marshal(want)
 			if err != nil {
 				t.Fatal(err)
 			}
 			actualPolicy, err := json.Marshal(native)
 			if err != nil || string(actualPolicy) != string(expectedPolicy) {
-				t.Fatal("native policy integration differs from literal configured SQL order", err)
+				t.Fatal("native policy differs from configured SQL order", err)
 			}
 			if view.metadataResidency.work.used != 0 {
 				t.Fatal("physical key regression leaked retained work")
 			}
-			t.Logf("dialect=%s physical-rows=%d duplicate-body-visible=%v", f.dialect, len(spec.rows), oldVisible)
+			t.Logf("dialect=%s physical-rows=%d duplicate-body-visible=%v", f.dialect, len(spec.rows), visible)
 		})
 	}
 }
 
-func TestTeamPolicyNamespacePredicateDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
+func TestTeamPolicyNamespacePredicate(t *testing.T) {
 	f := journalScaleDatabase(t)
 	if f.dialect != "mysql" {
 		t.Skip("MySQL workspace collation and binary point-predicate control")
@@ -188,9 +188,10 @@ func TestTeamPolicyNamespacePredicateDifferential(t *testing.T) {
 			t.Fatal("configured namespace collation control", err)
 		}
 		matched++
-		old, err := f.resourcePolicyRecords(ctx, alias, f.data.Workspace.ID)
-		if err != nil || len(old.Teams) == 0 {
-			t.Fatal("literal legacy namespace oracle", err)
+		historical := &SQLiteStore{db: f.db, dialect: f.dialect}
+		want, err := historical.resourcePolicyRecords(ctx, alias, f.data.Workspace.ID)
+		if err != nil || len(want.Teams) == 0 || want.Teams[0].ID != "sw20-namespace-team" {
+			t.Fatal("configured namespace did not select the ordered row", err)
 		}
 		view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency()}
 		view.metadataResidency.requireCoverage = false
@@ -198,7 +199,7 @@ func TestTeamPolicyNamespacePredicateDifferential(t *testing.T) {
 		if err != nil {
 			t.Fatal("new Team point predicate rejected a legacy-selected namespace", err)
 		}
-		expectedJSON, err := json.Marshal(old)
+		expectedJSON, err := json.Marshal(want)
 		if err != nil {
 			t.Fatal(err)
 		}

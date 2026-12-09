@@ -14,12 +14,10 @@ import (
 
 func largeRoot(t *testing.T) (scaleFixture, *SQLiteStore, int) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "members"), workspace, "scale_p21_sw33.large_inline", "", nil, func(data *domain.Bootstrap) error {
+	seed := WithColdWork(t.Context(), "historical large inline root fixture")
+	if err := f.MutateWorkspace(WithMetadataFields(seed, "members"), workspace, "scale_p21_sw33.large_inline", "", nil, func(data *domain.Bootstrap) error {
 		data.Members = nil
 		for range 1024 {
 			id := idgen.New("sw33-member-")
@@ -52,7 +50,7 @@ func TestLargeInlineRootColdDifferential(t *testing.T) {
 	workspace := f.data.Workspace.URLKey
 	legacySQL := 0
 	legacyContext := WithSQLStatementObserver(t.Context(), func(string) { legacySQL++ })
-	legacy, legacyStamp, err := f.loadWorkspaceStamped(legacyContext, workspace)
+	legacy, legacyStamp, err := f.coldReceiver().loadWorkspaceStamped(legacyContext, workspace)
 	if err != nil {
 		t.Fatal("literal full cold oracle", err)
 	}
@@ -118,13 +116,13 @@ func TestLargeInlineRootPeerReload(t *testing.T) {
 	}
 	warmStamp := warm.Stamp()
 	warm.Release()
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "members"), workspace, "scale_p21_sw33.peer_inline", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "peer inline write fixture"), "members"), workspace, "scale_p21_sw33.peer_inline", "", nil, func(data *domain.Bootstrap) error {
 		data.Members[0].User.Name += " peer"
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	legacy, stamp, err := f.loadWorkspaceStamped(t.Context(), workspace)
+	legacy, stamp, err := f.coldReceiver().loadWorkspaceStamped(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +201,7 @@ func TestLargeInlineRootRepeatedRecognizedProperties(t *testing.T) {
 	if _, err := f.db.ExecContext(t.Context(), "UPDATE workspace_states SET data=? WHERE workspace_key=?", repeated, workspace); err != nil {
 		t.Fatal(err)
 	}
-	legacy, stamp, err := f.loadWorkspaceStamped(t.Context(), workspace)
+	legacy, stamp, err := f.coldReceiver().loadWorkspaceStamped(t.Context(), workspace)
 	if err != nil {
 		t.Fatal("literal duplicate-property cold oracle", err)
 	}

@@ -2,10 +2,10 @@ package store
 
 import "testing"
 
-func TestScaleOffPreservesNoopCacheRevision(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
+func TestScaleNoopKeepsCacheRevisionAndCursor(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
+	head := scaleHead(t, f)
 	before, err := readMetadataStamp(t.Context(), f.db, workspace)
 	if err != nil {
 		t.Fatal(err)
@@ -26,10 +26,7 @@ func TestScaleOffPreservesNoopCacheRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, err := readMetadataStamp(t.Context(), f.db, workspace)
-	if err != nil || after.revision != before.revision+1 {
-		t.Fatalf("off changed the legacy no-op invalidation: before=%+v after=%+v err=%v", before, after, err)
-	}
-	if tx.journalToken != "" {
-		t.Fatal("off started a journal for a no-op write")
+	if err != nil || after != before || scaleHead(t, f) != head {
+		t.Fatalf("no-op advanced the metadata revision or journal cursor: before=%+v after=%+v err=%v", before, after, err)
 	}
 }

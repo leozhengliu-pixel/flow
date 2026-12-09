@@ -9,8 +9,6 @@ import (
 )
 
 func TestScaleTeamPolicyPhysicalKeys(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency()}
@@ -37,7 +35,7 @@ func TestScaleTeamPolicyPhysicalKeys(t *testing.T) {
 		}
 	}
 	ctx := context.WithValue(t.Context(), workspaceReadKey{}, workspaceRead{database: f.db, workspace: workspace, reader: tx})
-	want, err := f.resourcePolicyRecords(ctx, workspace, f.data.Workspace.ID)
+	want, err := f.coldReceiver().resourcePolicyRecords(ctx, workspace, f.data.Workspace.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

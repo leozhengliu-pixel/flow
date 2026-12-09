@@ -14,9 +14,6 @@ import (
 )
 
 func TestClassicGitHubPredicate(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for value := rune(0); value <= unicode.MaxRune; value++ {
 		if unicode.IsSpace(value) != slices.Contains(coldReadNativeReadsSpaces, value) {
 			t.Fatalf("SQL whitespace predicate differs from Go for U+%04X", value)
@@ -50,7 +47,7 @@ func TestClassicGitHubPredicate(t *testing.T) {
 			if spec.secret != "" || spec.env != "" {
 				config = map[string]string{"webhookSecret": spec.secret, "webhookSecretEnv": spec.env}
 			}
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "integrationConnections"), workspace, "scale_p21_sw24.seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "integrationConnections"), workspace, "scale_p21_sw24.seed", "", nil, func(data *domain.Bootstrap) error {
 				data.IntegrationConnections = []domain.IntegrationConnection{{ID: "sw24-classic", Provider: spec.provider, Status: spec.status, Config: config}}
 				for range 75 {
 					data.IntegrationConnections = append(data.IntegrationConnections, domain.IntegrationConnection{ID: idgen.New("sw24-other-"), Provider: "gitlab", Status: "connected", Config: map[string]string{"body": strings.Repeat("unused ", 2000)}})
@@ -81,12 +78,9 @@ func TestClassicGitHubPredicate(t *testing.T) {
 }
 
 func TestExportNativePage(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, owner := f.data.Workspace.URLKey, f.data.Viewer.ID
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "exportJobs"), workspace, "scale_p21_sw24.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "exportJobs"), workspace, "scale_p21_sw24.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.ExportJobs = []domain.ExportJob{{ID: "sw24-export-other", UserID: owner + "-other", Error: strings.Repeat("hidden export ", 30000)}}
 		for i := range 123 {
 			data.ExportJobs = append(data.ExportJobs, domain.ExportJob{ID: fmt.Sprintf("sw24-export-%03d", i), UserID: owner, Status: "completed", Format: "csv", Filename: fmt.Sprintf("owned-%03d.csv", i)})

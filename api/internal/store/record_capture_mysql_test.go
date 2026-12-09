@@ -59,9 +59,6 @@ func TestRecordCaptureConcurrentWritersInCursorOrder(t *testing.T) {
 	default:
 		t.Skip("exercises concurrent external database writers")
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	t.Logf("dialect=%s capture=%s", f.dialect, f.RecordJournalCapture())
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -214,7 +211,6 @@ func errsClosed(wg *sync.WaitGroup) <-chan struct{} {
 // A rolled-back transaction leaves no journal input: no version, dirty key,
 // epoch, event marker or journal entry.
 func TestRecordCaptureRollbackLeavesNoJournal(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := captureMySQLFixture(t)
 	workspace, workspaceID, user := f.data.Workspace.URLKey, f.data.Workspace.ID, f.data.Viewer.ID
 	head := scaleHead(t, f)
@@ -417,10 +413,17 @@ func recordsOf(changes []CommittedChange) []string {
 // capture in the application, without attempting any trigger DDL; an
 // account with authority configured for application capture installs none.
 func TestRecordCaptureRestrictedStartup(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, trigger := range []bool{false, true} {
 		t.Run(fmt.Sprintf("trigger-grant=%t", trigger), func(t *testing.T) {
 			schema := newCaptureSchema(t, trigger)
+			requiresTriggers := schema.restricted
+			requiresTriggers.RecordJournalCapture = RecordJournalCaptureTriggers
+			if repo, err := OpenDatabaseContext(t.Context(), requiresTriggers); repo != nil || !errors.Is(err, ErrRecordJournalTriggerPermission) {
+				if repo != nil {
+					_ = repo.Close()
+				}
+				t.Fatalf("explicit triggers must refuse startup without authority: %v", err)
+			}
 			for start := range 2 {
 				repo := openCaptureStore(t, schema.restricted, "")
 				if !repo.RecordJournalReady() || repo.RecordJournalCapture() != RecordJournalCaptureApplication {
@@ -468,8 +471,6 @@ func scaleHeadOf(t *testing.T, repo *SQLiteStore, workspaceID string) string {
 // without losing a transaction in flight, drops its triggers only through
 // the explicit command, and can return to triggers.
 func TestRecordCaptureTriggerMigrationAndRollback(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	schema := newCaptureSchema(t, false)
 	ctx := t.Context()
 

@@ -18,8 +18,6 @@ import (
 )
 
 func TestScaleChatUnlinkDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32)))
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
@@ -84,7 +82,7 @@ func TestScaleChatUnlinkDifferential(t *testing.T) {
 						{ID: sessionID + "-other", UserID: userID, Messages: []domain.AgentMessage{{ID: messageIDs[3], Status: agentMessageStreaming}}},
 						{ID: sessionID, UserID: userID, Messages: []domain.AgentMessage{{ID: messageIDs[4]}, {ID: messageIDs[5], Status: agentMessageStreaming}}},
 					}
-					if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "agentSessions"), workspace, "scale_p21.unlink", "", nil, func(data *domain.Bootstrap) error {
+					if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "agentSessions"), workspace, "scale_p21.unlink", "", nil, func(data *domain.Bootstrap) error {
 						data.AgentSessions = sessions
 						return nil
 					}); err != nil {

@@ -13,14 +13,14 @@ import (
 // A successful bounded replacement must preserve both existing installed
 // dispositions; the persisted rows alone do not identify the old rewrite.
 func TestResourceSlugWarmColdBeforeImage(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	projectID, initiativeID := idgen.New("project-sw26-slug-"), idgen.New("initiative-sw26-slug-")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects", "initiatives"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	var native domain.Bootstrap
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "projects", "initiatives"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = []domain.Project{{ID: projectID, Name: "Project\x00Name", SlugID: "project", Resources: []domain.ProjectResource{{ID: "resource", PinnedTeamIDs: nil}}}}
 		data.Initiatives = []domain.Initiative{{ID: initiativeID, Name: "Initiative", SlugID: "initiative"}}
+		native = cloneBootstrap(*data)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -34,7 +34,8 @@ func TestResourceSlugWarmColdBeforeImage(t *testing.T) {
 		return raw
 	}
 	projectRaw, initiativeRaw := read("projects", projectID), read("initiatives", initiativeID)
-	if projects, initiatives, err := f.migrateWorkspaceResourceSlugs(t.Context(), workspace); err != nil || projects != 1 || initiatives != 1 {
+	migration := &SQLiteStore{db: f.db, dialect: f.dialect, maxStateBytes: f.maxStateBytes, workspaces: map[string]domain.Bootstrap{workspace: native}}
+	if projects, initiatives, err := migration.migrateWorkspaceResourceSlugs(t.Context(), workspace); err != nil || projects != 1 || initiatives != 1 {
 		t.Fatalf("warm migration: projects=%d initiatives=%d error=%v", projects, initiatives, err)
 	}
 	warmProject, warmInitiative := read("projects", projectID), read("initiatives", initiativeID)
@@ -46,17 +47,13 @@ func TestResourceSlugWarmColdBeforeImage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f.dropMetadataCache(t.Context(), workspace)
-	f.mu.Lock()
-	f.forgetCopyRevisionLocked(workspace)
-	f.mu.Unlock()
-	if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
+	if err := migration.loadMigrationWorkspaceImages(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(projectRaw, read("projects", projectID)) || !reflect.DeepEqual(initiativeRaw, read("initiatives", initiativeID)) {
 		t.Fatal("reload changed the canonical baseline before the migration")
 	}
-	if projects, initiatives, err := f.migrateWorkspaceResourceSlugs(t.Context(), workspace); err != nil || projects != 1 || initiatives != 1 {
+	if projects, initiatives, err := migration.migrateWorkspaceResourceSlugs(t.Context(), workspace); err != nil || projects != 1 || initiatives != 1 {
 		t.Fatalf("cold migration: projects=%d initiatives=%d error=%v", projects, initiatives, err)
 	}
 	coldProject, coldInitiative := read("projects", projectID), read("initiatives", initiativeID)
@@ -77,6 +74,9 @@ func TestResourceSlugWarmColdBeforeImage(t *testing.T) {
 	}
 	if err := json.Unmarshal(coldInitiative, &cold); err != nil {
 		t.Fatal(err)
+	}
+	if want := "initiative-" + domain.DerivedSlugSuffix(initiativeID); warm.SlugID != want || cold.SlugID != want {
+		t.Fatal("initiative migration changed suffix selection", warm.SlugID, cold.SlugID)
 	}
 	t.Logf("same canonical input, legacy warm/cold output differs: warmSlug=%q coldSlug=%q; creator/default fields are rebased by the existing writer", warmP.SlugID, coldP.SlugID)
 	var one int

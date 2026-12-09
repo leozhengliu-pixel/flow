@@ -14,9 +14,6 @@ import (
 // This certifies only MutateWorkspace's fixed-aggregate callback adapter.
 // Its scoped project callback uses the already-proven point writer contract.
 func TestMutateWorkspaceForwarding(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	callbackError := errors.New("sw103 callback error")
 	for _, item := range []struct {
 		name             string
@@ -34,7 +31,7 @@ func TestMutateWorkspaceForwarding(t *testing.T) {
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey
 			target, unrelated := idgen.New("sw103-project-"), idgen.New("sw103-unrelated-")
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw103_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw103_seed", "", nil, func(data *domain.Bootstrap) error {
 				data.Projects = append(data.Projects,
 					domain.Project{ID: target, Name: "Before", TeamIDs: []string{data.Teams[0].ID}},
 					domain.Project{ID: unrelated, Name: "Untouched"})

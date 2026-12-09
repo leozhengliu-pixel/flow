@@ -27,7 +27,6 @@ func (handlers loadRigSnapshotTransport) RoundTrip(request *http.Request) (*http
 }
 
 func TestLoadRigRestoredFixtureAuthenticatesAcrossReplicas(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	seedPath := filepath.Join(t.TempDir(), "seed.db")
 	seed, err := store.OpenSQLiteTestFixture(seedPath)
 	if err != nil {

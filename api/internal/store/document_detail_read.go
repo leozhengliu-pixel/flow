@@ -1,10 +1,8 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"reflect"
 	"slices"
 
@@ -14,6 +12,12 @@ import (
 // BeginDocumentDetailRead selects the document and its viewer policy from one
 // generation. Full detail and history summaries share this read.
 func (s *SQLiteStore) BeginDocumentDetailRead(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentReadRequest) (*DocumentRead, error) {
+	if !s.BoundedMetadataEnabled() {
+		return nil, ErrBoundedMetadataCoverage
+	}
+	if !s.RecordJournalReady() {
+		return nil, ErrRecordJournalUnavailable
+	}
 	if workspace == "" {
 		s.mu.RLock()
 		workspace = s.lastWorkspaceKey
@@ -44,9 +48,8 @@ func (s *SQLiteStore) BeginDocumentDetailRead(ctx context.Context, workspace, us
 		if err := s.refreshDocumentDetailCopy(ctx, workspace, current); err != nil {
 			return nil, err
 		}
-		// Without the journal the revision also certifies the key's scope.
 		// The HTTP response still filters with the request's original key.
-		if key != nil && (currentEpoch != epoch || (epoch == "" && current != stamp)) {
+		if key != nil && currentEpoch != epoch {
 			if request.RecheckCredential == nil {
 				return nil, ErrAuthForbidden
 			}
@@ -63,9 +66,6 @@ func (s *SQLiteStore) BeginDocumentDetailRead(ctx context.Context, workspace, us
 }
 
 func (s *SQLiteStore) refreshDocumentDetailCopy(ctx context.Context, workspace string, wanted copyStamp) error {
-	if !s.BoundedMetadataEnabled() {
-		return s.reloadWorkspaceCopy(ctx, workspace, false)
-	}
 	current := func() bool {
 		r := s.metadataResidency
 		r.mu.Lock()
@@ -110,19 +110,13 @@ func (s *SQLiteStore) beginDocumentDetailRead(ctx context.Context, workspace, us
 	if err = owner.reserve(ctx, 64<<10); err != nil {
 		return nil, err
 	}
-	if !s.BoundedMetadataEnabled() {
-		err = read.legacyDocumentDetail(ctx, workspace, userID, key, request)
-	} else {
-		err = read.installedDocumentDetail(ctx, workspace, userID, key, request)
-	}
+	err = read.installedDocumentDetail(ctx, workspace, userID, key, request)
 	if errors.Is(err, ErrResourceAccessChanged) {
 		accessChangedReadHook(ctx, attempt)
-		if epoch != "" {
-			if _, borrowed := ctx.Value(workspaceReadKey{}).(workspaceRead); s.BoundedMetadataEnabled() && !borrowed {
-				s.tryRefreshKnownMetadataSource(ctx, workspace)
-			}
-			err = read.documentDetailFromSnapshot(ctx, workspace, userID, key, request)
+		if _, borrowed := ctx.Value(workspaceReadKey{}).(workspaceRead); !borrowed {
+			s.tryRefreshKnownMetadataSource(ctx, workspace)
 		}
+		err = read.documentDetailFromSnapshot(ctx, workspace, userID, key, request)
 	}
 	if err != nil {
 		return nil, err
@@ -144,7 +138,7 @@ func (r *DocumentRead) ValidateDetail(ctx context.Context) error {
 	}
 	// Wire bodies loaded later must match the selected document's versions.
 	// The policy epoch protects delivery of that versioned response.
-	if epoch != r.epoch || epoch == "" && stamp != r.stamp {
+	if epoch != r.epoch {
 		return ErrResourceAccessChanged
 	}
 	return ctx.Err()
@@ -180,21 +174,6 @@ func (r *DocumentRead) documentDetailFromSnapshot(ctx context.Context, workspace
 		return ErrResourceAccessChanged
 	}
 	r.stamp = stamp
-	if !s.BoundedMetadataEnabled() {
-		var raw []byte
-		if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&raw); err != nil {
-			return err
-		}
-		if len(raw) > s.maxStateBytes {
-			return fmt.Errorf("workspace state exceeds %d bytes", s.maxStateBytes)
-		}
-		data, err := s.decodeWorkspaceMetadata(ctx, workspace, raw, tx)
-		if err != nil {
-			return err
-		}
-		normalizeStoredMetadata(&data)
-		return r.selectLegacyDocumentDetail(ctx, userID, key, request, data)
-	}
 	policyFields := append([]string{"workspace", "viewer"}, documentReadPolicyFields...)
 	fields := append(slices.Clone(policyFields), "documents")
 	if request.Trash {
@@ -270,83 +249,6 @@ func (r *DocumentRead) selectInstalledDocumentDetail(ctx context.Context, userID
 	if request.Trash && len(r.Data.Documents) == 0 {
 		if err := r.documentTrash(ctx, request); err != nil {
 			return err
-		}
-	}
-	return r.finishDocumentDetail(ctx, userID, request.AuthorizationOnly)
-}
-
-func (r *DocumentRead) legacyDocumentDetail(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentReadRequest) error {
-	s := r.owner.store
-	s.mu.RLock()
-	data, found := s.workspaces[workspace]
-	installed, known := s.copyRevisionLocked(workspace)
-	s.mu.RUnlock()
-	if !found || data.Workspace.ID != r.stamp.workspaceID {
-		return ErrResourceAccessChanged
-	}
-	if !known && request.Versioned || known && (copyStamp{installed.workspaceID, installed.revision}) != r.stamp {
-		return ErrResourceAccessChanged
-	}
-	return r.selectLegacyDocumentDetail(ctx, userID, key, request, data)
-}
-
-func (r *DocumentRead) selectLegacyDocumentDetail(ctx context.Context, userID string, key *domain.APIKey, request DocumentReadRequest, data domain.Bootstrap) error {
-	r.Data = resourcePolicyMetadata(data)
-	r.Data.Viewer = data.Viewer
-	if err := r.documentDetailViewer(ctx, userID); err != nil {
-		return err
-	}
-	scope, visible := r.documentDetailVisibility(userID, key)
-	best := documentDetailIndex(data.Documents, request, visible)
-	if best >= 0 {
-		doc := data.Documents[best]
-		// Selected keys redact these slices in place. The document body stays
-		// borrowed from the immutable installed generation.
-		if (&resourceAccessPolicy{key: key}).selected() {
-			doc.TeamIDs = slices.Clone(doc.TeamIDs)
-			doc.InheritedTeamIDs = slices.Clone(doc.InheritedTeamIDs)
-			doc.Permissions = slices.Clone(doc.Permissions)
-			doc.ProjectIDs = slices.Clone(doc.ProjectIDs)
-			if len(doc.ProjectIDs) > 0 {
-				for _, project := range data.Projects {
-					if slices.Contains(doc.ProjectIDs, project.ID) {
-						r.appendDocumentDetailProject(project, scope.Content)
-					}
-				}
-			}
-		}
-		r.Data.Documents = []domain.Document{doc}
-		if userID != "" && !request.AuthorizationOnly {
-			for _, favorite := range data.Favorites {
-				if favorite.UserID == userID && favorite.ResourceType == "document" && favorite.ResourceID == doc.ID {
-					r.Data.Favorites = append(r.Data.Favorites, favorite)
-					break
-				}
-			}
-		}
-	}
-	if request.Trash && len(r.Data.Documents) == 0 {
-		entries := data.Trash
-		exact := request.Suffix && slices.ContainsFunc(entries, func(entry domain.TrashEntry) bool {
-			return entry.ResourceType == "document" && (entry.ID == request.Ref || entry.ResourceID == request.Ref)
-		})
-		for _, entry := range entries {
-			if !r.documentDetailTrashVisible(entry) {
-				continue
-			}
-			match := entry.ID == request.Ref || entry.ResourceID == request.Ref
-			if !exact {
-				err := r.documentJSONHeader(ctx, bytes.NewReader(entry.Payload), 0, int64(len(entry.Payload)), func(header domain.Document) error {
-					match = documentReadRank(header, request) != 0
-					return nil
-				})
-				if err != nil {
-					return err
-				}
-			}
-			if match {
-				r.Data.Trash = append(r.Data.Trash, entry)
-			}
 		}
 	}
 	return r.finishDocumentDetail(ctx, userID, request.AuthorizationOnly)

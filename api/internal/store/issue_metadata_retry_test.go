@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,90 +41,29 @@ func refreshFrame() string {
 	}
 }
 
-func issueMetadataRetryNormalized(t *testing.T, value any, replacements map[string]string) any {
-	t.Helper()
-	// SQL drivers expose complete JSON records as []byte. Decode them as
-	// JSON values so only explicitly validated generated clocks/IDs change.
-	var prepare func(any) any
-	prepare = func(value any) any {
-		switch value := value.(type) {
-		case []byte:
-			if json.Valid(value) {
-				return json.RawMessage(value)
-			}
-			return string(value)
-		case []any:
-			result := make([]any, len(value))
-			for i, item := range value {
-				result[i] = prepare(item)
-			}
-			return result
-		case map[string][][]any:
-			result := map[string]any{}
-			for key, rows := range value {
-				items := make([]any, len(rows))
-				for i, row := range rows {
-					items[i] = prepare(row)
-				}
-				result[key] = items
-			}
-			return result
-		case map[string]any:
-			result := map[string]any{}
-			for key, item := range value {
-				result[key] = prepare(item)
-			}
-			return result
-		default:
-			return value
-		}
-	}
-	raw, err := json.Marshal(prepare(value))
-	if err != nil {
-		t.Fatal(err)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var decoded any
-	if err := decoder.Decode(&decoded); err != nil {
-		t.Fatal(err)
-	}
-	var visit func(any) any
-	visit = func(value any) any {
-		switch value := value.(type) {
-		case string:
-			if replacement, found := replacements[value]; found {
-				return replacement
-			}
-		case []any:
-			for index := range value {
-				value[index] = visit(value[index])
-			}
-		case map[string]any:
-			for key := range value {
-				value[key] = visit(value[key])
-			}
-		}
-		return value
-	}
-	return visit(decoded)
+func TestIssueMetadataConflictRetryGolden(t *testing.T) {
+	testIssueMetadataConflictRetry(t, "SW239", strings.Repeat("retained peer document <>& ", 256))
 }
 
-func TestIssueMetadataConflictRetryGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestIssueMetadataLargeConflictRetryGolden(t *testing.T) {
+	testIssueMetadataConflictRetry(t, "SW258", strings.Repeat("L", 512<<10))
+}
+
+func testIssueMetadataConflictRetry(t *testing.T, fixture, body string) {
+	t.Helper()
+	seed := strings.ToLower(fixture)
+	large := len(body) > MetadataRecordPageMaxBytes
 	for driver, pair := range peerStoreSets(t) {
 		t.Run(driver, func(t *testing.T) {
 			peer, owner := pair[0], pair[1]
-			user, token, err := peer.Register(t.Context(), "SW239 owner", idgen.New("sw239-")+"@example.test", "sw239-fixture-password")
+			user, token, err := peer.Register(t.Context(), fixture+" owner", idgen.New(seed+"-")+"@example.test", seed+"-fixture-password")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err := peer.VerifyEmail(t.Context(), token); err != nil {
 				t.Fatal(err)
 			}
-			data, err := peer.CreateWorkspace(ContextWithActor(t.Context(), user), "SW239 owned", idgen.New("sw239-workspace-"), "us")
+			data, err := peer.CreateWorkspace(ContextWithActor(t.Context(), user), fixture+" owned", idgen.New(seed+"-workspace-"), "us")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -141,30 +79,36 @@ func TestIssueMetadataConflictRetryGolden(t *testing.T) {
 				}
 			})
 			at := time.Date(2026, 11, 16, 12, 13, 14, 123456789, time.UTC)
-			destination := domain.Team{ID: "sw239-destination", Key: "SW239D", Name: "Destination"}
-			peerTeam := domain.Team{ID: "sw239-peer-team", Key: "SW239P", Name: "Peer attachment"}
-			destinationState := domain.WorkflowState{ID: "sw239-destination-state", TeamID: destination.ID, Name: "Started", Type: "started"}
-			peerState := domain.WorkflowState{ID: "sw239-peer-state", TeamID: peerTeam.ID, Name: "Started", Type: "started"}
+			destination := domain.Team{ID: seed + "-destination", Key: fixture + "D", Name: "Destination"}
+			peerTeam := domain.Team{ID: seed + "-peer-team", Key: fixture + "P", Name: "Peer attachment"}
+			destinationState := domain.WorkflowState{ID: seed + "-destination-state", TeamID: destination.ID, Name: "Started", Type: "started"}
+			peerState := domain.WorkflowState{ID: seed + "-peer-state", TeamID: peerTeam.ID, Name: "Started", Type: "started"}
 			issue := domain.Issue{
-				ID: "sw239-moving-issue", Identifier: "SW239-1", Number: 1, Version: 1,
+				ID: seed + "-moving-issue", Identifier: fixture + "-1", Number: 1, Version: 1,
 				Title: "Before", Team: data.Teams[0], State: data.States[0], Creator: user,
 				CreatedAt: at, UpdatedAt: at,
 			}
 			other := issue
-			other.ID, other.Identifier, other.Number = "sw239-other-issue", "SW239P-2", 2
+			other.ID, other.Identifier, other.Number = seed+"-other-issue", fixture+"P-2", 2
 			other.Team, other.State = peerTeam, peerState
 			document := domain.Document{
-				ID: "sw239-document", SlugID: "sw239-document", Title: "Attached",
-				Content: strings.Repeat("retained peer document <>& ", 256),
+				ID: seed + "-document", SlugID: seed + "-document", Title: "Attached",
+				Content: body,
 				Creator: user, IssueID: issue.ID, IssueTeamID: issue.Team.ID,
 				InheritedTeamIDs: []string{issue.Team.ID}, TeamIDs: []string{}, ProjectIDs: []string{},
 				CreatedAt: at, UpdatedAt: at,
+			}
+			if large {
+				request, err := json.Marshal(map[string]any{"content": body, "issueId": issue.ID})
+				if err != nil || len(body) != 512<<10 || len(request) >= 1<<20 || metadataWorkBytes() != 256<<20 {
+					t.Fatal("legal large retry fixture or default work allowance changed", len(request), err)
+				}
 			}
 			t.Run("bounded", func(t *testing.T) {
 				if err := peer.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
-				if err := peer.MutateWorkspace(t.Context(), workspace, "scale_p21.sw239_seed", "", nil, func(current *domain.Bootstrap) error {
+				if err := peer.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21."+seed+"_seed", "", nil, func(current *domain.Bootstrap) error {
 					for _, team := range []domain.Team{destination, peerTeam} {
 						if !slices.ContainsFunc(current.Teams, func(item domain.Team) bool { return item.ID == team.ID }) {
 							current.Teams = append(current.Teams, team)
@@ -178,10 +122,10 @@ func TestIssueMetadataConflictRetryGolden(t *testing.T) {
 					current.Issues = slices.DeleteFunc(current.Issues, func(item domain.Issue) bool { return item.ID == issue.ID || item.ID == other.ID })
 					current.Issues = append(current.Issues, issue, other)
 					current.Documents = []domain.Document{document}
-					current.Projects = []domain.Project{{ID: "sw239-unchanged-project", Name: "Unchanged", Description: strings.Repeat("unrelated body ", 1000), CreatedAt: at, UpdatedAt: at}}
+					current.Projects = []domain.Project{{ID: seed + "-unchanged-project", Name: "Unchanged", Description: strings.Repeat("unrelated body ", 1000), CreatedAt: at, UpdatedAt: at}}
 					current.Activities[issue.ID], current.Comments[issue.ID] = []domain.ActivityEvent{}, []domain.Comment{}
 					current.Notifications, current.NotificationDeliveries = []domain.Notification{}, []domain.NotificationDelivery{}
-					current.Webhooks = []domain.Webhook{{ID: "sw239-hook", URL: "https://example.invalid/sw239", Enabled: true}}
+					current.Webhooks = []domain.Webhook{{ID: seed + "-hook", URL: "https://example.invalid/" + seed, Enabled: true}}
 					return nil
 				}); err != nil {
 					t.Fatal(err)
@@ -194,13 +138,17 @@ func TestIssueMetadataConflictRetryGolden(t *testing.T) {
 					t.Fatal(err)
 				}
 				if initial.Version != issue.Version || initial.Team.ID != issue.Team.ID {
-					t.Fatal("literal fixture reset changed the measured issue preimage", initial.Version, initial.Team.ID)
+					t.Fatal("reloaded issue preimage changed", initial.Version, initial.Team.ID)
 				}
 				source, err := owner.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer source.releaseMetadataLogicalSources()
+				if large && source.MetadataWorkLimitForTesting() != metadataWorkBytes() {
+					t.Fatal("large retry witness is not using the default work allowance")
+				}
+				stale := storedState(t, owner, workspace)
 				// Reuse the existing real-conflict fixture's stale-copy
 				// interleave. The supported peer producer reattaches this
 				// document while the measured source retains its old owner.
@@ -215,15 +163,24 @@ func TestIssueMetadataConflictRetryGolden(t *testing.T) {
 					}
 					return nil
 				})
+				if large {
+					var raw []byte
+					if err := peer.db.QueryRowContext(t.Context(),
+						`SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?`,
+						workspace, document.ID).Scan(&raw); err != nil {
+						t.Fatal(err)
+					}
+					var persisted domain.Document
+					if err := json.Unmarshal(raw, &persisted); err != nil || persisted.Content != body ||
+						len(raw) <= MetadataRecordPageMaxBytes || len(raw) >= 1<<20 {
+						t.Fatal("stored document must exceed the refresh page cap and fit the request limit", len(raw), err)
+					}
+				}
 				canonicalBefore := metadataImage(t, peer.db, workspace)
 				businessBefore := businessRows(t, source, workspace, issue.ID)
 				indexesBefore := legacyDiscussionWriteIndexes(t, source, workspace)
 				// Require the real rebase algorithm's exact conflict key
 				// without committing anything or manufacturing an error.
-				stale, found := owner.storedWorkspace(workspace)
-				if !found {
-					t.Fatal("stale owner missing")
-				}
 				before, after := cloneCallbackInput(stale), cloneCallbackInput(stale)
 				for index := range after.Documents {
 					if after.Documents[index].ID == document.ID {
@@ -245,15 +202,17 @@ func TestIssueMetadataConflictRetryGolden(t *testing.T) {
 				if !errors.Is(conflict, ErrConcurrentWrite) || !typed || !reflect.DeepEqual(keys, []metadataRecordKey{{"documents", document.ID}}) {
 					t.Fatal("fixture did not create the real keyed document conflict", keys, conflict)
 				}
-				beforeEvents := eventIDs(t, source, workspace)
-				release, err := source.HoldMetadataWorkForTesting(source.MetadataWorkLimitForTesting() - 31<<20)
-				if err != nil {
-					t.Fatal("could not hold the conflict refresh budget")
-				}
-				err = source.refreshConflictedLogicalMetadata(t.Context(), workspace)(conflict)
-				release()
-				if !MetadataWorkContended(err) || len(newEvents(t, source, workspace, beforeEvents)) != 0 {
-					t.Fatal("held conflict refresh did not refuse as contention without writing")
+				if !large {
+					beforeEvents := eventIDs(t, source, workspace)
+					release, err := source.HoldMetadataWorkForTesting(source.MetadataWorkLimitForTesting() - 31<<20)
+					if err != nil {
+						t.Fatal("could not hold the conflict refresh budget")
+					}
+					err = source.refreshConflictedLogicalMetadata(t.Context(), workspace)(conflict)
+					release()
+					if !MetadataWorkContended(err) || len(newEvents(t, source, workspace, beforeEvents)) != 0 {
+						t.Fatal("held conflict refresh did not refuse as contention without writing")
+					}
 				}
 				var callbacks []issueMetadataRetryCallback
 				var literalRefresh, logicalRefresh atomic.Int32
@@ -311,6 +270,12 @@ func TestIssueMetadataConflictRetryGolden(t *testing.T) {
 					}
 					t.Fatal("required actual conflict retry success changed", len(callbacks), counts, err)
 				}
+				if callbacks[0].Documents[0].Content != body ||
+					callbacks[0].Documents[0].IssueID != initial.ID ||
+					callbacks[0].Team != initial.Team.ID || callbacks[1].Team != initial.Team.ID ||
+					callbacks[0].Version != initial.Version || callbacks[1].Version != initial.Version {
+					t.Fatal("retry attempts observed different issue versions or lost the original attachment")
+				}
 				if result.Version != initial.Version+1 || result.Team.ID != destination.ID || result.State.ID != destinationState.ID ||
 					result.Title != "Retried committed move" ||
 					result.UpdatedAt.Before(started) || result.UpdatedAt.After(finished) {
@@ -319,9 +284,7 @@ func TestIssueMetadataConflictRetryGolden(t *testing.T) {
 				if logicalRefresh.Load() != 1 || literalRefresh.Load() != 0 {
 					t.Fatal("actual UPDATE did not select the keyed refresher", literalRefresh.Load(), logicalRefresh.Load())
 				}
-				// The test never calls a refresh function: the query above
-				// can run only after the production retry callback accepts
-				// the actual metadataConflictError and its key set.
+				// The observer counts the keyed refresh during the real UPDATE.
 				resident, _ := source.storedWorkspace(workspace)
 				if len(resident.Documents) != 0 || len(resident.Projects) != 0 ||
 					source.WorkspaceMetadataDecodes() != 0 || source.MetadataWorkUsedForTesting() != 0 {

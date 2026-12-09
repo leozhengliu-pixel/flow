@@ -13,12 +13,10 @@ import (
 )
 
 func TestScaleLoopFinishDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, loopID, runID := f.data.Workspace.URLKey, idgen.New("m1-loop-"), idgen.New("m1-run-")
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Loops = append(data.Loops, domain.Loop{ID: loopID, OwnerID: f.data.Viewer.ID, Name: "Finish", Status: "published"})
 			for i := range 55 {
 				instructions := "Unrelated"
@@ -101,7 +99,7 @@ func TestScaleLoopFinishDifferential(t *testing.T) {
 				t.Fatalf("worker finalization changed: %#v/%#v", results[0], results[1])
 			}
 		}
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.large_target", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.large_target", "", nil, func(data *domain.Bootstrap) error {
 			for i := range data.Loops {
 				if data.Loops[i].ID == loopID {
 					data.Loops[i].Instructions = strings.Repeat("large target ", 30000)

@@ -12,13 +12,9 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
-	"flow/api/internal/store"
 )
 
-func TestDesktopAcknowledgementRoutesDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestDesktopAcknowledgementRoutesOutcomes(t *testing.T) {
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -27,8 +23,7 @@ func TestDesktopAcknowledgementRoutesDifferential(t *testing.T) {
 	at := time.Date(2026, 11, 1, 1, 2, 3, 0, time.UTC)
 	prefix := idgen.New("sw135-")
 	selected, unselected := prefix+"selected", prefix+"unselected"
-	restore := store.ForceFullMutationsForTesting(true)
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw135_seed", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw135_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.NotificationDeliveries = []domain.NotificationDelivery{}
 		for _, principal := range f.principals {
 			for index, record := range []struct{ channel, notification, status string }{
@@ -47,7 +42,6 @@ func TestDesktopAcknowledgementRoutesDifferential(t *testing.T) {
 		}
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,37 +55,41 @@ func TestDesktopAcknowledgementRoutesDifferential(t *testing.T) {
 	}
 	reset := func(t *testing.T) {
 		t.Helper()
-		for _, source := range []*store.SQLiteStore{repo, f.probe} {
-			source.SetWebhookSink(nil)
-			source.SetRealtimeSink(nil)
-		}
+		repo.SetWebhookSink(nil)
+		repo.SetRealtimeSink(nil)
 		var data domain.Bootstrap
 		if err := json.Unmarshal(saved, &data); err != nil {
 			t.Fatal(err)
 		}
-		restore := store.ForceFullMutationsForTesting(true)
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw135_reset", "", nil, func(next *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw135_reset", "", nil, func(next *domain.Bootstrap) error {
 			*next = data
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-			t.Fatal(err)
-		}
 	}
+	f.reader.key = workspace
 	visit := func(t *testing.T, user domain.User, key *domain.APIKey, authDisabled bool) {
 		viewer := user.ID
 		if authDisabled {
 			viewer = baseline.Viewer.ID
 		}
-		for _, ids := range [][]string{{selected, selected, "missing"}, {}, {""}} {
-			t.Run(fmt.Sprint(ids), func(t *testing.T) {
-				var outcomes []any
-				for _, source := range []*store.SQLiteStore{repo, f.probe} {
+		for _, test := range []struct {
+			name string
+			ids  []string
+			want int
+		}{
+			{"selected-duplicates", []string{selected, selected, "missing"}, 2},
+			{"empty-list", []string{}, 0},
+			{"empty-id", []string{""}, 1},
+		} {
+			for _, phase := range []string{"warm", "reloaded"} {
+				t.Run(test.name+"/"+phase, func(t *testing.T) {
 					reset(t)
+					if phase == "reloaded" {
+						metadataReloadSourceReloadSource(t, f.reader, repo)
+					}
 					before := discussionWriteSql(t, f)
 					prior, err := repo.Events(t.Context(), viewer)
 					if err != nil {
@@ -101,96 +99,100 @@ func TestDesktopAcknowledgementRoutesDifferential(t *testing.T) {
 					for _, event := range prior {
 						existing[event.ID] = true
 					}
-					got := discussionWriteOutcome{}
+					var webhook domain.DomainEvent
+					var realtime domain.RealtimeEvent
+					webhooks, publications := 0, 0
 					checkOwner := func() {
 						t.Helper()
-						if source.BoundedMetadataEnabled() && source.MetadataWorkUsedForTesting() == 0 {
+						if repo.MetadataWorkUsedForTesting() == 0 {
 							t.Error("desktop acknowledgement publication escaped output owner")
 						}
 					}
-					source.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+					repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
 						checkOwner()
-						got.Webhooks = append(got.Webhooks, discussionRoutesEnvelope(t, event))
+						webhook = event
+						webhooks++
 					})
-					source.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+					repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
 						checkOwner()
-						got.Realtime = append(got.Realtime, discussionRoutesEnvelope(t, event))
+						realtime = event
+						publications++
 					})
-					request := f.literalRequest(user, key, map[string]any{"notificationIds": ids})
+					defer repo.SetWebhookSink(nil)
+					defer repo.SetRealtimeSink(nil)
+					request := f.literalRequest(user, key, map[string]any{"notificationIds": test.ids})
 					request.Method, request.URL.Path = http.MethodPost, "/api/desktop-notifications/ack"
+					service := &server{store: repo, authDisabled: authDisabled}
+					mux := http.NewServeMux()
+					mux.HandleFunc("POST /api/desktop-notifications/ack", service.acknowledgeDesktopNotifications)
+					response := &responseWriter{ResponseRecorder: httptest.NewRecorder(), t: t, source: repo, requireHeld: true}
 					started := time.Now().UTC()
 					func() {
 						request, closeOutput := beginRequestResourceReads(request)
 						defer closeOutput()
-						service := &server{store: source, authDisabled: authDisabled}
-						mux := http.NewServeMux()
-						mux.HandleFunc("POST /api/desktop-notifications/ack", service.acknowledgeDesktopNotifications)
-						response := &responseWriter{ResponseRecorder: httptest.NewRecorder(), t: t, source: source, requireHeld: true}
 						mux.ServeHTTP(response, request)
-						got.Code, got.Header = response.Code, response.Header().Clone()
-						got.Response = slices.Clone(response.Body.Bytes())
 					}()
 					finished := time.Now().UTC()
-					source.SetWebhookSink(nil)
-					source.SetRealtimeSink(nil)
-					got.Rows = discussionWriteSql(t, f)
 					events, err := repo.Events(t.Context(), viewer)
 					if err != nil {
 						t.Fatal(err)
 					}
-					for _, event := range events {
-						if !existing[event.ID] {
-							got.Events = append(got.Events, event)
-						}
+					events = slices.DeleteFunc(events, func(event domain.DomainEvent) bool { return existing[event.ID] })
+					if response.Code != http.StatusNoContent || response.Body.Len() != 0 || len(events) != 1 || webhooks != 1 || publications != 1 {
+						t.Fatal("desktop acknowledgement response or event count changed", response.Code, len(events), webhooks, publications, viewer, webhook.AggregateID)
 					}
-					if got.Code != http.StatusNoContent || len(got.Response) != 0 || len(got.Events) != 1 || len(got.Webhooks) != 1 || len(got.Realtime) != 1 {
-						t.Fatal("desktop route response/event count changed", source.BoundedMetadataEnabled(), got.Code, string(got.Response), len(got.Events), len(got.Webhooks), len(got.Realtime))
+					event := events[0]
+					const eventType = "notification.desktop_acknowledged"
+					if event.Type != eventType || event.AggregateID != viewer || webhook.ID != event.ID || webhook.Type != eventType || webhook.AggregateID != viewer ||
+						realtime.ID != event.ID || realtime.Type != eventType || realtime.AggregateID != viewer {
+						t.Fatal("desktop publications did not name the persisted acknowledgement", event.ID, event.AggregateID, viewer)
+					}
+					var payload struct{ NotificationIDs []string }
+					if err := json.Unmarshal(event.Payload, &payload); err != nil || !reflect.DeepEqual(payload.NotificationIDs, test.ids) {
+						t.Fatal("persisted acknowledgement payload changed", payload.NotificationIDs, err)
+					}
+					after := discussionWriteSql(t, f)
+					if !reflect.DeepEqual(before.Issues, after.Issues) || !reflect.DeepEqual(before.Subscriptions, after.Subscriptions) || len(before.Content) != len(after.Content) {
+						t.Fatal("desktop acknowledgement changed unrelated rows or the content row count")
 					}
 					changed := 0
-					for index, row := range got.Rows.Content {
-						if row.Kind != "delivery" {
-							continue
+					for index, row := range after.Content {
+						want := before.Content[index]
+						if want.Kind == "delivery" {
+							var original domain.NotificationDelivery
+							if err := json.Unmarshal(want.Data, &original); err != nil {
+								t.Fatal(err)
+							}
+							if original.RecipientID == viewer && original.Channel == "desktop" && slices.Contains(test.ids, original.NotificationID) {
+								var delivery domain.NotificationDelivery
+								if err := json.Unmarshal(row.Data, &delivery); err != nil {
+									t.Fatal(err)
+								}
+								if delivery.AcknowledgedAt == nil || delivery.DeliveredAt == nil ||
+									!delivery.AcknowledgedAt.Equal(*delivery.DeliveredAt) || !delivery.UpdatedAt.Equal(*delivery.DeliveredAt) ||
+									delivery.UpdatedAt.Before(started) || delivery.UpdatedAt.After(finished) {
+									t.Fatal("desktop acknowledgement lost its matching-delivery clock")
+								}
+								original.Status, original.AcknowledgedAt, original.DeliveredAt, original.UpdatedAt = "delivered", delivery.AcknowledgedAt, delivery.DeliveredAt, delivery.UpdatedAt
+								if !reflect.DeepEqual(original, delivery) {
+									t.Fatal("desktop acknowledgement changed extra delivery fields", row.ID)
+								}
+								want.Status, want.Data = "delivered", row.Data
+								changed++
+							}
 						}
-						var delivery domain.NotificationDelivery
-						if err := json.Unmarshal(row.Data, &delivery); err != nil {
-							t.Fatal(err)
+						if !reflect.DeepEqual(want, row) {
+							t.Fatal("desktop acknowledgement changed content identity, order, or unrelated fields", row.ID)
 						}
-						if delivery.RecipientID != viewer || delivery.Channel != "desktop" || !slices.Contains(ids, delivery.NotificationID) {
-							continue
-						}
-						if delivery.Status != "delivered" || delivery.AcknowledgedAt == nil || delivery.DeliveredAt == nil ||
-							!delivery.AcknowledgedAt.Equal(*delivery.DeliveredAt) || !delivery.UpdatedAt.Equal(*delivery.DeliveredAt) ||
-							delivery.UpdatedAt.Before(started) || delivery.UpdatedAt.After(finished) {
-							t.Fatal("desktop route lost exact matching-delivery clock/status")
-						}
-						// Only this callback's three assigned clock fields are
-						// replaced after validating equality and request bounds.
-						delivery.AcknowledgedAt, delivery.DeliveredAt, delivery.UpdatedAt = &at, &at, at
-						got.Rows.Content[index].Data, err = json.Marshal(delivery)
-						if err != nil {
-							t.Fatal(err)
-						}
-						changed++
 					}
-					want := 0
-					if slices.Contains(ids, selected) {
-						want += 2
+					if changed != test.want {
+						t.Fatal("desktop acknowledgement selected the wrong rows", changed, test.want)
 					}
-					if slices.Contains(ids, "") {
-						want++
-					}
-					if changed != want {
-						t.Fatal("desktop route selected another recipient/channel or skipped duplicates", changed, want)
-					}
-					if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
+					if repo.MetadataWorkUsedForTesting() != 0 || repo.WorkspaceMetadataDecodes() != 0 {
 						t.Fatal("desktop route leaked work or hydrated full metadata")
 					}
-					outcomes = append(outcomes, discussionWriteNormalized(t, got, before, started, finished))
-				}
-				if !reflect.DeepEqual(outcomes[0], outcomes[1]) {
-					t.Fatal("desktop route permission/key differential", policyFirstDifference(outcomes[0], outcomes[1]))
-				}
-			})
+				})
+			}
 		}
 	}
 	f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {

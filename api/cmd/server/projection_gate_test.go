@@ -19,7 +19,6 @@ import (
 // and a request's slot is free again when it ends.
 func TestResourceReadsAreBoundedByTheProjectionGate(t *testing.T) {
 	// The initiative connection builds the whole projection in legacy mode.
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 
 	repo := pulseTestRepo(t)
 	gate := newMetadataReadGate(1, 0, 50*time.Millisecond, 0)

@@ -11,8 +11,6 @@ import (
 // Rebuilding a project's progress replays its issues' activity and must read
 // such an entry, not fail every later progress-changing write of the project.
 func TestProjectProgressRebuildReadsLabelDeltaActivity(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
 	workspace := f.data.Workspace.URLKey
 	labeled, err := f.UpdateIssueRecord(t.Context(), workspace, issue.ID, &issue.Version, IssueMutationScope{}, func(data *domain.Bootstrap, current *domain.Issue) error {

@@ -8,8 +8,9 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 	"golang.org/x/crypto/ssh"
+
+	"flow/api/internal/store"
 )
 
 func TestCommitSigningKeyLifecycle(t *testing.T) {

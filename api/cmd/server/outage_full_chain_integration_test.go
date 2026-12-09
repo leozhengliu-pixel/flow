@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -24,11 +23,11 @@ func TestFullChainDatabaseOutageExternal(t *testing.T) {
 		t.Skip("requires explicitly enabling disposable Docker databases")
 	}
 	for _, dialect := range []string{"mysql", "postgres"} {
-		for _, bounded := range []bool{false, true} {
-			t.Run(dialect+"/bounded="+strconv.FormatBool(bounded), func(t *testing.T) {
+		for _, phase := range []string{"warm", "reloaded"} {
+			t.Run(dialect+"/"+phase, func(t *testing.T) {
 				config, id := startOutageDatabase(t, dialect, "flow-codex-outage-403-"+dialect)
 				proxyConfig, drop, restore := proxyOutageDatabase(t, config)
-				repo := openOutageStore(t, proxyConfig, bounded)
+				repo := openOutageStore(t, proxyConfig, phase == "reloaded")
 				handlers := newOutageMutationHandlers(t, repo)
 				cases := fullChainOutageFixture(t, repo, handlers.authenticated)
 				db := openOutageVerificationDB(t, config)
@@ -53,7 +52,7 @@ func TestFullChainDatabaseOutageExternal(t *testing.T) {
 					}
 					restore()
 					t.Run("after-authorization", func(t *testing.T) {
-						checkWriterOutage(t, handlers, cases, bounded, 5*time.Second, func(context.Context) { drop() }, restore)
+						checkWriterOutage(t, handlers, cases, 5*time.Second, func(context.Context) { drop() }, restore)
 					})
 					if outageMutationCounts(t, db) != ready {
 						t.Fatal("a disconnected writer persisted a mutation")

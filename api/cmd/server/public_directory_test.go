@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -150,7 +151,7 @@ var publicDirectoryRoutes = []struct {
 func seedPublicDirectory(t *testing.T, f policyDifferentialFixture, prefix string) (private, child string) {
 	t.Helper()
 	at := time.Date(2025, 4, 5, 6, 7, 8, 9, time.UTC)
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "public_directory.fixture", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "public_directory.fixture", "", nil, func(data *domain.Bootstrap) error {
 		for _, team := range data.Teams {
 			switch {
 			case strings.HasPrefix(team.ID, "m2-private-"):
@@ -212,119 +213,164 @@ func publicDirectoryQueries(path, public, private, child string) []string {
 
 func TestScalePublicDirectoryPageWalk(t *testing.T) {
 	issueLabelDirectoryEnv(t)
-	for driver, repo := range scaleServerTestStores(t) {
-		t.Run(driver, func(t *testing.T) {
-			f := setupPolicyDifferential(t, repo)
-			workspace, prefix := f.data.Workspace.URLKey, idgen.New("directory-walk-")
-			private, child := seedPublicDirectory(t, f, prefix)
-			if err := repo.MutateWorkspace(t.Context(), workspace, "public_directory.page_walk", "", nil, func(data *domain.Bootstrap) error {
-				for index, parent := range []string{f.public, f.public, f.public, private, child} {
-					id := fmt.Sprintf("%steam-%d", prefix, index)
-					data.Teams = append(data.Teams, domain.Team{ID: id, Key: id, Name: id})
-					data.TeamSettings[id] = domain.TeamSettings{TeamID: id, ParentTeamID: parent, InheritWorkflowStatuses: true}
-					data.TeamParents[id] = parent
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	t.Run(config.Driver, func(t *testing.T) {
+		f := setupPolicyDifferential(t, repo)
+		workspace, prefix := f.data.Workspace.URLKey, idgen.New("directory-walk-")
+		private, child := seedPublicDirectory(t, f, prefix)
+		repeatedTeam := prefix + "repeated-team"
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "public_directory.page_walk", "", nil, func(data *domain.Bootstrap) error {
+			for index, parent := range []string{f.public, f.public, f.public, private, child} {
+				id := fmt.Sprintf("%steam-%d", prefix, index)
+				data.Teams = append(data.Teams, domain.Team{ID: id, Key: id, Name: id})
+				data.TeamSettings[id] = domain.TeamSettings{TeamID: id, ParentTeamID: parent, InheritWorkflowStatuses: true}
+				data.TeamParents[id] = parent
+			}
+			data.Teams = append(data.Teams, domain.Team{ID: repeatedTeam, Key: repeatedTeam, Name: "First team occurrence"})
+			for index := range 8 {
+				data.States = append(data.States, domain.WorkflowState{
+					ID: fmt.Sprintf("zz-%sstate-%d", prefix, index), TeamID: f.public, Name: "Shared status", Type: "started", Position: float64(index),
+				})
+			}
+			for index := range 26 {
+				data.Labels = append(data.Labels, domain.IssueLabel{
+					ID: fmt.Sprintf("%slabel-%02d", prefix, index), Scope: f.public, Name: "Directory label",
+				})
+			}
+			data.Labels = append(data.Labels, domain.IssueLabel{ID: prefix + "label-02", Scope: private, Name: "Second label occurrence"})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+			t.Fatal(err)
+		}
+		for _, test := range []struct {
+			name, path, filter string
+			principal          policyFixturePrincipal
+			handler            func(*server) http.HandlerFunc
+		}{
+			{"workflow-states", "/api/workflow-states", "", f.principals[1], func(s *server) http.HandlerFunc { return s.listWorkflowStatesConnection }},
+			{"filtered-states", "/api/workflow-states", `{"type":{"eq":"started"}}`, f.principals[2], func(s *server) http.HandlerFunc { return s.listWorkflowStatesConnection }},
+			{"teams", "/api/teams", "", f.principals[2], func(s *server) http.HandlerFunc { return s.listTeamsConnection }},
+			{"users", "/api/users", "", f.principals[3], func(s *server) http.HandlerFunc { return s.listUsersConnection }},
+			{"filtered-users", "/api/users", `{"active":{"eq":true}}`, f.principals[1], func(s *server) http.HandlerFunc { return s.listUsersConnection }},
+			{"issue-labels", "/api/issue-labels", "", f.principals[1], func(s *server) http.HandlerFunc { return s.listIssueLabelsConnection }},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				serve := func(t *testing.T, source *store.SQLiteStore, size, bound, cursor string) connection[json.RawMessage] {
+					t.Helper()
+					query := url.Values{size: {bound}}
+					if test.filter != "" {
+						query.Set("filter", test.filter)
+					}
+					if cursor != "" {
+						if size == "first" {
+							query.Set("after", cursor)
+						} else {
+							query.Set("before", cursor)
+						}
+					}
+					r := f.literalRequest(test.principal.user, nil, nil)
+					r.Method, r.URL.Path, r.URL.RawQuery = http.MethodGet, test.path, query.Encode()
+					r, closeReads := beginRequestResourceReads(r)
+					defer closeReads()
+					w := httptest.NewRecorder()
+					apiErrorEnvelope(test.handler(&server{store: source})).ServeHTTP(w, r)
+					var page connection[json.RawMessage]
+					if w.Code != http.StatusOK {
+						t.Fatalf("query %s returned %d: %.300s", query, w.Code, w.Body.String())
+					}
+					if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+						t.Fatal(err)
+					}
+					return page
 				}
-				id := prefix + "repeated-team"
-				data.Teams = append(data.Teams, domain.Team{ID: id, Key: id, Name: "First team occurrence"}, domain.Team{ID: id, Key: id, Name: "Second team occurrence"})
-				for index := range 8 {
-					data.States = append(data.States, domain.WorkflowState{
-						ID: fmt.Sprintf("zz-%sstate-%d", prefix, index), TeamID: f.public, Name: "Shared status", Type: "started", Position: float64(index),
-					})
+				want := serve(t, repo, "first", "250", "")
+				if want.PageInfo.HasNextPage || len(want.Nodes) < 2 || test.path == "/api/workflow-states" && len(want.Nodes) <= 25 {
+					t.Fatalf("unpaged fixture returned %d rows, hasNextPage=%t", len(want.Nodes), want.PageInfo.HasNextPage)
 				}
-				for index := range 26 {
-					data.Labels = append(data.Labels, domain.IssueLabel{
-						ID: fmt.Sprintf("%slabel-%02d", prefix, index), Scope: f.public, Name: "Directory label",
-					})
+				for _, size := range []int{1, 2, 25} {
+					for _, direction := range []string{"first", "last"} {
+						t.Run(fmt.Sprintf("%s=%d", direction, size), func(t *testing.T) {
+							cursor := ""
+							var got []json.RawMessage
+							for {
+								page := serve(t, f.probe, direction, fmt.Sprint(size), cursor)
+								if count := min(size, len(want.Nodes)-len(got)); len(page.Nodes) != count {
+									t.Fatalf("page after %d rows has %d rows, want %d", len(got), len(page.Nodes), count)
+								}
+								info := page.PageInfo
+								if direction == "first" {
+									got = append(got, page.Nodes...)
+								} else {
+									got = append(page.Nodes, got...)
+									info.HasNextPage, info.HasPreviousPage = info.HasPreviousPage, info.HasNextPage
+									info.EndCursor = info.StartCursor
+								}
+								if info.HasPreviousPage != (cursor != "") || info.HasNextPage != (len(got) < len(want.Nodes)) || info.EndCursor == nil || *info.EndCursor == cursor {
+									t.Fatalf("cursor or page flags after %d of %d rows: %+v", len(got), len(want.Nodes), page.PageInfo)
+								}
+								if !info.HasNextPage {
+									break
+								}
+								cursor = *info.EndCursor
+							}
+							for index := range want.Nodes {
+								if !bytes.Equal(got[index], want.Nodes[index]) {
+									t.Fatalf("row %d differs from unpaged result\ngot  %s\nwant %s", index, got[index], want.Nodes[index])
+								}
+							}
+						})
+					}
 				}
-				data.Labels = append(data.Labels, domain.IssueLabel{ID: prefix + "label-02", Scope: private, Name: "Second label occurrence"})
+			})
+		}
+		t.Run("duplicate-inline-policy", func(t *testing.T) {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "public_directory.page_walk", "", nil, func(data *domain.Bootstrap) error {
+				data.Teams = append(data.Teams, domain.Team{ID: repeatedTeam, Key: repeatedTeam, Name: "Second team occurrence"})
 				return nil
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+			if err := repo.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
 				t.Fatal(err)
 			}
-			for _, test := range []struct {
-				name, path, filter string
-				principal          policyFixturePrincipal
-				handler            func(*server) http.HandlerFunc
-			}{
-				{"workflow-states", "/api/workflow-states", "", f.principals[1], func(s *server) http.HandlerFunc { return s.listWorkflowStatesConnection }},
-				{"filtered-states", "/api/workflow-states", `{"type":{"eq":"started"}}`, f.principals[2], func(s *server) http.HandlerFunc { return s.listWorkflowStatesConnection }},
-				{"teams", "/api/teams", "", f.principals[2], func(s *server) http.HandlerFunc { return s.listTeamsConnection }},
-				{"users", "/api/users", "", f.principals[3], func(s *server) http.HandlerFunc { return s.listUsersConnection }},
-				{"filtered-users", "/api/users", `{"active":{"eq":true}}`, f.principals[1], func(s *server) http.HandlerFunc { return s.listUsersConnection }},
-				{"issue-labels", "/api/issue-labels", "", f.principals[1], func(s *server) http.HandlerFunc { return s.listIssueLabelsConnection }},
-			} {
-				t.Run(test.name, func(t *testing.T) {
-					serve := func(t *testing.T, source *store.SQLiteStore, size, bound, cursor string) connection[json.RawMessage] {
-						t.Helper()
-						query := url.Values{size: {bound}}
-						if test.filter != "" {
-							query.Set("filter", test.filter)
-						}
-						if cursor != "" {
-							if size == "first" {
-								query.Set("after", cursor)
-							} else {
-								query.Set("before", cursor)
-							}
-						}
-						r := f.literalRequest(test.principal.user, nil, nil)
-						r.Method, r.URL.Path, r.URL.RawQuery = http.MethodGet, test.path, query.Encode()
-						w := httptest.NewRecorder()
-						test.handler(&server{store: source})(w, r)
-						var page connection[json.RawMessage]
-						if w.Code != http.StatusOK {
-							t.Fatalf("query %s returned %d: %.300s", query, w.Code, w.Body.String())
-						}
-						if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
-							t.Fatal(err)
-						}
-						return page
-					}
-					want := serve(t, repo, "first", "250", "")
-					if want.PageInfo.HasNextPage || len(want.Nodes) < 2 || test.path == "/api/workflow-states" && len(want.Nodes) <= 25 {
-						t.Fatalf("unpaged fixture returned %d rows, hasNextPage=%t", len(want.Nodes), want.PageInfo.HasNextPage)
-					}
-					for _, size := range []int{1, 2, 25} {
-						for _, direction := range []string{"first", "last"} {
-							t.Run(fmt.Sprintf("%s=%d", direction, size), func(t *testing.T) {
-								cursor := ""
-								var got []json.RawMessage
-								for {
-									page := serve(t, f.probe, direction, fmt.Sprint(size), cursor)
-									if count := min(size, len(want.Nodes)-len(got)); len(page.Nodes) != count {
-										t.Fatalf("page after %d rows has %d rows, want %d", len(got), len(page.Nodes), count)
-									}
-									info := page.PageInfo
-									if direction == "first" {
-										got = append(got, page.Nodes...)
-									} else {
-										got = append(page.Nodes, got...)
-										info.HasNextPage, info.HasPreviousPage = info.HasPreviousPage, info.HasNextPage
-										info.EndCursor = info.StartCursor
-									}
-									if info.HasPreviousPage != (cursor != "") || info.HasNextPage != (len(got) < len(want.Nodes)) || info.EndCursor == nil || *info.EndCursor == cursor {
-										t.Fatalf("cursor or page flags after %d of %d rows: %+v", len(got), len(want.Nodes), page.PageInfo)
-									}
-									if !info.HasNextPage {
-										break
-									}
-									cursor = *info.EndCursor
-								}
-								for index := range want.Nodes {
-									if !bytes.Equal(got[index], want.Nodes[index]) {
-										t.Fatalf("row %d differs from unpaged result\ngot  %s\nwant %s", index, got[index], want.Nodes[index])
-									}
-								}
-							})
-						}
-					}
-				})
+			if err := repo.ReloadWorkspace(t.Context(), workspace); !errors.Is(err, store.ErrBoundedMetadataCoverage) {
+				t.Fatalf("reload of the historical duplicate policy: %v", err)
+			}
+			reader := &scaleDatabase{config: config}
+			rows := reader.query(t, "SELECT data FROM workspace_states WHERE workspace_key=?", workspace)
+			defer reader.reader.Close()
+			defer rows.Close()
+			var raw []byte
+			if !rows.Next() || rows.Scan(&raw) != nil {
+				t.Fatal("historical inline policy missing")
+			}
+			var root struct {
+				Teams []domain.Team
+			}
+			if err := json.Unmarshal(raw, &root); err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, team := range root.Teams {
+				if team.ID == repeatedTeam {
+					names = append(names, team.Name)
+				}
+			}
+			if !slices.Equal(names, []string{"First team occurrence", "Second team occurrence"}) {
+				t.Fatalf("rejected reload changed the historical team order: %v", names)
 			}
 		})
-	}
+	})
 }
 
 // TestScalePublicDirectoryDifferential compares the bounded team, user and
@@ -333,9 +379,6 @@ func TestScalePublicDirectoryPageWalk(t *testing.T) {
 // sub-team member under every credential shape, with handoffs, refusals,
 // cancellation, development mode and a reloaded source.
 func TestScalePublicDirectoryDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("public-directory-")
@@ -489,15 +532,12 @@ func TestScalePublicDirectoryDifferential(t *testing.T) {
 // (store.MetadataRecordBatchMaxKeys): a directory reads whole collections,
 // so the bounded reader must not answer 503 where the legacy one answers.
 func TestScalePublicDirectoryDevelopmentBeyondRecordBatch(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("public-directory-batch-")
 		_, child := seedPublicDirectory(t, f, prefix)
 		const teams = store.MetadataRecordBatchMaxKeys/3 + 1
-		if err := repo.MutateWorkspace(t.Context(), workspace, "public_directory.batch", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "public_directory.batch", "", nil, func(data *domain.Bootstrap) error {
 			for index := range teams {
 				id := fmt.Sprintf("%steam-%03d", prefix, index)
 				data.Teams = append(data.Teams, domain.Team{ID: id, Key: fmt.Sprintf("B%03d", index), Name: "Batch team " + id})
@@ -559,9 +599,6 @@ func TestScalePublicDirectoryDevelopmentBeyondRecordBatch(t *testing.T) {
 // 200 at once, without a whole-workspace decode, refused wait or retained
 // work, and their SQL statement count does not grow with the workspace.
 func TestScalePublicDirectoriesIgnoreLegacyViewLane(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("public-directory-lane-")
@@ -633,7 +670,7 @@ func TestScalePublicDirectoriesIgnoreLegacyViewLane(t *testing.T) {
 		const teams, batches, perBatch = 300, 3, 400
 		body := strings.Repeat("unrelated synthetic body ", 240)
 		for batch := range batches {
-			if err := repo.MutateWorkspace(t.Context(), workspace, "public_directory.scale", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "public_directory.scale", "", nil, func(data *domain.Bootstrap) error {
 				if batch == 0 {
 					for index := range teams {
 						id := fmt.Sprintf("%steam-%04d", prefix, index)

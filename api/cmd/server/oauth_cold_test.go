@@ -215,9 +215,6 @@ func (f scaleTeamCreateFixture) oauthColdDifferential(t *testing.T, name string,
 }
 
 func TestOAuthColdRoutes(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleTeamCreateSetup(t)
 	oldSlots := webhookDeliverySlots
 	webhookDeliverySlots = make(chan struct{})

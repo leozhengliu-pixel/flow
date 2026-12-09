@@ -15,9 +15,6 @@ import (
 )
 
 func TestScaleHotPulseSeenDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -31,7 +28,7 @@ func TestScaleHotPulseSeenDifferential(t *testing.T) {
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_hot_pulse.reset", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_hot_pulse.reset", "", nil, func(data *domain.Bootstrap) error {
 				data.WorkspaceSettings.FeatureFlags["pulse"] = enabled
 				delete(data.UserSettings, userID)
 				if exists {
@@ -183,7 +180,7 @@ func TestScaleHotPulseSeenDifferential(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.resources.workspaces = append(f.resources.workspaces, foreign.Workspace.URLKey)
-		if err := repo.MutateWorkspace(t.Context(), foreign.Workspace.URLKey, "scale_p21_hot_pulse.foreign", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), foreign.Workspace.URLKey, "scale_p21_hot_pulse.foreign", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.FeatureFlags["pulse"] = true
 			return nil
 		}); err != nil {

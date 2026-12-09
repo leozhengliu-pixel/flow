@@ -18,7 +18,7 @@ import (
 )
 
 func scaleWebhookFailureLiteral(ctx context.Context, repo *SQLiteStore, workspace string, failure domain.WebhookFailureEvent, status int) error {
-	return repo.MutateWorkspace(ctx, workspace, "webhook.delivery_failed", failure.WebhookID, map[string]any{"executionId": failure.ExecutionID, "httpStatus": status}, func(data *domain.Bootstrap) error {
+	return repo.MutateWorkspace(WithColdWork(ctx, "webhook fixture"), workspace, "webhook.delivery_failed", failure.WebhookID, map[string]any{"executionId": failure.ExecutionID, "httpStatus": status}, func(data *domain.Bootstrap) error {
 		if !slices.ContainsFunc(data.Webhooks, func(hook domain.Webhook) bool { return hook.ID == failure.WebhookID }) {
 			return nil
 		}
@@ -80,8 +80,6 @@ func scaleWebhookFailureSource(t *testing.T, repo *SQLiteStore, workspace string
 }
 
 func TestScaleWebhookFailureWriteDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("webhook-failure-")
 	target, other := prefix+"target", prefix+"other"
@@ -101,7 +99,7 @@ func TestScaleWebhookFailureWriteDifferential(t *testing.T) {
 				if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
-				if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "webhooks", "webhookFailureEvents", "documents"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "webhooks", "webhookFailureEvents", "documents"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 					data.Webhooks = []domain.Webhook{{ID: other, Enabled: true, URL: "https://example.test/other", Name: strings.Repeat("unrelated hook ", 2000)}}
 					if !missing {
 						data.Webhooks = append(data.Webhooks, domain.Webhook{ID: target, Enabled: true, URL: failure.URL})
@@ -198,8 +196,6 @@ func TestScaleWebhookFailureWriteDifferential(t *testing.T) {
 }
 
 func TestScaleWebhookFailureWriteInlineDuplicates(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 11, 14, 1, 2, 3, 0, time.UTC)
@@ -213,7 +209,7 @@ func TestScaleWebhookFailureWriteInlineDuplicates(t *testing.T) {
 				if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
-				if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "webhooks", "webhookFailureEvents"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "webhooks", "webhookFailureEvents"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 					data.Webhooks = []domain.Webhook{{ID: "hook", Enabled: true, URL: "https://example.test"}}
 					data.WebhookFailureEvents = nil
 					for index := range 52 {
@@ -311,8 +307,6 @@ func TestScaleWebhookFailureWriteInlineDuplicates(t *testing.T) {
 }
 
 func TestScaleWebhookFailureWriteInlineBoundaryAndCancel(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 11, 14, 1, 2, 3, 0, time.UTC)
@@ -320,7 +314,7 @@ func TestScaleWebhookFailureWriteInlineBoundaryAndCancel(t *testing.T) {
 		if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "webhooks", "webhookFailureEvents"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "webhooks", "webhookFailureEvents"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 			data.Webhooks = []domain.Webhook{{ID: "hook"}}
 			data.WebhookFailureEvents = nil
 			for index := range 52 {
@@ -412,8 +406,6 @@ func TestScaleWebhookFailureWriteInlineBoundaryAndCancel(t *testing.T) {
 }
 
 func TestScaleWebhookFailureWriteBodyBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("webhook-failure-body-")
 	at := time.Date(2026, 11, 14, 4, 5, 6, 7, time.UTC)
@@ -423,7 +415,7 @@ func TestScaleWebhookFailureWriteBodyBound(t *testing.T) {
 			if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "webhooks", "webhookFailureEvents", "documents"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "webhooks", "webhookFailureEvents", "documents"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 				data.Webhooks = []domain.Webhook{{ID: target, Enabled: true, URL: "https://example.test"}}
 				data.Documents = []domain.Document{{ID: target + "-document", Content: strings.Repeat("unrelated document ", scale*20000)}}
 				data.WebhookFailureEvents = nil
@@ -475,12 +467,10 @@ func TestScaleWebhookFailureWriteBodyBound(t *testing.T) {
 }
 
 func TestScaleWebhookFailureWriteRollbackAndConcurrentRetention(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, target := f.data.Workspace.URLKey, idgen.New("webhook-failure-atomic-")
 	now := time.Date(2026, 11, 14, 1, 0, 0, 0, time.UTC)
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "webhooks", "webhookFailureEvents"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "webhooks", "webhookFailureEvents"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.Webhooks = []domain.Webhook{{ID: target, Enabled: true, URL: "https://example.test"}}
 		for index := range 100 {
 			data.WebhookFailureEvents = append(data.WebhookFailureEvents, domain.WebhookFailureEvent{ID: fmt.Sprintf("%s-%03d", target, index), WebhookID: target, CreatedAt: now})

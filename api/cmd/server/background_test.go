@@ -15,9 +15,10 @@ import (
 
 	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 
 	"github.com/alicebob/miniredis/v2"
+
+	"flow/api/internal/store"
 )
 
 var serverWorkerFrames = []string{
@@ -82,7 +83,6 @@ func remainingWorkers(frames []string) []string {
 }
 
 func TestBackgroundWorkersStopAfterCleanup(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
 	t.Run("store", func(t *testing.T) {
 		repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "workers.db"))
@@ -141,8 +141,6 @@ func TestBackgroundWorkersStopAfterCleanup(t *testing.T) {
 }
 
 func TestStoreCloseJoinsServerWork(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "workers.db"))
 	if err != nil {
 		t.Fatal(err)

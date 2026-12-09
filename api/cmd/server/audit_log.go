@@ -286,13 +286,13 @@ func runAuditVerifyCommand(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	repository, err := store.OpenDatabase(configuration.Database)
+	ctx := context.Background()
+	repository, err := store.OpenDatabaseForInspection(ctx, configuration.Database)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
 	defer repository.Close()
-	ctx := context.Background()
 	workspaces, err := repository.AuditWorkspaces(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

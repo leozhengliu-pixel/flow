@@ -47,7 +47,6 @@ func cacheWindowWorkspace(t *testing.T, writer *SQLiteStore) (string, domain.Iss
 }
 
 func TestHotCacheRevisionForWritesWithoutIssueChanges(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			writer, reader := pair[0], pair[1]
@@ -120,7 +119,6 @@ func TestHotCacheRevisionForWritesWithoutIssueChanges(t *testing.T) {
 }
 
 func TestHotCacheMetadataRevisionForUsageAndMigration(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			writer, reader := pair[0], pair[1]
@@ -128,7 +126,7 @@ func TestHotCacheMetadataRevisionForUsageAndMigration(t *testing.T) {
 			workspace, _ := cacheWindowWorkspace(t, writer)
 			keyID := fmt.Sprintf("window-key-%d", time.Now().UnixNano())
 			projectID := keyID + "-project"
-			if err := writer.MutateWorkspace(ctx, workspace, "test.window", keyID, nil, func(data *domain.Bootstrap) error {
+			if err := writer.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "test.window", keyID, nil, func(data *domain.Bootstrap) error {
 				data.APIKeys = append(data.APIKeys, domain.APIKey{ID: keyID, CreatorID: data.Viewer.ID})
 				data.OAuthAuthorizations = append(data.OAuthAuthorizations, domain.OAuthAuthorization{ID: keyID})
 				data.Projects = append(data.Projects, domain.Project{ID: projectID, Name: "Cache window", SlugID: "cache-window"})

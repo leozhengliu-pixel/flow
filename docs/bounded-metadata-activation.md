@@ -1,8 +1,8 @@
 # Bounded metadata activation
 
-SQLite, MySQL, and PostgreSQL enable bounded metadata, record hydration, the
-record journal, and Sync V2 by default. Startup repairs journal coverage and
-completes the metadata catalog. Rehearse the upgrade and rollback on a restored
+SQLite, MySQL, and PostgreSQL require bounded metadata, record hydration and
+journal capture. Startup repairs journal coverage and completes the metadata
+catalog before serving. Rehearse the upgrade and rollback on a restored
 copy. Record route status and latency, realtime lag and resyncs, database
 pool waits, background work, and RSS per replica. Keep a database backup
 from before the upgrade.
@@ -32,28 +32,52 @@ from before the upgrade.
   connections. Test with the production pool settings.
 - The automatic memory target uses available RAM and honors a lower
   `GOMEMLIMIT`. Provision temporary space for the installed metadata
-  sources. Rehearse startup on the copy with the same memory and disk
-  limits. [Memory tuning](bounded-metadata.md#tuning)
+  sources. The production image provides `/tmp` for the spool. With a
+  read-only root filesystem, mount temporary storage writable by the API
+  user at `/tmp` or the path set by `TMPDIR`. Rehearse startup on the copy
+  with the same memory and disk limits. [Memory tuning](bounded-metadata.md#tuning)
 
 ## Upgrade
 
-Remove old overrides for the settings you want to inherit. Explicit `on`
-and `off` values take precedence on every database.
+### Backup and recovery
 
-Remove `FLOW_SQLITE_SNAPSHOT_POOL`, `FLOW_NARROW_MUTATION_VERIFY` and any
-`FLOW_METADATA_CATALOG=shadow` override. The two removed variables are
-ignored. The retired catalog value logs a warning and inherits startup
-preparation. Use `server metadata-prepare` for a readiness report before
-activation.
+1. Before upgrading, take a consistent backup of the whole database and the
+   corresponding upload storage. Record the binary version, deployment
+   configuration and cursor-signing key used by the backup. Keep secrets in
+   your usual secret store. Use a consistent database snapshot or native backup.
+   For SQLite, use the online backup command or stop all writers and checkpoint
+   the WAL before copying the database file.
+2. Restore the backup into an isolated database with its own upload and Redis
+   configuration. Run `server metadata-prepare --config config.yaml` against
+   that copy and require `ready: true` and exit 0. Verify the workspace counts,
+   recent writes, private resource visibility and a reconnect from a saved cursor.
+3. If startup fails, read its error and run `server record-journal-capture
+   status --config config.yaml`. Resume an interrupted journal or catalog pass
+   with `server metadata-prepare`. If MySQL application capture missed direct
+   SQL writes, drain the writers, run `server record-journal-capture resync
+   --config config.yaml`, then run `server metadata-prepare --config config.yaml`
+   and require `ready: true` before restarting. Resync invalidates existing
+   cursors and authorization snapshots.
+4. To restore a backup in production, drain all replicas and background writers
+   first. Restore the matching database and uploads, verify readiness, and
+   restart with the recorded configuration. Account for writes made after the
+   backup before returning traffic. Use the pre-upgrade binary with its
+   matching backup when rolling back an upgrade.
+
+Remove `FLOW_BOUNDED_METADATA`, `FLOW_RECORD_JOURNAL`, `FLOW_RECORD_HYDRATION`,
+`FLOW_METADATA_CATALOG`, `FLOW_SQLITE_SNAPSHOT_POOL`, `FLOW_NARROW_MUTATION_INPUTS`,
+and `FLOW_NARROW_MUTATION_VERIFY` from process environments, `server.env`, and
+Helm environment entries, including custom `extraEnv` and `extraEnvFrom`. Use
+`server metadata-prepare` for a readiness report before serving traffic.
 
 Startup uses the database's existing startup lock to serialize journal
 installation and catalog preparation across replicas.
 Repair and backfill persist checkpoints as they progress. Later starts
-reuse completed checkpoints. If preparation or admission fails, automatic
-startup uses legacy reads and checks again on restart. The optional
-`server metadata-prepare` command reports remaining gaps and resumes repair.
-Run it before starting bounded replicas, or while the fleet is on legacy
-reads, because the command also revisits completed collections.
+reuse completed checkpoints. If preparation or admission fails, startup
+exits with an error. The `server metadata-prepare` command reports remaining
+gaps and resumes repair.
+Run it before starting the fleet, since the command also revisits completed
+collections.
 
 On external MySQL without trigger authority, see
 [MySQL without trigger authority](#mysql-without-trigger-authority).
@@ -99,12 +123,10 @@ outside the application, run `server record-journal-capture resync` so
 every workspace is repaired and clients resynchronize. A write Flow cannot
 analyse also schedules that repair automatically, in its own transaction.
 
-Explicit `server.database.recordJournalCapture: triggers` keeps the
-previous behavior: without trigger authority the start logs
-`MySQL record journal trigger permission denied. Using legacy metadata and sync`,
-serves legacy metadata and realtime, and Sync V2 returns 404. Such a start
-also disables the journal, so the next capturing start walks every
-workspace again and no legacy write is lost.
+Explicit `server.database.recordJournalCapture: triggers` requires trigger
+authority. On permission denial the server exits before serving requests.
+Grant the account `TRIGGER` and the required binary logging authority, or
+set the capture choice to `auto` or `application` and restart.
 
 Switching an installation that already uses triggers:
 
@@ -113,8 +135,9 @@ Switching an installation that already uses triggers:
    switches under the startup lock. Triggers stay installed and keep
    capturing the replicas not yet replaced; the new replicas identify their
    transactions to them, so nothing is captured twice as a gap.
-2. Once every replica captures in the application,
-   `server record-journal-capture status` reports `"capture": "application"`.
+2. Verify the capture choice in each replica's startup log. The inspection
+   command `server record-journal-capture status` reports `"persisted":
+   "application"` after the switch.
    An account with the `TRIGGER` grant may then run
    `server record-journal-capture drop-triggers` to remove the triggers. It
    is idempotent. Without that grant, triggers stay and are harmless; a DBA
@@ -199,8 +222,10 @@ consumers keep their epoch and cursor checks for queued data.
 
 ## Verify
 
-Look for `bounded metadata memory` and the aggregate `bounded metadata:
-catalog` log with `complete=true` and `incompleteCollections=0`.
+Look for `startup metadata preparation` with `ready=true`,
+`workspaces_uncovered=0` and `collections_incomplete=0`, followed by the
+`bounded metadata memory` log. The readiness endpoint serves HTTP 503 until
+startup completes.
 Treat `Peer sync disabled`, `Peer apply`, `Redis event subscriber`,
 `bounded metadata coverage is incomplete`, and
 `record journal deferred to bounded repair` as investigation signals.
@@ -250,24 +275,25 @@ for new 5xx, persistent lag, mismatched responses or visibility, catalog
 gaps, growing RSS, or stalled background work.
 
 For the load rig, start the baseline with
-`EXTRA_ENV="FLOW_RECORD_PEER_SYNC=off FLOW_METADATA_CATALOG=off"` and the
-candidate with `EXTRA_ENV="FLOW_RECORD_PEER_SYNC=on FLOW_METADATA_CATALOG=off"`.
-Use `start <topology> on` for both, the same memory setting for both, and real
-Redis. Both variants start with the catalog completed by the seed step.
-Catalog readiness is already required for the baseline to serve bounded
-metadata. See
+`EXTRA_ENV="FLOW_RECORD_PEER_SYNC=off"` and the candidate with
+`EXTRA_ENV="FLOW_RECORD_PEER_SYNC=on"`. Use the same memory setting for both
+and real Redis. Both variants require a completed catalog. See
 [Load rig options](bounded-metadata.md#pre-production-check-the-load-rig).
 
-Use `LOADRIG_UPGRADE_SEED=1` when seeding to exercise unprepared data, and
-`start <topology> default` to inherit the server defaults. Run
-`bash scripts/ci/go-test-bounded-activation.sh` through the local heavy
+For a rehearsal with unprepared data, restore a backup from the release
+being upgraded and run `server metadata-prepare` on that copy. The load rig
+seeds through required startup. Drop `LOADRIG_UPGRADE_SEED`,
+`FLOW_LOADRIG_UPGRADE_SEED`, `FLOW_LOADRIG_SEED_WRITER`, and `FLOW_LOADRIG_FLAG`
+from test environments.
+
+Run `bash scripts/ci/go-test-bounded-activation.sh` through the local heavy
 command lock. It uses SQLite by default. Set `FLOW_TEST_DATABASE_DRIVER` and
 `FLOW_TEST_DATABASE_URL` to a disposable MySQL or PostgreSQL database to
-exercise that dialect. The profile completes catalog gaps in route
-differential fixtures and starts a separate pair of bounded stores to
-verify compact peer replay with production admission.
+exercise that dialect. The replica activation fixtures seed through the
+serving store and then open replicas on the same database to verify
+compact peer replay and startup admission.
 
-## Opt Out Or Roll Back
+## Roll Back
 
 Drain before changing a fleet-wide setting and verify startup and cursor
 recovery on the restarted replica before restoring traffic.
@@ -275,11 +301,10 @@ recovery on the restarted replica before restoring traffic.
 | Setting | Rollback |
 | --- | --- |
 | `FLOW_RECORD_PEER_SYNC` | Switch every replica to `off` together. Keep the journal and prepared catalog. Reconnect realtime clients and verify that writes reach peers through the legacy reload path. |
-| `FLOW_BOUNDED_METADATA` | Set `off` on every replica and restart. Leave canonical records, catalog and journal tables in place. Unset the flag on any database to return to automatic preparation. |
-| `FLOW_METADATA_CATALOG` | Set `off` to skip automatic preparation and keep existing catalog rows. Run `server metadata-prepare` to prepare explicitly. |
-| `FLOW_RECORD_JOURNAL` | Switch bounded metadata, peer sync and any explicit startup preparation off first. Journal `off` removes the capture triggers, and clients reconnect with compatibility cursors. Re-enabling it requires another coverage repair. |
-| `FLOW_RECORD_HYDRATION` | Switch bounded metadata off first, then revert hydration and verify legacy reads and writes. |
 | `FLOW_LOCAL_STORE` | Set `off` on every replica to withdraw local-store authority. Open tabs fall back to API reads and erase their retained workspace data and pending outbox. |
+
+To roll back required startup, restore the pre-upgrade database and matching
+object storage using the procedure above, then start the matching older binary.
 
 ## Rehearsal evidence
 

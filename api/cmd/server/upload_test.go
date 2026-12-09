@@ -10,8 +10,6 @@ import (
 )
 
 func TestUploadSettingsBudgetDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -19,7 +17,7 @@ func TestUploadSettingsBudgetDifferential(t *testing.T) {
 		settings.AllowedFileExtensions = []string{".txt"}
 		for _, restricted := range []bool{false, true} {
 			settings.RestrictFileUploads = restricted
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21_sw0.upload", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw0.upload", "", nil, func(data *domain.Bootstrap) error {
 				data.WorkspaceSettings = settings
 				return nil
 			}); err != nil {

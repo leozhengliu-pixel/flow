@@ -118,8 +118,6 @@ func issuePermissionValueMember(t *testing.T, f scaleIssueAuthorizationFixture) 
 }
 
 func TestIssuePermissionValueMatrix(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	member := issuePermissionValueMember(t, f)
 	workspace := f.data.Workspace.URLKey
@@ -214,8 +212,6 @@ func TestIssuePermissionValueMatrix(t *testing.T) {
 }
 
 func TestIssuePermissionBodyAndListBounds(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)
 	workspace := f.data.Workspace.URLKey
@@ -274,8 +270,6 @@ func TestIssuePermissionBodyAndListBounds(t *testing.T) {
 }
 
 func TestIssuePermissionOwnershipAndScope(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	view := scaleIssueAuthorizationView(t, f.scaleFixture, false)
 	workspace := f.data.Workspace.URLKey
@@ -306,7 +300,8 @@ func TestIssuePermissionOwnershipAndScope(t *testing.T) {
 	next := slices.Clone(permissions)
 	next[0].ID, next[0].IssueID = "new canonical permission", "new canonical issue field"
 	setPermissions(t, f.scaleFixture, issue, next, false, nil)
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "workspaceSettings"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	policy := MetadataRecordScope{Fields: []string{"workspaceSettings"}}
+	if err := f.MutateWorkspaceScoped(t.Context(), workspace, "workspace.settings_updated", "", nil, policy, func(data *domain.Bootstrap) error {
 		data.WorkspaceSettings.HIPAACompliance = !data.WorkspaceSettings.HIPAACompliance
 		return nil
 	}); err != nil {

@@ -41,7 +41,7 @@ func (p *residentScopedProjectEdit) matches(ctx context.Context, source *metadat
 // writer still validates the current generation and actor under its lock
 // and rebases the changed rows through its existing canonical writer.
 func (s *SQLiteStore) prepareResidentScopedProject(ctx context.Context, workspace string, scope MetadataRecordScope, actor domain.User, hasActor, refreshActor bool, callback func(*domain.Bootstrap) (string, error)) (*residentScopedProjectEdit, error) {
-	if residentWritesOff.Load() || coldDecodeCacheBudget() <= 0 {
+	if coldDecodeCacheBudget() <= 0 {
 		return nil, nil
 	}
 	source, err := s.retainMetadataLogicalSource(ctx, workspace)

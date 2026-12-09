@@ -51,13 +51,10 @@ func callPointSettingsHandler(s *server, w http.ResponseWriter, r *http.Request,
 // Keep the same fixture and operation before and after migrating the handler.
 // This reports allocation cost, not a production capacity or latency claim.
 func TestScaleGuidanceMeasurement(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = append(data.Projects, domain.Project{ID: "m3-unrelated", Description: strings.Repeat("unrelated ", 40000)})
 			data.WorkspaceSettings.AgentInstructions = "unchanged"
 			return nil
@@ -112,8 +109,10 @@ type pointSettingsPrincipal struct {
 
 func pointSettingsPrincipals(t *testing.T, f scalePlatformFixture) []pointSettingsPrincipal {
 	t.Helper()
+	ctx := workspaceFixtureContext(t.Context())
+	workspace := f.data.Workspace.URLKey
 	public, private, child := idgen.New("m3-public-"), idgen.New("m3-private-"), idgen.New("m3-child-")
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(ctx, workspace, "scale_p21.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public, Key: public}, domain.Team{ID: private, Key: private, Private: true}, domain.Team{ID: child, Key: child})
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
 		data.TeamSettings[child] = domain.TeamSettings{TeamID: child, ParentTeamID: private, Access: "public"}
@@ -135,7 +134,7 @@ func pointSettingsPrincipals(t *testing.T, f scalePlatformFixture) []pointSettin
 		_, user := resourceAccessScaleJoin(t, f, spec.name, idgen.New("m3-principal-")+"@example.test", spec.role, spec.teams...)
 		principals = append(principals, pointSettingsPrincipal{spec.name, user})
 		if spec.role == "guest" {
-			if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.grant", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.repository.MutateWorkspace(ctx, workspace, "scale_p21.grant", "", nil, func(data *domain.Bootstrap) error {
 				for index := range data.Projects {
 					if data.Projects[index].ID == "m3-hidden" {
 						data.Projects[index].MemberIDs = []string{user.ID}
@@ -168,9 +167,6 @@ func pointSettingsCredentialCases() []struct {
 // These are handler-boundary differentials. Production route authorization is
 // independently registered and must be migrated before enabling the flag.
 func TestScaleGuidanceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey
@@ -185,7 +181,7 @@ func TestScaleGuidanceDifferential(t *testing.T) {
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.reset", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.reset", "", nil, func(data *domain.Bootstrap) error {
 				data.WorkspaceSettings.AgentInstructions = "before"
 				data.WorkspaceSettings.AgentInstructionsEditedAt = nil
 				data.WorkspaceSettings.AgentInstructionsEditedByID = ""

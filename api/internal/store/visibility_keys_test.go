@@ -15,16 +15,13 @@ import (
 )
 
 func TestVisibilityKeysDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	prefix := idgen.New("sw22-visibility-")
 	public, private, child := prefix+"public", prefix+"private", prefix+"child"
 	retired, archived := prefix+"retired", prefix+"archived"
 	at := time.Now().UTC()
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "teamSettings", "projects"), workspace, "scale_p21_sw22.visibility_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "teams", "teamSettings", "projects"), workspace, "scale_p21_sw22.visibility_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams,
 			domain.Team{ID: public, Key: "V22P"},
 			domain.Team{ID: private, Key: "V22S", Private: true},
@@ -352,9 +349,6 @@ func TestVisibilityKeysDifferential(t *testing.T) {
 }
 
 func TestVisibilityKeysBoundsAndRecovery(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {

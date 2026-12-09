@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -18,13 +19,22 @@ func TestRecordJournalCaptureCommand(t *testing.T) {
 		t.Fatalf("unknown action exited %d", code)
 	}
 	t.Setenv("FLOW_DATABASE_DRIVER", "sqlite")
-	t.Setenv("FLOW_DATABASE_PATH", filepath.Join(t.TempDir(), "capture.db"))
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	// The CLI forces both flags off for the lifetime of its process. Scope
-	// those changes to this test when calling it in-process.
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
-	t.Setenv("FLOW_METADATA_CATALOG", "on")
-	for _, action := range []string{"status", "resync"} {
+	path := filepath.Join(t.TempDir(), "capture.db")
+	t.Setenv("FLOW_DATABASE_PATH", path)
+	if code := recordJournalCaptureCommand([]string{"status"}, &stdout, stderr); code != 2 {
+		t.Fatalf("status of an absent database exited %d", code)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("status created the database: %v", err)
+	}
+	repo, err := store.OpenSQLiteTestFixture(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for index, action := range []string{"status", "resync", "status"} {
 		stdout.Reset()
 		if code := recordJournalCaptureCommand([]string{action}, &stdout, stderr); code != 0 {
 			t.Fatalf("%s exited %d: %s", action, code, stderr.String())
@@ -32,9 +42,14 @@ func TestRecordJournalCaptureCommand(t *testing.T) {
 		var report struct {
 			Action string                           `json:"action"`
 			Status store.RecordJournalCaptureStatus `json:"status"`
+			Count  int                              `json:"workspaces"`
 		}
-		if err := json.Unmarshal(stdout.Bytes(), &report); err != nil || report.Action != action || report.Status.Capture != store.RecordJournalCaptureTriggers || !report.Status.Enabled {
+		if err := json.Unmarshal(stdout.Bytes(), &report); err != nil || report.Action != action || !report.Status.TriggersRecorded || !report.Status.Enabled {
 			t.Fatalf("%s report %s: %v", action, stdout.String(), err)
+		}
+		wantGaps := min(index, 1)
+		if report.Status.UncoveredWorkspaces != wantGaps || action == "resync" && report.Count != 1 || action == "status" && report.Status.Capture != "" {
+			t.Fatalf("%s report %+v, want %d uncovered workspaces", action, report, wantGaps)
 		}
 	}
 	// Dropping triggers is a MySQL application-capture step.

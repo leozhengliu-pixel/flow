@@ -30,7 +30,6 @@ func legacyEditorLookupsRead(t *testing.T, ctx context.Context, view *SQLiteStor
 }
 
 func TestLegacyEditorFreshAnyDocument(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, target := scaleIssuePersistenceFixture(t, nil, nil)
 	workspace := f.data.Workspace.URLKey
 	for _, reload := range []bool{false, true} {
@@ -86,7 +85,6 @@ func TestLegacyEditorFreshAnyDocument(t *testing.T) {
 }
 
 func TestLegacyEditorFormerSQLAndNative(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, target := scaleIssuePersistenceFixture(t, nil, nil)
 	_ = scaleIssueEditorMembers(t, f, 9)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -139,7 +137,6 @@ func (r legacyEditorLookupsReader) QueryContext(ctx context.Context, query strin
 }
 
 func TestLegacyEditorIgnoredErrorsAndCancellation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, target := scaleIssuePersistenceFixture(t, nil, nil)
 	view := scaleIssuePersistenceView(t, f, true, false)
 	workspace := f.data.Workspace.URLKey
@@ -250,7 +247,6 @@ func (r *legacyEditorLookupsRows) Next(destination []driver.Value) error {
 }
 
 func TestLegacyEditorPartialEOFAndTransferGuard(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, target := scaleIssuePersistenceFixture(t, nil, nil)
 	view := scaleIssuePersistenceView(t, f, true, false)
 	source, err := view.retainMetadataLogicalSource(t.Context(), f.data.Workspace.URLKey)
@@ -288,7 +284,6 @@ func TestLegacyEditorPartialEOFAndTransferGuard(t *testing.T) {
 }
 
 func TestLegacyFormerPartialEOFAndTransferGuard(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f, target := scaleIssuePersistenceFixture(t, nil, nil)
 	view := scaleIssuePersistenceView(t, f, true, false)
 	source, err := view.retainMetadataLogicalSource(t.Context(), f.data.Workspace.URLKey)

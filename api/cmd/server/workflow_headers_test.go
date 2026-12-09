@@ -139,9 +139,6 @@ func workflowHeadersCall(t *testing.T, source *store.SQLiteStore, ctx context.Co
 }
 
 func TestWorkflowHeadersGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
@@ -168,7 +165,7 @@ func TestWorkflowHeadersGolden(t *testing.T) {
 	creator, guest := f.principals[1].user, f.principals[3].user
 	body := strings.Repeat("Unrelated legal workflow bootstrap body <>&. ", 50000)
 	at := time.Date(2026, 11, 15, 1, 2, 3, 456, time.UTC)
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw174_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw174_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: prefix + "fallback", Name: "Global workflow fallback"})
 		data.TeamSettings[f.public] = domain.TeamSettings{
 			TeamID: f.public, Access: "public", DefaultStateID: prefix + "reserved",
@@ -282,8 +279,15 @@ func TestWorkflowHeadersGolden(t *testing.T) {
 		})
 	}
 	t.Run("handed-parent-grant-chain", func(t *testing.T) {
-		// Use a real literal read snapshot carrying an inline issue chain.
-		// This avoids a test-only context key or a new production handoff API.
+		// Use a historical SQL snapshot carrying an inline issue chain.
+		if err := repo.MutateUserSettings(t.Context(), workspace, guest.ID, nil, func(data *domain.Bootstrap) error {
+			settings := data.UserSettings[guest.ID]
+			settings.Language = "auto"
+			data.UserSettings[guest.ID] = settings
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		parentID := prefix + "handed-parent"
 		issues := []domain.Issue{
 			{ID: parentID, Creator: creator, Team: domain.Team{ID: f.public},
@@ -335,7 +339,7 @@ func TestWorkflowHeadersGolden(t *testing.T) {
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
-		ctx, closeSnapshot, err := repo.BeginWorkspaceRead(scaleChatPointIdentity(t.Context(), guest.ID), workspace)
+		ctx, closeSnapshot, err := repo.BeginWorkspaceRead(scaleChatPointIdentity(workspaceFixtureContext(t.Context()), guest.ID), workspace)
 		if err != nil {
 			t.Fatal(err)
 		}

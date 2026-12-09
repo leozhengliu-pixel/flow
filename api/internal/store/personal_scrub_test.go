@@ -33,9 +33,6 @@ type scrubFixture struct {
 
 func scrubSeed(t *testing.T) scrubFixture {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	result := scrubFixture{scaleFixture: f, person: idgen.New("sw21-%_!-person-")}
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -407,9 +404,6 @@ func TestPersonalScrubCodec(t *testing.T) {
 }
 
 func TestPersonalScrubNestedLease(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, person, key := f.data.Workspace.URLKey, idgen.New("sw21-nested-person-"), idgen.New("sw21-nested-record-")
 	quoted, _ := json.Marshal(person)
@@ -417,51 +411,45 @@ func TestPersonalScrubNestedLease(t *testing.T) {
 	if _, err := f.db.ExecContext(t.Context(), `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,'settings',?,0,?)`, workspace, key, raw); err != nil {
 		t.Fatal(err)
 	}
-	probe, err := f.BoundedMetadataViewForTesting(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
 	events := 0
-	for _, source := range []*SQLiteStore{f.SQLiteStore, probe} {
-		source.SetWebhookSink(func(string, domain.DomainEvent) { events++ })
-		source.SetRealtimeSink(func(string, domain.RealtimeEvent) { events++ })
-		for _, allowance := range []int{scrubFixedWork, metadataPolicyBytes + scrubFixedWork} {
-			if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='settings' AND record_key=?`, raw, workspace, key); err != nil {
-				t.Fatal(err)
-			}
-			ctx, release, err := probe.admitMetadataWork(t.Context(), allowance)
-			if err != nil {
-				t.Fatal(err)
-			}
-			parent := ctx.Value(metadataWorkLeaseKey{}).(*metadataWorkLease)
-			statements := 0
-			ctx = WithSQLStatementObserver(ctx, func(string) { statements++ })
-			count, scrubErr := source.ScrubPersonCopies(ctx, workspace, person)
-			var actual []byte
-			if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='settings' AND record_key=?`, workspace, key).Scan(&actual); err != nil {
-				release()
-				t.Fatal(err)
-			}
-			rejected := source.BoundedMetadataEnabled() && allowance == scrubFixedWork
-			expected, _ := ScrubPersonJSON(raw, domain.DeletedUserIdentity(person), false)
-			if rejected {
-				expected = raw
-				if count != 0 || !errors.Is(scrubErr, ErrMetadataWorkBudget) || statements != 0 {
-					release()
-					t.Fatalf("small parent mutated before rejection: count=%d error=%v statements=%d", count, scrubErr, statements)
-				}
-			} else if scrubErr != nil || count != 1 {
-				release()
-				t.Fatalf("bounded=%v allowance=%d count=%d error=%v", source.BoundedMetadataEnabled(), allowance, count, scrubErr)
-			}
-			probe.metadataResidency.work.mu.Lock()
-			live, used, waiting := parent.live, probe.metadataResidency.work.used, probe.metadataResidency.work.waiting
-			probe.metadataResidency.work.mu.Unlock()
+	f.SetWebhookSink(func(string, domain.DomainEvent) { events++ })
+	f.SetRealtimeSink(func(string, domain.RealtimeEvent) { events++ })
+	for _, allowance := range []int{scrubFixedWork, metadataPolicyBytes + scrubFixedWork} {
+		if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='settings' AND record_key=?`, raw, workspace, key); err != nil {
+			t.Fatal(err)
+		}
+		ctx, release, err := f.admitMetadataWork(t.Context(), allowance)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parent := ctx.Value(metadataWorkLeaseKey{}).(*metadataWorkLease)
+		statements := 0
+		ctx = WithSQLStatementObserver(ctx, func(string) { statements++ })
+		count, scrubErr := f.ScrubPersonCopies(ctx, workspace, person)
+		var actual []byte
+		if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='settings' AND record_key=?`, workspace, key).Scan(&actual); err != nil {
 			release()
-			if !bytes.Equal(actual, expected) || !live || used != allowance || waiting != 0 ||
-				probe.metadataResidency.work.used != 0 || events != 0 || probe.WorkspaceMetadataDecodes() != 0 {
-				t.Fatal("nested scrub changed rows incorrectly, released caller admission, leaked child work, published or decoded metadata")
+			t.Fatal(err)
+		}
+		rejected := allowance == scrubFixedWork
+		expected, _ := ScrubPersonJSON(raw, domain.DeletedUserIdentity(person), false)
+		if rejected {
+			expected = raw
+			if count != 0 || !errors.Is(scrubErr, ErrMetadataWorkBudget) || statements != 0 {
+				release()
+				t.Fatalf("small parent mutated before rejection: count=%d error=%v statements=%d", count, scrubErr, statements)
 			}
+		} else if scrubErr != nil || count != 1 {
+			release()
+			t.Fatalf("allowance=%d count=%d error=%v", allowance, count, scrubErr)
+		}
+		f.metadataResidency.work.mu.Lock()
+		live, used, waiting := parent.live, f.metadataResidency.work.used, f.metadataResidency.work.waiting
+		f.metadataResidency.work.mu.Unlock()
+		release()
+		if !bytes.Equal(actual, expected) || !live || used != allowance || waiting != 0 ||
+			f.MetadataWorkUsedForTesting() != 0 || events != 0 || f.WorkspaceMetadataDecodes() != 0 {
+			t.Fatal("nested scrub changed rows incorrectly, released caller admission, leaked child work, published or decoded metadata")
 		}
 	}
 }

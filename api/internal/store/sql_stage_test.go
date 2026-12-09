@@ -9,7 +9,6 @@ import (
 )
 
 func TestSQLStageMigration(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	for index := 0; index < 2; index++ {
 		if err := fixture.createBoundedMetadataStagingSchema(t.Context()); err != nil {
@@ -123,7 +122,6 @@ func TestSQLStageDialectSQL(t *testing.T) {
 }
 
 func TestSQLStageScopedWritesAndCommit(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	tx, err := fixture.db.BeginTx(t.Context(), nil)
 	if err != nil {
@@ -197,7 +195,6 @@ func TestSQLStageScopedWritesAndCommit(t *testing.T) {
 }
 
 func TestSQLStageCancellationAndRollback(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	tx, err := fixture.db.BeginTx(t.Context(), nil)
 	if err != nil {
@@ -242,7 +239,6 @@ func TestSQLStageCancellationAndRollback(t *testing.T) {
 }
 
 func TestSQLStageOpenCommitRefused(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	fixture := journalScaleDatabase(t)
 	tx, err := fixture.db.BeginTx(t.Context(), nil)
 	if err != nil {

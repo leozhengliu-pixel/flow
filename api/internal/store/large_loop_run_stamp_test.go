@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -13,14 +13,8 @@ import (
 	"flow/api/internal/idgen"
 )
 
-// Loop run starts (MutateLoopRunStart with the server's start read
-// held, as startBoundedLoopRun holds it) for loops whose instructions reach
-// the literal writer's transaction maxima, compared byte for byte with the
-// literal start: first version of an empty version collection, a v1
-// appended after other loops' versions, a stamp of a loop that already has
-// a version, the size the literal writer refuses, and peers that commit to
-// the loop row between the read and the stamp (merged, or conflicting and
-// retried).
+// Keep the server's start read open while stamping loops at the transaction
+// size limits, including a v1 append and a peer commit after the read.
 
 // peak samples the admitted metadata work of store until stop.
 type largeLoopRunStampPeak struct {
@@ -32,10 +26,6 @@ type largeLoopRunStampPeak struct {
 
 func watch(source *SQLiteStore) *largeLoopRunStampPeak {
 	p := &largeLoopRunStampPeak{done: make(chan struct{})}
-	if source.metadataResidency == nil {
-		close(p.done)
-		return p
-	}
 	p.wait.Add(1)
 	go func() {
 		defer p.wait.Done()
@@ -54,9 +44,6 @@ func watch(source *SQLiteStore) *largeLoopRunStampPeak {
 }
 
 func (p *largeLoopRunStampPeak) sample(source *SQLiteStore) {
-	if source.metadataResidency == nil {
-		return
-	}
 	used := source.MetadataWorkUsedForTesting()
 	p.mu.Lock()
 	p.peak = max(p.peak, used)
@@ -99,47 +86,42 @@ func largeLoopRunStampPeerLoop(t *testing.T, f scaleFixture, workspace, id strin
 	}
 }
 
-func TestLargeLoopRunStampDifferential(t *testing.T) {
+func TestLargeLoopRunStampGolden(t *testing.T) {
 	largeLoopRunStamps(t, 0, false, true)
 }
 
-func TestLargeLoopRunStampDifferentialPart2(t *testing.T) {
+func TestLargeLoopRunStampGoldenPart2(t *testing.T) {
 	largeLoopRunStamps(t, 1, false)
 }
 
-func TestLargeLoopRunStampDifferentialPart2Reloaded(t *testing.T) {
+func TestLargeLoopRunStampGoldenPart2Reloaded(t *testing.T) {
 	largeLoopRunStamps(t, 1, true)
 }
 
-func TestLargeLoopRunStampDifferentialPart3(t *testing.T) {
+func TestLargeLoopRunStampGoldenPart3(t *testing.T) {
 	largeLoopRunStamps(t, 2, false, true)
 }
 
-func TestLargeLoopRunStampDifferentialPart4(t *testing.T) {
+func TestLargeLoopRunStampGoldenPart4(t *testing.T) {
+	// Normalizing the 15 MiB row needs more than the default read share.
+	t.Setenv("FLOW_METADATA_WORK_BYTES", strconv.Itoa(320<<20))
 	largeLoopRunStamps(t, 3, false, true)
 }
 
 func largeLoopRunStamps(t *testing.T, part int, reloads ...bool) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	f := journalScaleDatabase(t)
-	if metadataWorkBytes() != 256<<20 || f.db.maxTransactionBytes != largeRowWriteTx {
-		t.Fatal("SW420 sizes assume the production work and transaction budgets", f.db.maxTransactionBytes)
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	if f.db.maxTransactionBytes != largeRowWriteTx {
+		t.Fatal("SW420 sizes assume the production transaction budget", f.db.maxTransactionBytes)
 	}
 	workspace := f.data.Workspace.URLKey
-	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer view.releaseMetadataLogicalSources()
 	prefix := idgen.New("sw420-")
 	target, other := prefix+"target", prefix+"other"
 	at := time.Date(2026, 11, 16, 1, 2, 3, 0, time.UTC)
 	now := time.Date(2026, 11, 17, 4, 5, 6, 7, time.UTC)
 	peerAt := now.Add(-time.Hour)
-	// The literal writer's maxima for this body: a stamp that also
+	// The transaction limits for this body: a stamp that also
 	// writes the v1 snapshot fits at 11 MiB and is refused at 13 MiB; a
 	// stamp of a loop that already has a version fits at 15 MiB.
 	stampMax, stampOver, touchMax := 11<<20, 13<<20, 15<<20
@@ -195,79 +177,13 @@ func largeLoopRunStamps(t *testing.T, part int, reloads ...bool) {
 	}
 	reset := func(seed func(*domain.Bootstrap)) {
 		t.Helper()
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "loops", "loopVersions"), workspace, "scale_p21.sw420_reset", "", nil, func(data *domain.Bootstrap) error {
-			data.Loops = []domain.Loop{base(other), base(target)}
-			data.LoopVersions = nil
-			if seed != nil {
-				seed(data)
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
+		data := f.data
+		data.Loops = []domain.Loop{base(other), base(target)}
+		data.LoopVersions = nil
+		if seed != nil {
+			seed(&data)
 		}
-	}
-	capture := func(prior map[string]bool, hooks []domain.DomainEvent, live []domain.RealtimeEvent) string {
-		t.Helper()
-		var rows []any
-		result, err := f.db.QueryContext(t.Context(), `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('loops','loopVersions') ORDER BY field,collection_order,record_key`, workspace)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for result.Next() {
-			var field, key string
-			var order int
-			var raw []byte
-			if err := result.Scan(&field, &key, &order, &raw); err != nil {
-				t.Fatal(err)
-			}
-			rows = append(rows, []any{field, key, order, json.RawMessage(raw)})
-		}
-		if err := result.Err(); err != nil {
-			t.Fatal(err)
-		}
-		_ = result.Close()
-		var search []any
-		result, err = f.db.QueryContext(t.Context(), `SELECT field,record_key,content FROM metadata_search_documents WHERE workspace_key=? AND field IN ('loops','loopVersions') ORDER BY field,record_key`, workspace)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for result.Next() {
-			var field, key, content string
-			if err := result.Scan(&field, &key, &content); err != nil {
-				t.Fatal(err)
-			}
-			search = append(search, []any{field, key, content})
-		}
-		if err := result.Err(); err != nil {
-			t.Fatal(err)
-		}
-		_ = result.Close()
-		var root []byte
-		if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&root); err != nil {
-			t.Fatal(err)
-		}
-		events, err := f.Events(t.Context(), target)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var written []any
-		for _, event := range events {
-			if !prior[event.ID] {
-				written = append(written, []any{event.Type, event.AggregateID, event.Payload, event.PreviousValues})
-			}
-		}
-		var published []any
-		for _, event := range hooks {
-			published = append(published, []any{event.Type, event.AggregateID, event.Payload, event.PreviousValues})
-		}
-		for _, event := range live {
-			published = append(published, []any{event.Type, event.AggregateID, event.ActorID, event.Payload})
-		}
-		raw, err := json.Marshal([]any{rows, search, json.RawMessage(root), written, published})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(raw)
+		largeRowWriteSeed(t, f, data)
 	}
 	for index, spec := range cases {
 		if index%4 != part {
@@ -275,112 +191,77 @@ func largeLoopRunStamps(t *testing.T, part int, reloads ...bool) {
 		}
 		for _, reload := range reloads {
 			t.Run(fmt.Sprintf("%s/reload=%t", spec.name, reload), func(t *testing.T) {
-				var want string
-				var wantVersion domain.LoopVersion
-				var wantErr error
-				for _, source := range []*SQLiteStore{f.SQLiteStore, view} {
-					if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
-						t.Fatal(err)
-					}
-					reset(spec.seed)
-					if reload {
-						if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
-							t.Fatal(err)
+				reset(spec.seed)
+				if reload && spec.name == "existing-version-at-max" {
+					t.Run("default-work-budget", func(t *testing.T) {
+						t.Setenv("FLOW_METADATA_WORK_BYTES", strconv.Itoa(metadataWorkBytesDefault))
+						opened, err := OpenDatabaseContext(t.Context(), config)
+						if opened != nil {
+							_ = opened.Close()
 						}
-					}
-					if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
-						t.Fatal(err)
-					}
-					bounded := source.BoundedMetadataEnabled()
-					// The server's start read stays open over the stamp.
-					var read *LoopRunStartRead
-					ctx := t.Context()
-					owner := &loopRunStartOwner{}
-					peak := watch(source)
-					if bounded {
-						var found bool
-						read, found, err = source.BeginLoopRunStartRead(t.Context(), workspace, target)
-						if err != nil || !found || len(read.Data.Loops) != 1 {
-							peak.stop()
-							t.Fatal("start read failed", found, err)
+						if opened != nil || !errors.Is(err, ErrMetadataWorkBudget) {
+							t.Fatalf("startup with the default work budget: %v", err)
 						}
-						if ctx, err = read.MutationContext(t.Context()); err != nil {
-							t.Fatal(err)
-						}
-					} else {
-						ctx = owner.context(ctx)
-					}
-					if spec.peer != nil {
-						largeLoopRunStampPeerLoop(t, f, workspace, target, spec.peer)
-					}
-					prior := map[string]bool{}
-					events, err := f.Events(t.Context(), target)
+					})
+				}
+				source := f.SQLiteStore
+				if reload {
+					var err error
+					source, err = OpenDatabaseContext(t.Context(), config)
 					if err != nil {
 						t.Fatal(err)
 					}
-					for _, event := range events {
-						prior[event.ID] = true
-					}
-					var hooks []domain.DomainEvent
-					var live []domain.RealtimeEvent
-					source.SetWebhookSink(func(_ string, event domain.DomainEvent) { hooks = append(hooks, event) })
-					source.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { live = append(live, event) })
-					var version domain.LoopVersion
-					attempts := 0
-					stamp := loopRunStartStamp(target, now, &version, func(*domain.Bootstrap) {
-						attempts++
-						peak.sample(source)
-					})
-					ctx = WithSQLStatementObserver(ctx, func(string) { peak.sample(source) })
-					err = source.MutateLoopRunStart(ctx, workspace, target, map[string]any{"runId": "run", "trigger": "manual"}, stamp)
-					worst := peak.stop()
-					source.SetWebhookSink(nil)
-					source.SetRealtimeSink(nil)
-					if read != nil {
-						read.Close()
-					}
-					owner.Close()
-					got := capture(prior, hooks, live)
-					if bounded {
-						if used := source.MetadataWorkUsedForTesting(); used != 0 {
-							t.Fatalf("bounded stamp left %d work bytes", used)
-						}
-						if source.WorkspaceMetadataDecodes() != 0 {
-							t.Fatal("bounded stamp decoded complete metadata")
-						}
-					}
-					t.Logf("%s reload=%t bounded=%t err=%v attempts=%d peak_work=%d", spec.name, reload, bounded, err, attempts, worst)
-					if !bounded {
-						want, wantVersion, wantErr = got, version, err
-						if spec.refused != (err != nil && errors.Is(err, ErrTransactionWriteBudget)) || !spec.refused && (err != nil || version.ID != spec.want) {
-							t.Fatalf("literal stamp err=%v version=%q, want refused=%t %q", err, version.ID, spec.refused, spec.want)
-						}
-						if spec.peer != nil && attempts < 1 {
-							t.Fatal("literal stamp did not run")
-						}
-						continue
-					}
-					if (err == nil) != (wantErr == nil) || err != nil && (err.Error() != wantErr.Error() || !errors.Is(err, ErrTransactionWriteBudget)) {
-						t.Fatalf("bounded stamp err=%v, literal err=%v", err, wantErr)
-					}
-					if version.ID != wantVersion.ID || version.Version != wantVersion.Version {
-						t.Fatalf("bounded version %+v, literal %+v", version.ID, wantVersion.ID)
-					}
-					if got != want {
-						t.Fatalf("bounded stamp effects differ\nliteral: %s\nbounded: %s", largeLoopRunStampDiff(want, got), largeLoopRunStampDiff(got, want))
-					}
+					t.Cleanup(func() { _ = source.Close() })
+				} else if err := source.ReloadWorkspace(t.Context(), workspace); err != nil {
+					t.Fatal(err)
 				}
+				peak := watch(source)
+				defer peak.stop()
+				decodes := source.WorkspaceMetadataDecodes()
+				read, found, err := source.BeginLoopRunStartRead(t.Context(), workspace, target)
+				if err != nil || !found || len(read.Data.Loops) != 1 {
+					t.Fatal("start read failed", found, err)
+				}
+				defer read.Close()
+				captured := read.Data.Loops[0]
+				ctx, err := read.MutationContext(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if spec.peer != nil {
+					largeLoopRunStampPeerLoop(t, f, workspace, target, spec.peer)
+				}
+				prior := captureLoopStampState(t, f, workspace)
+				journal := loopStampJournal(t, source, f.data.Workspace.ID, "")
+				var hooks []domain.DomainEvent
+				var live []domain.RealtimeEvent
+				source.SetWebhookSink(func(_ string, event domain.DomainEvent) { hooks = append(hooks, event) })
+				source.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { live = append(live, event) })
+				var version domain.LoopVersion
+				attempts := 0
+				stamp := loopRunStartStamp(target, now, &version, func(*domain.Bootstrap) {
+					attempts++
+					peak.sample(source)
+				})
+				ctx = WithSQLStatementObserver(ctx, func(string) { peak.sample(source) })
+				err = source.MutateLoopRunStart(ctx, workspace, target, map[string]any{"runId": "run", "trigger": "manual"}, stamp)
+				worst := peak.stop()
+				source.SetWebhookSink(nil)
+				source.SetRealtimeSink(nil)
+				read.Close()
+				if source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != decodes || worst > 176<<20 {
+					t.Fatalf("stamp leaked work, decoded the workspace, or exceeded its work limit: peak=%d", worst)
+				}
+				t.Logf("attempts=%d peak_work=%d", attempts, worst)
+				wantAttempts := 1
+				if spec.name == "peer-stamped-conflict" || spec.name == "peer-existing-version-stamped" {
+					wantAttempts = 2
+				}
+				if spec.refused && !errors.Is(err, ErrTransactionWriteBudget) || !spec.refused && err != nil || attempts != wantAttempts {
+					t.Fatalf("stamp error=%v attempts=%d, want attempts=%d transaction budget refusal=%t", err, attempts, wantAttempts, spec.refused)
+				}
+				checkLoopStamp(t, f, target, now, prior, journal, hooks, live, version, spec.want, spec.refused, &captured)
 			})
 		}
 	}
-}
-
-// diff clips text around its first difference from other.
-func largeLoopRunStampDiff(text, other string) string {
-	index := 0
-	for index < len(text) && index < len(other) && text[index] == other[index] {
-		index++
-	}
-	start := max(index-400, 0)
-	return fmt.Sprintf("@%d/%d: %s", index, len(text), strings.ToValidUTF8(text[start:min(index+400, len(text))], "?"))
 }

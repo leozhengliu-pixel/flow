@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -229,13 +230,13 @@ func TestScaleHotPulseGroupScheduleProjection(t *testing.T) {
 }
 
 func TestScaleHotPulseGroupWarmReload(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, id := f.data.Workspace.URLKey, idgen.New("pulse-group-")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects", "projectUpdates", "userSettings"), workspace, "scale_p21.pulse_group_seed", "", nil, func(data *domain.Bootstrap) error {
+	var update domain.ProjectUpdate
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "projects", "projectUpdates", "userSettings"), workspace, "scale_p21.pulse_group_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: id, Name: "Owned", Description: strings.Repeat("unrelated ", 300000)})
-		data.ProjectUpdates[id] = []domain.ProjectUpdate{{ID: id + "-update", ProjectID: id, User: data.Viewer, Body: "Full body", Comments: []domain.Comment{{ID: "comment", Body: "Full comment"}}, Reactions: map[string][]string{"like": {data.Viewer.ID}}, CreatedAt: time.Date(2026, 11, 14, 1, 0, 0, 0, time.UTC)}}
+		update = domain.ProjectUpdate{ID: id + "-update", ProjectID: id, User: data.Viewer, Body: "Full body", Comments: []domain.Comment{{ID: "comment", Body: "Full comment"}}, Reactions: map[string][]string{"like": {data.Viewer.ID}}, CreatedAt: time.Date(2026, 11, 14, 1, 0, 0, 0, time.UTC)}
+		data.ProjectUpdates[id] = []domain.ProjectUpdate{update}
 		settings := data.UserSettings[data.Viewer.ID]
 		settings.FeedLastSeenTime = "1730000000000"
 		data.UserSettings[data.Viewer.ID] = settings
@@ -243,26 +244,29 @@ func TestScaleHotPulseGroupWarmReload(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	expected := []*PulseFeedEntry{{Kind: "project", SourceID: id, UpdateID: update.ID, CreatedAt: update.CreatedAt,
+		AuthorID: update.User.ID, Comments: 1, Reactions: 1, Score: PulsePopularScore(1, 1, update.CreatedAt), Mentions: []string{}}}
 	for _, reload := range []bool{false, true} {
 		if reload {
-			if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
-				t.Fatal(err)
-			}
+			reloadFromRows(t, f.SQLiteStore, workspace)
 		}
 		view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, _ := f.PulseFeed(workspace)
 		read, found, err := view.BeginPulseRead(t.Context(), workspace, true)
 		if err != nil || !found {
 			t.Fatal(found, err)
 		}
-		if !scaleHotPulseCompactIndexEqual(read.Snapshot.Recent, want.Recent) || !scaleHotPulseCompactIndexEqual(read.Snapshot.Popular, want.Popular) {
+		if !reflect.DeepEqual(read.Snapshot.Recent, expected) || !reflect.DeepEqual(read.Snapshot.Popular, expected) {
 			t.Fatal("warm/reloaded index differs", reload)
 		}
-		if err := read.LoadUpdates(t.Context(), "project", id, nil); err != nil || !reflect.DeepEqual(read.Snapshot.ProjectUpdates[id], want.ProjectUpdates[id]) {
-			t.Fatal("warm/reloaded full update differs", reload, err)
+		if err := read.LoadUpdates(t.Context(), "project", id, nil); err != nil {
+			t.Fatal("warm/reloaded update missing", reload, err)
+		}
+		scaleHotPulseWireEqual(t, read.Snapshot.ProjectUpdates[id], []domain.ProjectUpdate{update})
+		if err := read.LoadUserSettings(t.Context(), update.User.ID); err != nil || read.Snapshot.UserSettings[update.User.ID].FeedLastSeenTime != "1730000000000" {
+			t.Fatal("warm/reloaded last seen differs", reload, err)
 		}
 		read.Close()
 		if view.metadataResidency.work.used != 0 || view.WorkspaceMetadataDecodes() != 0 {
@@ -372,101 +376,131 @@ func TestScaleHotPulseGroupUpdateBodyScaling(t *testing.T) {
 }
 
 func TestScaleHotPulseGroupWireTimestamps(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, project, initiative := f.data.Workspace.URLKey, idgen.New("pulse-wire-project-"), idgen.New("pulse-wire-initiative-")
 	at := time.Date(2026, 11, 14, 9, 17, 33, 987654321, time.FixedZone(strings.Repeat("detached-pulse-zone", 1000), 5*3600+45*60+31))
 	edited, due := at.Add(time.Minute), at.Add(time.Hour)
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projects", "initiatives", "projectUpdates", "initiativeUpdates", "settings"), workspace, "scale_p21.pulse_wire_seed", "", nil, func(data *domain.Bootstrap) error {
-		data.Projects = append(data.Projects, domain.Project{ID: project, Name: "Wire project", CreatedAt: at, UpdatedAt: edited})
-		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: initiative, Name: "Wire initiative", Creator: data.Viewer, CreatedAt: at, UpdatedAt: edited})
+	var wantProject domain.Project
+	var wantInitiative domain.Initiative
+	var wantProjectUpdate domain.ProjectUpdate
+	var wantInitiativeUpdate domain.InitiativeUpdate
+	var cursors map[string]time.Time
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "projects", "initiatives", "projectUpdates", "initiativeUpdates", "settings"), workspace, "scale_p21.pulse_wire_seed", "", nil, func(data *domain.Bootstrap) error {
+		wantProject = domain.Project{ID: project, Name: "Wire project", CreatedAt: at, UpdatedAt: edited}
+		wantInitiative = domain.Initiative{
+			ID: initiative, Name: "Wire initiative", Creator: data.Viewer, CreatedAt: at, UpdatedAt: edited,
+			ContributingTeamIDs: []string{}, LabelIDs: []string{}, ProjectIDs: []string{}, ParentInitiativeIDs: []string{},
+			Resources: []domain.InitiativeResource{},
+			Comments:  []domain.Comment{}, DescriptionHistory: []domain.InitiativeDescriptionRevision{},
+			UpdateSchedule:    domain.InitiativeUpdateSchedule{Cadence: "none", Weekday: 1, TimeRange: "09:00-12:00"},
+			NotificationRules: domain.InitiativeNotificationRules{DescriptionChanges: true, NewUpdate: true},
+		}
+		data.Projects = append(data.Projects, wantProject)
+		data.Initiatives = append(data.Initiatives, wantInitiative)
 		bodyData := map[string]any{"stamp": at, "pointer": &edited, "nested": map[string]any{"when": due},
 			"content": []any{map[string]any{"type": "userMention", "id": data.Viewer.ID}}}
-		data.ProjectUpdates[project] = []domain.ProjectUpdate{{ID: project + "-update", ProjectID: project,
+		wantProjectUpdate = domain.ProjectUpdate{ID: project + "-update", ProjectID: project,
 			Body: "Wire project body", BodyData: bodyData, User: data.Viewer, CreatedAt: at, EditedAt: &edited, DueAt: &due,
 			Comments:    []domain.Comment{{ID: project + "-comment", Body: "Complete comment", CreatedAt: at, EditedAt: &edited, User: data.Viewer, BodyData: bodyData}},
 			Attachments: []domain.Attachment{{ID: project + "-attachment", CreatedAt: at, Creator: data.Viewer}},
 			Snapshot:    &domain.PulseSnapshot{CapturedAt: at, Status: "wire"},
-		}}
-		data.InitiativeUpdates[initiative] = []domain.InitiativeUpdate{{ID: initiative + "-update", InitiativeID: initiative,
+		}
+		wantInitiativeUpdate = domain.InitiativeUpdate{ID: initiative + "-update", InitiativeID: initiative,
 			Body: "Wire initiative body", BodyData: bodyData, User: data.Viewer, CreatedAt: edited, EditedAt: &edited,
+			Comments: []domain.Comment{}, Reactions: map[string][]string{},
 			Snapshot: &domain.PulseSnapshot{CapturedAt: at, Status: "wire"},
-		}}
-		data.Settings["pulseDeliveryCursors"] = map[string]time.Time{data.Viewer.ID: at}
+		}
+		data.ProjectUpdates[project] = []domain.ProjectUpdate{wantProjectUpdate}
+		data.InitiativeUpdates[initiative] = []domain.InitiativeUpdate{wantInitiativeUpdate}
+		cursors = map[string]time.Time{data.Viewer.ID: at}
+		data.Settings["pulseDeliveryCursors"] = cursors
 		return nil
 	}); err != nil {
 		t.Fatal("supported native timestamp producer failed", err)
 	}
-	for _, reload := range []bool{false, true} {
-		if reload {
-			if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
+	native := scaleHotLogoStore(t, map[string]domain.Bootstrap{workspace: {
+		Workspace:         f.data.Workspace,
+		Projects:          []domain.Project{wantProject},
+		Initiatives:       []domain.Initiative{wantInitiative},
+		ProjectUpdates:    map[string][]domain.ProjectUpdate{project: {wantProjectUpdate}},
+		InitiativeUpdates: map[string][]domain.InitiativeUpdate{initiative: {wantInitiativeUpdate}},
+		Settings:          map[string]any{"pulseDeliveryCursors": cursors},
+	}})
+	for _, phase := range []string{"native", "warm", "reloaded"} {
+		projectStamp, initiativeStamp := at, edited
+		if phase == "reloaded" {
+			reloadFromRows(t, f.SQLiteStore, workspace)
+		}
+		if phase != "native" {
+			// JSON stores offsets to minute precision, dropping the 31 offset seconds.
+			projectStamp, initiativeStamp = at.Add(31*time.Second), edited.Add(31*time.Second)
+		}
+		wantRecent := []*PulseFeedEntry{
+			{Kind: "initiative", SourceID: initiative, UpdateID: wantInitiativeUpdate.ID, AuthorID: wantInitiativeUpdate.User.ID,
+				CreatedAt: edited, Score: PulsePopularScore(0, 0, initiativeStamp), Mentions: []string{wantInitiativeUpdate.User.ID}},
+			{Kind: "project", SourceID: project, UpdateID: wantProjectUpdate.ID, AuthorID: wantProjectUpdate.User.ID,
+				CreatedAt: at, Score: PulsePopularScore(1, 0, projectStamp), Comments: 1, Mentions: []string{wantProjectUpdate.User.ID}},
+		}
+		wantStamps := []time.Time{initiativeStamp, projectStamp}
+		view := native
+		if phase != "native" {
+			var err error
+			view, err = f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+			if err != nil {
 				t.Fatal(err)
 			}
 		}
-		want, _ := f.PulseFeed(workspace)
-		// The real warm producer retains typed timestamps in interface fields.
-		// Reloading later uses the literal loader's JSON-decoded representation.
-		if !reload {
-			stamp, ok := want.ProjectUpdates[project][0].BodyData["stamp"].(time.Time)
-			if !ok || !stamp.Equal(at) {
-				t.Fatal("native producer fixture lost its typed BodyData time")
-			}
-		}
-		view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-		if err != nil {
-			t.Fatal(err)
-		}
 		read, found, err := view.BeginPulseRead(t.Context(), workspace, true)
 		if err != nil || !found {
-			t.Fatal("detached fixed-zone read rejected", reload, found, err)
+			t.Fatal("detached fixed-zone read rejected", phase, found, err)
 		}
+		scaleHotPulseWireEqual(t, read.Snapshot.Recent, wantRecent)
+		scaleHotPulseWireEqual(t, read.Snapshot.Popular, []*PulseFeedEntry{wantRecent[1], wantRecent[0]})
 		for index, entry := range read.Snapshot.Recent {
-			expected := *want.Recent[index]
-			expected.Search = ""
-			scaleHotPulseWireEqual(t, entry, expected)
-			if !entry.CreatedAt.Equal(expected.CreatedAt) || entry.CreatedAt.UnixNano() != expected.CreatedAt.UnixNano() || entry.Score != expected.Score {
-				t.Fatal("wire projection changed ordering/score instant", reload)
+			if !entry.CreatedAt.Equal(wantStamps[index]) || entry.CreatedAt.UnixNano() != wantStamps[index].UnixNano() {
+				t.Fatal("wire projection changed ordering/score instant", phase)
 			}
 			match, err := read.MatchSearch(t.Context(), entry, strings.ToLower("wire"))
 			if err != nil || !match {
-				t.Fatal("BodyData timestamps changed search", reload, err)
+				t.Fatal("BodyData timestamps changed search", phase, err)
 			}
 		}
 		for _, target := range []struct{ kind, id string }{{"project", project}, {"initiative", initiative}} {
 			if err := read.LoadUpdates(t.Context(), target.kind, target.id, nil); err != nil {
-				t.Fatal("detached fixed-zone detail rejected", reload, err)
+				t.Fatal("detached fixed-zone detail rejected", phase, err)
 			}
 			snapshot, err := read.LoadLatestSnapshot(t.Context(), target.kind, target.id)
 			if err != nil {
-				t.Fatal("detached fixed-zone composer snapshot rejected", reload, err)
+				t.Fatal("detached fixed-zone composer snapshot rejected", phase, err)
 			}
 			if err := read.LoadSource(t.Context(), target.kind, target.id); err != nil {
-				t.Fatal("detached fixed-zone source rejected", reload, err)
+				t.Fatal("detached fixed-zone source rejected", phase, err)
 			}
 			if target.kind == "project" {
-				scaleHotPulseWireEqual(t, read.Snapshot.ProjectUpdates[project], want.ProjectUpdates[project])
-				scaleHotPulseWireEqual(t, snapshot, want.ProjectUpdates[project][0].Snapshot)
-				for index, source := range want.Projects {
-					if source.ID == project {
-						scaleHotPulseWireEqual(t, read.Snapshot.Projects[index], source)
-					}
+				scaleHotPulseWireEqual(t, read.Snapshot.ProjectUpdates[project], []domain.ProjectUpdate{wantProjectUpdate})
+				scaleHotPulseWireEqual(t, snapshot, wantProjectUpdate.Snapshot)
+				index := slices.IndexFunc(read.Snapshot.Projects, func(source domain.Project) bool { return source.ID == project })
+				if index < 0 {
+					t.Fatal("project source missing")
 				}
+				scaleHotPulseWireEqual(t, read.Snapshot.Projects[index], wantProject)
 			} else {
-				scaleHotPulseWireEqual(t, read.Snapshot.InitiativeUpdates[initiative], want.InitiativeUpdates[initiative])
-				scaleHotPulseWireEqual(t, snapshot, want.InitiativeUpdates[initiative][0].Snapshot)
-				for index, source := range want.Initiatives {
-					if source.ID == initiative {
-						scaleHotPulseWireEqual(t, read.Snapshot.Initiatives[index], source)
-					}
+				scaleHotPulseWireEqual(t, read.Snapshot.InitiativeUpdates[initiative], []domain.InitiativeUpdate{wantInitiativeUpdate})
+				scaleHotPulseWireEqual(t, snapshot, wantInitiativeUpdate.Snapshot)
+				index := slices.IndexFunc(read.Snapshot.Initiatives, func(source domain.Initiative) bool { return source.ID == initiative })
+				if index < 0 {
+					t.Fatal("initiative source missing")
 				}
+				scaleHotPulseWireEqual(t, read.Snapshot.Initiatives[index], wantInitiative)
 			}
 		}
-		if !reload {
-			stamp := read.Snapshot.ProjectUpdates[project][0].BodyData["stamp"].(time.Time)
-			if !stamp.Equal(at) || stamp.Location().String() == at.Location().String() {
+		if phase == "native" {
+			stamp, ok := read.Snapshot.ProjectUpdates[project][0].BodyData["stamp"].(time.Time)
+			if !ok || !stamp.Equal(at) || stamp.Location().String() == at.Location().String() {
 				t.Fatal("detached time retained a native Location graph or changed instant")
 			}
+		} else if stamp := read.Snapshot.ProjectUpdates[project][0].BodyData["stamp"]; stamp != "2026-11-14T09:17:33.987654321+05:45" {
+			t.Fatal("persisted BodyData timestamp changed", phase, stamp)
 		}
 		read.Close()
 		schedule, found, err := view.BeginPulseScheduleRead(t.Context(), workspace)
@@ -474,13 +508,12 @@ func TestScaleHotPulseGroupWireTimestamps(t *testing.T) {
 			t.Fatal(found, err)
 		}
 		if err := schedule.LoadSchedule(t.Context()); err != nil {
-			t.Fatal("detached fixed-zone cursor rejected", reload, err)
+			t.Fatal("detached fixed-zone cursor rejected", phase, err)
 		}
-		metadata, _ := f.WorkspaceMetadataFields(workspace, "settings")
-		scaleHotPulseWireEqual(t, schedule.Snapshot.Settings["pulseDeliveryCursors"], metadata.Settings["pulseDeliveryCursors"])
+		scaleHotPulseWireEqual(t, schedule.Snapshot.Settings["pulseDeliveryCursors"], cursors)
 		schedule.Close()
 		if view.metadataResidency.work.used != 0 || view.WorkspaceMetadataDecodes() != 0 {
-			t.Fatal("wire timestamp read leaked work or decoded full metadata", reload)
+			t.Fatal("wire timestamp read leaked work or decoded full metadata", phase)
 		}
 		view.releaseMetadataLogicalSources()
 	}

@@ -11,11 +11,7 @@ import (
 )
 
 func TestScaleBoundedPeerActivation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	open := func() *store.SQLiteStore {
 		t.Helper()
@@ -30,15 +26,11 @@ func TestScaleBoundedPeerActivation(t *testing.T) {
 	fixture := resourceAccessScaleFixture(t, seed)
 	workspace, user, team := fixture.data.Workspace.URLKey, fixture.data.Viewer, fixture.data.Teams[0].ID
 	project := idgen.New("peer-project-")
-	if err := seed.MutateWorkspace(t.Context(), workspace, "test.peer_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := seed.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.peer_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: project, Name: "Before", TeamIDs: []string{team}})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
-	}
-	report, err := seed.PrepareBoundedMetadata(t.Context())
-	if err != nil || !report.Ready {
-		t.Fatalf("metadata preparation failed: ready=%t, error=%v", report.Ready, err)
 	}
 	_, token, err := seed.Login(t.Context(), user.Email, "p03-fixture-password")
 	if err != nil {
@@ -46,12 +38,11 @@ func TestScaleBoundedPeerActivation(t *testing.T) {
 	}
 	fixture.host.Close()
 
-	t.Setenv("FLOW_BOUNDED_METADATA", "on")
 	writer, peer := open(), open()
 	receiver := &server{store: peer, realtime: newRealtimeHub()}
 	if !writer.BoundedMetadataEnabled() || !peer.BoundedMetadataEnabled() ||
 		receiver.recordPeerSyncMode() != "on" || !receiver.syncV2RealtimeEnabled() {
-		t.Fatal("replicas did not activate the full flag set")
+		t.Fatal("replicas did not open with bounded metadata and compact peer sync")
 	}
 	if err := receiver.syncPeerWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)

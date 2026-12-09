@@ -103,7 +103,6 @@ func TestScaleChatAuthorizationOnlyPreservesPolicy(t *testing.T) {
 }
 
 func TestScaleDelegationAndCrossWorkspace(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		_, requester := resourceAccessScaleJoin(t, f, "P18 requester", idgen.New("p18-requester-")+"@example.test", "member", f.data.Teams[0].ID)

@@ -10,7 +10,6 @@ import (
 )
 
 func TestScaleCanonicalAndSelectedWritersInterleave(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	peers := newScalePeerServers(t)
 	f := scaleCreateFixture(t, peers.stores[0], peers.servers[0], peers.first)
 	workspace := f.data.Workspace.URLKey

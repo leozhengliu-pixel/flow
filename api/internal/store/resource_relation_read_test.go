@@ -174,9 +174,6 @@ func TestScaleResourceRelationCaptureQuotaAndConcurrent(t *testing.T) {
 }
 
 func TestScaleResourceRelationWarmReloadBodyBound(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("relation-reader-")
 	at := time.Date(2026, 11, 14, 1, 2, 3, 4, time.UTC)
@@ -191,7 +188,7 @@ func TestScaleResourceRelationWarmReloadBodyBound(t *testing.T) {
 	}
 	held := map[workProfile]int{}
 	for _, scale := range []int{1, 10} {
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.relation_reader_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.relation_reader_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Projects = []domain.Project{
 				{ID: prefix + "target", Name: "Target", TeamIDs: []string{data.Teams[0].ID}, Description: strings.Repeat("unrelated body ", scale*10000)},
 				{ID: prefix + "other", Name: "Other", TeamIDs: []string{data.Teams[0].ID}},
@@ -263,15 +260,12 @@ func TestScaleResourceRelationWarmReloadBodyBound(t *testing.T) {
 }
 
 func TestScaleResourceRelationSQLSnapshotRecovery(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
 	team := f.data.Teams[0].ID
 	project := domain.Project{ID: "relation-target", Name: "Target", TeamIDs: []string{team}}
 	relation := domain.ProjectRelation{ID: "relation-edge", ProjectID: project.ID, RelatedProjectID: "relation-other", Type: "related"}
-	if err := f.MutateWorkspace(ctx, workspace, "test.relation_snapshot_seed", project.ID, nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "test.relation_snapshot_seed", project.ID, nil, func(data *domain.Bootstrap) error {
 		data.Projects = []domain.Project{project, {ID: relation.RelatedProjectID, TeamIDs: []string{team}}}
 		data.ProjectRelations = []domain.ProjectRelation{relation}
 		return nil
@@ -310,13 +304,10 @@ func TestScaleResourceRelationSQLSnapshotRecovery(t *testing.T) {
 }
 
 func TestScaleResourceRelationBorrowedSQLPoolOne(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("relation-snapshot-")
 	private := prefix + "private"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.relation_snapshot_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.relation_snapshot_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: private, Key: private, Private: true})
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
 		data.Projects = []domain.Project{
@@ -347,7 +338,7 @@ func TestScaleResourceRelationBorrowedSQLPoolOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer oldSource.Close()
-	snapshot, release, err := f.BeginWorkspaceRead(t.Context(), workspace)
+	snapshot, release, err := f.BeginWorkspaceRead(WithColdWork(t.Context(), "relation snapshot fixture"), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +351,7 @@ func TestScaleResourceRelationBorrowedSQLPoolOne(t *testing.T) {
 	if held.reader == nil || held.metadata.ProjectRelations[0].ID != prefix+"old-project" {
 		t.Fatal("test did not capture a real earlier SQL/native snapshot")
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.relation_snapshot_current", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.relation_snapshot_current", "", nil, func(data *domain.Bootstrap) error {
 		data.ProjectRelations[0].ID = prefix + "current-project"
 		data.InitiativeRelations[0].ID = prefix + "current-initiative"
 		return nil
@@ -406,9 +397,10 @@ func TestScaleResourceRelationBorrowedSQLPoolOne(t *testing.T) {
 			read.Close()
 			t.Fatal(kind, err)
 		}
-		if kind == "projects" && !reflect.DeepEqual(read.ProjectRelations, literal.ProjectRelations) ||
-			kind == "initiatives" && !reflect.DeepEqual(read.InitiativeRelations, literal.InitiativeRelations) {
-			t.Fatal("current native relation/old SQL authority boundary changed", kind)
+		// A newer installed generation requires recovery from the borrowed SQL snapshot.
+		if kind == "projects" && !reflect.DeepEqual(read.ProjectRelations, held.metadata.ProjectRelations) ||
+			kind == "initiatives" && !reflect.DeepEqual(read.InitiativeRelations, held.metadata.InitiativeRelations) {
+			t.Fatal("relation rows escaped the borrowed SQL snapshot", kind)
 		}
 		read.Close()
 		if view.MetadataWorkUsedForTesting() != base {

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -52,25 +54,19 @@ func loopNextRunPeak(source *store.SQLiteStore) func() int {
 	}
 }
 
-// The schedule runner's loop.scheduled stamp (setLoopNextRun) with
-// bounded metadata against the literal stamp, byte for byte (loop rows,
-// search documents, the root, events, webhooks and realtime), warm and
-// SQL-reloaded: small and large loops up to the literal writer's maximum,
-// rows the literal writer refuses, named time zones, duplicates, a missing
-// loop and peers that commit to the loop row before the stamp.
-func TestLoopNextRunDifferential(t *testing.T) {
+func TestLoopNextRunOutcomes(t *testing.T) {
 	loopNextRun(t, false)
 }
 
-func TestLoopNextRunReloadedDifferential(t *testing.T) {
+func TestLoopNextRunReopenedOutcomes(t *testing.T) {
 	loopNextRun(t, true)
 }
 
 func loopNextRun(t *testing.T, reload bool) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	// Reloading the largest seeded row needs additional parser work. The
+	// stamp's SQL transaction limit is independent of this allowance.
+	t.Setenv("FLOW_METADATA_WORK_BYTES", "536870912")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo, err := store.OpenDatabase(config)
 	if err != nil {
@@ -82,10 +78,6 @@ func loopNextRun(t *testing.T, reload bool) {
 		t.Fatal(err)
 	}
 	workspace := f.data.Workspace.URLKey
-	probe, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
 	reader := &scaleDatabase{config: config}
 	t.Cleanup(func() {
 		if reader.reader != nil {
@@ -100,7 +92,7 @@ func loopNextRun(t *testing.T, reload bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw421_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw421_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: prefix + "hook", Enabled: true, URL: "https://example.test/sw421"})
 		return nil
 	}); err != nil {
@@ -119,15 +111,15 @@ func loopNextRun(t *testing.T, reload bool) {
 	}
 	earlier := next.Add(-24 * time.Hour)
 	cases := []struct {
-		name    string
-		seed    func(*domain.Bootstrap)
-		loopID  string
-		next    time.Time
-		peer    func(*domain.Loop)
-		raw     int // instructions written to the canonical row directly
-		refused bool
-		missing bool
-		sqlite  bool
+		name              string
+		seed              func(*domain.Bootstrap)
+		loopID            string
+		next              time.Time
+		peer              func(*domain.Loop)
+		raw               int // instructions written to the canonical row directly
+		refused           bool
+		missing           bool
+		sqlite, duplicate bool
 	}{
 		{name: "small", next: next},
 		{name: "named-time-zone", next: time.Date(2026, 11, 18, 9, 0, 0, 0, york)},
@@ -136,7 +128,7 @@ func loopNextRun(t *testing.T, reload bool) {
 		{name: "large-4mib", next: next, seed: instructions(4 << 20)},
 		{name: "large-at-max", next: next, seed: instructions(15 << 20)},
 		{name: "large-time-zone-earlier", next: earlier.In(york), seed: instructions(4 << 20)},
-		{name: "duplicate-occurrences", next: next, seed: func(data *domain.Bootstrap) {
+		{name: "duplicate-occurrences", next: next, duplicate: true, seed: func(data *domain.Bootstrap) {
 			second := loop(target)
 			second.Name, second.Instructions = "Second occurrence", loopNextRunBody("second", 300<<10)
 			data.Loops = append(data.Loops, second)
@@ -149,7 +141,7 @@ func loopNextRun(t *testing.T, reload bool) {
 			peer: func(item *domain.Loop) { item.NextRunAt = &earlier }},
 		{name: "peer-scheduled-conflict-small", next: next, sqlite: true,
 			peer: func(item *domain.Loop) { item.NextRunAt = &earlier }},
-		{name: "over-literal-maximum", next: next, raw: 24 << 20, refused: true, sqlite: true},
+		{name: "over-write-budget", next: next, raw: 24 << 20, refused: true, sqlite: true},
 	}
 	query := func(t *testing.T, statement string, args ...any) [][]any {
 		t.Helper()
@@ -190,8 +182,7 @@ func loopNextRun(t *testing.T, reload bool) {
 		}
 		return result
 	}
-	// rewrite replaces the canonical loop row's JSON as a writer in another
-	// process would, after both copies were installed.
+	// Rewrite the canonical row after the serving store installs its image.
 	rewrite := func(t *testing.T, edit func(*domain.Loop)) {
 		t.Helper()
 		rows := query(t, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='loops' AND record_key=?`, workspace, target)
@@ -210,135 +201,262 @@ func loopNextRun(t *testing.T, reload bool) {
 		if _, err := reader.reader.ExecContext(context.Background(), `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='loops' AND record_key=?`, raw, workspace, target); err != nil {
 			t.Fatal(err)
 		}
+		repairFixtureJournal(t, repo)
 	}
+	const recordsSQL = `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('loops','loopVersions') ORDER BY field,collection_order,record_key`
+	const searchSQL = `SELECT field,record_key,content FROM metadata_search_documents WHERE workspace_key=? AND field='loops' ORDER BY field,record_key`
+	const rootSQL = `SELECT data FROM workspace_states WHERE workspace_key=?`
+	workspaceID := f.data.Workspace.ID
 	for _, spec := range cases {
-		t.Run(fmt.Sprintf("%s/reload=%t", spec.name, reload), func(t *testing.T) {
+		t.Run(spec.name, func(t *testing.T) {
 			if spec.sqlite && config.Driver != "sqlite" {
 				t.Skip("canonical row rewrites use SQLite placeholders; the other cases cover the configured database")
 			}
-			var want string
-			for _, source := range []*store.SQLiteStore{repo, probe} {
-				bounded := source.BoundedMetadataEnabled()
+			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw421_reset", "", nil, func(data *domain.Bootstrap) error {
+				data.Loops = []domain.Loop{loop(other), loop(target)}
+				data.LoopVersions = []domain.LoopVersion{{ID: other + "_v1", LoopID: other, Version: 1}}
+				if spec.seed != nil {
+					spec.seed(data)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if spec.raw > 0 {
+				rewrite(t, func(item *domain.Loop) { item.Instructions = loopNextRunBody("over the write budget", spec.raw) })
 				if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
-				if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "loops", "loopVersions"), workspace, "scale_p21.sw421_reset", "", nil, func(data *domain.Bootstrap) error {
-					data.Loops = []domain.Loop{loop(other), loop(target)}
-					data.LoopVersions = nil
-					if spec.seed != nil {
-						spec.seed(data)
-					}
-					return nil
-				}); err != nil {
+			}
+			source := repo
+			if reload {
+				var err error
+				source, err = store.OpenDatabaseContext(t.Context(), config)
+				if err != nil {
 					t.Fatal(err)
 				}
-				if spec.raw > 0 {
-					rewrite(t, func(item *domain.Loop) { item.Instructions = loopNextRunBody("over the literal maximum", spec.raw) })
+				t.Cleanup(func() { _ = source.Close() })
+			}
+			if spec.peer != nil {
+				rewrite(t, spec.peer)
+			}
+			before, search, root := query(t, recordsSQL, workspace), query(t, searchSQL, workspace), query(t, rootSQL, workspace)
+			head := issueGoldenHead(t, repo, workspace)
+			cursor, err := source.RecordJournalHead(t.Context(), workspaceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforeJournal, err := source.ReadCommittedChanges(t.Context(), workspaceID, cursor, 10, store.MetadataRecordPageMaxBytes)
+			if err != nil || beforeJournal.ResyncRequired || beforeJournal.AuthzEpoch == "" {
+				t.Fatalf("loop journal fixture is unready: %+v %v", beforeJournal, err)
+			}
+			var hooks []domain.DomainEvent
+			var live []domain.RealtimeEvent
+			source.SetWebhookSink(func(_ string, event domain.DomainEvent) { hooks = append(hooks, event) })
+			source.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { live = append(live, event) })
+			decodes := source.WorkspaceMetadataDecodes()
+			loopID := firstNonEmpty(spec.loopID, target)
+			stopPeak := loopNextRunPeak(source)
+			var stampErr, wantErr error
+			switch {
+			case spec.refused, spec.missing:
+				wantErr = errNotFound
+				if spec.refused {
+					wantErr = store.ErrTransactionWriteBudget
 				}
-				if reload || spec.raw > 0 {
-					if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if err := probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-					t.Fatal(err)
-				}
-				if spec.peer != nil {
-					rewrite(t, spec.peer)
-				}
-				prior := map[any]bool{}
-				for _, event := range query(t, `SELECT id FROM domain_events WHERE workspace_id=?`, f.data.Workspace.ID) {
-					prior[event[0]] = true
-				}
-				var hooks []domain.DomainEvent
-				var live []domain.RealtimeEvent
-				source.SetWebhookSink(func(_ string, event domain.DomainEvent) { hooks = append(hooks, event) })
-				source.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { live = append(live, event) })
-				decodes := source.WorkspaceMetadataDecodes()
-				// setLoopNextRun logs its error; the store call returns it.
-				service := &server{store: source}
-				loopID := firstNonEmpty(spec.loopID, target)
-				stamp := func(data *domain.Bootstrap) error {
+				stampErr = source.MutateLoopNextRun(t.Context(), workspace, loopID, func(data *domain.Bootstrap) error {
 					item := loopByID(data, loopID)
 					if item == nil {
 						return errNotFound
 					}
 					item.NextRunAt = &spec.next
 					return nil
-				}
-				var stampErr error
-				stopPeak := loopNextRunPeak(source)
-				switch {
-				case !spec.refused && !spec.missing && spec.peer == nil:
-					// The server entry point (it logs its error).
-					service.setLoopNextRun(workspace, loopID, spec.next)
-				case bounded:
-					stampErr = source.MutateLoopNextRun(context.Background(), workspace, loopID, stamp)
-				default:
-					stampErr = source.MutateWorkspace(store.WithMetadataFields(context.Background(), "loops"), workspace, "loop.scheduled", loopID, nil, stamp)
-				}
-				peak := stopPeak()
-				t.Logf("%s reload=%t bounded=%t err=%v peak_work=%d", spec.name, reload, bounded, stampErr, peak)
-				source.SetWebhookSink(nil)
-				source.SetRealtimeSink(nil)
-				var events [][]any
-				for _, event := range query(t, `SELECT event_type,aggregate_id,payload,previous_values,id FROM domain_events WHERE workspace_id=? ORDER BY created_at,id`, f.data.Workspace.ID) {
-					if !prior[event[4]] {
-						events = append(events, event[:4])
-					}
-				}
-				var published []any
-				for _, event := range hooks {
-					published = append(published, []any{event.Type, event.AggregateID, event.ActorID, event.Payload, event.PreviousValues, event.Snapshot})
-				}
-				for _, event := range live {
-					published = append(published, []any{event.Type, event.AggregateID, event.ActorID, event.ClientID, event.Payload})
-				}
-				errText := ""
-				if stampErr != nil {
-					errText = stampErr.Error()
-				}
-				encoded, err := json.Marshal(map[string]any{
-					"error":  errText,
-					"rows":   query(t, `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('loops','loopVersions') ORDER BY field,collection_order,record_key`, workspace),
-					"search": query(t, `SELECT field,record_key,content FROM metadata_search_documents WHERE workspace_key=? AND field='loops' ORDER BY field,record_key`, workspace),
-					"root":   query(t, `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace),
-					"events": events, "published": published,
 				})
-				if err != nil {
-					t.Fatal(err)
+			default:
+				(&server{store: source}).setLoopNextRun(workspace, loopID, spec.next)
+			}
+			peak := stopPeak()
+			t.Logf("reload=%t peak_work=%d", reload, peak)
+			source.SetWebhookSink(nil)
+			source.SetRealtimeSink(nil)
+			if !errors.Is(stampErr, wantErr) {
+				t.Fatalf("loop schedule error %v, want %v", stampErr, wantErr)
+			}
+			if source.WorkspaceMetadataDecodes() != decodes || source.MetadataWorkUsedForTesting() != 0 {
+				t.Fatal("loop stamp decoded complete metadata or retained work")
+			}
+			if wantErr == nil && peak > 256<<20 {
+				t.Fatalf("loop stamp exceeded the default work budget: %d bytes", peak)
+			}
+			changes, err := source.WorkspaceChanges(t.Context(), workspaceID, head, 10)
+			if err != nil || changes.ResyncRequired || changes.HasMore {
+				t.Fatal("could not replay loop changes", err)
+			}
+			journal, err := source.ReadCommittedChanges(t.Context(), workspaceID, cursor, 10, store.MetadataRecordPageMaxBytes)
+			if err != nil || journal.ResyncRequired || journal.HasMore || journal.AuthzEpoch != beforeJournal.AuthzEpoch {
+				t.Fatalf("loop stamp journal or epoch changed unexpectedly: %+v %v", journal, err)
+			}
+			after, afterRoot := query(t, recordsSQL, workspace), query(t, rootSQL, workspace)
+			if !reflect.DeepEqual(search, query(t, searchSQL, workspace)) {
+				t.Fatal("loop stamp changed search documents")
+			}
+			if !spec.duplicate && !reflect.DeepEqual(root, afterRoot) {
+				t.Fatal("loop stamp changed workspace root")
+			}
+			if wantErr != nil {
+				if changes.Head != head || len(changes.Records)+len(hooks)+len(live) != 0 || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(beforeJournal, journal) {
+					t.Fatal("refused schedule stamp changed persisted state or publication")
 				}
-				got := scaleTriageClock.ReplaceAllStringFunc(string(encoded), func(clock string) string {
-					if parsed, err := time.Parse(time.RFC3339Nano, clock); err == nil && parsed.After(at.Add(48*time.Hour)) && !parsed.Equal(next) && !parsed.Equal(spec.next) {
-						return "<clock>"
-					}
-					return clock
-				})
-				switch {
-				case spec.refused && !errors.Is(stampErr, store.ErrTransactionWriteBudget):
-					t.Fatalf("bounded=%t over-limit stamp err=%v, want the transaction write budget", bounded, stampErr)
-				case spec.missing && !errors.Is(stampErr, errNotFound):
-					t.Fatalf("bounded=%t missing loop err=%v", bounded, stampErr)
-				case !spec.refused && !spec.missing && stampErr != nil:
-					t.Fatalf("bounded=%t stamp failed: %v", bounded, stampErr)
+				return
+			}
+			var previous json.RawMessage
+			if spec.duplicate {
+				if !reflect.DeepEqual(before, after) {
+					t.Fatal("inline stamp changed canonical point rows")
 				}
-				if !bounded {
-					if !spec.refused && !spec.missing && spec.name != "unchanged-next-run" && len(events) != 1 {
-						t.Fatalf("literal stamp wrote %d events", len(events))
-					}
-					want = got
-					continue
-				}
-				if used := source.MetadataWorkUsedForTesting(); used != 0 {
-					t.Fatalf("bounded stamp retained %d work bytes", used)
-				}
-				if source.WorkspaceMetadataDecodes() != decodes {
-					t.Fatal("bounded stamp decoded complete workspace metadata")
-				}
-				if got != want {
-					t.Fatalf("bounded loop.scheduled stamp differs from the literal stamp\n%s", firstDiff(want, got))
-				}
+				previous = checkInlineLoopSchedule(t, root[0][0].(string), afterRoot[0][0].(string), target, spec.next)
+			} else {
+				previous = checkLoopScheduleRows(t, before, after, target, spec.next)
+			}
+			if changes.Head != head+1 || len(changes.Records) != 1 || len(hooks) != 1 || len(live) != 1 {
+				t.Fatalf("expected one committed schedule event and both publications, got %d/%d/%d", len(changes.Records), len(hooks), len(live))
+			}
+			change := changes.Records[0]
+			event := change.Event
+			if change.Seq != head+1 || event.Type != "loop.scheduled" || event.AggregateID != target || string(event.Payload) != "null" ||
+				hooks[0].ID != event.ID || hooks[0].Type != event.Type || hooks[0].AggregateID != target ||
+				live[0].ID != event.ID || live[0].Type != event.Type || live[0].AggregateID != target {
+				t.Fatal("schedule event or publication identity changed")
+			}
+			storedEvent := query(t, `SELECT COALESCE(previous_values,'') FROM domain_events WHERE id=?`, event.ID)
+			if !reflect.DeepEqual(storedEvent, [][]any{{string(previous)}}) || !bytes.Equal(hooks[0].PreviousValues, previous) || !bytes.Equal(hooks[0].Snapshot, live[0].Payload) {
+				t.Fatalf("schedule previous values or snapshot changed: row=%v hook=%s want=%s", storedEvent, hooks[0].PreviousValues, previous)
+			}
+			var payload struct {
+				Entity domain.Loop `json:"entity"`
+			}
+			if err := json.Unmarshal(live[0].Payload, &payload); err != nil || payload.Entity.ID != target || payload.Entity.NextRunAt == nil || !payload.Entity.NextRunAt.Equal(spec.next) {
+				t.Fatal("realtime did not include the scheduled loop", err)
+			}
+			sequence, err := source.RecordJournalEventSeq(t.Context(), event.ID)
+			if err != nil || sequence == cursor || journal.Next != sequence || journal.Head != sequence || len(journal.Transactions) != 1 || journal.Transactions[0].Seq != sequence {
+				t.Fatalf("schedule event did not map to one replay transaction: cursor=%s seq=%s next=%s transactions=%d err=%v", cursor, sequence, journal.Next, len(journal.Transactions), err)
 			}
 		})
 	}
+}
+
+func checkLoopScheduleRows(t *testing.T, before, after [][]any, target string, next time.Time) json.RawMessage {
+	t.Helper()
+	if len(before) != len(after) || len(before) < 3 {
+		t.Fatalf("loop stamp changed the collection size: %d to %d", len(before), len(after))
+	}
+	var previous json.RawMessage
+	stamped := false
+	for i, row := range before {
+		if stamped || row[0] != "loops" || row[1] != target {
+			if !reflect.DeepEqual(row, after[i]) {
+				t.Fatalf("loop stamp changed unrelated row %s/%s at ordinal %v", row[0], row[1], row[2])
+			}
+			continue
+		}
+		stamped = true
+		if !reflect.DeepEqual(row[:3], after[i][:3]) {
+			t.Fatal("loop stamp changed row identity or order")
+		}
+		previous = checkLoopScheduleRecord(t, []byte(row[3].(string)), []byte(after[i][3].(string)), next)
+	}
+	if !stamped {
+		t.Fatal("schedule fixture target missing")
+	}
+	return previous
+}
+
+func checkInlineLoopSchedule(t *testing.T, before, after, target string, next time.Time) json.RawMessage {
+	t.Helper()
+	var oldRoot, newRoot map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(before), &oldRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(after), &newRoot); err != nil {
+		t.Fatal(err)
+	}
+	var oldLoops, newLoops []json.RawMessage
+	if err := json.Unmarshal(oldRoot["loops"], &oldLoops); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(newRoot["loops"], &newLoops); err != nil {
+		t.Fatal(err)
+	}
+	delete(oldRoot, "loops")
+	delete(newRoot, "loops")
+	if !reflect.DeepEqual(oldRoot, newRoot) || len(oldLoops) != 3 || len(newLoops) != 3 {
+		t.Fatal("inline schedule changed unrelated fields or the loop count")
+	}
+	var second struct{ ID, Name string }
+	if err := json.Unmarshal(newLoops[2], &second); err != nil || second.ID != target || second.Name != "Second occurrence" {
+		t.Fatalf("duplicate occurrence moved: %+v %v", second, err)
+	}
+	for _, ordinal := range []int{0, 2} {
+		var before, after domain.Loop
+		if err := json.Unmarshal(oldLoops[ordinal], &before); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(newLoops[ordinal], &after); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(before, after) {
+			t.Fatalf("inline schedule changed an unselected loop at ordinal %d", ordinal)
+		}
+	}
+	return checkLoopScheduleRecord(t, oldLoops[1], newLoops[1], next)
+}
+
+func checkLoopScheduleRecord(t *testing.T, before, after []byte, next time.Time) json.RawMessage {
+	t.Helper()
+	var oldRow, newRow map[string]json.RawMessage
+	if err := json.Unmarshal(before, &oldRow); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(after, &newRow); err != nil {
+		t.Fatal(err)
+	}
+	stamp, err := next.MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var previous json.RawMessage
+	if old := oldRow["nextRunAt"]; !bytes.Equal(old, stamp) {
+		if len(old) != 0 {
+			previous, err = json.Marshal(map[string]json.RawMessage{"nextRunAt": old})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		// A modified point row passes through the domain loop codec, including
+		// its standard JSON representation of generic instruction values.
+		if bytes.Equal(oldRow["instructionsData"], []byte(`{"native":9007199254740993,"type":"doc"}`)) {
+			oldRow["instructionsData"] = json.RawMessage(`{"native":9007199254740992,"type":"doc"}`)
+		}
+	}
+	oldRow["nextRunAt"] = stamp
+	if !reflect.DeepEqual(oldRow, newRow) {
+		var fields []string
+		for name, raw := range newRow {
+			if !bytes.Equal(oldRow[name], raw) {
+				fields = append(fields, name)
+			}
+		}
+		for name := range oldRow {
+			if _, ok := newRow[name]; !ok {
+				fields = append(fields, name)
+			}
+		}
+		slices.Sort(fields)
+		t.Fatalf("first loop stamp mismatch in fields %v (nextRunAt=%s, instructionsData=%s)", fields, newRow["nextRunAt"], newRow["instructionsData"])
+	}
+	return previous
 }

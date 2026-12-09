@@ -18,7 +18,7 @@ import (
 func snapshotReadSeed(t *testing.T, f scaleFixture, prefix, body string) {
 	t.Helper()
 	at := time.Date(2026, 11, 15, 10, 20, 30, 123, time.UTC)
-	if err := f.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw112_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "snapshot fixture"), f.data.Workspace.URLKey, "scale_p21.sw112_seed", "", nil, func(data *domain.Bootstrap) error {
 		team := data.Teams[0].ID
 		data.Projects = []domain.Project{
 			{ID: prefix + "project", SlugID: prefix + "current", PreviousSlugIDs: []string{prefix + "old"}, Name: "Summary",
@@ -106,9 +106,6 @@ func snapshotReadCompare(t *testing.T, want ScaleSnapshot, read *SnapshotRead, s
 }
 
 func TestSnapshotNativeWarmReloadBodyGrowth(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	work := map[string]int{}
 	auxiliaryCosts := map[string]uint64{}
 	for _, size := range []int{2000, 20000} {
@@ -205,13 +202,10 @@ func TestSnapshotNativeWarmReloadBodyGrowth(t *testing.T) {
 }
 
 func TestSnapshotPrincipalDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID, prefix := f.data.Workspace.URLKey, f.data.Workspace.ID, idgen.New("sw112-policy-")
 	public, private, child := prefix+"public", prefix+"private", prefix+"child"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw112_teams", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw112_teams", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, domain.Team{ID: public, Key: public}, domain.Team{ID: private, Key: private, Private: true}, domain.Team{ID: child, Key: child})
 		data.TeamSettings[public] = domain.TeamSettings{TeamID: public, Access: "public"}
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
@@ -250,7 +244,7 @@ func TestSnapshotPrincipalDifferential(t *testing.T) {
 	member := identity("member", []string{public})
 	guest := identity("guest", []string{public})
 	inherited := identity("member", []string{private})
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw112_policy", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw112_policy", "", nil, func(data *domain.Bootstrap) error {
 		for _, user := range []domain.User{admin, member, guest, inherited} {
 			data.UserSettings[user.ID] = defaultUserSettings(user.ID)
 		}
@@ -372,9 +366,6 @@ func TestSnapshotPrincipalDifferential(t *testing.T) {
 }
 
 func TestSnapshotStampPinAndOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw112-stamp-")
 	snapshotReadSeed(t, f, prefix, "excluded")
@@ -392,7 +383,7 @@ func TestSnapshotStampPinAndOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw112_changed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw112_changed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects[0].Name = "current generation"
 		return nil
 	}); err != nil {
@@ -402,10 +393,18 @@ func TestSnapshotStampPinAndOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := time.Now()
-	want, err := f.ReadScaleSnapshot(t.Context(), workspace, "", true)
-	if err != nil {
-		t.Fatal(err)
+	currentSnapshot := func() ScaleSnapshot {
+		t.Helper()
+		current, err := f.BeginSnapshotRead(t.Context(), workspace, "", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer current.Close()
+		snapshot := current.Snapshot
+		snapshot.Data = cloneBootstrap(snapshot.Data)
+		return snapshot
 	}
+	want := currentSnapshot()
 	for _, closeParent := range []bool{false, true} {
 		if closeParent {
 			parent.Close()
@@ -419,12 +418,9 @@ func TestSnapshotStampPinAndOwnership(t *testing.T) {
 		read.Close()
 	}
 	caller := workspaceRead{database: view.db, workspace: workspace, metadata: domain.Bootstrap{Workspace: domain.Workspace{ID: "poison"}}}
-	legacyCaller := caller
-	legacyCaller.database = f.db
-	_, literalErr := f.ReadScaleSnapshot(context.WithValue(t.Context(), workspaceReadKey{}, legacyCaller), workspace, "", true)
 	callerRead, callerErr := view.BeginSnapshotRead(context.WithValue(t.Context(), workspaceReadKey{}, caller), workspace, "", true)
-	if callerRead != nil || literalErr == nil || callerErr == nil || literalErr.Error() != callerErr.Error() {
-		t.Fatal("caller SQL snapshot refusal changed", literalErr, callerErr)
+	if callerRead != nil || callerErr == nil || callerErr.Error() != "cannot start a transaction inside a workspace read snapshot" {
+		t.Fatal("caller SQL snapshot without a reader was admitted", callerErr)
 	}
 	parent.Close()
 	tx, err := view.db.BeginTx(t.Context(), metadataReadOptions(view.dialect))
@@ -442,22 +438,10 @@ func TestSnapshotStampPinAndOwnership(t *testing.T) {
 	if read != nil || !errors.Is(err, ErrResourceAccessChanged) || view.MetadataWorkUsedForTesting() != 0 {
 		t.Fatal("uncertified generation escaped or leaked", err)
 	}
-	// Unknown installed revision takes the literal reload-recovery path.
-	f.mu.Lock()
-	f.forgetCopyRevisionLocked(workspace)
-	f.mu.Unlock()
+	// An uncertified installed source must take the SQL recovery path.
 	started = time.Now()
-	want, err = f.ReadScaleSnapshot(t.Context(), workspace, "", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.mu.RLock()
-	unknown, captureErr := captureMetadataLogicalSource(t.Context(), f.workspaces[workspace], copyStamp{workspaceID: f.data.Workspace.ID, revision: -1})
-	f.mu.RUnlock()
-	if captureErr != nil {
-		t.Fatal(captureErr)
-	}
-	view.installMetadataLogicalSource(workspace, unknown)
+	want = currentSnapshot()
+	scaleInstallNativeSource(t, view, workspace, scaleColdTeamNative(t, view, workspace))
 	read, err = view.BeginSnapshotRead(t.Context(), workspace, "", true)
 	if err != nil {
 		t.Fatal("unknown revision recovery", err)
@@ -486,9 +470,6 @@ func TestSnapshotStampPinAndOwnership(t *testing.T) {
 }
 
 func TestSnapshotBudgetCancellationAndVersionPreflight(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw112-budget-")
 	snapshotReadSeed(t, f, prefix, strings.Repeat("Legal excluded body. ", 20000))
@@ -537,7 +518,7 @@ func TestSnapshotBudgetCancellationAndVersionPreflight(t *testing.T) {
 	}
 	probe.Close()
 	_ = tx.Rollback()
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw112_oversized_aux", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw112_oversized_aux", "", nil, func(data *domain.Bootstrap) error {
 		data.Settings[prefix+"selected"] = strings.Repeat("Selected auxiliary field. ", 150000)
 		return nil
 	}); err != nil {

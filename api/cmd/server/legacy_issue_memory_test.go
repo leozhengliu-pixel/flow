@@ -22,8 +22,6 @@ import (
 )
 
 func TestLegacyWritesAndRealtimeDoNotReadUnrelatedIssues(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
 	path := filepath.Join(t.TempDir(), "bounded.db")
 	repo, err := store.OpenSQLiteTestFixture(path)
 	if err != nil {
@@ -107,7 +105,6 @@ func TestLegacyIssueMemoryAt75675Rows(t *testing.T) {
 	if os.Getenv("FLOW_TEST_ISSUE_MEMORY") != "1" && !preferencesOnly {
 		t.Skip("opt-in memory regression")
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	var repo *store.SQLiteStore
 	var err error
 	if dsn := os.Getenv("FLOW_TEST_MEMORY_MYSQL_DSN"); dsn != "" {
@@ -131,7 +128,7 @@ func TestLegacyIssueMemoryAt75675Rows(t *testing.T) {
 	defer repo.Close()
 	data := repo.Bootstrap()
 	if preferencesOnly {
-		if err := repo.MutateWorkspace(context.Background(), data.Workspace.URLKey, "test.notification", "", nil, func(next *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(context.Background()), data.Workspace.URLKey, "test.notification", "", nil, func(next *domain.Bootstrap) error {
 			next.Notifications = append(next.Notifications, domain.Notification{ID: "memory-notification", RecipientID: data.Viewer.ID, CreatedAt: time.Now().UTC()})
 			return nil
 		}); err != nil {

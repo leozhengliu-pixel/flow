@@ -29,9 +29,6 @@ type issueWriteVariant struct {
 }
 
 func TestIssueWriteRoutesGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off") // Seed before opening the bounded view.
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) { checkIssueWriteRoutes(t, repo) })
 	}
@@ -49,7 +46,7 @@ func checkIssueWriteRoutes(t *testing.T, repo *store.SQLiteStore) {
 	publicProject, privateProject := idgen.New("sw244-project-"), idgen.New("sw244-private-project-")
 	publicCycle := idgen.New("sw244-cycle-")
 	var stateID string
-	err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw244_differential", "", nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw244_differential", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams, private, closed)
 		data.TeamSettings[private.ID] = domain.TeamSettings{TeamID: private.ID, Access: "private"}
 		settings := data.TeamSettings[public.ID]
@@ -174,7 +171,7 @@ func checkIssueWriteRoutes(t *testing.T, repo *store.SQLiteStore) {
 	// Seed an independent issue for every route/principal pair.
 	ids := map[string]string{}
 	number := 1000
-	err = repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw244_differential_issues", "", nil, func(data *domain.Bootstrap) error {
+	err = repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw244_differential_issues", "", nil, func(data *domain.Bootstrap) error {
 		for _, variant := range variants {
 			for _, route := range routes {
 				for _, principal := range principals {

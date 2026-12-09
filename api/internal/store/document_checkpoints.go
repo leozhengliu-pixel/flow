@@ -226,18 +226,6 @@ func (s *SQLiteStore) addDocumentCheckpointRetryAt(ctx context.Context) error {
 	return err
 }
 
-func (s *SQLiteStore) requireNoDocumentCheckpoints(ctx context.Context) error {
-	pending, err := s.hasDocumentCheckpoints(ctx)
-	if err != nil {
-		return err
-	}
-	if pending {
-		warnPendingDocumentCheckpoints(ctx)
-		return errors.New("pending document checkpoints require bounded metadata and the record journal")
-	}
-	return nil
-}
-
 func (s *SQLiteStore) DocumentCheckpointRecoveryEnabled() bool {
 	return s.db.recoverDocumentCheckpoints.Load()
 }
@@ -247,9 +235,6 @@ func (s *SQLiteStore) DocumentCheckpointsAvailable() bool {
 }
 
 func (s *SQLiteStore) configureDocumentCheckpointRecovery(ctx context.Context) error {
-	if !s.BoundedMetadataEnabled() || !s.RecordJournalReady() {
-		return s.requireNoDocumentCheckpoints(ctx)
-	}
 	if s.db.documentCheckpointsRequested && s.db.documentCheckpointRollout.Load() {
 		s.db.recoverDocumentCheckpoints.Store(true)
 		return nil
@@ -272,7 +257,7 @@ func (s *SQLiteStore) configureDocumentCheckpointRecovery(ctx context.Context) e
 }
 
 func warnPendingDocumentCheckpoints(ctx context.Context) {
-	slog.WarnContext(ctx, "document checkpoint acceptance is off and pending receipts remain. Keep bounded metadata and the record journal enabled to drain them before running `flow-api documents unpack`")
+	slog.WarnContext(ctx, "document checkpoint acceptance is off and pending receipts remain. Drain them before running `flow-api documents unpack`")
 }
 
 func (s *SQLiteStore) hasDocumentCheckpoints(ctx context.Context) (bool, error) {

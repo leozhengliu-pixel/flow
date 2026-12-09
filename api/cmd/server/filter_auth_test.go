@@ -9,17 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"reflect"
 	"testing"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
 
-func TestFilterSuggestionAuthorizationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-
+func TestFilterSuggestionAuthorizationGolden(t *testing.T) {
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			other := resourceAccessScaleFixture(t, repo)
@@ -38,7 +34,7 @@ func TestFilterSuggestionAuthorizationDifferential(t *testing.T) {
 				Status  int
 				Body    string
 			}
-			var pairs, legacySQL, boundedSQL, legacyMax, boundedMax int
+			var checked, totalSQL, maxSQL int
 			for _, method := range []string{http.MethodGet, http.MethodHead} {
 				t.Run(method, func(t *testing.T) {
 					f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
@@ -69,14 +65,13 @@ func TestFilterSuggestionAuthorizationDifferential(t *testing.T) {
 										}
 									}()
 								}
-								var want outcome
 								for _, source := range []*store.SQLiteStore{repo, f.probe} {
 									request := f.literalRequest(user, key, nil)
 									request.Method, request.URL.Path = method, "/api/search/filter-suggestions"
 									request.Header.Set("X-Workspace-Key", cell.workspace)
 									request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tokens[user.ID]})
 									if boundedIssueAuthorizationRequest(request) {
-										t.Fatal("shared predicate changed literal off authorization scope")
+										t.Fatal("filter suggestions entered the issue authorization predicate")
 									}
 									request, release := beginRequestResourceReads(request)
 									statements := 0
@@ -90,30 +85,24 @@ func TestFilterSuggestionAuthorizationDifferential(t *testing.T) {
 										recorder.WriteHeader(http.StatusNoContent)
 									}
 									got := outcome{allowed, recorder.Code, recorder.Body.String()}
-									if got.Allowed != cell.want || !allowed && recorder.Code != http.StatusForbidden {
-										release()
-										t.Fatalf("required authorization=%t got=%+v", cell.want, got)
+									want := outcome{Status: http.StatusForbidden, Body: "{\"error\":\"You don't have access to this workspace\"}\n"}
+									if cell.want {
+										want = outcome{Allowed: true, Status: http.StatusNoContent}
 									}
-									if !source.BoundedMetadataEnabled() {
-										want = got
-										legacySQL += statements
-										legacyMax = max(legacyMax, statements)
-									} else {
-										pairs++
-										boundedSQL += statements
-										boundedMax = max(boundedMax, statements)
-										if !reflect.DeepEqual(want, got) {
-											release()
-											t.Fatalf("actual middleware differs: legacy=%+v bounded=%+v", want, got)
-										}
-										if allowed && request.Context().Value(issueRequestAccessKey{}) == nil {
-											release()
-											t.Fatal("successful bounded middleware did not use existing issue access")
-										}
-										if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
-											release()
-											t.Fatal("bounded authorization created a complete legacy handoff")
-										}
+									if got != want {
+										release()
+										t.Fatalf("authorization got=%+v want=%+v", got, want)
+									}
+									checked++
+									totalSQL += statements
+									maxSQL = max(maxSQL, statements)
+									if allowed && request.Context().Value(issueRequestAccessKey{}) == nil {
+										release()
+										t.Fatal("successful middleware did not use existing issue access")
+									}
+									if request.Context().Value(pagedMetadataHandoffKey{}) != nil {
+										release()
+										t.Fatal("authorization created a complete metadata handoff")
 									}
 									release()
 									release()
@@ -126,7 +115,9 @@ func TestFilterSuggestionAuthorizationDifferential(t *testing.T) {
 					})
 				})
 			}
-			t.Logf("pairs=%d authorization SQL legacy=%d bounded=%d max=%d/%d", pairs, legacySQL, boundedSQL, legacyMax, boundedMax)
+			if checked != 176 || maxSQL > 10 {
+				t.Fatalf("filter authorization cases=%d SQL=%d max=%d", checked, totalSQL, maxSQL)
+			}
 		})
 	}
 }

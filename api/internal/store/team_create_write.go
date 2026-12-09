@@ -92,9 +92,11 @@ func (s *SQLiteStore) CreateTeamRecords(ctx context.Context, workspace string, p
 		snap := snapshotTeamMutation(eventType, request.TeamID, &data, false)
 		if actor, ok := actorFromContext(ctx); ok {
 			data.Viewer = actor
-			if role, status, roleErr := s.WorkspaceRole(ctx, data.Workspace.ID, actor.ID); roleErr == nil && status == "active" {
-				data.ViewerRole = role
+			role, err := s.mutationWorkspaceRole(ctx, data.Workspace.ID, actor.ID)
+			if err != nil {
+				return err
 			}
+			data.ViewerRole = role
 			// The original replaces the actor in its users without persisting it.
 			if index := slices.IndexFunc(data.Users, func(user domain.User) bool { return user.ID == actor.ID }); index >= 0 {
 				data.Users[index] = actor

@@ -146,9 +146,6 @@ func (s *SQLiteStore) configureDocumentUnpackJournal(ctx context.Context) error 
 	if err := s.db.QueryRowContext(ctx, `SELECT enabled FROM record_journal_mode WHERE id=1`).Scan(&enabled); err != nil {
 		return err
 	}
-	if enabled != 0 && recordJournalMode(s.dialect) == "off" {
-		return errors.New("run document unpack with the installed record journal enabled")
-	}
 	if s.dialect == "sqlite" && enabled != 0 {
 		if err := s.ensureSQLiteRecordJournalCommit(ctx); err != nil {
 			return err

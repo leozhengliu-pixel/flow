@@ -84,7 +84,8 @@ func seedCodingMigration(t *testing.T, repo *SQLiteStore, workspace string, lega
 	if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.MutateWorkspace(WithMetadataFields(t.Context(), "workspaceSettings"), workspace, "scale_p21_sw17.coding_seed", "", nil, func(data *domain.Bootstrap) error {
+	fixture := WithColdWork(t.Context(), "coding environment migration fixture")
+	if err := repo.MutateWorkspace(WithMetadataFields(fixture, "workspaceSettings"), workspace, "scale_p21_sw17.coding_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkspaceSettings.UpdatedAt = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		data.WorkspaceSettings.CodingAgentSettings = domain.CodingAgentSettings{
 			CommitSigningEnabled: true, Harness: "claudeCode", Model: "before", Environments: slices.Clone(legacy),
@@ -98,8 +99,6 @@ func seedCodingMigration(t *testing.T, repo *SQLiteStore, workspace string, lega
 }
 
 func TestCodingMigrationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw17-env-")
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -190,8 +189,6 @@ func TestCodingMigrationDifferential(t *testing.T) {
 }
 
 func TestCodingMigrationZeroCreatedAt(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw17-env-zero-")
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -204,7 +201,7 @@ func TestCodingMigrationZeroCreatedAt(t *testing.T) {
 	}
 	for _, source := range []*SQLiteStore{f.SQLiteStore, view} {
 		seedCodingMigration(t, f.SQLiteStore, workspace, legacy)
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "workspaceSettings"), workspace, "scale_p21_sw17.zero_time", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "workspaceSettings"), workspace, "scale_p21_sw17.zero_time", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.UpdatedAt = time.Time{}
 			return nil
 		}); err != nil {
@@ -230,8 +227,6 @@ func TestCodingMigrationZeroCreatedAt(t *testing.T) {
 }
 
 func TestCodingMigrationFailures(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw17-env-failure-")
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -322,8 +317,6 @@ func TestCodingMigrationFailures(t *testing.T) {
 }
 
 func TestCodingMigrationConcurrentMetadata(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, config := scaleOwnedStore(t)
 	repo.mu.RLock()
 	workspace := repo.lastWorkspaceKey
@@ -356,7 +349,7 @@ func TestCodingMigrationConcurrentMetadata(t *testing.T) {
 					if err := peer.ReloadWorkspace(t.Context(), workspace); err != nil {
 						t.Fatal(err)
 					}
-					if err := peer.MutateWorkspace(WithMetadataFields(t.Context(), "workspaceSettings"), workspace, "scale_p21_sw17.peer_change", "", nil, func(data *domain.Bootstrap) error {
+					if err := peer.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "workspaceSettings"), workspace, "scale_p21_sw17.peer_change", "", nil, func(data *domain.Bootstrap) error {
 						settings := &data.WorkspaceSettings.CodingAgentSettings
 						settings.Model = "peer-model"
 						data.WorkspaceSettings.WelcomeMessage = "Peer changed another settings property"
@@ -413,8 +406,6 @@ func TestCodingMigrationConcurrentMetadata(t *testing.T) {
 }
 
 func TestCodingMigrationMeasurement(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw17-env-measure-")
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -428,7 +419,7 @@ func TestCodingMigrationMeasurement(t *testing.T) {
 		if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "workspaceSettings"), workspace, "scale_p21_sw17.legacy_environments", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "workspaceSettings"), workspace, "scale_p21_sw17.legacy_environments", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.UpdatedAt = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 			data.WorkspaceSettings.CodingAgentSettings.Environments = nil
 			for index := range 120 {

@@ -13,7 +13,6 @@ import (
 )
 
 func TestIssueSearchCandidateProjectionDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	issues := issueSearchProjectionIssues(f.data, 7)
@@ -102,7 +101,6 @@ func TestIssueSearchCandidateProjectionDifferential(t *testing.T) {
 }
 
 func TestTriageCandidateDescriptionProjection(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	issues := issueSearchProjectionIssues(f.data, 1)
@@ -170,7 +168,6 @@ func TestIssueSearchCandidateProjectionTiming(t *testing.T) {
 	if os.Getenv("FLOW_BENCH_ISSUE_PROJECTION") != "1" {
 		t.Skip("set FLOW_BENCH_ISSUE_PROJECTION=1 to time search projections")
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	const size = 120 // The default search request uses 30 results and 4x candidates.
 	workspace := f.data.Workspace.URLKey

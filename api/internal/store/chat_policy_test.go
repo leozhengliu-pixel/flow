@@ -17,12 +17,10 @@ import (
 )
 
 func TestChatTeamPolicySnapshot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "teams", "teamSettings", "workspaceSettings"), workspace, "team.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "test.chat_team_policy", "", nil, func(data *domain.Bootstrap) error {
 		for i := range 75 {
 			id := fmt.Sprintf("sw19-header-%03d", i)
 			data.Teams = append(data.Teams, domain.Team{ID: id, Name: strings.Repeat("unused name ", 100), Private: i%2 == 0, ArchivedAt: &stamp, RetiredAt: &stamp})
@@ -136,8 +134,6 @@ func TestChatTeamPolicySnapshot(t *testing.T) {
 }
 
 func TestChatTeamPolicyAdmissionRecheck(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {
@@ -193,8 +189,6 @@ func TestChatTeamPolicyAdmissionRecheck(t *testing.T) {
 }
 
 func TestChatTeamPolicyEncodedIDs(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {
@@ -254,8 +248,6 @@ func TestChatTeamPolicyEncodedIDs(t *testing.T) {
 }
 
 func TestChatTeamPolicyParentLease(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	view, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {

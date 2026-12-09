@@ -1866,9 +1866,6 @@ func (s *SQLiteStore) cleanupTeamMemberData(ctx context.Context, workspaceKey, t
 		}
 		return nil
 	}
-	if fullMutationsForced.Load() {
-		return s.MutateWorkspace(ctx, workspaceKey, "team_member.cleaned_up", teamID, payload, cleanup)
-	}
 	ids, err := s.teamMemberIssueIDs(ctx, workspaceKey, teamID, userID)
 	if err != nil {
 		return err

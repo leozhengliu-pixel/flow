@@ -16,16 +16,13 @@ import (
 )
 
 func TestScaleResourceRelationListDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("relation-list-")
 		target, other, hidden := prefix+"target", prefix+"other", prefix+"hidden"
 		at := time.Date(2026, 11, 14, 1, 2, 3, 4, time.UTC)
 		private := ""
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.relation_list_fixture", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.relation_list_fixture", "", nil, func(data *domain.Bootstrap) error {
 			for _, team := range data.Teams {
 				if strings.HasPrefix(team.ID, "m2-private-") {
 					private = team.ID
@@ -182,9 +179,6 @@ func TestScaleResourceRelationListDifferential(t *testing.T) {
 }
 
 func TestScaleResourceRelationListBorrowedSQLPoolOne(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	config.MaxOpenConns = 1
 	repo, err := store.OpenDatabase(config)
@@ -194,7 +188,7 @@ func TestScaleResourceRelationListBorrowedSQLPoolOne(t *testing.T) {
 	t.Cleanup(func() { _ = repo.Close() })
 	f := resourceAccessScaleFixture(t, repo)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("relation-http-snapshot-")
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.relation_http_snapshot", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.relation_http_snapshot", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = []domain.Project{
 			{ID: prefix + "target", Name: "Target", TeamIDs: []string{data.Teams[0].ID}},
 			{ID: prefix + "other", Name: "Other", TeamIDs: []string{data.Teams[0].ID}},
@@ -215,7 +209,7 @@ func TestScaleResourceRelationListBorrowedSQLPoolOne(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	snapshot, release, err := repo.BeginWorkspaceRead(ctx, workspace)
+	snapshot, release, err := repo.BeginWorkspaceRead(workspaceFixtureContext(ctx), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}

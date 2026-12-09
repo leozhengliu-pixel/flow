@@ -295,17 +295,9 @@ func TestScaleCatalogPreparationResumesJournalGap(t *testing.T) {
 	if remaining, err := s.RepairRecordJournal(ctx, id); err != nil || !remaining {
 		t.Fatalf("first repair batch: remaining=%t, %v", remaining, err)
 	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := OpenSQLite(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s = reopened
 	var last string
 	if err := s.db.QueryRowContext(ctx, `SELECT last_record_key FROM metadata_catalog_collections WHERE workspace_key=? AND field='projects'`, workspace).Scan(&last); err != nil || last != "project-127" {
-		t.Fatalf("checkpoint after reopen = %q, %v", last, err)
+		t.Fatalf("persisted incomplete checkpoint = %q, %v", last, err)
 	}
 	page, err := s.ReadCommittedChanges(ctx, id, before, 10, 4096)
 	if !errors.Is(err, ErrRecordJournalCoverage) || !page.ResyncRequired || len(page.Transactions) != 0 {
@@ -316,9 +308,17 @@ func TestScaleCatalogPreparationResumesJournalGap(t *testing.T) {
 	if _, err := s.PrepareBoundedMetadata(canceled); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled preparation: %v", err)
 	}
-	report, err := s.PrepareBoundedMetadata(ctx)
-	if err != nil || !report.Ready || report.Journal.Repaired != 1 || len(report.Catalog.Skipped) != 0 {
-		t.Fatalf("resumed preparation = %+v, %v", report, err)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = reopened
+	status, err := s.MetadataCatalogStatus(ctx, workspace, "projects")
+	if err != nil || !status.Complete {
+		t.Fatalf("startup did not finish catalog preparation: %+v, %v", status, err)
 	}
 	page, err = s.ReadCommittedChanges(ctx, id, before, 10, 4096)
 	if err != nil || page.ResyncRequired || page.HasMore || len(page.Transactions) != 2 {
@@ -358,7 +358,6 @@ func TestScaleCatalogPreparationResumesJournalGap(t *testing.T) {
 }
 
 func TestScaleWorkspaceRenamePurgeAndOldReplicaDeletion(t *testing.T) {
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
 	s, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "lifecycle.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -367,7 +366,8 @@ func TestScaleWorkspaceRenamePurgeAndOldReplicaDeletion(t *testing.T) {
 	data := s.Bootstrap()
 	key := data.Workspace.URLKey
 	content := `{"workspaceKey":"` + key + `"}`
-	if err := s.MutateWorkspace(WithoutIssueRecordMutations(t.Context()), key, "project.created", "catalog-project", nil, func(data *domain.Bootstrap) error {
+	ctx := WithColdWork(t.Context(), "workspace fixture")
+	if err := s.MutateWorkspace(ctx, key, "project.created", "catalog-project", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "catalog-project", Name: "Project", Summary: content, TeamIDs: []string{"team"}})
 		return nil
 	}); err != nil {

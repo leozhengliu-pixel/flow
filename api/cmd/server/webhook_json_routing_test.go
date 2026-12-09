@@ -15,8 +15,6 @@ import (
 )
 
 func TestScaleWebhookJSONRoutingDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +79,7 @@ func TestScaleWebhookJSONRoutingDifferential(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "settings", "webhooks"), workspace, "scale_p21.webhook_json_route_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "settings", "webhooks"), workspace, "scale_p21.webhook_json_route_seed", "", nil, func(data *domain.Bootstrap) error {
 				data.Settings, data.Webhooks = test.settings, hooks
 				return nil
 			}); err != nil {

@@ -94,8 +94,9 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 		actor, hasActor := actorFromContext(ctx)
 		role := ""
 		if hasActor {
-			if value, status, err := s.WorkspaceRole(ctx, workspaceID, actor.ID); err == nil && status == "active" {
-				role = value
+			role, err = s.mutationWorkspaceRole(ctx, workspaceID, actor.ID)
+			if err != nil {
+				return err
 			}
 		}
 		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())

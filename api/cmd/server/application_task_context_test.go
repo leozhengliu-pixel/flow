@@ -16,14 +16,11 @@ import (
 )
 
 func TestScaleApplicationTaskContextDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("p21-task-context-")
 		at := time.Date(2025, 3, 4, 5, 6, 7, 0, time.UTC)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.task_context_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.task_context_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Workspace.Name = "Task\x00workspace"
 			data.WorkspaceSettings.AgentInstructions = "Workspace guidance"
 			data.WorkspaceSettings.FeatureSettings.ProjectUpdateGuidance = "Project update guidance"
@@ -171,7 +168,6 @@ func TestScaleApplicationTaskContextDifferential(t *testing.T) {
 }
 
 func TestScaleApplicationTaskContextOutputOwner(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		r := f.literalRequest(f.data.Viewer, nil, nil)

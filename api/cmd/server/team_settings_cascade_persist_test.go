@@ -22,12 +22,8 @@ import (
 // statuses, remapping its issues and issue templates), inheriting cycles
 // completes and deletes the team's cycles (clearing the issues' cycle), a new
 // parent remaps the issues to the inherited statuses and private access
-// removes outsiders from the team's issues. Each case runs with bounded
-// metadata off (the legacy image) and on (the route runs COLD) on copies of
-// one seeded database: the responses and the stored rows must agree, and in
-// both modes a fresh process reopening the database (legacy and bounded) must
-// load the image the writing process holds (labels are compared as rows: the
-// legacy image counts their issues).
+// removes outsiders from the team's issues. Each case checks the committed
+// rows on a copy of the seeded database and reopens the serving store.
 
 const teamCascadeWorkspace = "test-workspace"
 
@@ -56,7 +52,7 @@ func teamCascadeSeed(t *testing.T) string {
 	day := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
 	week := 7 * 24 * time.Hour
 	created := day.Add(-30 * 24 * time.Hour)
-	if err := repo.MutateWorkspace(t.Context(), teamCascadeWorkspace, "test.team_cascade_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), teamCascadeWorkspace, "test.team_cascade_seed", "", nil, func(data *domain.Bootstrap) error {
 		admin, member := data.Users[0], data.Users[1]
 		team := func(id, key string) domain.Team {
 			return domain.Team{ID: id, Name: key + " team", Key: key, CreatedAt: &created, UpdatedAt: &created}
@@ -217,10 +213,7 @@ type teamCascadeOutcome struct {
 	Image    map[string]json.RawMessage
 }
 
-// teamCascadeRun patches the copy's team with bounded metadata off or on and
-// checks that a fresh process (legacy and bounded) loads the image the
-// writing process holds.
-func teamCascadeRun(t *testing.T, seed, bounded, teamID string, body map[string]any) teamCascadeOutcome {
+func teamCascadeRun(t *testing.T, seed, teamID string, body map[string]any) teamCascadeOutcome {
 	t.Helper()
 	path := teamCascadeCopy(t, seed)
 	owner, err := store.OpenSQLite(path)
@@ -228,42 +221,47 @@ func teamCascadeRun(t *testing.T, seed, bounded, teamID string, body map[string]
 		t.Fatal(err)
 	}
 	defer owner.Close()
-	service := &server{store: owner, uploadPath: t.TempDir(), authDisabled: true}
-	if bounded == "on" {
-		view, err := owner.BoundedMetadataViewForTesting(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		service.store = view
+	workspace, ok := owner.WorkspaceMetadataFields(teamCascadeWorkspace, "workspace")
+	if !ok {
+		t.Fatal("missing team cascade workspace")
 	}
+	before, err := owner.RecordJournalHead(t.Context(), workspace.Workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &server{store: owner, uploadPath: t.TempDir(), authDisabled: true}
+	handler := newHandler(service)
+	<-service.backgroundWork().stop()
 	raw, _ := json.Marshal(body)
 	r := httptest.NewRequest(http.MethodPatch, "/api/teams/"+teamID+"/settings?workspace="+teamCascadeWorkspace, strings.NewReader(string(raw)))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Workspace-Key", teamCascadeWorkspace)
 	w := httptest.NewRecorder()
-	newHandler(service).ServeHTTP(w, r)
+	handler.ServeHTTP(w, r)
 	got := teamCascadeOutcome{Code: w.Code, Body: json.RawMessage(w.Body.String())}
 	got.Image = oauthMetadataImage(t, service.store, teamCascadeWorkspace, teamCascadeFields...)
 	got.Metadata = teamCascadeRows(t, path, `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teams','teamSettings','states','cycles','cycleSettings','issueTemplates','labels') ORDER BY field,collection_order,record_key`, teamCascadeWorkspace)
 	got.Issues = teamCascadeRows(t, path, `SELECT r.id,r.team_id,r.state_id,r.state_type,r.assignee_id,r.cycle_id,r.version,r.data,(SELECT GROUP_CONCAT(user_id) FROM (SELECT user_id FROM issue_subscriber_records s WHERE s.workspace_key=r.workspace_key AND s.issue_id=r.id ORDER BY user_id)) FROM issue_records r WHERE r.workspace_key=? ORDER BY r.id`, teamCascadeWorkspace)
-	got.Events = teamCascadeRows(t, path, `SELECT event_type,aggregate_id,payload FROM domain_events WHERE event_type='team.settings_updated' ORDER BY created_at,id`)
-	for _, reload := range []string{"legacy", "bounded"} {
-		fresh, err := store.OpenSQLite(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		reader := fresh
-		if reload == "bounded" {
-			if reader, err = fresh.BoundedMetadataViewForTesting(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-		}
-		image := oauthMetadataImage(t, reader, teamCascadeWorkspace, teamCascadeFields...)
-		_ = fresh.Close()
-		for _, name := range teamCascadeFields {
-			if want, have := teamCascadeNormalize(t, got.Image[name]), teamCascadeNormalize(t, image[name]); want != have {
-				t.Errorf("bounded %s: %s reload of %s differs from the writing process: %s", bounded, reload, name, policyFirstDifference(want, have))
-			}
+	got.Events = teamCascadeRows(t, path, `SELECT id,aggregate_id FROM domain_events WHERE event_type='team.settings_updated' ORDER BY seq,id`)
+	if len(got.Events) != 1 || got.Events[0][1] != teamID {
+		t.Fatalf("settings patch published unexpected events: %v", got.Events)
+	}
+	head, err := owner.RecordJournalEventSeq(t.Context(), got.Events[0][0].(string))
+	if err != nil || head == before {
+		t.Fatalf("settings patch journal cursor = %q, before %q: %v", head, before, err)
+	}
+	fresh, err := store.OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Close()
+	if reopened, err := fresh.RecordJournalHead(t.Context(), workspace.Workspace.ID); err != nil || reopened != head {
+		t.Fatalf("reopened journal cursor = %q, want %q: %v", reopened, head, err)
+	}
+	image := oauthMetadataImage(t, fresh, teamCascadeWorkspace, teamCascadeFields...)
+	for _, name := range teamCascadeFields {
+		if want, have := teamCascadeNormalize(t, got.Image[name]), teamCascadeNormalize(t, image[name]); want != have {
+			t.Errorf("reopened %s differs from the writing process: %s", name, policyFirstDifference(want, have))
 		}
 	}
 	return got
@@ -309,7 +307,6 @@ func teamCascadeRecord[T any](t *testing.T, outcome teamCascadeOutcome, field, k
 }
 
 func TestTeamSettingsCascadesPersist(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	seed := teamCascadeSeed(t)
 	seeded := map[any][]any{}
 	for _, row := range teamCascadeRows(t, seed, `SELECT id,state_id,assignee_id,cycle_id,version,(SELECT GROUP_CONCAT(user_id) FROM issue_subscriber_records s WHERE s.workspace_key=r.workspace_key AND s.issue_id=r.id) FROM issue_records r WHERE workspace_key=?`, teamCascadeWorkspace) {
@@ -407,15 +404,15 @@ func TestTeamSettingsCascadesPersist(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			legacy := teamCascadeRun(t, seed, "off", test.team, test.body)
-			if legacy.Code != http.StatusOK {
-				t.Fatalf("legacy status %d: %s", legacy.Code, legacy.Body)
+			got := teamCascadeRun(t, seed, test.team, test.body)
+			if got.Code != http.StatusOK {
+				t.Fatalf("settings patch returned %d: %s", got.Code, got.Body)
 			}
-			test.check(t, legacy)
+			test.check(t, got)
 			// A record the cascade changed moved to its next version; the
 			// others kept theirs.
 			changed := 0
-			for _, row := range legacy.Issues {
+			for _, row := range got.Issues {
 				before := seeded[row[0]]
 				key := func(state, assignee, cycle, subscribers any) string {
 					ids := strings.Split(fmt.Sprint(subscribers), ",")
@@ -434,10 +431,6 @@ func TestTeamSettingsCascadesPersist(t *testing.T) {
 			}
 			if issues := test.name != "apply-to-sub-teams" && test.name != "default-state-existing"; issues != (changed > 0) {
 				t.Errorf("%d issues changed", changed)
-			}
-			bounded := teamCascadeRun(t, seed, "on", test.team, test.body)
-			if want, have := teamCascadeNormalize(t, legacy), teamCascadeNormalize(t, bounded); want != have {
-				t.Fatalf("bounded (COLD) outcome differs from legacy: %s", policyFirstDifference(want, have))
 			}
 		})
 	}

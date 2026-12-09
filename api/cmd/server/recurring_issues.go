@@ -108,14 +108,10 @@ func (s *server) createRecurringOccurrence(ctx context.Context, key, sourceID st
 	var children []domain.Issue
 	payload := map[string]string{"automation": "recurring", "sourceIssueId": sourceID}
 	scope := recurringIssueScope(ctx, sourceID, now)
-	if s.store.BoundedMetadataEnabled() {
-		// The created family stays owned until its publications below finish
-		// (and, in the ticker, until the workspace pass ends).
-		var closeOutputs func()
-		scope, closeOutputs = beginMetadataOutputReads(scope)
-		defer closeOutputs()
-		scope = store.ContextWithRecurringOccurrenceWrite(scope, sourceID)
-	}
+	// Keep the created family alive through publication and workspace pass.
+	scope, closeOutputs := beginMetadataOutputReads(scope)
+	defer closeOutputs()
+	scope = store.ContextWithRecurringOccurrenceWrite(scope, sourceID)
 	err := s.store.MutateWorkspaceWithAggregate(scope, key, "issue.created", payload, func(data *domain.Bootstrap) (string, error) {
 		issue, subIssues, updated, err := generateRecurringOccurrence(data, sourceID, now)
 		if err != nil {
@@ -196,68 +192,6 @@ func normalizeRecurrenceTiming(issue *domain.Issue, loc *time.Location) bool {
 	next := recurrenceCreationInstant(due, loc)
 	issue.NextOccurrenceAt = &next
 	return true
-}
-
-// normalizeLegacyRecurringIssues applies normalizeRecurrenceTiming to every
-// recurring issue of the workspace. Recurring issues are found through the
-// nextOccurrenceAt index and read in bounded batches; only issues that still
-// need the upgrade are written, one scoped issue mutation each, so the pass is
-// idempotent and a no-op once every schedule uses the current model.
-func (s *server) normalizeLegacyRecurringIssues(ctx context.Context, key string, now time.Time) error {
-	if s.store.BoundedMetadataEnabled() {
-		return s.normalizeLegacyRecurringIssuesBounded(ctx, key, now)
-	}
-	ids, err := s.store.RecurringIssueIDs(ctx, key, time.Time{}, 0)
-	if err != nil {
-		return err
-	}
-	locations := map[string]*time.Location{}
-	location := func(teamID string) *time.Location {
-		if loc, ok := locations[teamID]; ok {
-			return loc
-		}
-		settings, _ := s.store.TeamSettingsFor(key, teamID)
-		loc := teamLocation(settings.Timezone)
-		locations[teamID] = loc
-		return loc
-	}
-	for start := 0; start < len(ids); start += 200 {
-		page, err := s.store.QueryIssueRecords(ctx, store.IssueRecordQuery{Workspace: key, IssueIDs: ids[start:min(start+200, len(ids))], RestrictToIssueIDs: true, Archived: "all", Summary: true, Limit: 500})
-		if err != nil {
-			return err
-		}
-		for _, candidate := range page.Items {
-			if !normalizeRecurrenceTiming(&candidate, location(candidate.Team.ID)) {
-				continue
-			}
-			id := candidate.ID
-			var updated domain.Issue
-			err := s.store.MutateWorkspace(withIssueScope(ctx, &id), key, "issue.updated", id, map[string]string{"automation": "recurring"}, func(data *domain.Bootstrap) error {
-				issue, err := issueByID(data, id)
-				if err != nil {
-					return store.ErrNoMutation
-				}
-				if !normalizeRecurrenceTiming(issue, teamLocation(teamSettings(data, issue.Team.ID).Timezone)) {
-					return store.ErrNoMutation
-				}
-				issue.UpdatedAt = now
-				issue.Version++
-				updated = *issue
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-			if updated.ID != "" {
-				next := "none"
-				if updated.NextOccurrenceAt != nil {
-					next = updated.NextOccurrenceAt.Format(time.RFC3339)
-				}
-				log.Printf("Recurring issue workspace=%s issue=%s upgraded: due %s next %s", key, id, optionalID(updated.DueDate), next)
-			}
-		}
-	}
-	return nil
 }
 
 // generateRecurringOccurrence creates the next instance of the series owned

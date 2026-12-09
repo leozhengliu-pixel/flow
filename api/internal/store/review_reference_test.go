@@ -12,9 +12,6 @@ import (
 )
 
 func TestScaleHotReviewReferenceInstalled(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace, issueID := f.data.Workspace.URLKey, idgen.New("issue_review_reference_")
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -27,7 +24,7 @@ func TestScaleHotReviewReferenceInstalled(t *testing.T) {
 		links[index] = issueID
 	}
 	largeRef := strings.Repeat("long-reference-", 30000)
-	if err := f.MutateWorkspace(WithoutIssueRecordMutations(t.Context()), workspace, "scale_p21_review_reference.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21_review_reference.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Issues = append(data.Issues, domain.Issue{ID: issueID, Identifier: "REF-1", Number: 1, Title: "Visible", Team: data.Teams[0], State: data.States[0], Creator: data.Viewer})
 		data.Reviews = []domain.CodeReview{
 			{ID: "first", SlugID: "collision", IssueIDs: []string{"missing"}},

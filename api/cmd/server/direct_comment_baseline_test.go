@@ -18,9 +18,6 @@ import (
 // The direct endpoints and issue-record aliases intentionally retain their
 // different production middleware topology in this baseline.
 func TestDirectCommentBaseline(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -35,8 +32,7 @@ func TestDirectCommentBaseline(t *testing.T) {
 		map[string]any{"title": "SW86 direct comment baseline", "teamId": f.public}, workspace, http.StatusCreated)
 	commentID := idgen.New("sw86-comment-")
 	stamp := time.Now().UTC().Add(-time.Minute)
-	restore := store.ForceFullMutationsForTesting(true)
-	err = repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw86_seed", "", nil, func(data *domain.Bootstrap) error {
+	err = repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw86_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Comments[issue.ID] = []domain.Comment{{
 			ID: commentID, Version: 1, Body: "Baseline comment", User: owner,
 			CreatedAt: stamp, Reactions: map[string][]string{},
@@ -44,7 +40,6 @@ func TestDirectCommentBaseline(t *testing.T) {
 		data.Activities[issue.ID] = []domain.ActivityEvent{}
 		return nil
 	})
-	restore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,12 +61,10 @@ func TestDirectCommentBaseline(t *testing.T) {
 		if err := json.Unmarshal(saved, &data); err != nil {
 			t.Fatal(err)
 		}
-		restore := store.ForceFullMutationsForTesting(true)
-		err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw86_reset", "", nil, func(next *domain.Bootstrap) error {
+		err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw86_reset", "", nil, func(next *domain.Bootstrap) error {
 			*next = data
 			return nil
 		})
-		restore()
 		if err != nil {
 			t.Fatal(err)
 		}

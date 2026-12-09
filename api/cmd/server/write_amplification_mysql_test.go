@@ -48,8 +48,11 @@ func TestMySQLImportWriteAmplification(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer repo.Close()
-	ctx := context.Background()
-	data := repo.Bootstrap()
+	ctx := store.WithColdWork(t.Context(), "import work fixture")
+	data, ok := repo.BootstrapForContext(ctx, "")
+	if !ok || len(data.Issues) == 0 || len(data.Teams) == 0 || !repo.RecordJournalReady() {
+		t.Fatal("import fixture requires a seeded, admitted store")
+	}
 	key := data.Workspace.URLKey
 	position := func() int64 {
 		t.Helper()
@@ -99,7 +102,7 @@ func TestMySQLImportWriteAmplification(t *testing.T) {
 		issue.SubscriberIDs = []string{data.Viewer.ID}
 		issues[i] = issue
 	}
-	measure("insert_500", func() {
+	insert := measure("insert_500", func() {
 		if err := repo.ImportIssues(ctx, key, issues); err != nil {
 			t.Fatal(err)
 		}
@@ -115,7 +118,8 @@ func TestMySQLImportWriteAmplification(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if err := repo.MutateWorkspace(ctx, key, "import.previewed", "test-import", nil, func(data *domain.Bootstrap) error {
+	seedCtx := store.WithMetadataFields(ctx, "projects", "importJobs")
+	if err := repo.MutateWorkspace(seedCtx, key, "import.previewed", "test-import", nil, func(data *domain.Bootstrap) error {
 		for i := 0; i < 300; i++ {
 			project := data.Projects[0]
 			project.ID = fmt.Sprintf("meta-%04d", i)
@@ -151,14 +155,12 @@ func TestMySQLImportWriteAmplification(t *testing.T) {
 		requestJSON[domain.ImportJob](t, handler, "POST", "/api/imports/test-import/commit", map[string]any{"teamId": data.Teams[0].ID, "mapping": map[string]string{"title": "Title", "description": "Description"}}, 202)
 		deadline := time.Now().Add(time.Minute)
 		for time.Now().Before(deadline) {
-			metadata, _ := repo.WorkspaceMetadata(key)
-			for _, job := range metadata.ImportJobs {
-				if job.ID == "test-import" && job.Status == "completed" {
-					if job.Imported != 2000 {
-						t.Fatalf("imported %d rows", job.Imported)
-					}
-					return
+			job := requestJSON[domain.ImportJob](t, handler, http.MethodGet, "/api/imports/test-import", nil, http.StatusOK)
+			if job.Status == "completed" {
+				if job.Imported != 2000 {
+					t.Fatalf("imported %d rows", job.Imported)
 				}
+				return
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
@@ -169,27 +171,44 @@ func TestMySQLImportWriteAmplification(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("BINLOG workspace_root_bytes=%d", len(raw))
-	if os.Getenv("FLOW_ASSERT_WRITE_BOUNDS") == "1" {
-		if replay != 0 {
-			t.Errorf("identical retry wrote %d binlog bytes", replay)
+	if replay != 0 {
+		t.Errorf("identical retry wrote %d binlog bytes", replay)
+	}
+	for _, phase := range []struct {
+		name        string
+		used, limit int64
+	}{
+		{"insert 500", insert, 4 << 20},
+		{"one title", update, 32 << 10},
+		{"issue creates", create, 512 << 10},
+		{"row issue creates", rowCreate, 512 << 10},
+		{"CSV 2000", csv, (12 << 20) + (256 << 10)},
+	} {
+		if phase.used <= 0 || phase.used > phase.limit {
+			t.Errorf("%s wrote %d binlog bytes, want 1..%d", phase.name, phase.used, phase.limit)
 		}
-		if update > 32<<10 {
-			t.Errorf("one title wrote %d binlog bytes", update)
+	}
+	if len(raw) > 32<<10 {
+		t.Errorf("large collections remain in root metadata: %d", len(raw))
+	}
+	var title string
+	if err := db.QueryRowContext(ctx, `SELECT title FROM issue_records WHERE workspace_key=? AND id=?`, key, issues[0].ID).Scan(&title); err != nil || title != issues[0].Title {
+		t.Fatalf("persisted title = %q, %v", title, err)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT title FROM issue_records WHERE workspace_key=? AND title REGEXP '^[0-9]+$' ORDER BY collection_order,id`, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	imported := 0
+	for rows.Next() {
+		if err := rows.Scan(&title); err != nil || title != fmt.Sprint(1999-imported) {
+			t.Fatalf("CSV row %d = %q, %v", imported, title, err)
 		}
-		if create > 512<<10 || rowCreate > 512<<10 {
-			t.Errorf("create path rewrote unrelated collections: legacy=%d row=%d", create, rowCreate)
-		}
-		// A row-image binlog records the normalized issue row plus its
-		// secondary indexes.  Keep the bound below the 32 MiB transaction
-		// budget while allowing protocol/index overhead for 2,000 rows.
-		// Timestamp precision and table-map framing vary across runs; the
-		// main baseline also needs this small margin around the payload cap.
-		if csv > (12<<20)+(64<<10) {
-			t.Errorf("CSV import wrote %d bytes for 2000 rows", csv)
-		}
-		if len(raw) > 32<<10 {
-			t.Errorf("large collections remain in root metadata: %d", len(raw))
-		}
+		imported++
+	}
+	if err := rows.Err(); err != nil || imported != 2000 {
+		t.Fatalf("persisted CSV rows = %d, %v", imported, err)
 	}
 	// Check that the compatibility reader still returns the complete import input.
 	r := httptest.NewRecorder()

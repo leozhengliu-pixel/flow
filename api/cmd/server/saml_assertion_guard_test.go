@@ -19,13 +19,14 @@ import (
 	"time"
 
 	"flow/api/internal/config"
-	"flow/api/internal/store"
 
 	"github.com/beevik/etree"
 	"github.com/crewjam/saml"
 	"github.com/crewjam/saml/samlsp"
 	"github.com/crewjam/saml/xmlenc"
 	dsig "github.com/russellhaering/goxmldsig"
+
+	"flow/api/internal/store"
 )
 
 const (

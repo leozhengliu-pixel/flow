@@ -25,7 +25,6 @@ func TestLoopRunReads(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			authEnabled := mode == "auth-enabled"
 			t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
 			repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 			if err != nil {
 				t.Fatal(err)

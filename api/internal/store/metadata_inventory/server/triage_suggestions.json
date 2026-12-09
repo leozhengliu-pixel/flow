@@ -21,7 +21,7 @@
     "staleIssueSuggestionIssues": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "VisitIssueSuggestions decodes and admits one row at a time from the installed generation and keeps first-seen issue order. The scan uses the worker deadline. Missing workspaces skip the prune. Covered by TestScaleTriagePruneWriterDifferential.",
+      "reason": "VisitIssueSuggestions decodes and admits one row at a time from the installed generation and keeps first-seen issue order. The scan uses the worker deadline. Missing workspaces skip the prune. Covered by TestScaleTriagePruneWriterOutcomes.",
       "accessors": [
         "BeginInstalledMetadataRead",
         "VisitIssueSuggestions"
@@ -55,7 +55,7 @@
     "generateTriageIntelligenceForIssuesBounded": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Owned contextless reads replace WorkspaceMetadata (Viewer fallback via BeginInstalledViewerRead, workspaceSettings field, one teamSettings point per issue team for isTriageIssue); issue query, candidate search, run starts and the shared literal generateTriageMutation are unchanged. The write uses mutateBoundedIssueSuggestions with Complete scoring inputs under the request's output owner. TestScaleTriageGenerateWriterDifferential compares legacy, warm and SQL-reloaded single, auto-apply, batch and non-triage generations (rows, list order, activities, events, publications) scoped-candidate and mutual-candidate batches. Team auto-moves write with WithIssueRenumbering and the candidates' teams declared (TestScaleTeamMoveAutoApplyDifferential). triage admission additionally proves dense 350/1000 generation, original accumulated/duplicate candidate ordering, first-2000 qualification and score ties, stale stored member snapshots on team moves, cancellation/release and persisted inline suggestions. Candidate search/reference transfer and scoring storage have operation-owned lifetimes; the private callback preimage is released at its last use. SQL 2513->3270/7104->9248 is bounded by per-query size preflights, canonical reference groups and fixed chunk reads, with no viewer fan-out. The policy reads (installed read, workspaceSettings selection, Viewer fallback) end before the write, which declares HistoryHeads: the shared callback reads and edits history only through RecordIssueActivity. Covered on a 1000-issue scope from an empty work budget by the regression tests and triage writer budget (triage team moves, another server's write before the generation, is an open blocker).",
+      "reason": "Owned contextless reads replace WorkspaceMetadata (Viewer fallback via BeginInstalledViewerRead, workspaceSettings field, one teamSettings point per issue team for isTriageIssue); issue query, candidate search, run starts and the shared literal generateTriageMutation are unchanged. The write uses mutateBoundedIssueSuggestions with Complete scoring inputs under the request's output owner. TestScaleTriageGenerateWriterOutcomes verifies single, auto-apply, batch and non-triage generations on warm and SQL-reloaded stores (rows, list order, activities, events, publications) scoped-candidate and mutual-candidate batches. Team auto-moves write with WithIssueRenumbering and the candidates' teams declared (TestScaleTeamMoveAutoApplyDifferential). triage admission additionally proves dense 350/1000 generation, original accumulated/duplicate candidate ordering, first-2000 qualification and score ties, stale stored member snapshots on team moves, cancellation/release and persisted inline suggestions. Candidate search/reference transfer and scoring storage have operation-owned lifetimes; the private callback preimage is released at its last use. SQL 2513->3270/7104->9248 is bounded by per-query size preflights, canonical reference groups and fixed chunk reads, with no viewer fan-out. The policy reads (installed read, workspaceSettings selection, Viewer fallback) end before the write, which declares HistoryHeads: the shared callback reads and edits history only through RecordIssueActivity. Covered on a 1000-issue scope from an empty work budget by the regression tests and triage writer budget (triage team moves, another server's write before the generation, is an open blocker).",
       "accessors": [
         "BeginInstalledMetadataRead",
         "MutateWorkspace"
@@ -69,7 +69,7 @@
     "mcpWorkspaceDataProjected": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Calls the common MCP workspace filters with the supplied installed projection, owning both principal projections when credential delegation requires them. Tested by TestScaleTriageProjectedWorkspaceDifferential (27 pairs, warm and reloaded).",
+      "reason": "Calls the common MCP workspace filters with the supplied installed projection, owning both principal projections when credential delegation requires them. TestScaleTriageProjectedWorkspaceOutcomes covers 27 principal and credential pairs on warm and reloaded views.",
       "accessors": [
         "mcpWorkspaceDataFrom"
       ],

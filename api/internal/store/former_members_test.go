@@ -57,19 +57,18 @@ func canonicalFormerResult(repo *SQLiteStore, ctx context.Context, workspace str
 	return maps.Clone(read.Members()), err
 }
 
-func TestFormerMembersDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestFormerMembersOutcomes(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	probe, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(probe.releaseMetadataLogicalSources)
 	stamp := "2026-01-02T03:04:05Z"
 	prefix := idgen.New("sw16-former-")
 	owned := []string{}
+	want := map[string]bool{}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
@@ -92,6 +91,9 @@ func TestFormerMembersDifferential(t *testing.T) {
 		}
 		if index%3 == 1 {
 			status = "removed"
+		}
+		if status != "active" {
+			want[id] = true
 		}
 		if _, err := f.db.ExecContext(t.Context(), `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at) VALUES(?,?,?,?,?)`, workspaceID, id, "member", status, stamp); err != nil {
 			t.Fatal(err)
@@ -117,16 +119,15 @@ func TestFormerMembersDifferential(t *testing.T) {
 			{ID: "sub-team-member", Active: true},
 		} {
 			ctx := ContextWithActor(t.Context(), actor)
-			old, oldErr := f.FormerMembers(ctx, workspace)
-			var bounded map[string]bool
+			var got map[string]bool
 			var err error
 			if canonicalFallback {
-				bounded, err = canonicalFormerResult(probe, ctx, workspace)
+				got, err = canonicalFormerResult(probe, ctx, workspace)
 			} else {
-				bounded, err = formerResult(probe, ctx, workspace)
+				got, err = formerResult(probe, ctx, workspace)
 			}
-			if err != nil || oldErr != nil || !reflect.DeepEqual(old, bounded) {
-				t.Fatalf("%s actor=%s differs: old=%v bounded=%v errors=%v/%v", label, actor.ID, old, bounded, oldErr, err)
+			if err != nil || !maps.Equal(want, got) {
+				t.Fatalf("%s actor=%s: got %d former members, want %d: %v", label, actor.ID, len(got), len(want), err)
 			}
 		}
 	}
@@ -135,10 +136,16 @@ func TestFormerMembersDifferential(t *testing.T) {
 	if _, err := f.db.ExecContext(t.Context(), `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at) VALUES(?,?,?,?,?)`, workspaceID, owned[0], "member", "active", stamp); err != nil {
 		t.Fatal(err)
 	}
+	delete(want, owned[0])
 	compare("rejoined")
 	for _, state := range []string{"suspended", "active", "removed"} {
 		if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_memberships SET status=? WHERE workspace_id=? AND user_id=?`, state, workspaceID, owned[0]); err != nil {
 			t.Fatal(err)
+		}
+		if state == "active" {
+			delete(want, owned[0])
+		} else {
+			want[owned[0]] = true
 		}
 		compare("queued-and-replayed-live-" + state)
 	}
@@ -163,11 +170,17 @@ func TestFormerMembersDifferential(t *testing.T) {
 	members[1].User.Name = strings.Repeat("x", 2<<20)
 	seed := func(items []domain.WorkspaceMember) {
 		t.Helper()
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "members"), workspace, "scale_p21_sw16.former_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21_sw16.former_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.Members = items
 			return nil
 		}); err != nil {
 			t.Fatal(err)
+		}
+		clear(want)
+		for _, member := range items {
+			if member.Status == "suspended" {
+				want[member.User.ID] = true
+			}
 		}
 	}
 	seed(members)
@@ -183,22 +196,14 @@ func TestFormerMembersDifferential(t *testing.T) {
 		compare("bounded-without-temporary-files")
 	})
 	var before, after runtime.MemStats
-	for _, source := range []*SQLiteStore{f.SQLiteStore, probe} {
-		runtime.GC()
-		runtime.ReadMemStats(&before)
-		var result map[string]bool
-		var err error
-		if source.BoundedMetadataEnabled() {
-			result, err = canonicalFormerResult(source, t.Context(), workspace)
-		} else {
-			result, err = formerResult(source, t.Context(), workspace)
-		}
-		runtime.ReadMemStats(&after)
-		if err != nil || len(result) != 81 {
-			t.Fatalf("measurement fixture count=%d err=%v", len(result), err)
-		}
-		t.Logf("bounded=%t former-members allocated-bytes=%d allocations=%d", source.BoundedMetadataEnabled(), after.TotalAlloc-before.TotalAlloc, after.Mallocs-before.Mallocs)
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	result, err := canonicalFormerResult(probe, t.Context(), workspace)
+	runtime.ReadMemStats(&after)
+	if err != nil || len(result) != 81 || !maps.Equal(want, result) {
+		t.Fatalf("measurement fixture count=%d err=%v", len(result), err)
 	}
+	t.Logf("former-members allocated-bytes=%d allocations=%d", after.TotalAlloc-before.TotalAlloc, after.Mallocs-before.Mallocs)
 	seed(nil)
 	compare("nil-fallback")
 	seed([]domain.WorkspaceMember{})
@@ -209,9 +214,8 @@ func TestFormerMembersDifferential(t *testing.T) {
 	if err := probe.RefreshInstalledMetadataViewForTesting(t.Context(), f.SQLiteStore, workspace); err != nil {
 		t.Fatal(err)
 	}
-	wantLogical, wantLogicalErr := f.FormerMembers(t.Context(), workspace)
-	if got, err := formerResult(probe, t.Context(), workspace); err != nil || wantLogicalErr != nil || !reflect.DeepEqual(got, wantLogical) {
-		t.Fatal("production fallback lost the installed logical source", got, wantLogical, err, wantLogicalErr)
+	if got, err := formerResult(probe, t.Context(), workspace); err != nil || !maps.Equal(got, want) {
+		t.Fatal("production fallback lost the installed logical source", got, want, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -247,8 +251,8 @@ func TestFormerMembersDifferential(t *testing.T) {
 	}
 	defer tx.Rollback()
 	ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: f.db, workspace: workspace, reader: tx})
-	if got, err := formerResult(probe, ctx, workspace); err != nil || !reflect.DeepEqual(got, wantLogical) {
-		t.Fatal("caller snapshot was not reused for the logical source check", got, wantLogical, err)
+	if got, err := formerResult(probe, ctx, workspace); err != nil || !maps.Equal(got, want) {
+		t.Fatal("caller snapshot was not reused for the logical source check", got, want, err)
 	}
 	if _, err := tx.ExecContext(ctx, `SELECT 1`); err != nil {
 		t.Fatal("lookup closed caller transaction", err)
@@ -282,17 +286,13 @@ func TestFormerMemberDecodeAccounting(t *testing.T) {
 }
 
 func TestFormerMembersRepeatedRoot(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
-	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
-	probe, err := f.BoundedMetadataViewForTesting(t.Context())
+	workspace := f.data.Workspace.URLKey
+	probe, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.ExecContext(t.Context(), `DELETE FROM workspace_memberships WHERE workspace_id=?`, workspaceID); err != nil {
-		t.Fatal(err)
-	}
+	defer probe.releaseMetadataLogicalSources()
 	var raw []byte
 	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&raw); err != nil {
 		t.Fatal(err)
@@ -320,11 +320,9 @@ func TestFormerMembersRepeatedRoot(t *testing.T) {
 			if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_states SET data=? WHERE workspace_key=?`, raw, workspace); err != nil {
 				t.Fatal(err)
 			}
-			reloadFromRows(t, f.SQLiteStore, workspace)
-			old, oldErr := f.FormerMembers(t.Context(), workspace)
 			bounded, err := canonicalFormerResult(probe, t.Context(), workspace)
-			if oldErr != nil || err != nil || !reflect.DeepEqual(old, spec.want) || !reflect.DeepEqual(bounded, old) {
-				t.Fatalf("typed backing merge differs: old=%v bounded=%v want=%v errors=%v/%v", old, bounded, spec.want, oldErr, err)
+			if err != nil || !reflect.DeepEqual(bounded, spec.want) {
+				t.Fatalf("typed backing merge differs: got=%v want=%v err=%v", bounded, spec.want, err)
 			}
 			if probe.metadataResidency.work.used != 0 {
 				t.Fatal("repeated root merge leaked admission")
@@ -334,8 +332,6 @@ func TestFormerMembersRepeatedRoot(t *testing.T) {
 }
 
 func TestFormerMembersHandleLifetime(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
 	probe, err := f.BoundedMetadataViewForTesting(t.Context())
@@ -378,12 +374,11 @@ func TestFormerMembersHandleLifetime(t *testing.T) {
 	release()
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	previous, previousErr := f.FormerMembers(cancelled, workspace)
-	off, offErr := f.BeginFormerMembersRead(cancelled, workspace)
-	if off == nil || !reflect.DeepEqual(off.Members(), previous) || !errors.Is(offErr, previousErr) {
-		t.Fatal("off handle dropped the original partial/error map", offErr, previousErr)
+	read, err = f.BeginFormerMembersRead(cancelled, workspace)
+	if read == nil || len(read.Members()) != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled read did not return an empty, closable result", err)
 	}
-	_ = off.Close()
+	_ = read.Close()
 	queries := 0
 	ctx = WithSQLStatementObserver(t.Context(), func(string) { queries++ })
 	if _, err := probe.FormerMembers(ctx, workspace); !errors.Is(err, ErrBoundedMetadataCoverage) || queries != 0 {

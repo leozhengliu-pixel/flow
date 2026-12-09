@@ -17,7 +17,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"flow/api/internal/boundedcrdt"
 	"flow/api/internal/objectstore"
 	"flow/api/internal/telemetry"
 
@@ -57,15 +56,9 @@ type DatabaseConfig struct {
 	// MetadataSpoolBytes sets the process disk quota from the configuration
 	// file. Zero uses the process default.
 	MetadataSpoolBytes int64
-	// RequireStartupCoverage keeps a serving replica from falling back after
-	// a failed bounded preparation or admission.
-	RequireStartupCoverage bool
 	// RecordJournalCapture is server.database.recordJournalCapture: auto
 	// (default), triggers or application (record_capture_mode.go).
 	RecordJournalCapture string
-	// Deprecated: Ignored. The sync activation fixture still initializes this
-	// field while its conversion lands independently.
-	LegacySmallWrites bool
 	// DocumentCheckpoints admits compact editor snapshots under the bounded
 	// record journal. Nil selects the database driver's default.
 	DocumentCheckpoints *bool
@@ -448,10 +441,6 @@ func (tx *sqlTx) noteNotificationRow(row contentRecordRow, previous []byte, exis
 	tx.signals = append(tx.signals, notificationSignal{workspace: row.workspace, id: row.id, recipient: row.owner})
 }
 
-func boundedMetadataRuntimeFallback(err error) bool {
-	return errors.Is(err, boundedcrdt.ErrRuntimeLayout)
-}
-
 func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 	return OpenDatabaseContext(context.Background(), config)
 }
@@ -459,6 +448,17 @@ func OpenDatabase(config DatabaseConfig) (*SQLiteStore, error) {
 // OpenDatabaseContext uses ctx for startup, including each journal and
 // catalog batch. A successfully opened store owns its worker lifetime.
 func OpenDatabaseContext(ctx context.Context, config DatabaseConfig) (*SQLiteStore, error) {
+	return openDatabase(ctx, config, openDatabaseServing)
+}
+
+type databaseOpenPurpose uint8
+
+const (
+	openDatabaseServing databaseOpenPurpose = iota
+	openDatabaseMaintenance
+)
+
+func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOpenPurpose) (*SQLiteStore, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -466,21 +466,11 @@ func OpenDatabaseContext(ctx context.Context, config DatabaseConfig) (*SQLiteSto
 		metadataSpoolBytes.Store(config.MetadataSpoolBytes)
 	}
 	driver := normalizeDatabaseDriver(config.Driver)
-	bounded := boundedMetadataRequested(driver)
-	runtimeFallback := false
-	if bounded {
-		if err := validateBoundedMetadataCoverage(driver); err != nil {
-			if !boundedMetadataRuntimeFallback(err) {
-				return nil, err
-			}
-			bounded, runtimeFallback = false, true
-			slog.Error("bounded metadata unavailable on this Go runtime; using legacy metadata", "driver", driver, "error", err)
-			if config.Telemetry != nil {
-				config.Telemetry.MetadataRuntimeFallback(driver)
-			}
+	if purpose == openDatabaseServing {
+		if err := validateBoundedMetadataCoverage(); err != nil {
+			return nil, err
 		}
 	}
-	prepare := metadataCatalogAutoEnabled(bounded) && !runtimeFallback
 	sqlDriver, dsn, sqlitePath, err := databaseConnection(config, driver)
 	if err != nil {
 		return nil, err
@@ -580,11 +570,9 @@ func OpenDatabaseContext(ctx context.Context, config DatabaseConfig) (*SQLiteSto
 		dialect: driver, fixtureProfile: strings.TrimSpace(config.FixtureProfile), fixturePassword: config.FixturePassword,
 		maxStateBytes: maxStateBytes, recordJournalCapture: normalizeRecordJournalCapture(config.RecordJournalCapture),
 	}
-	if bounded || prepare {
-		s.db.boundedCatalog.Store(true)
-	}
+	s.db.boundedCatalog.Store(true)
 	if driver == "sqlite" {
-		s.db.useSQLiteSnapshots = bounded
+		s.db.useSQLiteSnapshots = purpose == openDatabaseServing
 		if err := s.db.openSQLiteSnapshotPool(sqlDriver, dsn, sqlitePath, maxOpen); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("configure sqlite: %w", err)
@@ -606,6 +594,7 @@ func OpenDatabaseContext(ctx context.Context, config DatabaseConfig) (*SQLiteSto
 		name string
 		run  func(context.Context) error
 	}{
+		{"checkRecordJournalCaptureAuthority", s.checkRecordJournalCaptureAuthority},
 		{"migrate", s.migrate},
 		{"detectDocumentCheckpointRollout", s.RefreshDocumentCheckpointRollout},
 		{"detectRecordJournalCapture", s.detectRecordJournalCapture},
@@ -620,26 +609,8 @@ func OpenDatabaseContext(ctx context.Context, config DatabaseConfig) (*SQLiteSto
 		{"ensureMySQLOAuthClientIndex", s.ensureMySQLOAuthClientIndex},
 		{"ensureMetadataCatalog", s.ensureMetadataCatalog},
 		{"ensureApplicationAgents", s.ensureApplicationAgents},
-		{"ensureRecordJournal", func(ctx context.Context) error {
-			err := s.ensureRecordJournal(ctx)
-			if !errors.Is(err, errRecordJournalTriggerPermission) {
-				return err
-			}
-			// Only server.database.recordJournalCapture=triggers gets here.
-			// Journal readiness stays false for this replica. Skip bounded
-			// admission and use the existing metadata and realtime paths.
-			bounded, prepare = false, false
-			s.db.boundedCatalog.Store(false)
-			slog.Warn("MySQL record journal trigger permission denied. Using legacy metadata and sync")
-			return nil
-		}},
+		{"ensureRecordJournal", s.ensureRecordJournal},
 		{"ensureIssueCommentSubscriptionIndex", s.ensureIssueCommentSubscriptionIndex},
-		{"checkDocumentCheckpointPrerequisites", func(ctx context.Context) error {
-			if bounded && s.RecordJournalReady() {
-				return nil
-			}
-			return s.requireNoDocumentCheckpoints(ctx)
-		}},
 		{"ensureAuditStreamSecrets", s.ensureAuditStreamSecrets},
 		{"ensureAuditEvents", s.ensureAuditEvents},
 		{"ensureWebhookDeliveries", s.ensureWebhookDeliveries},
@@ -659,29 +630,19 @@ func OpenDatabaseContext(ctx context.Context, config DatabaseConfig) (*SQLiteSto
 		{"ensureWorkspaceDeletionReceipts", s.ensureWorkspaceDeletionReceipts},
 		{"ensureWorkspaceKeyRenames", s.ensureWorkspaceKeyRenames},
 		{"migrateStoredTimes", s.migrateStoredTimes},
-		{"loadOrSeed", func(ctx context.Context) error {
-			if bounded && prepare {
-				pending, err := s.dataMigrationsPending(ctx)
-				if err != nil {
-					return err
-				}
-				if !pending {
-					var hasLegacyRuns int
-					if err := s.db.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS(
-						SELECT 1 FROM workspace_metadata_records WHERE field='loopRuns'
-					) THEN 1 ELSE 0 END`).Scan(&hasLegacyRuns); err != nil {
-						return err
-					}
-					pending = hasLegacyRuns != 0
-				}
-				if pending {
-					// Historical migrations can read the complete installed
-					// metadata copy. Admit bounded metadata after they run.
-					admitAfterMigrations = true
-					return s.loadOrSeed(ctx)
-				}
+		{"loadWorkspaceMetadata", func(ctx context.Context) error {
+			pending, err := s.historicalStartupPending(ctx)
+			if err != nil {
+				return err
 			}
-			return s.loadStartupMetadata(ctx, bounded, prepare, config.RequireStartupCoverage)
+			if pending {
+				admitAfterMigrations = purpose == openDatabaseServing
+				return s.loadMigrationWorkspaceImages(ctx)
+			}
+			if purpose == openDatabaseMaintenance {
+				return nil
+			}
+			return s.loadStartupMetadata(ctx)
 		}},
 		{"seedWorkspaceOwners", func(ctx context.Context) error {
 			if strings.EqualFold(strings.TrimSpace(config.FixtureProfile), "test") {
@@ -711,11 +672,14 @@ func OpenDatabaseContext(ctx context.Context, config DatabaseConfig) (*SQLiteSto
 		{"backfillAllProjectProgress", s.backfillAllProjectProgress},
 		{"admitMetadata", func(ctx context.Context) error {
 			if admitAfterMigrations {
-				return s.loadStartupMetadata(ctx, bounded, prepare, config.RequireStartupCoverage)
+				return s.loadStartupMetadata(ctx)
 			}
 			return nil
 		}},
 		{"checkDocumentCheckpointRecovery", func(ctx context.Context) error {
+			if purpose != openDatabaseServing {
+				return nil
+			}
 			return s.configureDocumentCheckpointRecovery(ctx)
 		}},
 	}
@@ -739,8 +703,26 @@ func OpenDatabaseContext(ctx context.Context, config DatabaseConfig) (*SQLiteSto
 	if total := time.Since(opened); total >= time.Second {
 		slog.Info("workspace store opened", "driver", driver, "total_ms", total.Milliseconds(), "stages", strings.Join(timings, " "))
 	}
-	s.startRecordJournalMaintenance()
+	if purpose == openDatabaseMaintenance {
+		s.workspaces, s.copyRevisions = nil, nil
+	} else {
+		s.startRecordJournalMaintenance()
+	}
 	return s, nil
+}
+
+// historicalStartupPending identifies workspace layouts and migrations that
+// still need a temporary decoded copy before the current catalog can be used.
+func (s *SQLiteStore) historicalStartupPending(ctx context.Context) (bool, error) {
+	pending, err := s.dataMigrationsPending(ctx)
+	if err != nil || pending {
+		return pending, err
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM workspace_metadata_records WHERE field='loopRuns'
+	) OR (NOT EXISTS(SELECT 1 FROM workspace_states) AND (?
+		OR EXISTS(SELECT 1 FROM workspace_state WHERE id=1)))`, strings.EqualFold(s.fixtureProfile, "test")).Scan(&pending)
+	return pending, err
 }
 
 func databaseConnection(config DatabaseConfig, driver string) (sqlDriver, dsn, sqlitePath string, err error) {
@@ -857,7 +839,7 @@ func (d *sqlDatabase) ExecContext(ctx context.Context, query string, args ...any
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == d {
 		return nil, errors.New("cannot write inside a workspace read snapshot")
 	}
-	if (d.journalReady.Load() && recordJournalMode(d.dialect) != "off" || d.appCapture.Load()) && journalWriteStatement(query) {
+	if (d.journalReady.Load() || d.appCapture.Load()) && journalWriteStatement(query) {
 		tx, err := d.BeginTx(ctx, nil)
 		if err != nil {
 			return nil, err

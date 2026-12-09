@@ -11,34 +11,27 @@ import (
 )
 
 func TestCollectionStampAndProperties(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	set := func(value bool) {
+	set := func(value bool) domain.WorkspaceSettings {
 		t.Helper()
-		if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.collection_properties", "", nil, func(data *domain.Bootstrap) error {
+		var settings domain.WorkspaceSettings
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.collection_properties", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.ReviewThirdPartyApplications = value
+			settings = data.WorkspaceSettings
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
+		return settings
 	}
-	set(true)
+	want := set(true)
 	probe, err := f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer probe.releaseMetadataLogicalSources()
 	wantStamp, err := readMetadataStamp(t.Context(), f.db, workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var root []byte
-	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&root); err != nil {
-		t.Fatal(err)
-	}
-	f.dropMetadataCache(t.Context(), workspace)
-	want, err := f.decodeWorkspaceMetadata(t.Context(), workspace, root, f.db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +72,7 @@ func TestCollectionStampAndProperties(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got, want.WorkspaceSettings) || !got.ReviewThirdPartyApplications {
+	if !reflect.DeepEqual(got, want) || !got.ReviewThirdPartyApplications {
 		t.Fatal("detached property source changed with later canonical writes")
 	}
 }

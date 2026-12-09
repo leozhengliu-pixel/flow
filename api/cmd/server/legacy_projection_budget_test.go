@@ -25,8 +25,6 @@ func (w *blockedProjectionWriter) Write(p []byte) (int, error) {
 }
 
 func TestLegacyBootstrapAndResourceShareProjectionBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
 
 	repo := pulseTestRepo(t)
 	workspace := repo.Bootstrap().Workspace.URLKey
@@ -55,6 +53,10 @@ func TestLegacyBootstrapAndResourceShareProjectionBudget(t *testing.T) {
 		{"bootstrap-blocks-resource", bootstrapPath, resourcePath, bootstrap, resource},
 	} {
 		t.Run(pair.name, func(t *testing.T) {
+			// Without spool capacity, the first blocked write still holds
+			// its producer reservation. A detached download releases it
+			// before the client drains the body.
+			t.Setenv("FLOW_RECORD_SPOOL_MAX_BYTES", "0")
 			w := &blockedProjectionWriter{httptest.NewRecorder(), make(chan struct{}), make(chan struct{})}
 			done := make(chan struct{})
 			go func() {
@@ -87,7 +89,11 @@ func TestLegacyBootstrapAndResourceShareProjectionBudget(t *testing.T) {
 			cancellations := pair.waiter.cancelled.Load()
 			cancelled, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 			defer cancel()
-			handler.ServeHTTP(httptest.NewRecorder(), request(cancelled, pair.second))
+			if recovered := recoveredValue(func() {
+				handler.ServeHTTP(httptest.NewRecorder(), request(cancelled, pair.second))
+			}); recovered != nil && recovered != http.ErrAbortHandler {
+				t.Fatalf("unexpected cancellation panic: %v", recovered)
+			}
 			if pair.waiter.cancelled.Load() != cancellations+1 || len(pair.waiter.slots) != 0 {
 				t.Fatal("the request did not cancel its wait and release its slot")
 			}

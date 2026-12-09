@@ -19,13 +19,7 @@ import (
 )
 
 func TestScalePortfolioMutationsGolden(t *testing.T) {
-	for _, journal := range []string{"off", "on"} {
-		t.Run(journal, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_JOURNAL", journal)
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
-			scaleMutationScript(t)
-		})
-	}
+	scaleMutationScript(t)
 }
 
 func scaleMutationScript(t *testing.T) {
@@ -272,7 +266,6 @@ func scaleMutationScript(t *testing.T) {
 func TestScaleInvalidRecordKeysKeepBusinessErrors(t *testing.T) {
 	db := newScaleDatabase(t)
 	fixture, _ := db.repo.WorkspaceMetadata(db.key)
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, test := range []struct {
 		name, id string
 		input    domain.ProjectMutationInput

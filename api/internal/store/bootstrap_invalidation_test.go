@@ -85,7 +85,7 @@ func issueBootstrapWriteReplay(t *testing.T, issueCount, projectCount, documentC
 			t.Fatal(err)
 		}
 	}
-	check(f.MutateWorkspace(ctx, workspace, "test.bootstrap_replay_seed", "", nil, func(data *domain.Bootstrap) error {
+	check(f.MutateWorkspace(WithColdWork(ctx, "bootstrap replay fixture"), workspace, "test.bootstrap_replay_seed", "", nil, func(data *domain.Bootstrap) error {
 		for i := range projectCount {
 			data.Projects = append(data.Projects, domain.Project{ID: fmt.Sprintf("replay-project-%d", i), Name: "Replay project", TeamIDs: []string{team.ID},
 				Description: strings.Repeat("Project notes. ", 100), CreatedAt: at, UpdatedAt: at})

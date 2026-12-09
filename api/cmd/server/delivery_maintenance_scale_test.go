@@ -18,11 +18,8 @@ func TestDeliverySweep40kIssues(t *testing.T) {
 		t.Skip("set FLOW_SCALE_TEST=1 for the 40k issue fixture")
 	}
 	const workspace = "test-workspace"
-	for _, bounded := range []bool{false, true} {
-		t.Run(fmt.Sprintf("bounded=%t", bounded), func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
+	for _, phase := range []string{"warm", "reopened"} {
+		t.Run(phase, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "sweep.db")
 			fixture, err := store.OpenSQLiteTestFixture(path)
 			if err != nil {
@@ -43,7 +40,8 @@ func TestDeliverySweep40kIssues(t *testing.T) {
 			t.Cleanup(func() { _ = repo.Close() })
 			now := time.Now().UTC().Truncate(time.Minute)
 			deadline := now.Add(5 * time.Minute)
-			if err := repo.MutateWorkspace(store.WithMutationScope(t.Context(), store.MutationScope{}), workspace, "test.sweep_scale", "", nil, func(data *domain.Bootstrap) error {
+			seedCtx := store.WithMutationScope(workspaceFixtureContext(t.Context()), store.MutationScope{})
+			if err := repo.MutateWorkspace(seedCtx, workspace, "test.sweep_scale", "", nil, func(data *domain.Bootstrap) error {
 				data.Settings["sla"] = map[string]any{"enabled": true}
 				// A workspace-wide rule must not cause a write to hydrate 40k issues.
 				data.SLARules = []domain.SLARule{{ID: "scale-ticker-rule", Enabled: true, TargetMinutes: 60}}
@@ -55,17 +53,13 @@ func TestDeliverySweep40kIssues(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if bounded {
-				if report, err := repo.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
-					t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
-				}
+			if phase == "reopened" {
 				if err := repo.Close(); err != nil {
 					t.Fatal(err)
 				}
-				t.Setenv("FLOW_BOUNDED_METADATA", "on")
 				repo, err = store.OpenSQLiteTestFixture(path)
-				if err != nil || !repo.BoundedMetadataEnabled() {
-					t.Fatalf("open bounded store: %v", err)
+				if err != nil {
+					t.Fatalf("reopen serving store: %v", err)
 				}
 			}
 			svc := &server{store: repo, uploadPath: t.TempDir(), authDisabled: true}

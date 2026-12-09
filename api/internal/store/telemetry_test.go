@@ -10,7 +10,6 @@ import (
 )
 
 func TestScaleAPIKeyTelemetryDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -21,7 +20,7 @@ func TestScaleAPIKeyTelemetryDifferential(t *testing.T) {
 			if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.seed_telemetry", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.seed_telemetry", "", nil, func(data *domain.Bootstrap) error {
 				key := domain.APIKey{ID: "m1-telemetry-key", CreatorID: f.data.Viewer.ID, Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{}}
 				grant := domain.OAuthAuthorization{ID: "m1-telemetry-grant", UserID: f.data.Viewer.ID, Scopes: []string{"read"}}
 				if revoked {

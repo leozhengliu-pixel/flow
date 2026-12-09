@@ -21,7 +21,7 @@ import (
 // The server compatibility wrapper guard closes the server compatibility wrappers by reachability,
 // not by names or comments. It parses every non-test file of this package,
 // resolves each direct call and function-value reference, and decides for
-// each reference whether a request with FLOW_BOUNDED_METADATA on can execute
+// each reference whether a request on the serving path can execute
 // it. A reference is flag-off-only when it is
 //   - inside the then-branch of an if whose condition is false whenever the
 //     flag is on (for example !s.store.BoundedMetadataEnabled() && ...),
@@ -516,7 +516,6 @@ type compatWrapperBoundaryBoundary struct {
 //     classification, exactly like a route registration.
 var compatWrapperBoundaryBoundaries = map[string]compatWrapperBoundaryBoundary{
 	"server.startLoopRun->server.executeLoopRun":                     {"async", "the loop AI run (model and tool calls: executeLoopRun -> runToolCall -> callFlowTool -> runFlowTool, COLD in the inventory) runs on its worker after the HOT start boundary"},
-	"server.startBoundedLoopRun->server.executeLoopRun":              {"async", "the loop AI run (model and tool calls: executeLoopRun -> runToolCall -> callFlowTool -> runFlowTool, COLD in the inventory) runs on its worker after the HOT start boundary"},
 	"server.chatDMAgentCall->server.createAgentSessionStream":        {"handler", "chat DM agent chat is POST /api/agent/sessions/stream, a COLD agent-session route"},
 	"server.chatDMAgentCall->server.createAgentSessionMessageStream": {"handler", "chat DM agent follow-up is POST /api/agent/sessions/{id}/messages/stream, a COLD agent-session route"},
 	"server.chatDMAgentCall->server.resolveAgentApproval":            {"handler", "chat DM approval card is POST /api/agent/sessions/{id}/approvals/{approvalId}, a COLD agent-session route"},

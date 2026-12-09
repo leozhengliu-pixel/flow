@@ -10,7 +10,6 @@ import (
 )
 
 func TestScaleDocumentSideEffectsGolden(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	db := newScaleDatabase(t)
 	handler := db.handler(t, true)
 	initial, _ := db.repo.BootstrapFor(db.key)

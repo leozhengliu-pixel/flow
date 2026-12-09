@@ -17,9 +17,6 @@ import (
 )
 
 func TestScaleIssueCommentCreationLoad(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := notificationsSetup(t)
 	repo, workspace := f.repository, f.data.Workspace.URLKey
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -40,59 +37,56 @@ func TestScaleIssueCommentCreationLoad(t *testing.T) {
 			rootID := issue.ID + "-root"
 			at := time.Now().UTC().Add(-time.Minute)
 			body := strings.Repeat("Unrelated discussion. ", 100)
-			restore := store.ForceFullMutationsForTesting(true)
-			err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.comment_load_seed", "", nil, func(data *domain.Bootstrap) error {
-				for i := range data.Issues {
-					if data.Issues[i].ID == issue.ID {
-						data.Issues[i].SubscriberIDs = []string{subscriber.ID}
+			// Keep each fixture commit within the journal's write budget.
+			const batchSize = 200
+			for start := 0; start < max(size, 1); start += batchSize {
+				err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.comment_load_seed", "", nil, func(data *domain.Bootstrap) error {
+					if start == 0 {
+						for i := range data.Issues {
+							if data.Issues[i].ID == issue.ID {
+								data.Issues[i].SubscriberIDs = []string{subscriber.ID}
+							}
+						}
+						data.Comments[issue.ID] = []domain.Comment{{ID: rootID, Version: 1, Body: "Target thread", User: owner, CreatedAt: at}}
 					}
+					for i := start; i < min(start+batchSize, size); i++ {
+						unrelated := domain.Issue{
+							ID: fmt.Sprintf("%s-unrelated-%d", issue.ID, i), Identifier: fmt.Sprintf("LOAD-%d", i+1),
+							Title: "Unrelated issue", Description: body, Version: 1, Team: issue.Team, State: issue.State,
+							Creator: owner, CreatedAt: at, UpdatedAt: at,
+						}
+						data.Issues = append(data.Issues, unrelated)
+						for j := range commentsPerIssue {
+							id := fmt.Sprintf("%s-comment-%d", unrelated.ID, j)
+							data.Comments[unrelated.ID] = append(data.Comments[unrelated.ID], domain.Comment{
+								ID: id, Version: 1, Body: body, User: subscriber, CreatedAt: at,
+							})
+							data.ThreadSubscriptions = append(data.ThreadSubscriptions, domain.ThreadSubscription{
+								ID: id + "-subscription", IssueID: unrelated.ID, CommentID: id, UserID: subscriber.ID,
+								State: "subscribed", CreatedAt: at, UpdatedAt: at,
+							})
+						}
+					}
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
 				}
-				data.Comments[issue.ID] = []domain.Comment{{ID: rootID, Version: 1, Body: "Target thread", User: owner, CreatedAt: at}}
-				for i := range size {
-					unrelated := domain.Issue{
-						ID: fmt.Sprintf("%s-unrelated-%d", issue.ID, i), Identifier: fmt.Sprintf("LOAD-%d", i+1),
-						Title: "Unrelated issue", Description: body, Version: 1, Team: issue.Team, State: issue.State,
-						Creator: owner, CreatedAt: at, UpdatedAt: at,
-					}
-					data.Issues = append(data.Issues, unrelated)
-					for j := range commentsPerIssue {
-						id := fmt.Sprintf("%s-comment-%d", unrelated.ID, j)
-						data.Comments[unrelated.ID] = append(data.Comments[unrelated.ID], domain.Comment{
-							ID: id, Version: 1, Body: body, User: subscriber, CreatedAt: at,
-						})
-						data.ThreadSubscriptions = append(data.ThreadSubscriptions, domain.ThreadSubscription{
-							ID: id + "-subscription", IssueID: unrelated.ID, CommentID: id, UserID: subscriber.ID,
-							State: "subscribed", CreatedAt: at, UpdatedAt: at,
-						})
-					}
-				}
-				return nil
-			})
-			restore()
-			if err != nil {
-				t.Fatal(err)
 			}
 			for _, mode := range []struct {
 				name    string
-				source  *store.SQLiteStore
 				aliased bool
 			}{
-				{"record", f.probe, true},
-				{"compatibility", f.probe, false},
-				{"legacy-store", repo, false},
+				{"record", true},
+				{"compatibility", false},
 			} {
 				t.Run(mode.name, func(t *testing.T) {
-					if mode.source == f.probe {
-						if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
-							t.Fatal(err)
-						}
-					}
 					requestBody, err := json.Marshal(domain.CommentCreateInput{Body: "Small reply", ParentID: &rootID})
 					if err != nil {
 						t.Fatal(err)
 					}
 					var statements atomic.Int64
-					service := &server{store: mode.source}
+					service := &server{store: repo}
 					mux := http.NewServeMux()
 					var handler http.Handler = mux
 					path := "/api/issue-records/" + issue.ID + "/comments"

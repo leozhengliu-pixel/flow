@@ -12,16 +12,13 @@ import (
 )
 
 func TestTimeInputTeamLabelHTTP(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, id := f.data.Workspace.URLKey, idgen.New("label_time_input_")
 		stamp := time.Date(2026, 11, 13, 1, 2, 3, 4, time.UTC)
 		seed := func() {
 			t.Helper()
-			if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "labels"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "labels"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 				data.Labels = []domain.IssueLabel{{ID: id, Name: "Time input", Scope: f.public, ResourceType: "issue", CreatedAt: stamp}}
 				return nil
 			}); err != nil {

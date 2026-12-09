@@ -105,12 +105,11 @@ func issueUpdateSnapshotMovePrepare(t *testing.T, f scaleIssueUpdateFixture) {
 	t.Helper()
 	owner, recipient := f.data.Viewer, f.principals[2].user
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw214_snapshots", "", nil, func(data *domain.Bootstrap) error {
-		data.NextIssueNumber = 9000
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw214_snapshots", "", nil, func(data *domain.Bootstrap) error {
 		state := domain.WorkflowState{ID: "sw214-source-todo", TeamID: f.public, Name: "Todo", Type: "unstarted", Position: 2}
 		data.States = append(data.States, state)
-		// SQL still has the recipient active and no tm-triage membership
-		// for this viewer. The literal no-actor/unmarked branch keeps this.
+		// The live directory still has the recipient active and the viewer
+		// outside tm-triage. These moves use the stored audience instead.
 		data.Members = []domain.WorkspaceMember{
 			{User: recipient, Role: "member", Status: "suspended", JoinedAt: at},
 			{User: recipient, Role: "admin", Status: "active", JoinedAt: at},
@@ -143,9 +142,6 @@ func TestIssueUpdateStoredMoveAudienceDifferential(t *testing.T) {
 }
 
 func storedMoveDifferential(t *testing.T, reload bool) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	owner, recipient := f.data.Viewer, f.principals[2].user
 	test := scaleIssueUpdateCase{
@@ -197,7 +193,9 @@ func storedMoveDifferential(t *testing.T, reload bool) {
 				next := 0
 				updated, err := service.store.UpdateIssueRecord(ctx, f.data.Workspace.URLKey, f.triage.ID, nil,
 					store.IssueMutationScope{Payload: input}, func(data *domain.Bootstrap, issue *domain.Issue) error {
-						next = data.NextIssueNumber
+						if mode.marker {
+							next = data.NextIssueNumber
+						}
 						captured, capturedTeams = nil, nil
 						for _, member := range data.Members {
 							if member.User.ID == owner.ID || member.User.ID == recipient.ID {
@@ -228,17 +226,22 @@ func storedMoveDifferential(t *testing.T, reload bool) {
 			if err := json.Unmarshal(outcomes[0].Body, &result); err != nil {
 				t.Fatal(err)
 			}
-			if outcomes[0].Code != http.StatusOK || result.Issue.Team.ID != "tm-triage" ||
-				!reload && (result.Next != 9000 || result.Issue.Number != 9000) ||
-				result.Issue.Number < result.Next || result.Issue.Number <= 0 {
-				t.Fatalf("legacy stored move=%d next=%d issue=%+v body=%s", outcomes[0].Code, result.Next, result.Issue, outcomes[0].Body)
+			wantNumber := f.triage.Number + 1
+			if mode.marker {
+				wantNumber = int(f.sequence) + 1
+				if result.Next != wantNumber {
+					t.Fatalf("locked callback number=%d, want %d", result.Next, wantNumber)
+				}
+			}
+			if outcomes[0].Code != http.StatusOK || result.Issue.Team.ID != "tm-triage" || result.Issue.Number != wantNumber {
+				t.Fatalf("stored move status=%d team=%s number=%d, want tm-triage/%d", outcomes[0].Code, result.Issue.Team.ID, result.Issue.Number, wantNumber)
 			}
 			if len(result.Members) != 3 || result.Members[0].Status != "suspended" || result.Members[1].Status != "active" ||
 				!slices.ContainsFunc(result.Teams, func(member domain.TeamMember) bool { return member.UserID == owner.ID && member.TeamID == "tm-triage" }) {
 				t.Fatal("fixture did not preserve stale stored member snapshots", result.Members, result.Teams)
 			}
 			if result.Issue.State.ID == "tmt-triage" || scaleIssueUpdateNotifications(outcomes[0])[recipient.ID] {
-				t.Fatal("legacy did not use stored triage membership and first suspended-member precedence")
+				t.Fatal("move did not use stored triage membership and first suspended-member precedence")
 			}
 			sequence := scaleTeamMoveInt(t, outcomes[0].State.Sequence[0][0])
 			if !mode.marker && sequence != f.sequence || mode.marker && sequence != int64(result.Issue.Number) {
@@ -259,9 +262,6 @@ func TestIssueUpdateStalePeerRouteDifferential(t *testing.T) {
 }
 
 func stalePeerRouteDifferential(t *testing.T, reload bool) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	prepare := f.prepare(scaleIssueUpdateCase{
 		opts:  scaleTeamMoveOptions{project: "tm-p-cross"},
@@ -277,8 +277,8 @@ func stalePeerRouteDifferential(t *testing.T, reload bool) {
 	}
 	defer func() { f.scaleTriageWriterFixture.prepare = nil }()
 	owner := f.data.Viewer
-	// A peer can leave the literal installed documents stale relative to SQL.
-	// Compare both images to their corresponding oracle, without equating them.
+	// A peer moves the issue after the handler decides the request is a
+	// same-team edit. The callback must use the newly locked record.
 	outcomes := f.scaleTriageWriterFixture.differential(t, "stale-peer-after-handler-read", func(service *server) *httptest.ResponseRecorder {
 		if reload {
 			issueUpdateSnapshotMoveReloadSource(t, f, service.store)
@@ -294,9 +294,6 @@ func stalePeerRouteDifferential(t *testing.T, reload bool) {
 		defer peer.Close()
 		seenPage, moved, sequenceSQL := false, false, 0
 		peerNumber := int(f.sequence) + 100
-		if peerNumber >= 9000 {
-			t.Fatal("stale peer fixture no longer separates snapshot and sequence numbers")
-		}
 		request := f.literalRequest(owner, nil, map[string]any{"teamId": f.public, "title": "SW214 stale same-team request"})
 		request.Method, request.URL.Path = http.MethodPatch, "/api/issue-records/"+f.triage.ID
 		request.Header.Set("Content-Type", "application/json")
@@ -315,13 +312,7 @@ func stalePeerRouteDifferential(t *testing.T, reload bool) {
 			// The page has been read; the handler will keep its same-team
 			// decision. A different same-version replica moves the row.
 			moved = true
-			if err := peer.MutateWorkspace(t.Context(), f.data.Workspace.URLKey,
-				"scale_p21.sw214_peer_number", "", nil, func(data *domain.Bootstrap) error {
-					data.NextIssueNumber = peerNumber
-					return nil
-				}); err != nil {
-				t.Fatal(err)
-			}
+			f.exec(t, `UPDATE issue_number_sequences SET last_number=? WHERE workspace_key=?`, peerNumber-1, f.data.Workspace.URLKey)
 			peerTeam := "tm-parent"
 			input := domain.IssueUpdateInput{TeamID: &peerTeam}
 			updated, err := peer.UpdateIssueRecord(store.WithIssueRenumbering(store.ContextWithActor(t.Context(), owner)),
@@ -353,13 +344,8 @@ func stalePeerRouteDifferential(t *testing.T, reload bool) {
 			t.Fatal(err)
 		}
 		if reload {
-			// The bounded writer's image was exact before the peer moved
-			// the stored revision past it: it reloads its image from SQL
-			// after the commit, while the literal writer keeps its stale
-			// copy at an unknown revision. Compare the bounded image to the
-			// SQL load instead of equating the two writers' images.
-			if service.store.BoundedMetadataEnabled() && !bytes.Equal(installed, reloadedImage) {
-				t.Fatal("bounded image after the peer race differs from the SQL load", policyFirstDifference(string(installed), string(reloadedImage)))
+			if !bytes.Equal(installed, reloadedImage) {
+				t.Fatal("installed image after the peer race differs from the SQL load", policyFirstDifference(string(installed), string(reloadedImage)))
 			}
 			installed = nil
 		}
@@ -397,13 +383,10 @@ func stalePeerRouteDifferential(t *testing.T, reload bool) {
 		t.Fatal(err)
 	}
 	issue := snapshot.Body
-	wantNumber := 9000
-	if reload {
-		wantNumber = int(f.sequence) + 101
-	}
+	wantNumber := int(f.sequence) + 101
 	if outcomes[0].Code != http.StatusOK || issue.Team.ID != f.public || issue.Number != wantNumber ||
 		issue.Title != "SW214 stale same-team request" || !slices.Contains(issue.PreviousIdentifiers, "TMP-"+strconv.Itoa(int(f.sequence)+100)) {
-		t.Fatal("legacy stale request did not retain its unlocked snapshot move", outcomes[0].Code, issue, string(outcomes[0].Body))
+		t.Fatal("stale request did not retain its unlocked snapshot move", outcomes[0].Code, issue, string(outcomes[0].Body))
 	}
 	if sequence := scaleTeamMoveInt(t, snapshot.State.Sequence[0][0]); sequence != f.sequence+100 {
 		t.Fatal("incoming stale request advanced the peer's sequence", sequence)

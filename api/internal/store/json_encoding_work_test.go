@@ -346,7 +346,6 @@ func TestMetadataJSONEncodingIssueUpdateEvent(t *testing.T) {
 }
 
 func TestMetadataJSONEncodingNotificationUpdateBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
 	workspace, recipient := f.data.Workspace.URLKey, f.data.Viewer.ID

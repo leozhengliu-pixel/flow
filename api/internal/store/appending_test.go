@@ -45,9 +45,6 @@ func appendRows(t *testing.T, repo *SQLiteStore, workspace string) []appendingAp
 }
 
 func TestAppendingDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	initial := make([]domain.AIConversation, 80)
@@ -61,7 +58,7 @@ func TestAppendingDifferential(t *testing.T) {
 		if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "aiConversations", "webhooks"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "aiConversations", "webhooks"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 			data.AIConversations = slices.Clone(initial)
 			data.Webhooks = []domain.Webhook{{ID: "sw0-append-hook", Enabled: true, URL: "https://example.test/hook"}}
 			return nil
@@ -144,12 +141,10 @@ func TestAppendingDifferential(t *testing.T) {
 }
 
 func TestAppendingRejectsAndRollsBack(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	existing := domain.AIConversation{ID: "existing", UserID: f.data.Viewer.ID, Title: "Keep"}
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "aiConversations"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "aiConversations"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.AIConversations = []domain.AIConversation{existing}
 		return nil
 	}); err != nil {
@@ -232,11 +227,9 @@ func TestAppendingRejectsAndRollsBack(t *testing.T) {
 }
 
 func TestAppendingFirstShapeAndConcurrent(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "aiConversations"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "aiConversations"), workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
 		data.AIConversations = nil
 		return nil
 	}); err != nil {
@@ -293,19 +286,36 @@ func TestAppendingFirstShapeAndConcurrent(t *testing.T) {
 	}
 }
 
-func TestAppendingLegacyDispatch(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "off")
-	f := journalScaleDatabase(t)
-	called := false
-	err := f.MutateWorkspaceAppending(t.Context(), f.data.Workspace.URLKey, "application_policy.updated", "", nil, MetadataAppendScope{AppendKinds: []string{"invalid"}}, func(data *domain.Bootstrap) error {
-		called = true
-		if len(data.Teams) != len(f.data.Teams) {
-			t.Fatal("off-mode callback input was narrowed")
-		}
-		return ErrNoMutation
-	})
-	if err != nil || !called {
-		t.Fatalf("off-mode dispatch called=%v err=%v", called, err)
+func TestAppendingInvalidScopeOutcomes(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	workspace := f.data.Workspace.URLKey
+	reopened, err := OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	for _, source := range []struct {
+		name string
+		repo *SQLiteStore
+	}{{"installed", f.SQLiteStore}, {"reopened", reopened}} {
+		t.Run(source.name, func(t *testing.T) {
+			before, head := appendRows(t, source.repo, workspace), scaleHead(t, f)
+			published := 0
+			source.repo.SetRealtimeSink(func(string, domain.RealtimeEvent) { published++ })
+			defer source.repo.SetRealtimeSink(nil)
+			called := false
+			err := source.repo.MutateWorkspaceAppending(t.Context(), workspace, "application_policy.updated", "", nil, MetadataAppendScope{AppendKinds: []string{"invalid"}}, func(*domain.Bootstrap) error {
+				called = true
+				return ErrNoMutation
+			})
+			if !errors.Is(err, ErrMetadataRecordQuery) || called {
+				t.Fatalf("invalid append scope called=%t err=%v", called, err)
+			}
+			if !reflect.DeepEqual(before, appendRows(t, source.repo, workspace)) || scaleHead(t, f) != head ||
+				published != 0 || source.repo.MetadataWorkUsedForTesting() != 0 {
+				t.Fatal("invalid append scope changed rows or journal head, published, or retained work")
+			}
+		})
 	}
 }

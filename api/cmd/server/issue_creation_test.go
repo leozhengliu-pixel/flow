@@ -133,9 +133,6 @@ func TestBorrowedQueryServerFields(t *testing.T) {
 }
 
 func TestCreationProjectionScope(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	for _, source := range []string{"warm", "reloaded"} {
 		service := f.reset(t, source)
@@ -231,9 +228,6 @@ func issueCreationInstalled(t *testing.T, repo *store.SQLiteStore, workspace str
 }
 
 func TestIssueCreationAutomationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	member := f.principals[2].user
 	for _, test := range []struct {
@@ -299,7 +293,7 @@ func TestIssueCreationAutomationDifferential(t *testing.T) {
 			seed := f.prepare(scaleIssueUpdateCase{})
 			f.scaleTriageWriterFixture.prepare = func(t *testing.T) {
 				seed(t)
-				if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw186_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw186_seed", "", nil, func(data *domain.Bootstrap) error {
 					test.edit(data)
 					return nil
 				}); err != nil {
@@ -348,14 +342,11 @@ func TestIssueCreationAutomationDifferential(t *testing.T) {
 }
 
 func TestConcurrentCreationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	seed := f.prepare(scaleIssueUpdateCase{})
 	f.scaleTriageWriterFixture.prepare = func(t *testing.T) {
 		seed(t)
-		if err := f.repository.MutateWorkspace(t.Context(), f.data.Workspace.URLKey, "scale_p21.sw186_concurrent_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "scale_p21.sw186_concurrent_seed", "", nil, func(data *domain.Bootstrap) error {
 			// The separate postcommit heuristic sees whichever concurrent
 			// creations have committed by its turn; its output is not a
 			// deterministic creation-transaction oracle.
@@ -405,9 +396,6 @@ func TestConcurrentCreationDifferential(t *testing.T) {
 }
 
 func TestIssueCreationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := scaleIssueUpdateSetup(t)
 	owner, member, guest, sub := f.data.Viewer, f.principals[2].user, f.principals[3].user, f.principals[4].user
 	selected := &domain.APIKey{ID: "m2-key", Scopes: []string{"read", "write", "admin"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}

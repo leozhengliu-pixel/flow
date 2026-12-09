@@ -17,7 +17,6 @@ func TestScalePortfolioPermissionsGolden(t *testing.T) {
 }
 
 func permissionsScalePermissionMatrix(t *testing.T, mutations bool) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)

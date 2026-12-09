@@ -15,9 +15,6 @@ import (
 )
 
 func TestIssueSearchMigrationDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	prefix := idgen.New("sw18-index-")
@@ -38,7 +35,7 @@ func TestIssueSearchMigrationDifferential(t *testing.T) {
 		issues[2].Title = "embedded\x00null 数据 after"
 	}
 	issues[1].Description = strings.Repeat("legal large body 数据 ", 30000) + " tail-only-needle"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21_sw18.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21_sw18.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Issues = issues
 		return nil
 	}); err != nil {

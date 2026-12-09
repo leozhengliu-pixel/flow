@@ -11,11 +11,10 @@ import (
 )
 
 func TestInlineMetadataFieldsReport(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	repo, _, data := inlineRebaseStore(t)
 	workspace := data.Workspace.URLKey
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-	if err := repo.MutateWorkspace(t.Context(), workspace, "inline_report.seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "inline_report.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Labels = append(data.Labels, domain.IssueLabel{ID: "report-dup", Name: "A", CreatedAt: at}, domain.IssueLabel{ID: "report-dup", Name: "B", CreatedAt: at})
 		data.IssueSuggestions = append(data.IssueSuggestions, domain.IssueSuggestion{IssueID: "i", Type: "team", State: "active", CreatedAt: at, UpdatedAt: at, StateChangedAt: at},
 			domain.IssueSuggestion{ID: strings.Repeat("s", 192), IssueID: "i", Type: "team", State: "active", CreatedAt: at, UpdatedAt: at, StateChangedAt: at})

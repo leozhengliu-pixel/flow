@@ -907,7 +907,7 @@ func TestLoadRigDrive(t *testing.T) {
 	report := d.report(label, measured, vus, streams, bases, first, last, samples)
 	report["settings"] = map[string]any{"vus": vus, "rate": loadRigEnv("FLOW_LOADRIG_RATE", ""), "durationSeconds": duration.Seconds(), "warmupSeconds": warmup.Seconds(), "thinkMs": think.Milliseconds(),
 		"streams": streams, "agentEverySeconds": agentEvery.Seconds(), "agentMax": agentMax, "agentStarted": agentStarted.Load(), "mix": os.Getenv("FLOW_LOADRIG_MIX"),
-		"topology": os.Getenv("FLOW_LOADRIG_TOPOLOGY"), "flag": os.Getenv("FLOW_LOADRIG_FLAG"), "model": os.Getenv("FLOW_LOADRIG_MODEL"),
+		"topology": os.Getenv("FLOW_LOADRIG_TOPOLOGY"), "flag": "on", "model": os.Getenv("FLOW_LOADRIG_MODEL"),
 		"scale": fixture.Scale, "issues": fixture.IssueCount}
 	if err := loadRigWriteJSON(filepath.Join(out, label+".json"), report, 0o644); err != nil {
 		t.Fatal(err)

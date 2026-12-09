@@ -44,9 +44,6 @@ func readProjection(read *SharedIssueRead) any {
 }
 
 func TestSharedIssueSourcesAndLargeOwnership(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, native := range []bool{false, true} {
 		for _, reload := range []bool{false, true} {
 			t.Run(fmt.Sprintf("native=%t/reload=%t", native, reload), func(t *testing.T) {
@@ -55,7 +52,7 @@ func TestSharedIssueSourcesAndLargeOwnership(t *testing.T) {
 				at := time.Date(2026, 11, 16, 8, 9, 10, 11, time.UTC)
 				discussionWriterSeed(t, f, issue, at)
 				token := "sw240-public-token"
-				if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw240_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw240_seed", "", nil, func(data *domain.Bootstrap) error {
 					label := domain.IssueLabel{ID: "sw240-label", Name: "First label"}
 					data.Labels = append(data.Labels, label)
 					label.Name = "Last label"
@@ -161,8 +158,6 @@ func TestSharedIssueSourcesAndLargeOwnership(t *testing.T) {
 }
 
 func TestFacetVisitorCancellationAndRelease(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, _ := scaleIssuePersistenceFixture(t, nil, nil)
 	workspace := f.data.Workspace.URLKey
 	view := scaleIssuePersistenceView(t, f, true, false)
@@ -197,13 +192,11 @@ func TestFacetVisitorCancellationAndRelease(t *testing.T) {
 }
 
 func TestSharedIssueCancellationStages(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
 	workspace := f.data.Workspace.URLKey
 	discussionWriterSeed(t, f, issue, time.Date(2026, 11, 16, 1, 2, 3, 4, time.UTC))
 	token := "sw240-cancel-token"
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw240_cancel", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw240_cancel", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Issues {
 			if data.Issues[index].ID == issue.ID {
 				data.Issues[index].ShareToken = token
@@ -265,8 +258,6 @@ func facetOccurrences(data domain.Bootstrap) [][3]string {
 }
 
 func TestFacetNativeFirstParentPermissions(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := scaleIssueAuthorizationSeed(t)
 	workspace := f.data.Workspace.URLKey
 	data, found := f.BootstrapFor(workspace)
@@ -310,8 +301,6 @@ func TestFacetNativeFirstParentPermissions(t *testing.T) {
 }
 
 func TestFacetNativeAuthorityLargePopulation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	data, found := f.BootstrapFor(workspace)
@@ -395,8 +384,6 @@ func facetVisit(t *testing.T, view *SQLiteStore, workspace, userID string, nativ
 // child. Both layouts below must match the literal oracle, including the one
 // where an archived-team parent's grant is lost.
 func TestFacetDeleteFuncOrderOrphansAndLabelNames(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	for _, native := range []bool{false, true} {
 		t.Run(fmt.Sprintf("native=%t", native), func(t *testing.T) {
 			f := scaleIssueAuthorizationSeed(t)
@@ -415,7 +402,7 @@ func TestFacetDeleteFuncOrderOrphansAndLabelNames(t *testing.T) {
 				t.Fatal("archived team fixture")
 			}
 			at := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw240_order_seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw240_order_seed", "", nil, func(data *domain.Bootstrap) error {
 				data.Labels = append(data.Labels,
 					domain.IssueLabel{ID: "sw240-dup-label", Name: "Visible duplicate", Scope: " Workspace "},
 					domain.IssueLabel{ID: "sw240-dup-label", Name: "Hidden duplicate", Scope: f.private},
@@ -485,22 +472,22 @@ func TestFacetDeleteFuncOrderOrphansAndLabelNames(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
+					view := scaleIssuePersistenceView(t, f.scaleFixture, true, !native)
 					if native {
-						f.mu.Lock()
-						f.forgetCopyRevisionLocked(workspace)
-						f.mu.Unlock()
-						if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
-							t.Fatal(err)
-						}
 						data, found := f.BootstrapFor(workspace)
 						if !found {
 							t.Fatal("native fixture")
 						}
-						f.mu.Lock()
-						f.setWorkspaceLocked(workspace, data)
-						f.mu.Unlock()
+						stamp, err := readMetadataStamp(t.Context(), f.db, workspace)
+						if err != nil {
+							t.Fatal(err)
+						}
+						source, err := captureMetadataLogicalSource(t.Context(), data, stamp)
+						if err != nil {
+							t.Fatal(err)
+						}
+						view.installMetadataLogicalSource(workspace, source)
 					}
-					view := scaleIssuePersistenceView(t, f.scaleFixture, true, !native)
 					visible := map[string]bool{}
 					for _, user := range []string{"", f.data.Viewer.ID, f.guest.ID} {
 						var literal domain.Bootstrap

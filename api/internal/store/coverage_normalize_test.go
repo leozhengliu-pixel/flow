@@ -19,13 +19,11 @@ func canonicalMetadataWitness(ctx context.Context, s *SQLiteStore, workspace str
 }
 
 func TestLogicalReloadLifecycle(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	id := idgen.New("sw30_emoji_")
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "customEmojis"), workspace, "application_policy.updated", id, nil, func(data *domain.Bootstrap) error {
+	scope := MetadataRecordScope{Fields: []string{"customEmojis"}}
+	if err := f.MutateWorkspaceScoped(t.Context(), workspace, "application_policy.updated", id, nil, scope, func(data *domain.Bootstrap) error {
 		data.CustomEmojis = []domain.CustomEmoji{{ID: id, Name: "warm\x00name"}}
 		return nil
 	}); err != nil {
@@ -35,8 +33,9 @@ func TestLogicalReloadLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, ok, err := view.WorkspaceMetadataScoped(t.Context(), workspace, MetadataRecordScope{Fields: []string{"customEmojis"}})
-	if err != nil || !ok || before.CustomEmojis[0].Name != "warm\x00name" {
+	defer view.releaseMetadataLogicalSources()
+	before, ok, err := view.WorkspaceMetadataScoped(t.Context(), workspace, scope)
+	if err != nil || !ok || len(before.CustomEmojis) != 1 || before.CustomEmojis[0].Name != "warm\x00name" {
 		t.Fatalf("warm source lost accepted value: %#v %v", before.CustomEmojis, err)
 	}
 	if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
@@ -51,9 +50,14 @@ func TestLogicalReloadLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer source.Release()
-	actual, err := source.Select(t.Context(), MetadataRecordScope{
+	ctx, release, err := view.admitMetadataWork(t.Context(), metadataPolicyBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual, err := source.Select(ctx, MetadataRecordScope{
 		Fields: []string{"customEmojis", "teams", "teamSettings", "workspaceSettings"},
 	}, metadataPolicyBytes)
+	release()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,9 +75,6 @@ func TestLogicalReloadLifecycle(t *testing.T) {
 }
 
 func TestLogicalNormalizerErrorCleansUp(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	source, err := captureMetadataLogicalSource(t.Context(), domain.Bootstrap{
 		Workspace: f.data.Workspace,
@@ -107,9 +108,6 @@ func TestLogicalNormalizerErrorCleansUp(t *testing.T) {
 }
 
 func TestLogicalWriterDefaultWorkspace(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, policy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "record", true: "policy"}[policy], func(t *testing.T) {
 			f := journalScaleDatabase(t)

@@ -6,12 +6,10 @@ import (
 )
 
 func TestScaleLiveEventContextRejectsTheSoleHeldConnection(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, fixture := range resourceAccessScaleStores(t) {
 		s := fixture.SQLiteStore
 		s.db.SetMaxOpenConns(1)
-		ctx, release, err := s.BeginWorkspaceRead(t.Context(), fixture.data.Workspace.URLKey)
+		ctx, release, err := s.BeginWorkspaceRead(WithMetadataRecords(t.Context(), MetadataRecordScope{}), fixture.data.Workspace.URLKey)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -28,22 +26,23 @@ func TestScaleLiveEventContextRejectsTheSoleHeldConnection(t *testing.T) {
 	}
 }
 
-func TestScaleLiveEventContextWithoutJournalKeepsLegacySnapshot(t *testing.T) {
-	t.Setenv("FLOW_RECORD_JOURNAL", "off")
+func TestScaleLiveEventContextBeforeJournalInitialization(t *testing.T) {
 	for _, fixture := range resourceAccessScaleStores(t) {
 		s := fixture.SQLiteStore
 		s.db.SetMaxOpenConns(1)
-		ctx, release, err := s.BeginWorkspaceRead(t.Context(), fixture.data.Workspace.URLKey)
+		ready := s.db.journalReady.Swap(false)
+		t.Cleanup(func() { s.db.journalReady.Store(ready) })
+		ctx, release, err := s.BeginWorkspaceRead(WithMetadataRecords(t.Context(), MetadataRecordScope{}), fixture.data.Workspace.URLKey)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if live, err := s.LiveEventContext(ctx); err != nil || live != ctx {
 			release()
-			t.Fatalf("journal-off snapshot lost the legacy context: %v", err)
+			t.Fatalf("snapshot lost its context before journal initialization: %v", err)
 		}
 		if _, err := s.RealtimeSourceVersion(ctx, fixture.data.Workspace.URLKey); err != nil {
 			release()
-			t.Fatalf("journal-off source version failed: %v", err)
+			t.Fatalf("source version before journal initialization: %v", err)
 		}
 		release()
 		s.db.SetMaxOpenConns(4)

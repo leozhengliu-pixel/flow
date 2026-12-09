@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,10 +16,8 @@ import (
 )
 
 func TestDeliverySchedulerIdleWorkspaceWork(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "idle.db"))
+	path := filepath.Join(t.TempDir(), "idle.db")
+	repo, err := openServingSQLiteFixture(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,16 +45,18 @@ func TestDeliverySchedulerIdleWorkspaceWork(t *testing.T) {
 		}
 	}
 	keys := repo.WorkspaceKeys()
-	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(ctx, keys...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, mode := range []struct {
-		name string
-		repo *store.SQLiteStore
-	}{{"legacy", repo}, {"bounded", view}} {
-		t.Run(mode.name, func(t *testing.T) {
-			s := &server{store: mode.repo}
+	for _, phase := range []string{"warm", "reopened"} {
+		t.Run(phase, func(t *testing.T) {
+			source := repo
+			if phase == "reopened" {
+				var err error
+				source, err = openServingSQLiteFixture(t.Context(), path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = source.Close() })
+			}
+			s := &server{store: source}
 			var installationQueries, memberQueries int
 			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 				if strings.Contains(query, "FROM application_installations") {
@@ -79,14 +80,14 @@ func TestDeliverySchedulerIdleWorkspaceWork(t *testing.T) {
 			if installationQueries != 0 || memberQueries != len(keys) {
 				t.Errorf("idle Pulse sweep made %d installation queries and %d member queries for %d workspaces", installationQueries, memberQueries, len(keys))
 			}
-			if used := mode.repo.MetadataWorkUsedForTesting(); used != 0 {
+			if used := source.MetadataWorkUsedForTesting(); used != 0 {
 				t.Errorf("idle sweeps retained %d bytes of metadata work", used)
 			}
 		})
 	}
 
 	t.Run("chat", func(t *testing.T) {
-		s := &server{store: view}
+		s := &server{store: repo}
 		var selections, claims atomic.Int32
 		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 			switch {
@@ -127,15 +128,9 @@ func TestDeliverySchedulerIdleWorkspaceWork(t *testing.T) {
 }
 
 func TestDeliverySchedulerIdleClonesAndEmailDigests(t *testing.T) {
-	for _, mode := range []string{"legacy", "flags-off", "bounded"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_BOUNDED_METADATA", "off")
-			t.Setenv("FLOW_RECORD_HYDRATION", "on")
-			t.Setenv("FLOW_RECORD_JOURNAL", "on")
-			if mode == "flags-off" {
-				t.Setenv("FLOW_RECORD_HYDRATION", "off")
-				t.Setenv("FLOW_RECORD_JOURNAL", "off")
-			}
+	t.Setenv("FLOW_ONBOARDING_MCP_DELAY", "0")
+	for _, phase := range []string{"warm", "reopened"} {
+		t.Run(phase, func(t *testing.T) {
 			config := platformDatabaseFixtureScaleDatabaseConfig(t)
 			config.MaxOpenConns = 1
 			repo, err := store.OpenDatabase(config)
@@ -147,7 +142,7 @@ func TestDeliverySchedulerIdleClonesAndEmailDigests(t *testing.T) {
 			key, user := fixture.data.Workspace.URLKey, fixture.data.Viewer
 			now := time.Now().UTC().Truncate(time.Minute).Add(5 * time.Second)
 			later := now.Add(time.Hour)
-			err = repo.MutateWorkspace(t.Context(), key, "test.delivery_scan", "", nil, func(data *domain.Bootstrap) error {
+			err = repo.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.delivery_scan", "", nil, func(data *domain.Bootstrap) error {
 				for i := range 100 {
 					data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{
 						ID: fmt.Sprintf("desktop-%03d", i), RecipientID: user.ID, Channel: "desktop", Status: "pending", CreatedAt: now, UpdatedAt: now,
@@ -171,13 +166,20 @@ func TestDeliverySchedulerIdleClonesAndEmailDigests(t *testing.T) {
 				t.Fatal(err)
 			}
 			source := repo
-			if mode == "bounded" {
-				source, err = repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), key)
+			if phase == "reopened" {
+				source, err = store.OpenDatabaseContext(t.Context(), config)
 				if err != nil {
 					t.Fatal(err)
 				}
+				t.Cleanup(func() { _ = source.Close() })
 			}
 			mailer, sink := newSinkMailer(t)
+			// The tick visits every workspace in the shared dialect database.
+			take := func() []parsedMail {
+				return slices.DeleteFunc(sink.take(), func(mail parsedMail) bool {
+					return mail.header.Get("To") != user.Email
+				})
+			}
 			s := &server{store: source, mailer: mailer}
 			tick := func(at time.Time) int64 {
 				t.Helper()
@@ -194,8 +196,8 @@ func TestDeliverySchedulerIdleClonesAndEmailDigests(t *testing.T) {
 					t.Errorf("idle delivery tick cloned workspace metadata %d times, want 0", clones)
 				}
 			}
-			if messages := sink.take(); len(messages) != 0 {
-				t.Fatalf("idle tick sent %d messages", len(messages))
+			if messages := take(); len(messages) != 0 {
+				t.Fatalf("idle tick sent %v", subjectsTo(t, messages, user.Email))
 			}
 			s.mailer = nil
 			if clones := tick(later); clones != 0 {
@@ -209,7 +211,7 @@ func TestDeliverySchedulerIdleClonesAndEmailDigests(t *testing.T) {
 			}
 			s.mailer = mailer
 			tick(later.Add(5 * time.Second))
-			messages := sink.take()
+			messages := take()
 			if len(messages) != 2 {
 				t.Fatalf("tick with mailer sent %d messages, want one immediate and one digest", len(messages))
 			}
@@ -220,7 +222,7 @@ func TestDeliverySchedulerIdleClonesAndEmailDigests(t *testing.T) {
 			if clones := tick(later.Add(10 * time.Second)); clones != 0 {
 				t.Errorf("after delivery cloned workspace metadata %d times", clones)
 			}
-			if messages := sink.take(); len(messages) != 0 {
+			if messages := take(); len(messages) != 0 {
 				t.Fatalf("tick resent %d messages", len(messages))
 			}
 			effects = scaleHotDeliveryEffects(t, repo, key)

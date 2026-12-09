@@ -23,7 +23,7 @@ import (
 // interface method or field of that name fails. Each call must be
 // flag-off-only, which holds when it is
 //   - inside the then-branch of an if whose condition is false whenever
-//     FLOW_BOUNDED_METADATA is on (!s.store.BoundedMetadataEnabled() && ...),
+//     the store serves bounded metadata (!s.store.BoundedMetadataEnabled() && ...),
 //   - inside the else-branch of an if whose condition is true whenever the
 //     flag is on (s.store.BoundedMetadataEnabled() || ...), or
 //   - after an earlier statement of an enclosing block of the form
@@ -295,7 +295,7 @@ func TestDocumentAuthorizationWrapperBoundaries(t *testing.T) {
 			if use.kind != "call" {
 				t.Errorf("%s:%d %s references %s as a %s; explicit reachability review is required", use.file, use.line, use.function, name, use.kind)
 			} else if !use.offOnly {
-				t.Errorf("%s:%d %s reaches %s with FLOW_BOUNDED_METADATA on", use.file, use.line, use.function, name)
+				t.Errorf("%s:%d %s reaches %s on the serving path", use.file, use.line, use.function, name)
 			}
 		}
 		sort.Strings(got)

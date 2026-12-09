@@ -19,14 +19,11 @@ import (
 // These witnesses retain the exact source/atomicity contracts required before
 // the customer taxonomy consumers can leave the activation guard.
 func TestCustomerTaxonomySourceHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, itemID := f.data.Workspace.URLKey, idgen.New("sw22-status-")
 		teamID := idgen.New("sw22-taxonomy-team-")
-		if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "teams", "teamSettings"), workspace, "scale_p21_sw22.taxonomy_team", teamID, nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "teams", "teamSettings"), workspace, "scale_p21_sw22.taxonomy_team", teamID, nil, func(data *domain.Bootstrap) error {
 			data.Teams = append(data.Teams, domain.Team{ID: teamID, Key: teamID, Name: "Taxonomy team"})
 			data.TeamSettings[teamID] = domain.TeamSettings{TeamID: teamID, Access: "public"}
 			return nil
@@ -122,9 +119,6 @@ func TestCustomerTaxonomySourceHold(t *testing.T) {
 }
 
 func TestCustomerTaxonomyAtomicScopeHold(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		workspace := f.data.Workspace.URLKey

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,14 +21,12 @@ type chatInboundHeadersRequest struct {
 	Body         any
 }
 
-func TestChatInboundWorkflowHeaderDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
+func TestChatInboundWorkflowHeaderOutcomes(t *testing.T) {
 	f, database, issue := chatFixture(t)
 	repo, workspace := database.repo, database.key
 	prefix := idgen.New("sw175-")
-	if err := repo.MutateWorkspace(store.WithMetadataFields(t.Context(), "states", "teamSettings", "projects", "issueTemplates", "userSettings"), workspace, "team.settings_updated", f.binding.TeamID, nil, func(data *domain.Bootstrap) error {
+	scope := store.MetadataRecordScope{Fields: []string{"states", "teamSettings", "projects", "issueTemplates", "userSettings"}}
+	if err := repo.MutateWorkspaceScoped(t.Context(), workspace, "scale_p21.sw175_workflow", f.binding.TeamID, nil, scope, func(data *domain.Bootstrap) error {
 		data.States = []domain.WorkflowState{
 			{ID: prefix + "todo", TeamID: f.binding.TeamID, Name: "Exact workflow todo", Type: "unstarted", Position: 2, Default: true},
 			{ID: prefix + "done", TeamID: f.binding.TeamID, Name: "Exact workflow done", Type: "completed", Position: 3},
@@ -170,6 +169,14 @@ func TestChatInboundWorkflowHeaderDifferential(t *testing.T) {
 				for _, request := range requests {
 					if request.Method == http.MethodPost && strings.Contains(request.Path, "/im/v1/messages") {
 						posts++
+						wantType := "text"
+						if test.generated != "" {
+							wantType = "interactive"
+						}
+						body, _ := request.Body.(map[string]any)
+						if body["msg_type"] != wantType {
+							t.Errorf("message type = %v, want %s", body["msg_type"], wantType)
+						}
 					}
 				}
 				if posts != test.posts || (err != nil) != (test.name == "updates-disabled") {
@@ -180,6 +187,17 @@ func TestChatInboundWorkflowHeaderDifferential(t *testing.T) {
 					var action chatCardAction
 					if err != nil || json.Unmarshal(stored.Payload, &action) != nil {
 						t.Error("inbound form did not persist its action", err)
+					}
+					if action.Kind != test.generated || action.BindingID != binding.ID || action.BindingScope != chatBindingFingerprint(binding) || action.OpenID != identity.OpenID {
+						t.Errorf("unexpected action identity: %+v", action)
+					}
+					if test.generated == "create" {
+						if action.Title != "Exact template title" || !slices.Equal(action.StateIDs, []string{prefix + "todo", prefix + "done"}) ||
+							!slices.Equal(action.ProjectIDs, binding.ProjectIDs) || !slices.Contains(action.AssigneeIDs, identity.UserID) {
+							t.Errorf("unexpected create form choices: %+v", action)
+						}
+					} else if action.IssueID != issue.ID || action.ExpectedVersion != issue.Version {
+						t.Errorf("update action changed issue identity or version: %+v", action)
 					}
 					got.Action = &action
 				}
@@ -193,7 +211,7 @@ func TestChatInboundWorkflowHeaderDifferential(t *testing.T) {
 				outcomes = append(outcomes, got)
 			}
 			if !reflect.DeepEqual(outcomes[0], outcomes[1]) {
-				t.Fatal("actual inbound form differential", policyFirstDifference(outcomes[0], outcomes[1]))
+				t.Fatal("inbound form changed across installed views", policyFirstDifference(outcomes[0], outcomes[1]))
 			}
 		})
 	}

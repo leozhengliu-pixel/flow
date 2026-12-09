@@ -12,11 +12,11 @@ import (
 
 // Favorite and subscription references of every resource kind,
 // including application credentials whose missing scopes empty a kind.
-func TestReferenceAuthorizationDifferential(t *testing.T) {
+func TestReferenceAuthorizationOutcomes(t *testing.T) {
 	referenceAuthorization(t, 0)
 }
 
-func TestReferenceAuthorizationDifferentialPart2(t *testing.T) {
+func TestReferenceAuthorizationOutcomesPart2(t *testing.T) {
 	referenceAuthorization(t, 1)
 }
 

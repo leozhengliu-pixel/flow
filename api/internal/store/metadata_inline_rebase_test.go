@@ -66,13 +66,12 @@ func inlineRebaseStore(t *testing.T) (*SQLiteStore, DatabaseConfig, domain.Boots
 // missing row as a deletion by another write, dropping the entry from the
 // installed copy and the edit from the database.
 func TestInlineMetadataFieldEditsSurviveReload(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	repo, config, data := inlineRebaseStore(t)
 	{
 		{
 			workspace := data.Workspace.URLKey
-			if err := repo.MutateWorkspace(t.Context(), workspace, "inline_rebase.seed", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "inline_rebase.seed", "", nil, func(data *domain.Bootstrap) error {
 				for _, id := range []string{"inline-s-a", "inline-s-duplicate", "inline-s-duplicate", "inline-s-b"} {
 					data.IssueSuggestions = append(data.IssueSuggestions, domain.IssueSuggestion{ID: id, IssueID: "inline-issue", Type: "team",
 						State: "active", SuggestedTeamID: "inline-team", StateChangedAt: at, CreatedAt: at, UpdatedAt: at})

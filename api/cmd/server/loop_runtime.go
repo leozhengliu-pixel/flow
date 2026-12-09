@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
-	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -345,120 +344,6 @@ func (s *server) resolveLoopEntity(ctx context.Context, workspace string, data d
 // loopEntityFields is the metadata a run start reads: the loop, the
 // workspace settings and the entities a run can be started on.
 var loopEntityFields = []string{"loops", "loopVersions", "workspaceSettings", "projects", "initiatives", "releases", "teams", "teamSettings", "cycles"}
-
-// startLoopRun records a running run and executes it in the background.
-// Runs over the concurrency budget are recorded as failed.
-func (s *server) startLoopRun(workspace, loopID string, trigger loopTrigger, actorID string) (domain.LoopRun, error) {
-	if s.store.BoundedMetadataEnabled() {
-		return s.startBoundedLoopRun(workspace, loopID, trigger, actorID)
-	}
-	data, ok := s.store.WorkspaceMetadataFields(workspace, loopEntityFields...)
-	if !ok {
-		return domain.LoopRun{}, errNotFound
-	}
-	workspace = data.Workspace.URLKey
-	loop := loopByID(&data, loopID)
-	if loop == nil {
-		return domain.LoopRun{}, errNotFound
-	}
-	if err := s.loopRunnable(data, *loop); err != nil {
-		return domain.LoopRun{}, err
-	}
-	guardKey := loopID + "|" + trigger.EntityID
-	if !loopGuards.claim(guardKey, trigger.Kind == "event", time.Now()) {
-		return domain.LoopRun{}, errConflict
-	}
-	now := time.Now().UTC()
-	run := domain.LoopRun{ID: idgen.New("loop_run_"), LoopID: loopID, Status: "running", Trigger: trigger.Kind, EventType: trigger.EventType, EntityType: trigger.EntityType, EntityID: trigger.EntityID, ActorID: actorID, StartedAt: now}
-	if trigger.EntityType == "issue" {
-		if issue, err := s.store.IssueRecord(context.Background(), workspace, trigger.EntityID); err == nil {
-			run.EntityIdentifier = issue.Identifier
-		}
-	} else if trigger.EntityID != "" {
-		run.EntityIdentifier = loopEventEntityName(data, loopEvent{EntityType: trigger.EntityType, EntityID: trigger.EntityID})
-	}
-	run.TriggerLabel = loopTriggerLabel(trigger, run.EntityIdentifier)
-	run.TriggerReason, run.TriggerValue = trigger.Reason.Code, trigger.Reason.Value
-	run.Occurrence = loopRunOccurrence(*loop, trigger, now)
-	trigger.Occurrence = run.Occurrence
-	if loop.WebSearch && !s.webSearchAvailable() {
-		run.Notices = append(run.Notices, loopWebSearchUnavailable)
-	}
-	if contract, ok := loopStoredContract(*loop); ok {
-		run.ExpectedOutputs = loopContractRequiredKinds(contract)
-	}
-	limits := s.loopLimits()
-	registry := s.loopRunRegistry()
-	onWorker := s.loopRunsOnWorker()
-	var budgetErr error
-	if onWorker {
-		// FLOW_AGENT_RUNTIME=worker (agent_worker_loop.go): the budget counts the running loop runs of every server, and
-		// a run of this loop on this entity still running on another server holds it as here.
-		if s.workerLoopRunInFlight(context.Background(), workspace, loopID, trigger.EntityID) {
-			loopGuards.release(guardKey)
-			return domain.LoopRun{}, errConflict
-		}
-		budgetErr = s.reserveWorkerLoopRun(context.Background(), workspace, limits)
-	} else {
-		budgetErr = registry.reserve(workspace, limits)
-	}
-	// Stamping the loop touches only the loop catalog and its versions.
-	stampCtx := store.WithMetadataFields(context.Background(), "loops", "loopVersions")
-	err := s.store.MutateWorkspace(stampCtx, workspace, "loop.run_started", loopID, map[string]any{"runId": run.ID, "trigger": trigger.Kind}, func(data *domain.Bootstrap) error {
-		item := loopByID(data, loopID)
-		if item == nil {
-			return errNotFound
-		}
-		version := ensureLoopVersion(data, item)
-		run.VersionID, run.Version = version.ID, version.Version
-		item.LastRunAt = &now
-		return nil
-	})
-	if err != nil {
-		if budgetErr == nil && !onWorker {
-			registry.unreserve(workspace)
-		}
-		loopGuards.release(guardKey)
-		return domain.LoopRun{}, err
-	}
-	if budgetErr != nil {
-		defer loopGuards.release(guardKey)
-		run.Status, run.FailureReason, run.Error, run.FinishedAt = "failed", "budget_exhausted", budgetErr.Error(), &now
-		if err := s.store.CreateLoopRun(context.Background(), workspace, run, store.LoopRunLease{}); err != nil {
-			return domain.LoopRun{}, err
-		}
-		s.publishLoopRunEvent(workspace, "loop_run.finished", run)
-		return run, nil
-	}
-	if onWorker {
-		// The run executes on the agent worker; the guard keeps only its retrigger cooldown here.
-		defer loopGuards.release(guardKey)
-		return s.queueLoopRunOnWorker(workspace, *loop, trigger, run, limits)
-	}
-	run.HeartbeatAt = &now
-	// Registered before it is stored as running: a cancel that reads the run
-	// finds it in this process.
-	work := s.registerLoopWork(workspace, run.ID, limits)
-	if err := s.store.CreateLoopRun(context.Background(), workspace, run, store.LoopRunLease{Owner: s.loopInstanceID(), ExpiresAt: now.Add(limits.LeaseTTL)}); err != nil {
-		work.abandon()
-		loopGuards.release(guardKey)
-		return domain.LoopRun{}, err
-	}
-	current := *loop
-	if !s.goBackground(func(context.Context) {
-		defer loopGuards.release(guardKey)
-		recorder := &loopRunRecorder{s: s, workspace: workspace, run: run}
-		s.runLoopWork(work, workspace, limits, func(ctx context.Context) error {
-			return s.executeLoopRun(ctx, workspace, current, trigger, recorder)
-		}, func(ctx context.Context, runErr error) {
-			s.finishLoopRun(ctx, workspace, current, recorder, runErr)
-		})
-	}) {
-		work.abandon()
-		loopGuards.release(guardKey)
-	}
-	return run, nil
-}
 
 // loopRunRecorder keeps a running run's record and persists it as it changes,
 // so the run page shows steps, tool calls and output while the run works.
@@ -1556,41 +1441,16 @@ func loopSystemPrompt(data domain.Bootstrap, loop domain.Loop, trigger loopTrigg
 
 // runDueLoops starts scheduled loops whose next run time has passed.
 func (s *server) runDueLoops(workspace string, now time.Time) {
-	if s.store.BoundedMetadataEnabled() {
-		read, ok, err := s.store.BeginLoopScheduleRead(context.Background(), workspace, "schedule")
-		if err != nil {
-			log.Printf("Loop schedule metadata workspace=%s: %v", workspace, err)
-			return
-		}
-		if !ok {
-			return
-		}
-		defer read.Close()
-		for _, loop := range read.Data.Loops {
-			if loop.TriggerType != "schedule" || !loopLive(loop) {
-				continue
-			}
-			next := loop.NextRunAt
-			if next == nil {
-				computed := nextLoopRun(loop.TriggerConfig, loop.CreatedAt, now)
-				s.setLoopNextRun(workspace, loop.ID, computed)
-				next = &computed
-			}
-			if now.Before(*next) {
-				continue
-			}
-			s.setLoopNextRun(workspace, loop.ID, nextLoopRun(loop.TriggerConfig, loop.CreatedAt, now))
-			if _, err := s.startLoopRun(workspace, loop.ID, loopTrigger{Kind: "schedule", ScheduledAt: *next}, ""); err != nil && !errors.Is(err, errConflict) {
-				log.Printf("Scheduled loop workspace=%s loop=%s: %v", workspace, loop.ID, err)
-			}
-		}
+	read, ok, err := s.store.BeginLoopScheduleRead(context.Background(), workspace, "schedule")
+	if err != nil {
+		log.Printf("Loop schedule metadata workspace=%s: %v", workspace, err)
 		return
 	}
-	data, ok := s.store.WorkspaceMetadataFields(workspace, "loops")
 	if !ok {
 		return
 	}
-	for _, loop := range data.Loops {
+	defer read.Close()
+	for _, loop := range read.Data.Loops {
 		if loop.TriggerType != "schedule" || !loopLive(loop) {
 			continue
 		}
@@ -1611,25 +1471,7 @@ func (s *server) runDueLoops(workspace string, now time.Time) {
 }
 
 func (s *server) setLoopNextRun(workspace, loopID string, next time.Time) {
-	if s.store.BoundedMetadataEnabled() {
-		// The closed loop.scheduled stamp writes a large loop row through
-		// the large-row kernels.
-		err := s.store.MutateLoopNextRun(context.Background(), workspace, loopID, func(data *domain.Bootstrap) error {
-			loop := loopByID(data, loopID)
-			if loop == nil {
-				return errNotFound
-			}
-			loop.NextRunAt = &next
-			return nil
-		})
-		if err != nil {
-			log.Printf("Loop schedule workspace=%s loop=%s: %v", workspace, loopID, err)
-		}
-		return
-	}
-	// Scheduling only stamps the loop; copy just the loop catalog.
-	ctx := store.WithMetadataFields(context.Background(), "loops")
-	err := s.store.MutateWorkspace(ctx, workspace, "loop.scheduled", loopID, nil, func(data *domain.Bootstrap) error {
+	err := s.store.MutateLoopNextRun(context.Background(), workspace, loopID, func(data *domain.Bootstrap) error {
 		loop := loopByID(data, loopID)
 		if loop == nil {
 			return errNotFound

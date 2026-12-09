@@ -130,10 +130,10 @@ func viewDashboardAuthorizationTable(t *testing.T, part, parts int) {
 
 // The view dashboard authorization table runs in 2 top-level tests (every other row each) so the
 // CI shards spread it: on PostgreSQL the whole table took 14 minutes.
-func TestViewDashboardAuthorizationDifferential(t *testing.T) {
+func TestViewDashboardAuthorizationOutcomes(t *testing.T) {
 	viewDashboardAuthorizationTable(t, 0, 2)
 }
 
-func TestViewDashboardAuthorizationDifferentialPart2(t *testing.T) {
+func TestViewDashboardAuthorizationOutcomesPart2(t *testing.T) {
 	viewDashboardAuthorizationTable(t, 1, 2)
 }

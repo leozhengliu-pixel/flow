@@ -16,7 +16,6 @@ import (
 )
 
 func TestProjectTemplateInstalledWireRead(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 6, time.FixedZone(strings.Repeat("private-zone", 5000), 7*3600+123))
@@ -31,7 +30,7 @@ func TestProjectTemplateInstalledWireRead(t *testing.T) {
 		TeamIDs: []string{}, LabelIDs: nil, MemberIDs: []string{"one"}, Milestones: []domain.TemplateMilestone{{ID: "mile", Name: "M"}},
 		Issues: []domain.ProjectTemplateIssue{{ID: "one", Title: "Issue", LabelIDs: []string{}}},
 	}
-	if err := f.MutateWorkspace(t.Context(), workspace, "sw16.template_native", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "sw16.template_native", "", nil, func(data *domain.Bootstrap) error {
 		data.ProjectTemplates = []domain.ProjectTemplate{template}
 		return nil
 	}); err != nil {
@@ -72,18 +71,18 @@ func TestProjectTemplateInstalledWireRead(t *testing.T) {
 	if f.WorkspaceMetadataDecodes() != before {
 		t.Fatal("template read leaked work or decoded complete metadata")
 	}
-	// Installed local nil and normalized-on-reload empty use the same SQL
-	// root, so SQL collection shape alone cannot reproduce the accessor.
+	// The serving accessor reflects the persisted empty collection for both
+	// callback inputs.
 	for _, templates := range [][]domain.ProjectTemplate{nil, {}} {
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projectTemplates"), workspace, "sw16.template_shape", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "projectTemplates"), workspace, "sw16.template_shape", "", nil, func(data *domain.Bootstrap) error {
 			data.ProjectTemplates = templates
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 		read, found, err := f.BeginProjectTemplatesRead(t.Context(), workspace)
-		if err != nil || !found || !reflect.DeepEqual(read.Templates(), templates) {
-			t.Fatal("warm nil/empty template shape differs", found, err)
+		if err != nil || !found || !reflect.DeepEqual(read.Templates(), []domain.ProjectTemplate{}) {
+			t.Fatal("installed empty template collection changed shape", found, err)
 		}
 		read.Close()
 	}
@@ -122,10 +121,9 @@ func TestProjectTemplateNativeTimeWire(t *testing.T) {
 }
 
 func TestProjectTemplateAdmission(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(t.Context(), workspace, "sw16.template_budget", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "projectTemplates"), workspace, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.ProjectTemplates = []domain.ProjectTemplate{{ID: "template", Description: "small"}}
 		return nil
 	}); err != nil {
@@ -167,7 +165,6 @@ func TestProjectTemplateAdmission(t *testing.T) {
 }
 
 func TestProjectTemplateBootstrapErrorBoundary(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	issueID := "sw16-template-error-issue"
@@ -197,7 +194,6 @@ func TestProjectTemplateBootstrapErrorBoundary(t *testing.T) {
 }
 
 func TestProjectTemplateContentValidation(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	for _, kind := range []string{"import_input", "migration_input", "activity", "comment", "notification", "delivery"} {
@@ -236,7 +232,6 @@ func TestProjectTemplateContentValidation(t *testing.T) {
 }
 
 func TestProjectTemplateLogicalWorkspace(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	const issueID = "sw16-template-logical-issue"
@@ -251,14 +246,14 @@ func TestProjectTemplateLogicalWorkspace(t *testing.T) {
 		if _, err := f.db.ExecContext(context.Background(), `UPDATE issue_records SET data=? WHERE workspace_key=? AND id=?`, saved, workspace, issueID); err != nil {
 			t.Error(err)
 		}
-		if err := f.MutateWorkspace(context.Background(), workspace, "sw16.template_identity_restore", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithColdWork(context.Background(), "workspace fixture"), workspace, "sw16.template_identity_restore", "", nil, func(data *domain.Bootstrap) error {
 			data.Workspace.URLKey = workspace
 			return nil
 		}); err != nil {
 			t.Error(err)
 		}
 	})
-	if err := f.MutateWorkspace(t.Context(), workspace, "sw16.template_identity_empty", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "sw16.template_identity_empty", "", nil, func(data *domain.Bootstrap) error {
 		data.Workspace.URLKey = ""
 		return nil
 	}); err != nil {
@@ -279,10 +274,9 @@ func TestProjectTemplateLogicalWorkspace(t *testing.T) {
 }
 
 func TestProjectTemplateLifecycleOracle(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "projectTemplates"), workspace, "scale_p21_sw16.template_nil", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "projectTemplates"), workspace, "scale_p21_sw16.template_nil", "", nil, func(data *domain.Bootstrap) error {
 		data.ProjectTemplates = nil
 		return nil
 	}); err != nil {

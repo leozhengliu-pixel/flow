@@ -18,9 +18,6 @@ const projectEditBudgetTarget = "project_edit-budget-target"
 
 func projectEditBudgetFixture(t *testing.T, users, projects int) (*store.SQLiteStore, string, func(string, string) *http.Request) {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 
 	t.Setenv("FLOW_METADATA_WORK_BYTES", "2147483648")
 	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "0")
@@ -58,7 +55,7 @@ func projectEditBudgetFixture(t *testing.T, users, projects int) (*store.SQLiteS
 	}
 	avatar := "https://example.test/avatar?size=80&version=" + strings.Repeat("a", 3200)
 	status := domain.ProjectStatus{ID: "edit-budget-status", Name: "Started", Type: "started"}
-	if err := legacy.MutateWorkspace(t.Context(), workspace, "test.project_edit_budget_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := legacy.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.project_edit_budget_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.ProjectStatuses = append(data.ProjectStatuses, status)
 		for i := len(data.Users); i < users; i++ {
 			id := fmt.Sprintf("edit-budget-user-%04d", i)

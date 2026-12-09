@@ -13,9 +13,6 @@ import (
 )
 
 func TestIssueRecordsBootstrapUsesCanonicalTeamPolicyPages(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_METADATA_WORK_BYTES", strconv.FormatInt(2<<30, 10))
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
 

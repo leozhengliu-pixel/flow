@@ -249,8 +249,6 @@ func TestScaleSlackNotificationSelectedBudget(t *testing.T) {
 }
 
 func TestScaleSlackNotificationWarmReloadAndGenerations(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -261,7 +259,7 @@ func TestScaleSlackNotificationWarmReloadAndGenerations(t *testing.T) {
 	requests := []SlackNotificationTeam{{"team", "projectUpdates"}, {"team", "issueCreated"}}
 	seed := func(size int, next bool) {
 		t.Helper()
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "integrationConnections", "teamSettings", "projects", "initiatives"), workspace, "scale_p21.slack_source", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "integrationConnections", "teamSettings", "projects", "initiatives"), workspace, "scale_p21.slack_source", "", nil, func(data *domain.Bootstrap) error {
 			wide := strings.Repeat("Unused Slack metadata ", size)
 			data.IntegrationConnections = []domain.IntegrationConnection{{ID: "slack-first", Provider: "slack", Status: "connected", OAuthAuthorized: true, Config: map[string]string{"unrelated": wide}}}
 			data.Projects = []domain.Project{{ID: "project", Name: "Source project", SlugID: "project-slug", TeamIDs: []string{"team", "team"}, Description: wide}}

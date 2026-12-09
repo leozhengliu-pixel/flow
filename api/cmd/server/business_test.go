@@ -12,7 +12,6 @@ import (
 )
 
 func TestScaleDocumentLifecycleGolden(t *testing.T) {
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	db := newScaleDatabase(t)
 	handler := db.handler(t, true)
 	project := requestJSON[domain.Project](t, handler, "POST", "/api/projects", map[string]any{"name": "P17 project", "teamIds": []string{"team_test"}}, http.StatusCreated)

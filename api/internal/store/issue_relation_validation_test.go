@@ -54,16 +54,13 @@ func TestRelationProfileValidation(t *testing.T) {
 }
 
 func TestRelationAdmissionRollbackAndRelease(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, mode := range []string{"unowned", "quota", "callback-error", "cancel-after-callback", "title"} {
 		t.Run(mode, func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Relation admission"}}, nil)
 			workspace := f.data.Workspace.URLKey
 			target := issue
 			target.ID, target.Identifier, target.Title = issue.ID+"-target", issue.Identifier+"-target", "Relation target"
-			if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw210_target", "", nil, func(data *domain.Bootstrap) error {
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw210_target", "", nil, func(data *domain.Bootstrap) error {
 				data.Issues = append(data.Issues, target)
 				return nil
 			}); err != nil {

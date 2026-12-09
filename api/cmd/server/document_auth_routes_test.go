@@ -95,7 +95,7 @@ func documentAuthRoutesSeed(t *testing.T, f policyDifferentialFixture, repo *sto
 	t.Helper()
 	workspace := f.data.Workspace.URLKey
 	stamp := time.Date(2025, time.March, 4, 5, 6, 7, 0, time.UTC)
-	if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw284_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw284_seed", "", nil, func(data *domain.Bootstrap) error {
 		for _, team := range data.Teams {
 			if strings.HasPrefix(team.ID, "m2-private-") {
 				private = team.ID
@@ -183,9 +183,6 @@ func documentAuthRoutesCredentials(f policyDifferentialFixture, visit func(name 
 }
 
 func TestPortfolioWriteAuthorizationGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		_, sessions := documentAuthRoutesSeed(t, f, repo)
@@ -256,9 +253,6 @@ func TestPortfolioWriteAuthorizationGolden(t *testing.T) {
 }
 
 func TestTrashRestoreAuthorizationGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		_, sessions := documentAuthRoutesSeed(t, f, repo)

@@ -20,7 +20,7 @@
       ],
       "temperature": "hot",
       "temperatureReason": "Once-per-minute Pulse scheduling input projection.",
-      "reason": "Off mode copies the pulse feature flag and default schedule, then only the delivery cursors, user schedules and user/team timezones after feature enablement. TestPulseScheduleReadSource and TestScalePulseSummaryWriterSchedulerDifferential cover source selection and compare scheduler output with bounded mode."
+      "reason": "The decoded reader copies the Pulse feature flag and default schedule, then only the delivery cursors, user schedules and user/team timezones after feature enablement. TestPulseScheduleReadSource covers source selection. TestScalePulseSummaryWriterSchedulerOutcomes checks durable scheduler outcomes on the serving store."
     }
   }
 }

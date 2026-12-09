@@ -15,8 +15,6 @@ import (
 )
 
 func TestDMInboxDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := newChatWorkflowFixture(t)
 	repo := f.s.store
 	workspace := f.record.WorkspaceKey
@@ -62,7 +60,7 @@ func TestDMInboxDifferential(t *testing.T) {
 		{name: "inactive-viewer", want: []string{"Your Flow access to this workspace has changed."}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.sw56_seed", "", nil, func(next *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw56_seed", "", nil, func(next *domain.Bootstrap) error {
 				next.Reviews = []domain.CodeReview{
 					{ID: "sw56-first", SlugID: "sw56-collision", Title: "First review"},
 					{ID: "sw56-collision", SlugID: "sw56-later", Title: "Wrong later review"},

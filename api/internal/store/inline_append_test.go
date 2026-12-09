@@ -14,9 +14,6 @@ import (
 // persists exactly what the literal writer persists: entries, root, rows and
 // the event. It must not refuse with ErrMetadataFieldInline.
 func TestAppendToInlineCollection(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	type outcome struct {
 		Err      string
 		Physical scaleIssuePhysicalField
@@ -36,7 +33,7 @@ func TestAppendToInlineCollection(t *testing.T) {
 				case "empty-id":
 					labels = append(labels, domain.IssueLabel{Name: "No ID"})
 				}
-				if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw541_seed", "", nil, func(data *domain.Bootstrap) error {
+				if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw541_seed", "", nil, func(data *domain.Bootstrap) error {
 					// Only the fixture's labels: the seeded defaults carry
 					// generated IDs that differ per workspace.
 					data.Labels = labels

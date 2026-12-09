@@ -522,7 +522,7 @@ import_inputs.go:61 generic writeContentRecord | store.importInput | sized json.
 inline_comment_threads.go:129 main.server.setInitiativeThreadSubscription -> store.SQLiteStore.MutateWorkspace "initiative.comment_thread_subscription" | map[string]string | plain
 inline_comment_threads.go:160 main.server.clearInitiativeThreadSubscription -> store.SQLiteStore.MutateWorkspace "initiative.comment_thread_subscription" | map[string]string | plain
 inline_root_write.go:569 store.SQLiteStore.writeStreamedMetadataSlowFieldsRoot -> store.encodeOwnedMetadataRecord | map[string]string | plain
-integration_delivery.go:217 main.server.processBoundedIntegrationDelivery -> store.MetadataJSONRead.ReserveIntegrationDeliveryEncoding | domain.IntegrationDelivery | sized json.RawMessage, time.Time
+integration_delivery.go:216 main.server.processIntegrationDelivery -> store.MetadataJSONRead.ReserveIntegrationDeliveryEncoding | domain.IntegrationDelivery | sized json.RawMessage, time.Time
 integration_delivery_profile.go:296 store.SQLiteStore.MutateIntegrationDelivery -> store.SQLiteStore.mutateMetadataOrdinalProfile | untyped nil | plain
 integration_envelope_owned.go:54 main.server.prepareBoundedIntegrationEnvelope -> store.MetadataJSONRead.EncodeGeneric | map[string]any | dynamic
 integration_oauth.go:158 main.persistOAuthIntegrationError -> store.SQLiteStore.MutateWorkspaceScoped "integration.oauth_error" | map[string]string | plain
@@ -700,15 +700,11 @@ loop_attachments.go:76 main.server.uploadLoopAttachment -> store.SQLiteStore.Mut
 loop_contract_mutation.go:149 store.SQLiteStore.mutateLoopContract -> store.enrichRealtimePayload | []byte | plain
 loop_contract_mutation.go:206 store.SQLiteStore.mutateLoopContract -> store.SQLiteStore.publishMutation | domain.DomainEvent | sized json.RawMessage, time.Time
 loop_output_contract_extraction.go:515 main.server.storeLoopContractOnce -> store.SQLiteStore.MutateWorkspace "loop.output_contract" | untyped nil | plain
-loop_run_start.go:455 store.SQLiteStore.MutateLoopRunStart -> store.SQLiteStore.MutateWorkspace "loop.run_started" | any | dynamic
-loop_run_start.go:460 store.SQLiteStore.MutateLoopRunStart -> store.SQLiteStore.mutateLoopStamp "loop.run_started" | any | dynamic
-loop_run_start.go:472 store.SQLiteStore.MutateLoopNextRun -> store.SQLiteStore.MutateWorkspace "loop.scheduled" | untyped nil | plain
-loop_run_start.go:491 store.SQLiteStore.MutateLoopNextRun -> store.SQLiteStore.mutateLoopStamp "loop.scheduled" | untyped nil | plain
-loop_run_start.go:580 store.SQLiteStore.mutateLoopStamp -> store.SQLiteStore.prepareMetadataAggregatePublication | []byte | plain
-loop_run_start.go:685 store.SQLiteStore.mutateLoopStamp -> store.SQLiteStore.publishMutation | domain.DomainEvent | sized json.RawMessage, time.Time
-loop_run_start.go:77 main.server.startBoundedLoopRun -> store.SQLiteStore.MutateLoopRunStart | map[string]any | dynamic
-loop_runtime.go:1637 main.server.setLoopNextRun -> store.SQLiteStore.MutateWorkspace "loop.scheduled" | untyped nil | plain
-loop_runtime.go:407 main.server.startLoopRun -> store.SQLiteStore.MutateWorkspace "loop.run_started" | map[string]any | dynamic
+loop_run_start.go:457 store.SQLiteStore.MutateLoopRunStart -> store.SQLiteStore.mutateLoopStamp "loop.run_started" | any | dynamic
+loop_run_start.go:484 store.SQLiteStore.MutateLoopNextRun -> store.SQLiteStore.mutateLoopStamp "loop.scheduled" | untyped nil | plain
+loop_run_start.go:575 store.SQLiteStore.mutateLoopStamp -> store.SQLiteStore.prepareMetadataAggregatePublication | []byte | plain
+loop_run_start.go:680 store.SQLiteStore.mutateLoopStamp -> store.SQLiteStore.publishMutation | domain.DomainEvent | sized json.RawMessage, time.Time
+loop_run_start.go:74 main.server.startLoopRun -> store.SQLiteStore.MutateLoopRunStart | map[string]any | dynamic
 loop_settings.go:165 main.server.updateLoopSettingsWithStore -> store.SQLiteStore.MutateWorkspaceScoped "workspace_preferences.updated" | main.loopSettingsInput | plain
 loop_versions.go:239 main.server.restoreLoopVersion -> store.SQLiteStore.MutateWorkspace "loop.version_restored" | map[string]string | plain
 loops.go:503 main.server.createLoop -> store.SQLiteStore.MutateWorkspaceWithAggregate "loop.created" "POST /api/loops" | main.loopInput | sized json.RawMessage; dynamic
@@ -1135,7 +1131,6 @@ pulse_feed.go:698 main.server.postPulseSeen -> store.SQLiteStore.MutateUserSetti
 pulse_feed.go:784 main.server.setPulseSubscription -> store.SQLiteStore.MutateWorkspace | map[string]any | dynamic
 pulse_feed.go:806 generic unchangedEdit | domain.Subscription | sized time.Time
 pulse_feed.go:855 main.server.setInitiativeProjectUpdatesSubscription -> store.SQLiteStore.MutateWorkspace | map[string]any | dynamic
-pulse_settings.go:263 main.server.preparePulseSummaries -> store.SQLiteStore.MutateWorkspace "pulse.summary_scheduled" | untyped nil | plain
 pulse_summary_write.go:109 store.SQLiteStore.CommitPulseSummaries -> store.SQLiteStore.reserveMetadataAggregatePayload | []store.PulseSummaryCandidate | sized time.Time
 pulse_summary_write.go:276 store.SQLiteStore.CommitPulseSummaries -> store.metadataAggregatePayloadEncodingWork | []domain.NotificationDelivery | sized time.Time
 pulse_summary_write.go:328 store.SQLiteStore.CommitPulseSummaries -> store.SQLiteStore.reserveMetadataAggregatePayload | untyped nil | plain
@@ -1192,9 +1187,8 @@ record_selection.go:91 store.prepareDocumentRecordMutation -> store.runVerifiedC
 record_suggestions.go:32 main.server.pruneProjectRecordSuggestions -> store.SQLiteStore.MutateWorkspace "issue.suggestions_pruned" | untyped nil | plain
 record_verify.go:73 store.verifiedMetadataRecordMutationAdapter -> store.runVerifiedCallback | any | dynamic
 record_verify.go:80 store.verifiedMetadataRecordMutationAdapter -> store.runVerifiedCallback | any | dynamic
-recurrence_normalization.go:57 main.server.normalizeRecurringIssueTimingBounded -> store.SQLiteStore.MutateWorkspace "issue.updated" | map[string]string | plain
-recurring_issues.go:119 main.server.createRecurringOccurrence -> store.SQLiteStore.MutateWorkspaceWithAggregate "issue.created" | map[string]string | plain
-recurring_issues.go:235 main.server.normalizeLegacyRecurringIssues -> store.SQLiteStore.MutateWorkspace "issue.updated" | map[string]string | plain
+recurrence_normalization.go:59 main.server.normalizeRecurringIssueTiming -> store.SQLiteStore.MutateWorkspace "issue.updated" | map[string]string | plain
+recurring_issues.go:115 main.server.createRecurringOccurrence -> store.SQLiteStore.MutateWorkspaceWithAggregate "issue.created" | map[string]string | plain
 recurring_issues_api.go:195 main.server.createTeamRecurringIssue -> store.SQLiteStore.MutateWorkspaceWithAggregate "issue.created" "POST /api/teams/{id}/recurring-issues" | main.recurringIssueCreateInput | plain
 recurring_occurrence_inputs.go:409 generic issueBatchSlicePatchNode | domain.IssueSLA | sized time.Time
 recurring_occurrence_inputs.go:418 generic issueBatchSlicePatchNode | domain.SLAEvent | sized time.Time

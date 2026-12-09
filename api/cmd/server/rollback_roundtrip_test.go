@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,23 +15,15 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
-	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
-
-// Rollback round trip. An operator who turned FLOW_BOUNDED_METADATA on must be
-// able to turn it off again (and back on) without the data changing. The
-// reference run writes with the flag off throughout; the round-trip runs write
-// the same requests with the flag on (or on a database the other flag opens
-// next) and reopen the same database with the other flag. Every table and a
-// set of API responses must match the reference, generated ids, timestamps and
-// secrets masked.
 
 const rtWorkspace = "test-workspace"
 
@@ -42,7 +33,6 @@ type rtStack struct {
 	svc     *server
 	host    *httptest.Server
 	admin   *http.Client
-	member  *http.Client
 	bounded bool
 }
 
@@ -50,47 +40,25 @@ func rtConfig(path string) store.DatabaseConfig {
 	return store.DatabaseConfig{Driver: "sqlite", Path: path, FixtureProfile: "test", FixturePassword: "test-password", MaxOpenConns: 8, MaxIdleConns: 8}
 }
 
-func rtOpenStore(config store.DatabaseConfig, bounded bool) (*store.SQLiteStore, error) {
-	value := "off"
-	if bounded {
-		value = "on"
-	}
-	os.Setenv("FLOW_BOUNDED_METADATA", value)
-	return store.OpenDatabase(config)
-}
-
-func rtEnv(t *testing.T) {
+func rtOpenDatabase(t *testing.T, config store.DatabaseConfig, admin *http.Client) *rtStack {
 	t.Helper()
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_METADATA_CATALOG", "")
-	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
-}
-
-func rtOpen(t *testing.T, path string, bounded bool) *rtStack {
-	t.Helper()
-	return rtOpenDatabase(t, rtConfig(path), bounded)
-}
-
-func rtOpenDatabase(t *testing.T, config store.DatabaseConfig, bounded bool) *rtStack {
-	t.Helper()
-	repo, err := rtOpenStore(config, bounded)
+	repo, err := store.OpenDatabaseContext(t.Context(), config)
 	if err != nil {
-		t.Fatalf("open bounded=%v: %v", bounded, err)
+		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = repo.Close() })
-	if repo.BoundedMetadataEnabled() != bounded {
-		t.Fatalf("bounded=%v store opened with bounded=%v", bounded, repo.BoundedMetadataEnabled())
+	if !repo.BoundedMetadataEnabled() || !repo.RecordJournalReady() {
+		t.Fatal("workspace opened without metadata and journal readiness")
 	}
 	svc := &server{store: repo, uploadPath: t.TempDir(), coordinationContext: t.Context()}
 	// Loop runs queue for a worker (none claims them) instead of calling a model.
 	svc.agent.Enabled, svc.agent.WorkerSecret, svc.agent.Runtime = true, testWorkerSecret, appconfig.AgentRuntimeWorker
 	host := httptest.NewServer(newTestHandler(t, svc))
 	t.Cleanup(host.Close)
-	st := &rtStack{t: t, repo: repo, svc: svc, host: host, bounded: bounded}
-	st.admin = rtLogin(t, host.URL, "admin@example.test", "test-password")
-	return st
+	if admin == nil {
+		admin = rtLogin(t, host.URL, "admin@example.test", "test-password")
+	}
+	return &rtStack{t: t, repo: repo, svc: svc, host: host, admin: admin, bounded: repo.BoundedMetadataEnabled()}
 }
 
 func rtLogin(t *testing.T, base, email, password string) *http.Client {
@@ -125,64 +93,17 @@ func rtCopy(t *testing.T, from, to string) {
 	}
 }
 
-// SQLite and PostgreSQL clone the seed, including generated IDs. MySQL seeds
-// the same fixture in each scratch schema and the comparisons mask those IDs.
-func rtDatabases(t *testing.T) func(*testing.T, string) store.DatabaseConfig {
+func rtSeed(t *testing.T) string {
 	t.Helper()
-	switch os.Getenv("FLOW_TEST_DATABASE_DRIVER") {
-	case "mysql":
-		return func(t *testing.T, _ string) store.DatabaseConfig {
-			t.Helper()
-			config := rtConfig("")
-			config.Driver, config.URL = "mysql", scratchWorkspaceMySQLURL(t, "differential")
-			rtSeedDatabase(t, config)
-			return config
-		}
-	case "postgres", "postgresql":
-		base := os.Getenv("FLOW_TEST_DATABASE_URL")
-		parsed, err := url.Parse(base)
-		if err != nil || parsed.Scheme != "postgres" && parsed.Scheme != "postgresql" {
-			t.Fatal("rollback test requires a PostgreSQL FLOW_TEST_DATABASE_URL")
-		}
-		admin, err := sql.Open("pgx", base)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = admin.Close() })
-		create := func(t *testing.T, name, template string) store.DatabaseConfig {
-			t.Helper()
-			query := `CREATE DATABASE ` + name
-			if template != "" {
-				query += ` TEMPLATE ` + template
-			}
-			if _, err := admin.ExecContext(t.Context(), query); err != nil {
-				t.Fatalf("create rollback database: %v", err)
-			}
-			t.Cleanup(func() {
-				if _, err := admin.Exec(`DROP DATABASE ` + name); err != nil {
-					t.Errorf("drop rollback database: %v", err)
-				}
-			})
-			dsn := *parsed
-			dsn.Path, dsn.RawPath = "/"+name, ""
-			config := rtConfig("")
-			config.Driver, config.URL = "postgres", dsn.String()
-			return config
-		}
-		seed := idgen.New("flow_rollback_")
-		rtSeedDatabase(t, create(t, seed, ""))
-		return func(t *testing.T, _ string) store.DatabaseConfig {
-			return create(t, idgen.New("flow_rollback_"), seed)
-		}
-	default:
-		path := rtSeed(t)
-		return func(t *testing.T, name string) store.DatabaseConfig {
-			t.Helper()
-			copyPath := filepath.Join(t.TempDir(), name+".db")
-			rtCopy(t, path, copyPath)
-			return rtConfig(copyPath)
-		}
+	path := filepath.Join(t.TempDir(), "seed.db")
+	repo, err := store.OpenDatabaseContext(t.Context(), rtConfig(path))
+	if err != nil {
+		t.Fatal(err)
 	}
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 var (
@@ -226,157 +147,6 @@ func rtSQL(t *testing.T, config store.DatabaseConfig) *sql.DB {
 	return db
 }
 
-// rtDumpDatabase renders every row of every table, masked and sorted, keyed by table.
-func rtDumpDatabase(t *testing.T, config store.DatabaseConfig) map[string][]string {
-	t.Helper()
-	db := rtSQL(t, config)
-	defer db.Close()
-	tablesQuery := `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`
-	quote := `"`
-	switch config.Driver {
-	case "postgres", "postgresql":
-		tablesQuery = `SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname=current_schema() ORDER BY tablename`
-	case "mysql":
-		tablesQuery = `SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' ORDER BY table_name`
-		quote = "`"
-	}
-	rows, err := db.Query(tablesQuery)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var tables []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			t.Fatal(err)
-		}
-		tables = append(tables, name)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	out := map[string][]string{}
-	for _, table := range tables {
-		query := `SELECT * FROM ` + quote + table + quote
-		if table == "workspace_cache_revisions" {
-			query = `SELECT workspace_key,kind,SUM(revision) FROM workspace_cache_revisions GROUP BY workspace_key,kind`
-		}
-		rows, err := db.Query(query)
-		if err != nil {
-			t.Fatalf("dump %s: %v", table, err)
-		}
-		columns, _ := rows.Columns()
-		lines := []string{}
-		for rows.Next() {
-			values := make([]any, len(columns))
-			pointers := make([]any, len(columns))
-			for i := range values {
-				pointers[i] = &values[i]
-			}
-			if err := rows.Scan(pointers...); err != nil {
-				t.Fatal(err)
-			}
-			cells := make([]string, len(values))
-			for i, value := range values {
-				if raw, ok := value.([]byte); ok {
-					value = string(raw)
-				}
-				cells[i] = columns[i] + "=" + fmt.Sprint(value)
-			}
-			lines = append(lines, rtMask(strings.Join(cells, " | ")))
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			t.Fatalf("read %s: %v", table, err)
-		}
-		slices.Sort(lines)
-		out[table] = lines
-	}
-	return out
-}
-
-// rtBookkeeping tables are derived indexes whose contents legitimately depend
-// on which writer ran; they are compared and reported, but separately.
-func rtBookkeeping(table string) bool {
-	if strings.Contains(table, "_fts_") {
-		return true // full-text index shadow tables: internal page layout
-	}
-	for _, prefix := range []string{"metadata_catalog", "record_journal", "record_versions", "workspace_cache_revisions", "schema_migrations", "change_log", "domain_events", "request_", "rate_limit"} {
-		if strings.HasPrefix(table, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-func rtDiff(a, b map[string][]string, nameA, nameB string) (strict, derived []string) {
-	tables := map[string]bool{}
-	for table := range a {
-		tables[table] = true
-	}
-	for table := range b {
-		tables[table] = true
-	}
-	names := make([]string, 0, len(tables))
-	for table := range tables {
-		names = append(names, table)
-	}
-	sort.Strings(names)
-	for _, table := range names {
-		left, right := a[table], b[table]
-		if slices.Equal(left, right) || strings.Contains(table, "_fts_") {
-			continue
-		}
-		report := &strict
-		if rtBookkeeping(table) {
-			report = &derived
-		}
-		*report = append(*report, fmt.Sprintf("table %s: %s has %d rows, %s has %d rows", table, nameA, len(left), nameB, len(right)))
-		for _, line := range left {
-			if !slices.Contains(right, line) {
-				*report = append(*report, fmt.Sprintf("  only %s: %s", nameA, rtClip(line)))
-			}
-		}
-		for _, line := range right {
-			if !slices.Contains(left, line) {
-				*report = append(*report, fmt.Sprintf("  only %s: %s", nameB, rtClip(line)))
-			}
-		}
-		// Where one row of each side differs only in its data document, name the fields.
-		for _, l := range left {
-			if slices.Contains(right, l) {
-				continue
-			}
-			lp, ld, ok := strings.Cut(l, " | data=")
-			if !ok {
-				continue
-			}
-			for _, rr := range right {
-				if slices.Contains(left, rr) {
-					continue
-				}
-				rp, rd, ok := strings.Cut(rr, " | data=")
-				if !ok || rp != lp {
-					continue
-				}
-				var x, y any
-				if json.Unmarshal([]byte(ld), &x) == nil && json.Unmarshal([]byte(rd), &y) == nil {
-					diffs := []string{}
-					rtJSONDiff("", x, y, nameA, nameB, &diffs)
-					if len(diffs) > 0 && len(diffs) <= 6 {
-						*report = append(*report, "  data fields differing in "+rtClip(lp)+":")
-						for _, d := range diffs {
-							*report = append(*report, "      "+d)
-						}
-					}
-				}
-			}
-		}
-	}
-	return
-}
-
 func rtClip(s string) string {
 	if len(s) > 1500 {
 		return s[:1500] + "..."
@@ -392,6 +162,7 @@ type rtRun struct {
 	log    []string
 	failed []string
 	member *http.Client
+	apiKey string
 }
 
 func (r *rtRun) name(label, id string) string {
@@ -516,7 +287,6 @@ func rtWrites(r *rtRun) {
 		r.member = rtLogin(t, r.st.host.URL, user.Email, "rt-member-password")
 		r.write("accept", r.member, "POST", "/api/invitations/accept", map[string]string{"token": rtString(invites[0], "token")}, 200)
 	}
-	r.st.member = r.member
 
 	// Labels.
 	label := r.write("label-create", admin, "POST", "/api/labels", map[string]any{"name": "RT label", "color": "#4cb782", "description": "round trip"}, 201)
@@ -539,7 +309,7 @@ func rtWrites(r *rtRun) {
 	issue := r.write("issue-create", admin, "POST", "/api/issue-records", map[string]any{"title": "RT issue", "description": "first", "teamId": teamID, "projectId": rtID(project), "labelIds": []string{rtID(label)}, "assigneeId": user.ID}, 201)
 	r.name("issue", rtID(issue))
 	if id := rtID(issue); id != "" {
-		pinCreatedIssueAges(t, r.st.repo, rtWorkspace, false, id)
+		pinCreatedIssueAges(t, r.st.repo, rtWorkspace, r.st.bounded, id)
 	}
 	r.write("issue-update", admin, "PATCH", "/api/issue-records/"+rtID(issue), map[string]any{"priority": 2, "title": "RT issue edited"}, 200)
 	comment := r.write("comment-create", admin, "POST", "/api/issue-records/"+rtID(issue)+"/comments", map[string]any{"body": "first comment"}, 201)
@@ -587,6 +357,7 @@ func rtWrites(r *rtRun) {
 	// API key create and use.
 	key := r.write("apikey-create", admin, "POST", "/api/api-keys", map[string]any{"name": "RT key", "scopes": []string{"read", "write"}}, 201)
 	secret := rtString(key, "secret")
+	r.apiKey = secret
 	if k, ok := key["key"].(map[string]any); ok {
 		r.name("apiKey", rtID(k))
 	}
@@ -679,7 +450,6 @@ func rtBootstrap(r *rtRun) map[string]any {
 // rtReads is the GET set compared after the reopen. Responses are masked and
 // keys sorted by json decoding.
 func rtReads(r *rtRun) map[string]string {
-	t := r.t
 	ids := map[string]string{}
 	for id, label := range r.labels {
 		ids[label] = id
@@ -719,9 +489,8 @@ func rtReads(r *rtRun) map[string]string {
 		}
 	}
 	if r.member != nil {
-		member := rtLogin(t, r.st.host.URL, "rt-member@example.test", "rt-member-password")
 		for _, path := range []string{"/api/bootstrap", "/api/notifications", "/api/issue-records?limit=50"} {
-			status, raw := r.do(member, "", "GET", path, nil)
+			status, raw := r.do(r.member, "", "GET", path, nil)
 			out["member "+r.norm(path)] = fmt.Sprintf("%d %s", status, r.norm(rtCanonical(raw)))
 		}
 	}
@@ -832,311 +601,151 @@ func rtJSONDiff(path string, a, b any, nameA, nameB string, out *[]string) {
 	}
 }
 
-type rtOutcome struct {
-	name   string
-	log    []string
-	failed []string
-	reads  map[string]string
-	dump   map[string][]string
-	labels map[string]string
-}
-
-// rtComplete runs the metadata catalog backfill over every collection to
-// completion (what the shadow worker and the load rig do before a bounded
-// start), flag off.
-func rtComplete(t *testing.T, config store.DatabaseConfig) {
-	t.Helper()
-	raw := rtSQL(t, config)
-	defer raw.Close()
-	rows, err := raw.Query(`SELECT workspace_key,field FROM workspace_metadata_records UNION SELECT workspace_key,field FROM metadata_catalog_collections ORDER BY 1,2`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	type collection struct{ workspace, kind string }
-	var collections []collection
-	for rows.Next() {
-		var c collection
-		if err := rows.Scan(&c.workspace, &c.kind); err != nil {
-			t.Fatal(err)
-		}
-		collections = append(collections, c)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	raw.Close()
-	repo, err := rtOpenStore(config, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestWorkspaceRoundTripJournalGolden(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	config := metadataPrepareDatabase(t)
+	config.FixtureProfile, config.FixturePassword = "test", "test-password"
+	run := &rtRun{t: t, st: rtOpenDatabase(t, config, nil), labels: map[string]string{}}
 	ctx := t.Context()
-	for _, c := range collections {
-		status, err := repo.MetadataCatalogStatus(ctx, c.workspace, c.kind)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if status.Complete {
-			if err := repo.ResetMetadataCatalogBackfill(ctx, c.workspace, c.kind); err != nil {
-				t.Fatal(err)
-			}
-		}
-		for {
-			progress, err := repo.BackfillMetadataCatalog(ctx, c.workspace, c.kind)
-			if err != nil && !errors.Is(err, store.ErrConcurrentWrite) {
-				t.Fatalf("catalog %s/%s: %v", c.workspace, c.kind, err)
-			}
-			if err == nil && progress.Complete {
-				break
-			}
-		}
-	}
-	if err := repo.Close(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// rtScenario writes with writeBounded on the cloned database, completes the
-// catalog with the flag off, then reopens with readBounded before dumping it.
-func rtScenario(t *testing.T, config store.DatabaseConfig, name string, writeBounded, readBounded bool) rtOutcome {
-	t.Helper()
-	st := rtOpenDatabase(t, config, writeBounded)
-	run := &rtRun{t: t, st: st, labels: map[string]string{}}
-	rtWrites(run)
-	if len(run.failed) != 0 {
-		t.Errorf("%s: unexpected request results:\n%s", name, strings.Join(run.failed, "\n"))
-	}
-	st.close()
-	rtComplete(t, config)
-	st = rtOpenDatabase(t, config, readBounded)
-	run.st = st
-	reads := rtReads(run)
-	st.close()
-	return rtOutcome{name: name, log: run.log, failed: run.failed, reads: reads, dump: rtDumpDatabase(t, config), labels: run.labels}
-}
-
-func rtSeed(t *testing.T) string {
-	t.Helper()
-	seed := filepath.Join(t.TempDir(), "seed.db")
-	rtSeedDatabase(t, rtConfig(seed))
-	return seed
-}
-
-func rtSeedDatabase(t *testing.T, config store.DatabaseConfig) {
-	t.Helper()
-	rtEnv(t)
-	repo, err := rtOpenStore(config, false)
+	workspaceID, err := run.st.repo.WorkspaceIDForKey(ctx, rtWorkspace)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.Close(); err != nil {
+	initial, err := run.st.repo.RecordJournalHead(ctx, workspaceID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	rtComplete(t, config)
-}
-
-// rtFinding1 is the one divergence the round trip found: a workflow run
-// written with the flag on leaves the project's stored issueCount stale where
-// the flag-off writer recounts it (and bumps the project record and the
-// workspace authz epoch). Served responses are identical.
-func rtFinding1(strict []string) (known bool, rest []string) {
-	block := ""
-	flush := func(lines []string) {
-		if len(lines) == 0 {
-			return
-		}
-		text := strings.Join(lines, "\n")
-		switch {
-		case strings.HasPrefix(lines[0], "table workspace_authz_epochs:"):
-			known = true
-		case strings.HasPrefix(lines[0], "table workspace_metadata_records:") && strings.Contains(text, ".issueCount: reference-off-off=1 on-then-off=0") && strings.Count(text, "only ") == 2:
-			known = true
-		default:
-			rest = append(rest, lines...)
-		}
+	rtWrites(run)
+	if len(run.failed) > 0 {
+		t.Fatalf("fixture writes failed:\n%s", strings.Join(run.failed, "\n"))
 	}
-	var lines []string
-	for _, line := range strict {
-		if strings.HasPrefix(line, "table ") {
-			flush(lines)
-			lines = nil
-			block = line
-		}
-		_ = block
-		lines = append(lines, line)
+	ids := map[string]string{}
+	for id, label := range run.labels {
+		ids[label] = id
 	}
-	flush(lines)
-	return
-}
-
-func rtCompare(t *testing.T, ref, got rtOutcome) (finding bool) {
-	t.Helper()
-	if !slices.Equal(ref.log, got.log) || !slices.Equal(ref.failed, got.failed) {
-		t.Errorf("request transcript differs between %s and %s\n%s", ref.name, got.name, rtLines(ref.log, got.log, ref.failed, got.failed))
-	}
-	strict, derived := rtDiff(ref.dump, got.dump, ref.name, got.name)
-	known, rest := rtFinding1(strict)
-	if len(rest) > 0 {
-		t.Errorf("tables differ between %s and %s:\n%s", ref.name, got.name, strings.Join(rest, "\n"))
-	}
-	if len(derived) > 0 {
-		t.Logf("derived-index tables differ between %s and %s (informational):\n%s", ref.name, got.name, strings.Join(derived, "\n"))
-	}
-	if reads := rtDiffReads(ref.reads, got.reads, ref.name, got.name); len(reads) > 0 {
-		t.Errorf("GET responses differ between %s and %s:\n%s", ref.name, got.name, strings.Join(reads, "\n"))
-	}
-	return known
-}
-
-func rtLines(a, b, fa, fb []string) string {
-	var out []string
-	for _, line := range a {
-		if !slices.Contains(b, line) {
-			out = append(out, "  only reference: "+line)
-		}
-	}
-	for _, line := range b {
-		if !slices.Contains(a, line) {
-			out = append(out, "  only round trip: "+line)
-		}
-	}
-	for _, line := range fa {
-		if !slices.Contains(fb, line) {
-			out = append(out, "  reference failure: "+line)
-		}
-	}
-	for _, line := range fb {
-		if !slices.Contains(fa, line) {
-			out = append(out, "  round trip failure: "+line)
-		}
-	}
-	return strings.Join(out, "\n")
-}
-
-func TestScaleRollbackRoundTrip(t *testing.T) {
-	clone := rtDatabases(t)
-	reference := rtScenario(t, clone(t, "reference-off-off"), "reference-off-off", false, false)
-	t.Logf("reference transcript: %d requests, %d unexpected: %v", len(reference.log), len(reference.failed), reference.failed)
-
-	t.Run("flag on writes then flag off", func(t *testing.T) {
-		got := rtScenario(t, clone(t, "on-then-off"), "on-then-off", true, false)
-		rtCompare(t, reference, got)
-	})
-	t.Run("flag off writes then flag on", func(t *testing.T) {
-		got := rtScenario(t, clone(t, "off-then-on"), "off-then-on", false, true)
-		rtCompare(t, reference, got)
-	})
-}
-
-// What OpenDatabase does with the flag on after flag-off writes that no
-// catalog pass covered. Each case logs the outcome; the expectation encodes
-// what the code does today (refuse with ErrBoundedMetadataCoverage, or accept
-// and serve the late writes).
-func TestScaleRollbackReopenWithoutCatalogCompletion(t *testing.T) {
-	rtEnv(t)
-	t.Setenv("FLOW_METADATA_CATALOG", "off")
-	late := func(t *testing.T, path string) {
+	assertRead := func(path string, client *http.Client, token string, want int, fragments ...string) {
 		t.Helper()
-		st := rtOpen(t, path, false)
-		run := &rtRun{t: t, st: st, labels: map[string]string{}}
-		run.write("late-label", st.admin, "POST", "/api/labels", map[string]any{"name": "written flag off", "color": "#000000"}, 201)
-		run.write("late-issue", st.admin, "POST", "/api/issue-records", map[string]any{"title": "written flag off", "teamId": rtFirstTeam(run)}, 201)
-		st.close()
-	}
-	reopen := func(t *testing.T, path string) (refused error, served bool) {
-		t.Helper()
-		repo, err := rtOpenStore(rtConfig(path), true)
-		if err != nil {
-			t.Logf("REOPEN REFUSED: %v", err)
-			return err, false
+		status, raw := run.do(client, token, http.MethodGet, path, nil)
+		if status != want {
+			t.Fatalf("GET %s = %d, want %d", run.norm(path), status, want)
 		}
-		defer repo.Close()
-		svc := &server{store: repo, uploadPath: t.TempDir()}
-		host := httptest.NewServer(newHandler(svc))
-		defer host.Close()
-		admin := rtLogin(t, host.URL, "admin@example.test", "test-password")
-		served = true
-		for _, p := range []string{"/api/bootstrap", "/api/labels", "/api/issue-records?limit=50"} {
-			request, _ := http.NewRequest("GET", host.URL+p, nil)
-			request.Header.Set("X-Workspace-Key", rtWorkspace)
-			response, err := admin.Do(request)
-			if err != nil {
-				t.Fatal(err)
+		for _, fragment := range fragments {
+			if !strings.Contains(string(raw), fragment) {
+				t.Errorf("GET %s lost %q", run.norm(path), fragment)
 			}
-			raw, _ := io.ReadAll(response.Body)
-			response.Body.Close()
-			has := strings.Contains(string(raw), "written flag off")
-			t.Logf("REOPEN ACCEPTED; flag on GET %s -> %d (%d bytes) contains the flag-off writes: %v", p, response.StatusCode, len(raw), has)
-			served = served && response.StatusCode == 200 && has
 		}
-		return nil, served
 	}
-	t.Run("catalog never completed", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "never.db")
-		repo, err := rtOpenStore(rtConfig(path), false)
-		if err != nil {
-			t.Fatal(err)
+	if run.apiKey == "" || ids["apiKey"] == "" {
+		t.Fatal("API key fixture did not return its credentials")
+	}
+	assertRead("/api/issue-records?limit=5", http.DefaultClient, run.apiKey, http.StatusOK)
+	beforeRevoke, err := run.st.repo.AuthzEpoch(ctx, workspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.write("apikey-revoke", run.st.admin, http.MethodDelete, "/api/api-keys/"+ids["apiKey"], nil, http.StatusNoContent)
+	if len(run.failed) != 0 {
+		t.Fatal("API key revocation failed")
+	}
+	epoch, err := run.st.repo.AuthzEpoch(ctx, workspaceID)
+	if err != nil || epoch == beforeRevoke {
+		t.Fatalf("revocation did not advance the authorization epoch: %q (%v)", epoch, err)
+	}
+	checkViews := func() {
+		t.Helper()
+		assertRead("/api/issue-records/"+ids["issue"], run.st.admin, "", 200, `"title":"RT issue edited"`, `"priority":2`)
+		assertRead("/api/issue-records/"+ids["doomedIssue"], run.st.admin, "", 404)
+		assertRead("/api/documents/"+ids["document"], run.st.admin, "", 200, `"title":"RT document v2"`)
+		assertRead("/api/documents/"+ids["document2"], run.st.admin, "", 200, `"title":"RT trashed document"`)
+		assertRead("/api/projects", run.st.admin, "", 200, "RT project renamed")
+		assertRead("/api/labels", run.st.admin, "", 200, "RT label renamed")
+		assertRead("/api/issue-records?limit=5", http.DefaultClient, run.apiKey, http.StatusUnauthorized)
+	}
+	checkViews()
+	warm := rtReads(run)
+	status, body := run.do(run.st.admin, "", http.MethodGet, "/api/sync/changes?after="+url.QueryEscape(initial), nil)
+	var page syncV2ChangesResponse
+	if err := json.Unmarshal(body, &page); err != nil || status != http.StatusOK || page.ResyncRequired || len(page.Transactions) == 0 {
+		t.Fatalf("committed writes did not replay from the initial cursor (status %d, decode %v)", status, err)
+	}
+	var previous int64
+	for _, change := range page.Transactions {
+		seq, err := strconv.ParseInt(change.Seq, 10, 64)
+		if err != nil || seq <= previous {
+			t.Fatalf("journal cursor %q followed %d", change.Seq, previous)
 		}
-		repo.Close()
-		refused, _ := reopen(t, path)
-		if !errors.Is(refused, store.ErrBoundedMetadataCoverage) {
-			t.Fatalf("a database whose catalog was never completed must be refused with ErrBoundedMetadataCoverage, got %v", refused)
-		}
-	})
-	t.Run("flag on writes, flag off writes, flag on", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "heals.db")
-		rtCopy(t, rtSeed(t), path)
-		st := rtOpen(t, path, true)
-		rtWrites(&rtRun{t: t, st: st, labels: map[string]string{}})
-		st.close()
-		late(t, path)
-		refused, served := reopen(t, path)
-		if refused != nil || !served {
-			t.Fatalf("flag-on then flag-off writes must be served after the flag turns on again: refused=%v served=%v", refused, served)
-		}
-	})
-	t.Run("the whole write set flag off, no catalog pass, flag on", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "whole.db")
-		rtCopy(t, rtSeed(t), path)
-		st := rtOpen(t, path, false)
-		rtWrites(&rtRun{t: t, st: st, labels: map[string]string{}})
-		st.close()
-		repo, err := rtOpenStore(rtConfig(path), true)
-		if err != nil {
-			t.Logf("REOPEN REFUSED: %v", err)
-			return
-		}
-		repo.Close()
-		t.Logf("REOPEN ACCEPTED without a catalog pass after the whole flag-off write set")
-	})
-	t.Run("flag-off writes by the journaling writer", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "journaled.db")
-		rtCopy(t, rtSeed(t), path)
-		late(t, path)
-		refused, served := reopen(t, path)
-		if refused != nil || !served {
-			t.Fatalf("flag-off writes made with the record journal on must be served after the flag turns on: refused=%v served=%v", refused, served)
-		}
-	})
-	t.Run("flag-off writes by a writer without the journal", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "unjournaled.db")
-		rtCopy(t, rtSeed(t), path)
-		t.Setenv("FLOW_RECORD_JOURNAL", "off")
-		late(t, path)
-		t.Setenv("FLOW_RECORD_JOURNAL", "on")
-		refused, served := reopen(t, path)
-		// Installed SQLite triggers capture legacy writes even when the
-		// writer's journal is off. Reopening must serve the late records.
-		if refused != nil || !served {
-			t.Fatalf("writes captured with the journal off were lost on reopen: refused=%v served=%v", refused, served)
-		}
-	})
+		previous = seq
+	}
+	head, err := run.st.repo.RecordJournalHead(ctx, workspaceID)
+	if err != nil || head == initial {
+		t.Fatalf("journal head = %q, initial %q, %v", head, initial, err)
+	}
+	run.st.close()
+	run.st = rtOpenDatabase(t, config, run.st.admin)
+	defer run.st.close()
+	checkViews()
+	if got, err := run.st.repo.RecordJournalHead(ctx, workspaceID); err != nil || got != head {
+		t.Fatalf("journal head changed across reopen: %q to %q (%v)", head, got, err)
+	}
+	if got, err := run.st.repo.AuthzEpoch(ctx, workspaceID); err != nil || got != epoch {
+		t.Fatalf("authorization epoch changed across reopen: %q to %q (%v)", epoch, got, err)
+	}
+	if diff := rtDiffReads(warm, rtReads(run), "warm", "reopened"); len(diff) > 0 {
+		t.Errorf("GET outcomes changed across reopen:\n%s", strings.Join(diff, "\n"))
+	}
+
+	db := rtSQL(t, config)
+	defer db.Close()
+	query := `SELECT data FROM issue_records WHERE id=?`
+	if config.Driver == "postgres" {
+		query = `SELECT data FROM issue_records WHERE id=$1`
+	}
+	var raw []byte
+	var issue domain.Issue
+	if err := db.QueryRowContext(ctx, query, ids["issue"]).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &issue); err != nil || issue.Title != "RT issue edited" ||
+		issue.Project == nil || issue.Project.ID != ids["project"] || issue.Assignee == nil || issue.Assignee.ID != ids["memberUser"] {
+		t.Fatalf("persisted issue fields were lost on reopen: %v", err)
+	}
 }
 
-func rtFirstTeam(r *rtRun) string {
-	boot := rtBootstrap(r)
-	if teams, _ := boot["teams"].([]any); len(teams) > 0 {
-		return rtString(teams[0].(map[string]any), "id")
+func TestStartupRepairsCatalogBeforeServingLateWrites(t *testing.T) {
+	config := metadataPrepareDatabase(t)
+	config.FixtureProfile, config.FixturePassword = "test", "test-password"
+	run := &rtRun{t: t, st: rtOpenDatabase(t, config, nil), labels: map[string]string{}}
+	var boot domain.Bootstrap
+	status, raw := run.do(run.st.admin, "", http.MethodGet, "/api/bootstrap", nil)
+	if err := json.Unmarshal(raw, &boot); status != http.StatusOK || err != nil || len(boot.Teams) == 0 {
+		t.Fatalf("late writes fixture has no team: HTTP %d, %v", status, err)
 	}
-	return ""
+	label := rtID(run.write("late-label", run.st.admin, http.MethodPost, "/api/labels", map[string]any{"name": "Late label", "color": "#000000"}, http.StatusCreated))
+	issue := rtID(run.write("late-issue", run.st.admin, http.MethodPost, "/api/issue-records", map[string]any{"title": "Late issue", "teamId": boot.Teams[0].ID, "labelIds": []string{label}}, http.StatusCreated))
+	if label == "" || issue == "" || len(run.failed) > 0 {
+		t.Fatalf("late writes failed: %v", run.failed)
+	}
+	check := func() {
+		t.Helper()
+		for path, text := range map[string]string{
+			"/api/bootstrap":              label,
+			"/api/labels":                 `"name":"Late label"`,
+			"/api/issue-records/" + issue: `"title":"Late issue"`,
+			"/api/issue-records?limit=50": issue,
+		} {
+			status, raw := run.do(run.st.admin, "", http.MethodGet, path, nil)
+			if status != http.StatusOK || !bytes.Contains(raw, []byte(text)) {
+				t.Errorf("late write missing from %s (HTTP %d)", path, status)
+			}
+		}
+	}
+	check()
+	run.st.close()
+	seedStartupRepair(t, config)
+	run.st = rtOpenDatabase(t, config, run.st.admin)
+	defer run.st.close()
+	check()
+	if status, err := run.st.repo.MetadataCatalogStatus(t.Context(), rtWorkspace, "labels"); err != nil || !status.Complete {
+		t.Fatalf("startup left the label catalog incomplete: %v", err)
+	}
 }

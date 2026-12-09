@@ -32,7 +32,6 @@ type batchDFixture struct {
 
 func newBatchDFixture(t *testing.T) *batchDFixture {
 	t.Helper()
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{73}, 32)))
 	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {
@@ -89,7 +88,7 @@ func newBatchDFixture(t *testing.T) *batchDFixture {
 	privateMember := register("privateMember", "bd-priv-member@example.test", "member")
 	privateOwner := register("privateOwner", "bd-priv-owner@example.test", "member")
 
-	if err := repo.MutateWorkspace(ctx, workspace, "batch_d.seed_teams", "", nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), workspace, "batch_d.seed_teams", "", nil, func(data *domain.Bootstrap) error {
 		data.Teams = append(data.Teams,
 			domain.Team{ID: f.publicTeam, Key: "BDP", Name: "BD Public"},
 			domain.Team{ID: f.otherTeam, Key: "BDO", Name: "BD Other"},
@@ -177,7 +176,7 @@ func (f *batchDFixture) callKey(t *testing.T, secret, method, path string, body 
 func TestSecurityBatchDIssueTemplateAuthorization(t *testing.T) {
 	f := newBatchDFixture(t)
 	now := time.Now().UTC()
-	if err := f.repo.MutateWorkspace(t.Context(), f.workspace, "batch_d.seed_issue_templates", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "batch_d.seed_issue_templates", "", nil, func(data *domain.Bootstrap) error {
 		data.IssueTemplates = append(data.IssueTemplates,
 			domain.IssueTemplate{ID: "bd_itpl_pub", Name: "Public Tpl", TeamID: f.publicTeam, Scope: "team", LabelIDs: []string{}, CreatedAt: now, UpdatedAt: now},
 			domain.IssueTemplate{ID: "bd_itpl_priv", Name: "Private Tpl", TeamID: f.privateTeam, Scope: "team", LabelIDs: []string{}, CreatedAt: now, UpdatedAt: now},
@@ -281,7 +280,7 @@ func TestSecurityBatchDIssueTemplateAuthorization(t *testing.T) {
 func TestSecurityBatchDDocumentTemplateAuthorization(t *testing.T) {
 	f := newBatchDFixture(t)
 	now := time.Now().UTC()
-	if err := f.repo.MutateWorkspace(t.Context(), f.workspace, "batch_d.seed_doc_templates", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "batch_d.seed_doc_templates", "", nil, func(data *domain.Bootstrap) error {
 		data.DocumentTemplates = append(data.DocumentTemplates,
 			domain.DocumentTemplate{ID: "bd_dtpl_ws", Name: "WS Doc Tpl", CreatedAt: now, UpdatedAt: now},
 			domain.DocumentTemplate{ID: "bd_dtpl_pub", Name: "Pub Doc Tpl", TeamID: f.publicTeam, CreatedAt: now, UpdatedAt: now},
@@ -501,7 +500,7 @@ func TestSecurityBatchDBootstrapPrivateTeamFiltering(t *testing.T) {
 	now := time.Now().UTC()
 	ctx := t.Context()
 
-	if err := f.repo.MutateWorkspace(ctx, f.workspace, "batch_d.seed_bootstrap_private", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repo.MutateWorkspace(workspaceFixtureContext(ctx), f.workspace, "batch_d.seed_bootstrap_private", "", nil, func(data *domain.Bootstrap) error {
 		privTeam := domain.Team{ID: f.privateTeam, Key: "BDV", Name: "BD Private", Private: true}
 		pubTeam := domain.Team{ID: f.publicTeam, Key: "BDP", Name: "BD Public"}
 		state := data.States[0]

@@ -10,7 +10,6 @@ import (
 )
 
 func TestMetadataOperationsDoNotExhaustTheRetryBudget(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, _ := racePair(t, pair)
@@ -25,7 +24,8 @@ func TestMetadataOperationsDoNotExhaustTheRetryBudget(t *testing.T) {
 				data.ImportJobs[at].Imported++
 			}
 			calls := 0
-			err := first.MutateWorkspace(WithMetadataFields(t.Context(), "importJobs"), workspace, "import.resumed", id, nil, func(data *domain.Bootstrap) error {
+			ctx := WithMetadataFields(WithColdWork(t.Context(), "peer import fixture"), "importJobs")
+			err := first.MutateWorkspace(ctx, workspace, "import.resumed", id, nil, func(data *domain.Bootstrap) error {
 				calls++
 				// The peer moves the same value after every load, including
 				// every rerun if this writer incorrectly treats it as scalar.
@@ -38,12 +38,16 @@ func TestMetadataOperationsDoNotExhaustTheRetryBudget(t *testing.T) {
 			if err != nil || calls != 1 {
 				t.Fatalf("commutative write reran %d times: %v", calls, err)
 			}
+			jobs := storedState(t, first, workspace).ImportJobs
+			index := slices.IndexFunc(jobs, func(job domain.ImportJob) bool { return job.ID == id })
+			if index < 0 || jobs[index].Imported != 2 {
+				t.Fatal("the committed import did not merge both increments")
+			}
 		})
 	}
 }
 
 func TestMetadataMembershipOperationsMergeADeletedMapKey(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, _ := racePair(t, pair)
@@ -108,7 +112,6 @@ func TestMetadataOperationAndScalarBoundaries(t *testing.T) {
 }
 
 func TestMetadataCounterOperationsUnderSustainedContention(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
 			first, second, workspace, _ := racePair(t, pair)

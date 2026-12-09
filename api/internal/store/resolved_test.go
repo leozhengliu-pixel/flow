@@ -13,9 +13,6 @@ import (
 )
 
 func TestResolvedReferenceDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	projectID, userID := idgen.New("project_resolved_"), idgen.New("usr_resolved_")
@@ -29,7 +26,7 @@ func TestResolvedReferenceDifferential(t *testing.T) {
 		if err := f.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.MutateWorkspace(WithMetadataFields(t.Context(), "labels", "projects", "users", "webhooks"), workspace, "issue_label.updated", "", nil, func(data *domain.Bootstrap) error {
+		if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "labels", "projects", "users", "webhooks"), workspace, "issue_label.updated", "", nil, func(data *domain.Bootstrap) error {
 			data.Labels = []domain.IssueLabel{{ID: projectID, Name: "Before", Scope: "workspace"}}
 			data.Users = []domain.User{fresh}
 			data.Projects = []domain.Project{{ID: projectID, Name: "Aggregate", Lead: &stale}}
@@ -116,12 +113,10 @@ func TestResolvedReferenceDifferential(t *testing.T) {
 }
 
 func TestResolvedRejectsAndDispatch(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	id := idgen.New("project_resolved_guard_")
-	if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.resolved_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.resolved_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: id, Name: "Retained"})
 		return nil
 	}); err != nil {
@@ -177,16 +172,15 @@ func TestResolvedRejectsAndDispatch(t *testing.T) {
 	if err := view.MutateWorkspaceResolved(ctx, workspace, "issue_label.updated", id, nil, MetadataResolvedScope{}, func(*domain.Bootstrap) error { t.Fatal("cancelled callback"); return nil }); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	called := false
 	err = f.MutateWorkspaceResolvedWithAggregate(t.Context(), workspace, "issue_label.updated", nil, MetadataResolvedScope{
 		MetadataRecordScope: MetadataRecordScope{Read: []RecordKey{{Kind: "invalid", ID: "x"}}},
-		ResolveRead:         func(domain.Bootstrap) ([]RecordKey, error) { t.Fatal("off-mode planner"); return nil, nil },
+		ResolveRead:         func(domain.Bootstrap) ([]RecordKey, error) { t.Fatal("invalid-scope planner"); return nil, nil },
 	}, func(data *domain.Bootstrap) (string, error) {
-		called = true
-		return "", ErrNoMutation
+		t.Fatal("invalid-scope writer")
+		return "", nil
 	})
-	if err != nil || !called {
-		t.Fatal("off-mode dispatch changed", err)
+	if !errors.Is(err, ErrMetadataRecordQuery) || observed != 0 {
+		t.Fatal("serving writer accepted an invalid scope", err)
 	}
 	resolved := false
 	err = view.MutateWorkspaceResolvedWithAggregate(t.Context(), workspace, "issue_label.updated", nil, MetadataResolvedScope{

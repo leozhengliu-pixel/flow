@@ -16,14 +16,11 @@ import (
 )
 
 func TestScaleHotPulseGroupHandlerDifferential(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace, project, initiative := f.data.Workspace.URLKey, idgen.New("pulse-group-project-"), idgen.New("pulse-group-initiative-")
 		at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
-		if err := repo.MutateWorkspace(t.Context(), workspace, "scale_p21.pulse_group_seed", "", nil, func(data *domain.Bootstrap) error {
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.pulse_group_seed", "", nil, func(data *domain.Bootstrap) error {
 			data.WorkspaceSettings.FeatureFlags["pulse"] = true
 			data.Projects = append(data.Projects, domain.Project{ID: project, Name: "Pulse source", SlugID: project + "-slug", TeamIDs: []string{f.public}, MemberIDs: []string{f.principals[2].user.ID}, Lead: &data.Viewer, Description: strings.Repeat("unrelated body ", 300000)})
 			data.Initiatives = append(data.Initiatives, domain.Initiative{ID: initiative, Name: "Pulse initiative", ProjectIDs: []string{project}, Owner: &data.Viewer})

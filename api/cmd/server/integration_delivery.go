@@ -18,8 +18,7 @@ import (
 	"flow/api/internal/store"
 )
 
-// integrationDeliveryPersistOverride is zero outside tests. The literal and
-// bounded workers share this one deadline for the background retry write.
+// Large payload fixtures can extend the background retry write deadline.
 var integrationDeliveryPersistOverride atomic.Int64
 
 func integrationDeliveryPersistTimeout() time.Duration {
@@ -29,7 +28,7 @@ func integrationDeliveryPersistTimeout() time.Duration {
 	return 5 * time.Second
 }
 
-func (s *server) processBoundedIntegrationDelivery(ctx context.Context, workspace, id string) (domain.IntegrationDelivery, error) {
+func (s *server) processIntegrationDelivery(ctx context.Context, workspace, id string) (domain.IntegrationDelivery, error) {
 	ctx, closeOutput := beginMetadataOutputReads(ctx)
 	defer closeOutput()
 	read, found, err := s.store.BeginIntegrationDeliveryRead(ctx, workspace, id)

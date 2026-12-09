@@ -14,12 +14,10 @@ import (
 )
 
 func TestNativeIssueStatsMigration(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	if err := f.MutateWorkspace(WithoutIssueRecordMutations(t.Context()), workspace, "scale_p21_sw19.stats_seed", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.MutateWorkspace(WithoutIssueRecordMutations(WithColdWork(t.Context(), "workspace fixture")), workspace, "scale_p21_sw19.stats_seed", "", nil, func(data *domain.Bootstrap) error {
 		for index := range 120 {
 			state := domain.WorkflowState{ID: fmt.Sprintf("state_sw19_%d", index%3), Type: []string{"started", "completed", "canceled"}[index%3]}
 			issue := domain.Issue{

@@ -35,9 +35,6 @@ func TestLoadPagedIssueBootstrap(t *testing.T) {
 	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") != "mysql" {
 		t.Skip("requires a scratch MySQL database")
 	}
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_METADATA_WORK_BYTES", strconv.Itoa(1<<30))
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
 	previousLevel := slog.SetLogLoggerLevel(slog.LevelWarn)
@@ -84,11 +81,6 @@ func TestLoadPagedIssueBootstrap(t *testing.T) {
 	}
 	t.Logf("seed: %d issues, %d projects, %d documents, %d trash entries, %d conversations; serialized bytes %v",
 		issueCount, spec.Projects, spec.Documents, spec.Trash, spec.Conversations, sizes)
-	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	samples := make(chan map[string]*common.AnyValue, 128)
 	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -125,7 +117,7 @@ func TestLoadPagedIssueBootstrap(t *testing.T) {
 	recorder.Start()
 	t.Cleanup(func() { recorder.Close(context.Background()) })
 	const readSlots, readers, writers = 8, 24, 3
-	service := &server{store: view, telemetry: recorder, uploadPath: t.TempDir(),
+	service := &server{store: repo, telemetry: recorder, uploadPath: t.TempDir(),
 		metadataGate: newMetadataReadGate(readSlots, 64, 20*time.Second, 2*time.Minute)}
 	host := httptest.NewServer(newTestHandler(t, service))
 	t.Cleanup(host.Close)
@@ -190,7 +182,7 @@ func TestLoadPagedIssueBootstrap(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", strconv.Itoa(scenario.budget))
 			if scenario.cold {
-				view.ForgetResidentImageForTesting(workspace)
+				repo.ForgetResidentImageForTesting(workspace)
 			}
 			service.metadataGate.service.Store(0)
 			before := store.ResidentImageStatsForTesting()

@@ -15,9 +15,6 @@ import (
 )
 
 func TestDiscussionOrdinalScopeGolden(t *testing.T) {
-	t.Setenv("FLOW_BOUNDED_METADATA", "off")
-	t.Setenv("FLOW_RECORD_HYDRATION", "on")
-	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	for _, reload := range []bool{false, true} {
 		for _, shape := range []string{"empty-id", "overlong-id", "many-keys"} {
 			for _, mode := range []string{"changed", "rollback", "canceled"} {
@@ -31,7 +28,7 @@ func TestDiscussionOrdinalScopeGolden(t *testing.T) {
 					if shape == "many-keys" {
 						count = MetadataRecordBatchMaxKeys + 1
 					}
-					if err := f.MutateWorkspace(t.Context(), workspace, "scale_p21.sw196_seed", "", nil, func(data *domain.Bootstrap) error {
+					if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw196_seed", "", nil, func(data *domain.Bootstrap) error {
 						selected, foreign := data.ThreadSubscriptions[0], data.ThreadSubscriptions[1]
 						data.ThreadSubscriptions = []domain.ThreadSubscription{foreign}
 						for index := range count {
