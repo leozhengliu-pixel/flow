@@ -2,10 +2,12 @@ package main
 
 import (
 	"crypto/sha256"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,12 +16,17 @@ import (
 	"flow/api/internal/store"
 )
 
+var teamSettingsJournalCapture = flag.String("team-settings-journal-capture", "", "required record journal capture for the document and team settings SQL budget test")
+
 func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 	t.Setenv("FLOW_BOUNDED_METADATA", "off")
 	t.Setenv("FLOW_RECORD_HYDRATION", "on")
 	t.Setenv("FLOW_RECORD_JOURNAL", "on")
 	t.Setenv("FLOW_SESSION_TOUCH_INTERVAL", "")
 	db := newScaleDatabase(t)
+	if want := *teamSettingsJournalCapture; want != "" && db.repo.RecordJournalCapture() != want {
+		t.Fatalf("record journal capture = %q, want %q", db.repo.RecordJournalCapture(), want)
+	}
 	seed, found := db.repo.BootstrapFor(db.key)
 	if !found {
 		t.Fatal("workspace fixture missing")
@@ -137,7 +144,22 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 					observe(http.MethodPatch, "/api/teams/budget-parent-0%2Fprivate/settings", `{"description":"denied"}`, http.StatusForbidden, false)
 					description := size + "-" + mode
 					patch := fmt.Sprintf(`{"description":%q}`, description)
+					head, err := repo.RecordJournalHead(t.Context(), db.workspaceID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					versions := make(map[store.RecordKey]string, 2)
+					for _, field := range []string{"teamSettings", "teams"} {
+						key := store.RecordKey{Kind: field, ID: teamID}
+						raw, deleted, err := repo.RecordVersion(t.Context(), db.key, key)
+						version, parseErr := strconv.ParseInt(raw, 10, 64)
+						if deleted || err != nil || parseErr != nil {
+							t.Fatalf("initial %s version = %q, deleted=%t, err=%v", field, raw, deleted, err)
+						}
+						versions[key] = strconv.FormatInt(version+1, 10)
+					}
 					observe(http.MethodPatch, teamPath, patch, http.StatusOK, false)
+					assertTeamPatchJournal(t, db, head, versions)
 					settings = decodeSettingsRead[domain.TeamSettings](t, read(teamPath, false, http.StatusOK))
 					if settings.Description != description {
 						t.Fatal("team patch was not published")
@@ -146,6 +168,26 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func assertTeamPatchJournal(t *testing.T, db *scaleDatabase, head string, versions map[store.RecordKey]string) {
+	t.Helper()
+	page, err := db.repo.ReadCommittedChanges(t.Context(), db.workspaceID, head, 2, 16<<10)
+	if err != nil || page.ResyncRequired || page.HasMore || len(page.Transactions) != 1 {
+		t.Fatalf("team PATCH journal after %s has %d transactions, resync=%t, more=%t, err=%v", head, len(page.Transactions), page.ResyncRequired, page.HasMore, err)
+	}
+	change := page.Transactions[0]
+	for _, record := range change.Records {
+		if version, ok := versions[record.Key]; ok && version == record.Version && !record.Deleted {
+			delete(versions, record.Key)
+		}
+	}
+	if len(versions) != 0 {
+		t.Errorf("team PATCH journal missed versions %v (records %v)", versions, change.Records)
+	}
+	if _, found, err := db.repo.RecordJournalEventSeqForType(t.Context(), db.workspaceID, change.TxID, "team.settings_updated"); err != nil || !found {
+		t.Errorf("team PATCH event missing for %s: %v", change.TxID, err)
 	}
 }
 
@@ -188,6 +230,7 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: session})
 	statements, memberships, writerMemberships, workspaceRoles := 0, 0, 0, 0
 	patch := method == http.MethodPatch && status == http.StatusOK
+	capture := s.store.RecordJournalCapture()
 	request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(query string) {
 		statements++
 		compact := strings.Join(strings.Fields(query), " ")
@@ -206,6 +249,7 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 		case document && strings.Contains(compact, "FROM auth_sessions s JOIN auth_users u ON u.id=s.user_id WHERE s.token_hash=?"):
 		case document && (strings.Contains(compact, "FROM workspace_states CROSS JOIN record_journal_mode") || strings.Contains(compact, "FROM team_default_favorites d")):
 		case patch && teamSettingsPatchStatement(compact, dialect):
+		case patch && capture == store.RecordJournalCaptureApplication && applicationTeamSettingsPatchStatement(compact):
 		default:
 			t.Errorf("%s %s accessed unrelated SQL: %s", method, path, compact)
 		}
@@ -246,7 +290,7 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 			budget += 24 // Includes publication of the team and settings changes.
 			wantColdSlots = 1
 		}
-		t.Logf("%s %s used %d SQL statements on %s (budget %d)", method, path, statements, dialect, budget)
+		t.Logf("%s %s used %d SQL statements on %s with %s capture (budget %d)", method, path, statements, dialect, capture, budget)
 	}
 	if statements > budget || memberships != 1 || workspaceRoles != 1 || writerMemberships != wantWriterMemberships {
 		t.Errorf("%s %s used %d statements (budget %d), %d workspace roles (want 1), %d team grants queries (want 1) and %d scoped writer checks (want %d)", method, path, statements, budget, workspaceRoles, memberships, writerMemberships, wantWriterMemberships)
@@ -272,6 +316,20 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 		}
 	}
 	return w
+}
+
+func applicationTeamSettingsPatchStatement(query string) bool {
+	switch query {
+	case "INSERT INTO record_versions(workspace_key,field,record_key,version,deleted) VALUES (?,?,?,1,?),(?,?,?,1,?) ON DUPLICATE KEY UPDATE version=version+1,deleted=VALUES(deleted)",
+		"INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) VALUES (?,?,?,?,?),(?,?,?,?,?) ON DUPLICATE KEY UPDATE source=VALUES(source)",
+		"INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES (?,1) ON DUPLICATE KEY UPDATE epoch=epoch+1",
+		"INSERT INTO record_journal_event_pending(tx_id,event_id,workspace_id) VALUES (?,?,?) ON DUPLICATE KEY UPDATE tx_id=VALUES(tx_id)":
+		return true
+	}
+	// Capture probes the two keys, locks their preimages, and reads them back.
+	const keys = " FROM workspace_metadata_records t WHERE (t.workspace_key,t.field,t.record_key) IN ((?,?,?),(?,?,?))"
+	return strings.HasPrefix(query, "SELECT t.workspace_key,t.field,t.record_key,t.workspace_key,t.field,t.record_key,SHA2(") &&
+		(strings.HasSuffix(query, keys) || strings.HasSuffix(query, keys+" FOR UPDATE"))
 }
 
 func teamSettingsPatchStatement(query, dialect string) bool {

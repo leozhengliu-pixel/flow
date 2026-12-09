@@ -1313,6 +1313,16 @@ func writeMetadataRecordChanges(ctx context.Context, tx *sqlTx, workspace string
 }
 
 func writeMetadataRecordUpserts(ctx context.Context, tx *sqlTx, workspace string, upserts []metadataRecordChange) error {
+	// A settings PATCH can change both rows for one team. Their rebases have
+	// already locked them, and neither has a search or release projection.
+	// One small upsert lets application capture read and journal both keys
+	// together. New and large records keep the single-row path.
+	batchTeamSettings := tx.journalCatalogInputs != nil && tx.captureApplication() && len(upserts) == 2 &&
+		upserts[0].field == "teamSettings" && upserts[1].field == "teams" && upserts[0].key == upserts[1].key &&
+		upserts[0].base != nil && upserts[1].base != nil && len(upserts[0].raw)+len(upserts[1].raw) <= 64<<10
+	const insert = `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,?,?)`
+	const conflict = ` ON CONFLICT(workspace_key,field,record_key) DO UPDATE SET data=excluded.data`
+	var batchArgs []any
 	bases := map[string]int{}
 	orderQuery := `SELECT collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`
 	if tx.journalCatalogInputs != nil {
@@ -1358,10 +1368,12 @@ func writeMetadataRecordUpserts(ctx context.Context, tx *sqlTx, workspace string
 			return err
 		}
 		upserts[i].raw = stored
-		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,?,?) ON CONFLICT(workspace_key,field,record_key) DO UPDATE SET data=excluded.data`, workspace, change.field, change.key, order, stored); err != nil {
+		if batchTeamSettings {
+			batchArgs = append(batchArgs, workspace, change.field, change.key, order, stored)
+		} else if _, err := tx.ExecContext(ctx, insert+conflict, workspace, change.field, change.key, order, stored); err != nil {
 			return err
 		}
-		if tx.journalCatalogInputs != nil && tx.journalToken != "" {
+		if tx.journalCatalogInputs != nil && (batchTeamSettings || tx.journalToken != "") {
 			dirty := recordJournalDirty{workspace: workspace, field: change.field, id: change.key, source: "workspace_metadata_records"}
 			if tx.dialect == "postgres" {
 				dirty.workspace, dirty.id = StripNUL(dirty.workspace), StripNUL(dirty.id)
@@ -1374,6 +1386,10 @@ func writeMetadataRecordUpserts(ctx context.Context, tx *sqlTx, workspace string
 		if err := writeReleaseIssueRecords(ctx, tx, workspace, change.field, change.key, []byte(change.raw)); err != nil {
 			return err
 		}
+	}
+	if batchTeamSettings {
+		_, err := tx.ExecContext(ctx, insert+`,(?,?,?,?,?)`+conflict, batchArgs...)
+		return err
 	}
 	return nil
 }
