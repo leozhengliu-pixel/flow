@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -77,8 +76,7 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 	}
 	const samples = 9
 	const staleSamples = 25
-	var mu sync.Mutex
-	var batches []*traces.ExportTraceServiceRequest
+	batches := make(chan *traces.ExportTraceServiceRequest, 4+3*samples+2*staleSamples)
 	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		batch := &traces.ExportTraceServiceRequest{}
 		if raw, err := io.ReadAll(r.Body); err != nil || proto.Unmarshal(raw, batch) != nil {
@@ -86,15 +84,18 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		mu.Lock()
-		batches = append(batches, batch)
-		mu.Unlock()
+		select {
+		case batches <- batch:
+		default:
+			t.Error("too many project detail trace batches")
+			w.WriteHeader(http.StatusBadRequest)
+		}
 	}))
 	defer collector.Close()
 	const route = "/api/projects/{id}"
 	const pattern = "GET " + route
 	rec, err := telemetry.New(telemetry.Options{Enabled: true, SampleRate: 1, Routes: []string{route},
-		Targets: [3]telemetry.Target{{}, {URL: collector.URL + "/v1/traces"}}})
+		Targets: [3]telemetry.Target{{}, {URL: collector.URL + "/v1/traces", Interval: 20 * time.Millisecond}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,12 +255,10 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 			}
 		}
 	}
-	rec.Close(t.Context())
-	mu.Lock()
-	defer mu.Unlock()
 	durations := map[string]map[string][]time.Duration{}
 	var traced int
-	for _, batch := range batches {
+	checkBatch := func(batch *traces.ExportTraceServiceRequest) {
+		t.Helper()
 		for _, resource := range batch.ResourceSpans {
 			for _, scope := range resource.ScopeSpans {
 				for _, span := range scope.Spans {
@@ -301,8 +300,22 @@ func checkProjectDetailRequestWork(t *testing.T, repo *store.SQLiteStore) {
 			}
 		}
 	}
-	if traced != len(measured) {
-		t.Fatalf("project detail trace count=%d want=%d", traced, len(measured))
+	// Wait for the live exporter to deliver every trace. Closing the recorder
+	// can cancel a batch that has already been taken off its queue.
+	deadline := time.After(5 * time.Second)
+	for traced < len(measured) {
+		select {
+		case batch := <-batches:
+			checkBatch(batch)
+		case <-deadline:
+			t.Fatalf("project detail trace count=%d want=%d", traced, len(measured))
+		}
+	}
+	rec.Close(t.Context())
+	collector.Close()
+	close(batches)
+	for batch := range batches {
+		checkBatch(batch)
 	}
 	for _, name := range []string{"small/session", "small/bearer", "stale/small/session", "stale/small/bearer", "large/session", "large/bearer", "large/fallback", "stale/large/session", "stale/large/bearer"} {
 		stages := durations[name]
