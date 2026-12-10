@@ -1956,16 +1956,21 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       current.viewer.id === sessionViewerRef.current && window.location.pathname === location.pathname;
     if (!snapshot || !stillOpen(snapshot)) return;
     if (!documentSlug) { client.requestReset(); return; }
+    const ref = pageDocument?.id ?? documentSlug;
     try {
-      const next = await refreshResourceDocumentBaseline(snapshot, pageDocument?.id ?? documentSlug, client.requestSignal());
+      const next = await refreshResourceDocumentBaseline(snapshot, ref, client.requestSignal());
       // Replace the baseline and open document together so a newer SSE cursor does not remount the page.
       setData(current => {
         if (stillOpen(current)) return next;
         if (syncClientFor(current) !== syncClientFor(next)) syncClientFor(next)?.dispose();
         return current;
       });
-    } catch {
-      if (stillOpen(dataRef.current)) client.requestReset();
+    } catch (error) {
+      if (!stillOpen(dataRef.current)) return;
+      // A transient outage keeps the open document: revalidate it in its current scope and leave the
+      // baseline for the next head advance instead of replacing the page with a workspace reload.
+      if (isConnectivityError(error) && !client.disposed) return refreshOpenResourceDocument(client, ref);
+      client.requestReset();
     }
   });
   // A document the loaded data does not hold yet (one an Agent reply just wrote) is fetched instead of left blank.

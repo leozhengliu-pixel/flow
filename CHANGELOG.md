@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep an open document on screen when a background snapshot refresh meets a temporary server outage: the document is revalidated in place and the snapshot refresh is retried on the next update, instead of the page being replaced by a workspace reload.
 - Give Reviews policy reads and issue creation preparation separate shares of the existing metadata work reserve, and keep the workspace member directory out of simple issue creation.
 - Skip unrelated workspace records when creating a standalone document (#300).
 - Publish document writes before numbering their events so concurrent writers can reuse the committed workspace generation (#300).

@@ -45,4 +45,16 @@ describe('App reload wiring', () => {
     expect(block).toContain('e.metaKey || e.ctrlKey')
     expect(source.slice(at, at + 260)).toContain('setFloatingAgentOpen')
   })
+
+  it('keeps an open document when its baseline refresh meets a transient outage', async () => {
+    const source = await appSource()
+    const start = source.indexOf('const refreshOpenDocumentBaseline = useLatestRef(')
+    expect(start).toBeGreaterThan(-1)
+    const body = source.slice(start, source.indexOf('\n  });\n', start))
+    const recovery = body.slice(body.indexOf('} catch (error) {'))
+    // A failed manifest read must not reload the workspace under the reader.
+    const fallback = recovery.indexOf('if (isConnectivityError(error) && !client.disposed) return refreshOpenResourceDocument(client, ref);')
+    expect(fallback).toBeGreaterThan(-1)
+    expect(recovery.indexOf('client.requestReset()')).toBeGreaterThan(fallback)
+  })
 })
