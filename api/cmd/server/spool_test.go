@@ -311,18 +311,42 @@ func TestScaleBProductionMiddlewareSignsWithoutSpool(t *testing.T) {
 							}
 						}
 					}
-					if err != nil || !strings.HasPrefix(project.Description, prefix) || !strings.HasSuffix(project.Description, ")") {
-						t.Fatalf("%s lost the signed project body: %v", path, err)
+					if err != nil || project.ID != "p15b-signed" {
+						t.Fatalf("%s budget=%d lost the project: %v", path, budget, err)
 					}
-					link := strings.TrimSuffix(strings.TrimPrefix(project.Description, prefix), ")")
-					parsed, err := url.Parse(link)
-					if err != nil {
-						t.Fatal(err)
+					// No field carries the upload link unsigned.
+					if encoded, err := json.Marshal(project); err != nil || strings.Contains(string(encoded), "/uploads/") {
+						t.Fatalf("%s budget=%d sent an unsigned upload link: %v", path, budget, err)
 					}
-					expires, err := strconv.ParseInt(parsed.Query().Get("expires"), 10, 64)
-					want := signedFileURLFor([]byte(signingKey), f.host.URL, "p15b.png", time.Unix(expires, 0), fileSigner{Subject: f.data.Viewer.ID, Workspace: workspace})
-					if err != nil || link != want {
-						t.Fatalf("%s budget=%d: URL signature changed", path, budget)
+					var links []string
+					for _, attachment := range project.CommentAttachments {
+						links = append(links, attachment.URL)
+					}
+					if path == "/api/issue-records/bootstrap" {
+						// The paged bootstrap leaves the description to the
+						// project's read: it sends the marker and the start.
+						if project.Description != "" || project.DescriptionRevisions != nil || !project.DescriptionOmitted || project.DescriptionPreview != prefix[:store.ResourceBodyPreviewRunes] {
+							t.Fatalf("%s budget=%d sent the description or lost its preview: omitted=%t preview=%.80q", path, budget, project.DescriptionOmitted, project.DescriptionPreview)
+						}
+					} else {
+						if project.DescriptionOmitted || !strings.HasPrefix(project.Description, prefix) || !strings.HasSuffix(project.Description, ")") {
+							t.Fatalf("%s budget=%d lost the signed project body", path, budget)
+						}
+						links = append(links, strings.TrimSuffix(strings.TrimPrefix(project.Description, prefix), ")"))
+					}
+					if len(links) == 0 {
+						t.Fatalf("%s budget=%d sent no upload link", path, budget)
+					}
+					for _, link := range links {
+						parsed, err := url.Parse(link)
+						if err != nil {
+							t.Fatal(err)
+						}
+						expires, err := strconv.ParseInt(parsed.Query().Get("expires"), 10, 64)
+						want := signedFileURLFor([]byte(signingKey), f.host.URL, "p15b.png", time.Unix(expires, 0), fileSigner{Subject: f.data.Viewer.ID, Workspace: workspace})
+						if err != nil || link != want {
+							t.Fatalf("%s budget=%d: URL signature changed", path, budget)
+						}
 					}
 				}
 			}

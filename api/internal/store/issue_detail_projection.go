@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"unicode/utf8"
 
@@ -103,17 +104,49 @@ func resourceBodyPreview(ctx context.Context, body string, chunks ResourceBodyCh
 	if err != nil && !errors.Is(err, errResourceBodyPreviewFull) {
 		return "", err
 	}
+	// A body of exactly limit bytes counts as cut: that only ends the preview
+	// before a final link that was in fact whole.
+	cut := err != nil
 	count := 0
 	for index := range string(prefix) {
 		if count == ResourceBodyPreviewRunes {
-			prefix = prefix[:index]
+			prefix, cut = prefix[:index], true
 			break
 		}
 		count++
 	}
 	// A cut inside the last rune leaves an incomplete sequence.
 	for len(prefix) > 0 && !utf8.Valid(prefix) {
-		prefix = prefix[:len(prefix)-1]
+		prefix, cut = prefix[:len(prefix)-1], true
+	}
+	if cut {
+		prefix = trimCutPreviewLink(prefix)
 	}
 	return string(prefix), nil
+}
+
+var (
+	// previewCutURL is a URL or path running to the end of a cut preview, in
+	// URL characters only: text in other scripts after a slash is not a link.
+	previewCutURL = regexp.MustCompile(`(?:[A-Za-z][A-Za-z0-9+.\-]*:)?/[A-Za-z0-9\-._~:/?#@!$&*+,;=%]*$`)
+	// previewCutOpener is what introduced that URL: a Markdown image or link
+	// target, an HTML tag or an autolink bracket.
+	previewCutOpener = regexp.MustCompile(`(?:!?\[[^\]\n]*\]\(|<(?:[A-Za-z][^<>\n]*)?)$`)
+)
+
+// trimCutPreviewLink ends a cut preview before a link the cut landed in. File
+// URL signing signs only the upload names the reader may open, and a cut name
+// ("/uploads/diagr" of "/uploads/diagram.png") is no file, so the partial
+// link would reach the client unsigned. Whole links before the cut stay and
+// are signed like the body's.
+func trimCutPreviewLink(prefix []byte) []byte {
+	match := previewCutURL.FindIndex(prefix)
+	if match == nil {
+		return prefix
+	}
+	prefix = prefix[:match[0]]
+	if opener := previewCutOpener.FindIndex(prefix); opener != nil {
+		prefix = prefix[:opener[0]]
+	}
+	return prefix
 }
