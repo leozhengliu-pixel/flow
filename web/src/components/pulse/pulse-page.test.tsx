@@ -72,7 +72,10 @@ beforeEach(() => {
   vi.mocked(markPulseSeen).mockClear()
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} unobserve() {} })
 })
-afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 
 describe('Pulse page', () => {
   it('loads the For me tab from the feed API and switches tabs with 1–3 and custom feeds with 4', async () => {
@@ -144,6 +147,8 @@ describe('Pulse page', () => {
   })
 
   it('groups Recent by date, shows "Last seen" above already-seen items, and none of that on Popular', async () => {
+    // Local noon keeps both items (1 minute and 3 hours old) inside Today in every time zone.
+    vi.setSystemTime(new Date(2026, 11, 10, 12))
     const now = Date.now()
     vi.mocked(fetchPulseFeed).mockResolvedValue(page([
       pulseItem('new', new Date(now - 60_000).toISOString()),

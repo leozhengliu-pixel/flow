@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, DocumentPermission, FlowDocument } from '@/types/flow'
@@ -110,7 +110,10 @@ describe('team documents model', () => {
   })
 
   it('groups by recency into only the buckets that have documents', () => {
-    const groups = groupDocuments([doc('a', { updatedAt: new Date().toISOString() }), doc('b', { updatedAt: '2020-01-01T00:00:00Z' })], 'recency', data, team)
+    const now = new Date(2026, 9, 9, 12)
+    vi.setSystemTime(now)
+    onTestFinished(() => { vi.useRealTimers() })
+    const groups = groupDocuments([doc('a', { updatedAt: now.toISOString() }), doc('b', { updatedAt: '2020-01-01T00:00:00Z' })], 'recency', data, team)
     expect(groups.map(group => group.name)).toEqual(['Today', 'Older'])
   })
 

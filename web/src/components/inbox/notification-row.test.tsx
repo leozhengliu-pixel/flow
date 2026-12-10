@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { InboxNotificationRow, type InboxNotificationRowData } from './notification-row'
 
@@ -19,6 +19,8 @@ const notification: InboxNotificationRowData = {
 
 describe('inbox row hover actions', () => {
   it('opens the complete dated snooze menu with H and accepts a typed time', async () => {
+    vi.setSystemTime(new Date(2026, 11, 10, 12))
+    onTestFinished(() => { vi.useRealTimers() })
     const user = userEvent.setup()
     const onSnooze = vi.fn()
     render(<InboxNotificationRow notification={notification} onOpen={vi.fn()} onReadChange={vi.fn()} onDelete={vi.fn()} onSnooze={onSnooze}/>)
@@ -26,7 +28,7 @@ describe('inbox row hover actions', () => {
     await user.keyboard('h')
     const menu = screen.getByRole('menu', { name: 'Snooze notification' })
     await waitFor(() => expect(within(menu).getByRole('menuitem', { name: 'An hour from now' })).toHaveFocus())
-    expect(within(menu).getAllByRole('menuitem')).toHaveLength(new Date().getHours() < 17 ? 7 : 6)
+    expect(within(menu).getAllByRole('menuitem')).toHaveLength(7)
     for (const option of within(menu).getAllByRole('menuitem').slice(0, -1)) {
       expect(option.querySelector('time')).not.toBeNull()
       expect(option.querySelector('svg')).not.toBeNull()

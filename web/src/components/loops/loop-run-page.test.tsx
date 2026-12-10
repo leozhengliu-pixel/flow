@@ -1,6 +1,6 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 import { zhCN } from '@/i18n/translations'
@@ -27,7 +27,7 @@ const loop: Loop = {
   instructions: 'Summarize the week.', connectorIds: [], teamAccess: 'allPublic', allowChangesOutsideTrigger: false, allowExternalSync: false,
   enabled: true, creator: viewer, createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-29T00:00:00Z',
 }
-const now = new Date()
+const now = new Date(2026, 9, 1, 12)
 const completed: LoopRun = {
   id: 'run-1', loopId: 'loop-1', status: 'completed', trigger: 'manual', triggerLabel: 'Manual run', output: 'Posted the **weekly** summary.',
   steps: [{ order: 0, title: 'Reviewing issues', at: now.toISOString() }],
@@ -52,6 +52,7 @@ function renderPage(runId?: string) {
 
 describe('LoopRunPage', () => {
   beforeEach(() => {
+    vi.setSystemTime(now)
     api.getLoop.mockReset().mockResolvedValue(loop)
     api.listLoopRuns.mockReset().mockResolvedValue([completed, failed])
     api.getLoopRun.mockReset().mockImplementation(async (_loop: string, id: string) => [completed, failed, running].find(run => run.id === id))
@@ -60,6 +61,7 @@ describe('LoopRunPage', () => {
     api.getLoopVersion.mockReset().mockImplementation(async (_loop: string, id: string) => ({ id, loopId: 'loop-1', version: Number(id.split('_v')[1]), publishedAt: '2026-09-01T00:00:00Z', changeSummary: [], current: false, definition: loop }))
     localStorage.clear()
   })
+  afterEach(() => { vi.useRealTimers() })
 
   it('lists runs and shows the latest run transcript and answer', async () => {
     const user = userEvent.setup()

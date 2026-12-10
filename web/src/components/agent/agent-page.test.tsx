@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, makeIssue } from '@/test/fixtures'
 import type { AgentSession } from '@/types/flow'
@@ -312,11 +312,14 @@ describe('agent page composer', () => {
   })
 
   it('groups chat history and supports keyboard navigation to a new chat', async () => {
+    const now = new Date(2026, 9, 13, 9)
+    vi.setSystemTime(now)
+    onTestFinished(() => { vi.useRealTimers() })
     const session: AgentSession = {
       id: 'session-history', slugId: 'history', userId: 'user-1', title: 'Workspace review', favorite: false, location: 'page', issueIds: [], skillIds: [], messages: [],
-      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      createdAt: now.toISOString(), updatedAt: now.toISOString(),
     }
-    const old: AgentSession = { ...session, id: 'session-old', slugId: 'old', title: 'Old review', updatedAt: new Date(Date.now() - 30 * 86_400_000).toISOString() }
+    const old: AgentSession = { ...session, id: 'session-old', slugId: 'old', title: 'Old review', updatedAt: new Date(now.getTime() - 30 * 86_400_000).toISOString() }
     const navigate = vi.fn()
     const user = userEvent.setup()
     const { unmount } = render(<I18nProvider><AgentPage chatSlug="history" data={makeBootstrap({ agentSessions: [session], agentSkills: [] })} onNavigate={navigate} onOpenSidebar={vi.fn()} onSessionChange={vi.fn()}/></I18nProvider>)
