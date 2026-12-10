@@ -358,7 +358,7 @@ func (r *DocumentDirectoryRead) headers(ctx context.Context) (bool, error) {
 	documents := r.owner.source.fields[field]
 	documents.sparse = true
 	err := r.owner.nativeArray(ctx, documents, func(index int, node metadataLogicalNode) error {
-		value, err := r.header(ctx, node, fields)
+		value, err := r.decodeHeader(ctx, node, fields, true)
 		if err != nil {
 			return err
 		}
@@ -374,6 +374,23 @@ func (r *DocumentDirectoryRead) headers(ctx context.Context) (bool, error) {
 }
 
 func (r *DocumentDirectoryRead) header(ctx context.Context, node metadataLogicalNode, fields []string) (reflect.Value, error) {
+	return r.decodeHeader(ctx, node, fields, false)
+}
+
+// documentDirectoryHeaderBytes is what one listed header keeps until the read
+// closes: its value in Data.Documents and in Entries, its node, and the heap
+// its fields reference.
+func documentDirectoryHeaderBytes(value reflect.Value) uint64 {
+	inline := uint64(value.Type().Size())*2 + uint64(reflect.TypeFor[DocumentDirectoryEntry]().Size()) + uint64(reflect.TypeFor[metadataLogicalNode]().Size())
+	return inline + uint64(decodedValueBytes(value)) + 256
+}
+
+// decodeHeader admits a header's decode estimate before decoding it. With
+// measured, the estimate is held only while the header decodes, and the read
+// then holds the header's measured size until Close: a directory keeps every
+// header of the workspace, and the estimate (eight times each field's frame
+// cost) is tens of times what a decoded header holds.
+func (r *DocumentDirectoryRead) decodeHeader(ctx context.Context, node metadataLogicalNode, fields []string, measured bool) (reflect.Value, error) {
 	// The frame offsets skip document bodies and history during header reads.
 	node.sparse = true
 	cost := uint64(2048)
@@ -388,11 +405,17 @@ func (r *DocumentDirectoryRead) header(ctx context.Context, node metadataLogical
 	}); err != nil {
 		return reflect.Value{}, err
 	}
-	if err := r.owner.reserve(ctx, cost); err != nil {
+	release, err := r.owner.retain(ctx, cost)
+	if err != nil {
 		return reflect.Value{}, err
 	}
+	if measured {
+		defer release()
+	} else {
+		r.owner.release = append(r.owner.release, release)
+	}
 	value := reflect.New(node.typ).Elem()
-	err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
+	err = node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
 		if !slices.Contains(fields, key.String()) {
 			return nil
 		}
@@ -410,7 +433,10 @@ func (r *DocumentDirectoryRead) header(ctx context.Context, node metadataLogical
 		}
 		return err
 	})
-	return value, err
+	if err != nil || !measured {
+		return value, err
+	}
+	return value, r.owner.reserve(ctx, documentDirectoryHeaderBytes(value))
 }
 
 func stringSliceSubset(sub, full []string) bool {

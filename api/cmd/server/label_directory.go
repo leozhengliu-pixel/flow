@@ -171,12 +171,12 @@ func (s *server) labelsBoundedError(w http.ResponseWriter, r *http.Request, err 
 		return
 	}
 	if errors.Is(err, store.ErrResourceAccessChanged) {
-		logDirectoryRefusal(r, directoryRefusalCause(err))
+		logDirectoryRefusal(r, "handler", directoryRefusalCause(err), workBudgetLogAttrs(err)...)
 		writeAPIError(w, http.StatusServiceUnavailable, apiErrorInternal, "Workspace snapshot is busy; retry later")
 		return
 	}
 	if errors.Is(err, store.ErrMetadataWorkBudget) {
-		logDirectoryRefusal(r, directoryRefusalCause(err))
+		logDirectoryRefusal(r, "handler", directoryRefusalCause(err), workBudgetLogAttrs(err)...)
 	}
 	publicResourceDirectoryError(w, err)
 }

@@ -253,7 +253,7 @@ func (s *server) requireCurrentWorkspace(w http.ResponseWriter, r *http.Request,
 				diagnoseWorkspaceRefusal(s, r, workspace, err, time.Since(started))
 			}
 			if isPublicDirectoryRequest(r) {
-				logDirectoryRefusal(r, directoryRefusalCause(err))
+				logDirectoryRefusal(r, "workspace", directoryRefusalCause(err), workBudgetLogAttrs(err)...)
 			}
 			w.Header().Set("Retry-After", "1")
 			writeError(w, http.StatusServiceUnavailable, "Workspace is temporarily unavailable")

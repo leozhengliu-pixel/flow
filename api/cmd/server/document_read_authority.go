@@ -165,7 +165,7 @@ func (s *server) documentHistoryAuthorization(r *http.Request, workspace, userID
 }
 
 func writeDocumentHistoryFailure(w http.ResponseWriter, r *http.Request, phase string, err error) {
-	logResourceReadFailure(r, phase, authorizationErrorCode(err))
+	logResourceReadFailure(r, phase, authorizationErrorCode(err), workBudgetLogAttrs(err)...)
 	if writeRequestCanceled(w, err) {
 		return
 	}

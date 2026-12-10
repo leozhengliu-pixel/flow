@@ -132,7 +132,7 @@ func databaseReadUnavailable(err error) bool {
 func writeStoreReadUnavailable(w http.ResponseWriter, err error) bool {
 	if storeReadRetryAfter(err) > 0 {
 		if r := apiErrorRequest(w); r != nil && isPublicDirectoryRequest(r) {
-			logDirectoryRefusal(r, directoryRefusalCause(err))
+			logDirectoryRefusal(r, "handler", directoryRefusalCause(err), workBudgetLogAttrs(err)...)
 		}
 	}
 	if errors.Is(err, context.DeadlineExceeded) {

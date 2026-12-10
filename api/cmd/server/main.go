@@ -1234,7 +1234,7 @@ func newHandler(s *server) http.Handler {
 	// A person's write is marked before authentication, whose authorization
 	// reads are part of its admission (write_admission.go).
 	api := s.limitAuthenticatedAPI(s.withHTTPCreateReceipts(mux, mux))
-	handler := s.withStaticFiles(markInteractiveWrites(boundedLegacyIssueWrites(s.limitFailedAuthentication(s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, s.authenticate(api)))))))
+	handler := s.withStaticFiles(markInteractiveWrites(boundedLegacyIssueWrites(s.limitFailedAuthentication(s.waitForContendedReads(s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, s.authenticate(api))))))))
 	securityConfig := appconfig.DefaultSecurityHeaders()
 	if s.securityHeaders != nil {
 		securityConfig = *s.securityHeaders

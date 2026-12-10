@@ -985,8 +985,12 @@ func issueRecordsErrorFor(w http.ResponseWriter, r *http.Request, err error) {
 		if retryAfter > 0 {
 			level = slog.LevelWarn
 		}
-		slog.Log(r.Context(), level, "issue query failed",
-			"request_id", serverRequestIDFrom(r.Context()), "cause", requestErrorCode(err), "retry_after", retryAfter)
+		attrs := []any{"request_id", serverRequestIDFrom(r.Context()), "cause", requestErrorCode(err), "retry_after", retryAfter}
+		if budget := workBudgetLogAttrs(err); budget != nil {
+			// The handler's own reads, after authorization admitted the request.
+			attrs = append(append(attrs, "phase", "handler"), budget...)
+		}
+		slog.Log(r.Context(), level, "issue query failed", attrs...)
 	}
 	if retryAfter > 0 {
 		(&metadataReadGate{}).busy(w, retryAfter)

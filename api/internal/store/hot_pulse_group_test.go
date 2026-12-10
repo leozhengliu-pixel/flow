@@ -620,3 +620,55 @@ func TestScaleHotPulseGroupWireTimestamps(t *testing.T) {
 		view.releaseMetadataLogicalSources()
 	}
 }
+
+// An update listing keeps every visited update until Close. Each one holds
+// its measured size, not the decode estimate of its fields, so concurrent
+// listings of a long project history fit the read share (#327).
+func TestScaleHotPulseUpdateListingHoldsMeasuredWork(t *testing.T) {
+	const count = 200
+	user := domain.User{ID: "person", Name: "Author", DisplayName: "Author", Email: "author@example.test", Active: true}
+	data := domain.Bootstrap{
+		Workspace:         domain.Workspace{ID: "workspace", URLKey: "logical"},
+		Projects:          []domain.Project{{ID: "project", Name: "Source"}},
+		Users:             []domain.User{user},
+		ProjectUpdates:    map[string][]domain.ProjectUpdate{},
+		InitiativeUpdates: map[string][]domain.InitiativeUpdate{},
+	}
+	for index := range count {
+		data.ProjectUpdates["project"] = append(data.ProjectUpdates["project"], domain.ProjectUpdate{
+			ID: fmt.Sprintf("update-%04d", index), ProjectID: "project", Body: "Release status update", Health: "onTrack",
+			User: user, CreatedAt: time.Date(2026, 11, 14, 1, 0, index, 0, time.UTC),
+			Snapshot: &domain.PulseSnapshot{Status: strings.Repeat("s", 4096)},
+		})
+	}
+	view := scaleHotLogoStore(t, map[string]domain.Bootstrap{"physical": data})
+	for _, lend := range []bool{false, true} {
+		read, found, err := view.BeginPulseSourceRead(t.Context(), "physical")
+		if err != nil || !found {
+			t.Fatal("source read failed", found, err)
+		}
+		base := view.MetadataWorkUsedForTesting()
+		view.MetadataWorkPeakForTesting()
+		var updates []domain.ProjectUpdate
+		if err := read.VisitUpdateBodies(t.Context(), "project", "project", nil, lend, func(_ int, value any) error {
+			updates = append(updates, value.(domain.ProjectUpdate))
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		held, peak := view.MetadataWorkUsedForTesting()-base, view.MetadataWorkPeakForTesting()-base
+		if len(updates) != count || updates[count-1].ID != fmt.Sprintf("update-%04d", count-1) || updates[0].User.Email != user.Email || updates[0].Snapshot != nil {
+			t.Fatal("listing changed the visited updates")
+		}
+		// The estimate of one update is about 50 KB; what one keeps is
+		// under 2 KB.
+		if lend && held != 0 || !lend && (held <= 0 || held > count*4<<10) || peak > held+256<<10 {
+			t.Fatalf("lend=%t held %d bytes (peak %d) for %d updates", lend, held, peak, count)
+		}
+		read.Close()
+		if view.MetadataWorkUsedForTesting() != 0 {
+			t.Fatal("listing leaked work after Close")
+		}
+		t.Logf("lend=%t updates=%d held=%d peak=%d", lend, count, held, peak)
+	}
+}

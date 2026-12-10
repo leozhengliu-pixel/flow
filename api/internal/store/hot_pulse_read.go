@@ -1073,14 +1073,15 @@ func (r *PulseRead) VisitUpdateBodies(ctx context.Context, kind, sourceID string
 			if want != nil && !want(current) {
 				return nil
 			}
+			start := len(r.releases)
+			releaseDecode := func() {
+				for _, release := range r.releases[start:] {
+					release()
+				}
+				r.releases = r.releases[:start]
+			}
 			if lend {
-				start := len(r.releases)
-				defer func() {
-					for _, release := range r.releases[start:] {
-						release()
-					}
-					r.releases = r.releases[:start]
-				}()
+				defer releaseDecode()
 			}
 			value := reflect.New(node.typ).Elem()
 			if err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
@@ -1095,9 +1096,28 @@ func (r *PulseRead) VisitUpdateBodies(ctx context.Context, kind, sourceID string
 			}); err != nil {
 				return err
 			}
+			if !lend {
+				// The visitor keeps the update until Close. Hold its measured
+				// size from here on, not the decode estimate of its fields
+				// (eight times each field's frame cost): a listing holds every
+				// update of its source.
+				keep, err := r.reserve(ctx, pulseRetainedUpdateBytes(value))
+				if err != nil {
+					return err
+				}
+				releaseDecode()
+				r.releases = append(r.releases, keep)
+			}
 			return visit(current, value.Interface())
 		})
 	})
+}
+
+// pulseRetainedUpdateBytes is what a visited update keeps: its value, the
+// copy a listing appends (with room for the slice to grow), and the heap its
+// fields reference.
+func pulseRetainedUpdateBytes(value reflect.Value) uint64 {
+	return uint64(value.Type().Size())*3 + uint64(decodedValueBytes(value)) + 256
 }
 
 // LoadSource replaces matching compact rule records with the complete installed

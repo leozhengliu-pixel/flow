@@ -278,10 +278,32 @@ func authorizationDenied(err error) bool {
 		errors.Is(err, store.ErrAuthInvalid) || errors.Is(err, store.ErrAuthExpired))
 }
 
-func logResourceReadFailure(r *http.Request, phase, cause string) {
-	slog.WarnContext(r.Context(), "resource read failed", "phase", phase, "cause", cause,
-		"request_id", serverRequestIDFrom(r.Context()))
+func logResourceReadFailure(r *http.Request, phase, cause string, attrs ...any) {
+	slog.WarnContext(r.Context(), "resource read failed", append([]any{"phase", phase, "cause", cause,
+		"request_id", serverRequestIDFrom(r.Context())}, attrs...)...)
 }
+
+// workBudgetLogAttrs attributes a work budget refusal in a refusal log: the
+// budget that refused it (budget_scope, as the sync manifest logs it) and
+// whether other work held the room (contended) or the work did not fit the
+// room a read may use (over_limit). It is empty for other errors.
+func workBudgetLogAttrs(err error) []any {
+	if !errors.Is(err, store.ErrMetadataWorkBudget) {
+		return nil
+	}
+	scope, refusal := "process_admission", "over_limit"
+	if errors.Is(err, store.ErrScaleSnapshotLimit) {
+		scope = "snapshot_ceiling"
+	}
+	if store.MetadataWorkContended(err) {
+		refusal = "contended"
+	}
+	return []any{"budget_scope", scope, "budget_refusal", refusal}
+}
+
+// projectionGateLogAttrs attributes a refusal by the metadata read gate (its
+// slots or its projection bytes), which admits a read before any work budget.
+var projectionGateLogAttrs = []any{"budget_scope", "projection_gate"}
 
 func authorizationErrorCode(err error) string {
 	switch {
@@ -309,9 +331,9 @@ func writeAuthorizationReadFailure(w http.ResponseWriter, r *http.Request, err e
 	}
 	retryAfter := authorizationRetryAfter(err)
 	if retryAfter > 0 && isPublicDirectoryRequest(r) {
-		logDirectoryRefusal(r, directoryRefusalCause(err))
+		logDirectoryRefusal(r, telemetry.Authorization.String(), directoryRefusalCause(err), workBudgetLogAttrs(err)...)
 	} else {
-		logResourceReadFailure(r, telemetry.Authorization.String(), authorizationErrorCode(err))
+		logResourceReadFailure(r, telemetry.Authorization.String(), authorizationErrorCode(err), workBudgetLogAttrs(err)...)
 	}
 	if retryAfter > 0 {
 		writeProjectionBusy(w, retryAfter)
@@ -332,9 +354,9 @@ func writeResourceAuthorizationFailure(w http.ResponseWriter, r *http.Request) b
 		hold.mu.Unlock()
 		if retryAfter > 0 && (err == nil || errors.Is(err, errIssueAuthorizationProjectionRefused)) {
 			if isPublicDirectoryRequest(r) {
-				logDirectoryRefusal(r, "projection_admission")
+				logDirectoryRefusal(r, telemetry.Authorization.String(), "projection_admission", projectionGateLogAttrs...)
 			} else {
-				logResourceReadFailure(r, telemetry.Authorization.String(), "projection_admission")
+				logResourceReadFailure(r, telemetry.Authorization.String(), "projection_admission", projectionGateLogAttrs...)
 			}
 			writeProjectionBusy(w, retryAfter)
 			return true

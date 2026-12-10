@@ -248,13 +248,7 @@ func writeSyncError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "Sync cursor changed; reload the manifest")
 	case isRetryableBusy(err):
 		retryAfter, _ := retryableBusy(err)
-		logger := syncReadLogger(w)
-		switch {
-		case errors.Is(err, store.ErrScaleSnapshotLimit):
-			logger = logger.With("budget_scope", "snapshot_ceiling")
-		case errors.Is(err, store.ErrMetadataWorkBudget):
-			logger = logger.With("budget_scope", "process_admission")
-		}
+		logger := syncReadLogger(w).With(append([]any{"phase", "handler"}, workBudgetLogAttrs(err)...)...)
 		logger.Warn("sync records busy", "cause", requestErrorCode(err))
 		(&metadataReadGate{}).busy(w, retryAfter)
 	default:

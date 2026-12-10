@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -353,4 +354,60 @@ func TestScaleDocumentDirectoryBorrowedSnapshotAndRevocation(t *testing.T) {
 	if view.MetadataWorkUsedForTesting() != 0 || !reflect.DeepEqual(read.Data, domain.Bootstrap{}) {
 		t.Fatal("revoked directory retained output")
 	}
+}
+
+// A directory keeps every header of the workspace until it closes. Each held
+// header is charged its measured size, not its decode estimate, so concurrent
+// directories of a large workspace fit the read share (#327).
+func TestScaleDocumentDirectoryHeadersHoldMeasuredWork(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	const count = 300
+	at := time.Date(2026, 12, 9, 1, 2, 3, 0, time.UTC)
+	directory := func(documents int) (held int) {
+		t.Helper()
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.directory_measured", "", nil, func(data *domain.Bootstrap) error {
+			data.Documents = nil
+			for index := range documents {
+				data.Documents = append(data.Documents, domain.Document{ID: fmt.Sprintf("measured-%04d", index), Title: "Team runbook", Content: strings.Repeat("x", 4096),
+					Creator: data.Viewer, TeamIDs: []string{}, ProjectIDs: []string{}, SubscriberIDs: []string{}, CreatedAt: at, UpdatedAt: at})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer view.releaseMetadataLogicalSources()
+		read, err := view.BeginDocumentDirectoryRead(t.Context(), workspace, f.data.Viewer.ID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(read.Entries) != documents {
+			t.Fatalf("directory listed %d of %d documents", len(read.Entries), documents)
+		}
+		for _, entry := range read.Entries {
+			if entry.Document.Content != "" || entry.Document.Creator.ID != f.data.Viewer.ID || entry.Document.Title != "Team runbook" {
+				t.Fatal("header lost fields or kept the body")
+			}
+		}
+		held = view.MetadataWorkUsedForTesting()
+		read.Close()
+		if view.MetadataWorkUsedForTesting() != 0 {
+			t.Fatal("directory leaked work after Close")
+		}
+		return held
+	}
+	base := directory(0)
+	held := directory(count)
+	perHeader := (held - base) / count
+	// The decode estimate of one of these headers is about 90 KB. What one
+	// keeps (two copies, its node and its strings) is under 4 KB, plus the
+	// directory's 1 KB per entry.
+	if perHeader <= 0 || perHeader > 8<<10 {
+		t.Fatalf("directory held %d bytes for %d headers over a %d-byte base (%d per header)", held, count, base, perHeader)
+	}
+	t.Logf("documents=%d base=%d held=%d per_header=%d", count, base, held, perHeader)
 }

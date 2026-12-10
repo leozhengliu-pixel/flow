@@ -7,6 +7,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Log the refusing stage and budget (`budget_scope`, including `projection_gate` for read gate refusals) on directory, team resource and sync manifest refusals (#327, #300).
+- Let a page read refused room in the metadata work budget while other reads hold it wait for the room (up to 5 seconds) and run again instead of answering 503, for document lists, project updates, sync manifests, team resources and directory reads (#327, #315).
+- Log the refusing budget (`budget_scope`), the refusal kind and the stage when an authorization, document history or issue query read is refused for work budget (#327).
+- Charge each project update a listing keeps its measured size instead of the decode estimate of its fields, so 20 concurrent project update lists fit the read share instead of answering 503 (#327).
+- Charge each document header a document directory keeps its measured size instead of its decode estimate, so 20 concurrent document lists of a large workspace fit the read share instead of answering 503 (#327).
 - Keep a loading issue list from restarting a second time when a realtime resync it already restarted for is applied together with later events (#308).
 - Restart a loading issue list once for a realtime resync or permission change, instead of again when the same event is applied (#308).
 - Let a team issue list finish loading while issues are being written, then apply the writes that arrived meanwhile in one refresh, instead of restarting the load on every change (#308).

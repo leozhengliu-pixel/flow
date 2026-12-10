@@ -231,8 +231,11 @@ var publicDirectoryFields = map[string][]string{
 	publicDirectoryStates: {"teams", "teamSettings", "states"},
 }
 
-func logDirectoryRefusal(r *http.Request, cause string) {
-	slog.WarnContext(r.Context(), "directory read refused", "route", r.URL.Path, "request_id", serverRequestIDFrom(r.Context()), "cause", cause)
+// logDirectoryRefusal logs a refused directory read with the stage that
+// refused it (phase) and, for a budget refusal, the budget (budget_scope).
+func logDirectoryRefusal(r *http.Request, phase, cause string, attrs ...any) {
+	slog.WarnContext(r.Context(), "directory read refused", append([]any{"route", r.URL.Path, "request_id", serverRequestIDFrom(r.Context()),
+		"phase", phase, "cause", cause}, attrs...)...)
 }
 
 func isPublicDirectoryRequest(r *http.Request) bool {
@@ -261,15 +264,15 @@ func directoryRefusalCause(err error) string {
 }
 
 func logDirectoryProjectionRefusal(r *http.Request) {
-	cause := "projection_admission"
+	cause, attrs := "projection_admission", projectionGateLogAttrs
 	if hold, ok := r.Context().Value(projectionHoldKey{}).(*projectionHold); ok {
 		hold.mu.Lock()
 		if err := hold.authorizationErr; authorizationRetryAfter(err) > 0 {
-			cause = authorizationErrorCode(err)
+			cause, attrs = authorizationErrorCode(err), workBudgetLogAttrs(err)
 		}
 		hold.mu.Unlock()
 	}
-	logDirectoryRefusal(r, cause)
+	logDirectoryRefusal(r, telemetry.Authorization.String(), cause, attrs...)
 }
 
 func publicDirectoryError(w http.ResponseWriter, r *http.Request, err error) {
@@ -278,14 +281,14 @@ func publicDirectoryError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	if storeReadRetryAfter(err) > 0 {
 		if apiErrorRequest(w) == nil {
-			logDirectoryRefusal(r, directoryRefusalCause(err))
+			logDirectoryRefusal(r, "handler", directoryRefusalCause(err), workBudgetLogAttrs(err)...)
 		}
 		writeStoreReadUnavailable(w, err)
 		return
 	}
 	switch {
 	case errors.Is(err, store.ErrBoundedMetadataCoverage) || authorizationRetryAfter(err) > 0:
-		logDirectoryRefusal(r, directoryRefusalCause(err))
+		logDirectoryRefusal(r, "handler", directoryRefusalCause(err), workBudgetLogAttrs(err)...)
 		setRetryAfter(w, busyDeadlineRetryAfter)
 		writeAPIError(w, http.StatusServiceUnavailable, apiErrorUnavailable, "Workspace snapshot is busy; retry later")
 	case errors.Is(err, store.ErrAuthForbidden):
