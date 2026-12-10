@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Let reads waiting on a shared recovery of a project's updates run their own recovery at once if the shared one panics, instead of waiting until their requests end (#327).
+- Let concurrent reads of one project's updates after a workspace write share one recovery of that project's updates, instead of each read recovering and normalizing them again during authorization; 20 concurrent reads now take about 0.3 s instead of up to 2 s (#327).
 - Load the first page of a large team's nested issue list in milliseconds on MySQL: the sub-issue lookup reads each row's children through the parent index again, instead of scanning the team's issues once per row after table statistics were updated (#308, #309).
 - Keep newly created documents available for sharing when API key activity commits at the same time.
 - Refresh a cached workspace from the database before authorizing access when a concurrent write skipped one of its committed changes, so a document that exists is never refused.

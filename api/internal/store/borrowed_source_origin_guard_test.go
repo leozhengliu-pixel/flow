@@ -107,7 +107,10 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"point_authorization.go": "ab6857b441e80fb8a4917b64c9b6eeb4566b6e902506b76ddd331860eaabcd83",
 		// Update diff checks own a repeatable read for the explicitly named
 		// reference. Only the authorization result survives the rollback.
-		"project_route_authority.go": "9dd22f1cde59f0d4cb3fbc0ba48f171173239797fede14e19eac7f2767c0df61",
+		// A cold update source may come from a concurrent request's build;
+		// it is keyed by the metadata revision of this request's snapshot,
+		// the route reference and the selected headers, never the principal.
+		"project_route_authority.go": "1d36cf7e13639efd80c4a5f8214e618d6c3dda3ba65d0cfcbdaf1b6964e25c1b",
 		// Project detail borrows only a matching SQL reader and clears it for
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.

@@ -123,7 +123,7 @@ func (r *ResourceRead) authorizeProjectRoute(ctx context.Context, tx *sqlTx, pol
 		}
 	}
 	parser = context.WithValue(parser, authorizationSnapshotKey{}, scope)
-	return r.readDirectorySource(parser, tx, workspace, append(fields, "projectUpdates"), true, nil)
+	return r.readSharedProjectUpdateSource(parser, tx, workspace, append(fields, "projectUpdates"), ref, scope)
 }
 
 // Seek current and previous slugs and suffixes out of the catalog, then apply

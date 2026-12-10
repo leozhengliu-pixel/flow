@@ -52,6 +52,7 @@ type SQLiteStore struct {
 	// canonical hydration, as an oversized or over-budget workspace row does.
 	documentCanonicalRefused atomic.Bool
 	metadataResidency        *metadataResidency
+	projectUpdateSources     projectUpdateSourceShares // project_update_source_share.go
 	logicalTestViews         []*metadataResidency
 	viewer                   domain.User
 	// The sinks are read after every committed write; atomics keep that

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -233,6 +234,81 @@ func TestPointProjectUpdatesRecoverSQLSnapshot(t *testing.T) {
 	service.authenticate(mux).ServeHTTP(w, r)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "current update body") || strings.Contains(w.Body.String(), "old body") {
 		t.Fatalf("point updates did not use the recovered source: %d %.300s", w.Code, w.Body)
+	}
+}
+
+// Concurrent cold reads of one project's updates at one revision recover the
+// update source once. A read after a write recovers the new revision.
+func TestPointProjectUpdatesShareColdSource(t *testing.T) {
+	documentReadAuthorityEnv(t)
+	db := newScaleDatabase(t)
+	repo, viewer := db.repo, db.users[0]
+	const projectID = "shared-update-project"
+	edit := func(body string) {
+		t.Helper()
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.shared_point_update", projectID, nil, func(data *domain.Bootstrap) error {
+			if !slices.ContainsFunc(data.Projects, func(project domain.Project) bool { return project.ID == projectID }) {
+				data.Projects = append(data.Projects, domain.Project{ID: projectID, Name: "Shared updates", TeamIDs: []string{data.Teams[0].ID}})
+			}
+			data.ProjectUpdates[projectID] = []domain.ProjectUpdate{{ID: "shared-update", ProjectID: projectID, Body: body, User: viewer, CreatedAt: time.Now().UTC()}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit("installed body")
+	_, session, err := repo.Login(t.Context(), viewer.Email, scalePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), db.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ReloadWorkspace(t.Context(), db.key); err != nil {
+		t.Fatal(err)
+	}
+	edit("first cold body")
+	service := &server{store: view}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/projects/{id}/updates", service.listProjectUpdates)
+	call := func(hold func()) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/projects/"+projectID+"/updates", nil)
+		r.Header.Set("X-Workspace-Key", db.key)
+		r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: session})
+		w := httptest.NewRecorder()
+		service.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if projectPointReadFor(r) == nil {
+				t.Error("cold updates did not use point authorization")
+			}
+			if hold != nil {
+				hold()
+			}
+			mux.ServeHTTP(w, r)
+		})).ServeHTTP(w, r)
+		return w
+	}
+	want := func(w *httptest.ResponseRecorder, body string) {
+		t.Helper()
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), body) {
+			t.Fatalf("updates returned %d: %.300s", w.Code, w.Body)
+		}
+	}
+	builds := view.ProjectUpdateSourceBuildsForTesting()
+	// The second read runs while the first holds its authorization.
+	var second *httptest.ResponseRecorder
+	want(call(func() { second = call(nil) }), "first cold body")
+	want(second, "first cold body")
+	if got := view.ProjectUpdateSourceBuildsForTesting() - builds; got != 1 {
+		t.Fatalf("two overlapping cold reads recovered %d update sources, want 1", got)
+	}
+	edit("second cold body")
+	want(call(nil), "second cold body")
+	if got := view.ProjectUpdateSourceBuildsForTesting() - builds; got != 2 {
+		t.Fatalf("a read after the write recovered %d update sources in total, want 2", got)
+	}
+	if used := view.MetadataWorkUsedForTesting(); used != 0 {
+		t.Fatalf("reads retained %d work bytes", used)
 	}
 }
 
