@@ -117,6 +117,36 @@ func TestPagedIssueBootstrapLeavesBodiesToRecordReads(t *testing.T) {
 					t.Fatalf("paged document kept its body or lost its preview: omitted=%t preview=%q", document.ContentOmitted, document.ContentPreview)
 				}
 			}
+			if mode.name == "bounded" {
+				// The bounded projection leaves the bodies out itself: it marks
+				// the rows and cuts the previews without tokenizing the bodies.
+				for _, omit := range []bool{false, true} {
+					ctx := t.Context()
+					if omit {
+						ctx = store.WithPagedBootstrapBodiesOmitted(ctx)
+					}
+					read, err := view.BeginIssueBootstrapRead(ctx, workspace, owner.ID, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					index := slices.IndexFunc(read.Data.Projects, func(project domain.Project) bool { return project.ID == f.project })
+					documentIndex := slices.IndexFunc(read.Data.Documents, func(document domain.Document) bool { return document.ID == f.document })
+					if index < 0 || documentIndex < 0 {
+						read.Close()
+						t.Fatal("bounded read lost the project or the document")
+					}
+					project, document := read.Data.Projects[index], read.Data.Documents[documentIndex]
+					read.Close()
+					if omit && (project.Description != "" || !project.DescriptionOmitted || document.Content != "" || !document.ContentOmitted ||
+						project.DescriptionPreview != string([]rune(description)[:store.ResourceBodyPreviewRunes]) ||
+						document.ContentPreview != string([]rune(content)[:store.ResourceBodyPreviewRunes])) {
+						t.Fatalf("bounded projection kept a body or lost a preview: omitted=%t/%t", project.DescriptionOmitted, document.ContentOmitted)
+					}
+					if !omit && (project.Description == "" || project.DescriptionOmitted || document.Content == "" || document.ContentOmitted) {
+						t.Fatal("bounded projection omitted bodies its caller did not ask to omit")
+					}
+				}
+			}
 			// The project overview reads the description from the project's detail read.
 			w := serve(t, s, s.getProjectRecord, owner, http.MethodGet, "/api/projects/"+f.project, f.project, nil)
 			var record domain.Project

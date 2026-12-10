@@ -592,6 +592,39 @@ func (n metadataLogicalNode) StringEqual(ctx context.Context, want string) (bool
 	return true, nil
 }
 
+// StringPrefix visits the first limit bytes of a string node (all of a
+// shorter one) without reading the rest. The chunk is the caller's to keep.
+func (n metadataLogicalNode) StringPrefix(ctx context.Context, limit int, visit func([]byte) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if n.typ.Kind() != reflect.String || limit < 0 {
+		return ErrBoundedMetadataCoverage
+	}
+	if n.generic {
+		value, err := n.Value(ctx, int(n.cost))
+		if err != nil {
+			return err
+		}
+		text := value.String()
+		return visit([]byte(text[:min(len(text), limit)]))
+	}
+	if err := n.source.Retain(); err != nil {
+		return err
+	}
+	defer n.source.Release()
+	c := metadataLogicalCursor{n, n.offset + 16, ctx}
+	length, err := c.uint()
+	if err != nil {
+		return err
+	}
+	prefix := make([]byte, min(length, uint64(limit)))
+	if err := c.read(prefix); err != nil {
+		return err
+	}
+	return visit(prefix)
+}
+
 // MapEntries leaves keys in their framed representation, so an unrelated
 // legal large property name can be skipped without allocating it.
 func (n metadataLogicalNode) MapEntries(ctx context.Context, visit func(metadataLogicalNode, metadataLogicalNode) error) error {

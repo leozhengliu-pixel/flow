@@ -37,6 +37,9 @@ func (s *server) issueRecordsBootstrapBounded(w http.ResponseWriter, r *http.Req
 	if s.bootstrapWantsJournalHead(r) {
 		ctx = store.WithBootstrapJournalHead(ctx)
 	}
+	if pagedIssueBootstrapOmitsBodies(r) {
+		ctx = store.WithPagedBootstrapBodiesOmitted(ctx)
+	}
 	resident := r.WithContext(ctx)
 	var read *store.IssueBootstrapRead
 	for attempt := 1; ; attempt++ {

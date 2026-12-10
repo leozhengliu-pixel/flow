@@ -133,7 +133,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// stamps, after the owned read and its SQL snapshot have closed.
 		// Leaving bodies out (#309) clones the read's project and document
 		// slices before clearing them, so the borrowed image is never written.
-		"../../cmd/server/issue_bootstrap_stream.go": "425447a711204681f086ef841810705a3cfbba0328ea1d0cfdf8b82474df9eec",
+		// A bounded read is asked to leave them out of its own projection
+		// (a context flag only; no new source, scope filter or carrier).
+		"../../cmd/server/issue_bootstrap_stream.go": "e97221f2a5f7f09e4a0b667bc5791d50ff4f64054f1062656892381902ec4ad9",
 		"../../cmd/server/issue_create_targets.go":   "c8388a8f95c5cfb9c8d9771677cc490af631738391bdb5766b2dc1e3ca78218b",
 		// Create policy keeps its installed generation and projection under the returned release.
 		"issue_create_policy.go": "116fb1896a77fd4867edebbb7e66eaf1ca65f42c9d4800dab910db0651ecacb4",
@@ -167,19 +169,21 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"application_task_context_read.go":                    "48e5a90eb65d9a47bfb2483098101ef66232d522895ba34136989814635b98b4",
 		"bootstrap_content_walk.go":                           "de42066b3c23d0054ef7230bf72a965d0d4e5c8fbc02082b3513a0821069a043",
 		"bootstrap_issue_walk.go":                             "9c8f1ce6ae3e68c1a5226744227ed655e2794da70bda1f86502ab8b81a84251b",
-		"bootstrap_projection_read.go":                        "39262100ff410e4ce2eb52285af400e68b1665b55e1c72c0b9c1e8c4077e8d19",
-		"collaboration_document_read.go":                      "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
-		"collection_snapshot.go":                              "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":                             "0f6d334505ed570a6c9ec9b0a2bd8a2e4ebbecba0bf225d3b68d12fc03f86d64",
-		"delivery_context.go":                                 "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
-		"desktop_ack_write.go":                                "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
-		"document_auxiliary_read.go":                          "3771a6248ca2e3f42da9f5b634e40ea1b50848c195fca53643e664df5177c09c",
-		"document_directory_read.go":                          "3619cec230e9bca3f551edbe003195bb3f06fd0f179f86349fceba06c4352ad7",
-		"document_read.go":                                    "e1e4dbfb75f5bd25658a9221bf6cb09535973cf0a2e3c7f307179d32e263d31c",
-		"general_bootstrap_read.go":                           "781fd4692d964fc8e13c075cc33af518731ff499949264b438f47945d787431c",
-		"installed_resource_point_read.go":                    "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
-		"issue_authorization_policy.go":                       "c66e70c912e84061ef7ebafb6d11213bcad9bc895caa6cd5b6c77c2a3bba3e69",
-		"issue_authorization_rows.go":                         "357fb1859481396162323ba41163fb54a25081b129d95b3e04db746835896ea9",
+		// The paged bootstrap's body omission is a projection option of the
+		// same source (#309): no new origin, scope filter or carrier.
+		"bootstrap_projection_read.go":     "2fb87a6fa73701a21b118675bddc0bc9d3bd1a5efc64df4482114237c331668f",
+		"collaboration_document_read.go":   "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
+		"collection_snapshot.go":           "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
+		"cycle_schedule_write.go":          "0f6d334505ed570a6c9ec9b0a2bd8a2e4ebbecba0bf225d3b68d12fc03f86d64",
+		"delivery_context.go":              "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
+		"desktop_ack_write.go":             "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
+		"document_auxiliary_read.go":       "3771a6248ca2e3f42da9f5b634e40ea1b50848c195fca53643e664df5177c09c",
+		"document_directory_read.go":       "3619cec230e9bca3f551edbe003195bb3f06fd0f179f86349fceba06c4352ad7",
+		"document_read.go":                 "e1e4dbfb75f5bd25658a9221bf6cb09535973cf0a2e3c7f307179d32e263d31c",
+		"general_bootstrap_read.go":        "781fd4692d964fc8e13c075cc33af518731ff499949264b438f47945d787431c",
+		"installed_resource_point_read.go": "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
+		"issue_authorization_policy.go":    "c66e70c912e84061ef7ebafb6d11213bcad9bc895caa6cd5b6c77c2a3bba3e69",
+		"issue_authorization_rows.go":      "357fb1859481396162323ba41163fb54a25081b129d95b3e04db746835896ea9",
 		// Point writes borrow only same-workspace team policy and recheck the
 		// live authority after the snapshot closes.
 		"issue_point_authorization.go": "b3c15a72b7d379f2d874e31bcb8a9452bbc3b2f63401a3bcf13e19b61e93e33c",

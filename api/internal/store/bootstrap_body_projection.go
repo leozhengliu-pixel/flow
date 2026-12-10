@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 
 	"flow/api/internal/domain"
@@ -204,6 +205,7 @@ type bootstrapBodyProjection struct {
 	committed            uint64
 	bound                bool
 	stripUpdateSnapshots bool
+	omitResourceBodies   bool
 	closed               bool
 	once                 sync.Once
 }
@@ -211,6 +213,19 @@ type bootstrapBodyProjection struct {
 type bootstrapBodyProjectionOptions struct {
 	OmittedRootFields    []string
 	StripUpdateSnapshots bool
+	// OmitResourceBodies leaves out the bodies the paged issue bootstrap does
+	// not send (PagedIssueBootstrapBodies): project descriptions and their
+	// revisions, document content, state, data and revisions. Each row is
+	// marked omitted and gets its preview here, from the start of the text,
+	// so the bodies are neither tokenized nor read.
+	OmitResourceBodies bool
+}
+
+// resourceBodyFields are the omitted body fields of a project or document
+// row (OmitResourceBodies); the first holds the text the preview is cut from.
+var resourceBodyFields = map[string][]string{
+	"Projects":  {"Description", "DescriptionRevisions"},
+	"Documents": {"Content", "ContentState", "ContentData", "Revisions"},
 }
 
 func (p *bootstrapBodyProjection) omits(path bootstrapBodyPath) bool {
@@ -219,9 +234,92 @@ func (p *bootstrapBodyProjection) omits(path bootstrapBodyPath) bool {
 			return true
 		}
 	}
+	if p.omitResourceBodies && path.count == 3 {
+		for collection, fields := range resourceBodyFields {
+			for _, field := range fields {
+				if path.matches([]string{collection, "*", field}, true) {
+					return true
+				}
+			}
+		}
+	}
 	return p.stripUpdateSnapshots &&
 		(path.matches([]string{"ProjectUpdates", "{}", "*", "Snapshot"}, true) ||
 			path.matches([]string{"InitiativeUpdates", "{}", "*", "Snapshot"}, true))
+}
+
+// omittedResourceBody collects what a project or document row's omitted body
+// fields hold: whether any is set, and the text node the preview comes from.
+type omittedResourceBody struct {
+	textField string
+	text      metadataLogicalNode
+	hasText   bool
+	present   bool
+}
+
+// resourceBody returns the collector for a project or document row whose
+// bodies this projection omits, else nil.
+func (p *bootstrapBodyProjection) resourceBody(path bootstrapBodyPath) *omittedResourceBody {
+	if !p.omitResourceBodies || path.count != 2 {
+		return nil
+	}
+	for collection, fields := range resourceBodyFields {
+		if path.matches([]string{collection, "*"}, true) {
+			return &omittedResourceBody{textField: fields[0]}
+		}
+	}
+	return nil
+}
+
+// note records an omitted field's presence without reading its body: a
+// string's length, a collection's size.
+func (b *omittedResourceBody) note(ctx context.Context, field string, node metadataLogicalNode) error {
+	if node.typ.Kind() == reflect.String {
+		empty, err := node.StringEqual(ctx, "")
+		if err != nil || empty {
+			return err
+		}
+		if field == b.textField {
+			b.text, b.hasText = node, true
+		}
+		b.present = true
+		return nil
+	}
+	size, present, err := metadataLogicalCollectionSize(ctx, node)
+	if err != nil {
+		return err
+	}
+	b.present = b.present || present && size > 0
+	return nil
+}
+
+// mark sets the row's omission marker and preview as PagedIssueBootstrapBodies
+// does: a project's preview only when it has no summary.
+func (b *omittedResourceBody) mark(ctx context.Context, row reflect.Value) error {
+	if !b.present {
+		return nil
+	}
+	omitted, preview := row.FieldByName("ContentOmitted"), row.FieldByName("ContentPreview")
+	if b.textField == "Description" {
+		omitted, preview = row.FieldByName("DescriptionOmitted"), row.FieldByName("DescriptionPreview")
+		if summary := row.FieldByName("Summary"); !summary.IsValid() || summary.Kind() != reflect.String || summary.String() != "" {
+			b.hasText = false
+		}
+	}
+	if !omitted.IsValid() || omitted.Kind() != reflect.Bool || !preview.IsValid() || preview.Kind() != reflect.String {
+		return ErrBoundedMetadataCoverage
+	}
+	omitted.SetBool(true)
+	if !b.hasText {
+		return nil
+	}
+	text, err := resourceBodyPreview(ctx, "", func(ctx context.Context, _ string, visit func([]byte) error) error {
+		return b.text.StringPrefix(ctx, ResourceBodyPreviewRunes*utf8.UTFMax, visit)
+	})
+	if err == nil {
+		preview.SetString(text)
+	}
+	return err
 }
 
 func (p *bootstrapBodyProjection) Close() {
@@ -641,11 +739,15 @@ func (p *bootstrapBodyProjection) project(ctx context.Context, node metadataLogi
 	case reflect.Struct:
 		// A struct frame holds its fields in declaration order.
 		fields, ordinal := metadataStructFields(node.typ), 0
+		body := p.resourceBody(path)
 		err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
 			index := ordinal
 			ordinal++
 			if index >= len(fields) || fields[index].name != key.String() {
 				return ErrMetadataRecordQuery
+			}
+			if body != nil && p.omits(path.field(fields[index].name)) {
+				return body.note(ctx, fields[index].name, child)
 			}
 			value, err := p.project(ctx, child, path.field(fields[index].name))
 			if err != nil {
@@ -658,6 +760,9 @@ func (p *bootstrapBodyProjection) project(ctx context.Context, node metadataLogi
 			target.Set(value)
 			return nil
 		})
+		if err == nil && body != nil {
+			err = body.mark(ctx, result)
+		}
 		return result, err
 	case reflect.Slice:
 		count, present, err := metadataLogicalCollectionSize(ctx, node)
@@ -725,6 +830,7 @@ func (s *SQLiteStore) beginBootstrapBodyProjectionWithOptions(ctx context.Contex
 		origins: map[bootstrapBodyIdentity]*bootstrapBodyOrigin{}, nativeMarker: map[bootstrapBodyIdentity]string{},
 		rawOrigins:           map[string]*bootstrapBodyOrigin{},
 		stripUpdateSnapshots: options.StripUpdateSnapshots,
+		omitResourceBodies:   options.OmitResourceBodies,
 	}
 	defer func() {
 		if err != nil {

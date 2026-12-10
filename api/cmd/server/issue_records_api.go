@@ -241,10 +241,14 @@ func (s *server) issueRecordsBootstrap(w http.ResponseWriter, r *http.Request) {
 // issue-detail projections already leave them out. Chat reads the metadata in
 // process through issueRecordsBootstrapData and keeps the bodies.
 func omitPagedIssueBootstrapBodies(r *http.Request, data *domain.Bootstrap, chunks store.ResourceBodyChunks) error {
-	if projectListBootstrapRequested(r) || r.Header.Get("X-Flow-Projection") == "issue-detail" {
+	if !pagedIssueBootstrapOmitsBodies(r) {
 		return nil
 	}
 	return store.PagedIssueBootstrapBodies(r.Context(), data, chunks)
+}
+
+func pagedIssueBootstrapOmitsBodies(r *http.Request) bool {
+	return !projectListBootstrapRequested(r) && r.Header.Get("X-Flow-Projection") != "issue-detail"
 }
 
 // issueRecordsBootstrapData is the viewer's workspace metadata the bootstrap

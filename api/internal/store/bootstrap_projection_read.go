@@ -45,6 +45,7 @@ type IssueBootstrapRead struct {
 
 type residentBootstrapKey struct{}
 type bootstrapJournalHeadKey struct{}
+type pagedBootstrapBodiesKey struct{}
 
 var issueBootstrapOmissions = []string{
 	"ProjectUpdates", "InitiativeUpdates", "ProviderJobs", "CommentActions",
@@ -86,6 +87,20 @@ func WithResidentBootstrap(ctx context.Context) context.Context {
 // WithBootstrapJournalHead captures a replay cursor in the bootstrap's SQL snapshot.
 func WithBootstrapJournalHead(ctx context.Context) context.Context {
 	return context.WithValue(ctx, bootstrapJournalHeadKey{}, true)
+}
+
+// WithPagedBootstrapBodiesOmitted tells BeginIssueBootstrapRead that the
+// caller sends the paged bootstrap without project descriptions and document
+// bodies (PagedIssueBootstrapBodies): a bounded projection then neither
+// tokenizes nor reads them and marks the rows itself. A resident read still
+// shares the image's complete values; the caller omits them from its copy.
+func WithPagedBootstrapBodiesOmitted(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pagedBootstrapBodiesKey{}, true)
+}
+
+func pagedBootstrapBodiesOmitted(ctx context.Context) bool {
+	omitted, _ := ctx.Value(pagedBootstrapBodiesKey{}).(bool)
+	return omitted
 }
 
 func (r *IssueBootstrapRead) JournalSnapshot() (epoch, head string) {
@@ -436,7 +451,9 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 		if !handed {
 			omitted = installedIssueBootstrapOmissions
 		}
-		read.body, err = s.beginBootstrapBodyProjection(ctx, read.owner.source, omitted...)
+		read.body, err = s.beginBootstrapBodyProjectionWithOptions(ctx, read.owner.source, bootstrapBodyProjectionOptions{
+			OmittedRootFields: omitted, OmitResourceBodies: pagedBootstrapBodiesOmitted(ctx),
+		})
 		if err != nil {
 			return nil, err
 		}

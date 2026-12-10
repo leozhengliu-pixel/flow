@@ -29,6 +29,9 @@ type issueBootstrapBatchScope struct {
 // Batches share one projection and gzip stream among concurrent browser
 // requests. Seal a batch before taking the SQL snapshot so every member
 // observes a read that started after it arrived, including live overlays.
+// A request that arrives after the seal joins only when the workspace's
+// IssueBootstrapRevision it reads on arrival is the one the batch read just
+// before sealing: no write the shared read could miss had committed by then.
 type issueBootstrapBatches struct {
 	mu      sync.Mutex
 	active  map[issueBootstrapBatchScope]*issueBootstrapBatch
@@ -36,9 +39,13 @@ type issueBootstrapBatches struct {
 }
 
 type issueBootstrapBatch struct {
-	done    chan struct{}
-	readers int
-	sealed  bool
+	done     chan struct{}
+	readers  int
+	sealed   bool
+	finished bool
+	// revision is the workspace's IssueBootstrapRevision read before the
+	// batch sealed and its read began; "" when unknown.
+	revision string
 
 	share     bool
 	attempted bool
@@ -71,17 +78,31 @@ func (b *issueBootstrapBatches) join(scope issueBootstrapBatchScope, limit int64
 	return batch, false, !batch.sealed
 }
 
-func (b *issueBootstrapBatches) seal(batch *issueBootstrapBatch) {
+func (b *issueBootstrapBatches) seal(batch *issueBootstrapBatch, revision string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	batch.sealed = true
 	batch.share = batch.readers > 1
+	batch.revision = revision
+}
+
+// attach joins a request that arrived after the batch sealed to its shared
+// response when the revision it read on arrival is the batch's.
+func (b *issueBootstrapBatches) attach(batch *issueBootstrapBatch, revision string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if batch.finished || !batch.share || revision == "" || revision != batch.revision {
+		return false
+	}
+	batch.readers++
+	return true
 }
 
 func (b *issueBootstrapBatches) finish(scope issueBootstrapBatchScope, batch *issueBootstrapBatch) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.active, scope)
+	batch.finished = true
 	close(batch.done)
 }
 
@@ -104,7 +125,13 @@ func (b *issueBootstrapBatches) leave(batch *issueBootstrapBatch, producer, join
 func (s *server) batchIssueBootstrap(next http.Handler) http.Handler {
 	gated := s.metadataGate.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if batch, _ := r.Context().Value(issueBootstrapBatchKey{}).(*issueBootstrapBatch); batch != nil {
-			s.issueBootstrapBatches.seal(batch)
+			// Read before sealing: a later arrival that reads the same
+			// revision arrived after it, so before this read began.
+			revision, err := s.store.IssueBootstrapRevision(r.Context(), workspaceKey(r))
+			if err != nil {
+				revision = ""
+			}
+			s.issueBootstrapBatches.seal(batch, revision)
 		}
 		next.ServeHTTP(w, r)
 	}))
@@ -167,6 +194,13 @@ func (s *server) serveIssueBootstrapBatch(w http.ResponseWriter, r *http.Request
 			clear(w.Header())
 			maps.Copy(w.Header(), header)
 		} else {
+			if !joined {
+				// Arrived after the seal: share the running read if nothing
+				// it could miss has committed since it began.
+				if revision, err := s.store.IssueBootstrapRevision(r.Context(), scope.workspace); err == nil {
+					joined = batches.attach(batch, revision)
+				}
+			}
 			select {
 			case <-batch.done:
 			case <-r.Context().Done():
