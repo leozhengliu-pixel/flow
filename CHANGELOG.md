@@ -7,6 +7,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep a loading issue list from restarting a second time when a realtime resync it already restarted for is applied together with later events (#308).
+- Restart a loading issue list once for a realtime resync or permission change, instead of again when the same event is applied (#308).
+- Let a team issue list finish loading while issues are being written, then apply the writes that arrived meanwhile in one refresh, instead of restarting the load on every change (#308).
 - Keep an open document on screen when a background snapshot refresh meets a temporary server outage: the document is revalidated in place and the snapshot refresh is retried on the next update, instead of the page being replaced by a workspace reload.
 - Give Reviews policy reads and issue creation preparation separate shares of the existing metadata work reserve, and keep the workspace member directory out of simple issue creation.
 - Skip unrelated workspace records when creating a standalone document (#300).

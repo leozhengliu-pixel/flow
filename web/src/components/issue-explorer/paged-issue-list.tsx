@@ -30,6 +30,9 @@ const UNKNOWN_CUSTOMER_GROUP = '__unknown__'
 
 const PAGE_SIZE = 100
 type Group = IssueListGroup
+/** One load of the list (groups and first page) and the page fetches made under it. */
+type ListRequest = { signature: string; abort: AbortController; pending: Set<string>; ready: boolean; settled: boolean; outdated: boolean }
+const listRequestBusy = (request: ListRequest) => !request.abort.signal.aborted && (!request.settled || request.pending.size > 0)
 
 /** One group page; a nested query's page comes back as rows with each sub-issue under its parent. */
 async function fetchIssuePage(query: IssueQueryInput, signal: AbortSignal, workspaceKey: string, includeHierarchy = true) {
@@ -71,10 +74,29 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const signature = pagedIssueListSignature(viewerId, data.workspace.id, query)
   const [retry, setRetry] = useState(0)
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const active = useRef<ListRequest | undefined>(undefined)
+  // Set once the refresh timer fires, until that reload starts: it reads after any write that lands meanwhile.
+  const reloadQueued = useRef(false)
+  // A load or page fetch still in flight is never abandoned for a write: on a busy workspace the next write lands
+  // before a restarted load returns, so the list would never render. The list reloads once after it settles instead.
   const requestRefresh = useCallback(() => {
+    const request = active.current
+    if (reloadQueued.current) return
+    if (request && listRequestBusy(request)) { request.outdated = true; return }
     clearTimeout(refreshTimer.current)
-    refreshTimer.current = setTimeout(() => setRetry(value => value + 1), 80)
+    refreshTimer.current = setTimeout(() => {
+      // A page fetch may have started since the write: it finishes first, like the load.
+      const current = active.current
+      if (current && listRequestBusy(current)) { current.outdated = true; return }
+      reloadQueued.current = true
+      setRetry(value => value + 1)
+    }, 80)
   }, [setRetry])
+  const settle = useCallback((request: ListRequest) => {
+    if (listRequestBusy(request) || request.abort.signal.aborted || !request.outdated) return
+    request.outdated = false
+    requestRefresh()
+  }, [requestRefresh])
   useEffect(() => () => clearTimeout(refreshTimer.current), [signature])
   const cachedState = useMemo(() => issueListState(signature, { viewerId, workspaceKey }), [signature, viewerId, workspaceKey])
   const cache = cachedState.cache
@@ -101,7 +123,6 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   if (revealed.setting !== showEmptyGroups) setRevealed({ setting: showEmptyGroups, ids: [] })
   // Bumped to forget the remembered previous result (see LastContent).
   const [lastContentEpoch, setLastContentEpoch] = useState(0)
-  const active = useRef<{ signature: string; abort: AbortController; pending: Set<string>; ready: boolean } | undefined>(undefined)
   const queryRef = useRef(query)
   const totalRef = useRef(onTotalChange)
   const recordsRef = useRef(onLoadedIssuesChange)
@@ -152,8 +173,9 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     setError(undefined)
   }
   useEffect(() => {
-    const request = { signature, abort: new AbortController(), pending: new Set<string>(), ready: false }
+    const request: ListRequest = { signature, abort: new AbortController(), pending: new Set<string>(), ready: false, settled: false, outdated: false }
     active.current = request
+    reloadQueued.current = false
     const changed = renderedSignature.current !== signature
     renderedSignature.current = signature
     if (changed || !cache.retainedEntities) { recordsRef.current?.([]); updateGroups([]); setLoading(true) }
@@ -208,15 +230,22 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       updateGroups(groups)
       totalRef.current?.(count)
     }).catch(error => { if (!request.abort.signal.aborted) setError(String(error.message ?? error)) })
-      .finally(() => { if (!request.abort.signal.aborted) setLoading(false) })
+      .finally(() => {
+        if (request.abort.signal.aborted) return
+        setLoading(false)
+        request.settled = true
+        // Writes that arrived while it loaded: one refresh now, which keeps the rows just shown.
+        settle(request)
+      })
     return () => request.abort.abort()
-  }, [signature, retry, cache, updateGroups, workspaceKey])
+  }, [signature, retry, cache, updateGroups, workspaceKey, settle])
+  const forcedEventId = useRef<string>(undefined)
   const collectionRevision = useRef(data.issueCollectionRevision)
   useEffect(() => {
     if (collectionRevision.current === data.issueCollectionRevision) return
     collectionRevision.current = data.issueCollectionRevision
-    setRetry(value => value + 1)
-  }, [data.issueCollectionRevision])
+    requestRefresh()
+  }, [data.issueCollectionRevision, requestRefresh])
   useEffect(() => {
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
@@ -242,6 +271,9 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         }
         return
       }
+      // The second announcement of a forced event: the load it already restarted reads after that event.
+      if (detail.force && detail.eventId && detail.eventId === forcedEventId.current) return
+      if (detail.force) forcedEventId.current = detail.eventId
       // A forced (permission) invalidation must not keep showing rows the viewer may have lost.
       if (detail.force) { cache.clear(); setLastContentEpoch(value => value + 1); recordsRef.current?.([]); updateGroups([]); setLoading(true) }
       if (detail.force) { clearTimeout(refreshTimer.current); setRetry(value => value + 1) }
@@ -283,8 +315,8 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       updateGroups(current => current.map(item => item.value === group ? { ...item, loaded: Math.max(item.loaded, end), hasMore: end >= item.loaded ? page.hasMore : item.hasMore } : item))
       setRevision(value => value + 1)
     }).catch(error => { if (!request.abort.signal.aborted) setError(String(error.message ?? error)) })
-      .finally(() => request.pending.delete(key))
-  }, [cache, signature, updateGroups, setRevision, setError, workspaceKey])
+      .finally(() => { request.pending.delete(key); settle(request) })
+  }, [cache, signature, updateGroups, setRevision, setError, workspaceKey, settle])
   /** Re-fetches a stale page in place (same cursor). Its rows stay on screen meanwhile, so nothing flashes or moves. */
   const revalidate = useCallback((group: string, pageIndex: number) => {
     const request = active.current, key = cache.key(group, pageIndex)
@@ -304,8 +336,8 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       updateGroups(current => current.map(item => item.value === group ? { ...item, loaded: resized ? end : item.loaded, hasMore: resized || end >= item.loaded ? page.hasMore : item.hasMore } : item))
       setRevision(value => value + 1)
     }).catch(() => undefined)
-      .finally(() => request.pending.delete(key))
-  }, [cache, signature, updateGroups, setRevision, workspaceKey])
+      .finally(() => { request.pending.delete(key); settle(request) })
+  }, [cache, signature, updateGroups, setRevision, workspaceKey, settle])
   const loadedIssues = cache.records()
   const descriptor = ({ value, count }: Group): MyIssuesGroupData => {
     const field = query.groupBy ?? 'status'
@@ -487,6 +519,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if (!request.abort.signal.aborted) setError(String(error instanceof Error ? error.message : error))
     } finally {
       request.pending.delete(selection)
+      settle(request)
     }
   }
   // The identifier column fits the widest identifier loaded for this query (like the full list), and only grows

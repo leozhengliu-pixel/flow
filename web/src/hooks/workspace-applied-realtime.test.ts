@@ -107,6 +107,32 @@ describe('applied workspace deliveries', () => {
     unmount()
   })
 
+  it('names a forced event announced on arrival again when it is applied inside a resync', async () => {
+    const onRemoteSync = vi.fn(async () => {})
+    const forced: (string | undefined)[] = []
+    const invalidated = (event: Event) => { const { force, eventId } = (event as CustomEvent).detail; if (force) forced.push(eventId) }
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidated)
+    const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/', baselineCursor: '40', onRemoteSync }))
+    try {
+      Source.all[0].emit('41', 'team_member.deleted')
+      Source.all[0].emit('42', 'resync')
+      Source.all[0].emit('43', 'user_settings.updated')
+      await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+      // The resync took in the member event and the settings change after it, and carries the last id.
+      expect(onRemoteSync).toHaveBeenCalledWith(expect.objectContaining({ id: '43', type: 'resync' }))
+      expect(forced).toEqual(['41', '42', '42'])
+      Source.all[0].emit('44', 'issue.unshared')
+      await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+      expect(forced).toEqual(['41', '42', '42', '44', '44'])
+      // A resync no arrival announced (a failed apply retried, an overflowing queue) keeps its own id.
+      onRemoteSync.mockRejectedValueOnce(new Error('offline'))
+      Source.all[0].emit('45', 'issue.updated')
+      await act(async () => { await vi.advanceTimersByTimeAsync(1200) })
+      expect(onRemoteSync).toHaveBeenLastCalledWith(expect.objectContaining({ id: '45', type: 'resync' }))
+      expect(forced).toEqual(['41', '42', '42', '44', '44', '45'])
+    } finally { unmount(); window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidated) }
+  })
+
   it.each(['issue.permissions_updated', 'issue.unshared', 'team_member.deleted'])('invalidates revoked cached rows for %s while work is queued and checkpoints only after reconciliation', async type => {
     let release!: () => void
     let reconcile!: () => void
@@ -115,7 +141,12 @@ describe('applied workspace deliveries', () => {
       else reconcile = resolve
     }))
     const invalidations: boolean[] = []
-    const invalidated = (event: Event) => invalidations.push(Boolean((event as CustomEvent).detail.force))
+    const forcedEvents: (string | undefined)[] = []
+    const invalidated = (event: Event) => {
+      const { force, eventId } = (event as CustomEvent).detail
+      invalidations.push(Boolean(force))
+      if (force) forcedEvents.push(eventId)
+    }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidated)
     const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'workspace', viewerId: viewer.id, route: '/', onRemoteSync }))
     try {
@@ -133,6 +164,8 @@ describe('applied workspace deliveries', () => {
       expect(checkpoints()[0]?.cursor).toBe('41')
       await act(async () => { reconcile(); await vi.advanceTimersByTimeAsync(400) })
       expect(checkpoints()[0]?.cursor).toBe('42')
+      // Announced on arrival and again when applied, both naming the event, so a list restarts once for it.
+      expect(forcedEvents.filter(id => id === '42')).toHaveLength(2)
     } finally { unmount(); window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidated) }
   })
 })

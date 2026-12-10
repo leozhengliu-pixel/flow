@@ -218,6 +218,70 @@ describe('server-backed issue groups', () => {
     await waitFor(() => expect(listIssueRecordGroups).toHaveBeenCalledTimes(2))
     expect(listIssueRecords).toHaveBeenCalledTimes(2)
   })
+
+  it('finishes the first load while realtime writes keep arriving, then reloads once to show them', async () => {
+    const first = makeIssue({ id: 'issue-first', title: 'First row' })
+    const signals: AbortSignal[] = []
+    let resolveFirst!: (value: { items: ReturnType<typeof makeIssue>[]; hasMore: boolean; total: number }) => void
+    vi.mocked(listIssueRecordGroups).mockResolvedValueOnce({ groups: [{ value: backlog.id, count: 1 }] })
+      .mockResolvedValue({ groups: [{ value: backlog.id, count: 4 }] })
+    vi.mocked(listIssueRecords).mockImplementationOnce((_query, signal) => { signals.push(signal!); return new Promise(resolve => { resolveFirst = resolve }) })
+      .mockImplementation(async (_query, signal) => { signals.push(signal!); return { items: [first, ...[0, 1, 2].map(index => makeIssue({ id: `issue-live-${index}`, title: `Live write ${index}` }))], hasMore: false, total: -1 } })
+    const data = makeBootstrap({ issues: [], favorites: [], issueCollectionPaged: true })
+    const view = (issues: ReturnType<typeof makeIssue>[]) => <I18nProvider><PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    const { rerender } = render(view([]))
+    expect(listIssueRecords).toHaveBeenCalledTimes(1)
+    // Three writers' issues arrive over realtime while the slow first page is still in flight.
+    for (let index = 0; index < 3; index++) {
+      rerender(view(Array.from({ length: index + 1 }, (_, item) => makeIssue({ id: `issue-live-${item}`, title: `Live write ${item}` }))))
+      await act(() => new Promise(resolve => setTimeout(resolve, 120)))
+    }
+    expect(signals[0].aborted).toBe(false)
+    expect(listIssueRecords).toHaveBeenCalledTimes(1)
+    await act(async () => resolveFirst({ items: [first], hasMore: false, total: -1 }))
+    expect(await screen.findByRole('button', { name: 'First row' })).toBeVisible()
+    // The writes that arrived meanwhile are applied by one follow-up refresh, which keeps the loaded rows on screen.
+    expect(await screen.findByRole('button', { name: 'Live write 2' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'First row' })).toBeVisible()
+    // The first page and one in-place re-fetch of it: nothing was started over.
+    expect(listIssueRecordGroups).toHaveBeenCalledTimes(2)
+    expect(listIssueRecords).toHaveBeenCalledTimes(2)
+  })
+
+  it('still abandons a first load when permissions change during it', async () => {
+    const signals: AbortSignal[] = []
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+    vi.mocked(listIssueRecords).mockImplementationOnce((_query, signal) => { signals.push(signal!); return new Promise(() => {}) })
+      .mockResolvedValue({ items: [makeIssue({ title: 'Permitted row' })], hasMore: false, total: -1 })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    await act(async () => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })))
+    expect(signals[0].aborted).toBe(true)
+    expect(await screen.findByText('Permitted row')).toBeVisible()
+  })
+
+  it('restarts once for a forced realtime event announced on arrival and again when it is applied', async () => {
+    const signals: AbortSignal[] = []
+    const pending: ((value: { items: ReturnType<typeof makeIssue>[]; hasMore: boolean; total: number }) => void)[] = []
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+    vi.mocked(listIssueRecords).mockImplementation((_query, signal) => { signals.push(signal!); return new Promise(resolve => { pending.push(resolve) }) })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    const force = (eventId: string) => act(async () => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true, eventId } })))
+    await force('resync_1')
+    expect(signals).toHaveLength(2)
+    expect(signals[0].aborted).toBe(true)
+    // The same resync, now applied: the load it started already reads after it.
+    await force('resync_1')
+    expect(signals).toHaveLength(2)
+    expect(signals[1].aborted).toBe(false)
+    await act(async () => pending[1]({ items: [makeIssue({ title: 'Row after resync' })], hasMore: false, total: -1 }))
+    expect(await screen.findByText('Row after resync')).toBeVisible()
+    // A different forced event still drops the rows and reloads.
+    await force('issue_permission_2')
+    expect(screen.queryByText('Row after resync')).not.toBeInTheDocument()
+    expect(signals).toHaveLength(3)
+  })
 })
 
 describe('server-backed issue list loading states', () => {

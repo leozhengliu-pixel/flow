@@ -20,6 +20,9 @@ import type { ApiError } from '@/lib/api-client'
 import type { BootstrapData, Presence, RealtimeEvent } from '@/types/flow'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 
+/** Events whose apply drops a paged list's rows and reloads it: they may revoke rows the viewer could see. */
+const forcedInvalidation = /^(resync$|workspace\.resync_required$|issue\.(permissions_updated|permission_updated|permission_deleted|shared|unshared)$|issue_permission\.|team_member\.|workspace_member\.|membership\.)/
+
 export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, resourceWindow = false, localWorkspaceId, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
   workspaceKey?: string
   /** Tabs share one stream only with other tabs of the same user. */
@@ -64,6 +67,9 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
     let timer: number | undefined
     let syncing = false
     const queue = new RealtimeEventQueue()
+    // The forced event last announced on arrival and not yet applied. Its apply, or that of a resync it was folded
+    // into, repeats the announcement under the same id, so a list that already restarted for it does not again.
+    let announcedForce: string | undefined
     let cursorTimer: number | undefined
     let latestCursor = ''
     const checkpoint = (cursor: string) => {
@@ -90,9 +96,11 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
           try {
             // Drop protected rows before awaiting permission reconciliation. A
             // background refresh must never keep revoked data visible on failure.
-            const force = /^(resync$|workspace\.resync_required$|issue\.(permissions_updated|permission_updated|permission_deleted|shared|unshared)$|issue_permission\.|team_member\.|workspace_member\.|membership\.)/.test(event.type)
+            const force = forcedInvalidation.test(event.type)
             if (force || event.type === 'issue.deleted') {
-              const detail: IssueQueryInvalidation = { workspaceKey, issueId: event.aggregateId, issue: event.payload?.issue, force }
+              // A resync names the last event folded into it, so the event announced on arrival is named instead.
+              const detail: IssueQueryInvalidation = { workspaceKey, issueId: event.aggregateId, issue: event.payload?.issue, force, eventId: force && announcedForce || event.id }
+              if (force) announcedForce = undefined
               window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail }))
             }
             await syncRef.current(event)
@@ -139,7 +147,8 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
         if (!scope || event.type !== 'resync' && event.type !== 'workspace.resync_required') clearNavigationCache(viewerId, workspaceKey)
         // Revoke cached query rows immediately, even while an older apply is
         // waiting on the network. Reconciliation below remains ordered.
-        window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueId: event.aggregateId, force: true } satisfies IssueQueryInvalidation }))
+        window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueId: event.aggregateId, force: true, eventId: event.id } satisfies IssueQueryInvalidation }))
+        if (forcedInvalidation.test(event.type)) announcedForce = event.id
       }
       // Agent task pushes (streamed thoughts and output) refresh only the task panels of their resource. They skip the
       // workspace sync queue so each chunk reaches the thread at once and never triggers a workspace reload.
