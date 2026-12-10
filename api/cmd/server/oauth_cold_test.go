@@ -74,13 +74,24 @@ func oauthColdDo(t *testing.T, s *server, method, target, body, workspace string
 	return w
 }
 
-// quiet waits for the work a request leaves behind: the application
-// webhook reconcile an application edit starts, and the usage stamp of an
-// authenticated token (asynchronous; key and grant rows and the store's
-// copy). Both are part of the compared state.
+// oAuthCOLDQuiet waits for credential activity and application webhook
+// reconciliation before the differential captures SQL and installed state.
 func oAuthCOLDQuiet(t *testing.T, s *server, workspace, token string) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if err := s.store.DrainCredentialActivity(ctx); err != nil {
+		t.Fatalf("settle credential telemetry: %v", err)
+	}
+	if token != "" {
+		keyWorkspace, key, found, err := s.store.LookupAPIKey(ctx, secretHash(token))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found && keyWorkspace == workspace && key.LastUsedAt == nil {
+			t.Fatal("credential use was not stored")
+		}
+	}
 	for {
 		buffer := make([]byte, 1<<20)
 		buffer = buffer[:runtime.Stack(buffer, true)]
@@ -89,41 +100,15 @@ func oAuthCOLDQuiet(t *testing.T, s *server, workspace, token string) {
 		// request work while they run.
 		stacks := string(buffer)
 		busy := strings.Contains(stacks, "reconcileAllApplicationWebhooks") || strings.Contains(stacks, "reconcileApplicationWebhooks(")
-		if !busy && token != "" {
-			busy = !useStamped(t, s, workspace, token)
-		}
 		if !busy {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("background request work did not finish")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// useStamped reports whether the token's key row and the store's copy
-// of it (the legacy snapshot or the bounded installed image) carry a use.
-func useStamped(t *testing.T, s *server, workspace, token string) bool {
-	t.Helper()
-	keyWorkspace, key, found := s.store.FindAPIKey(secretHash(token))
-	if !found || keyWorkspace != workspace {
-		return true
-	}
-	var keys []domain.APIKey
-	if err := json.Unmarshal(oauthMetadataImage(t, s.store, workspace, "apiKeys")["apiKeys"], &keys); err != nil {
-		t.Fatal(err)
-	}
-	// A key that already carries an older use (a seeded lastUsedAt) is
-	// stamped again: wait for this use, which the writer applies when the
-	// stored use is over a minute old.
-	recent := func(at *time.Time) bool { return at != nil && time.Since(*at) < time.Minute }
-	for _, item := range keys {
-		if item.ID == key.ID {
-			return recent(item.LastUsedAt) && recent(key.LastUsedAt)
+		select {
+		case <-ctx.Done():
+			t.Fatal("background request work did not finish", ctx.Err())
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	return false
 }
 
 type oAuthCOLDTokens struct {

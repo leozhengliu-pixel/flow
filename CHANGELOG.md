@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Wait for queued API key use writes to finish, rather than for each replica to show its own timestamp, before the permission and OAuth route differentials compare responses. A use already recorded by another replica no longer stalls the check.
 - Keep the combined project edit refusal check meaningful now that queued writes have their own share of the work reserve: the check lowers the budget to 236 MiB, where the edit's 232 MiB of queued work fits the budget but not a queued write's room, so it is still refused as retryable with the workspace unchanged.
 - Let a Reviews page whose policy falls back to the canonical team rows use the part of the metadata work reserve that queued writes are not holding while no work waits for room, so it is no longer refused with "work budget exceeded" while other reads hold their whole share; bulk reads still never enter the reserve (#312).
 - Let reads waiting on a shared recovery of a project's updates run their own recovery at once if the shared one panics, instead of waiting until their requests end (#327).

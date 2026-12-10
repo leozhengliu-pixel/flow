@@ -110,10 +110,13 @@ func TestScalePermissionDifferentialAndQueuedRevocation(t *testing.T) {
 			oracle.host, oracle.service, oracle.repository = oracleHost, oracleService, oracleRepo
 			// Settle the asynchronous per-replica credential telemetry before
 			// comparing complete bootstrap bodies, including lastUsedAt.
-			for _, repo := range []*store.SQLiteStore{oracleRepo, remote.repository} {
+			repos := []*store.SQLiteStore{oracleRepo, remote.repository}
+			for _, repo := range repos {
 				for _, secret := range []string{unrestricted, selected, empty} {
 					scaleWarmCredential(t, repo, workspace, secret)
 				}
+			}
+			for _, repo := range repos {
 				if err := repo.ReloadWorkspace(ctx, workspace); err != nil {
 					t.Fatal(err)
 				}
@@ -210,35 +213,27 @@ func scaleHTTPPeers(t *testing.T) (peerServers, store.DatabaseConfig) {
 
 func scaleWarmCredential(t *testing.T, repo *store.SQLiteStore, workspace, secret string) {
 	t.Helper()
-	ctx, finish := beginMetadataOutputReads(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ctx, finish := beginMetadataOutputReads(ctx)
 	defer finish()
 	auth, err := repo.AuthenticateAPIKeyRecord(ctx, workspace, secretHash(secret), applicationApproved)
 	if err != nil {
 		t.Fatal(err)
 	}
-	started := time.Now()
-	// A use recorded under a minute ago (for example by the fixture) makes the
-	// next RecordAPIKeyUse a throttled no-op, so there is no write to wait for.
-	var settled *time.Time
-	if data, ok := repo.WorkspaceMetadata(workspace); ok {
-		for _, key := range data.APIKeys {
-			if key.ID == auth.Key.ID && key.LastUsedAt != nil && started.Sub(*key.LastUsedAt) < 50*time.Second {
-				settled = key.LastUsedAt
-			}
-		}
-	}
-	if err := repo.RecordAPIKeyUse(t.Context(), workspace, auth.Key.ID, auth.Key.AuthorizationID); err != nil {
+	if err := repo.RecordAPIKeyUse(ctx, workspace, auth.Key.ID, auth.Key.AuthorizationID); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		data, ok := repo.WorkspaceMetadata(workspace)
-		if ok && slices.ContainsFunc(data.APIKeys, func(key domain.APIKey) bool {
-			return key.ID == auth.Key.ID && key.LastUsedAt != nil && (settled != nil || !key.LastUsedAt.Before(started))
-		}) {
-			return
-		}
-		time.Sleep(time.Millisecond)
+	// A use committed by another replica can throttle the write while this
+	// replica still holds an older revision.
+	if err := repo.DrainCredentialActivity(ctx); err != nil {
+		t.Fatalf("settle credential telemetry: %v", err)
 	}
-	t.Fatal("credential telemetry did not finish before the differential")
+	stored, err := repo.APIKeyAuthenticationByID(ctx, workspace, auth.Key.ID, applicationApproved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Key.LastUsedAt == nil {
+		t.Fatal("credential use was not stored")
+	}
 }
