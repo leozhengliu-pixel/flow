@@ -52,9 +52,13 @@ test('Pulse keeps the measured desktop illustration and full text column', async
 test('Reviews onboarding offers a real connection action and persisted opt-out', async ({ page, workspaceKey }) => {
   await page.goto(`/${workspaceKey}/reviews`)
   const header = page.locator('.reviews-topbar')
+  // The Reviews loading shell shows the same top bar until workspace data arrives, then the page replaces it;
+  // measure the onboarding top bar, which is the one with Get started.
+  const getStarted = header.getByRole('button', { name: 'Get started', exact: true })
+  await expect(getStarted).toBeVisible()
   await expect(header.locator('.reviews-desktop-icon')).toBeVisible()
   expect(Math.abs((await header.getByRole('heading', { name: 'Reviews' }).boundingBox())!.x - 284.5)).toBeLessThanOrEqual(1)
-  await header.getByRole('button', { name: 'Get started', exact: true }).click()
+  await getStarted.click()
   await expect(page).toHaveURL(/settings\/integrations\/github$/)
   await page.goto(`/${workspaceKey}/reviews`)
   await expect(page.getByRole('button', { name: 'Connect GitLab', exact: true })).toBeVisible()
