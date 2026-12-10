@@ -315,14 +315,18 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 		issueRequestAccessError(w, r, err)
 		return
 	}
+	var release func()
+	defer func() {
+		if release != nil {
+			finishIssueCreateRead(r.Context(), release)
+		}
+	}()
 	if s.store.BoundedMetadataEnabled() {
-		var release func()
 		var ok bool
 		metadata, release, ok = s.boundedIssueCreateTargets(w, r, query.Workspace, input)
 		if !ok {
 			return
 		}
-		defer finishIssueCreateRead(r.Context(), release)
 	} else if !s.authDisabled {
 		// The authorization built this projection a moment ago, before any
 		// write (request_metadata.go); otherwise build it.
@@ -383,6 +387,10 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	prepare.End()
 	prepare = telemetry.Timing{}
+	if release != nil {
+		finishIssueCreateRead(r.Context(), release)
+		release = nil
+	}
 	s.createIssue(w, r.WithContext(store.WithIssueRecordMutations(r.Context())))
 }
 

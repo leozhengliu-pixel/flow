@@ -123,6 +123,29 @@ func TestWriteAdmissionReadsSaturatingWorkBudget(t *testing.T) {
 	}
 }
 
+func TestWriteAdmissionProjectIssueCreateWithSaturatedReads(t *testing.T) {
+	peers, f, _, project := scaleActivationHTTPPeers(t)
+	peer := peers[0]
+	repo, workspace, team := peer.service.store, f.data.Workspace.URLKey, f.data.Teams[0].ID
+	release, err := repo.HoldMetadataReadWorkForTesting(repo.MetadataWorkReadRoomForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	const title = "Project issue while readers hold their share"
+	created := authRequest[domain.Issue](t, f.admin, http.MethodPost, peer.URL+"/api/issue-records", map[string]string{
+		"title": title, "teamId": team, "projectId": project,
+	}, workspace, http.StatusCreated)
+	release()
+	if err := peers[1].service.store.ReloadWorkspace(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
+	issue := authRequest[domain.Issue](t, f.admin, http.MethodGet, peers[1].URL+"/api/issue-records/"+created.ID, nil, workspace, http.StatusOK)
+	if issue.Title != title || issue.Team.ID != team || issue.Project == nil || issue.Project.ID != project {
+		t.Fatalf("persisted issue %s has title %q, team %s and project %+v", issue.ID, issue.Title, issue.Team.ID, issue.Project)
+	}
+}
+
 // A write that waits for the write lock past its admission deadline is
 // refused with a retryable 503 naming write.lock_wait.
 func TestWriteAdmissionLockWaitIsBounded(t *testing.T) {

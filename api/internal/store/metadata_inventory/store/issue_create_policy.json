@@ -1,0 +1,12 @@
+{
+  "source": "store/issue_create_policy.go",
+  "unmigrated": 0,
+  "consumers": {
+    "issueCreateTeamPolicy": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Copies only team policy from the resident projection at the exact pinned generation. The read owner admits the copy and retains its generation. Other generations decode the bounded policy fields. IssueCreatePolicy reads the live principal and the differential tests compare the resulting scope with the full viewer projection.",
+      "accessors": ["Bootstrap"]
+    }
+  }
+}

@@ -21,10 +21,8 @@ import (
 // the whole work budget, or to queue behind other writers for as long as its
 // client waited. Now:
 //
-//   - The work budget keeps a share (metadataWriteReserveBytes) that only
-//     interactive writes may use, and a write that waits for room has it held
-//     back from new reads (metadata_residency.go). Reads alone can therefore
-//     never refuse a write whose work fits that share.
+//   - The work budget reserves room for write preparation and page policy.
+//     New bulk reads leave room for writes waiting to retry (metadata_residency.go).
 //   - The write lock serves interactive writes before background writers
 //     (a background writer that waited long, or was passed over many times,
 //     still gets its turn), and an interactive write waits for it only until

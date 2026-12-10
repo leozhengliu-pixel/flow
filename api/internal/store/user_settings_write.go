@@ -59,11 +59,6 @@ func (s *SQLiteStore) MutateUserSettings(ctx context.Context, workspace, aggrega
 // ID, all read from the installed source.
 func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, workspace, eventType, aggregate string, payload any, mutate func(*domain.Bootstrap) error) error {
 	ctx = metadataLogicalUnpinnedContext(ctx)
-	ctx, release, err := s.admitMetadataWork(ctx, 8<<20+metadataPolicyBytes)
-	if err != nil {
-		return err
-	}
-	defer release()
 	if workspace == "" {
 		s.mu.RLock()
 		workspace = s.lastWorkspaceKey
@@ -71,12 +66,13 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 	}
 	var event domain.DomainEvent
 	var realtimePayload json.RawMessage
-	apply := func(ctx context.Context) error {
+	apply := func(ctx context.Context, callbackStarted func()) error {
 		event, realtimePayload = domain.DomainEvent{}, nil
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
 		}
 		defer s.writeMu.Unlock()
+		ctx = withCriticalAdmission(ctx)
 		if s.coordinator != nil {
 			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
 				return err
@@ -87,6 +83,21 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 			return err
 		}
 		defer source.Release()
+		ctx, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 8<<20)
+		if err != nil {
+			return err
+		}
+		defer release()
+		// Only userSettings changes. Admit the policy projected from the same
+		// generation before running the callback or opening the transaction.
+		owner := &ResourceRead{store: s}
+		defer owner.Close()
+		policy, cost, err := s.metadataLogicalPolicyAdmitted(ctx, source, func(size uint64) error {
+			return owner.reserve(ctx, size)
+		})
+		if err != nil {
+			return err
+		}
 		workspaceID, err := s.WorkspaceIDForKey(ctx, workspace)
 		if err != nil {
 			return err
@@ -170,6 +181,7 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 				next.ViewerRole = role
 			}
 		}
+		callbackStarted()
 		if err := mutate(&next); err != nil {
 			return err
 		}
@@ -294,10 +306,6 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 			}
 		}()
 		capture := tx.captureMetadataCommitStampFrom(workspace, baseStamp)
-		policy, cost, err := s.metadataLogicalPolicy(ctx, candidate)
-		if err != nil {
-			return err
-		}
 		s.metadataResidency.mu.Lock()
 		total := cost
 		for key, bytes := range s.metadataResidency.policy {
@@ -330,11 +338,13 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 		candidate = nil
 		return nil
 	}
-	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
-		if s.coordinator != nil {
-			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
-		}
-		return apply(ctx)
+	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		return s.retryMetadataWriteWork(ctx, func(ctx context.Context, callbackStarted func()) error {
+			if s.coordinator != nil {
+				return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx, callbackStarted) })
+			}
+			return apply(ctx, callbackStarted)
+		})
 	}, s.refreshConflictedLogicalMetadata(ctx, workspace))
 	if err != nil {
 		if errors.Is(err, ErrNoMutation) {

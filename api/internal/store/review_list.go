@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/telemetry"
@@ -26,6 +27,30 @@ func (s *SQLiteStore) ReviewListPage(ctx context.Context, workspace, principal s
 	order, skip, err := reviewListPosition(cursor)
 	if err != nil {
 		return ReviewPage{}, err
+	}
+	if authDisabled || s.metadataResidency == nil {
+		return s.readReviewListPage(ctx, workspace, principal, key, authDisabled, limit, cursor != "", order, skip)
+	}
+	ctx = context.WithValue(ctx, metadataPageWorkKey{}, true)
+	deadline := time.Now().Add(time.Duration(metadataWorkRetryWait.Load()))
+	for {
+		attempt, demand := withMetadataWorkDemand(ctx)
+		page, err := s.readReviewListPage(attempt, workspace, principal, key, false, limit, cursor != "", order, skip)
+		if !MetadataWorkContended(err) || !s.awaitMetadataWork(ctx, demand, deadline) {
+			return page, err
+		}
+	}
+}
+
+func (s *SQLiteStore) readReviewListPage(ctx context.Context, workspace, principal string, key *domain.APIKey, authDisabled bool, limit int, continued bool, order int64, skip int) (ReviewPage, error) {
+	if !authDisabled && s.metadataResidency != nil {
+		// Reserve ResolveAccess's base allowance before taking a connection.
+		work, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
+		if err != nil {
+			return ReviewPage{}, err
+		}
+		defer release()
+		ctx = work
 	}
 	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
@@ -48,7 +73,7 @@ func (s *SQLiteStore) ReviewListPage(ctx context.Context, workspace, principal s
 			return ReviewPage{}, err
 		}
 	}
-	page, err := readReviewListRows(snapshot, tx, workspace, limit, cursor != "", order, skip)
+	page, err := readReviewListRows(snapshot, tx, workspace, limit, continued, order, skip)
 	if err != nil {
 		return ReviewPage{}, err
 	}

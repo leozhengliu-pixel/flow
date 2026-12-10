@@ -33,6 +33,42 @@ func TestMetadataWorkRefusalDistinguishesLiveDemand(t *testing.T) {
 	}
 }
 
+func TestMetadataWorkPageRetryUsesOrdinaryRoomAndReserve(t *testing.T) {
+	const limit = 256 << 20
+	budget := newMetadataWorkBudget(limit)
+	repo := &SQLiteStore{metadataResidency: &metadataResidency{work: budget}}
+	reserve := budget.reserve()
+	_, releaseRead, err := repo.tryAdmitAdditionalMetadataWork(t.Context(), limit-reserve-4<<20+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseRead()
+	pageCtx := context.WithValue(t.Context(), metadataPageWorkKey{}, true)
+	_, releasePage, err := repo.tryAdmitAdditionalMetadataWork(pageCtx, reserve/4-2<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releasePage()
+	attempt, demand := withMetadataWorkDemand(pageCtx)
+	_, releaseBase, err := repo.tryAdmitAdditionalMetadataWork(attempt, 2<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repo.tryAdmitAdditionalMetadataWork(attempt, 4<<20); !MetadataWorkContended(err) {
+		t.Fatalf("page past both allowances = %v, want contention", err)
+	}
+	releaseBase()
+	releaseRead()
+	_, releaseRead, err = repo.tryAdmitAdditionalMetadataWork(t.Context(), limit-reserve-4<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseRead()
+	if !repo.awaitMetadataWork(pageCtx, demand, time.Now().Add(time.Second)) {
+		t.Fatal("page retry could not use both shares")
+	}
+}
+
 func TestMetadataWorkFullQueueRefusesOnlyFittingWorkAsContention(t *testing.T) {
 	budget := newMetadataWorkBudget(10)
 	budget.waiting = 128

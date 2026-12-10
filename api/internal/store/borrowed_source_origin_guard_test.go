@@ -91,7 +91,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	contracts := map[string]string{
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "cd293e8b786f9a7b18f5b5f94bb528035e88fb0ddc02ce17e7f7e2ce5281b46a",
-		"issue_records.go":      "f8df937626361dc8dcfdba0927a9542bf277361b9f8d530332e54238f9c25d00",
+		"issue_records.go":      "7bbc9ef2e7d50997dd5bb6fe83456fd713731b5f3caf1977bfbd28400452721c",
 		"issue_query.go":        "d80844f3b00e8ae157b3e4456ab7f8d5e02b643277f389213da652b005e563d9",
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
@@ -129,7 +129,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The bootstrap batch publishes only the encoded body and delivery
 		// stamps, after the owned read and its SQL snapshot have closed.
 		"../../cmd/server/issue_bootstrap_stream.go": "1e5f11edfd793ce8eaceb8a240d370510b7cb2b41378b85db8766b8dc1096046",
-		"../../cmd/server/issue_create_targets.go":   "4797fc2981774f90cbd94a0f00a835e5391e323bc28d5e067692b0b426172523",
+		"../../cmd/server/issue_create_targets.go":   "c8388a8f95c5cfb9c8d9771677cc490af631738391bdb5766b2dc1e3ca78218b",
+		// Create policy keeps its installed generation and projection under the returned release.
+		"issue_create_policy.go": "116fb1896a77fd4867edebbb7e66eaf1ca65f42c9d4800dab910db0651ecacb4",
 		// A point PATCH refreshes from the outer context after the failed read closes.
 		"../../cmd/server/issue_record_authorization_read.go": "cdfc03b06f8523999e33a3aa86261b776785d3b66ad87d6c03a73b43bc758b2d",
 		"../../cmd/server/issue_update_targets.go":            "9fcac2945c623d8824262201006ba806f9cbcb28c117c8bd020c45bfca7ab673",
@@ -141,7 +143,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_access_metadata.go":                            "56bb00e94d1140d29998d84db8a09474ac4428aa6bc69fa15b3cf502e652230b",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "8f37beba9fe0d11948ddced8c29ab457ac59feb44b7fce4b8ec7f385fc4506c1",
-		"metadata_copy_revision.go":                           "163e05eba08636c39836d9baedd6c965391fc7162658597730902151f7fa4998",
+		"metadata_copy_revision.go":                           "d3c185fc277bf158202d584382310a6fc5dad5fae8ab010353613d02637748b8",
 		"metadata_mutation.go":                                "1ad0c44c002d390d150e9d80f67b6da109f544887376f984534f14d5d768501e",
 		"metadata_record_scope.go":                            "9abfe30bcaa4776eba4716c066c64f7d279b695a1e8837133955a2bd95bc63c2",
 		"read_snapshot.go":                                    "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
@@ -227,7 +229,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_read_snapshot.go": "13cae7fbe50f86fd6f36302adfeb909a0277ea3af6a0b03c3330b974d27c3414",
 		// The review list binds its own SQL reader and owns the policy memo.
 		// Only decoded reviews outlive the request.
-		"review_list.go": "0432c94e5b233fd080bc65fc6e6ac801d087a20ad0e5b5388bcb7d2d30039e6a",
+		"review_list.go": "4a085540dabb337cfc7f121c81628ff2b27feecf58ca4837bf733e913f99a395",
 		// Shared views reject inherited SQL readers. The recovery snapshot
 		// releases its connection before the live token and privacy check.
 		"bounded_views_personal.go": "722b4780ddf414d31e0fa2a6b826ed7406f4a23f6ddad3ed6cd714bf9a90d311",
@@ -290,7 +292,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"resource_directory_read.go:beginResourceDirectoryRead:sql":         1,
 		"public_directory_read.go:ProjectedDirectory:sql":                   1,
 		"resource_read.go:BeginResourceRead:sql":                            1,
-		"review_list.go:ReviewListPage:sql":                                 1,
+		"review_list.go:readReviewListPage:sql":                             1,
 		"sync_requests.go:visitRequest:sql":                                 1,
 		"team_mutation.go:mutateTeamMetadata:sql":                           1,
 		"triage_suggestion_read.go:ViewerProjectionScope:metadata":          1,

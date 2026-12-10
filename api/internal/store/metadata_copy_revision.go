@@ -91,6 +91,20 @@ func readMetadataStamp(ctx context.Context, reader metadataRowReader, workspace 
 	return stamp, err
 }
 
+// Read the base revision and journal coverage from the same statement snapshot.
+func readMetadataStampWithCoverage(ctx context.Context, reader metadataRowReader, workspace string) (copyStamp, error) {
+	coverage, coverageArgs := recordJournalCoverageSQL(reader, workspace)
+	args := append([]any{workspace, cacheKindMetadata}, coverageArgs...)
+	var stamp copyStamp
+	var gaps int
+	err := reader.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`, (`+coverage+`) FROM workspace_states WHERE workspace_key=?`,
+		append(args, workspace)...).Scan(&stamp.workspaceID, &stamp.revision, &gaps)
+	if err == nil && gaps != 0 {
+		return copyStamp{}, ErrRecordJournalCoverage
+	}
+	return stamp, err
+}
+
 // copyRevisionLocked returns the revision the installed copy is exact at;
 // false when there is no copy or its revision is unknown. The caller holds mu.
 // A bounded image holds only the resident fields, so it is never the exact

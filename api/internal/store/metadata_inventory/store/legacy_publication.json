@@ -1,0 +1,12 @@
+{
+  "source": "store/legacy_publication.go",
+  "unmigrated": 0,
+  "consumers": {
+    "prepareIssueCreatePublication": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Reuses the bounded resident policy under the writer lock when it matches the journal-covered source and the candidate retains the same policy frames. An exact candidate with a lagging resident policy gets an admitted projection. Other candidates use the canonical preflight. The publication captures the commit stamp.",
+      "accessors": ["Bootstrap"]
+    }
+  }
+}

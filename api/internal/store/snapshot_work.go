@@ -29,10 +29,11 @@ func (s *SQLiteStore) tryAdmitAdditionalMetadataWork(ctx context.Context, bytes 
 		return ctx, nil, ErrMetadataWorkBudget
 	}
 	demand := metadataWorkDemandFrom(ctx)
-	// An interactive write may use the write reserve (metadataWorkBudget).
-	fit, queued := budget.admits(bytes, metadataWorkClassFrom(ctx))
-	if bytes <= 0 || bytes > budget.limit || !fit {
-		if bytes > 0 && demand != nil && demand.fits(bytes, budget.limit) {
+	class := metadataWorkClassFrom(ctx)
+	fit, protected := budget.admits(bytes, class)
+	fitsAlone := bytes > 0 && demand.fits(bytes, budget.limit)
+	if !fitsAlone || !fit {
+		if fitsAlone && demand != nil {
 			// The attempt would fit the budget: other work holds the room
 			// this admission needs.
 			demand.refuse(bytes)
@@ -43,6 +44,6 @@ func (s *SQLiteStore) tryAdmitAdditionalMetadataWork(ctx context.Context, bytes 
 		admission.Refused(false)
 		return ctx, nil, ErrMetadataWorkBudget
 	}
-	lease := budget.charge(ctx, demand, admission, bytes, queued)
+	lease := budget.charge(demand, admission, bytes, class, protected)
 	return context.WithValue(ctx, metadataWorkLeaseKey{}, lease), lease.releaser(demand, admission), nil
 }

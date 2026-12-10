@@ -476,9 +476,20 @@ func (p *legacyMetadataWritePlan) rebaseProjectProgressRow(ctx context.Context, 
 	if p.tx.dialect != "sqlite" {
 		lock = " FOR UPDATE"
 	}
+	const inlinePreimage = 32 << 10
 	var size, order int64
-	err = p.tx.QueryRowContext(ctx, "SELECT "+owner.byteLength("data")+",collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?"+lock,
-		p.workspace, row.id).Scan(&size, &order)
+	var raw []byte
+	length := owner.byteLength("data")
+	// Include small bodies in the locking read. Large bodies keep the
+	// measured read below so their memory charge reflects the actual size.
+	inline := owner.reserve(ctx, inlinePreimage*3) == nil
+	if inline {
+		err = p.tx.QueryRowContext(ctx, "SELECT "+length+",collection_order,CASE WHEN "+length+"<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?"+lock,
+			inlinePreimage, p.workspace, row.id).Scan(&size, &order, &raw)
+	} else {
+		err = p.tx.QueryRowContext(ctx, "SELECT "+length+",collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?"+lock,
+			p.workspace, row.id).Scan(&size, &order)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		backed, readErr := metadataFieldRecordBacked(ctx, p.tx, p.workspace, "projects", f.before.typ)
 		if readErr != nil {
@@ -497,6 +508,7 @@ func (p *legacyMetadataWritePlan) rebaseProjectProgressRow(ctx context.Context, 
 	if err != nil {
 		return true, err
 	}
+	row.lockedOrder, row.hasLockedOrder = int(order), true
 	if p.tx.dialect == "sqlite" && p.store.db.journalReady.Load() {
 		p.tx.journalOrder = recordJournalOrder{p.workspace, "projects", row.id, order, true}
 	}
@@ -505,14 +517,14 @@ func (p *legacyMetadataWritePlan) rebaseProjectProgressRow(ctx context.Context, 
 	}
 	var input io.ReaderAt
 	if size <= legacyProjectDirectBytes {
-		if err := owner.reserve(ctx, uint64(size)*3); err != nil {
-			return true, err
-		}
-		var raw []byte
-		length := owner.byteLength("data")
-		if err := p.tx.QueryRowContext(ctx, "SELECT CASE WHEN "+length+"=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?"+lock,
-			size, p.workspace, row.id).Scan(&raw); err != nil {
-			return true, err
+		if !inline || size > inlinePreimage {
+			if err := owner.reserve(ctx, uint64(size)*3); err != nil {
+				return true, err
+			}
+			if err := p.tx.QueryRowContext(ctx, "SELECT CASE WHEN "+length+"=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?"+lock,
+				size, p.workspace, row.id).Scan(&raw); err != nil {
+				return true, err
+			}
 		}
 		if raw == nil || int64(len(raw)) != size {
 			return true, ErrConcurrentWrite
@@ -520,8 +532,9 @@ func (p *legacyMetadataWritePlan) rebaseProjectProgressRow(ctx context.Context, 
 		// The ordinary rebase leaves an identical wire preimage alone,
 		// including native UTF-8 and time values. Compare before parsing any
 		// progress arrays or resolving display references from the SQL row.
-		if nativeBody.cost <= 4<<10 {
-			body, err := nativeBody.Value(ctx, 4<<10)
+		const directBodyBytes = 32 << 10 // fits the rebase owner's base allowance
+		if nativeBody.cost <= directBodyBytes {
+			body, err := nativeBody.Value(ctx, directBodyBytes)
 			if err != nil {
 				return true, err
 			}

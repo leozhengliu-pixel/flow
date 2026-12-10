@@ -30,6 +30,31 @@ type issueCreateInputs struct {
 	events   int
 }
 
+var issueCreateInputFields = []string{
+	"users", "teams", "teamSettings", "teamParents", "workspaceSettings", "teamMembers",
+	"notificationPreferences", "pushSubscriptions", "userSettings", "cycleSettings",
+	"cycles", "labels", "labelGroups", "settings", "issueSlas", "slaRules", "members",
+	"states", "projects", "issueTemplates", "workflowDefinitions", "triageRoutingRules",
+	"triageResponsibilities", "issueSuggestions",
+}
+
+func cloneIssueCreateInputs(ctx context.Context, source *metadataLogicalSource) (*metadataLogicalSource, error) {
+	ctx = metadataLogicalSourceScratchContext(ctx, source)
+	return source.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+		switch name {
+		case "projects":
+			// Project values are cloned after selecting the referenced rows.
+		case "workspace", "viewerRole", "slaEvents", "workflowRuns", "triageAssignments":
+			return metadataLogicalSnapshotCloneNode(ctx, node)
+		default:
+			if slices.Contains(issueCreateInputFields, name) {
+				return metadataLogicalSnapshotCloneNode(ctx, node)
+			}
+		}
+		return metadataAggregateStoredNode{node}, false, nil
+	})
+}
+
 func (s *SQLiteStore) loadIssueCreateInputs(ctx context.Context, source *metadataLogicalSource, data *domain.Bootstrap, input domain.IssueCreateInput) (_ *issueCreateInputs, err error) {
 	if err := source.Retain(); err != nil {
 		return nil, err
@@ -316,13 +341,7 @@ func (s *SQLiteStore) loadIssueCreateInputs(ctx context.Context, source *metadat
 
 func (r *issueCreateInputs) install(data *domain.Bootstrap) {
 	input, target := reflect.ValueOf(r.data), reflect.ValueOf(data).Elem()
-	for _, name := range []string{
-		"users", "teams", "teamSettings", "teamParents", "workspaceSettings", "teamMembers",
-		"notificationPreferences", "pushSubscriptions", "userSettings", "cycleSettings",
-		"cycles", "labels", "labelGroups", "settings", "issueSlas", "slaRules", "members",
-		"states", "projects", "issueTemplates", "workflowDefinitions", "triageRoutingRules",
-		"triageResponsibilities", "issueSuggestions",
-	} {
+	for _, name := range issueCreateInputFields {
 		index, _, _ := metadataLogicalField(name)
 		target.Field(index).Set(input.Field(index))
 	}

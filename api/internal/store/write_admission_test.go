@@ -57,22 +57,35 @@ func TestMetadataWorkReadsCannotExhaustWriteReserve(t *testing.T) {
 	}
 	budget := repo.metadataResidency.work
 	budget.mu.Lock()
-	unclaim := budget.claimWriteNeed(reserve / 2)
+	unclaim := budget.claimWriteNeed(reserve)
 	budget.mu.Unlock()
 	queuedAttempt, _ := withMetadataWorkDemand(queuedCtx)
 	if _, _, err := repo.tryAdmitAdditionalMetadataWork(queuedAttempt, 1); !MetadataWorkContended(err) {
 		t.Fatalf("queued writes took room a waiting lock holder claimed: %v", err)
 	}
+	pageCtx := context.WithValue(t.Context(), metadataPageWorkKey{}, true)
+	_, releasePage, err := repo.tryAdmitAdditionalMetadataWork(pageCtx, reserve/4)
+	if err != nil {
+		t.Fatalf("page policy was refused despite its reserved share: %v", err)
+	}
+	defer releasePage()
+	if _, _, err := repo.tryAdmitAdditionalMetadataWork(queuedAttempt, 1); !MetadataWorkContended(err) {
+		t.Fatalf("queued writes took the page share: %v", err)
+	}
 	budget.mu.Lock()
 	unclaim()
 	budget.mu.Unlock()
-	_, releaseSecond, err := repo.tryAdmitAdditionalMetadataWork(queuedCtx, reserve/2)
+	_, releaseSecond, err := repo.tryAdmitAdditionalMetadataWork(queuedCtx, reserve/4)
 	if err != nil {
 		t.Fatalf("a second queued write within the reserve was refused: %v", err)
 	}
 	if _, _, err := repo.tryAdmitAdditionalMetadataWork(queuedAttempt, 1); !MetadataWorkContended(err) {
-		t.Fatalf("queued writes took more than the reserve: %v", err)
+		t.Fatalf("queued writes took more than their share: %v", err)
 	}
+	if _, _, err := repo.tryAdmitAdditionalMetadataWork(pageCtx, 1); !errors.Is(err, ErrMetadataWorkBudget) {
+		t.Fatalf("a late page exceeded the limit: %v", err)
+	}
+	releasePage()
 	releaseSecond()
 	releaseQueued()
 	// The write holding the lock, and the sign-in check, use the reserve.
@@ -161,7 +174,7 @@ func TestMetadataWorkWaitingWriteGoesAheadOfReads(t *testing.T) {
 		t.Fatalf("after the wait: claimed %d, used %d", budget.writeNeed, budget.used)
 	}
 	budget.writeNeed = limit
-	if !budget.fits(limit-2*reserve, false) || budget.fits(limit-2*reserve+1, false) {
+	if budget.readRoom() != limit-2*reserve {
 		t.Fatal("claims kept more than a reserve's worth from reads")
 	}
 	budget.writeNeed = 0

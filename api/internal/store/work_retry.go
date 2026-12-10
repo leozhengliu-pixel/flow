@@ -119,10 +119,14 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	need := demand.need
 	demand.mu.Unlock()
 	budget := s.metadataResidency.work
+	priority := metadataWorkWrite(ctx)
+	class := metadataWorkClassFrom(ctx)
+	if priority {
+		class = workHolder
+	}
 	if need <= 0 {
 		return false
 	}
-	priority := metadataWorkWrite(ctx)
 	write := WriteAdmissionFrom(ctx)
 	if write != nil && write.Deadline().Before(deadline) {
 		deadline = write.Deadline()
@@ -137,7 +141,11 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	budget.mu.Lock()
-	if need > budget.limit {
+	limit := budget.limit
+	if class == workPageRead {
+		limit -= budget.reserve() - budget.reserve()/4
+	}
+	if need > limit {
 		budget.mu.Unlock()
 		return false
 	}
@@ -163,7 +171,7 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	}()
 	for {
 		budget.mu.Lock()
-		if priority && need <= budget.limit-budget.used || !priority && budget.fits(need, false) {
+		if fit, _ := budget.admits(need, class); fit {
 			budget.mu.Unlock()
 			outcome = "admitted"
 			return true
@@ -245,7 +253,7 @@ func (s *SQLiteStore) MetadataWorkReadRoomForTesting() int {
 	work := s.metadataResidency.work
 	work.mu.Lock()
 	defer work.mu.Unlock()
-	return max(0, work.limit-work.used-work.reserve()-min(work.writeNeed, work.reserve()))
+	return work.readRoom()
 }
 
 // MetadataWriteReserveForTesting reports the work budget's write reserve.

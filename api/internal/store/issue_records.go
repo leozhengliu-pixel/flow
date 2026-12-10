@@ -400,6 +400,11 @@ func (s *SQLiteStore) writeIssueRecord(ctx context.Context, tx *sqlTx, workspace
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	return s.persistIssueRecord(ctx, tx, workspace, issue, values, raw, metadata, false)
+}
+
+func (s *SQLiteStore) persistIssueRecord(ctx context.Context, tx *sqlTx, workspace string, issue domain.Issue, values []any, raw []byte, metadata []domain.Bootstrap, probeEmptyIndexes bool) error {
+	admission := issueRecordWriteAdmission(ctx)
 	next := values[len(values)-1].([]byte)
 	if bytes.Equal(raw, next) {
 		return nil
@@ -455,6 +460,13 @@ func (s *SQLiteStore) writeIssueRecord(ctx context.Context, tx *sqlTx, workspace
 	}
 	if err := syncApplicationTask(ctx, tx, workspace, issue, raw); err != nil {
 		return err
+	}
+	if probeEmptyIndexes {
+		var err error
+		ctx, err = withEmptyIssueIndexes(ctx, tx, workspace, issue.ID)
+		if err != nil {
+			return err
+		}
 	}
 	return syncIssueIndexes(ctx, tx, workspace, []domain.Issue{issue})
 }

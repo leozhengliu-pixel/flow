@@ -1020,18 +1020,7 @@ func (e *residentDocumentEdit) commitStamp(ctx context.Context, tx *sqlTx) (copy
 	if !e.store.metadataResidency.requireCoverage {
 		return readMetadataStamp(ctx, tx, e.workspace)
 	}
-	// Read coverage and the base revision from the same snapshot, in one
-	// round trip while the write lock is held.
-	coverage, coverageArgs := recordJournalCoverageSQL(tx, e.workspace)
-	var stamp copyStamp
-	var gaps int
-	args := append([]any{e.workspace, cacheKindMetadata}, coverageArgs...)
-	err := tx.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`, (`+coverage+`) FROM workspace_states WHERE workspace_key=?`,
-		append(args, e.workspace)...).Scan(&stamp.workspaceID, &stamp.revision, &gaps)
-	if err == nil && gaps != 0 {
-		err = ErrRecordJournalCoverage
-	}
-	return stamp, err
+	return readMetadataStampWithCoverage(ctx, tx, e.workspace)
 }
 
 // lockEditorSave keeps a checkpoint or permission change from passing the

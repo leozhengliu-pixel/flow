@@ -3,10 +3,39 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"flow/api/internal/domain"
 )
+
+var issueIndexTables = [...]string{
+	"issue_search_documents", "issue_attachment_records", "issue_label_records", "issue_subscriber_records",
+	"issue_permission_records", "issue_identifier_aliases", "issue_attribute_records",
+}
+
+type emptyIssueIndexesKey struct{}
+
+type emptyIssueIndexes struct {
+	tx            *sqlTx
+	workspace, id string
+}
+
+// Check the indexes together after the transaction locks the issue row
+// by writing it. An older orphan still needs the normal diff.
+func withEmptyIssueIndexes(ctx context.Context, tx *sqlTx, workspace, id string) (context.Context, error) {
+	var queries []string
+	var args []any
+	for _, table := range issueIndexTables {
+		queries = append(queries, "EXISTS(SELECT 1 FROM "+table+" WHERE workspace_key=? AND issue_id=?)")
+		args = append(args, workspace, id)
+	}
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT "+strings.Join(queries, " OR "), args...).Scan(&exists); err != nil || exists {
+		return ctx, err
+	}
+	return context.WithValue(ctx, emptyIssueIndexesKey{}, emptyIssueIndexes{tx, workspace, id}), nil
+}
 
 // Index changes are set differences, not delete-and-reinsert operations. A
 // title edit must not generate row events for every label and subscriber.
@@ -78,7 +107,9 @@ func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table 
 		// than a cascade commit. Compare against the current index rows.
 		lock = " FOR UPDATE"
 	}
-	for start := 0; start < len(ids); start += 250 {
+	preimage, _ := ctx.Value(emptyIssueIndexesKey{}).(emptyIssueIndexes)
+	empty := len(ids) == 1 && preimage.tx == tx && preimage.workspace == workspace && preimage.id == ids[0] && slices.Contains(issueIndexTables[:], table)
+	for start := 0; !empty && start < len(ids); start += 250 {
 		where, args := bindList("issue_id", ids[start:min(start+250, len(ids))])
 		rows, err := tx.QueryContext(ctx, "SELECT "+strings.Join(columns, ",")+" FROM "+table+" WHERE workspace_key=? AND "+where+lock, append([]any{workspace}, args...)...)
 		if err != nil {

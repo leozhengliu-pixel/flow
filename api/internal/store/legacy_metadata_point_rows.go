@@ -226,6 +226,48 @@ func (p *legacyMetadataWritePlan) projectProgressPointHeaders(ctx context.Contex
 	return true, p.retainPointRows(ctx, f, rows)
 }
 
+func (p *legacyMetadataWritePlan) rebuiltProjectPointHeaders(ctx context.Context, prior, f *legacyMetadataWriteField) (bool, error) {
+	// The scoped rebuild changes only the selected projects' progress fields
+	// in place. When rebase kept the original frame, the first plan still
+	// identifies every possible change and its locked preimage.
+	if _, scoped := p.progress.(*scopedIssueReactionProgress); !scoped || prior.before != f.before {
+		return p.pointHeaders(ctx, f)
+	}
+	if f.before == f.next {
+		return true, nil
+	}
+	rows := make([]legacyMetadataWriteRow, 0, len(prior.rows))
+	visited := 0
+	err := f.next.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+		ordinal := int(key.Int())
+		index, locked := prior.point[ordinal]
+		if !locked {
+			return nil
+		}
+		old := prior.rows[index]
+		if metadataLogicalFrameOrigin(old.before) != metadataLogicalFrameOrigin(node) {
+			old.next = node
+			old.forced = false
+			rows = append(rows, old)
+		}
+		visited++
+		if visited == len(prior.rows) {
+			return errMetadataAggregateStop
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errMetadataAggregateStop) {
+		return false, err
+	}
+	if visited != len(prior.rows) {
+		return false, nil
+	}
+	if len(rows) == 0 {
+		return true, nil
+	}
+	return true, p.retainPointRows(ctx, f, rows)
+}
+
 func (p *legacyMetadataWritePlan) pointRowsBacked(ctx context.Context, f *legacyMetadataWriteField, count int) (bool, error) {
 	var stored int64
 	err := p.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field=?`, p.workspace, f.field.name).Scan(&stored)
@@ -266,6 +308,19 @@ func (p *legacyMetadataWritePlan) retainPointRows(ctx context.Context, f *legacy
 func (p *legacyMetadataWritePlan) pointFastReady(ctx context.Context, f *legacyMetadataWriteField, shapes map[string]string) error {
 	fast := shapes[f.field.name] == "array" && !legacyMetadataPointRefusedForTesting.Load()
 	if fast {
+		if f.rebuiltPoints {
+			orders := make(map[string]int, len(f.rows))
+			for _, row := range f.rows {
+				if !row.hasLockedOrder || row.deleted {
+					break
+				}
+				orders[row.id] = row.lockedOrder
+			}
+			if len(orders) == len(f.rows) {
+				f.lockedOrders = orders
+				return nil
+			}
+		}
 		var err error
 		if fast, err = p.arrayFastReady(ctx, f); err != nil {
 			return err

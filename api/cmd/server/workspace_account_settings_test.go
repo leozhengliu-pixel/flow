@@ -227,6 +227,24 @@ func (f scaleTeamCreateFixture) workspaceAccountSettingsDifferential(t *testing.
 	}
 }
 
+func TestAccountSettingsWriteWithSaturatedReads(t *testing.T) {
+	peers, f, _, _ := scaleActivationHTTPPeers(t)
+	peer := peers[0]
+	repo, workspace := peer.service.store, f.data.Workspace.URLKey
+	release, err := repo.HoldMetadataReadWorkForTesting(repo.MetadataWorkReadRoomForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	const timezone = "Europe/Paris"
+	settings := authRequest[domain.UserSettings](t, f.admin, http.MethodPatch, peer.URL+"/api/account/settings", map[string]string{
+		"timezone": timezone,
+	}, workspace, http.StatusOK)
+	if settings.Timezone != timezone {
+		t.Fatalf("saved timezone %q, want %q", settings.Timezone, timezone)
+	}
+}
+
 func TestAccountSettings(t *testing.T) {
 	f := scaleTeamCreateSetup(t)
 	oldSlots := webhookDeliverySlots

@@ -165,6 +165,23 @@ func TestCreationProjectionScope(t *testing.T) {
 				if !reflect.DeepEqual(old.Data, next.Data) || !reflect.DeepEqual(want, got) {
 					t.Fatal("capturing the scope changed the literal projection or its original scope")
 				}
+				var policySQL int
+				policy, scope, release, err := read.IssueCreatePolicy(store.WithSQLStatementObserver(t.Context(), func(string) { policySQL++ }), principal.user.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				if !reflect.DeepEqual(scope, want) || len(policy.Teams) != len(old.Data.Teams) || policy.ViewerRole != old.Data.ViewerRole {
+					t.Fatal("create policy changed the viewer's team projection")
+				}
+				for i, team := range old.Data.Teams {
+					if policy.Teams[i].ID != team.ID || teamContentVisible(policy, team.ID) != teamContentVisible(old.Data, team.ID) {
+						t.Fatalf("create policy changed visibility of %s", team.ID)
+					}
+				}
+				if policySQL >= newSQL {
+					t.Fatalf("create policy used %d SQL statements, full projection used %d", policySQL, newSQL)
+				}
 				if oldSQL == 0 || oldScopeSQL == 0 || newSQL != oldSQL {
 					t.Fatalf("projection SQL before=%d+%d after=%d", oldSQL, oldScopeSQL, newSQL)
 				}

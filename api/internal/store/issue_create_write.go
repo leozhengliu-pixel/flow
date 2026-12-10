@@ -104,13 +104,8 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return err
 		}
 		attempt.owner.source = source
-		beforeImage, err := metadataLogicalInstalledCandidate(ctx, source)
-		if err != nil {
-			return err
-		}
-		defer beforeImage.Release()
 		cloneTiming := telemetry.Begin(ctx, telemetry.MetadataSnapshotClone)
-		cloned, err := cloneMetadataLogicalSnapshotExcept(ctx, beforeImage, "projects")
+		cloned, err := cloneIssueCreateInputs(ctx, source)
 		cloneTiming.End()
 		if err != nil {
 			return err
@@ -142,24 +137,20 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return err
 		}
 		defer tx.Rollback()
-		if err := writeIssueNumber(ctx, tx, workspace, 0); err != nil {
-			return err
-		}
 		lock := ""
 		if s.dialect != "sqlite" {
 			lock = " FOR UPDATE"
 		}
-		var last int
-		if err := tx.QueryRowContext(ctx, `SELECT last_number FROM issue_number_sequences WHERE workspace_key=?`+lock, workspace).Scan(&last); err != nil {
+		last, err := lockIssueCreateSequence(ctx, tx, workspace, lock)
+		if err != nil {
 			return err
 		}
 		data.NextIssueNumber = last + 1
+		readStamp := readMetadataStamp
 		if s.metadataResidency.requireCoverage {
-			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
-				return err
-			}
+			readStamp = readMetadataStampWithCoverage
 		}
-		baseStamp, err := readMetadataStamp(ctx, tx, workspace)
+		baseStamp, err := readStamp(ctx, tx, workspace)
 		if err != nil {
 			return err
 		}
@@ -168,16 +159,23 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		}
 		attempt.rows = s.newIssueMutationRows(tx, workspace)
 		if key := IssueCreationKey(ctx); key != "" {
-			records, err := attempt.rows.load(ctx, []string{key}, true)
-			if err != nil {
+			var present int
+			err := tx.QueryRowContext(ctx, `SELECT 1 FROM issue_records WHERE workspace_key=? AND id=?`+lock, workspace, key).Scan(&present)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
-			if record, ok := records[key]; ok {
-				var issue domain.Issue
-				if err := json.Unmarshal(record.raw, &issue); err != nil {
+			if err == nil {
+				records, err := attempt.rows.load(ctx, []string{key}, true)
+				if err != nil {
 					return err
 				}
-				data.Issues = append(data.Issues, issue)
+				if record, ok := records[key]; ok {
+					var issue domain.Issue
+					if err := json.Unmarshal(record.raw, &issue); err != nil {
+						return err
+					}
+					data.Issues = append(data.Issues, issue)
+				}
 			}
 		}
 		previous := map[string]domain.Issue{}
@@ -382,26 +380,26 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		if prior := source.fields[projects].documentProjectIndex(); prior != nil {
 			_, _ = buildDocumentProjectIndex(ctx, candidate, prior, nil, true)
 		}
-		publication, err := s.prepareLegacyResidentPublication(ctx, tx, workspace, candidate, baseStamp, source.Stamp() == baseStamp, false)
+		traceMark(ctx, "publication-index")
+		publication, err := s.prepareIssueCreatePublication(ctx, tx, workspace, source, candidate, baseStamp)
 		if err != nil {
 			candidate.Release()
 			return err
 		}
 		defer publication.Close()
-		traceMark(ctx, "publication-prepare")
+		traceMark(ctx, "publication-policy")
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: id, Payload: raw, CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: data.Workspace.ID, WorkspaceKey: workspace}); err != nil {
 			return err
 		}
 		traceMark(ctx, "event-prepare")
-		if err := tx.Commit(); err != nil {
+		if err := tx.commit(func() error {
+			defer telemetry.Begin(ctx, telemetry.MetadataPublicationInstall).End()
+			metadataWritten = tx.metadataWritten
+			return publication.Install()
+		}); err != nil {
 			return err
 		}
 		traceMark(ctx, "commit")
-		if err := publication.Install(); err != nil {
-			return err
-		}
-		traceMark(ctx, "publication-install")
-		metadataWritten = tx.metadataWritten
 		return nil
 	}
 	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
@@ -421,6 +419,23 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 	}
 	s.publishMutation(ctx, workspace, event, realtime)
 	return nil
+}
+
+func lockIssueCreateSequence(ctx context.Context, tx *sqlTx, workspace, lock string) (int, error) {
+	const query = `SELECT last_number FROM issue_number_sequences WHERE workspace_key=?`
+	var last int
+	if lock != "" {
+		err := tx.QueryRowContext(ctx, query+lock, workspace).Scan(&last)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return last, err
+		}
+	}
+	// SQLite takes its database write lock before reading a creation snapshot.
+	if err := writeIssueNumber(ctx, tx, workspace, 0); err != nil {
+		return 0, err
+	}
+	err := tx.QueryRowContext(ctx, query+lock, workspace).Scan(&last)
+	return last, err
 }
 
 func (s *SQLiteStore) issueCreateFamilyIDs(ctx context.Context, tx *sqlTx, workspace, column, parent, lock string, owner *ResourceRead) ([]string, error) {

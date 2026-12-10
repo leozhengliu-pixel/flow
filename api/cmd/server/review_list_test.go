@@ -171,6 +171,13 @@ func TestScaleReviewListPages(t *testing.T) {
 
 func readReviewListBudget(t *testing.T, repo *store.SQLiteStore, workspace, viewer, allowed, hidden, cursor string) {
 	t.Helper()
+	if repo.BoundedMetadataEnabled() {
+		release, err := repo.HoldMetadataReadWorkForTesting(repo.MetadataWorkLimitForTesting() - repo.MetadataWriteReserveForTesting())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+	}
 	reviewReads, issueReads, statements := 0, 0, 0
 	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
 		statements++

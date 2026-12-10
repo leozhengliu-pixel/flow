@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 type legacyResidentPublication struct {
@@ -13,19 +14,52 @@ type legacyResidentPublication struct {
 	owner       *ResourceRead
 }
 
+// Issue creation has already checked journal coverage and validated the root
+// while merging its changes. An exact base with unchanged policy frames
+// needs no additional SQL policy scan. The commit stamp fences peers.
+func (s *SQLiteStore) prepareIssueCreatePublication(ctx context.Context, tx *sqlTx, workspace string, source, candidate *metadataLogicalSource, base copyStamp) (*legacyResidentPublication, error) {
+	timing := telemetry.Begin(ctx, telemetry.MetadataPublicationPrepare)
+	path := "canonical-policy"
+	defer func() { timing.EndKind(path) }()
+	exact := source.Stamp() == base && !source.behind.Load()
+	if exact && s.metadataResidency.requireCoverage && s.RecordJournalReady() && candidate.Stamp().workspaceID == base.workspaceID {
+		for _, name := range append(metadataLogicalPolicyFields(), "workspace", "viewer", "viewerRole") {
+			index, _, _ := metadataLogicalField(name)
+			if source.fields[index] != candidate.fields[index] {
+				return s.prepareLegacyResidentPublication(ctx, tx, workspace, candidate, base, exact, false)
+			}
+		}
+		s.mu.RLock()
+		r := s.metadataResidency
+		r.mu.Lock()
+		policy := s.workspaces[workspace]
+		cost, measured := r.policy[workspace]
+		current := r.logical[workspace] == source && r.stamps[workspace] == base
+		r.mu.Unlock()
+		s.mu.RUnlock()
+		if current && measured && policy.Workspace.ID == base.workspaceID {
+			path = "resident-policy"
+			publication, err := s.prepareMetadataLogicalPublication(ctx, tx, workspace, candidate, base, true, false)
+			if err != nil {
+				return nil, err
+			}
+			return &legacyResidentPublication{publication: publication, policy: policy, cost: cost}, nil
+		}
+		// A logical-only write can advance the source independently of the
+		// resident projection. Admit a new projection from the exact candidate.
+		path = "candidate-policy"
+		return s.prepareLegacyPolicyPublication(ctx, tx, workspace, candidate, base, true, false)
+	}
+	return s.prepareLegacyResidentPublication(ctx, tx, workspace, candidate, base, exact, false)
+}
+
 // The caller holds writeMu through preparation, SQL commit and Install.
 // Candidate ownership transfers only on success.
-func (s *SQLiteStore) prepareLegacyResidentPublication(ctx context.Context, tx *sqlTx, workspace string, candidate *metadataLogicalSource, baseStamp copyStamp, exact, last bool) (_ *legacyResidentPublication, err error) {
+func (s *SQLiteStore) prepareLegacyResidentPublication(ctx context.Context, tx *sqlTx, workspace string, candidate *metadataLogicalSource, baseStamp copyStamp, exact, last bool) (*legacyResidentPublication, error) {
 	if s == nil || !s.BoundedMetadataEnabled() || tx == nil || tx.database != s.db || tx.dialect != s.dialect || candidate == nil {
 		return nil, ErrBoundedMetadataCoverage
 	}
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
-	owner := &ResourceRead{store: s}
-	defer func() {
-		if err != nil {
-			owner.Close()
-		}
-	}()
 	if candidate.Stamp().workspaceID == "" || candidate.Stamp().workspaceID != baseStamp.workspaceID {
 		return nil, ErrMetadataRecordQuery
 	}
@@ -56,6 +90,17 @@ func (s *SQLiteStore) prepareLegacyResidentPublication(ctx context.Context, tx *
 	if canonical.workspaceID != baseStamp.workspaceID {
 		return nil, ErrMetadataRecordQuery
 	}
+	return s.prepareLegacyPolicyPublication(ctx, tx, workspace, candidate, baseStamp, exact, last)
+}
+
+func (s *SQLiteStore) prepareLegacyPolicyPublication(ctx context.Context, tx *sqlTx, workspace string, candidate *metadataLogicalSource, baseStamp copyStamp, exact, last bool) (_ *legacyResidentPublication, err error) {
+	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
+	owner := &ResourceRead{store: s}
+	defer func() {
+		if err != nil {
+			owner.Close()
+		}
+	}()
 	policy, cost, err := s.metadataLogicalPolicyAdmitted(ctx, candidate, func(cost uint64) error {
 		return owner.reserve(ctx, cost)
 	})

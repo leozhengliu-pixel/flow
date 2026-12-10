@@ -20,6 +20,8 @@ type legacyMetadataWriteRow struct {
 	id, parent          string
 	before, next        metadataLogicalNode
 	oldOrdinal, ordinal int
+	lockedOrder         int
+	hasLockedOrder      bool
 	changed, deleted    bool
 	forced              bool
 	packDocument        bool
@@ -45,6 +47,8 @@ type legacyMetadataWriteField struct {
 	point map[int]int
 	// rebuiltPoints means Rebuild supplied the final image for a point field.
 	rebuiltPoints bool
+	// lockedOrders contains orders already read under the project row locks.
+	lockedOrders map[string]int
 }
 
 type legacyMetadataWritePlan struct {
@@ -257,7 +261,7 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 				field: field.field, before: canonicalBefore, next: rebuilt.fields[field.field.index],
 			}
 			if field.point != nil {
-				planned, err := plan.pointHeaders(ctx, replacement)
+				planned, err := plan.rebuiltProjectPointHeaders(ctx, field, replacement)
 				if err != nil {
 					return nil, err
 				}
@@ -1616,9 +1620,13 @@ func (p *legacyMetadataWritePlan) writeArray(ctx context.Context, f *legacyMetad
 			lookup = append(lookup, row.id)
 		}
 	}
-	orders, err := p.orders(ctx, f.field.name, lookup)
-	if err != nil {
-		return err
+	orders := f.lockedOrders
+	if orders == nil {
+		var err error
+		orders, err = p.orders(ctx, f.field.name, lookup)
+		if err != nil {
+			return err
+		}
 	}
 	write := func(index, order int) error {
 		row := &f.rows[f.order[index]]

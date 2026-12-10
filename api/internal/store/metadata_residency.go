@@ -274,13 +274,9 @@ func (r *metadataResidency) replacePolicyCosts(costs map[string]int) error {
 // Admission covers internal callers too, and happens before a SQL snapshot
 // or workspace write lock is held. A nested operation reuses its live lease.
 //
-// Writes (metadataWorkPriority) admit against the whole limit; every other
-// admission leaves the reserve free, and also, up to another reserve's worth,
-// the room writes refused under their lock are waiting for (writeNeed).
-// Reads alone therefore never fill the budget for a write: a write whose work
-// fits the reserve is admitted at once however many reads run. A read larger
-// than the read share still runs when nothing else holds or waits for the
-// budget.
+// The lock holder and sign-in checks can use the whole limit. Bulk reads leave
+// the reserve and up to another reserve's worth of outstanding write claims
+// free. Page policy reads and queued writes have separate shares of the reserve.
 type metadataWorkBudget struct {
 	mu                   sync.Mutex
 	limit, used, waiting int
@@ -288,6 +284,8 @@ type metadataWorkBudget struct {
 	writeNeed int
 	// queued is what writes not holding the write lock hold of the reserve.
 	queued int
+	// pages is the part of the reserve held by interactive page reads.
+	pages int
 	// peak is the highest used so far (MetadataWorkPeakForTesting).
 	peak     int
 	changed  chan struct{}
@@ -295,7 +293,7 @@ type metadataWorkBudget struct {
 }
 
 // metadataWriteReserveBytes is the share of a work budget of limit bytes kept
-// for interactive writes: an eighth, between 16 MiB and 64 MiB. A budget
+// for interactive work: an eighth, between 16 MiB and 64 MiB. A budget
 // under 128 MiB (only set explicitly: the smallest automatic one is 256 MiB)
 // keeps none.
 func metadataWriteReserveBytes(limit int) int {
@@ -305,33 +303,19 @@ func metadataWriteReserveBytes(limit int) int {
 	return min(max(limit/8, 16<<20), 64<<20)
 }
 
-// reserve is the part of the limit only interactive writes may hold (the
-// caller holds b.mu).
+// reserve is the part of the limit held back from bulk reads.
 func (b *metadataWorkBudget) reserve() int {
 	return metadataWriteReserveBytes(b.limit)
 }
 
-// fits reports whether bytes more fit the budget for an admission of the
-// priority given (the caller holds b.mu).
-func (b *metadataWorkBudget) fits(bytes int, priority bool) bool {
-	if priority {
-		return bytes <= b.limit-b.used
-	}
+func (b *metadataWorkBudget) readRoom() int {
 	reserve := b.reserve()
-	// Waiting writes hold back at most another reserve's worth from reads.
 	claimed := min(b.writeNeed, reserve)
-	if bytes <= b.limit-b.used-reserve-claimed {
-		return true
-	}
-	// A read larger than the read share runs alone.
-	return bytes > b.limit-reserve && bytes <= b.limit && b.used == 0 && b.writeNeed == 0
+	return max(0, min(b.limit-b.used, b.limit-(b.used-b.queued-b.pages)-reserve-claimed))
 }
 
-// metadataWorkPriority reports whether ctx's admissions may use the write
-// reserve: the writer holding the write lock (one at a time; writes still
-// queued for the lock compete with reads, so they do not gather the budget
-// while they queue), and the small sign-in check every request makes
-// (withCriticalAdmission).
+// metadataWorkPriority reports whether ctx can use all remaining room. This
+// applies to the write lock holder and the small sign-in check.
 func metadataWorkPriority(ctx context.Context) bool {
 	return writeLockHeld(ctx) || criticalAdmission(ctx)
 }
@@ -349,16 +333,16 @@ type metadataWorkClass uint8
 const (
 	// workRead: the read share only (the limit less the reserve and claims).
 	workRead metadataWorkClass = iota
-	// workQueuedWrite: a write not (yet) holding the write lock, such as its
-	// authorization: the read share, and besides it the reserve for all such
-	// writes together, less the room writers refused under their lock have
-	// claimed (awaitMetadataWork), so queued writes never keep the writer
-	// holding the lock waiting and never gather the read share.
+	// workQueuedWrite: a write preparing or waiting for the write lock.
 	workQueuedWrite
+	// workPageRead: a bounded page's authorization and projection work.
+	workPageRead
 	// workHolder: the writer holding the write lock, or the sign-in check:
 	// the whole limit.
 	workHolder
 )
+
+type metadataPageWorkKey struct{}
 
 func metadataWorkClassFrom(ctx context.Context) metadataWorkClass {
 	switch {
@@ -366,28 +350,38 @@ func metadataWorkClassFrom(ctx context.Context) metadataWorkClass {
 		return workHolder
 	case metadataWorkWrite(ctx):
 		return workQueuedWrite
+	case ctx.Value(metadataPageWorkKey{}) == true:
+		return workPageRead
 	}
 	return workRead
 }
 
-// admits reports whether bytes more fit for class, and whether they draw on
-// the queued writes' share of the reserve (the caller holds b.mu).
-func (b *metadataWorkBudget) admits(bytes int, class metadataWorkClass) (fit, queued bool) {
+// admits reports how many of the requested bytes draw on the class's share
+// of the reserve. The rest can use the same room as a bulk read (b.mu is held).
+func (b *metadataWorkBudget) admits(bytes int, class metadataWorkClass) (bool, int) {
+	if bytes > b.limit-b.used {
+		return false, 0
+	}
+	reserve := b.reserve()
+	pageShare := reserve / 4
+	protected := 0
 	switch class {
 	case workHolder:
-		return b.fits(bytes, true), false
+		return true, 0
 	case workQueuedWrite:
-		if b.fits(bytes, false) {
-			return true, false
-		}
-		reserve := b.reserve()
-		return bytes <= b.limit-b.used && b.queued+bytes <= reserve-min(b.writeNeed, reserve), true
+		// Keep half the original reserve for preparation despite write claims.
+		queuedShare := reserve - pageShare - min(b.writeNeed, reserve/4)
+		protected = max(0, queuedShare-b.queued)
+	case workPageRead:
+		protected = max(0, pageShare-b.pages)
 	}
-	return b.fits(bytes, false), false
+	protected = min(bytes, protected)
+	// A bulk read larger than the read share can still run alone.
+	return bytes-protected <= b.readRoom() || class != workPageRead && bytes > b.limit-reserve && b.used == 0 && b.writeNeed == 0, protected
 }
 
 // claimWriteNeed holds room back from new reads while a write that the budget
-// refused under its lock waits to run again (awaitMetadataWork); fits keeps at
+// refused under its lock waits to run again (awaitMetadataWork); readRoom keeps at
 // most a reserve's worth of all claims from reads. The returned func gives the
 // claim back (the caller holds b.mu for both).
 func (b *metadataWorkBudget) claimWriteNeed(bytes int) func() {
@@ -397,11 +391,11 @@ func (b *metadataWorkBudget) claimWriteNeed(bytes int) func() {
 }
 
 type metadataWorkLease struct {
-	budget *metadataWorkBudget
-	bytes  int
-	live   bool
-	// queued: charged to the queued writes' share of the reserve.
-	queued bool
+	budget    *metadataWorkBudget
+	bytes     int
+	live      bool
+	class     metadataWorkClass
+	protected int
 }
 
 type metadataWorkLeaseKey struct{}
@@ -440,8 +434,8 @@ func (b *metadataWorkBudget) acquire(ctx context.Context, bytes int) (context.Co
 		admission.Refused(true)
 		return ctx, nil, errMetadataWorkContended
 	}
-	if fit, queued := b.admits(bytes, class); fit {
-		lease := b.charge(ctx, demand, admission, bytes, queued)
+	if fit, protected := b.admits(bytes, class); fit {
+		lease := b.charge(demand, admission, bytes, class, protected)
 		b.mu.Unlock()
 		return context.WithValue(ctx, metadataWorkLeaseKey{}, lease), lease.releaser(demand, admission), nil
 	}
@@ -490,8 +484,8 @@ func (b *metadataWorkBudget) acquire(ctx context.Context, bytes int) (context.Co
 			outcome = "refused"
 			return ctx, nil, ErrMetadataWorkBudget
 		}
-		if fit, queued := b.admits(bytes, class); fit {
-			lease := b.charge(ctx, demand, admission, bytes, queued)
+		if fit, protected := b.admits(bytes, class); fit {
+			lease := b.charge(demand, admission, bytes, class, protected)
 			b.mu.Unlock()
 			outcome = "admitted"
 			return context.WithValue(ctx, metadataWorkLeaseKey{}, lease), lease.releaser(demand, admission), nil
@@ -518,15 +512,18 @@ func (b *metadataWorkBudget) acquire(ctx context.Context, bytes int) (context.Co
 }
 
 // charge admits bytes (the caller holds b.mu and checked the room).
-func (b *metadataWorkBudget) charge(_ context.Context, demand *metadataWorkDemand, admission telemetry.Admission, bytes int, queued bool) *metadataWorkLease {
+func (b *metadataWorkBudget) charge(demand *metadataWorkDemand, admission telemetry.Admission, bytes int, class metadataWorkClass, protected int) *metadataWorkLease {
 	demand.charge(bytes)
 	b.used += bytes
 	b.peak = max(b.peak, b.used)
-	if queued {
-		b.queued += bytes
+	switch class {
+	case workQueuedWrite:
+		b.queued += protected
+	case workPageRead:
+		b.pages += protected
 	}
 	admission.Charge(int64(bytes))
-	return &metadataWorkLease{budget: b, bytes: bytes, live: true, queued: queued}
+	return &metadataWorkLease{budget: b, bytes: bytes, live: true, class: class, protected: protected}
 }
 
 // notifyLocked wakes the waiters after the room or the claims changed (the
@@ -553,8 +550,11 @@ func (l *metadataWorkLease) release(demand *metadataWorkDemand, admission teleme
 	}
 	l.live = false
 	b.used -= l.bytes
-	if l.queued {
-		b.queued -= l.bytes
+	switch l.class {
+	case workQueuedWrite:
+		b.queued -= l.protected
+	case workPageRead:
+		b.pages -= l.protected
 	}
 	demand.charge(-l.bytes)
 	admission.Charge(-int64(l.bytes))

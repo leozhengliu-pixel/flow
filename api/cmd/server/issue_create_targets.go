@@ -51,6 +51,13 @@ func (s *server) boundedIssueCreateTargets(w http.ResponseWriter, r *http.Reques
 				releases = append(releases, projected.Close)
 				data.Users = projected.Data.Users
 			}
+		} else if input.TeamID != "" && input.TemplateID == "" && (input.AssigneeID == nil || *input.AssigneeID == "") {
+			policy, selected, close, err := installed.IssueCreatePolicy(r.Context(), authUser(r).ID)
+			if err != nil {
+				return fail(err)
+			}
+			releases = append(releases, close)
+			data, scope = policy, &selected
 		} else {
 			projected, err := installed.ProjectedWorkspaceWithScope(r.Context(), authUser(r).ID)
 			if err != nil {
