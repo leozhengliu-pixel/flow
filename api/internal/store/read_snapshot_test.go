@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -18,7 +19,12 @@ func TestWorkspaceReadKeepsOutlineAndBodiesConsistent(t *testing.T) {
 	initial := repo.Bootstrap()
 	key := initial.Workspace.URLKey
 	issue := initial.Issues[0]
-	ctx, release, err := repo.BeginWorkspaceRead(t.Context(), key)
+	// Serving stores are bounded: a whole-workspace read must say it is COLD
+	// work (the compatibility stream) or name a metadata scope.
+	if _, _, err := repo.BeginWorkspaceRead(t.Context(), key); !errors.Is(err, ErrBoundedMetadataCoverage) {
+		t.Fatalf("an unscoped read was served without the compatibility stream: %v", err)
+	}
+	ctx, release, err := repo.BeginWorkspaceRead(WithColdWork(t.Context(), "export snapshot"), key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,12 +33,9 @@ func TestWorkspaceReadKeepsOutlineAndBodiesConsistent(t *testing.T) {
 	if err != nil || len(outline.Issues) == 0 {
 		t.Fatalf("outline: %v", err)
 	}
-	err = repo.MutateWorkspace(WithIssueRecordMutations(t.Context(), issue.ID), key, "issue.updated", issue.ID, nil, func(data *domain.Bootstrap) error {
-		for i := range data.Issues {
-			if data.Issues[i].ID == issue.ID {
-				data.Issues[i].Description = "Written after the export started"
-			}
-		}
+	// The issue point writer commits while the snapshot is open.
+	_, err = repo.UpdateIssueRecord(t.Context(), key, issue.ID, nil, IssueMutationScope{}, func(_ *domain.Bootstrap, current *domain.Issue) error {
+		current.Description = "Written after the export started"
 		return nil
 	})
 	if err != nil {

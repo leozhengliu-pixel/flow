@@ -61,10 +61,12 @@ func inlineMetadataReloadEqual(t *testing.T, repo *SQLiteStore, config DatabaseC
 
 // Record writers (team catalog, project records, personal settings) used to
 // write rows for a field the root keeps inline, or skip an edit whose row
-// was missing. They now persist inline fields whole, like the legacy delta
-// writer, or fall back to it.
+// was missing. They now persist inline fields whole. Serving stores are
+// bounded, so these writes run on the bounded point writers the handlers call
+// (CreateTeamRecords, the scoped project edit, UpdatePortfolioProject,
+// MutateUserSettings); the generic unscoped MutateWorkspace has no
+// whole-workspace fallback for them and refuses before the callback runs.
 func TestInlineMetadataRecordWritersPersist(t *testing.T) {
-	// Project record writes need record hydration.
 	repo, config, data := inlineRebaseStore(t)
 	workspace := data.Workspace.URLKey
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
@@ -91,15 +93,61 @@ func TestInlineMetadataRecordWritersPersist(t *testing.T) {
 			t.Fatalf("fixture %s is not stored inline: %v", field, err)
 		}
 	}
+	// The writes carry no COLD work or scope, so they cannot reach the COLD
+	// legacy (whole-workspace) writer: only a bounded point writer serves them.
+	pointWrite := func(t *testing.T, name string, write func() error) {
+		t.Helper()
+		if err := write(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	projectNames := func(t *testing.T, want string) {
+		t.Helper()
+		fresh := inlineMetadataReloadEqual(t, repo, config, workspace, "projects")
+		names := []string{}
+		for _, project := range fresh.Projects {
+			if strings.HasPrefix(project.ID, "inline-project") {
+				names = append(names, project.Name)
+			}
+		}
+		if strings.Join(names, ",") != want {
+			t.Fatalf("projects after the record write: %v", names)
+		}
+	}
+	rename := func(name string) func(*domain.Bootstrap) error {
+		return func(data *domain.Bootstrap) error {
+			for index := range data.Projects {
+				if data.Projects[index].ID == "inline-project" {
+					data.Projects[index].Name = name
+				}
+			}
+			return nil
+		}
+	}
+
+	t.Run("generic-writer-refuses", func(t *testing.T) {
+		for _, write := range []struct{ event, aggregate string }{
+			{"team.created", "inline-team"}, {"project.updated", "inline-project"}, {"user_settings.updated", "inline-user"},
+		} {
+			called := false
+			err := repo.MutateWorkspace(ContextWithActor(t.Context(), data.Viewer), workspace, write.event, write.aggregate, map[string]any{"name": "Refused"}, func(*domain.Bootstrap) error {
+				called = true
+				return nil
+			})
+			if !errors.Is(err, ErrBoundedMetadataCoverage) || called {
+				t.Fatalf("unscoped %s ran on the generic writer: called=%t err=%v", write.event, called, err)
+			}
+		}
+	})
 
 	t.Run("team-catalog", func(t *testing.T) {
-		if err := repo.MutateWorkspaceWithAggregate(ContextWithActor(t.Context(), data.Viewer), workspace, "team.created", map[string]any{"name": "Inline"}, func(data *domain.Bootstrap) (string, error) {
-			data.Teams = append(data.Teams, domain.Team{ID: "inline-team", Name: "Inline", Key: "INL"})
-			data.Labels = append(data.Labels, domain.IssueLabel{ID: "inline-label-new", Name: "New", Scope: "inline-team", CreatedAt: at})
-			return "inline-team", nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+		pointWrite(t, "team.created", func() error {
+			return repo.CreateTeamRecords(ContextWithActor(t.Context(), data.Viewer), workspace, map[string]any{"name": "Inline"}, TeamCreateWrite{TeamID: "inline-team"}, func(data *domain.Bootstrap) error {
+				data.Teams = append(data.Teams, domain.Team{ID: "inline-team", Name: "Inline", Key: "INL"})
+				data.Labels = append(data.Labels, domain.IssueLabel{ID: "inline-label-new", Name: "New", Scope: "inline-team", CreatedAt: at})
+				return nil
+			})
+		})
 		fresh := inlineMetadataReloadEqual(t, repo, config, workspace, "teams", "labels")
 		names := []string{}
 		for _, label := range fresh.Labels {
@@ -113,41 +161,34 @@ func TestInlineMetadataRecordWritersPersist(t *testing.T) {
 	})
 
 	t.Run("project-record", func(t *testing.T) {
-		ctx := WithProjectRecordSelection(ContextWithActor(t.Context(), data.Viewer), func(domain.Bootstrap) (MetadataRecordScope, bool) {
-			return MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: "inline-project"}}}, true
+		// The scoped edit updateProject runs for a simple edit.
+		name := "Edited"
+		scope := MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: "inline-project"}}}
+		pointWrite(t, "project.updated", func() error {
+			return repo.MutateWorkspaceScoped(WithScopedSelectionWrite(ContextWithActor(t.Context(), data.Viewer)), workspace, "project.updated", "inline-project", domain.ProjectMutationInput{Name: &name}, scope, rename(name))
 		})
-		if err := repo.MutateWorkspace(ctx, workspace, "project.updated", "inline-project", map[string]any{"name": "Edited"}, func(data *domain.Bootstrap) error {
-			for index := range data.Projects {
-				if data.Projects[index].ID == "inline-project" {
-					data.Projects[index].Name = "Edited"
-				}
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		fresh := inlineMetadataReloadEqual(t, repo, config, workspace, "projects")
-		names := []string{}
-		for _, project := range fresh.Projects {
-			if strings.HasPrefix(project.ID, "inline-project") {
-				names = append(names, project.Name)
-			}
-		}
-		if strings.Join(names, ",") != "First,Second,Edited" {
-			t.Fatalf("projects after the record write: %v", names)
-		}
+		projectNames(t, "First,Second,Edited")
+	})
+
+	t.Run("project-portfolio", func(t *testing.T) {
+		// The project image writer updateProject runs for other edits.
+		name := "Edited again"
+		pointWrite(t, "project.updated", func() error {
+			return repo.UpdatePortfolioProject(ContextWithActor(scaleResourceOutputContext(t), data.Viewer), workspace, "inline-project", domain.ProjectMutationInput{Name: &name}, rename(name))
+		})
+		projectNames(t, "First,Second,Edited again")
 	})
 
 	t.Run("user-settings", func(t *testing.T) {
-		if err := repo.MutateWorkspace(ContextWithActor(t.Context(), data.Viewer), workspace, "user_settings.updated", "inline-user", map[string]any{"language": "fr"}, func(data *domain.Bootstrap) error {
-			settings := data.UserSettings["inline-user"]
-			settings.Language = "fr"
-			data.UserSettings["inline-user"] = settings
-			data.UserSettings["inline-user-new"] = domain.UserSettings{UserID: "inline-user-new", Language: "de"}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+		pointWrite(t, "user_settings.updated", func() error {
+			return repo.MutateUserSettings(ContextWithActor(t.Context(), data.Viewer), workspace, "inline-user", map[string]any{"language": "fr"}, func(data *domain.Bootstrap) error {
+				settings := data.UserSettings["inline-user"]
+				settings.Language = "fr"
+				data.UserSettings["inline-user"] = settings
+				data.UserSettings["inline-user-new"] = domain.UserSettings{UserID: "inline-user-new", Language: "de"}
+				return nil
+			})
+		})
 		fresh := inlineMetadataReloadEqual(t, repo, config, workspace, "userSettings")
 		if fresh.UserSettings["inline-user"].Language != "fr" || fresh.UserSettings["inline-user-new"].Language != "de" || fresh.UserSettings[long].Language != "en" {
 			t.Fatalf("user settings after the record write: %v", fresh.UserSettings)
