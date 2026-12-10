@@ -26,6 +26,7 @@ import { MentionBody } from '@/components/editor/mentions/mention-body'
 import { ChatPlatformIcon } from '@/components/settings/integration-brand-icon'
 import { chatTeamNotificationsCopy, useChatPlatform } from '@/lib/chat-platform'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
+import { loadProjectBody } from '@/lib/resource-bodies'
 
 const EVENT_OPTIONS = [
   ['issueAdded', 'An issue is added to the project'],
@@ -99,8 +100,12 @@ export function ProjectActionsMenu({ project, favorited, onDelete, onFavorite, o
   const now = useCurrentTimeMs()
   const pulse = useProjectPulse(project, events, pulseSubscribed, menuOpen, setEvents)
   const visible = (label: string) => !query || `${label} ${t(label)}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())
-  const markdown = `# ${project.name}\n\n${project.summary}${project.description ? `\n\n${project.description}` : ''}`
+  const markdown = (description: string) => `# ${project.name}\n\n${project.summary}${description ? `\n\n${description}` : ''}`
   const copy = (value: string) => void navigator.clipboard.writeText(value).then(() => toast.success(t('Copied to clipboard'))).catch(() => toast.error(t('Could not copy to clipboard')))
+  // The paged workspace data can leave the description out: read it before copying.
+  const copyOverview = () => project.descriptionOmitted
+    ? void loadProjectBody(undefined, project.id).then(loaded => copy(markdown(loaded.description ?? '')), () => toast.error(t('Could not copy to clipboard')))
+    : copy(markdown(project.description))
   const remind = async (value: string) => {
     setSaving(true)
     try { await onRemind(value); setCustomReminder(false); toast.success(t('Reminder set')) }
@@ -140,7 +145,7 @@ export function ProjectActionsMenu({ project, favorited, onDelete, onFavorite, o
           <ProjectMenuItem icon={<Link2/>} label="Copy URL" shortcut="⌘ ⇧ ," onSelect={() => copy(location.href)}/>
           <ProjectMenuItem icon={<Clipboard/>} label="Copy title" shortcut="⌘ ⇧ '" onSelect={() => copy(project.name)}/>
           <ProjectMenuItem icon={<Link2/>} label="Copy title as link" shortcut="⌘ C" onSelect={() => copy(`[${project.name}](${location.href})`)}/>
-          <ProjectMenuItem icon={<Copy/>} label="Copy overview as Markdown" shortcut="⌘ ⌥ C" onSelect={() => copy(markdown)}/>
+          <ProjectMenuItem icon={<Copy/>} label="Copy overview as Markdown" shortcut="⌘ ⌥ C" onSelect={copyOverview}/>
         </ProjectSubmenu>}
         {separator(1)}
         {visible(favoriteLabel) && <ProjectMenuItem label={favoriteLabel} icon={<FlowFavoriteIcon/>} shortcut="⌥ F" onSelect={onFavorite}/>}

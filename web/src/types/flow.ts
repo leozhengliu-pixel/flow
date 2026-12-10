@@ -300,6 +300,10 @@ export interface FlowDocument {
   content: string;
   contentState?: string;
   contentData?: Record<string, unknown>;
+  /** The paged workspace data left the body (`content`, `contentState`, `contentData`, `revisions`) out; the document's own read returns it. */
+  contentOmitted?: boolean;
+  /** The start of the omitted `content`. */
+  contentPreview?: string;
   creator: User;
   botActor?: ActorBot;
   projectIds: UUID[];
@@ -830,6 +834,10 @@ export interface Project {
   previousSlugIds?: string[];
   summary: string;
   description: string;
+  /** The paged workspace data left `description` and `descriptionRevisions` out; the project's own read returns them. */
+  descriptionOmitted?: boolean;
+  /** The start of the omitted description, sent only when `summary` is empty. */
+  descriptionPreview?: string;
   icon?: string;
   color: string;
   priority: number;

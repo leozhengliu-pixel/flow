@@ -225,11 +225,26 @@ func (s *server) issueRecordsBootstrap(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if err := omitPagedIssueBootstrapBodies(r, &data, nil); err != nil {
+		issueRecordsErrorFor(w, r, err)
+		return
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Add("Server-Timing", fmt.Sprintf("bootstrap;dur=%.2f", float64(time.Since(started).Microseconds())/1000))
 	// Streamed: a large workspace's bootstrap is tens of MiB of JSON, which
 	// writeJSON would hold in one buffer until the client has read it all.
 	writeStreamedJSON(r.Context(), w, 200, data)
+}
+
+// omitPagedIssueBootstrapBodies leaves project descriptions and document
+// bodies out of the route's default (paged) response; the project-list and
+// issue-detail projections already leave them out. Chat reads the metadata in
+// process through issueRecordsBootstrapData and keeps the bodies.
+func omitPagedIssueBootstrapBodies(r *http.Request, data *domain.Bootstrap, chunks store.ResourceBodyChunks) error {
+	if projectListBootstrapRequested(r) || r.Header.Get("X-Flow-Projection") == "issue-detail" {
+		return nil
+	}
+	return store.PagedIssueBootstrapBodies(r.Context(), data, chunks)
 }
 
 // issueRecordsBootstrapData is the viewer's workspace metadata the bootstrap

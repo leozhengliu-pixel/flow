@@ -9,6 +9,7 @@ import { findDocumentBySlugSuffix } from '@/lib/document-slug'
 import { modelRecordKind } from '@/lib/sync-wire'
 import { openResourceClient, readResourceCollection, readResourceDirectory, resourceEndpointUnavailable } from '@/lib/resource-window-transport'
 import { removeDocument, upsertDocument } from '@/lib/realtime-entity-sync'
+import { documentContentPending } from '@/lib/resource-bodies'
 
 type DocumentRoute = Extract<AppRoute, { kind: 'document' }>
 const missingDocumentRoute = Symbol('missingDocumentRoute')
@@ -210,7 +211,7 @@ export function documentBodyLoaded(data: BootstrapData, document: FlowDocument):
     return Boolean(payload && typeof payload === 'object' && 'content' in payload && typeof payload.content === 'string')
   }
   const client = syncClientFor(data)
-  if (!client) return !data.resourceDetailsOmitted
+  if (!client) return !data.resourceDetailsOmitted && !documentContentPending(document)
   const key = { kind: 'document', id: document.id }
   const record = client.get(key)
   return record?.completeness === 'detail' || record?.completeness === 'stale' && Boolean(client.getDetail(key))

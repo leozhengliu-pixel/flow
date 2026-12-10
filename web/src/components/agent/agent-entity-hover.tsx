@@ -18,6 +18,7 @@ import { ViewGlyph } from '@/components/views/view-icon-picker'
 import { useI18n } from '@/i18n/i18n'
 import { useLinkedIssue } from '@/components/issue/use-issues-by-id'
 import { markdownPlainText } from '@/lib/markdown-plain-text'
+import { projectSummaryText } from '@/lib/resource-bodies'
 import type { BootstrapData, FlowDocument, Initiative, Issue, Project, SavedView } from '@/types/flow'
 import type { AgentEntity } from './agent-entity-refs'
 import styles from './agent-entity-hover.module.css'
@@ -105,7 +106,7 @@ function ProjectCard({ data, project }: { data: BootstrapData; project: Project 
   const percent = Math.round((project.progress ?? 0) * 100)
   return <>
     <div className={styles.title}><ProjectGlyph project={project}/><span data-i18n-ignore>{project.name}</span></div>
-    {(project.summary || project.description) && <p className={styles.summary} data-i18n-ignore>{markdownPlainText(project.summary || project.description)}</p>}
+    {projectSummaryText(project) && <p className={styles.summary} data-i18n-ignore>{markdownPlainText(projectSummaryText(project))}</p>}
     <hr className={styles.rule}/>
     <div className={styles.props}>
       <Prop icon={<ProjectStatusIcon color={project.status.color} name={project.status.name} progress={project.progress} size={16} type={project.status.type}/>}>{t(project.status.name)}</Prop>
@@ -168,8 +169,8 @@ function DocumentCard({ data, document }: { data: BootstrapData; document: FlowD
 }
 
 /** The body as one line of plain text (a leading heading that repeats the title is dropped), for the card's summary line. */
-function documentSummary(document: Pick<FlowDocument, 'title' | 'content'>) {
-  const body = (document.content ?? '').replace(/^\s*#{1,6}[ \t]+(.*)\n+/, (match, heading: string) => heading.trim() === document.title.trim() ? '' : match)
+function documentSummary(document: Pick<FlowDocument, 'title' | 'content' | 'contentPreview'>) {
+  const body = (document.content || document.contentPreview || '').replace(/^\s*#{1,6}[ \t]+(.*)\n+/, (match, heading: string) => heading.trim() === document.title.trim() ? '' : match)
   const line = markdownPlainText(body).trim()
   return line.length > 160 ? `${line.slice(0, 157)}…` : line
 }

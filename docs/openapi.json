@@ -42741,6 +42741,13 @@
             "additionalProperties": true,
             "type": "object"
           },
+          "contentOmitted": {
+            "description": "ContentOmitted marks a copy whose body (Content, ContentState, ContentData, Revisions) was left out (the paged issue bootstrap); the document's own read returns it. ContentPreview is the start of Content.",
+            "type": "boolean"
+          },
+          "contentPreview": {
+            "type": "string"
+          },
           "contentState": {
             "type": "string"
           },
@@ -43288,6 +43295,13 @@
           "contentData": {
             "additionalProperties": true,
             "type": "object"
+          },
+          "contentOmitted": {
+            "description": "ContentOmitted marks a copy whose body (Content, ContentState, ContentData, Revisions) was left out (the paged issue bootstrap); the document's own read returns it. ContentPreview is the start of Content.",
+            "type": "boolean"
+          },
+          "contentPreview": {
+            "type": "string"
           },
           "contentState": {
             "type": "string"
@@ -47894,6 +47908,13 @@
           "description": {
             "type": "string"
           },
+          "descriptionOmitted": {
+            "description": "DescriptionOmitted marks a copy whose Description and DescriptionRevisions were left out (the paged issue bootstrap); the project's record read returns them. DescriptionPreview is then the start of the description, sent only when Summary is empty.",
+            "type": "boolean"
+          },
+          "descriptionPreview": {
+            "type": "string"
+          },
           "descriptionRevisions": {
             "items": {
               "$ref": "#/components/schemas/ProjectDescriptionRevision"
@@ -48254,6 +48275,13 @@
             "type": "array"
           },
           "description": {
+            "type": "string"
+          },
+          "descriptionOmitted": {
+            "description": "DescriptionOmitted marks a copy whose Description and DescriptionRevisions were left out (the paged issue bootstrap); the project's record read returns them. DescriptionPreview is then the start of the description, sent only when Summary is empty.",
+            "type": "boolean"
+          },
+          "descriptionPreview": {
             "type": "string"
           },
           "descriptionRevisions": {
@@ -48985,6 +49013,13 @@
             "type": "array"
           },
           "description": {
+            "type": "string"
+          },
+          "descriptionOmitted": {
+            "description": "DescriptionOmitted marks a copy whose Description and DescriptionRevisions were left out (the paged issue bootstrap); the project's record read returns them. DescriptionPreview is then the start of the description, sent only when Summary is empty.",
+            "type": "boolean"
+          },
+          "descriptionPreview": {
             "type": "string"
           },
           "descriptionRevisions": {

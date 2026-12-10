@@ -1,5 +1,6 @@
 import { deriveResourceCounts } from '@/lib/resource-counts'
 import { mergeAgentSessions } from '@/lib/agent-session-merge'
+import { retainLoadedBodies } from '@/lib/resource-bodies'
 import type { BootstrapData, Issue, IssueLabel, Project, RealtimeEvent } from '@/types/flow'
 
 // Server mutations for these events never create, delete or rewrite issue,
@@ -33,7 +34,9 @@ export function metadataOnlyRealtimeEvent(event: Pick<RealtimeEvent, 'type'>): b
  * milestone, label copies and counts) are refreshed from the new metadata the
  * same way the server derives them for a full bootstrap.
  */
-export function mergeWorkspaceMetadata(current: BootstrapData, next: BootstrapData): BootstrapData {
+export function mergeWorkspaceMetadata(current: BootstrapData, refreshed: BootstrapData): BootstrapData {
+  // The paged metadata leaves project descriptions and document bodies out; keep the ones already loaded.
+  const next = retainLoadedBodies(current, refreshed)
   const projects = new Map(next.projects.map(project => [project.id, project]))
   const issues = syncIssueReferences(current.issues, current, next).map(issue => {
     if (!issue.project) return issue

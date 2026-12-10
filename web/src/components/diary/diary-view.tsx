@@ -19,6 +19,7 @@ import {
   type DiaryEntry,
 } from './diary-model'
 import './diary.css'
+import { documentContentPending } from '@/lib/resource-bodies'
 
 export function DiaryView({
   data,
@@ -29,7 +30,7 @@ export function DiaryView({
 }) {
   const { t } = useI18n()
   const [entries, setEntries] = useState<DiaryEntry[]>(() =>
-    data.documents.filter(doc => isDiaryDocument(doc, data.viewer)).map(toDiaryEntry),
+    data.documents.filter(doc => isDiaryDocument(doc, data.viewer) && !documentContentPending(doc)).map(toDiaryEntry),
   )
   const [busy, setBusy] = useState(false)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
@@ -40,7 +41,7 @@ export function DiaryView({
       const docs = await listDocuments({ archived: 'false' })
       return docs.filter(doc => isDiaryDocument(doc, data.viewer)).map(toDiaryEntry)
     } catch {
-      return data.documents.filter(doc => isDiaryDocument(doc, data.viewer)).map(toDiaryEntry)
+      return data.documents.filter(doc => isDiaryDocument(doc, data.viewer) && !documentContentPending(doc)).map(toDiaryEntry)
     }
   }, [data.documents, data.viewer])
 

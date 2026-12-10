@@ -50,6 +50,12 @@ func (s *server) issueRecordsBootstrapBounded(w http.ResponseWriter, r *http.Req
 			}
 		}
 		if err == nil {
+			// Bodies are left out before Prepare binds Data to the output.
+			if err = omitPagedIssueBootstrapBodies(r, &read.Data, read.StreamString); err != nil {
+				read.Close()
+			}
+		}
+		if err == nil {
 			// Authority and the output's admission are settled before the
 			// status is written: a refusal is still a response.
 			enterIssueBootstrapStage(r.Context(), telemetry.BootstrapPrepare)

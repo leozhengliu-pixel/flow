@@ -200,7 +200,7 @@ function pageOptions({ ctx, data, docs, page: current, query, t, open, choose }:
   switch (current.id) {
     case 'documentOpen':
       return [...data.documents].filter(item => !item.archivedAt).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 300).map(item => ({
-        id: item.id, label: documentDisplayTitle(item, t), entity: true, keywords: `${item.title} ${item.content?.slice(0, 120) ?? ''}`, detail: parentLabel(data, item),
+        id: item.id, label: documentDisplayTitle(item, t), entity: true, keywords: `${item.title} ${(item.content || item.contentPreview)?.slice(0, 120) ?? ''}`, detail: parentLabel(data, item),
         icon: <DocumentGlyph document={item}/>, select: choose(() => open(item)),
       }))
     case 'documentCreateIn':

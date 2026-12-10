@@ -288,7 +288,7 @@ export function InitiativeDetailPage(props: Props) {
         color: project.color,
         group: props.viewer.id === project.lead?.id || (project.memberIds ?? []).includes(props.viewer.id) ? 'your' : 'other',
         previewData: {
-          summary: project.summary || markdownPlainText(project.description),
+          summary: project.summary || markdownPlainText(project.description || project.descriptionPreview || ''),
           status: project.status.name,
           milestone: (project.milestones ?? [])[0]?.name,
           team: (project.teamIds ?? []).map(id => props.teams.find(team => team.id === id)?.name).filter(Boolean).join(', '),

@@ -365,6 +365,8 @@ async function fetchAllInboxNotifications(): Promise<BootstrapData['notification
 
 import { useWorkspaceRealtime } from "@/hooks/use-workspace-realtime";
 import { useRouteDocument } from "@/hooks/use-route-document";
+import { applyProjectBody, documentContentPending, loadProjectBody, projectDescriptionPending, retainLoadedBodies } from '@/lib/resource-bodies';
+import { useProjectBody } from '@/hooks/use-project-body';
 import { isPulseRealtimeEvent, pulseSidebarPath, pulseUnread } from "@/components/pulse/pulse-unread";
 import { projectUpdatesSnapshot, rebaseBootstrapProjectUpdates, useEntityUpdatesLoader, useRequestEntityUpdates } from "@/lib/entity-updates";
 import { applyFavoriteDelta, FAVORITES_CHANGED, overlayPendingFavoriteIntents, toggleFavoriteFor } from '@/lib/favorites';
@@ -393,7 +395,7 @@ import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVi
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { isConnectivityError, realtimeClientId } from '@/lib/api-client'
-import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
+import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import { queryWindowSyncSurface } from '@/lib/query-window-surfaces'
 import type { RealtimeEvent } from '@/types/flow'
@@ -453,6 +455,11 @@ function workspaceDataReducer(current: WorkspaceDataState, update: WorkspaceData
     deletedLabels.set(update.workspaceId, new Set([...(previous ?? []), ...update.deletedLabelIds]));
   } else {
     data = typeof update === 'function' ? update(data) : update;
+    // A reload of the paged workspace data leaves bodies out again: keep the
+    // project descriptions and document bodies already read for this viewer.
+    const previous = current.data;
+    if (data && previous && data !== previous && (data.projects !== previous.projects || data.documents !== previous.documents) &&
+      data.workspace.id === previous.workspace.id && data.viewer.id === previous.viewer.id) data = retainLoadedBodies(previous, data);
   }
   const deleted = data && deletedLabels.get(data.workspace.id);
   if (data && deleted) data = stripDeletedWorkspaceLabels(data, deleted);
@@ -899,6 +906,30 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     // Warm the composer during bootstrap, before the keyboard shortcut can open it.
     if (requestedWorkspaceKey && !localStartup) void CreateIssueDialog.preload().catch(() => undefined);
   }, [requestedWorkspaceKey, localStartup]);
+  // Pointing at a project or document link starts loading the body the paged
+  // workspace data left out, so the page can open with it.
+  const prefetchedDocuments = useRef(new Set<string>());
+  const prefetchResourceBody = useCallback((path: string) => {
+    const current = dataRef.current;
+    const [workspaceKey, kind, encoded] = path.split('/').filter(Boolean).map(part => { try { return decodeURIComponent(part) } catch { return part } });
+    if (!current || !encoded || workspaceKey !== current.workspace.urlKey) return;
+    const viewerId = current.viewer.id;
+    const inScope = (next: BootstrapData | null): next is BootstrapData => next?.workspace.urlKey === workspaceKey && next.viewer.id === viewerId;
+    if (kind === 'project') {
+      const project = findBySlugRef(current.projects, encoded);
+      if (!project || !projectDescriptionPending(project)) return;
+      void loadProjectBody(workspaceKey, project.id).then(loaded => setData(next => inScope(next) ? applyProjectBody(next, loaded) : next)).catch(() => undefined);
+    } else if (kind === 'document' && !syncClientFor(current)) {
+      const document = current.documents.find(item => item.slugId === encoded || item.id === encoded) ?? findDocumentBySlugSuffix(current.documents, encoded);
+      const key = document && `${workspaceKey}:${document.id}:${document.updatedAt}`;
+      if (!document || !key || !documentContentPending(document) || prefetchedDocuments.current.has(key)) return;
+      prefetchedDocuments.current.add(key);
+      void loadResourceDocument(current, document.id, new AbortController().signal).then(loaded => {
+        if (loaded.entry || loaded.document.deletedAt || typeof loaded.document.content !== 'string') return;
+        setData(next => inScope(next) && !syncClientFor(next) && documentContentPending(next.documents.find(item => item.id === document.id)) ? applyResourceDocument(next, loaded) : next);
+      }).catch(() => undefined).finally(() => prefetchedDocuments.current.delete(key));
+    }
+  }, []);
   const projectListProjection = isProjectListRoute(route);
   const bootstrapProjection = projectListProjection ? 'project-list' : route.kind === 'issue' ? 'issue-detail' : undefined;
   const detailRefreshIdentifier = localCheckpointRef.current?.refreshDetail && localCheckpointRef.current.workspaceKey === requestedWorkspaceKey
@@ -954,6 +985,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (!(target instanceof Element)) return;
       if (target.closest('a[href*="/issue/"], .flow-inbox-row, [data-issue-row-id]')) void DetailPane.preload().catch(() => undefined);
       if (target.closest('a[href*="/project/"], .lp-project-row, .lp-project-card')) void ProjectDetailPage.preload().catch(() => undefined);
+      const link = target.closest('a[href*="/project/"], a[href*="/document/"]');
+      if (link instanceof HTMLAnchorElement) prefetchResourceBody(link.pathname);
       if (target.closest('.sidebar-compose, .phone-create-issue, [data-board-add-issue]')) void CreateIssueDialog.preload().catch(() => undefined);
     };
     const idle = typeof window.requestIdleCallback === 'function' && typeof window.cancelIdleCallback === 'function';
@@ -968,7 +1001,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       document.removeEventListener('pointerover', onIntent);
       document.removeEventListener('focusin', onIntent);
     };
-  }, [loadedWorkspaceKey, renderedStartup]);
+  }, [loadedWorkspaceKey, renderedStartup, prefetchResourceBody]);
   const loadAccount = useCallback(async () => {
     const viewerId = sessionViewerRef.current;
     setError(false);
@@ -1861,6 +1894,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       ? // A stale-prefix or legacy slug (a link made before a rename) still resolves; the canonical-URL effect redirects.
         findBySlugRef(data?.projects, route.projectSlugId) || null
       : null;
+  // The paged workspace data leaves project descriptions out: the open project reads its own.
+  const projectBodyPending = useProjectBody(data, selectedProject, setData);
+  const projectOverviewPending = route.kind === "project" && route.tab === "overview" && projectBodyPending;
   useEffect(() => {
     let active:AbortController|undefined;
     const refresh = async (event: Event) => {
@@ -1912,7 +1948,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const documentCompleteness = documentCandidate && syncClient?.get({ kind: 'document', id: documentCandidate.id })?.completeness;
   const selectedDocument = documentCandidate && documentCompleteness !== 'deleted' && (
     hasCreatedDocumentBody(documentCandidate) ||
-    (!data?.resourceDetailsOmitted || syncClient) &&
+    (!data?.resourceDetailsOmitted && !documentContentPending(documentCandidate) || syncClient) &&
       (!syncClient || documentCompleteness === 'detail' || documentCompleteness === 'stale' && syncClient.getDetail({ kind: 'document', id: documentCandidate.id }))
   ) ? documentCandidate : null;
   const selectedDocumentId = selectedDocument?.id;
@@ -8023,11 +8059,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               />
             </main>
           )}
+        {page === "project-detail" && selectedProject && projectOverviewPending && <main className="main-panel" aria-busy="true"/>}
         {page === "project-detail" &&
           (route.kind === "project" ||
             (route.kind === "project-saved-view" &&
               selectedProjectFacetView)) &&
-          selectedProject && (
+          selectedProject && !projectOverviewPending && (
             <ProjectDetailPage
               issueData={data}
               documentPreview={pendingProjectDocument && <DocumentPagePlaceholder data={data} document={pendingProjectDocument.document}

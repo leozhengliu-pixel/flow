@@ -836,6 +836,9 @@ export interface Document {
   color?: string
   content: string
   contentData?: Record<string, unknown>
+  /** ContentOmitted marks a copy whose body (Content, ContentState, ContentData, Revisions) was left out (the paged issue bootstrap); the document's own read returns it. ContentPreview is the start of Content. */
+  contentOmitted?: boolean
+  contentPreview?: string
   contentState?: string
   contentVersion: number
   createdAt: string
@@ -972,6 +975,9 @@ export interface DocumentPartial {
   color?: string
   content?: string
   contentData?: Record<string, unknown>
+  /** ContentOmitted marks a copy whose body (Content, ContentState, ContentData, Revisions) was left out (the paged issue bootstrap); the document's own read returns it. ContentPreview is the start of Content. */
+  contentOmitted?: boolean
+  contentPreview?: string
   contentState?: string
   contentVersion?: number
   createdAt?: string
@@ -2195,6 +2201,9 @@ export interface Project {
   customers: string[]
   dependencyIds: string[]
   description: string
+  /** DescriptionOmitted marks a copy whose Description and DescriptionRevisions were left out (the paged issue bootstrap); the project's record read returns them. DescriptionPreview is then the start of the description, sent only when Summary is empty. */
+  descriptionOmitted?: boolean
+  descriptionPreview?: string
   descriptionRevisions: ProjectDescriptionRevision[]
   health: string
   icon?: string
@@ -2282,6 +2291,9 @@ export interface ProjectDetail {
   customers: string[]
   dependencyIds: string[]
   description: string
+  /** DescriptionOmitted marks a copy whose Description and DescriptionRevisions were left out (the paged issue bootstrap); the project's record read returns them. DescriptionPreview is then the start of the description, sent only when Summary is empty. */
+  descriptionOmitted?: boolean
+  descriptionPreview?: string
   descriptionRevisions: ProjectDescriptionRevision[]
   health: string
   icon?: string
@@ -2457,6 +2469,9 @@ export interface ProjectPartial {
   customers?: string[]
   dependencyIds?: string[]
   description?: string
+  /** DescriptionOmitted marks a copy whose Description and DescriptionRevisions were left out (the paged issue bootstrap); the project's record read returns them. DescriptionPreview is then the start of the description, sent only when Summary is empty. */
+  descriptionOmitted?: boolean
+  descriptionPreview?: string
   descriptionRevisions?: ProjectDescriptionRevisionPartial[]
   health?: string
   icon?: string

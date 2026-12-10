@@ -131,7 +131,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/general_bootstrap.go":     "a3b879f7b5330af0903415391b039e34902421768f65d95cdca311b5ee4f810e",
 		// The bootstrap batch publishes only the encoded body and delivery
 		// stamps, after the owned read and its SQL snapshot have closed.
-		"../../cmd/server/issue_bootstrap_stream.go": "1e5f11edfd793ce8eaceb8a240d370510b7cb2b41378b85db8766b8dc1096046",
+		// Leaving bodies out (#309) clones the read's project and document
+		// slices before clearing them, so the borrowed image is never written.
+		"../../cmd/server/issue_bootstrap_stream.go": "425447a711204681f086ef841810705a3cfbba0328ea1d0cfdf8b82474df9eec",
 		"../../cmd/server/issue_create_targets.go":   "c8388a8f95c5cfb9c8d9771677cc490af631738391bdb5766b2dc1e3ca78218b",
 		// Create policy keeps its installed generation and projection under the returned release.
 		"issue_create_policy.go": "116fb1896a77fd4867edebbb7e66eaf1ca65f42c9d4800dab910db0651ecacb4",

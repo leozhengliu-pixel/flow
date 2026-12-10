@@ -32,10 +32,13 @@ func TestResidentBootstrapConcurrentProjectionBudget(t *testing.T) {
 	workspace := f.data.Workspace.URLKey
 	const bodyBytes = 8 << 20
 	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.bootstrap_budget", "", nil, func(data *domain.Bootstrap) error {
+		// Initiative descriptions stay in the paged bootstrap; project
+		// descriptions are left to the project read (#309).
 		for i := range 8 {
-			data.Projects = append(data.Projects, domain.Project{
-				ID: fmt.Sprintf("budget-project-%d", i), TeamIDs: []string{f.public},
-				Name: "Budget project", Description: strings.Repeat("x", bodyBytes/8),
+			data.Initiatives = append(data.Initiatives, domain.Initiative{
+				ID: fmt.Sprintf("budget-initiative-%d", i), SlugID: fmt.Sprintf("budget-initiative-%d", i), Name: "Budget initiative",
+				Status: "Active", LeadTeamID: f.public, Description: strings.Repeat("x", bodyBytes/8),
+				ProjectIDs: []string{}, ContributingTeamIDs: []string{}, LabelIDs: []string{}, ParentInitiativeIDs: []string{},
 			})
 		}
 		return nil

@@ -612,11 +612,16 @@ type Document struct {
 	Content       string         `json:"content"`
 	ContentState  string         `json:"contentState,omitempty"`
 	ContentData   map[string]any `json:"contentData,omitempty"`
-	Creator       User           `json:"creator"`
-	BotActor      *ActorBot      `json:"botActor,omitempty"`
-	ProjectIDs    []string       `json:"projectIds"`
-	TeamIDs       []string       `json:"teamIds"`
-	IssueID       string         `json:"issueId,omitempty"`
+	// ContentOmitted marks a copy whose body (Content, ContentState,
+	// ContentData, Revisions) was left out (the paged issue bootstrap); the
+	// document's own read returns it. ContentPreview is the start of Content.
+	ContentOmitted bool      `json:"contentOmitted,omitempty"`
+	ContentPreview string    `json:"contentPreview,omitempty"`
+	Creator        User      `json:"creator"`
+	BotActor       *ActorBot `json:"botActor,omitempty"`
+	ProjectIDs     []string  `json:"projectIds"`
+	TeamIDs        []string  `json:"teamIds"`
+	IssueID        string    `json:"issueId,omitempty"`
 	// InheritedTeamIDs are the teams of the issue and projects the document
 	// is attached to. Read-only: Flow updates them when the document is
 	// attached or detached, the issue moves to another team, or a project's
@@ -1090,12 +1095,18 @@ type ProjectProgressHistoryPoint struct {
 }
 
 type Project struct {
-	ID                   string                       `json:"id"`
-	Name                 string                       `json:"name"`
-	SlugID               string                       `json:"slugId"`                    // URL slug `<name-slug>-<12 hex>`; the hex suffix stays when the name changes
-	PreviousSlugIDs      []string                     `json:"previousSlugIds,omitempty"` // earlier slugs (before a rename, or the legacy name-only slug); links using them still resolve
-	Summary              string                       `json:"summary"`
-	Description          string                       `json:"description"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	SlugID          string   `json:"slugId"`                    // URL slug `<name-slug>-<12 hex>`; the hex suffix stays when the name changes
+	PreviousSlugIDs []string `json:"previousSlugIds,omitempty"` // earlier slugs (before a rename, or the legacy name-only slug); links using them still resolve
+	Summary         string   `json:"summary"`
+	Description     string   `json:"description"`
+	// DescriptionOmitted marks a copy whose Description and
+	// DescriptionRevisions were left out (the paged issue bootstrap); the
+	// project's record read returns them. DescriptionPreview is then the
+	// start of the description, sent only when Summary is empty.
+	DescriptionOmitted   bool                         `json:"descriptionOmitted,omitempty"`
+	DescriptionPreview   string                       `json:"descriptionPreview,omitempty"`
 	Icon                 string                       `json:"icon,omitempty"`
 	Color                string                       `json:"color"`
 	Priority             int                          `json:"priority"`
