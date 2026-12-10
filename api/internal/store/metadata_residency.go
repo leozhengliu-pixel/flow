@@ -371,9 +371,18 @@ func (b *metadataWorkBudget) admits(bytes int, class metadataWorkClass) (bool, i
 	case workQueuedWrite:
 		// Keep half the original reserve for preparation despite write claims.
 		queuedShare := reserve - pageShare - min(b.writeNeed, reserve/4)
-		protected = max(0, queuedShare-b.queued)
+		// Protected bytes never exceed the reserve, pages' borrowed room included.
+		protected = max(0, min(queuedShare-b.queued, reserve-b.queued-b.pages))
 	case workPageRead:
-		protected = max(0, pageShare-b.pages)
+		share := pageShare
+		if b.waiting == 0 && b.writeNeed == 0 {
+			// While no admission waits for room, a page may also use the part
+			// of the reserve queued writes are not holding: canonical policy
+			// (2 MiB resident policy, 12 MiB team rows and a 4 MiB projection
+			// over the page's 2 MiB base) needs more than the page share.
+			share = reserve - b.queued
+		}
+		protected = max(0, share-b.pages)
 	}
 	protected = min(bytes, protected)
 	// A bulk read larger than the read share can still run alone.

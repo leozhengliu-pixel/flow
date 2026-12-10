@@ -513,7 +513,24 @@ func TestScaleProjectUpdateOutcomes(t *testing.T) {
 			viewsBefore := store.ColdAccessorReadsForTesting()
 			began := time.Now().UTC()
 			service := &server{store: repo, realtime: newRealtimeHub(), uploadPath: t.TempDir()}
+			restoreLimit := func() {}
+			if wantBudgetRefusal {
+				// The combined edit is a queued write: it holds its 200 MiB
+				// policy reservation and, after its first attempt conflicts,
+				// asks for a 32 MiB retry allowance before the write lock. A
+				// queued write may use the read share and its own share of the
+				// reserve: the limit less a quarter of the reserve. At 236 MiB
+				// the 232 MiB fits the budget, so the refusal is retryable
+				// contention, but not that room (228.6 MiB).
+				const need = 232 << 20
+				restoreLimit = repo.SetMetadataWorkLimitForTesting(236 << 20)
+				if limit := repo.MetadataWorkLimitForTesting(); need > limit || limit-repo.MetadataWriteReserveForTesting()/4 >= need {
+					restoreLimit()
+					t.Fatal("the work limit no longer separates the queued-write room from the budget")
+				}
+			}
 			response := scaleProjectUpdateRequest(f, service, tokens[principal.ID], principal, credential, test.ref, test.body)
+			restoreLimit()
 			coldTaken := store.ColdSlotAcquisitionsForTesting() - coldBefore
 			viewsTaken := store.ColdAccessorReadsForTesting() - viewsBefore
 			if test.name == "archive" {
@@ -567,7 +584,7 @@ func TestScaleProjectUpdateOutcomes(t *testing.T) {
 				t.Fatalf("project update differs: case=%s mode=%s principal=%s status=%d: %s", test.name, mode, principal.ID, response.Code, documentUpdateDiffPath(expected, normalized, ""))
 			}
 			if wantBudgetRefusal {
-				// Match the combined edit's serving work limit.
+				// The combined edit fits the lowered limit, not a queued write's room.
 				if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "workspace is busy loading") ||
 					!reflect.DeepEqual(canonicalBefore, canonicalAfter) || !reflect.DeepEqual(before, got.Rows) ||
 					len(got.Webhooks)+len(got.Realtime) != 0 {

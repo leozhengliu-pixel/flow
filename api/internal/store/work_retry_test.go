@@ -49,6 +49,12 @@ func TestMetadataWorkPageRetryUsesOrdinaryRoomAndReserve(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer releasePage()
+	// Queued writes hold their whole share, so the page cannot borrow it.
+	queuedCtx, _ := interactiveWriteContext(t, time.Minute)
+	_, releaseQueued, err := repo.tryAdmitAdditionalMetadataWork(queuedCtx, reserve-reserve/4)
+	if err != nil {
+		t.Fatal(err)
+	}
 	attempt, demand := withMetadataWorkDemand(pageCtx)
 	_, releaseBase, err := repo.tryAdmitAdditionalMetadataWork(attempt, 2<<20)
 	if err != nil {
@@ -58,6 +64,7 @@ func TestMetadataWorkPageRetryUsesOrdinaryRoomAndReserve(t *testing.T) {
 		t.Fatalf("page past both allowances = %v, want contention", err)
 	}
 	releaseBase()
+	releaseQueued()
 	releaseRead()
 	_, releaseRead, err = repo.tryAdmitAdditionalMetadataWork(t.Context(), limit-reserve-4<<20)
 	if err != nil {
@@ -67,6 +74,48 @@ func TestMetadataWorkPageRetryUsesOrdinaryRoomAndReserve(t *testing.T) {
 	if !repo.awaitMetadataWork(pageCtx, demand, time.Now().Add(time.Second)) {
 		t.Fatal("page retry could not use both shares")
 	}
+}
+
+// A page whose policy falls back to the canonical rows (2 MiB base, 2 MiB
+// resident policy, 12 MiB team rows, a 4 MiB projection and the remembered
+// policy) runs while bulk reads hold all their room: it uses the reserve
+// queued writes are not holding. Once a write waits for room, pages keep to
+// their own share again.
+func TestMetadataWorkPagePolicyFallbackUsesIdleReserve(t *testing.T) {
+	const limit = 256 << 20
+	budget := newMetadataWorkBudget(limit)
+	repo := &SQLiteStore{metadataResidency: &metadataResidency{work: budget}}
+	reserve := budget.reserve()
+	_, releaseRead, err := repo.tryAdmitAdditionalMetadataWork(t.Context(), limit-reserve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseRead()
+	pageCtx := context.WithValue(t.Context(), metadataPageWorkKey{}, true)
+	attempt, _ := withMetadataWorkDemand(pageCtx)
+	var releases []func()
+	for _, bytes := range []int{2 << 20, 2 << 20, 12 << 20, 4 << 20, 256 << 10} {
+		_, release, err := repo.tryAdmitAdditionalMetadataWork(attempt, bytes)
+		if err != nil {
+			t.Fatalf("page policy fallback refused at %d bytes: %v", bytes, err)
+		}
+		releases = append(releases, release)
+	}
+	if budget.pages+budget.queued > reserve || budget.readRoom() != 0 {
+		t.Fatalf("pages %d and queued %d past the reserve %d, read room %d", budget.pages, budget.queued, reserve, budget.readRoom())
+	}
+	for _, release := range releases {
+		release()
+	}
+	budget.mu.Lock()
+	budget.waiting = 1
+	budget.mu.Unlock()
+	if _, _, err := repo.tryAdmitAdditionalMetadataWork(attempt, reserve/4+1); !MetadataWorkContended(err) {
+		t.Fatalf("a page past its share while a write waits = %v, want contention", err)
+	}
+	budget.mu.Lock()
+	budget.waiting = 0
+	budget.mu.Unlock()
 }
 
 func TestMetadataWorkFullQueueRefusesOnlyFittingWorkAsContention(t *testing.T) {

@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep the combined project edit refusal check meaningful now that queued writes have their own share of the work reserve: the check lowers the budget to 236 MiB, where the edit's 232 MiB of queued work fits the budget but not a queued write's room, so it is still refused as retryable with the workspace unchanged.
+- Let a Reviews page whose policy falls back to the canonical team rows use the part of the metadata work reserve that queued writes are not holding while no work waits for room, so it is no longer refused with "work budget exceeded" while other reads hold their whole share; bulk reads still never enter the reserve (#312).
 - Let reads waiting on a shared recovery of a project's updates run their own recovery at once if the shared one panics, instead of waiting until their requests end (#327).
 - Let concurrent reads of one project's updates after a workspace write share one recovery of that project's updates, instead of each read recovering and normalizing them again during authorization; 20 concurrent reads now take about 0.3 s instead of up to 2 s (#327).
 - Load the first page of a large team's nested issue list in milliseconds on MySQL: the sub-issue lookup reads each row's children through the parent index again, instead of scanning the team's issues once per row after table statistics were updated (#308, #309).
