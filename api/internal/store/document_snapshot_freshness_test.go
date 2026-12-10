@@ -5,10 +5,113 @@ import (
 	"errors"
 	"strconv"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 )
+
+func TestDocumentCreateDuringAPIKeyUsePublication(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	workspace, viewer := f.data.Workspace.URLKey, f.data.Viewer.ID
+	key := domain.APIKey{ID: "document-create-usage-key", CreatorID: viewer, Scopes: []string{"read"}}
+	if err := f.MutateWorkspace(WithColdWork(ctx, "document snapshot fixture"), workspace, "test.api_key_seed", key.ID, nil, func(data *domain.Bootstrap) error {
+		data.APIKeys = append(data.APIKeys, key)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const id = "document-create-with-key-use"
+	at := time.Now().UTC()
+	used := false
+	// Commit usage after the document commits to SQL and before it is installed.
+	f.db.commitHooks.Store(&commitHooks{afterCommit: func(tx *sqlTx) {
+		created := tx.metadataCommitStamps[workspace]
+		if created == nil || tx.context().Value(pausedCommitKey{}) == nil {
+			return
+		}
+		if err := f.writeAPIKeyUse(ctx, apiKeyUse{workspace: workspace, keyID: key.ID, at: at}); err != nil {
+			t.Fatal(err)
+		}
+		stamp, err := readMetadataStamp(ctx, f.db, workspace)
+		if err != nil || stamp.revision != created.value.revision+1 {
+			t.Fatalf("document commit %v, usage commit %v: %v", created.value, stamp, err)
+		}
+		used = true
+	}})
+	defer f.db.commitHooks.Store(nil)
+	projectLinkWrite(t, func(ctx context.Context) error {
+		return projectLinkCreate(f.SQLiteStore, workspace, id, nil, at)(context.WithValue(ctx, pausedCommitKey{}, true))
+	})
+	if !used {
+		t.Fatal("API key use did not run between document commit and publication")
+	}
+	read, err := f.BeginDocumentRead(ctx, workspace, viewer, nil, DocumentReadRequest{
+		Ref: id, PointPolicy: true, AuthorizationOnly: true, ProjectionFallback: true, SkipProjects: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if len(read.Data.Documents) != 1 || read.Data.Documents[0].ID != id {
+		t.Fatalf("%s authorization missed the newly committed document", read.Origin())
+	}
+}
+
+// A generation with an unknown stamp that orders after a commit it does not
+// contain must not vouch for SQL once that commit's own publication is
+// dropped, and a writer deriving from it must reload.
+func TestUnknownGenerationDroppingCommitIsBehind(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	workspace := f.data.Workspace.URLKey
+	base, err := readMetadataStamp(ctx, f.db, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fork := func(stamp, committed copyStamp) *metadataLogicalSource {
+		t.Helper()
+		source, err := f.retainMetadataLogicalSource(ctx, workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer source.Release()
+		candidate, err := source.Transform(ctx, func(_ string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+			return metadataAggregateStoredNode{node}, false, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := candidate.setPublicationStamp(stamp, committed); err != nil {
+			t.Fatal(err)
+		}
+		return candidate
+	}
+	at := func(revision int64) copyStamp { return copyStamp{workspaceID: base.workspaceID, revision: revision} }
+	pending, patched := at(base.revision+1), at(base.revision+2)
+	// A patch of the generation at base orders at patched, after the pending
+	// commit it lacks.
+	f.installMetadataLogicalSource(workspace, fork(at(-1), patched))
+	if f.installedGenerationBehind(workspace, patched) || !f.installedGenerationBehind(workspace, at(base.revision+3)) {
+		t.Fatal("an unknown generation must vouch for exactly the revision its publication committed")
+	}
+	if err := checkDirectorySource(f.metadataResidency.logical[workspace], at(base.revision+3)); !errors.Is(err, ErrResourceAccessChanged) {
+		t.Fatal("readers accepted an unknown generation that trails SQL", err)
+	}
+	// The pending commit's own publication arrives late and is dropped.
+	f.installMetadataLogicalSource(workspace, fork(pending, pending))
+	installed := f.metadataResidency.logical[workspace]
+	if installed.Stamp() != at(-1) || !installed.behind.Load() {
+		t.Fatal("the generation that dropped a commit it lacks still vouches for SQL")
+	}
+	if !f.installedGenerationBehind(workspace, patched) {
+		t.Fatal("a writer would derive from a generation that lacks a commit")
+	}
+	if err := checkDirectorySource(installed, patched); !errors.Is(err, ErrResourceAccessChanged) {
+		t.Fatal("readers accepted a generation that lacks a commit", err)
+	}
+}
 
 func TestDocumentReadsRecoverSQLSnapshot(t *testing.T) {
 	f := journalScaleDatabase(t)

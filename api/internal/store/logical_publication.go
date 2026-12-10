@@ -47,13 +47,15 @@ func (s *SQLiteStore) prepareMetadataLogicalPublication(ctx context.Context, tx 
 }
 
 // installedGenerationBehind reports whether the installed logical generation
-// of workspace provably lacks a commit of another server, given base, the
-// stored stamp this write's transaction read before its own increment: the
-// generation is exact at another revision, or a conflict refresh patched only
-// the records a lost race named (metadataLogicalSource.behind). The caller
-// holds writeMu, so the installed generation is the one the write derives
-// from. A generation whose stamp is merely unknown (this server's own
-// patches) is no evidence of another commit and keeps its candidate.
+// of workspace provably lacks a commit, given base, the stored stamp this
+// write's transaction read before its own increment: the generation is exact
+// at another revision, its unknown stamp carries a publication that committed
+// another revision (a lock-free write that committed base can still be
+// installing), or a conflict refresh patched only the records a lost race
+// named (metadataLogicalSource.behind). The caller holds writeMu, so the
+// installed generation is the one the write derives from. A generation whose
+// stamp is unknown and whose last publication committed base (this server's
+// own patches) is no evidence of another commit and keeps its candidate.
 func (s *SQLiteStore) installedGenerationBehind(workspace string, base copyStamp) bool {
 	r := s.metadataResidency
 	r.mu.Lock()
@@ -62,8 +64,7 @@ func (s *SQLiteStore) installedGenerationBehind(workspace string, base copyStamp
 	if source == nil {
 		return false
 	}
-	stamp := source.Stamp()
-	return source.behind.Load() || stamp.revision >= 0 && stamp != base
+	return source.lacksCommit(base)
 }
 
 // staleCommitReload: a candidate derived from a generation that lacks another

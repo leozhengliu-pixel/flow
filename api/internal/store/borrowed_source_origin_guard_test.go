@@ -170,7 +170,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"desktop_ack_write.go":                                "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":                          "3771a6248ca2e3f42da9f5b634e40ea1b50848c195fca53643e664df5177c09c",
 		"document_directory_read.go":                          "3619cec230e9bca3f551edbe003195bb3f06fd0f179f86349fceba06c4352ad7",
-		"document_read.go":                                    "4574c252d4debb9f094194a04697ecf95c68f39820d2e8957d9aa729df7f3637",
+		"document_read.go":                                    "e1e4dbfb75f5bd25658a9221bf6cb09535973cf0a2e3c7f307179d32e263d31c",
 		"general_bootstrap_read.go":                           "781fd4692d964fc8e13c075cc33af518731ff499949264b438f47945d787431c",
 		"installed_resource_point_read.go":                    "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
 		"issue_authorization_policy.go":                       "c66e70c912e84061ef7ebafb6d11213bcad9bc895caa6cd5b6c77c2a3bba3e69",
@@ -210,7 +210,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_member_request.go":  "1f24fc0d5f549dd4ba7231686be8510c191e3994f068e3bc4b33ba9bff6f9457",
 		// The directory uses a matching installed source or recovers owned
 		// frames from its SQL snapshot. User pages read SQL until FinishSQL.
-		"public_directory_read.go": "40e1ecc3699ea180aea209f2b06c97b6266b5284ef28d107264939d6fb1c05fd",
+		"public_directory_read.go": "28dd9f63dd1a386db836cb745526a88b852074448057313dccf5d83fef5aeed8",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",

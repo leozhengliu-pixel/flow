@@ -246,7 +246,7 @@ func checkDirectorySource(source *metadataLogicalSource, stamp copyStamp) error 
 	if installed.workspaceID != stamp.workspaceID {
 		return ErrAuthForbidden
 	}
-	if source.behind.Load() || installed.revision >= 0 && installed != stamp {
+	if source.lacksCommit(stamp) {
 		return ErrResourceAccessChanged
 	}
 	return nil

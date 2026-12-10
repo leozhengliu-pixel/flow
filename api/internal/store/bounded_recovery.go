@@ -1100,6 +1100,9 @@ func (s *SQLiteStore) installResidentPolicySource(workspace string, data domain.
 	residency.mu.Lock()
 	current := residency.logical[workspace]
 	if metadataStampPrecedes(stamp, residency.stamps[workspace]) {
+		if len(sources) == 1 {
+			markDroppedCommit(current)
+		}
 		residency.mu.Unlock()
 		s.mu.Unlock()
 		if len(sources) == 1 {
@@ -1131,6 +1134,7 @@ func (s *SQLiteStore) installResidentPolicySource(workspace string, data domain.
 		previous = residency.logical[workspace]
 		residency.logical[workspace] = sources[0]
 	} else if len(sources) == 1 {
+		markDroppedCommit(current)
 		previous = sources[0]
 	}
 	residency.mu.Unlock()

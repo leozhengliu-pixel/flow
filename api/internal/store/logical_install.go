@@ -74,6 +74,7 @@ func (s *SQLiteStore) installMetadataLogicalSource(workspace string, candidate *
 	previous := r.logical[workspace]
 	committed := candidate.committedStamp()
 	if metadataStampPrecedes(committed, r.stamps[workspace]) || previous != nil && metadataStampPrecedes(committed, previous.committedStamp()) {
+		markDroppedCommit(previous)
 		r.mu.Unlock()
 		candidate.Release()
 		return
@@ -89,6 +90,18 @@ func (s *SQLiteStore) installMetadataLogicalSource(workspace string, candidate *
 	r.mu.Unlock()
 	if previous != nil {
 		previous.Release()
+	}
+}
+
+// markDroppedCommit: a candidate whose commit precedes the installed
+// generation is dropped. A generation with an exact stamp was certified at
+// a later revision and contains that commit. One with an unknown stamp was
+// patched from a generation that may predate it, so it no longer vouches for
+// SQL: readers recover from SQL and the next writer reloads. The caller holds
+// the residency lock.
+func markDroppedCommit(installed *metadataLogicalSource) {
+	if installed != nil && installed.Stamp().revision < 0 {
+		installed.behind.Store(true)
 	}
 }
 

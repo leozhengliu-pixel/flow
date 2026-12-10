@@ -49,10 +49,11 @@ func (s *SQLiteStore) refreshLogicalMetadataRecords(workspace string, keys []met
 }
 
 // publishBoundedAPIKeyUse installs telemetry after its SQL commit. Serving
-// stores supply a base stamp and mirror only the rows SQL updated. This lets
-// the image keep an exact revision when the minute predicate skips one or
-// both rows. Compatibility views mirror the use in their warm state, even
-// when the row's predicate skipped the update.
+// stores mirror the rows SQL updated only when that commit directly follows
+// the revision the installed generation last committed; otherwise the
+// generation keeps its stamp and readers see it trail SQL. Compatibility
+// views mirror the use in their warm state, even when the row's predicate
+// skipped the update.
 //
 // Like the legacy patch it takes no request work: it runs on the store's one
 // API-key-use worker after the request has answered, so a lease here would be
@@ -63,7 +64,7 @@ func (s *SQLiteStore) refreshLogicalMetadataRecords(workspace string, keys []met
 // 2 MiB each and writing their frames to disk.
 func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse, written map[string]bool, base, final copyStamp) error {
 	serving := base.workspaceID != ""
-	if serving && len(written) == 0 {
+	if serving && (len(written) == 0 || final.workspaceID != base.workspaceID || final.revision != base.revision+1) {
 		return nil
 	}
 	s.mu.RLock()
@@ -82,11 +83,11 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 		return err
 	}
 	defer source.Release()
-	if final.workspaceID != "" {
-		installed := source.committedStamp()
-		if installed.workspaceID != final.workspaceID || installed.revision >= final.revision {
-			return nil
-		}
+	if serving && (source.behind.Load() || source.committedStamp() != base) {
+		// Another commit can be visible in SQL before its writer installs
+		// it. A patch of this generation would lack it while ordering after
+		// it, and that writer would then drop its generation.
+		return nil
 	}
 	ids := map[string]string{"apiKeys": use.keyID, "oauthAuthorizations": use.authorizationID}
 	frames, err := newMetadataLogicalBuilder(metadataLogicalSourceScratchContext(ctx, source))
@@ -130,17 +131,22 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 	if err != nil {
 		return err
 	}
-	if len(mirrored) == 0 {
+	if len(mirrored) == 0 || serving && !maps.Equal(written, mirrored) {
 		candidate.Release()
 		return nil
 	}
-	stamp := copyStamp{workspaceID: source.Stamp().workspaceID, revision: -1}
-	if final.workspaceID == "" {
-		final = stamp
-	} else if source.Stamp() == base && !source.behind.Load() && final.workspaceID == base.workspaceID && final.revision == base.revision+1 && maps.Equal(written, mirrored) {
+	// The patch contains every commit through final: an exact source keeps
+	// an exact stamp, an unknown one stays unknown but orders at final.
+	stamp, committed := source.Stamp(), final
+	if !serving {
+		stamp.revision = -1
+		committed = stamp
+	} else if stamp == base {
 		stamp = final
+	} else {
+		stamp.revision = -1
 	}
-	if err := candidate.setPublicationStamp(stamp, final); err != nil {
+	if err := candidate.setPublicationStamp(stamp, committed); err != nil {
 		candidate.Release()
 		return err
 	}

@@ -532,6 +532,22 @@ func (s *metadataLogicalSource) committedStamp() copyStamp {
 	return s.stamp
 }
 
+// lacksCommit reports whether this generation provably lacks a commit of the
+// SQL generation at stamp: it is marked behind, its exact stamp is another
+// revision, or its stamp is unknown but the publication it carries committed
+// another revision. An unknown stamp with no committed revision (a conflict
+// refresh of this server's own write) is no evidence of a missing commit.
+func (s *metadataLogicalSource) lacksCommit(stamp copyStamp) bool {
+	if s.behind.Load() {
+		return true
+	}
+	if s.stamp.revision >= 0 {
+		return s.stamp != stamp
+	}
+	committed := s.committedStamp()
+	return committed.revision >= 0 && committed != stamp
+}
+
 func (s *metadataLogicalSource) VisitFields(ctx context.Context, visit func(string, metadataLogicalNode) error) error {
 	if err := s.Retain(); err != nil {
 		return err

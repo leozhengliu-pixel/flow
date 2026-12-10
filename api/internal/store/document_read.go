@@ -88,8 +88,9 @@ const (
 	// when canonical hydration is refused.
 	DocumentReadUnverifiedInstalled DocumentReadOrigin = "unverified-installed"
 	// DocumentReadStaleInstalled: an installed source that provably lacks
-	// a commit of that generation (a known older revision, or marked
-	// behind). A viewer's read never selects a document from it.
+	// a commit of that generation (a known older revision, an unknown stamp
+	// whose publication committed an older revision, or marked behind). A
+	// viewer's read never selects a document from it.
 	DocumentReadStaleInstalled DocumentReadOrigin = "stale-installed"
 )
 
@@ -328,7 +329,7 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		}
 	}
 	owner.image = s.metadataResidency.cachedResidentImage(workspace)
-	if request.PointPolicy && !borrowed && policy.Workspace.ID == stamp.workspaceID && source.Stamp().workspaceID == stamp.workspaceID && !source.behind.Load() && (current || source.Stamp().revision < 0) {
+	if request.PointPolicy && !borrowed && policy.Workspace.ID == stamp.workspaceID && source.Stamp().workspaceID == stamp.workspaceID && !source.lacksCommit(stamp) {
 		read.installed, read.origin = current, DocumentReadInstalled
 		if !current {
 			read.origin = DocumentReadUnverifiedInstalled
@@ -357,7 +358,7 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 			owner.source.Release()
 			owner.source = candidate
 			recovered = DocumentReadCaller
-		case !s.documentCanonicalRefused.Load() && (source.behind.Load() || source.Stamp().revision >= 0):
+		case !s.documentCanonicalRefused.Load() && source.lacksCommit(stamp):
 			if source.Stamp().workspaceID != stamp.workspaceID {
 				return nil, ErrAuthForbidden
 			}
@@ -430,13 +431,14 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		read.origin = DocumentReadCaller
 	case current:
 		read.origin = DocumentReadInstalled
-	case source.behind.Load() || source.Stamp().revision >= 0:
-		// As installedGenerationBehind: a known older revision, or a
-		// generation marked behind, provably lacks a commit.
+	case source.lacksCommit(stamp):
+		// As installedGenerationBehind: a known older revision, a
+		// generation marked behind, or an unknown stamp whose publication
+		// committed an older revision provably lacks a commit.
 		read.origin = DocumentReadStaleInstalled
 	default:
-		// An unknown stamp (this server's own patches) is no evidence of
-		// another commit.
+		// An unknown stamp (this server's own patches, last committed at
+		// this revision) is no evidence of another commit.
 		read.origin = DocumentReadUnverifiedInstalled
 	}
 	if fallback && recovered == "" && callerData.Workspace.ID != "" {

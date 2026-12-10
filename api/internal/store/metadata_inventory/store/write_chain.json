@@ -18,7 +18,7 @@
     "publishBoundedAPIKeyUse": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Bounded post-commit installation of API key telemetry. It reads the resident map for membership only, then under writeMu patches the installed logical generation natively with the timestamps SQL wrote. Serving stores skip empty writes and keep the committed revision when the patch covers that commit. Compatibility views mirror the first matching live key and grant and publish an unknown revision. No policy change or full workspace decode. TestAPIKeyUseDifferential checks compatibility warm state, serving revisions, canonical rows and SQL-reloaded state; TestWriteChainHotBoundaries pins writeAPIKeyUse's dispatch.",
+      "reason": "Bounded post-commit installation of API key telemetry. It reads the resident map for membership only, then under writeMu patches the installed logical generation natively with the timestamps SQL wrote. Serving stores publish only when the patch covers the entire advance from the revision the installed generation last committed, so it never orders after a commit it lacks. Compatibility views mirror the first matching live key and grant and publish an unknown revision. TestAPIKeyUseDifferential checks compatibility warm state, serving revisions, canonical rows and SQL-reloaded state. TestDocumentCreateDuringAPIKeyUsePublication checks that a usage commit preserves the intervening document publication; TestUnknownGenerationDroppingCommitIsBehind checks the install-side backstop. TestWriteChainHotBoundaries pins writeAPIKeyUse's dispatch.",
       "accessors": [
         "workspaces"
       ],
