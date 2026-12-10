@@ -760,6 +760,11 @@ jobs:
               echo "::endgroup::"
             done
           done
+          # The race shards run this suite from the race-only binary; every
+          # test it names must exist.
+          echo "::group::./internal/store race-nocover suite"
+          GO_TEST_SHARD_SELECTION=race-nocover SHARD_SCOPE=race ../scripts/ci/go-test-shard.sh check ./internal/store 1
+          echo "::endgroup::"
 
   api-test:
     name: API tests (${{ matrix.name }})
@@ -819,7 +824,10 @@ jobs:
       # the same shard runs from the race-plus-atomic binary. This keeps the
       # SQLite differential race signal and collects package coverage from the
       # ordinary API tests without paying atomic instrumentation on the
-      # differential loops.
+      # differential loops. The race-nocover suite in go-test-selections.tsv
+      # joins that subset: large-scale repeats of a test whose smaller cases
+      # still run with coverage (atomic coverage makes them about 2.5 times
+      # slower under the race detector).
       - name: Run sharded SQLite tests
         if: ${{ matrix.package != 'others' }}
         run: |
@@ -834,6 +842,10 @@ jobs:
           if [ "$MODE" = race ]; then
             GO_TEST_SHARD_SELECTION=dialect SHARD_SCOPE="$SHARD_SCOPE" \
               ../scripts/ci/go-test-shard.sh list "$PACKAGE" 1 1 > "$dialect_names"
+            if awk -v package="$PACKAGE" '$1 == "race-nocover" && $2 == package { found = 1 } END { exit !found }' ../scripts/ci/go-test-selections.tsv; then
+              GO_TEST_SHARD_SELECTION=race-nocover SHARD_SCOPE="$SHARD_SCOPE" \
+                ../scripts/ci/go-test-shard.sh list "$PACKAGE" 1 1 >> "$dialect_names"
+            fi
             LC_ALL=C comm -12 <(LC_ALL=C sort "$all_names") <(LC_ALL=C sort "$dialect_names") > "$dialect_shard_names"
             LC_ALL=C comm -23 <(LC_ALL=C sort "$all_names") <(LC_ALL=C sort "$dialect_names") > "$core_names"
           else

@@ -10,8 +10,20 @@ import (
 	"flow/api/internal/domain"
 )
 
+// The 2000-project case is a top-level test of its own so CI can shard it apart
+// from the smaller cases and run it from the race-only binary without coverage
+// (suite race-nocover in scripts/ci/go-test-selections.tsv): with the race
+// detector and atomic coverage it took about half an hour.
 func TestProjectProgressFullIssueWriteReadBudget(t *testing.T) {
-	for _, count := range []int{1, 400, 2000} {
+	testProjectProgressFullIssueWriteReadBudget(t, 1, 400)
+}
+
+func TestProjectProgressFullIssueWriteReadBudgetLargeWorkspace(t *testing.T) {
+	testProjectProgressFullIssueWriteReadBudget(t, 2000)
+}
+
+func testProjectProgressFullIssueWriteReadBudget(t *testing.T, counts ...int) {
+	for _, count := range counts {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey

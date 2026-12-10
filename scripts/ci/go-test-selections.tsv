@@ -2330,3 +2330,4 @@ mysql-capture	./internal/store	TestScaleUnchangedSummaryKeepsRelations
 mysql-capture	./internal/store	TestScaleUnreadyJournalPreservesLegacyRecords
 mysql-capture	./internal/store	TestScaleUsageTelemetryDoesNotRevoke
 mysql-capture	./internal/store	TestWorkspaceAuthorizationEpochScope
+race-nocover	./internal/store	TestProjectProgressFullIssueWriteReadBudgetLargeWorkspace
