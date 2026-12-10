@@ -66,9 +66,17 @@ func withIssueCTE(prefix, cte string) string {
 // own terms (archived, state, ...) never pick the index. The parent index is
 // named outright where the dialect allows it: without statistics (a fresh
 // import) SQLite and MySQL otherwise scan the workspace's issues once per
-// tree row. CROSS JOIN keeps SQLite's join order.
+// tree row. CROSS JOIN keeps SQLite's join order; MySQL needs STRAIGHT_JOIN
+// for it. With statistics, a workspace whose issues are mostly top-level has
+// one parent value, so MySQL rated the parent lookup at every issue and
+// instead read the team's issues by primary key once per tree row: 1.2
+// million rows and 5-10 s for the 100 roots of one 12,000-issue page.
 func (s *SQLiteStore) issueNestedChildStep(columns, base string) string {
-	return "SELECT c.id," + columns + " FROM nest_tree t CROSS JOIN " + s.issueParentIndex("c") + " CROSS JOIN issue_records i WHERE c.workspace_key=? AND c.parent_id=t.id AND i.workspace_key=c.workspace_key AND i.id=c.id AND t.depth<" + strconv.Itoa(maxNestedDepth) + " AND " + base
+	join := " CROSS JOIN "
+	if s.dialect == "mysql" {
+		join = " STRAIGHT_JOIN "
+	}
+	return "SELECT c.id," + columns + " FROM nest_tree t" + join + s.issueParentIndex("c") + join + "issue_records i WHERE c.workspace_key=? AND c.parent_id=t.id AND i.workspace_key=c.workspace_key AND i.id=c.id AND t.depth<" + strconv.Itoa(maxNestedDepth) + " AND " + base
 }
 
 // issueParentIndex is issue_records under alias, read through the parent
@@ -83,12 +91,11 @@ func (s *SQLiteStore) issueParentIndex(alias string) string {
 	return "issue_records " + alias
 }
 
-// issueNestedDescendants reads the descendants of roots that match the query,
-// level by level through the parent index, in the page's order.
-func (s *SQLiteStore) issueNestedDescendants(ctx context.Context, query IssueRecordQuery, roots []domain.Issue, order, payload, descriptionColumn string) ([]domain.Issue, bool, error) {
+// issueNestedDescendantsSQL is the statement issueNestedDescendants runs.
+func (s *SQLiteStore) issueNestedDescendantsSQL(query IssueRecordQuery, roots []domain.Issue, order, payload, descriptionColumn string) (string, []any, error) {
 	base, baseArgs, err := s.issueNestedBase(query)
 	if err != nil {
-		return nil, false, err
+		return "", nil, err
 	}
 	ids := make([]string, len(roots))
 	for i, issue := range roots {
@@ -104,7 +111,17 @@ func (s *SQLiteStore) issueNestedDescendants(ctx context.Context, query IssueRec
 	args = append(args, query.Workspace)
 	args = append(args, baseArgs...)
 	args = append(args, query.Workspace, MaxNestedDescendants+1)
-	rows, err := s.db.QueryContext(ctx, withIssueCTE(prefix, cte)+"SELECT "+payload+","+descriptionColumn+" FROM nest_tree t JOIN issue_records i ON i.workspace_key=? AND i.id=t.id WHERE t.depth>0 ORDER BY "+order+" LIMIT ?", args...)
+	return withIssueCTE(prefix, cte) + "SELECT " + payload + "," + descriptionColumn + " FROM nest_tree t JOIN issue_records i ON i.workspace_key=? AND i.id=t.id WHERE t.depth>0 ORDER BY " + order + " LIMIT ?", args, nil
+}
+
+// issueNestedDescendants reads the descendants of roots that match the query,
+// level by level through the parent index, in the page's order.
+func (s *SQLiteStore) issueNestedDescendants(ctx context.Context, query IssueRecordQuery, roots []domain.Issue, order, payload, descriptionColumn string) ([]domain.Issue, bool, error) {
+	statement, args, err := s.issueNestedDescendantsSQL(query, roots, order, payload, descriptionColumn)
+	if err != nil {
+		return nil, false, err
+	}
+	rows, err := s.db.QueryContext(ctx, statement, args...)
 	if err != nil {
 		return nil, false, err
 	}

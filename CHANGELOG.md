@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Load the first page of a large team's nested issue list in milliseconds on MySQL: the sub-issue lookup reads each row's children through the parent index again, instead of scanning the team's issues once per row after table statistics were updated (#308, #309).
 - Keep newly created documents available for sharing when API key activity commits at the same time.
 - Refresh a cached workspace from the database before authorizing access when a concurrent write skipped one of its committed changes, so a document that exists is never refused.
 - Pin the clock in the Agent history, Inbox snooze, Loop run and Team Documents recency tests so they pass at any time of day.
