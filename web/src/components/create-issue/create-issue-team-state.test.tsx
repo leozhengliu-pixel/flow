@@ -1,4 +1,5 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
+import { createRef, useImperativeHandle, useLayoutEffect, useState, type Ref } from 'react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BootstrapData, Draft, Issue, IssueTemplate, Project, Team, TeamSettings, WorkflowState } from '@/types/flow'
@@ -11,6 +12,7 @@ import { stubEditorDom } from '@/components/settings/mention-field-test-kit'
 import { createIssueShortcutContext, projectCreateIssueContext } from '@/lib/create-issue-shortcut'
 import { makeBootstrap, makeIssue, project as baseProject, viewer } from '@/test/fixtures'
 import { CreateIssueDialog, type CreateIssueDialogProps } from './create-issue-dialog'
+import { useComposerOpen } from './use-composer-open'
 
 const state = (id: string, name: string, type: WorkflowState['type'], position: number, over: Partial<WorkflowState> = {}) => ({ id, name, color: '#888888', type, position, ...over }) as WorkflowState
 // Workspace statuses, used by teams without a workflow of their own.
@@ -148,6 +150,49 @@ it('removes the composer at the create receipt before the app closes it, and sho
   view.rerender(composer(false))
   view.rerender(composer(true))
   expect(await screen.findByLabelText('Issue title')).toHaveTextContent(/^$/)
+  expect(screen.getByRole('button', { name: 'Create issue' })).toBeEnabled()
+})
+
+// The app's composer host: the receipt closes it as a transition, and V reopens it in fullscreen.
+function ComposerHost({ data, onCreate, ref, onCommit }: { data: BootstrapData; onCreate: CreateIssueDialogProps['onCreate']; ref: Ref<{ reopen: () => void }>; onCommit: (open: boolean) => void }) {
+  const [open, setOpen, isOpen] = useComposerOpen()
+  const [expanded, setExpanded] = useState(false)
+  useLayoutEffect(() => onCommit(open), [onCommit, open])
+  useImperativeHandle(ref, () => ({
+    reopen: () => {
+      if (isOpen()) return
+      setExpanded(true)
+      setOpen(true)
+    },
+  }), [isOpen, setOpen])
+  return <Shell data={data}><CreateIssueDialog open={open} initialExpanded={expanded} data={data} onCreate={onCreate} onOpenChange={next => { setOpen(next); if (!next) setExpanded(false) }}/></Shell>
+}
+
+it('reopens the composer when the shortcut arrives before the app has committed the receipt close', async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const data = workspace()
+  let confirm!: (issue: Issue) => void
+  const onCreate = vi.fn().mockReturnValueOnce(new Promise<Issue>(resolve => { confirm = resolve }))
+  const host = createRef<{ reopen: () => void }>()
+  const committed: boolean[] = []
+  const onCommit = (open: boolean) => { committed.push(open) }
+  render(<ComposerHost data={data} onCreate={onCreate} ref={host} onCommit={onCommit}/>)
+  act(() => host.current!.reopen())
+  await settle()
+  expect(document.querySelector('[data-flow-motion="create"]')).toHaveAttribute('data-expanded', 'true')
+  await submit(user, 'Created before the reopen')
+
+  await act(async () => {
+    confirm(makeIssue())
+    await new Promise(resolve => setTimeout(resolve, 0))
+    // The receipt removed the composer; the app's close is still a pending transition.
+    expect(screen.queryByLabelText('Issue title')).not.toBeInTheDocument()
+    expect(committed.at(-1)).toBe(true)
+    host.current!.reopen()
+  })
+  expect(committed).toContain(false)
+  expect(await screen.findByLabelText('Issue title')).toHaveTextContent(/^$/)
+  expect(document.querySelector('[data-flow-motion="create"]')).toHaveAttribute('data-expanded', 'true')
   expect(screen.getByRole('button', { name: 'Create issue' })).toBeEnabled()
 })
 

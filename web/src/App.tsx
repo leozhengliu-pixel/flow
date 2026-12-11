@@ -335,6 +335,7 @@ import type { CommandPage } from "@/components/command/context-commands";
 import { navigationPageLabels } from "@/components/command/navigation-commands";
 import { currentCyclePath } from "@/lib/app-routes";
 import type { CreateIssueInput } from "@/components/create-issue/create-issue-dialog";
+import { useComposerOpen } from "@/components/create-issue/use-composer-open";
 
 function mergeProjectRelations(data: BootstrapData, projectId: string, relations: ProjectRelation[]) {
   const unrelated = (data.projectRelations ?? []).filter(relation => relation.projectId !== projectId && relation.relatedProjectId !== projectId)
@@ -851,7 +852,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     [commandReleasePicker, setCommandReleasePicker] = useState(false),
     // The New release composer opened from ⌘K or N then R.
     [releaseComposer, setReleaseComposer] = useState<ReleasePipeline | undefined>(),
-    [createOpen, setCreateOpen] = useState(false),
+    // The receipt closes the composer as a transition; a reopen before it commits still opens a fresh composer.
+    [createOpen, setCreateOpen, isCreateOpen] = useComposerOpen(),
     // "Create issue in fullscreen…" (V) opens the composer expanded.
     [createExpanded, setCreateExpanded] = useState(false),
     [createDraftId, setCreateDraftId] = useState<string>(),
@@ -863,10 +865,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     [createContext, setCreateContext] = useState<MyIssuesCreateContext>();
   const createStateRef = useRef<string | undefined>(undefined);
   const createPresent = useExitPresence(createOpen);
-  const createOpenRef = useLatestRef(createOpen);
   const openCreateIssue = useCallback(
     (contextOrState?: MyIssuesCreateContext | string, options?: { expanded?: boolean }) => {
-      if (createOpenRef.current) return;
+      if (isCreateOpen()) return;
       void CreateIssueDialog.preload().catch(() => undefined);
       const context: MyIssuesCreateContext = typeof contextOrState === "string"
         ? { stateId: contextOrState }
@@ -883,7 +884,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       setCreateProjectMilestoneId(context.projectMilestoneId);
       setCreateOpen(true);
     },
-    [createOpenRef],
+    [isCreateOpen, setCreateOpen],
   );
   usePrefilledIssueRoute({ route, data, location, navigateTo, openCreateIssue });
   useEffect(() => {
@@ -1737,7 +1738,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       params.get("template")
     )
       setCreateOpen(true);
-  }, [location.pathname, location.search]);
+  }, [location.pathname, location.search, setCreateOpen]);
   const [floatingAgentOpen, setFloatingAgentOpen] = useState<boolean>();
   // Bottom-right "Chat history" popover; picking a chat opens it in the floating chat (no navigation).
   const [chatHistoryOpen, setChatHistoryOpen] = useState(false);
