@@ -9,7 +9,7 @@
 # The helper is the Flow API binary itself, built from the same source, so the
 # proxy and Flow always speak the same egress-check protocol.
 
-FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine AS helper-build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine AS helper-build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src/api
