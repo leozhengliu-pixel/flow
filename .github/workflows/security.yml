@@ -44,12 +44,11 @@ jobs:
       # text mode does (any vulnerable function the code reaches) except for
       # REVIEWED: advisories with no fixed release that Flow mitigates in code,
       # each until its review date, the same entries as api/osv-scanner.toml.
-      # GO-2026-6909 (github.com/crewjam/saml): mitigated in
-      # api/cmd/server/saml_assertion_guard.go.
+      # Entries are space-separated ID:YYYY-MM-DD; none are under review now.
       - name: Go vulnerability scan
         working-directory: api
         env:
-          REVIEWED: GO-2026-6909:2027-02-05
+          REVIEWED: ''
         run: |
           report="$RUNNER_TEMP/govulncheck.json"
           go run golang.org/x/vuln/cmd/govulncheck@latest -format json ./... > "$report"

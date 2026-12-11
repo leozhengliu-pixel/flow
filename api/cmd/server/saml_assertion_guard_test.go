@@ -84,6 +84,8 @@ type samlTestAssertion struct {
 	issuer     string
 	subject    string // inner XML of saml:Subject before the confirmation; "-" drops the Subject
 	conditions bool
+	// noAudience drops the AudienceRestriction from the Conditions.
+	noAudience bool
 	attribute  string
 	namespaces string
 	// confirmation replaces the bearer SubjectConfirmation when set.
@@ -108,7 +110,11 @@ func (a samlTestAssertion) xml() string {
 		fmt.Fprintf(&builder, `<saml:Subject>%s%s</saml:Subject>`, a.subject, confirmation)
 	}
 	if a.conditions {
-		fmt.Fprintf(&builder, `<saml:Conditions NotBefore="%s" NotOnOrAfter="%s"><saml:AudienceRestriction><saml:Audience>%s</saml:Audience></saml:AudienceRestriction></saml:Conditions>`, instant(-time.Minute), instant(5*time.Minute), samlTestSP)
+		audience := fmt.Sprintf(`<saml:AudienceRestriction><saml:Audience>%s</saml:Audience></saml:AudienceRestriction>`, samlTestSP)
+		if a.noAudience {
+			audience = ""
+		}
+		fmt.Fprintf(&builder, `<saml:Conditions NotBefore="%s" NotOnOrAfter="%s">%s</saml:Conditions>`, instant(-time.Minute), instant(5*time.Minute), audience)
 	}
 	fmt.Fprintf(&builder, `<saml:AuthnStatement AuthnInstant="%s" SessionIndex="_session-1"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:Password</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement>`, instant(0))
 	fmt.Fprintf(&builder, `<saml:AttributeStatement>%s</saml:AttributeStatement></saml:Assertion>`, a.attribute)
@@ -135,15 +141,20 @@ func (f samlTestFixture) signedAssertion(t *testing.T, assertion samlTestAsserti
 
 func (f samlTestFixture) encryptedAssertion(t *testing.T, assertion samlTestAssertion) *etree.Element {
 	t.Helper()
+	encryptor := xmlenc.OAEP()
+	encryptor.BlockCipher = xmlenc.AES128CBC
+	encryptor.DigestMethod = &xmlenc.SHA1
+	return f.encryptedAssertionWith(t, assertion, encryptor)
+}
+
+func (f samlTestFixture) encryptedAssertionWith(t *testing.T, assertion samlTestAssertion, encryptor xmlenc.RSA) *etree.Element {
+	t.Helper()
 	doc := etree.NewDocument()
 	doc.SetRoot(f.signedAssertion(t, assertion))
 	plaintext, err := doc.WriteToBytes()
 	if err != nil {
 		t.Fatal(err)
 	}
-	encryptor := xmlenc.OAEP()
-	encryptor.BlockCipher = xmlenc.AES128CBC
-	encryptor.DigestMethod = &xmlenc.SHA1
 	data, err := encryptor.Encrypt(f.middleware.ServiceProvider.Certificate, plaintext, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -211,13 +222,17 @@ func TestSAMLACSRefusesMalformedSignedAssertions(t *testing.T) {
 	cases := map[string]struct {
 		assertion samlTestAssertion
 		encrypt   bool
-		// upstream is what the library alone does with the same response:
-		// "panic" or "session" (it would sign the user in).
+		// pkcs1v15 encrypts with RSA PKCS#1 v1.5 key transport instead of
+		// RSA-OAEP.
+		pkcs1v15 bool
+		// upstream is what the library alone (v0.5.2) does with the same
+		// response: "refused", or "session" (it would sign the user in, and
+		// only Flow's stricter policy refuses it). No case may panic.
 		upstream string
 	}{
-		"missing Subject":            {assertion: func() samlTestAssertion { a := validSAMLTestAssertion(); a.subject = "-"; return a }(), upstream: "panic"},
-		"missing Conditions":         {assertion: func() samlTestAssertion { a := validSAMLTestAssertion(); a.conditions = false; return a }(), upstream: "panic"},
-		"missing Subject, encrypted": {assertion: func() samlTestAssertion { a := validSAMLTestAssertion(); a.subject = "-"; return a }(), encrypt: true, upstream: "panic"},
+		"missing Subject":            {assertion: func() samlTestAssertion { a := validSAMLTestAssertion(); a.subject = "-"; return a }(), upstream: "refused"},
+		"missing Conditions":         {assertion: func() samlTestAssertion { a := validSAMLTestAssertion(); a.conditions = false; return a }(), upstream: "refused"},
+		"missing Subject, encrypted": {assertion: func() samlTestAssertion { a := validSAMLTestAssertion(); a.subject = "-"; return a }(), encrypt: true, upstream: "refused"},
 		"Subject without NameID":     {assertion: func() samlTestAssertion { a := validSAMLTestAssertion(); a.subject = ""; return a }(), upstream: "session"},
 		"empty NameID": {assertion: func() samlTestAssertion {
 			a := validSAMLTestAssertion()
@@ -278,23 +293,32 @@ func TestSAMLACSRefusesMalformedSignedAssertions(t *testing.T) {
 			a := validSAMLTestAssertion()
 			a.confirmation = `<saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"/>`
 			return a
-		}(), upstream: "panic"},
+		}(), upstream: "refused"},
 		"no SubjectConfirmation": {assertion: func() samlTestAssertion {
 			a := validSAMLTestAssertion()
 			a.confirmation = `<!-- none -->`
 			return a
-		}(), upstream: "session"},
+		}(), upstream: "refused"},
+		"no AudienceRestriction": {assertion: func() samlTestAssertion {
+			a := validSAMLTestAssertion()
+			a.noAudience = true
+			return a
+		}(), upstream: "refused"},
+		"RSA PKCS#1 v1.5 key transport": {assertion: validSAMLTestAssertion(), encrypt: true, pkcs1v15: true, upstream: "refused"},
 	}
 	for name, testCase := range cases {
 		t.Run(name, func(t *testing.T) {
 			assertion := fixture.signedAssertion(t, testCase.assertion)
-			if testCase.encrypt {
+			if testCase.pkcs1v15 {
+				assertion = fixture.encryptedAssertionWith(t, testCase.assertion, xmlenc.PKCS1v15())
+			} else if testCase.encrypt {
 				assertion = fixture.encryptedAssertion(t, testCase.assertion)
 			}
 			body := samlTestResponse(t, assertion)
 
-			// The same response through the bare library shows the input
-			// reaches the GO-2026-6909 flaw it is meant to exercise.
+			// The same response through the bare library records what the
+			// library refuses on its own since the GO-2026-6909 fix (v0.5.2)
+			// and what only Flow's checks refuse.
 			upstream := func() (outcome string) {
 				defer func() {
 					if recover() != nil {
@@ -311,7 +335,7 @@ func TestSAMLACSRefusesMalformedSignedAssertions(t *testing.T) {
 				return "refused"
 			}()
 			if upstream != testCase.upstream {
-				t.Fatalf("bare library outcome=%s, want %s; if the library now refuses this, revisit the GO-2026-6909 review entries", upstream, testCase.upstream)
+				t.Fatalf("bare library outcome=%s, want %s; the SAML library's validation changed, review it before updating this table", upstream, testCase.upstream)
 			}
 
 			response := httptest.NewRecorder()

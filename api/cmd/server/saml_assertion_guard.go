@@ -13,19 +13,23 @@ import (
 	"github.com/crewjam/saml/xmlenc"
 )
 
-// The SAML library Flow uses (github.com/crewjam/saml, no maintained release
-// after v0.5.1) has two assertion-parsing flaws, GO-2026-6909:
+// github.com/crewjam/saml up to v0.5.1 had two assertion-parsing flaws,
+// GO-2026-6909:
 //
-//   - validateAssertion dereferences Assertion.Subject and Assertion.Conditions
-//     without nil checks, so a signed assertion without either element panics
+//   - validateAssertion dereferenced Assertion.Subject and Assertion.Conditions
+//     without nil checks, so a signed assertion without either element panicked
 //     inside ServiceProvider.ParseResponse.
-//   - its structs decode Subject/NameID, Conditions and the attribute
+//   - its structs decoded Subject/NameID, Conditions and the attribute
 //     statements by local name only, so an element with the same name in a
-//     foreign XML namespace fills the field namespace-aware readers ignore.
+//     foreign XML namespace filled the field namespace-aware readers ignore.
 //
-// No fixed version exists, so the ACS endpoint checks the raw response before
-// the library parses it (guardSAMLACS) and checks the parsed assertion again
-// before a session is created (samlAssertionPolicy). Both only ever reject.
+// v0.5.2 fixes both and also requires a bearer SubjectConfirmation and an
+// AudienceRestriction naming this SP. Flow keeps its own checks as defence in
+// depth and for its stricter policy (one non-empty NameID in a user format,
+// the configured Issuer, no artifact binding): the ACS endpoint checks the raw
+// response before the library parses it (guardSAMLACS) and checks the parsed
+// assertion again before a session is created (samlAssertionPolicy). Both only
+// ever reject.
 
 const (
 	samlAssertionNamespace = "urn:oasis:names:tc:SAML:2.0:assertion"
@@ -34,9 +38,9 @@ const (
 	samlBearerConfirmation = "urn:oasis:names:tc:SAML:2.0:cm:bearer"
 )
 
-// samlDecodedElements are the assertion elements the library decodes by
-// local name. Each must be in the SAML assertion namespace wherever it
-// appears inside an assertion.
+// samlDecodedElements are the assertion elements the library decodes (by
+// local name before v0.5.2). Each must be in the SAML assertion namespace
+// wherever it appears inside an assertion.
 var samlDecodedElements = map[string]bool{
 	"Issuer": true, "Subject": true, "NameID": true, "SubjectConfirmation": true, "SubjectConfirmationData": true,
 	"Conditions": true, "AudienceRestriction": true, "Audience": true, "OneTimeUse": true, "ProxyRestriction": true,
@@ -152,7 +156,9 @@ func checkSAMLResponseXML(raw []byte, sp *saml.ServiceProvider) error {
 }
 
 // decryptSAMLAssertion mirrors the library's decryption of an
-// EncryptedAssertion so the plaintext can be checked before it is parsed.
+// EncryptedAssertion so the plaintext can be checked before it is parsed. It
+// uses the library's xmlenc registry, so it refuses what the library refuses
+// (since v0.5.2, RSA PKCS#1 v1.5 key transport and the tripledes-cbc cipher).
 func decryptSAMLAssertion(encrypted *etree.Element, key any) (*etree.Element, error) {
 	var data *etree.Element
 	for _, child := range encrypted.ChildElements() {
@@ -216,7 +222,7 @@ func checkSAMLAssertionXML(assertion *etree.Element, idpEntityID string) error {
 	}
 	bearer := false
 	for _, confirmation := range samlChildren(subject, "SubjectConfirmation") {
-		// The library also dereferences SubjectConfirmationData unchecked.
+		// The library dereferenced SubjectConfirmationData unchecked before v0.5.2.
 		if _, err := oneSAMLChild(confirmation, "SubjectConfirmationData"); err != nil {
 			return err
 		}
@@ -231,8 +237,8 @@ func checkSAMLAssertionXML(assertion *etree.Element, idpEntityID string) error {
 	return nil
 }
 
-// checkSAMLElementNamespaces refuses any element the library decodes by
-// local name that is not in the SAML assertion namespace.
+// checkSAMLElementNamespaces refuses any element the library decodes that is
+// not in the SAML assertion namespace.
 func checkSAMLElementNamespaces(element *etree.Element) error {
 	for _, child := range element.ChildElements() {
 		if samlDecodedElements[child.Tag] && child.NamespaceURI() != samlAssertionNamespace {
