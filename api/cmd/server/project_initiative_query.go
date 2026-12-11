@@ -167,6 +167,13 @@ func (s *server) scaleWindow(w http.ResponseWriter, r *http.Request) {
 	page := scaleWindowPage{Schema: 1, Revision: revision, AuthzEpoch: access.AuthzEpoch, Offset: offset}
 	if values.Get("kind") == "projects" {
 		page, err = s.scaleProjects(r, data, query, page, offset, limit)
+		if err == nil {
+			// The page shares rows with the cached snapshot; count into a copy.
+			counted := slices.Clone(page.Items.([]domain.Project))
+			if err = s.refreshScaleProjectIssueCounts(r, counted); err == nil {
+				page.Items = counted
+			}
+		}
 	} else {
 		page, err = scaleInitiatives(data, query, page, offset, limit)
 	}
@@ -307,6 +314,20 @@ func scaleCollator(query scaleQuery) *collate.Collator {
 		tag = language.English
 	}
 	return collate.New(tag)
+}
+
+// refreshScaleProjectIssueCounts counts the viewer's issues for the projects of
+// one window page; the stored summaries do not follow issue writes.
+func (s *server) refreshScaleProjectIssueCounts(r *http.Request, projects []domain.Project) error {
+	_, access, err := s.store.IssueQueryAccess(r.Context(), workspaceKey(r), authUser(r).ID)
+	if err != nil {
+		return err
+	}
+	q := store.IssueRecordQuery{Workspace: workspaceKey(r), Access: &access}
+	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {
+		q.AllowedTeamIDs = append([]string{}, key.TeamIDs...)
+	}
+	return s.store.RefreshProjectPageIssueCounts(r.Context(), q, projects)
 }
 
 func (s *server) scaleProjects(r *http.Request, data domain.Bootstrap, query scaleQuery, page scaleWindowPage, offset, limit int) (scaleWindowPage, error) {

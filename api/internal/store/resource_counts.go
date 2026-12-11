@@ -41,6 +41,22 @@ func refreshProjectPageIssueCounts(ctx context.Context, tx *sqlTx, query IssueRe
 	return nil
 }
 
+// RefreshProjectPageIssueCounts replaces the counts of one page of projects
+// with the viewer's active issues, read from the indexed issue rows in one
+// snapshot. Window pages carry stored project summaries, and a stored count
+// does not follow issue creation, moves or archiving.
+func (s *SQLiteStore) RefreshProjectPageIssueCounts(ctx context.Context, query IssueRecordQuery, projects []domain.Project) error {
+	if len(projects) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return refreshProjectPageIssueCounts(ctx, tx, query, projects)
+}
+
 func loadProjectIssueCounts(ctx context.Context, tx *sqlTx, query IssueRecordQuery, counts map[string]int) error {
 	ids := sortedKeys(counts)
 	identity := "i.project_id"

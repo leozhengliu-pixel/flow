@@ -118,9 +118,11 @@ export function persistUploadedPlaceholder(
     finalizePlaceholder(placeholder)
   }
   if (!upload) return
-  const progress = trackProgress ? (fraction: number) => reportUploadProgress(placeholder, fraction) : undefined
+  const uploadPromise = trackProgress
+    ? upload(file, fraction => reportUploadProgress(placeholder, fraction))
+    : upload(file)
   // The node keeps the URL in its directive form, the same src a reload parses back from the Markdown.
-  return upload(file, progress)
+  return uploadPromise
     .then(url => apply(encodeDirectiveUrl(url)))
     .catch(error => {
       apply(null)

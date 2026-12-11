@@ -33,3 +33,13 @@ it('removes empty group headings and separators, then restores them when cleared
   await user.clear(filter)
   expect(screen.queryByRole('status')).toBeNull()
 })
+
+it('keeps filter input focused when the menu container tries to reclaim focus on item leave', async () => {
+  const user = userEvent.setup()
+  render(<div role="menu" tabIndex={-1}><MenuFilter/><div role="menuitem" tabIndex={-1}>Priority</div></div>)
+  const menu = screen.getByRole('menu')
+  const filter = screen.getByRole('textbox')
+  await user.type(filter, 'zzzz')
+  menu.focus()
+  expect(filter).toHaveFocus()
+})

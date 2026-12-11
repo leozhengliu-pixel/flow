@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useOptionalTranslate } from '@/i18n/i18n'
 
 export function MenuFilter() {
@@ -6,6 +6,17 @@ export function MenuFilter() {
   const ref = useRef<HTMLInputElement>(null)
   const emptyRef = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
+  useEffect(() => {
+    const input = ref.current
+    const menu = input?.closest<HTMLElement>('[role="menu"]')
+    if (!input || !menu) return
+    // Radix Menu's onItemLeave calls menu.focus() when hidden/shrunk items leave the pointer; keep typing in the filter input.
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target === menu && event.relatedTarget === input) input.focus({ preventScroll: true })
+    }
+    menu.addEventListener('focusin', onFocusIn)
+    return () => menu.removeEventListener('focusin', onFocusIn)
+  }, [])
   useLayoutEffect(() => {
     const menu = ref.current?.closest('[role="menu"]')
     if (!menu) return
