@@ -127,6 +127,30 @@ it('shows submission progress, retains a refused draft, and keeps its project wh
   expect(onOpenChange).not.toHaveBeenCalled()
 })
 
+it('removes the composer at the create receipt before the app closes it, and shows it again when reopened', async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const data = workspace()
+  let confirm!: (issue: Issue) => void
+  const onCreate = vi.fn().mockReturnValueOnce(new Promise<Issue>(resolve => { confirm = resolve }))
+  const onOpenChange = vi.fn()
+  const composer = (open: boolean) => <Shell data={data}><CreateIssueDialog open={open} data={data} onOpenChange={onOpenChange} onCreate={onCreate}/></Shell>
+  const view = render(composer(true))
+  await settle()
+  await submit(user, 'Closed at the receipt')
+  expect(screen.getByRole('button', { name: 'Creating…' })).toBeDisabled()
+
+  await act(async () => confirm(makeIssue()))
+  expect(onOpenChange).toHaveBeenCalledWith(false)
+  // The app still holds the composer open here; the composer is already gone instead of playing its exit.
+  expect(screen.queryByLabelText('Issue title')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Creating…' })).not.toBeInTheDocument()
+
+  view.rerender(composer(false))
+  view.rerender(composer(true))
+  expect(await screen.findByLabelText('Issue title')).toHaveTextContent(/^$/)
+  expect(screen.getByRole('button', { name: 'Create issue' })).toBeEnabled()
+})
+
 describe('new issue: the status comes from the target team workflow', () => {
   it('a workspace Todo handed in for a custom-workflow team becomes that team default and is never offered', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 })

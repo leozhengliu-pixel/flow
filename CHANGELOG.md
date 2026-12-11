@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Close the issue composer as soon as the create is confirmed, without its exit animation, and close it before the app redraws for the new issue. A desktop create kept the composer on screen for about half a second after the confirmation.
 - Open the snapshot in the outline and body consistency test as COLD work and write the concurrent issue edit through the issue point writer, and check that an unscoped whole-workspace read is still refused. The test failed on every run since the flags-off path was retired; reads are unchanged.
 - Run the inline metadata record writer test on the bounded writers that the team, project and personal settings routes use (team creation records, the scoped project edit, the project image writer and the personal settings writer) instead of the retired flags-off writers, and check that the generic workspace writer still refuses these writes before running them. The test failed on every run since the flags-off path was retired; the writers themselves are unchanged.
 - End a `descriptionPreview` or `contentPreview` in the paged workspace data (`GET /api/issue-records/bootstrap`) before a link that the 400-character cut would split. A cut upload link such as `/uploads/diagr` (of `/uploads/diagram.png`) names no file, so with signed file URLs requested it was sent unsigned; whole links before the cut are kept and signed as before.

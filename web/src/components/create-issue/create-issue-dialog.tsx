@@ -5,6 +5,7 @@ import { ProjectGlyph } from '@/components/views/project-glyph'
 import { estimateLabel, estimateShortLabel, NO_ESTIMATE } from '@/lib/estimates'
 import { EstimateIcon } from '@/components/issue/estimate-icon'
 import { estimateMenuProps } from '@/components/issue/estimate-menu'
+import { flushSync } from 'react-dom'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import type { Editor } from '@tiptap/react'
@@ -181,6 +182,12 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
   const [expanded, setExpanded] = useState(initialExpanded)
   const [saving, setSaving] = useState(false)
   const [submissionHidden, setSubmissionHidden] = useState(false)
+  // A composer dismissed by its receipt stays mounted through the app's exit delay; reopening shows it again.
+  const [openSeen, setOpenSeen] = useState(open)
+  if (openSeen !== open) {
+    setOpenSeen(open)
+    if (open) setSubmissionHidden(false)
+  }
   const submitting = useRef(false)
   const [error, setError] = useState<string>()
   const [files, setFiles] = useState<File[]>([])
@@ -518,6 +525,7 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
     setError(undefined)
     // Dismiss the modal for a held write so the workspace wait notice can take over.
     setSubmissionHidden(heldSnapshotWorkspace() === currentWorkspaceKey())
+    let dismissed = false
     try {
       const issue = await onCreate({
         title: cleanTitle,
@@ -550,12 +558,19 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
       }
       resetBody(createMore)
       if (failedUploads) setError(t(failedUploads === 1 ? 'Issue created, but 1 attachment failed to upload' : 'Issue created, but {count} attachments failed to upload').replace('{count}', () => String(failedUploads)))
-      if (!createMore) onOpenChange(false)
+      if (!createMore) {
+        // The receipt ends the composer: remove it now, without the exit animation, and commit that on its own.
+        // Closing re-renders the whole app, and the created toast flushes pending default updates synchronously,
+        // so the app's close runs as a transition after the composer is gone.
+        dismissed = true
+        flushSync(() => setSubmissionHidden(true))
+        startTransition(() => onOpenChange(false))
+      }
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : t('Could not create issue'))
     } finally {
       submitting.current = false
-      setSubmissionHidden(false)
+      if (!dismissed) setSubmissionHidden(false)
       setSaving(false)
     }
   }, [assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, draftKey, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
