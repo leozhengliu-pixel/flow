@@ -155,4 +155,56 @@ describe('description embeds', () => {
     expect(names).toEqual(['a.bin', 'b.bin', 'c.bin'])
     host.remove()
   })
+
+  it('replaces uploading file placeholders even when the editor remounts before or after the upload resolves', async () => {
+    const firstHost = document.createElement('div')
+    const secondHost = document.createElement('div')
+    const thirdHost = document.createElement('div')
+    document.body.append(firstHost, secondHost, thirdHost)
+    const originalCreate = URL.createObjectURL
+    const originalRevoke = URL.revokeObjectURL
+    let count = 0
+    URL.createObjectURL = () => `blob:remount/${count++}`
+    URL.revokeObjectURL = () => {}
+    let replacement: Editor | undefined
+    let deferred: Editor | undefined
+    try {
+      let finishFirst!: (url: string) => void
+      let finishSecond!: (url: string) => void
+      const firstUpload = new Promise<string>(resolve => { finishFirst = resolve })
+      const secondUpload = new Promise<string>(resolve => { finishSecond = resolve })
+      editor = new Editor({ element: firstHost, extensions: [StarterKit, Markdown, DescriptionFile], content: '<p>text</p>' })
+      insertEmbedFiles(editor.view, [new File(['a'], 'first.pptx')], () => firstUpload)
+      insertEmbedFiles(editor.view, [new File(['b'], 'second.pptx')], () => secondUpload)
+      const firstSnapshot = editor.getJSON()
+      editor.destroy()
+
+      // Case 1: upload settles while the replacement editor already holds the blob node.
+      replacement = new Editor({ element: secondHost, extensions: [StarterKit, Markdown, DescriptionFile], content: firstSnapshot })
+      finishFirst('/uploads/first.pptx')
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const cardOne = secondHost.querySelectorAll('.description-file-node')[0]
+      expect(cardOne.classList.contains('is-uploading')).toBe(false)
+      expect(replacement.getMarkdown()).toContain('/uploads/first.pptx')
+      const midSnapshot = replacement.getJSON()
+      replacement.destroy()
+
+      // Case 2: upload settles while no editor is mounted; a later view syncs the blob node into the doc.
+      finishSecond('/uploads/second.pptx')
+      await new Promise(resolve => setTimeout(resolve, 0))
+      deferred = new Editor({ element: thirdHost, extensions: [StarterKit, Markdown, DescriptionFile], content: '<p>empty</p>' })
+      deferred.commands.setContent(midSnapshot)
+      const cards = [...thirdHost.querySelectorAll('.description-file-node')]
+      expect(cards.map(card => card.classList.contains('is-uploading'))).toEqual([false, false])
+      expect(deferred.getMarkdown()).toContain('/uploads/second.pptx')
+    } finally {
+      URL.createObjectURL = originalCreate
+      URL.revokeObjectURL = originalRevoke
+      replacement?.destroy()
+      deferred?.destroy()
+      firstHost.remove()
+      secondHost.remove()
+      thirdHost.remove()
+    }
+  })
 })

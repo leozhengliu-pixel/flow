@@ -426,4 +426,22 @@ describe('resource windows', () => {
     expect(resourceSelection(client.windows.get({ kind: 'document' })).completeIds).toBeUndefined()
     client.dispose()
   })
+
+  it('rides through multiple concurrent head advances without dropping a document baseline load', async () => {
+    const { manifest } = fixture()
+    let manifests = 0
+    api.request.mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/sync/manifest')) return { ...manifest, head: String(++manifests), authzEpoch: 'epoch', capabilities: ['resource-windows'] }
+      if (path.startsWith('/api/sync/changes')) {
+        if (manifests < 5) return { next: String(manifests + 1), head: String(manifests + 1), authzEpoch: 'epoch', transactions: [], hasMore: false, resyncRequired: true }
+        return { next: String(manifests), head: String(manifests), authzEpoch: 'epoch', transactions: [], hasMore: false, resyncRequired: false }
+      }
+      return { items: [], next: '', hasMore: false, revision: String(manifests), authzEpoch: 'epoch' }
+    })
+    const legacy = vi.fn()
+    const data = await fetchResourceSurfaceBootstrap('workspace', 'document-detail', legacy)
+    expect(manifests).toBe(5)
+    expect(data.sync?.head).toBe('5')
+    expect(legacy).not.toHaveBeenCalled()
+  })
 })

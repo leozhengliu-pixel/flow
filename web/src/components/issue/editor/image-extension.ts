@@ -1,11 +1,11 @@
 import { Node, mergeAttributes, type Editor } from '@tiptap/core'
 import { NodeSelection, Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
-import { toast } from '@/lib/toast'
 import { insertEmbedFiles } from './file-extension'
 import { openLightbox, type LightboxItem } from '@/components/editor/lightbox-bridge'
 import { importTextFile, isTextImportFile } from '@/components/editor/markdown-paste'
 import { directiveUrlKey, encodeDirectiveUrl } from '@/lib/directive-url'
+import { persistUploadedPlaceholder, uploadPlaceholderPlugin } from './upload-placeholder'
 
 /** Stores a file and gives its URL; `onProgress` receives the share sent (0 to 1). */
 export type DescriptionImageUpload = (file: File, onProgress?: (fraction: number) => void) => Promise<string>
@@ -139,7 +139,7 @@ export const DescriptionImage = Node.create({
   },
   addProseMirrorPlugins() {
     const editor = this.editor
-    return [new Plugin({
+    return [uploadPlaceholderPlugin(), new Plugin({
       key: imageKey,
       props: {
         handlePaste(view, event) {
@@ -227,19 +227,7 @@ export function insertImageFiles(view: EditorView, files: File[], upload?: Descr
 }
 
 function persistImage(view: EditorView, placeholder: string, file: File, upload?: DescriptionImageUpload) {
-  const apply = (src: string | null) => {
-    const tr = view.state.tr
-    view.state.doc.descendants((node, pos) => {
-      if (node.type.name === 'image' && node.attrs.src === placeholder) {
-        if (src) tr.setNodeMarkup(pos, undefined, { ...node.attrs, src })
-        else tr.delete(pos, pos + node.nodeSize)
-      }
-    })
-    if (tr.docChanged) view.dispatch(tr)
-    URL.revokeObjectURL(placeholder)
-  }
-  if (!upload) return
-  return upload(file).then(url => apply(encodeDirectiveUrl(url))).catch(error => { apply(null); toast.error(error instanceof Error && error.message ? error.message : `Could not upload ${file.name}`) })
+  return persistUploadedPlaceholder(view, 'image', placeholder, file, upload)
 }
 
 function applyImageAttrs(img: HTMLImageElement, attrs: Record<string, unknown>) {

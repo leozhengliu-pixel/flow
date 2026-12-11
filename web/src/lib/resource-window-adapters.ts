@@ -79,7 +79,7 @@ export async function loadResourceSummaries(data: BootstrapData, query: SyncPage
 export async function fetchResourceSurfaceBootstrap(workspaceKey: string, surface: SyncSurface | undefined, legacy: () => Promise<BootstrapData>, signal?: AbortSignal, quiet?: boolean, openDocument?: () => DocumentRoute | undefined): Promise<BootstrapData> {
   const withDocument = (data: BootstrapData) => loadOpenResourceDocument(data, openDocument, signal)
   if (surface === 'people-directory' || surface === 'document-detail' || surface === 'document-directory' || surface === 'trash-directory') {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let accessAttempt = 0, headAdvanceRetry = 0; ; ) {
       let client: SyncClient | undefined
       try {
         client = await openResourceClient(workspaceKey, surface, signal, quiet)
@@ -101,9 +101,14 @@ export async function fetchResourceSurfaceBootstrap(workspaceKey: string, surfac
         const response = error instanceof SyncResetRequired ? error.cause : error
         const status = response instanceof ApiError ? response.status : undefined
         if (status === 401) throw response
-        // Compatibility epochs also change on ordinary metadata writes.
-        // Retry from a new manifest without publishing a partial directory.
-        if (attempt < 2 && (status === 403 || status === 409 || error instanceof SyncResetRequired && !(error instanceof SyncProtocolUnavailable))) continue
+        // Concurrent writes within the same epoch advance head without revoking access; keep retrying
+        // until the burst settles, while bounding 403/409/epoch denials at three attempts.
+        const headAdvanceOnly = error instanceof SyncResetRequired && !(error instanceof SyncProtocolUnavailable) && status === undefined && error.message === 'Sync baseline expired'
+        if (headAdvanceOnly) {
+          if (++headAdvanceRetry < 8) continue
+        } else if ((status === 403 || status === 409 || error instanceof SyncResetRequired && !(error instanceof SyncProtocolUnavailable)) && ++accessAttempt < 3) {
+          continue
+        }
         if (status === 403) throw response
         if (status !== 409 && !(error instanceof SyncProtocolUnavailable) && !resourceEndpointUnavailable(error)) throw error
         if (surface === 'document-detail' && !client && status !== 409) {

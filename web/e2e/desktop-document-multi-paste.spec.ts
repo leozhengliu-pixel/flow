@@ -76,3 +76,70 @@ test('keeps all file cards from consecutive pastes in a collaborative document',
   await expect(editor.locator(':scope > p, :scope > .description-file-node .description-file-name'))
     .toHaveText([names[0], paragraphs[0], names[1], names[2], paragraphs[1], paragraphs[2]])
 })
+
+test('keeps pasted file cards when concurrent baseline resyncs interrupt pending uploads', async ({ page, request, workspaceKey }) => {
+  test.setTimeout(60_000)
+  const headers = { 'X-Workspace-Key': workspaceKey }
+  const response = await request.post('/api/documents', { headers, data: { title: 'Pasted baseline files', content: 'Intro paragraph' } })
+  expect(response.status()).toBe(201)
+  const document = await response.json() as FlowDocument
+  const names = ['first.pptx', 'second.pptx']
+  const uploads: number[] = []
+  let completeUploads!: () => void
+  const pending = new Promise<void>(resolve => { completeUploads = resolve })
+  await page.route(`**/api/documents/${document.id}/attachments`, async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    const uploadResponse = await route.fetch()
+    uploads.push(uploadResponse.status())
+    await pending
+    await route.fulfill({ response: uploadResponse })
+  })
+  let forceResyncs = 0
+  await page.route('**/api/sync/changes?*', async route => {
+    const syncResponse = await route.fetch()
+    if (forceResyncs > 0 && syncResponse.ok()) {
+      const payload = await syncResponse.json() as { next: string; head: string; authzEpoch: string; transactions: unknown[]; hasMore: boolean; resyncRequired: boolean }
+      if (/^\d+$/.test(payload.head)) {
+        forceResyncs--
+        const bumped = String(Number(payload.head) + 1)
+        await route.fulfill({ response: syncResponse, json: { ...payload, next: bumped, head: bumped, resyncRequired: true } })
+        return
+      }
+    }
+    await route.fulfill({ response: syncResponse })
+  })
+  await page.goto(`/${workspaceKey}/document/${document.slugId}`)
+  const editor = page.locator('.collaborative-editor .ProseMirror')
+  await expect(editor).toBeEditable({ timeout: 20_000 })
+  try {
+    const paragraph = editor.getByText('Intro paragraph', { exact: true })
+    await paragraph.click()
+    await paragraph.evaluate((target, fileNames) => {
+      const { editor: live } = target.closest('.ProseMirror') as HTMLElement & { editor: Editor }
+      for (const name of fileNames) {
+        const clipboardData = new DataTransfer()
+        clipboardData.items.add(new File([name], name, { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' }))
+        target.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+        live.state.doc.descendants((node, pos) => {
+          if (node.type.name === 'file' && node.attrs.title === name) live.commands.setNodeSelection(pos)
+        })
+      }
+    }, names)
+    await expect.poll(() => uploads).toEqual([201, 201])
+    // Force more than two consecutive baseline resyncs during a concurrent rename while uploads await completion.
+    forceResyncs = 4
+    const renamed = await request.patch(`/api/documents/${document.id}`, { headers, data: { title: 'Pasted baseline files renamed' } })
+    expect(renamed.ok()).toBe(true)
+    await expect(page.getByRole('textbox', { name: 'Document title' })).toHaveValue('Pasted baseline files renamed')
+  } finally {
+    forceResyncs = 0
+    completeUploads()
+  }
+  await expect(editor.locator('.description-file-node:not(.is-uploading) .description-file-name')).toHaveText(names, { timeout: 15_000 })
+  await expect.poll(async () => {
+    const savedResponse = await request.get(`/api/documents/${document.id}?history=summary`, { headers })
+    const saved = await savedResponse.json() as FlowDocument & { attachments: Attachment[] }
+    const cards = [...saved.content.matchAll(/^::file\[[^\]]*\]\(([^)]+)\)/gm)]
+    return cards.map(([, src]) => saved.attachments?.find(file => decodeURIComponent(src) === decodeURIComponent(file.url))?.title)
+  }, { timeout: 20_000 }).toEqual(names)
+})
