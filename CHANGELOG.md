@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Serialize triage suggestion run completion and failure state transitions with a striped completion sequence and re-read stale suggestion snapshots on `GET /api/issue-records/{id}/suggestions` and `GET /api/issues/{id}/suggestions`, preventing a concurrent background refresh from returning `pending: false, failed: false` with pre-commit suggestions.
 - Refresh viewer-scoped project issue counts on projects window pages (`GET /api/workspace/window?kind=projects`), preserve filter input focus when Radix menu items blur on leave, and keep single-argument `upload(file)` calls intact when upload progress tracking is disabled.
 - Keep pasted and dropped file or image uploads updating their cards even when concurrent baseline sync refreshes or editor remounts happen while the upload request is still in flight, and ride through concurrent head-advance baseline refreshes on open documents within the same authorization epoch.
 - Open the issue composer again when V, C, Q or a create command arrives right after a create, before the app has finished closing the previous composer. Since the composer started closing at the create receipt, a quick reopen was dropped as "already open" and no composer appeared.

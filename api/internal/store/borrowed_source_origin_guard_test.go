@@ -88,6 +88,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// Project policy fields in manifest reads use the same owning reader.
 	// A legacy document page refusal hands the fallback decision back to the
 	// caller with an empty read.
+	// server/main.go adds triageRunState (a mutex and scalar sequence counters;
+	// no snapshot, source or origin). triage_suggestions.go closes its owned
+	// reads before re-reading if a concurrent triage run completed.
 	contracts := map[string]string{
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "cd293e8b786f9a7b18f5b5f94bb528035e88fb0ddc02ce17e7f7e2ce5281b46a",
@@ -121,7 +124,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "d9acb2654a9fb8153f4fd396d4334786801b23dc023e845ee56846a62c537476",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "506d1cb2f7d0ebd6365866d99e17e6fef018fda05eb6a342f8fe5b54ad760b35",
+		"../../cmd/server/main.go":               "561a546c269277dd9d859b72e47350195e558026aa4ae32e58145bf06ff1725f",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -142,7 +145,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A point PATCH refreshes from the outer context after the failed read closes.
 		"../../cmd/server/issue_record_authorization_read.go": "cdfc03b06f8523999e33a3aa86261b776785d3b66ad87d6c03a73b43bc758b2d",
 		"../../cmd/server/issue_update_targets.go":            "9fcac2945c623d8824262201006ba806f9cbcb28c117c8bd020c45bfca7ab673",
-		"../../cmd/server/triage_suggestions.go":              "acce580e501d4e2d19d2fc38e1602aa48240ac6391b0450960084778f256a07b",
+		"../../cmd/server/triage_suggestions.go":              "48b2e811a8f6ef5f5133493fce1d56fa77c95fc98307cac52ef3e03dd24ddbcb",
 		"../../cmd/server/settings_features.go":               "7564a42945d5283ae6cf62cbec6098867e8c03f04c1ed2639159466d34227c57",
 		"authz_epoch.go":                                      "55af788f725f2b4be81976c1ee2912c3e1424db4b5b913ff724823c662f4aee3",
 		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",

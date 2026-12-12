@@ -133,12 +133,13 @@ func (s *server) triageRunActive(workspace, issueID string) bool {
 // background. Concurrent runs for the same issue are deduplicated.
 func (s *server) startTriageIntelligenceRun(ctx context.Context, actor mcpActor, issueID string, reason triageRunReason) bool {
 	key := triageRunKey(actor.WorkspaceKey, issueID)
-	if _, running := s.triageRuns.LoadOrStore(key, struct{}{}); running {
+	if !s.claimTriageRun(key) {
 		return false
 	}
 	// Keep request values (actor, API key) but not the request's cancellation.
 	if !s.goBackground(func(context.Context) {
-		defer s.triageRuns.Delete(key)
+		clearFailure := false
+		defer func() { s.finishTriageRun(key, time.Time{}, clearFailure) }()
 		base, stop := s.detachedContext(ctx)
 		defer stop()
 		runCtx, cancel := context.WithTimeout(base, s.triageIntelligenceTimeout()+30*time.Second)
@@ -151,12 +152,15 @@ func (s *server) startTriageIntelligenceRun(ctx context.Context, actor mcpActor,
 		}
 		runCtx, release := beginIndependentMetadataOutputReads(runCtx)
 		defer release()
-		_, _, err := s.runTriageIntelligence(runCtx, actor, issueID, triageRunOptions{useAI: true, reason: reason, eventType: "issue.suggestions_generated"})
+		updated, _, err := s.runTriageIntelligence(runCtx, actor, issueID, triageRunOptions{useAI: true, reason: reason, eventType: "issue.suggestions_generated"})
+		if err == nil && updated.ID != "" {
+			clearFailure = true
+		}
 		if err != nil && !errors.Is(err, store.ErrNoMutation) && !errors.Is(err, errInvalid) && runCtx.Err() == nil {
 			log.Print("generate triage intelligence: run failed")
 		}
 	}) {
-		s.triageRuns.Delete(key)
+		s.releaseTriageRun(key)
 		return false
 	}
 	return true

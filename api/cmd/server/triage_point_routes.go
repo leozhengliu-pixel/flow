@@ -5,9 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log"
 	"net/http"
 	"slices"
+	"strconv"
+	"sync"
 	"time"
 
 	"flow/api/internal/domain"
@@ -15,15 +18,115 @@ import (
 	"flow/api/internal/store"
 )
 
-const triageRefreshStatusTTL = 3 * time.Minute
+const (
+	triageRefreshStatusTTL = 3 * time.Minute
+	maxTriagePointRereads  = 4
+	triageRunStripeCount   = 256
+)
 
 var triageRefreshQueue = make(chan struct{}, 4*triageAIConcurrentRunsCap)
 
+// triageRunState serializes completion and failure transitions for triageRuns
+// so a suggestion read cannot pair a pre-commit snapshot with post-completion
+// pending/failed flags. Fixed-size stripes keep memory bounded while avoiding
+// retries when unrelated issues finish concurrently.
+type triageRunState struct {
+	mu      sync.Mutex
+	seq     uint64
+	stripes [triageRunStripeCount]uint64
+}
+
+func triageRunStripe(key string) uint32 {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key))
+	return h.Sum32() & (triageRunStripeCount - 1)
+}
+
+func (s *server) triageRunSequence() uint64 {
+	s.triageRunState.mu.Lock()
+	seq := s.triageRunState.seq
+	s.triageRunState.mu.Unlock()
+	return seq
+}
+
+func (s *server) claimTriageRun(key string) bool {
+	s.triageRunState.mu.Lock()
+	defer s.triageRunState.mu.Unlock()
+	_, running := s.triageRuns.LoadOrStore(key, struct{}{})
+	return !running
+}
+
+func (s *server) releaseTriageRun(key string) {
+	s.triageRunState.mu.Lock()
+	s.triageRuns.Delete(key)
+	s.triageRunState.mu.Unlock()
+}
+
+func (s *server) finishTriageRun(key string, failedAt time.Time, clearFailure bool) {
+	s.triageRunState.mu.Lock()
+	if !failedAt.IsZero() {
+		s.triageRefreshFailures.Store(key, failedAt)
+	} else if clearFailure {
+		s.triageRefreshFailures.Delete(key)
+	}
+	s.triageRunState.seq++
+	s.triageRunState.stripes[triageRunStripe(key)] = s.triageRunState.seq
+	s.triageRuns.Delete(key)
+	s.triageRunState.mu.Unlock()
+}
+
+func (s *server) expireTriageRefreshFailure(key string, failedAt time.Time) {
+	s.triageRunState.mu.Lock()
+	s.triageRefreshFailures.CompareAndDelete(key, failedAt)
+	s.triageRunState.mu.Unlock()
+}
+
+func (s *server) triageRunStatus(workspace, issueID string) (running bool, failedAt time.Time, hasFailure bool, keySeq uint64) {
+	key := triageRunKey(workspace, issueID)
+	s.triageRunState.mu.Lock()
+	_, running = s.triageRuns.Load(key)
+	if value, ok := s.triageRefreshFailures.Load(key); ok {
+		failedAt, hasFailure = value.(time.Time)
+	}
+	keySeq = s.triageRunState.stripes[triageRunStripe(key)]
+	s.triageRunState.mu.Unlock()
+	return running, failedAt, hasFailure, keySeq
+}
+
+func (s *server) triageRefreshSeqKey(workspace string) string {
+	return s.coordinator.CacheKey(workspace, "triage-refresh-seq", "")
+}
+
+func (s *server) sharedTriageRefreshSeq(ctx context.Context, workspace string) (uint64, bool) {
+	if s.coordinator == nil || workspace == "" {
+		return 0, false
+	}
+	status, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	raw, err := s.coordinator.CacheGet(status, s.triageRefreshSeqKey(workspace))
+	if err != nil {
+		return 0, false
+	}
+	if len(raw) == 0 {
+		return 0, true
+	}
+	seq, err := strconv.ParseUint(string(raw), 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return seq, true
+}
+
 type triagePointReadKey struct{}
 type triagePointRead struct {
-	point    *store.PointAuthorization
-	issue    domain.Issue
-	metadata domain.Bootstrap
+	point           *store.PointAuthorization
+	issue           domain.Issue
+	metadata        domain.Bootstrap
+	ref             string
+	seq             uint64
+	sharedWorkspace string
+	sharedSeq       uint64
+	hasSharedSeq    bool
 }
 
 func pointTriageReference(r *http.Request) (string, bool) {
@@ -38,6 +141,16 @@ func pointTriageReference(r *http.Request) (string, bool) {
 }
 
 func (s *server) readPointTriage(r *http.Request, ref string) (*triagePointRead, error) {
+	return s.readPointTriageFor(r, ref, workspaceKey(r))
+}
+
+func (s *server) readPointTriageFor(r *http.Request, ref, sharedWorkspace string) (*triagePointRead, error) {
+	seq := s.triageRunSequence()
+	var sharedSeq uint64
+	var hasSharedSeq bool
+	if s.coordinator != nil && r.Method != http.MethodPost && sharedWorkspace != "" {
+		sharedSeq, hasSharedSeq = s.sharedTriageRefreshSeq(r.Context(), sharedWorkspace)
+	}
 	collections := []string{"issueSuggestions", "projects"}
 	if r.Method != http.MethodPost {
 		collections = append(collections, "labels")
@@ -58,7 +171,16 @@ func (s *server) readPointTriage(r *http.Request, ref string) (*triagePointRead,
 		point.Close()
 		return nil, err
 	}
-	return &triagePointRead{point: point, issue: issue, metadata: metadata}, nil
+	return &triagePointRead{
+		point:           point,
+		issue:           issue,
+		metadata:        metadata,
+		ref:             ref,
+		seq:             seq,
+		sharedWorkspace: sharedWorkspace,
+		sharedSeq:       sharedSeq,
+		hasSharedSeq:    hasSharedSeq,
+	}, nil
 }
 
 func (s *server) triagePointAuthorization(r *http.Request, ref string) bool {
@@ -84,7 +206,71 @@ func (s *server) triagePointAuthorization(r *http.Request, ref string) bool {
 
 func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Request, read *triagePointRead) {
 	ctx := r.Context()
-	issue, point := read.issue, read.point
+	current := read
+	var ownedPoint *store.PointAuthorization
+	defer func() {
+		if ownedPoint != nil {
+			ownedPoint.Close()
+		}
+	}()
+
+	var running, failed bool
+	for attempt := 0; ; attempt++ {
+		issue, point := current.issue, current.point
+		workspace := point.Workspace.URLKey
+		var failedAt time.Time
+		var hasFailure bool
+		var keySeq uint64
+		running, failedAt, hasFailure, keySeq = s.triageRunStatus(workspace, issue.ID)
+		failed = hasFailure && (issue.SuggestionsGeneratedAt == nil || issue.SuggestionsGeneratedAt.Before(failedAt))
+		stale := !running && keySeq > current.seq
+		if s.coordinator != nil && !running && !stale {
+			status, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+			pending, _ := s.coordinator.CacheGet(status, s.coordinator.CacheKey(workspace, "triage-refresh", issue.ID))
+			if len(pending) != 0 {
+				running = true
+			} else {
+				if failure, _ := s.coordinator.CacheGet(status, s.coordinator.CacheKey(workspace, "triage-refresh-failure", issue.ID)); len(failure) != 0 {
+					if at, err := time.Parse(time.RFC3339Nano, string(failure)); err == nil {
+						failed = issue.SuggestionsGeneratedAt == nil || issue.SuggestionsGeneratedAt.Before(at)
+					}
+				}
+				if current.hasSharedSeq && current.sharedWorkspace == workspace {
+					if afterSharedSeq, ok := s.sharedTriageRefreshSeq(status, workspace); ok && afterSharedSeq != current.sharedSeq {
+						stale = true
+					}
+				}
+			}
+			cancel()
+		}
+		if !stale {
+			break
+		}
+		// A background triage run finished after current was snapshotted.
+		// Close the stale point read first so work reservations never overlap.
+		point.Close()
+		if ownedPoint == point {
+			ownedPoint = nil
+		}
+		if attempt >= maxTriagePointRereads {
+			issueRecordsErrorFor(w, r, store.ErrResourceAccessChanged)
+			return
+		}
+		ref := firstNonEmpty(current.ref, issue.ID)
+		fresh, err := s.readPointTriageFor(r, ref, workspace)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				writeError(w, http.StatusForbidden, "This resource is outside your teams")
+				return
+			}
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
+		ownedPoint = fresh.point
+		current = fresh
+	}
+
+	issue, point := current.issue, current.point
 	items, err := point.ActiveTriageSuggestions(ctx, issue.ID)
 	if err != nil {
 		issueRecordsErrorFor(w, r, err)
@@ -133,25 +319,6 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 		}
 		suggestions = append(suggestions, item)
 	}
-	workspace := point.Workspace.URLKey
-	key := triageRunKey(workspace, issue.ID)
-	failed := false
-	if value, ok := s.triageRefreshFailures.Load(key); ok {
-		failed = issue.SuggestionsGeneratedAt == nil || issue.SuggestionsGeneratedAt.Before(value.(time.Time))
-	}
-	running := s.triageRunActive(workspace, issue.ID)
-	if s.coordinator != nil && !running {
-		status, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-		pending, _ := s.coordinator.CacheGet(status, s.coordinator.CacheKey(workspace, "triage-refresh", issue.ID))
-		if len(pending) != 0 {
-			running = true
-		} else if failure, _ := s.coordinator.CacheGet(status, s.coordinator.CacheKey(workspace, "triage-refresh-failure", issue.ID)); len(failure) != 0 {
-			if at, err := time.Parse(time.RFC3339Nano, string(failure)); err == nil {
-				failed = issue.SuggestionsGeneratedAt == nil || issue.SuggestionsGeneratedAt.Before(at)
-			}
-		}
-		cancel()
-	}
 	response := map[string]any{
 		"issueId": issue.ID, "suggestionsGeneratedAt": issue.SuggestionsGeneratedAt,
 		"suggestions": suggestions, "pending": running || !failed && issue.SuggestionsGeneratedAt == nil,
@@ -174,14 +341,14 @@ func (s *server) enqueueTriageRefresh(w http.ResponseWriter, r *http.Request, re
 	}
 	workspace, id, user := read.point.Workspace.URLKey, read.issue.ID, authUser(r)
 	key := triageRunKey(workspace, id)
-	if _, running := s.triageRuns.LoadOrStore(key, struct{}{}); running {
+	if !s.claimTriageRun(key) {
 		writeJSON(w, http.StatusAccepted, map[string]any{"issueId": id, "pending": true})
 		return
 	}
 	select {
 	case triageRefreshQueue <- struct{}{}:
 	default:
-		s.triageRuns.Delete(key)
+		s.releaseTriageRun(key)
 		writeError(w, http.StatusServiceUnavailable, "Could not refresh suggestions")
 		return
 	}
@@ -195,7 +362,7 @@ func (s *server) enqueueTriageRefresh(w http.ResponseWriter, r *http.Request, re
 		cancel()
 		if !claimed || err != nil {
 			<-triageRefreshQueue
-			s.triageRuns.Delete(key)
+			s.releaseTriageRun(key)
 			if err != nil {
 				writeError(w, http.StatusServiceUnavailable, "Could not refresh suggestions")
 			} else {
@@ -204,7 +371,7 @@ func (s *server) enqueueTriageRefresh(w http.ResponseWriter, r *http.Request, re
 			return
 		}
 	}
-	finishShared := func(failedAt time.Time) {
+	finishShared := func(failedAt time.Time, clearFailure, bumpSeq bool) {
 		if s.coordinator == nil {
 			return
 		}
@@ -212,6 +379,11 @@ func (s *server) enqueueTriageRefresh(w http.ResponseWriter, r *http.Request, re
 		defer cancel()
 		if !failedAt.IsZero() {
 			_ = s.coordinator.CacheSet(status, failureKey, []byte(failedAt.Format(time.RFC3339Nano)), triageRefreshStatusTTL)
+		} else if clearFailure {
+			_ = s.coordinator.CacheDel(status, failureKey)
+		}
+		if bumpSeq {
+			_, _ = s.coordinator.CacheIncr(status, s.triageRefreshSeqKey(workspace))
 		}
 		_ = s.coordinator.CacheDeleteClaim(status, sharedKey, claim)
 	}
@@ -224,8 +396,16 @@ func (s *server) enqueueTriageRefresh(w http.ResponseWriter, r *http.Request, re
 	identity, chat := chatIdentityFromRequest(r)
 	audit, _ := store.AuditRequestFrom(r.Context())
 	if !s.goBackground(func(lifetime context.Context) {
-		defer func() { <-triageRefreshQueue }()
-		defer s.triageRuns.Delete(key)
+		var failedAt time.Time
+		clearFailure := false
+		defer func() {
+			finishShared(failedAt, clearFailure, true)
+			s.finishTriageRun(key, failedAt, clearFailure)
+			if !failedAt.IsZero() {
+				s.backgroundWork().afterFunc(triageRefreshStatusTTL, func() { s.expireTriageRefreshFailure(key, failedAt) })
+			}
+			<-triageRefreshQueue
+		}()
 		ctx, cancel := context.WithTimeout(s.coldWorkerContext(lifetime), s.triageIntelligenceTimeout()+30*time.Second)
 		defer cancel()
 		ctx, release := beginIndependentMetadataOutputReads(ctx)
@@ -263,20 +443,16 @@ func (s *server) enqueueTriageRefresh(w http.ResponseWriter, r *http.Request, re
 			_, _, err = s.runTriageIntelligence(ctx, actor, id, options)
 			return err
 		}
-		var failedAt time.Time
 		if err := run(); err != nil {
 			log.Print("refresh triage suggestions: run failed")
 			failedAt = time.Now().UTC()
-			s.triageRefreshFailures.Store(key, failedAt)
-			s.backgroundWork().afterFunc(triageRefreshStatusTTL, func() { s.triageRefreshFailures.CompareAndDelete(key, failedAt) })
 		} else {
-			s.triageRefreshFailures.Delete(key)
+			clearFailure = true
 		}
-		finishShared(failedAt)
 	}) {
-		finishShared(time.Time{})
+		finishShared(time.Time{}, false, false)
 		<-triageRefreshQueue
-		s.triageRuns.Delete(key)
+		s.releaseTriageRun(key)
 		writeError(w, http.StatusServiceUnavailable, "Could not refresh suggestions")
 		return
 	}

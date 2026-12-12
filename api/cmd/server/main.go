@@ -117,12 +117,13 @@ type server struct {
 	webSearch                      websearch.Provider // nil when no provider is configured
 	webFetcher                     *websearch.Fetcher
 	triageRuns                     sync.Map
-	triageEdits                    sync.Map      // debounced regeneration after material title/description edits
-	triageUpgrades                 sync.Map      // last attempt to replace heuristic suggestions with model ones
-	triageRecoveryCursor           sync.Map      // next indexed recovery page per workspace and team
-	triageRefreshFailures          sync.Map      // recent manual refresh failures by issue
-	triageEditDebounce             time.Duration // zero means triageAIEditDebounce
-	recurringNormalized            sync.Map      // workspace keys whose legacy recurring schedules were upgraded
+	triageRunState                 triageRunState // serializes triageRuns/triageRefreshFailures completion snapshots
+	triageEdits                    sync.Map       // debounced regeneration after material title/description edits
+	triageUpgrades                 sync.Map       // last attempt to replace heuristic suggestions with model ones
+	triageRecoveryCursor           sync.Map       // next indexed recovery page per workspace and team
+	triageRefreshFailures          sync.Map       // recent manual refresh failures by issue
+	triageEditDebounce             time.Duration  // zero means triageAIEditDebounce
+	recurringNormalized            sync.Map       // workspace keys whose legacy recurring schedules were upgraded
 	agentRuns                      sync.Map
 	agentToolCalls                 agentToolCallLog // write calls of chat replies by call id (agent_tool_once.go)
 	allowedOrigin                  string

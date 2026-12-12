@@ -35,40 +35,65 @@ func (s *server) listIssueSuggestionsBounded(w http.ResponseWriter, r *http.Requ
 	if key, ok := ctx.Value(apiKeyContextKey{}).(domain.APIKey); ok {
 		actor.APIKey = key
 	}
-	installed, found, err := s.store.BeginInstalledMetadataRead(context.WithoutCancel(ctx), actor.WorkspaceKey)
-	if err != nil {
-		issueRecordsError(w, errors.Join(errors.New("installed metadata"), err))
-		return
-	}
-	if !found {
-		issueRecordsError(w, store.ErrAuthForbidden)
-		return
+	var installed *store.InstalledMetadataRead
+	var scope store.ViewerProjectionScope
+	var query store.IssueRecordQuery
+	var issue domain.Issue
+	var core *store.OwnedMetadataSelection
+	var running bool
+	for attempt := 0; ; attempt++ {
+		beforeSeq := s.triageRunSequence()
+		var found bool
+		var err error
+		installed, found, err = s.store.BeginInstalledMetadataRead(context.WithoutCancel(ctx), actor.WorkspaceKey)
+		if err != nil {
+			issueRecordsError(w, errors.Join(errors.New("installed metadata"), err))
+			return
+		}
+		if !found {
+			issueRecordsError(w, store.ErrAuthForbidden)
+			return
+		}
+		scope, err = installed.ViewerProjectionScope(ctx, actor.User.ID)
+		if err != nil {
+			installed.Close()
+			issueRecordsError(w, err)
+			return
+		}
+		query, err = s.mcpIssueQuery(ctx, actor)
+		if err != nil {
+			installed.Close()
+			issueRecordsError(w, err)
+			return
+		}
+		issue, err = s.store.AuthorizedIssueRecord(ctx, query, r.PathValue("id"))
+		if err != nil {
+			installed.Close()
+			writeError(w, http.StatusNotFound, "issue not found")
+			return
+		}
+		core, err = installed.Select(context.WithoutCancel(ctx), store.MetadataRecordScope{})
+		if err != nil {
+			installed.Close()
+			issueRecordsError(w, errors.Join(errors.New("installed workspace"), err))
+			return
+		}
+		runActor := actor
+		runActor.WorkspaceKey = firstNonEmpty(core.Data.Workspace.URLKey, actor.WorkspaceKey)
+		var keySeq uint64
+		running, _, _, keySeq = s.triageRunStatus(runActor.WorkspaceKey, issue.ID)
+		if running || keySeq <= beforeSeq {
+			break
+		}
+		core.Close()
+		installed.Close()
+		if attempt >= maxTriagePointRereads {
+			issueRecordsError(w, store.ErrResourceAccessChanged)
+			return
+		}
 	}
 	defer installed.Close()
-	scope, err := installed.ViewerProjectionScope(ctx, actor.User.ID)
-	if err != nil {
-		issueRecordsError(w, err)
-		return
-	}
-	query, err := s.mcpIssueQuery(ctx, actor)
-	if err != nil {
-		issueRecordsError(w, err)
-		return
-	}
-	issue, err := s.store.AuthorizedIssueRecord(ctx, query, r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusNotFound, "issue not found")
-		return
-	}
-	core, err := installed.Select(context.WithoutCancel(ctx), store.MetadataRecordScope{})
-	if err != nil {
-		issueRecordsError(w, errors.Join(errors.New("installed workspace"), err))
-		return
-	}
 	defer core.Close()
-	runActor := actor
-	runActor.WorkspaceKey = firstNonEmpty(core.Data.Workspace.URLKey, actor.WorkspaceKey)
-	running := s.triageRunActive(runActor.WorkspaceKey, issue.ID)
 	selected, err := installed.ReadIssueSuggestions(context.WithoutCancel(ctx), issue.ID)
 	if err != nil {
 		issueRecordsError(w, errors.Join(errors.New("installed suggestions"), err))

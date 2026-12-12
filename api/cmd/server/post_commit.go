@@ -362,10 +362,11 @@ func (s *server) runCommittedTriageModel(ctx context.Context, actor mcpActor, jo
 	if due := issue.UpdatedAt.Add(s.postCommitTriageEditDelay()); reason == triageRunEdited && time.Now().Before(due) {
 		return postCommitDeferred{due: due}
 	}
-	if _, running := s.triageRuns.LoadOrStore(key, struct{}{}); running {
+	if !s.claimTriageRun(key) {
 		return errors.New("triage run already active")
 	}
-	defer s.triageRuns.Delete(key)
+	clearFailure := false
+	defer func() { s.finishTriageRun(key, time.Time{}, clearFailure) }()
 	select {
 	case triageAISlots <- struct{}{}:
 		defer func() { <-triageAISlots }()
@@ -374,6 +375,7 @@ func (s *server) runCommittedTriageModel(ctx context.Context, actor mcpActor, jo
 	}
 	updated, _, err := s.runTriageIntelligence(ctx, actor, issue.ID, triageRunOptions{useAI: true, reason: reason, eventType: "issue.suggestions_generated", recoveryTeam: job.RecoveryTeamID})
 	if err == nil && updated.ID != "" {
+		clearFailure = true
 		return nil
 	}
 	if err == nil || postCommitTriageObsolete(err) {
