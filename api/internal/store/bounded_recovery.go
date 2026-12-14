@@ -212,34 +212,61 @@ func (r *teamPolicyReaderAt) ReadAt(p []byte, offset int64) (int, error) {
 // Catalog completion is necessary, but cannot certify an old writer's later
 // changes. Verify trigger dirty keys and canonical/sidecar coverage together
 // in the caller's snapshot before accepting residency.
+//
+// This is the admission audit. Only an admission pass runs it
+// (validateResidentCoverage, metadata_backfill_audit.go): request recoveries,
+// journaled peer applies and COLD publications rely on the indexed journal
+// checks (validateResidentJournal).
+//
+// Every probe is driven by keys. The workspace's canonical rows are visited
+// once and each is checked by primary-key lookups in record_versions,
+// metadata_catalog and metadata_catalog_collections. A canonical row then has
+// its own catalog row (both tables are keyed by workspace, field and record
+// key), so the catalog holds no orphan exactly when it holds as many rows of
+// the workspace as the canonical table; both counts are index range scans.
+// No probe joins from the catalog into the canonical table: on MySQL their
+// key columns differ in character set, so such a join has no usable key and
+// is planned as a scan of the canonical table per catalog row (EXPLAIN: ALL,
+// "Range checked for each record").
 func (s *SQLiteStore) validateResidentBackfill(ctx context.Context, tx *sqlTx, workspace string) error {
-	if !s.RecordJournalReady() {
-		return fmt.Errorf("%w: record journal is not authoritative", ErrBoundedMetadataCoverage)
+	if err := s.validateResidentJournal(ctx, tx, workspace); err != nil {
+		return err
 	}
-	if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
-		return fmt.Errorf("%w: record journal authority: %w", ErrBoundedMetadataCoverage, err)
-	}
-	records, catalog := "workspace_metadata_records r", "metadata_catalog c"
+	hint := ""
 	if tx.dialect == "mysql" {
-		// The coverage check needs only keys. InnoDB's secondary indexes
-		// include the primary key and avoid reading canonical and summary blobs.
-		records += " FORCE INDEX (workspace_metadata_order_idx)"
-		catalog += " FORCE INDEX (metadata_catalog_order_idx)"
+		// The probes need only keys. InnoDB's clustered index holds every
+		// record body inline, so a secondary index (each holds the primary
+		// key) is read instead: about 0.3 s rather than 3.4 s for 26k 4 KiB
+		// records on a cold 128 MiB buffer pool.
+		hint = " IGNORE INDEX (PRIMARY)"
 	}
 	var incomplete int
 	err := tx.QueryRowContext(ctx, `SELECT
 		CASE WHEN EXISTS(SELECT 1 FROM record_journal_dirty WHERE workspace_key=?) THEN 1 ELSE 0 END +
-		CASE WHEN EXISTS(SELECT 1 FROM `+records+`
-			LEFT JOIN record_versions v ON v.workspace_key=r.workspace_key AND v.field=r.field AND v.record_key=r.record_key
-			LEFT JOIN metadata_catalog c ON c.workspace_key=r.workspace_key AND c.field=r.field AND c.record_key=r.record_key
-			LEFT JOIN metadata_catalog_collections p ON p.workspace_key=r.workspace_key AND p.field=r.field
-			WHERE r.workspace_key=? AND (v.record_key IS NULL OR v.deleted<>0 OR c.record_key IS NULL OR p.field IS NULL OR p.phase<>2)) THEN 1 ELSE 0 END +
-		CASE WHEN EXISTS(SELECT 1 FROM `+catalog+` LEFT JOIN workspace_metadata_records r ON r.workspace_key=c.workspace_key AND r.field=c.field AND r.record_key=c.record_key WHERE c.workspace_key=? AND r.record_key IS NULL) THEN 1 ELSE 0 END`, workspace, workspace, workspace).Scan(&incomplete)
+		CASE WHEN EXISTS(SELECT 1 FROM workspace_metadata_records r`+hint+` WHERE r.workspace_key=? AND (
+			NOT EXISTS(SELECT 1 FROM record_versions v WHERE v.workspace_key=? AND v.field=r.field AND v.record_key=r.record_key AND v.deleted=0) OR
+			NOT EXISTS(SELECT 1 FROM metadata_catalog c WHERE c.workspace_key=? AND c.field=r.field AND c.record_key=r.record_key) OR
+			NOT EXISTS(SELECT 1 FROM metadata_catalog_collections p WHERE p.workspace_key=? AND p.field=r.field AND p.phase=2))) THEN 1 ELSE 0 END +
+		CASE WHEN (SELECT COUNT(*) FROM metadata_catalog WHERE workspace_key=?)<>(SELECT COUNT(*) FROM workspace_metadata_records`+hint+` WHERE workspace_key=?) THEN 1 ELSE 0 END`,
+		workspace, workspace, workspace, workspace, workspace, workspace, workspace).Scan(&incomplete)
 	if err != nil {
 		return err
 	}
 	if incomplete != 0 {
 		return fmt.Errorf("%w: canonical records, catalog or old-writer repair is incomplete for %q", ErrBoundedMetadataCoverage, workspace)
+	}
+	return nil
+}
+
+// validateResidentJournal is the indexed part of validateResidentBackfill:
+// the live record journal is authoritative and has no repair or dirty key
+// pending for workspace in the caller's snapshot.
+func (s *SQLiteStore) validateResidentJournal(ctx context.Context, tx *sqlTx, workspace string) error {
+	if !s.RecordJournalReady() {
+		return fmt.Errorf("%w: record journal is not authoritative", ErrBoundedMetadataCoverage)
+	}
+	if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
+		return fmt.Errorf("%w: record journal authority: %w", ErrBoundedMetadataCoverage, err)
 	}
 	return nil
 }
@@ -560,7 +587,7 @@ func (s *SQLiteStore) readResidentWorkspacePolicy(ctx context.Context, tx *sqlTx
 			return data, stamp, 0, err
 		}
 		if s.metadataResidency.requireCoverage {
-			if err := s.validateResidentBackfill(ctx, tx, workspace); err != nil {
+			if err := s.validateResidentCoverage(ctx, tx, workspace); err != nil {
 				return data, stamp, 0, err
 			}
 		}
@@ -727,7 +754,8 @@ func appendResidentMetadataRow(data *domain.Bootstrap, row metadataCacheRow, sha
 }
 
 func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context) error {
-	ctx = metadataLogicalUnpinnedContext(ctx)
+	// Admission: every workspace this pass installs is audited in full.
+	ctx = withMetadataBackfillAudit(metadataLogicalUnpinnedContext(ctx))
 	ctx, release, err := s.metadataResidency.work.acquire(ctx, metadataPolicyBytes+2<<20)
 	if err != nil {
 		return err

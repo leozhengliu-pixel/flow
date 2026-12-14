@@ -207,6 +207,11 @@ type sqlTx struct {
 	// journalSession: the MySQL session token and active marker are set for
 	// triggers (record_journal.go), so the transaction's end clears them.
 	journalSession bool
+	// readTag marks the SELECTs of a read-only MySQL transaction, whose
+	// statements stopReadInterrupt's callback stops when the transaction's
+	// context ends first (mysql_read_interrupt.go).
+	readTag           string
+	stopReadInterrupt func() bool
 }
 
 // notificationSignal names a notification that is news to its recipient.
@@ -361,6 +366,7 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	commit := telemetry.Begin(tx.ctx, telemetry.CommitSQL)
 	err = tx.Tx.Commit()
 	commit.End()
+	tx.endMySQLRead()
 	tx.endMeasuredWriteLock()
 	if tx.releaseCheckpointConn != nil {
 		tx.releaseCheckpointConn()
@@ -948,7 +954,9 @@ func (d *sqlDatabase) BeginTx(ctx context.Context, options *sql.TxOptions) (*sql
 		recordTransactionConflict(ctx, d.dialect, err, false)
 		return nil, err
 	}
-	return &sqlTx{Tx: tx, dialect: d.dialect, maxTransactionBytes: d.maxTransactionBytes, database: d, ctx: ctx}, nil
+	read := &sqlTx{Tx: tx, dialect: d.dialect, maxTransactionBytes: d.maxTransactionBytes, database: d, ctx: ctx}
+	read.watchMySQLRead(options)
+	return read, nil
 }
 
 func (tx *sqlTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
@@ -1069,7 +1077,7 @@ func (tx *sqlTx) QueryContext(ctx context.Context, query string, args ...any) (*
 	tx.countMetadataWrite(query)
 	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
-	rows, err := tx.Tx.QueryContext(ctx, mysqlAuthorizationSQL(ctx, tx.dialect, rewriteSQL(query, tx.dialect)), textArgs(tx.dialect, args)...)
+	rows, err := tx.Tx.QueryContext(ctx, tx.mysqlReadSQL(ctx, mysqlAuthorizationSQL(ctx, tx.dialect, rewriteSQL(query, tx.dialect))), textArgs(tx.dialect, args)...)
 	if err != nil {
 		recordTransactionConflict(ctx, tx.dialect, err, false)
 	}
@@ -1083,7 +1091,7 @@ func (tx *sqlTx) QueryRowContext(ctx context.Context, query string, args ...any)
 	tx.countMetadataWrite(query)
 	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
-	row := tx.Tx.QueryRowContext(ctx, mysqlAuthorizationSQL(ctx, tx.dialect, rewriteSQL(query, tx.dialect)), textArgs(tx.dialect, args)...)
+	row := tx.Tx.QueryRowContext(ctx, tx.mysqlReadSQL(ctx, mysqlAuthorizationSQL(ctx, tx.dialect, rewriteSQL(query, tx.dialect))), textArgs(tx.dialect, args)...)
 	if telemetry.Enabled() {
 		recordTransactionConflict(ctx, tx.dialect, row.Err(), false)
 	}

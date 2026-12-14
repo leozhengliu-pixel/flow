@@ -228,6 +228,7 @@ func (tx *sqlTx) Rollback() error {
 		cancel()
 	}
 	err := tx.Tx.Rollback()
+	tx.endMySQLRead()
 	tx.endMeasuredWriteLock()
 	if tx.releaseCheckpointConn != nil {
 		tx.releaseCheckpointConn()

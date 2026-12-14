@@ -184,6 +184,9 @@ type metadataResidency struct {
 	// documentDisplay: per workspace, the records a document edit's display
 	// check found current (document_point_write.go).
 	documentDisplay map[string]*documentDisplayMemo
+	// snapshotRecoveries shares a stale generation's snapshot recovery
+	// among concurrent readers (snapshot_recovery_flight.go).
+	snapshotRecoveries snapshotRecoveryFlights
 }
 
 type metadataResidentCacheKey struct {

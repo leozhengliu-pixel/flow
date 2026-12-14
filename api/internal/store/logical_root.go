@@ -153,7 +153,7 @@ func (s *SQLiteStore) validateMetadataLogicalRootRead(ctx context.Context, tx *s
 		return err
 	}
 	if s.metadataResidency.requireCoverage {
-		return s.validateResidentBackfill(ctx, tx, workspace)
+		return s.validateResidentCoverage(ctx, tx, workspace)
 	}
 	return nil
 }

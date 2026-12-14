@@ -39,6 +39,7 @@ func (s *SQLiteStore) beginDirectorySnapshot(ctx context.Context) (*sqlTx, func(
 		return nil, nil, err
 	}
 	read := &sqlTx{Tx: tx, database: s.db, dialect: s.dialect, ctx: ctx}
+	read.watchMySQLRead(metadataReadOptions(s.dialect))
 	return read, sync.OnceFunc(func() {
 		read.Rollback()
 		conn.Close()
@@ -288,6 +289,59 @@ func (r *ResourceRead) recoverDirectorySource(ctx context.Context, tx *sqlTx, wo
 	if r.adoptDirectorySnapshotSource(ctx, workspace, stamp) {
 		return nil
 	}
+	key, shared := snapshotRecoveryKeyFor(ctx, workspace, stamp, fields, normalize)
+	if !shared || r.store.metadataResidency == nil {
+		return r.recoverDirectorySourceAlone(ctx, tx, workspace, fields, normalize)
+	}
+	// One recovery per workspace generation and field set runs at a time
+	// (snapshot_recovery_flight.go).
+	flights := &r.store.metadataResidency.snapshotRecoveries
+	for {
+		flight, leader := flights.join(key)
+		if leader {
+			return r.leadSnapshotRecovery(ctx, tx, workspace, fields, normalize, key, flight)
+		}
+		source, retry, err := flights.wait(ctx, flight)
+		if err == nil {
+			if r.source != nil {
+				r.source.Release()
+			}
+			r.source = source
+			return nil
+		}
+		if !retry || ctx.Err() != nil {
+			return err
+		}
+		// The leader stopped for its own reasons. A recovery of this
+		// generation may have been installed meanwhile.
+		if r.adoptDirectorySnapshotSource(ctx, workspace, stamp) {
+			return nil
+		}
+	}
+}
+
+func (r *ResourceRead) leadSnapshotRecovery(ctx context.Context, tx *sqlTx, workspace string, fields []string, normalize bool, key snapshotRecoveryKey, flight *snapshotRecoveryFlight) (err error) {
+	flights := &r.store.metadataResidency.snapshotRecoveries
+	finished := false
+	defer func() {
+		if !finished {
+			// A panic: waiters recover on their own.
+			flights.finish(key, flight, nil, errSnapshotRecoveryAbandoned, true)
+		}
+	}()
+	if hook := snapshotRecoveryLeading.Load(); hook != nil {
+		(*hook)(ctx)
+	}
+	err = r.recoverDirectorySourceAlone(ctx, tx, workspace, fields, normalize)
+	// The leader's own deadline or work admission ended its recovery: a
+	// waiter recovers instead. Any other error is the generation's.
+	retry := err != nil && (ctx.Err() != nil || errors.Is(err, ErrMetadataWorkBudget) || errors.Is(err, errMetadataWorkContended))
+	finished = true
+	flights.finish(key, flight, r.source, err, retry)
+	return err
+}
+
+func (r *ResourceRead) recoverDirectorySourceAlone(ctx context.Context, tx *sqlTx, workspace string, fields []string, normalize bool) error {
 	parser, release, err := r.store.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
 	if err != nil {
 		return err

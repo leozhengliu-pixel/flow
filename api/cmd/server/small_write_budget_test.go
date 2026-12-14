@@ -382,11 +382,12 @@ func measureSmallWrites(t *testing.T, capture string, outcome func(*testing.T, s
 								return
 							}
 							close(entered)
-							if i == 0 {
-								<-releaseLoad
-							} else {
-								time.Sleep(125 * time.Millisecond)
-							}
+							// The unrelated writer holds the workspace lock across
+							// the measured request and commits only after it. A
+							// commit landing inside the request's window made the
+							// point write redo its whole mutation (ErrConcurrentWrite),
+							// so the budget depended on timing.
+							<-releaseLoad
 						})
 						if heldRowErr != nil {
 							return heldRowErr
