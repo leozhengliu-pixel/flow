@@ -15,6 +15,7 @@ import (
 // budget; every other failure keeps the literal handler's response.
 func readLeafBusy(w http.ResponseWriter, err error) bool {
 	if errors.Is(err, store.ErrMetadataWorkBudget) || errors.Is(err, store.ErrMetadataPageBudget) {
+		logReadRefusal(w, err, busyDeadlineRetryAfter)
 		w.Header().Set("Retry-After", "2")
 		writeError(w, http.StatusServiceUnavailable, "The workspace is busy loading for other people; retry in a moment")
 		return true

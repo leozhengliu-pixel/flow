@@ -100,6 +100,19 @@ func writeMetadataWorkRefused(w http.ResponseWriter, err error) bool {
 	return true
 }
 
+// logReadRefusal records a retryable read refusal (503 + Retry-After) with its
+// cause and the server request id. A client that sends no X-Request-ID gets
+// that id in the X-Request-ID header and the error body's requestId, so the
+// refusal it saw can be found in the log.
+func logReadRefusal(w http.ResponseWriter, err error, retryAfter time.Duration) {
+	r := apiErrorRequest(w)
+	if r == nil {
+		return
+	}
+	attrs := []any{"request_id", serverRequestIDFrom(r.Context()), "cause", requestErrorCode(err), "retry_after", retryAfter}
+	slog.WarnContext(r.Context(), "read refused as busy", append(attrs, workBudgetLogAttrs(err)...)...)
+}
+
 func storeBusyRetryAfter(err error) time.Duration {
 	switch {
 	case errors.Is(err, store.ErrColdMetadataBusy):
@@ -168,6 +181,8 @@ func requestErrorCode(err error) string {
 		return "metadata_coverage"
 	case errors.Is(err, store.ErrMetadataWorkBudget):
 		return "work_budget"
+	case errors.Is(err, store.ErrMetadataPageBudget):
+		return "page_budget"
 	case errors.Is(err, store.ErrRecordSpoolContended):
 		return "scratch_busy"
 	case errors.Is(err, store.ErrEventAccessStale):
@@ -176,6 +191,8 @@ func requestErrorCode(err error) string {
 		return "event_source_budget"
 	case errors.Is(err, io.ErrUnexpectedEOF):
 		return "unexpected_eof"
+	case errors.Is(err, store.ErrAccessChanged):
+		return "access_changed"
 	case errors.As(err, &handlerErr):
 		return "internal_handler"
 	default:

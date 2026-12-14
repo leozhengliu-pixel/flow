@@ -207,6 +207,7 @@ func issueBootstrapError(w http.ResponseWriter, err error) {
 	if errors.Is(err, store.ErrAccessChanged) {
 		// Authorization kept changing under every read: a later read finds
 		// it settled (a principal who lost access is refused by that read).
+		logReadRefusal(w, err, busyDeadlineRetryAfter)
 		w.Header().Set("Retry-After", "2")
 		writeError(w, http.StatusServiceUnavailable, "The workspace is busy loading for other people; retry in a moment")
 		return

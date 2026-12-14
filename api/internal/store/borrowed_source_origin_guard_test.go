@@ -138,7 +138,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// slices before clearing them, so the borrowed image is never written.
 		// A bounded read is asked to leave them out of its own projection
 		// (a context flag only; no new source, scope filter or carrier).
-		"../../cmd/server/issue_bootstrap_stream.go": "e97221f2a5f7f09e4a0b667bc5791d50ff4f64054f1062656892381902ec4ad9",
+		"../../cmd/server/issue_bootstrap_stream.go": "f7a8ed715f5202fa8b0cd76dcc1a65ab078c931d504375c1dad7680457f484a9",
 		"../../cmd/server/issue_create_targets.go":   "c8388a8f95c5cfb9c8d9771677cc490af631738391bdb5766b2dc1e3ca78218b",
 		// Create policy keeps its installed generation and projection under the returned release.
 		"issue_create_policy.go": "116fb1896a77fd4867edebbb7e66eaf1ca65f42c9d4800dab910db0651ecacb4",

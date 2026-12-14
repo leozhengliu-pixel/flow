@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Log every "workspace is busy" refusal of the paged workspace data (`GET /api/issue-records/bootstrap`) and the other bounded reads with its cause (`work_budget`, `page_budget` or `access_changed`) and request id. A metadata work or page budget refusal, or authorization that kept changing during the read, used to answer 503 without a log line. The 503 keeps its message, `Retry-After` and the `requestId` in its body, which matches the `X-Request-ID` header and the logged `request_id` when the client sends no request id of its own (#328).
 - Serialize triage suggestion run completion and failure state transitions with a striped completion sequence and re-read stale suggestion snapshots on `GET /api/issue-records/{id}/suggestions` and `GET /api/issues/{id}/suggestions`, preventing a concurrent background refresh from returning `pending: false, failed: false` with pre-commit suggestions.
 - Refresh viewer-scoped project issue counts on projects window pages (`GET /api/workspace/window?kind=projects`), preserve filter input focus when Radix menu items blur on leave, and keep single-argument `upload(file)` calls intact when upload progress tracking is disabled.
 - Keep pasted and dropped file or image uploads updating their cards even when concurrent baseline sync refreshes or editor remounts happen while the upload request is still in flight, and ride through concurrent head-advance baseline refreshes on open documents within the same authorization epoch.
