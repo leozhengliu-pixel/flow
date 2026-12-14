@@ -51,35 +51,51 @@ type ResourceBodyChunks func(context.Context, string, func([]byte) error) error
 func PagedIssueBootstrapBodies(ctx context.Context, data *domain.Bootstrap, chunks ResourceBodyChunks) error {
 	data.Projects, data.Documents = slices.Clone(data.Projects), slices.Clone(data.Documents)
 	for index := range data.Projects {
-		project := &data.Projects[index]
-		if project.Description == "" && len(project.DescriptionRevisions) == 0 {
-			continue
+		if err := omitProjectBody(ctx, &data.Projects[index], chunks); err != nil {
+			return err
 		}
-		if project.Summary == "" && project.Description != "" {
-			preview, err := resourceBodyPreview(ctx, project.Description, chunks)
-			if err != nil {
-				return err
-			}
-			project.DescriptionPreview = preview
-		}
-		project.Description, project.DescriptionRevisions, project.DescriptionOmitted = "", nil, true
 	}
 	for index := range data.Documents {
-		doc := &data.Documents[index]
-		if doc.Content == "" && doc.ContentState == "" && len(doc.ContentData) == 0 && len(doc.Revisions) == 0 {
-			continue
+		if err := omitDocumentBody(ctx, &data.Documents[index], chunks); err != nil {
+			return err
 		}
-		if doc.Content != "" {
-			preview, err := resourceBodyPreview(ctx, doc.Content, chunks)
-			if err != nil {
-				return err
-			}
-			doc.ContentPreview = preview
-		}
-		doc.Content, doc.ContentState = "", ""
-		doc.ContentData, doc.Revisions, doc.ContentOmitted = nil, nil, true
 	}
 	return ctx.Err()
+}
+
+// omitProjectBody leaves one project's description out as
+// PagedIssueBootstrapBodies does. A project already without one is unchanged,
+// so omitting twice gives what omitting once gives.
+func omitProjectBody(ctx context.Context, project *domain.Project, chunks ResourceBodyChunks) error {
+	if project.Description == "" && len(project.DescriptionRevisions) == 0 {
+		return nil
+	}
+	if project.Summary == "" && project.Description != "" {
+		preview, err := resourceBodyPreview(ctx, project.Description, chunks)
+		if err != nil {
+			return err
+		}
+		project.DescriptionPreview = preview
+	}
+	project.Description, project.DescriptionRevisions, project.DescriptionOmitted = "", nil, true
+	return nil
+}
+
+// omitDocumentBody is omitProjectBody for one document's body.
+func omitDocumentBody(ctx context.Context, doc *domain.Document, chunks ResourceBodyChunks) error {
+	if doc.Content == "" && doc.ContentState == "" && len(doc.ContentData) == 0 && len(doc.Revisions) == 0 {
+		return nil
+	}
+	if doc.Content != "" {
+		preview, err := resourceBodyPreview(ctx, doc.Content, chunks)
+		if err != nil {
+			return err
+		}
+		doc.ContentPreview = preview
+	}
+	doc.Content, doc.ContentState = "", ""
+	doc.ContentData, doc.Revisions, doc.ContentOmitted = nil, nil, true
+	return nil
 }
 
 var errResourceBodyPreviewFull = errors.New("resource body preview is full")

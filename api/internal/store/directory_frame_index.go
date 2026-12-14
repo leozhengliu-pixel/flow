@@ -14,6 +14,13 @@ var (
 	errDirectoryIndexFull = errors.New("directory frame index is full")
 )
 
+// directoryIndexKey names one index of a frame: several readers index the
+// same collection frame differently (label counts, directory policy).
+type directoryIndexKey struct {
+	offset int64
+	use    string
+}
+
 type directoryFrameIndex struct {
 	size, bytes int64
 	ready       chan struct{}
@@ -42,6 +49,11 @@ func visitDirectoryHeaders(ctx context.Context, owner *ResourceRead, field strin
 // A published frame can outlive the generation that built its index. Keep the
 // index with the frame, and let concurrent readers share a single build.
 func directoryIndexFor[T any](ctx context.Context, owner *ResourceRead, field string, build func(func(int64) error) (T, error)) (T, error) {
+	return directoryIndexForUse(ctx, owner, field, "", build)
+}
+
+// directoryIndexForUse is directoryIndexFor for one named use of the frame.
+func directoryIndexForUse[T any](ctx context.Context, owner *ResourceRead, field, use string, build func(func(int64) error) (T, error)) (T, error) {
 	var zero T
 	index, _, _ := metadataLogicalField(field)
 	frame := owner.source.fields[index]
@@ -49,12 +61,13 @@ func directoryIndexFor[T any](ctx context.Context, owner *ResourceRead, field st
 	if storage == nil || frame.blocked {
 		return zero, ErrBoundedMetadataCoverage
 	}
+	key := directoryIndexKey{offset: frame.offset, use: use}
 	for {
 		if err := ctx.Err(); err != nil {
 			return zero, err
 		}
 		storage.memoMu.Lock()
-		entry := storage.directoryIndexes[frame.offset]
+		entry := storage.directoryIndexes[key]
 		if entry != nil {
 			ready, value := entry.ready, entry.value
 			storage.memoMu.Unlock()
@@ -75,9 +88,9 @@ func directoryIndexFor[T any](ctx context.Context, owner *ResourceRead, field st
 		}
 		entry = &directoryFrameIndex{size: frame.size, bytes: base, ready: make(chan struct{})}
 		if storage.directoryIndexes == nil {
-			storage.directoryIndexes = make(map[int64]*directoryFrameIndex)
+			storage.directoryIndexes = make(map[directoryIndexKey]*directoryFrameIndex)
 		}
-		storage.directoryIndexes[frame.offset] = entry
+		storage.directoryIndexes[key] = entry
 		storage.memoMu.Unlock()
 
 		value, err := build(func(bytes int64) error {
@@ -88,10 +101,10 @@ func directoryIndexFor[T any](ctx context.Context, owner *ResourceRead, field st
 			return nil
 		})
 		storage.memoMu.Lock()
-		if storage.directoryIndexes[frame.offset] != entry {
+		if storage.directoryIndexes[key] != entry {
 			err = ErrResourceAccessChanged
 		} else if err != nil {
-			delete(storage.directoryIndexes, frame.offset)
+			delete(storage.directoryIndexes, key)
 		}
 		if err == nil {
 			entry.value = value

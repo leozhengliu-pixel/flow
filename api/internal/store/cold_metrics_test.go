@@ -71,6 +71,25 @@ func TestColdMetricsDeltas(t *testing.T) {
 	}
 }
 
+func TestColdMetricsNameLegacyViewAccessors(t *testing.T) {
+	prev := ColdMetricsSnapshot()
+	observeLegacyViewAccessor("TestAccessor(projects)", int64(30*time.Millisecond))
+	observeLegacyViewAccessor("TestAccessor(projects)", int64(10*time.Millisecond))
+	coldAccessorReads.Add(2)
+	t.Cleanup(func() {
+		coldAccessorReads.Add(-2)
+		legacyViewAccessors.Delete("TestAccessor(projects)")
+	})
+	attrs := coldMetricsDelta(prev, ColdMetricsSnapshot(), time.Minute)
+	got := map[string]any{}
+	for i := 0; i < len(attrs); i += 2 {
+		got[attrs[i].(string)] = attrs[i+1]
+	}
+	if got["viewAccessors"] != "TestAccessor(projects)=2/40ms/30ms" {
+		t.Fatalf("viewAccessors = %v", got["viewAccessors"])
+	}
+}
+
 func TestColdMetricsLogIntervalAndLifecycle(t *testing.T) {
 	buf := captureSlog(t)
 	// Interval 0 returns at once and logs nothing.

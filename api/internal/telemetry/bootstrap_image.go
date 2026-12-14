@@ -118,7 +118,7 @@ func (s BootstrapImageSample) attrs() []*common.KeyValue {
 	for _, item := range [...][2]string{
 		{"flow.bootstrap.image.lookup", pick(s.Lookup, bootstrapImageLookups)},
 		{"flow.bootstrap.image.build", pick(s.Build, bootstrapImageBuilds)},
-		{"flow.bootstrap.image.scope", pick(s.BuildScope, []string{"workspace", "bootstrap"})},
+		{"flow.bootstrap.image.scope", pick(s.BuildScope, []string{"workspace", "bootstrap", "bootstrap_stripped"})},
 		{"flow.bootstrap.image.cause", pick(s.BuildCause, []string{"cold", "stale"})},
 		{"flow.bootstrap.image.refusal", pick(s.Refusal, bootstrapImageRefusals)},
 		{"flow.bootstrap.served", pick(s.Served, bootstrapImageServed)},

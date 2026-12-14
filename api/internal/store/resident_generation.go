@@ -71,6 +71,17 @@ type residentImageBuilds struct {
 type residentImageRequest struct {
 	source *metadataLogicalSource
 	scope  residentImageScope
+	// stripped builds a bootstrap image whose projects and documents leave
+	// out their bodies (residentStrippedBodyFields).
+	stripped bool
+	// omitsBodies is a bootstrap reader that sends no bodies: it takes a
+	// stripped image, and builds one when the complete image does not fit.
+	omitsBodies bool
+}
+
+// acceptsStripped reports whether the request's reader takes stripped fields.
+func (r residentImageRequest) acceptsStripped() bool {
+	return r.stripped || r.omitsBodies
 }
 
 // Build the common bootstrap projection for both principals. Development
@@ -104,6 +115,7 @@ const (
 type residentImageBudgetKey struct {
 	workspace string
 	bootstrap bool
+	stripped  bool
 }
 
 type residentImageBuild struct {
@@ -376,6 +388,11 @@ func (r *metadataResidency) readResidentImage(ctx context.Context, workspace str
 		})
 		return nil, false, nil
 	}
+	if request.scope != residentImageWhole && pagedBootstrapBodiesOmitted(ctx) {
+		// The paged bootstrap (WithPagedBootstrapBodiesOmitted) sends no
+		// project descriptions or document bodies.
+		request.omitsBodies = true
+	}
 	image, err := r.currentResidentImage(ctx, workspace, request)
 	if err != nil {
 		return nil, false, err
@@ -386,17 +403,37 @@ func (r *metadataResidency) readResidentImage(ctx context.Context, workspace str
 		})
 		return image, true, nil
 	}
-	key := residentImageBudgetKey{workspace: workspace, bootstrap: request.scope != residentImageWhole}
+	// A bootstrap reader that sends no bodies falls back to the stripped
+	// image when the complete one does not fit. Flights are shared by the
+	// image they build, whoever asks.
+	strippable := request.omitsBodies && request.scope != residentImageWhole
+	request.omitsBodies = false
+	until := residentImageWaitUntil(ctx, time.Now())
+	for {
+		image, ok, oversize, err := r.awaitResidentImage(ctx, workspace, request, budget, until)
+		if oversize && strippable && !request.stripped && err == nil {
+			request.stripped = true
+			continue
+		}
+		return image, ok, err
+	}
+}
+
+// awaitResidentImage is readResidentImage past the cached image: request's
+// image from its flight, waited for until until. oversize reports that the
+// image does not fit the budget.
+func (r *metadataResidency) awaitResidentImage(ctx context.Context, workspace string, request residentImageRequest, budget int64, until time.Time) (_ *coldDecodedImage, ok, oversize bool, err error) {
+	key := residentImageBudgetKey{workspace: workspace, bootstrap: request.scope != residentImageWhole, stripped: request.stripped}
 	oversize, estimate, err := r.residentBuilds.knownOversize(ctx, key, request.source, budget)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if oversize {
 		residentImageOversizeSkips.Add(1)
 		traceResidentImage(ctx, func(s *telemetry.BootstrapImageSample) {
 			s.Lookup, s.Build, s.Refusal, s.ImageBytes, s.BudgetBytes = "known_oversize", "skipped", "oversize", estimate, budget
 		})
-		return nil, false, nil
+		return nil, false, true, nil
 	}
 	flight, started := r.residentFlight(workspace, request)
 	if flight == nil {
@@ -404,7 +441,7 @@ func (r *metadataResidency) readResidentImage(ctx context.Context, workspace str
 		traceResidentImage(ctx, func(s *telemetry.BootstrapImageSample) {
 			s.Lookup, s.Build, s.Refusal, s.BudgetBytes = "miss", "skipped", "cancelled", budget
 		})
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	role := "shared"
 	if started {
@@ -413,7 +450,7 @@ func (r *metadataResidency) readResidentImage(ctx context.Context, workspace str
 		residentImageSharedBuilds.Add(1)
 	}
 	waitStarted := time.Now()
-	timer := time.NewTimer(time.Until(residentImageWaitUntil(ctx, waitStarted)))
+	timer := time.NewTimer(time.Until(until))
 	defer timer.Stop()
 	refusal := ""
 	select {
@@ -434,9 +471,9 @@ func (r *metadataResidency) readResidentImage(ctx context.Context, workspace str
 			s.Lookup, s.Build, s.Refusal, s.BudgetBytes, s.Wait = "miss", role, refusal, budget, waited
 		})
 		if refusal == "cancelled" || ctx.Err() != nil {
-			return nil, false, ctx.Err()
+			return nil, false, false, ctx.Err()
 		}
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	out := flight.outcome
 	if out.decode > 0 {
@@ -452,6 +489,9 @@ func (r *metadataResidency) readResidentImage(ctx context.Context, workspace str
 		if request.scope != residentImageWhole {
 			s.BuildScope = "bootstrap"
 		}
+		if request.stripped {
+			s.BuildScope = "bootstrap_stripped"
+		}
 		switch {
 		case out.image != nil:
 			s.Refusal = ""
@@ -465,11 +505,11 @@ func (r *metadataResidency) readResidentImage(ctx context.Context, workspace str
 	})
 	switch {
 	case out.image != nil:
-		return out.image, true, nil
+		return out.image, true, false, nil
 	case out.err != nil && !errors.Is(out.err, context.Canceled) && !errors.Is(out.err, context.DeadlineExceeded) && !errors.Is(out.err, errMetadataLogicalClosed):
-		return nil, false, out.err
+		return nil, false, false, out.err
 	}
-	return nil, false, ctx.Err()
+	return nil, false, out.oversize, ctx.Err()
 }
 
 // Flights share outcomes only with readers that require the same fields.
@@ -535,7 +575,7 @@ func (r *metadataResidency) runResidentFlight(ctx context.Context, workspace str
 		return
 	}
 	fields := request.buildFields()
-	key := residentImageBudgetKey{workspace: workspace, bootstrap: fields != nil}
+	key := residentImageBudgetKey{workspace: workspace, bootstrap: fields != nil, stripped: request.stripped}
 	if oversize, estimate, err := b.knownOversize(ctx, key, source, budget); err != nil || oversize {
 		out.oversize, out.bytes, out.err = oversize, estimate, err
 		return
@@ -547,7 +587,11 @@ func (r *metadataResidency) runResidentFlight(ctx context.Context, workspace str
 	out.cause = residentImageBuildCause(previous)
 	observe := &coldImageBuildObserver{limit: budget}
 	started := time.Now()
-	image, err := buildColdDecodedImageObserved(ctx, source, previous, fields, true, observe)
+	buildCtx := ctx
+	if request.stripped {
+		buildCtx = context.WithValue(ctx, coldDecodeStripBodiesKey{}, true)
+	}
+	image, err := buildColdDecodedImageObserved(buildCtx, source, previous, fields, true, observe)
 	out.decode = time.Since(started)
 	out.collections, out.dominant = observe.collections(3)
 	recordResidentImageDecode(out.decode)
@@ -645,7 +689,7 @@ func (r *metadataResidency) currentResidentImage(ctx context.Context, workspace 
 	if image == nil {
 		return nil, nil
 	}
-	current, err := coldImageCurrent(ctx, image, request.source, request.matchFields())
+	current, err := coldImageCurrentFor(ctx, image, request.source, request.matchFields(), request.acceptsStripped())
 	if err != nil || !current {
 		return nil, err
 	}
@@ -675,7 +719,7 @@ func (image *coldDecodedImage) matchingField(name string, node metadataLogicalNo
 	}
 	field := &image.fields[index]
 	key, keyed := coldFrameKeyOf(node)
-	if !keyed || !field.keyed || field.key != key || !field.value.IsValid() || field.value.Type() != node.typ {
+	if !keyed || !field.keyed || field.key != key || !field.value.IsValid() || field.value.Type() != node.typ || field.stripped {
 		return nil
 	}
 	return field

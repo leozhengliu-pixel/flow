@@ -452,11 +452,14 @@ func (s *SQLiteStore) workflowRunLabelCounts(ctx context.Context, tx *sqlTx, wor
 	err = inputs.source.fields[index].Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
 		work := &ResourceRead{store: s}
 		defer work.Close()
-		value, err := work.projectNode(ctx, node, "ID")
+		value, err := work.projectNode(ctx, node, "ID", "IssueCount")
 		if err != nil {
 			return err
 		}
-		counts[int(ordinal.Int())] = totals[value.Interface().(domain.IssueLabel).ID]
+		label := value.Interface().(domain.IssueLabel)
+		if count := totals[label.ID]; workflowRunCountChanged(node, label.IssueCount, count) {
+			counts[int(ordinal.Int())] = count
+		}
 		return nil
 	})
 	return counts, err
@@ -504,14 +507,28 @@ func (s *SQLiteStore) workflowRunProjectCounts(ctx context.Context, tx *sqlTx, w
 	err = inputs.source.fields[index].Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
 		work := &ResourceRead{store: s}
 		defer work.Close()
-		value, err := work.projectNode(ctx, node, "ID")
+		value, err := work.projectNode(ctx, node, "ID", "IssueCount")
 		if err != nil {
 			return err
 		}
-		counts[int(ordinal.Int())] = totals[value.Interface().(domain.Project).ID]
+		project := value.Interface().(domain.Project)
+		if count := totals[project.ID]; workflowRunCountChanged(node, project.IssueCount, count) {
+			counts[int(ordinal.Int())] = count
+		}
 		return nil
 	})
 	return counts, err
+}
+
+// workflowRunCountChanged reports whether a label or project record needs the
+// recounted IssueCount written. The count patch (workflowRunLabelCounts)
+// replaces only IssueCount, so a typed record whose stored count already
+// equals the recount is the same value patched or not: it keeps its stored
+// frame, and the next generation's decoded images reuse that record instead
+// of decoding every label and project again after each run. A generic
+// (untyped) record is still rewritten, as the recount always did.
+func workflowRunCountChanged(node metadataLogicalNode, stored, count int) bool {
+	return node.generic || stored != count
 }
 
 // workflowRunPatchedIssue decodes the resource issue's postimage: the

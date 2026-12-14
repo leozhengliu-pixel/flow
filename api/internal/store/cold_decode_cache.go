@@ -103,6 +103,41 @@ type coldDecodedField struct {
 	ordinals *recordOrdinalIndex
 	// encodingID is shared with every image that reuses this frame.
 	encodingID IssueBootstrapGeneration
+	// stripped marks projects or documents decoded without the bodies the
+	// paged bootstrap leaves out (residentStrippedBodyFields). Only a reader
+	// that omits them takes such a field.
+	stripped bool
+}
+
+// residentStrippedBodyFields are the collections an image decodes without
+// their bodies for a paged bootstrap when the complete image does not fit:
+// project descriptions and document content, most of a large workspace's
+// metadata, which the paged bootstrap never sends (PagedIssueBootstrapBodies).
+var residentStrippedBodyFields = []string{"projects", "documents"}
+
+// coldDecodeStripBodiesKey marks a build of the stripped bootstrap image.
+type coldDecodeStripBodiesKey struct{}
+
+func coldDecodeStripsBodies(ctx context.Context, name string) bool {
+	strip, _ := ctx.Value(coldDecodeStripBodiesKey{}).(bool)
+	return strip && slices.Contains(residentStrippedBodyFields, name)
+}
+
+// omitDecodedBody leaves the body out of one decoded project or document
+// row, as PagedIssueBootstrapBodies does for the response.
+func omitDecodedBody(ctx context.Context, row reflect.Value) (reflect.Value, error) {
+	owned := reflect.New(row.Type()).Elem()
+	owned.Set(row)
+	var err error
+	switch item := owned.Addr().Interface().(type) {
+	case *domain.Project:
+		err = omitProjectBody(ctx, item, nil)
+	case *domain.Document:
+		err = omitDocumentBody(ctx, item, nil)
+	default:
+		err = ErrBoundedMetadataCoverage
+	}
+	return owned, err
 }
 
 // coldDecodedElement includes its boxed record and its referenced heap.
@@ -215,6 +250,12 @@ func (r *metadataResidency) decodeColdImage(ctx context.Context, workspace strin
 // the source pointer, so a source edited in place is never served from an
 // earlier decode.
 func coldImageCurrent(ctx context.Context, image *coldDecodedImage, source *metadataLogicalSource, fields []string) (bool, error) {
+	return coldImageCurrentFor(ctx, image, source, fields, false)
+}
+
+// coldImageCurrentFor is coldImageCurrent for a reader that takes stripped
+// fields too (acceptStripped): one that omits their bodies.
+func coldImageCurrentFor(ctx context.Context, image *coldDecodedImage, source *metadataLogicalSource, fields []string, acceptStripped bool) (bool, error) {
 	if image == nil {
 		return false, nil
 	}
@@ -225,7 +266,8 @@ func coldImageCurrent(ctx context.Context, image *coldDecodedImage, source *meta
 			return nil
 		}
 		key, keyed := coldFrameKeyOf(node)
-		if index >= len(image.fields) || !keyed || !image.fields[index].keyed || image.fields[index].key != key || !image.fields[index].value.IsValid() {
+		if index >= len(image.fields) || !keyed || !image.fields[index].keyed || image.fields[index].key != key || !image.fields[index].value.IsValid() ||
+			image.fields[index].stripped && !acceptStripped {
 			current = false
 		}
 		return nil
@@ -266,8 +308,9 @@ func buildColdDecodedImageObserved(ctx context.Context, source *metadataLogicalS
 		}
 		key, keyed := coldFrameKeyOf(node)
 		started := time.Now()
+		strip := coldDecodeStripsBodies(ctx, name)
 		var before *coldDecodedField
-		if previous != nil && index < len(previous.fields) {
+		if previous != nil && index < len(previous.fields) && previous.fields[index].stripped == strip {
 			before = &previous.fields[index]
 		}
 		if keyed && before != nil && before.keyed && before.key == key && before.value.IsValid() {
@@ -279,7 +322,7 @@ func buildColdDecodedImageObserved(ctx context.Context, source *metadataLogicalS
 				// A large collection stops at the budget record by record.
 				fieldCtx = context.WithValue(ctx, coldDecodeLimitKey{}, observe.limit-image.bytes)
 			}
-			decoded, elements, bytes, err := decodeColdField(fieldCtx, node, before, memo)
+			decoded, elements, bytes, err := decodeColdField(fieldCtx, node, before, memo, strip)
 			if errors.Is(err, errColdImageOverLimit) && observe != nil {
 				observe.field(index, name, key, keyed, bytes, time.Since(started))
 				observe.bytes = image.bytes + bytes
@@ -289,7 +332,7 @@ func buildColdDecodedImageObserved(ctx context.Context, source *metadataLogicalS
 				return err
 			}
 			coldDecodeFieldDecodes.Add(1)
-			field = coldDecodedField{key: key, keyed: keyed, value: decoded, bytes: bytes, elements: elements}
+			field = coldDecodedField{key: key, keyed: keyed, value: decoded, bytes: bytes, elements: elements, stripped: strip}
 			if memo && keyed && slices.Contains(bootstrapEncodingFields[:], name) {
 				field.encodingID = IssueBootstrapGeneration(bootstrapEncodingSequence.Add(1))
 			}
@@ -405,11 +448,21 @@ type coldDecodeLimitKey struct{}
 // decodeColdField decodes one field. A large slice of records decodes record
 // by record, reusing the previous generation's value of every record whose
 // frame has the same origin; any other field decodes whole, as before.
-func decodeColdField(ctx context.Context, node metadataLogicalNode, before *coldDecodedField, memo bool) (reflect.Value, map[coldFrameKey]coldDecodedElement, int64, error) {
+func decodeColdField(ctx context.Context, node metadataLogicalNode, before *coldDecodedField, memo, strip bool) (reflect.Value, map[coldFrameKey]coldDecodedElement, int64, error) {
 	whole := func() (reflect.Value, map[coldFrameKey]coldDecodedElement, int64, error) {
 		// Value's cap is solely an integer representability check here.
 		// The cold slot, rather than HOT admission, owns the decoded graph.
 		decoded, err := node.Value(ctx, int(^uint(0)>>1))
+		if err == nil && strip && decoded.Kind() == reflect.Slice {
+			// The decode owns its rows.
+			for index := range decoded.Len() {
+				var row reflect.Value
+				if row, err = omitDecodedBody(ctx, decoded.Index(index)); err != nil {
+					break
+				}
+				decoded.Index(index).Set(row)
+			}
+		}
 		if err != nil || !memo {
 			return decoded, nil, 0, err
 		}
@@ -457,6 +510,9 @@ func decodeColdField(ctx context.Context, node metadataLogicalNode, before *cold
 		// The record decodes exactly as inside its collection (no
 		// admission check of its own, as materialize does).
 		decoded, err := child.value(ctx, 1)
+		if err == nil && strip {
+			decoded, err = omitDecodedBody(ctx, decoded)
+		}
 		if err != nil {
 			return err
 		}
@@ -524,7 +580,7 @@ func (r *metadataResidency) storeColdImage(ctx context.Context, workspace string
 		if fields == nil || installed.behind.Load() || installed.Stamp().workspaceID != image.source.Stamp().workspaceID {
 			return
 		}
-		if matches, err := coldImageCurrent(ctx, image, installed, fields); err != nil || !matches {
+		if matches, err := coldImageCurrentFor(ctx, image, installed, fields, true); err != nil || !matches {
 			return
 		}
 	}

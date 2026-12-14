@@ -468,6 +468,7 @@ func (s *SQLiteStore) coldAccessorViewKept(ctx context.Context, accessor, worksp
 	decoded := int64(time.Since(decodeStarted))
 	coldAccessorDecodeNanos.Add(decoded)
 	storeMaxInt64(&coldAccessorDecodeMax, decoded)
+	observeLegacyViewAccessor(accessor, decoded)
 	return view, release, true, nil
 }
 
@@ -483,6 +484,36 @@ var coldFacadeDecodes, coldFacadeDecodeNanos, coldAccessorDecodeNanos atomic.Int
 
 // The longest single decode of each kind (the periodic stats line).
 var coldFacadeDecodeMax, coldAccessorDecodeMax atomic.Int64
+
+// legacyViewAccessors counts the decoded legacy views by accessor (a fixed
+// code label, with the first non-resident field it asked for), so the
+// periodic stats line names the callers behind viewDecodes.
+var legacyViewAccessors sync.Map // string -> *legacyViewAccessorStats
+
+type legacyViewAccessorStats struct{ reads, nanos, longest atomic.Int64 }
+
+func observeLegacyViewAccessor(accessor string, decoded int64) {
+	value, ok := legacyViewAccessors.Load(accessor)
+	if !ok {
+		value, _ = legacyViewAccessors.LoadOrStore(accessor, &legacyViewAccessorStats{})
+	}
+	stats := value.(*legacyViewAccessorStats)
+	stats.reads.Add(1)
+	stats.nanos.Add(decoded)
+	storeMaxInt64(&stats.longest, decoded)
+}
+
+// LegacyViewAccessorsSnapshot reports each accessor's decoded legacy views:
+// count, total decode nanoseconds and the longest decode.
+func LegacyViewAccessorsSnapshot() map[string][3]int64 {
+	result := map[string][3]int64{}
+	legacyViewAccessors.Range(func(key, value any) bool {
+		stats := value.(*legacyViewAccessorStats)
+		result[key.(string)] = [3]int64{stats.reads.Load(), stats.nanos.Load(), stats.longest.Load()}
+		return true
+	})
+	return result
+}
 
 // ColdHydrationForTesting reports the COLD facade decodes, their total time
 // and the total time of legacy-view decodes so far.

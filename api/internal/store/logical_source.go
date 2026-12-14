@@ -142,7 +142,7 @@ type metadataLogicalStorage struct {
 	// documentProjects indexes an immutable projects field for point writes.
 	documentProjects *documentProjectIndex
 	documentPoints   *documentPointIndex
-	directoryIndexes map[int64]*directoryFrameIndex
+	directoryIndexes map[directoryIndexKey]*directoryFrameIndex
 
 	// borrows are the ranges whose bytes other storages hold
 	// (logical_borrowed_range.go), replaced whole under pendingMu;

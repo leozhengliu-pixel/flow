@@ -19,8 +19,9 @@ import (
 )
 
 // A workspace whose decoded image exceeds the cache budget (issue #283) is
-// served by the bounded projection on every bootstrap: the image is built at
-// most once, later bootstraps skip it, a stalled build ends the wait well
+// served by the bounded projection on every bootstrap: the complete image and
+// then the paged bootstrap's body-free image are each built at most once,
+// later bootstraps skip both, a stalled build ends the wait well
 // before the first-byte bound, and the slow-request telemetry names the
 // cache outcome, the build role, the refusal and the path that served.
 func TestIssueBootstrapOversizeResidentImage(t *testing.T) {
@@ -111,8 +112,8 @@ func TestIssueBootstrapOversizeResidentImage(t *testing.T) {
 			awaitEvent(t, "flow.bootstrap.image.lookup", `"miss"`, `"built"`, `"oversize"`, "flow.bootstrap.served", `"bounded"`,
 				"flow.bootstrap.image.budget_bytes", "flow.bootstrap.image.collections", "flow.stage.bootstrap.image.decode_us", "flow.stage.bootstrap.projection_us")
 			first := store.ResidentImageStatsForTesting()
-			if first["builds"]-before["builds"] != 1 || first["refusals"]-before["refusals"] != 1 {
-				t.Fatalf("first bootstrap: %v -> %v, want one refused build", before, first)
+			if first["builds"]-before["builds"] != 2 || first["refusals"]-before["refusals"] != 2 {
+				t.Fatalf("first bootstrap: %v -> %v, want two refused builds (complete, then body-free)", before, first)
 			}
 			for round := range 5 {
 				if status, elapsed := bootstrap(t); status != http.StatusOK || elapsed > 3*time.Second {
@@ -120,8 +121,8 @@ func TestIssueBootstrapOversizeResidentImage(t *testing.T) {
 				}
 			}
 			after := store.ResidentImageStatsForTesting()
-			if after["builds"] != first["builds"] || after["oversizeSkips"]-first["oversizeSkips"] != 5 {
-				t.Fatalf("later bootstraps: %v -> %v, want five skips and no build", first, after)
+			if after["builds"] != first["builds"] || after["oversizeSkips"]-first["oversizeSkips"] != 10 {
+				t.Fatalf("later bootstraps: %v -> %v, want two skips each and no build", first, after)
 			}
 			awaitEvent(t, "flow.bootstrap.image.lookup", `"known_oversize"`, `"skipped"`, `"oversize"`, `"bounded"`)
 		})

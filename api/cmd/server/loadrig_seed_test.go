@@ -336,6 +336,8 @@ func TestLoadRigSeed(t *testing.T) {
 	if pollApp.UserID != "" {
 		documents = 1050
 	}
+	// FLOW_LOADRIG_DOCUMENTS sets the synthetic documents per unit of scale.
+	documents = loadRigEnvInt(t, "FLOW_LOADRIG_DOCUMENTS", documents)
 	spec := store.SyntheticMetadata{
 		Projects: 2321, ProjectBytes: 12000, Trash: 210, TrashBytes: 41000,
 		Documents: documents, DocumentBytes: 64000, Conversations: 400, ConversationBytes: 2000,

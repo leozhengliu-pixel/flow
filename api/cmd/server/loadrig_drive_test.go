@@ -66,6 +66,12 @@ var loadRigRequests = map[string][2]string{
 	"document.list":         {"hot-read", "GET /api/documents"},
 	"document.detail":       {"hot-read", "GET /api/documents/{id}"},
 	"viewer":                {"hot-read", "GET /api/viewer"},
+	"project.first":         {"hot-read", "GET /api/projects"},
+	"document.first":        {"hot-read", "GET /api/documents"},
+	"release.first":         {"hot-read", "GET /api/releases"},
+	"team.list":             {"hot-read", "GET /api/teams"},
+	"review.list":           {"hot-read", "GET /api/reviews"},
+	"account.bootstrap":     {"hot-read", "GET /api/account/bootstrap"},
 	"account.settings":      {"hot-read", "GET /api/account/settings"},
 	"issue.update":          {"hot-write", "PATCH /api/issue-records/{id}"},
 	"issue.comment":         {"hot-write", "POST /api/issue-records/{id}/comments"},
@@ -143,6 +149,25 @@ func loadRigOps() []loadRigOp {
 		}},
 		{name: "viewer", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
 			d.request(ctx, vu, vu.client, "viewer", http.MethodGet, "/api/viewer", nil, nil)
+		}},
+		// First pages of the paginated lists (weight 0 by default; MIX selects them).
+		{name: "project.first", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "project.first", http.MethodGet, "/api/projects?first=5", nil, nil)
+		}},
+		{name: "document.first", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "document.first", http.MethodGet, "/api/documents?first=5", nil, nil)
+		}},
+		{name: "release.first", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "release.first", http.MethodGet, "/api/releases?first=5", nil, nil)
+		}},
+		{name: "team.list", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "team.list", http.MethodGet, "/api/teams?first=50", nil, nil)
+		}},
+		{name: "review.list", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "review.list", http.MethodGet, "/api/reviews", nil, nil)
+		}},
+		{name: "account.bootstrap", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "account.bootstrap", http.MethodGet, "/api/account/bootstrap", nil, nil)
 		}},
 		{name: "account.settings", weight: 1, run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
 			d.request(ctx, vu, vu.client, "account.settings", http.MethodGet, "/api/account/settings", nil, nil)
@@ -475,6 +500,7 @@ func (d *loadRigDriver) requestWith(ctx context.Context, vu *loadRigVU, client *
 	}
 	began := time.Now()
 	response, err := client.Do(request)
+	firstByte := time.Since(began)
 	code, cause, example := 0, "", ""
 	var raw []byte
 	if err == nil {
@@ -525,6 +551,10 @@ func (d *loadRigDriver) requestWith(ctx context.Context, vu *loadRigVU, client *
 	// in flight at the end is waited for (up to its timeout) and counted.
 	if start, end := d.startAt.Load(), d.endAt.Load(); start != 0 && began.UnixNano() >= start && (end == 0 || began.UnixNano() < end) {
 		d.opStats(name).add(code, elapsed, cause, err != nil, timeout, example, vu.random)
+		if os.Getenv("FLOW_LOADRIG_FIRST_BYTE") == "on" && method == http.MethodGet {
+			// The response headers' arrival, reported as "<op>@ttfb".
+			d.opStats(name+"@ttfb").add(code, firstByte, cause, err != nil, timeout, example, vu.random)
+		}
 		if code == http.StatusInternalServerError && os.Getenv("FLOW_LOADRIG_DIAGNOSE_500") == "1" && d.errors500.Add(1) <= 32 {
 			// The rig sends no X-Request-ID, so this is server-generated.
 			id := response.Header.Get("X-Request-ID")
@@ -789,10 +819,15 @@ func TestLoadRigDrive(t *testing.T) {
 			d.stream(runCtx, client, base)
 		}()
 	}
-	// Virtual users.
+	// Virtual users. FLOW_LOADRIG_SESSIONS (optional) shares that many member
+	// sessions among all virtual users.
+	sessions := loadRigEnvInt(t, "FLOW_LOADRIG_SESSIONS", 0)
 	for index := range vus {
 		member := index%4 != 3 || len(members) == len(readers)
 		identity := members[index%len(members)]
+		if sessions > 0 {
+			member, identity = true, members[index%min(sessions, len(members))]
+		}
 		if !member {
 			identity = readers[index%len(readers)]
 		}
@@ -1119,6 +1154,10 @@ func (d *loadRigDriver) report(label string, measured time.Duration, vus, stream
 	for _, name := range names {
 		stats := d.opStats(name)
 		meta := loadRigRequests[name]
+		base, firstByte := strings.CutSuffix(name, "@ttfb")
+		if firstByte {
+			meta = [2]string{"first-byte", loadRigRequests[base][1]}
+		}
 		summary := loadRigSummarize([]*loadRigOpStats{stats}, seconds)
 		summary.Class, summary.Pattern = meta[0], meta[1]
 		summary.Temperature = scaleRouteTemperature[meta[1]]
@@ -1127,7 +1166,7 @@ func (d *loadRigDriver) report(label string, measured time.Duration, vus, stream
 		}
 		ops[name] = summary
 		classes[meta[0]] = append(classes[meta[0]], stats)
-		if name != "agent.loop-run.finish" {
+		if name != "agent.loop-run.finish" && !firstByte {
 			all = append(all, stats)
 		}
 	}

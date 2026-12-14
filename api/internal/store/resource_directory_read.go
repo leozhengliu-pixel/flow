@@ -53,6 +53,9 @@ type ResourceDirectoryRead struct {
 	principal             bool
 	trusted               bool
 	key                   *domain.APIKey
+	// captured is set when the source is this read's own capture of a
+	// caller's projection: no other read shares its frames.
+	captured bool
 	// labelKeys holds, per label ordinal, the selection fields the label
 	// policy does not carry. The policy pass reads them from the same header,
 	// so the label directory selects candidates without a second traversal.
@@ -261,6 +264,7 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 		}
 		r.owner.source.Release()
 		r.owner.source = captured
+		r.captured = true
 	} else if r.epoch != "" && userID != "" {
 		projection := telemetry.Begin(ctx, telemetry.DirectoryProjection)
 		fields := resourceDirectorySnapshotFields
@@ -420,6 +424,15 @@ func (r *ResourceDirectoryRead) policy(ctx context.Context) error {
 		fields := resourceDirectoryPolicy[kind]
 		if r.kind == "labels" {
 			fields = resourceDirectoryLabelPolicy[kind]
+		} else {
+			indexed, err := r.indexedPolicy(ctx, kind, fields)
+			if err != nil {
+				return err
+			}
+			if indexed >= 0 {
+				count += indexed
+				continue
+			}
 		}
 		err := r.owner.visitNative(ctx, kind, func(_ int, node metadataLogicalNode) error {
 			examined++
@@ -494,13 +507,132 @@ func (r *ResourceDirectoryRead) policy(ctx context.Context) error {
 	return r.owner.reserve(ctx, uint64(count)*256+4096)
 }
 
+// resourcePolicyIndex is the policy pass over one collection frame: every
+// record's node and policy header in frame order, with the tags policy sets.
+// The frame's bytes never change while the index exists (directoryIndexFor),
+// so every directory read of that frame shares it instead of reading each
+// record's header from the spool again; a read copies the headers it keeps.
+type resourcePolicyIndex struct {
+	nodes  []metadataLogicalNode
+	values reflect.Value
+	// bytes is what one read's copy of the headers and nodes holds.
+	bytes uint64
+}
+
+var resourcePolicyIndexBuilds, resourcePolicyIndexReads atomic.Int64
+
+// resourcePolicyIndexOff makes directory reads read every header themselves
+// (tests compare that against the indexed reads).
+var resourcePolicyIndexOff atomic.Bool
+
+// ResourcePolicyIndexStats reports the directory policy indexes built and the
+// directory reads they served.
+func ResourcePolicyIndexStats() (builds, reads int64) {
+	return resourcePolicyIndexBuilds.Load(), resourcePolicyIndexReads.Load()
+}
+
+// indexedPolicy appends kind's policy headers and nodes from the frame's
+// shared index and reports how many it appended, or -1 when the frame has no
+// index (a generic frame, or the process's index budget is in use) and the
+// caller reads the headers itself.
+func (r *ResourceDirectoryRead) indexedPolicy(ctx context.Context, kind string, fields []string) (int, error) {
+	field, _, _ := metadataLogicalField(kind)
+	frame := r.owner.source.fields[field]
+	if r.captured || resourcePolicyIndexOff.Load() || frame.source == nil || frame.blocked || frame.generic || frame.typ == nil || frame.typ.Kind() != reflect.Slice {
+		return -1, nil
+	}
+	index, err := directoryIndexForUse(ctx, r.owner, kind, "policy:"+strings.Join(fields, ","), func(reserve func(int64) error) (*resourcePolicyIndex, error) {
+		return r.buildPolicyIndex(ctx, kind, frame.typ, fields, reserve)
+	})
+	if errors.Is(err, errDirectoryIndexFull) {
+		return -1, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if err := r.owner.reserve(ctx, index.bytes); err != nil {
+		return 0, err
+	}
+	resourcePolicyIndexReads.Add(1)
+	r.nodes[kind] = append(r.nodes[kind], index.nodes...)
+	values := cloneSnapshotValue(index.values)
+	switch kind {
+	case "projects":
+		r.Data.Projects = append(r.Data.Projects, values.Interface().([]domain.Project)...)
+	case "initiatives":
+		r.Data.Initiatives = append(r.Data.Initiatives, values.Interface().([]domain.Initiative)...)
+	case "labels":
+		r.Data.Labels = append(r.Data.Labels, values.Interface().([]domain.IssueLabel)...)
+	case "labelGroups":
+		r.Data.LabelGroups = append(r.Data.LabelGroups, values.Interface().([]domain.LabelGroup)...)
+	case "documents":
+		r.Data.Documents = append(r.Data.Documents, values.Interface().([]domain.Document)...)
+	}
+	return len(index.nodes), nil
+}
+
+// buildPolicyIndex reads every header of kind once, as policy does, charging
+// the index to the process's directory index budget. Each header's decode
+// allowance is released once the index holds its copy.
+func (r *ResourceDirectoryRead) buildPolicyIndex(ctx context.Context, kind string, typ reflect.Type, fields []string, reserve func(int64) error) (*resourcePolicyIndex, error) {
+	scratch := &ResourceRead{store: r.owner.store, allowance: r.owner.allowance}
+	defer scratch.Close()
+	headers := &DocumentDirectoryRead{owner: scratch}
+	index := &resourcePolicyIndex{values: reflect.MakeSlice(typ, 0, 0), bytes: 4096}
+	element := uint64(typ.Elem().Size()) + uint64(reflect.TypeFor[metadataLogicalNode]().Size())
+	err := r.owner.visitNative(ctx, kind, func(_ int, node metadataLogicalNode) error {
+		defer func() {
+			for _, release := range scratch.release {
+				release()
+			}
+			clear(scratch.release)
+			scratch.release = scratch.release[:0]
+		}()
+		value, err := headers.header(ctx, node, fields)
+		if err != nil {
+			return err
+		}
+		tag := strconv.Itoa(len(index.nodes))
+		switch kind {
+		case "projects", "initiatives", "labels":
+			value.FieldByName("Name").SetString(tag)
+		case "documents":
+			// Only the creator's ID participates in document policy.
+			creator, err := creatorIDOf(ctx, headers, node)
+			if err != nil {
+				return err
+			}
+			item := value.Addr().Interface().(*domain.Document)
+			item.Creator.ID, item.Title = creator, tag
+		}
+		bytes := element + uint64(decodedValueBytes(value))
+		if err := reserve(int64(bytes)); err != nil {
+			return err
+		}
+		// A read keeps a copy of the header and its node (policy's 512).
+		index.bytes += bytes + 512
+		index.nodes = append(index.nodes, node)
+		index.values = reflect.Append(index.values, value)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	resourcePolicyIndexBuilds.Add(1)
+	return index, nil
+}
+
 func (r *ResourceDirectoryRead) creatorID(ctx context.Context, node metadataLogicalNode) (string, error) {
+	return creatorIDOf(ctx, &DocumentDirectoryRead{owner: r.owner}, node)
+}
+
+func creatorIDOf(ctx context.Context, headers *DocumentDirectoryRead, node metadataLogicalNode) (string, error) {
 	id := ""
 	err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
 		if key.String() != "Creator" {
 			return nil
 		}
-		value, err := (&DocumentDirectoryRead{owner: r.owner}).header(ctx, child, []string{"ID"})
+		value, err := headers.header(ctx, child, []string{"ID"})
 		if err == nil {
 			id = value.Interface().(domain.User).ID
 		}

@@ -104,12 +104,12 @@ func (s *metadataLogicalStorage) dropFrameMemo(offset, end int64) {
 		documentPointIndexBytes.Add(-index.bytes)
 		s.documentPoints = nil
 	}
-	for start, index := range s.directoryIndexes {
-		if start < end && offset < start+index.size {
+	for key, index := range s.directoryIndexes {
+		if key.offset < end && offset < key.offset+index.size {
 			if index.ready == nil {
 				directoryIndexBytes.Add(-index.bytes)
 			}
-			delete(s.directoryIndexes, start)
+			delete(s.directoryIndexes, key)
 		}
 	}
 	if len(s.copies) == 0 && len(s.indexes) == 0 && len(s.clones) == 0 && len(s.userIndexes) == 0 {

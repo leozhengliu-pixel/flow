@@ -118,22 +118,34 @@ func ColdMetricsSnapshot() map[string]int64 {
 		snapshot[writeLockHoldKey+name+" nanos"] = hold[1]
 		snapshot[writeLockHoldKey+name+" Max"] = hold[2]
 	}
+	for name, view := range LegacyViewAccessorsSnapshot() {
+		snapshot[legacyViewKey+name+" holds"] = view[0]
+		snapshot[legacyViewKey+name+" nanos"] = view[1]
+		snapshot[legacyViewKey+name+" Max"] = view[2]
+	}
 	return snapshot
 }
 
-// writeLockHoldKey prefixes a snapshot's write-lock hold counters by writer.
-const writeLockHoldKey = "writeLockHold "
+// writeLockHoldKey prefixes a snapshot's write-lock hold counters by writer,
+// legacyViewKey its legacy-view decode counters by accessor.
+const writeLockHoldKey, legacyViewKey = "writeLockHold ", "legacyView "
 
 // topWriteLockHolds formats the n writers that held the write lock longest
 // in total between prev and cur: "name=holds/totalMs/maxMs".
 func topWriteLockHolds(prev, cur map[string]int64, n int) string {
+	return topTimedCounters(prev, cur, writeLockHoldKey, n)
+}
+
+// topTimedCounters formats the n names under prefix with the most time
+// between prev and cur: "name=count/totalMs/maxMs".
+func topTimedCounters(prev, cur map[string]int64, prefix string, n int) string {
 	type hold struct {
 		name         string
 		holds, nanos int64
 	}
 	holds := []hold{}
 	for key, nanos := range cur {
-		name, ok := strings.CutPrefix(key, writeLockHoldKey)
+		name, ok := strings.CutPrefix(key, prefix)
 		if !ok {
 			continue
 		}
@@ -141,13 +153,13 @@ func topWriteLockHolds(prev, cur map[string]int64, n int) string {
 		if !ok || nanos == prev[key] {
 			continue
 		}
-		count := writeLockHoldKey + name + " holds"
+		count := prefix + name + " holds"
 		holds = append(holds, hold{name, cur[count] - prev[count], nanos - prev[key]})
 	}
 	slices.SortFunc(holds, func(a, b hold) int { return cmp.Compare(b.nanos, a.nanos) })
 	parts := []string{}
 	for _, h := range holds[:min(n, len(holds))] {
-		parts = append(parts, fmt.Sprintf("%s=%d/%dms/%dms", h.name, h.holds, h.nanos/1e6, cur[writeLockHoldKey+h.name+" Max"]/1e6))
+		parts = append(parts, fmt.Sprintf("%s=%d/%dms/%dms", h.name, h.holds, h.nanos/1e6, cur[prefix+h.name+" Max"]/1e6))
 	}
 	return strings.Join(parts, " ")
 }
@@ -256,6 +268,8 @@ func coldMetricsDelta(prev, cur map[string]int64, interval time.Duration) []any 
 		"decodeCopyAvg", avg(d("coldDecodeCopyNanos"), d("coldDecodeImageHits")+d("coldDecodeImageBuilds")),
 		"decodeCachedBytes", cur["coldDecodeCachedBytes"],
 		"lockHolds", topWriteLockHolds(prev, cur, 6),
+		// The accessors behind viewDecodes: "accessor=views/totalMs/maxMs".
+		"viewAccessors", topTimedCounters(prev, cur, legacyViewKey, 6),
 	}
 }
 

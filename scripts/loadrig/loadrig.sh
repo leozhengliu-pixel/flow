@@ -24,7 +24,7 @@
 # FLOW_LOADRIG_SEARCH_QUERY (optional fixed search URL query), FLOW_LOADRIG_SYNC_REPLAY_AFTER (optional fixed cursor for single-transaction sync reads),
 # FLOW_LOADRIG_ROTATE_READS (on rotates reads across replicas),
 # GOMAXPROCS_REPLICA (4), GOMEMLIMIT_REPLICA (1536MiB), MAX_LOAD (20: refuse to start above this load average),
-# LOADRIG_MYSQL_MEMORY (1536m, Docker's memory limit for MySQL), LOADRIG_CONTAINER_PREFIX (loadrig),
+# LOADRIG_MYSQL_MEMORY (1536m, Docker's memory limit for MySQL), LOADRIG_CONTAINER_PREFIX (loadrig), LOADRIG_REPLICAS (mysql2 only: 1 runs a single replica),
 # KEEP (1 keeps data after smoke), LOADRIG_ALLOW_PULL (1 allows pulling a missing image), EXTRA_ENV ("NAME=value ..."
 # added to every replica).
 # LOADRIG_DATA_ROOT selects a per-size seed and fixture directory while retaining one shared runtime home.
@@ -402,9 +402,11 @@ cmd_start() {
     pg_sql "DROP DATABASE IF EXISTS flow_run"; pg_sql "CREATE DATABASE flow_run TEMPLATE $seed_db"
   elif [ "$topology" = mysql2 ]; then
     replicas=2
-    mysql_up; redis_up
+    mysql_up; [ "${LOADRIG_REPLICAS:-2}" = 1 ] || redis_up
     mysql_database flow_run
     mysql_copy "$seed_db" flow_run || die "copying the MySQL seed failed"
+    # LOADRIG_REPLICAS=1 runs one MySQL replica without Redis coordination.
+    [ "${LOADRIG_REPLICAS:-2}" = 1 ] && replicas=1
   else
     rm -rf "$RUN/sqlite"; mkdir -p "$RUN/sqlite"
     local sqlite_seed_dir="$DATA/sqlite-seed"
