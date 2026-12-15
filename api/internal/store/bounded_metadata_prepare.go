@@ -47,7 +47,9 @@ func (s *SQLiteStore) loadStartupMetadata(ctx context.Context) error {
 	// One operation (and one record) may use the whole work budget.
 	setMetadataOperationWork(budget.limit)
 	err := telemetry.RunStartupPhase(ctx, telemetry.StartupMetadataAdmission, func() error {
-		if err := s.loadResidentWorkspaces(ctx); err != nil {
+		// Admission audits rows; preparation checked collections and the
+		// journal. Row drift it finds is repaired here (#333).
+		if err := s.admitStartupWorkspaces(ctx); err != nil {
 			return err
 		}
 		return checkMetadataSpoolSpace(s.metadataResidency.startupSpoolReserve())

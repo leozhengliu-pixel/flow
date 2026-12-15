@@ -400,8 +400,15 @@ func (s *SQLiteStore) ReloadAllWorkspaces(ctx context.Context) error {
 		return err
 	}
 	// A legacy peer can create a workspace without catalog checkpoints.
-	// Repair it outside the read snapshot and write lock.
-	if err := s.WithStartupLock(ctx, "metadata reload repair", s.requireStartupMetadata); err != nil {
+	// Repair it outside the read snapshot and write lock, with the row drift
+	// a writer outside the journal can leave (#333).
+	if err := s.WithStartupLock(ctx, "metadata reload repair", func(ctx context.Context) error {
+		if err := s.requireStartupMetadata(ctx); err != nil {
+			return err
+		}
+		_, err := s.repairAdmissionDrift(ctx, 1)
+		return err
+	}); err != nil {
 		return err
 	}
 	return reload()
