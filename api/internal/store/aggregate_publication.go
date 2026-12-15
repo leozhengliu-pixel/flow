@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"flow/api/internal/boundedcrdt"
+	"flow/api/internal/domain"
 )
 
 // metadataAggregatePublication owns only the final bytes once construction
@@ -136,7 +137,16 @@ func (s *SQLiteStore) prepareMetadataAggregateResolvedOutputs(
 		return nil, err
 	}
 	defer releaseFields()
-	raw, release, err := s.metadataAggregateEncodeNormalizedOwned(ctx, fields)
+	// The read marker publishes a complete transcript. Avoid framing the
+	// normalized map a second time when the ordinary encoder fits.
+	var raw json.RawMessage
+	var release func()
+	if eventType == "agent.session_read" {
+		raw, release, err = s.encodeMetadataMutationPayload(ctx, fields)
+	}
+	if release == nil && (err == nil || errors.Is(err, ErrMetadataWorkBudget)) {
+		raw, release, err = s.metadataAggregateEncodeNormalizedOwned(ctx, fields)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -158,8 +168,9 @@ func (s *SQLiteStore) metadataAggregateNormalizeOwned(ctx context.Context, node 
 	var raw json.RawMessage
 	var releaseRaw func()
 	var err error
+	session := node.nodeType() == reflect.TypeFor[domain.AgentSession]()
 	if native, ok := node.(metadataAggregateNativeNode); ok {
-		if _, bodies := metadataJSONLargeBodies(native.value); bodies != 0 || metadataJSONLargeRevisions(native.value) {
+		if _, bodies := metadataJSONLargeBodies(native.value); session || bodies != 0 || metadataJSONLargeRevisions(native.value) {
 			raw, releaseRaw, err = s.encodeMetadataMutationPayload(ctx, native.value.Interface())
 		}
 	}
@@ -182,7 +193,16 @@ func (s *SQLiteStore) metadataAggregateNormalizeOwned(ctx context.Context, node 
 		return nil, nil, err
 	}
 	defer releaseRaw()
+	allowance := s.sessionAggregateAllowance(ctx, node)
+	if allowance != nil {
+		defer allowance.close(0)
+	}
 	value, release, err := boundedcrdt.DecodeJSON(ctx, func(size uint64) (func(), error) {
+		if size < 16<<10 {
+			if release := allowance.reserve(size); release != nil {
+				return release, nil
+			}
+		}
 		if size > uint64(metadataWorkBytes()) {
 			return nil, ErrMetadataWorkBudget
 		}
@@ -193,6 +213,21 @@ func (s *SQLiteStore) metadataAggregateNormalizeOwned(ctx context.Context, node 
 		return nil, func() {}, ctx.Err()
 	}
 	return value, release, err
+}
+
+// A transcript has many sibling scalars. Reuse the same admitted scratch
+// for their short-lived frame reads and JSON unquoting. Large allocations and
+// retained decoder chunks still acquire independent leases.
+func (s *SQLiteStore) sessionAggregateAllowance(ctx context.Context, node metadataAggregateNode) *resourceReadAllowance {
+	if node.nodeType() != reflect.TypeFor[domain.AgentSession]() {
+		return nil
+	}
+	const scratch = 64 << 10
+	_, release, err := s.tryAdmitAdditionalMetadataWork(ctx, scratch)
+	if err != nil {
+		return nil
+	}
+	return &resourceReadAllowance{available: scratch, owners: 1, release: release}
 }
 
 // metadataAggregateEncodeOwned uses the existing exact JSON streamer and a
@@ -246,6 +281,10 @@ func (s *SQLiteStore) metadataAggregateEncodeOwned(ctx context.Context, node met
 		ctx: ctx, owner: scratch, view: &WebhookAggregateRead{store: s},
 		out:                 bufio.NewWriterSize(output, metadataAggregateEncodeBuffer),
 		classifyCodecErrors: true,
+	}
+	stream.view.allowance = s.sessionAggregateAllowance(ctx, node)
+	if stream.view.allowance != nil {
+		defer stream.view.allowance.close(0)
 	}
 	defer func() {
 		for _, release := range stream.view.releases {

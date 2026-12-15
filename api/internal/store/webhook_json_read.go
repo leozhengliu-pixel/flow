@@ -28,6 +28,7 @@ type WebhookAggregateRead struct {
 	root      webhookJSONValue
 	plans     map[reflect.Type][]webhookJSONField
 	releases  []func()
+	allowance *resourceReadAllowance
 	checked   bool
 	valid     bool
 	closed    bool
@@ -138,6 +139,14 @@ var errWebhookJSONInvalid = errors.New("legacy webhook JSON round trip failed")
 func (r *WebhookAggregateRead) admit(ctx context.Context, cost uint64) (func(), error) {
 	if cost > uint64(metadataWorkBytes()) {
 		return nil, ErrMetadataWorkBudget
+	}
+	if r.allowance != nil && cost < 16<<10 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if release := r.allowance.reserve(cost); release != nil {
+			return release, nil
+		}
 	}
 	_, release, err := r.store.tryAdmitAdditionalMetadataWork(ctx, int(cost))
 	return release, err

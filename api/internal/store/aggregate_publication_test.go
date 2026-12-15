@@ -334,3 +334,63 @@ func (c *aggregatePublicationCancelContext) Err() error {
 	}
 	return c.Context.Err()
 }
+
+// Each independent work admission checks the parent lease before charging.
+type aggregateReadCounter struct {
+	context.Context
+	leases, checks int
+}
+
+func (c *aggregateReadCounter) Value(key any) any {
+	if _, ok := key.(metadataWorkLeaseKey); ok {
+		c.leases++
+	}
+	return c.Context.Value(key)
+}
+
+func (c *aggregateReadCounter) Err() error {
+	c.checks++
+	return c.Context.Err()
+}
+
+func TestAgentSessionReadAggregateBudget(t *testing.T) {
+	const id = "agent_session_read_budget"
+	at := time.Date(2026, 11, 1, 1, 2, 3, 0, time.UTC)
+	session := domain.AgentSession{ID: id, UpdatedAt: at, LastReadAt: &at}
+	for i := range 160 {
+		session.Messages = append(session.Messages, domain.AgentMessage{ID: fmt.Sprintf("m%d", i), Content: strings.Repeat("a < b ", 128), CreatedAt: at, DurationMS: 9007199254740993})
+	}
+	before := domain.Bootstrap{AgentSessions: []domain.AgentSession{session}}
+	after := domain.Bootstrap{AgentSessions: []domain.AgentSession{session}}
+	next := at.Add(time.Minute)
+	after.AgentSessions[0].LastReadAt = &next
+	for i := range 2000 {
+		before.Projects = append(before.Projects, domain.Project{ID: fmt.Sprintf("project_%d", i)})
+	}
+	after.Projects = before.Projects
+	left, right, release := aggregateImages(t, before, after, "stored-frame")
+	defer release()
+	ctx := &aggregateReadCounter{Context: t.Context()}
+	if node, err := metadataAggregateResolve(ctx, left, id); err != nil || node == nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	t.Logf("resolver cancellation checks: %d", ctx.checks)
+	if ctx.checks > 500 {
+		t.Error("session resolution walked unrelated records")
+	}
+	s := &SQLiteStore{metadataResidency: newMetadataResidency()}
+	ctx.leases = 0
+	pub, err := s.prepareMetadataAggregatePublication(ctx, left, right, id, true, json.RawMessage("null"), "agent.session_read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pub.Close()
+	t.Logf("publication work lease checks: %d", ctx.leases)
+	if ctx.leases > 256 {
+		t.Error("session publication admitted individual JSON allocations")
+	}
+	if !bytes.Equal(pub.PreviousValues, aggregatePreviousValues(before, after, id)) ||
+		!bytes.Equal(pub.RealtimePayload, enrichRealtimePayload(json.RawMessage("null"), aggregateJSONValue(after, id), "agent.session_read")) {
+		t.Fatal("read marker changed previous values or realtime payload")
+	}
+}

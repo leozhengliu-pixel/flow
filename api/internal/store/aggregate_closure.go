@@ -366,17 +366,51 @@ func (image metadataAggregateImage) visit(ctx context.Context, visit func(string
 	})
 }
 
+// More specific prefixes precede the collections they overlap. Only team
+// overview resources have terminal misses. Other IDs can name nested values.
+var metadataAggregatePrefixes = []struct{ prefix, field string }{
+	{"team_resource_section_", "teamResourceSections"},
+	{"team_resource_", "teamPinnedResources"},
+	{"team_", "teams"}, {"state_", "states"}, {"usr_", "users"}, {"user_", "users"},
+	{"label_group_", "labelGroups"}, {"label_", "labels"},
+	{"issue_suggestion_", "issueSuggestions"}, {"issue_sla_", "issueSlas"}, {"issue_", "issues"},
+	{"template_", "issueTemplates"}, {"cycle_", "cycles"},
+	{"project_template_", "projectTemplates"}, {"project_status_", "projectStatuses"},
+	{"project_relation_", "projectRelations"}, {"project_", "projects"},
+	{"initiative_relation_", "initiativeRelations"}, {"initiative_", "initiatives"},
+	{"document_template_", "documentTemplates"}, {"document_draft_", "documentContentDrafts"},
+	{"document_", "documents"}, {"draft_", "drafts"}, {"view_", "savedViews"},
+	{"customer_request_", "customerRequests"}, {"customer_status_", "customerStatuses"},
+	{"customer_tier_", "customerTiers"}, {"customer_", "customers"},
+	{"release_pipeline_", "releasePipelines"}, {"release_note_", "releaseNotes"},
+	{"release_history_", "releaseHistory"}, {"release_", "releases"},
+	{"custom_emoji_", "customEmojis"}, {"ask_", "asks"},
+	{"loop_run_", "loopRuns"}, {"loop_attachment_", "loopAttachments"}, {"loop_", "loops"},
+	{"sla_rule_", "slaRules"}, {"sla_event_", "slaEvents"},
+	{"favorite_folder_", "favoriteFolders"}, {"favorite_", "favorites"},
+	{"subscription_", "subscriptions"}, {"thread_subscription_", "threadSubscriptions"},
+	{"audit_", "auditLog"}, {"trash_", "trash"}, {"import_", "importJobs"},
+	{"export_", "exportJobs"}, {"migration_", "migrationJobs"},
+	{"agent_session_", "agentSessions"}, {"agent_activity_", "agentActivities"},
+	{"agent_skill_", "agentSkills"}, {"ai_conversation_", "aiConversations"},
+	{"ai_progress_", "aiPromptProgress"}, {"comment_action_", "commentActions"},
+	{"notification_", "notifications"}, {"delivery_", "notificationDeliveries"},
+	{"push_subscription_", "pushSubscriptions"}, {"triage_resp_", "triageResponsibilities"},
+	{"triage_rule_", "triageRoutingRules"}, {"triage_assignment_", "triageAssignments"},
+	{"workflow_run_", "workflowRuns"}, {"workflow_", "workflowDefinitions"},
+	{"email_intake_", "emailIntakeAddresses"}, {"email_message_", "emailIntakeMessages"},
+	{"api_key_", "apiKeys"}, {"oauth_token_", "apiKeys"},
+	{"passkey_reg_", "passkeyRegistrationChallenges"}, {"passkey_mfa_", "passkeyRegistrationChallenges"},
+	{"passkey_", "passkeys"}, {"oauth_app_", "oauthApplications"},
+	{"oauth_authorization_", "oauthAuthorizations"}, {"webhook_", "webhooks"},
+	{"whfail_", "webhookFailureEvents"}, {"integration_delivery_", "integrationDeliveries"},
+	{"integration_", "integrationConnections"}, {"jira_link_", "jiraLinks"},
+	{"idp_", "identityProviders"}, {"git_automation_", "gitAutomationStates"},
+	{"target_branch_", "targetBranches"}, {"review_", "reviews"}, {"invite_", "invitations"},
+}
+
 func metadataAggregatePrefixField(id string) (string, bool) {
-	for _, entry := range []struct{ prefix, field string }{
-		{"team_resource_section_", "teamResourceSections"},
-		{"team_resource_", "teamPinnedResources"},
-		{"team_", "teams"}, {"state_", "states"}, {"usr_", "users"},
-		{"label_", "labels"}, {"issue_", "issues"}, {"project_", "projects"}, {"cycle_", "cycles"},
-		// A run's ID starts with its definition's prefix, so the run entry
-		// comes first. (Without these a workflow's lookup walked every
-		// record of every collection, in the before and the after image.)
-		{"workflow_run_", "workflowRuns"}, {"workflow_", "workflowDefinitions"},
-	} {
+	for _, entry := range metadataAggregatePrefixes {
 		if strings.HasPrefix(id, entry.prefix) {
 			return entry.field, entry.prefix == "team_resource_section_" || entry.prefix == "team_resource_"
 		}

@@ -24,6 +24,7 @@ func (s *SQLiteStore) MarkAgentSessionRead(ctx context.Context, workspace, ref s
 		}
 		field, _, _ := metadataLogicalField("agentSessions")
 		ordinal := -1
+		var original domain.AgentSession
 		output := &ResourceRead{store: s}
 		transferred := false
 		defer func() {
@@ -48,7 +49,8 @@ func (s *SQLiteStore) MarkAgentSessionRead(ctx context.Context, workspace, ref s
 					return err
 				}
 				ordinal = int(position.Int())
-				data.AgentSessions = []domain.AgentSession{value.Interface().(domain.AgentSession)}
+				original = value.Interface().(domain.AgentSession)
+				data.AgentSessions = []domain.AgentSession{original}
 				return ErrMetadataIterationDone
 			})
 		})
@@ -72,7 +74,19 @@ func (s *SQLiteStore) MarkAgentSessionRead(ctx context.Context, workspace, ref s
 		if err != nil {
 			return err
 		}
-		if err := a.commitEvent(ctx, candidate, event, ref, nil); err != nil {
+		// The callback changes only the read stamp. Keep the event keyed by
+		// the route reference, including the empty entity for a slug.
+		resolve := func(prior bool) (metadataAggregateNode, error) {
+			if original.ID != ref {
+				return nil, ctx.Err()
+			}
+			entity := original
+			if !prior {
+				entity.LastReadAt = session.LastReadAt
+			}
+			return metadataAggregateNativeNode{value: reflect.ValueOf(entity)}, ctx.Err()
+		}
+		if err := a.commitResolvedEvent(ctx, candidate, event, ref, nil, resolve, nil, nil); err != nil {
 			return err
 		}
 		transferred = registerMetadataOutputClose(ctx, output.Close)
