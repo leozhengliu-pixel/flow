@@ -183,7 +183,9 @@ func (e *residentDocumentEdit) release() {
 func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, eventType string, payload any, request *documentUpdateImageProfile, mutate func(*domain.Bootstrap) (string, error), webhookEnabled bool, outcome *residentWriteOutcome) (handled bool, err error) {
 	optimistic := request.request.EditorSave && s.DocumentPointSaveEnabled()
 	finish := func(reason string) (bool, error) {
-		if optimistic {
+		// A chunked body this database cannot rewrite as a point write never
+		// becomes writable by retrying; the scoped writer saves it.
+		if optimistic && reason != residentChunkedBody {
 			traceDocumentFallback(ctx, reason, "refused")
 			if residentSourceBehind(reason) {
 				return true, errors.Join(ErrDatabaseWriteBusy, ErrDocumentSaveSourceBehind)
@@ -304,6 +306,7 @@ const (
 const (
 	residentBehind                   = "generation behind the stored stamp"
 	residentSaveBeforeCommitDeadline = "document transaction deadline"
+	residentChunkedBody              = "document body stored in chunks"
 )
 
 func residentSourceBehind(reason string) bool {
@@ -1241,7 +1244,7 @@ func (e *residentDocumentEdit) rebaseRecord(ctx context.Context, reader *sqlTx, 
 	}
 	if isPackedDocumentRecord(change.field, row) {
 		if !e.optimistic || !canPack {
-			return residentFallback("document body stored in chunks")
+			return residentFallback(residentChunkedBody)
 		}
 		change.packDocument, e.packDocument = true, true
 		return nil
