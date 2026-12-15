@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Reduce work on application-authenticated Agent Tasks polls by sharing the live installation between the actor and credential checks and looking up team grants and OAuth registrations in the installed metadata indexes (#338).
 - When Feishu or Lark refuses a group help DM because the bot is unavailable to the member, Flow now sends the same help card to the originating group (#340).
 
 - Save the title or body of a document whose body is stored in chunks (after a document checkpoint packed it) on MySQL and PostgreSQL. The point writer for editor saves cannot rewrite a chunked body on these databases and answered every such save, renames included, with 503 "The workspace is busy loading for other people" (`database_busy`), however often the client retried; the save now goes to the scoped writer, as other document edits do.

@@ -54,9 +54,12 @@ func directoryIndexFor[T any](ctx context.Context, owner *ResourceRead, field st
 
 // directoryIndexForUse is directoryIndexFor for one named use of the frame.
 func directoryIndexForUse[T any](ctx context.Context, owner *ResourceRead, field, use string, build func(func(int64) error) (T, error)) (T, error) {
-	var zero T
 	index, _, _ := metadataLogicalField(field)
-	frame := owner.source.fields[index]
+	return directoryIndexForFrame(ctx, owner.source.fields[index], use, build)
+}
+
+func directoryIndexForFrame[T any](ctx context.Context, frame metadataLogicalNode, use string, build func(func(int64) error) (T, error)) (T, error) {
+	var zero T
 	storage := frame.source
 	if storage == nil || frame.blocked {
 		return zero, ErrBoundedMetadataCoverage

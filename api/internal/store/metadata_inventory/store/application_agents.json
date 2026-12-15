@@ -9,7 +9,7 @@
       "accessors": ["BeginApplicationAccessRead"],
       "temperature": "hot",
       "temperatureReason": "Shared application principal and application delivery identity.",
-      "callers": ["store/SQLiteStore.decorateAppUser", "server/server.applicationAccessRead"]
+      "callers": ["store/SQLiteStore.resolveAppUser", "store/SQLiteStore.checkLiveKeyRecord", "server/server.applicationAccessRead"]
     },
     "ListApplications": {
       "owner": "P21",
@@ -20,14 +20,14 @@
       "temperatureReason": "Application installation response and shared principal lookup.",
       "callers": ["server/server.listApplicationInstallations"]
     },
-    "decorateAppUser": {
+    "resolveAppUser": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Bounded application principals use the independently owned user projection and transfer its complete User graph to the containing output owner; admission/coverage failures are latched for legacy projections that ignore directory SQL/JSON errors. Non-application principals and literal off ApplicationByUser remain unchanged. Application Access tests compares User fields and ownership; the installed-application document differential exercises Viewer/Users/Members and the ignored-ListMembers admission latch.",
+      "reason": "Bounded application principals use the independently owned user projection and transfer its complete User graph and credential policy fields to the containing output owner; admission/coverage failures are latched for legacy projections that ignore directory SQL/JSON errors. Non-application principals and literal off ApplicationByUser remain unchanged. Application Access tests compares User fields and ownership; the installed-application document differential exercises Viewer/Users/Members and the ignored-ListMembers admission latch.",
       "accessors": ["BeginApplicationAccessRead"],
       "temperature": "hot",
       "temperatureReason": "Per-request authentication and resource projection resolve application users.",
-      "callers": ["store/SQLiteStore.authUserByID"]
+      "callers": ["store/SQLiteStore.decorateAppUser", "store/SQLiteStore.checkLiveKeyRecord"]
     },
     "resolveApplicationAccess": {
       "owner": "P21",

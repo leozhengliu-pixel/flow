@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -500,5 +501,46 @@ func TestScaleApplicationAccessLegacyResolverBoundary(t *testing.T) {
 	}
 	if len(expected) != 0 {
 		t.Fatal("legacy resolver caller set changed", expected)
+	}
+}
+
+func TestScaleApplicationAccessIndexAndFallback(t *testing.T) {
+	now := time.Now()
+	data := domain.Bootstrap{
+		Teams:        []domain.Team{{ID: "first"}, {ID: "hidden", Private: true}, {ID: "child"}, {ID: "last"}, {ID: "first"}, {ID: "gone", ArchivedAt: &now}},
+		TeamSettings: map[string]domain.TeamSettings{"child": {ParentTeamID: "hidden"}},
+		OAuthApplications: []domain.OAuthApplication{
+			{ClientID: "client", Scopes: []string{"read", "write"}},
+			{ClientID: "unrelated", Scopes: []string{"write"}},
+			{ClientID: "client", Scopes: []string{"read"}, Name: "last"},
+		},
+	}
+	for _, full := range []bool{false, true} {
+		repo := scaleHotLogoStore(t, map[string]domain.Bootstrap{"home": data})
+		source := repo.metadataResidency.logical["home"]
+		if full {
+			fill := directoryIndexLimit - directoryIndexBytes.Load()
+			if fill > 0 && reserveMetadataLogicalBytes(&directoryIndexBytes, fill, directoryIndexLimit) {
+				defer directoryIndexBytes.Add(-fill)
+			}
+		}
+		for _, app := range []domain.ApplicationInstallation{
+			{TeamIDs: []string{"last", "first", "last", "gone", "unknown"}},
+			{AllPublicTeams: true},
+		} {
+			app.ClientID, app.Scopes = "client", []string{"read", "write"}
+			want := app
+			want.ResolveTeamAccess(data.Teams, data.TeamSettings)
+			read := &ApplicationAccessRead{store: repo, Installation: app}
+			if err := read.teams(t.Context(), source); err != nil {
+				t.Fatal(err)
+			}
+			found, err := read.global(t.Context(), []*metadataLogicalSource{source})
+			if err != nil || !found || read.Installation.Name != "last" || !slices.Equal(read.Installation.Scopes, []string{"read"}) ||
+				!slices.Equal(read.Installation.AccessTeamIDs(), want.AccessTeamIDs()) {
+				t.Fatalf("full=%t grants=%v want=%v err=%v", full, read.Installation.AccessTeamIDs(), want.AccessTeamIDs(), err)
+			}
+			read.Close()
+		}
 	}
 }
