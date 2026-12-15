@@ -93,7 +93,7 @@ func TestResidentStrippedBootstrapImage(t *testing.T) {
 		t.Fatalf("complete oversize: resident=%v %v", got.resident, delta)
 	}
 	var rows string
-	// A paged reader falls back to the stripped image.
+	// A paged reader builds only the stripped image.
 	got, rows, delta = read("stripped build", small, true)
 	if !got.resident || delta["builds"] != 1 || got.sample.BuildScope != "bootstrap_stripped" || got.sample.ImageBytes > 1<<20 {
 		t.Fatalf("stripped build: resident=%v %v %+v", got.resident, delta, got.sample)
@@ -113,7 +113,7 @@ func TestResidentStrippedBootstrapImage(t *testing.T) {
 	if cached, err := view.ResidentImageCheckForTesting(WithResidentBootstrap(t.Context()), workspace); err != nil || cached {
 		t.Fatalf("a complete bootstrap check matched the stripped image: cached=%v err=%v", cached, err)
 	}
-	if image := view.metadataResidency.cachedResidentImage(workspace); image == nil {
+	if image := view.metadataResidency.cachedImage(coldDecodeCacheKey{workspace: workspace, stripped: true}); image == nil {
 		t.Fatal("no stripped image cached")
 	} else {
 		index, _, _ := metadataLogicalField("projects")
@@ -138,18 +138,17 @@ func TestResidentStrippedBootstrapImage(t *testing.T) {
 	cache := ColdDecodeCacheStatsForTesting()
 	got, rows, delta = read("project write", small, true)
 	reused := ColdDecodeCacheStatsForTesting()["elementReuses"] - cache["elementReuses"]
-	// (Within the verdict's 10% margin the complete image is tried again.)
-	if !got.resident || delta["builds"] < 1 || got.sample.BuildScope != "bootstrap_stripped" || !strings.Contains(rows, "Renamed project") || reused == 0 {
+	if !got.resident || delta["builds"] != 1 || got.sample.BuildScope != "bootstrap_stripped" || !strings.Contains(rows, "Renamed project") || reused == 0 {
 		t.Fatalf("project write: resident=%v %v reused=%d", got.resident, delta, reused)
 	}
 	if want := func() string { _, rows, _ := read("bounded after write", "0", true); return rows }(); rows != want {
 		t.Fatalf("stripped rebuild differs from the bounded projection\nbounded=%s\nstripped=%s", want, rows)
 	}
-	// With room for the complete image, a paged reader takes it and sends the
-	// same rows.
+	// A paged reader builds the stripped image even when the complete image
+	// would fit, since its response omits project and document bodies.
 	view.ForgetResidentImageForTesting(workspace)
-	got, complete, _ := read("complete fits", strconv.Itoa(64<<20), true)
-	if !got.resident || got.sample.BuildScope != "bootstrap" || complete != rows {
-		t.Fatalf("complete image: resident=%v %+v", got.resident, got.sample)
+	got, complete, _ := read("stripped fits", strconv.Itoa(64<<20), true)
+	if !got.resident || got.sample.BuildScope != "bootstrap_stripped" || complete != rows {
+		t.Fatalf("stripped image: resident=%v %+v", got.resident, got.sample)
 	}
 }

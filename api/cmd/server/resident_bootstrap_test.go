@@ -167,8 +167,8 @@ func TestScaleResidentBootstrapImage(t *testing.T) {
 				t.Fatal("repeat bootstraps did not reuse their encoding")
 			}
 			after := store.ResidentImageStatsForTesting()
-			if builds := after["builds"] - before["builds"]; builds != 1 {
-				t.Fatal("the resident image was not built exactly once for one generation", builds)
+			if builds := after["builds"] - before["builds"]; builds != 2 {
+				t.Fatal("the full and stripped resident images were not each built once for one generation", builds)
 			}
 			if after["hits"] <= before["hits"] {
 				t.Fatal("later bootstraps did not share the resident image", after)
@@ -199,8 +199,8 @@ func TestScaleResidentBootstrapImage(t *testing.T) {
 			pinned.Close()
 			built := store.ResidentImageStatsForTesting()["builds"]
 			compare(t, "after write")
-			if store.ResidentImageStatsForTesting()["builds"] != built+1 {
-				t.Fatal("the written generation was not built once")
+			if store.ResidentImageStatsForTesting()["builds"] != built+2 {
+				t.Fatal("the written generation did not build both resident images")
 			}
 			image, err := view.ResidentImageForTesting(store.WithResidentBootstrap(t.Context()), workspace)
 			if err != nil || image == nil {

@@ -21,7 +21,7 @@ import (
 // A COLD facade, a facade refresh and a legacy view each decode a complete
 // workspace image from its installed logical source; on a large workspace
 // that decode is most of a COLD request. The cache keeps, per workspace, the
-// last decoded image of an installed generation and reuses it:
+// last complete and body-free images under one byte budget:
 //
 //   - the same generation (source) is not decoded again;
 //   - another generation decodes only what changed: a field whose frame has
@@ -123,21 +123,41 @@ func coldDecodeStripsBodies(ctx context.Context, name string) bool {
 	return strip && slices.Contains(residentStrippedBodyFields, name)
 }
 
-// omitDecodedBody leaves the body out of one decoded project or document
-// row, as PagedIssueBootstrapBodies does for the response.
-func omitDecodedBody(ctx context.Context, row reflect.Value) (reflect.Value, error) {
-	owned := reflect.New(row.Type()).Elem()
-	owned.Set(row)
-	var err error
-	switch item := owned.Addr().Interface().(type) {
-	case *domain.Project:
-		err = omitProjectBody(ctx, item, nil)
-	case *domain.Document:
-		err = omitDocumentBody(ctx, item, nil)
-	default:
-		err = ErrBoundedMetadataCoverage
+// Use the bounded projection's presence checks and text prefix for the
+// resident image too. A skipped revision tree is never materialized.
+func decodeColdStrippedRecord(ctx context.Context, node metadataLogicalNode) (reflect.Value, error) {
+	fields := resourceBodyFields["Documents"]
+	project := node.typ == reflect.TypeFor[domain.Project]()
+	if project {
+		fields = resourceBodyFields["Projects"]
+	} else if node.typ != reflect.TypeFor[domain.Document]() {
+		return reflect.Value{}, ErrBoundedMetadataCoverage
 	}
-	return owned, err
+	value := reflect.New(node.typ).Elem()
+	body := omittedResourceBody{textField: fields[0]}
+	err := node.Children(ctx, func(key reflect.Value, field metadataLogicalNode) error {
+		name := key.String()
+		if project && slices.Contains(legacyProgressHistoryFields, name) {
+			return nil
+		}
+		if slices.Contains(fields, name) {
+			return body.note(ctx, name, field)
+		}
+		decoded, err := field.Value(ctx, int(field.cost))
+		if err != nil {
+			return err
+		}
+		target := value.FieldByName(name)
+		if !target.IsValid() || !target.CanSet() || target.Type() != decoded.Type() {
+			return ErrMetadataRecordQuery
+		}
+		target.Set(decoded)
+		return nil
+	})
+	if err == nil {
+		err = body.mark(ctx, value)
+	}
+	return value, err
 }
 
 // coldDecodedElement includes its boxed record and its referenced heap.
@@ -157,9 +177,14 @@ type coldDecodedImage struct {
 	bootstrapWork *residentBootstrapWork
 }
 
+type coldDecodeCacheKey struct {
+	workspace string
+	stripped  bool
+}
+
 type coldDecodeCache struct {
 	mu       sync.Mutex
-	images   map[string]*coldDecodedImage
+	images   map[coldDecodeCacheKey]*coldDecodedImage
 	bytes    int64
 	idle     *time.Timer
 	idleDone chan struct{}
@@ -207,7 +232,8 @@ func (r *metadataResidency) decodeColdImage(ctx context.Context, workspace strin
 	}
 	cache := &r.coldImages
 	cache.mu.Lock()
-	previous := cache.images[workspace]
+	cacheKey := coldDecodeCacheKey{workspace: workspace}
+	previous := cache.images[cacheKey]
 	if previous != nil {
 		previous.used = time.Now()
 	}
@@ -453,16 +479,6 @@ func decodeColdField(ctx context.Context, node metadataLogicalNode, before *cold
 		// Value's cap is solely an integer representability check here.
 		// The cold slot, rather than HOT admission, owns the decoded graph.
 		decoded, err := node.Value(ctx, int(^uint(0)>>1))
-		if err == nil && strip && decoded.Kind() == reflect.Slice {
-			// The decode owns its rows.
-			for index := range decoded.Len() {
-				var row reflect.Value
-				if row, err = omitDecodedBody(ctx, decoded.Index(index)); err != nil {
-					break
-				}
-				decoded.Index(index).Set(row)
-			}
-		}
 		if err != nil || !memo {
 			return decoded, nil, 0, err
 		}
@@ -470,8 +486,8 @@ func decodeColdField(ctx context.Context, node metadataLogicalNode, before *cold
 	}
 	// A project's stored history must not decide how its header is charged.
 	projects := node.typ == reflect.TypeFor[[]domain.Project]()
-	if !memo || node.generic || node.blocked || node.unavailable || !projects && node.size < coldDecodeElementMinBytes ||
-		node.typ.Kind() != reflect.Slice || node.typ.Elem().Kind() == reflect.Uint8 {
+	if !strip && (!memo || node.generic || node.blocked || node.unavailable || !projects && node.size < coldDecodeElementMinBytes ||
+		node.typ.Kind() != reflect.Slice || node.typ.Elem().Kind() == reflect.Uint8) {
 		return whole()
 	}
 	missing, err := node.isNil(ctx)
@@ -509,15 +525,18 @@ func decodeColdField(ctx context.Context, node metadataLogicalNode, before *cold
 		}
 		// The record decodes exactly as inside its collection (no
 		// admission check of its own, as materialize does).
-		decoded, err := child.value(ctx, 1)
-		if err == nil && strip {
-			decoded, err = omitDecodedBody(ctx, decoded)
+		var decoded reflect.Value
+		var err error
+		if strip {
+			decoded, err = decodeColdStrippedRecord(ctx, child)
+		} else {
+			decoded, err = child.value(ctx, 1)
 		}
 		if err != nil {
 			return err
 		}
 		coldDecodeElementDecode.Add(1)
-		if metadataLogicalSpoolCounting.Load() {
+		if !strip && metadataLogicalSpoolCounting.Load() {
 			metadataLogicalDecodedBytes.Add(child.size)
 		}
 		element := coldDecodedElement{decoded, decodedValueBytes(decoded)}
@@ -569,7 +588,7 @@ func coldOrdinalBytes(value reflect.Value) int64 {
 
 // A projected image can survive an install during its build. Publish it only
 // if the new source still has the same projected frame origins.
-func (r *metadataResidency) storeColdImage(ctx context.Context, workspace string, image *coldDecodedImage, fields []string, budget int64) {
+func (r *metadataResidency) storeColdImage(ctx context.Context, workspace string, image *coldDecodedImage, fields []string, stripped bool, budget int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	installed := r.logical[workspace]
@@ -591,21 +610,23 @@ func (r *metadataResidency) storeColdImage(ctx context.Context, workspace string
 		return
 	}
 	if cache.images == nil {
-		cache.images = map[string]*coldDecodedImage{}
+		cache.images = map[coldDecodeCacheKey]*coldDecodedImage{}
 	}
-	if old := cache.images[workspace]; old != nil {
+	key := coldDecodeCacheKey{workspace: workspace, stripped: stripped}
+	if old := cache.images[key]; old != nil {
 		cache.bytes -= old.bytes
 	}
-	cache.images[workspace] = image
+	cache.images[key] = image
 	cache.bytes += image.bytes
 	for cache.bytes > budget {
-		oldest := ""
-		for key, candidate := range cache.images {
-			if key != workspace && (oldest == "" || candidate.used.Before(cache.images[oldest].used)) {
-				oldest = key
+		var oldest coldDecodeCacheKey
+		found := false
+		for candidateKey, candidate := range cache.images {
+			if candidateKey != key && (!found || candidate.used.Before(cache.images[oldest].used)) {
+				oldest, found = candidateKey, true
 			}
 		}
-		if oldest == "" {
+		if !found {
 			break
 		}
 		cache.bytes -= cache.images[oldest].bytes
@@ -681,7 +702,7 @@ func (r *metadataResidency) forgetColdImage(workspace string) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	for key, image := range cache.images {
-		if workspace == "" || key == workspace {
+		if workspace == "" || key.workspace == workspace {
 			cache.bytes -= image.bytes
 			delete(cache.images, key)
 		}

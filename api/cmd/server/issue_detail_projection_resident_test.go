@@ -43,8 +43,8 @@ func TestIssueDetailProjectionLeavesResidentImageIntact(t *testing.T) {
 		}
 		return data
 	}
-	// The first read builds the image; check it holds the bodies.
-	read(t, "")
+	// Prime the complete image before checking that detail omits bodies on a copy.
+	read(t, "project-list")
 	image, err := view.ResidentImageForTesting(store.WithResidentBootstrap(t.Context()), workspace)
 	if err != nil || image == nil {
 		t.Fatal("no resident image", err)

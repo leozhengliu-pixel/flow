@@ -11,29 +11,100 @@ import (
 	"flow/api/internal/domain"
 )
 
-// InternalProjectIDUnambiguous preserves MCP's earlier friendly-name match
-// when a project is named after another project's canonical ID.
-func (s *SQLiteStore) InternalProjectIDUnambiguous(access AccessContext, ref string) bool {
-	if access.checkBinding(s) != nil {
-		return false
+// InternalProjectLookup preserves MCP's ordered friendly-name match without
+// projecting the workspace's project collection for a single-record read.
+func (s *SQLiteStore) InternalProjectLookup(ctx context.Context, access AccessContext, ref, slugRef string) (string, []string, error) {
+	if err := access.checkBinding(s); err != nil {
+		return "", nil, err
 	}
 	p := access.policy
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	source, ok := s.workspaces[p.workspace]
-	stamp, certified := s.copyRevisionLocked(p.workspace)
-	if !ok || !certified || stamp.workspaceID != p.stamp.workspaceID || stamp.revision != p.stamp.revision {
-		return false
+	allowed := func(project domain.Project) bool {
+		return p.projectAllowed(project) && (!p.selected() || slices.ContainsFunc(project.TeamIDs, p.teamAllowed))
 	}
-	for _, project := range source.Projects {
-		if !p.projectVisible(project) || !p.projectAllowed(project) || p.selected() && !slices.ContainsFunc(project.TeamIDs, p.teamAllowed) {
+	if !s.BoundedMetadataEnabled() {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		source, ok := s.workspaces[p.workspace]
+		stamp, certified := s.copyRevisionLocked(p.workspace)
+		if !ok || !certified || stamp.workspaceID != p.stamp.workspaceID || stamp.revision != p.stamp.revision {
+			return "", nil, nil
+		}
+		return lookupProjectRef(ctx, ref, slugRef, len(source.Projects), func(i int) documentProjectRow {
+			item := &source.Projects[i]
+			return documentProjectRow{id: item.ID, name: item.Name, slug: item.SlugID, previous: item.PreviousSlugIDs}
+		}, func(i int) (bool, error) { return allowed(source.Projects[i]), nil })
+	}
+	read := &ResourceRead{store: s}
+	defer read.Close()
+	if !read.adoptDirectorySnapshotSource(ctx, p.workspace, p.stamp) {
+		return "", nil, ctx.Err()
+	}
+	field, _, _ := metadataLogicalField("projects")
+	index := read.source.fields[field].documentProjectIndex()
+	if index == nil || !index.recordIDs {
+		return "", nil, nil
+	}
+	return lookupProjectRef(ctx, ref, slugRef, len(index.rows), func(i int) documentProjectRow {
+		return index.rows[i]
+	}, func(i int) (bool, error) {
+		var ok bool
+		err := read.withHeader(ctx, index.rows[i].node, []string{"TeamIDs"}, func(value reflect.Value) error {
+			ok = allowed(value.Interface().(domain.Project))
+			return nil
+		})
+		return ok, err
+	})
+}
+
+// A friendly match beats even an exact URL match. Only a miss needs the
+// first twelve visible names for MCP's choice hint. Nil means no index.
+func lookupProjectRef(ctx context.Context, ref, slugRef string, count int, row func(int) documentProjectRow, allowed func(int) (bool, error)) (string, []string, error) {
+	ref = strings.TrimSpace(ref)
+	var bestID string
+	var best domain.SlugMatch
+	for i := range count {
+		if i%64 == 0 && ctx.Err() != nil {
+			return "", nil, ctx.Err()
+		}
+		project := row(i)
+		friendly := ref != "" && (strings.EqualFold(ref, strings.TrimSpace(project.id)) ||
+			strings.EqualFold(ref, strings.TrimSpace(project.name)) || strings.EqualFold(ref, strings.TrimSpace(project.slug)))
+		rank := domain.MatchSlugRef(slugRef, project.id, project.slug, project.previous)
+		if !friendly && rank <= best {
 			continue
 		}
-		if strings.EqualFold(ref, project.ID) || strings.EqualFold(ref, project.Name) || strings.EqualFold(ref, project.SlugID) {
-			return ref == project.ID
+		ok, err := allowed(i)
+		if err != nil {
+			return "", nil, err
+		}
+		if ok {
+			if friendly {
+				return project.id, nil, nil
+			}
+			bestID, best = project.id, rank
 		}
 	}
-	return false
+	if bestID != "" {
+		return bestID, nil, nil
+	}
+	choices := make([]string, 0, 12)
+	for i := range count {
+		name := row(i).name
+		if name == "" {
+			continue
+		}
+		ok, err := allowed(i)
+		if err != nil {
+			return "", nil, err
+		}
+		if ok {
+			choices = append(choices, name)
+			if len(choices) == cap(choices) {
+				break
+			}
+		}
+	}
+	return "", choices, nil
 }
 
 func internalProjectFilterMetadata(p *resourceAccessPolicy, source domain.Bootstrap) domain.Bootstrap {
@@ -66,9 +137,18 @@ func (s *SQLiteStore) projectReadStamp(ctx context.Context, tx *sqlTx, access Ac
 	return stamp, nil
 }
 
+type InternalProjectPageFilter struct {
+	Match      func(domain.Bootstrap) func(domain.Project) bool
+	Query      bool
+	State      bool
+	Team       bool
+	Member     bool
+	Initiative bool
+}
+
 // InternalProjectPage reads filter identities and page values from one
 // generation, preserving MCP collection order and the offset cursor.
-func (s *SQLiteStore) InternalProjectPage(ctx context.Context, access AccessContext, start, limit int, prepareMatch func(domain.Bootstrap) func(domain.Project) bool) ([]domain.Project, string, error) {
+func (s *SQLiteStore) InternalProjectPage(ctx context.Context, access AccessContext, start, limit int, filter InternalProjectPageFilter) ([]domain.Project, string, error) {
 	if err := access.checkBinding(s); err != nil {
 		return nil, "", err
 	}
@@ -98,10 +178,10 @@ func (s *SQLiteStore) InternalProjectPage(ctx context.Context, access AccessCont
 		if err := read.recoverSnapshotSource(snapshot, tx, p.workspace, stamp, fields); err != nil {
 			return nil, "", err
 		}
-		items, next, err = read.internalProjectPage(snapshot, p, start, limit, prepareMatch)
+		items, next, err = read.internalProjectPage(snapshot, p, start, limit, filter)
 	} else {
 		err = s.withLegacyProjectSource(snapshot, tx, p.workspace, stamp, func(source domain.Bootstrap) error {
-			items, next, err = legacyInternalProjectPage(snapshot, p, source, start, limit, prepareMatch)
+			items, next, err = legacyInternalProjectPage(snapshot, p, source, start, limit, filter.Match)
 			return err
 		})
 	}
@@ -199,7 +279,7 @@ func legacyInternalProjectPage(ctx context.Context, p *resourceAccessPolicy, sou
 	return items, next, ctx.Err()
 }
 
-func (r *ResourceRead) internalProjectPage(ctx context.Context, p *resourceAccessPolicy, start, limit int, prepareMatch func(domain.Bootstrap) func(domain.Project) bool) ([]domain.Project, string, error) {
+func (r *ResourceRead) internalProjectPage(ctx context.Context, p *resourceAccessPolicy, start, limit int, filterSpec InternalProjectPageFilter) ([]domain.Project, string, error) {
 	index, _, _ := metadataLogicalField("projects")
 	missing, err := r.source.fields[index].isNil(ctx)
 	if err != nil {
@@ -215,13 +295,24 @@ func (r *ResourceRead) internalProjectPage(ctx context.Context, p *resourceAcces
 	var match func(domain.Project) bool
 	var filterData domain.Bootstrap
 	fields := []string{"ID", "TeamIDs"}
-	if prepareMatch != nil {
-		filterData, err = r.internalProjectFilterIdentities(ctx, p)
+	if filterSpec.Match != nil {
+		filterData, err = r.internalProjectFilterIdentities(ctx, p, filterSpec)
 		if err != nil {
 			return nil, "", err
 		}
-		match = prepareMatch(filterData)
-		fields = append(fields, "Name", "Summary", "Description", "Status", "MemberIDs", "Initiatives")
+		match = filterSpec.Match(filterData)
+		if filterSpec.Query {
+			fields = append(fields, "Name", "Summary", "Description")
+		}
+		if filterSpec.State {
+			fields = append(fields, "Status")
+		}
+		if filterSpec.Member {
+			fields = append(fields, "MemberIDs")
+		}
+		if filterSpec.Initiative {
+			fields = append(fields, "Initiatives")
+		}
 	}
 	next, seen := "", 0
 	err = r.visitNative(ctx, "projects", func(_ int, node metadataLogicalNode) error {
@@ -232,7 +323,7 @@ func (r *ResourceRead) internalProjectPage(ctx context.Context, p *resourceAcces
 			}
 			if match != nil {
 				project.TeamIDs = slices.DeleteFunc(project.TeamIDs, func(id string) bool { return !p.teamAllowed(id) })
-				if p.selected() || p.key != nil && p.key.Actor == "app" {
+				if filterSpec.Initiative && (p.selected() || p.key != nil && p.key.Actor == "app") {
 					project.Initiatives = slices.DeleteFunc(project.Initiatives, func(id string) bool {
 						return !slices.ContainsFunc(filterData.Initiatives, func(item domain.Initiative) bool { return item.ID == id })
 					})
@@ -267,16 +358,20 @@ func (r *ResourceRead) internalProjectPage(ctx context.Context, p *resourceAcces
 	return items, next, err
 }
 
-func (r *ResourceRead) internalProjectFilterIdentities(ctx context.Context, p *resourceAccessPolicy) (domain.Bootstrap, error) {
+func (r *ResourceRead) internalProjectFilterIdentities(ctx context.Context, p *resourceAccessPolicy, spec InternalProjectPageFilter) (domain.Bootstrap, error) {
 	data := domain.Bootstrap{Viewer: p.metadata.Viewer}
 	for _, field := range []struct {
-		kind  string
-		names []string
+		needed bool
+		kind   string
+		names  []string
 	}{
-		{"teams", []string{"ID", "Name", "Key"}},
-		{"users", []string{"ID", "Name", "DisplayName", "Email"}},
-		{"initiatives", []string{"ID", "Name", "SlugID", "LeadTeamID", "ContributingTeamIDs", "ProjectIDs"}},
+		{spec.Team, "teams", []string{"ID", "Name", "Key"}},
+		{spec.Member, "users", []string{"ID", "Name", "DisplayName", "Email"}},
+		{spec.Initiative, "initiatives", []string{"ID", "Name", "SlugID", "LeadTeamID", "ContributingTeamIDs", "ProjectIDs"}},
 	} {
+		if !field.needed {
+			continue
+		}
 		err := r.visitNative(ctx, field.kind, func(_ int, node metadataLogicalNode) error {
 			value, err := r.projectNode(ctx, node, field.names...)
 			if err != nil {

@@ -208,10 +208,10 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_directory_query.go": "494d4bcc4bb2a2a592e01cb1133114781a8a63d60280153d9813b217c48b8fac",
 		// The MCP project reader binds its own SQL transaction for the page
 		// and linked-document ACLs. It closes SQL before validating access.
-		"project_reads.go": "4edc9fcfd7e0aa0f5ec063f9d9affcb29d18a44711224f3f34898a1b1c5a1925",
+		"project_reads.go": "0849b049c0aa356db6ab94b4294a00b1a96ac7491316653ed0cfb4076185b805",
 		// The compatibility projection borrows only a same-workspace snapshot.
 		"directory_reads.go": "52b8034c947e394339cd6309d488b363ba1976490d5da93441875c533faafc02",
-		"../../cmd/server/internal_record_requirements.go": "7b9388f8fb78e6c19a916a6b1a22a671d9392ed2bd1a03fba28c018a62a906db",
+		"../../cmd/server/internal_record_requirements.go": "85476d2b43d2a20b3237195d1b19b2eca624d789610c94a3ac1a86bc8771fa42",
 		"read_leaf_rows.go":              "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		"resource_authorization_read.go": "b5ede5ed76205776894b23fa27fc96ef0b12dcabe2f997f9d807a33826767818",
 		// A resource directory can replace its installed source with owned
@@ -220,7 +220,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Directory authorization shares the same SQL stamp check. It borrows
 		// only a matching installed generation, with its own projection owner.
 		"resource_policy_memo.go": "40982d79445f467a188ba9a15a6d76c4ea97fdfa1d975b9994b6c7f8528838f1",
-		"resource_read.go":        "460261611b28745e7a5b2151ffc772230156af5c1c8f33a9c7c30603821d3828",
+		"resource_read.go":        "6d32f884e86e41f9574d25c11f40331dfb9d5e8168a6ebd0933133bb9536c67c",
 		"former_members.go":       "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
 		"sync_requests.go":        "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
 		"team_resource_read.go":   "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",
