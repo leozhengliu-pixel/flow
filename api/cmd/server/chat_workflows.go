@@ -546,7 +546,7 @@ func (s *server) processChatJob(ctx context.Context, job domain.ChatJob) error {
 	err = s.processChatInbound(ctx, record, job, command)
 	// A command that fails inside Flow for good answers its member (a
 	// direct message answers in its own conversation, chatDMFailure).
-	if err != nil && command.OpenID != "" && command.Kind != "dm_message" && command.Kind != chatGroupAgentKind && chatProcessingErrorMessage(err) != "" && chatJobFinal(err, job) {
+	if err != nil && !errors.Is(err, errChatHelpDMUnavailable) && command.OpenID != "" && command.Kind != "dm_message" && command.Kind != chatGroupAgentKind && chatProcessingErrorMessage(err) != "" && chatJobFinal(err, job) {
 		if noticeErr := s.chatSendPersonalText(ctx, record, command.OpenID, chatActionErrorText("chat_processing_failed", chatLanguage(domain.Bootstrap{}, "", record.Provider)), job.DedupKey+":processing"); noticeErr != nil {
 			slog.WarnContext(ctx, "chat failure notice not delivered", "job_id", job.ID, "connection_id", job.ConnectionID, "error_kind", chatFailureKind(noticeErr))
 		}
