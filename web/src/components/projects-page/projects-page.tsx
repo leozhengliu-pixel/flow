@@ -768,7 +768,7 @@ export function ProjectsPage({
           if (project && onUpdateProject) void onUpdateProject(project.id, { icon, color })
         }}
         onPropertyChange={updateProperty}
-        onRetry={!error && !projectWindow.enabled && directoryError ? () => setDirectoryRetry(value => value + 1) : onRetry}
+        onRetry={!error && !projectWindow.enabled && directoryError ? () => setDirectoryRetry(value => value + 1) : !error && projectWindow.enabled && projectWindow.error ? () => { void projectWindow.retry() } : onRetry}
         onUpdateProject={onUpdateProject ? updateTimelineProject : undefined}
         onUpdateMilestone={onUpdateProjectMilestone ? updateTimelineMilestone : undefined}
         onCreateProjectDependency={onUpdateProject ? createProjectDependency : undefined}

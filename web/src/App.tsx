@@ -413,7 +413,8 @@ import { isTeamPagesRoute } from '@/components/team/team-pages-routes'
 import { searchResultLink } from '@/lib/search-result-link'
 import { mergeIssueRecords, mergeWorkspaceDirectory, requiresIssueVisibilityCheck, retainLocalIssueDetail, retainOpenIssueDetail, stripDeletedIssueLabels, stripDeletedWorkspaceLabels } from '@/lib/issue-detail-cache'
 import { mergeAgentSession, mergeAgentSessions } from '@/lib/agent-session-merge'
-import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, loadedProjectListProjection } from '@/lib/bootstrap-navigation'
+import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, canReuseWorkspaceBootstrap, loadedProjectListProjection } from '@/lib/bootstrap-navigation'
+import { noSyncResets, noteSyncReset, syncResetKey, syncResetWait, type SyncResetHistory } from '@/lib/sync-reset-backoff'
 import { teamWorkflowStateOfType } from '@/lib/team-workflow'
 import type { WorkspaceSecondaryKind } from '@/components/workspace/workspace-secondary-page'
 import { applyLabelUpdate, archiveProjectUpdateReminders, mergeRefreshedIssues, mergeScopedIssues, mergeWorkspaceMetadata, metadataOnlyRealtimeEvent, newlyReleasedIssueIds, syncIssueProjectSummaries, teamIssueScope, type IssueRefreshScope } from '@/lib/workspace-metadata-refresh'
@@ -640,11 +641,19 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (inboxWorkspaceKey && inboxPaged) inboxUnread.schedule(inboxWorkspaceKey, 0);
   }, [inboxWorkspaceKey, inboxViewerId, inboxCapabilityKey, inboxEpoch, inboxPaged]);
   useEffect(() => () => recipientInbox.configure?.(), []);
+  // Repeated sync resets of one surface back off, then switch it to compatibility reads (see sync-reset-backoff).
+  const syncResets = useRef<SyncResetHistory>(noSyncResets);
+  const recordSyncReset = useCallback((viewerId: string, workspaceKey: string, surface?: SyncSurface) => {
+    const { history, exhausted } = noteSyncReset(syncResets.current, syncResetKey(viewerId, workspaceKey, surface), Date.now());
+    syncResets.current = history;
+    if (exhausted) setSyncFallback({ workspaceKey, viewerId, surface });
+  }, []);
   useEffect(() => {
     if (!syncClient) return;
     const unsubscribe = syncClient.subscribe(() => {
       if (!syncClient.disposed && resourceWindowStale(syncClient)) { syncClient.requestReset(!syncClient.manifest.capabilities.includes('resource-windows')); return; }
       if (syncClient.disposed) {
+        recordSyncReset(syncClient.manifest.viewerId, syncClient.manifest.core.workspace.urlKey, syncClient.surface);
         if (syncClient.legacyRequired) setSyncFallback({ workspaceKey: syncClient.manifest.core.workspace.urlKey, viewerId: syncClient.manifest.viewerId, surface: syncClient.surface });
         clearNavigationCache(syncClient.manifest.viewerId, syncClient.manifest.core.workspace.urlKey);
         initialIssueRef.current = null;
@@ -657,7 +666,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       setData(current => syncClientFor(current) === syncClient && !syncClient.disposed ? syncClient.adapt(current) : current);
     });
     return () => { unsubscribe(); syncClient.dispose(); };
-  }, [syncClient]);
+  }, [syncClient, recordSyncReset]);
   // Issue edits still waiting for an answer, by issue (see updateIssueById).
   const issueEditBursts=useRef(new Map<string,{pending:number;latest:Issue;settled:Issue}>());
   const reportedIssueErrors=useRef(new WeakSet<ApiError>());
@@ -937,7 +946,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     ? openIssueIdentifier.current : undefined;
   const syncSurface = resourceSyncSurface(route) ?? queryWindowSyncSurface(route.kind);
   const useSyncSurface = syncFallback?.workspaceKey === requestedWorkspaceKey && syncFallback?.viewerId === account?.viewer.id && syncFallback?.surface === syncSurface ? undefined : syncSurface;
-  const projectRequestKey = projectListProjection && account && requestedWorkspaceKey
+  // Projects opens in place on a loaded full workspace bootstrap (see canReuseWorkspaceBootstrap).
+  const projectListReused = projectListProjection && canReuseWorkspaceBootstrap({
+    current: data, requestedWorkspaceKey, viewerId: account?.viewer.id, projection: 'project-list', loadedRequestKey: loadedBootstrapRequestKey.current,
+  });
+  const projectRequestKey = projectListProjection && !projectListReused && account && requestedWorkspaceKey
     ? syncBootstrapRequestKey(bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey, bootstrapProjection), useSyncSurface)
     : undefined;
   const localIssueRoute = localStoreRoute(route);
@@ -1324,8 +1337,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       inFlightKey: bootstrapRequest.current?.key,
     });
     if (navigation === 'reuse' || navigation === 'skip' && requestKey === baseRequestKey && !(dataRef.current?.sync && dataRef.current.sync.surface !== syncSurface)) return;
+    const resetWait = syncResetWait(syncResets.current, syncResetKey(account.viewer.id, requestedWorkspaceKey, syncSurface), Date.now());
+    if (resetWait) {
+      const backoff = setTimeout(() => setBootstrapRetry(value => value + 1), resetWait);
+      return () => clearTimeout(backoff);
+    }
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const replacesLoadedRows = projectListProjection && loadedWorkspaceKey === requestedWorkspaceKey;
     if (loadedWorkspaceKey !== requestedWorkspaceKey || loadedBootstrapRequestKey.current && loadedBootstrapRequestKey.current !== requestKey) {
       // The local-store journal must confirm access before any retained issues enter the UI.
       const waitForAuthority = localIssueRoute || localStoreEnabled() && hasLocalStore(account.viewer.id, requestedWorkspace.id);
@@ -1336,13 +1355,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         holdSnapshotWrites(requestedWorkspaceKey);
         setUnconfirmed({ viewerId: account.viewer.id, workspaceKey: requestedWorkspaceKey });
       }
-      setData((current) => {
-        if (loadedWorkspaceKey === requestedWorkspaceKey) {
-          if (!projectListProjection || !current) return current;
-          return { ...current, projects: [], issues: [], comments: {}, activities: {}, projectUpdates: {}, initiativeUpdates: {}, issueCollectionPaged: true };
-        }
-        return hydrateWorkspaceNavigation({ current, cached: cachedNavigation, requestedWorkspaceKey, viewerId: account.viewer.id, preview: initialIssueRef.current });
-      });
+      // The loaded workspace stays on screen until the route's bootstrap replaces it.
+      if (loadedWorkspaceKey !== requestedWorkspaceKey) {
+        setData(current => hydrateWorkspaceNavigation({ current, cached: cachedNavigation, requestedWorkspaceKey, viewerId: account.viewer.id, preview: initialIssueRef.current }));
+      }
       setError(false);
       if (cachedNavigation && loadedWorkspaceKey !== requestedWorkspaceKey) {
         // The cached snapshot is unverified. The inbox must show the server's
@@ -1399,7 +1415,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         // rows survive the merge (rows fetched from the server since do).
         const replacesSnapshot = showsUnconfirmed(account.viewer.id, requestedWorkspaceKey);
         setData(current=>{
-          const base = replacesSnapshot && current?.workspace.urlKey === requestedWorkspaceKey ? withoutSnapshotIssues(current) : current;
+          const kept = replacesSnapshot && current?.workspace.urlKey === requestedWorkspaceKey ? withoutSnapshotIssues(current) : current;
+          // The project-list projection replaces the workspace's issue and project rows; nothing of the earlier ones is kept.
+          const base = replacesLoadedRows && kept?.workspace.urlKey === requestedWorkspaceKey && kept.viewer.id === account.viewer.id
+            ? { ...kept, projects: [], issues: [], comments: {}, activities: {}, projectUpdates: {}, initiativeUpdates: {}, issueCollectionPaged: true }
+            : kept;
           let merged=invalidatedBaseline || base?.sync || next.sync ? next : mergeWorkspaceDirectory(base,rebaseBootstrapProjectUpdates(request.projectUpdatesBefore,current,next));
           // Keep a newer edit only if the replacement just authorized that issue.
           if (refreshIssueId && base?.viewer.id === next.viewer.id && base.workspace.id === next.workspace.id) {
@@ -2316,6 +2336,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         } catch (error) {
           if (!(error instanceof SyncResetRequired) && !activeSync.disposed) throw error;
           // Revocation clears the old snapshot before any recovery read is awaited.
+          // (A disposed client already counted its reset in the sync client listener.)
+          if (!activeSync.disposed) recordSyncReset(viewerId, workspace, activeSync.surface);
           clearNavigationCache(viewerId, workspace);
           initialIssueRef.current = null;
           setInitialIssue(null);
@@ -5973,7 +5995,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       setBootstrapRetry(value => value + 1);
     }} />);
   }
-  if (projectRequestKey && !error && loadedBootstrapRequestKey.current !== projectRequestKey) return withStore(<AppStartup />);
+  // A route that needs another snapshot of the loaded workspace keeps its frame
+  // and navigation mounted while that snapshot loads; only another workspace or
+  // viewer starts from the startup screen.
+  const loadingInPlace = data && data.workspace.urlKey === requestedWorkspaceKey && data.viewer.id === account.viewer.id
+    ? withWorkspaceFrame(data, <>
+      {workspaceSidebar(data, pageForRoute(route), true)}
+      <main className="main-panel" aria-busy="true"><SkeletonRows /></main>
+    </>)
+    : undefined;
+  if (projectRequestKey && !error && loadedBootstrapRequestKey.current !== projectRequestKey) return loadingInPlace ?? withStore(<AppStartup />);
   const reviewsLoading = (
     <main className="flow-framed-workspace reviews-workspace">
       <ReviewsLoading onOpenSidebar={() => setMobileSidebarOpen(true)} />
@@ -5988,7 +6019,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       return withWorkspaceFrame(data, <>{workspaceSidebar(data, 'reviews', true)}{reviewsLoading}</>);
     }
   }
-  if (data?.sync && data.sync.surface !== syncSurface) return withStore(error ? <ErrorState retry={load} /> : <AppStartup />);
+  if (data?.sync && data.sync.surface !== syncSurface) return error ? withStore(<ErrorState retry={load} />) : loadingInPlace ?? withStore(<AppStartup />);
   if (!data && !error && issuesRoute.current && issueRefresh?.locationKey === location.key && 'workspaceSlug' in route &&
       issueRefresh.view.workspace.urlKey === route.workspaceSlug && issueRefresh.view.viewer.id === session?.user.id &&
       account?.workspaces.some(({ workspace }) => workspace.id === issueRefresh.view.workspace.id)) {

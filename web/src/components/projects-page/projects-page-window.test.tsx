@@ -6,6 +6,7 @@ import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { makeBootstrap, project } from '@/test/fixtures'
 import { SyncClient } from '@/lib/sync-client'
 import { ApiError } from '@/lib/api-client'
+import { projectWindowsFellBack } from '@/lib/project-window-fallback'
 import type { ProjectQueryPage } from '@/lib/api'
 import type { BootstrapData, SyncManifest } from '@/types/flow'
 import type { ProjectsDataViewProps } from './projects-data-view'
@@ -133,11 +134,29 @@ describe('ProjectsPage integration', () => {
     expect(ids()).toEqual([project.id])
   })
 
-  it('switches a busy Projects query window to compatibility reads', async () => {
+  it('switches a busy Projects query window to compatibility reads in place', async () => {
     const { data, client } = scope()
     api.readQueryWindow.mockRejectedValueOnce(new ApiError('Workspace is busy', 503))
     render(page(data))
-    await waitFor(() => expect(client.legacyRequired).toBe(true))
+    // The page reads the paged project directory; the workspace snapshot and its sync client stay.
+    await waitFor(() => expect(ids()).toEqual(Array.from({ length: 100 }, (_, index) => `p-${index}`)))
+    expect(projectWindowsFellBack(client)).toBe(true)
+    expect(client.disposed).toBe(false)
+    expect(client.legacyRequired).toBe(false)
+    expect(api.readQueryWindow).toHaveBeenCalledTimes(1)
+    expect(api.listProjectRecords.mock.calls.at(-1)![0]).toMatchObject({ limit: 100, archived: 'false' })
+  })
+
+  it('retries a failed Projects query window without reloading the workspace', async () => {
+    const { data, client } = scope()
+    api.readQueryWindow.mockRejectedValueOnce(new ApiError('Server error', 500))
+    render(page(data))
+    await waitFor(() => expect(captured.data!.error).toBe('Server error'))
+    act(() => captured.data!.onRetry!())
+    await waitFor(() => expect(ids()[0]).toBe('p-0'))
+    expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+    expect(client.disposed).toBe(false)
+    expect(projectWindowsFellBack(client)).toBe(false)
   })
 
   it('keeps the requested page when a sync refresh interrupts cursor recovery', async () => {

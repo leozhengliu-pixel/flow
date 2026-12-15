@@ -9,8 +9,22 @@ export function bootstrapRequestKey(viewerId: string, workspaceKey: string, proj
 
 type CurrentWorkspace = {
   resourceDetailsOmitted?: BootstrapData['resourceDetailsOmitted']
+  issueCollectionPaged?: BootstrapData['issueCollectionPaged']
+  sync?: BootstrapData['sync']
   workspace: Pick<BootstrapData['workspace'], 'urlKey'>
   viewer: Pick<BootstrapData['viewer'], 'id'>
+}
+
+/**
+ * The project list reads its rows from the paged project directory. A full
+ * workspace bootstrap from the server (also one loaded for a local-store
+ * route) holds everything the project-list projection does, so Projects opens
+ * on it in place. A directory restored from the local store is not complete:
+ * it is not paged.
+ */
+function fullServerSnapshot(current: CurrentWorkspace, viewerId: string, workspaceKey: string, loadedRequestKey?: string) {
+  const full = bootstrapRequestKey(viewerId, workspaceKey)
+  return (loadedRequestKey === full || loadedRequestKey === `${full}:local-store`) && !current.sync && current.issueCollectionPaged === true
 }
 
 /** True when the active workspace snapshot only holds the project-list bootstrap projection (viewer-only memberships, empty members). */
@@ -21,8 +35,9 @@ export function loadedProjectListProjection(viewerId?: string, workspaceKey?: st
 }
 
 /**
- * Issue detail and history load separately. Retaining a confirmed workspace
- * directory keeps planning data available for Back.
+ * Issue detail and history load separately, and the project list pages its
+ * rows from the project directory. Retaining a confirmed workspace directory
+ * keeps planning data available for Back, without a workspace reload.
  */
 export function canReuseWorkspaceBootstrap({
   current,
@@ -37,8 +52,9 @@ export function canReuseWorkspaceBootstrap({
   projection?: BootstrapProjection
   loadedRequestKey?: string
 }): boolean {
-  if (projection !== 'issue-detail' || !current || !requestedWorkspaceKey || !viewerId || current.resourceDetailsOmitted ||
+  if (projection !== 'issue-detail' && projection !== 'project-list' || !current || !requestedWorkspaceKey || !viewerId || current.resourceDetailsOmitted ||
       current.workspace.urlKey !== requestedWorkspaceKey || current.viewer.id !== viewerId) return false
+  if (projection === 'project-list') return fullServerSnapshot(current, viewerId, requestedWorkspaceKey, loadedRequestKey)
   return loadedRequestKey === bootstrapRequestKey(viewerId, requestedWorkspaceKey)
 }
 
@@ -85,6 +101,8 @@ export function bootstrapRefreshProjection({
   viewerId: string
   workspaceKey: string
 }): BootstrapProjection | undefined {
-  if (routeProjection === 'issue-detail' && loadedRequestKey === bootstrapRequestKey(viewerId, workspaceKey)) return undefined
+  const full = bootstrapRequestKey(viewerId, workspaceKey)
+  if (routeProjection === 'issue-detail' && loadedRequestKey === full) return undefined
+  if (routeProjection === 'project-list' && (loadedRequestKey === full || loadedRequestKey === `${full}:local-store`)) return undefined
   return routeProjection
 }

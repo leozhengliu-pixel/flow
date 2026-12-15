@@ -10,6 +10,7 @@ import type { SyncManifest, ProjectUpdate } from '@/types/flow'
 import { ApiError } from '@/lib/api-client'
 import { projectWindowSummary } from '@/lib/project-window-summary'
 import { releaseQueryWindowBytes, retainedQueryWindowBytes, retainQueryWindowBytes, QUERY_DIRECTORY_MAX_BYTES } from '@/lib/query-window-budget'
+import { PROJECT_WINDOW_RETRIES, projectWindowsFellBack } from '@/lib/project-window-fallback'
 
 const api = vi.hoisted(() => ({ listProjectRecords: vi.fn(), fetchSyncManifest: vi.fn(), fetchSyncBatch: vi.fn(), listProjectUpdates: vi.fn() }))
 vi.mock('@/lib/api', async original => ({ ...await original<typeof import('@/lib/api')>(), ...api }))
@@ -71,7 +72,10 @@ describe('scope and authorization barriers', () => {
     const { wrapper, client } = scope()
     api.listProjectRecords.mockRejectedValue(new ApiError('cursor changed', 409))
     const hook = renderHook(() => useProjectQueryWindow('workspace', {}), { wrapper })
-    await waitFor(() => expect(client.legacyRequired).toBe(true))
+    // The page falls back to its directory reads in place; the workspace is not reset.
+    await waitFor(() => expect(hook.result.current.enabled).toBe(false))
+    expect(projectWindowsFellBack(client)).toBe(true)
+    expect(client.disposed).toBe(false)
     expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
     expect(hook.result.current.error).toBeUndefined()
   })
@@ -117,15 +121,35 @@ describe('scope and authorization barriers', () => {
     expect(hook.result.current.items).toEqual([{ id: 'current', body: 'current' }])
   })
 
-  it('uses legacy recovery when an update preview cannot fit beside other query windows', async () => {
+  it('retries updates that change while loading a bounded number of times, then shows the panel error without a reset', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { wrapper, client } = scope()
+      api.listProjectUpdates.mockRejectedValue(new ApiError('Update changed while loading', 409))
+      const hook = renderHook(() => useProjectUpdateWindow('p-1', []), { wrapper })
+      await waitFor(() => expect(api.listProjectUpdates).toHaveBeenCalledTimes(1))
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      await waitFor(() => expect(hook.result.current.error).toBe('Update changed while loading'))
+      expect(api.listProjectUpdates).toHaveBeenCalledTimes(1 + PROJECT_WINDOW_RETRIES)
+      expect(client.disposed).toBe(false)
+      expect(projectWindowsFellBack(client)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('uses the compatibility reads in place when an update preview cannot fit beside other query windows', async () => {
     const { wrapper, client } = scope()
     const otherWindow = {}
     expect(retainQueryWindowBytes(otherWindow, QUERY_DIRECTORY_MAX_BYTES - retainedQueryWindowBytes())).toBe(true)
     api.listProjectUpdates.mockResolvedValue([{ id: 'update', body: 'Preview' }])
+    const legacy = [{ id: 'legacy-update', body: 'Loaded' } as ProjectUpdate]
     try {
-      const hook = renderHook(() => useProjectUpdateWindow('p-1', []), { wrapper })
-      await waitFor(() => expect(client.legacyRequired).toBe(true))
-      expect(hook.result.current.items).toEqual([])
+      const hook = renderHook(() => useProjectUpdateWindow('p-1', legacy), { wrapper })
+      await waitFor(() => expect(hook.result.current.enabled).toBe(false))
+      expect(projectWindowsFellBack(client)).toBe(true)
+      expect(client.disposed).toBe(false)
+      expect(hook.result.current.items).toEqual(legacy)
       hook.unmount()
     } finally {
       releaseQueryWindowBytes(otherWindow)

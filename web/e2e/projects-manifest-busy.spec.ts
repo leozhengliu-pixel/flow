@@ -66,8 +66,10 @@ for (const entry of ['direct', 'inbox'] as const) {
       await expect(page.locator('html')).toHaveAttribute('data-theme', chinese ? 'dark' : 'light')
       await expect(loading).toBeVisible()
       await expect.poll(() => directoryRequests).toBe(1)
-      expect(compatibilityBootstraps).toBeGreaterThan(0)
-      expect(manifestRequests()).toBe(1)
+      // From the inbox, Projects opens on the loaded workspace snapshot: no manifest or compatibility bootstrap.
+      if (entry === 'inbox') expect(compatibilityBootstraps).toBe(0)
+      else expect(compatibilityBootstraps).toBeGreaterThan(0)
+      expect(manifestRequests()).toBe(entry === 'inbox' ? 0 : 1)
       for (const name of names) await expect(page.getByText(name, { exact: true })).toHaveCount(0)
       if (process.env.FLOW_CI_SHOTS) {
         await page.screenshot({ path: `${process.env.FLOW_CI_SHOTS}/projects-${entry}-${isMobile ? 'phone' : 'desktop'}-loading.png`, scale: 'css', animations: 'disabled' })
@@ -80,7 +82,7 @@ for (const entry of ['direct', 'inbox'] as const) {
     for (const name of names) await expect(directory.getByText(name, { exact: true })).toBeVisible()
     await expect(loading).toBeHidden()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-    expect(manifestRequests()).toBe(1)
+    expect(manifestRequests()).toBe(entry === 'inbox' ? 0 : 1)
     if (process.env.FLOW_CI_SHOTS) {
       await page.screenshot({ path: `${process.env.FLOW_CI_SHOTS}/projects-${entry}-${isMobile ? 'phone' : 'desktop'}-ready.png`, scale: 'css', animations: 'disabled' })
     }

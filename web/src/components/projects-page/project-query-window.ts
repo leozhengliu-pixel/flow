@@ -5,6 +5,7 @@ import { ProjectQueryWindow, type ProjectWindowPage, type ProjectWindowQuery } f
 import { ApiError } from '@/lib/api-client'
 import { fetchSyncBatch, fetchSyncManifest, listProjectRecords, type ProjectQueryPage } from '@/lib/api'
 import { compareSyncVersions, syncClientFor, SyncResetRequired } from '@/lib/sync-client'
+import { fallBackFromProjectWindows, useProjectWindowsFellBack } from '@/lib/project-window-fallback'
 import type { Project, SyncRecord } from '@/types/flow'
 import type { ProjectFilterField, ProjectFilterOption } from './projects-filter-model'
 import { releaseQueryWindowBytes, retainQueryWindowBytes, retainQueryWindowCore } from '@/lib/query-window-budget'
@@ -19,7 +20,8 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
   const context = useContext(ApplicationStoreContext)
   const entityStore = useContext(EntityStoreContext)
   const client = syncClientFor(context?.data)
-  const enabled = active && Boolean(client) && projectWindowsEnabled(context?.data)
+  const fellBack = useProjectWindowsFellBack(client)
+  const enabled = active && Boolean(client) && projectWindowsEnabled(context?.data) && !fellBack
   const key = JSON.stringify(query)
   const stableQuery = useMemo<ProjectWindowQuery>(() => JSON.parse(key), [key])
   const window = useMemo(() => {
@@ -53,7 +55,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       }
       const manifest = await fetchSyncManifest(workspace, client.requestSignal(signal), undefined, 'projects-page')
       if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); throw new DOMException('Authorization changed', 'AbortError') }
-      if (!manifest.capabilities.includes('sync-v2')) { client.requestReset(true); throw new DOMException('Sync unavailable', 'AbortError') }
+      if (!manifest.capabilities.includes('sync-v2')) throw new ApiError('Sync unavailable', 501)
       const byId = new Map(records.map(record => [record.key.id, record]))
       const result: VersionedPage = { ...page, items: page.items.map(item => {
         const record = byId.get(item.id), current = client.get({ kind: 'project', id: item.id })
@@ -91,7 +93,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
   const requestedPage = useRef(0)
   const initialized = useRef<{ window: ProjectQueryWindow; key: string } | undefined>(undefined)
   const load = useCallback(async (index: number): Promise<void> => {
-    if (client && !retainQueryWindowCore(client, client.manifest.core)) { client.requestReset(true); return }
+    if (client && !retainQueryWindowCore(client, client.manifest.core)) { fallBackFromProjectWindows(client); return }
     request.current?.abort()
     window.cancel()
     const operation = request.current = new AbortController()
@@ -120,9 +122,12 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       }
     } catch (error) {
       if (operation.signal.aborted || !mounted.current || error instanceof DOMException && error.name === 'AbortError') return
-      if (error instanceof SyncResetRequired) { client?.requestReset(true); return }
-      if (error instanceof ApiError && [400, 404, 405, 409, 501, 503].includes(error.status)) { client?.requestReset(true); return }
+      // Revoked access reloads the workspace, as does a reset the sync client already started itself.
       if (error instanceof ApiError && [401, 403].includes(error.status)) { client?.requestReset(); return }
+      if (client?.disposed) return
+      // A window the server cannot serve now switches this page to the paged
+      // project directory in place; the workspace snapshot stays loaded.
+      if (error instanceof SyncResetRequired || error instanceof ApiError && [400, 404, 405, 409, 501, 503].includes(error.status)) { fallBackFromProjectWindows(client); return }
       setState({ owner: window, key, loading: false, error: error instanceof Error ? error.message : 'Could not load projects' })
     }
   }, [client, key, stableQuery, window, workspace])
@@ -158,7 +163,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
     const name = value?.name ?? record?.value?.name
     return [{ id: project.id, name: typeof name === 'string' ? name : project.name }]
   })
-  return { client, enabled, page, metadata, selectedProjects, error: current ? state.error : undefined, loading: enabled && (!current || state.loading), window, load, legacy: () => client?.requestReset(true), select: (ids: string[], projects: Project[]) => window.select(ids.filter(id => client?.get({ kind: 'project', id })?.completeness !== 'deleted'), [...selectedProjects, ...projects]) }
+  return { client, enabled, page, metadata, selectedProjects, error: current ? state.error : undefined, loading: enabled && (!current || state.loading), window, load, retry: () => load(requestedPage.current), legacy: () => fallBackFromProjectWindows(client), select: (ids: string[], projects: Project[]) => window.select(ids.filter(id => client?.get({ kind: 'project', id })?.completeness !== 'deleted'), [...selectedProjects, ...projects]) }
 }
 
 export function useProjectWindowFilterCounts(enabled: boolean, workspace: string, query: ProjectWindowQuery, options: Partial<Record<ProjectFilterField, ProjectFilterOption[]>>, active = true, serverCounts?: Record<string, Record<string, number>>) {
@@ -170,7 +175,7 @@ export function useProjectWindowFilterCounts(enabled: boolean, workspace: string
   const owner = useRef({})
   useEffect(() => {
     const token = owner.current
-    if (enabled && state && !retainQueryWindowBytes(token, cacheStringBytes(JSON.stringify([...state.counts])) + state.counts.size * 64)) client?.requestReset(true)
+    if (enabled && state && !retainQueryWindowBytes(token, cacheStringBytes(JSON.stringify([...state.counts])) + state.counts.size * 64)) fallBackFromProjectWindows(client)
     return () => releaseQueryWindowBytes(token)
   }, [client, enabled, state])
   useEffect(() => {
@@ -193,13 +198,13 @@ export function useProjectWindowFilterCounts(enabled: boolean, workspace: string
       if (client) {
         const manifest = await fetchSyncManifest(scope, signal, undefined, 'projects-page')
         if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); return }
-        if (!manifest.capabilities.includes('sync-v2')) { client.requestReset(true); return }
+        if (!manifest.capabilities.includes('sync-v2')) { fallBackFromProjectWindows(client); return }
       }
       if (!signal.aborted) setState({ key, counts })
     }).catch(error => {
       if (signal.aborted) return
       if (error instanceof ApiError && [401, 403].includes(error.status)) client?.requestReset()
-      else client?.requestReset(true)
+      else if (!client?.disposed) fallBackFromProjectWindows(client)
     })
     return () => controller.abort()
   }, [active, client, enabled, key, state?.key, serverCounts])

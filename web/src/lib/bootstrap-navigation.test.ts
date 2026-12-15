@@ -2,14 +2,31 @@ import { describe, expect, it } from 'vitest'
 import type { BootstrapProjection } from './api'
 import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, canReuseWorkspaceBootstrap, loadedProjectListProjection } from './bootstrap-navigation'
 
+// A full workspace bootstrap from the server pages its issue collection.
 const current = {
   workspace: { urlKey: 'acme' },
   viewer: { id: 'viewer-1' },
   resourceDetailsOmitted: false,
+  issueCollectionPaged: true,
 }
 const fullKey = bootstrapRequestKey('viewer-1', 'acme')
 
 describe('canReuseWorkspaceBootstrap', () => {
+  it('opens Projects on a full server snapshot, also one loaded for a local-store route', () => {
+    const projects = { requestedWorkspaceKey: 'acme', viewerId: 'viewer-1', projection: 'project-list' as const }
+    expect(canReuseWorkspaceBootstrap({ ...projects, current, loadedRequestKey: fullKey })).toBe(true)
+    expect(canReuseWorkspaceBootstrap({ ...projects, current, loadedRequestKey: `${fullKey}:local-store` })).toBe(true)
+    // A directory restored from the local store is not complete (not paged).
+    expect(canReuseWorkspaceBootstrap({ ...projects, current: { ...current, issueCollectionPaged: false }, loadedRequestKey: `${fullKey}:local-store` })).toBe(false)
+    // A sync surface snapshot (another page's) is not the full workspace.
+    expect(canReuseWorkspaceBootstrap({ ...projects, current: { ...current, sync: { schema: 2, surface: 'document-directory', authzEpoch: '1', head: '1', capabilities: ['sync-v2'], collections: {}, revision: 0 } }, loadedRequestKey: fullKey })).toBe(false)
+    expect(canReuseWorkspaceBootstrap({ ...projects, current: { ...current, resourceDetailsOmitted: true }, loadedRequestKey: fullKey })).toBe(false)
+    expect(canReuseWorkspaceBootstrap({ ...projects, current, loadedRequestKey: bootstrapRequestKey('viewer-1', 'acme', 'issue-detail') })).toBe(false)
+    expect(canReuseWorkspaceBootstrap({ ...projects, current, loadedRequestKey: '' })).toBe(false)
+    expect(canReuseWorkspaceBootstrap({ ...projects, current, viewerId: 'viewer-2', loadedRequestKey: fullKey })).toBe(false)
+    expect(canReuseWorkspaceBootstrap({ ...projects, current, requestedWorkspaceKey: 'other', loadedRequestKey: fullKey })).toBe(false)
+  })
+
   it('reuses a complete workspace snapshot for an issue opened in place', () => {
     expect(canReuseWorkspaceBootstrap({ current, requestedWorkspaceKey: 'acme', viewerId: 'viewer-1', projection: 'issue-detail', loadedRequestKey: fullKey })).toBe(true)
   })
@@ -62,9 +79,14 @@ describe('bootstrapNavigationDecision', () => {
     expect(navigate(['issue-detail', 'issue-detail', undefined, 'issue-detail', undefined])).toEqual(['fetch', 'skip', 'fetch', 'reuse', 'skip'])
   })
 
+  it('opens Projects on a loaded full snapshot and keeps it for Back and project detail', () => {
+    // Workspace page, Projects, Back, Projects, a project's detail.
+    expect(navigate([undefined, 'project-list', undefined, 'project-list', undefined])).toEqual(['fetch', 'reuse', 'skip', 'reuse', 'skip'])
+    // Full snapshot -> issue -> project list -> issue: the directory is kept throughout.
+    expect(navigate([undefined, 'issue-detail', 'project-list', 'issue-detail'])).toEqual(['fetch', 'reuse', 'reuse', 'reuse'])
+  })
+
   it('a different projection than the reused snapshot satisfies still loads', () => {
-    // Full snapshot -> issue -> project list needs the project-list projection.
-    expect(navigate([undefined, 'issue-detail', 'project-list'])).toEqual(['fetch', 'reuse', 'fetch'])
     // Project list snapshot -> issue is not reused (states and projects are empty) -> back to the list reloads it.
     expect(navigate(['project-list', 'issue-detail', 'project-list'])).toEqual(['fetch', 'fetch', 'fetch'])
     // Back on a full page after that issue-detail snapshot.
@@ -88,6 +110,11 @@ describe('bootstrapRefreshProjection', () => {
     expect(bootstrapRefreshProjection({ ...base, routeProjection: 'issue-detail', loadedRequestKey: fullKey })).toBeUndefined()
   })
 
+  it('refetches the full projection while Projects sits on a reused full snapshot', () => {
+    expect(bootstrapRefreshProjection({ ...base, routeProjection: 'project-list', loadedRequestKey: fullKey })).toBeUndefined()
+    expect(bootstrapRefreshProjection({ ...base, routeProjection: 'project-list', loadedRequestKey: `${fullKey}:local-store` })).toBeUndefined()
+  })
+
   it('requires an issue detail refresh when the directory belongs to another viewer or workspace', () => {
     expect(bootstrapRefreshProjection({ ...base, viewerId: 'viewer-2', routeProjection: 'issue-detail', loadedRequestKey: fullKey })).toBe('issue-detail')
     expect(bootstrapRefreshProjection({ ...base, workspaceKey: 'other', routeProjection: 'issue-detail', loadedRequestKey: fullKey })).toBe('issue-detail')
@@ -96,7 +123,7 @@ describe('bootstrapRefreshProjection', () => {
   it('keeps the route projection otherwise', () => {
     expect(bootstrapRefreshProjection({ ...base, routeProjection: 'issue-detail', loadedRequestKey: bootstrapRequestKey('viewer-1', 'acme', 'issue-detail') })).toBe('issue-detail')
     expect(bootstrapRefreshProjection({ ...base, routeProjection: 'issue-detail', loadedRequestKey: '' })).toBe('issue-detail')
-    expect(bootstrapRefreshProjection({ ...base, routeProjection: 'project-list', loadedRequestKey: fullKey })).toBe('project-list')
+    expect(bootstrapRefreshProjection({ ...base, routeProjection: 'project-list', loadedRequestKey: bootstrapRequestKey('viewer-1', 'acme', 'project-list') })).toBe('project-list')
     expect(bootstrapRefreshProjection({ ...base, loadedRequestKey: fullKey })).toBeUndefined()
   })
 })
