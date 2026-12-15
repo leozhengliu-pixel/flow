@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/telemetry"
@@ -380,5 +381,70 @@ func waitForWriteLockWaiters(t *testing.T, lock *coldWriteMutex, front, back int
 			t.Fatalf("write lock waiters %d/%d, want %d/%d", gotFront, gotBack, front, back)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestWriteLockConflictRetryAdmission(t *testing.T) {
+	for _, scenario := range []string{"retry", "refresh", "saturated", "deadline"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				budget := InteractiveWriteAdmissionBudget()
+				timeout := 3 * budget
+				if scenario == "deadline" {
+					timeout = budget + 2*time.Second
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), timeout)
+				defer cancel()
+				ctx, admission := WithInteractiveWrite(ctx, time.Time{})
+				var lock coldWriteMutex
+				acquire := func(ctx context.Context) error {
+					if err := lock.LockContext(ctx); err != nil {
+						return err
+					}
+					lock.Unlock()
+					return nil
+				}
+				attempts := 0
+				err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+					attempts++
+					if attempts == 1 {
+						time.Sleep(budget + time.Second)
+						lock.Lock()
+						if scenario == "retry" || scenario == "refresh" {
+							time.AfterFunc(100*time.Millisecond, lock.Unlock)
+						} else {
+							t.Cleanup(lock.Unlock)
+						}
+						return ErrConcurrentWrite
+					}
+					return acquire(ctx)
+				}, func(error) error {
+					if scenario == "refresh" {
+						return acquire(ctx)
+					}
+					return nil
+				})
+				waited, waits := admission.LockWait()
+				stage, cause := admission.Refusal()
+				t.Logf("attempts=%d waits=%d waited=%s refusal=%s", attempts, waits, waited, cause)
+				if waits != 1 || attempts != 2 || admission.lockDeadline() != admission.Deadline() {
+					t.Fatalf("unexpected retry count: %v", err)
+				}
+				switch scenario {
+				case "saturated":
+					if !errors.Is(err, ErrWriteLockBusy) || cause != "write_lock_busy" || stage != telemetry.WriteLockWait.String() || waited < budget/2 || waited > budget {
+						t.Fatalf("expected bounded busy refusal, got %v", err)
+					}
+				case "deadline":
+					if !errors.Is(err, context.DeadlineExceeded) || cause != "" {
+						t.Fatalf("expected request deadline, got %v", err)
+					}
+				default:
+					if err != nil || cause != "" {
+						t.Fatalf("retry failed: %v", err)
+					}
+				}
+			})
+		})
 	}
 }

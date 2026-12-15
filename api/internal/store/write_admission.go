@@ -83,6 +83,7 @@ type WriteAdmission struct {
 	workWaits, lockWaits  atomic.Int64
 	mu                    sync.Mutex
 	refusedStage, refused string
+	retryLockDeadline     time.Time
 }
 
 type interactiveWriteKey struct{}
@@ -134,6 +135,30 @@ func writeLockHeld(ctx context.Context) bool {
 func (a *WriteAdmission) Deadline() time.Time {
 	if a == nil {
 		return time.Time{}
+	}
+	return a.deadline
+}
+
+// Conflict refreshes can take the lock through the original request
+// context. Share one lock window with the rerun, leaving the request's
+// other admission limits and wait accounting intact.
+func (a *WriteAdmission) beginLockRetry() func() {
+	a.mu.Lock()
+	previous := a.retryLockDeadline
+	a.retryLockDeadline = time.Now().Add(InteractiveWriteAdmissionBudget())
+	a.mu.Unlock()
+	return func() {
+		a.mu.Lock()
+		a.retryLockDeadline = previous
+		a.mu.Unlock()
+	}
+}
+
+func (a *WriteAdmission) lockDeadline() time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.retryLockDeadline.IsZero() {
+		return a.retryLockDeadline
 	}
 	return a.deadline
 }

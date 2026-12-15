@@ -2276,6 +2276,7 @@ dialect	./internal/store	TestWorkspaceByIDAuthorizationCallers
 dialect	./internal/store	TestWorkspaceSettingsAliasOrder
 dialect	./internal/store	TestWorkspaceSettingsAliasTypedErrors
 dialect	./internal/store	TestWriteLockBackgroundWriterIsNotStarved
+dialect	./internal/store	TestWriteLockConflictRetryAdmission
 dialect	./internal/store	TestWriteLockInteractiveWaitIsBounded
 dialect	./internal/store	TestWriteLockServesInteractiveBeforeBackground
 dialect	./internal/store	TestWriterTakesConnectionBeforeStoreLock
