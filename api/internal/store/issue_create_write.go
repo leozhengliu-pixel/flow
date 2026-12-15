@@ -78,6 +78,23 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 	pointProjects := newLegacyMetadataPointRequest([]string{"projects"})
 	traceStart(ctx, "issue_create")
 	apply := func(ctx context.Context, stopWorkRetry func()) error {
+		// Clone the immutable inputs before joining the writer queue. A local
+		// publication while queued invalidates the clone, not the attempt.
+		snapshot, err := s.retainMetadataLogicalSource(ctx, workspace)
+		if err != nil {
+			return err
+		}
+		cloned, err := cloneIssueCreateInputs(ctx, snapshot)
+		snapshot.Release()
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if cloned != nil {
+				cloned.Release()
+			}
+		}()
+		traceMark(ctx, "snapshot")
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
 		}
@@ -104,13 +121,13 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return err
 		}
 		attempt.owner.source = source
-		cloneTiming := telemetry.Begin(ctx, telemetry.MetadataSnapshotClone)
-		cloned, err := cloneIssueCreateInputs(ctx, source)
-		cloneTiming.End()
-		if err != nil {
-			return err
+		if source != snapshot {
+			cloned.Release()
+			cloned, err = cloneIssueCreateInputs(ctx, source)
+			if err != nil {
+				return err
+			}
 		}
-		defer cloned.Release()
 		var data domain.Bootstrap
 		attempt.data = &data
 		for _, name := range []string{"workspace", "viewerRole"} {

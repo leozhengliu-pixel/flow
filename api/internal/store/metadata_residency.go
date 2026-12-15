@@ -290,9 +290,10 @@ type metadataWorkBudget struct {
 	// pages is the part of the reserve held by interactive page reads.
 	pages int
 	// peak is the highest used so far (MetadataWorkPeakForTesting).
-	peak     int
-	changed  chan struct{}
-	recorder *telemetry.Recorder
+	peak             int
+	holderAdmissions int64 // Work admitted under the write lock (tests).
+	changed          chan struct{}
+	recorder         *telemetry.Recorder
 }
 
 // metadataWriteReserveBytes is the share of a work budget of limit bytes kept
@@ -529,6 +530,8 @@ func (b *metadataWorkBudget) charge(demand *metadataWorkDemand, admission teleme
 	b.used += bytes
 	b.peak = max(b.peak, b.used)
 	switch class {
+	case workHolder:
+		b.holderAdmissions++
 	case workQueuedWrite:
 		b.queued += protected
 	case workPageRead:

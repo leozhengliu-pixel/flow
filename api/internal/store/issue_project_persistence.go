@@ -146,7 +146,7 @@ func (s *SQLiteStore) persistSelectedIssueMetadata(ctx context.Context, tx *sqlT
 	if documents != nil {
 		next.Documents, scoped = documentScopes(selected.Documents, documents)
 	}
-	projects, err := inputs.progressProjects(ctx, before, after, selected.TeamSettings)
+	projects, err := inputs.progressProjects(ctx, before, after, selected.TeamSettings, nil)
 	if err != nil {
 		return nil, err
 	}

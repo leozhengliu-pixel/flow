@@ -191,6 +191,86 @@ func (p *legacyMetadataWritePlan) pointHeaders(ctx context.Context, f *legacyMet
 	return true, p.retainPointRows(ctx, f, rows)
 }
 
+// The progress selector already resolved these IDs in collection order.
+// Only their histories can change. The rebase locks each canonical row and
+// reads its SQL order, even if a peer changed the collection since install.
+func (p *legacyMetadataWritePlan) scopedProjectHeaders(ctx context.Context, f *legacyMetadataWriteField, progress *scopedIssueReactionProgress) (bool, error) {
+	if len(progress.selected) == 0 || progress.inputs.source.fields[f.field.index] != f.before {
+		return false, nil
+	}
+	if backed, err := metadataFieldRecordBacked(ctx, p.tx, p.workspace, "projects", f.before.typ); !backed || err != nil {
+		return false, err
+	}
+	index := f.before.documentProjectIndex()
+	rows := make([]legacyMetadataWriteRow, 0, len(progress.selected))
+	for _, record := range progress.selected {
+		if index != nil && len(index.projects[record.id]) != 1 {
+			return false, nil
+		}
+		rows = append(rows, legacyMetadataWriteRow{id: record.id, before: record.node, next: record.node,
+			oldOrdinal: record.position, ordinal: record.position, forced: true})
+	}
+	return true, p.retainPointRows(ctx, f, rows)
+}
+
+// Rebase may have replaced or deleted a selected project. Resolve surviving
+// rows at their adjusted ordinals in the new frame, retaining the locked SQL
+// order separately from the local position.
+func rebasedProjectPoints(ctx context.Context, prior *legacyMetadataWriteField, frame metadataLogicalNode) ([]legacyMetadataWriteRow, error) {
+	if prior.before == frame {
+		return prior.rows, nil
+	}
+	rows := make([]legacyMetadataWriteRow, 0, len(prior.rows))
+	for i, row := range prior.rows {
+		if !row.deleted {
+			row.ordinal -= i - len(rows)
+			row.oldOrdinal = row.ordinal
+			rows = append(rows, row)
+		}
+	}
+	err := visitProjectPoints(ctx, frame, rows, func(i int, node metadataLogicalNode) {
+		rows[i].before, rows[i].next = node, node
+	})
+	return rows, err
+}
+
+func visitProjectPoints(ctx context.Context, frame metadataLogicalNode, rows []legacyMetadataWriteRow, visit func(int, metadataLogicalNode)) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	count, _, err := metadataLogicalCollectionSize(ctx, frame)
+	if err != nil {
+		return err
+	}
+	if headers, ok := frame.source.childIndex(frame.offset, frame.size, frame.offset+metadataLogicalCollectionHeaderBytes, count); ok {
+		for i, row := range rows {
+			if row.ordinal < 0 || row.ordinal >= len(headers) {
+				return ErrMetadataRecordQuery
+			}
+			visit(i, headers[row.ordinal].node(frame.source, frame.typ.Elem()))
+		}
+		return ctx.Err()
+	}
+	i := 0
+	err = frame.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+		if int(key.Int()) == rows[i].ordinal {
+			visit(i, node)
+			i++
+			if i == len(rows) {
+				return errMetadataAggregateStop
+			}
+		}
+		return nil
+	})
+	if errors.Is(err, errMetadataAggregateStop) {
+		return nil
+	}
+	if err == nil {
+		return ErrMetadataRecordQuery
+	}
+	return err
+}
+
 // projectProgressPointHeaders needs an exact, unchanged projects array with
 // distinct record keys. As in pointHeaders, a mixed or inline field falls
 // back when the record count differs. Rebase still locks each affected row.
@@ -226,41 +306,25 @@ func (p *legacyMetadataWritePlan) projectProgressPointHeaders(ctx context.Contex
 	return true, p.retainPointRows(ctx, f, rows)
 }
 
-func (p *legacyMetadataWritePlan) rebuiltProjectPointHeaders(ctx context.Context, prior, f *legacyMetadataWriteField) (bool, error) {
-	// The scoped rebuild changes only the selected projects' progress fields
-	// in place. When rebase kept the original frame, the first plan still
-	// identifies every possible change and its locked preimage.
-	if _, scoped := p.progress.(*scopedIssueReactionProgress); !scoped || prior.before != f.before {
+func (p *legacyMetadataWritePlan) rebuiltProjectPointHeaders(ctx context.Context, f *legacyMetadataWriteField) (bool, error) {
+	scoped, ok := p.progress.(*scopedIssueReactionProgress)
+	if !ok || scoped.points == nil {
 		return p.pointHeaders(ctx, f)
 	}
 	if f.before == f.next {
 		return true, nil
 	}
-	rows := make([]legacyMetadataWriteRow, 0, len(prior.rows))
-	visited := 0
-	err := f.next.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
-		ordinal := int(key.Int())
-		index, locked := prior.point[ordinal]
-		if !locked {
-			return nil
-		}
-		old := prior.rows[index]
+	rows := make([]legacyMetadataWriteRow, 0, len(scoped.points))
+	err := visitProjectPoints(ctx, f.next, scoped.points, func(i int, node metadataLogicalNode) {
+		old := scoped.points[i]
 		if metadataLogicalFrameOrigin(old.before) != metadataLogicalFrameOrigin(node) {
 			old.next = node
 			old.forced = false
 			rows = append(rows, old)
 		}
-		visited++
-		if visited == len(prior.rows) {
-			return errMetadataAggregateStop
-		}
-		return nil
 	})
-	if err != nil && !errors.Is(err, errMetadataAggregateStop) {
+	if err != nil {
 		return false, err
-	}
-	if visited != len(prior.rows) {
-		return false, nil
 	}
 	if len(rows) == 0 {
 		return true, nil

@@ -1914,6 +1914,7 @@ dialect	./internal/store	TestScaleIssueAuthorizationLargeIgnoredAndCodec
 dialect	./internal/store	TestScaleIssueAuthorizationLegacyHeaders
 dialect	./internal/store	TestScaleIssueAuthorizationOwnershipAndFailures
 dialect	./internal/store	TestScaleIssueAuthorizationTransferLifetime
+dialect	./internal/store	TestScaleIssueCreateStaleProjectPlan
 dialect	./internal/store	TestScaleIssueEditorCollaboration
 dialect	./internal/store	TestScaleIssueEditorDefaultsAndFailure
 dialect	./internal/store	TestScaleIssueEditorFormerNative
@@ -2276,6 +2277,7 @@ dialect	./internal/store	TestWorkspaceByIDAuthorizationCallers
 dialect	./internal/store	TestWorkspaceSettingsAliasOrder
 dialect	./internal/store	TestWorkspaceSettingsAliasTypedErrors
 dialect	./internal/store	TestWriteLockBackgroundWriterIsNotStarved
+dialect	./internal/store	TestWriteLockConflictRetryAdmission
 dialect	./internal/store	TestWriteLockInteractiveWaitIsBounded
 dialect	./internal/store	TestWriteLockServesInteractiveBeforeBackground
 dialect	./internal/store	TestWriterTakesConnectionBeforeStoreLock

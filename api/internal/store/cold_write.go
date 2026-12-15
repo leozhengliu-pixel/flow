@@ -104,7 +104,7 @@ func (m *coldWriteMutex) lockLocal(ctx context.Context, class writeLockClass, sk
 	timing := telemetry.Begin(ctx, telemetry.WriteLockWait)
 	var expired <-chan time.Time
 	if class == writeLockInteractive {
-		timer := time.NewTimer(time.Until(admission.Deadline()))
+		timer := time.NewTimer(time.Until(admission.lockDeadline()))
 		defer timer.Stop()
 		expired = timer.C
 	}

@@ -1587,6 +1587,9 @@ func mutationAttempts(ctx context.Context, attempts int, attempt func(context.Co
 		if !errors.Is(err, ErrConcurrentWrite) || number >= attempts {
 			return err
 		}
+		if admission := WriteAdmissionFrom(ctx); admission != nil {
+			defer admission.beginLockRetry()()
+		}
 		if refresh != nil {
 			if refreshErr := refresh(err); refreshErr != nil {
 				return refreshErr
