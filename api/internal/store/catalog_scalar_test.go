@@ -135,7 +135,7 @@ func TestScaleCatalogSummaryReusesSmallCanonicalRow(t *testing.T) {
 					chunks++
 				}
 			})
-			if err := tx.maintainRecordSummary(observed, recordJournalDirty{workspace: workspace, field: "projects", id: project.ID}, false); err != nil {
+			if _, err := tx.maintainRecordSummary(observed, recordJournalDirty{workspace: workspace, field: "projects", id: project.ID}, false); err != nil {
 				t.Fatal(err)
 			}
 			if (chunks > 0) != test.stream {

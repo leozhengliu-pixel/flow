@@ -532,15 +532,19 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 				if err != nil {
 					return err
 				}
-				p.add(delta)
 				if dirty.source == "workspace_metadata_records" {
 					if err := openCollection(dirty); err != nil {
 						return err
 					}
-					if err := tx.maintainRecordSummary(ctx, dirty, delta.Deleted); err != nil {
+					retired, err := tx.maintainRecordSummary(ctx, dirty, delta.Deleted)
+					if err != nil {
 						return fmt.Errorf("journal summary %s/%s/%s: %w", dirty.workspace, dirty.field, dirty.id, err)
 					}
+					if retired != nil {
+						delta = *retired
+					}
 				}
+				p.add(delta)
 				if hook != nil {
 					var workspaceID string
 					err := tx.QueryRowContext(ctx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=?`, dirty.workspace).Scan(&workspaceID)
@@ -716,6 +720,7 @@ func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace stri
 	var catalog []metadataCatalogRow
 	var removed []string
 	var streamed []recordJournalDirty
+	missing := map[string]RecordDelta{}
 	type omissionDelta struct {
 		id    string
 		delta int
@@ -736,7 +741,16 @@ func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace stri
 		}
 		dirty := batch[index]
 		index++
-		pending.add(RecordDelta{Key: key, Version: strconv.FormatInt(version, 10), Deleted: deleted != 0})
+		delta := RecordDelta{Key: key, Version: strconv.FormatInt(version, 10), Deleted: deleted != 0}
+		if deleted == 0 && !size.Valid {
+			// The canonical row is gone although the version is live: a
+			// writer outside the journal deleted it. The streaming
+			// projector records the deletion and publishes its delta.
+			missing[key.ID] = delta
+			streamed = append(streamed, dirty)
+			continue
+		}
+		pending.add(delta)
 		newOmitted := 0
 		if deleted != 0 {
 			removed = append(removed, key.ID)
@@ -781,8 +795,15 @@ func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace stri
 		}
 	}
 	for _, dirty := range streamed {
-		if err := tx.maintainRecordSummary(ctx, dirty, false); err != nil {
+		retired, err := tx.maintainRecordSummary(ctx, dirty, false)
+		if err != nil {
 			return fmt.Errorf("journal summary %s/%s/%s: %w", workspace, field, dirty.id, err)
+		}
+		if delta, ok := missing[dirty.id]; ok {
+			if retired != nil {
+				delta = *retired
+			}
+			pending.add(delta)
 		}
 	}
 	for _, omission := range omissions {
@@ -796,51 +817,53 @@ func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace stri
 	return err
 }
 
-func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalDirty, deleted bool) error {
+// maintainRecordSummary keeps one record's catalog row, relations and
+// collection omission count in step with its canonical row. When the
+// canonical row of a key this transaction did not write is gone although its
+// last journaled version is live, a writer outside the journal deleted it:
+// the deletion is recorded and the catalog entry retired, and the returned
+// delta replaces the stale live one the caller read.
+func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalDirty, deleted bool) (retired *RecordDelta, err error) {
 	// Backfill locks the checkpoint before catalog rows. Use the same order
 	// so a dual write cannot deadlock a backfill installing this record.
 	if _, err := tx.ExecContext(ctx, `UPDATE metadata_catalog_collections SET revision=? WHERE workspace_key=? AND field=?`, tx.journalToken, dirty.workspace, dirty.field); err != nil {
-		return err
+		return nil, err
 	}
 	input, written := tx.journalCatalogInputs[dirty]
+	var size, order int64
+	var sample []byte
 	var oldOmitted int
+	if !deleted && !written {
+		err := tx.readCanonicalRecordSummaryInput(ctx, dirty, &size, &order, &sample, &oldOmitted)
+		if errors.Is(err, sql.ErrNoRows) {
+			retired, err = tx.recordCanonicalDeletion(ctx, dirty, &size, &order, &sample, &oldOmitted)
+			deleted = retired != nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	if deleted || written {
 		err := tx.QueryRowContext(ctx, `SELECT omitted FROM metadata_catalog WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&oldOmitted)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
+			return nil, err
 		}
 	}
 	if deleted {
 		for _, table := range []string{"metadata_catalog_relations", "metadata_catalog"} {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		return tx.updateCatalogOmissions(ctx, dirty.workspace, dirty.field, dirty.id, -oldOmitted)
+		return retired, tx.updateCatalogOmissions(ctx, dirty.workspace, dirty.field, dirty.id, -oldOmitted)
 	}
-	var size, order int64
-	var sample []byte
 	if written {
 		sample, size, order = input.raw, int64(len(input.raw)), input.order.Int64
 		if !input.order.Valid {
 			// An upsert of an initially missing row can preserve a peer's order.
 			if err := tx.QueryRowContext(ctx, `SELECT collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&order); err != nil {
-				return err
+				return nil, err
 			}
-		}
-	} else {
-		data := "r.data"
-		if tx.dialect == "sqlite" {
-			data = "CAST(r.data AS BLOB)"
-		}
-		// Small records fit in the initial read. Large records still use the
-		// canonical streaming projector with its original capture limits.
-		if err := tx.QueryRowContext(ctx, `SELECT LENGTH(`+data+`),r.collection_order,
-			CASE WHEN LENGTH(`+data+`)<=4096 THEN `+data+` ELSE SUBSTR(`+data+`,1,64) END,COALESCE(c.omitted,0)
-			FROM workspace_metadata_records r LEFT JOIN metadata_catalog c
-			ON c.workspace_key=r.workspace_key AND c.field=r.field AND c.record_key=r.record_key
-			WHERE r.workspace_key=? AND r.field=? AND r.record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&size, &order, &sample, &oldOmitted); err != nil {
-			return err
 		}
 	}
 	key := RecordKey{dirty.field, dirty.id}
@@ -854,16 +877,16 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 		var err error
 		reader.pageBytes, err = integrationDeliveryCanonicalPageBytes(ctx, tx)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		row, err = projectCatalogRecord(ctx, reader)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	} else {
 		hash := sha256.New()
 		if _, err := io.Copy(hash, reader); err != nil {
-			return err
+			return nil, err
 		}
 		summary, _ := json.Marshal(map[string]string{"id": dirty.id})
 		row = metadataCatalogRow{key: key, bodyBytes: size, version: hex.EncodeToString(hash.Sum(nil)), summary: summary, omitted: true}
@@ -874,9 +897,61 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 		newOmitted = 1
 	}
 	if err := writeMetadataCatalogRow(ctx, tx, dirty.workspace, row); err != nil {
-		return err
+		return nil, err
 	}
-	return tx.updateCatalogOmissions(ctx, dirty.workspace, dirty.field, dirty.id, newOmitted-oldOmitted)
+	return nil, tx.updateCatalogOmissions(ctx, dirty.workspace, dirty.field, dirty.id, newOmitted-oldOmitted)
+}
+
+// readCanonicalRecordSummaryInput reads the canonical row's size, order and
+// leading bytes with the catalog's current omission flag. Small records fit
+// in this read; large ones still use the canonical streaming projector with
+// its original capture limits.
+func (tx *sqlTx) readCanonicalRecordSummaryInput(ctx context.Context, dirty recordJournalDirty, size, order *int64, sample *[]byte, oldOmitted *int) error {
+	data := "r.data"
+	if tx.dialect == "sqlite" {
+		data = "CAST(r.data AS BLOB)"
+	}
+	return tx.QueryRowContext(ctx, `SELECT LENGTH(`+data+`),r.collection_order,
+		CASE WHEN LENGTH(`+data+`)<=4096 THEN `+data+` ELSE SUBSTR(`+data+`,1,64) END,COALESCE(c.omitted,0)
+		FROM workspace_metadata_records r LEFT JOIN metadata_catalog c
+		ON c.workspace_key=r.workspace_key AND c.field=r.field AND c.record_key=r.record_key
+		WHERE r.workspace_key=? AND r.field=? AND r.record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(size, order, sample, oldOmitted)
+}
+
+// recordCanonicalDeletion handles a dirty key whose canonical row is missing
+// while its last journaled version may still be live. A release that wrote
+// outside the record journal can delete canonical rows without recording the
+// deletion; the canonical table is authoritative, so the key is a deletion.
+// It locks the version row first and reads the canonical row again: under
+// repair's READ COMMITTED a writer that committed the record meanwhile is
+// then visible, and its row is projected (nil delta, inputs filled in).
+// Otherwise the deletion is recorded as a journaled delete records it
+// (version+1, deleted=1) and returned for the caller to publish.
+func (tx *sqlTx) recordCanonicalDeletion(ctx context.Context, dirty recordJournalDirty, size, order *int64, sample *[]byte, oldOmitted *int) (*RecordDelta, error) {
+	lock := `SELECT version,deleted FROM record_versions WHERE workspace_key=? AND field=? AND record_key=?`
+	if tx.dialect != "sqlite" {
+		lock += ` FOR UPDATE`
+	}
+	var version, deleted int64
+	err := tx.QueryRowContext(ctx, lock, dirty.workspace, dirty.field, dirty.id).Scan(&version, &deleted)
+	missing := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !missing {
+		return nil, err
+	}
+	err = tx.readCanonicalRecordSummaryInput(ctx, dirty, size, order, sample, oldOmitted)
+	if err == nil || !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if missing || deleted == 0 {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO record_versions(workspace_key,field,record_key,version,deleted) VALUES(?,?,?,1,1) ON CONFLICT(workspace_key,field,record_key) DO UPDATE SET version=record_versions.version+1,deleted=excluded.deleted`, dirty.workspace, dirty.field, dirty.id); err != nil {
+			return nil, err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT version FROM record_versions WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&version); err != nil {
+			return nil, err
+		}
+		slog.Warn("record journal retired a record deleted outside the journal", "workspace", dirty.workspace, "record", metadataRecordLabel(dirty.field, dirty.id), "version", version)
+	}
+	return &RecordDelta{Key: RecordKey{dirty.field, dirty.id}, Version: strconv.FormatInt(version, 10), Deleted: true}, nil
 }
 
 func (tx *sqlTx) updateCatalogOmissions(ctx context.Context, workspace, field, id string, delta int) error {
