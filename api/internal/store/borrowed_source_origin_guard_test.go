@@ -107,13 +107,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_detail_read.go": "45c0924d300503ce9fbfb09fa81c59292d9ce222feb05bf7c5c087366d4d7f37",
 		// Point authorization owns and releases its recovery snapshot before
 		// handing off the retained source and principal. Validation reads live.
-		"point_authorization.go": "ab6857b441e80fb8a4917b64c9b6eeb4566b6e902506b76ddd331860eaabcd83",
+		"point_authorization.go": "e576511be26e3f0bf8baaeeee7f1cd647259e9e0795dd4fdbb68eea826cd6024",
 		// Update diff checks own a repeatable read for the explicitly named
 		// reference. Only the authorization result survives the rollback.
 		// A cold update source may come from a concurrent request's build;
 		// it is keyed by the metadata revision of this request's snapshot,
 		// the route reference and the selected headers, never the principal.
-		"project_route_authority.go": "1d36cf7e13639efd80c4a5f8214e618d6c3dda3ba65d0cfcbdaf1b6964e25c1b",
+		"project_route_authority.go": "fabfbaffd47077a2c4e8a3ac07efe8a01d1e7028ef4fd2fa7ba8216f40d7c4dc",
 		// Project detail borrows only a matching SQL reader and clears it for
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
@@ -213,7 +213,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"directory_reads.go": "52b8034c947e394339cd6309d488b363ba1976490d5da93441875c533faafc02",
 		"../../cmd/server/internal_record_requirements.go": "7b9388f8fb78e6c19a916a6b1a22a671d9392ed2bd1a03fba28c018a62a906db",
 		"read_leaf_rows.go":              "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
-		"resource_authorization_read.go": "b5ede5ed76205776894b23fa27fc96ef0b12dcabe2f997f9d807a33826767818",
+		"resource_authorization_read.go": "497c488e0a52c65662f60aef9c7972481af69368fd30f62eff54f36ed5466339",
 		// A resource directory can replace its installed source with owned
 		// frames from its SQL snapshot and retain the caller's handoff rules.
 		"resource_directory_read.go": "a516844446e9abbe5960cb8f9e27504273292d36ece03bcd6b492d0b7111c7fa",

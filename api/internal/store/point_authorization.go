@@ -24,6 +24,7 @@ type PointAuthorization struct {
 	members                  []domain.TeamMember
 	teams                    map[string]bootstrapTeamScope
 	updateReferenceDecisions map[RecordKey]bool
+	recent                   *recentSnapshot
 }
 
 // ErrPointAuthorizationSource indicates that the installed source could not
@@ -33,10 +34,15 @@ var ErrPointAuthorizationSource = errors.New("point authorization source is unav
 // collections limits SQL recovery to the record collections the caller reads.
 // Workspace identity and team policy are always recovered on this path.
 func (s *SQLiteStore) BeginPointAuthorization(ctx context.Context, workspace, userID string, key *domain.APIKey, collections ...string) (*PointAuthorization, error) {
-	return s.beginPointAuthorization(ctx, workspace, userID, key, 128<<10, true, collections)
+	return s.beginPointAuthorization(ctx, workspace, userID, key, 128<<10, &pointRecovery{collections: collections})
 }
 
-func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, userID string, key *domain.APIKey, allowance uint64, recoverCollections bool, collections []string) (_ *PointAuthorization, err error) {
+type pointRecovery struct {
+	collections []string
+	recent      *RecordKey
+}
+
+func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, userID string, key *domain.APIKey, allowance uint64, recovery *pointRecovery) (_ *PointAuthorization, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
 	}
@@ -81,9 +87,10 @@ func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, us
 	}
 	current := r.owner.source != nil && !r.owner.source.behind.Load() && policy.Workspace.ID == stamp.workspaceID &&
 		(installed == stamp || epoch == "" && installed.revision < 0)
-	if !recoverCollections && (!current || epoch == "") {
+	if recovery == nil && (!current || epoch == "") {
 		return nil, ErrPointAuthorizationSource
 	}
+	var recentTx *sqlTx
 	if current {
 		r.owner.image = s.metadataResidency.cachedResidentImage(workspace)
 	} else if epoch == "" {
@@ -103,16 +110,21 @@ func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, us
 			return nil, errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 		}
 		stamp = snapshot
-		fields := append([]string{"workspace", "viewer", "viewerRole", "states"}, metadataLogicalPolicyFields()...)
-		fields = append(fields, collections...)
-		if err := r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, fields); err != nil {
-			return nil, err
-		}
-		policy, _, err = s.metadataLogicalPolicyAdmitted(ctx, r.owner.source, func(bytes uint64) error {
-			return r.owner.reserve(ctx, bytes)
-		})
-		if err != nil {
-			return nil, err
+		if recovery.recent != nil {
+			recentTx = tx
+			policy = domain.Bootstrap{Workspace: domain.Workspace{ID: stamp.workspaceID, URLKey: workspace}}
+		} else {
+			fields := append([]string{"workspace", "viewer", "viewerRole", "states"}, metadataLogicalPolicyFields()...)
+			fields = append(fields, recovery.collections...)
+			if err := r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, fields); err != nil {
+				return nil, err
+			}
+			policy, _, err = s.metadataLogicalPolicyAdmitted(ctx, r.owner.source, func(bytes uint64) error {
+				return r.owner.reserve(ctx, bytes)
+			})
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	r.Workspace = policy.Workspace
@@ -120,7 +132,7 @@ func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, us
 	if userID == "" {
 		r.Viewer, r.Role = policy.Viewer, "admin"
 	} else {
-		r.Viewer, r.Role, r.members, err = s.resourceAccessPrincipal(r.owner.metadataOutputContext(ctx), stamp.workspaceID, userID,
+		r.Viewer, r.Role, r.members, err = s.readResourcePrincipal(r.owner.metadataOutputContext(ctx), stamp.workspaceID, userID, recentTx == nil,
 			func(bytes uint64) error { return r.owner.reserve(ctx, bytes) })
 		if err != nil {
 			return nil, err
@@ -130,6 +142,21 @@ func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, us
 		store: s, workspace: workspace, principal: userID, stamp: stamp, epoch: epoch,
 		key: resourceAccessCredential(key), metadata: domain.Bootstrap{Workspace: r.Workspace, Viewer: r.Viewer, ViewerRole: r.Role},
 		pointContent: func(id string) bool { return r.teamScope(id).Content[id] },
+	}
+	if recovery != nil && recovery.recent != nil {
+		if recentTx != nil {
+			if err := r.startRecentSnapshot(ctx, recentTx); err != nil {
+				return nil, err
+			}
+			defer func() { r.recent = nil }()
+		}
+		r.owner.Allowed, err = r.RecentVisible(ctx, recovery.recent.Kind, recovery.recent.ID)
+		if err != nil {
+			return nil, err
+		}
+		if r.recent != nil && r.recent.err != nil {
+			return nil, r.recent.err
+		}
 	}
 	return r, nil
 }
@@ -161,7 +188,11 @@ func (p *resourceAccessPolicy) validatePointRead(ctx context.Context) error {
 
 func (r *PointAuthorization) teamPolicy(ids ...string) (domain.Bootstrap, bootstrapTeamScope) {
 	data := domain.Bootstrap{Workspace: r.Workspace, Viewer: r.Viewer, ViewerRole: r.Role, TeamMembers: r.members}
-	data.Teams, data.TeamSettings = authorizationTeamPolicy(r.source, ids)
+	if r.recent != nil {
+		data = r.recent.teamPolicy(ids)
+	} else {
+		data.Teams, data.TeamSettings = authorizationTeamPolicy(r.source, ids)
+	}
 	allowed := visibleTeamSet(&data, r.Viewer.ID, r.Role)
 	return data, viewerTeamScope(data, allowed, r.Viewer.ID, r.Role)
 }
@@ -190,7 +221,7 @@ func (s *SQLiteStore) PreparePointProjectRead(ctx context.Context, workspace, us
 		return nil, access, ErrAuthForbidden
 	}
 	timing := telemetry.Begin(ctx, telemetry.ProjectDetailPointPolicy)
-	point, err := s.beginPointAuthorization(ctx, workspace, userID, key, 2<<20, false, nil)
+	point, err := s.beginPointAuthorization(ctx, workspace, userID, key, 2<<20, nil)
 	if errors.Is(err, ErrPointAuthorizationSource) {
 		defer timing.End()
 		return s.prepareProjectRead(ctx, workspace, userID, key, ref, true)
@@ -225,6 +256,9 @@ func (s *SQLiteStore) PreparePointProjectRead(ctx context.Context, workspace, us
 }
 
 func (r *PointAuthorization) record(ctx context.Context, kind, id string, fields ...string) (reflect.Value, error) {
+	if r.recent != nil {
+		return r.recent.record(ctx, kind, id, fields)
+	}
 	var value reflect.Value
 	read := func(_ int, node metadataLogicalNode) error {
 		var err error
@@ -233,6 +267,15 @@ func (r *PointAuthorization) record(ctx context.Context, kind, id string, fields
 			return err
 		}
 		return ErrMetadataIterationDone
+	}
+	if kind == "documents" {
+		field, _, _ := metadataLogicalField(kind)
+		if index := r.owner.source.fields[field].documentPointIndex(); index != nil {
+			if rows := index.byID[id]; len(rows) > 0 {
+				return r.owner.projectNode(ctx, index.rows[rows[0]].node, fields...)
+			}
+			return value, ctx.Err()
+		}
 	}
 	if kind == "projects" {
 		err := (&DocumentRead{owner: r.owner}).visitDocumentProjects(ctx, []string{id}, nil, func(index int, node metadataLogicalNode, _ string) error {
@@ -334,8 +377,22 @@ func (r *PointAuthorization) issueVisibilityQuery(ctx context.Context, q IssueRe
 		}
 		data, _ := r.teamPolicy(teams...)
 		access := issueAccessFromPolicy(data, r.Viewer.ID, r.Role)
-		if access.Admin && slices.ContainsFunc(teams, func(id string) bool { _, exists := r.source.TeamByID[id]; return !exists }) {
-			data.Teams, data.TeamSettings = r.source.Teams, r.source.TeamSettings
+		if access.Admin && slices.ContainsFunc(teams, func(id string) bool {
+			if r.recent != nil {
+				return len(r.recent.teams.rows[id].Teams) == 0
+			}
+			_, exists := r.source.TeamByID[id]
+			return !exists
+		}) {
+			if r.recent != nil {
+				directory, err := r.owner.readAuthorizationTeamDirectory(ctx, r.recent.teams.snapshot, q.Workspace)
+				if err != nil {
+					return q, err
+				}
+				data.Teams, data.TeamSettings = directory.Teams, directory.TeamSettings
+			} else {
+				data.Teams, data.TeamSettings = r.source.Teams, r.source.TeamSettings
+			}
 			access.Admin = issueAccessFromPolicy(data, r.Viewer.ID, r.Role).Admin
 		}
 		q.Access = &access

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -176,6 +177,52 @@ func TestScaleExtendedPointRoutesBudget(t *testing.T) {
 		}
 		if small[i].sql != large[i].sql || small[i].decoded < large[i].decoded {
 			t.Errorf("%s grew with workspace size: small=%+v large=%+v", request.name, small[i], large[i])
+		}
+	}
+}
+
+func TestRecentStalePointBudget(t *testing.T) {
+	documentReadAuthorityEnv(t)
+	db := newScaleDatabase(t)
+	viewer := db.users[0]
+	_, token, err := db.repo.Login(t.Context(), viewer.Email, scalePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := db.repo.BoundedMetadataViewForTesting(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ReloadWorkspace(t.Context(), db.key); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.recent_grow", "", nil, func(data *domain.Bootstrap) error {
+		for i := range 1000 {
+			data.Projects = append(data.Projects, domain.Project{ID: fmt.Sprintf("project_%d", i)})
+			data.Documents = append(data.Documents, domain.Document{ID: fmt.Sprintf("document_%d", i), Creator: viewer})
+		}
+		data.Documents = append(data.Documents, domain.Document{ID: "document_new", Creator: viewer, TeamIDs: []string{data.Teams[0].ID}})
+		data.Projects = append(data.Projects, domain.Project{ID: "project_new", TeamIDs: []string{data.Teams[0].ID}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := newTestHandler(t, &server{store: view, realtime: newTestRealtimeHub(t)})
+	for _, kind := range []string{"document", "project"} {
+		req := httptest.NewRequest("POST", "/api/recent", strings.NewReader(fmt.Sprintf(`{"type":"%s","id":"%s_new"}`, kind, kind)))
+		req.Header.Set("X-Workspace-Key", db.key)
+		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token})
+		selects := 0
+		req = req.WithContext(store.WithSQLStatementObserver(req.Context(), func(query string) {
+			if strings.Contains(query, "workspace_metadata_records") && strings.Contains(query, "SELECT") {
+				selects++
+			}
+		}))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		t.Logf("%s metadata selects: %d", kind, selects)
+		if w.Code != 204 || selects == 0 || selects > 12 || view.MetadataWorkUsedForTesting() != 0 {
+			t.Errorf("%s stale visit: HTTP %d %.200s, selects=%d work=%d", kind, w.Code, w.Body, selects, view.MetadataWorkUsedForTesting())
 		}
 	}
 }

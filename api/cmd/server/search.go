@@ -279,28 +279,12 @@ func (s *server) authorizeRecentResource(r *http.Request, kind, id string) (stri
 }
 
 func (s *server) checkRecentResource(r *http.Request, kind, id string) (string, bool, error) {
-	var collections []string
-	switch kind {
-	case "project":
-		collections = []string{"projects"}
-	case "initiative":
-		collections = []string{"initiatives", "projects"}
-	case "document":
-		collections = []string{"documents", "projects", "initiatives"}
-	case "customer":
-		collections = []string{"customers"}
-	case "release":
-		collections = []string{"releases", "releasePipelines", "projects"}
-	case "view":
-		collections = []string{"savedViews", "projects"}
-	}
-	point, err := s.beginPointAuthorization(r, collections...)
+	point, visible, err := s.store.BeginRecentAuthorization(r.Context(), workspaceKey(r), authUser(r).ID, documentRecordCredential(r), kind, id)
 	if err != nil {
 		return "", false, err
 	}
 	defer point.Close()
-	visible, err := point.RecentVisible(r.Context(), kind, id)
-	if err == nil && visible {
+	if visible {
 		err = s.validatePointAuthorization(r, point)
 	}
 	return point.Workspace.ID, visible, err

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -269,4 +270,53 @@ func extendedPointRouteCall(t *testing.T, f extendedPointFixture, key *domain.AP
 		body, _ = json.Marshal(roster)
 	}
 	return documentAuthRoutesOutcome{Code: w.Code, Body: bytes.TrimSpace(body)}
+}
+
+func TestRecentStalePointDifferential(t *testing.T) {
+	documentReadAuthorityEnv(t)
+	for name, repo := range scaleServerTestStores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := seedExtendedPointFixture(t, repo)
+			workspace := f.data.Workspace.URLKey
+			if err := f.probe.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.recent_peer", "", "", func(data *domain.Bootstrap) error {
+				data.Customers = append(data.Customers, domain.Customer{ID: f.prefix + "peer"})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			fresh, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := fresh.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
+			documentAuthRoutesCredentials(f.policyDifferentialFixture, func(name string, user domain.User, key *domain.APIKey) {
+				for _, pair := range []struct{ kind, id string }{
+					{"issue", f.privateIssue}, {"project", f.prefix + "project-private"}, {"initiative", f.prefix + "initiative"},
+					{"member", f.principals[1].user.ID}, {"customer", f.prefix + "peer"}, {"document", f.inherited},
+					{"document", f.granted}, {"document", f.private}, {"document", f.prefix + "project-embedded"},
+					{"document", f.prefix + "initiative-embedded"}, {"document", "missing"}, {"release", f.prefix + "release"},
+					{"release", f.prefix + "pipeline-release"}, {"view", f.prefix + "view"}, {"view", f.prefix + "team-view"},
+				} {
+					check := func(view *store.SQLiteStore) (bool, error) {
+						point, allowed, err := view.BeginRecentAuthorization(t.Context(), workspace, user.ID, key, pair.kind, pair.id)
+						if err != nil {
+							return false, err
+						}
+						defer point.Close()
+						return allowed, point.Validate(t.Context())
+					}
+					want, wantErr := check(fresh)
+					got, err := check(f.probe)
+					if got != want || !errors.Is(err, wantErr) {
+						t.Fatalf("%s %s %s: stale=%v/%v installed=%v/%v", name, pair.kind, pair.id, got, err, want, wantErr)
+					}
+				}
+			})
+		})
+	}
 }
