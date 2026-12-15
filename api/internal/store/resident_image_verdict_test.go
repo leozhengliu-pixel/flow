@@ -213,7 +213,7 @@ func TestScaleResidentBootstrapPublishesAcrossOmittedRevision(t *testing.T) {
 	if current == source {
 		t.Fatal("omitted write did not install a new source")
 	}
-	r.storeColdImage(ctx, workspace, image, request.matchFields(), budget)
+	r.storeColdImage(ctx, workspace, image, request.matchFields(), false, budget)
 	before := ResidentImageStatsForTesting()
 	decoded := ColdDecodeCacheStatsForTesting()
 	got := residentVerdictBootstrap(ctx, view, workspace, f.data.Viewer.ID)
@@ -254,7 +254,7 @@ func TestScaleResidentBootstrapPublishesAcrossOmittedRevision(t *testing.T) {
 		data.Projects[0].Description = "changed project body"
 	})
 	r.forgetColdImage(workspace)
-	r.storeColdImage(ctx, workspace, image, request.matchFields(), budget)
+	r.storeColdImage(ctx, workspace, image, request.matchFields(), false, budget)
 	if r.cachedResidentImage(workspace) != nil {
 		t.Fatal("a changed projected field allowed a stale image to publish")
 	}

@@ -124,7 +124,7 @@ func TestInternalProjectPageRecoversSQLSnapshot(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := scaleResourceOutputContext(t)
-			items, next, err := reader.repo.InternalProjectPage(ctx, access, 0, 1, nil)
+			items, next, err := reader.repo.InternalProjectPage(ctx, access, 0, 1, InternalProjectPageFilter{})
 			if err != nil || len(items) != 1 || items[0].Name != name || items[0].Description != description || next != "1" {
 				t.Fatalf("retained access did not read the current SQL page: rows=%d next=%q err=%v", len(items), next, err)
 			}
@@ -134,7 +134,7 @@ func TestInternalProjectPageRecoversSQLSnapshot(t *testing.T) {
 					return found && slices.Contains(project.TeamIDs, teamID) && project.Name == name
 				}
 			}
-			items, next, err = reader.repo.InternalProjectPage(ctx, access, 0, 1, filter)
+			items, next, err = reader.repo.InternalProjectPage(ctx, access, 0, 1, InternalProjectPageFilter{Match: filter, Query: true, Team: true})
 			if err != nil || len(items) != 1 || items[0].Name != name || next != "" {
 				t.Fatalf("project filter used a different generation: rows=%d next=%q err=%v", len(items), next, err)
 			}
@@ -156,7 +156,7 @@ func TestInternalProjectPageRecoversSQLSnapshot(t *testing.T) {
 					}
 				}
 			})
-			if items, _, err := reader.repo.InternalProjectPage(ctx, access, 0, 1, filter); !revoked || !errors.Is(err, ErrAuthForbidden) || len(items) != 0 {
+			if items, _, err := reader.repo.InternalProjectPage(ctx, access, 0, 1, InternalProjectPageFilter{Match: filter, Query: true, Team: true}); !revoked || !errors.Is(err, ErrAuthForbidden) || len(items) != 0 {
 				t.Fatalf("policy changed during reference loading: revoked=%v rows=%d err=%v", revoked, len(items), err)
 			}
 		})

@@ -263,7 +263,7 @@ func TestColdDecodeCacheStaleGeneration(t *testing.T) {
 		t.Fatal("the generations do not differ")
 	}
 	r.coldImages.mu.Lock()
-	cached := r.coldImages.images[workspace]
+	cached := r.coldImages.images[coldDecodeCacheKey{workspace: workspace}]
 	r.coldImages.mu.Unlock()
 	if cached == nil || cached.source != current {
 		t.Fatal("the cache does not hold the installed generation")
@@ -490,7 +490,7 @@ func TestColdDecodeCacheBudgetAndIdle(t *testing.T) {
 		t.Fatalf("%d images cached after %d evictions, want 1 after 1", count, coldDecodeEvictions.Load()-evictions)
 	}
 	r.coldImages.mu.Lock()
-	_, kept := r.coldImages.images[alias]
+	_, kept := r.coldImages.images[coldDecodeCacheKey{workspace: alias}]
 	r.coldImages.mu.Unlock()
 	if !kept {
 		t.Fatal("the newest image was evicted")

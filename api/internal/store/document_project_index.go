@@ -31,7 +31,9 @@ type documentProjectIndex struct {
 type documentProjectRow struct {
 	node      metadataLogicalNode
 	id        string
+	name      string
 	slug      string
+	previous  []string
 	resources []string
 	position  float64
 }
@@ -147,6 +149,11 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 		project, replaced := patches[ordinal]
 		switch {
 		case replaced:
+			// Link edits can supply a partial project. Read the name from
+			// the published row for MCP's ordered name/ID lookup.
+			if err := index.readLookupFields(ctx, &row); err != nil {
+				return err
+			}
 			if err := index.reserve(int64(len(project.ID) + len(project.SlugID))); err != nil {
 				return err
 			}
@@ -162,16 +169,19 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 			}
 		case prior != nil && sameDocumentProjectFrame(node, prior.rows[ordinal].node):
 			previous := prior.rows[ordinal]
-			if err := index.reserve(int64(len(previous.id) + len(previous.slug))); err != nil {
+			if err := index.reserve(int64(len(previous.id)+len(previous.slug)+len(previous.name)) + decodedValueBytes(reflect.ValueOf(previous.previous))); err != nil {
 				return err
 			}
-			row.id, row.slug, row.resources, row.position = previous.id, previous.slug, previous.resources, previous.position
+			row.id, row.name, row.slug, row.previous, row.resources, row.position = previous.id, previous.name, previous.slug, previous.previous, previous.resources, previous.position
 			for _, id := range row.resources {
 				if err := index.reserve(128 + int64(len(id))); err != nil {
 					return err
 				}
 			}
 		default:
+			if err := index.readLookupFields(ctx, &row); err != nil {
+				return err
+			}
 			if err := index.readRow(ctx, &row); err != nil {
 				return err
 			}
@@ -261,6 +271,36 @@ func (i *documentProjectIndex) checkDisplay(ctx context.Context, source *metadat
 	}
 	i.display.Store(&documentProjectDisplay{users: users, current: current})
 	return nil
+}
+
+func (i *documentProjectIndex) readLookupFields(ctx context.Context, row *documentProjectRow) error {
+	node, err := legacyMetadataRecordField(ctx, row.node, "Name")
+	if err != nil {
+		return err
+	}
+	if err := i.reserve(node.size); err != nil {
+		return err
+	}
+	name, plain, err := metadataLogicalPlainString(ctx, node)
+	if err == nil && !plain {
+		return ErrBoundedMetadataCoverage
+	}
+	row.name = name
+	if err != nil {
+		return err
+	}
+	previous, err := legacyMetadataRecordField(ctx, row.node, "PreviousSlugIDs")
+	if err != nil || previous.typ == nil {
+		return err
+	}
+	if err := i.reserve(previous.size); err != nil {
+		return err
+	}
+	value, err := previous.Value(ctx, int(previous.cost))
+	if err == nil {
+		row.previous = value.Interface().([]string)
+	}
+	return err
 }
 
 func (i *documentProjectIndex) readRow(ctx context.Context, row *documentProjectRow) error {

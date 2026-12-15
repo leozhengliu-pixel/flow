@@ -112,8 +112,8 @@ func TestIssueBootstrapOversizeResidentImage(t *testing.T) {
 			awaitEvent(t, "flow.bootstrap.image.lookup", `"miss"`, `"built"`, `"oversize"`, "flow.bootstrap.served", `"bounded"`,
 				"flow.bootstrap.image.budget_bytes", "flow.bootstrap.image.collections", "flow.stage.bootstrap.image.decode_us", "flow.stage.bootstrap.projection_us")
 			first := store.ResidentImageStatsForTesting()
-			if first["builds"]-before["builds"] != 2 || first["refusals"]-before["refusals"] != 2 {
-				t.Fatalf("first bootstrap: %v -> %v, want two refused builds (complete, then body-free)", before, first)
+			if first["builds"]-before["builds"] != 1 || first["refusals"]-before["refusals"] != 1 {
+				t.Fatalf("first bootstrap: %v -> %v, want one refused body-free build", before, first)
 			}
 			for round := range 5 {
 				if status, elapsed := bootstrap(t); status != http.StatusOK || elapsed > 3*time.Second {
@@ -121,8 +121,8 @@ func TestIssueBootstrapOversizeResidentImage(t *testing.T) {
 				}
 			}
 			after := store.ResidentImageStatsForTesting()
-			if after["builds"] != first["builds"] || after["oversizeSkips"]-first["oversizeSkips"] != 10 {
-				t.Fatalf("later bootstraps: %v -> %v, want two skips each and no build", first, after)
+			if after["builds"] != first["builds"] || after["oversizeSkips"]-first["oversizeSkips"] != 5 {
+				t.Fatalf("later bootstraps: %v -> %v, want one skip each and no build", first, after)
 			}
 			awaitEvent(t, "flow.bootstrap.image.lookup", `"known_oversize"`, `"skipped"`, `"oversize"`, `"bounded"`)
 		})

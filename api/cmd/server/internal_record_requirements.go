@@ -184,21 +184,30 @@ func (s *server) internalProjectTool(ctx context.Context, actor mcpActor, name s
 	if err != nil {
 		return nil, true, err
 	}
-	// The cold projection resolves friendly names, aliases and ambiguous IDs
-	// in MCP order. An unambiguous ID can use the point reader directly.
+	// Resolve names and aliases in MCP order before reading the selected ID.
 	if name != "list_projects" {
 		ref := stringArg(args, "query")
 		if name == "list_milestones" {
 			ref = stringArg(args, "project")
 		}
 		var project domain.Project
-		if s.store.InternalProjectIDUnambiguous(access, ref) {
-			project, err = s.store.AuthorizedProjectRecord(ctx, access, ref)
+		projectID, choices, err := s.store.InternalProjectLookup(ctx, access, ref, mcpSlugRef(ref, "project"))
+		if err != nil {
+			return nil, true, err
+		}
+		if choices != nil {
+			if err := s.store.ValidateAccess(ctx, access); err != nil {
+				return nil, true, err
+			}
+			return nil, true, fmt.Errorf("project %q not found; use a project ID, slug, or name%s", strings.TrimSpace(ref), mcpChoiceHint(choices))
+		}
+		if projectID != "" {
+			project, err = s.store.AuthorizedProjectRecord(ctx, access, projectID)
 			if errors.Is(err, store.ErrAuthForbidden) {
 				return nil, true, err
 			}
 		}
-		if err != nil || project.ID == "" || project.ID != strings.TrimSpace(ref) {
+		if err != nil || project.ID == "" || project.ID != projectID {
 			data, err := s.mcpWorkspaceDataFrom(ctx, actor, s.store.ProjectDirectoryMetadata)
 			if err != nil {
 				return nil, true, err
@@ -220,15 +229,19 @@ func (s *server) internalProjectTool(ctx context.Context, actor mcpActor, name s
 	if err != nil && stringArg(args, "cursor") != "" {
 		start = -1
 	}
-	var prepareMatch func(domain.Bootstrap) func(domain.Project) bool
-	if slices.ContainsFunc([]string{"query", "state", "team", "member", "initiative"}, func(key string) bool { return stringArg(args, key) != "" }) {
-		prepareMatch = func(data domain.Bootstrap) func(domain.Project) bool {
+	filter := store.InternalProjectPageFilter{
+		Query: stringArg(args, "query") != "", State: stringArg(args, "state") != "",
+		Team: stringArg(args, "team") != "", Member: stringArg(args, "member") != "",
+		Initiative: stringArg(args, "initiative") != "",
+	}
+	if filter.Query || filter.State || filter.Team || filter.Member || filter.Initiative {
+		filter.Match = func(data domain.Bootstrap) func(domain.Project) bool {
 			return func(project domain.Project) bool {
 				return len(filterProjects(data, []domain.Project{project}, args)) != 0
 			}
 		}
 	}
-	items, next, err := s.store.InternalProjectPage(ctx, access, start, intArg(args, "limit", 50), prepareMatch)
+	items, next, err := s.store.InternalProjectPage(ctx, access, start, intArg(args, "limit", 50), filter)
 	if err != nil {
 		return nil, true, err
 	}

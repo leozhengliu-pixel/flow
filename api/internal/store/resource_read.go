@@ -609,7 +609,7 @@ func (r *ResourceRead) installed(ctx context.Context, p *resourceAccessPolicy, k
 	}
 	var err error
 	indexed := false
-	if kind == "projects" && p.pointContent != nil {
+	if kind == "projects" {
 		field, _, _ := metadataLogicalField(kind)
 		if index := r.source.fields[field].documentProjectIndex(); index != nil {
 			for _, ordinal := range index.exactMatches(strings.TrimSpace(ref)) {

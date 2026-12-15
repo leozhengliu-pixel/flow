@@ -154,7 +154,7 @@ func TestMCPProjectLookupRechecksAccessAfterProjection(t *testing.T) {
 				}
 				revoked := false
 				ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
-					if !revoked && strings.Contains(query, "ORDER BY lower(u.display_name),u.id") {
+					if !revoked && strings.Contains(query, "workspace_authz_epochs") && strings.Contains(query, "WHERE w.workspace_id=") {
 						revoked = true
 						if err := repo.SuspendMember(t.Context(), workspace.ID, member.ID); err != nil {
 							t.Fatal(err)
