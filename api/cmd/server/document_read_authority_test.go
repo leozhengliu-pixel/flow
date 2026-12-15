@@ -173,6 +173,101 @@ func TestDocumentHistoryAuthorizationRefusal(t *testing.T) {
 	}
 }
 
+func TestDocumentHistoryLargeProjectPage(t *testing.T) {
+	documentReadAuthorityEnv(t)
+	for _, repo := range scaleServerTestStores(t) {
+		d := seedDocumentReadAuthority(t, repo, 0)
+		workspace, viewer := d.data.Workspace.URLKey, d.principals[2].user
+		actor := mcpActor{WorkspaceKey: workspace, User: viewer, APIKey: *d.keys[viewer.ID][1]}
+		s := &server{store: d.probe}
+		body := func(i int) string { return fmt.Sprintf("%04d", i) + strings.Repeat("x", 17769-4) }
+		baseline := map[string]int{}
+		var baselineSQL int
+		for _, total := range []int{3, 120} {
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "document_history.project", d.linked, nil, func(data *domain.Bootstrap) error {
+				doc, err := documentByID(data, d.linked)
+				if err != nil {
+					return err
+				}
+				doc.Content, doc.Revisions = body(0), nil
+				for i := range total {
+					doc.Revisions = append(doc.Revisions, domain.DocumentRevision{ID: fmt.Sprint(i), DocumentID: doc.ID, Title: doc.Title, Content: body(i), Author: doc.Creator, CreatedAt: doc.CreatedAt})
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+				t.Fatal(err)
+			}
+			measure := func(name string, call func()) {
+				d.probe.MetadataWorkPeakForTesting()
+				call()
+				peak := d.probe.MetadataWorkPeakForTesting()
+				t.Logf("%s revisions=%d peak=%d", name, total, peak)
+				if before, ok := baseline[name]; ok && peak > before+64<<10 {
+					t.Errorf("%s work grew from %d to %d", name, before, peak)
+				}
+				baseline[name] = peak
+				if d.probe.MetadataWorkUsedForTesting() != 0 {
+					t.Fatal("history leaked metadata work")
+				}
+			}
+			measure("fallback", func() {
+				r := d.literalRequest(viewer, &actor.APIKey, nil)
+				r.Method = http.MethodGet
+				r.URL, _ = url.Parse("/api/documents/" + d.linked + "/history?limit=1&cursor=1")
+				r.SetPathValue("id", d.linked)
+				r, closeReads := beginRequestResourceReads(r)
+				defer closeReads()
+				w := httptest.NewRecorder()
+				s.documentContentHistory(w, r)
+				var page struct {
+					Nodes      []domain.DocumentRevision
+					Total      int
+					NextCursor string
+				}
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil || page.Total != total || page.NextCursor != "2" || len(page.Nodes) != 1 || page.Nodes[0].Content != body(1) {
+					t.Fatalf("invalid history page: status=%d total=%d", w.Code, page.Total)
+				}
+			})
+			// Advance SQL without refreshing the serving replica's installed view.
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "document_history.advance_replica", "", nil, func(data *domain.Bootstrap) error {
+				data.WorkspaceSettings.InviteLinksEnabled = !data.WorkspaceSettings.InviteLinksEnabled
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			measure("MCP", func() {
+				prepared, statements := false, 0
+				documentReadPreparedHook = func() { prepared = true }
+				defer func() { documentReadPreparedHook = nil }()
+				ctx := store.WithSQLStatementObserver(t.Context(), func(string) { statements++ })
+				out, err := s.runFlowTool(ctx, actor, "list_document_history", map[string]any{"id": d.linked, "limit": 1.0, "cursor": "1"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if prepared {
+					t.Fatal("expected the lagging replica to use auxiliary history selection")
+				}
+				t.Logf("MCP revisions=%d SQL=%d", total, statements)
+				if baselineSQL > 0 && statements > baselineSQL+4 {
+					t.Errorf("MCP SQL grew from %d to %d statements", baselineSQL, statements)
+				}
+				baselineSQL = statements
+				page := out.(map[string]any)
+				items := page["items"].([]map[string]any)
+				if page["total"] != total || page["nextCursor"] != "2" || len(items) != 1 || items[0]["content"] != body(1) {
+					t.Fatal("invalid MCP history page")
+				}
+			})
+		}
+	}
+}
+
 func TestDocumentHistoryPageBounds(t *testing.T) {
 	documentReadAuthorityEnv(t)
 	for _, repo := range scaleServerTestStores(t) {

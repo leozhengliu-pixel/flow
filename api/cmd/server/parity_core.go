@@ -577,7 +577,7 @@ func (s *server) documentContentHistory(w http.ResponseWriter, r *http.Request) 
 			ctx, userID, credential = context.WithoutCancel(ctx), "", nil
 		}
 		var err error
-		auxiliary, err = s.store.BeginDocumentAuxiliaryRead(ctx, workspaceKey(r), userID, credential, store.DocumentAuxiliaryReadRequest{Ref: r.PathValue("id"), History: true})
+		auxiliary, err = s.store.BeginDocumentAuxiliaryRead(ctx, workspaceKey(r), userID, credential, store.DocumentAuxiliaryReadRequest{Ref: r.PathValue("id"), History: true, PageHistory: true})
 		if err != nil {
 			if authorizationDenied(err) {
 				writeError(w, http.StatusNotFound, "document not found")
@@ -608,20 +608,30 @@ func (s *server) documentContentHistory(w http.ResponseWriter, r *http.Request) 
 	if !s.authDisabled {
 		filterBootstrapForAPIKey(&data, r)
 	}
-	var revisions []domain.DocumentRevision
-	if document, err := documentByID(&data, r.PathValue("id")); err == nil && documentRole(s, data, *document) != "none" {
-		revisions = document.Revisions
-	} else if deleted, _, ok := trashedDocument(&data, r.PathValue("id")); err != nil && ok && documentRole(s, data, deleted) != "none" {
-		// A deleted document's page shows its authors too.
-		revisions = deleted.Revisions
-	} else {
+	document, err := documentByID(&data, r.PathValue("id"))
+	live := err == nil
+	if !live {
+		if deleted, _, ok := trashedDocument(&data, r.PathValue("id")); ok {
+			document = &deleted
+		}
+	}
+	if document == nil || documentRole(s, data, *document) == "none" {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
-	// Older versions' bodies are loaded on demand; the copy keeps the
-	// workspace snapshot's references.
-	start, end := pageBounds(r, len(revisions))
-	page := slices.Clone(revisions[start:end])
+	start, limit := pageRequest(r)
+	var page []domain.DocumentRevision
+	total := len(document.Revisions)
+	if auxiliary != nil && live {
+		page, total, err = auxiliary.LoadRevisionPage(r.Context(), *document, start, limit)
+		if err != nil {
+			writeDocumentHistoryFailure(w, r, "history_page", err)
+			return
+		}
+	} else {
+		start = min(start, total)
+		page = slices.Clone(document.Revisions[start : start+min(limit, total-start)])
+	}
 	var bodyErr error
 	if auxiliary != nil {
 		bodyErr = auxiliary.LoadRevisionBodies(r.Context(), page)
@@ -646,7 +656,7 @@ func (s *server) documentContentHistory(w http.ResponseWriter, r *http.Request) 
 		writeSyncError(w, accessErr)
 		return
 	}
-	writeSelectedPage(w, page, end, len(revisions))
+	writeSelectedPage(w, page, min(start, total)+len(page), total)
 }
 
 func (s *server) archiveCustomerNeed(w http.ResponseWriter, r *http.Request) {
