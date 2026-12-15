@@ -49,13 +49,18 @@ func scaleCompleteWorkspaceCatalog(t *testing.T, f scaleFixture, workspace strin
 	}
 }
 
-// A flag-off replica can maintain catalog summaries without opening a
-// checkpoint. A flag-on writer with an older snapshot must count those
-// summaries when it publishes the first checkpoint.
+// A replica of an older release that still shares the database during an
+// upgrade journals its writes and maintains catalog summaries, but opens no
+// catalog checkpoint for a collection it starts. A current writer with an
+// older snapshot must count those summaries when it publishes the first
+// checkpoint.
 func TestRecordJournalMySQLCheckpointUsesCurrentOmissions(t *testing.T) {
 	f := captureMySQLFixture(t)
 	workspace, field := f.data.Workspace.URLKey, "emailIntakeMessages"
 	ctx := t.Context()
+	// The current release always opens checkpoints. The older replica's
+	// write below runs with checkpoint opening off, as that release did.
+	t.Cleanup(func() { f.db.boundedCatalog.Store(true) })
 	tx, err := f.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		t.Fatal(err)
@@ -66,11 +71,16 @@ func TestRecordJournalMySQLCheckpointUsesCurrentOmissions(t *testing.T) {
 		t.Fatal("expected an empty collection in the write snapshot", count, err)
 	}
 	const put = `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,0,?)`
+	f.db.boundedCatalog.Store(false)
 	if _, err := f.db.ExecContext(ctx, put, workspace, field, "legacy", []byte(`"opaque"`)); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, found := scaleCatalogCheckpoint(t, f, workspace, field); found {
-		t.Fatal("flag-off write opened a checkpoint")
+		t.Fatal("the older replica's write opened a checkpoint")
+	}
+	var summaries int
+	if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM metadata_catalog WHERE workspace_key=? AND field=? AND omitted<>0`, workspace, field).Scan(&summaries); err != nil || summaries != 1 {
+		t.Fatal("the older replica's write did not maintain its catalog summary", summaries, err)
 	}
 	f.db.boundedCatalog.Store(true)
 	if _, err := tx.ExecContext(ctx, put, workspace, field, "current", []byte(`"opaque"`)); err != nil {
