@@ -330,11 +330,11 @@
 :root[data-theme="light"] .document-history-restore:hover:not(:disabled) { background: var(--document-history-restore-hover-bg); }
 :root[data-theme="light"] .document-history-restore:disabled { opacity: .6; }
 @media (max-width: 720px) {
-  /* Like the reference, the pill stays one row on a phone: the version column grows to the pill's width and the
-     panel (overflow hidden) clips the overflow, Restore version included. The page itself never scrolls sideways. */
+  /* The light pill used to stay one row and the panel (overflow hidden) clipped it, Restore version included. It now
+     wraps inside the panel like the dark pill, so every footer action stays visible and tappable at 375 and 390px. */
   /* The global light dialog rule would add a hairline around the full-screen sheet; the reference has none. */
   html:root[data-theme="light"] body .dialog-content.document-history-dialog:not(.search-date-dialog) { border: 0; }
-  :root[data-theme="light"] .document-history-pill { max-width: none; }
-  :root[data-theme="light"] .document-history-main { min-width: min-content; }
+  :root[data-theme="light"] .document-history-pill { height: auto; min-height: 40px; flex-wrap: wrap; justify-content: center; gap: 4px 8px; border-radius: 20px; }
+  :root[data-theme="light"] .document-history-pill.is-restore-only { height: 40px; flex-wrap: nowrap; }
   :root[data-theme="light"] .document-history-navigator > button { width: 32px; height: 32px; }
 }
