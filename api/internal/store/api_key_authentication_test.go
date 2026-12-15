@@ -404,3 +404,93 @@ func BenchmarkAPIKeyAuthenticationLargeDirectory(b *testing.B) {
 		}
 	}
 }
+
+func TestScaleAppCredentialLivePolicy(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	app, err := f.InstallApplication(ContextWithActor(t.Context(), f.data.Viewer), workspace, domain.ApplicationInstallation{
+		Name: "Poll app", ClientID: idgen.New("poll-"), Active: true, InstalledBy: f.data.Viewer.ID,
+		AllTeams: true, Scopes: []string{"read", "write"},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		output, err := f.BeginMetadataJSONRead(ctx)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer output.Close()
+		ctx = output.Context(ctx)
+		if err := f.ErasePersonFromWorkspace(ctx, workspace, app.UserID); err != nil {
+			t.Error(err)
+		}
+		if err := f.EraseAccount(ctx, app.UserID); err != nil {
+			t.Error(err)
+		}
+	})
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+	team := f.data.Teams[0].ID
+	key := domain.APIKey{CreatorID: app.UserID, OAuthClientID: app.ClientID, SecretHash: "fixture",
+		Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{team, "missing"}}
+	check := func(key domain.APIKey, allowed bool, teams ...string) {
+		t.Helper()
+		var closes []func()
+		ctx := WithMetadataOutputOwner(t.Context(), func(close func()) bool {
+			closes = append(closes, close)
+			return true
+		})
+		got, err := view.checkLiveKeyRecord(ctx, APIKeyAuthentication{Key: key}, workspace, key.SecretHash, nil)
+		for _, close := range closes {
+			close()
+		}
+		if !allowed {
+			if !errors.Is(err, ErrAuthForbidden) {
+				t.Fatalf("expected forbidden, got %v", err)
+			}
+			return
+		}
+		if err != nil || len(closes) != 1 || !got.User.App || got.User.ID != app.UserID || got.Key.Actor != "app" ||
+			got.Key.TeamRestriction != "selected" || !slices.Equal(got.Key.TeamIDs, teams) || !slices.Equal(got.User.AppTeamIDs, app.AccessTeamIDs()) {
+			t.Fatalf("unexpected app policy: err=%v outputs=%d key teams=%v actor teams=%v", err, len(closes), got.Key.TeamIDs, got.User.AppTeamIDs)
+		}
+	}
+	check(key, true, team)
+	empty := key
+	empty.TeamIDs = nil
+	check(empty, true)
+	now := time.Now().UTC()
+	for _, change := range []func(*domain.APIKey){
+		func(k *domain.APIKey) { k.RevokedAt = &now },
+		func(k *domain.APIKey) { k.ExpiresAt = &now },
+		func(k *domain.APIKey) { k.OAuthClientID = "different" },
+		func(k *domain.APIKey) { k.Scopes = nil },
+		func(k *domain.APIKey) { k.Scopes = []string{"admin"} },
+		func(k *domain.APIKey) { k.AuthorizationID = "missing" },
+	} {
+		denied := key
+		change(&denied)
+		check(denied, false)
+	}
+	// Change only the live installation, leaving auth membership and key
+	// untouched. Each poll must read it again even with warm indexes.
+	for _, change := range []func(*domain.ApplicationInstallation){
+		func(a *domain.ApplicationInstallation) { a.WorkspaceKey = "different" },
+		func(a *domain.ApplicationInstallation) { a.Scopes = []string{"write"} },
+		func(a *domain.ApplicationInstallation) { a.Active = false },
+	} {
+		disabled := app
+		change(&disabled)
+		if _, err := f.db.ExecContext(t.Context(), "UPDATE application_installations SET data=? WHERE user_id=?", mustMarshalScaleApplication(t, disabled), app.UserID); err != nil {
+			t.Fatal(err)
+		}
+		check(key, false)
+	}
+}

@@ -41,6 +41,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// database-wide marker, with no workspace snapshot or reader to borrow.
 	// database.go opens a durable checkpoint connection after the
 	// same-database snapshot check and releases it with the transaction.
+	// Application access indexes belong to the retained collection frames.
+	// Neither the read transaction nor a workspace snapshot enters the indexes.
 	// The startup OAuth client index migration retains no workspace reader.
 	// SQLite editor save admission owns only workspace keys and waiters.
 	// A test observer of a statement's written bytes reads only the count.
@@ -171,7 +173,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
 		"issue_update_targets.go":               "6f8158f72b939dadc5a948dbc759a5c59e6243977ec7457ef2b0a21c37e13814",
 		"account_read.go":                       "a3778caaf862c41e4211c7e0685d0a2797219e96227dfc828b769ae110699512",
-		"application_access.go":                 "dcc6600a27d0b2e4e7ec52a175efec86f465e3aabbd44a3647ff50f09a3036e8",
+		"application_access.go":                 "41f9df8c80b32564829347ad2615760de20e0719e5dc16dfeff30b51d0072803",
 		"application_task_context_read.go":      "48e5a90eb65d9a47bfb2483098101ef66232d522895ba34136989814635b98b4",
 		"bootstrap_content_walk.go":             "de42066b3c23d0054ef7230bf72a965d0d4e5c8fbc02082b3513a0821069a043",
 		"bootstrap_issue_walk.go":               "9c8f1ce6ae3e68c1a5226744227ed655e2794da70bda1f86502ab8b81a84251b",

@@ -291,35 +291,76 @@ func (r *ApplicationAccessRead) value(ctx context.Context, node metadataLogicalN
 	return node.Value(ctx, int(node.cost))
 }
 
+func applicationTeamHeader(ctx context.Context, record metadataLogicalNode, valueOf func(metadataLogicalNode) (reflect.Value, error)) (domain.Team, error) {
+	var team domain.Team
+	err := record.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+		switch key.String() {
+		case "ID", "Private":
+			value, err := valueOf(node)
+			if err != nil {
+				return err
+			}
+			reflect.ValueOf(&team).Elem().FieldByName(key.String()).Set(value)
+		case "ArchivedAt", "RetiredAt":
+			return node.Children(ctx, func(_ reflect.Value, _ metadataLogicalNode) error {
+				value := new(time.Time)
+				reflect.ValueOf(&team).Elem().FieldByName(key.String()).Set(reflect.ValueOf(value))
+				return nil
+			})
+		}
+		return nil
+	})
+	return team, err
+}
+
+func applicationTeamPolicy(ctx context.Context, record metadataLogicalNode, valueOf func(metadataLogicalNode) (reflect.Value, error)) (domain.TeamSettings, error) {
+	var policy domain.TeamSettings
+	err := record.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+		if key.String() != "ParentTeamID" && key.String() != "Access" {
+			return nil
+		}
+		value, err := valueOf(node)
+		if err == nil {
+			reflect.ValueOf(&policy).Elem().FieldByName(key.String()).Set(value)
+		}
+		return err
+	})
+	return policy, err
+}
+
 func (r *ApplicationAccessRead) teams(ctx context.Context, source *metadataLogicalSource) error {
 	teams := []domain.Team(nil)
 	settings := map[string]domain.TeamSettings{}
-	if source == nil {
+	if source == nil || !r.Installation.AllTeams && !r.Installation.AllPublicTeams && len(r.Installation.TeamIDs) == 0 {
 		r.Installation.ResolveTeamAccess(teams, settings)
 		return nil
 	}
+	if err := r.indexedTeams(ctx, source); !errors.Is(err, errDirectoryIndexFull) {
+		return err
+	}
+	valueOf := func(node metadataLogicalNode) (reflect.Value, error) { return r.value(ctx, node) }
 	err := applicationAccessField(source, "teams").Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
+		if !r.Installation.AllTeams && !r.Installation.AllPublicTeams {
+			id, err := applicationAccessChild(ctx, record, "ID")
+			if err != nil {
+				return err
+			}
+			var selected bool
+			for _, wanted := range r.Installation.TeamIDs {
+				selected, err = id.StringEqual(ctx, wanted)
+				if err != nil || selected {
+					break
+				}
+			}
+			if err != nil || !selected {
+				return err
+			}
+		}
 		if err := r.charge(ctx, 4096); err != nil {
 			return err
 		}
-		var team domain.Team
-		if err := record.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
-			switch key.String() {
-			case "ID", "Private":
-				value, err := r.value(ctx, node)
-				if err != nil {
-					return err
-				}
-				reflect.ValueOf(&team).Elem().FieldByName(key.String()).Set(value)
-			case "ArchivedAt", "RetiredAt":
-				return node.Children(ctx, func(_ reflect.Value, _ metadataLogicalNode) error {
-					value := new(time.Time)
-					reflect.ValueOf(&team).Elem().FieldByName(key.String()).Set(reflect.ValueOf(value))
-					return nil
-				})
-			}
-			return nil
-		}); err != nil {
+		team, err := applicationTeamHeader(ctx, record, valueOf)
+		if err != nil {
 			return err
 		}
 		teams = append(teams, team)
@@ -348,16 +389,8 @@ func (r *ApplicationAccessRead) teams(ctx context.Context, source *metadataLogic
 			if err != nil || !equal {
 				return err
 			}
-			return record.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
-				if key.String() != "ParentTeamID" && key.String() != "Access" {
-					return nil
-				}
-				value, err := r.value(ctx, node)
-				if err == nil {
-					reflect.ValueOf(&policy).Elem().FieldByName(key.String()).Set(value)
-				}
-				return err
-			})
+			policy, err = applicationTeamPolicy(ctx, record, valueOf)
+			return err
 		})
 		if err != nil {
 			return err
@@ -380,15 +413,8 @@ func (r *ApplicationAccessRead) global(ctx context.Context, sources []*metadataL
 	found := false
 	var name, logo metadataLogicalNode
 	for _, source := range sources {
-		err := applicationAccessField(source, "oauthApplications").Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
-			client, err := applicationAccessChild(ctx, record, "ClientID")
-			if err != nil {
-				return err
-			}
-			equal, err := client.StringEqual(ctx, r.Installation.ClientID)
-			if err != nil || !equal {
-				return err
-			}
+		err := visitApplicationRegistrations(ctx, applicationAccessField(source, "oauthApplications"), r.Installation.ClientID, func(record metadataLogicalNode) error {
+			var err error
 			found = true
 			name, err = applicationAccessChild(ctx, record, "Name")
 			if err != nil {

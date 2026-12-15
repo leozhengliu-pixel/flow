@@ -333,27 +333,33 @@ func revokeApplicationCredentialsTx(ctx context.Context, tx *sqlTx, workspace, u
 }
 
 func (s *SQLiteStore) decorateAppUser(ctx context.Context, u *domain.User) error {
+	_, err := s.resolveAppUser(ctx, u)
+	return err
+}
+
+// Return the same installation that supplied the user so credential policy
+// can check its workspace, scopes and grants without a second projection.
+func (s *SQLiteStore) resolveAppUser(ctx context.Context, u *domain.User) (domain.ApplicationInstallation, error) {
 	if !strings.HasPrefix(u.ID, "app_") {
-		return nil
+		return domain.ApplicationInstallation{}, nil
 	}
 	if s.BoundedMetadataEnabled() {
 		read, err := s.BeginApplicationAccessRead(ctx, u.ID, "user")
 		if err != nil {
-			return recordMetadataOutputError(ctx, err)
+			return domain.ApplicationInstallation{}, recordMetadataOutputError(ctx, err)
 		}
 		if !registerMetadataOutputClose(ctx, read.Close) {
 			read.Close()
-			return recordMetadataOutputError(ctx, ErrBoundedMetadataCoverage)
+			return domain.ApplicationInstallation{}, recordMetadataOutputError(ctx, ErrBoundedMetadataCoverage)
 		}
 		*u = read.User
-		return nil
+		return read.Installation, nil
 	}
 	a, err := s.ApplicationByUser(ctx, u.ID)
-	if err != nil {
-		return err
+	if err == nil {
+		*u = a.User()
 	}
-	*u = a.User()
-	return nil
+	return a, err
 }
 
 func (s *SQLiteStore) oauthClientInTransaction(ctx context.Context, tx *sqlTx, id string) (domain.OAuthClient, error) {

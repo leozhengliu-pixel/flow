@@ -87,10 +87,22 @@ func (s *SQLiteStore) checkLiveKeyRecord(ctx context.Context, result APIKeyAuthe
 	if err := s.readLiveKeyPrincipal(ctx, workspace, key.SubjectID(), &result); err != nil {
 		return result, err
 	}
+	principalID := result.User.ID
+	app, err := s.resolveAppUser(ctx, &result.User)
+	if err != nil {
+		return result, err
+	}
+	if !result.User.Active {
+		return result, ErrAuthForbidden
+	}
 	if result.User.App {
-		app, err := s.ApplicationByUser(ctx, result.User.ID)
-		if err != nil {
-			return result, err
+		// A legacy installation can name a different JSON user than its
+		// lookup column. Preserve the policy check on that distinct user.
+		if result.User.ID != principalID {
+			app, err = s.ApplicationByUser(ctx, result.User.ID)
+			if err != nil {
+				return result, err
+			}
 		}
 		if !app.Active || app.WorkspaceKey != workspace || key.OAuthClientID != app.ClientID || !slices.Contains(app.Scopes, "read") {
 			return result, ErrAuthForbidden
@@ -178,12 +190,6 @@ func (s *SQLiteStore) readLiveKeyPrincipal(ctx context.Context, workspace, subje
 		return ErrAuthForbidden
 	}
 	user.Email, user.EmailVerified, user.Active, user.Deleted = email.String, verified.Valid, active == 1, deleted.Valid
-	if err := s.decorateAppUser(ctx, user); err != nil {
-		return err
-	}
-	if !user.Active {
-		return ErrAuthForbidden
-	}
 	return nil
 }
 

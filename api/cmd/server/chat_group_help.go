@@ -9,6 +9,8 @@ import (
 	"flow/api/internal/store"
 )
 
+var errChatHelpDMUnavailable = errors.New("group help DM unavailable")
+
 func (s *server) chatSendGroupHelp(ctx context.Context, record domain.ChatIntegrationRecord, job domain.ChatJob, command chatInboundCommand) error {
 	binding, err := s.chatBindingForChat(ctx, record, command.ChatID)
 	if err != nil {
@@ -41,5 +43,15 @@ func (s *server) chatSendGroupHelp(ctx context.Context, record domain.ChatIntegr
 	}
 	message := chatInteractive(chatCard(chatT(language, "help_title"), elements...))
 	message["receive_id"], message["uuid"] = command.OpenID, chatKey(job.DedupKey, "help")[:32]
-	return s.chatWorkflowRequest(ctx, record, http.MethodPost, "/open-apis/im/v1/messages?receive_id_type=open_id", message, nil)
+	err = s.chatWorkflowRequest(ctx, record, http.MethodPost, "/open-apis/im/v1/messages?receive_id_type=open_id", message, nil)
+	var platform *chatPlatformError
+	if !chatUnavailableToUser(err) || !errors.As(err, &platform) || platform.Retryable || command.ChatID == "" {
+		return err
+	}
+	// The help card contains only the commands available in this group.
+	message["receive_id"], message["uuid"] = command.ChatID, chatKey(job.DedupKey, "group-help")[:32]
+	if err := s.chatWorkflowRequest(ctx, record, http.MethodPost, "/open-apis/im/v1/messages?receive_id_type=chat_id", message, nil); err != nil {
+		return errors.Join(errChatHelpDMUnavailable, err)
+	}
+	return nil
 }

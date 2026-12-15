@@ -3,17 +3,23 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
-
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
+
+	traces "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestScaleAgentTaskPollingCredentialMatrix(t *testing.T) {
@@ -159,4 +165,94 @@ func TestAgentTaskPollingCredentialsMatchAndRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	compare("", http.StatusUnauthorized)
+}
+
+func TestScaleAgentTaskAppPollWork(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		workspace := f.data.Workspace.URLKey
+		team := f.data.Teams[0].ID
+		app, token := agentTaskPollCredential(t, repo, workspace, f.data.Viewer.ID, idgen.New("poll-"), []string{team})
+		f.resources.appUsers = append(f.resources.appUsers, struct{ workspace, id string }{workspace, app.UserID})
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.app_poll", "", nil, func(data *domain.Bootstrap) error {
+			for i := range 411 {
+				id := fmt.Sprintf("other-%04d", i)
+				data.Teams = append(data.Teams, domain.Team{ID: id, Key: fmt.Sprintf("T%04d", i), Name: id})
+				data.TeamSettings[id] = domain.TeamSettings{TeamID: id, Access: "public"}
+				data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{ID: id, ClientID: id, Name: id})
+			}
+			data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{ID: "poll-app", ClientID: app.ClientID, Name: "Poll app", Scopes: []string{"read"}})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service := &server{store: view}
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/agent-tasks", service.listApplicationAgentTasks)
+		admissions := make(chan int64, 2)
+		collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var batch traces.ExportTraceServiceRequest
+			if raw, err := io.ReadAll(r.Body); err != nil || proto.Unmarshal(raw, &batch) != nil {
+				t.Error("could not decode poll trace")
+				return
+			}
+			for _, resource := range batch.ResourceSpans {
+				for _, scope := range resource.ScopeSpans {
+					for _, span := range scope.Spans {
+						if span.Name == "metadata.work.admission" {
+							for _, attr := range span.Attributes {
+								if attr.Key == "flow.stage.count" {
+									admissions <- attr.Value.GetIntValue()
+								}
+							}
+						}
+					}
+				}
+			}
+		}))
+		defer collector.Close()
+		rec, err := telemetry.New(telemetry.Options{Enabled: true, SampleRate: 1, Routes: []string{"/api/agent-tasks"},
+			Targets: [3]telemetry.Target{{}, {URL: collector.URL + "/v1/traces", Interval: 20 * time.Millisecond}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec.Start()
+		defer rec.Close(t.Context())
+		handler := telemetryHandler(rec, mux, service.authenticate(mux), false)
+		for poll := range 2 {
+			reads := 0
+			req := agentTaskPollRequest(http.MethodGet, workspace, "", token, "")
+			req = req.WithContext(store.WithSQLStatementObserver(req.Context(), func(query string) {
+				if strings.Contains(query, "FROM application_installations WHERE user_id=?") {
+					reads++
+				}
+			}))
+			view.MetadataWorkPeakForTesting()
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("app poll: HTTP %d", w.Code)
+			}
+			peak := view.MetadataWorkPeakForTesting()
+			select {
+			case count := <-admissions:
+				t.Logf("poll=%d installation reads=%d admissions=%d peak admitted bytes=%d", poll, reads, count, peak)
+				if reads != 1 || count > 12 || peak > 2<<20 {
+					t.Errorf("expected one installation read, at most 12 admissions and 2 MiB of admitted work")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("missing poll admission trace")
+			}
+			if err := repo.DrainCredentialActivity(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 }
