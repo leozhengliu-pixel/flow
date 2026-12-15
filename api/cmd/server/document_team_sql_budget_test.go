@@ -335,14 +335,10 @@ func applicationTeamSettingsPatchStatement(query string) bool {
 }
 
 func teamSettingsPatchStatement(query, dialect string) bool {
-	// Serving writes validate journal authority and catalog coverage before
-	// admitting the installed generation.
+	// A serving write's publication validates journal authority before
+	// admitting the installed generation. The write kept the catalog
+	// collections current itself, so no catalog audit runs.
 	if strings.HasPrefix(query, "SELECT CASE WHEN EXISTS(SELECT 1 FROM record_journal_coverage WHERE workspace_key=?) OR EXISTS(SELECT 1 FROM record_journal_dirty WHERE workspace_key=? AND (?='' OR tx_id<>?)) OR NOT EXISTS(SELECT 1 FROM record_journal_mode WHERE id=1 AND enabled=1) THEN 1 ELSE 0 END") {
-		return true
-	}
-	if strings.HasPrefix(query, "SELECT CASE WHEN EXISTS(SELECT 1 FROM record_journal_dirty WHERE workspace_key=?) THEN 1 ELSE 0 END + CASE WHEN EXISTS(SELECT 1 FROM workspace_metadata_records r") &&
-		strings.Contains(query, "WHERE r.workspace_key=? AND (v.record_key IS NULL OR v.deleted<>0 OR c.record_key IS NULL OR p.field IS NULL OR p.phase<>2))") &&
-		strings.HasSuffix(query, "WHERE c.workspace_key=? AND r.record_key IS NULL) THEN 1 ELSE 0 END") {
 		return true
 	}
 	// Cold publication validates the collection manifest using only index
@@ -368,7 +364,6 @@ func teamSettingsPatchStatement(query, dialect string) bool {
 		"INSERT INTO account_state(",
 		"INSERT INTO record_journal_commit_v3(",
 		"SELECT (SELECT COUNT(*) FROM record_journal_coverage WHERE workspace_key=?)+(SELECT COUNT(*) FROM record_journal_dirty WHERE workspace_key=?",
-		"SELECT CASE WHEN EXISTS(SELECT 1 FROM record_journal_dirty WHERE workspace_key=?) THEN 1 ELSE 0 END + CASE WHEN EXISTS(SELECT 1 FROM workspace_metadata_records r LEFT JOIN record_versions v ON",
 		"INSERT INTO metadata_catalog_collections(workspace_key,field,last_record_key,started,phase,omissions,digest,revision)",
 		"SELECT workspace_id,(SELECT COALESCE(SUM(revision),0) FROM workspace_cache_revisions",
 		"SELECT enabled,capturing,generation FROM record_journal_mode WHERE id=1",

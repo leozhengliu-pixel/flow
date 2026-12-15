@@ -80,6 +80,28 @@ func TestScaleResidentBackfillAuditAdmissionOnly(t *testing.T) {
 		if metadataBackfillAuditing(t.Context()) || !metadataBackfillAuditing(withMetadataBackfillAudit(t.Context())) {
 			t.Fatal("audit marker")
 		}
+		if metadataWritePublishing(t.Context()) || !metadataWritePublishing(withMetadataWritePublication(t.Context())) {
+			t.Fatal("write publication marker")
+		}
+	})
+
+	// A write's own publication checks the journal alone; every other
+	// recovery also refuses an incomplete catalog collection.
+	t.Run("write publication skips the collection check", func(t *testing.T) {
+		tx, err := f.db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.Tx.ExecContext(t.Context(), rewriteSQL(`UPDATE metadata_catalog_collections SET phase=1 WHERE workspace_key=?`, f.dialect), textArgs(f.dialect, []any{workspace})...); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.validateResidentCoverage(t.Context(), tx, workspace); !errors.Is(err, ErrBoundedMetadataCoverage) {
+			t.Fatalf("read recovery accepted an incomplete collection: %v", err)
+		}
+		if err := f.validateResidentCoverage(withMetadataWritePublication(t.Context()), tx, workspace); err != nil {
+			t.Fatal("write publication refused:", err)
+		}
 	})
 
 	// The audit itself still refuses each kind of gap.

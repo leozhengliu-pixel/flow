@@ -865,8 +865,10 @@ func (s *SQLiteStore) syncColdLegacyWriteLocked(ctx context.Context, workspace s
 // the write changed when that is shown exact (cold_incremental.go),
 // else reloaded from SQL. The caller holds the parent's write lock.
 // reloadResidentWorkspace keeps an image whose stamp already matches SQL.
+// The write kept the catalog collections current in its own transaction, so
+// either path checks only the journal (validateResidentCoverage).
 func (s *SQLiteStore) publishColdLegacyWriteLocked(ctx context.Context, workspace string, logical bool, base *coldPublishBase) (incremental bool) {
-	ctx = context.WithoutCancel(ctx)
+	ctx = withMetadataWritePublication(context.WithoutCancel(ctx))
 	if base != nil && base.workspace == workspace && s.publishColdLegacyWriteIncremental(ctx, base) {
 		return true
 	}

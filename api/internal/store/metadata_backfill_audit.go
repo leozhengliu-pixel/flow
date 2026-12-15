@@ -11,18 +11,22 @@ import (
 // is first installed (publishCreatedWorkspaceLocked). It visits every
 // canonical row of the workspace.
 //
-// Every later reader of an admitted workspace (a request's snapshot
-// recovery, a journaled peer apply, a COLD publication, a single-workspace
-// reload) runs the indexed checks instead: the live journal is
-// authoritative and has no repair or dirty key pending
-// (validateResidentJournal), and every field holding canonical rows has a
-// complete catalog collection (validateResidentCollections). Writers keep
-// the catalog current in the same transaction as the canonical rows
-// (bounded_catalog_collections.go). Running the audit there made each
-// stale-generation read a scan of the whole workspace (#331).
+// A write's own publication of the workspaces it changed
+// (publishColdLegacyWriteLocked: the incremental COLD publication or its
+// reload fallback) checks only the journal (validateResidentJournal): the
+// live journal is authoritative and has no repair or dirty key pending. The
+// write kept the catalog collections current in the same transaction as the
+// canonical rows (bounded_catalog_collections.go).
 //
-// The marker key is unexported and only the admission entry points set it,
-// so no request context can carry it.
+// Every other reader of an admitted workspace (a stale read's snapshot
+// recovery through the validated logical root or readResidentWorkspacePolicy,
+// a journaled peer apply, a single-workspace reload) also checks that every
+// field holding canonical rows has a complete catalog collection
+// (validateResidentCollections). Both are indexed checks. Running the audit
+// there made each stale-generation read a scan of the whole workspace (#331).
+//
+// The marker keys are unexported and only the admission and write
+// publication entry points set them, so no request context can carry them.
 type metadataBackfillAuditKey struct{}
 
 func withMetadataBackfillAudit(ctx context.Context) context.Context {
@@ -34,14 +38,29 @@ func metadataBackfillAuditing(ctx context.Context) bool {
 	return audit
 }
 
+type metadataWritePublicationKey struct{}
+
+func withMetadataWritePublication(ctx context.Context) context.Context {
+	return context.WithValue(ctx, metadataWritePublicationKey{}, true)
+}
+
+func metadataWritePublishing(ctx context.Context) bool {
+	publishing, _ := ctx.Value(metadataWritePublicationKey{}).(bool)
+	return publishing
+}
+
 // validateResidentCoverage runs the full admission audit on an admission
-// path and the indexed journal and collection checks everywhere else.
+// path, the journal check on a write's own publication, and the journal and
+// collection checks everywhere else.
 func (s *SQLiteStore) validateResidentCoverage(ctx context.Context, tx *sqlTx, workspace string) error {
 	if metadataBackfillAuditing(ctx) {
 		return s.validateResidentBackfill(ctx, tx, workspace)
 	}
 	if err := s.validateResidentJournal(ctx, tx, workspace); err != nil {
 		return err
+	}
+	if metadataWritePublishing(ctx) {
+		return nil
 	}
 	return validateResidentCollections(ctx, tx, workspace)
 }

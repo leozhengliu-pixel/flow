@@ -214,9 +214,10 @@ func (r *teamPolicyReaderAt) ReadAt(p []byte, offset int64) (int, error) {
 // in the caller's snapshot before accepting residency.
 //
 // This is the admission audit. Only an admission pass runs it
-// (validateResidentCoverage, metadata_backfill_audit.go): request recoveries,
-// journaled peer applies and COLD publications rely on the indexed journal
-// checks (validateResidentJournal).
+// (validateResidentCoverage, metadata_backfill_audit.go). A write's own COLD
+// publication relies on the indexed journal check (validateResidentJournal);
+// stale reads' snapshot recoveries, journaled peer applies and other reloads
+// add the indexed collection check (validateResidentCollections).
 //
 // Every probe is driven by keys. The workspace's canonical rows are visited
 // once and each is checked by primary-key lookups in record_versions,
