@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -474,6 +476,11 @@ func TestTeamCreateAllocsDoNotScaleWithTeamCount(t *testing.T) {
 
 func importOrgTeamBatch(t *testing.T, repo *SQLiteStore, workspace, prefix string, n int) int {
 	t.Helper()
+	return importOrgTeamBatchContext(t.Context(), t, repo, workspace, prefix, n)
+}
+
+func importOrgTeamBatchContext(ctx context.Context, t *testing.T, repo *SQLiteStore, workspace, prefix string, n int) int {
+	t.Helper()
 	data := repo.Bootstrap()
 	baseStates := make([]domain.WorkflowState, 0, len(data.States))
 	for _, state := range data.States {
@@ -481,7 +488,7 @@ func importOrgTeamBatch(t *testing.T, repo *SQLiteStore, workspace, prefix strin
 			baseStates = append(baseStates, state)
 		}
 	}
-	err := repo.MutateWorkspace(WithColdWork(t.Context(), "team fixture"), workspace, "alm.org_teams_imported", prefix, map[string]int{"count": n}, func(next *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(WithColdWork(ctx, "team fixture"), workspace, "alm.org_teams_imported", prefix, map[string]int{"count": n}, func(next *domain.Bootstrap) error {
 		for i := 0; i < n; i++ {
 			id := fmt.Sprintf("%s-%02d", prefix, i)
 			next.Teams = append(next.Teams, domain.Team{ID: id, Name: id, Key: fmt.Sprintf("IM%02d", i), ExternalSource: "hr:org:node:" + id})
@@ -546,23 +553,57 @@ func TestOrgTeamImportWriteCountStaysConstantAsWorkspaceGrows(t *testing.T) {
 	}
 }
 
+// An org team import writes only the imported records: it runs the same
+// write statements whether the catalog holds 40 or 400 teams, and the COLD
+// publication that follows patches the teams and states it installed rather
+// than reloading the workspace or rebuilding those collections. Counts, not
+// wall time, so a loaded machine cannot fail it.
 func TestOrgTeamImportStaysFastWithLargeCatalog(t *testing.T) {
-	// Measure the legacy scoped importer with an already decoded catalog.
-	repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "import-hotpath.db"))
-	if err != nil {
-		t.Fatal(err)
+	type importCost struct {
+		writes              int
+		incremental, full   int64
+		teamsAndStatesPatch [2]int64
 	}
-	defer repo.Close()
+	measure := func(catalog int) importCost {
+		t.Helper()
+		repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), fmt.Sprintf("import-%d.db", catalog)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer repo.Close()
+		key := seedBulkTeams(t, repo, catalog)
+		var writes atomic.Int64
+		ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+			verb, _, _ := strings.Cut(strings.TrimSpace(query), " ")
+			switch strings.ToUpper(verb) {
+			case "INSERT", "UPDATE", "DELETE", "REPLACE":
+				writes.Add(1)
+			}
+		})
+		incremental, full, _ := ColdPublishCountsForTesting()
+		plans := ColdPublishFieldPlansForTesting()
+		importOrgTeamBatchContext(ctx, t, repo, key, "imp-fast", 10)
+		incrementalAfter, fullAfter, _ := ColdPublishCountsForTesting()
+		plansAfter := ColdPublishFieldPlansForTesting()
+		cost := importCost{writes: int(writes.Load()), incremental: incrementalAfter - incremental, full: fullAfter - full}
+		for index, field := range []string{"teams", "states"} {
+			patched, rebuilt := plansAfter[field][0]-plans[field][0], plansAfter[field][1]-plans[field][1]
+			if rebuilt == 0 {
+				cost.teamsAndStatesPatch[index] = patched
+			}
+		}
+		return cost
+	}
 	catalog := 400
 	if raceDetector {
-		catalog = 80
+		catalog = 160
 	}
-	key := seedBulkTeams(t, repo, catalog)
-	start := time.Now()
-	importOrgTeamBatch(t, repo, key, "imp-fast", 10)
-	elapsed := time.Since(start)
-	if !raceDetector && elapsed > 300*time.Millisecond {
-		t.Fatalf("org team import cloned the catalog: %s", elapsed)
+	small, large := measure(40), measure(catalog)
+	want := importCost{writes: small.writes, incremental: 1, teamsAndStatesPatch: [2]int64{1, 1}}
+	for size, cost := range map[int]importCost{40: small, catalog: large} {
+		if cost.writes == 0 || cost != want {
+			t.Fatalf("org team import with %d teams: %+v, want %+v (the import grew with the catalog)", size, cost, want)
+		}
 	}
 }
 
