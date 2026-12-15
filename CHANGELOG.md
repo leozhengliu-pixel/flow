@@ -8,6 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Give an interactive write that lost a concurrent update a fresh, bounded wait for the write lock, even when its first attempt took longer than 12 seconds. The request deadline still applies (#336).
+- Creating an issue through the API or MCP now plans progress updates only for the linked project records, even when another replica has advanced the workspace. Preparing the initial snapshot no longer holds up other writers (#335).
 
 - Save the title or body of a document whose body is stored in chunks (after a document checkpoint packed it) on MySQL and PostgreSQL. The point writer for editor saves cannot rewrite a chunked body on these databases and answered every such save, renames included, with 503 "The workspace is busy loading for other people" (`database_busy`), however often the client retried; the save now goes to the scoped writer, as other document edits do.
 - Revive a record that a release writing outside the record journal re-created after a journaled delete. Its canonical row existed while its record version stayed a tombstone, so journal repair removed the live record's catalog entry and bounded startup gave up after three repair rounds with `coverage_incomplete`. The canonical table is authoritative: journal repair now records the revival as a journaled write does (the next version, live), catalogues the record and publishes the change, and bounded startup queues such records for that repair before it admits the workspace (#333).

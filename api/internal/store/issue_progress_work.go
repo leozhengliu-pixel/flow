@@ -14,7 +14,7 @@ import (
 // progressProjects follows issueProgressChanges using only a project ID and
 // the presence of a history point. The first occurrence wins for inline
 // collections with duplicate IDs.
-func (r *issueHotInputs) progressProjects(ctx context.Context, before, after []domain.Issue, settings map[string]domain.TeamSettings) ([]string, error) {
+func (r *issueHotInputs) progressProjects(ctx context.Context, before, after []domain.Issue, settings map[string]domain.TeamSettings, selected *[]scopedIndexedRecord) ([]string, error) {
 	// Candidate slices copy issue headers. Include their capacity growth,
 	// the contribution slices used for comparison, and each project's entry.
 	perIssue := uint64(reflect.TypeFor[domain.Issue]().Size())*3 + 512
@@ -47,7 +47,7 @@ func (r *issueHotInputs) progressProjects(ctx context.Context, before, after []d
 	}
 	index, _, _ := metadataLogicalField("projects")
 	var projects []string
-	err = r.source.fields[index].visitProjectIDs(ctx, keys, func(_ int, project metadataLogicalNode) error {
+	err = r.source.fields[index].visitProjectIDs(ctx, keys, func(ordinal int, project metadataLogicalNode) error {
 		id, err := legacyMetadataRecordField(ctx, project, "ID")
 		if err != nil {
 			return err
@@ -75,6 +75,9 @@ func (r *issueHotInputs) progressProjects(ctx context.Context, before, after []d
 				}
 			}
 			projects = append(projects, key)
+			if selected != nil {
+				*selected = append(*selected, scopedIndexedRecord{key, metadataLogicalIndexed{ordinal, project}})
+			}
 			delete(changes, key)
 			break
 		}

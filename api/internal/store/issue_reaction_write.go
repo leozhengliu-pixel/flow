@@ -687,6 +687,8 @@ type scopedIssueReactionProgress struct {
 	before, after   []domain.Issue
 	projects        []string
 	rebuildProjects []string
+	selected        []scopedIndexedRecord
+	points          []legacyMetadataWriteRow
 }
 
 func (*scopedIssueReactionProgress) legacyImportCompaction() bool { return true }
@@ -732,7 +734,7 @@ func (s *SQLiteStore) prepareScopedIssueReactionProgress(ctx context.Context, so
 	if err := scopedIssueReactionTeams(ctx, p.inputs, before, after); err != nil {
 		return nil, err
 	}
-	p.projects, err = p.inputs.progressProjects(ctx, before, after, p.inputs.data.TeamSettings)
+	p.projects, err = p.inputs.progressProjects(ctx, before, after, p.inputs.data.TeamSettings, &p.selected)
 	if err != nil {
 		return nil, err
 	}
@@ -789,7 +791,7 @@ func (p *scopedIssueReactionProgress) Rebuild(ctx context.Context, tx *sqlTx, wo
 	var ordinals []int
 	var projectNodes []metadataLogicalNode
 	index, _, _ := metadataLogicalField("projects")
-	if err := source.fields[index].visitProjectIDs(ctx, keys, func(ordinal int, node metadataLogicalNode) error {
+	visit := func(ordinal int, node metadataLogicalNode) error {
 		cost, err := issueHotProjectionCost(ctx, node, legacyProgressProjectFields)
 		if err != nil {
 			return err
@@ -805,7 +807,14 @@ func (p *scopedIssueReactionProgress) Rebuild(ctx context.Context, tx *sqlTx, wo
 		ordinals = append(ordinals, ordinal)
 		projectNodes = append(projectNodes, node)
 		return nil
-	}); err != nil {
+	}
+	if p.points != nil {
+		for _, row := range p.points {
+			if err := visit(row.ordinal, row.before); err != nil {
+				return nil, err
+			}
+		}
+	} else if err := source.fields[index].visitProjectIDs(ctx, keys, visit); err != nil {
 		return nil, err
 	}
 	if err := scopedIssueReactionTeams(ctx, inputs, p.before, p.after); err != nil {

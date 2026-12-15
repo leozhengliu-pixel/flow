@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // Issue callbacks read project details but leave histories to the scoped
@@ -39,6 +40,7 @@ var issueCreateInputFields = []string{
 }
 
 func cloneIssueCreateInputs(ctx context.Context, source *metadataLogicalSource) (*metadataLogicalSource, error) {
+	defer telemetry.Begin(ctx, telemetry.MetadataSnapshotClone).End()
 	ctx = metadataLogicalSourceScratchContext(ctx, source)
 	return source.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
 		switch name {

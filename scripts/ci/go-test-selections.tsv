@@ -1914,6 +1914,7 @@ dialect	./internal/store	TestScaleIssueAuthorizationLargeIgnoredAndCodec
 dialect	./internal/store	TestScaleIssueAuthorizationLegacyHeaders
 dialect	./internal/store	TestScaleIssueAuthorizationOwnershipAndFailures
 dialect	./internal/store	TestScaleIssueAuthorizationTransferLifetime
+dialect	./internal/store	TestScaleIssueCreateStaleProjectPlan
 dialect	./internal/store	TestScaleIssueEditorCollaboration
 dialect	./internal/store	TestScaleIssueEditorDefaultsAndFailure
 dialect	./internal/store	TestScaleIssueEditorFormerNative

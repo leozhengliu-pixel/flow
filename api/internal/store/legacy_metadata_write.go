@@ -192,7 +192,9 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 		if !progressBackfill && slices.Contains(legacyMetadataPointFields(ctx), field.name) {
 			var err error
 			if progressProjects && field.name == "projects" {
-				if before.Stamp() == stamp {
+				if scoped, ok := progress.(*scopedIssueReactionProgress); ok && a == b {
+					planned, err = plan.scopedProjectHeaders(ctx, f, scoped)
+				} else if before.Stamp() == stamp {
 					planned, err = plan.projectProgressPointHeaders(ctx, f)
 				}
 			} else {
@@ -211,11 +213,12 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 			plan.fields = append(plan.fields, f)
 		}
 	}
-	planProjects := false
+	var projects *legacyMetadataWriteField
 	for _, field := range plan.fields {
-		// With no affected progress, a point project plan only needs to
-		// persist the rows the callback changed.
-		planProjects = planProjects || field.field.name == "projects" && field.point == nil
+		if field.field.name == "projects" {
+			projects = field
+			break
+		}
 	}
 	// Rebase the union in the original field/key order before any metadata
 	// row or root write. The callback-final directory is immutable here.
@@ -233,12 +236,20 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 	if len(conflicts) > 0 {
 		return nil, &metadataConflictError{keys: conflicts}
 	}
-	if progress != nil && (progressProjects || planProjects) {
+	// With no affected progress, a point plan only persists callback edits.
+	if progress != nil && (progressProjects || projects != nil && projects.point == nil) {
 		rebased, err := plan.postimage(ctx, target)
 		if err != nil {
 			return nil, err
 		}
 		defer rebased.Release()
+		if scoped, ok := progress.(*scopedIssueReactionProgress); ok && projects != nil && projects.point != nil && projects.before == projects.next {
+			scoped.points, err = rebasedProjectPoints(ctx, projects, rebased.fields[projects.field.index])
+			if err != nil {
+				return nil, err
+			}
+			defer func() { scoped.points = nil }()
+		}
 		rebuilt, err := progress.Rebuild(ctx, tx, workspace, rebased, time.Now().UTC())
 		if err != nil {
 			return nil, err
@@ -261,7 +272,7 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 				field: field.field, before: canonicalBefore, next: rebuilt.fields[field.field.index],
 			}
 			if field.point != nil {
-				planned, err := plan.rebuiltProjectPointHeaders(ctx, field, replacement)
+				planned, err := plan.rebuiltProjectPointHeaders(ctx, replacement)
 				if err != nil {
 					return nil, err
 				}

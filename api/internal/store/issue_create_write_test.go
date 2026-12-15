@@ -307,7 +307,7 @@ func TestScaleProjectLinkedIssueCreateBudget(t *testing.T) {
 			legacyMetadataPointRefusedForTesting.Store(true)
 			create(view, "refused", 2, 2, 3)
 			legacyMetadataPointRefusedForTesting.Store(false)
-			create(peer, "stale", 0, 1, 4)
+			create(peer, "stale", 2, 1, 4)
 			if events != 3 || countIssueRows(t, view, workspace) != 4 {
 				t.Fatalf("create retry changed event or issue counts: %d events", events)
 			}
@@ -330,4 +330,115 @@ func TestScaleProjectLinkedIssueCreateBudget(t *testing.T) {
 	if large.read-small.read > (largeBytes-smallBytes)/16 {
 		t.Fatal("create read unrelated project bodies")
 	}
+}
+
+func TestScaleIssueCreateStaleProjectPlan(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	view, peer := documentPointView(t, f), documentPointView(t, f)
+	at := time.Now().UTC()
+	projects := documentPointProjects(2048, 2, at.AddDate(0, 0, -2))
+	if err := view.SeedDocumentBudgetProjectsForTesting(t.Context(), workspace, projects); err != nil {
+		t.Fatal(err)
+	}
+	// Start the two writers on the same installed generation.
+	source, err := view.retainMetadataLogicalSource(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer.installMetadataLogicalSource(workspace, source)
+	project := projects[len(projects)-1]
+	untouched := documentPointStoredProject(t, f, projects[0].ID)
+	create := func(repo *SQLiteStore, id string) int64 {
+		work := repo.metadataResidency.work
+		charges := func() int64 {
+			work.mu.Lock()
+			defer work.mu.Unlock()
+			return work.holderAdmissions
+		}
+		before := charges()
+		cost := projectLinkWrite(t, func(ctx context.Context) error {
+			ctx, _ = WithInteractiveWrite(ctx, time.Time{})
+			ctx = WithIssueRecordMutations(ContextWithActor(ctx, f.data.Viewer))
+			input := domain.IssueCreateInput{TeamID: f.data.Teams[0].ID, ProjectID: &project.ID, Title: id}
+			return repo.MutateWorkspaceWithAggregate(ctx, workspace, "issue.created", input, func(data *domain.Bootstrap) (string, error) {
+				if len(data.Projects) != 1 || data.Projects[0].ID != project.ID {
+					return "", fmt.Errorf("expected only the referenced project")
+				}
+				data.Issues = append(data.Issues, domain.Issue{ID: id, Identifier: "PLAN-" + id, Number: data.NextIssueNumber,
+					Title: id, Version: 1, Team: f.data.Teams[0], State: f.data.States[0], Creator: data.Viewer,
+					Project: &domain.ProjectSummary{ID: project.ID, Name: project.Name}, CreatedAt: at, UpdatedAt: at})
+				return id, nil
+			})
+		})
+		count := charges() - before
+		t.Logf("%s: %d work admissions under lock, %d SQL statements", id, count, cost.statements)
+		return count
+	}
+	fresh := create(view, "fresh")
+	stamp, err := readMetadataStamp(t.Context(), f.db, workspace)
+	if err != nil || source.Stamp() == stamp {
+		t.Fatalf("expected the second writer to have a stale generation: %v", err)
+	}
+	stale := create(peer, "stale")
+	if saved := documentPointStoredProject(t, f, project.ID); len(saved.IssueCountHistory) == 0 || saved.IssueCountHistory[len(saved.IssueCountHistory)-1].Value != 2 {
+		t.Fatal("lost a peer's progress")
+	}
+	if got := documentPointStoredProject(t, f, projects[0].ID); !reflect.DeepEqual(got, untouched) {
+		t.Fatal("rewrote an unrelated project")
+	}
+	// The collection-wide proof can be unavailable even though the linked
+	// project is unambiguous and backed by a record.
+	current, err := view.retainMetadataLogicalSource(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer current.Release()
+	field, _, _ := metadataLogicalField("projects")
+	index := current.fields[field].documentProjectIndex()
+	if index == nil {
+		t.Fatal("missing project index")
+	}
+	index.recordIDs = false
+	unproven := create(view, "without-proof")
+	for _, count := range []int64{fresh, stale, unproven} {
+		if count == 0 || count > 512 {
+			t.Fatalf("expected bounded work under lock, got %d admissions", count)
+		}
+	}
+}
+
+func TestIssueCreateRechecksQueuedSnapshot(t *testing.T) {
+	f := journalScaleDatabase(t)
+	view := documentPointView(t, f)
+	workspace := f.data.Workspace.URLKey
+	projectLinkWrite(t, func(ctx context.Context) error {
+		ctx = WithIssueRecordMutations(ContextWithActor(ctx, f.data.Viewer))
+		unlock := view.HoldWriteLockForTesting()
+		defer unlock()
+		done := make(chan error, 1)
+		called := false
+		go func() {
+			input := domain.IssueCreateInput{TeamID: f.data.Teams[0].ID, Title: "Queued"}
+			done <- view.MutateWorkspaceWithAggregate(ctx, workspace, "issue.created", input, func(data *domain.Bootstrap) (string, error) {
+				called = true
+				if len(data.Teams) == 0 || data.Teams[0].Name != "New generation" {
+					return "", fmt.Errorf("callback used the generation from before the lock wait")
+				}
+				return "", ErrNoMutation
+			})
+		}()
+		waitForWriteLockWaiters(t, &view.writeMu, 1, 0)
+		err := view.EditInstalledMetadataFixtureForTesting(ctx, workspace, []string{"teams"}, func(data *domain.Bootstrap) {
+			data.Teams[0].Name = "New generation"
+		})
+		unlock()
+		if writeErr := <-done; writeErr != nil {
+			return writeErr
+		}
+		if !called {
+			t.Fatal("creation callback did not run")
+		}
+		return err
+	})
 }
