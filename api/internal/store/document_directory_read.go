@@ -649,6 +649,10 @@ func (r *DocumentRead) loadRevisionPage(ctx context.Context, request DocumentRea
 	if choice.id == "" || len(r.Data.Documents) != 1 || r.Data.Documents[0].ID != choice.id {
 		return nil, 0, false, ErrMetadataRecordQuery
 	}
+	return r.revisionPageFromNode(ctx, choice.node, start, limit, summary)
+}
+
+func (r *DocumentRead) revisionPageFromNode(ctx context.Context, document metadataLogicalNode, start, limit int, summary bool) ([]domain.DocumentRevision, int, bool, error) {
 	var fields []string
 	if summary {
 		fields = directoryOutputFields(reflect.TypeFor[domain.DocumentRevision](), "Content", "ContentState", "ContentData", "Offloaded")
@@ -657,7 +661,8 @@ func (r *DocumentRead) loadRevisionPage(ctx context.Context, request DocumentRea
 	var revisions []domain.DocumentRevision
 	var total int
 	var current bool
-	err = choice.node.Children(ctx, func(field reflect.Value, child metadataLogicalNode) error {
+	document.sparse = true
+	err := document.Children(ctx, func(field reflect.Value, child metadataLogicalNode) error {
 		if field.String() != "Revisions" {
 			return nil
 		}
@@ -688,7 +693,7 @@ func (r *DocumentRead) loadRevisionPage(ctx context.Context, request DocumentRea
 			}
 			item := value.Interface().(domain.DocumentRevision)
 			if summary && index == 0 {
-				current, err = r.revisionIsCurrent(ctx, choice.node, revision, item.Title)
+				current, err = r.revisionIsCurrent(ctx, document, revision, item.Title)
 				if err != nil {
 					return err
 				}

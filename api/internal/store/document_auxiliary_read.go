@@ -16,6 +16,8 @@ type DocumentAuxiliaryReadRequest struct {
 	Ref     string
 	Drafts  bool
 	History bool
+	// PageHistory defers live revisions until the handler selects a visible document.
+	PageHistory bool
 }
 
 // DocumentAuxiliaryRead owns the installed reference matches and auxiliary
@@ -25,6 +27,7 @@ type DocumentAuxiliaryRead struct {
 	Data     domain.Bootstrap
 	document *DocumentRead
 	borrowed bool
+	history  map[string]metadataLogicalNode
 	once     sync.Once
 }
 
@@ -32,6 +35,7 @@ func (r *DocumentAuxiliaryRead) Close() {
 	if r != nil {
 		r.once.Do(func() {
 			r.Data = domain.Bootstrap{}
+			r.history = nil
 			if r.document != nil {
 				r.document.Close()
 				r.document = nil
@@ -70,11 +74,30 @@ func (r *DocumentAuxiliaryRead) LoadRevisionBodies(ctx context.Context, revision
 	return ctx.Err()
 }
 
+// LoadRevisionPage uses the projected occurrence, including when an earlier
+// alias match was hidden by the viewer's policy.
+func (r *DocumentAuxiliaryRead) LoadRevisionPage(ctx context.Context, doc domain.Document, start, limit int) ([]domain.DocumentRevision, int, error) {
+	if r == nil || r.document == nil {
+		return nil, 0, errMetadataLogicalClosed
+	}
+	node, ok := r.history[doc.ID]
+	if !ok || start < 0 || limit < 1 || limit > 200 {
+		return nil, 0, ErrMetadataRecordQuery
+	}
+	if node.typ == nil {
+		total := len(doc.Revisions)
+		start = min(start, total)
+		return slices.Clone(doc.Revisions[start : start+min(limit, total-start)]), total, nil
+	}
+	page, total, _, err := r.document.revisionPageFromNode(ctx, node, start, limit, false)
+	return page, total, err
+}
+
 func (s *SQLiteStore) BeginDocumentAuxiliaryRead(ctx context.Context, workspace, userID string, key *domain.APIKey, request DocumentAuxiliaryReadRequest) (_ *DocumentAuxiliaryRead, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
 	}
-	if request.Drafts == request.History {
+	if request.Drafts == request.History || request.PageHistory && !request.History {
 		return nil, ErrMetadataRecordQuery
 	}
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
@@ -153,23 +176,51 @@ func (s *SQLiteStore) BeginDocumentAuxiliaryRead(ctx context.Context, workspace,
 		}
 	}
 	excluded := []string{"Content", "ContentState", "ContentData", "Attachments"}
-	if request.Drafts {
+	if request.Drafts || request.PageHistory {
 		excluded = append(excluded, "Revisions")
 	}
+	if request.PageHistory {
+		read.history = make(map[string]metadataLogicalNode)
+	}
 	directory := &DocumentDirectoryRead{owner: document.owner}
+	var matches []metadataLogicalNode
 	if err = document.owner.visitNative(snapshot, "documents", func(_ int, node metadataLogicalNode) error {
 		return document.owner.withHeader(snapshot, node, []string{"ID", "SlugID", "PreviousSlugIDs"}, func(header reflect.Value) error {
 			if !documentAuxiliaryMatches(header.Interface().(domain.Document), request.Ref) {
 				return nil
 			}
-			value, err := directory.header(snapshot, node, directoryOutputFields(reflect.TypeFor[domain.Document](), excluded...))
-			if err == nil {
-				document.Data.Documents = append(document.Data.Documents, value.Interface().(domain.Document))
+			if err := document.owner.reserve(snapshot, 1024); err != nil {
+				return err
 			}
-			return err
+			matches = append(matches, node)
+			if request.PageHistory {
+				id := header.Interface().(domain.Document).ID
+				if _, duplicate := read.history[id]; duplicate {
+					// ID alone cannot identify the occurrence after projection.
+					read.history[id] = metadataLogicalNode{}
+				} else {
+					read.history[id] = node
+				}
+			}
+			return nil
 		})
 	}); err != nil {
 		return nil, err
+	}
+	for _, node := range matches {
+		value, err := directory.header(snapshot, node, directoryOutputFields(reflect.TypeFor[domain.Document](), excluded...))
+		if err != nil {
+			return nil, err
+		}
+		doc := value.Interface().(domain.Document)
+		if request.PageHistory && read.history[doc.ID].typ == nil {
+			versions, err := directory.header(snapshot, node, []string{"Revisions"})
+			if err != nil {
+				return nil, err
+			}
+			doc.Revisions = versions.Interface().(domain.Document).Revisions
+		}
+		document.Data.Documents = append(document.Data.Documents, doc)
 	}
 	if err = document.documentProjects(snapshot, nil, true); err != nil {
 		return nil, err
