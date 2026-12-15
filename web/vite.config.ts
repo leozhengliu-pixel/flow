@@ -110,6 +110,10 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => ({
   resolve: { alias: { '@': path.resolve(import.meta.dirname, './src') } },
   // Radix is pre-bundled in dev with its own copy of floating-ui; route that copy through the same module.
   optimizeDeps: { rolldownOptions: { plugins: [snapFloatingPositions()] } },
+  // Bundle the SPA route parser into the classic worker at the existing registration URL.
+  worker: { rolldownOptions: { output: {
+    entryFileNames: chunk => chunk.name === 'sw' ? 'sw.js' : 'assets/[name]-[hash].js',
+  } } },
   build: {
     // Small KaTeX fonts must stay same-origin files under font-src 'self', not data URLs.
     assetsInlineLimit: (file: string) => /\.(?:woff2?|ttf|otf|eot)$/i.test(file) ? false : undefined,

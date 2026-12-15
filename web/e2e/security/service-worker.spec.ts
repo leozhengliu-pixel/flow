@@ -8,7 +8,7 @@ let api: RunningApi
 test.beforeAll(async () => { api = await startApi({ csp: 'enforce' }) })
 test.afterAll(async () => { await api?.stop() })
 
-// public/sw.js is registered by the production build only (src/lib/service-worker.ts), so this needs the built app the Go
+// src/sw.js is registered by the production build only (src/lib/service-worker.ts), so this needs the built app the Go
 // server serves, not the dev server. It caches content-hashed /assets/ files cache-first.
 test('the asset service worker registers, activates and serves from its cache under the enforced policy', async ({ page, context }) => {
   const account = await signUp(context, api.origin, 'service-worker')
@@ -36,8 +36,8 @@ test('the asset service worker registers, activates and serves from its cache un
   await page.reload()
   await expect(page.locator('main').first()).toBeVisible()
   await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toBe(`${api.origin}/sw.js`)
-  await expect.poll(async () => page.evaluate(async () => (await (await caches.open('flow-assets-v2')).keys()).length), { timeout: 15_000 }).toBeGreaterThan(0)
-  const cached = await page.evaluate(async () => (await (await caches.open('flow-assets-v2')).keys()).map(request => new URL(request.url).pathname))
+  await expect.poll(async () => page.evaluate(async () => (await (await caches.open('flow-assets-v3')).keys()).length), { timeout: 15_000 }).toBeGreaterThan(0)
+  const cached = await page.evaluate(async () => (await (await caches.open('flow-assets-v3')).keys()).map(request => new URL(request.url).pathname))
   expect(cached.every(path => path.startsWith('/assets/'))).toBe(true)
 
   // Offline, a cached asset still answers (the worker's fetch handler ran), and a file it never cached fails.
@@ -87,8 +87,8 @@ test('a new worker version activates without closing the page and retires its ol
     const violations = await watchViolations(page)
     await page.goto(`${origin}/${account.workspaceKey}/issues/all`)
     await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.state)).toBe('activated')
-    await page.evaluate(async () => { await (await caches.open('flow-assets-v2')).put('/assets/old-AbCdEf12.js', new Response('old')) })
-    script = script.replace("'flow-assets-v2'", "'flow-assets-security-v2'")
+    await page.evaluate(async () => { await (await caches.open('flow-assets-v3')).put('/assets/old-AbCdEf12.js', new Response('old')) })
+    script = script.replace('flow-assets-v3', 'flow-assets-security-v3')
     const updated = await page.evaluate(async () => {
       const registration = (await navigator.serviceWorker.getRegistration())!
       const previous = registration.active!
@@ -102,10 +102,10 @@ test('a new worker version activates without closing the page and retires its ol
     expect(updated).toEqual({ previous: 'redundant', waiting: undefined })
     // controllerchange can precede completion of the new worker's activate event.
     await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.state)).toBe('activated')
-    await expect.poll(() => page.evaluate(() => caches.has('flow-assets-v2'))).toBe(false)
+    await expect.poll(() => page.evaluate(() => caches.has('flow-assets-v3'))).toBe(false)
     await page.reload()
     await expect(page.locator('main').first()).toBeVisible()
-    await expect.poll(() => page.evaluate(async () => (await (await caches.open('flow-assets-security-v2')).keys()).length)).toBeGreaterThan(0)
+    await expect.poll(() => page.evaluate(async () => (await (await caches.open('flow-assets-security-v3')).keys()).length)).toBeGreaterThan(0)
     expect(violations.all()).toEqual([])
   } finally {
     await gateway.stop()
@@ -118,7 +118,7 @@ test('the browser kill switch unregisters the worker and clears only Flow asset 
   await page.goto(`${api.origin}/${account.workspaceKey}/issues/all`)
   await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.state)).toBe('activated')
   await page.evaluate(async () => {
-    await (await caches.open('flow-assets-v2')).put('/assets/old-AbCdEf12.js', new Response('old'))
+    await (await caches.open('flow-assets-v3')).put('/assets/old-AbCdEf12.js', new Response('old'))
     await caches.open('unrelated-cache')
     localStorage.setItem('flow:disable-sw', '1')
   })
@@ -166,7 +166,7 @@ test('a deployed kill-switch script unregisters on the next update check', async
   }
 })
 
-test('navigations get the cached app shell at once, a new deploy is used from the next load, server and sign-in routes never', async ({ page, context }) => {
+test('navigations use the latest deploy online and only app pages get the cached shell offline', async ({ page, context }) => {
   let marker = ''
   const gateway = await startProxy(api.port, { intercept: { '/': (request, response) => {
     // The root page as the server sends it, plus a marker standing in for a new deploy's HTML.
@@ -202,13 +202,11 @@ test('navigations get the cached app shell at once, a new deploy is used from th
     expect(stored.assets).toBeGreaterThan(0)
     expect(stored.stored).toBe(stored.assets)
 
-    // A new deploy: the page still opens with the stored shell, the new one is stored meanwhile and used next time.
+    // A new deploy is visible immediately, then stored for offline startup.
     marker = 'deploy-two'
     await page.goto(`${origin}/`)
-    expect(await page.evaluate(() => document.documentElement.innerHTML.includes('deploy-two'))).toBe(false)
-    await expect.poll(shellHtml, { timeout: 15_000 }).toContain('deploy-two')
-    await page.goto(`${origin}/`)
     expect(await page.evaluate(() => document.documentElement.innerHTML.includes('deploy-two'))).toBe(true)
+    await expect.poll(shellHtml, { timeout: 15_000 }).toContain('deploy-two')
     await expect(page.locator('main').first()).toBeVisible()
 
     // Offline, an app page still opens from the shell; the API, sign-in pages and files are never answered by it.

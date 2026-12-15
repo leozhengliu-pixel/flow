@@ -1,19 +1,18 @@
-// Flow's service worker (registered by production builds only, see src/lib/service-worker.ts).
-// - Content-hashed build output (/assets/<name>-<hash>.ext) is served cache-first.
-// - Page navigations get the app shell (index.html) from the cache at once, while a fresh copy is fetched in the
-//   background (stale-while-revalidate). A shell is stored only together with every hashed file it references, in a
-//   cache nothing trims, and it is served only while all of them are present: a cached shell never points at an
-//   evicted file. A new deploy's shell is stored once its files are, and pages load it from the next navigation on.
-// - Never intercepted: /api, /uploads and the other server routes, sign-in/sign-up/OAuth/SSO callback pages, files,
-//   other origins, and anything but GET.
+import { parseAppRoute } from './lib/app-routes'
+
+// Flow's production worker (registered by src/lib/service-worker.ts).
+// Hashed assets are cache-first. For Flow pages only, use a complete cached shell if fetch fails.
+// An HTTP response, including a redirect or a proxy's error page, always wins.
 // Kill switch: replace this file with one that calls self.registration.unregister(); clients drop the worker on
 // their next update check. Clients can also set localStorage['flow:disable-sw'] = '1': the page then sends RETIRE
 // before it unregisters this worker, which stops every cache write still in flight and drops the caches once the
 // last one settles, so a worker that keeps running for its old page cannot recreate what the page removed.
-const ASSET_CACHE = 'flow-assets-v2'
+const ASSET_CACHE = 'flow-assets-v3'
 const SHELL_CACHE = 'flow-shell-v2'
 const OWNED_CACHE = /^flow-(?:assets|shell)-/
+const WORKSPACES_KEY = '/__flow-workspaces'
 const SHELL_KEY = '/__flow-app-shell'
+const SHELL_MARKER = 'class="flow-startup"'
 const SHELL_ASSETS_HEADER = 'x-flow-shell-assets'
 const MAX_ENTRIES = 400
 // Vite emits name-[hash].ext; an unhashed file in /assets/ could change in place, so it is never cached.
@@ -27,6 +26,14 @@ const NETWORK_PAGES = ['auth', 'oauth', 'connect', 'login', 'signup', 'verify-em
 const BODY_HEADERS = ['content-length', 'content-encoding', 'transfer-encoding']
 const RETIRE = 'flow:retire'
 let retired = false
+let workspaces
+
+// A worker can restart between navigations. Restore the last account's keys without
+// delaying the network request or treating an arbitrary first segment as a workspace.
+const restored = caches.match(WORKSPACES_KEY, { cacheName: SHELL_CACHE })
+  .then(response => response?.json())
+  .then(keys => { workspaces ??= new Set(keys) })
+  .catch(() => { workspaces ??= new Set() })
 
 self.addEventListener('install', () => self.skipWaiting())
 
@@ -42,6 +49,16 @@ async function dropOwnedCaches() {
 }
 
 self.addEventListener('message', event => {
+  if (event.data?.type === 'flow:workspaces' && Array.isArray(event.data.keys) && !retired) {
+    const keys = event.data.keys
+    workspaces = new Set(keys)
+    installing = installing.then(async () => {
+      const cache = await caches.open(SHELL_CACHE)
+      if (!retired) await cache.put(WORKSPACES_KEY, Response.json(keys))
+    }).catch(() => {})
+    event.waitUntil(installing)
+    return
+  }
   if (event.data !== RETIRE) return
   retired = true
   event.waitUntil(installing.then(dropOwnedCaches).catch(() => {}))
@@ -52,13 +69,14 @@ async function trim(cache) {
   for (const request of keys.slice(0, Math.max(0, keys.length - MAX_ENTRIES))) await cache.delete(request)
 }
 
-function shellPage(url) {
+function shellRoute(url) {
   const path = url.pathname
-  if (SERVER_PATHS.includes(path) || SERVER_PREFIXES.some(prefix => path.startsWith(prefix))) return false
-  const segments = path.split('/').filter(Boolean)
-  if (segments.length && NETWORK_PAGES.includes(segments[0].toLowerCase())) return false
-  // A file name (sw.js, favicon.svg, ...) is never a page of the app.
-  return !segments.length || !/\.[A-Za-z0-9]+$/.test(segments[segments.length - 1])
+  if (SERVER_PATHS.includes(path) || SERVER_PREFIXES.some(prefix => path.startsWith(prefix))) return
+  if (/\.[A-Za-z0-9]+\/?$/.test(path)) return
+  const route = parseAppRoute(path, url.search)
+  if (route.kind === 'root') return route
+  if (route.kind === 'not-found' || !route.workspaceSlug || NETWORK_PAGES.includes(route.workspaceSlug.toLowerCase())) return
+  if (!workspaces || ownsRoute(route)) return route
 }
 
 function shellAssets(html) {
@@ -75,8 +93,11 @@ function isShellResponse(response) {
 async function cachedShell() {
   const cache = await caches.open(SHELL_CACHE)
   const [shell, keys] = await Promise.all([cache.match(SHELL_KEY), cache.keys()])
+  // Earlier workers accepted any HTML with hashed assets, including sibling apps.
   if (!shell) return undefined
-  const assets = shell.headers.get(SHELL_ASSETS_HEADER)?.split(' ') ?? shellAssets(await shell.clone().text())
+  const html = await shell.clone().text()
+  if (!html.includes(SHELL_MARKER)) return undefined
+  const assets = shell.headers.get(SHELL_ASSETS_HEADER)?.split(' ') ?? shellAssets(html)
   const files = new Set(keys.map(request => request.url))
   if (assets.length && assets.every(path => files.has(new URL(path, self.location.origin).href))) return shell
 }
@@ -89,7 +110,7 @@ function installShell(response) {
     const html = await response.text()
     const assets = shellAssets(html)
     // Not the app's page (an error page, a proxy's answer): keep what is stored.
-    if (!assets.length || retired) return
+    if (!assets.length || !html.includes(SHELL_MARKER) || retired) return
     const shellCache = await caches.open(SHELL_CACHE)
     const assetCache = await caches.open(ASSET_CACHE)
     const cached = new Set((await shellCache.keys()).map(request => request.url))
@@ -113,7 +134,7 @@ function installShell(response) {
         await previous.text() === html && previous.headers.get('content-security-policy') === headers.get('content-security-policy')) return
     if (retired) return
     await shellCache.put(SHELL_KEY, new Response(html, { status: 200, statusText: 'OK', headers }))
-    const keep = new Set([SHELL_KEY, ...assets])
+    const keep = new Set([SHELL_KEY, WORKSPACES_KEY, ...assets])
     for (const request of await shellCache.keys()) {
       if (retired) return
       if (keep.has(new URL(request.url).pathname)) continue
@@ -126,41 +147,28 @@ function installShell(response) {
   return installing
 }
 
-async function revalidateShell(url) {
-  try {
-    const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store' })
-    if (isShellResponse(response)) await installShell(response)
-  } catch { /* offline: the stored shell stays */ }
+function ownsRoute(route) {
+  return route.kind === 'root' || workspaces.has(route.workspaceSlug)
 }
 
-async function navigate(event) {
-  if (event.request.cache === 'reload' || event.request.cache === 'no-cache') {
-    // Start the requested network reload while checking the offline shell.
-    // Either response can take the fast path without waiting for the other.
-    const network = fetch(event.request)
-    const cached = cachedShell()
-    try {
-      return await Promise.any([
-        network.then(response => {
-          if (!isShellResponse(response)) throw new Error('No app shell from the server')
-          event.waitUntil(installShell(response.clone()))
-          return response
-        }),
-        cached.then(shell => {
-          if (!shell) throw new Error('No stored app shell')
-          event.waitUntil(network.catch(() => undefined))
-          return shell
-        }),
-      ])
-    } catch { return network }
+async function navigate(event, route) {
+  let response
+  try {
+    response = await fetch(event.request)
+  } catch (error) {
+    await restored
+    if (ownsRoute(route)) {
+      const shell = await cachedShell().catch(() => undefined)
+      if (shell) return shell
+    }
+    throw error
   }
-  const shell = await cachedShell().catch(() => undefined)
-  if (shell) {
-    event.waitUntil(revalidateShell(event.request.url))
-    return shell
+  if (isShellResponse(response)) {
+    const copy = response.clone()
+    event.waitUntil(restored.then(() => {
+      if (ownsRoute(route)) return installShell(copy)
+    }))
   }
-  const response = await fetch(event.request)
-  if (isShellResponse(response)) event.waitUntil(installShell(response.clone()))
   return response
 }
 
@@ -191,7 +199,8 @@ self.addEventListener('fetch', event => {
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
   if (request.mode === 'navigate') {
-    if (shellPage(url)) event.respondWith(navigate(event))
+    const route = shellRoute(url)
+    if (route) event.respondWith(navigate(event, route))
     return
   }
   if (url.pathname.startsWith('/assets/') && HASHED.test(url.pathname)) event.respondWith(asset(event))

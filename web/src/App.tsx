@@ -1,3 +1,4 @@
+import { syncWorkerWorkspaces } from "@/lib/service-worker";
 import { overlayUserSettings, USER_SETTINGS_OVERRIDES_EVENT } from "@/lib/user-settings-overrides";
 import { COMMENT_ACTION_RESOLVED, COMMENT_ACTIONS_CHANGED, type CommentActionResolution } from '@/lib/comment-actions';
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints';
@@ -832,6 +833,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const [bootstrapRetry, setBootstrapRetry] = useState(0);
   const initialIssueRef = useRef<{key:string;viewerId:string;issue:Issue} | null>(null);
   const [authReady, setAuthReady] = useState(Boolean(localStartup));
+  useEffect(() => {
+    if (authReady) return syncWorkerWorkspaces(account?.workspaces.map(item => item.workspace.urlKey) ?? []);
+  }, [account, authReady]);
   // The session can render before the sign-in navigation commits its transition.
   const confirmedAuthNavigation = useRef<string | undefined>(undefined);
   // The session and account requests could not reach the server; startup keeps retrying (startupRetryRef retries now).

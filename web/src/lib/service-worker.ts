@@ -1,9 +1,10 @@
 /**
- * Registers /sw.js, which caches content-hashed /assets/ files cache-first and answers page navigations with the
- * cached app shell while it revalidates it (see public/sw.js). Production only; set
- * localStorage['flow:disable-sw'] = '1' (or build with VITE_DISABLE_SW=1) to opt out, which also removes a worker
- * and caches that an earlier visit installed.
+ * Registers /sw.js, which caches content-hashed /assets/ files and provides an offline shell for Flow pages.
+ * Production only. Set localStorage['flow:disable-sw'] = '1' (or build with VITE_DISABLE_SW=1) to opt out,
+ * which also removes a worker and caches that an earlier visit installed.
  */
+
+import workerURL from '../sw.js?worker&url'
 
 const DISABLE_KEY = 'flow:disable-sw'
 // The worker's caches: hashed files and the app shell (any version).
@@ -19,6 +20,20 @@ export function serviceWorkerEnabled(
   } catch {
     return true
   }
+}
+
+// Send only workspace keys, including when a new worker claims an already open page.
+export function syncWorkerWorkspaces(keys: string[]) {
+  if (!serviceWorkerEnabled()) return
+  const workers = navigator.serviceWorker
+  const publish = () => {
+    if (workers.controller?.scriptURL === new URL(workerURL, window.location.href).href) {
+      workers.controller.postMessage({ type: 'flow:workspaces', keys })
+    }
+  }
+  workers.addEventListener('controllerchange', publish)
+  publish()
+  return () => workers.removeEventListener('controllerchange', publish)
 }
 
 // Tells a worker that keeps running for an old page to stop writing caches (see public/sw.js).
@@ -39,10 +54,10 @@ export function registerServiceWorker() {
   const enabled = serviceWorkerEnabled()
   // A controlled navigation already triggers the browser's update check.
   // Registering the same script again can overlap the next navigation.
-  if (enabled && navigator.serviceWorker.controller?.scriptURL === new URL('/sw.js', window.location.href).href) return
+  if (enabled && navigator.serviceWorker.controller?.scriptURL === new URL(workerURL, window.location.href).href) return
   // Registration waits for load so the worker never competes with the first paint.
   const run = () => {
-    const task = enabled ? navigator.serviceWorker.register('/sw.js') : removeServiceWorker()
+    const task = enabled ? navigator.serviceWorker.register(workerURL) : removeServiceWorker()
     void Promise.resolve(task).catch(() => {})
   }
   if (!enabled && !import.meta.env.PROD) return

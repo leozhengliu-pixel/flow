@@ -7,6 +7,17 @@ const test = workspace.extend<{ shellOrigin: { url: string; disconnect: () => Pr
   shellOrigin: async ({ baseURL }, provide) => {
     const upstream = new URL(baseURL!)
     const proxy = createServer((incoming, outgoing) => {
+      const path = incoming.url?.split('?')[0]
+      if (path === '/authorize') {
+        outgoing.writeHead(200, { 'content-type': 'text/html' })
+        outgoing.end('<h1>Identity bridge</h1>')
+        return
+      }
+      if (path?.endsWith('/search') && incoming.url?.includes('?bridge')) {
+        outgoing.writeHead(302, { location: '/authorize?from=search' })
+        outgoing.end()
+        return
+      }
       const request = httpRequest({
         hostname: upstream.hostname, port: upstream.port, path: incoming.url,
         method: incoming.method, headers: incoming.headers,
@@ -92,4 +103,29 @@ test('activates the production app-shell worker alongside the local store', asyn
     return { asset: cached.status, api: api?.status ?? null }
   }, { apiPath, workspaceKey })
   expect(result).toEqual({ asset: 200, api: null })
+})
+
+test('leaves same-origin proxy pages and redirects intact and opens Flow offline', async ({ page, context, request, workspaceKey, shellOrigin }) => {
+  if (process.env.FLOW_LOCAL_STORE_REAL_AUTH === '1') {
+    await context.addCookies((await request.storageState()).cookies)
+  }
+  const workspace = `${shellOrigin.url}/${workspaceKey}`
+  await page.goto(`${workspace}/inbox`)
+  await expect(page.locator('main').first()).toBeVisible()
+  await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.state)).toBe('activated')
+  await page.reload()
+  await expect.poll(() => page.evaluate(async () => !!await caches.match('/__flow-app-shell'))).toBe(true)
+
+  const bridge = await page.goto(`${shellOrigin.url}/authorize?client_id=flow`)
+  await expect(page.getByRole('heading', { name: 'Identity bridge' })).toBeVisible()
+  expect(bridge?.fromServiceWorker()).toBe(false)
+  await page.goto(`${workspace}/search?bridge`)
+  await expect(page).toHaveURL(`${shellOrigin.url}/authorize?from=search`)
+  await expect(page.getByRole('heading', { name: 'Identity bridge' })).toBeVisible()
+
+  await shellOrigin.disconnect()
+  const offline = await page.goto(`${workspace}/projects/all`)
+  expect(offline?.fromServiceWorker()).toBe(true)
+  expect(offline?.headers()['x-flow-shell-assets']).toContain('/assets/')
+  expect(await offline?.text()).toContain('class="flow-startup"')
 })

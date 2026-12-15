@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Let same-origin sign-in redirects and sibling apps reach the server when Flow's service worker is installed. Flow pages still open from the cached shell offline (#342).
 - Show the custom due date picker above the Create issue dialog. Opened from the More menu or the due date menu it rendered behind the dialog (z-index 700/701 against 980/981 and 1000 for the menus) and could not be used; the picker now sits on the shared nested dialog layer (`--layer-nested-dialog-overlay` / `--layer-nested-dialog`), and the menus close when it opens (#341).
 - Give an interactive write that lost a concurrent update a fresh, bounded wait for the write lock, even when its first attempt took longer than 12 seconds. The request deadline still applies (#336).
 - Creating an issue through the API or MCP now plans progress updates only for the linked project records, even when another replica has advanced the workspace. Preparing the initial snapshot no longer holds up other writers (#335).
