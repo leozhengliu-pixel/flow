@@ -1,7 +1,8 @@
 /* "Set due date" dialog, measured on the reference app: 562 wide (16px from each window edge below that), one third of
    the free height above it, a field and two month grids; below 641px wide the grids are dropped. */
-.dialog-overlay.flow-due-dialog-overlay { background: var(--release-dialog-overlay); }
+.dialog-overlay.flow-due-dialog-overlay { z-index: var(--layer-nested-dialog-overlay); background: var(--release-dialog-overlay); }
 .dialog-content.flow-due-dialog {
+  z-index: var(--layer-nested-dialog);
   box-sizing: border-box;
   left: 50%;
   top: var(--dialog-top);

@@ -50,7 +50,7 @@ function DateIcon({ sheet = false }: { sheet?: boolean }) {
   return desktop || sheet ? <CalendarIcon size={16}/> : <IssueActionGlyph label="Due date" fallback={<FlowGlyph name="dateAdd"/>}/>
 }
 
-export function DueDateCommand({ value, onSelect, className = '', autoFocus = true, extraOptions = [], allowRemove = true, sheet = false }: { value?: string; onSelect: (value: string) => Promise<void>; className?: string; autoFocus?: boolean; extraOptions?: {label: string; value: string}[]; allowRemove?: boolean; /** Laid out as the phone property sheet: its row geometry and the plain calendar glyph. */ sheet?: boolean }) {
+export function DueDateCommand({ value, onSelect, className = '', autoFocus = true, extraOptions = [], allowRemove = true, sheet = false, onCustomOpen }: { value?: string; onSelect: (value: string) => Promise<void>; className?: string; autoFocus?: boolean; extraOptions?: {label: string; value: string}[]; allowRemove?: boolean; /** Laid out as the phone property sheet: its row geometry and the plain calendar glyph. */ sheet?: boolean; /** Called when the custom date dialog opens, so a surrounding menu can close first. */ onCustomOpen?: () => void }) {
   const { t } = useI18n()
   const desktop = useDesktopLayout()
   const [query, setQuery] = useState('')
@@ -78,7 +78,7 @@ export function DueDateCommand({ value, onSelect, className = '', autoFocus = tr
     const parsed = parseNaturalDate(query)
     if (parsed) void choose(parsed)
   }
-  const openCustom = () => { void requestDueDate(value).then(next => { if (next) void choose(next) }) }
+  const openCustom = () => { onCustomOpen?.(); void requestDueDate(value).then(next => { if (next) void choose(next) }) }
   // The reference app drops "End of this week" when it is the same day as tomorrow (or already past).
   const showEndOfWeek = desktop || dates.endOfWeek > dates.tomorrow && dates.endOfWeek !== dates.week
 
