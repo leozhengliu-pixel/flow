@@ -71,7 +71,8 @@ func openAdmissionDrift(t *testing.T, config DatabaseConfig) *SQLiteStore {
 
 // injectAdmissionDrift leaves what a writer outside the record journal left
 // in #333: a canonical document with neither a record version nor a catalog
-// row, and API key catalog rows without canonical records. Every collection
+// row, a document re-created after a journaled delete (a tombstone version and
+// no catalog row), and API key catalog rows without canonical records. Every collection
 // checkpoint stays complete and no journal key is pending.
 func injectAdmissionDrift(ctx context.Context, t *testing.T, repo *SQLiteStore, workspace string) {
 	t.Helper()
@@ -85,6 +86,12 @@ func injectAdmissionDrift(ctx context.Context, t *testing.T, repo *SQLiteStore, 
 	exec(`DELETE FROM record_versions WHERE workspace_key=? AND field='documents' AND record_key=?`, workspace, document)
 	exec(`DELETE FROM metadata_catalog_relations WHERE workspace_key=? AND field='documents' AND record_key=?`, workspace, document)
 	exec(`DELETE FROM metadata_catalog WHERE workspace_key=? AND field='documents' AND record_key=?`, workspace, document)
+	// A journaled delete left a tombstone and retired the catalog row, then
+	// the old writer wrote the record again.
+	const recreated = "drift-document-0"
+	exec(`UPDATE record_versions SET version=version+1,deleted=1 WHERE workspace_key=? AND field='documents' AND record_key=?`, workspace, recreated)
+	exec(`DELETE FROM metadata_catalog_relations WHERE workspace_key=? AND field='documents' AND record_key=?`, workspace, recreated)
+	exec(`DELETE FROM metadata_catalog WHERE workspace_key=? AND field='documents' AND record_key=?`, workspace, recreated)
 	for i := range 3 {
 		exec(`INSERT INTO metadata_catalog(workspace_key,field,record_key,collection_order,version,body_bytes,summary,omitted,created_at,updated_at,archived)
 			SELECT workspace_key,field,?,collection_order,version,body_bytes,summary,omitted,created_at,updated_at,archived FROM metadata_catalog
@@ -149,14 +156,31 @@ func TestStartupAdmissionRepairsOldWriterRowDrift(t *testing.T) {
 	if err := repo.loadResidentWorkspaces(ctx); !errors.Is(err, ErrBoundedMetadataCoverage) {
 		t.Fatalf("admission without the repair = %v, want coverage refusal", err)
 	}
+	var workspaceID string
+	var tombstone int64
+	if err := repo.db.QueryRowContext(ctx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&workspaceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.db.QueryRowContext(ctx, `SELECT version FROM record_versions WHERE workspace_key=? AND field='documents' AND record_key='drift-document-0' AND deleted=1`, workspace).Scan(&tombstone); err != nil {
+		t.Fatal(err)
+	}
+	head := scaleHeadOf(t, repo, workspaceID)
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
 
 	reports := recordAdmissionDriftRepairs(t)
 	repo = openAdmissionDrift(t, config)
-	if len(*reports) != 1 || (*reports)[0] != (admissionDriftReport{Workspaces: 1, Collections: 2}) {
-		t.Fatalf("drift repairs = %+v, want one round revisiting documents and apiKeys", *reports)
+	if len(*reports) != 1 || (*reports)[0] != (admissionDriftReport{Workspaces: 1, Journal: 1, Revived: 1, Collections: 2}) {
+		t.Fatalf("drift repairs = %+v, want one round reviving a document and revisiting documents and apiKeys", *reports)
+	}
+	// The re-created document is revived as a journaled write records it
+	// (version+1, live) and the repair publishes a journal change.
+	if version, deleted, err := repo.RecordVersion(ctx, workspace, RecordKey{"documents", "drift-document-0"}); err != nil || deleted || version != fmt.Sprint(tombstone+1) {
+		t.Fatalf("re-created document version = %q deleted=%t (%v), want %d live", version, deleted, err, tombstone+1)
+	}
+	if after := scaleHeadOf(t, repo, workspaceID); after == head {
+		t.Fatalf("revival published no journal change (head %s)", head)
 	}
 	found := false
 	for _, key := range repo.WorkspaceKeys() {

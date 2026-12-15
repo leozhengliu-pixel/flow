@@ -742,10 +742,12 @@ func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace stri
 		dirty := batch[index]
 		index++
 		delta := RecordDelta{Key: key, Version: strconv.FormatInt(version, 10), Deleted: deleted != 0}
-		if deleted == 0 && !size.Valid {
+		if deleted == 0 && !size.Valid || deleted != 0 && tx.journalRepair {
 			// The canonical row is gone although the version is live: a
 			// writer outside the journal deleted it. The streaming
 			// projector records the deletion and publishes its delta.
+			// Repair also checks a tombstone against the canonical row,
+			// which such a writer can have re-created.
 			missing[key.ID] = delta
 			streamed = append(streamed, dirty)
 			continue
@@ -795,7 +797,7 @@ func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace stri
 		}
 	}
 	for _, dirty := range streamed {
-		retired, err := tx.maintainRecordSummary(ctx, dirty, false)
+		retired, err := tx.maintainRecordSummary(ctx, dirty, missing[dirty.id].Deleted)
 		if err != nil {
 			return fmt.Errorf("journal summary %s/%s/%s: %w", workspace, field, dirty.id, err)
 		}
@@ -822,7 +824,10 @@ func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace stri
 // canonical row of a key this transaction did not write is gone although its
 // last journaled version is live, a writer outside the journal deleted it:
 // the deletion is recorded and the catalog entry retired, and the returned
-// delta replaces the stale live one the caller read.
+// delta replaces the stale live one the caller read. In the mirror case, a
+// repair whose key's version is a tombstone while its canonical row exists,
+// such a writer re-created the record: it is revived (reviveCanonicalRecord)
+// and the returned live delta replaces the tombstone.
 func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalDirty, deleted bool) (retired *RecordDelta, err error) {
 	// Backfill locks the checkpoint before catalog rows. Use the same order
 	// so a dual write cannot deadlock a backfill installing this record.
@@ -842,6 +847,12 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 		if err != nil {
 			return nil, err
 		}
+	} else if deleted && !written && tx.journalRepair {
+		retired, err = tx.reviveCanonicalRecord(ctx, dirty, &size, &order, &sample, &oldOmitted)
+		if err != nil {
+			return nil, err
+		}
+		deleted = retired == nil
 	}
 	if deleted || written {
 		err := tx.QueryRowContext(ctx, `SELECT omitted FROM metadata_catalog WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&oldOmitted)
@@ -952,6 +963,44 @@ func (tx *sqlTx) recordCanonicalDeletion(ctx context.Context, dirty recordJourna
 		slog.Warn("record journal retired a record deleted outside the journal", "workspace", dirty.workspace, "record", metadataRecordLabel(dirty.field, dirty.id), "version", version)
 	}
 	return &RecordDelta{Key: RecordKey{dirty.field, dirty.id}, Version: strconv.FormatInt(version, 10), Deleted: true}, nil
+}
+
+// reviveCanonicalRecord is recordCanonicalDeletion's mirror for a repaired
+// key whose version is a tombstone: a release writing outside the journal can
+// re-create a record after a journaled delete without recording it. It locks
+// the version row and reads the canonical row (nil when it is gone: the key
+// stays a deletion). Otherwise the revival is recorded as a journaled write
+// records it (version+1, deleted=0) unless a writer already did, the inputs
+// are filled in for the projection, and the live delta is returned for the
+// caller to publish.
+func (tx *sqlTx) reviveCanonicalRecord(ctx context.Context, dirty recordJournalDirty, size, order *int64, sample *[]byte, oldOmitted *int) (*RecordDelta, error) {
+	lock := `SELECT version,deleted FROM record_versions WHERE workspace_key=? AND field=? AND record_key=?`
+	if tx.dialect != "sqlite" {
+		lock += ` FOR UPDATE`
+	}
+	var version, deleted int64
+	err := tx.QueryRowContext(ctx, lock, dirty.workspace, dirty.field, dirty.id).Scan(&version, &deleted)
+	missing := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !missing {
+		return nil, err
+	}
+	err = tx.readCanonicalRecordSummaryInput(ctx, dirty, size, order, sample, oldOmitted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if missing || deleted != 0 {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO record_versions(workspace_key,field,record_key,version,deleted) VALUES(?,?,?,1,0) ON CONFLICT(workspace_key,field,record_key) DO UPDATE SET version=record_versions.version+1,deleted=excluded.deleted`, dirty.workspace, dirty.field, dirty.id); err != nil {
+			return nil, err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT version FROM record_versions WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&version); err != nil {
+			return nil, err
+		}
+		slog.Warn("record journal revived a record re-created outside the journal", "workspace", dirty.workspace, "record", metadataRecordLabel(dirty.field, dirty.id), "version", version)
+	}
+	return &RecordDelta{Key: RecordKey{dirty.field, dirty.id}, Version: strconv.FormatInt(version, 10)}, nil
 }
 
 func (tx *sqlTx) updateCatalogOmissions(ctx context.Context, workspace, field, id string, delta int) error {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -18,12 +19,15 @@ import (
 // has a live record version and a catalog row, and the catalog has no row
 // without a canonical one. A writer outside the journal can leave rows that
 // pass the first checks and fail the second (#333): a canonical record with
-// neither a version nor a catalog row, catalog rows for records it deleted.
+// neither a version nor a catalog row, catalog rows for records it deleted, a
+// record it re-created after a journaled delete (a tombstone version).
 //
 // When admission refuses a workspace for coverage, startup audits every
 // workspace with admission's own check, one short read transaction each, and
-// repairs those it refuses: it drains the workspace's journal gap, then
-// revisits each collection whose rows drifted with the catalog pass that
+// repairs those it refuses: it drains the workspace's journal gap, queues the
+// re-created records as old-writer journal keys so journal repair revives
+// them as a journaled write would, then revisits each collection whose rows
+// drifted with the catalog pass that
 // metadata-prepare runs (catalogRevisit). The revisit's bounded,
 // checkpointed batches project missing catalog rows, seed missing record
 // versions and prune orphan catalog rows. Startup then admits again.
@@ -39,9 +43,10 @@ const admissionDriftRepairRounds = 3
 // admissionDriftReport counts what one repair round changed.
 type admissionDriftReport struct {
 	// Workspaces is the number of workspaces admission's check refused,
-	// Journal those whose journal gap was drained, Collections the
+	// Journal the journal repairs run for them, Revived the canonical
+	// records revived from a tombstone version, Collections the
 	// collections revisited.
-	Workspaces, Journal, Collections int
+	Workspaces, Journal, Revived, Collections int
 }
 
 // admissionDriftRepairHookForTesting runs after each repair round.
@@ -116,7 +121,7 @@ func (s *SQLiteStore) repairAdmissionDrift(ctx context.Context, round int) (repo
 	})
 	if err != nil || report.Workspaces != 0 {
 		slog.Warn("bounded metadata: repaired catalog and record version drift before admission",
-			"round", round, "workspaces", report.Workspaces, "journal_repaired", report.Journal,
+			"round", round, "workspaces", report.Workspaces, "journal_repaired", report.Journal, "records_revived", report.Revived,
 			"collections_revisited", report.Collections, "duration_ms", time.Since(began).Milliseconds(), "ok", err == nil)
 	}
 	if err == nil {
@@ -150,6 +155,19 @@ func (s *SQLiteStore) repairWorkspaceDrift(ctx context.Context, workspace, works
 	}
 	if err != nil {
 		return err
+	}
+	revived, err := s.queueTombstonedRecords(ctx, workspace, fields)
+	if err != nil {
+		return err
+	}
+	if revived > 0 {
+		// Journal repair revives each queued key (reviveCanonicalRecord):
+		// version+1, deleted=0, its catalog row and a published change.
+		if err := s.repairRecordJournalWorkspace(ctx, workspaceID); err != nil {
+			return fmt.Errorf("record journal repair of re-created records: %w", err)
+		}
+		report.Journal++
+		report.Revived += revived
 	}
 	for _, field := range fields {
 		_, complete, err := s.completeMetadataCatalogCollection(ctx, workspace, field, catalogRevisit)
@@ -248,4 +266,43 @@ func residentDriftCollections(ctx context.Context, tx *sqlTx, workspace string) 
 		}
 	}
 	return drifted, nil
+}
+
+// queueTombstonedRecords records, as the dirty keys a writer outside the
+// journal leaves (an empty token), the canonical records of the given
+// collections whose version is a tombstone. Each page of keys is read by
+// primary-key range and queued in its own short statement.
+func (s *SQLiteStore) queueTombstonedRecords(ctx context.Context, workspace string, fields []string) (int, error) {
+	queued := 0
+	for _, field := range fields {
+		after, started := "", false
+		for {
+			query, args := `SELECT r.record_key FROM workspace_metadata_records r WHERE r.workspace_key=? AND r.field=?`, []any{workspace, field}
+			if started {
+				query += ` AND r.record_key>?`
+				args = append(args, after)
+			}
+			query += ` AND EXISTS(SELECT 1 FROM record_versions v WHERE v.workspace_key=? AND v.field=r.field AND v.record_key=r.record_key AND v.deleted<>0)
+				ORDER BY r.record_key LIMIT 128`
+			keys, err := queryStrings(ctx, s.db, query, append(args, workspace)...)
+			if err != nil {
+				return queued, err
+			}
+			if len(keys) == 0 {
+				break
+			}
+			values := make([]any, 0, len(keys)*3)
+			for _, key := range keys {
+				values = append(values, workspace, field, key)
+			}
+			tuples := strings.TrimSuffix(strings.Repeat("('',?,?,?,'workspace_metadata_records'),", len(keys)), ",")
+			if _, err := s.db.ExecContext(ctx, `INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) VALUES `+tuples+
+				` ON CONFLICT(tx_id,workspace_key,field,record_key) DO NOTHING`, values...); err != nil {
+				return queued, err
+			}
+			queued += len(keys)
+			after, started = keys[len(keys)-1], true
+		}
+	}
+	return queued, nil
 }
