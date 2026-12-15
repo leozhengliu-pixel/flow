@@ -178,6 +178,15 @@ func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal strin
 	// Sync response encoding is admitted by the server's JSON writer.
 	preflight := telemetry.Begin(ctx, telemetry.ScaleSnapshotPreflight)
 	projected, err := r.projectedWork(ctx, fields, (limit-r.work)/2, projectsManifest)
+	referenced := false
+	if projectsManifest && errors.Is(err, ErrScaleSnapshotLimit) && slices.Contains(fields, "projects") {
+		// Past the header budget the manifest keeps only the projects its
+		// other collections reference (projects_manifest_references.go).
+		others := slices.DeleteFunc(slices.Clone(fields), func(name string) bool { return name == "projects" })
+		if projected, err = r.projectedWork(ctx, others, (limit-r.work)/2, true); err == nil {
+			fields, referenced = others, true
+		}
+	}
 	if errors.Is(err, ErrScaleSnapshotLimit) {
 		preflight.EndKind("snapshot_ceiling")
 	} else {
@@ -192,6 +201,11 @@ func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal strin
 	r.work += projected * 2
 	if err = r.load(ctx, fields, projectsManifest); err != nil {
 		return nil, err
+	}
+	if referenced {
+		if err = r.loadReferencedProjects(ctx, tx, workspace, limit); err != nil {
+			return nil, err
+		}
 	}
 	// load owns all decoded containers, so defaults can be applied in place.
 	r.Snapshot.Data.NextIssueNumber = nextIssueNumber
@@ -451,6 +465,41 @@ func (r *SnapshotRead) load(ctx context.Context, fields []string, projectsManife
 		}
 	}
 	return ctx.Err()
+}
+
+// loadReferencedProjects reads the manifest headers of only the projects the
+// loaded collections reference, each admitted against the manifest budget.
+func (r *SnapshotRead) loadReferencedProjects(ctx context.Context, tx *sqlTx, workspace string, limit uint64) error {
+	defaults, err := teamDefaultFavoriteProjects(ctx, tx, workspace)
+	if err != nil {
+		return err
+	}
+	ids := projectsManifestReferences(&r.Snapshot.Data, defaults)
+	index, field, _ := metadataLogicalField("projects")
+	value := reflect.ValueOf(&r.Snapshot.Data).Elem().Field(field.Index[0])
+	value.Set(reflect.MakeSlice(value.Type(), 0, 0))
+	header := &DocumentDirectoryRead{owner: r.owner}
+	return r.owner.nativeArray(ctx, r.owner.source.fields[index], func(_ int, item metadataLogicalNode) error {
+		if found, err := r.owner.nativeIDIn(ctx, item, ids); err != nil || !found {
+			return err
+		}
+		cost, err := snapshotHeaderWork(ctx, item, projectsManifestProjectFields)
+		if err != nil {
+			return err
+		}
+		if cost > (limit-r.work)/2 {
+			return ErrScaleSnapshotLimit
+		}
+		if err := r.owner.reserve(ctx, cost); err != nil {
+			return err
+		}
+		r.work += cost * 2
+		project, err := header.header(ctx, item, projectsManifestProjectFields)
+		if err == nil {
+			value.Set(reflect.Append(value, project))
+		}
+		return err
+	})
 }
 
 func (r *SnapshotRead) versions(ctx context.Context, tx *sqlTx, workspace string) error {

@@ -24,6 +24,7 @@ func TestScaleProjectsManifestBudget(t *testing.T) {
 			private := idgen.New("private-")
 			const hidden = "Hidden project for manifest budget test"
 			const hiddenInitiative = "Hidden initiative for manifest budget test"
+			const visibleInitiative = "Visible initiative for manifest budget test"
 			member, viewer := resourceAccessScaleJoin(t, f, "Directory member", idgen.New("manifest-member-")+"@example.test", "member", public)
 			seedDirectory := func(count, milestones int) {
 				t.Helper()
@@ -32,11 +33,25 @@ func TestScaleProjectsManifestBudget(t *testing.T) {
 						data.Teams = append(data.Teams, domain.Team{ID: private, Key: "PRIVATE", Name: "Private", Private: true})
 						data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
 						data.Projects = []domain.Project{{ID: "manifest-hidden", Name: hidden, TeamIDs: []string{private}, Status: data.ProjectStatuses[0]}}
-						data.Initiatives = []domain.Initiative{{ID: "manifest-initiative-hidden", Name: hiddenInitiative, ProjectIDs: []string{"manifest-hidden"}}}
+						data.Initiatives = []domain.Initiative{
+							{ID: "manifest-initiative-hidden", Name: hiddenInitiative, ProjectIDs: []string{"manifest-hidden"}},
+							// Visible only through a project the viewer neither favorites nor follows.
+							{ID: "manifest-initiative-visible", Name: visibleInitiative, ProjectIDs: []string{"manifest-hidden", "manifest-project-0050"}},
+						}
 						data.Favorites = append(data.Favorites,
 							domain.Favorite{ID: "manifest-favorite", UserID: viewer.ID, ResourceType: "project", ResourceID: "manifest-project-0001"},
 							domain.Favorite{ID: "manifest-private-favorite", UserID: viewer.ID, ResourceType: "project", ResourceID: "manifest-hidden"},
+							domain.Favorite{ID: "manifest-document-favorite", UserID: viewer.ID, ResourceType: "document", ResourceID: "manifest-document"},
 						)
+						data.Subscriptions = append(data.Subscriptions,
+							domain.Subscription{ID: "manifest-subscription", UserID: viewer.ID, ResourceType: "project", ResourceID: "manifest-project-0060"},
+							domain.Subscription{ID: "manifest-private-subscription", UserID: viewer.ID, ResourceType: "project", ResourceID: "manifest-hidden"},
+						)
+						data.SavedViews = append(data.SavedViews,
+							domain.SavedView{ID: "manifest-view", Name: "Project view", Resource: "issues", View: "list", Scope: "personal", OwnerID: viewer.ID, ProjectID: "manifest-project-0070"},
+							domain.SavedView{ID: "manifest-private-view", Name: "Hidden project view", Resource: "issues", View: "list", Scope: "personal", OwnerID: viewer.ID, ProjectID: "manifest-hidden"},
+						)
+						data.Documents = append(data.Documents, domain.Document{ID: "manifest-document", SlugID: "manifest-document", Title: "Project document", ProjectIDs: []string{"manifest-project-0002", "manifest-hidden"}})
 					}
 					for i := len(data.Projects) - 1; i < count; i++ {
 						id := fmt.Sprintf("manifest-project-%04d", i)
@@ -63,6 +78,10 @@ func TestScaleProjectsManifestBudget(t *testing.T) {
 			if !repo.BoundedMetadataEnabled() {
 				t.Fatal("fixture did not enable bounded metadata")
 			}
+			// A team default favorite reaches the viewer's favorites through their team.
+			if _, err := repo.ReplaceTeamDefaultFavorites(t.Context(), workspace, public, []domain.TeamDefaultFavorite{{ResourceType: "project", ResourceID: "manifest-project-0080"}}); err != nil {
+				t.Fatal(err)
+			}
 			manifestPath := "/api/sync/manifest?surface=projects-page"
 			manifest := resourceAccessScaleRead(t, f, member, "", http.MethodGet, manifestPath, workspace)
 			var ordered struct {
@@ -72,8 +91,33 @@ func TestScaleProjectsManifestBudget(t *testing.T) {
 			if manifest.Code != http.StatusOK || json.Unmarshal(manifest.Body.Bytes(), &ordered) != nil || !slices.Contains(ordered.Capabilities, scaleCapability) {
 				t.Fatalf("directory with milestones lost query windows: status=%d body=%.300s", manifest.Code, manifest.Body.String())
 			}
-			if projects := ordered.Core.Projects; len(projects) != 1 || projects[0].SlugID != "manifest-project-0001" || len(projects[0].Milestones) != 0 || strings.Contains(manifest.Body.String(), "manifest-hidden") || strings.Contains(manifest.Body.String(), hiddenInitiative) {
-				t.Fatal("startup did not retain only the authorized favorite project navigation")
+			if projects := ordered.Core.Projects; len(projects) != 2 || projects[0].SlugID != "manifest-project-0001" || projects[1].SlugID != "manifest-project-0080" || len(projects[0].Milestones) != 0 || strings.Contains(manifest.Body.String(), "manifest-hidden") || strings.Contains(manifest.Body.String(), hiddenInitiative) {
+				t.Fatalf("startup did not retain only the authorized favorite project navigation: %+v", projects)
+			}
+			// The collections whose visibility depends on project headers. A
+			// directory past the header budget must project them identically.
+			referenceCore := func(body []byte) string {
+				t.Helper()
+				var result struct{ Core map[string]json.RawMessage }
+				if err := json.Unmarshal(body, &result); err != nil {
+					t.Fatal(err)
+				}
+				var selected strings.Builder
+				for _, field := range []string{"projects", "initiatives", "favorites", "subscriptions", "savedViews", "documents"} {
+					fmt.Fprintf(&selected, "%s=%s\n", field, result.Core[field])
+				}
+				return selected.String()
+			}
+			small := referenceCore(manifest.Body.Bytes())
+			for _, want := range []string{`"manifest-subscription"`, visibleInitiative, `["manifest-project-0002"]`} {
+				if !strings.Contains(small, want) {
+					t.Fatalf("startup manifest lost %s:\n%s", want, small)
+				}
+			}
+			for _, redacted := range []string{"manifest-private-subscription", "manifest-private-view"} {
+				if strings.Contains(small, redacted) {
+					t.Fatalf("startup manifest exposed %s", redacted)
+				}
 			}
 
 			seedDirectory(3600, 3)
@@ -116,11 +160,16 @@ func TestScaleProjectsManifestBudget(t *testing.T) {
 					t.Errorf("invalid projects startup manifest: status=%d body=%.300s", w.Code, w.Body.String())
 					continue
 				}
-				if w.Body.Len() > store.MetadataRecordPageMaxBytes || len(result.Core.Projects) != 0 || strings.Contains(w.Body.String(), hidden) {
+				if w.Body.Len() > store.MetadataRecordPageMaxBytes || len(result.Core.Projects) != 2 || strings.Contains(w.Body.String(), hidden) || strings.Contains(w.Body.String(), "Directory project 0000") {
 					t.Fatal("startup manifest included directory rows, private data, or exceeded its byte budget")
 				}
-				if result.Capabilities == nil || len(result.Capabilities) != 0 || result.ViewerID != viewer.ID || result.WorkspaceID != f.data.Workspace.ID {
-					t.Fatal("oversized manifest did not select compatibility reads for the authorized viewer")
+				// Past the header budget the directory pages through query
+				// windows, never the compatibility bootstrap.
+				if !slices.Contains(result.Capabilities, "sync-v2") || !slices.Contains(result.Capabilities, scaleCapability) || result.ViewerID != viewer.ID || result.WorkspaceID != f.data.Workspace.ID {
+					t.Fatalf("oversized manifest fell back to compatibility reads: %v", result.Capabilities)
+				}
+				if large := referenceCore(w.Body.Bytes()); large != small {
+					t.Fatalf("oversized manifest projected referenced collections differently:\n%s\n%s", large, small)
 				}
 			}
 		})

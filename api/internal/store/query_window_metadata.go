@@ -116,16 +116,34 @@ func (s *SQLiteStore) ScaleMetadata(ctx context.Context, workspace, principal st
 }
 
 func (s *SQLiteStore) scaleMetadataAt(ctx context.Context, workspace, principal string, unfiltered bool, tx *sqlTx, stamp copyStamp, epoch string, projectsManifest bool) (domain.Bootstrap, error) {
+	const projectsLimit = (projectsManifestMaxWork - snapshotFixedWork) / 2 / snapshotHeaderBaseWork
+	// Past the header budget the projects manifest keeps only the projects
+	// its other collections reference (projects_manifest_references.go).
+	var defaults []string
+	if projectsManifest {
+		s.mu.RLock()
+		over := len(s.workspaces[workspace].Projects) > projectsLimit
+		s.mu.RUnlock()
+		if over {
+			var err error
+			if defaults, err = teamDefaultFavoriteProjects(ctx, tx, workspace); err != nil {
+				return domain.Bootstrap{}, err
+			}
+		}
+	}
 	s.mu.RLock()
 	source, ok := s.workspaces[workspace]
 	known, exact := s.copyRevisionLocked(workspace)
 	current := ok && exact && known.workspaceID == stamp.workspaceID && known.revision == stamp.revision
 	var data domain.Bootstrap
-	const projectsLimit = (projectsManifestMaxWork - snapshotFixedWork) / 2 / snapshotHeaderBaseWork
 	if current {
 		if projectsManifest && len(source.Projects) > projectsLimit {
-			s.mu.RUnlock()
-			return data, ErrScaleSnapshotLimit
+			if defaults == nil {
+				// The directory grew past the budget after the check above.
+				s.mu.RUnlock()
+				return data, ErrScaleSnapshotLimit
+			}
+			source.Projects = referencedProjects(source.Projects, projectsManifestReferences(&source, defaults))
 		}
 		data = scaleSnapshotInputs(source, projectsManifest)
 	}
@@ -139,7 +157,12 @@ func (s *SQLiteStore) scaleMetadataAt(ctx context.Context, workspace, principal 
 			return domain.Bootstrap{}, err
 		}
 		if projectsManifest && len(recovered.Projects) > projectsLimit {
-			return data, ErrScaleSnapshotLimit
+			if defaults == nil {
+				if defaults, err = teamDefaultFavoriteProjects(ctx, tx, workspace); err != nil {
+					return domain.Bootstrap{}, err
+				}
+			}
+			recovered.Projects = referencedProjects(recovered.Projects, projectsManifestReferences(&recovered, defaults))
 		}
 		normalizeStoredMetadata(&recovered)
 		data = scaleSnapshotInputs(recovered, projectsManifest)
