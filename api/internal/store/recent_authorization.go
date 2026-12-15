@@ -74,16 +74,29 @@ func (r *PointAuthorization) recentMemberVisible(ctx context.Context, id string)
 		return false, err
 	}
 	defer rows.Close()
+	var teams []string
 	for rows.Next() {
 		var teamID string
 		if err := rows.Scan(&teamID); err != nil {
 			return false, err
 		}
+		if r.recent != nil {
+			if err := r.owner.reserve(ctx, uint64(len(teamID))+64); err != nil {
+				return false, err
+			}
+			teams = append(teams, teamID)
+			continue
+		}
 		if r.teamScope(teamID).Teams[teamID] {
 			return true, nil
 		}
 	}
-	return false, rows.Err()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	// A snapshot uses one connection. Finish the membership cursor before
+	// reading any team policy on that connection.
+	return slices.ContainsFunc(teams, func(id string) bool { return r.teamScope(id).Teams[id] }), nil
 }
 
 func (r *PointAuthorization) recentInitiativeVisible(ctx context.Context, item domain.Initiative) (bool, error) {
@@ -183,6 +196,13 @@ func (r *PointAuthorization) recentDocumentVisible(ctx context.Context, id strin
 	}
 	// Older documents may be stored as resources on a project or initiative.
 	// Match the embedded ID before projecting the parent's visibility fields.
+	if r.recent != nil {
+		visible, err := r.recentSnapshotParents(ctx, "projects", id)
+		if err != nil || visible || r.Role == "guest" || !r.recentAppScope("initiative:read", "initiative:write") {
+			return visible, err
+		}
+		return r.recentSnapshotParents(ctx, "initiatives", id)
+	}
 	visible := false
 	err = (&DocumentRead{owner: r.owner}).visitDocumentProjects(ctx, nil, []string{id}, func(_ int, node metadataLogicalNode, _ string) error {
 		return r.recentDocumentParent(ctx, node, "projects", id, &visible)

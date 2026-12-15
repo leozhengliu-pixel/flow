@@ -856,6 +856,21 @@ func legacyReleaseSlug(value string) string {
 	}, value), "-")
 }
 
+func normalizeDocumentPermissions(document *domain.Document) {
+	if document.Permissions == nil {
+		document.Permissions = []domain.DocumentPermission{}
+	}
+	if document.Creator.ID != "" && !slices.ContainsFunc(document.Permissions, func(permission domain.DocumentPermission) bool {
+		return permission.SubjectType == "user" && permission.SubjectID == document.Creator.ID
+	}) {
+		now := document.CreatedAt
+		if now.IsZero() {
+			now = time.Now().UTC()
+		}
+		document.Permissions = append(document.Permissions, domain.DocumentPermission{ID: "document_permission_" + document.Creator.ID, DocumentID: document.ID, SubjectType: "user", SubjectID: document.Creator.ID, Role: "owner", CreatedAt: now, UpdatedAt: now})
+	}
+}
+
 func normalize(data *domain.Bootstrap) {
 	for projectIndex := range data.Projects {
 		for resourceIndex := range data.Projects[projectIndex].Resources {
@@ -1051,18 +1066,7 @@ func normalize(data *domain.Bootstrap) {
 		data.Documents = []domain.Document{}
 	}
 	for index := range data.Documents {
-		if data.Documents[index].Permissions == nil {
-			data.Documents[index].Permissions = []domain.DocumentPermission{}
-		}
-		if data.Documents[index].Creator.ID != "" && !slices.ContainsFunc(data.Documents[index].Permissions, func(permission domain.DocumentPermission) bool {
-			return permission.SubjectType == "user" && permission.SubjectID == data.Documents[index].Creator.ID
-		}) {
-			now := data.Documents[index].CreatedAt
-			if now.IsZero() {
-				now = time.Now().UTC()
-			}
-			data.Documents[index].Permissions = append(data.Documents[index].Permissions, domain.DocumentPermission{ID: "document_permission_" + data.Documents[index].Creator.ID, DocumentID: data.Documents[index].ID, SubjectType: "user", SubjectID: data.Documents[index].Creator.ID, Role: "owner", CreatedAt: now, UpdatedAt: now})
-		}
+		normalizeDocumentPermissions(&data.Documents[index])
 	}
 	if data.CustomerRequests == nil {
 		data.CustomerRequests = []domain.CustomerRequest{}

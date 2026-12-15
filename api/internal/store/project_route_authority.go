@@ -20,7 +20,7 @@ func (s *SQLiteStore) BeginProjectRouteAuthorization(ctx context.Context, worksp
 	if principal == "" {
 		return nil, false, ErrAuthForbidden
 	}
-	point, err := s.beginPointAuthorization(ctx, workspace, principal, key, 128<<10, false, nil)
+	point, err := s.beginPointAuthorization(ctx, workspace, principal, key, 128<<10, nil)
 	if errors.Is(err, ErrPointAuthorizationSource) && s.RecordJournalReady() {
 		purpose := projectHistorySnapshot
 		if updates {
@@ -57,7 +57,10 @@ func (s *SQLiteStore) BeginProjectRouteAuthorization(ctx context.Context, worksp
 }
 
 func (s *SQLiteStore) projectRouteInlineFields(ctx context.Context, tx *sqlTx, workspace string) ([]string, error) {
-	fields := []string{"projects", "initiatives", "teams", "teamSettings"}
+	return s.authorizationInlineFields(ctx, tx, workspace, []string{"projects", "initiatives", "teams", "teamSettings"})
+}
+
+func (s *SQLiteStore) authorizationInlineFields(ctx context.Context, tx *sqlTx, workspace string, fields []string) ([]string, error) {
 	columns := make([]string, 0, len(fields))
 	inline := make([]int, len(fields))
 	dest := make([]any, 0, len(fields))
@@ -272,7 +275,7 @@ func (r *PointAuthorization) projectUpdateReference(ctx context.Context, kind, i
 	}
 	projects := func(id string) ([]domain.Project, error) {
 		var result []domain.Project
-		err := owner.visitProjectUpdateReference(ctx, tx, p.workspace, "projects", id, inline, reflect.TypeFor[domain.Project](),
+		err := owner.visitAuthorizationReference(ctx, tx, p.workspace, "projects", id, inline, reflect.TypeFor[domain.Project](),
 			[]string{"ID", "TeamIDs"}, func(value reflect.Value) {
 				item := value.Interface().(domain.Project)
 				if item.ID == id {
@@ -290,7 +293,7 @@ func (r *PointAuthorization) projectUpdateReference(ctx context.Context, kind, i
 		visible = len(items) != 0 && p.projectVisible(items[0]) && slices.ContainsFunc(items[0].TeamIDs, p.teamAllowed)
 	} else {
 		var item domain.Initiative
-		if err := owner.visitProjectUpdateReference(ctx, tx, p.workspace, "initiatives", id, inline, reflect.TypeFor[domain.Initiative](),
+		if err := owner.visitAuthorizationReference(ctx, tx, p.workspace, "initiatives", id, inline, reflect.TypeFor[domain.Initiative](),
 			[]string{"ID", "LeadTeamID", "ContributingTeamIDs", "ProjectIDs"}, func(value reflect.Value) {
 				candidate := value.Interface().(domain.Initiative)
 				if item.ID == "" && candidate.ID == id {
@@ -321,7 +324,7 @@ func (r *PointAuthorization) projectUpdateReference(ctx context.Context, kind, i
 	return visible, nil
 }
 
-func (r *ResourceRead) visitProjectUpdateReference(ctx context.Context, tx *sqlTx, workspace, field, id string, inline []string, typ reflect.Type, fields []string, visit func(reflect.Value)) error {
+func (r *ResourceRead) visitAuthorizationReference(ctx context.Context, tx *sqlTx, workspace, field, id string, inline []string, typ reflect.Type, fields []string, visit func(reflect.Value)) error {
 	s := r.store
 	if slices.Contains(inline, field) {
 		from, args := s.inlineAuthorizationRecords(workspace, field, id)

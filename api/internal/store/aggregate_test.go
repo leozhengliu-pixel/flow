@@ -676,3 +676,35 @@ func BenchmarkAggregateClosure(b *testing.B) {
 		})
 	}
 }
+
+func TestAggregatePrefixInventoryGuard(t *testing.T) {
+	covered := map[string]bool{
+		"providerJobs":           true, // Provider-assigned IDs.
+		"loopVersions":           true, // A loop ID followed by its version suffix.
+		"oauthSyncGroupRequests": true, // External request IDs.
+	}
+	for _, entry := range metadataAggregatePrefixes {
+		_, field, ok := metadataLogicalField(entry.field)
+		if !ok || field.Type.Kind() != reflect.Slice {
+			t.Fatalf("invalid aggregate collection %q", entry.field)
+		}
+		if _, ok := recordOrdinalField(field.Type.Elem()); !ok {
+			t.Errorf("%s has no record ID", entry.field)
+		}
+		if got, _ := metadataAggregatePrefixField(entry.prefix + "123"); got != entry.field {
+			t.Errorf("%s resolves to %s, want %s", entry.prefix, got, entry.field)
+		}
+		covered[entry.field] = true
+	}
+	typ := reflect.TypeFor[domain.Bootstrap]()
+	for i := range typ.NumField() {
+		field := typ.Field(i)
+		if field.Type.Kind() != reflect.Slice {
+			continue
+		}
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if _, ok := recordOrdinalField(field.Type.Elem()); ok && name != "-" && !covered[name] {
+			t.Errorf("add the aggregate ID prefix for %s or document why it has none", name)
+		}
+	}
+}
