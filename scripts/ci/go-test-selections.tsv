@@ -516,6 +516,7 @@ dialect	./cmd/server	TestScaleDevelopmentReadUsesTheDefaultWorkspace
 dialect	./cmd/server	TestScaleDifferentialPreservesEmptyAndNull
 dialect	./cmd/server	TestScaleDocRoutesGolden
 dialect	./cmd/server	TestScaleDocumentLifecycleGolden
+dialect	./cmd/server	TestScaleDocumentCheckpointConvertsInlineBody
 dialect	./cmd/server	TestScaleDocumentCheckpointHTTP
 dialect	./cmd/server	TestScaleDocumentCheckpointFoldBudget
 dialect	./cmd/server	TestScaleDocumentDirectoryEncodingLifetime
@@ -1638,6 +1639,7 @@ dialect	./internal/store	TestRealtimeRecordFullEncoding
 dialect	./internal/store	TestRealtimeRecordLiteralTable
 dialect	./internal/store	TestRealtimeRecordOwnershipAndCurrentGeneration
 dialect	./internal/store	TestRealtimeRecordWarmReloadBoundedBodies
+dialect	./internal/store	TestRecordJournalMySQLCheckpointUsesCurrentOmissions
 dialect	./internal/store	TestRecordJournalSeedResumesPrimaryKeyPage
 dialect	./internal/store	TestRecordMutationPreservesInputsAndPublication
 dialect	./internal/store	TestRecurringNormalizationBodyIndependent
