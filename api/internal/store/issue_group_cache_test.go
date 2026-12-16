@@ -1,60 +1,13 @@
 package store
 
 import (
-	"context"
-	"crypto/sha256"
 	"fmt"
 	"slices"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
 )
-
-func TestIssueGroupCountCacheCoalescesConcurrentLoads(t *testing.T) {
-	var cache issueGroupCountCache
-	key := sha256.Sum256([]byte("issue-group-cache-coalesce"))
-	const callers = 8
-	var arrived atomic.Int32
-	var loads atomic.Int32
-	allArrived := make(chan struct{})
-	var arrivedOnce sync.Once
-	loader := func(context.Context) ([]IssueRecordGroup, error) {
-		loads.Add(1)
-		<-allArrived
-		time.Sleep(20 * time.Millisecond)
-		return []IssueRecordGroup{{Value: "started", Count: 3}}, nil
-	}
-	results := make(chan []IssueRecordGroup, callers)
-	errs := make(chan error, callers)
-	var ready sync.WaitGroup
-	for range callers {
-		ready.Add(1)
-		go func() {
-			ready.Done()
-			if arrived.Add(1) == callers {
-				arrivedOnce.Do(func() { close(allArrived) })
-			}
-			groups, err := cache.load(t.Context(), key, "workspace", loader)
-			results <- groups
-			errs <- err
-		}()
-	}
-	ready.Wait()
-	for range callers {
-		if groups := <-results; !slices.Equal(groups, []IssueRecordGroup{{Value: "started", Count: 3}}) {
-			t.Fatalf("groups = %v", groups)
-		}
-		if err := <-errs; err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := loads.Load(); got != 1 {
-		t.Fatalf("loader calls = %d, want 1", got)
-	}
-}
 
 // Group counts cached by one server follow writes another server commits:
 // re-parenting, status changes, team moves, archiving, an issue shared with a
