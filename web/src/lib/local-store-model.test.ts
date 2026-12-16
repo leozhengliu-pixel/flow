@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
-import { applyLocalIssueView, compareLocalStoreSeq, createLocalIssueView, issueFromLocalRow, issueListKeepsRowsThrough, issueListSkipsInvalidation, LOCAL_STORE_PULSE_CURSOR, LocalStoreReset, localStoreAuthority, localStoreBuildId, localStoreEnabled, localStoreEraseReason, markLocalStoreErase, planLocalChanges, projectLocalCollection, projectLocalIssueRecord } from './local-store-model'
+import { applyLocalIssueView, compareLocalStoreSeq, createLocalIssueView, issueFromLocalRow, ISSUE_LIST_KEEP_ROWS_KINDS, ISSUE_LIST_SKIPPED_KINDS, issueListKeepsRowsThrough, issueListSkipsInvalidation, LOCAL_STORE_PULSE_CURSOR, LocalStoreReset, localStoreAuthority, localStoreBuildId, localStoreEnabled, localStoreEraseReason, markLocalStoreErase, planLocalChanges, projectLocalCollection, projectLocalIssueRecord } from './local-store-model'
 import type { BootstrapData, SyncChanges } from '@/types/flow'
+import { modelChanges, modelRecordKind } from './sync-wire'
 
 const after = '9007199254740993'
 const next = '9007199254740996'
@@ -117,33 +118,46 @@ describe('local store inputs', () => {
     expect(() => planLocalChanges({ ...page, transactions: [{ ...update, invalidations: [...update.invalidations, 'settings'] }] }, after, epoch, true)).toThrow(LocalStoreReset)
   })
 
+  // Kinds exactly as the server's journal emits them (TestLocalStoreIssueChangesNameDirectoryKinds).
+  // The issue journal reader passes them through modelChanges, which maps synced collections to model names.
+  const wireDelta = (invalidations: string[][]) => modelChanges({ ...page, transactions: invalidations.map((kinds, index) => ({
+    seq: String(BigInt(next) + BigInt(index)), txId: `tx-${index}`, invalidations: kinds, upserts: [], removals: [],
+  })), next: String(BigInt(next) + BigInt(invalidations.length - 1)), head: String(BigInt(next) + BigInt(invalidations.length - 1)) })
+
   it('maps each invalidated collection to the stores that read it', () => {
     // The issue list store reads no document: rows, filter options and counts come from issues and the directory.
-    expect(issueListSkipsInvalidation('document')).toBe(true)
-    expect(issueListSkipsInvalidation(LOCAL_STORE_PULSE_CURSOR)).toBe(true)
-    for (const kind of ['issue', 'project', 'label', 'state', 'team', 'user', 'cycle', 'favorite', 'settings', '*', 'workspace', 'authz']) {
+    for (const kind of ['documents', LOCAL_STORE_PULSE_CURSOR]) {
+      expect(issueListSkipsInvalidation(kind), kind).toBe(true)
+      expect(issueListSkipsInvalidation(modelRecordKind(kind)), kind).toBe(true)
+    }
+    for (const kind of ['issues', 'projects', 'labels', 'states', 'teams', 'users', 'cycles', 'favorites', 'settings', '*', 'workspace', 'authz', 'futureCollection']) {
       expect(issueListSkipsInvalidation(kind), kind).toBe(false)
+      expect(issueListSkipsInvalidation(modelRecordKind(kind)), kind).toBe(false)
     }
   })
 
-  it('keeps the mounted list only through invalidations that cannot hide a visible issue', () => {
-    for (const kind of ['project', 'label', 'labelGroups', 'cycle', 'team', 'state', 'user', 'favorite', 'document', 'userSettings', 'settings', LOCAL_STORE_PULSE_CURSOR]) {
+  it('keeps the mounted list only through an allowlist of server kinds', () => {
+    for (const kind of ISSUE_LIST_KEEP_ROWS_KINDS) {
       expect(issueListKeepsRowsThrough(kind), kind).toBe(true)
+      expect(issueListKeepsRowsThrough(modelRecordKind(kind)), kind).toBe(true)
     }
-    for (const kind of ['issue', '*', '@authz', '@core', 'members', 'teamMembers', 'viewer', 'workspace', 'authz', '']) {
+    // Issues (a deletion or a private-team move the server does not name), unknown and future kinds,
+    // authorization records, memberships and team access settings reset the list.
+    for (const kind of ['issues', '*', '@authz', '@core', 'members', 'teamMembers', 'teamSettings', 'workspaceSettings', 'viewer', 'workspace', 'authz', 'futureCollection', '']) {
       expect(issueListKeepsRowsThrough(kind), kind).toBe(false)
+      expect(issueListKeepsRowsThrough(modelRecordKind(kind)), kind).toBe(false)
     }
+    expect(ISSUE_LIST_SKIPPED_KINDS.every(kind => (ISSUE_LIST_KEEP_ROWS_KINDS as readonly string[]).includes(kind))).toBe(true)
   })
 
   it('skips a document write in the issue list store but not in the store that holds documents', () => {
-    const documentWrite = { seq: next, txId: 'document-edit', invalidations: ['document'], upserts: [], removals: [] }
-    const delta = { ...page, transactions: [documentWrite] }
+    const delta = wireDelta([['documents']])
     expect(planLocalChanges(delta, after, epoch, true)).toEqual([])
     expect(() => planLocalChanges(delta, after, epoch)).toThrow(LocalStoreReset)
     // A transaction that also writes what the list reads still refreshes it.
-    for (const kinds of [['document', 'issue'], ['document', 'project'], ['document', '*']]) {
+    for (const kinds of [['documents', 'issues'], ['documents', 'projects'], ['documents', '*'], ['projects'], ['futureCollection']]) {
       const reason = (() => {
-        try { planLocalChanges({ ...page, transactions: [{ ...documentWrite, invalidations: kinds }] }, after, epoch, true) }
+        try { planLocalChanges(wireDelta([kinds]), after, epoch, true) }
         catch (error) { return localStoreEraseReason(error) }
       })()
       expect(reason, kinds.join()).toBe('journal-invalidated')

@@ -1,4 +1,5 @@
 import type { BootstrapData, Issue, SyncChanges } from '@/types/flow'
+import { modelRecordKind } from './sync-wire'
 
 export const LOCAL_STORE_HEADER = 'X-Flow-Local-Store'
 export const LOCAL_STORE_DISABLED = 'disabled'
@@ -252,6 +253,13 @@ export function localStoreEraseReason(error: unknown): LocalStoreEraseReason {
   return 'idb-error'
 }
 
+// Journal invalidation kinds are the server's record field names ("documents",
+// "issues", "projects"). The issue journal reader maps the synced collections to
+// their model names ("issues" -> "issue") before planning, so every lookup here
+// normalizes with modelRecordKind and accepts either spelling. The Go test
+// TestLocalStoreIssueChangesNameDirectoryKinds reads these two lists and checks
+// them against what the journal emits.
+
 // The local stores that read each journal collection. The issue list store
 // keeps issue summaries plus a directory snapshot for the list chrome. No
 // issue row, filter option or count reads a document. Documents only reach
@@ -259,34 +267,42 @@ export function localStoreEraseReason(error: unknown): LocalStoreEraseReason {
 // realtime document events. A document change therefore marks the stored
 // snapshot stale instead of reloading the list. An access change to a
 // document advances the authorization epoch and still resets the store.
-const issueListDirectoryOnlyKinds: ReadonlySet<string> = new Set(['document'])
+export const ISSUE_LIST_SKIPPED_KINDS = ['documents', 'pulseDeliveryCursors'] as const
+
+// A same-epoch refresh keeps the mounted list only through these kinds. The
+// server advances the authorization epoch for every change of them that can
+// narrow what the viewer sees (journal_policy.go): a team's private, archived
+// or retired state, a project's teams, a cycle's team, a document's readers,
+// a user's active, deleted or app scopes, and application policy settings. A
+// rename, color or order change keeps the epoch and every visible row visible.
+// Any other kind resets the list, including "issues" (a deleted issue, or a key
+// that may now belong to a private team), "*", "@..." authorization and root
+// records, memberships, team access settings and any kind added later. In
+// practice a team rename also writes the workspace root ("@core") and a
+// workflow state rename advances the epoch, so both still reset the list.
+export const ISSUE_LIST_KEEP_ROWS_KINDS = [
+  'projects', 'labels', 'labelGroups', 'cycles', 'teams', 'states', 'users', 'favorites', 'savedViews', 'customers',
+  'settings', 'userSettings', 'documents', 'pulseDeliveryCursors',
+] as const
+
+const modelKindSet = (kinds: readonly string[]): ReadonlySet<string> => new Set(kinds.map(modelRecordKind))
+const issueListDirectoryOnlyKinds = modelKindSet(['documents'])
+const issueListSkippedKinds = modelKindSet(ISSUE_LIST_SKIPPED_KINDS)
+const issueListKeepRowsKinds = modelKindSet(ISSUE_LIST_KEEP_ROWS_KINDS)
 
 /** The issue list store skips this invalidation. Only the stored directory snapshot can differ. */
 export function issueListDirectoryOnly(kind: string) {
-  return issueListDirectoryOnlyKinds.has(kind)
+  return issueListDirectoryOnlyKinds.has(modelRecordKind(kind))
 }
 
 /** The issue list store skips this invalidation. Its metadata revision advance is accounted for. */
 export function issueListSkipsInvalidation(kind: string) {
-  return kind === LOCAL_STORE_PULSE_CURSOR || issueListDirectoryOnly(kind)
+  return issueListSkippedKinds.has(modelRecordKind(kind))
 }
-
-// Invalidations after which the mounted issue list cannot keep its rows while
-// a new baseline loads. The server advances the authorization epoch for every
-// change that can narrow what the viewer sees: team and workspace memberships,
-// private or archived teams, team access settings, an issue moving team, issue
-// grants and deactivated users (journal_policy.go). An epoch change always
-// resets the list. Within one epoch:
-// - issue: a deleted issue, or a key that may now belong to a private team
-//   (the server hides which issue it was);
-// - *: an unknown set of collections;
-// - @…: authorization and workspace root records;
-// - members, teamMembers, viewer, workspace: membership and the viewer's role.
-const issueListResetKinds: ReadonlySet<string> = new Set(['issue', '*', 'members', 'teamMembers', 'viewer', 'workspace', 'authz'])
 
 /** A same-epoch invalidation of this kind leaves every visible row visible. Its refresh can keep the mounted list. */
 export function issueListKeepsRowsThrough(kind: string) {
-  return !!kind && !kind.startsWith('@') && !issueListResetKinds.has(kind)
+  return issueListKeepRowsKinds.has(modelRecordKind(kind))
 }
 
 /** HTTP next is the scanned cursor. Invisible transactions need no record writes. */

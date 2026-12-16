@@ -142,9 +142,8 @@ describe('directory invalidations in the local issue journal', () => {
     ['a project', [{ invalidations: ['projects'] }]],
     ['a label', [{ invalidations: ['labels'] }]],
     ['a cycle', [{ invalidations: ['cycles'] }]],
-    ['a team name', [{ invalidations: ['teams'] }]],
-    ['a workflow state', [{ invalidations: ['states'] }]],
     ['the viewer settings', [{ invalidations: ['userSettings'] }]],
+    ['a saved view, a customer and a label group', [{ invalidations: ['savedViews'] }, { invalidations: ['customers'] }, { invalidations: ['labelGroups'] }]],
     ['a document plus a project in one write', [{ invalidations: ['documents', 'projects'] }]],
     ['a project next to an issue edit', [{ invalidations: ['projects'] }, { upserts: [issueUpsert] }]],
   ])('keeps the mounted list for %s', async (_name, transactions) => {
@@ -160,6 +159,11 @@ describe('directory invalidations in the local issue journal', () => {
     ['an authorization record', [{ invalidations: ['@authz'] }], {}],
     ['a team membership', [{ invalidations: ['teamMembers'] }], {}],
     ['a workspace membership', [{ invalidations: ['members'] }], {}],
+    ['team access settings', [{ invalidations: ['teamSettings'] }], {}],
+    // A team rename also writes the workspace root, as the journal emits it on all three databases.
+    ['a team rename', [{ invalidations: ['@core', 'teams'] }], {}],
+    ['a collection added later', [{ invalidations: ['futureCollection'] }], {}],
+    ['a project write next to an unknown collection', [{ invalidations: ['projects', 'futureCollection'] }], {}],
     ['a removed issue on the same page', [{ invalidations: ['projects'] }, { removals: [issueRemoval] }], {}],
     ['a page before the journal head', [{ invalidations: ['projects'] }], { head: '20', hasMore: true }],
     ['a directory revision the page does not explain', [{ invalidations: ['projects'] }], { revision: '6:19' }],
