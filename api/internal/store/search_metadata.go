@@ -410,6 +410,14 @@ func mysqlSearchProjectTeams(teamIDs string, allowed map[string]bool, allowTeaml
 
 func (s *SQLiteStore) searchMetadataPageSQL(page, direction, table, column string, fields []string, pageSize int) string {
 	from := "(" + page + ") p JOIN " + table + " r ON r.workspace_key=? AND r.field=? AND " + s.metadataRecordKeyEquals("r.record_key", "p.record_key")
+	prefix := ""
+	if s.dialect == "postgres" {
+		// Select the page once. Under a low row estimate PostgreSQL ran the
+		// page (sort and LIMIT over every match) again for each catalog row
+		// of the field as the inner side of a nested loop.
+		prefix = "WITH search_page AS MATERIALIZED (" + page + ") "
+		from = "search_page p JOIN " + table + " r ON r.workspace_key=? AND r.field=? AND " + s.metadataRecordKeyEquals("r.record_key", "p.record_key")
+	}
 	column = "r." + column
 	if s.dialect == "mysql" && s.BoundedMetadataEnabled() {
 		values := make([]string, len(fields))
@@ -453,7 +461,7 @@ func (s *SQLiteStore) searchMetadataPageSQL(page, direction, table, column strin
 			values[i] = "SUBSTR(" + values[i] + ",1,2048)"
 		}
 	}
-	return "SELECT p.record_key,p.sort_value," + strings.Join(values, ",") + " FROM " + from + " ORDER BY p.sort_value " + direction + ",p.record_key ASC"
+	return prefix + "SELECT p.record_key,p.sort_value," + strings.Join(values, ",") + " FROM " + from + " ORDER BY p.sort_value " + direction + ",p.record_key ASC"
 }
 
 const mysqlMetadataTermMatch = "MATCH(s.content) AGAINST (? IN BOOLEAN MODE)"
