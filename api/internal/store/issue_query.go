@@ -1502,9 +1502,10 @@ func (s *SQLiteStore) QueryIssueGroups(ctx context.Context, query IssueRecordQue
 	if groups, ok := s.issueGroupCounts.get(key, now); ok {
 		return groups, nil
 	}
-	groups, err := s.countIssueGroups(ctx, query)
+	groups, err := s.issueGroupCounts.load(ctx, key, query.Workspace, func(loadCtx context.Context) ([]IssueRecordGroup, error) {
+		return s.countIssueGroups(loadCtx, query)
+	})
 	if err == nil {
-		s.issueGroupCounts.put(key, query.Workspace, groups, now)
 		s.cacheSetIssueGroups(ctx, cacheKey, groups)
 	}
 	return groups, err

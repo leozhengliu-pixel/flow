@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -73,6 +74,39 @@ func (c *issueGroupCountCache) put(key [32]byte, workspace string, groups []Issu
 		}
 	}
 	c.entries[key] = issueGroupCountEntry{workspace: workspace, groups: slices.Clone(groups), expires: now.Add(issueGroupCountTTL)}
+}
+
+// load coalesces concurrent misses for the same revision and query. Group
+// counts are often requested by every user opening the same issue view. A
+// cache miss must not make each request repeat the same workspace scan.
+func (c *issueGroupCountCache) load(ctx context.Context, key [32]byte, workspace string, loader func(context.Context) ([]IssueRecordGroup, error)) ([]IssueRecordGroup, error) {
+	for attempt := 0; ; attempt++ {
+		result := c.loading.DoChan(string(key[:]), func() (any, error) {
+			if groups, ok := c.get(key, time.Now()); ok {
+				return groups, nil
+			}
+			groups, err := loader(ctx)
+			if err != nil {
+				return nil, err
+			}
+			c.put(key, workspace, groups, time.Now())
+			return groups, nil
+		})
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case loaded := <-result:
+			if loaded.Err != nil {
+				// The leader's request can be canceled while another caller is
+				// still waiting. Let a remaining caller retry with its context.
+				if attempt == 0 && ctx.Err() == nil && (errors.Is(loaded.Err, context.Canceled) || errors.Is(loaded.Err, context.DeadlineExceeded)) {
+					continue
+				}
+				return nil, loaded.Err
+			}
+			return slices.Clone(loaded.Val.([]IssueRecordGroup)), nil
+		}
+	}
 }
 
 // drop forgets a workspace's counts (its revision restarts when it is deleted).
