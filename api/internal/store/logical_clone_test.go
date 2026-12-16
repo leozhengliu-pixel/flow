@@ -470,3 +470,84 @@ func TestScaleLogicalCloneCheckMemo(t *testing.T) {
 		t.Fatal("a write over the frame kept its clone check")
 	}
 }
+
+// copiedRecords rewrites a collection whose records are all copied verbatim.
+type copiedRecords struct{ base metadataLogicalNode }
+
+func (n copiedRecords) nodeType() reflect.Type           { return n.base.typ }
+func (n copiedRecords) logicalBase() metadataLogicalNode { return n.base }
+func (n copiedRecords) nodeValue(ctx context.Context, limit int) (reflect.Value, error) {
+	return metadataAggregateMaterializeChildren(ctx, n, limit)
+}
+func (n copiedRecords) nodeChildren(ctx context.Context, visit func(reflect.Value, metadataAggregateNode) error) error {
+	return n.base.Children(ctx, func(index reflect.Value, child metadataLogicalNode) error {
+		return visit(index, metadataAggregateStoredNode{child})
+	})
+}
+
+// A new generation copies unchanged frames into its own spool, as a whole
+// field or record by record. A snapshot clone of it takes their clone checks
+// from the frames they were copied from instead of walking them again: a
+// workflow run after each peer commit walked a 111 MB projects field for
+// about 3.4 s under the write lock.
+func TestScaleLogicalCloneCheckFollowsCopies(t *testing.T) {
+	data := domain.Bootstrap{Workspace: domain.Workspace{ID: "copies", URLKey: "copies", Name: "Copies"}}
+	for i := range 200 {
+		lead := domain.User{ID: "user-" + strings.Repeat("u", i%5), Name: "Lead"}
+		data.Projects = append(data.Projects, domain.Project{ID: "project-" + strings.Repeat("p", i%7) + string(rune('a'+i%26)), Name: strings.Repeat("n", 100), Description: strings.Repeat("d", 5000), Lead: &lead})
+	}
+	source, err := captureMetadataLogicalSource(t.Context(), data, copyStamp{workspaceID: "copies", revision: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Release()
+	metadataLogicalSpoolCounting.Store(true)
+	defer metadataLogicalSpoolCounting.Store(false)
+	clone := func(source *metadataLogicalSource) (domain.Bootstrap, int64) {
+		t.Helper()
+		before := metadataLogicalSpoolReadBytes.Load()
+		cloned, err := cloneMetadataLogicalSnapshot(t.Context(), source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := metadataLogicalSpoolReadBytes.Load() - before
+		defer cloned.Release()
+		got, err := cloned.Select(t.Context(), MetadataRecordScope{Fields: []string{"projects"}}, 1<<30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got, read
+	}
+	first, firstRead := clone(source)
+	index, _, _ := metadataLogicalField("projects")
+	for _, generation := range []struct {
+		name string
+		node func(metadataLogicalNode) metadataAggregateNode
+	}{
+		{"field", func(node metadataLogicalNode) metadataAggregateNode { return metadataAggregateStoredNode{node} }},
+		{"records", func(node metadataLogicalNode) metadataAggregateNode { return copiedRecords{node} }},
+	} {
+		next, err := source.Transform(t.Context(), func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+			if name != "projects" {
+				return metadataAggregateStoredNode{node}, false, nil
+			}
+			return generation.node(node), true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if next.fields[index].source == source.fields[index].source {
+			next.Release()
+			t.Fatalf("%s: the projects field was not copied", generation.name)
+		}
+		got, read := clone(next)
+		next.Release()
+		if !reflect.DeepEqual(got.Projects, first.Projects) || !reflect.DeepEqual(got.Projects, data.Projects) {
+			t.Fatalf("%s: a copied clone check changed the clone", generation.name)
+		}
+		t.Logf("%s copy: clone read %d spool bytes, first clone %d", generation.name, read, firstRead)
+		if read*4 > firstRead {
+			t.Fatalf("%s copy: clone read %d spool bytes, the original's first clone %d", generation.name, read, firstRead)
+		}
+	}
+}

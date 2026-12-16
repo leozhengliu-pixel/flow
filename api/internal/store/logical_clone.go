@@ -88,8 +88,24 @@ func metadataLogicalSnapshotCloneNode(ctx context.Context, node metadataLogicalN
 		return nil, false, ErrBoundedMetadataCoverage
 	}
 	memo := node.source != nil && node.size >= metadataLogicalCloneMemoBytes
+	var origin metadataLogicalNode
 	if memo {
-		if changed, found := node.source.cloneCheck(node); found {
+		changed, found := node.source.cloneCheck(node)
+		if !found {
+			// A new generation copies unchanged frames verbatim into its own
+			// spool, where nothing is remembered yet. The frame they were
+			// copied from holds the same bytes and type, so its check
+			// answers for the copy.
+			origin = metadataLogicalFrameOrigin(node)
+			if origin.source != node.source || origin.offset != node.offset {
+				if changed, found = origin.source.cloneCheck(origin); found {
+					node.source.storeCloneCheck(node, changed)
+				}
+			} else {
+				origin = metadataLogicalNode{}
+			}
+		}
+		if found {
 			if changed {
 				return metadataLogicalSnapshotCloneNodeView{base: node}, true, nil
 			}
@@ -143,6 +159,9 @@ func metadataLogicalSnapshotCloneNode(ctx context.Context, node metadataLogicalN
 	}
 	if memo {
 		node.source.storeCloneCheck(node, changed)
+		if origin.source != nil {
+			origin.source.storeCloneCheck(origin, changed)
+		}
 	}
 	if changed {
 		return metadataLogicalSnapshotCloneNodeView{base: node}, true, nil

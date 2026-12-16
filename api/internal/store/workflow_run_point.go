@@ -77,6 +77,7 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 		return err
 	}
 	defer cloned.Release()
+	traceMark(ctx, "clone")
 	for _, name := range []string{"issues", "comments", "activities", "notifications", "notificationDeliveries"} {
 		index, _, _ := metadataLogicalField(name)
 		missing, err := cloned.fields[index].isNil(ctx)
@@ -148,11 +149,13 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	}
 	defer source.Release()
 	selected = domain.Bootstrap{}
+	traceMark(ctx, "discussion")
 	display, err := s.refreshLegacyDisplayImage(ctx, source)
 	if err != nil {
 		return err
 	}
 	defer display.Release()
+	traceMark(ctx, "display")
 	var actor *domain.User
 	if value, found := actorFromContext(ctx); found {
 		actor = &value

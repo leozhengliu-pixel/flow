@@ -123,6 +123,7 @@ func (s *SQLiteStore) MutateWorkflowRun(ctx context.Context, workspace, workflow
 			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
 				return err
 			}
+			traceMark(ctx, "reload")
 		}
 		if _, found := s.storedWorkspace(workspace); !found {
 			return fmt.Errorf("workspace %q: not found", workspace)
