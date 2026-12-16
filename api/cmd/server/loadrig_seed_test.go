@@ -366,7 +366,7 @@ func TestLoadRigSeed(t *testing.T) {
 	})
 	syntheticDocuments := int(math.Ceil(float64(spec.Documents) * scale))
 	for i := range syntheticDocuments {
-		fixture.Documents = append(fixture.Documents, loadRigRef{ID: fmt.Sprintf("lt-doc-%04d", i), TeamID: teamIDs[i%len(teamIDs)]})
+		fixture.Documents = append(fixture.Documents, loadRigRef{ID: store.SyntheticDocumentID(i), TeamID: teamIDs[i%len(teamIDs)]})
 	}
 	for i := 0; i < int(math.Ceil(2321*scale)); i += max(1, int(2321*scale)/200) {
 		fixture.Projects = append(fixture.Projects, loadRigRef{ID: fmt.Sprintf("lt-project-%05d", i), TeamID: teamIDs[i%len(teamIDs)]})

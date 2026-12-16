@@ -44,7 +44,7 @@ func TestLoadRigDocumentUpdateUsesEditorSession(t *testing.T) {
 	admin := loadRigIdentity{ID: "admin", Token: "admin-session", Role: "admin"}
 	d := &loadRigDriver{fixture: loadRigFixture{Workspace: "test-workspace", Admin: admin}, bases: bases, stats: map[string]*loadRigOpStats{},
 		admin: loadRigClient(admin, bases, http.DefaultTransport, 0)}
-	documents := []loadRigRef{{ID: "lt-doc-0000", TeamID: "team-a"}}
+	documents := []loadRigRef{{ID: "document_load_0000", TeamID: "team-a"}}
 	for _, identity := range []loadRigIdentity{
 		{ID: "member", Token: "member-session", Role: "member", TeamIDs: []string{"team-a"}},
 		{ID: "owner", Token: "owner-session", Role: "owner", TeamIDs: []string{"team-a"}},

@@ -161,7 +161,7 @@ func scaleSeedFixture(t *testing.T, peers peerServers) fixtureScaleFixture {
 	t.Helper()
 	base := peers.first.URL
 	admin := peerAdmin(t, base)
-	fixture := fixtureScaleFixture{Workspace: "test-workspace", WorkspaceID: peers.stores[0].Bootstrap().Workspace.ID, DocumentID: "lt-doc-0000", ProjectID: "lt-project-00000"}
+	fixture := fixtureScaleFixture{Workspace: "test-workspace", WorkspaceID: peers.stores[0].Bootstrap().Workspace.ID, DocumentID: store.SyntheticDocumentID(0), ProjectID: "lt-project-00000"}
 	fixture.Admin = scaleIdentityFromClient(t, base, admin, "admin", nil)
 	fixture.Identities = append(fixture.Identities, fixture.Admin)
 	unique := loadEnvInt("FLOW_LOAD_UNIQUE_USERS", 5)

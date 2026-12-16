@@ -80,7 +80,7 @@ func TestBoundedSeedScale(t *testing.T) {
 	}
 	growth := int64(peak.Load()) - int64(base.HeapInuse)
 	var records int
-	if err := repo.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND record_key LIKE 'lt-%'`, workspace).Scan(&records); err != nil {
+	if err := repo.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND (record_key LIKE 'lt-%' OR record_key LIKE 'document_load_%')`, workspace).Scan(&records); err != nil {
 		t.Fatal(err)
 	}
 	seeded := sizes["projects"] + sizes["trash"] + sizes["documents"] + sizes["conversations"]

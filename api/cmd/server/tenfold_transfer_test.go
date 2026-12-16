@@ -60,9 +60,9 @@ func TestScaleProgrammeTenfoldTransfer(t *testing.T) {
 		"/api/resource-windows/members?limit=50",
 		"/api/resource-windows/trash?limit=100",
 		"/api/resource-windows/trash?resourceId=lt-trash-res-0",
-		"/api/documents/lt-doc-0000/history?limit=200",
-		"/api/documents/lt-doc-0000/history?projection=summary&limit=200",
-		"/api/documents/lt-doc-0000/history/lt-doc-revision-00000",
+		"/api/documents/" + store.SyntheticDocumentID(0) + "/history?limit=200",
+		"/api/documents/" + store.SyntheticDocumentID(0) + "/history?projection=summary&limit=200",
+		"/api/documents/" + store.SyntheticDocumentID(0) + "/history/" + store.SyntheticDocumentRevisionID(0),
 	} {
 		response := &scaleTransferCounter{header: http.Header{}}
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))

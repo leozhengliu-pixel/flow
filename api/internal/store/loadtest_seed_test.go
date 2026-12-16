@@ -95,18 +95,18 @@ func TestSyntheticSeedSurvivesRestart(t *testing.T) {
 	if got := len(slices.DeleteFunc(slices.Clone(realtime), func(kind string) bool { return kind != "loadtest.seeded" })); got != batches {
 		t.Fatalf("seed realtime publications = %d, want %d", got, batches)
 	}
-	keys := loadtestSeedQuery(t, repo, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND (record_key LIKE 'lt-%' OR record_key LIKE 'sw276-%') ORDER BY field,collection_order,record_key`, workspace)
+	keys := loadtestSeedQuery(t, repo, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND (record_key LIKE 'lt-%' OR record_key LIKE 'document_load_%' OR record_key LIKE 'sw276-%') ORDER BY field,collection_order,record_key`, workspace)
 	want := []string{
 		"sw276-conv-old", "lt-conv-0000", "lt-conv-0001", "lt-conv-0002", "lt-conv-0003", "lt-conv-0004",
-		"lt-doc-0000", "lt-doc-0001", "lt-doc-0002",
+		"document_load_0000", "document_load_0001", "document_load_0002",
 		"lt-project-00000", "lt-project-00001", "lt-project-00002", "lt-project-00003", "lt-project-00004",
 		"sw276-trash-old", "lt-trash-0000", "lt-trash-0001", "lt-trash-0002", "lt-trash-0003",
 	}
 	if !slices.Equal(keys, want) {
 		t.Fatalf("seed record order = %v, want %v", keys, want)
 	}
-	const rowsSQL = `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND (record_key LIKE 'lt-%' OR record_key LIKE 'sw276-%') ORDER BY field,collection_order,record_key`
-	const contentSQL = `SELECT kind,resource_id,id,record_version,data FROM workspace_content_records WHERE workspace_key=? AND id LIKE 'lt-%' ORDER BY kind,id`
+	const rowsSQL = `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND (record_key LIKE 'lt-%' OR record_key LIKE 'document_load_%' OR record_key LIKE 'sw276-%') ORDER BY field,collection_order,record_key`
+	const contentSQL = `SELECT kind,resource_id,id,record_version,data FROM workspace_content_records WHERE workspace_key=? AND id LIKE 'notification_load_%' ORDER BY kind,id`
 	const eventsSQL = `SELECT seq,id,event_type,aggregate_id,payload,COALESCE(previous_values,''),COALESCE(actor_id,'') FROM domain_events WHERE workspace_id=? AND event_type='loadtest.seeded' ORDER BY seq`
 	records := loadtestSeedQuery(t, repo, rowsSQL, workspace)
 	content := loadtestSeedQuery(t, repo, contentSQL, workspace)

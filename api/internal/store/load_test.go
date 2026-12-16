@@ -84,7 +84,7 @@ func TestScaleMetadataScales(t *testing.T) {
 			}
 			var document domain.Document
 			for _, item := range after.Documents {
-				if item.ID == "lt-doc-0000" {
+				if item.ID == SyntheticDocumentID(0) {
 					document = item
 				}
 			}

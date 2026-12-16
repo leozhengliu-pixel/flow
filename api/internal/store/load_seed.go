@@ -61,7 +61,7 @@ func scaleSyntheticDocument(creator domain.User, spec SyntheticMetadata, i int, 
 		if spec.Projects > 0 {
 			document.ProjectIDs = []string{fmt.Sprintf("lt-project-%05d", i%spec.Projects)}
 		}
-		document.Revisions = []domain.DocumentRevision{{ID: fmt.Sprintf("lt-doc-revision-%05d", i), DocumentID: document.ID, Title: document.Title, Content: filler("historical document", spec.DocumentBytes/2), Author: creator, AuthorIDs: []string{creator.ID}, CreatedAt: now.Add(-time.Hour)}}
+		document.Revisions = []domain.DocumentRevision{{ID: SyntheticDocumentRevisionID(i), DocumentID: document.ID, Title: document.Title, Content: filler("historical document", spec.DocumentBytes/2), Author: creator, AuthorIDs: []string{creator.ID}, CreatedAt: now.Add(-time.Hour)}}
 	}
 	return document
 }

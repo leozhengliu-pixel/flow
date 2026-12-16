@@ -81,7 +81,7 @@ func (s *SQLiteStore) SeedSyntheticMetadata(ctx context.Context, workspace strin
 			if spec.Projects > 0 {
 				projectID = fmt.Sprintf("lt-project-%05d", i%spec.Projects)
 			}
-			data.Notifications = append(data.Notifications, domain.Notification{ID: fmt.Sprintf("lt-notification-%06d", i), RecipientID: userID, Type: "project.updated", SourceType: "project", SourceID: projectID, ProjectID: projectID, Actor: data.Viewer, Category: "updates", OccurrenceCount: 1, CreatedAt: now, UpdatedAt: now})
+			data.Notifications = append(data.Notifications, domain.Notification{ID: SyntheticNotificationID(i), RecipientID: userID, Type: "project.updated", SourceType: "project", SourceID: projectID, ProjectID: projectID, Actor: data.Viewer, Category: "updates", OccurrenceCount: 1, CreatedAt: now, UpdatedAt: now})
 		}},
 	}
 	seeded := false
@@ -138,8 +138,28 @@ func syntheticTrash(creator domain.User, spec SyntheticMetadata, i int, now time
 	return domain.TrashEntry{ID: fmt.Sprintf("lt-trash-%04d", i), ResourceType: "document", ResourceID: fmt.Sprintf("lt-trash-res-%d", i), Title: fmt.Sprintf("Deleted %d", i), Payload: payload, TeamIDs: []string{spec.TeamIDs[i%len(spec.TeamIDs)]}, DeletedBy: creator, DeletedAt: now, ExpiresAt: now.AddDate(0, 1, 0)}
 }
 
+// SyntheticDocumentID is the ID of the i-th seeded document. Like real
+// documents ("document_" from idgen) it names its collection: an ID lookup
+// takes the documents collection from that prefix, while an unprefixed
+// fixture ID made each lookup search the whole workspace.
+func SyntheticDocumentID(i int) string {
+	return fmt.Sprintf("document_load_%04d", i)
+}
+
+// SyntheticDocumentRevisionID is the ID of the i-th seeded document's
+// revision, in the "revision_" form the API gives document revisions.
+func SyntheticDocumentRevisionID(i int) string {
+	return fmt.Sprintf("revision_load_%05d", i)
+}
+
+// SyntheticNotificationID is the ID of the i-th seeded notification, in the
+// "notification_" form the API gives notifications.
+func SyntheticNotificationID(i int) string {
+	return fmt.Sprintf("notification_load_%06d", i)
+}
+
 func syntheticDocument(creator domain.User, spec SyntheticMetadata, i int, now time.Time) domain.Document {
-	return domain.Document{ID: fmt.Sprintf("lt-doc-%04d", i), SlugID: fmt.Sprintf("lt-doc-%d-%012x", i, i), Title: fmt.Sprintf("Load document %d", i), Content: filler("document", spec.DocumentBytes), Creator: creator, TeamIDs: []string{spec.TeamIDs[i%len(spec.TeamIDs)]}, CreatedAt: now, UpdatedAt: now}
+	return domain.Document{ID: SyntheticDocumentID(i), SlugID: fmt.Sprintf("lt-doc-%d-%012x", i, i), Title: fmt.Sprintf("Load document %d", i), Content: filler("document", spec.DocumentBytes), Creator: creator, TeamIDs: []string{spec.TeamIDs[i%len(spec.TeamIDs)]}, CreatedAt: now, UpdatedAt: now}
 }
 
 func syntheticConversation(creator domain.User, i, size int, now time.Time) domain.AIConversation {
