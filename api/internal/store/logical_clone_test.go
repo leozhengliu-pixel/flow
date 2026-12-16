@@ -435,6 +435,9 @@ func TestScaleLogicalCloneCheckMemo(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer source.Release()
+	// What the writer remembered (TestScaleLogicalCloneOfLoadedGeneration)
+	// is forgotten: the first clone walks.
+	forgetLogicalCloneChecks(source)
 	metadataLogicalSpoolCounting.Store(true)
 	defer metadataLogicalSpoolCounting.Store(false)
 	clone := func() (domain.Bootstrap, int64) {
@@ -501,6 +504,7 @@ func TestScaleLogicalCloneCheckFollowsCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer source.Release()
+	forgetLogicalCloneChecks(source)
 	metadataLogicalSpoolCounting.Store(true)
 	defer metadataLogicalSpoolCounting.Store(false)
 	clone := func(source *metadataLogicalSource) (domain.Bootstrap, int64) {
@@ -549,5 +553,93 @@ func TestScaleLogicalCloneCheckFollowsCopies(t *testing.T) {
 		if read*4 > firstRead {
 			t.Fatalf("%s copy: clone read %d spool bytes, the original's first clone %d", generation.name, read, firstRead)
 		}
+	}
+}
+
+// forgetLogicalCloneChecks drops the clone checks the writers of source's
+// storages remembered, as if no clone had run.
+func forgetLogicalCloneChecks(source *metadataLogicalSource) {
+	for _, storage := range source.stores {
+		storage.memoMu.Lock()
+		storage.clones = nil
+		storage.cloneRanges.reset()
+		storage.memoMu.Unlock()
+	}
+}
+
+// The first snapshot clone in a newly started replica found nothing
+// remembered of the generation it loaded from SQL and walked every record of
+// every collection under the write lock: the load fixture's 111 MB projects
+// field took 2.3-4.4 s in the first workflow run of each replica. The
+// generation's writer (the normalizer's writeValue) never writes a dropped
+// value, so it remembers the checks as it writes: the first clone reads no
+// record, and clones the same as a walk.
+func TestScaleLogicalCloneOfLoadedGenerationReadsNoRecords(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "test.clone_seeded", "", nil, func(data *domain.Bootstrap) error {
+		lead := data.Viewer
+		for i := range 200 {
+			data.Projects = append(data.Projects, domain.Project{ID: "project_clone_" + strings.Repeat("p", i%7) + string(rune('a'+i%26)) + string(rune('a'+i/26)),
+				Name: "Clone", Description: strings.Repeat("d", 5000), Lead: &lead})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view := &SQLiteStore{db: f.db, dialect: f.dialect, maxStateBytes: f.maxStateBytes, metadataResidency: newMetadataResidency()}
+	view.metadataResidency.requireCoverage = false
+	ctx, release, err := view.admitMetadataWork(t.Context(), 64<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	tx, err := f.db.BeginTx(ctx, metadataReadOptions(f.dialect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	_, _, _, source, err := view.readMetadataLogicalWorkspace(ctx, tx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Release()
+	index, _, _ := metadataLogicalField("projects")
+	if size := source.fields[index].size; size < 1<<20 {
+		t.Fatalf("projects field %d bytes", size)
+	}
+	metadataLogicalSpoolCounting.Store(true)
+	defer metadataLogicalSpoolCounting.Store(false)
+	clone := func() (*metadataLogicalSource, int64) {
+		t.Helper()
+		before := metadataLogicalSpoolReadBytes.Load()
+		cloned, err := cloneMetadataLogicalSnapshot(t.Context(), source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cloned, metadataLogicalSpoolReadBytes.Load() - before
+	}
+	first, read := clone()
+	defer first.Release()
+	forgetLogicalCloneChecks(source)
+	walked, walkRead := clone()
+	defer walked.Release()
+	t.Logf("first clone of the loaded generation read %d spool bytes, a clone that walks %d", read, walkRead)
+	if read >= 16<<10 || walkRead < 100<<10 {
+		t.Fatalf("first clone read %d spool bytes (walk %d)", read, walkRead)
+	}
+	got, err := first.Select(t.Context(), MetadataRecordScope{Fields: []string{"projects", "users", "workspace"}}, 1<<30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := walked.Select(t.Context(), MetadataRecordScope{Fields: []string{"projects", "users", "workspace"}}, 1<<30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Projects) < 200 || !reflect.DeepEqual(got, want) {
+		t.Fatal("remembered clone checks changed the clone")
+	}
+	if metadataLogicalMemoRebuilds.Load() != 0 {
+		t.Fatal("written clone checks left the memo ranges out of step")
 	}
 }

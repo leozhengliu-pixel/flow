@@ -185,10 +185,18 @@ type metadataLogicalBuilder struct {
 	// between BeginCollection and EndCollection (written child indexes,
 	// logical_written_index.go).
 	collectionIndex *writtenChildIndex
-	path            [metadataLogicalDepth]metadataLogicalAncestor
-	buffer          [32 << 10]byte
-	finished        bool
-	closed          bool
+	// Written clone checks (logical_clone.go): valueDepth is the nesting of
+	// writeValue calls, valueClone the check's answer for the frame the
+	// last one wrote; collectionClone and collectionAppended are those of
+	// the collection's items added by Append.
+	valueDepth         int
+	valueClone         metadataLogicalCloneState
+	collectionClone    metadataLogicalCloneState
+	collectionAppended uint64
+	path               [metadataLogicalDepth]metadataLogicalAncestor
+	buffer             [32 << 10]byte
+	finished           bool
+	closed             bool
 }
 
 type metadataLogicalAncestor struct {
@@ -316,6 +324,7 @@ func (b *metadataLogicalBuilder) BeginCollection(name string, nilValue bool) err
 	b.active, b.collection, b.count, b.header = i, f.Type, 0, b.offset
 	b.cost = uint64(f.Type.Size())*2 + 128
 	b.unavailable = false
+	b.collectionClone, b.collectionAppended = metadataLogicalCloneKept, 0
 	if err := b.write(make([]byte, 16)); err != nil {
 		return err
 	}
@@ -353,6 +362,8 @@ func (b *metadataLogicalBuilder) Append(key, value reflect.Value) error {
 	if err != nil {
 		return err
 	}
+	b.collectionClone = max(b.collectionClone, b.valueClone)
+	b.collectionAppended++
 	b.collectionIndex.add(node)
 	b.cost += cost + node.cost + uint64(value.Type().Size())*2
 	b.unavailable = b.unavailable || node.unavailable
@@ -397,6 +408,10 @@ func (b *metadataLogicalBuilder) EndCollection() error {
 	// headers (writers that copy children by other means add none).
 	if index := b.collectionIndex; index != nil && uint64(len(index.headers)) == b.count {
 		index.keep(b.storage, node)
+	}
+	// Only a collection all of whose items Append wrote knows its check.
+	if b.collectionAppended == b.count {
+		b.storeWrittenCloneCheck(node, b.collectionClone)
 	}
 	b.collectionIndex = nil
 	b.source.fields[b.active] = node
@@ -629,6 +644,15 @@ func (b *metadataLogicalBuilder) writeValue(v reflect.Value, depth int, key bool
 	if depth >= metadataLogicalDepth {
 		return node, ErrMetadataWorkBudget
 	}
+	// clone is the snapshot clone check's answer for this frame. A frame
+	// this writes holds no dropped (json:"-") value outside map keys, so
+	// it is known here without reading the frame back (logical_clone.go).
+	clone := metadataLogicalCloneKept
+	b.valueDepth++
+	defer func() {
+		b.valueDepth--
+		b.valueClone = clone
+	}()
 	node = metadataLogicalNode{source: b.storage, offset: b.offset, cost: uint64(v.Type().Size())*2 + 128, typ: v.Type()}
 	if err = b.write(make([]byte, 16)); err != nil {
 		return node, err
@@ -641,6 +665,14 @@ func (b *metadataLogicalBuilder) writeValue(v reflect.Value, depth int, key bool
 			err = b.patch(node)
 			if err == nil {
 				headers.keep(b.storage, node)
+				if node.unavailable {
+					clone = metadataLogicalCloneUnknown
+				}
+				// The frame a caller asked for and its direct children
+				// (a field and its records, a record and its members).
+				if !key && b.valueDepth <= 2 {
+					b.storeWrittenCloneCheck(node, clone)
+				}
 			}
 		}
 	}()
@@ -653,6 +685,10 @@ func (b *metadataLogicalBuilder) writeValue(v reflect.Value, depth int, key bool
 		node.unavailable = node.unavailable || n.unavailable
 		if e == nil {
 			headers.add(n)
+			// The check does not look into map keys.
+			if !isKey {
+				clone = max(clone, b.valueClone)
+			}
 		}
 		return e
 	}
@@ -779,10 +815,17 @@ func (b *metadataLogicalBuilder) writeValue(v reflect.Value, depth int, key bool
 				return node, nil
 			}
 			value := v.Field(i)
-			if f.jsonOmitted && !key {
+			omitted := f.jsonOmitted && !key
+			if omitted {
 				value = reflect.Zero(value.Type())
 			}
+			kept := clone
 			err = child(value, key)
+			if omitted {
+				// The check tests a dropped field for zero instead of
+				// walking it.
+				clone = max(kept, metadataLogicalDroppedZeroClone(value.Kind()))
+			}
 		}
 	case reflect.Array:
 		for i := 0; i < v.Len() && err == nil; i++ {

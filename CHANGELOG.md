@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Stop the first scheduled workflow run (or other background writer) after a replica starts or loads a workspace from the database from walking the whole workspace while it holds the write lock. Its snapshot check read every record to look for values the database never stores (2.3-4.4 s for the 111 MB of projects in the benchmark workspace); loading now records the answer as it writes each record, so for 200 loaded projects the check reads 902 bytes instead of 223,111.
 - Shorten how long scheduled workflow runs and other background writers hold the workspace write lock after edits that copy unchanged records into a new version of the replica's workspace data. The writer's snapshot check walked every copied record again, about 0.4-0.7 s for the projects of the benchmark workspace; it now reuses the check made on the original records (21-210 ms).
 - Fetch project records larger than 8 KiB in batches when the project list is read from the database. Each such record took its own query, so a page of 30 large projects ran 33 statements; it now runs 5.
 - Spend less CPU checking project and credential records read from the database. Each field name in a record started a new JSON decoder, at 6 allocations a name. Plain ASCII names are now matched in place with at most one allocation, and escaped or non-ASCII names still go through the decoder.

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync"
+	"sync/atomic"
 )
 
 // cloneMetadataLogicalSnapshot is cloneBootstrap's immutable-frame boundary.
@@ -72,6 +74,68 @@ func metadataLogicalSnapshotCloneType(typ reflect.Type, path []reflect.Type) boo
 	return false
 }
 
+var metadataLogicalSnapshotCloneTypes sync.Map
+
+// metadataLogicalSnapshotCloneTypeChecked is metadataLogicalSnapshotCloneType
+// of a frame's type, computed once per type.
+func metadataLogicalSnapshotCloneTypeChecked(typ reflect.Type) bool {
+	if checked, found := metadataLogicalSnapshotCloneTypes.Load(typ); found {
+		return checked.(bool)
+	}
+	var path [metadataLogicalDepth]reflect.Type
+	checked := metadataLogicalSnapshotCloneType(typ, path[:0])
+	metadataLogicalSnapshotCloneTypes.Store(typ, checked)
+	return checked
+}
+
+// metadataLogicalCloneState is the snapshot clone check's answer for a frame
+// the builder wrote (writeValue), ordered so that the larger of two answers
+// is the answer for both: a frame is Dropped (rewritten) when a member is,
+// and Unknown (the check walks it) when any member is.
+type metadataLogicalCloneState uint8
+
+const (
+	metadataLogicalCloneKept metadataLogicalCloneState = iota
+	metadataLogicalCloneDropped
+	metadataLogicalCloneUnknown
+)
+
+// metadataLogicalDroppedZeroClone is the check's answer for a dropped field
+// writeValue wrote as its zero value (metadataLogicalSnapshotCloneZero): nil
+// and zero scalars are zero, a struct or array is rewritten without a look.
+func metadataLogicalDroppedZeroClone(kind reflect.Kind) metadataLogicalCloneState {
+	switch kind {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.String, reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128:
+		return metadataLogicalCloneKept
+	case reflect.Struct, reflect.Array:
+		return metadataLogicalCloneDropped
+	}
+	return metadataLogicalCloneUnknown
+}
+
+// storeWrittenCloneCheck remembers the clone check of a frame the builder
+// has just written completely, which the first clone of a generation read
+// from SQL otherwise learns by walking it under the write lock (2-4 s for a
+// 111 MB projects field). writeValue never writes a dropped value outside a
+// map key, so the answer follows from the type and the zero values written.
+// Writers keep it for a field and its records, or a record and its members:
+// as many entries as the check itself would keep.
+func (b *metadataLogicalBuilder) storeWrittenCloneCheck(node metadataLogicalNode, clone metadataLogicalCloneState) {
+	if clone == metadataLogicalCloneUnknown || node.unavailable || node.blocked || node.size < metadataLogicalCloneMemoBytes ||
+		!metadataLogicalSnapshotCloneTypeChecked(node.typ) {
+		return
+	}
+	b.storage.storeCloneCheck(node, clone == metadataLogicalCloneDropped)
+	metadataLogicalWrittenCloneChecks.Add(1)
+}
+
+// metadataLogicalWrittenCloneChecks counts the checks writers remembered
+// (tests).
+var metadataLogicalWrittenCloneChecks atomic.Int64
+
 func metadataLogicalSnapshotCloneNode(ctx context.Context, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
 	original := metadataAggregateStoredNode{value: node}
 	if err := ctx.Err(); err != nil {
@@ -80,8 +144,7 @@ func metadataLogicalSnapshotCloneNode(ctx context.Context, node metadataLogicalN
 	if node.typ == nil {
 		return nil, false, ErrMetadataRecordQuery
 	}
-	var path [metadataLogicalDepth]reflect.Type
-	if !metadataLogicalSnapshotCloneType(node.typ, path[:0]) {
+	if !metadataLogicalSnapshotCloneTypeChecked(node.typ) {
 		return original, false, nil
 	}
 	if node.blocked {
