@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { applyLocalIssueView, compareLocalStoreSeq, createLocalIssueView, issueFromLocalRow, LOCAL_STORE_PULSE_CURSOR, LocalStoreReset, localStoreAuthority, localStoreBuildId, localStoreEnabled, localStoreEraseReason, markLocalStoreErase, planLocalChanges, projectLocalCollection, projectLocalIssueRecord } from './local-store-model'
+import { applyLocalIssueView, compareLocalStoreSeq, createLocalIssueView, issueFromLocalRow, issueListSkipsInvalidation, LOCAL_STORE_PULSE_CURSOR, LocalStoreReset, localStoreAuthority, localStoreBuildId, localStoreEnabled, localStoreEraseReason, markLocalStoreErase, planLocalChanges, projectLocalCollection, projectLocalIssueRecord } from './local-store-model'
 import type { BootstrapData, SyncChanges } from '@/types/flow'
 
 const after = '9007199254740993'
@@ -115,6 +115,30 @@ describe('local store inputs', () => {
     ])
     expect(() => planLocalChanges(delta, after, epoch)).toThrow(LocalStoreReset)
     expect(() => planLocalChanges({ ...page, transactions: [{ ...update, invalidations: [...update.invalidations, 'settings'] }] }, after, epoch, true)).toThrow(LocalStoreReset)
+  })
+
+  it('maps each invalidated collection to the stores that read it', () => {
+    // The issue list store reads no document: rows, filter options and counts come from issues and the directory.
+    expect(issueListSkipsInvalidation('document')).toBe(true)
+    expect(issueListSkipsInvalidation(LOCAL_STORE_PULSE_CURSOR)).toBe(true)
+    for (const kind of ['issue', 'project', 'label', 'state', 'team', 'user', 'cycle', 'favorite', 'settings', '*', 'workspace', 'authz']) {
+      expect(issueListSkipsInvalidation(kind), kind).toBe(false)
+    }
+  })
+
+  it('skips a document write in the issue list store but not in the store that holds documents', () => {
+    const documentWrite = { seq: next, txId: 'document-edit', invalidations: ['document'], upserts: [], removals: [] }
+    const delta = { ...page, transactions: [documentWrite] }
+    expect(planLocalChanges(delta, after, epoch, true)).toEqual([])
+    expect(() => planLocalChanges(delta, after, epoch)).toThrow(LocalStoreReset)
+    // A transaction that also writes what the list reads still refreshes it.
+    for (const kinds of [['document', 'issue'], ['document', 'project'], ['document', '*']]) {
+      const reason = (() => {
+        try { planLocalChanges({ ...page, transactions: [{ ...documentWrite, invalidations: kinds }] }, after, epoch, true) }
+        catch (error) { return localStoreEraseReason(error) }
+      })()
+      expect(reason, kinds.join()).toBe('journal-invalidated')
+    }
   })
 
   it('shares only equal references and replaces rows after their batch commits', () => {

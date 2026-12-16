@@ -44,6 +44,9 @@ export interface LocalResume {
   eventCursor: string
   issueCount: number
   issueFingerprint: number
+  // The journal skipped a change to the directory's documents. The mounted
+  // view follows realtime events. The next startup reloads the stored snapshot.
+  staleDirectory?: true
 }
 
 type Index = { workspaceKey: string; authzEpoch: string; token: string; deleting?: true }
@@ -996,7 +999,7 @@ export class LocalStoreDB {
     })
   }
 
-  applyIssues(meta: LocalMeta, head: string, checkpoint: Pick<LocalResume, 'revision' | 'eventCursor'>, writes: LocalChange[], budget: number) {
+  applyIssues(meta: LocalMeta, head: string, checkpoint: Pick<LocalResume, 'revision' | 'eventCursor' | 'staleDirectory'>, writes: LocalChange[], budget: number) {
     return this.transaction<LocalMeta>([metaStore, 'issue'], 'readwrite', (tx, result, fail) => {
       const metadata = tx.objectStore(metaStore)
       const read = metadata.get(metaKey)

@@ -7,7 +7,9 @@ export type LocalStoreScope = Pick<LocalStoreAuthority, 'viewerId' | 'workspaceI
 export type LocalStoreNotice =
   | { type: 'outbox' }
   | { type: 'settled'; id: string }
-  | { type: 'commit'; head: string; from: string; baseline: string; stores: ['issue']; ids: string[] }
+  // ids is empty when a commit changed more than 500 issues. count tells an
+  // empty commit apart (older builds leave it out).
+  | { type: 'commit'; head: string; from: string; baseline: string; stores: ['issue']; ids: string[]; count?: number }
 
 export function localStoreOwnerName({ viewerId, workspaceId }: LocalStoreScope) {
   return `flow-sync:${encodeURIComponent(viewerId)}:${encodeURIComponent(workspaceId)}`

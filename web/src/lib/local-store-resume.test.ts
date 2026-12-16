@@ -78,6 +78,7 @@ describe('favorite invalidations in the local issue journal', () => {
   it.each([
     { name: 'fully accounts for the revision', keepView: true, page: {} },
     { name: 'shares a page with a Pulse delivery cursor', keepView: true, page: { invalidations: [['pulseDeliveryCursors'], ['favorites']] } },
+    { name: 'shares a page with a document write', keepView: true, page: { invalidations: [['documents'], ['favorites']] } },
     { name: 'also invalidates issues', keepView: false, page: { invalidations: [['favorites', 'issues']] } },
     { name: 'leaves another metadata change unexplained', keepView: false, page: { revision: '6:18' } },
     { name: 'advances the issue revision', keepView: false, page: { revision: '5:19' } },
@@ -104,5 +105,87 @@ describe('favorite invalidations in the local issue journal', () => {
     expect(result instanceof LocalStoreFavoritesRefresh).toBe(keepView)
     if (keepView) expect(result).toMatchObject({ head, revision })
     expect(writeWithinBudget).not.toHaveBeenCalled()
+  })
+})
+
+describe('document invalidations in the local issue journal', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const meta = (resume: Partial<LocalMeta['resume']> = {}): LocalMeta => ({
+    ...authority, schema: 2, build: 'fixture', workspaceKey: 'acme', baseline: 'saved',
+    bootstrapAt: 0, lastAccessAt: 0, fullCollections: ['issue'], bytes: 0,
+    resume: { schema: 2, revision: '4:18', eventCursor: '12', issueCount: 1, issueFingerprint: 0, ...resume },
+  })
+  // A background document create (seq 18) and a folded content edit (seq 19), as the journal serves them.
+  const documentPage = (transactions: string[][] = [['documents'], ['documents']], revision = `${4 + transactions.length}:18`) => {
+    const head = String(17 + transactions.length)
+    return {
+      authzEpoch: '2', head, next: head, revision, eventCursor: '14', hasMore: false, resyncRequired: false,
+      transactions: transactions.map((kinds, index) => ({ seq: String(18 + index), txId: `document-${index}`, invalidations: kinds, upserts: [], removals: [] })),
+    }
+  }
+  const store = (saved: LocalMeta) => ({
+    writeWithinBudget: vi.fn(async (_growth: number, write: (budget: number) => Promise<LocalMeta>) => write(1024)),
+    applyIssues: vi.fn(async (_meta: LocalMeta, head: string, stamp: object) => ({ ...saved, head, resume: { ...saved.resume!, ...stamp } })),
+    rememberHead: vi.fn(),
+    valid: true,
+  })
+
+  it('advances the checkpoint without refetching the issue list after a document create and content edit', async () => {
+    const saved = meta()
+    const fetch = vi.fn(async (_url: string) => Response.json(documentPage()))
+    vi.stubGlobal('fetch', fetch)
+    const db = store(saved)
+
+    const update = await catchUpLocalIssues(db as unknown as LocalStoreDB, saved)
+    // One journal read. The old path reset the list here: a manifest check, then the
+    // manifest with counts, the directory bootstrap, every issue page and a journal check.
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([changesPath])
+    expect(update?.changes).toEqual([])
+    expect(db.applyIssues).toHaveBeenCalledExactlyOnceWith(saved, '19', { revision: '6:18', eventCursor: '14', staleDirectory: true }, [], 1024)
+    expect(update?.checkpoint).toMatchObject({ head: '19', resume: { revision: '6:18', staleDirectory: true } })
+  })
+
+  it('keeps the stale mark through later issue-only pages', async () => {
+    const saved = meta({ staleDirectory: true })
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(documentPage([[]], '4:19'))))
+    const db = store(saved)
+    const update = await catchUpLocalIssues(db as unknown as LocalStoreDB, saved)
+    expect(update?.checkpoint.resume).toMatchObject({ revision: '4:19', staleDirectory: true })
+  })
+
+  it.each([
+    { name: 'a document write that also changes a project', transactions: [['documents', 'projects']], revision: undefined, reason: 'journal-invalidated' },
+    { name: 'a document write that also invalidates issues', transactions: [['documents', 'issues']], revision: undefined, reason: 'journal-invalidated' },
+    { name: 'a metadata revision the document writes do not explain', transactions: [['documents']], revision: '6:18', reason: 'directory-changed' },
+  ])('still refreshes the list for $name', async ({ transactions, revision, reason }) => {
+    const saved = meta()
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(documentPage(transactions, revision))))
+    const db = store(saved)
+    const result = await catchUpLocalIssues(db as unknown as LocalStoreDB, saved).catch((error: unknown) => error)
+    expect(result).toBeInstanceOf(LocalStoreReset)
+    expect((result as LocalStoreReset).reason).toBe(reason)
+    expect(db.applyIssues).not.toHaveBeenCalled()
+  })
+
+  it('reloads a stored snapshot whose documents went stale before resuming it at startup', async () => {
+    vi.stubGlobal('indexedDB', {})
+    const saved = meta({ staleDirectory: true })
+    const db = {
+      valid: true,
+      readIssueStartup: vi.fn(async () => ({ meta: saved })),
+      invalidateReadModel: vi.fn(async () => true),
+      close: vi.fn(),
+    }
+    vi.spyOn(LocalStoreDB, 'openRetained').mockResolvedValue(db as unknown as LocalStoreDB)
+    const fetch = vi.fn(async (_url: string) => oversized())
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(loadLocalWorkspace(account, 'acme')).resolves.toBeUndefined()
+    expect(db.invalidateReadModel).toHaveBeenCalledExactlyOnceWith(saved, 'directory-changed')
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([manifestPath])
   })
 })

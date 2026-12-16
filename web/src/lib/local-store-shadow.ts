@@ -404,7 +404,7 @@ class ShadowRun {
       this.meta = update.checkpoint
       if (update.changes.length) this.onCommit?.(update.checkpoint, { changes: update.changes })
       if (update.checkpoint !== meta) this.notices?.post({ type: 'commit', head: update.checkpoint.head, from: meta.head,
-        baseline: meta.baseline, stores: ['issue'], ids: update.changes.length <= 500 ? update.changes.map(change => change.id) : [] })
+        baseline: meta.baseline, stores: ['issue'], ids: update.changes.length <= 500 ? update.changes.map(change => change.id) : [], count: update.changes.length })
     } else {
       // Another tab may have applied the same journal page while we read it.
       const latest = await db.readMeta()
@@ -427,11 +427,12 @@ class ShadowRun {
     if (!db.valid) throw new LocalStoreReset('idb-closed', 'Local store was removed')
     const notice = this.commit
     this.commit = undefined
-    if (notice?.from === previous.head && notice.baseline === previous.baseline && Array.isArray(notice.ids) && notice.ids.length) {
+    // A commit without issue changes (a skipped document write) only moves the checkpoint.
+    if (notice?.from === previous.head && notice.baseline === previous.baseline && Array.isArray(notice.ids) && (notice.ids.length || notice.count === 0)) {
       const read = await db.readCommittedIssues(notice.ids, notice)
       if (read && db.valid && !this.controller.signal.aborted) {
         this.meta = read.meta
-        this.onCommit?.(read.meta, { changes: read.changes })
+        if (read.changes.length) this.onCommit?.(read.meta, { changes: read.changes })
         return
       }
     }

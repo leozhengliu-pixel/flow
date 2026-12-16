@@ -462,3 +462,72 @@ func TestLocalStoreIssueChangesIgnoreNotificationSideEffects(t *testing.T) {
 		})
 	}
 }
+
+// The web issue list store skips a transaction whose only invalidation is
+// documents and counts one metadata revision for it. Pin both on each engine.
+func TestLocalStoreIssueChangesScopeDocumentWrites(t *testing.T) {
+	enableLocalStoreShadowTest(t)
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			fixture := resourceAccessScaleFixture(t, repo)
+			workspace, team := fixture.data.Workspace.URLKey, fixture.data.Teams[0].ID
+			principal := scalePrincipal{user: fixture.data.Viewer}
+			r := principal.request(workspace)
+			access, err := fixture.service.resolveSyncAccess(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			head, err := repo.RecordJournalHead(t.Context(), access.WorkspaceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			created := authRequest[domain.Document](t, fixture.admin, http.MethodPost, fixture.host.URL+"/api/documents",
+				map[string]any{"title": "Background notes", "teamIds": []string{team}}, workspace, http.StatusCreated)
+			edited := authRequest[domain.Document](t, fixture.admin, http.MethodPatch, fixture.host.URL+"/api/documents/"+created.ID,
+				map[string]any{"content": "Edited body", "expectedVersion": created.Version}, workspace, http.StatusOK)
+			if edited.Title != created.Title || edited.Content != "Edited body" {
+				t.Fatalf("expected a content-only edit: %+v", edited)
+			}
+
+			current, err := fixture.service.resolveSyncAccess(principal.request(workspace))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if current.AuthzEpoch != access.AuthzEpoch {
+				t.Fatalf("a document create or content edit must keep the authorization epoch: %s -> %s", access.AuthzEpoch, current.AuthzEpoch)
+			}
+			if got := current.SourceVersion().Metadata - access.SourceVersion().Metadata; got != 2 {
+				t.Fatalf("expected one metadata revision per document write, got %d", got)
+			}
+			if current.SourceVersion().Issues != access.SourceVersion().Issues {
+				t.Fatalf("document writes must leave the issue revision unchanged: %v -> %v", access.SourceVersion(), current.SourceVersion())
+			}
+			query := r.URL.Query()
+			query.Set("surface", "local-store")
+			query.Set("mode", "issues")
+			query.Set("workspaceId", access.WorkspaceID)
+			query.Set("authzEpoch", access.AuthzEpoch)
+			query.Set("after", head)
+			r.URL.Path, r.URL.RawQuery = "/api/sync/changes", query.Encode()
+			r.Header.Set(localStoreHeader, principal.user.ID)
+			bounded, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, service := range []*server{fixture.service, {store: bounded}} {
+				w := httptest.NewRecorder()
+				service.syncChanges(w, r)
+				var delta localStoreIssueDelta
+				if err := json.Unmarshal(w.Body.Bytes(), &delta); w.Code != http.StatusOK || err != nil ||
+					delta.ResyncRequired || delta.HasMore || delta.Revision != localStoreIssueRevision(current) || len(delta.Transactions) != 2 {
+					t.Fatalf("expected the create and the edit at the new checkpoint (bounded=%t): %d %s", service.store.BoundedMetadataEnabled(), w.Code, w.Body.String())
+				}
+				for _, tx := range delta.Transactions {
+					if !reflect.DeepEqual(tx.Invalidations, []string{"documents"}) || len(tx.Upserts) != 0 || len(tx.Removals) != 0 {
+						t.Fatalf("expected a documents-only invalidation: %+v", tx)
+					}
+				}
+			}
+		})
+	}
+}

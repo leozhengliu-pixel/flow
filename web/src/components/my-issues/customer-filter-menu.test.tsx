@@ -50,3 +50,18 @@ describe('Customers filter sub-menu', () => {
     expect(onToggle.mock.calls[0][1].label).toMatch(/€/)
   })
 })
+
+describe('an open filter sub-menu across list updates', () => {
+  it('stays open when an unrelated invalidation re-renders the list with the same options', async () => {
+    const menu = (props: { options: typeof options; optionsPending?: boolean }) => <I18nProvider><MyIssuesFilterMenu open trigger={<button type="button">Filter</button>} onOpenChange={vi.fn()} onToggle={vi.fn()} {...props}/></I18nProvider>
+    const { rerender } = render(menu({ options }))
+    fireEvent.mouseMove(await screen.findByRole('option', { name: /^Customers/ }))
+    expect(await screen.findByRole('listbox', { name: 'Customers' })).toBeInTheDocument()
+    // A skipped document write commits no rows: the list re-renders with equal options and no refresh.
+    rerender(menu({ options: field => options(field) }))
+    expect(screen.getByRole('listbox', { name: 'Customers' })).toBeInTheDocument()
+    // A real authorization refresh replaces the options, and only then the sub-menu closes.
+    rerender(menu({ options: field => options(field), optionsPending: true }))
+    expect(screen.queryByRole('listbox', { name: 'Customers' })).not.toBeInTheDocument()
+  })
+})

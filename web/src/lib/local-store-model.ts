@@ -252,6 +252,25 @@ export function localStoreEraseReason(error: unknown): LocalStoreEraseReason {
   return 'idb-error'
 }
 
+// The local stores that read each journal collection. The issue list store
+// keeps issue summaries plus a directory snapshot for the list chrome. No
+// issue row, filter option or count reads a document. Documents only reach
+// the snapshot's document entries, which the mounted view keeps current from
+// realtime document events. A document change therefore marks the stored
+// snapshot stale instead of reloading the list. An access change to a
+// document advances the authorization epoch and still resets the store.
+const issueListDirectoryOnlyKinds: ReadonlySet<string> = new Set(['document'])
+
+/** The issue list store skips this invalidation. Only the stored directory snapshot can differ. */
+export function issueListDirectoryOnly(kind: string) {
+  return issueListDirectoryOnlyKinds.has(kind)
+}
+
+/** The issue list store skips this invalidation. Its metadata revision advance is accounted for. */
+export function issueListSkipsInvalidation(kind: string) {
+  return kind === LOCAL_STORE_PULSE_CURSOR || issueListDirectoryOnly(kind)
+}
+
 /** HTTP next is the scanned cursor. Invisible transactions need no record writes. */
 export function planLocalChanges(page: SyncChanges, after: string, epoch: string, issueLists = false): LocalChange[] {
   if (page.authzEpoch !== epoch) throw new LocalStoreRefreshRequired('authority-changed', 'Journal authority changed')
@@ -264,7 +283,7 @@ export function planLocalChanges(page: SyncChanges, after: string, epoch: string
   for (const transaction of page.transactions) {
     if (!decimal(transaction.seq) || compareLocalStoreSeq(transaction.seq, seq) <= 0 || compareLocalStoreSeq(transaction.seq, page.next) > 0 ||
         !transaction.txId) throw new LocalStoreReset('journal-invalid', 'Invalid journal transaction')
-    if (transaction.invalidations.some(kind => !issueLists || kind !== LOCAL_STORE_PULSE_CURSOR)) {
+    if (transaction.invalidations.some(kind => !issueLists || !issueListSkipsInvalidation(kind))) {
       throw new LocalStoreRefreshRequired('journal-invalidated', 'Journal invalidated a collection')
     }
     seq = transaction.seq

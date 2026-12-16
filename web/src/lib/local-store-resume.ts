@@ -5,7 +5,7 @@ import { localStoreBootstrap } from './local-store-bootstrap'
 import { clearUnlistedLocalStores, isLocalStoreQuotaError, LocalStoreDB, localStoreGeneration, retainedLocalAuthority, retainedLocalHead, retainedLocalWorkspaceId, retainLocalStoreAuthority, LOCAL_STARTUP_ISSUE_LIMIT, LOCAL_STORE_BUDGET, type LocalCollections, type LocalMeta, type LocalResume } from './local-store-db'
 import { readRememberedWorkspace } from './navigation-cache'
 import {
-  LOCAL_STORE_HEADER, LOCAL_STORE_ISSUE_CAPABILITY, LOCAL_STORE_PULSE_CURSOR, LocalStoreRefreshRequired, LocalStoreReset, decimal,
+  LOCAL_STORE_HEADER, LOCAL_STORE_ISSUE_CAPABILITY, LocalStoreRefreshRequired, LocalStoreReset, decimal, issueListDirectoryOnly, issueListSkipsInvalidation,
   localKinds, localRowBytes, localRowFingerprint, localStoreAuthority, localStoreBuildId, localStoreEnabled, localStoreEraseReason, markLocalStoreErase, planLocalChanges,
   projectLocalCollection, projectLocalIssueRecord, type LocalChange, type LocalRow, type LocalStoreAuthority,
 } from './local-store-model'
@@ -120,7 +120,7 @@ function onlyFavoritesChanged(page: JournalPage, meta: LocalMeta) {
   if (!decimal(previousMetadata) || issues !== previousIssues || BigInt(metadata) - BigInt(previousMetadata) !== BigInt(page.transactions.length)) return false
   return page.transactions.some(tx => tx.invalidations.includes('favorite')) &&
     page.transactions.every(({ invalidations, upserts, removals }) => !upserts.length && !removals.length &&
-      invalidations.length === 1 && (invalidations[0] === 'favorite' || invalidations[0] === LOCAL_STORE_PULSE_CURSOR))
+      invalidations.length === 1 && (invalidations[0] === 'favorite' || issueListSkipsInvalidation(invalidations[0])))
 }
 
 async function loadIssues(scope: Scope, manifest: IssueManifest, signal?: AbortSignal) {
@@ -244,7 +244,10 @@ async function seedWorkspace(scope: Scope, started: number, signal?: AbortSignal
 export async function catchUpLocalIssues(db: LocalStoreDB, meta: LocalMeta, signal?: AbortSignal, budget = LOCAL_STORE_BUDGET, firstPage?: Promise<JournalPage | undefined>) {
   const writes = new Map<string, LocalChange>()
   let checkpoint = meta
-  let pulseWrites = 0n
+  // Each skipped invalidation (a Pulse delivery cursor or a document write)
+  // advances the metadata revision by one transaction.
+  let skippedMetadataWrites = 0n
+  let staleDirectory = meta.resume?.staleDirectory
   for (let pageNumber = 0; pageNumber < 100; pageNumber++) {
     const prefetched = pageNumber === 0 ? await firstPage : undefined
     const page = prefetched ?? await readLocalIssueChanges(meta, checkpoint, signal)
@@ -254,16 +257,18 @@ export async function catchUpLocalIssues(db: LocalStoreDB, meta: LocalMeta, sign
       throw new LocalStoreFavoritesRefresh(page.head, page.revision)
     }
     const delta = planIssueChanges(page, checkpoint)
+    // planIssueChanges accepted only invalidations that the issue list skips.
     for (const { invalidations } of page.transactions) {
-      if (invalidations.includes(LOCAL_STORE_PULSE_CURSOR)) pulseWrites++
+      if (invalidations.length) skippedMetadataWrites++
+      if (invalidations.some(issueListDirectoryOnly)) staleDirectory = true
     }
     for (const change of delta) writes.set(change.id, change)
-    const stamp = { revision: page.revision, eventCursor: page.eventCursor }
+    const stamp = { revision: page.revision, eventCursor: page.eventCursor, ...(staleDirectory && { staleDirectory }) }
     checkpoint = { ...checkpoint, head: page.next, resume: { ...meta.resume!, ...stamp } }
     if (page.hasMore) continue
     signal?.throwIfAborted()
     const metadataRevision = (revision: string) => BigInt(revision.split(':')[0])
-    if (metadataRevision(page.revision) - metadataRevision(meta.resume!.revision) !== pulseWrites) {
+    if (metadataRevision(page.revision) - metadataRevision(meta.resume!.revision) !== skippedMetadataWrites) {
       throw new LocalStoreRefreshRequired('directory-changed', 'Workspace directory changed')
     }
     const changes = [...writes.values()]
@@ -310,6 +315,8 @@ async function resumeWorkspace(scope: Scope, signal?: AbortSignal) {
         markLocalStoreErase('schema-mismatch')
         return undefined
       }
+      // The stored documents missed changes that only the closed page's realtime stream applied.
+      if (baseline.resume.staleDirectory) throw new LocalStoreRefreshRequired('directory-changed', 'Stored directory documents are stale')
       const reused = attempt === 0 && hint?.head === baseline.head && hint.authzEpoch === baseline.authzEpoch ? firstPage?.then(page => {
         if ('error' in page) throw page.error
         return page
