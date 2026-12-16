@@ -185,7 +185,14 @@ func loadRigOps() []loadRigOp {
 			d.request(ctx, vu, vu.client, "issue.create", http.MethodPost, "/api/issue-records", map[string]any{"title": fmt.Sprintf("Load rig issue %d", vu.random.IntN(1e6)), "teamId": team, "description": loadRigFiller("New", 800)}, nil)
 		}},
 		{name: "document.update", weight: 1, write: true, run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
-			d.request(ctx, vu, vu.client, "document.update", http.MethodPatch, "/api/documents/"+loadRigPickRef(vu, vu.documents), map[string]any{"title": fmt.Sprintf("Load runbook (edit %d)", vu.random.IntN(1e6))}, nil)
+			// Fixture documents carry their creator's owner grant, so other
+			// team members are viewers (documentRole) and a member's edit is a
+			// correct 403. Edit as a workspace admin, who owns every document.
+			client := vu.client
+			if !workspaceAdminRole(vu.identity.Role) {
+				client = d.admin
+			}
+			d.request(ctx, vu, client, "document.update", http.MethodPatch, "/api/documents/"+loadRigPickRef(vu, vu.documents), map[string]any{"title": fmt.Sprintf("Load runbook (edit %d)", vu.random.IntN(1e6))}, nil)
 		}},
 		{name: "search", weight: 4, run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
 			query := os.Getenv("FLOW_LOADRIG_SEARCH_QUERY")
