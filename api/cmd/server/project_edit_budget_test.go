@@ -18,6 +18,13 @@ const projectEditBudgetTarget = "project_edit-budget-target"
 
 func projectEditBudgetFixture(t *testing.T, users, projects int) (*store.SQLiteStore, string, func(string, string) *http.Request) {
 	t.Helper()
+	return projectEditBudgetFixtureLedBy(t, users, projects, false)
+}
+
+// projectEditBudgetFixtureLedBy seeds the projects led by the member instead
+// of the owner (the requests' actor) when memberLeads is set.
+func projectEditBudgetFixtureLedBy(t *testing.T, users, projects int, memberLeads bool) (*store.SQLiteStore, string, func(string, string) *http.Request) {
+	t.Helper()
 
 	t.Setenv("FLOW_METADATA_WORK_BYTES", "2147483648")
 	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "0")
@@ -75,10 +82,14 @@ func projectEditBudgetFixture(t *testing.T, users, projects int) (*store.SQLiteS
 	description := strings.Repeat("Unrelated project description.\n", 256)
 	history := []domain.ProjectProgressHistoryPoint{{Date: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}}
 	rows := make([]domain.Project, projects)
+	lead := &owner
+	if memberLeads {
+		lead = &member
+	}
 	for i := range rows {
 		rows[i] = domain.Project{
 			ID: fmt.Sprintf("edit-budget-project-%04d", i), Name: "Budget project", Description: description,
-			TeamIDs: []string{created.Teams[0].ID}, Status: created.ProjectStatuses[0], Lead: &owner,
+			TeamIDs: []string{created.Teams[0].ID}, Status: created.ProjectStatuses[0], Lead: lead,
 			ProgressHistory: history, ScopeHistory: history,
 		}
 	}
@@ -210,5 +221,73 @@ func TestScaleProjectEditBudget(t *testing.T) {
 		if b.sql != a.sql || b.decoded > a.decoded+32<<10 || b.work > a.work+1<<20 || b.spool > a.spool+256<<10 {
 			t.Errorf("%s used more work with unrelated users and projects", edit.name)
 		}
+	}
+}
+
+// An actor whose account profile differs from their workspace user record
+// replaces that record with their first write. The write must not refresh
+// and compare every record of the workspace (70 MB of spool for 2000
+// projects). When the actor leads the other projects, the project index's
+// display check stops at the first project that now shows the actor's old
+// record, so the write is bounded by the edited project. When nobody's
+// display changes (member-leads), that check still reads each project's lead
+// once (logged, not asserted): bounding it needs a lead/creator index on the
+// project index.
+func TestScaleProjectEditByChangedActor(t *testing.T) {
+	t.Setenv("FLOW_SESSION_TOUCH_INTERVAL", "0")
+	counts := store.CountMetadataReadsForTesting()
+	type cost struct{ spool, decoded int64 }
+	measure := func(t *testing.T, projects int, memberLeads bool) cost {
+		repo, member, request := projectEditBudgetFixtureLedBy(t, 2, projects, memberLeads)
+		handler := projectEditBudgetHandler(repo)
+		workspace := request(http.MethodGet, "").Header.Get("X-Workspace-Key")
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.changed_actor", "", nil, func(data *domain.Bootstrap) error {
+			for i := range data.Users {
+				if data.Users[i].ID != member {
+					data.Users[i].JobTitle = "Changed outside the account"
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var sample cost
+		for _, step := range []struct{ method, body string }{
+			{http.MethodPatch, `{"summary":"Changed actor summary"}`},
+			{http.MethodGet, ""},
+		} {
+			w := httptest.NewRecorder()
+			before := counts()
+			handler.ServeHTTP(w, request(step.method, step.body))
+			after := counts()
+			if step.method == http.MethodPatch {
+				sample = cost{after.SpoolBytes - before.SpoolBytes, after.DecodedBytes - before.DecodedBytes}
+			}
+			if w.Code != http.StatusOK {
+				t.Fatalf("%s returned %d: %.300s", step.method, w.Code, w.Body.String())
+			}
+			var project domain.Project
+			if err := json.Unmarshal(w.Body.Bytes(), &project); err != nil || project.Summary != "Changed actor summary" {
+				t.Fatalf("%s did not return the saved summary: %q, %v", step.method, project.Summary, err)
+			}
+		}
+		if used := repo.MetadataWorkUsedForTesting(); used != 0 {
+			t.Fatalf("request retained %d work bytes", used)
+		}
+		return sample
+	}
+	for _, memberLeads := range []bool{false, true} {
+		name := map[bool]string{false: "actor-leads", true: "member-leads"}[memberLeads]
+		t.Run(name, func(t *testing.T) {
+			var small, large cost
+			if !t.Run("small", func(t *testing.T) { small = measure(t, 1, memberLeads) }) ||
+				!t.Run("large", func(t *testing.T) { large = measure(t, 2000, memberLeads) }) {
+				return
+			}
+			t.Logf("1 -> 2000 projects: spool bytes %d -> %d, decoded bytes %d -> %d", small.spool, large.spool, small.decoded, large.decoded)
+			if !memberLeads && (large.spool > small.spool+256<<10 || large.decoded > small.decoded+32<<10) {
+				t.Errorf("the first write of a changed actor scaled with the workspace's projects")
+			}
+		})
 	}
 }

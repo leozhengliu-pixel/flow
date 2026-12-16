@@ -537,12 +537,18 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			callbackSource := eventSource
 			refreshComplete := !legacyFieldScoped || slices.Contains(fields, "users")
 			selectionRefreshed := false
-			if selection && refreshComplete && scopedSelectionDirectoryKept(before, actor, hasActor && refreshActor) {
-				// The write leaves the users directory as installed, and the
-				// installed records' display references were refreshed against
-				// it when they were written or loaded: the workspace-wide
-				// refresh would change no record outside the selection, whose
-				// own references refreshDisplayReferences(&next) refreshes.
+			if selection && refreshComplete {
+				// The workspace-wide refresh runs before the callback, against
+				// the installed users directory, and the installed records'
+				// display references were refreshed against that directory
+				// when they were written or loaded: it would change no record
+				// outside the selection, whose own references
+				// refreshDisplayReferences(&next) refreshes. That holds when
+				// the write then changes the directory too (the actor's entry
+				// from their account): the pass refreshed against the
+				// directory as it was, read every record of eight
+				// collections and compared each pair again (70 MB of spool
+				// for 2000 projects).
 				refreshComplete, selectionRefreshed = false, true
 			}
 			if refreshComplete {
@@ -560,6 +566,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				}
 				defer callbackSource.Release()
 			}
+			traceMark(ctx, "refresh")
 			if !metadataOnly {
 				callbackSource, err = refreshMetadataLogicalIssueReferences(ctx, callbackSource)
 				if err != nil {
@@ -613,6 +620,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 					return err
 				}
 			}
+			traceMark(ctx, "callback")
 			if legacyFieldScoped && !slices.Contains(fields, "viewer") {
 				next.Viewer = before.Viewer
 			}
@@ -693,6 +701,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if err != nil {
 				return err
 			}
+			traceMark(ctx, "publication")
 			ownedPayload := releasePayload
 			releaseEvent = func() {
 				eventPublication.Close()
@@ -791,6 +800,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if err := scaleWriteChanges(writeCtx, tx, workspace, newIssueReferences(next), changes); err != nil {
 				return err
 			}
+			traceMark(ctx, "persist")
 			if cascade != nil {
 				candidate, cascade = cascade, nil
 			} else {
@@ -841,6 +851,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 					candidate.Release()
 				}
 			}()
+			traceMark(ctx, "fork")
 			if callbackSource != eventSource {
 				if err := s.persistMetadataLogicalRefresh(ctx, tx, workspace, eventSource, callbackSource, scope, candidate); err != nil {
 					return err
@@ -867,6 +878,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			traceMark(ctx, "ordinal-install")
 			return err
 		}
+		traceMark(ctx, "persist-refresh")
 		capture := tx.captureMetadataCommitStampFrom(workspace, baseStamp)
 		var policy domain.Bootstrap
 		var cost int
@@ -896,10 +908,12 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				return ErrMetadataWorkBudget
 			}
 		}
+		traceMark(ctx, "policy")
 		if err := tx.Commit(); err != nil {
 			return err
 		}
 		written = true
+		traceMark(ctx, "commit")
 		finalStamp, ready := capture.result()
 		if !ready {
 			return ErrBoundedMetadataCoverage
@@ -1194,11 +1208,11 @@ func scanMetadataHeaders(ctx context.Context, tx *sqlTx, workspace, kind string,
 type scopedSelectionWriteKey struct{}
 
 // WithScopedSelectionWrite marks a MutateWorkspaceScoped write whose callback
-// reads and writes only its declared selection. When the write leaves the
-// users directory as installed, the scoped writer refreshes the display
-// references of the selection only (the installed records outside it are
-// current with that directory), and a write whose scope names no policy or
-// core field admits policy work at the installed policy's size.
+// reads and writes only its declared selection. The scoped writer refreshes
+// the display references of the selection only (the installed records
+// outside it are current with the installed directory), and a write whose
+// scope names no policy or core field admits policy work at the installed
+// policy's size.
 func WithScopedSelectionWrite(ctx context.Context) context.Context {
 	return context.WithValue(ctx, scopedSelectionWriteKey{}, true)
 }
