@@ -211,7 +211,7 @@ func (s *SQLiteStore) beginTeamProjection(ctx context.Context, record MetadataAr
 // those digits before delegating all remaining RFC3339 rules to that decoder.
 // The input is an exact scanner token range, excluding surrounding whitespace.
 func teamTime(ctx context.Context, input io.Reader) (*time.Time, error) {
-	reader := bufio.NewReaderSize(input, 4096)
+	reader := bufio.NewReaderSize(input, valueBufferSize(input, 4096))
 	var raw [128]byte
 	used, fractionDigits := 0, 0
 	fractionSeen, inFraction := false, false

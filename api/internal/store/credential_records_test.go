@@ -411,3 +411,31 @@ func TestCredentialRecordBaseline(t *testing.T) {
 		})
 	}
 }
+
+// Record readers open a scanner for every nested value they visit. A
+// scanner's buffer follows its value's size, so validating a project record
+// allocates in proportion to the record, not 16 KiB for each of its fields.
+func TestRecordValueScannersFollowValueSize(t *testing.T) {
+	raw, err := json.Marshal(projectDirectoryQueryProjects(1)[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursor := &ResourceRead{store: &SQLiteStore{}}
+	defer cursor.Close()
+	parser := taskIssueJSON{ctx: t.Context(), input: bytes.NewReader(raw), owner: cursor, fields: projectDirectoryJSONFields(projectDirectoryListFields, false)}
+	validate := func() {
+		if err := parser.validate(metadataCollectionRange{size: int64(len(raw))}, reflect.TypeFor[domain.Project](), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	validate()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	validate()
+	runtime.ReadMemStats(&after)
+	allocated := after.TotalAlloc - before.TotalAlloc
+	t.Logf("validating a %d-byte project record allocated %d bytes", len(raw), allocated)
+	if allocated > 1<<20 {
+		t.Fatalf("validating a %d-byte project record allocated %d bytes", len(raw), allocated)
+	}
+}

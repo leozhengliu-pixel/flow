@@ -29,7 +29,7 @@ func VisitMetadataJSONStringChunks(ctx context.Context, input io.Reader, visit f
 		return false, ErrMetadataJSONString
 	}
 	d := metadataJSONStringDecoder{
-		ctx: ctx, input: bufio.NewReaderSize(input, MetadataJSONStringChunkBytes), visit: visit,
+		ctx: ctx, input: bufio.NewReaderSize(input, valueBufferSize(input, MetadataJSONStringChunkBytes)), visit: visit,
 	}
 	if err := d.spaces(); err != nil {
 		return false, err

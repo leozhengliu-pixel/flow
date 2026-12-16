@@ -105,11 +105,25 @@ func credentialType(kind string) (reflect.Type, error) {
 	return recordType, nil
 }
 
+// credentialScanner reads one value of a record. Record readers open one for
+// every nested value they visit, so its buffer is sized to the value.
 func credentialScanner(ctx context.Context, input io.ReaderAt, offset, size int64) *metadataCollectionScanner {
+	section := io.NewSectionReader(input, offset, size)
 	return &metadataCollectionScanner{
 		ctx: ctx, offset: offset,
-		input: bufio.NewReaderSize(io.NewSectionReader(input, offset, size), metadataRecordChunkBytes),
+		input: bufio.NewReaderSize(section, valueBufferSize(section, metadataRecordChunkBytes)),
 	}
+}
+
+// valueBufferSize sizes the read buffer for one JSON value. A section reader
+// yields at most its size, so a larger buffer is never filled: a full chunk
+// for every small field allocated and cleared kilobytes per field, which was
+// most of a project directory page's CPU.
+func valueBufferSize(input io.Reader, limit int) int {
+	if section, ok := input.(*io.SectionReader); ok {
+		return int(min(max(section.Size(), 16), int64(limit)))
+	}
+	return limit
 }
 
 func credentialField(input io.ReaderAt, key metadataCollectionRange, recordType reflect.Type) (int, error) {
