@@ -2292,6 +2292,12 @@ export function deleteDraft(id: string): Promise<void> {
 export function deleteAllDrafts(): Promise<void> {
   return request("/api/drafts", { method: "DELETE" });
 }
+export function listDrafts(workspaceKey?: string, signal?: AbortSignal): Promise<Draft[]> {
+  return request("/api/drafts", {
+    headers: workspaceKey ? { "X-Workspace-Key": workspaceKey } : undefined,
+    signal,
+  });
+}
 function favoriteURL(type: string, id: string, tab?: string) {
   return `/api/favorites/${type}/${id}${tab ? `?tab=${encodeURIComponent(tab)}` : ""}`;
 }

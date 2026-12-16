@@ -9,7 +9,11 @@ import { makeBootstrap, viewer } from '@/test/fixtures'
 import type { AccountBootstrap, BootstrapData, WorkspaceSettings } from '@/types/flow'
 import { sidebarEntryAvailable, workspaceFeatureEnabled, type SidebarOrder, type SidebarPreferences } from './sidebar-customization-state'
 import { teamIndentPx } from '@/lib/team-hierarchy'
-import { Sidebar, SidebarCustomization } from './sidebar'
+import { Sidebar, SidebarCustomization, type PageId } from './sidebar'
+import { listDrafts } from '@/lib/api'
+import { loadViewerDrafts } from '@/lib/viewer-drafts'
+
+vi.mock('@/lib/api', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/api')>(), listDrafts: vi.fn() }))
 
 const order: SidebarOrder = {
   personal: ['inbox', 'reviews', 'myIssues', 'pulse', 'drafts', 'agent'],
@@ -77,7 +81,7 @@ function accountFor(data: BootstrapData): AccountBootstrap {
   }
 }
 
-function sidebarTree(data: BootstrapData) {
+function sidebarTree(data: BootstrapData, page: PageId = 'inbox') {
   return (
     <MemoryRouter>
       <TooltipProvider>
@@ -85,7 +89,7 @@ function sidebarTree(data: BootstrapData) {
           <Sidebar
             account={accountFor(data)}
             data={data}
-            page="inbox"
+            page={page}
             onSearch={vi.fn()}
             onCreate={vi.fn()}
             onOpenSettings={vi.fn()}
@@ -98,6 +102,29 @@ function sidebarTree(data: BootstrapData) {
     </MemoryRouter>
   )
 }
+
+describe('Drafts row on a cold document route', () => {
+  // A document opened by URL loads from its sync surface, which carries no drafts.
+  const surfaceData = () => ({ ...sidebarData({}), drafts: [] })
+
+  it('shows the viewer drafts read beside the surface', async () => {
+    const data = surfaceData()
+    vi.mocked(listDrafts).mockResolvedValueOnce([{
+      id: 'draft-1', userId: data.viewer.id, type: 'issue', title: 'Unsent issue', body: 'Body',
+      createdAt: '2026-12-16T00:00:00Z', updatedAt: '2026-12-16T00:00:00Z',
+    }])
+    const loaded = await loadViewerDrafts(data.workspace.urlKey)(data)
+    expect(listDrafts).toHaveBeenCalledWith(data.workspace.urlKey, undefined)
+    render(sidebarTree(loaded, 'document-detail'))
+    expect(screen.getByRole('link', { name: /Drafts/ })).toHaveTextContent(/Drafts\s*1/)
+  })
+
+  it('keeps the surface data when the drafts read fails', async () => {
+    const data = surfaceData()
+    vi.mocked(listDrafts).mockRejectedValueOnce(new Error('offline'))
+    expect(await loadViewerDrafts(data.workspace.urlKey)(data)).toBe(data)
+  })
+})
 
 describe('sidebar without joined teams', () => {
   it('offers joining or creating beneath Your teams when both are allowed', () => {

@@ -397,6 +397,7 @@ import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVi
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { isConnectivityError, realtimeClientId } from '@/lib/api-client'
+import { loadViewerDrafts } from '@/lib/viewer-drafts'
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import { queryWindowSyncSurface } from '@/lib/query-window-surfaces'
@@ -965,15 +966,19 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [bootstrapDocumentRef]);
   const fetchRouteBootstrap = useCallback(async (workspaceKey: string, projection?: import('@/lib/api').BootstrapProjection, signal?: AbortSignal, quiet?: boolean) => {
     if (localIssueRoute && !projection && !syncSurface) {
+      const withDrafts = loadViewerDrafts(workspaceKey, signal);
       const restored = await loadLocalWorkspace(account, workspaceKey, signal);
       if (restored) {
         rememberChatPlatform(restored);
         rememberUploadLimit(restored);
-        return rememberTrashRetention(restored);
+        return withDrafts(rememberTrashRetention(restored));
       }
     }
+    // Surface data carries no drafts; the workspace bootstrap it may fall back to has them.
+    const withDrafts = useSyncSurface ? loadViewerDrafts(workspaceKey, signal) : undefined;
     const openDocument = syncSurface === 'document-detail' ? () => openDocumentFor(workspaceKey) : undefined;
-    return fetchResourceSurfaceBootstrap(workspaceKey, useSyncSurface, () => fetchBootstrap(workspaceKey, projection, signal, quiet), signal, quiet, openDocument);
+    const data = await fetchResourceSurfaceBootstrap(workspaceKey, useSyncSurface, () => fetchBootstrap(workspaceKey, projection, signal, quiet), signal, quiet, openDocument);
+    return withDrafts && syncClientFor(data) ? withDrafts(data) : data;
   }, [account, openDocumentFor, localIssueRoute, syncSurface, useSyncSurface]);
   const { t: translateTitle, locale } = useI18n();
   const pagedInboxUnread = useInboxUnreadCount(route.kind === 'inbox' && data?.issueCollectionPaged ? loadedWorkspaceKey : undefined);
@@ -2022,7 +2027,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const next = await refreshResourceDocumentBaseline(snapshot, ref, client.requestSignal());
       // Replace the baseline and open document together so a newer SSE cursor does not remount the page.
       setData(current => {
-        if (stillOpen(current)) return next;
+        // The rebuilt surface carries no drafts; keep the viewer's live ones.
+        if (stillOpen(current)) return current ? { ...next, drafts: current.drafts } : next;
         if (syncClientFor(current) !== syncClientFor(next)) syncClientFor(next)?.dispose();
         return current;
       });
