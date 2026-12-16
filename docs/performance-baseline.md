@@ -90,6 +90,22 @@ Two repetitions of `api-sdk-mcp / medium / 50 / on` were refused before traffic 
 
 Measured on the flow-dev host (2 vCPU, 7.6 GiB RAM, Linux), not the host above: PostgreSQL 17 small seed (1,000 issues, 20 users, 6 teams, 2,321 projects), two replicas with Redis, fake model, 50 virtual users, 300 ms think time, 20 s runs (60 s for the write mix), each run on a fresh copy of the same seed. PostgreSQL JIT compiled the project issue-count query on every call (53.8 ms, 30.5 ms of it JIT, against 1.7 ms without JIT); Flow connections now turn JIT off unless the DSN sets it. project.list alone went from p50 1,968 / p95 3,460 ms at 18.8 requests per second to p50 1,139 / p95 2,038 ms at 33.0 requests per second. When the installed source is behind, the project list reads records from SQL; each nested value used a 16 KiB scanner buffer (6.75 MB allocated for a 3 KB record). With value-sized buffers the mixed API run's project.list p95 went from 29.9, 29.7 and 30.0 s (timeouts in every run) to 13.7 and 14.4 s with no timeouts. Resource-free scheduled workflow runs no longer recount issues under the write lock: their lock time per 60 s write run fell from 3.8 s and 11.9 s to 1.3 s and 1.4 s. Write routes still miss the 1 s target (issue.update and project.update p95 8 to 12 s with 503 refusals while a replica reload waits for the writer mutex). Runs at 50 users on this host vary widely (the same build gave mixed p95 of 3.7, 20.4 and 30.0 s), so every run is quoted.
 
+### flow-dev 2-vCPU host: search and document routes (2026-12-16)
+
+Measured on the flow-dev host (2 vCPU, 7.6 GiB RAM, Linux), not the host above: small seeds (1,000 issues, 20 users, 6 teams, 2,321 projects), fake model, 50 virtual users, 300 ms think time, 20 s runs, three runs per point. PostgreSQL 17 and MySQL 8.4 used two replicas, SQLite one. Each comparison ran main and branch binaries on the same seed, so only the server and driver differ.
+
+The load rig now runs ANALYZE on PostgreSQL snapshots and seeds with the server's database settings. Restored databases previously had no planner statistics, so the search match scanned every search document instead of using the trigram index. The seed also recorded different search index rules, so every replica start rewrote the whole search index. Seeds and snapshots taken before these changes should be recreated before comparing runs.
+
+| route | database | main p95 ms (runs) | branch p95 ms (runs) | main 503s | branch 503s |
+| --- | --- | --- | --- | --- | --- |
+| search | postgres | 15050 / 15071 / 15070 | 7394 / 6322 / 6981 | 36 / 17 / 19 | 13 / 0 / 0 |
+| search | sqlite | 2894 / 1902 / 1980 | 1180 / 784 / 780 | 0 / 0 / 0 | 0 / 0 / 0 |
+| search | mysql | 8481 / 7150 / 7186 | 6964 / 6730 / 4421 | 11 / 0 / 0 | 0 / 0 / 0 |
+| document.create | postgres | 30002 / 29981 / 30001 | 27750 / 30001 / 28922 | 7 / 10 / 8 | 17 / 13 / 13 |
+| document.update | postgres | 6750 / 1948 / 2562 | 4164 / 5741 / 1772 | 48 / 60 / 49 | 58 / 59 / 65 |
+
+On an idle host, single PostgreSQL searches fell from 130-200 ms to 30-50 ms for ordinary terms. For a term that matches every project they fell from 0.75-2.6 s to 155-230 ms. Search still misses the 500 ms read target on all three databases. Under 50 users PostgreSQL is CPU-bound on case-insensitive text matching. The fixture's issue texts contain every search word, so each search scans all 1,005 issue documents with ILIKE (about 13 ms), and a term that matches every project scans all metadata documents (about 90 ms). MySQL did not change materially. The main document.update runs also had 8-12 HTTP 403 responses each, from the old driver editing as a team member. Document edits are refused with 503 while a replica reload waits behind writers, and document create and delete still time out at 30 s. Both are writer-design questions recorded with the task.
+
 ## Matrix coverage
 
 546 rollups have a successful measurement. 112 points were blocked during fixture setup. 230 catalog points remain unrun.
