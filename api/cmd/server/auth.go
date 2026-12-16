@@ -1421,7 +1421,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	listRead := r.Method == http.MethodGet || r.Method == http.MethodHead
 	reviewList := listRead && r.URL.Path == "/api/reviews"
 	legacyListRead := listRead && r.URL.Path == "/api/search/filter-suggestions"
-	if r.URL.Path == "/api/workspace/preferences" || reviewList || !s.store.BoundedMetadataEnabled() && (draftRecordWriteRequest(r) || legacyListRead) {
+	if r.URL.Path == "/api/workspace/preferences" || reviewList || draftRecordReadRequest(r) || !s.store.BoundedMetadataEnabled() && (draftRecordWriteRequest(r) || legacyListRead) {
 		// The handlers decide resource visibility from their own projection.
 		data, ok := s.store.WorkspaceSettingsMetadata(workspace)
 		if !ok {

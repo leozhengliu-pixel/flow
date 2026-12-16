@@ -896,6 +896,7 @@ func newHandler(s *server) http.Handler {
 	mux.HandleFunc("PUT /api/sla-settings", s.updateSLASettings)
 	mux.HandleFunc("PUT /api/project-update-settings", s.updateProjectUpdateSettings)
 	mux.HandleFunc("POST /api/drafts", s.createDraft)
+	mux.HandleFunc("GET /api/drafts", s.listDrafts)
 	mux.HandleFunc("DELETE /api/drafts", s.deleteAllDrafts)
 	mux.HandleFunc("PATCH /api/drafts/{id}", s.updateDraft)
 	mux.HandleFunc("DELETE /api/drafts/{id}", s.deleteDraft)

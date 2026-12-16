@@ -331,6 +331,7 @@ var scaleReviewedRoutes = []string{
 	"GET /api/documents/{id}/history\ts.documentContentHistory",
 	"GET /api/documents/{id}/permissions\ts.listDocumentPermissions",
 	"GET /api/documents/{id}/subscribers\ts.listDocumentSubscribers",
+	"GET /api/drafts\ts.listDrafts",
 	"GET /api/email/unsubscribe\ts.unsubscribeEmails",
 	"GET /api/events\ts.events",
 	"GET /api/exports\ts.listExports",

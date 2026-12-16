@@ -16,6 +16,35 @@ func draftRecordWriteRequest(r *http.Request) bool {
 	return r.Method == http.MethodPatch && ok && id != "" && !strings.Contains(id, "/")
 }
 
+func draftRecordReadRequest(r *http.Request) bool {
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path == "/api/drafts"
+}
+
+// listDrafts returns the caller's own drafts. Pages loaded from a sync
+// surface carry no drafts, so the web app reads the sidebar's Drafts row here.
+func (s *server) listDrafts(w http.ResponseWriter, r *http.Request) {
+	if err := s.validateReadCredential(r); err != nil {
+		writeSyncError(w, err)
+		return
+	}
+	access, ok := s.syncAccess(w, r)
+	if !ok {
+		return
+	}
+	drafts, err := s.store.UserDrafts(r.Context(), access)
+	if deferAuthorizationRetry(r, err) {
+		return
+	}
+	if err != nil {
+		writeSyncError(w, err)
+		return
+	}
+	if !s.validateResourceWindowAccess(w, r, access) {
+		return
+	}
+	writeJSON(w, http.StatusOK, drafts)
+}
+
 func (s *server) draftRecordValidator(r *http.Request, repo *store.SQLiteStore) (func(*domain.Bootstrap, domain.Draft) error, error) {
 	// Resource authorization checks membership. The full projection belongs
 	// here, after decoding, so draft validation sees the current references.
