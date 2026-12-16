@@ -15,16 +15,25 @@ import (
 // (suite race-nocover in scripts/ci/go-test-selections.tsv): with the race
 // detector and atomic coverage it took about half an hour.
 func TestProjectProgressFullIssueWriteReadBudget(t *testing.T) {
-	testProjectProgressFullIssueWriteReadBudget(t, 1, 400)
+	testProjectProgressFullIssueWriteReadBudget(t, 0, 1, 400)
+	// Unrelated histories that end yesterday: a fixture seeded before
+	// midnight UTC and measured after it.
+	testProjectProgressFullIssueWriteReadBudget(t, 1, 3)
 }
 
 func TestProjectProgressFullIssueWriteReadBudgetLargeWorkspace(t *testing.T) {
-	testProjectProgressFullIssueWriteReadBudget(t, 2000)
+	testProjectProgressFullIssueWriteReadBudget(t, 0, 2000)
 }
 
-func testProjectProgressFullIssueWriteReadBudget(t *testing.T, counts ...int) {
+// daysOld dates the fixture's unrelated project histories that many days
+// before today.
+func testProjectProgressFullIssueWriteReadBudget(t *testing.T, daysOld int, counts ...int) {
 	for _, count := range counts {
-		t.Run(fmt.Sprint(count), func(t *testing.T) {
+		name := fmt.Sprint(count)
+		if daysOld > 0 {
+			name += fmt.Sprintf("_from_%d_days_ago", daysOld)
+		}
+		t.Run(name, func(t *testing.T) {
 			f := journalScaleDatabase(t)
 			workspace := f.data.Workspace.URLKey
 			now := utcDay(time.Now().UTC())
@@ -45,7 +54,7 @@ func testProjectProgressFullIssueWriteReadBudget(t *testing.T, counts ...int) {
 				t.Fatal(err)
 			}
 			empty := domain.Project{Name: "Unrelated project", StartDate: &start}
-			refreshProjectProgress(&empty, nil, nil, nil, nil, now)
+			refreshProjectProgress(&empty, nil, nil, nil, nil, now.AddDate(0, 0, -daysOld))
 			if len(empty.ProgressHistory) != 300 {
 				t.Fatal("expected 300 weekly points")
 			}
@@ -111,19 +120,36 @@ func testProjectProgressFullIssueWriteReadBudget(t *testing.T, counts ...int) {
 				}
 				return reads, time.Since(began)
 			}
-			write(nil, false)
-			if err := f.MutateWorkspace(ctx, workspace, "workspace.agent_guidance_updated", "", nil, func(data *domain.Bootstrap) error {
-				data.Workspace.Name += " updated"
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
+			// A stored history ends on the UTC day of the write that last
+			// refreshed it. The first full write on a later day extends every
+			// such history to today and the write after it checks again the
+			// histories the first one rebuilt: daily work, not the per-write
+			// cost measured here. Two settling writes absorb it when the
+			// fixture is from an earlier day, and a measurement during which
+			// the UTC day changed (the nightly CI runs across midnight) is
+			// repeated on the new day.
 			var times []time.Duration
 			var reads []int
-			for estimate := 2.0; estimate <= 4; estimate++ {
-				n, took := write(new(estimate), true)
-				reads = append(reads, n)
-				times = append(times, took)
+			for attempt := 1; ; attempt++ {
+				day := utcDay(time.Now())
+				write(nil, false)
+				write(nil, false)
+				if err := f.MutateWorkspace(ctx, workspace, "workspace.agent_guidance_updated", "", nil, func(data *domain.Bootstrap) error {
+					data.Workspace.Name += " updated"
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				times, reads = nil, nil
+				for estimate := 2.0; estimate <= 4; estimate++ {
+					n, took := write(new(estimate), true)
+					reads = append(reads, n)
+					times = append(times, took)
+				}
+				if attempt == 2 || utcDay(time.Now()).Equal(day) {
+					break
+				}
+				t.Logf("the UTC day changed during the measurement (reads %v); measuring again", reads)
 			}
 			slices.Sort(times)
 			t.Logf("projects=%d project_record_reads=%v median=%v", count, reads, times[len(times)/2])
