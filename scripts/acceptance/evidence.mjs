@@ -171,11 +171,16 @@ if (mode === 'seed') {
   const stage = row => ({ ...row, durationMs: row.end - row.at, rssSample: nearestRSS(row.end), stages: spans.get(row.id) ?? [] })
   const workspaceDecode = row => spans.get(row.id)?.find(({ name }) => name === 'workspace.image.decode')
   const builtImage = row => row.fields['flow.bootstrap.image.build'] === 'built' && row.fields['flow.bootstrap.image.decode_us'] > 0
-  const fullWorkspaceDecode = row => workspaceDecode(row) || (builtImage(row) && row.fields['flow.bootstrap.image.scope'] !== 'bootstrap')
+  // Scopes that decode only the bootstrap projection's collections:
+  // bootstrap_stripped is the same collections without project descriptions
+  // and document bodies (the paged bootstrap's image). Any other built scope,
+  // workspace or one this list does not know, counts as a full decode.
+  const bootstrapImage = row => builtImage(row) && ['bootstrap', 'bootstrap_stripped'].includes(row.fields['flow.bootstrap.image.scope'])
+  const fullWorkspaceDecode = row => workspaceDecode(row) || (builtImage(row) && !bootstrapImage(row))
   const routes = new Map()
   const images = []
   const fullWorkspaceDecodes = traces.filter(fullWorkspaceDecode)
-  const bootstrapImageBuilds = traces.filter(row => builtImage(row) && row.fields['flow.bootstrap.image.scope'] === 'bootstrap')
+  const bootstrapImageBuilds = traces.filter(bootstrapImage)
   for (const row of traces) {
     const route = row.fields['http.route']
     if (!routes.has(route)) routes.set(route, [])
@@ -297,6 +302,8 @@ if (mode === 'seed') {
     })),
     bootstrapSamples: images.length,
     bootstrapImageBuildCount: bootstrapImageBuilds.length,
+    bootstrapImageBuildScopes: Object.fromEntries(['bootstrap', 'bootstrap_stripped'].map(scope =>
+      [scope, bootstrapImageBuilds.filter(row => row.fields['flow.bootstrap.image.scope'] === scope).length])),
     fullWorkspaceDecodeCount: fullWorkspaceDecodes.length,
     fullWorkspaceDecodes: fullWorkspaceDecodes.slice(0, 20).map(stage),
     journeyWrites,

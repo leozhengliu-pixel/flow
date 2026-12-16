@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -150,5 +151,34 @@ func TestResidentStrippedBootstrapImage(t *testing.T) {
 	got, complete, _ := read("stripped fits", strconv.Itoa(64<<20), true)
 	if !got.resident || got.sample.BuildScope != "bootstrap_stripped" || complete != rows {
 		t.Fatalf("stripped image: resident=%v %+v", got.resident, got.sample)
+	}
+	// Like the complete bootstrap image, the stripped one decodes only the
+	// bootstrap projection's collections; the acceptance evidence counts its
+	// builds as bootstrap builds, not full workspace decodes.
+	image := view.metadataResidency.cachedImage(coldDecodeCacheKey{workspace: workspace, stripped: true})
+	if image == nil {
+		t.Fatal("no stripped image cached")
+	}
+	source, err := view.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(t.Context()), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Release()
+	var decoded, outside []string
+	index := 0
+	if err := source.VisitFields(t.Context(), func(name string, _ metadataLogicalNode) error {
+		defer func() { index++ }()
+		if index < len(image.fields) && image.fields[index].value.IsValid() {
+			decoded = append(decoded, name)
+			if name != "workspace" && !slices.Contains(residentBootstrapFields, name) {
+				outside = append(outside, name)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(outside) != 0 || index <= len(decoded) {
+		t.Fatalf("stripped image decoded %d of %d fields, outside the bootstrap projection: %v", len(decoded), index, outside)
 	}
 }

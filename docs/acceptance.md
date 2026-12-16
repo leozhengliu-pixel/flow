@@ -155,7 +155,11 @@ without a terminal request event, the runner records navigation or closure of
 the tab or browser context as an upper bound on the request's lifetime.
 
 Telemetry records every exported request span with its nearest prior RSS sample
-and flags bootstrap requests that built a full workspace image. The image byte
+and flags bootstrap requests that built a full workspace image: a request with a
+`workspace.image.decode` stage, or one that built an image whose
+`flow.bootstrap.image.scope` is neither `bootstrap` nor `bootstrap_stripped`
+(the bootstrap projection without project and document bodies, which the paged
+bootstrap builds). Bootstrap image builds are counted separately. The image byte
 field estimates image size. Decode bytes stay unknown outside this
 instrumentation, and RSS is sampled across the whole process. Matches between
 gateway requests and OTLP traces use route, method, and timing because the two
