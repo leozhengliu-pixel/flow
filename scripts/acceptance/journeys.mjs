@@ -21,6 +21,47 @@ const remove = path => ({ method: 'DELETE', path, status: 204 })
 const goto = (page, path) => page.goto(path, { waitUntil: 'commit', timeout })
 const asText = string => new RegExp(string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
 
+// The background writers' document writes invalidate the issue journal. The
+// list's authorization refresh that follows shows skeleton rows and closes an
+// open filter submenu on purpose (the filter menu's optionsPending reset), and
+// a pointer resting on the row sends no new hover. An observer armed before
+// each hover counts those refreshes, so one that starts and ends within the
+// hover is not missed; after one, the pointer moves off the row and back.
+export async function openFilterSubmenu({ page, act, mobile }, category, row, submenu) {
+  const selector = `[data-field="${category.toLowerCase()}"]`
+  for (let attempt = 0; ; attempt++) {
+    const refreshes = await page.evaluateHandle(() => {
+      const state = { count: 0, busy: false }
+      const check = () => {
+        const busy = Boolean(document.querySelector('[aria-busy="true"] > .skeleton-rows'))
+        if (busy && !state.busy) state.count++
+        state.busy = busy
+      }
+      const observer = new MutationObserver(check)
+      observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-busy'] })
+      state.stop = () => observer.disconnect()
+      return state
+    })
+    let refreshed
+    try {
+      await act(attempt ? `Open ${category} filter again after a list refresh` : `Open ${category} filter`, async () => {
+        if (attempt && !mobile) await page.locator('[data-variant=root] [cmdk-input]').hover()
+        await (mobile ? row.tap() : row.hover())
+      }, () => page.waitForFunction(([state, selector]) => state.count > 0 ||
+        [...document.querySelectorAll(selector)].some(element => element.checkVisibility()), [refreshes, selector], { timeout }))
+      refreshed = await refreshes.evaluate(state => state.count > 0)
+    } finally {
+      await refreshes.evaluate(state => state.stop()).catch(() => {})
+      await refreshes.dispose()
+    }
+    if (!refreshed) return
+    await gone(page.locator('[aria-busy="true"] > .skeleton-rows').first())()
+    await visible(row)()
+    if (await submenu.isVisible()) return
+    if (attempt === 2) throw new Error(`three list refreshes in a row closed the ${category} filter submenu`)
+  }
+}
+
 export async function runJourneys({ page, context, seed, meter, probe, prefix, mobile, bodyMetrics, resourceSample, resourceSamples }) {
   const { run, step } = meter
   const root = `/${seed.workspace}`
@@ -401,7 +442,7 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
       const categoryRow = page.locator(`${categorySelector}[aria-disabled=false]`).first()
       await visible(categoryRow)()
       const submenu = page.locator(`[data-field="${category.toLowerCase()}"]:visible`).first()
-      await act(`Open ${category} filter`, () => mobile ? categoryRow.tap() : categoryRow.hover(), visible(submenu))
+      await openFilterSubmenu({ page, act, mobile }, category, categoryRow, submenu)
       const person = submenu.getByRole('option', { name: asText(name) }).first()
       const chipSelector = '[data-filter-chip]'
       const chip = page.locator(chipSelector).filter({ hasText: asText(name) }).first()
