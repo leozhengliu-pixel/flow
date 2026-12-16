@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"io"
 	"net"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -26,7 +27,27 @@ func openDatabasePool(driver, dsn string) (*sql.DB, error) {
 		}
 		return postgresTransport(conn), nil
 	}
-	return stdlib.OpenDB(*config), nil
+	if postgresJITChosen(config) {
+		return stdlib.OpenDB(*config), nil
+	}
+	return stdlib.OpenDB(*config, stdlib.OptionAfterConnect(func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "SET jit = off")
+		return err
+	})), nil
+}
+
+// postgresJITChosen reports a DSN that sets jit itself (jit=… or
+// options=-c jit=…); Flow keeps that choice. Otherwise each connection turns
+// JIT off. Flow's statements are short indexed reads, but the planner's
+// estimates for the access CTEs (recursive ancestors, per-row grant probes)
+// pass jit_above_cost on small workspaces, and compiling them took ~30 ms of
+// CPU per statement for ~2 ms of execution. A SET after connecting, unlike a
+// startup parameter, also passes through connection poolers.
+func postgresJITChosen(config *pgx.ConnConfig) bool {
+	if _, ok := config.RuntimeParams["jit"]; ok {
+		return true
+	}
+	return strings.Contains(config.RuntimeParams["options"], "jit")
 }
 
 // postgresTransport keeps the transport origin of a closed PostgreSQL
