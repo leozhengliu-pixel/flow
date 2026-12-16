@@ -466,7 +466,7 @@ func TestMetadataSearchProjectionDifferential(t *testing.T) {
 				}
 				var catalogPages int
 				observed := WithSQLStatementObserver(ctx, func(statement string) {
-					if strings.Contains(statement, "summary AS data FROM metadata_catalog") {
+					if strings.Contains(statement, "FROM metadata_catalog) matching_records") {
 						catalogPages++
 					}
 				})

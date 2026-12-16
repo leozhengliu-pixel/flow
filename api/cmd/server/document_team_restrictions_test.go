@@ -229,7 +229,7 @@ func checkTeamDocumentRestrictions(t *testing.T, config store.DatabaseConfig, re
 	teamRestrictionResponse(t, call(t, owner, http.MethodPost, "/api/realtime/presence", map[string]string{"clientId": "owner", "documentId": doc.ID}), http.StatusOK, nil)
 	var catalog bool
 	res := call(t, filed, http.MethodGet, "/api/search?q=restriction%20visibility&types=document", nil, func(query string) {
-		catalog = catalog || strings.Contains(query, "summary AS data FROM metadata_catalog")
+		catalog = catalog || strings.Contains(query, "FROM metadata_catalog) matching_records")
 	})
 	teamRestrictionResponse(t, res, http.StatusOK, nil)
 	if !catalog || strings.Contains(res.Body.String(), doc.ID) {

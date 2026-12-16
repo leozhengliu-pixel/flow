@@ -165,7 +165,7 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 	}
 	source := records
 	if useCatalog {
-		source = "(SELECT workspace_key,field,record_key,summary AS data FROM metadata_catalog) matching_records"
+		source = "(SELECT workspace_key,field,record_key,summary AS data,created_at,updated_at,archived FROM metadata_catalog) matching_records"
 	}
 	where, args := "workspace_key=? AND field=?", []any{q.Scope.Workspace, kind.field}
 	if len(q.Terms) == 0 {
@@ -253,7 +253,12 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 		pageSize = min(limit, 200)
 	}
 	if q.Scope.Archived != "all" && q.Scope.Archived != "true" {
-		where += " AND " + archived + " IS NULL"
+		if useCatalog {
+			// The catalog flags archived records, so the filter reads no JSON.
+			where += " AND archived=0"
+		} else {
+			where += " AND " + archived + " IS NULL"
+		}
 	}
 	if len(q.Scope.TeamIDs) > 0 {
 		clauses := []string{}
@@ -279,6 +284,10 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 	orderExpr := "COALESCE(" + orderValue + ",'')"
 	if q.Scope.Sort == "title" {
 		orderExpr = "LOWER(" + orderExpr + ")"
+	} else if useCatalog {
+		// The catalog stores both timestamps in the same UTC text key. The
+		// JSON key would parse each matched summary several times per page.
+		orderExpr = map[string]string{"createdAt": "created_at", "updatedAt": "updated_at"}[sortField]
 	} else {
 		orderExpr = "COALESCE(" + s.timestampTextKey(orderValue) + ",'')"
 	}
