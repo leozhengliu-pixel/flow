@@ -108,3 +108,40 @@ func TestScaleSnapshotRecoveryDerivesFromKnownPublication(t *testing.T) {
 	}, map[string]int64{"full SQL reads": 0, "derived recoveries": 1})
 	staleGenerationAssertProject(t, read.Data)
 }
+
+// A resident issue bootstrap whose SQL snapshot is ahead of the installed
+// generation does bounded work while writers hold the write lock: it binds
+// the snapshot's generation at once, patches the image it found with the
+// changed fields instead of rebuilding it, and never waits for the writers'
+// lock. Under twenty concurrent OAuth flows the read used to retry three
+// times (each rebuilding the image of a newer generation), wait its full 2 s
+// refresh cap for the lock and then recover the snapshot from SQL in full:
+// about 11 s.
+func TestScaleIssueBootstrapStaleGenerationBoundedWork(t *testing.T) {
+	view, workspace, viewer := staleGenerationView(t)
+	ctx := t.Context()
+	// Writers hold the lock for the whole read: a wait for it ends refused.
+	view.writeMu.Lock()
+	images, recoveries, refusals := ResidentImageStatsForTesting(), SnapshotRecoveryStatsForTesting(), writeLockRefusals.Load()
+	read, err := view.BeginIssueBootstrapRead(WithResidentBootstrap(ctx), workspace, viewer, nil)
+	imagesAfter, recoveriesAfter, refusalsAfter := ResidentImageStatsForTesting(), SnapshotRecoveryStatsForTesting(), writeLockRefusals.Load()
+	view.writeMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if err := read.Prepare(ctx); err != nil {
+		t.Fatal(err)
+	}
+	staleGenerationAssertWork(t, map[string]int64{
+		"lock waits":         refusalsAfter - refusals,
+		"full SQL reads":     recoveriesAfter["fullReads"] - recoveries["fullReads"],
+		"derived recoveries": recoveriesAfter["derived"] - recoveries["derived"],
+		"image builds":       imagesAfter["builds"] - images["builds"],
+		"incremental builds": imagesAfter["incrementalBuilds"] - images["incrementalBuilds"],
+	}, map[string]int64{"lock waits": 0, "full SQL reads": 0, "derived recoveries": 1, "image builds": 1, "incremental builds": 1})
+	if !read.Resident() {
+		t.Error("the stale read did not reuse the resident image")
+	}
+	staleGenerationAssertProject(t, read.Data)
+}

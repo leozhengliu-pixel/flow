@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -443,28 +442,13 @@ func TestOAuthAuthorizationHTTPConcurrentWorkspaceTraffic(t *testing.T) {
 		{http.MethodPost, "/api/realtime/presence?issues=paged", map[string]string{"clientId": "oauth-competing-presence"}},
 		{http.MethodPatch, "/api/issue-records/" + issueID, map[string]string{"title": "Updated during OAuth traffic"}},
 	}
-	// Every OAuth flow commits the viewer's own authorizations, which the
-	// bootstrap returns, so a bootstrap that overlaps them reads its snapshot
-	// again and then recovers it from SQL: bounded work whose duration
-	// depends on the CPU (with the race detector on a shared runner it took
-	// 1.2 s to 12 s). The 12 s first-byte bound may then answer its 503 with
-	// Retry-After, which the web client retries. The bootstrap must answer
-	// 200 or exactly that 503, and its retry must answer 200.
-	var bootstrapBusy atomic.Bool
 	for _, job := range traffic {
 		group.Add(1)
 		go func() {
 			defer group.Done()
 			<-start
 			began := time.Now()
-			var err error
-			if job.path == "/api/issue-records/bootstrap" {
-				var busy bool
-				busy, err = f.bootstrapOrFirstByteDeadline()
-				bootstrapBusy.Store(busy)
-			} else {
-				_, err = f.json(job.method, job.path, job.input, "", 200)
-			}
+			_, err := f.json(job.method, job.path, job.input, "", 200)
 			t.Logf("20 OAuth flows plus %s elapsed=%s", job.path, time.Since(began))
 			errors <- err
 		}()
@@ -477,40 +461,6 @@ func TestOAuthAuthorizationHTTPConcurrentWorkspaceTraffic(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if bootstrapBusy.Load() {
-		t.Log("the bootstrap reached its first-byte bound during the OAuth flows; retrying it")
-		if _, err := f.json(http.MethodGet, "/api/issue-records/bootstrap", nil, "", 200); err != nil {
-			t.Error(err)
-		}
-	}
-}
-
-// bootstrapOrFirstByteDeadline requests the issue bootstrap and reports
-// whether it was answered with the first-byte bound's 503.
-func (f *oauthPerfFixture) bootstrapOrFirstByteDeadline() (bool, error) {
-	req, err := http.NewRequest(http.MethodGet, f.host.URL+"/api/issue-records/bootstrap", nil)
-	if err != nil {
-		return false, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Workspace-Key", "test-workspace")
-	response, err := f.client.Do(req)
-	if err != nil {
-		return false, err
-	}
-	defer response.Body.Close()
-	raw, err := io.ReadAll(response.Body)
-	if err != nil {
-		return false, err
-	}
-	switch {
-	case response.StatusCode == http.StatusOK:
-		return false, nil
-	case response.StatusCode == http.StatusServiceUnavailable && response.Header.Get("Retry-After") != "" &&
-		strings.Contains(strings.Join(response.Header.Values("Server-Timing"), ","), "first-byte-deadline"):
-		return true, nil
-	}
-	return false, fmt.Errorf("GET /api/issue-records/bootstrap status %d, want 200 or the first-byte bound's 503: %s", response.StatusCode, raw)
 }
 
 func BenchmarkOAuthAuthorizationHTTPMetadataBounded(b *testing.B) {

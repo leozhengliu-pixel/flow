@@ -127,12 +127,17 @@ func residentBootstrapRequested(ctx context.Context) bool {
 func (r *IssueBootstrapRead) Resident() bool { return r != nil && r.resident }
 
 func (r *IssueBootstrapRead) findResidentImage(ctx context.Context, workspace string) (*coldDecodedImage, error) {
+	image, _, err := r.owner.store.metadataResidency.readResidentImage(ctx, workspace, r.residentImageRequest())
+	return image, err
+}
+
+// residentImageRequest asks for the image of the read's pinned generation.
+func (r *IssueBootstrapRead) residentImageRequest() residentImageRequest {
 	request := residentImageRequest{source: r.owner.source, scope: residentImageBootstrap}
 	if r.principal != "" {
 		request.scope = residentImageAuthenticatedBootstrap
 	}
-	image, _, err := r.owner.store.metadataResidency.readResidentImage(ctx, workspace, request)
-	return image, err
+	return request
 }
 
 func (r *IssueBootstrapRead) useResidentImage(ctx context.Context, image *coldDecodedImage) error {
@@ -158,104 +163,127 @@ func (r *IssueBootstrapRead) useResidentImage(ctx context.Context, image *coldDe
 	return nil
 }
 
-// A local commit and its installation can straddle the snapshot's first
-// read. Give the publication a short window and reopen the snapshot before
-// refreshing a persistently stale copy from the journal.
+// beginPolicySnapshot opens the read's SQL snapshot and binds the generation
+// exact at it, with a bounded amount of work however many writers commit
+// meanwhile. Under twenty concurrent OAuth flows the read used to open its
+// snapshot four times, rebuild the image of each newer installed generation
+// in between, wait out a 2 s refresh behind the writers' lock and then read
+// every row of its fields anyway: about 11 s.
+//
+// Readers waiting for an image build leave SQL connections free, so the
+// image of the installed generation is found before the snapshot opens. When
+// the snapshot is ahead of that generation:
+//   - a local commit and its install can straddle the snapshot's first read:
+//     the read gives the install one short window and opens it again;
+//   - when the installed generation is the snapshot's (adopted), the read
+//     finds that generation's shared image once, again outside the snapshot;
+//   - a generation still behind is refreshed from the known publication
+//     once, only while no writer holds the lock (it never queues);
+//   - after that the read binds its snapshot's own generation in place
+//     (recoverSnapshotSource: derived from the known publication and the
+//     rows changed since, when it can) and patches the image it found with
+//     the fields that changed (residentImageFrom).
 func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace string) (_ *sqlTx, err error) {
 	s := r.owner.store
 	resident := residentBootstrapRequested(ctx)
-	const snapshotAttempts = 3
 	var tx *sqlTx
 	defer func() {
 		if err != nil && tx != nil {
 			_ = tx.Rollback()
 		}
 	}()
-	for attempt := 1; ; attempt++ {
-		var image *coldDecodedImage
-		var imageErr error
-		if resident {
-			// Readers waiting for the same build must leave SQL connections free.
-			image, imageErr = r.findResidentImage(ctx, workspace)
+	var image *coldDecodedImage
+	if resident {
+		if image, err = r.findResidentImage(ctx, workspace); err != nil {
+			return nil, err
 		}
+	}
+	found := r.owner.source
+	refreshed, refound := false, false
+	for attempt := 1; ; attempt++ {
 		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 		if err != nil {
 			return nil, err
 		}
-		var stamp copyStamp
-		adopted := false
-		if s.RecordJournalReady() {
-			stamp, r.epoch, err = s.accessStampAndEpochFrom(ctx, tx, workspace)
-			if err != nil {
-				return nil, err
-			}
-			err = checkDirectorySource(r.owner.source, stamp)
+		if !s.RecordJournalReady() {
+			break
 		}
+		var stamp copyStamp
+		stamp, r.epoch, err = s.accessStampAndEpochFrom(ctx, tx, workspace)
+		if err != nil {
+			return nil, err
+		}
+		err = checkDirectorySource(r.owner.source, stamp)
 		if err == nil {
-			if imageErr != nil {
-				return nil, imageErr
-			}
-			if image != nil {
-				if err := r.useResidentImage(ctx, image); err != nil {
-					return nil, err
-				}
-			}
-			return tx, nil
+			break
 		}
 		if !errors.Is(err, ErrResourceAccessChanged) {
 			return nil, accessChangedDuringRead(err)
 		}
-		if adopted = r.owner.adoptDirectorySnapshotSource(ctx, workspace, stamp); adopted {
-			if !resident {
-				return tx, nil
+		if r.owner.adoptDirectorySnapshotSource(ctx, workspace, stamp) {
+			if !resident || refound {
+				break
 			}
-			// An unrelated commit can install a new source while we wait for
-			// the image. Reuse it under this snapshot if its frames still match.
-			matches, err := coldImageCurrent(ctx, image, r.owner.source, residentAuthenticatedBootstrapFields)
+			// An unrelated commit leaves the image's frames current.
+			current, err := coldImageCurrent(ctx, image, r.owner.source, residentAuthenticatedBootstrapFields)
 			if err != nil {
 				return nil, err
 			}
-			if matches {
-				if err := r.useResidentImage(ctx, image); err != nil {
-					return nil, err
-				}
-				return tx, nil
+			if current {
+				found = r.owner.source
+				break
 			}
-		}
-		if !resident || attempt > snapshotAttempts {
-			defer telemetry.Begin(ctx, telemetry.BootstrapSnapshotRecover).End()
-			if err := r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, residentBootstrapFields); err != nil {
+			refound = true
+			if err := tx.Rollback(); err != nil {
 				return nil, err
 			}
-			return tx, nil
-		}
-		// A new image can wait for work admission, so release the snapshot first.
-		if err := tx.Rollback(); err != nil {
-			return nil, err
-		}
-		tx = nil
-		if adopted {
+			tx = nil
+			if image, err = r.findResidentImage(ctx, workspace); err != nil {
+				return nil, err
+			}
+			found = r.owner.source
 			continue
 		}
-		if attempt == snapshotAttempts {
-			refresh := telemetry.Begin(ctx, telemetry.BootstrapSnapshotRefresh)
-			s.tryRefreshKnownMetadataSource(ctx, workspace)
-			refresh.End()
-		} else {
-			wait := telemetry.Begin(ctx, telemetry.BootstrapSnapshotRetry)
-			err = concurrentWriteBackoff(ctx, attempt)
-			wait.End()
-			if err != nil {
+		if attempt == 1 || !refreshed {
+			if err := tx.Rollback(); err != nil {
 				return nil, err
 			}
+			tx = nil
+			if attempt == 1 {
+				wait := telemetry.Begin(ctx, telemetry.BootstrapSnapshotRetry)
+				err = concurrentWriteBackoff(ctx, attempt)
+				wait.End()
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				refreshed = true
+				refresh := telemetry.Begin(ctx, telemetry.BootstrapSnapshotRefresh)
+				s.tryRefreshKnownMetadataSourceNow(ctx, workspace)
+				refresh.End()
+			}
+			continue
 		}
-		current, err := s.retainMetadataLogicalSource(ctx, workspace)
+		recovery := telemetry.Begin(ctx, telemetry.BootstrapSnapshotRecover)
+		err = r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, residentBootstrapFields)
+		recovery.End()
 		if err != nil {
 			return nil, err
 		}
-		r.owner.source.Release()
-		r.owner.source = current
+		break
 	}
+	if image != nil && r.owner.source != found {
+		// The snapshot's generation is not the one the image decodes.
+		if image, err = s.metadataResidency.residentImageFrom(ctx, workspace, r.residentImageRequest(), image); err != nil {
+			return nil, err
+		}
+	}
+	if image != nil {
+		if err := r.useResidentImage(ctx, image); err != nil {
+			return nil, err
+		}
+	}
+	return tx, nil
 }
 
 // issueBootstrapOutput is a prepared read's bound output and the stream's

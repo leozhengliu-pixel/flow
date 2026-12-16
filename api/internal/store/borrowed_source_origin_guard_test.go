@@ -179,7 +179,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_issue_walk.go":               "9c8f1ce6ae3e68c1a5226744227ed655e2794da70bda1f86502ab8b81a84251b",
 		// The paged bootstrap's body omission is a projection option of the
 		// same source (#309): no new origin, scope filter or carrier.
-		"bootstrap_projection_read.go":     "2fb87a6fa73701a21b118675bddc0bc9d3bd1a5efc64df4482114237c331668f",
+		// Re-audited: the resident image found before the snapshot is used
+		// only when its frames match the snapshot's generation, or after
+		// residentImageFrom decodes the changed fields of that generation.
+		// No new origin, scope filter or carrier.
+		"bootstrap_projection_read.go":     "fbe23f1c6a3c028e6009ce7f4748d4f0781e26e216773863918fd8d44dd000dd",
 		"collaboration_document_read.go":   "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":           "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
 		"cycle_schedule_write.go":          "0f6d334505ed570a6c9ec9b0a2bd8a2e4ebbecba0bf225d3b68d12fc03f86d64",

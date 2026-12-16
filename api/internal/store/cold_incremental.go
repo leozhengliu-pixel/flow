@@ -338,6 +338,28 @@ func (s *SQLiteStore) tryRefreshKnownMetadataSource(ctx context.Context, workspa
 	return installed
 }
 
+// refreshWithoutWaitKey marks a refresh that must not queue for a lock
+// (tryRefreshKnownMetadataSourceNow).
+type refreshWithoutWaitKey struct{}
+
+// tryRefreshKnownMetadataSourceNow is tryRefreshKnownMetadataSource for a
+// reader that must not wait behind writers: it refreshes only while no
+// writer and no other refresh holds the lock, and installs only if the write
+// lock is still free when its delta is ready. It never queues, so it does not
+// change the order in which queued writers and reloads take the lock.
+func (s *SQLiteStore) tryRefreshKnownMetadataSourceNow(ctx context.Context, workspace string) bool {
+	if s.metadataResidency == nil || !s.metadataResidency.requireCoverage {
+		return false
+	}
+	// Writers hold the lock: the delta could not be installed now.
+	if !s.writeMu.TryLock() {
+		return false
+	}
+	s.writeMu.Unlock()
+	installed, _ := s.reloadKnownPublication(context.WithValue(ctx, refreshWithoutWaitKey{}, true), workspace)
+	return installed
+}
+
 // reloadKnownPublication prepares the peer's delta without holding writeMu.
 // Concurrent local installs or a newer peer stamp invalidate the result.
 func (s *SQLiteStore) reloadKnownPublication(ctx context.Context, workspace string) (installed, raced bool) {
@@ -345,15 +367,25 @@ func (s *SQLiteStore) reloadKnownPublication(ctx context.Context, workspace stri
 	if coldIncrementalDisabled.Load() || ctx.Value(coldReloadFullKey{}) != nil {
 		return false, false
 	}
-	unlock, err := r.reloadBuilds.lockContext(ctx, workspace)
-	if err != nil {
-		return false, false
+	attempts := 2
+	var unlock func()
+	if ctx.Value(refreshWithoutWaitKey{}) != nil {
+		attempts = 1
+		var free bool
+		if unlock, free = r.reloadBuilds.tryLock(workspace); !free {
+			return false, false
+		}
+	} else {
+		var err error
+		if unlock, err = r.reloadBuilds.lockContext(ctx, workspace); err != nil {
+			return false, false
+		}
 	}
 	defer unlock()
 	// A writer can invalidate a prepared delta while it waits to install.
 	// Try once more outside writeMu before falling back to a locked reload.
 	trace := workspaceReloadTrace(ctx)
-	for range 2 {
+	for range attempts {
 		installed, raced := s.tryReloadKnownPublication(ctx, workspace)
 		if raced && trace != nil {
 			trace.DeltaRaces++
@@ -401,7 +433,11 @@ func (s *SQLiteStore) tryReloadKnownPublication(ctx context.Context, workspace s
 		(*hook)()
 	}
 	started = time.Now()
-	if s.writeMu.LockContext(ctx) != nil {
+	if ctx.Value(refreshWithoutWaitKey{}) != nil {
+		if !s.writeMu.TryLock() {
+			return false, false
+		}
+	} else if s.writeMu.LockContext(ctx) != nil {
 		// A person's write past its admission deadline: its locked reload
 		// fallback answers the refusal.
 		return false, false
