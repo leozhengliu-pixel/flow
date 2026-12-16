@@ -33,8 +33,8 @@ func WorkflowRunFullImageAttemptsForTesting() int64 {
 // definition, the run history, the account row and the event. Its Go work
 // and lock hold follow the definition, the run history and the touched
 // records. Runs with issue inputs or createIssue retain the SQL aggregates
-// for issue numbering and derived counts. Resource-free manual runs that
-// cannot create issues bypass that bookkeeping.
+// for issue numbering and derived counts. Resource-free runs that
+// cannot create issues (manual, scheduled or retried) bypass that bookkeeping.
 //
 // It refuses (errWorkflowRunFullImage), before any write:
 //   - an installed image that still carries inline issue or content records;
@@ -238,7 +238,10 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	if patched {
 		after = &data.Issues[created]
 	}
-	maintainIssues := !resourceFreeManualWorkflow(w.payload, w.resourceType, w.resourceID) ||
+	// A resource-free run without createIssue changes no issue, so the
+	// issue bookkeeping below (recounts and the Number fold, each a scan of
+	// the workspace's issues under the write lock) would rewrite nothing.
+	maintainIssues := !resourceFreeWorkflow(w.resourceType, w.resourceID) ||
 		slices.ContainsFunc(inputs.before.WorkflowDefinitions, workflowMayCreateIssue)
 	var labels, projects map[int]int
 	if maintainIssues {

@@ -14,8 +14,11 @@ import (
 	"flow/api/internal/idgen"
 )
 
-func resourceFreeManualWorkflow(payload map[string]string, resourceType, resourceID string) bool {
-	return payload["trigger"] == "manual" && resourceType == "" && resourceID == ""
+// resourceFreeWorkflow: a run that names no resource issue. Its actions can
+// change no stored issue (the issue actions fail without one), whatever
+// started it: a person, the schedule or a retry.
+func resourceFreeWorkflow(resourceType, resourceID string) bool {
+	return resourceType == "" && resourceID == ""
 }
 
 func workflowMayCreateIssue(definition domain.WorkflowDefinition) bool {

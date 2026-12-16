@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Stop scheduled and retried workflow runs that name no issue from recounting the workspace's issues while they hold the write lock. Only runs that can create an issue still update the counters. In a 60-second PostgreSQL write benchmark, the write lock time of these runs fell from 4 to 12 seconds to under 1.5 seconds.
 - Let same-origin sign-in redirects and sibling apps reach the server when Flow's service worker is installed. Flow pages still open from the cached shell offline (#342).
 - Show the custom due date picker above the Create issue dialog. Opened from the More menu or the due date menu it rendered behind the dialog (z-index 700/701 against 980/981 and 1000 for the menus) and could not be used; the picker now sits on the shared nested dialog layer (`--layer-nested-dialog-overlay` / `--layer-nested-dialog`), and the menus close when it opens (#341).
 - Give an interactive write that lost a concurrent update a fresh, bounded wait for the write lock, even when its first attempt took longer than 12 seconds. The request deadline still applies (#336).

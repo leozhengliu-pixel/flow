@@ -191,6 +191,13 @@ func TestWorkflowPointWriterBounded(t *testing.T) {
 					t.Fatal("ordinary workflow run fell back to the full-image writer", size)
 				}
 				workflowPointInstalled(t, env, source)
+				if !test.issue {
+					// It changes no issue, so it reads none: one SQL
+					// statement can still scan every issue under the lock.
+					if scans := workflowPointIssueScans(result.queries); len(scans) != 0 {
+						t.Fatalf("resource-free run scanned the workspace's issues (%d extra issues): %q", size, scans)
+					}
+				}
 				statements[size] = result.statements
 				t.Logf("workflow point case=%s extra issues=%d SQL=%d", test.name, size, result.statements)
 			}
@@ -199,6 +206,25 @@ func TestWorkflowPointWriterBounded(t *testing.T) {
 			}
 		})
 	}
+}
+
+// workflowPointIssueScans returns the statements that read issue rows other
+// than by ID: aggregates and joins over the workspace's issues.
+func workflowPointIssueScans(queries []string) []string {
+	var scans []string
+	for _, query := range queries {
+		query = strings.ToLower(strings.Join(strings.Fields(query), " "))
+		if !strings.HasPrefix(query, "select") && !strings.HasPrefix(query, "with") {
+			continue
+		}
+		for _, table := range []string{"issue_records", "issue_label_records"} {
+			if strings.Contains(query, "from "+table) && !strings.Contains(query, "id=?") {
+				scans = append(scans, query)
+				break
+			}
+		}
+	}
+	return scans
 }
 
 // workflowPointEqual reports the first differing table between two dumps.

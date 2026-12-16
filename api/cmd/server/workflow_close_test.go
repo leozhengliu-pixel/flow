@@ -115,6 +115,7 @@ type workflowCloseResult struct {
 	err               error
 	events            int
 	statements        int
+	queries           []string
 	unchanged         bool
 	published         int
 	newRuns           []domain.WorkflowRun
@@ -391,8 +392,9 @@ func (env *workflowCloseEnv) outcome(t *testing.T, source *store.SQLiteStore, ca
 			ctx, closeOutput = beginMetadataOutputReads(ctx)
 			defer closeOutput()
 		}
-		ctx = store.WithSQLStatementObserver(ctx, func(string) {
+		ctx = store.WithSQLStatementObserver(ctx, func(query string) {
 			result.statements++
+			result.queries = append(result.queries, query)
 			if call.observe != nil {
 				call.observe()
 			}

@@ -95,7 +95,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// reads before re-reading if a concurrent triage run completed.
 	contracts := map[string]string{
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
-		"workflow_run_write.go": "cd293e8b786f9a7b18f5b5f94bb528035e88fb0ddc02ce17e7f7e2ce5281b46a",
+		"workflow_run_write.go": "bf6579c2e72a53b369046d8442a02bcb3e2621c68b3a935b1813f7a4910fbb53",
 		"issue_records.go":      "7bbc9ef2e7d50997dd5bb6fe83456fd713731b5f3caf1977bfbd28400452721c",
 		"issue_query.go":        "d80844f3b00e8ae157b3e4456ab7f8d5e02b643277f389213da652b005e563d9",
 		// Reads the actor index only for the authorized page's IDs.

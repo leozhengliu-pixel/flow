@@ -9,21 +9,26 @@ import (
 	"flow/api/internal/domain"
 )
 
-// A workflow run recounts every label's and project's IssueCount. Records
-// whose stored count already equals the recount keep their stored frames, so
-// the next generation's decoded images (the paged bootstrap's included) reuse
-// them; a record whose count drifted is rewritten with the recount, and the
-// installed values are exactly what rewriting every record gave.
+// A workflow run that names an issue recounts every label's and project's
+// IssueCount. Records whose stored count already equals the recount keep
+// their stored frames, so the next generation's decoded images (the paged
+// bootstrap's included) reuse them; a record whose count drifted is rewritten
+// with the recount, and the installed values are exactly what rewriting every
+// record gave. A resource-free run changes no issue and recounts nothing.
 func TestWorkflowRunKeepsUnchangedCountFrames(t *testing.T) {
 	f, view, workspace := coldDecodeFixture(t)
-	run := func(id string) {
+	run := func(id, resource string) {
 		t.Helper()
 		var closes []func()
 		output := WithMetadataOutputOwner(t.Context(), func(close func()) bool {
 			closes = append(closes, close)
 			return true
 		})
-		err := view.MutateWorkflowRun(output, workspace, "ci-flow-0", "", "", nil, func(data *domain.Bootstrap) error {
+		resourceType := ""
+		if resource != "" {
+			resourceType = "issue"
+		}
+		err := view.MutateWorkflowRun(output, workspace, "ci-flow-0", resourceType, resource, nil, func(data *domain.Bootstrap) error {
 			data.WorkflowRuns = append(data.WorkflowRuns, domain.WorkflowRun{ID: id, WorkflowID: "ci-flow-0", Trigger: "manual", Status: "succeeded", Attempt: 1})
 			return nil
 		})
@@ -86,7 +91,7 @@ func TestWorkflowRunKeepsUnchangedCountFrames(t *testing.T) {
 	}
 
 	before := coldDecodeInstalled(t, view, workspace)
-	run("count-frames-1")
+	run("count-frames-1", "count-frames-absent-issue")
 	after := coldDecodeInstalled(t, view, workspace)
 	for _, name := range []string{"labels", "projects"} {
 		if ids := rewritten(before, after, name, nil); len(ids) != 0 {
@@ -109,7 +114,15 @@ func TestWorkflowRunKeepsUnchangedCountFrames(t *testing.T) {
 		}
 		counts[project] = count
 	}
-	run("count-frames-2")
+	run("count-frames-free", "")
+	free := coldDecodeInstalled(t, view, workspace)
+	for _, name := range []string{"labels", "projects"} {
+		if ids := rewritten(after, free, name, nil); len(ids) != 0 {
+			t.Fatalf("a resource-free run recounted %s %v", name, ids)
+		}
+	}
+	free.Release()
+	run("count-frames-2", "count-frames-absent-issue")
 	drifted := coldDecodeInstalled(t, view, workspace)
 	defer drifted.Release()
 	ids := rewritten(after, drifted, "projects", counts)
