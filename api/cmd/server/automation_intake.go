@@ -853,7 +853,7 @@ func (s *server) startWorkflowScheduler() {
 		return
 	}
 	s.goWorker(func(lifetime context.Context) {
-		ticker := time.NewTicker(15 * time.Second)
+		ticker := time.NewTicker(workflowScheduleInterval)
 		defer ticker.Stop()
 		ctx := s.coldWorkerContext(lifetime)
 		for {
@@ -862,7 +862,9 @@ func (s *server) startWorkflowScheduler() {
 				return
 			case <-ticker.C:
 			}
-			s.boundedWorkflowScheduleTick(ctx, time.Now().UTC())
+			// Hand the lock back just before the leader's next tick, so a
+			// replica that starts its tick then can take over.
+			s.electedWorkflowScheduleTick(ctx, workflowScheduleInterval-time.Second, func() { s.boundedWorkflowScheduleTick(ctx, time.Now().UTC()) })
 		}
 	})
 }

@@ -3004,6 +3004,8 @@ The support privacy control omits sender identity from **new** email intake reco
 
 ### Scheduled workflows
 
+The workflow scheduler checks for due workflow runs every 15 seconds. With Redis enabled, one replica at a time runs the due workflows: it takes the `workflow-scheduler` leader lock and keeps it until just before its next check, so the other replicas skip their checks meanwhile. If that replica stops, its lock expires after `redis.lockTtl` and another replica runs the workflows that are still due. A run that started is not repeated, because each run checks it is still due when it takes the workspace write lock. Without Redis (a single replica), the replica runs every check itself.
+
 Team stale-issue and closed-item archive sweeps run once per minute with up to 100 stale and 100 archive candidates per team. Production release completion rules run on the status transition, from either the API or a CI event, and do not repeat for a replayed completion. A pipeline-specific rule takes precedence over an all-production-pipelines rule. Invalid cross-team statuses or pipeline scopes are rejected when saving rules.
 
 Pulse summaries run at 09:00 in the member's first team's configured timezone (UTC when unavailable); weekly summaries run on Mondays. Personal `daily`, `weekly` or `never` overrides the workspace schedule; `default` inherits it. Summaries count updates visible to the recipient and use the normal Inbox/email/desktop delivery preferences. A persisted per-recipient cursor prevents duplicates across scheduler restarts. New summary notifications are appended without rewriting existing notifications or issue records.
