@@ -391,16 +391,42 @@ func documentDirectoryHeaderBytes(value reflect.Value) uint64 {
 // header of the workspace, and the estimate (eight times each field's frame
 // cost) is tens of times what a decoded header holds.
 func (r *DocumentDirectoryRead) decodeHeader(ctx context.Context, node metadataLogicalNode, fields []string, measured bool) (reflect.Value, error) {
+	return r.decodeHeaderVisiting(ctx, node, fields, measured, nil)
+}
+
+// metadataHeaderField is a selected child of a header: its field name and
+// frame, found by the pass that admits the header's estimate.
+type metadataHeaderField struct {
+	name string
+	node metadataLogicalNode
+}
+
+// decodeHeaderVisiting is decodeHeader in one pass over the node's frame
+// headers: the pass that sums the selected fields' estimate keeps their
+// frames, and the fields decode from those frames once the estimate is
+// admitted. other, when set, sees every child the header does not decode
+// during that pass, so a caller that needs more of the node (a project's
+// status, lead and milestones) reads its frame headers once too. A directory
+// scan reads every frame header through the installed source's shared block
+// cache, so each extra pass over a record was as many cache reads again.
+func (r *DocumentDirectoryRead) decodeHeaderVisiting(ctx context.Context, node metadataLogicalNode, fields []string, measured bool, other func(string, metadataLogicalNode) error) (reflect.Value, error) {
 	// The frame offsets skip document bodies and history during header reads.
 	node.sparse = true
 	cost := uint64(2048)
+	selected := make([]metadataHeaderField, 0, len(fields))
 	if err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
-		if slices.Contains(fields, key.String()) {
-			if child.cost > (uint64(metadataWorkBytes())-cost)/8 {
-				return ErrMetadataWorkBudget
+		name := key.String()
+		if !slices.Contains(fields, name) {
+			if other != nil {
+				return other(name, child)
 			}
-			cost += child.cost * 8
+			return nil
 		}
+		if child.cost > (uint64(metadataWorkBytes())-cost)/8 {
+			return ErrMetadataWorkBudget
+		}
+		cost += child.cost * 8
+		selected = append(selected, metadataHeaderField{name, child})
 		return nil
 	}); err != nil {
 		return reflect.Value{}, err
@@ -415,24 +441,23 @@ func (r *DocumentDirectoryRead) decodeHeader(ctx context.Context, node metadataL
 		r.owner.release = append(r.owner.release, release)
 	}
 	value := reflect.New(node.typ).Elem()
-	err = node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
-		if !slices.Contains(fields, key.String()) {
-			return nil
+	for _, chosen := range selected {
+		if err = ctx.Err(); err != nil {
+			break
 		}
 		var field reflect.Value
-		var err error
-		if child.unavailable {
+		if chosen.node.unavailable {
 			// Headers are read-only. Native timestamps remain native when
 			// available; wire-only locations support JSON/time comparisons.
-			field, err = child.WireValue(ctx, int(cost))
+			field, err = chosen.node.WireValue(ctx, int(cost))
 		} else {
-			field, err = child.Value(ctx, int(cost))
+			field, err = chosen.node.Value(ctx, int(cost))
 		}
-		if err == nil {
-			value.FieldByName(key.String()).Set(field)
+		if err != nil {
+			break
 		}
-		return err
-	})
+		value.FieldByName(chosen.name).Set(field)
+	}
 	if err != nil || !measured {
 		return value, err
 	}

@@ -622,3 +622,35 @@ func TestProjectDirectoryCanonicalBodyBound(t *testing.T) {
 		t.Logf("body_size=%d canonical_directory_sql=%d sql_peak=%d output_held=%d", size, queries, peak, held)
 	}
 }
+
+// An installed directory page reads each project's frame headers once per
+// decode: the predicate and the listed fields each take one pass over the
+// record, not one pass to admit the estimate, one to decode and one for
+// status, lead and milestones. Every frame header is a read through the
+// installed source's shared block cache.
+func TestProjectDirectoryReadsFrameHeadersOnce(t *testing.T) {
+	projects := make([]domain.Project, 0, 40)
+	for i := range 40 {
+		project := projectDirectoryQueryProjects(20)[0]
+		project.ID, project.SlugID, project.PreviousSlugIDs = fmt.Sprintf("project_frames_%02d", i), fmt.Sprintf("frames-%012d", i), nil
+		projects = append(projects, project)
+	}
+	view := scaleHotLogoStore(t, map[string]domain.Bootstrap{"physical": {Projects: projects}})
+	query := ProjectRecordQuery{Workspace: "physical", Admin: true, IncludeTotal: true}
+	metadataLogicalSpoolCounting.Store(true)
+	defer metadataLogicalSpoolCounting.Store(false)
+	calls := metadataLogicalSpoolReadCalls.Load()
+	read, err := view.BeginProjectDirectoryQuery(t.Context(), query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := metadataLogicalSpoolReadCalls.Load() - calls
+	defer read.Close()
+	scaleEqual(t, filterProjectDirectory(projects, query), read.Page)
+	t.Logf("%d spool reads for %d projects", reads, len(projects))
+	// Three passes per decode took about 400 reads a project; one takes
+	// about 200.
+	if reads > int64(len(projects))*250 {
+		t.Fatalf("an installed directory page took %d spool reads for %d projects", reads, len(projects))
+	}
+}

@@ -382,51 +382,70 @@ var projectDirectoryListFields = directoryOutputFields(reflect.TypeFor[domain.Pr
 	"IssueCountHistory", "ScopeHistory", "CompletedScopeHistory", "InProgressScopeHistory",
 	"ProgressHistory", "UpdateSchedule", "Milestones")
 
+// projectDirectoryNative decodes a project's directory header: fields, and
+// with output the list fields. Status, lead and milestones decode from their
+// own headers. One pass over the project's frame headers finds every child
+// it decodes; a predicate that needs no field reads nothing (an opaque
+// record still fails as its header pass would).
 func projectDirectoryNative(ctx context.Context, owner *ResourceRead, node metadataLogicalNode, fields []string, output bool) (domain.Project, error) {
+	if !output && len(fields) == 0 && !node.blocked {
+		return domain.Project{}, ctx.Err()
+	}
 	header := &DocumentDirectoryRead{owner: owner}
 	selected := slices.DeleteFunc(slices.Clone(fields), func(name string) bool { return name == "Milestones" || !output && (name == "Lead" || name == "Status") })
-	value, err := header.header(ctx, node, selected)
+	var status, lead, milestones *metadataLogicalNode
+	value, err := header.decodeHeaderVisiting(ctx, node, selected, false, func(name string, child metadataLogicalNode) error {
+		switch {
+		case !output && name == "Status" && slices.Contains(fields, "Status"):
+			status = &child
+		case !output && name == "Lead" && slices.Contains(fields, "Lead"):
+			lead = &child
+		case name == "Milestones" && (output || slices.Contains(fields, "Milestones")):
+			milestones = &child
+		}
+		return nil
+	})
 	if err != nil {
 		return domain.Project{}, err
 	}
 	project := value.Interface().(domain.Project)
-	err = node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
-		if !output && key.String() == "Status" && slices.Contains(fields, "Status") {
-			status, err := header.header(ctx, child, []string{"ID", "Name", "Type"})
+	if status != nil {
+		value, err := header.header(ctx, *status, []string{"ID", "Name", "Type"})
+		if err != nil {
+			return project, err
+		}
+		project.Status = value.Interface().(domain.ProjectStatus)
+	}
+	if lead != nil {
+		if err := lead.Children(ctx, func(_ reflect.Value, user metadataLogicalNode) error {
+			actor, err := header.header(ctx, user, []string{"ID"})
 			if err == nil {
-				project.Status = status.Interface().(domain.ProjectStatus)
+				value := actor.Interface().(domain.User)
+				project.Lead = &value
 			}
 			return err
+		}); err != nil {
+			return project, err
 		}
-		if !output && key.String() == "Lead" && slices.Contains(fields, "Lead") {
-			return child.Children(ctx, func(_ reflect.Value, user metadataLogicalNode) error {
-				actor, err := header.header(ctx, user, []string{"ID"})
-				if err == nil {
-					value := actor.Interface().(domain.User)
-					project.Lead = &value
-				}
-				return err
-			})
+	}
+	if milestones == nil {
+		return project, ctx.Err()
+	}
+	isNil, err := milestones.isNil(ctx)
+	if err != nil || isNil {
+		return project, err
+	}
+	project.Milestones = []domain.ProjectMilestone{}
+	milestoneFields := []string{"ID", "Name"}
+	if output {
+		milestoneFields = directoryOutputFields(reflect.TypeFor[domain.ProjectMilestone](), "Description", "DescriptionRevisions")
+	}
+	err = owner.nativeArray(ctx, *milestones, func(_ int, milestone metadataLogicalNode) error {
+		value, err := header.header(ctx, milestone, milestoneFields)
+		if err == nil {
+			project.Milestones = append(project.Milestones, value.Interface().(domain.ProjectMilestone))
 		}
-		if key.String() != "Milestones" || !slices.Contains(fields, "Milestones") && !output {
-			return nil
-		}
-		isNil, err := child.isNil(ctx)
-		if err != nil || isNil {
-			return err
-		}
-		project.Milestones = []domain.ProjectMilestone{}
-		milestoneFields := []string{"ID", "Name"}
-		if output {
-			milestoneFields = directoryOutputFields(reflect.TypeFor[domain.ProjectMilestone](), "Description", "DescriptionRevisions")
-		}
-		return owner.nativeArray(ctx, child, func(_ int, milestone metadataLogicalNode) error {
-			value, err := header.header(ctx, milestone, milestoneFields)
-			if err == nil {
-				project.Milestones = append(project.Milestones, value.Interface().(domain.ProjectMilestone))
-			}
-			return err
-		})
+		return err
 	})
 	return project, err
 }
