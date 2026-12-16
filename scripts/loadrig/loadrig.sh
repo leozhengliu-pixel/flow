@@ -158,6 +158,16 @@ pg_up() {
 
 pg_sql() { docker exec "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -q -U flow -d postgres -c "$1" >/dev/null; }
 
+# A snapshot database has no planner statistics: pg_dump does not carry them,
+# and a freshly seeded one has rarely been analyzed yet. Each run database is
+# a TEMPLATE copy of it and a 20 s run ends before autovacuum analyzes that
+# copy, so without this every run plans against empty statistics (for example
+# a sequential ILIKE over every search document instead of the trigram index).
+pg_analyze() {
+  docker exec "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -q -U flow -d "$1" -c ANALYZE >/dev/null ||
+    die "analyzing PostgreSQL database $1 failed"
+}
+
 # ---- MySQL ----------------------------------------------------------------------------------------------------------
 mysql_secret() {
   if [ ! -f "$HOME_DIR/mysql.env" ]; then
@@ -316,6 +326,7 @@ cmd_snapshot() {
     pg_up
     pg_sql "DROP DATABASE IF EXISTS $name"
     pg_sql "CREATE DATABASE $name TEMPLATE flow_seed"
+    pg_analyze "$name"
     mkdir -p "$DATA/snapshots"
     local dump="$DATA/snapshots/$name.sql.gz"
     local temp="$dump.tmp.$$"
@@ -366,6 +377,7 @@ cmd_restore() {
     else
       docker exec -i "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -q -U flow -d "$name" < "$dump" >/dev/null
     fi
+    pg_analyze "$name"
   elif [ "$topology" = mysql2 ]; then
     local dump="$DATA/snapshots/$name.sql.gz"
     [ -f "$dump" ] || dump="$DATA/snapshots/$name.sql"

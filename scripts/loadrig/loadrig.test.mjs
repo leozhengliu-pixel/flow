@@ -114,3 +114,41 @@ for (const source of ['flow_seed', name]) {
     assert.equal(existsSync(rig.marker), false)
   })
 }
+
+for (const command of ['restore', 'snapshot']) {
+  test(`PostgreSQL ${command} analyzes the snapshot database before runs copy it`, t => {
+    const root = mkdtempSync(join(tmpdir(), 'flow-loadrig-test-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const bin = join(root, 'mock-bin')
+    const data = join(root, 'data')
+    mkdirSync(bin)
+    mkdirSync(join(data, 'snapshots'), { recursive: true })
+    mkdirSync(join(data, 'pg2-out'))
+    writeFileSync(join(data, 'pg2-out', 'fixture.json'), '{}')
+    writeFileSync(join(data, 'snapshots', `${name}.sql`), seedSQL)
+    const log = join(root, 'psql.log')
+    writeFileSync(join(bin, 'docker'), `#!/bin/bash
+set -eu
+if [ "$1 $2" = "container inspect" ]; then printf 'true\\n'; exit 0; fi
+[ "$1" = exec ]
+shift
+[ "$1" = -i ] && shift
+shift
+printf '%s\\n' "$*" >> "${log}"
+cat >/dev/null || true
+`, { mode: 0o700 })
+
+    const result = spawnSync(loadrig, [command, 'pg2', name], {
+      env: { HOME: process.env.HOME, PATH: `${bin}${delimiter}${process.env.PATH}`, LOADRIG_HOME: root, LOADRIG_DATA_ROOT: data, LOADRIG_CONTAINER_PREFIX: 'fixture-test' },
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    assert.ifError(result.error)
+    assert.equal(result.status, 0, result.stderr)
+    const commands = readFileSync(log, 'utf8').trim().split('\n')
+    const created = commands.findIndex(line => line.includes(`CREATE DATABASE ${name}`))
+    const analyze = commands.findIndex(line => line.includes(`-d ${name}`) && line.endsWith('-c ANALYZE'))
+    const loaded = commands.findIndex(line => line.startsWith('psql') && line.endsWith(`-d ${name}`))
+    assert.ok(created >= 0 && analyze > created && analyze > loaded, commands.join('\n'))
+  })
+}
