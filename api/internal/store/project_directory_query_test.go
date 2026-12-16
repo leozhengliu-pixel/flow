@@ -654,3 +654,33 @@ func TestProjectDirectoryReadsFrameHeadersOnce(t *testing.T) {
 		t.Fatalf("an installed directory page took %d spool reads for %d projects", reads, len(projects))
 	}
 }
+
+// A directory page read from the database fetches records over the inline
+// size in batches, not with one query per record.
+func TestProjectDirectoryBatchesWideRecords(t *testing.T) {
+	s, workspace := catalogScaleDatabase(t)
+	view := &SQLiteStore{db: s.db, dialect: s.dialect, metadataResidency: newMetadataResidency(), workspaces: map[string]domain.Bootstrap{}}
+	defer view.releaseMetadataLogicalSources()
+	projects := make([]domain.Project, 0, 30)
+	for i := range 30 {
+		project := projectDirectoryQueryProjects(40)[0]
+		project.ID, project.SlugID, project.PreviousSlugIDs = fmt.Sprintf("project_wide_%02d", i), fmt.Sprintf("wide-%012d", i), nil
+		if raw := catalogScalePut(t, s, workspace, "projects", project.ID, i, project); len(raw) <= 8<<10 || len(raw) > 64<<10 {
+			t.Fatalf("record of %d bytes is not a batched wide record", len(raw))
+		}
+		projects = append(projects, project)
+	}
+	query := ProjectRecordQuery{Workspace: workspace, Admin: true, Archived: "all", IncludeTotal: true}
+	queries := 0
+	ctx := WithSQLStatementObserver(t.Context(), func(string) { queries++ })
+	read, err := view.BeginProjectDirectoryQuery(ctx, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	scaleEqual(t, filterProjectDirectory(projects, query), read.Page)
+	t.Logf("%d statements for a page of %d wide records", queries, len(projects))
+	if queries > 12 {
+		t.Fatalf("a page of %d wide records took %d statements", len(projects), queries)
+	}
+}

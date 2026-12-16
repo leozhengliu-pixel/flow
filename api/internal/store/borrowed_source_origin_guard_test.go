@@ -207,7 +207,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Re-audited for #334: referenced project headers decode from the
 		// read's own retained source under the same owner and budget.
 		"snapshot_read.go":           "93bc0a664a4edc48fd6c0085c32c3c6bd403b96feeec948ea1b8fc3acb86e05b",
-		"project_directory_query.go": "bfdcde705d428a8c017bf848a6ca75b8e6e8cfb56c350e32d0fb5ae122eb647b",
+		"project_directory_query.go": "105306b80790cdb2aecc745037a880021b2632a04f55a6b5947f7d9d00929996",
 		// The MCP project reader binds its own SQL transaction for the page
 		// and linked-document ACLs. It closes SQL before validating access.
 		"project_reads.go": "0849b049c0aa356db6ab94b4294a00b1a96ac7491316653ed0cfb4076185b805",

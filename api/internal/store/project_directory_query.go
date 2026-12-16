@@ -610,7 +610,10 @@ func (read *ProjectDirectoryQueryRead) queryRecords(ctx context.Context, tx *sql
 	const inlineBytes = 8 << 10
 	rowCost := uint64(maxKey)*16 + 512 + 2*inlineBytes
 	width := min(128, max(1, int((3<<20)/rowCost)))
-	if err := cursor.reserve(ctx, uint64(width)*rowCost+128<<10); err != nil {
+	// Wider records up to a quarter of a batch arrive in batches
+	// (fillProjectDirectoryRecords); the reservation is the same whatever the
+	// records hold.
+	if err := cursor.reserve(ctx, uint64(width)*rowCost+128<<10+2*projectDirectoryBatchBytes+uint64(projectDirectoryBatchKeys)*(uint64(maxKey)*2+64)); err != nil {
 		return err
 	}
 	keyType := "'text'"
@@ -643,8 +646,15 @@ func (read *ProjectDirectoryQueryRead) queryRecords(ctx context.Context, tx *sql
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
-		for _, header := range headers {
-			if err := pager.canonical(ctx, s, tx, query.Workspace, table, payload, header); err != nil {
+		for index := range headers {
+			if headers[index].data == nil {
+				if err := fillProjectDirectoryRecords(ctx, tx, s.dialect, query.Workspace, table, payload, cursor.byteLength(payload), headers[index:]); err != nil {
+					return err
+				}
+			}
+			err := pager.canonical(ctx, s, tx, query.Workspace, table, payload, headers[index])
+			headers[index].data = nil
+			if err != nil {
 				if errors.Is(err, ErrMetadataIterationDone) {
 					pager.finish()
 					return nil
@@ -659,6 +669,68 @@ func (read *ProjectDirectoryQueryRead) queryRecords(ctx context.Context, tx *sql
 	}
 	pager.finish()
 	return ctx.Err()
+}
+
+// A directory page fetches records over the inline size in batches of at
+// most projectDirectoryBatchBytes and projectDirectoryBatchKeys, each record
+// at most a quarter of a batch; larger records stay paged (canonical).
+const (
+	projectDirectoryBatchBytes = MetadataRecordPageMaxBytes
+	projectDirectoryBatchKeys  = 64
+)
+
+// fillProjectDirectoryRecords fetches, in one query, the bodies of the next
+// records of headers that have none and fit a batch, from headers[0] on,
+// instead of one query per record. A record whose size changed since its
+// header was read keeps no body: canonical then reads it in pages and
+// reports the concurrent write as before.
+func fillProjectDirectoryRecords(ctx context.Context, tx *sqlTx, dialect, workspace, table, payload, length string, headers []projectDirectorySQLHeader) error {
+	limit := int64(projectDirectoryBatchBytes / 4)
+	if headers[0].size > limit {
+		return nil
+	}
+	var total int64
+	wanted := map[string]int{}
+	locators := []any{}
+	for index, header := range headers {
+		if len(locators) == projectDirectoryBatchKeys {
+			break
+		}
+		if header.data != nil || header.size > limit {
+			continue
+		}
+		if total+header.size > projectDirectoryBatchBytes {
+			break
+		}
+		if _, duplicate := wanted[header.key]; duplicate {
+			continue
+		}
+		total += header.size
+		wanted[header.key] = index
+		locator := any(header.key)
+		if dialect == "sqlite" && header.blob {
+			locator = []byte(header.key)
+		}
+		locators = append(locators, locator)
+	}
+	args := append([]any{limit, workspace}, locators...)
+	rows, err := tx.QueryContext(ctx, "SELECT record_key,"+length+",CASE WHEN "+length+"<=? THEN "+payload+" ELSE NULL END FROM "+table+
+		" WHERE workspace_key=? AND field='projects' AND record_key IN (?"+strings.Repeat(",?", len(locators)-1)+")", args...)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var key, data []byte
+		var size int64
+		if err := rows.Scan(&key, &size, &data); err != nil {
+			rows.Close()
+			return err
+		}
+		if index, ok := wanted[string(key)]; ok && size == headers[index].size && int64(len(data)) == size {
+			headers[index].data = data
+		}
+	}
+	return errors.Join(rows.Err(), rows.Close())
 }
 
 func projectDirectoryJSONFields(projectFields []string, output bool) map[reflect.Type][]string {

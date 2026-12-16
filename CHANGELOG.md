@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Fetch project records larger than 8 KiB in batches when the project list is read from the database. Each such record took its own query, so a page of 30 large projects ran 33 statements; it now runs 5.
 - Spend less CPU checking project and credential records read from the database. Each field name in a record started a new JSON decoder, at 6 allocations a name. Plain ASCII names are now matched in place with at most one allocation, and escaped or non-ASCII names still go through the decoder.
 - Read each project record once when listing projects from a replica's loaded workspace data. The list walked every record three times: once to check its size, once to decode the listed fields, and once more for status, lead and milestones. A page of 40 projects took 15,929 reads through the shared block cache and now takes 7,769.
 - Load the project list faster when its records are read from the database. Each nested value of a project record was read through a 16 KiB buffer (plus 4 KiB for each text and date field), so validating a 3 KB project record allocated 6.75 MB; buffers now follow the value's size. With 50 people on PostgreSQL, the project list stopped timing out after 30 seconds in the mixed API benchmark (p95 about 14 seconds, down from 30).
