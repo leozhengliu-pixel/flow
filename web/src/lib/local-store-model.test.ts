@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { applyLocalIssueView, compareLocalStoreSeq, createLocalIssueView, issueFromLocalRow, issueListSkipsInvalidation, LOCAL_STORE_PULSE_CURSOR, LocalStoreReset, localStoreAuthority, localStoreBuildId, localStoreEnabled, localStoreEraseReason, markLocalStoreErase, planLocalChanges, projectLocalCollection, projectLocalIssueRecord } from './local-store-model'
+import { applyLocalIssueView, compareLocalStoreSeq, createLocalIssueView, issueFromLocalRow, issueListKeepsRowsThrough, issueListSkipsInvalidation, LOCAL_STORE_PULSE_CURSOR, LocalStoreReset, localStoreAuthority, localStoreBuildId, localStoreEnabled, localStoreEraseReason, markLocalStoreErase, planLocalChanges, projectLocalCollection, projectLocalIssueRecord } from './local-store-model'
 import type { BootstrapData, SyncChanges } from '@/types/flow'
 
 const after = '9007199254740993'
@@ -123,6 +123,15 @@ describe('local store inputs', () => {
     expect(issueListSkipsInvalidation(LOCAL_STORE_PULSE_CURSOR)).toBe(true)
     for (const kind of ['issue', 'project', 'label', 'state', 'team', 'user', 'cycle', 'favorite', 'settings', '*', 'workspace', 'authz']) {
       expect(issueListSkipsInvalidation(kind), kind).toBe(false)
+    }
+  })
+
+  it('keeps the mounted list only through invalidations that cannot hide a visible issue', () => {
+    for (const kind of ['project', 'label', 'labelGroups', 'cycle', 'team', 'state', 'user', 'favorite', 'document', 'userSettings', 'settings', LOCAL_STORE_PULSE_CURSOR]) {
+      expect(issueListKeepsRowsThrough(kind), kind).toBe(true)
+    }
+    for (const kind of ['issue', '*', '@authz', '@core', 'members', 'teamMembers', 'viewer', 'workspace', 'authz', '']) {
+      expect(issueListKeepsRowsThrough(kind), kind).toBe(false)
     }
   })
 

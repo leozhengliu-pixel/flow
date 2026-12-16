@@ -9,7 +9,7 @@ import {
   type LocalChange, type LocalStoreAuthority, type LocalStoreEraseReason,
 } from './local-store-model'
 import { modelChanges } from './sync-wire'
-import { catchUpLocalIssues, LocalStoreFavoritesRefresh, localStoreLoadedWorkspace, readLocalIssueChanges, readLocalIssueManifest } from './local-store-resume'
+import { catchUpLocalIssues, keepsIssueViewThrough, localStoreLoadedWorkspace, LocalStoreViewRefresh, readLocalIssueChanges, readLocalIssueManifest } from './local-store-resume'
 import { openLocalStoreNotices, type LocalStoreNotice } from './local-store-notice'
 
 const reconcileInterval = 60_000
@@ -326,7 +326,7 @@ class ShadowRun {
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return
       if (this.meta?.resume && error instanceof LocalStoreReset) {
-        await this.recheckBaselineAuthority(this.meta, error.reason, error instanceof LocalStoreFavoritesRefresh ? error : undefined)
+        await this.recheckBaselineAuthority(this.meta, error.reason, error instanceof LocalStoreViewRefresh ? error : undefined)
         return
       }
       if (this.meta?.resume && isLocalStoreQuotaError(error)) {
@@ -355,7 +355,7 @@ class ShadowRun {
     }
   }
 
-  private async recheckBaselineAuthority(meta: LocalMeta, reason: LocalStoreEraseReason, favorites?: LocalStoreFavoritesRefresh) {
+  private async recheckBaselineAuthority(meta: LocalMeta, reason: LocalStoreEraseReason, directory?: LocalStoreViewRefresh) {
     const { signal } = this.controller
     let keep = false
     let status: number | undefined
@@ -372,9 +372,8 @@ class ShadowRun {
       if (keep && this.db?.valid && manifest.authzEpoch === meta.authzEpoch) {
         const invalidated = await this.db.invalidateReadModel(meta, reason)
         if (this.db.valid) sameAuthorityBaseline = meta.baseline
-        if (invalidated && favorites?.head === manifest.head && favorites.revision === manifest.revision) {
-          retainViewForBaseline = meta.baseline
-        }
+        // A same-epoch directory change keeps the mounted list until its replacement is ready.
+        if (invalidated && keepsIssueViewThrough(directory, meta, manifest)) retainViewForBaseline = meta.baseline
       }
     } catch (error) {
       if (error instanceof ApiError) status = error.status

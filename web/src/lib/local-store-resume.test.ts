@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AccountBootstrap } from '@/types/flow'
 import { LocalStoreDB, type LocalMeta } from './local-store-db'
 import { LocalStoreReset } from './local-store-model'
-import { catchUpLocalIssues, loadLocalWorkspace, LocalStoreFavoritesRefresh } from './local-store-resume'
+import { catchUpLocalIssues, keepsIssueViewThrough, loadLocalWorkspace, LocalStoreViewRefresh } from './local-store-resume'
 
 const account = {
   viewer: { id: 'viewer-1' },
@@ -81,7 +81,9 @@ describe('favorite invalidations in the local issue journal', () => {
     { name: 'shares a page with a document write', keepView: true, page: { invalidations: [['documents'], ['favorites']] } },
     { name: 'also invalidates issues', keepView: false, page: { invalidations: [['favorites', 'issues']] } },
     { name: 'leaves another metadata change unexplained', keepView: false, page: { revision: '6:18' } },
-    { name: 'advances the issue revision', keepView: false, page: { revision: '5:19' } },
+    // A project or label write advances both parts once. Twice is a write the page does not show.
+    { name: 'advances the issue revision once per transaction', keepView: true, page: { revision: '5:19' } },
+    { name: 'advances the issue revision more than once per transaction', keepView: false, page: { revision: '5:20' } },
     { name: 'ends before the journal head', keepView: false, page: { head: '19', hasMore: true } },
     { name: 'contains an invalid transaction', keepView: false, page: { seq: '17' } },
     { name: 'changes the access epoch', keepView: false, page: { authzEpoch: '3' } },
@@ -102,9 +104,86 @@ describe('favorite invalidations in the local issue journal', () => {
     const writeWithinBudget = vi.fn()
     const result = await catchUpLocalIssues({ writeWithinBudget } as unknown as LocalStoreDB, meta).catch((error: unknown) => error)
     expect(result).toBeInstanceOf(LocalStoreReset)
-    expect(result instanceof LocalStoreFavoritesRefresh).toBe(keepView)
-    if (keepView) expect(result).toMatchObject({ head, revision })
+    expect(result instanceof LocalStoreViewRefresh).toBe(keepView)
+    if (keepView) expect(result).toMatchObject({ head, revision: stamp.revision ?? revision })
     expect(writeWithinBudget).not.toHaveBeenCalled()
+  })
+})
+
+describe('directory invalidations in the local issue journal', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  const meta: LocalMeta = {
+    ...authority, schema: 2, build: 'fixture', workspaceKey: 'acme', baseline: 'saved',
+    bootstrapAt: 0, lastAccessAt: 0, fullCollections: ['issue'], bytes: 0,
+    resume: { schema: 2, revision: '4:18', eventCursor: '12', issueCount: 1, issueFingerprint: 0 },
+  }
+  const team = { id: 'team-1' }
+  const state = { id: 'state-1' }
+  type Tx = { invalidations?: string[]; upserts?: unknown[]; removals?: unknown[] }
+  const issueUpsert = { key: { kind: 'issues', id: 'issue-1' }, version: '3', projection: 'summary', data: { id: 'issue-1', title: 'Renamed', isSummary: true, team, state } }
+  const issueRemoval = { key: { kind: 'issues', id: 'issue-1' }, version: '3' }
+  // Project and label writes advance both parts of the revision once per transaction.
+  const read = async (transactions: Tx[], stamp: Record<string, unknown> = {}) => {
+    const head = String(17 + transactions.length)
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      authzEpoch: '2', head, next: head, revision: `${4 + transactions.length}:${18 + transactions.length}`, eventCursor: '13', hasMore: false, resyncRequired: false, ...stamp,
+      transactions: transactions.map(({ invalidations = [], upserts = [], removals = [] }, index) => ({
+        seq: String(18 + index), txId: `change-${index}`, invalidations, upserts, removals,
+      })),
+    })))
+    const writeWithinBudget = vi.fn()
+    const result = await catchUpLocalIssues({ writeWithinBudget } as unknown as LocalStoreDB, meta).catch((error: unknown) => error)
+    expect(writeWithinBudget).not.toHaveBeenCalled()
+    return result
+  }
+
+  it.each([
+    ['a project', [{ invalidations: ['projects'] }]],
+    ['a label', [{ invalidations: ['labels'] }]],
+    ['a cycle', [{ invalidations: ['cycles'] }]],
+    ['a team name', [{ invalidations: ['teams'] }]],
+    ['a workflow state', [{ invalidations: ['states'] }]],
+    ['the viewer settings', [{ invalidations: ['userSettings'] }]],
+    ['a document plus a project in one write', [{ invalidations: ['documents', 'projects'] }]],
+    ['a project next to an issue edit', [{ invalidations: ['projects'] }, { upserts: [issueUpsert] }]],
+  ])('keeps the mounted list for %s', async (_name, transactions) => {
+    const result = await read(transactions)
+    expect(result).toBeInstanceOf(LocalStoreViewRefresh)
+    expect(result).toMatchObject({ reason: 'journal-invalidated', head: String(17 + transactions.length), revision: `${4 + transactions.length}:${18 + transactions.length}` })
+  })
+
+  it.each([
+    // The server hides which issue a private-team move or a deletion touched.
+    ['a write that also invalidates issues', [{ invalidations: ['labels', 'issues'] }], {}],
+    ['an unknown set of collections', [{ invalidations: ['*'] }], {}],
+    ['an authorization record', [{ invalidations: ['@authz'] }], {}],
+    ['a team membership', [{ invalidations: ['teamMembers'] }], {}],
+    ['a workspace membership', [{ invalidations: ['members'] }], {}],
+    ['a removed issue on the same page', [{ invalidations: ['projects'] }, { removals: [issueRemoval] }], {}],
+    ['a page before the journal head', [{ invalidations: ['projects'] }], { head: '20', hasMore: true }],
+    ['a directory revision the page does not explain', [{ invalidations: ['projects'] }], { revision: '6:19' }],
+  ])('resets the list for %s', async (_name, transactions, stamp) => {
+    const result = await read(transactions, stamp)
+    expect(result).toBeInstanceOf(LocalStoreReset)
+    expect(result).not.toBeInstanceOf(LocalStoreViewRefresh)
+  })
+
+  it('resets the list when the authorization epoch changed', async () => {
+    const result = await read([{ invalidations: ['projects'] }], { authzEpoch: '3' })
+    expect(result).toMatchObject({ reason: 'authority-changed' })
+    expect(result).not.toBeInstanceOf(LocalStoreViewRefresh)
+  })
+
+  it('keeps the view only while the manifest shows the same epoch, head and revision', () => {
+    const refresh = new LocalStoreViewRefresh('18', '5:19')
+    expect(keepsIssueViewThrough(refresh, meta, { authzEpoch: '2', head: '18', revision: '5:19' })).toBe(true)
+    // Access changed after the journal read: reset the list.
+    expect(keepsIssueViewThrough(refresh, meta, { authzEpoch: '3', head: '18', revision: '5:19' })).toBe(false)
+    // A later write the page did not include, which may have removed a row.
+    expect(keepsIssueViewThrough(refresh, meta, { authzEpoch: '2', head: '19', revision: '5:19' })).toBe(false)
+    expect(keepsIssueViewThrough(refresh, meta, { authzEpoch: '2', head: '18', revision: '6:20' })).toBe(false)
+    expect(keepsIssueViewThrough(undefined, meta, { authzEpoch: '2', head: '18', revision: '5:19' })).toBe(false)
   })
 })
 

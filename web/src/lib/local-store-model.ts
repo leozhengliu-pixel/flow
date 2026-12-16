@@ -271,6 +271,24 @@ export function issueListSkipsInvalidation(kind: string) {
   return kind === LOCAL_STORE_PULSE_CURSOR || issueListDirectoryOnly(kind)
 }
 
+// Invalidations after which the mounted issue list cannot keep its rows while
+// a new baseline loads. The server advances the authorization epoch for every
+// change that can narrow what the viewer sees: team and workspace memberships,
+// private or archived teams, team access settings, an issue moving team, issue
+// grants and deactivated users (journal_policy.go). An epoch change always
+// resets the list. Within one epoch:
+// - issue: a deleted issue, or a key that may now belong to a private team
+//   (the server hides which issue it was);
+// - *: an unknown set of collections;
+// - @…: authorization and workspace root records;
+// - members, teamMembers, viewer, workspace: membership and the viewer's role.
+const issueListResetKinds: ReadonlySet<string> = new Set(['issue', '*', 'members', 'teamMembers', 'viewer', 'workspace', 'authz'])
+
+/** A same-epoch invalidation of this kind leaves every visible row visible. Its refresh can keep the mounted list. */
+export function issueListKeepsRowsThrough(kind: string) {
+  return !!kind && !kind.startsWith('@') && !issueListResetKinds.has(kind)
+}
+
 /** HTTP next is the scanned cursor. Invisible transactions need no record writes. */
 export function planLocalChanges(page: SyncChanges, after: string, epoch: string, issueLists = false): LocalChange[] {
   if (page.authzEpoch !== epoch) throw new LocalStoreRefreshRequired('authority-changed', 'Journal authority changed')

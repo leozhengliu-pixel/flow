@@ -676,6 +676,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   if (data) setViewerCanInvite(canInviteMembers(data));
   const acceptBootstrap = useCallback((next:BootstrapData, before:ReturnType<typeof projectUpdatesSnapshot>)=>{
     if(next.viewer.id!==sessionViewerRef.current) return;
+    // Retry after a failed same-epoch refresh: the kept rows are replaced, never merged into the new baseline.
+    const previous = localCheckpointRef.current;
+    const replacesInvalidated = Boolean(previous?.invalidated && previous.workspaceKey === next.workspace.urlKey && previous.viewerId === next.viewer.id);
     const checkpoint = localStoreLoadedWorkspace(next)?.checkpoint;
     const restored = localStoreCursor(checkpoint);
     localCheckpointRef.current = restored;
@@ -684,7 +687,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const replacesSnapshot = unconfirmedRef.current?.viewerId === next.viewer.id && unconfirmedRef.current.workspaceKey === next.workspace.urlKey;
     setData(current=>{
       const base = replacesSnapshot && current?.workspace.urlKey === next.workspace.urlKey ? withoutSnapshotIssues(current) : current;
-      const merged=base?.sync || next.sync ? next : mergeWorkspaceDirectory(base,rebaseBootstrapProjectUpdates(before,current,next));
+      const merged=replacesInvalidated || base?.sync || next.sync ? next : mergeWorkspaceDirectory(base,rebaseBootstrapProjectUpdates(before,current,next));
       if (!merged.sync && !restored) writeNavigationCacheWhenIdle(next.viewer.id, next.workspace.urlKey, merged);
       return merged;
     });
@@ -1500,7 +1503,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           return;
         }
         bootstrapFailures.current = { key: '', count: 0 };
-        dropInvalidatedBaseline();
+        // A failing server is no refusal. The invalidated baseline passed a same-epoch manifest check, so its
+        // rows stay loaded behind the usual error state and Retry replaces them. Only a refusal above drops them.
         setError(syncSurface === 'projects-page' ? { projectRequestKey: requestKey } : true);
       });
     return () => { cancelled = true; if (retryTimer) { clearTimeout(retryTimer); setSnapshotConfirmationRetry(undefined); } };

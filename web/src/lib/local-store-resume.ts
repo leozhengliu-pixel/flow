@@ -5,7 +5,7 @@ import { localStoreBootstrap } from './local-store-bootstrap'
 import { clearUnlistedLocalStores, isLocalStoreQuotaError, LocalStoreDB, localStoreGeneration, retainedLocalAuthority, retainedLocalHead, retainedLocalWorkspaceId, retainLocalStoreAuthority, LOCAL_STARTUP_ISSUE_LIMIT, LOCAL_STORE_BUDGET, type LocalCollections, type LocalMeta, type LocalResume } from './local-store-db'
 import { readRememberedWorkspace } from './navigation-cache'
 import {
-  LOCAL_STORE_HEADER, LOCAL_STORE_ISSUE_CAPABILITY, LocalStoreRefreshRequired, LocalStoreReset, decimal, issueListDirectoryOnly, issueListSkipsInvalidation,
+  LOCAL_STORE_HEADER, LOCAL_STORE_ISSUE_CAPABILITY, LocalStoreRefreshRequired, LocalStoreReset, decimal, issueListDirectoryOnly, issueListKeepsRowsThrough, issueListSkipsInvalidation,
   localKinds, localRowBytes, localRowFingerprint, localStoreAuthority, localStoreBuildId, localStoreEnabled, localStoreEraseReason, markLocalStoreErase, planLocalChanges,
   projectLocalCollection, projectLocalIssueRecord, type LocalChange, type LocalRow, type LocalStoreAuthority,
 } from './local-store-model'
@@ -15,15 +15,26 @@ interface Scope { viewerId: string; workspaceId: string; workspaceKey: string }
 type Checkpoint = Pick<LocalResume, 'revision' | 'eventCursor'>
 type IssueManifest = LocalStoreAuthority & Checkpoint & { issueCount?: number; outbox: boolean }
 type JournalPage = SyncChanges & Checkpoint
-export class LocalStoreFavoritesRefresh extends LocalStoreRefreshRequired {
+/**
+ * A directory change (favorites, projects, labels, cycles, teams and similar)
+ * needs a new issue list baseline, and nothing in the journal page can remove
+ * a visible row. The mounted list stays on screen while the baseline reloads if
+ * a manifest still shows this head, revision and authorization epoch.
+ */
+export class LocalStoreViewRefresh extends LocalStoreRefreshRequired {
   readonly head: string
   readonly revision: string
 
   constructor(head: string, revision: string) {
-    super('journal-invalidated', 'Favorites changed')
+    super('journal-invalidated', 'Workspace directory changed')
     this.head = head
     this.revision = revision
   }
+}
+
+/** The manifest read after a directory change still matches it: same epoch, no later write. */
+export function keepsIssueViewThrough(refresh: LocalStoreViewRefresh | undefined, meta: Pick<LocalMeta, 'authzEpoch'>, manifest: Pick<IssueManifest, 'authzEpoch' | 'head' | 'revision'>) {
+  return !!refresh && manifest.authzEpoch === meta.authzEpoch && refresh.head === manifest.head && refresh.revision === manifest.revision
 }
 const confirmed = new WeakMap<BootstrapData, { checkpoint: LocalMeta; seeded: boolean }>()
 export const localStoreLoadedWorkspace = (data: BootstrapData) => confirmed.get(data)
@@ -112,15 +123,21 @@ function planIssueChanges(page: JournalPage, meta: LocalMeta) {
   return writes
 }
 
-function onlyFavoritesChanged(page: JournalPage, meta: LocalMeta) {
+function onlyDirectoryChanged(page: JournalPage, meta: LocalMeta) {
+  // The whole span to the head is in this page: a later page could remove a row.
   if (!meta.resume || page.hasMore !== false || !page.transactions.length) return false
+  if (!page.transactions.some(tx => tx.invalidations.some(kind => !issueListSkipsInvalidation(kind)))) return false
+  if (!page.transactions.every(({ invalidations, removals }) => !removals.length && invalidations.every(issueListKeepsRowsThrough))) return false
   const [metadata, issues] = page.revision.split(':')
   const [previousMetadata, previousIssues] = meta.resume.revision.split(':')
-  // An unexplained revision advance can include directory or issue access changes.
-  if (!decimal(previousMetadata) || issues !== previousIssues || BigInt(metadata) - BigInt(previousMetadata) !== BigInt(page.transactions.length)) return false
-  return page.transactions.some(tx => tx.invalidations.includes('favorite')) &&
-    page.transactions.every(({ invalidations, upserts, removals }) => !upserts.length && !removals.length &&
-      invalidations.length === 1 && (invalidations[0] === 'favorite' || issueListSkipsInvalidation(invalidations[0])))
+  if (!decimal(metadata) || !decimal(issues) || !decimal(previousMetadata) || !decimal(previousIssues)) return false
+  // A transaction advances each part of the revision at most once. A project or
+  // label write advances both: the directory and the issue counts it feeds. A
+  // larger advance means a write this page does not show, which may have
+  // removed a row.
+  const transactions = BigInt(page.transactions.length)
+  const advanced = (now: string, before: string) => BigInt(now) >= BigInt(before) && BigInt(now) - BigInt(before) <= transactions
+  return advanced(metadata, previousMetadata) && advanced(issues, previousIssues)
 }
 
 async function loadIssues(scope: Scope, manifest: IssueManifest, signal?: AbortSignal) {
@@ -251,10 +268,10 @@ export async function catchUpLocalIssues(db: LocalStoreDB, meta: LocalMeta, sign
   for (let pageNumber = 0; pageNumber < 100; pageNumber++) {
     const prefetched = pageNumber === 0 ? await firstPage : undefined
     const page = prefetched ?? await readLocalIssueChanges(meta, checkpoint, signal)
-    if (pageNumber === 0 && onlyFavoritesChanged(page, meta)) {
-      // Verify the cursors and transaction order before retaining the mounted view.
+    if (pageNumber === 0 && onlyDirectoryChanged(page, meta)) {
+      // Verify the cursors, transaction order and records before retaining the mounted view.
       planLocalChanges({ ...page, transactions: page.transactions.map(tx => ({ ...tx, invalidations: [] })) }, meta.head, meta.authzEpoch, true)
-      throw new LocalStoreFavoritesRefresh(page.head, page.revision)
+      throw new LocalStoreViewRefresh(page.head, page.revision)
     }
     const delta = planIssueChanges(page, checkpoint)
     // planIssueChanges accepted only invalidations that the issue list skips.
