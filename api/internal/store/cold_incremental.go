@@ -833,31 +833,7 @@ func (s *SQLiteStore) prepareColdPublication(ctx context.Context, base *coldPubl
 		// (reloadResidentWorkspace keeps it the same way).
 		return nil, tx.Commit()
 	}
-	// The retained base is exact at before. The prepared source is exact at
-	// after, even when another writer installs a generation during this read.
-	installed := base.source
-	var root []byte
-	after, err := s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, &root)
-	if err != nil {
-		return nil, err
-	}
-	before := base.state
-	if after.generation != before.generation {
-		return nil, coldPublishInexact("journal generation changed")
-	}
-	if after.stamp.workspaceID != before.stamp.workspaceID {
-		return nil, coldPublishInexact("workspace replaced")
-	}
-	if after.manifestRows != before.manifestRows {
-		return nil, coldPublishInexact("manifest presence changed")
-	}
-	changes := diffColdPublishStates(before, after)
-	plan, err := s.planColdPublish(ctx, tx, workspace, installed, before, after, changes, base.projectLinks, prepared.owner)
-	if err != nil {
-		return nil, err
-	}
-	defer plan.close()
-	source, err := s.buildColdPublication(ctx, tx, workspace, installed, after, plan, root)
+	source, after, plan, changes, err := s.deriveColdPublication(ctx, tx, base, stamp, prepared.owner)
 	if err != nil {
 		return nil, err
 	}
@@ -884,6 +860,94 @@ func (s *SQLiteStore) prepareColdPublication(ctx context.Context, base *coldPubl
 	prepared.plan, prepared.changes = plan, changes
 	keep = true
 	return prepared, nil
+}
+
+// deriveColdPublication builds the generation exact at tx's snapshot, whose
+// stamp is stamp (read in tx), from base: the fields whose inputs did not
+// change since base.state keep base's nodes, and only the changed rows are
+// read. The caller owns the returned source.
+func (s *SQLiteStore) deriveColdPublication(ctx context.Context, tx *sqlTx, base *coldPublishBase, stamp copyStamp, owner *ResourceRead) (*metadataLogicalSource, *coldPublishState, *coldPublishPlan, map[string]*coldPublishChange, error) {
+	workspace := base.workspace
+	// The retained base is exact at before. The derived source is exact at
+	// after, even when another writer installs a generation during this read.
+	installed := base.source
+	var root []byte
+	after, err := s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, &root)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	before := base.state
+	if after.generation != before.generation {
+		return nil, nil, nil, nil, coldPublishInexact("journal generation changed")
+	}
+	if after.stamp.workspaceID != before.stamp.workspaceID {
+		return nil, nil, nil, nil, coldPublishInexact("workspace replaced")
+	}
+	if after.manifestRows != before.manifestRows {
+		return nil, nil, nil, nil, coldPublishInexact("manifest presence changed")
+	}
+	changes := diffColdPublishStates(before, after)
+	plan, err := s.planColdPublish(ctx, tx, workspace, installed, before, after, changes, base.projectLinks, owner)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	source, err := s.buildColdPublication(ctx, tx, workspace, installed, after, plan, root)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	return source, after, plan, changes, nil
+}
+
+// Snapshot recoveries (recoverDirectorySourceAlone): derived from the known
+// publication, or read from the snapshot's rows in full.
+var snapshotRecoveryDerived, snapshotRecoveryFullReads atomic.Int64
+
+// SnapshotRecoveryStatsForTesting reports the snapshot recovery counters.
+func SnapshotRecoveryStatsForTesting() map[string]int64 {
+	return map[string]int64{"derived": snapshotRecoveryDerived.Load(), "fullReads": snapshotRecoveryFullReads.Load()}
+}
+
+// snapshotSourceFromKnown is the generation of workspace exact at the
+// reader's SQL snapshot tx, whose stored stamp is stamp, derived from the
+// known publication as an incremental reload derives it, but for this reader
+// alone: nothing is installed, so it neither takes nor waits for the write
+// lock, and concurrent writers cannot invalidate it. ok is false when there
+// is no known publication older than the snapshot or the derivation cannot be
+// shown exact; the caller then reads the snapshot's rows in full. The caller
+// owns the returned source.
+func (s *SQLiteStore) snapshotSourceFromKnown(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, owner *ResourceRead) (_ *metadataLogicalSource, ok bool, err error) {
+	if coldIncrementalDisabled.Load() || s.metadataResidency == nil || stamp.workspaceID == "" || stamp.revision < 0 {
+		return nil, false, nil
+	}
+	known, found := knownColdPublication(coldLabelCacheKey{s.metadataResidency, workspace})
+	if !found {
+		return nil, false, nil
+	}
+	base := &coldPublishBase{workspace: workspace, source: known.source, state: known.state}
+	defer base.release()
+	if known.source.behind.Load() || known.state.stamp.workspaceID != stamp.workspaceID || known.state.stamp.revision > stamp.revision {
+		return nil, false, nil
+	}
+	// The derivation reads the rows of tx's snapshot, so stamp must be its.
+	if current, err := readMetadataStamp(ctx, tx, workspace); err != nil {
+		return nil, false, err
+	} else if current != stamp {
+		return nil, false, nil
+	}
+	if known.state.stamp == stamp {
+		if err := known.source.Retain(); err != nil {
+			return nil, false, nil
+		}
+		return known.source, true, nil
+	}
+	source, _, _, _, err := s.deriveColdPublication(metadataLogicalUnpinnedContext(ctx), tx, base, stamp, owner)
+	if errors.Is(err, errColdPublishInexact) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return source, true, nil
 }
 
 // coldPublishPlan says how each field of the publication is produced.

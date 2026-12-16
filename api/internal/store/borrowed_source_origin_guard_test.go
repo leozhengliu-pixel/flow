@@ -229,7 +229,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_member_request.go":  "1f24fc0d5f549dd4ba7231686be8510c191e3994f068e3bc4b33ba9bff6f9457",
 		// The directory uses a matching installed source or recovers owned
 		// frames from its SQL snapshot. User pages read SQL until FinishSQL.
-		"public_directory_read.go": "2c32421d17b3b872bd71c1245a7a592d0d72b523895cd2089192eb7fd496d558",
+		// Re-audited: an unscoped normalized recovery may derive the
+		// snapshot's generation from the known publication (the incremental
+		// reload's builder, exact at the stamp read in the same tx). A scoped
+		// recovery still reads SQL. No new carrier or scope filter.
+		"public_directory_read.go": "2e8c7ebfbe8120d54548442e896a07eea5812d165652780061a9a4be69521d09",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",
