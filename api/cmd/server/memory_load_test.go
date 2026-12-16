@@ -196,7 +196,7 @@ func TestLoadLargeWorkspace(t *testing.T) {
 		{name: "issues", method: http.MethodGet, path: "/api/issue-records?limit=50"},
 		{name: "presence", method: http.MethodGet, path: "/api/realtime/presence"},
 		// A resource route authorized through the viewer's workspace projection.
-		{name: "project", method: http.MethodGet, path: "/api/projects/lt-project-00004"},
+		{name: "project", method: http.MethodGet, path: "/api/projects/" + store.SyntheticProjectID(4)},
 	}
 	weights := []int{0, 0, 0, 1, 1, 1, 2, 2, 3, 4, 5} // bootstrap, notifications, visibility, issues, presence, project
 

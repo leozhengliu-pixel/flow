@@ -360,7 +360,7 @@ func scaleRun(t *testing.T, bases []string, fixture fixtureScaleFixture, sources
 					if countScale == 0 {
 						countScale = 1
 					}
-					do(workCtx, client, "project", http.MethodGet, base, fmt.Sprintf("/api/projects/lt-project-%05d", index%max(1, int(2321*countScale))), nil, false)
+					do(workCtx, client, "project", http.MethodGet, base, "/api/projects/"+store.SyntheticProjectID(index%max(1, int(2321*countScale))), nil, false)
 					do(workCtx, client, "issues", http.MethodGet, base, "/api/issue-records?limit=50", nil, false)
 				}
 			}

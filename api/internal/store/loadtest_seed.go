@@ -79,7 +79,7 @@ func (s *SQLiteStore) SeedSyntheticMetadata(ctx context.Context, workspace strin
 			}
 			projectID := ""
 			if spec.Projects > 0 {
-				projectID = fmt.Sprintf("lt-project-%05d", i%spec.Projects)
+				projectID = SyntheticProjectID(i % spec.Projects)
 			}
 			data.Notifications = append(data.Notifications, domain.Notification{ID: SyntheticNotificationID(i), RecipientID: userID, Type: "project.updated", SourceType: "project", SourceID: projectID, ProjectID: projectID, Actor: data.Viewer, Category: "updates", OccurrenceCount: 1, CreatedAt: now, UpdatedAt: now})
 		}},
@@ -110,15 +110,24 @@ func (s *SQLiteStore) SeedSyntheticMetadata(ctx context.Context, workspace strin
 	return nil
 }
 
+// SyntheticProjectID is the ID of the i-th seeded project. Seeded records
+// use the ID prefixes the API gives real records (idgen "project_",
+// "comment_", ...), because lookups by ID take their fast path from that
+// prefix: an unprefixed fixture ID measures a whole-workspace search that
+// real data never takes.
+func SyntheticProjectID(i int) string {
+	return fmt.Sprintf("project_load_%05d", i)
+}
+
 func syntheticProject(creator domain.User, spec SyntheticMetadata, i int, now time.Time) domain.Project {
-	id := fmt.Sprintf("lt-project-%05d", i)
+	id := SyntheticProjectID(i)
 	history := make([]domain.ProjectProgressHistoryPoint, 0, 30)
 	for d := 0; d < 30; d++ {
 		history = append(history, domain.ProjectProgressHistoryPoint{Date: now.AddDate(0, 0, -d), Value: float64(d)})
 	}
 	comments := make([]domain.Comment, 0, 4)
 	for c := 0; c < 4; c++ {
-		comments = append(comments, domain.Comment{ID: fmt.Sprintf("%s-c%d", id, c), Body: filler("comment", spec.ProjectBytes/16), User: creator, CreatedAt: now, Reactions: map[string][]string{}})
+		comments = append(comments, domain.Comment{ID: fmt.Sprintf("comment_load_project_%05d_%d", i, c), Body: filler("comment", spec.ProjectBytes/16), User: creator, CreatedAt: now, Reactions: map[string][]string{}})
 	}
 	return domain.Project{
 		ID: id, Name: fmt.Sprintf("Load project %d", i), SlugID: fmt.Sprintf("load-project-%d-%012x", i, i),
@@ -127,7 +136,7 @@ func syntheticProject(creator domain.User, spec SyntheticMetadata, i int, now ti
 		LabelIDs: []string{}, DependencyIDs: []string{}, Initiatives: []string{}, Customers: []string{},
 		Resources: []domain.ProjectResource{}, Milestones: []domain.ProjectMilestone{},
 		Comments:             comments,
-		DescriptionRevisions: []domain.ProjectDescriptionRevision{{ID: id + "-r1", ProjectID: id, Description: filler("revision", spec.ProjectBytes/6), Author: creator, CreatedAt: now}},
+		DescriptionRevisions: []domain.ProjectDescriptionRevision{{ID: fmt.Sprintf("project_description_revision_load_%05d", i), ProjectID: id, Description: filler("revision", spec.ProjectBytes/6), Author: creator, CreatedAt: now}},
 		IssueCountHistory:    history, ScopeHistory: history, ProgressHistory: history,
 		CreatedAt: now, UpdatedAt: now,
 	}

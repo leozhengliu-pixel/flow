@@ -95,17 +95,17 @@ func TestSyntheticSeedSurvivesRestart(t *testing.T) {
 	if got := len(slices.DeleteFunc(slices.Clone(realtime), func(kind string) bool { return kind != "loadtest.seeded" })); got != batches {
 		t.Fatalf("seed realtime publications = %d, want %d", got, batches)
 	}
-	keys := loadtestSeedQuery(t, repo, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND (record_key LIKE 'lt-%' OR record_key LIKE 'document_load_%' OR record_key LIKE 'sw276-%') ORDER BY field,collection_order,record_key`, workspace)
+	keys := loadtestSeedQuery(t, repo, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND (record_key LIKE 'lt-%' OR record_key LIKE 'document_load_%' OR record_key LIKE 'project_load_%' OR record_key LIKE 'sw276-%') ORDER BY field,collection_order,record_key`, workspace)
 	want := []string{
 		"sw276-conv-old", "lt-conv-0000", "lt-conv-0001", "lt-conv-0002", "lt-conv-0003", "lt-conv-0004",
 		"document_load_0000", "document_load_0001", "document_load_0002",
-		"lt-project-00000", "lt-project-00001", "lt-project-00002", "lt-project-00003", "lt-project-00004",
+		"project_load_00000", "project_load_00001", "project_load_00002", "project_load_00003", "project_load_00004",
 		"sw276-trash-old", "lt-trash-0000", "lt-trash-0001", "lt-trash-0002", "lt-trash-0003",
 	}
 	if !slices.Equal(keys, want) {
 		t.Fatalf("seed record order = %v, want %v", keys, want)
 	}
-	const rowsSQL = `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND (record_key LIKE 'lt-%' OR record_key LIKE 'document_load_%' OR record_key LIKE 'sw276-%') ORDER BY field,collection_order,record_key`
+	const rowsSQL = `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND (record_key LIKE 'lt-%' OR record_key LIKE 'document_load_%' OR record_key LIKE 'project_load_%' OR record_key LIKE 'sw276-%') ORDER BY field,collection_order,record_key`
 	const contentSQL = `SELECT kind,resource_id,id,record_version,data FROM workspace_content_records WHERE workspace_key=? AND id LIKE 'notification_load_%' ORDER BY kind,id`
 	const eventsSQL = `SELECT seq,id,event_type,aggregate_id,payload,COALESCE(previous_values,''),COALESCE(actor_id,'') FROM domain_events WHERE workspace_id=? AND event_type='loadtest.seeded' ORDER BY seq`
 	records := loadtestSeedQuery(t, repo, rowsSQL, workspace)
@@ -132,5 +132,28 @@ func TestSyntheticSeedSurvivesRestart(t *testing.T) {
 	}
 	if got, err := reopened.WorkspaceStateBytes(ctx, workspace); err != nil || !reflect.DeepEqual(got, sizes) {
 		t.Fatalf("reopened sizes %v, want %v: %v", got, sizes, err)
+	}
+}
+
+// TestSyntheticProjectsUseRealIDPrefixes keeps the seeded projects on the
+// lookup path real projects take: the API names every project "project_...",
+// and an ID lookup finds the projects collection from that prefix. An
+// unprefixed fixture ID made each project write search the whole workspace.
+func TestSyntheticProjectsUseRealIDPrefixes(t *testing.T) {
+	spec := SyntheticMetadata{Projects: 3, ProjectBytes: 1024, TeamIDs: []string{"team_load"}, Relations: true}
+	for i := range spec.Projects {
+		project := scaleSyntheticProject(domain.User{ID: "usr_load"}, spec, i, time.Unix(0, 0))
+		ids := []string{project.ID, project.Milestones[0].ID, project.DescriptionRevisions[0].ID}
+		ids = append(ids, project.DependencyIDs...)
+		for _, id := range ids {
+			if field, _ := metadataAggregatePrefixField(id); field != "projects" {
+				t.Errorf("project %d: ID %q resolves to field %q, want projects", i, id, field)
+			}
+		}
+		for _, comment := range project.Comments {
+			if !strings.HasPrefix(comment.ID, "comment_") {
+				t.Errorf("project %d: comment ID %q lacks the comment_ prefix", i, comment.ID)
+			}
+		}
 	}
 }

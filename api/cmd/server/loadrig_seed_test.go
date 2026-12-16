@@ -369,7 +369,7 @@ func TestLoadRigSeed(t *testing.T) {
 		fixture.Documents = append(fixture.Documents, loadRigRef{ID: store.SyntheticDocumentID(i), TeamID: teamIDs[i%len(teamIDs)]})
 	}
 	for i := 0; i < int(math.Ceil(2321*scale)); i += max(1, int(2321*scale)/200) {
-		fixture.Projects = append(fixture.Projects, loadRigRef{ID: fmt.Sprintf("lt-project-%05d", i), TeamID: teamIDs[i%len(teamIDs)]})
+		fixture.Projects = append(fixture.Projects, loadRigRef{ID: store.SyntheticProjectID(i), TeamID: teamIDs[i%len(teamIDs)]})
 	}
 	if pollApp.UserID != "" {
 		ref := func(kind string) string {
@@ -521,7 +521,7 @@ func newLoadRigWorld(data domain.Bootstrap, fixture loadRigFixture, issues int) 
 
 func (w *loadRigWorld) ref(i int) loadRigIssueRef {
 	team := w.teams[i%len(w.teams)]
-	return loadRigIssueRef{ID: fmt.Sprintf("lr-issue-%06d", i), Identifier: fmt.Sprintf("%s-%d", team.Key, i/len(w.teams)+1), TeamID: team.ID}
+	return loadRigIssueRef{ID: fmt.Sprintf("issue_load_%06d", i), Identifier: fmt.Sprintf("%s-%d", team.Key, i/len(w.teams)+1), TeamID: team.ID}
 }
 
 func (w *loadRigWorld) issue(i int) domain.Issue {
@@ -562,7 +562,7 @@ func (w *loadRigWorld) issue(i int) domain.Issue {
 		issue.Estimate = &estimate
 	}
 	if i%20 == 0 && i >= 3*len(w.teams) {
-		issue.Relations = append(issue.Relations, domain.IssueRelation{ID: fmt.Sprintf("lr-rel-%06d", i), Type: "related", IssueID: ref.ID, RelatedIssueID: w.ref(i - 3*len(w.teams)).ID})
+		issue.Relations = append(issue.Relations, domain.IssueRelation{ID: fmt.Sprintf("relation_load_%06d", i), Type: "related", IssueID: ref.ID, RelatedIssueID: w.ref(i - 3*len(w.teams)).ID})
 	}
 	switch state.Type {
 	case "completed":
@@ -590,13 +590,13 @@ func (w *loadRigWorld) content(i int) []store.LoadRigContent {
 	items := []store.LoadRigContent{}
 	for c := 0; c < i%5; c++ {
 		user := w.users[(i+c)%len(w.users)]
-		items = append(items, store.LoadRigContent{Kind: "comment", Resource: ref.ID, Item: domain.Comment{ID: fmt.Sprintf("lr-comment-%06d-%d", i, c), Version: 1,
+		items = append(items, store.LoadRigContent{Kind: "comment", Resource: ref.ID, Item: domain.Comment{ID: fmt.Sprintf("comment_load_%06d_%d", i, c), Version: 1,
 			Body: fmt.Sprintf("Comment %d: %s", c, loadRigIssueDescription(i+c)), Reactions: map[string][]string{}, CreatedAt: created.Add(time.Duration(c*7) * time.Minute), User: user}})
 	}
 	for a := 0; a < 3+i%4; a++ {
 		user := w.users[(i+a)%len(w.users)]
 		field := []string{"status", "priority", "assignee", "labels"}[a%4]
-		items = append(items, store.LoadRigContent{Kind: "activity", Resource: ref.ID, Item: domain.ActivityEvent{ID: fmt.Sprintf("lr-activity-%06d-%d", i, a), Type: "issue.updated",
+		items = append(items, store.LoadRigContent{Kind: "activity", Resource: ref.ID, Item: domain.ActivityEvent{ID: fmt.Sprintf("activity_load_%06d_%d", i, a), Type: "issue.updated",
 			CreatedAt: created.Add(time.Duration(a) * time.Minute), Actor: user, Metadata: domain.ActivityMetadata{"field": field, "to": fmt.Sprintf("value %d", a)}}})
 	}
 	return items

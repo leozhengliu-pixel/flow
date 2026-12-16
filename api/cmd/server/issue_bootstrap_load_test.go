@@ -155,7 +155,7 @@ func TestLoadPagedIssueBootstrap(t *testing.T) {
 	write := func(writer, wave int) (int, error) {
 		path, payload := fmt.Sprintf("/api/issue-records/bootstrap-load-%d", writer+1), fmt.Sprintf(`{"title":"Writer %d wave %d"}`, writer, wave)
 		if writer == 0 {
-			path, payload = "/api/projects/lt-project-00000", fmt.Sprintf(`{"name":"Project wave %d"}`, wave)
+			path, payload = "/api/projects/"+store.SyntheticProjectID(0), fmt.Sprintf(`{"name":"Project wave %d"}`, wave)
 		}
 		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPatch, host.URL+path, strings.NewReader(payload))
 		req.Header.Set("X-Workspace-Key", workspace)

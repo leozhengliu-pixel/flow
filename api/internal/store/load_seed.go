@@ -48,9 +48,9 @@ func scaleSyntheticProject(creator domain.User, spec SyntheticMetadata, i int, n
 			project.MemberIDs = []string{spec.UserIDs[i%len(spec.UserIDs)]}
 		}
 		if i > 0 {
-			project.DependencyIDs = []string{fmt.Sprintf("lt-project-%05d", i-1)}
+			project.DependencyIDs = []string{SyntheticProjectID(i - 1)}
 		}
-		project.Milestones = []domain.ProjectMilestone{{ID: fmt.Sprintf("lt-milestone-%05d", i), Name: "Load milestone"}}
+		project.Milestones = []domain.ProjectMilestone{{ID: fmt.Sprintf("project_milestone_load_%05d", i), Name: "Load milestone"}}
 	}
 	return project
 }
@@ -59,7 +59,7 @@ func scaleSyntheticDocument(creator domain.User, spec SyntheticMetadata, i int, 
 	document := syntheticDocument(creator, spec, i, now)
 	if spec.Relations {
 		if spec.Projects > 0 {
-			document.ProjectIDs = []string{fmt.Sprintf("lt-project-%05d", i%spec.Projects)}
+			document.ProjectIDs = []string{SyntheticProjectID(i % spec.Projects)}
 		}
 		document.Revisions = []domain.DocumentRevision{{ID: SyntheticDocumentRevisionID(i), DocumentID: document.ID, Title: document.Title, Content: filler("historical document", spec.DocumentBytes/2), Author: creator, AuthorIDs: []string{creator.ID}, CreatedAt: now.Add(-time.Hour)}}
 	}
