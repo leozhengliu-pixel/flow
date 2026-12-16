@@ -29,15 +29,28 @@ import (
 	"testing"
 	"time"
 
+	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
 
-func loadRigDatabaseConfig() store.DatabaseConfig {
-	return store.DatabaseConfig{
-		Driver: loadRigEnv("FLOW_DATABASE_DRIVER", "sqlite"), Path: os.Getenv("FLOW_DATABASE_PATH"), URL: os.Getenv("FLOW_DATABASE_URL"),
-		FixtureProfile: "test", FixturePassword: "test-password", MaxOpenConns: 8, MaxIdleConns: 8, MaxTransactionBytes: 32 << 20,
+// loadRigDatabaseConfig opens the seed with the server's database settings
+// (search index cap, offload and packing thresholds), so the seeded rows are
+// the rows a server writes. Under other settings every replica start
+// reconciles them again: an uncapped seed made each start rewrite every
+// metadata search document, leaving the run database without usable
+// search statistics.
+func loadRigDatabaseConfig(t testing.TB) store.DatabaseConfig {
+	t.Helper()
+	server, err := appconfig.Load()
+	if err != nil {
+		t.Fatalf("server configuration: %v", err)
 	}
+	config := server.Database
+	config.Driver, config.Path, config.URL = loadRigEnv("FLOW_DATABASE_DRIVER", "sqlite"), os.Getenv("FLOW_DATABASE_PATH"), os.Getenv("FLOW_DATABASE_URL")
+	config.FixtureProfile, config.FixturePassword = "test", "test-password"
+	config.MaxOpenConns, config.MaxIdleConns = 8, 8
+	return config
 }
 
 func TestLoadRigSeed(t *testing.T) {
@@ -50,7 +63,7 @@ func TestLoadRigSeed(t *testing.T) {
 	users := loadRigEnvInt(t, "FLOW_LOADRIG_USERS", min(2000, scaled(40)))
 	issueCount := loadRigEnvInt(t, "FLOW_LOADRIG_ISSUES", scaled(5000))
 	httpEdits := loadRigEnvInt(t, "FLOW_LOADRIG_HTTP_EDITS", min(120, scaled(40)))
-	config := loadRigDatabaseConfig()
+	config := loadRigDatabaseConfig(t)
 	if config.Driver == "sqlite" && config.Path == "" {
 		t.Fatal("FLOW_DATABASE_PATH is required for a SQLite seed")
 	}

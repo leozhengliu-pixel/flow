@@ -30,7 +30,7 @@ func TestLoadRigAuthorizationSeed(t *testing.T) {
 		t.Fatal("scale must be positive")
 	}
 	ctx := t.Context()
-	repo, err := store.OpenDatabaseContext(ctx, loadRigDatabaseConfig())
+	repo, err := store.OpenDatabaseContext(ctx, loadRigDatabaseConfig(t))
 	if err != nil {
 		t.Fatal(err)
 	}
