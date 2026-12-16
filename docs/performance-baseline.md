@@ -86,6 +86,10 @@ The first medium repetition recorded 738 MiB peak RSS and 494 MiB peak heap in u
 
 Two repetitions of `api-sdk-mcp / medium / 50 / on` were refused before traffic at a 1-minute load of 20.78. Both passed on retry. The original outcomes are in `previousAttempts`. The optional PostgreSQL 200,000-issue tier remains unrun.
 
+### flow-dev 2-vCPU host: project list and workflow lock fixes (2026-12-16)
+
+Measured on the flow-dev host (2 vCPU, 7.6 GiB RAM, Linux), not the host above: PostgreSQL 17 small seed (1,000 issues, 20 users, 6 teams, 2,321 projects), two replicas with Redis, fake model, 50 virtual users, 300 ms think time, 20 s runs (60 s for the write mix), each run on a fresh copy of the same seed. PostgreSQL JIT compiled the project issue-count query on every call (53.8 ms, 30.5 ms of it JIT, against 1.7 ms without JIT); Flow connections now turn JIT off unless the DSN sets it. project.list alone went from p50 1,968 / p95 3,460 ms at 18.8 requests per second to p50 1,139 / p95 2,038 ms at 33.0 requests per second. When the installed source is behind, the project list reads records from SQL; each nested value used a 16 KiB scanner buffer (6.75 MB allocated for a 3 KB record). With value-sized buffers the mixed API run's project.list p95 went from 29.9, 29.7 and 30.0 s (timeouts in every run) to 13.7 and 14.4 s with no timeouts. Resource-free scheduled workflow runs no longer recount issues under the write lock: their lock time per 60 s write run fell from 3.8 s and 11.9 s to 1.3 s and 1.4 s. Write routes still miss the 1 s target (issue.update and project.update p95 8 to 12 s with 503 refusals while a replica reload waits for the writer mutex). Runs at 50 users on this host vary widely (the same build gave mixed p95 of 3.7, 20.4 and 30.0 s), so every run is quoted.
+
 ## Matrix coverage
 
 546 rollups have a successful measurement. 112 points were blocked during fixture setup. 230 catalog points remain unrun.
