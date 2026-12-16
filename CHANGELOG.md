@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Spend less CPU checking project and credential records read from the database. Each field name in a record started a new JSON decoder, at 6 allocations a name. Plain ASCII names are now matched in place with at most one allocation, and escaped or non-ASCII names still go through the decoder.
 - Read each project record once when listing projects from a replica's loaded workspace data. The list walked every record three times: once to check its size, once to decode the listed fields, and once more for status, lead and milestones. A page of 40 projects took 15,929 reads through the shared block cache and now takes 7,769.
 - Load the project list faster when its records are read from the database. Each nested value of a project record was read through a 16 KiB buffer (plus 4 KiB for each text and date field), so validating a 3 KB project record allocated 6.75 MB; buffers now follow the value's size. With 50 people on PostgreSQL, the project list stopped timing out after 30 seconds in the mixed API benchmark (p95 about 14 seconds, down from 30).
 - Turn off PostgreSQL JIT compilation on Flow's database connections unless the database URL sets `jit` itself. The access checks behind project issue counts passed the planner's JIT threshold, and compiling took about 30 ms of CPU for about 2 ms of work per statement. With 50 people, the project list's p95 fell from 3.5 to 2.0 seconds and its throughput rose from 19 to 33 requests per second.

@@ -9,6 +9,7 @@ import (
 	"io"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -130,18 +131,104 @@ func credentialField(input io.ReaderAt, key metadataCollectionRange, recordType 
 	if key.size > 4096 {
 		return -1, nil
 	}
+	tags := credentialFieldTags(recordType)
+	// A key of printable ASCII without escapes is its own decoded name, so
+	// it skips a JSON decoder per key: records hold dozens of keys at every
+	// level, and a directory parses every record it pages past.
+	var buffer [credentialPlainKeyBytes + 2]byte
+	if key.size >= 2 && key.size <= int64(len(buffer)) {
+		raw := buffer[:key.size]
+		if count, _ := input.ReadAt(raw, key.offset); count == len(raw) && raw[0] == '"' && raw[len(raw)-1] == '"' {
+			if name := raw[1 : len(raw)-1]; credentialPlainKey(name) {
+				for _, tag := range tags {
+					if string(name) == tag.name || tag.ascii && credentialASCIIEqualFold(name, tag.name) ||
+						!tag.ascii && strings.EqualFold(string(name), tag.name) {
+						return tag.index, nil
+					}
+				}
+				return -1, nil
+			}
+		}
+	}
 	var name string
 	if err := json.NewDecoder(io.NewSectionReader(input, key.offset, key.size)).Decode(&name); err != nil {
 		return -1, err
 	}
-	for index := range recordType.NumField() {
-		field := recordType.Field(index)
-		tag, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if tag != "-" && (name == tag || strings.EqualFold(name, tag)) {
-			return index, nil
+	for _, tag := range tags {
+		if name == tag.name || strings.EqualFold(name, tag.name) {
+			return tag.index, nil
 		}
 	}
 	return -1, nil
+}
+
+// credentialPlainKeyBytes bounds the keys credentialField reads without a
+// decoder; field names are far shorter.
+const credentialPlainKeyBytes = 128
+
+type credentialFieldTag struct {
+	name  string
+	index int
+	ascii bool
+}
+
+var credentialFieldTagCache sync.Map // reflect.Type -> []credentialFieldTag
+
+// credentialFieldTags lists a record type's JSON field names in field order,
+// without the fields JSON skips ("-").
+func credentialFieldTags(recordType reflect.Type) []credentialFieldTag {
+	if cached, ok := credentialFieldTagCache.Load(recordType); ok {
+		return cached.([]credentialFieldTag)
+	}
+	tags := make([]credentialFieldTag, 0, recordType.NumField())
+	for index := range recordType.NumField() {
+		tag, _, _ := strings.Cut(recordType.Field(index).Tag.Get("json"), ",")
+		if tag != "-" {
+			ascii := true
+			for i := 0; i < len(tag); i++ {
+				ascii = ascii && tag[i] < utf8.RuneSelf
+			}
+			tags = append(tags, credentialFieldTag{tag, index, ascii})
+		}
+	}
+	cached, _ := credentialFieldTagCache.LoadOrStore(recordType, tags)
+	return cached.([]credentialFieldTag)
+}
+
+// credentialPlainKey reports whether a JSON string body decodes to itself:
+// printable ASCII with no quote or escape.
+func credentialPlainKey(body []byte) bool {
+	for _, c := range body {
+		if c < 0x20 || c > 0x7e || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+// credentialASCIIEqualFold is strings.EqualFold for two ASCII strings: no
+// non-ASCII rune folds to an ASCII one except K (Kelvin sign) and S (long s),
+// and neither string holds one.
+func credentialASCIIEqualFold(name []byte, tag string) bool {
+	if len(name) != len(tag) {
+		return false
+	}
+	for i, c := range name {
+		t := tag[i]
+		if c == t {
+			continue
+		}
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if 'A' <= t && t <= 'Z' {
+			t += 'a' - 'A'
+		}
+		if c != t {
+			return false
+		}
+	}
+	return true
 }
 
 func visitCredentialFields(ctx context.Context, input io.ReaderAt, size int64, recordType reflect.Type, visit func(int, metadataCollectionRange) error) error {

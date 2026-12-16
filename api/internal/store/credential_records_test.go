@@ -439,3 +439,48 @@ func TestRecordValueScannersFollowValueSize(t *testing.T) {
 		t.Fatalf("validating a %d-byte project record allocated %d bytes", len(raw), allocated)
 	}
 }
+
+// A record key of printable ASCII names its field without a JSON decoder:
+// record readers match every key of every object they scan, and a directory
+// scans every record it pages past. Escaped keys and keys that only fold to a
+// field name still match as encoding/json decodes them.
+func TestCredentialFieldPlainKeysDecodeNothing(t *testing.T) {
+	reference := func(raw string, recordType reflect.Type) int {
+		var name string
+		if err := json.Unmarshal([]byte(raw), &name); err != nil {
+			t.Fatal(err)
+		}
+		for index := range recordType.NumField() {
+			tag, _, _ := strings.Cut(recordType.Field(index).Tag.Get("json"), ",")
+			if tag != "-" && (name == tag || strings.EqualFold(name, tag)) {
+				return index
+			}
+		}
+		return -1
+	}
+	for _, recordType := range []reflect.Type{reflect.TypeFor[domain.Project](), reflect.TypeFor[domain.APIKey]()} {
+		for _, raw := range []string{`"id"`, `"ID"`, `"Name"`, `"teamIds"`, `"TEAMIDS"`, `"archivedAt"`, `"unknown"`, `""`,
+			`"id"`, `"name"`, `"Key"`, `"ſlug"`, `"tеamIds"`, `"slug\nId"`} {
+			key := metadataCollectionRange{size: int64(len(raw))}
+			got, err := credentialField(strings.NewReader(raw), key, recordType)
+			if err != nil {
+				t.Fatalf("%s %s: %v", recordType, raw, err)
+			}
+			if want := reference(raw, recordType); got != want {
+				t.Errorf("%s key %s = field %d, want %d", recordType, raw, got, want)
+			}
+		}
+	}
+	input := strings.NewReader(`"teamIds"`)
+	recordType := reflect.TypeFor[domain.Project]()
+	credentialField(input, metadataCollectionRange{size: input.Size()}, recordType)
+	if allocs := testing.AllocsPerRun(100, func() {
+		if index, err := credentialField(input, metadataCollectionRange{size: input.Size()}, recordType); err != nil || index < 0 {
+			t.Fatalf("teamIds = %d, %v", index, err)
+		}
+	}); allocs > 1 {
+		// One allocation is the key's read buffer, which escapes through
+		// io.ReaderAt; a decoder took several.
+		t.Fatalf("matching a plain key allocated %.0f times (a JSON decoder per key)", allocs)
+	}
+}
