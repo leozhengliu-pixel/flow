@@ -77,7 +77,15 @@ func metadataSearchPart(item any) string {
 	return string(encoded)
 }
 
+// metadataSearchContent is the SQL expression of the search document stored
+// for the record JSON in column: metadataSearchText, capped, in the stored
+// form (lowercase on PostgreSQL, search_content_fold.go).
 func (s *SQLiteStore) metadataSearchContent(column string) string {
+	return s.foldSearchContent(s.metadataSearchSource(column))
+}
+
+// metadataSearchSource is metadataSearchContent before folding.
+func (s *SQLiteStore) metadataSearchSource(column string) string {
 	parts := []string{}
 	for _, field := range metadataSearchTextFields {
 		parts = append(parts, "COALESCE("+s.jsonText(column, field)+",'')")
@@ -142,6 +150,7 @@ func (s *SQLiteStore) ensureMetadataSearchIndex(ctx context.Context) error {
 			statements = append(statements, `CREATE TRIGGER metadata_records_search_delete AFTER DELETE ON workspace_metadata_records FOR EACH ROW `+remove)
 		}
 	case "postgres":
+		statements = append(statements, searchContentFoldStatements("metadata_search_documents")...)
 		statements = append(statements, `CREATE INDEX IF NOT EXISTS metadata_search_trigram ON metadata_search_documents USING gin(content gin_trgm_ops)`,
 			`CREATE OR REPLACE FUNCTION flow_metadata_search_sync() RETURNS trigger AS $$ BEGIN IF TG_OP='DELETE' THEN `+remove+`; RETURN OLD; ELSE `+insert+` ON CONFLICT(workspace_key,field,record_key) DO UPDATE SET content=EXCLUDED.content WHERE metadata_search_documents.content<>EXCLUDED.content; RETURN NEW; END IF; END; $$ LANGUAGE plpgsql`,
 			`CREATE OR REPLACE TRIGGER metadata_records_search_sync AFTER INSERT OR UPDATE OR DELETE ON workspace_metadata_records FOR EACH ROW EXECUTE FUNCTION flow_metadata_search_sync()`)
@@ -421,7 +430,12 @@ func (s *SQLiteStore) mysqlMetadataSearchPageContent(ctx context.Context, pageAr
 
 func (s *SQLiteStore) migrateMetadataSearchIndex(ctx context.Context) error {
 	if s.BoundedMetadataEnabled() {
-		return s.migrateMetadataSearchIndexBounded(ctx)
+		if err := s.migrateMetadataSearchIndexBounded(ctx); err != nil {
+			return err
+		}
+		// migrateIssueSearchIndex ran before this stage.
+		s.finishSearchContentFold()
+		return nil
 	}
 	for workspace := range s.workspaces {
 		for _, kind := range searchMetadataKinds {
@@ -498,6 +512,8 @@ func (s *SQLiteStore) migrateMetadataSearchIndex(ctx context.Context) error {
 			}
 		}
 	}
+	// migrateIssueSearchIndex ran before this stage.
+	s.finishSearchContentFold()
 	return nil
 }
 

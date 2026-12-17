@@ -27,6 +27,7 @@ func (s *SQLiteStore) ensureIssueSearchIndex(ctx context.Context) error {
 			`CREATE TRIGGER IF NOT EXISTS issue_search_update AFTER UPDATE ON issue_search_documents BEGIN INSERT INTO issue_search_fts(issue_search_fts,rowid,content) VALUES('delete',old.rowid,old.content); INSERT INTO issue_search_fts(rowid,content) VALUES(new.rowid,new.content); END`)
 	case "postgres":
 		statements = append(statements, `CREATE EXTENSION IF NOT EXISTS pg_trgm`, `CREATE INDEX IF NOT EXISTS issue_search_trigram ON issue_search_documents USING gin(content gin_trgm_ops)`)
+		statements = append(statements, searchContentFoldStatements("issue_search_documents")...)
 	}
 	for _, statement := range statements {
 		if _, err := s.db.ExecContext(ctx, statement); err != nil && !(s.dialect == "mysql" && isDuplicateIndex(err)) {
@@ -45,6 +46,9 @@ func writeIssueSearchIndex(ctx context.Context, tx *sqlTx, workspace string, iss
 	for _, issue := range issues {
 		ids = append(ids, issue.ID)
 		rows = append(rows, []string{issue.ID, capSearchText(issue.Identifier+"\n"+issue.Title+"\n"+issue.Description, tx.database.searchMaxChars)})
+	}
+	if tx.dialect == "postgres" {
+		return writeFoldedIssueSearchRows(ctx, tx, workspace, rows)
 	}
 	return syncIssueIndexRows(ctx, tx, workspace, "issue_search_documents", []string{"issue_id", "content"}, 1, ids, rows)
 }
@@ -118,14 +122,10 @@ func (s *SQLiteStore) migrateIssueSearchIndex(ctx context.Context) error {
 	return nil
 }
 
-// Only ID headers cross the driver boundary. Canonical issue text, including
-// uncapped legal bodies, is copied into its index inside the same SQL transaction.
-func (s *SQLiteStore) migrateIssueSearchIndexBounded(ctx context.Context) error {
-	ctx, release, err := s.admitMetadataWork(ctx, 2<<20)
-	if err != nil {
-		return err
-	}
-	defer release()
+// issueSearchSource is the SQL expression, over an issue_records row, of the
+// text writeIssueSearchIndex indexes (identifier, title and description,
+// capped), before folding to the stored form.
+func (s *SQLiteStore) issueSearchSource() string {
 	parts := []string{}
 	for _, field := range []string{"identifier", "title", "description"} {
 		parts = append(parts, "COALESCE("+s.jsonText("data", field)+",'')")
@@ -136,7 +136,18 @@ func (s *SQLiteStore) migrateIssueSearchIndexBounded(ctx context.Context) error 
 		// its LEFT() cap count bytes and split a UTF-8 character.
 		content = "CONCAT_WS(CHAR(10 USING utf8mb4)," + strings.Join(parts, ",") + ")"
 	}
-	content = s.searchCapExpression(content)
+	return s.searchCapExpression(content)
+}
+
+// Only ID headers cross the driver boundary. Canonical issue text, including
+// uncapped legal bodies, is copied into its index inside the same SQL transaction.
+func (s *SQLiteStore) migrateIssueSearchIndexBounded(ctx context.Context) error {
+	ctx, release, err := s.admitMetadataWork(ctx, 2<<20)
+	if err != nil {
+		return err
+	}
+	defer release()
+	content := s.foldSearchContent(s.issueSearchSource())
 	contentBytes := "OCTET_LENGTH(" + content + ")"
 	if s.dialect == "sqlite" {
 		contentBytes = "LENGTH(CAST(" + content + " AS BLOB))"
@@ -264,7 +275,7 @@ func (s *SQLiteStore) issueTextSelection(workspace, term string) (string, []any)
 		value = mysqlBooleanPhrase(term)
 	}
 	if s.dialect == "postgres" {
-		match = "s.content ILIKE ? ESCAPE '!'"
+		match = s.postgresSearchMatch()
 	}
 	return "SELECT s.issue_id FROM issue_search_documents s WHERE s.workspace_key=? AND " + match, []any{workspace, value}
 }

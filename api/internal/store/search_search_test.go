@@ -128,7 +128,7 @@ func TestIssueSearchMigrationDifferential(t *testing.T) {
 					t.Fatalf("indexed records=%d want=%d", len(index), len(issues))
 				}
 				for _, issue := range issues {
-					want := capSearchText(StripNUL(issue.Identifier+"\n"+issue.Title+"\n"+issue.Description), limit)
+					want := searchStoredForm(t, f.SQLiteStore, capSearchText(StripNUL(issue.Identifier+"\n"+issue.Title+"\n"+issue.Description), limit))
 					if index[issue.ID] != want {
 						t.Fatalf("search text differs bounded=%t limit=%d issue=%s got=%q want=%q", source.BoundedMetadataEnabled(), limit, issue.ID, index[issue.ID][:min(170, len(index[issue.ID]))], want[:min(170, len(want))])
 					}

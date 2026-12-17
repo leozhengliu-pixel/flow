@@ -138,7 +138,7 @@ func TestInitiativeProjectLinksBatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := capSearchText(metadataSearchText(StripJSONNUL(raw)), f.db.searchMaxChars); now.search != want {
+			if want := searchStoredForm(t, f.SQLiteStore, capSearchText(metadataSearchText(StripJSONNUL(raw)), f.db.searchMaxChars)); now.search != want {
 				t.Fatalf("%s changed the legacy search projection for %s", event, project.ID)
 			}
 		}

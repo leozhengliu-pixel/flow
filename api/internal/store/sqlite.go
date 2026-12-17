@@ -94,6 +94,9 @@ type SQLiteStore struct {
 	teamMembershipMu sync.Mutex
 	// changeLogMinRows: see SetChangeLogMinRows.
 	changeLogMinRows atomic.Int64
+	// searchFoldPending: PostgreSQL search copies may still hold mixed case
+	// while startup rebuilds them (search_content_fold.go).
+	searchFoldPending atomic.Bool
 	// startupCacheDrops lists workspaces whose metadata records a startup
 	// data migration rewrote. The store opens before its coordinator is
 	// attached, so their shared (Redis) metadata cache is dropped then.

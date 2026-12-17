@@ -48,9 +48,14 @@ func (s *SQLiteStore) searchCapExpression(expression string) string {
 // changed since the last start: the metadata triggers (which embed the cap)
 // are recreated by ensureMetadataSearchIndex and the metadata copies are
 // recomputed by its startup repair; issue copies are truncated in place when
-// the cap shrinks and rebuilt by migrateIssueSearchIndex when it grows.
+// the cap shrinks (SQLite and MySQL) and rebuilt by migrateIssueSearchIndex
+// when it grows. It also queues the PostgreSQL stored-form rebuild
+// (prepareSearchContentFold).
 func (s *SQLiteStore) applySearchIndexCap(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS search_index_settings(name VARCHAR(191) PRIMARY KEY,value VARCHAR(191) NOT NULL)`); err != nil {
+		return err
+	}
+	if err := s.prepareSearchContentFold(ctx); err != nil {
 		return err
 	}
 	current := s.db.searchMaxChars
@@ -89,7 +94,10 @@ func (s *SQLiteStore) applySearchIndexCap(ctx context.Context) error {
 			}
 		}
 	}
-	if current > 0 && (previous == 0 || current < previous) {
+	// PostgreSQL stores lower(capped text) (search_content_fold.go). Lowering
+	// can change a text's length under some collations, so cutting the stored
+	// copy is not always the copy of the cut text: rebuild from the issues.
+	if current > 0 && (previous == 0 || current < previous) && s.dialect != "postgres" {
 		length := "char_length"
 		if s.dialect == "sqlite" {
 			length = "length"

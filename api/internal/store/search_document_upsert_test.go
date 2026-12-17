@@ -93,7 +93,7 @@ func TestSearchDocumentsStayFindableAfterRewrites(t *testing.T) {
 		if err := f.db.QueryRowContext(t.Context(), `SELECT content FROM issue_search_documents WHERE workspace_key=? AND issue_id=?`, workspace, issues[index].ID).Scan(&content); err != nil {
 			t.Fatal(err)
 		}
-		if want := issues[index].Identifier + "\n" + issues[index].Title + "\n"; content != want {
+		if want := searchStoredForm(t, f.SQLiteStore, issues[index].Identifier+"\n"+issues[index].Title+"\n"); content != want {
 			t.Fatalf("migration left %q, want %q", content, want)
 		}
 	}

@@ -607,7 +607,7 @@ func (s *SQLiteStore) metadataTermMatch(term string) (source, match, value strin
 		value = mysqlBooleanPhrase(term)
 	}
 	if s.dialect == "postgres" {
-		match = "s.content ILIKE ? ESCAPE '!'"
+		match = s.postgresSearchMatch()
 	}
 	return source, match, value
 }
