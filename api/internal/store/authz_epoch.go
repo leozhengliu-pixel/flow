@@ -10,6 +10,37 @@ import (
 	"flow/api/internal/telemetry"
 )
 
+// authzEpochLock is how a writer holds its workspace_authz_epochs row from
+// the epoch check through commit. Every epoch change is an UPDATE of that
+// row (the journal triggers, application capture, a capture-mode switch),
+// so either mode keeps the epoch fixed until the writer commits.
+type authzEpochLock bool
+
+const (
+	// authzEpochShared is for writers that change no authorization policy.
+	// They check the epoch together; a policy writer waits for all of them.
+	authzEpochShared authzEpochLock = false
+	// authzEpochExclusive is for writers whose own statements can bump the
+	// epoch. Two writers that each held the row shared and then bumped it
+	// would deadlock on the upgrade, so they take it exclusively up front.
+	authzEpochExclusive authzEpochLock = true
+)
+
+// authzEpochLockClause is the row-lock suffix of an epoch read. SQLite has
+// no row locks: its single writer transaction already excludes the others.
+func authzEpochLockClause(dialect string, mode authzEpochLock) string {
+	switch {
+	case dialect == "sqlite":
+		return ""
+	case mode == authzEpochExclusive:
+		return " FOR UPDATE"
+	default:
+		// PostgreSQL and MySQL 8 both accept FOR SHARE. PostgreSQL's
+		// FOR KEY SHARE would not block the epoch's non-key UPDATE.
+		return " FOR SHARE"
+	}
+}
+
 func readAuthzEpoch(ctx context.Context, reader metadataRowReader, workspaceID string) (string, error) {
 	var epoch int64
 	var generation string
@@ -123,6 +154,12 @@ func (s *SQLiteStore) accessStampAndEpoch(ctx context.Context, workspace string)
 }
 
 func (s *SQLiteStore) accessStampAndEpochFrom(ctx context.Context, reader metadataRowReader, workspace string) (copyStamp, string, error) {
+	return s.readAccessStamp(ctx, reader, workspace, nil)
+}
+
+// The optional coverage result belongs to this statement's snapshot. Only
+// live delivery consumes it, within the read transaction that requested it.
+func (s *SQLiteStore) readAccessStamp(ctx context.Context, reader metadataRowReader, workspace string, gaps *int) (copyStamp, string, error) {
 	var stamp copyStamp
 	if !s.db.journalReady.Load() {
 		err := s.db.scanAuthorizationRow(ctx, reader, telemetry.AuthorizationStamp, telemetry.PresenceAccessStamp, `SELECT `+metadataStampColumns+` FROM workspace_states WHERE workspace_key=?`, []any{workspace, cacheKindMetadata, workspace}, &stamp.workspaceID, &stamp.revision)
@@ -131,8 +168,17 @@ func (s *SQLiteStore) accessStampAndEpochFrom(ctx context.Context, reader metada
 	var epoch int64
 	var generation string
 	var enabled int
-	err := s.db.scanAuthorizationRow(ctx, reader, telemetry.AuthorizationStamp, telemetry.PresenceAccessStamp, `SELECT `+metadataStampColumns+`,COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=`+recordJournalIdentitySQL(s.dialect, "workspace_states.workspace_id")+`),0),m.generation,m.enabled FROM workspace_states CROSS JOIN record_journal_mode m WHERE workspace_key=? AND m.id=1`, []any{workspace, cacheKindMetadata, workspace},
-		&stamp.workspaceID, &stamp.revision, &epoch, &generation, &enabled)
+	query := `SELECT ` + metadataStampColumns + `,COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=` + recordJournalIdentitySQL(s.dialect, "workspace_states.workspace_id") + `),0),m.generation,m.enabled`
+	args := []any{workspace, cacheKindMetadata}
+	dest := []any{&stamp.workspaceID, &stamp.revision, &epoch, &generation, &enabled}
+	if gaps != nil {
+		coverage, values := recordJournalCoverageSQL(reader, workspace)
+		query += ", (" + coverage + ")"
+		args = append(args, values...)
+		dest = append(dest, gaps)
+	}
+	query += " FROM workspace_states CROSS JOIN record_journal_mode m WHERE workspace_key=? AND m.id=1"
+	err := s.db.scanAuthorizationRow(ctx, reader, telemetry.AuthorizationStamp, telemetry.PresenceAccessStamp, query, append(args, workspace), dest...)
 	if err == nil && enabled == 0 {
 		err = ErrRecordJournalUnavailable
 	}

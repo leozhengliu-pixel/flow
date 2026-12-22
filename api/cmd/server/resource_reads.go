@@ -425,6 +425,7 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 	_, signed := requestedFileURLLifetime(r)
 	wire := !signed && s.store.DocumentCheckpointRecoveryEnabled()
 	editor := documentEditorSnapshot(r)
+	snapshot, _ := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
 	for attempt := range 3 {
 		read, err := s.documentDetailRead(r, true, wire)
 		if err != nil {
@@ -435,6 +436,10 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 		filterBootstrapForAPIKey(&data, r)
 		doc, entry, ok := s.selectScaleDocument(w, data, r.PathValue("id"), false)
 		if !ok {
+			read.Close()
+			return true
+		}
+		if !s.finishDocumentSnapshot(w, r, read) {
 			read.Close()
 			return true
 		}
@@ -457,7 +462,13 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 			if err != nil {
 				read.Close()
 				if errors.Is(err, store.ErrDocumentCheckpointConflict) {
-					if attempt < 2 {
+					// The snapshot has ended. A newer body must come with
+					// a newly authorized header and document selection.
+					if snapshot != nil {
+						if s.retryIssueRead(w, r.Context(), snapshot) {
+							return true
+						}
+					} else if attempt < 2 {
 						continue
 					}
 					err = store.ErrDatabaseWriteBusy
@@ -472,7 +483,13 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 					packed.Close()
 				}
 				if errors.Is(err, store.ErrResourceAccessChanged) && attempt < 2 {
-					continue
+					if snapshot != nil {
+						if s.retryIssueRead(w, r.Context(), snapshot) {
+							return true
+						}
+					} else {
+						continue
+					}
 				}
 				writeSyncError(w, err)
 				return true

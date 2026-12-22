@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -329,12 +330,40 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	create := func(ctx context.Context) {
+		prepare.End()
+		prepare = telemetry.Timing{}
+		s.createIssue(w, r.WithContext(ctx))
+	}
+	if writeAdmissionFrom(r.Context()) != nil {
+		if s.bindIssueLifecycle(w, r, "issue.created") {
+			create(r.Context())
+		}
+		return
+	}
 	metadata, query, err := s.issueRecordsQuery(r)
 	if err != nil {
 		issueRequestAccessError(w, r, err)
 		return
 	}
+	// The middleware can retain a prior projection. Bind its workspace ID
+	// before loading target rows. The transaction repeats the team check.
+	user := authUser(r)
+	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	cookie, cookieErr := r.Cookie(sessionCookieName)
+	_, chat := chatIdentityFromRequest(r)
+	if !s.authDisabled && !chat && r.Header.Get("Authorization") == "" && cookieErr == nil &&
+		credential.apiKey == nil && credential.userID == user.ID && user.Active && !user.App && user.Via == nil && user.OAuthClientID == "" &&
+		credential.sessionToken != "" && credential.sessionToken == cookie.Value {
+		ctx, err := s.store.WithIssueCreateSession(r.Context(), query.Workspace, metadata.Workspace.ID, credential.sessionToken, input, allowedAuthenticationMethodPolicy)
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return
+		}
+		r = r.WithContext(ctx)
+	}
 	var release func()
+	var installed *store.InstalledMetadataRead
 	defer func() {
 		if release != nil {
 			finishIssueCreateRead(r.Context(), release)
@@ -342,7 +371,7 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 	}()
 	if s.store.BoundedMetadataEnabled() {
 		var ok bool
-		metadata, release, ok = s.boundedIssueCreateTargets(w, r, query.Workspace, input)
+		metadata, installed, release, ok = s.boundedIssueCreateTargets(w, r, query.Workspace, input)
 		if !ok {
 			return
 		}
@@ -404,13 +433,24 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	prepare.End()
-	prepare = telemetry.Timing{}
+	// Preserve target access errors before reporting an invalid state. The
+	// writer rechecks the team's workflow against its own snapshot.
+	if installed != nil && input.StateID != nil && input.TeamID != "" {
+		unknown, err := installed.UnknownIssueCreateState(r.Context(), *input.StateID)
+		if err != nil {
+			issueRecordsError(w, err)
+			return
+		}
+		if unknown {
+			writeError(w, http.StatusBadRequest, "invalid input: unknown state")
+			return
+		}
+	}
 	if release != nil {
 		finishIssueCreateRead(r.Context(), release)
 		release = nil
 	}
-	s.createIssue(w, r.WithContext(store.WithIssueRecordMutations(r.Context())))
+	create(store.WithIssueRecordMutations(r.Context()))
 }
 
 func finishIssueCreateRead(ctx context.Context, release func()) {
@@ -509,23 +549,50 @@ func (s *server) issueRecordProjectSummary(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) getIssueRecord(w http.ResponseWriter, r *http.Request) {
+	cost := measureIssueDetail(r)
 	metadata, query, err := s.issueRecordsQuery(r)
 	if err != nil {
 		issueRecordsErrorFor(w, r, err)
 		return
 	}
+	cost.mark()
 	id := r.PathValue("id")
 	issue, err := s.store.AuthorizedIssueRecord(r.Context(), query, id)
 	if err != nil {
 		issueDetailReadError(w, err)
 		return
 	}
+	cost.mark()
 	items, err := s.projectIssueRecordReferences(r, metadata, query, []domain.Issue{issue})
 	if err != nil {
 		issueRecordsErrorFor(w, r, err)
 		return
 	}
+	cost.finish()
 	s.writeIssueRead(w, r, items[0])
+}
+
+// issuePatchTarget reads the full row after the point policy has resolved
+// the path. Only an unfiltered PATCH can replace the collection predicate
+// with a walk up the target's ancestors. Keep the live row's permissions
+// even when an older cached copy has the same version.
+func (s *server) issuePatchTarget(r *http.Request, query store.IssueRecordQuery, id string) (store.IssueRecordPage, error) {
+	read, _ := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead)
+	if !read.HasPointPolicy() || s.authDisabled || !boundedIssuePointPatchRequest(r) ||
+		query.Access == nil || query.Access.Admin || query.Access.UserID == "" ||
+		read.Data.Workspace.URLKey != query.Workspace || read.Data.Viewer.ID != query.Access.UserID ||
+		!slices.ContainsFunc(read.Data.Issues, func(issue domain.Issue) bool { return issue.ID == id }) {
+		return s.store.QueryIssueRecords(r.Context(), query)
+	}
+	issue, err := s.store.AuthorizedIssueRecordByID(r.Context(), query, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The caller retains the original identifier and alias fallback.
+		return store.IssueRecordPage{}, nil
+	}
+	if err != nil {
+		return store.IssueRecordPage{}, err
+	}
+	return store.IssueRecordPage{Items: []domain.Issue{issue}, Total: -1}, nil
 }
 
 func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
@@ -558,7 +625,7 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 	query.Filter = store.IssueFilter{Field: "id", Values: []string{id}}
 	query.Limit = 1
 	query.Archived = "all"
-	page, err := s.store.QueryIssueRecords(r.Context(), query)
+	page, err := s.issuePatchTarget(r, query, id)
 	if err != nil {
 		issueRecordsErrorFor(w, r, err)
 		return

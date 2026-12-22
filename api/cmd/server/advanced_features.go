@@ -3314,10 +3314,15 @@ func (s *server) deleteFavoriteFolder(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) addSubscription(w http.ResponseWriter, r *http.Request) {
-	kind, id := r.PathValue("type"), r.PathValue("id")
-	if err := s.checkPreferenceIssue(r); err != nil {
-		respondMutation(w, err, http.StatusOK, nil)
+	if !s.bindIssueLifecycle(w, r, "subscription.added") {
 		return
+	}
+	kind, id := r.PathValue("type"), r.PathValue("id")
+	if !store.HasIssueLifecycleGrant(r.Context(), "subscription.added") {
+		if err := s.checkPreferenceIssue(r); err != nil {
+			respondMutation(w, err, http.StatusOK, nil)
+			return
+		}
 	}
 	var input domain.SubscriptionMutationInput
 	if r.ContentLength > 0 && !decodeJSON(w, r, &input) {
@@ -3387,6 +3392,9 @@ func (s *server) addSubscription(w http.ResponseWriter, r *http.Request) {
 // record with no events. A kept record is returned (200); 204 means the
 // record is gone.
 func (s *server) removeSubscription(w http.ResponseWriter, r *http.Request) {
+	if !s.bindIssueLifecycle(w, r, "subscription.removed") {
+		return
+	}
 	kind, id := r.PathValue("type"), r.PathValue("id")
 	var kept *domain.Subscription
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "subscription.removed", id, map[string]string{"type": kind}, func(data *domain.Bootstrap) error {
@@ -3443,8 +3451,11 @@ func setDocumentSubscription(data *domain.Bootstrap, kind, id, userID string, su
 }
 
 func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
+	if !s.bindIssueLifecycle(w, r, "trash.restored") {
+		return
+	}
 	id := r.PathValue("id")
-	if s.restoreBoundedTrashDocument(w, r, id) {
+	if !store.HasIssueLifecycleGrant(r.Context(), "trash.restored") && s.restoreBoundedTrashDocument(w, r, id) {
 		return
 	}
 	var restored any
@@ -4286,8 +4297,8 @@ func (s *server) downloadExport(w http.ResponseWriter, r *http.Request) {
 				if projectIndex := slices.IndexFunc(data.Projects, func(item domain.Project) bool { return item.ID == projectID }); projectIndex >= 0 {
 					project := data.Projects[projectIndex]
 					if milestoneID != "" {
-						if milestoneIndex := slices.IndexFunc(project.Milestones, func(item domain.ProjectMilestone) bool { return item.ID == milestoneID }); milestoneIndex >= 0 {
-							milestoneName = project.Milestones[milestoneIndex].Name
+						if milestone := store.ChildrenOf(&project).Milestone(milestoneID); milestone != nil {
+							milestoneName = milestone.Name
 						}
 					}
 					for _, initiativeID := range project.Initiatives {

@@ -643,6 +643,15 @@ func coldLegacyWrite(ctx context.Context) bool {
 // metadata writer does). Events, webhooks and realtime publications are the
 // legacy writer's own.
 func (s *SQLiteStore) coldLegacyMutation(ctx context.Context, workspace, eventType string, payload any, mutate func(*domain.Bootstrap) (string, error)) error {
+	if eventType == "loop.output_contract" && s.SmallRecordWritesEnabled() &&
+		ctx.Value(coldMetadataReadKey{}) == nil && !projectRecordSelectionEnabled(ctx) && !UsesIssueRecordMutations(ctx) {
+		_, scoped := mutationScopeFromContext(ctx)
+		_, records := metadataRecordScopeFromContext(ctx)
+		_, actor := actorFromContext(ctx)
+		if !scoped && !records && !actor {
+			return s.mutateBoundedLoopContract(ctx, workspace, payload, mutate)
+		}
+	}
 	if s.dialect == "sqlite" && eventType == "loop.output_contract" &&
 		!projectRecordSelectionEnabled(ctx) && ctx.Value(coldMetadataReadKey{}) == nil {
 		ctx = context.WithValue(ctx, coldLoopContractReadKey{}, true)

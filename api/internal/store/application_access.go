@@ -46,8 +46,9 @@ func (r *ApplicationAccessRead) charge(ctx context.Context, cost int64) error {
 	return r.work.charge(ctx, r.store, int(cost))
 }
 
-// BeginApplicationAccessRead preserves the installation JSON identities and the
-// installed home/global policy generation. Projections are user, delivery, full.
+// BeginApplicationAccessRead preserves installation JSON identities. Credential
+// and request authorization use the installation's SQL snapshot for policy.
+// Other consumers continue to use the installed home and global directories.
 // It borrows an enclosing read transaction so a pool-one caller never nests SQL.
 func (s *SQLiteStore) BeginApplicationAccessRead(ctx context.Context, userID, projection string) (_ *ApplicationAccessRead, err error) {
 	if projection != "user" && projection != "delivery" && projection != "full" {
@@ -69,8 +70,13 @@ func (s *SQLiteStore) BeginApplicationAccessRead(ctx context.Context, userID, pr
 	if err = r.charge(ctx, 256<<10); err != nil {
 		return nil, err
 	}
+	snapshot, held := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+	if pinned && !binding.matches(s, snapshot) {
+		return nil, ErrPeerSnapshotRequired
+	}
 	var tx *sqlTx
-	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db {
+	if held && snapshot.database == s.db {
 		if snapshot.reader == nil {
 			return nil, ErrMetadataRecordQuery
 		}
@@ -90,19 +96,15 @@ func (s *SQLiteStore) BeginApplicationAccessRead(ctx context.Context, userID, pr
 	if err != nil {
 		return nil, err
 	}
-	home, sources, err := r.sources(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		for _, source := range sources {
-			source.Release()
+	var found bool
+	if workspaceID, live := ctx.Value(applicationPolicyKey{}).(string); pinned || live {
+		if pinned && snapshot.workspace != r.Installation.WorkspaceKey {
+			return nil, ErrAuthForbidden
 		}
-	}()
-	if err = r.teams(ctx, home); err != nil {
-		return nil, err
+		found, err = r.snapshotPolicy(ctx, tx, workspaceID, pinned, snapshot.metadata)
+	} else {
+		found, err = r.installedPolicy(ctx)
 	}
-	found, err := r.global(ctx, sources)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +231,26 @@ func (r *ApplicationAccessRead) stringAt(ctx context.Context, input io.ReaderAt,
 	return json.NewDecoder(io.NewSectionReader(input, part.offset, part.size)).Decode(target.Addr().Interface())
 }
 
+func (r *ApplicationAccessRead) installedPolicy(ctx context.Context) (bool, error) {
+	home, sources, err := r.sources(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		for _, source := range sources {
+			source.Release()
+		}
+	}()
+	if err := r.teams(ctx, home); err != nil {
+		return false, err
+	}
+	return r.global(ctx, sources)
+}
+
 func (r *ApplicationAccessRead) sources(ctx context.Context) (home *metadataLogicalSource, sources []*metadataLogicalSource, err error) {
+	if err := requireUnpinnedWorkspace(ctx); err != nil {
+		return nil, nil, err
+	}
 	s := r.store
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -410,6 +431,10 @@ func (r *ApplicationAccessRead) teams(ctx context.Context, source *metadataLogic
 }
 
 func (r *ApplicationAccessRead) global(ctx context.Context, sources []*metadataLogicalSource) (bool, error) {
+	return r.registrationScopes(ctx, sources, true)
+}
+
+func (r *ApplicationAccessRead) registrationScopes(ctx context.Context, sources []*metadataLogicalSource, display bool) (bool, error) {
 	found := false
 	var name, logo metadataLogicalNode
 	for _, source := range sources {
@@ -450,7 +475,7 @@ func (r *ApplicationAccessRead) global(ctx context.Context, sources []*metadataL
 			return false, err
 		}
 	}
-	if found {
+	if found && display {
 		value, err := r.value(ctx, name)
 		if err != nil {
 			return false, err

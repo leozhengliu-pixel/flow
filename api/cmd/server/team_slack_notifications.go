@@ -47,8 +47,9 @@ func (s *server) dispatchTeamSlackEvent(workspace string, event domain.DomainEve
 	if !strings.HasPrefix(event.Type, "issue.") && event.Type != "comment.created" && event.Type != "project.update_created" && event.Type != "initiative.update_created" {
 		return
 	}
+	routing := store.IssueDeliveryContext(context.Background(), event.Type)
 	if s.store.BoundedMetadataEnabled() {
-		read, found, err := s.store.BeginSlackNotificationRead(context.Background(), workspace)
+		read, found, err := s.store.BeginSlackNotificationRead(routing, workspace)
 		if err != nil {
 			log.Printf("Flow team Slack preflight workspace=%s: %v", workspace, err)
 			return
@@ -74,7 +75,7 @@ func (s *server) dispatchTeamSlackEvent(workspace string, event domain.DomainEve
 	var ok bool
 	if s.store.BoundedMetadataEnabled() {
 		var err error
-		read, ok, err = s.store.BeginSlackNotificationRead(context.Background(), workspace)
+		read, ok, err = s.store.BeginSlackNotificationRead(routing, workspace)
 		if err != nil {
 			log.Printf("Flow team Slack source workspace=%s: %v", workspace, err)
 			return

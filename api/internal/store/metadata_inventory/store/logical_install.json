@@ -13,6 +13,12 @@
       "status": "reviewed",
       "reason": "Testing-only source transfer retains the serving owner's installed logical generation under its read lock. Decoded fixture owners still capture their typed image into a budgeted immutable source, with unknown copy revisions kept explicit. The selected view test pins ordered labels across an owner write and refresh. Owning store Close releases view references without closing shared SQL.",
       "accessors": ["resident-state"]
+    },
+    "swapLogicalCandidate": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "A session switching the workspace viewer installs its admitted policy projection and immutable logical source together under the store and residency locks. The expected source, commit order and current policy capacity are checked before either swap. Retired references are released after the swap. TestProjectScopedSummaryLateInstall covers reversed installs, cancellation, refresh and lost capacity. A lagging or incomplete candidate keeps an unknown revision for both images. TestProjectScopedSummaryRotation covers exact and lagging replicas, user insertion and peer commits during the callback.",
+      "accessors": ["resident-state"]
     }
   }
 }

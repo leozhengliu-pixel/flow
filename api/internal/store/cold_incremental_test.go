@@ -811,7 +811,8 @@ func TestColdIncrementalPublicationAfterHotWriters(t *testing.T) {
 		if err != nil {
 			t.Fatal("HOT workflow run", err)
 		}
-		if err := view.MutateLabelDeletion(t.Context(), workspace, "label.deleted", fmt.Sprintf("ci-label-%d", i), false, func(*domain.Bootstrap) error { return nil }); err != nil {
+		id := fmt.Sprintf("ci-label-%d", i)
+		if err := view.MutateLabelDeletion(t.Context(), workspace, "label.deleted", id, false, removeColdFixtureLabel(id)); err != nil {
 			t.Fatal("HOT label deletion", err)
 		}
 		coldIncrementalAssertExact(t, f, view, workspace, fmt.Sprintf("after HOT writes %d", i))

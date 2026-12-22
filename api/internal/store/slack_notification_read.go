@@ -15,23 +15,27 @@ type SlackNotificationTeam struct {
 	Key    string
 }
 
-// SlackNotificationRead owns one installed Slack routing generation. Data is
+// SlackNotificationRead owns one Slack routing generation. Data is
 // partial rendering input; keep it open until every resulting post finishes.
 type SlackNotificationRead struct {
-	Data   domain.Bootstrap
-	source *InstalledMetadataRead
-	owner  *ResourceRead
-	once   sync.Once
+	Data      domain.Bootstrap
+	source    *metadataLogicalSource
+	installed *InstalledMetadataRead
+	owner     *ResourceRead
+	once      sync.Once
 }
 
 func (r *SlackNotificationRead) Close() {
 	if r != nil {
 		r.once.Do(func() {
 			r.Data = domain.Bootstrap{}
-			if r.source != nil {
-				r.source.Close()
-				r.source = nil
+			if r.installed != nil {
+				r.installed.Close()
+				r.installed = nil
+			} else if r.source != nil {
+				r.source.Release()
 			}
+			r.source = nil
 			if r.owner != nil {
 				r.owner.Close()
 				r.owner = nil
@@ -48,11 +52,18 @@ func (s *SQLiteStore) BeginSlackNotificationRead(ctx context.Context, workspace 
 		return nil, false, ErrBoundedMetadataCoverage
 	}
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
-	source, found, err := s.BeginInstalledMetadataRead(ctx, workspace)
+	read := &SlackNotificationRead{owner: &ResourceRead{store: s}}
+	if s.issueDelivery(ctx, workspace) {
+		read.source, found, err = s.issueDeliverySource(ctx, workspace, "integrationConnections", "teamSettings")
+	} else {
+		read.installed, found, err = s.BeginInstalledMetadataRead(ctx, workspace)
+		if err == nil && found {
+			read.source = read.installed.source
+		}
+	}
 	if err != nil || !found {
 		return nil, found, err
 	}
-	read := &SlackNotificationRead{source: source, owner: &ResourceRead{store: s}}
 	defer func() {
 		if err != nil {
 			read.Close()
@@ -61,7 +72,7 @@ func (s *SQLiteStore) BeginSlackNotificationRead(ctx context.Context, workspace 
 	if err = read.owner.reserve(ctx, 64<<10); err != nil {
 		return nil, true, err
 	}
-	err = source.source.VisitFields(ctx, func(name string, node metadataLogicalNode) error {
+	err = read.source.VisitFields(ctx, func(name string, node metadataLogicalNode) error {
 		switch name {
 		case "workspace":
 			value, err := read.owner.projectNode(ctx, node, "URLKey")
@@ -127,7 +138,7 @@ func (r *SlackNotificationRead) LoadTarget(ctx context.Context, kind, id string)
 	if kind != "project" && kind != "initiative" {
 		return ErrMetadataRecordQuery
 	}
-	return r.source.source.VisitFields(ctx, func(name string, collection metadataLogicalNode) error {
+	return r.source.VisitFields(ctx, func(name string, collection metadataLogicalNode) error {
 		if name != kind+"s" {
 			return nil
 		}
@@ -171,7 +182,7 @@ func (r *SlackNotificationRead) LoadTeams(ctx context.Context, requests []SlackN
 	if r == nil || r.source == nil || r.owner == nil {
 		return errMetadataLogicalClosed
 	}
-	return r.source.source.VisitFields(ctx, func(name string, collection metadataLogicalNode) error {
+	return r.source.VisitFields(ctx, func(name string, collection metadataLogicalNode) error {
 		if name != "teamSettings" || len(requests) == 0 {
 			return nil
 		}

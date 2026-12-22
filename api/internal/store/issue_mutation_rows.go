@@ -87,6 +87,19 @@ func (r *issueMutationRows) load(ctx context.Context, ids []string, lock bool) (
 	if len(ids) > 1000 {
 		return nil, ErrIssueQuery
 	}
+	plan, _ := ctx.Value(issueLockPlanKey{}).(*issueLockPlan)
+	if plan != nil {
+		lock = false
+		for _, id := range ids {
+			if plan.locked {
+				if _, planned := plan.wanted[id]; !planned {
+					return nil, ErrConcurrentWrite
+				}
+			} else {
+				plan.wanted[id] = true
+			}
+		}
+	}
 	recordBytes := uint64(reflect.TypeFor[storedIssueRecord]().Size())*4 + 1024
 	cost := uint64(64<<10) + uint64(len(ids))*recordBytes
 	if cost > uint64(metadataWorkBytes()) || uint64(len(r.workspace)) > (uint64(metadataWorkBytes())-cost)/8 {
@@ -128,6 +141,13 @@ func (r *issueMutationRows) load(ctx context.Context, ids []string, lock bool) (
 				return nil, err
 			}
 			next = end
+		}
+	}
+	if plan != nil && plan.locked {
+		for id := range result {
+			if !plan.wanted[id] {
+				return nil, ErrConcurrentWrite
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -191,6 +211,13 @@ func (r *issueMutationRows) headers(ctx context.Context, ids []string, lock bool
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
+	}
+	// COUNT only sizes admission. At read committed a peer can delete
+	// a selected row before the locking query acquires it. Retry the whole
+	// writer on a shortened, otherwise complete result. Keep malformed rows,
+	// scan failures and all post-lock payload errors distinct.
+	if lock && int64(len(headers)) < count.Int64 {
+		return nil, ErrConcurrentWrite
 	}
 	if int64(len(headers)) != count.Int64 {
 		return nil, io.ErrUnexpectedEOF

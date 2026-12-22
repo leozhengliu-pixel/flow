@@ -74,6 +74,10 @@ func loadScopedIssueRelationRows(ctx context.Context, rows *issueMutationRows, r
 }
 
 func validateScopedIssueRelation(before, after domain.Bootstrap) error {
+	return validateScopedIssueRelationEvent(before, after, "issue.relation_added")
+}
+
+func validateScopedIssueRelationEvent(before, after domain.Bootstrap, event string) error {
 	refuse := func() error {
 		return fmt.Errorf("%w: relation callback changed undeclared inputs", ErrBoundedMetadataCoverage)
 	}
@@ -103,7 +107,7 @@ func validateScopedIssueRelation(before, after domain.Bootstrap) error {
 			return refuse()
 		}
 		for _, item := range items {
-			if item.Type != "issue.relation_added" {
+			if item.Type != event {
 				return refuse()
 			}
 		}

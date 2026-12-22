@@ -286,6 +286,7 @@ dialect	./cmd/server	TestIssueBootstrapRegisteredRoutes
 dialect	./cmd/server	TestIssueChildAuthorization
 dialect	./cmd/server	TestIssueCreationAutomationDifferential
 dialect	./cmd/server	TestIssueCreationDifferential
+dialect	./cmd/server	TestIssueLifecycleSQLHTTPDuringPeerLag
 dialect	./cmd/server	TestIssuePermissionGETMiddlewareDifferential
 dialect	./cmd/server	TestIssuePermissionListHeadAndGetDifferential
 dialect	./cmd/server	TestIssueReactionRoutesGolden
@@ -1263,6 +1264,7 @@ dialect	./internal/store	TestIntegrationStoredJSONIdentity
 dialect	./internal/store	TestIntegrationValidatedObjectEquality
 dialect	./internal/store	TestIntegrationWriterFastProof
 dialect	./internal/store	TestInternalProjectPageRecoversSQLSnapshot
+dialect	./internal/store	TestIssueArchivePointSettings
 dialect	./internal/store	TestIssueAttachmentQuotaAndProfile
 dialect	./internal/store	TestIssueAttachmentWriterOutcomes
 dialect	./internal/store	TestIssueAuthorizationCommentPolicy
@@ -1288,6 +1290,15 @@ dialect	./internal/store	TestIssueFrameValuesFinalCancellationDropsColumns
 dialect	./internal/store	TestIssueFrameValuesLargeEditorNoNativeBody
 dialect	./internal/store	TestIssueFrameValuesUnauditedNativeTimeRefuses
 dialect	./internal/store	TestIssueImageUsesStreamedRawReceipts
+dialect	./internal/store	TestIssueLifecycleSQLAccess
+dialect	./internal/store	TestIssueLifecycleSQLBehind
+dialect	./internal/store	TestIssueLifecycleSQLConcurrentNumbers
+dialect	./internal/store	TestIssueLifecycleSQLDelete
+dialect	./internal/store	TestIssueLifecycleSQLDelivery
+dialect	./internal/store	TestIssueLifecycleSQLEpochChangedDuringCallback
+dialect	./internal/store	TestIssueLifecycleSQLRestore
+dialect	./internal/store	TestIssueLifecycleSQLRevoked
+dialect	./internal/store	TestIssueLifecycleSQLRowChanges
 dialect	./internal/store	TestIssueMetadataConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataLargeConflictRetryGolden
 dialect	./internal/store	TestIssueMutationRows
@@ -1552,7 +1563,6 @@ dialect	./internal/store	TestPersonalScrubDifferential
 dialect	./internal/store	TestPersonalScrubNestedLease
 dialect	./internal/store	TestPolicyHeaders
 dialect	./internal/store	TestPortfolioDocumentCreateLocksAuthorizationAfterCallback
-dialect	./internal/store	TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces
 dialect	./internal/store	TestPortfolioDocumentCreateSkipsUnrelatedSnapshotFrames
 dialect	./internal/store	TestPortfolioDocumentPublishesBeforeEventNumbering
 dialect	./internal/store	TestPresenceDocumentCurrentGeneration

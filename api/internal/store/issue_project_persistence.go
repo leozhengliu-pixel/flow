@@ -69,6 +69,23 @@ func (s *SQLiteStore) admitIssueMetadataRows(ctx context.Context, tx *sqlTx, wor
 }
 
 func (s *SQLiteStore) issueMetadataWebhookNeeded(ctx context.Context, workspace string) (bool, error) {
+	if s.RecordJournalReady() {
+		// The scheduler can archive an issue before this replica has
+		// installed a new webhook. Read chat and metadata together.
+		tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback()
+		owner := &ResourceRead{store: s}
+		defer owner.Close()
+		stamp, err := readMetadataStamp(ctx, tx, workspace)
+		if err != nil {
+			return false, err
+		}
+		point := newSmallRecordAttempt(s, tx, owner, workspace, stamp, nil)
+		return point.receiverDecision(ctx, true)
+	}
 	ctx, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 64<<10)
 	if err != nil {
 		return false, err
@@ -149,6 +166,15 @@ func (s *SQLiteStore) persistSelectedIssueMetadata(ctx context.Context, tx *sqlT
 	projects, err := inputs.progressProjects(ctx, before, after, selected.TeamSettings, nil)
 	if err != nil {
 		return nil, err
+	}
+	// A split project is reconciled from committed issue rows. The
+	// document scope still changes synchronously with the issue.
+	queued, err := s.deferIssueProgress(ctx, tx, workspace, projects)
+	if err != nil {
+		return nil, err
+	}
+	if queued {
+		projects = nil
 	}
 	if !scoped && len(projects) == 0 {
 		return nil, nil
