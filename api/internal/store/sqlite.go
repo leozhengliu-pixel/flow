@@ -77,6 +77,7 @@ type SQLiteStore struct {
 	fixturePassword string
 	maxStateBytes   int
 	testViewOwner   *SQLiteStore
+	viewerMembers   sync.Map // workspace ID to viewerMember
 	lifecycle       context.Context
 	stopLifecycle   context.CancelFunc
 	closeOnce       sync.Once
@@ -1925,6 +1926,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		aggregateID, err := s.documentSubscriberCallback(ctx, s.db, mutate)(&next)
 		next.CollaborationUpdates = nil
 		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers = originalViewerRole, nil, nil
+		next.Viewer = s.keepStoredViewer(ctx, stored.Workspace.ID, stored.Viewer, next.Viewer)
 		traceMark(ctx, "mutate")
 		if err != nil {
 			return err

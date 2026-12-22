@@ -199,6 +199,8 @@ dialect	./cmd/server	TestDeliveryAuditOutcomes
 dialect	./cmd/server	TestDeliverySchedulerIdleClonesAndEmailDigests
 dialect	./cmd/server	TestDeliveryRetryOutcomes
 dialect	./cmd/server	TestDeliveryWorkerNetworkAndCAS
+dialect	./cmd/server	TestDepartedMemberIsReplacedAsStoredViewer
+dialect	./cmd/server	TestDepartedStoredViewerIsReplacedByTheNextEditor
 dialect	./cmd/server	TestDesktopAcknowledgementRoutesOutcomes
 dialect	./cmd/server	TestDetachedBootstrapSendsStatusBeforeBody
 dialect	./cmd/server	TestDirectCommentBaseline
@@ -240,6 +242,7 @@ dialect	./cmd/server	TestExportNamespaceSourceDifferential
 dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
+dialect	./cmd/server	TestRemovalDuringTeamMembershipChange
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
 dialect	./cmd/server	TestForeignDraftAndPointBudgets
 dialect	./cmd/server	TestFormerMemberCollaborationLease
@@ -365,6 +368,7 @@ dialect	./cmd/server	TestOAuthMetadataOutcomes
 dialect	./cmd/server	TestOAuthRequestUserLiteralDifferential
 dialect	./cmd/server	TestOwnedBranchRejectsFallthrough
 dialect	./cmd/server	TestOwnedExportsDifferential
+dialect	./cmd/server	TestPeerFollowsTheReplacedStoredViewer
 dialect	./cmd/server	TestPeerJournalRepairsCoverageAndReplaysTombstone
 dialect	./cmd/server	TestPeerPrunedReplayResyncsAfterInstall
 dialect	./cmd/server	TestPermissionReadDispatchIsExact
@@ -415,7 +419,6 @@ dialect	./cmd/server	TestResourceAuthorizationSQL
 dialect	./cmd/server	TestResourceReadDeliveryRechecksAdmittedAPIKey
 dialect	./cmd/server	TestBearerAuthorizationAfterMetadataWrite
 dialect	./cmd/server	TestMCPProjectReadReauthorizesAfterMetadataWrite
-dialect	./cmd/server	TestResourceWindowCyclesFollowTeamAccess
 dialect	./cmd/server	TestProjectListSlowLogAccountsForItsTime
 dialect	./cmd/server	TestResourceWindowDeliveryRechecksCredential
 dialect	./cmd/server	TestResourceWindowRoutesOutcomes
@@ -818,6 +821,7 @@ dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
 dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStoreWrapperHotBoundaries
+dialect	./cmd/server	TestStoredViewerStaysWhenEditorsTakeTurns
 dialect	./cmd/server	TestSyncChangesResetAfterDocumentScopeRace
 dialect	./cmd/server	TestSyncManifestWithUncoveredWriter
 dialect	./cmd/server	TestSyncManifestWithUnreadyCatalog

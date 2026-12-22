@@ -127,6 +127,11 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 			return nil, ErrMetadataRecordQuery
 		}
 	}
+	target, err = s.keepStoredViewerImage(ctx, work, before, target)
+	if err != nil {
+		return nil, err
+	}
+	defer target.Release()
 	frames, err := newMetadataLogicalBuilder(ctx)
 	if err != nil {
 		return nil, err

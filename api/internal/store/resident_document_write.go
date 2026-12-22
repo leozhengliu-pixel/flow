@@ -473,6 +473,8 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 		if e.optimistic && !applyRole {
 			return ErrAuthForbidden
 		}
+		// After the role read, which also tells whether the viewer left.
+		e.viewerChanged = e.viewerChanged && s.keepStoredViewer(ctx, base.data.Workspace.ID, base.data.Viewer, actor).ID == actor.ID
 	}
 	if e.optimistic && e.profile.request.PrepareEditorSave != nil {
 		policy := domain.Bootstrap{Workspace: base.data.Workspace, WorkspaceSettings: base.data.WorkspaceSettings, ViewerRole: role}

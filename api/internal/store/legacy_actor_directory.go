@@ -28,10 +28,12 @@ func (s *SQLiteStore) boundedLegacyActorDirectory(ctx context.Context, workspace
 	length := "(" + scratch.byteLength("role") + "+" + scratch.byteLength("status") + ")"
 	var size sql.NullInt64
 	var role, status sql.NullString
+	var member int
+	viewer := s.storedViewerID(workspaceID)
 	err := s.db.QueryRowContext(ctx, "SELECT "+length+",CASE WHEN "+length+
 		"<=? THEN role ELSE NULL END,CASE WHEN "+length+
-		"<=? THEN status ELSE NULL END FROM workspace_memberships WHERE workspace_id=? AND user_id=?",
-		limit, limit, workspaceID, userID).Scan(&size, &role, &status)
+		"<=? THEN status ELSE NULL END,"+viewerMemberColumn+" FROM workspace_memberships WHERE workspace_id=? AND user_id=?",
+		limit, limit, workspaceID, viewer, workspaceID, userID).Scan(&size, &role, &status, &member)
 	if err := PreWriteDatabaseError(err); errors.Is(err, ErrDatabaseUnavailable) {
 		return "", nil, false, err
 	}
@@ -41,6 +43,7 @@ func (s *SQLiteStore) boundedLegacyActorDirectory(ctx context.Context, workspace
 	if err != nil || !size.Valid {
 		return "", nil, false, nil
 	}
+	s.noteViewerMember(workspaceID, viewer, member)
 	if size.Int64 < 0 || size.Int64 > int64(limit) {
 		return "", nil, false, ErrMetadataWorkBudget
 	}

@@ -993,13 +993,19 @@ func (s *SQLiteStore) WorkspaceRole(ctx context.Context, workspaceID, userID str
 // Retry-After); every other failure, including a canceled request, keeps the
 // previous answer of no access.
 func (s *SQLiteStore) mutationWorkspaceRole(ctx context.Context, workspaceID, userID string) (string, error) {
-	role, status, err := s.WorkspaceRole(ctx, workspaceID, userID)
+	var role, status string
+	var member int
+	viewer := s.storedViewerID(workspaceID)
+	err := s.db.scanAuthorizationRow(ctx, s.db, telemetry.AuthorizationWorkspaceRole, telemetry.PresenceWorkspaceRole,
+		`SELECT role,status,`+viewerMemberColumn+` FROM workspace_memberships WHERE workspace_id=? AND user_id=?`,
+		[]any{workspaceID, viewer, workspaceID, userID}, &role, &status, &member)
 	if err != nil {
 		if err := PreWriteDatabaseError(err); errors.Is(err, ErrDatabaseUnavailable) {
 			return "", err
 		}
 		return "", ErrAuthForbidden
 	}
+	s.noteViewerMember(workspaceID, viewer, member)
 	if status != "active" {
 		return "", ErrAuthForbidden
 	}
@@ -1731,6 +1737,12 @@ func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userI
 		return err
 	}
 	defer tx.Rollback()
+	replaced := ""
+	if status == "suspended" {
+		if replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID); err != nil {
+			return err
+		}
+	}
 	previous := "active"
 	if status == "active" {
 		previous = "suspended"
@@ -1754,6 +1766,7 @@ func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userI
 	} else {
 		s.accountAccessChanged(userID)
 	}
+	s.reloadReplacedViewer(ctx, replaced)
 	s.publishMemberStatus(ctx, workspaceID, event)
 	return nil
 }

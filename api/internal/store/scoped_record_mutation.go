@@ -118,6 +118,7 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspace)
 		aggregate, err := mutate(&next)
 		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers, next.CollaborationUpdates = originalRole, nil, nil, nil
+		next.Viewer = s.keepStoredViewer(ctx, before.Workspace.ID, before.Viewer, next.Viewer)
 		if err != nil {
 			return err
 		}

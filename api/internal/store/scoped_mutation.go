@@ -376,6 +376,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			next.Trash = stored.Trash
 		}
 		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers = originalViewerRole, nil, nil
+		next.Viewer = s.keepStoredViewer(ctx, stored.Workspace.ID, stored.Viewer, next.Viewer)
 		current.Members, current.TeamMembers = storedMembers, storedTeamMembers
 		next.Members, next.TeamMembers = storedMembers, storedTeamMembers
 		traceMark(ctx, "mutate")
