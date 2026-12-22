@@ -207,7 +207,7 @@ func (b *attributeBatch) write(ctx context.Context, tx *sqlTx, workspace string)
 	if len(b.suggestedLabels) != 0 {
 		labelID = func(field string) string { return b.suggestedLabels[field] }
 	}
-	return syncIssueIndexRowsGuarded(writeCtx, tx, workspace, "issue_attribute_records", []string{"issue_id", "field", "value"}, 2, b.ids, b.desired, labelID)
+	return syncIssueIndexRowsGuarded(writeCtx, tx, workspace, "issue_attribute_records", []string{"issue_id", "field", "value"}, 2, b.ids, b.desired, issueIndexGuard{labelID: labelID})
 }
 
 func (s *SQLiteStore) attributeCheckpoint(ctx context.Context, workspace string) (string, int, func(), error) {

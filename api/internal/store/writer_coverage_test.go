@@ -17,6 +17,8 @@ import (
 // This is an inventory of canonical metadata, ACL, key, membership and account
 // writers, not a list of event names. Trigger capture also covers statements
 // built dynamically by these writers. A new writer must be reviewed and added.
+// applyProjectCompact replaces one checked phase-4 parent under a
+// version fence and requires its exact journal delta before commit.
 const scaleReviewedWriters = `
 agent_budget_fixture.go:SeedAgentBudgetMembersForTesting
 api_key_authentication.go:writeAPIKeyUseRows
@@ -44,7 +46,9 @@ auth.go:provisionExternalMemberships
 content_offload.go:migrateOffloadedRecord
 document_budget_fixture.go:seedDocumentBudgetSQLiteProjects
 document_unpack.go:unpackDocumentRow
+project_milestone_rows.go:insertProjectMilestoneRow
 project_progress_maintenance.go:rewriteProjectProgress
+project_summary_member.go:insertDirectoryMember
 favorite_mutation.go:mutateStandaloneFavorite
 feature_flags_mutation.go:mutateFeatureFlags
 initiative_project_links.go:writeInitiativeProjectLinks
@@ -63,10 +67,14 @@ oauth_refresh_replay.go:revokeOAuthAccessFamily
 oauth_token_exchange.go:ExchangeOAuthGrant
 personal_data.go:EraseAccount
 personal_data.go:ErasePersonFromWorkspace
+project_split_compact_pass.go:applyProjectCompact
+project_split_progress_patch.go:patch
 small_record_write.go:patchOffloadedRecordJSON
-small_record_write.go:prepareRecordJSONPatch
+project_split_patch_resource.go:splitResourcePatch
+small_record_write.go:recordPatch
 load_seed.go:SeedScalePrincipals
 agent_session_sync.go:syncAgentSessionLifecycleCollection
+large_row_persist.go:writeLargeRow
 legacy_array_reorder.go:deleteArrayDropped
 legacy_array_reorder.go:flushUpserts
 legacy_array_reorder.go:move
@@ -77,6 +85,7 @@ metadata_sql_stage_accounting.go:statementQuery
 project_update_parent_map.go:writeProjectUpdateScheduleParent
 user_settings_write.go:mutateBoundedUserSettingsRecord
 webhook_failure_write.go:RecordWebhookDeliveryFailure
+webhook_health_write.go:TryWebhookHealth
 scim.go:CreateSCIMUser
 scim.go:DeprovisionSCIMUser
 scim.go:SyncSCIMGroupTeamChanges
@@ -92,16 +101,17 @@ team_membership_origin.go:RemoveMemberWithChanges
 team_membership_origin.go:addTeamAncestorMemberships
 team_membership_origin.go:changeTeamMembership
 team_mutation.go:persistTeamMetadata
-team_mutation.go:writeMetadataRecordChanges
 team_mutation.go:writeMetadataRecordUpserts
 user_settings_mutation.go:mutateUserSettingsRecord
+workflow_notify_write.go:persistScheduledNotify
 workflow_state_deletion.go:DeleteWorkflowStateRecords
 workspace_metadata_records.go:applyMetadataRecords
-workspace_metadata_records.go:deleteMetadataRecordRow
-workspace_metadata_records.go:writeMetadataRecordRow
+workspace_metadata_records.go:deleteMetadataParentRow
+workspace_metadata_records.go:writeMetadataRecordRowObserved
 `
 
 const scaleReviewedDynamicWriters = `
+search_journal_apply.go:writeSearchDelta
 chat_integrations.go:DeleteChatIntegration
 chat_integrations.go:PurgeChatHistory
 chat_threads.go:purgeChatThreads

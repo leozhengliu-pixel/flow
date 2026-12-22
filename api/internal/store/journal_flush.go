@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -88,6 +89,11 @@ func projectRecordJournalSummary(raw []byte, row *recordJournalProjection) error
 		fields := make(map[string]json.RawMessage)
 		if _, err := segmentjson.Parse(input, &fields, segmentjson.ZeroCopy); err != nil {
 			return nil, err
+		}
+		// A deterministic SQLite function cannot read the sibling rows.
+		// Let the existing transaction-bound streaming projector do so.
+		if !milestone && row.Kind == "projects" && fields[projectSplitCompactKey] != nil {
+			return nil, errors.New(recordJournalSmallFallback)
 		}
 		if fields == nil {
 			fields = map[string]json.RawMessage{}

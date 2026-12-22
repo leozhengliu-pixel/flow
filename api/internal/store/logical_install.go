@@ -28,6 +28,9 @@ func (s *SQLiteStore) retainMetadataLogicalSource(ctx context.Context, workspace
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := requireUnpinnedWorkspace(ctx); err != nil {
+		return nil, err
+	}
 	writing, _ := ctx.Value(scopedMetadataWriteKey{}).(bool)
 	if !writing {
 		if read, ok := ctx.Value(metadataLogicalReadKey{}).(metadataLogicalRead); ok {
@@ -64,45 +67,101 @@ func (s *SQLiteStore) installMetadataLogicalSourceTimed(ctx context.Context, wor
 }
 
 func (s *SQLiteStore) installMetadataLogicalSource(workspace string, candidate *metadataLogicalSource, last ...bool) {
+	s.installLogicalCandidate(workspace, candidate, nil, nil, last...)
+}
+
+// A fenced candidate can be based on a partial image. Compare that image
+// under the same locks as the swap so no intervening install gets replaced.
+func (s *SQLiteStore) installLogicalCandidate(workspace string, candidate, expected *metadataLogicalSource, policy *fencedViewerPolicy, last ...bool) {
+	if retired := s.swapLogicalCandidate(workspace, candidate, expected, policy, false, last...); retired != nil {
+		retired.Release()
+	}
+}
+
+// Return the displaced or rejected reference to the caller. Final cleanup
+// may close a spool, so it must happen after the install locks are released.
+func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected *metadataLogicalSource, policy *fencedViewerPolicy, exact bool, last ...bool) *metadataLogicalSource {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.metadataResidency
 	r.mu.Lock()
+	if exact && (r.logical[workspace] != expected || expected.behind.Load() || metadataStampPrecedes(candidate.committedStamp(), r.stamps[workspace])) {
+		r.mu.Unlock()
+		return candidate
+	}
 	if r.logical == nil {
 		r.logical = map[string]*metadataLogicalSource{}
 	}
 	previous := r.logical[workspace]
 	committed := candidate.committedStamp()
 	if metadataStampPrecedes(committed, r.stamps[workspace]) || previous != nil && metadataStampPrecedes(committed, previous.committedStamp()) {
-		markDroppedCommit(previous)
+		if markDroppedCommit(previous) {
+			s.markUnpublished(workspace)
+		}
 		r.mu.Unlock()
-		candidate.Release()
-		return
+		return candidate
+	}
+	if expected != nil {
+		if previous != expected {
+			// A reload at the same revision already includes this write.
+			// Otherwise leave the winner in place, and require recovery
+			// before an unknown generation can stand in for SQL.
+			if previous != nil && previous.Stamp().workspaceID == committed.workspaceID && previous.Stamp() != committed {
+				previous.behind.Store(true)
+				s.markUnpublished(workspace)
+			}
+			r.mu.Unlock()
+			return candidate
+		}
+		if policy != nil {
+			if _, err := boundedMetadataSize(r.policyLimit, r.policyBytes-r.policy[workspace], policy.cost); err != nil {
+				// Another workspace used the remaining capacity after our
+				// preflight. Keep the previous image and require catch-up.
+				previous.behind.Store(true)
+				s.markUnpublished(workspace)
+				r.mu.Unlock()
+				return candidate
+			}
+		}
+		s.forgetCopyRevisionLocked(workspace)
 	}
 	if previous != nil && previous.behind.Load() && candidate.Stamp().revision < 0 {
 		// A patch of a generation that lacks a peer's commit still lacks it.
 		candidate.behind.Store(true)
+		if previous.lacksOwnCommit() {
+			s.markUnpublished(workspace)
+		}
+	}
+	if policy != nil {
+		// The new cost fits the current policy limit. Swap the policy
+		// only if the expected generation also won the comparison above.
+		// A partial source carries the SQL commit in committedStamp(), but
+		// the projected policy must never advertise that revision to reads.
+		r.policyBytes += policy.cost - r.policy[workspace]
+		r.policy[workspace] = policy.cost
+		s.workspaces[workspace] = policy.data
+		r.stamps[workspace], r.applied[workspace] = candidate.Stamp(), 0
 	}
 	r.logical[workspace] = candidate
 	if len(last) != 0 && last[0] {
 		s.lastWorkspaceKey = workspace
 	}
 	r.mu.Unlock()
-	if previous != nil {
-		previous.Release()
-	}
+	return previous
 }
 
 // markDroppedCommit: a candidate whose commit precedes the installed
 // generation is dropped. A generation with an exact stamp was certified at
 // a later revision and contains that commit. One with an unknown stamp was
 // patched from a generation that may predate it, so it no longer vouches for
-// SQL: readers recover from SQL and the next writer reloads. The caller holds
-// the residency lock.
-func markDroppedCommit(installed *metadataLogicalSource) {
-	if installed != nil && installed.Stamp().revision < 0 {
-		installed.behind.Store(true)
+// SQL: readers recover from SQL and the next writer reloads. It reports that
+// second case. The caller holds the residency lock.
+func markDroppedCommit(installed *metadataLogicalSource) bool {
+	if installed == nil || installed.Stamp().revision >= 0 {
+		return false
 	}
+	installed.behind.Store(true)
+	return true
 }
 
 // A lock-free document commit and a workspace reload can finish installing

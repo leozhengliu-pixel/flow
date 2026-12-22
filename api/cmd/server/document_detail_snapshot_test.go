@@ -1,0 +1,217 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/coordination"
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+
+	"github.com/alicebob/miniredis/v2"
+)
+
+func documentDetailPeer(t *testing.T, config store.DatabaseConfig, workspace string) *server {
+	t.Helper()
+	redis := miniredis.RunT(t)
+	coordinator, err := coordination.Open(t.Context(), coordination.Config{Mode: "standalone", Addrs: []string{redis.Addr()}, Prefix: workspace, ConnectTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = coordinator.Close() })
+	config.MaxOpenConns = 1
+	peer := &server{store: openScaleServerTestStore(t, config), coordinator: coordinator, uploadPath: t.TempDir(), realtime: newRealtimeHub()}
+	peer.coordinationStarted.Store(true)
+	cleanupTestServer(t, peer)
+	if _, err := coordinator.CacheIncr(t.Context(), peer.workspaceVersionKey(workspace)); err != nil {
+		t.Fatal(err)
+	}
+	blocked := make(chan struct{})
+	t.Cleanup(func() { close(blocked) })
+	peer.workspaceVersions.mu.Lock()
+	peer.workspaceVersions.loading = map[string]*workspaceReload{workspace: {done: blocked}}
+	peer.workspaceVersions.mu.Unlock()
+	return peer
+}
+
+func documentDetailPeerProbe(query string) bool {
+	if !strings.Contains(query, "domain_event_sequencing") || !strings.Contains(query, "workspace_record_journal_heads") {
+		return false
+	}
+	// Folding a checkpoint commits an event. The PostgreSQL numbering
+	// statement writes both tables, but never reads the peer revision.
+	return !(strings.HasPrefix(strings.TrimSpace(query), "WITH queued AS MATERIALIZED (") &&
+		strings.Contains(query, "INSERT INTO workspace_record_journal_heads") &&
+		strings.Contains(query, "DELETE FROM domain_event_sequencing") &&
+		!strings.Contains(query, "workspace_cache_revisions"))
+}
+
+func TestDocumentDetailPeerProbe(t *testing.T) {
+	probe := "SELECT EXISTS(SELECT 1 FROM domain_event_sequencing) FROM workspace_states LEFT JOIN workspace_record_journal_heads"
+	number := "WITH queued AS MATERIALIZED (...) INSERT INTO workspace_record_journal_heads ... DELETE FROM domain_event_sequencing"
+	if !documentDetailPeerProbe(probe) || documentDetailPeerProbe(number) || !documentDetailPeerProbe(number+" FROM workspace_cache_revisions") {
+		t.Fatal("peer state reads must remain visible across checkpoint numbering")
+	}
+}
+
+func requestDocumentDetail(t *testing.T, peer *server, workspace, path string, client *http.Client, bearer string, attempts int, afterAuth func(*http.Request)) *httptest.ResponseRecorder {
+	t.Helper()
+	dispatched, probes := 0, 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/documents/{id}", func(w http.ResponseWriter, r *http.Request) {
+		dispatched++
+		if _, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); !ok {
+			t.Fatal("missing authorization snapshot")
+		}
+		if dispatched == 1 && afterAuth != nil {
+			afterAuth(r)
+		}
+		peer.getDocument(w, r)
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+		if documentDetailPeerProbe(query) {
+			probes++
+		}
+	})
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+	req.Header.Set("X-Workspace-Key", workspace)
+	if client != nil {
+		for _, cookie := range client.Jar.Cookies(req.URL) {
+			req.AddCookie(cookie)
+		}
+	} else {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	w := httptest.NewRecorder()
+	peer.withColdMetadataRouteMux(mux, peer.authenticate(mux)).ServeHTTP(w, req)
+	if dispatched != attempts || probes != 0 {
+		t.Fatalf("status %d dispatches %d want %d peer probes %d want 0", w.Code, dispatched, attempts, probes)
+	}
+	return w
+}
+
+func TestDocumentDetailDuringPeerLag(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	writer := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, writer)
+	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	guest, user := resourceAccessScaleJoin(t, f, "Detail guest", idgen.New("detail-")+"@example.test", "guest", team)
+	token := authRequest[struct {
+		Key    domain.APIKey
+		Secret string
+	}](t, f.admin, http.MethodPost, f.host.URL+"/api/api-keys", map[string]any{
+		"name": "Document detail reader", "scopes": []string{"read"}, "teamIds": []string{team},
+	}, workspace, http.StatusCreated)
+	ctx := store.ContextWithActor(workspaceFixtureContext(t.Context()), f.data.Viewer)
+	const doc = "detail-current"
+	const granted = "detail-granted"
+	write := func(body string) {
+		t.Helper()
+		if err := writer.MutateWorkspace(ctx, workspace, "test.document_detail_seed", doc, nil, func(data *domain.Bootstrap) error {
+			data.Documents = []domain.Document{
+				{ID: doc, SlugID: "detail-now", PreviousSlugIDs: []string{"detail-before"}, Title: "Notes", Creator: data.Viewer, TeamIDs: []string{team}, Content: body, Attachments: []domain.Attachment{{ID: "attachment", Title: body, Creator: data.Viewer}}},
+				{ID: granted, Creator: data.Viewer, Title: "Private", Restricted: true, Content: "grant only", Permissions: []domain.DocumentPermission{{SubjectType: "user", SubjectID: user.ID, Role: "viewer"}}},
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("installed")
+	peer := documentDetailPeer(t, config, workspace)
+	write("in snapshot")
+	if err := peer.store.ForgetInstalledMetadataRevisionForTesting(workspace); err != nil {
+		t.Fatal(err)
+	}
+	base := f.host.URL + "/api/documents/"
+	get := func(ref string, client *http.Client, attempts int, during func(*http.Request)) *httptest.ResponseRecorder {
+		t.Helper()
+		return requestDocumentDetail(t, peer, workspace, base+ref, client, token.Secret, attempts, during)
+	}
+	check := func(w *httptest.ResponseRecorder, body string) {
+		t.Helper()
+		got := decodeRecorder[domain.Document](t, w, http.StatusOK)
+		if got.ID != doc || got.Content != body || len(got.Attachments) != 1 || got.Attachments[0].Title != body {
+			t.Fatal("body and attachment did not match the authorized version")
+		}
+	}
+	check(get("detail-before", guest, 1, func(*http.Request) {
+		// A body-only edit must not alter the already authorized snapshot.
+		authRequest[domain.Document](t, f.admin, http.MethodPatch, base+doc, map[string]any{"content": "edited"}, workspace, http.StatusOK)
+	}), "in snapshot")
+	got := decodeRecorder[domain.Document](t, get(doc+"?history=summary", nil, 1, nil), http.StatusOK)
+	if got.Content != "edited" {
+		t.Fatal("team credential missed the committed edit")
+	}
+	if w := get(granted, nil, 1, nil); w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "grant only") {
+		t.Fatalf("outside credential team scope: %d", w.Code)
+	}
+	denied := get(granted, guest, 2, func(*http.Request) {
+		authRequest[[]domain.DocumentPermission](t, f.admin, http.MethodPut, base+granted+"/permissions", map[string]any{"permissions": []map[string]string{}}, workspace, http.StatusOK)
+	})
+	if denied.Code != http.StatusNotFound || strings.Contains(denied.Body.String(), "grant only") {
+		t.Fatalf("revoked grant: %d", denied.Code)
+	}
+	denied = get(doc, guest, 1, func(r *http.Request) {
+		cookie, err := r.Cookie(sessionCookieName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Logout(t.Context(), cookie.Value); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if denied.Code != http.StatusForbidden || strings.Contains(denied.Body.String(), "edited") {
+		t.Fatalf("revoked session: %d", denied.Code)
+	}
+	authRequest[any](t, f.admin, http.MethodDelete, base+doc, nil, workspace, http.StatusNoContent)
+	deleted := decodeRecorder[domain.Document](t, get(doc, f.admin, 1, nil), http.StatusOK)
+	if deleted.ID != doc || deleted.DeletedAt == nil {
+		t.Fatal("admin did not see the deleted version")
+	}
+	if state, err := peer.store.WorkspacePeerState(t.Context(), workspace); err != nil || state.Current {
+		t.Fatalf("unexpected peer install current=%t err=%v", state.Current, err)
+	}
+}
+
+func TestDocumentDetailSnapshotCheckpoint(t *testing.T) {
+	f := newCheckpointHTTPFixture(t)
+	base, receipt := f.seed(t, "Read detail checkpoint")
+	peer := documentDetailPeer(t, f.db.config, f.db.key)
+	before := peer.store.MetadataWorkUsedForTesting()
+	head, err := peer.store.DocumentCheckpoint(t.Context(), f.db.key, base.ID)
+	if err != nil || head.Receipt != receipt.Receipt {
+		t.Fatal("missing checkpoint", err)
+	}
+	stale := checkpointBaseForDocument(head, &base)
+	stale.key.contentVersion++
+	if err := peer.foldDocumentCheckpointAt(t.Context(), head, &stale); !errors.Is(err, store.ErrDocumentCheckpointConflict) {
+		t.Fatalf("old base accepted: %v", err)
+	}
+	get := func(query string) *httptest.ResponseRecorder {
+		return requestDocumentDetail(t, peer, f.db.key, f.path(base.ID)+query, f.owner, "", 1, nil)
+	}
+	editor := decodeRecorder[scaleDocumentSnapshot](t, get("?history=summary&checkpoint=latest"), http.StatusOK)
+	if editor.Content != checkpointHTTPBase+" first" || editor.CheckpointReceipt != receipt.Receipt || editor.AuthzEpoch == "" || editor.RecordRevision == "" {
+		t.Fatal("editor log and authorization version did not agree")
+	}
+	full := decodeRecorder[domain.Document](t, get(""), http.StatusOK)
+	if full.Content != editor.Content {
+		t.Fatal("folded detail did not match the editor")
+	}
+	if head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, base.ID); err != nil || head.Receipt != "" {
+		t.Fatalf("checkpoint pending=%t err=%v", head.Receipt != "", err)
+	}
+	peer.documentSnapshots.releaseIdle(time.Now().Add(2 * time.Minute))
+	if after := peer.store.MetadataWorkUsedForTesting(); after != before {
+		t.Fatalf("retained work before=%d after=%d", before, after)
+	}
+}

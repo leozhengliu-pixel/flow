@@ -374,7 +374,15 @@ func (s *SQLiteStore) memberIssueGroupsFromStats(ctx context.Context, q IssueRec
 	counters += " AND " + condition + group
 	args = append(args, conditionArgs...)
 	visible, visibleArgs := bindList("i.team_id", access.VisibleTeamIDs)
-	shared := "SELECT " + column + " AS k,COUNT(*) AS n FROM issue_records i WHERE " + where + " AND NOT " + visible + " AND i.id IN (SELECT id FROM shared_issues)" + group
+	from, membership := "issue_records i", " AND i.id IN (SELECT id FROM shared_issues)"
+	if s.dialect == "mysql" {
+		// MySQL can scan every non-visible issue even when no shares exist.
+		// The recursive UNION already deduplicates IDs. Drive primary key
+		// lookups from those IDs and retain the complete visibility filter.
+		from = "shared_issues grants_for_viewer STRAIGHT_JOIN issue_records i FORCE INDEX (PRIMARY) ON i.id=grants_for_viewer.id"
+		membership = ""
+	}
+	shared := "SELECT " + column + " AS k,COUNT(*) AS n FROM " + from + " WHERE " + where + " AND NOT " + visible + membership + group
 	args = append(append(args, whereArgs...), visibleArgs...)
 	prefix, prefixArgs := issueAccessCTE(q)
 	rows, err := s.db.QueryContext(ctx, prefix+"SELECT c.k,SUM(c.n) FROM ("+counters+" UNION ALL "+shared+") c GROUP BY c.k HAVING SUM(c.n)>0 ORDER BY c.k", append(prefixArgs, args...)...)

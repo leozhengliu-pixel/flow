@@ -1181,6 +1181,16 @@ func (s *SQLiteStore) BeginPulseSourceRead(ctx context.Context, workspace string
 	return s.beginPulseRead(ctx, workspace, false, pulseReadNothing)
 }
 
+// MatchesEventMetadata checks this read's retained image, even if an
+// install has replaced the workspace source since the read began.
+func (r *PulseRead) MatchesEventMetadata(version EventSourceVersion) bool {
+	if r.source == nil || r.source.behind.Load() {
+		return false
+	}
+	stamp := r.source.Stamp()
+	return stamp.workspaceID == version.WorkspaceID && stamp.revision >= 0 && stamp.revision == version.Metadata
+}
+
 // LoadSourceRoot adds the complete installed project or initiative whose ID
 // matches; with duplicate IDs the last one, which is the one a rule index
 // keyed by ID keeps. A missing record adds nothing.
@@ -1194,15 +1204,29 @@ func (r *PulseRead) LoadSourceRoot(ctx context.Context, kind, id string) error {
 	if kind != "project" && kind != "initiative" {
 		return ErrMetadataRecordQuery
 	}
+	field := r.field(kind + "s")
 	var value reflect.Value
-	if err := r.field(kind+"s").Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
+	visit := func(node metadataLogicalNode) error {
 		match, err := pulseRecordIDEqual(ctx, node, id)
 		if err != nil || !match {
 			return err
 		}
 		value, err = r.value(ctx, node)
 		return err
-	}); err != nil || !value.IsValid() {
+	}
+	var err error
+	if kind == "project" && !field.generic && !field.blocked && !field.unavailable && field.documentProjectIndex() != nil {
+		// Only use the exact-ID ordinals of this retained frame. Slugs
+		// cannot select an event root. Preserve the last duplicate.
+		err = field.visitProjectIDs(ctx, map[string]bool{id: true}, func(_ int, node metadataLogicalNode) error {
+			return visit(node)
+		})
+	} else {
+		err = field.Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
+			return visit(node)
+		})
+	}
+	if err != nil || !value.IsValid() {
 		return err
 	}
 	if kind == "project" {

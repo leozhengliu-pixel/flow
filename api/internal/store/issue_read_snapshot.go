@@ -4,22 +4,48 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"flow/api/internal/coordination"
+
+	"flow/api/internal/domain"
 )
 
 // IssueReadSnapshot owns the policy and SQL snapshot of a record-only issue
 // read. The caller checks live authorization before delivering its result.
 type IssueReadSnapshot struct {
+	hold               issueHoldCost
 	store              *SQLiteStore
 	live, ctx          context.Context
 	tx                 *sqlTx
 	work               *ResourceRead
+	policyScratch      *metadataWorkLease
 	workspaceID, epoch string
 }
 
 type issueRecordSQLSnapshotKey struct{}
 
+// Keep the revision first observed by the request, even if a nested
+// reader replaces workspaceRead or obtains a more recent stamp.
+type issueReadBinding struct {
+	reader    *sqlTx
+	workspace string
+	stamp     copyStamp
+}
+
+// The entire binding is part of the key. Replacing the reader or even
+// just the revision in a nested context must miss the original observation.
+type issueSnapshotEpochKey struct{ binding issueReadBinding }
+
+func (b issueReadBinding) matches(s *SQLiteStore, held workspaceRead) bool {
+	return b.reader != nil && b.reader.database == s.db && held.database == s.db &&
+		b.reader == held.reader && b.workspace == held.workspace && b.stamp.workspaceID == held.metadata.Workspace.ID
+}
+
 func issueRecordSQLSnapshot(ctx context.Context) bool {
-	pinned, _ := ctx.Value(issueRecordSQLSnapshotKey{}).(bool)
+	_, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
 	return pinned
 }
 
@@ -27,59 +53,216 @@ func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace stri
 	if !s.BoundedMetadataEnabled() || !s.RecordJournalReady() || workspace == "" {
 		return nil, ErrBoundedMetadataCoverage
 	}
+	started := time.Now()
+	var cost issueOpenCost
 	read := &IssueReadSnapshot{store: s, live: ctx, work: &ResourceRead{store: s}}
 	defer func() {
 		if err != nil {
 			read.Close()
+			elapsed := time.Since(started)
+			cost.finish(elapsed, "error")
+			noteIssueReadSnapshot(ctx, false, true, elapsed)
 		}
 	}()
-	if err := read.work.reserve(ctx, 2<<20); err != nil {
+	// Keep the base reservation separate from retained rows. Only sequential
+	// policy checks may borrow it. Context() is also used by unrelated reads.
+	scratch, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
+	if err != nil {
 		return nil, err
 	}
+	read.work.release = append(read.work.release, release)
+	read.policyScratch = scratch.Value(metadataWorkLeaseKey{}).(*metadataWorkLease)
+	cost.mark(started)
 	read.tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
 		return nil, err
 	}
+	cost.mark(started)
+	read.hold.begin(started, &cost)
+	source, current, err := read.bind(ctx, workspace, func() { cost.mark(started) })
+	if err != nil {
+		return nil, err
+	}
+	elapsed := time.Since(started)
+	read.hold.opened(elapsed, source)
+	cost.finish(elapsed, source)
+	noteIssueReadSnapshot(ctx, current, false, elapsed)
+	return read, nil
+}
+
+// bind reads the policy that read.tx sees and sets read.ctx. It neither opens
+// a transaction nor waits for a refresh.
+func (read *IssueReadSnapshot) bind(ctx context.Context, workspace string, mark func()) (source string, current bool, err error) {
+	s := read.store
 	snapshot := workspaceRead{database: s.db, workspace: workspace, reader: read.tx}
 	pinned := context.WithValue(ctx, workspaceReadKey{}, snapshot)
 	stamp, epoch, err := s.accessStampAndEpoch(pinned, workspace)
 	if err != nil {
-		return nil, err
+		return "", false, err
 	}
+	mark()
 	read.workspaceID, read.epoch = stamp.workspaceID, epoch
 	s.mu.RLock()
 	data, found := s.workspaces[workspace]
 	installed, _, known := s.residentStamp(workspace)
-	current := found && known && installed == stamp && data.Workspace.ID == stamp.workspaceID
+	current = found && known && installed == stamp && data.Workspace.ID == stamp.workspaceID
 	if current {
 		data = issueAccessMetadata(data)
 	}
 	s.mu.RUnlock()
+	source = "resident"
 	if !current {
+		source = "logical"
+		data, current, err = read.installedIssuePolicy(pinned, workspace, stamp)
+		if err != nil {
+			return "", false, err
+		}
+	}
+	mark()
+	if !current {
+		source = "sql"
 		// Read just resident policy at this transaction's revision. Bootstrap
 		// and release-scoped queries have additional metadata dependencies.
 		policy, _, _, readErr := s.readResidentWorkspacePolicy(pinned, read.tx, workspace, func(size uint64) error {
 			return read.work.reserve(pinned, size)
 		}, true, "teams", "teamSettings", "workspaceSettings")
 		if readErr != nil {
-			return nil, readErr
+			return "", false, readErr
 		}
 		normalizeStoredMetadata(&policy)
 		data = issueAccessMetadata(policy)
 	}
 	pinned = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: read.tx, metadata: data})
-	read.ctx = context.WithValue(pinned, issueRecordSQLSnapshotKey{}, true)
-	return read, nil
+	binding := issueReadBinding{reader: read.tx, workspace: workspace, stamp: stamp}
+	pinned = context.WithValue(pinned, issueSnapshotEpochKey{binding}, epoch)
+	read.ctx = context.WithValue(pinned, issueRecordSQLSnapshotKey{}, binding)
+	return source, current, nil
+}
+
+// A project-only installation advances the logical source independently of
+// the resident policy. Never certify a different projection with its stamp.
+// Decode just the issue fields into the read's own work reservation.
+func (r *IssueReadSnapshot) installedIssuePolicy(ctx context.Context, workspace string, stamp copyStamp) (domain.Bootstrap, bool, error) {
+	held, err := r.store.retainInstalledResourcePolicy(ctx, workspace, stamp)
+	if err != nil || held == nil {
+		return domain.Bootstrap{}, false, err
+	}
+	defer held.Close()
+	fields := []string{"workspace", "teams", "teamSettings", "workspaceSettings"}
+	for _, name := range fields {
+		i, _, ok := metadataLogicalField(name)
+		if !ok || i >= len(held.source.fields) || held.source.fields[i].unavailable {
+			return domain.Bootstrap{}, false, nil
+		}
+	}
+	var policy domain.Bootstrap
+	if err := portfolioReadFields(ctx, r.work, held.source, &policy, fields...); err != nil {
+		return domain.Bootstrap{}, false, err
+	}
+	if policy.Workspace.ID != stamp.workspaceID || policy.Workspace.URLKey != workspace {
+		return domain.Bootstrap{}, false, nil
+	}
+	return issueAccessMetadata(policy), true, nil
 }
 
 func (r *IssueReadSnapshot) Context() context.Context { return r.ctx }
 
+type searchViewerSnapshotKey struct{}
+
+// SearchContext allows only searches to reuse membership data keyed by
+// this transaction's authorization epoch. End and Validate still run
+// before the request can deliver a result.
+func (r *IssueReadSnapshot) SearchContext() context.Context {
+	return context.WithValue(r.ctx, searchViewerSnapshotKey{}, r)
+}
+
+func (s *SQLiteStore) searchViewerEpoch(ctx context.Context, workspace, workspaceID string) string {
+	read, _ := ctx.Value(searchViewerSnapshotKey{}).(*IssueReadSnapshot)
+	if read == nil || read.store != s || read.tx == nil || read.workspaceID != workspaceID {
+		return ""
+	}
+	binding, _ := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+	held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	if binding.reader != read.tx || binding.workspace != workspace || binding.stamp.workspaceID != workspaceID ||
+		binding.stamp.revision < 0 || !binding.matches(s, held) {
+		return ""
+	}
+	return read.epoch
+}
+
+// The member and account may be joined only when the original two
+// statements already saw the same pinned, repeatable SQL snapshot.
+func (s *SQLiteStore) pinnedIssueViewer(ctx context.Context, workspace, workspaceID string) bool {
+	binding, _ := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+	held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	return binding.workspace == workspace && binding.stamp.workspaceID == workspaceID &&
+		binding.stamp.revision >= 0 && binding.matches(s, held) && binding.reader.repeatableRead
+}
+
+// Authority binds a subsequent owned projection to this policy snapshot.
+func (r *IssueReadSnapshot) Authority() (workspaceID, epoch string) {
+	return r.workspaceID, r.epoch
+}
+
+// Issue reads served from a SQL snapshot, by route (load measurement): the
+// rows always come from the snapshot; installed counts the reads whose
+// access policy came from the installed copy (it was current), sql the ones
+// that read the policy from the snapshot because the copy was behind.
+type issueReadSnapshotStats struct {
+	installed, sql, openErrors                       atomic.Int64
+	installedOpenNanos, sqlOpenNanos, errorOpenNanos atomic.Int64
+}
+
+var issueReadSnapshotsByRoute sync.Map // route -> *issueReadSnapshotStats
+
+func noteIssueReadSnapshot(ctx context.Context, installedPolicy, failed bool, elapsed time.Duration) {
+	route := coordination.Route(ctx)
+	value, ok := issueReadSnapshotsByRoute.Load(route)
+	if !ok {
+		value, _ = issueReadSnapshotsByRoute.LoadOrStore(route, new(issueReadSnapshotStats))
+	}
+	stats := value.(*issueReadSnapshotStats)
+	switch {
+	case failed:
+		stats.openErrors.Add(1)
+		stats.errorOpenNanos.Add(elapsed.Nanoseconds())
+	case installedPolicy:
+		stats.installedOpenNanos.Add(elapsed.Nanoseconds())
+		stats.installed.Add(1)
+	default:
+		stats.sqlOpenNanos.Add(elapsed.Nanoseconds())
+		stats.sql.Add(1)
+	}
+}
+
+// IssueReadSnapshotCounterPrefix starts the issue snapshot read counters:
+// "issueReadSnapshot <route> counter".
+const IssueReadSnapshotCounterPrefix = "issueReadSnapshot "
+
+func issueReadSnapshotCounters() map[string]int64 {
+	result := map[string]int64{}
+	issueReadSnapshotsByRoute.Range(func(key, value any) bool {
+		stats := value.(*issueReadSnapshotStats)
+		prefix := IssueReadSnapshotCounterPrefix + key.(string) + " "
+		result[prefix+"installedPolicy"] = stats.installed.Load()
+		result[prefix+"sqlPolicy"] = stats.sql.Load()
+		result[prefix+"openErrors"] = stats.openErrors.Load()
+		result[prefix+"installedOpenNanos"] = stats.installedOpenNanos.Load()
+		result[prefix+"sqlOpenNanos"] = stats.sqlOpenNanos.Load()
+		result[prefix+"errorOpenNanos"] = stats.errorOpenNanos.Load()
+		return true
+	})
+	return result
+}
+
 func (r *IssueReadSnapshot) Close() {
 	if r.tx != nil {
 		_ = r.tx.Rollback()
+		r.hold.end()
 		r.tx = nil
 	}
 	r.work.Close()
+	r.policyScratch = nil
 	r.ctx = nil
 }
 
@@ -90,6 +273,7 @@ func (r *IssueReadSnapshot) End() (context.Context, error) {
 		return r.live, sql.ErrTxDone
 	}
 	err := r.tx.Rollback()
+	r.hold.end()
 	r.tx = nil
 	if err != nil && !errors.Is(err, sql.ErrTxDone) {
 		return r.live, err
@@ -98,7 +282,9 @@ func (r *IssueReadSnapshot) End() (context.Context, error) {
 }
 
 func (r *IssueReadSnapshot) Validate() error {
-	epoch, err := r.store.AuthzEpoch(r.live, r.workspaceID)
+	// Keep this live point read after the request's credential and policy
+	// checks. A long snapshot in the main pool need not delay delivery.
+	epoch, err := r.store.AuthzEpoch(r.store.db.withCriticalReads(r.live), r.workspaceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrAuthForbidden
 	}

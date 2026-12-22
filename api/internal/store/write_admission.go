@@ -261,18 +261,33 @@ func writeLockClassFrom(ctx context.Context) writeLockClass {
 // backgroundWriteStarvation or was passed over backgroundWriteBypassLimit
 // times is served next. A waiter can give up (its context ends or its
 // deadline passes) without taking the lock. The zero value is unlocked.
+//
+// A prepared reload install (coldWriteMutex.LockInstall) is served before all of them: a
+// replica behind a peer's commit refuses or redoes every write until the
+// install lands, so writers queued ahead of it only wait longer. The jump is
+// bounded so local writers are never starved by a stream of peer commits:
+// after an install was served ahead of waiting writers, the next grant goes
+// to a writer, and an install of the same version (installKey) that already
+// jumped once waits in its class's queue like any writer.
 type writeLockQueue struct {
 	mu          sync.Mutex
 	held        bool
 	front, back []*writeLockWaiter
+	install     []*writeLockWaiter
 	// bypassed counts grants to front waiters while a background one waited.
 	bypassed int
+	// jumped: the latest grant was an install served ahead of waiting
+	// writers; lastJump is the version it installed.
+	jumped   bool
+	lastJump any
 }
 
 type writeLockWaiter struct {
 	ready   chan struct{}
 	granted bool
 	since   time.Time
+	// installKey is the version an install waiter installs (nil: a writer).
+	installKey any
 }
 
 func (q *writeLockQueue) tryLock() bool {
@@ -286,8 +301,9 @@ func (q *writeLockQueue) tryLock() bool {
 }
 
 // lock waits for the lock. done and expired end the wait early (nil: never);
-// expired's end is reported as ErrWriteLockBusy.
-func (q *writeLockQueue) lock(done <-chan struct{}, doneErr func() error, expired <-chan time.Time, class writeLockClass) error {
+// expired's end is reported as ErrWriteLockBusy. A non-nil installKey makes
+// the waiter a reload install of that version (see writeLockQueue).
+func (q *writeLockQueue) lock(done <-chan struct{}, doneErr func() error, expired <-chan time.Time, class writeLockClass, installKey any) error {
 	q.mu.Lock()
 	if !q.held {
 		q.held = true
@@ -295,9 +311,13 @@ func (q *writeLockQueue) lock(done <-chan struct{}, doneErr func() error, expire
 		return nil
 	}
 	waiter := &writeLockWaiter{ready: make(chan struct{}), since: time.Now()}
-	if class == writeLockBackground {
+	switch {
+	case installKey != nil && !q.installAlreadyPrioritized(installKey):
+		waiter.installKey = installKey
+		q.install = append(q.install, waiter)
+	case class == writeLockBackground:
 		q.back = append(q.back, waiter)
-	} else {
+	default:
 		q.front = append(q.front, waiter)
 	}
 	q.mu.Unlock()
@@ -318,7 +338,22 @@ func (q *writeLockQueue) lock(done <-chan struct{}, doneErr func() error, expire
 	}
 	q.front = removeWriteLockWaiter(q.front, waiter)
 	q.back = removeWriteLockWaiter(q.back, waiter)
+	q.install = removeWriteLockWaiter(q.install, waiter)
 	return err
+}
+
+// Called with q.mu held. Two peer listeners can prepare the same version
+// before either has received the lock. Only the first may bypass writers.
+func (q *writeLockQueue) installAlreadyPrioritized(key any) bool {
+	if q.lastJump == key {
+		return true
+	}
+	for _, pending := range q.install {
+		if pending.installKey == key {
+			return true
+		}
+	}
+	return false
 }
 
 func removeWriteLockWaiter(waiters []*writeLockWaiter, waiter *writeLockWaiter) []*writeLockWaiter {
@@ -337,17 +372,22 @@ func (q *writeLockQueue) unlock() {
 		panic("store: unlock of an unlocked write lock")
 	}
 	var next *writeLockWaiter
+	writers := len(q.front)+len(q.back) > 0
 	switch {
+	case len(q.install) > 0 && (!q.jumped || !writers):
+		// An install goes first, but never twice in a row past waiting writers.
+		next, q.install = q.install[0], q.install[1:]
+		q.lastJump, q.jumped = next.installKey, writers
 	case len(q.back) > 0 && (len(q.front) == 0 || q.bypassed >= backgroundWriteBypassLimit || time.Since(q.back[0].since) >= backgroundWriteStarvation):
-		next, q.back, q.bypassed = q.back[0], q.back[1:], 0
+		next, q.back, q.bypassed, q.jumped = q.back[0], q.back[1:], 0, false
 	case len(q.front) > 0:
-		next, q.front = q.front[0], q.front[1:]
+		next, q.front, q.jumped = q.front[0], q.front[1:], false
 		if len(q.back) > 0 {
 			q.bypassed++
 		}
 	}
 	if next == nil {
-		q.held = false
+		q.held, q.jumped = false, false
 		return
 	}
 	// The lock passes to next without being released.
@@ -355,12 +395,19 @@ func (q *writeLockQueue) unlock() {
 	close(next.ready)
 }
 
-// frontWaiting reports whether an interactive or unclassified writer waits
-// for the lock.
+// reloadInstallKey names the version a reload install brings in: the
+// workspace and the SQL stamp of the prepared generation.
+type reloadInstallKey struct {
+	workspace string
+	stamp     copyStamp
+}
+
+// frontWaiting reports whether an interactive or unclassified writer, or a
+// reload install (which those writers then wait for), waits for the lock.
 func (q *writeLockQueue) frontWaiting() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return len(q.front) > 0
+	return len(q.front) > 0 || len(q.install) > 0
 }
 
 // writeLockWaitsForTesting reports the front and background waiters.

@@ -26,6 +26,9 @@ import (
 func (s *server) boundedIssueUpdateTargets(w http.ResponseWriter, r *http.Request, workspace string, input domain.IssueUpdateInput) (domain.Bootstrap, func(), bool) {
 	ctx := r.Context()
 	if read, _ := ctx.Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead); read.HasPointPolicy() {
+		if _, pinned := ctx.Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+			return read.Data, func() {}, true // grantWrite checks the epoch after the snapshot.
+		}
 		if err := read.ValidatePointPolicy(ctx); err != nil {
 			if deferAuthorizationRetry(r, err) {
 				return domain.Bootstrap{}, nil, false

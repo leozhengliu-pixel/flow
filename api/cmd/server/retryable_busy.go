@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -193,9 +194,21 @@ func requestErrorCode(err error) string {
 		return "unexpected_eof"
 	case errors.Is(err, store.ErrAccessChanged):
 		return "access_changed"
+	case errors.Is(err, store.ErrWorkspaceReloadRace):
+		return "reload_race"
+	case errors.Is(err, store.ErrRecordJournalCoverage):
+		return "journal_coverage"
 	case errors.As(err, &handlerErr):
 		return "internal_handler"
 	default:
 		return "unknown"
 	}
+}
+
+func logMutationFailure(w http.ResponseWriter, err error) {
+	ctx, id := context.Background(), w.Header().Get("X-Request-ID")
+	if r := apiErrorRequest(w); r != nil {
+		ctx, id = r.Context(), serverRequestIDFrom(r.Context())
+	}
+	slog.ErrorContext(ctx, "unmapped mutation failure", "request_id", id, "cause", requestErrorCode(err), "error_type", fmt.Sprintf("%T", err))
 }

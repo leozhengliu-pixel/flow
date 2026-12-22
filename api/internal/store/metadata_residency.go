@@ -181,6 +181,13 @@ type metadataResidency struct {
 	// per workspace (resident_generation.go).
 	residentBuilds residentImageBuilds
 	reloadBuilds   residentImageBuilds
+	writerRefresh  map[string]*writerRefreshFlight
+	// unpublished: workspaces whose installed copy lacks a write this server
+	// committed (unpublished_write.go).
+	unpublished sync.Map
+	// journalRepairFailed holds when a refresh last failed to repair a
+	// workspace's record journal; see RefreshUnpublishedWorkspace.
+	journalRepairFailed sync.Map
 	// documentDisplay: per workspace, the records a document edit's display
 	// check found current (document_point_write.go).
 	documentDisplay map[string]*documentDisplayMemo

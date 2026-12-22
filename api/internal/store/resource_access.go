@@ -17,6 +17,11 @@ import (
 
 var ErrResourceAccessChanged = errors.New("resource access metadata changed during read")
 
+// ErrAccessPolicyMoved refuses a resolved policy because the workspace's epoch
+// moved since. The change can be another person's: a caller that resolves the
+// access again may find it unchanged.
+var ErrAccessPolicyMoved = fmt.Errorf("access policy moved: %w", ErrAuthForbidden)
+
 // AccessContext owns an immutable policy. Exported identity fields are also
 // checked against that policy, so copying or editing them cannot widen access.
 type AccessContext struct {
@@ -40,16 +45,16 @@ type resourceAccessPolicy struct {
 // ResolveAccess reads policy and a ready journal's authoritative epoch in one
 // small snapshot. Credential scope stays bound separately from the epoch.
 func (s *SQLiteStore) ResolveAccess(ctx context.Context, workspace, principal string, key *domain.APIKey) (AccessContext, error) {
-	return s.resolveAccess(ctx, workspace, principal, key, false)
+	return s.resolveAccess(ctx, workspace, principal, key, false, nil)
 }
 
 // ResolveProjectDirectoryAccess uses the installed team headers when they
 // match the directory's policy snapshot.
 func (s *SQLiteStore) ResolveProjectDirectoryAccess(ctx context.Context, workspace, principal string, key *domain.APIKey) (AccessContext, error) {
-	return s.resolveAccess(ctx, workspace, principal, key, true)
+	return s.resolveAccess(ctx, workspace, principal, key, true, nil)
 }
 
-func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal string, key *domain.APIKey, installedPolicy bool) (AccessContext, error) {
+func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal string, key *domain.APIKey, installedPolicy bool, live *EventPolicySource) (AccessContext, error) {
 	if s.metadataResidency != nil {
 		ctx = trackMetadataWorkDemand(ctx)
 		admitted, release, err := s.admitMetadataWork(ctx, 2<<20)
@@ -62,6 +67,7 @@ func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal st
 	if workspace == "" || principal == "" {
 		return AccessContext{}, ErrAuthForbidden
 	}
+	var proof *liveAccessRead
 	if s.db.journalReady.Load() {
 		if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); !ok || snapshot.database != s.db {
 			tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
@@ -69,10 +75,18 @@ func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal st
 				return AccessContext{}, err
 			}
 			defer tx.Rollback()
-			ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
+			snapshot = workspaceRead{database: s.db, workspace: workspace, reader: tx}
+			ctx = context.WithValue(ctx, workspaceReadKey{}, snapshot)
+			if live != nil && s.metadataResidency != nil && s.metadataResidency.requireCoverage {
+				proof = &liveAccessRead{tx: tx, workspace: workspace}
+			}
 		}
 	}
-	stamp, epoch, err := s.accessStampAndEpoch(ctx, workspace)
+	var gaps *int
+	if proof != nil {
+		gaps = &proof.gaps
+	}
+	stamp, epoch, err := s.readAccessStamp(ctx, s.db, workspace, gaps)
 	if err != nil {
 		return AccessContext{}, err
 	}
@@ -113,7 +127,7 @@ func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal st
 			}
 		}
 		if !reused {
-			data, err = s.resourcePolicyRecords(ctx, workspace, stamp.workspaceID)
+			data, err = s.liveTeamDirectory(ctx, live, workspace, stamp, epoch, proof)
 			if err != nil {
 				return AccessContext{}, err
 			}
@@ -212,7 +226,7 @@ func (s *SQLiteStore) readResourcePrincipalTeams(ctx context.Context, workspaceI
 	if user.ID == "" {
 		return user, role, members, ErrAuthForbidden
 	}
-	err = s.decorateAppUser(ctx, &user)
+	err = s.decorateAppUser(applicationPolicyContext(ctx, user.ID, workspaceID), &user)
 	return user, role, members, err
 }
 
@@ -289,7 +303,7 @@ func (s *SQLiteStore) ValidateAccess(ctx context.Context, access AccessContext) 
 			return err
 		}
 		if epoch != access.AuthzEpoch {
-			return ErrAuthForbidden
+			return ErrAccessPolicyMoved
 		}
 		return nil
 	}
@@ -303,7 +317,7 @@ func (s *SQLiteStore) ValidateAccess(ctx context.Context, access AccessContext) 
 		return errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 	}
 	if current.AuthzEpoch != access.AuthzEpoch {
-		return ErrAuthForbidden
+		return ErrAccessPolicyMoved
 	}
 	return nil
 }
@@ -521,11 +535,13 @@ func projectDetailProjection(p *resourceAccessPolicy, source domain.Bootstrap, i
 				RedactUserTeams(user, p.teamAllowed)
 			}
 		}
-		for i := range project.Comments {
-			RedactUserTeams(&project.Comments[i].User, p.teamAllowed)
+		children := ChildrenOf(&project)
+		comments, revisions := children.Comments(), children.Revisions()
+		for i := range comments {
+			RedactUserTeams(&comments[i].User, p.teamAllowed)
 		}
-		for i := range project.DescriptionRevisions {
-			RedactUserTeams(&project.DescriptionRevisions[i].Author, p.teamAllowed)
+		for i := range revisions {
+			RedactUserTeams(&revisions[i].Author, p.teamAllowed)
 		}
 	}
 	return project
