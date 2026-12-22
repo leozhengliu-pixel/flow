@@ -267,6 +267,27 @@ func (w *webhookFailureWriteWork) plan(tx *sqlTx, workspace string, source *meta
 	return plan, nil
 }
 
+// Prepare every coordinated attempt before either lock. Both writers check
+// the installed source again under the locks before making any decision.
+func (s *SQLiteStore) webhookWriteAttempts(ctx context.Context, workspace string, apply func(context.Context) error) error {
+	refresh := s.refreshConflictedLogicalMetadata(ctx, workspace)
+	if s.coordinator == nil {
+		return mutationAttempts(ctx, fullMutationAttempts, apply, refresh)
+	}
+	return mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
+			return PreWriteDatabaseError(err)
+		}
+		return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
+	}, func(conflict error) error {
+		// The next preflight can also recover a missing publication.
+		if errors.Is(conflict, errMutationCopyStale) {
+			return nil
+		}
+		return refresh(conflict)
+	})
+}
+
 // RecordWebhookDeliveryFailure is the bounded audit-stream failure writer.
 // The server retains its literal MutateWorkspace callback off mode. Membership
 // selection, retention, append and event insertion share one root-locked tx.
@@ -307,7 +328,7 @@ func (s *SQLiteStore) RecordWebhookDeliveryFailure(ctx context.Context, workspac
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
 		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
 		}
@@ -414,7 +435,7 @@ func (s *SQLiteStore) RecordWebhookDeliveryFailure(ctx context.Context, workspac
 		if err != nil {
 			return err
 		}
-		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: source}, metadataAggregateImage{Source: candidate}, failure.WebhookID, hooks && s.webhookConfigured(), payloadRaw, "webhook.delivery_failed")
+		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: source}, metadataAggregateImage{Source: candidate}, eventAggregateRef("webhook.delivery_failed", failure.WebhookID), hooks && s.webhookConfigured(), payloadRaw, "webhook.delivery_failed")
 		if err != nil {
 			return err
 		}
@@ -472,12 +493,7 @@ func (s *SQLiteStore) RecordWebhookDeliveryFailure(ctx context.Context, workspac
 		}
 		return publication.Install()
 	}
-	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
-		if s.coordinator != nil {
-			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
-		}
-		return apply(ctx)
-	}, s.refreshConflictedLogicalMetadata(ctx, workspace))
+	err = s.webhookWriteAttempts(ctx, workspace, apply)
 	if errors.Is(err, ErrNoMutation) {
 		return nil
 	}

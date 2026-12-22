@@ -111,7 +111,7 @@ func TestExternalMetadataSearchCacheDifferential(t *testing.T) {
 	}
 	team := policy.Teams[0].ID
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	err = repo.MutateWorkspace(ctx, workspace, "search.integration", "", nil, func(next *domain.Bootstrap) error {
+	err = repo.MutateWorkspace(WithColdWork(ctx, "search integration fixture"), workspace, "search.integration", "", nil, func(next *domain.Bootstrap) error {
 		next.Teams = append(next.Teams, domain.Team{ID: "private", Key: "PRV", Name: "Private", Private: true})
 		for i := range 70 {
 			next.Projects = append(next.Projects,

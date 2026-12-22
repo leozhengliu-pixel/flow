@@ -55,7 +55,13 @@ func (s *server) pagedPresenceFor(r *http.Request, data domain.Bootstrap, query 
 			data.Issues = append(data.Issues, domain.Issue{ID: id})
 		}
 	}
-	if s.store.BoundedMetadataEnabled() {
+	if session, _ := r.Context().Value(realtimeSessionKey{}).(*realtimeSession); session != nil && documents {
+		var err error
+		values, err = s.sessionDocumentPresence(r, session, data, values)
+		if err != nil {
+			return nil, err
+		}
+	} else if s.store.BoundedMetadataEnabled() {
 		var readErr error
 		values = slices.DeleteFunc(slices.Clone(values), func(item domain.Presence) bool {
 			if item.DocumentID == "" || readErr != nil {
@@ -215,27 +221,7 @@ func (s *server) legacyPagedRealtimeEvent(r *http.Request, event domain.Realtime
 		return event, true, nil
 	}
 	if event.Type == "presence.updated" {
-		// The roster is decoded once per event, and each distinct filtered roster encoded once.
-		roster, err := s.realtime.presenceRoster(event)
-		if err != nil {
-			return event, false, err
-		}
-		filtered, err := s.pagedPresenceFor(r, data, query, roster)
-		if err != nil {
-			return event, false, err
-		}
-		// Keyed by exactly the entries kept: viewers who see the same ones share the encoding.
-		var key strings.Builder
-		key.WriteString(event.ID + "|presence")
-		for _, item := range filtered {
-			key.WriteByte('|')
-			key.WriteString(item.ClientID)
-		}
-		event.Payload = s.realtime.cachedPayload(key.String(), func() json.RawMessage {
-			encoded, _ := json.Marshal(map[string]any{"presence": filtered})
-			return encoded
-		})
-		return event, true, nil
+		return s.projectPresenceRoster(r, event, data, query)
 	}
 	if event.Type == "issue.deleted" {
 		// The rows are gone, so visibility is decided from the team and grants the
@@ -591,4 +577,28 @@ func (s *server) pagedBatchEvent(r *http.Request, data domain.Bootstrap, query s
 		}
 	}
 	return pagedIssueIDsEvent(event, shown, hidden, extra), true, nil
+}
+
+func (s *server) projectPresenceRoster(r *http.Request, event domain.RealtimeEvent, data domain.Bootstrap, query store.IssueRecordQuery) (domain.RealtimeEvent, bool, error) {
+	// The roster is decoded once per event, and each distinct filtered roster encoded once.
+	roster, err := s.realtime.presenceRoster(event)
+	if err != nil {
+		return event, false, err
+	}
+	filtered, err := s.pagedPresenceFor(r, data, query, roster)
+	if err != nil {
+		return event, false, err
+	}
+	// Keyed by exactly the entries kept: viewers who see the same ones share the encoding.
+	var key strings.Builder
+	key.WriteString(event.ID + "|presence")
+	for _, item := range filtered {
+		key.WriteByte('|')
+		key.WriteString(item.ClientID)
+	}
+	event.Payload = s.realtime.cachedPayload(key.String(), func() json.RawMessage {
+		encoded, _ := json.Marshal(map[string]any{"presence": filtered})
+		return encoded
+	})
+	return event, true, nil
 }

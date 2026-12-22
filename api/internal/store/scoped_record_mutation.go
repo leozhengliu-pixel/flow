@@ -128,9 +128,9 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 		}
 		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregate, Payload: raw, CreatedAt: time.Now().UTC()}
 		if webhookEnabled {
-			event.PreviousValues = aggregatePreviousValues(before, next, aggregate)
+			event.PreviousValues = aggregatePreviousValuesRef(before, next, eventAggregateRef(eventType, aggregate))
 		}
-		realtimePayload = enrichRealtimePayload(raw, aggregateJSONValue(next, aggregate), eventType)
+		realtimePayload = enrichRealtimePayload(raw, aggregateJSONValueRef(next, eventAggregateRef(eventType, aggregate)), eventType)
 		var cascades []ProjectRecordCascade
 		if plan, ok := ctx.Value(projectRecordCascadesKey{}).(ProjectRecordCascadePlan); ok {
 			cascades = plan(&stored, &before, &next)
@@ -331,7 +331,7 @@ func scaleWriteChanges(ctx context.Context, tx *sqlTx, workspace string, refs is
 			}
 			continue
 		}
-		raw, write, err := rebaseMetadataRecordWrite(ctx, tx, workspace, refs, change.field, change.key, change.base, change.raw)
+		raw, write, err := rebaseMetadataRecordWriteObserved(ctx, tx, workspace, refs, change.field, change.key, change.base, change.raw, &change.missingAtRebase)
 		if err != nil {
 			return err
 		}
@@ -370,7 +370,7 @@ func scaleWriteChanges(ctx context.Context, tx *sqlTx, workspace string, refs is
 		}
 		// Use the canonical writer: project mentions, customer filters, offload,
 		// search, journal versions and authorization epochs share its hooks.
-		if err := writeMetadataRecordRow(ctx, tx, workspace, key, metadataRecord{data: raw, order: change.order}, previous); err != nil {
+		if err := writeMetadataRecordRowObserved(ctx, tx, workspace, key, metadataRecord{data: raw, order: change.order}, previous, change.missingAtRebase); err != nil {
 			return err
 		}
 	}

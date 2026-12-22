@@ -51,6 +51,15 @@ func (s *SQLiteStore) jsonText(column, field string) string {
 
 func (s *SQLiteStore) QueryNotifications(ctx context.Context, q NotificationQuery) (NotificationPage, error) {
 	result := NotificationPage{Notifications: []domain.Notification{}}
+	// The database wrapper routes all queries, including actor hydration,
+	// to the held reader. Reject mismatched authority before the first SQL.
+	if binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); pinned {
+		held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+		epoch, _ := ctx.Value(issueSnapshotEpochKey{binding}).(string)
+		if q.Workspace == "" || binding.workspace != q.Workspace || !binding.matches(s, held) || binding.stamp.workspaceID == "" || binding.stamp.revision < 0 || epoch == "" {
+			return result, ErrResourceAccessChanged
+		}
+	}
 	where := "workspace_key=? AND kind='notification' AND owner_id=?"
 	args := []any{q.Workspace, q.UserID}
 	if !q.IncludeArchived {

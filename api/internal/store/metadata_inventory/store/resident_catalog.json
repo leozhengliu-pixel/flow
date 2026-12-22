@@ -1,0 +1,33 @@
+{
+  "source": "store/resident_catalog.go",
+  "unmigrated": 0,
+  "consumers": {
+    "catalogBaseSizeLocked": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Reads only installed map lengths under the store and residency locks to bound the scratch maps of an optimistic catalog reload.",
+      "accessors": ["resident-state"],
+      "temperature": "hot",
+      "temperatureReason": "Catalog reload can run during peer synchronization.",
+      "callers": ["store/resident_catalog.go:captureCatalogBase"]
+    },
+    "captureCatalogBase": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "After reserving space and checking lengths again, copies only registry keys and resident workspace IDs plus local version evidence. No record collection is visited. TestResidentCatalogInstallRace interleaves a handoff, a committed write and an independent source change.",
+      "accessors": ["resident-state"],
+      "temperature": "hot",
+      "temperatureReason": "The catalog reload prepares its admission snapshot before taking the writer lock.",
+      "callers": ["store/bounded_recovery.go:loadResidentWorkspaces"]
+    },
+    "unchanged": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Compares resident identities with the captured set as part of the atomic installation check. A replacement or removal invalidates the entire attempt. Reads no workspace record collection.",
+      "accessors": ["resident-state"],
+      "temperature": "hot",
+      "temperatureReason": "The bounded catalog must validate the entire installed set before swapping.",
+      "callers": ["store/bounded_recovery.go:loadResidentWorkspaces"]
+    }
+  }
+}

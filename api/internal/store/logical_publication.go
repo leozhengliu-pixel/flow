@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // metadataLogicalPublication is owned by one transaction attempt. Its candidate
@@ -21,6 +22,12 @@ type metadataLogicalPublication struct {
 	// (installedGenerationBehind), so Install reloads the generation from SQL
 	// instead of installing the candidate (staleCommitReload).
 	reload bool
+	// The fenced writer retains this base through Install.
+	expected           *metadataLogicalSource
+	policy             *fencedViewerPolicy
+	summaryInstall     bool
+	issueCreateInstall bool
+	issueDeleteInstall bool
 }
 
 // Ownership of candidate transfers only on success. The caller must Close on
@@ -131,13 +138,42 @@ func (p *metadataLogicalPublication) Close() {
 	}
 }
 
+// Shards can both report N+1 before commit, with only one of the writes
+// in the actual N+1 prefix. Never transfer a newer sum to the candidate.
+// An uncertain publication cannot turn a committed edit into a retry.
+func (p *metadataLogicalPublication) certifyCommittedStamp(ctx context.Context, final copyStamp) {
+	if !p.exact || p.capture.missedPeer || p.store.dialect == "sqlite" {
+		return
+	}
+	// A request snapshot can predate our commit. Keep the request's
+	// cancellation and admission accounting when reading the live pool.
+	if _, pinned := ctx.Value(workspaceReadKey{}).(workspaceRead); pinned {
+		ctx = context.WithValue(ctx, workspaceReadKey{}, nil)
+	}
+	if observed, err := readMetadataStamp(ctx, p.store.db, p.workspace); err != nil || observed != final {
+		p.exact = false
+		p.candidate.behind.Store(true)
+	}
+}
+
 func (p *metadataLogicalPublication) Install() error {
+	return p.install(nil)
+}
+
+func (p *metadataLogicalPublication) install(editor *residentDocumentEdit) error {
 	if p == nil || p.candidate == nil {
 		return ErrBoundedMetadataCoverage
 	}
 	final, ready := p.capture.result()
 	if !ready {
 		return ErrBoundedMetadataCoverage
+	}
+	p.certifyCommittedStamp(p.ctx, final)
+	if p.capture.recordFenced && (!p.exact || p.capture.missedPeer) {
+		// An unrelated commit can race the callback or already be absent
+		// from the pinned source. Never certify untouched frames in either case.
+		p.exact, p.reload = false, false
+		p.candidate.behind.Store(true)
 	}
 	if p.staleCommitReload() {
 		return nil
@@ -149,8 +185,46 @@ func (p *metadataLogicalPublication) Install() error {
 	if err := p.candidate.setPublicationStamp(stamp, final); err != nil {
 		return err
 	}
-	p.store.installMetadataLogicalSourceTimed(p.ctx, p.workspace, p.candidate, p.last)
-	p.candidate = nil
+	if p.expected != nil {
+		defer telemetry.Begin(p.ctx, telemetry.MetadataInstall).End()
+		if p.summaryInstall || p.issueCreateInstall || p.issueDeleteInstall {
+			if p.summaryInstall {
+				traceMark(p.ctx, "summary-committed")
+			} else if p.issueDeleteInstall {
+				traceMark(p.ctx, "issue-delete-committed")
+			} else {
+				traceMark(p.ctx, "issue-create-committed")
+			}
+			p.store.writeMu.Lock()
+			traceLocked(p.ctx)
+			retired := p.store.swapLogicalCandidate(p.workspace, p.candidate, p.expected, p.policy, nil, p.issueDeleteInstall && p.last)
+			traceUnlocked(p.ctx)
+			p.store.writeMu.Unlock()
+			if retired != nil {
+				retired.Release()
+			}
+		} else {
+			p.store.installLogicalCandidate(p.workspace, p.candidate, p.expected, p.policy, p.last)
+		}
+		p.candidate = nil
+		return nil
+	}
+	if editor != nil && p.exact && !p.capture.missedPeer && !p.capture.recordFenced && p.capture.ownAdvance == 1 {
+		timer := telemetry.Begin(p.ctx, telemetry.MetadataInstall)
+		retired := p.store.swapLogicalCandidate(p.workspace, p.candidate, nil, nil, editor, p.last)
+		timer.End()
+		// On rejection Close still owns the candidate. The editor must
+		// not record an advance through a generation never installed.
+		if retired != p.candidate {
+			p.candidate = nil
+			if retired != nil {
+				retired.Release()
+			}
+		}
+	} else {
+		p.store.installMetadataLogicalSourceTimed(p.ctx, p.workspace, p.candidate, p.last)
+		p.candidate = nil
+	}
 	p.store.mu.Lock()
 	p.store.forgetCopyRevisionLocked(p.workspace)
 	p.store.mu.Unlock()

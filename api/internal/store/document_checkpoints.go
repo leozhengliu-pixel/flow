@@ -388,11 +388,15 @@ func (s *SQLiteStore) StageDocumentCheckpoint(ctx context.Context, read *Documen
 	}
 	// Lock the authorization epoch through commit. Policy or membership
 	// mutations that entered before this request cannot escape the check.
+	// A checkpoint writes only its own tables, never a policy row, so it
+	// holds the epoch shared: checkpoints of other documents run together.
+	// (On MySQL the seeding INSERT IGNORE already share-locks an existing
+	// row; an exclusive read after it was a lock upgrade.)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING`, read.stamp.workspaceID); err != nil {
 		return checkpoint, err
 	}
 	var locked int64
-	if err := tx.QueryRowContext(ctx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+lock, read.stamp.workspaceID).Scan(&locked); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+authzEpochLockClause(s.dialect, authzEpochShared), read.stamp.workspaceID).Scan(&locked); err != nil {
 		return checkpoint, err
 	}
 	epoch, err := readAuthzEpoch(ctx, tx, read.stamp.workspaceID)
