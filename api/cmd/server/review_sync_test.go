@@ -27,7 +27,9 @@ import (
 func TestMain(m *testing.M) {
 	// Background review syncs never run in tests unless a test asks for them.
 	reviewSyncRunner = func(*server, func(context.Context)) bool { return false }
+	finishAggregateRefs := checkAggregateRefsDuringTests()
 	code := m.Run()
+	code = max(code, finishAggregateRefs())
 	if workers := remainingWorkers(append(slices.Clone(serverWorkerFrames), storeWorkerFrames...)); len(workers) != 0 {
 		fmt.Fprintf(os.Stderr, "background workers survived test cleanup:\n%s\n", strings.Join(workers, "\n\n"))
 		code = 1

@@ -314,7 +314,7 @@ func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity
 		}
 	case "milestone":
 		if project, err := mcpFindProject(data, parent); err == nil {
-			for _, milestone := range project.Milestones {
+			for _, milestone := range store.ChildrenOf(&project).Milestones() {
 				if equalFoldAny(query, milestone.ID, milestone.Name) {
 					return agentSnapshotOf(milestone, project.ID)
 				}

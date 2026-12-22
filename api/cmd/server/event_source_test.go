@@ -49,7 +49,10 @@ func newScaleFixture(t *testing.T, repo *store.SQLiteStore) eventSourceScaleFixt
 		data.Projects = append(data.Projects, domain.Project{ID: "p12-open", Name: "Open", TeamIDs: []string{data.Teams[0].ID}, SlugID: "renamed-000000000012", PreviousSlugIDs: []string{"p12-old-slug"}, DependencyIDs: []string{"p12-secret"}, IssueCount: 42}, domain.Project{ID: "p12-secret", Name: "Hidden", TeamIDs: []string{f.private}})
 		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "p12-initiative", Name: "Mixed initiative", Creator: data.Viewer, ProjectIDs: []string{"p12-open", "p12-secret"}, ContributingTeamIDs: []string{data.Teams[0].ID, f.private}, Favorite: true, Subscribed: true}, domain.Initiative{ID: "p12-parent", Name: "Public parent", ProjectIDs: []string{"p12-open"}}, domain.Initiative{ID: "p12-hidden-parent", Name: "Hidden parent", LeadTeamID: f.private})
 		data.InitiativeRelations = append(data.InitiativeRelations, domain.InitiativeRelation{ID: "p12-relation-open", Type: "parent", InitiativeID: "p12-initiative", RelatedInitiativeID: "p12-parent"}, domain.InitiativeRelation{ID: "p12-relation-hidden", Type: "parent", InitiativeID: "p12-initiative", RelatedInitiativeID: "p12-hidden-parent"})
-		data.Documents = append(data.Documents, domain.Document{ID: "p12-document", SlugID: "p12-document-slug", Title: "Shared document", Content: "Body stays intact", TeamIDs: []string{data.Teams[0].ID}, Creator: data.Viewer}, domain.Document{ID: "p12-hidden-document", Title: "Private document", Content: "Private body", TeamIDs: []string{f.private}, Creator: data.Viewer})
+		// Pin CreatedAt so implicit owner grants synthesized by normalizeDocumentPermissions
+		// are deterministic across the installed snapshot and live SQL reads.
+		docCreated := time.Unix(1, 0).UTC()
+		data.Documents = append(data.Documents, domain.Document{ID: "p12-document", SlugID: "p12-document-slug", Title: "Shared document", Content: "Body stays intact", TeamIDs: []string{data.Teams[0].ID}, Creator: data.Viewer, CreatedAt: docCreated}, domain.Document{ID: "p12-hidden-document", Title: "Private document", Content: "Private body", TeamIDs: []string{f.private}, Creator: data.Viewer, CreatedAt: docCreated})
 		return nil
 	}); err != nil {
 		t.Fatal(err)

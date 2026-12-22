@@ -75,11 +75,17 @@ func TestScaleLegacyRedisReloadsResidentWorkspace(t *testing.T) {
 			f.service.receiveRemoteEvent(coordination.EventEnvelope{Workspace: f.workspace, Event: event})
 			select {
 			case got := <-remote:
-				if got.ID != event.ID || got.Seq != event.Seq || got.ClientID != event.ClientID || !bytes.Equal(got.Payload, event.Payload) || scaleName(t, f) != "legacy peer reload" {
-					t.Fatal("off lost the legacy envelope or published before reloading")
+				if got.ID != event.ID || got.Seq != event.Seq || got.ClientID != event.ClientID || !bytes.Equal(got.Payload, event.Payload) {
+					t.Fatal("off lost the legacy envelope")
 				}
 			case <-time.After(2 * time.Second):
 				t.Fatal("legacy peer event was not published")
+			}
+			if err := f.service.remoteEvents.waitReloadIdle(t.Context(), f.workspace); err != nil {
+				t.Fatal(err)
+			}
+			if scaleName(t, f) != "legacy peer reload" {
+				t.Fatalf("background peer reload did not install peer change without a request: got %q", scaleName(t, f))
 			}
 			f.service.remoteEvents.mu.Lock()
 			consumers := len(f.service.remoteEvents.consumers)

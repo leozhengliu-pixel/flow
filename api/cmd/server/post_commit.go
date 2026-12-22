@@ -199,6 +199,15 @@ func (s *server) reschedulePostCommitJob(ctx context.Context, job store.PostComm
 
 func (s *server) runPostCommitJob(ctx context.Context, job store.PostCommitJob) error {
 	switch job.Kind {
+	case store.PostCommitProjectProgress:
+		err := s.store.RunProjectProgressJob(ctx, job)
+		// A fresh source may be awaiting its writer's sequence allocation.
+		// Keep polling at the worker cadence through the rescue window.
+		// A persistently missing journal entry still backs off normally.
+		if errors.Is(err, store.ErrRecordJournalUnavailable) && job.Attempts <= 12 {
+			return postCommitDeferred{due: time.Now().Add(postCommitPoll)}
+		}
+		return err
 	case store.PostCommitCascadeIssueLabels:
 		return s.store.RunIssueLabelCascadeBatch(ctx, job)
 	case store.PostCommitCompact, store.PostCommitDiscard:

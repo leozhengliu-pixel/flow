@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -192,19 +193,53 @@ func (b *realtimeBudget) wait(ctx context.Context, size int64) error {
 	}
 }
 
+// One subscriber contributes at most once to an event's live reader
+// estimate, even if several queue entries share the same payload.
+type subscriberEventHold struct {
+	count    int
+	departed *atomic.Int32
+}
+
+func (hold subscriberEventHold) leave() {
+	if hold.departed != nil {
+		hold.departed.Add(1)
+	}
+}
+
 type realtimeSubscriber struct {
-	mu       sync.Mutex
-	channel  chan domain.RealtimeEvent
-	budget   *realtimeBudget
-	base     int64
-	retained int64
-	managed  bool
-	closed   bool
+	mu          sync.Mutex
+	channel     chan domain.RealtimeEvent
+	budget      *realtimeBudget
+	base        int64
+	retained    int64
+	managed     bool
+	handshaking bool // buffer immediately, join live projection after replay
+	closed      bool
 	// Only unmanaged callers receive directly without acknowledging a batch.
 	pending  []realtimePendingEvent
-	held     map[realtimeEventKey]int
+	held     map[realtimeEventKey]subscriberEventHold
+	late     map[realtimeEventKey]int
 	maxBytes int64
 	syncV2   bool
+	durable  bool
+}
+
+func (s *realtimeSubscriber) setDurable() {
+	s.mu.Lock()
+	s.durable = true
+	s.mu.Unlock()
+}
+
+func (s *realtimeSubscriber) needsLateResync() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.syncV2 || s.durable
+}
+
+func (s *realtimeSubscriber) isLate(event domain.RealtimeEvent) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.late[eventKey(event)] > 0
 }
 
 func realtimeEventBytes(event domain.RealtimeEvent) int {
@@ -223,18 +258,37 @@ func (s *realtimeSubscriber) reconcileLocked() {
 }
 
 func (s *realtimeSubscriber) releaseLocked(key realtimeEventKey, size int) {
-	if s.held[key] == 0 {
+	hold, ok := s.held[key]
+	if !ok {
 		return
 	}
-	s.held[key]--
-	if s.held[key] == 0 {
+	hold.count--
+	if hold.count == 0 {
+		hold.leave()
 		delete(s.held, key)
+		delete(s.late, key)
+	} else {
+		s.held[key] = hold
+		if s.late[key] > 0 {
+			s.late[key]--
+			if s.late[key] == 0 {
+				delete(s.late, key)
+			}
+		}
 	}
 	s.retained -= int64(size)
 	s.budget.releaseEvent(key)
 }
 
 func (s *realtimeSubscriber) push(event domain.RealtimeEvent) bool {
+	return s.pushMode(event, false)
+}
+
+func (s *realtimeSubscriber) pushLate(event domain.RealtimeEvent) bool {
+	return s.pushMode(event, true)
+}
+
+func (s *realtimeSubscriber) pushMode(event domain.RealtimeEvent, late bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reconcileLocked()
@@ -251,9 +305,17 @@ func (s *realtimeSubscriber) push(event domain.RealtimeEvent) bool {
 		s.retained += size
 		key := eventKey(event)
 		if s.held == nil {
-			s.held = map[realtimeEventKey]int{}
+			s.held = map[realtimeEventKey]subscriberEventHold{}
 		}
-		s.held[key]++
+		hold := s.held[key]
+		hold.count++
+		s.held[key] = hold
+		if late && s.managed {
+			if s.late == nil {
+				s.late = map[realtimeEventKey]int{}
+			}
+			s.late[key]++
+		}
 		if !s.managed {
 			s.pending = append(s.pending, realtimePendingEvent{key, int(size)})
 		}
@@ -287,6 +349,7 @@ drain:
 		}
 	}
 	s.pending = nil
+	s.late = nil
 	s.mu.Unlock()
 	if !s.push(domain.RealtimeEvent{ID: event.ID, Type: "workspace.resync_required", CreatedAt: event.CreatedAt}) {
 		s.mu.Lock()
@@ -307,8 +370,9 @@ func (s *realtimeSubscriber) close() {
 	}
 	for range s.channel {
 	}
-	for key, count := range s.held {
-		for range count {
+	for key, hold := range s.held {
+		hold.leave()
+		for range hold.count {
 			s.budget.releaseEvent(key)
 		}
 	}
@@ -316,16 +380,23 @@ func (s *realtimeSubscriber) close() {
 	s.retained, s.base, s.pending, s.held = 0, 0, nil, nil
 }
 
+func (s *realtimeSubscriber) beginLiveDelivery() {
+	s.mu.Lock()
+	s.handshaking = false
+	s.mu.Unlock()
+}
+
 func (h *realtimeHub) subscribeTransport(workspace, since string, durable bool) (*realtimeSubscriber, func()) {
 	if durable {
 		since = ""
 	}
-	return h.subscribeLockedMode(workspace, since, true)
+	return h.subscribeLockedMode(workspace, since, true, false)
 }
 
 // A lease survives projection, Write and Flush. ResponseController unwraps
 // middleware, so the deadline covers a blocked socket flush as well.
 type realtimeBudgetWriter struct {
+	exit sseExitTrace
 	http.ResponseWriter
 	budget     *realtimeBudget
 	telemetry  *telemetry.Recorder
@@ -376,33 +447,53 @@ func flushRealtime(w http.ResponseWriter) bool {
 	return controller.Flush() == nil
 }
 
+type lateClearCursorKey struct{}
+
 func (s *server) writeRealtimeBatch(w http.ResponseWriter, r *http.Request, subscriber *realtimeSubscriber, batch []domain.RealtimeEvent, durable bool, replaySeq int64) bool {
+	// The caller hands off the batch. Keep only the unconsumed suffix
+	// charged, including the current frame until its own flush returns.
+	// A later projection must not wait for a reader that has left.
+	releaseFirst := func() {
+		event := batch[0]
+		batch[0] = domain.RealtimeEvent{}
+		batch = batch[1:]
+		subscriber.releaseEvent(event)
+	}
 	defer func() {
-		for _, event := range batch {
-			subscriber.releaseEvent(event)
+		for len(batch) != 0 {
+			releaseFirst()
 		}
 	}()
 	if state, ok := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream); ok {
 		return s.writeSyncV2Batch(w, r, state, batch)
 	}
-	for index, event := range batch {
+	for ; len(batch) != 0; releaseFirst() {
+		event := batch[0]
 		if durable && event.Seq > 0 && event.Seq <= replaySeq {
 			continue
 		}
 		if event.Type == "presence.updated" {
 			superseded := false
-			for _, later := range batch[index+1:] {
+			for _, later := range batch[1:] {
 				superseded = superseded || later.Type == event.Type
 			}
 			if superseded {
 				continue
 			}
 		}
-		if !s.writeProjectedRealtime(w, r, event) {
+		eventReq := r
+		if subscriber.isLate(event) {
+			eventReq = r.WithContext(context.WithValue(r.Context(), lateClearCursorKey{}, true))
+		}
+		if !s.writeProjectedRealtime(w, eventReq, event) {
 			return false
 		}
 	}
-	return flushRealtime(w)
+	ok := flushRealtime(w)
+	if traceSSEExits && !ok {
+		noteSSEExit(w, "flush", "", nil, false)
+	}
+	return ok
 }
 
 func (s *server) writeProjectedRealtime(w http.ResponseWriter, r *http.Request, event domain.RealtimeEvent) bool {
@@ -412,12 +503,65 @@ func (s *server) writeProjectedRealtime(w http.ResponseWriter, r *http.Request, 
 	}
 	release, err := acquireRealtimeWork(r.Context(), s.realtime.budget, 8<<10)
 	if err != nil {
+		noteSSEExit(w, "admission", event.Type, err, false)
 		return false
 	}
 	defer release()
-	projected, visible, err := s.pagedRealtimeEvent(r, event)
+	session, _ := r.Context().Value(realtimeSessionKey{}).(*realtimeSession)
+	live := !s.authDisabled && s.liveSQLEventDelivery(r, s.negotiatedSummaryRequest(r))
+	var projected domain.RealtimeEvent
+	var visible bool
+	var noCursor bool
+	if live && event.Type == "notification.created" && event.Seq == 0 && session != nil && s.realtimeSessionRead(r, workspaceKey(r)) && !strings.HasPrefix(authUser(r).ID, "app_") {
+		credential := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+		projected = event
+		var releasePayload func()
+		projected.Payload, releasePayload, err = s.store.RealtimeNotificationPayload(r.Context(), workspaceKey(r), session.workspaceID, credential.sessionToken, credential.userID, event.AggregateID)
+		if releasePayload != nil {
+			defer releasePayload()
+		}
+		if errors.Is(err, store.ErrMetadataWorkBudget) || errors.Is(err, store.ErrEventSourceBudget) || errors.Is(err, store.ErrEventAccessStale) {
+			projected, visible, noCursor, err = s.liveDedicatedResync(r, event)
+		} else if err == nil {
+			visible = len(projected.Payload) != 0
+			if visible {
+				if authErr := s.validateLiveSessionNotification(r); authErr != nil {
+					if errors.Is(authErr, store.ErrEventAccessStale) || errors.Is(authErr, errRealtimeProjectionStale) || errors.Is(authErr, store.ErrMetadataWorkBudget) || errors.Is(authErr, store.ErrEventSourceBudget) {
+						projected, visible, noCursor, err = s.liveDedicatedResync(r, event)
+					} else {
+						visible = false
+						err = authErr
+					}
+				}
+			}
+		}
+	} else if live {
+		projected, visible, noCursor, err = s.liveDedicatedEvent(r, event)
+	} else if session == nil {
+		projected, visible, err = s.pagedRealtimeEvent(r, event)
+	} else if event.Type == "notification.created" && event.Seq == 0 && s.realtimeSessionRead(r, workspaceKey(r)) && !strings.HasPrefix(authUser(r).ID, "app_") {
+		credential := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+		projected = event
+		var releasePayload func()
+		projected.Payload, releasePayload, err = s.store.RealtimeNotificationPayload(r.Context(), workspaceKey(r), session.workspaceID, credential.sessionToken, credential.userID, event.AggregateID)
+		if releasePayload != nil {
+			defer releasePayload()
+		}
+		visible = len(projected.Payload) != 0
+	} else {
+		projected, visible, err = s.sessionEventFallback(r, session, event)
+	}
 	if err != nil {
-		writeRealtimeRetry(w, err)
+		retry := writeRealtimeRetry(w, err)
+		if traceSSEExits {
+			stage := "paged"
+			if live {
+				stage = "live"
+			} else if session != nil {
+				stage = "session"
+			}
+			noteSSEExit(w, stage, event.Type, err, retry)
+		}
 		return false
 	}
 	if !visible {
@@ -425,18 +569,28 @@ func (s *server) writeProjectedRealtime(w http.ResponseWriter, r *http.Request, 
 	}
 	if realtimeEventBytes(projected) > realtimeWorkBytes/2 {
 		projected = domain.RealtimeEvent{ID: event.ID, Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}
+		noCursor = true
 	}
-	if sidechannel, _ := r.Context().Value(syncV2SidechannelKey{}).(bool); sidechannel {
-		return writeRealtimeSSE(w, projected, s.realtime.node, true) && flushRealtime(w)
+	var ok bool
+	if sidechannel, _ := r.Context().Value(syncV2SidechannelKey{}).(bool); sidechannel || noCursor {
+		ok = writeRealtimeSSE(w, projected, s.realtime.node, true) && flushRealtime(w)
+	} else if clearCursor, _ := r.Context().Value(lateClearCursorKey{}).(bool); clearCursor {
+		ok = writeClearCursorSSE(w, projected) && flushRealtime(w)
+	} else {
+		ok = writeSSE(w, projected, s.realtime.node) && flushRealtime(w)
 	}
-	return writeSSE(w, projected, s.realtime.node) && flushRealtime(w)
+	if traceSSEExits && !ok {
+		noteSSEExit(w, "flush", event.Type, nil, false)
+	}
+	return ok
 }
 
 func (s *server) replayBudgetedChanges(w http.ResponseWriter, r *http.Request, workspaceID string, since int64) (int64, bool) {
 	cursor := since
 	window, err := s.store.OpenRealtimeReplay(r.Context(), workspaceID, since)
 	if err != nil {
-		writeRealtimeRetry(w, err)
+		retry := writeRealtimeRetry(w, err)
+		noteSSEExit(w, "replay", "", err, retry)
 		return cursor, false
 	}
 	for range (maxReplayPages*maxChangesLimit + 63) / 64 {
@@ -452,7 +606,8 @@ func (s *server) replayBudgetedChanges(w http.ResponseWriter, r *http.Request, w
 func (s *server) replayBudgetedRecord(w http.ResponseWriter, r *http.Request, workspaceID string, cursor int64) (int64, bool, bool) {
 	window, err := s.store.OpenRealtimeReplay(r.Context(), workspaceID, cursor)
 	if err != nil {
-		writeRealtimeRetry(w, err)
+		retry := writeRealtimeRetry(w, err)
+		noteSSEExit(w, "replay", "", err, retry)
 		return cursor, false, false
 	}
 	return s.replayBudgetedPage(w, r, window, cursor)
@@ -464,12 +619,14 @@ func (s *server) replayBudgetedPage(w http.ResponseWriter, r *http.Request, wind
 	}
 	release, err := acquireRealtimeWork(r.Context(), s.realtime.budget, 9<<20)
 	if err != nil {
+		noteSSEExit(w, "admission", "", err, false)
 		return cursor, false, false
 	}
 	defer release()
 	page, err := s.store.ReadRealtimeReplayPage(r.Context(), window, cursor, 1<<20)
 	if err != nil {
-		writeRealtimeRetry(w, err)
+		retry := writeRealtimeRetry(w, err)
+		noteSSEExit(w, "replay", "", err, retry)
 		return cursor, false, false
 	}
 	if page.ResyncRequired {

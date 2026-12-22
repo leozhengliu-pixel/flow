@@ -110,6 +110,22 @@ func (s *server) buildPulseEventSource(ctx context.Context, workspace string, so
 			return store.ErrAuthForbidden
 		}
 		defer read.Close()
+		source.pulseBehind = !read.MatchesEventMetadata(source.version)
+		// A lagging image contributes no fields to a live project proof.
+		// Read the bounded SQL image directly, including its record fence.
+		input, _ := ctx.Value(eventSourceBuildKey{}).(eventSourceBuildInput)
+		if source.pulseBehind && input.projectPolicy != nil && source.event.Type == "project.updated" && !durableEventReplay(ctx) {
+			read.Close()
+			ok, err := s.loadLiveProject(ctx, workspace, source)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errProjectImageMissing
+			}
+			source.projectProof = true
+			return nil
+		}
 		kind := "initiative"
 		if strings.HasPrefix(source.event.Type, "project") {
 			kind = "project"
@@ -437,6 +453,141 @@ func (s *server) buildPolicyEventSource(ctx context.Context, workspace string, s
 			return err
 		}
 		source.bytes += source.issues.Bytes()
+	}
+	return nil
+}
+
+func (s *server) buildLivePulseEventSource(ctx context.Context, workspace, workspaceID, epoch string, source *EventSource) error {
+	baseBytes := source.bytes
+	if source.event.AggregateID == "" {
+		compact := &store.PulseFeedSnapshot{ProjectUpdates: map[string][]domain.ProjectUpdate{}, InitiativeUpdates: map[string][]domain.InitiativeUpdate{}}
+		source.pulse = compact
+		source.rules = newPulseRules(compact)
+		return nil
+	}
+	if strings.HasPrefix(source.event.Type, "project") {
+		withUpdates := strings.HasPrefix(source.event.Type, "project.update_")
+		item, deps, refs, updates, version, found, err := s.store.ReadLiveRealtimeProject(ctx, workspace, workspaceID, epoch, source.event.AggregateID, withUpdates)
+		if err != nil {
+			return err
+		}
+		if !found {
+			compact := &store.PulseFeedSnapshot{ProjectUpdates: map[string][]domain.ProjectUpdate{}, InitiativeUpdates: map[string][]domain.InitiativeUpdate{}}
+			source.pulse = compact
+			source.rules = newPulseRules(compact)
+			return nil
+		}
+		if !liveProjectFits(item) {
+			return store.ErrEventSourceBudget
+		}
+		snap := &store.PulseFeedSnapshot{
+			Projects:          append([]domain.Project{item}, deps...),
+			ProjectUpdates:    map[string][]domain.ProjectUpdate{},
+			InitiativeUpdates: map[string][]domain.InitiativeUpdate{},
+		}
+		if withUpdates {
+			snap.ProjectUpdates[item.ID] = updates
+		}
+		rules := newPulseRules(snap)
+		cost, ok := realtimeValueBytes(reflect.ValueOf(rules), eventSourceCacheBytes-baseBytes, 0)
+		if !ok {
+			return store.ErrEventSourceBudget
+		}
+		if withUpdates {
+			uCost, ok := realtimeValueBytes(reflect.ValueOf(updates), eventSourceCacheBytes-baseBytes-cost, 0)
+			if !ok {
+				return store.ErrEventSourceBudget
+			}
+			cost += uCost
+		}
+		if len(refs) > 0 {
+			rCost, ok := realtimeValueBytes(reflect.ValueOf(refs), eventSourceCacheBytes-baseBytes-cost, 0)
+			if !ok {
+				return store.ErrEventSourceBudget
+			}
+			source.projectRefs = refs
+			cost += rCost + len(source.projectReferenceKey())
+			if cost > eventSourceCacheBytes-baseBytes {
+				return store.ErrEventSourceBudget
+			}
+		}
+		source.bytes = baseBytes + cost
+		source.recordVersion = version
+		source.pulse = snap
+		source.rules = rules
+		// project.update_* updates live in projectUpdates rows, not the project
+		// row version alone; projects with >8 dependencies validate via authzEpoch.
+		source.projectProof = !withUpdates && (len(item.DependencyIDs) == 0 || len(refs) > 0)
+		return nil
+	}
+	withUpdates := strings.HasPrefix(source.event.Type, "initiative.update_")
+	compact, links, readCost, found, err := s.store.ReadLiveRealtimeInitiative(ctx, workspace, source.event.AggregateID, withUpdates)
+	if err != nil {
+		return err
+	}
+	source.pulse = compact
+	source.rules = newPulseRules(compact)
+	if found {
+		for id, projects := range links {
+			source.rules.initiativeProjects[id] = projects
+		}
+	}
+	cost, ok := realtimeValueBytes(reflect.ValueOf(source.rules), eventSourceCacheBytes-baseBytes, 0)
+	if !ok || baseBytes+max(cost, readCost) > eventSourceCacheBytes {
+		return store.ErrEventSourceBudget
+	}
+	source.bytes = baseBytes + max(cost, readCost)
+	return nil
+}
+
+func (s *server) buildLivePolicyEventSource(ctx context.Context, workspace, workspaceID string, source *EventSource) error {
+	if source.event.Type == "coding.approval_requested" {
+		return errEventSourceUnsupported
+	}
+	source.kind = "policy"
+	rule, known := realtimeRuleFor(source.event.Type)
+	if !known {
+		return errRealtimeUnknownEvent
+	}
+	if rule.visible == nil || rule.anonymous {
+		return nil
+	}
+	if rule.payloadTeam {
+		var payload struct {
+			TeamID string `json:"teamId"`
+			State  struct {
+				TeamID string `json:"teamId"`
+			} `json:"state"`
+		}
+		_ = json.Unmarshal(source.event.Payload, &payload)
+		if id := cmp.Or(payload.TeamID, payload.State.TeamID); id != "" {
+			source.policyRecord.TeamID = id
+			source.policyFound = true
+		}
+	}
+	if !source.policyFound && rule.teamAggregate && source.policy.HasTeam(source.event.AggregateID) {
+		source.policyRecord.TeamID = source.event.AggregateID
+		source.policyFound = true
+	}
+	if !source.policyFound && len(rule.fields) > 0 {
+		res, err := s.store.ReadLiveRealtimePolicyRecord(ctx, workspace, workspaceID, rule.fields, source.event.AggregateID)
+		if err != nil {
+			return err
+		}
+		if res.Found {
+			if err := json.Unmarshal(res.Raw, &source.policyRecord); err != nil {
+				return err
+			}
+			source.policyFound = true
+			source.bytes += res.Bytes
+			if len(res.ProjectTeams) > 0 {
+				source.rules = &pulseRules{projects: map[string]*domain.Project{}}
+				for id, ids := range res.ProjectTeams {
+					source.rules.projects[id] = &domain.Project{ID: id, TeamIDs: ids}
+				}
+			}
+			source.issues = res.Issues
+		}
 	}
 	return nil
 }
