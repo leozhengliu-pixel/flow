@@ -3596,6 +3596,19 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 		}
 		input.TeamIDs = []string{projected.Teams[0].ID}
 	}
+	// The request's authorization checked the initiatives it names. A template
+	// can name others: the project joins the ones the caller can see.
+	visibleInitiatives := map[string]bool{}
+	if !s.authDisabled && input.TemplateID != "" && len(input.Initiatives) == 0 {
+		projected, err := s.store.PagedWorkspaceMetadata(r.Context(), workspaceKey(r), authUser(r).ID)
+		if err != nil {
+			respondMutation(w, err, http.StatusCreated, nil)
+			return
+		}
+		for _, initiative := range projected.Initiatives {
+			visibleInitiatives[initiative.ID] = true
+		}
+	}
 	ctx := r.Context()
 	if input.TemplateID != "" {
 		// The template's legacy linked issues move into the new project and
@@ -3652,7 +3665,10 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 				input.DependencyIDs, input.DependencyRelations = projectTemplateDependencyInput(data, *template)
 			}
 			if len(input.Initiatives) == 0 {
-				input.Initiatives = slices.Clone(template.InitiativeIDs)
+				input.Initiatives = slices.DeleteFunc(slices.Clone(template.InitiativeIDs), func(id string) bool {
+					_, err := initiativeByID(data, id)
+					return err != nil || !s.authDisabled && !visibleInitiatives[id]
+				})
 			}
 		}
 		if input.Name == nil || strings.TrimSpace(*input.Name) == "" {
@@ -3682,6 +3698,7 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 		if err := applyProjectUpdate(data, &created, input); err != nil {
 			return "", err
 		}
+		linkProjectInitiatives(data, &created, nil, nil)
 		// Template milestone id -> new project milestone id, for template issues.
 		templateMilestones := map[string]string{}
 		if template != nil && input.MilestoneDetails == nil {
@@ -3757,10 +3774,15 @@ func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	removable, err := s.projectInitiativeRemovals(r, id, input.Initiatives)
+	if err != nil {
+		issueRecordsErrorFor(w, r, err)
+		return
+	}
 	var updated domain.Project
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "project.updated")
-	mutate := projectEditWithSuggestionPrune(postCommit, id, input, &updated)
-	err := s.store.UpdatePortfolioProject(ctx, workspaceKey(r), id, input, mutate)
+	mutate := projectEditWithSuggestionPrune(postCommit, id, input, removable, &updated)
+	err = s.store.UpdatePortfolioProject(ctx, workspaceKey(r), id, input, mutate)
 	respondMutation(w, err, http.StatusOK, updated)
 }
 

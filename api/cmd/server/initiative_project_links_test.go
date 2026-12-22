@@ -1,0 +1,458 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+)
+
+func TestLinkProjectInitiatives(t *testing.T) {
+	for _, test := range []struct {
+		name                    string
+		stored, sent, removable []string
+		// alreadyLinked are the initiatives that name the project before.
+		alreadyLinked           []string
+		wantProject, wantLinked []string
+	}{
+		{name: "added", sent: []string{"a"}, wantProject: []string{"a"}, wantLinked: []string{"a"}},
+		{name: "removed", stored: []string{"a", "b"}, alreadyLinked: []string{"a", "b"}, sent: []string{"b"}, removable: []string{"a"},
+			wantProject: []string{"b"}, wantLinked: []string{"b"}},
+		{name: "unseen link stays", stored: []string{"a", "b"}, alreadyLinked: []string{"a", "b"}, sent: []string{"c"}, removable: []string{"b"},
+			wantProject: []string{"a", "c"}, wantLinked: []string{"a", "c"}},
+		{name: "unseen link keeps its place", stored: []string{"a", "b", "c"}, alreadyLinked: []string{"a", "b", "c"}, sent: []string{"a", "c"},
+			wantProject: []string{"a", "b", "c"}, wantLinked: []string{"a", "b", "c"}},
+		{name: "deleted initiative goes", stored: []string{"gone", "a"}, alreadyLinked: []string{"a"}, sent: []string{"a"},
+			wantProject: []string{"a"}, wantLinked: []string{"a"}},
+		{name: "unchanged", stored: []string{"a"}, sent: []string{"a"}, wantProject: []string{"a"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			data := domain.Bootstrap{}
+			for _, id := range []string{"a", "b", "c"} {
+				initiative := domain.Initiative{ID: id, ProjectIDs: []string{"other"}}
+				if slices.Contains(test.alreadyLinked, id) {
+					initiative.ProjectIDs = append(initiative.ProjectIDs, "project")
+				}
+				data.Initiatives = append(data.Initiatives, initiative)
+			}
+			project := domain.Project{ID: "project", Initiatives: slices.Clone(test.sent)}
+			linkProjectInitiatives(&data, &project, test.stored, func(id string) bool { return slices.Contains(test.removable, id) })
+			if !slices.Equal(project.Initiatives, test.wantProject) {
+				t.Errorf("the project names %v, want %v", project.Initiatives, test.wantProject)
+			}
+			for _, initiative := range data.Initiatives {
+				want := []string{"other"}
+				if slices.Contains(test.wantLinked, initiative.ID) {
+					want = append(want, "project")
+				}
+				if !slices.Equal(initiative.ProjectIDs, want) {
+					t.Errorf("initiative %s names %v, want %v", initiative.ID, initiative.ProjectIDs, want)
+				}
+			}
+		})
+	}
+}
+
+// checkInitiativeLink fails unless both records, or neither, hold the link.
+func checkInitiativeLink(t *testing.T, when string, data domain.Bootstrap, projectID, initiativeID string, want bool) {
+	t.Helper()
+	project, err := fullProjectByID(&data, projectID)
+	if err != nil {
+		t.Fatalf("%s: project: %v", when, err)
+	}
+	initiative, err := initiativeByID(&data, initiativeID)
+	if err != nil {
+		t.Fatalf("%s: initiative: %v", when, err)
+	}
+	onProject, onInitiative := slices.Contains(project.Initiatives, initiativeID), slices.Contains(initiative.ProjectIDs, projectID)
+	if onProject != want || onInitiative != want {
+		t.Errorf("%s: linked on the project=%t, on the initiative=%t, want %t", when, onProject, onInitiative, want)
+	}
+}
+
+type initiativeLinkFixture struct {
+	scalePlatformFixture
+	peers peerServers
+	key   string
+	// public is a team of every person of the test, private one of the
+	// administrator alone.
+	public, private string
+}
+
+func newInitiativeLinkFixture(t *testing.T) initiativeLinkFixture {
+	t.Helper()
+	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") == "" {
+		// Two servers need one database file.
+		t.Setenv("FLOW_TEST_DATABASE_DRIVER", "sqlite")
+		t.Setenv("FLOW_TEST_DATABASE_URL", filepath.Join(t.TempDir(), "links.db"))
+	}
+	peers := newScalePeerServers(t)
+	f := scaleCreateFixture(t, peers.stores[0], peers.servers[0], peers.first)
+	key := f.data.Workspace.URLKey
+	private := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+key+"/teams", map[string]any{"name": "Private", "key": "PRV", "private": true}, "", http.StatusCreated)
+	return initiativeLinkFixture{f, peers, key, f.data.Teams[0].ID, private.ID}
+}
+
+func (f initiativeLinkFixture) project(t *testing.T, name, team string) string {
+	t.Helper()
+	return authRequest[domain.Project](t, f.admin, http.MethodPost, f.host.URL+"/api/projects", map[string]any{"name": name, "teamIds": []string{team}}, f.key, http.StatusCreated).ID
+}
+
+func (f initiativeLinkFixture) initiative(t *testing.T, input map[string]any) string {
+	t.Helper()
+	return authRequest[domain.Initiative](t, f.admin, http.MethodPost, f.host.URL+"/api/initiatives", input, f.key, http.StatusCreated).ID
+}
+
+func (f initiativeLinkFixture) patch(t *testing.T, path string, input map[string]any) {
+	t.Helper()
+	authRequest[any](t, f.admin, http.MethodPatch, f.host.URL+path, input, f.key, http.StatusOK)
+}
+
+func (f initiativeLinkFixture) bootstrap(t *testing.T) domain.Bootstrap {
+	t.Helper()
+	return authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.host.URL+"/api/bootstrap", nil, f.key, http.StatusOK)
+}
+
+func (f initiativeLinkFixture) epoch(t *testing.T) string {
+	t.Helper()
+	value, err := f.peers.stores[0].AuthzEpoch(t.Context(), f.data.Workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+// request sends one request without judging its status.
+func (f initiativeLinkFixture) request(t *testing.T, client *http.Client, token, method, address, body string) (int, string) {
+	t.Helper()
+	r, err := http.NewRequestWithContext(t.Context(), method, address, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("X-Workspace-Key", f.key)
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	response, err := client.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response.StatusCode, string(raw)
+}
+
+// An initiative without teams or projects belongs to the whole workspace. A
+// link to a private team's project gives it that team's readers, whichever of
+// the two records is edited, on every server and without another edit.
+func TestInitiativeLinkReaders(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	member, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Member", idgen.New("link-member-")+"@example.test", "member", f.public)
+	projects := []string{f.project(t, "First project", f.private), f.project(t, "Second project", f.private)}
+	var initiatives []string
+	for i := range 3 {
+		id := f.initiative(t, map[string]any{"name": fmt.Sprintf("Needle %d", i)})
+		authRequest[any](t, f.admin, http.MethodPost, f.host.URL+"/api/initiatives/"+id+"/updates", map[string]any{"body": "Update of " + id, "health": "onTrack"}, f.key, http.StatusCreated)
+		initiatives = append(initiatives, id)
+	}
+	byProject, byInitiative, unlinked := initiatives[0], initiatives[1], initiatives[2]
+
+	readers := []struct{ name, path, want string }{
+		{"list", "/api/initiatives?first=100", "{id}"},
+		{"detail", "/api/initiatives/{id}", "{id}"},
+		{"updates", "/api/initiatives/{id}/updates", "Update of {id}"},
+		{"search", "/api/search?q=Needle&types=initiative", "{id}"},
+		{"bootstrap", "/api/bootstrap", "{id}"},
+	}
+	// visible reports whether the member gets the initiative. A server that
+	// cannot answer yet is asked again.
+	visible := func(address, path, want string) bool {
+		t.Helper()
+		var status int
+		for range 50 {
+			var body string
+			status, body = f.request(t, member, "", http.MethodGet, address+path, "")
+			switch {
+			case status == http.StatusOK:
+				return strings.Contains(body, want)
+			case status == http.StatusForbidden, status == http.StatusNotFound:
+				return false
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatalf("GET %s: no answer, status %d", path, status)
+		return false
+	}
+	check := func(when string, want map[string]bool) {
+		t.Helper()
+		for i, host := range []struct{ name, url string }{{"writing server", f.peers.first.URL}, {"other server", f.peers.second.URL}} {
+			limit := time.Now().Add(10 * time.Second)
+			for _, reader := range readers {
+				for id, expected := range want {
+					// The server that wrote hides an initiative at once.
+					deadline := limit
+					if i == 0 && !expected {
+						deadline = time.Now()
+					}
+					path, text := strings.ReplaceAll(reader.path, "{id}", id), strings.ReplaceAll(reader.want, "{id}", id)
+					got := visible(host.url, path, text)
+					for got != expected && time.Now().Before(deadline) {
+						time.Sleep(100 * time.Millisecond)
+						got = visible(host.url, path, text)
+					}
+					if got != expected {
+						t.Errorf("%s, %s, %s: initiative %d visible=%t, want %t", when, host.name, reader.name, slices.Index(initiatives, id), got, expected)
+					}
+				}
+			}
+		}
+	}
+	moves := func(what string, want bool, edit func()) {
+		t.Helper()
+		before := f.epoch(t)
+		edit()
+		if moved := f.epoch(t) != before; moved != want {
+			t.Errorf("%s: policy epoch moved=%t, want %t", what, moved, want)
+		}
+	}
+	link := func(when string, want bool) {
+		t.Helper()
+		data := f.bootstrap(t)
+		checkInitiativeLink(t, when+", project edit", data, projects[0], byProject, want)
+		checkInitiativeLink(t, when+", initiative edit", data, projects[1], byInitiative, want)
+	}
+	open := map[string]bool{byProject: true, byInitiative: true, unlinked: true}
+	closed := map[string]bool{byProject: false, byInitiative: false, unlinked: true}
+
+	check("before the links", open)
+	moves("a project edit that adds a link", true, func() {
+		f.patch(t, "/api/projects/"+projects[0], map[string]any{"initiatives": []string{byProject}})
+	})
+	moves("an initiative edit that adds a link", true, func() {
+		f.patch(t, "/api/initiatives/"+byInitiative, map[string]any{"projectIds": []string{projects[1]}})
+	})
+	// No edit of the first initiative has run since its link was stored.
+	link("after the links", true)
+	check("after the links", closed)
+
+	for i, id := range initiatives {
+		f.patch(t, "/api/initiatives/"+id, map[string]any{"name": fmt.Sprintf("Needle renamed %d", i)})
+	}
+	link("after a later edit of the initiatives", true)
+	check("after a later edit of the initiatives", closed)
+
+	moves("a project edit without links", false, func() {
+		f.patch(t, "/api/projects/"+projects[0], map[string]any{"summary": "Another summary"})
+	})
+	moves("a project edit that sends the same links", false, func() {
+		f.patch(t, "/api/projects/"+projects[0], map[string]any{"initiatives": []string{byProject}, "summary": "A third summary"})
+	})
+	link("after other project edits", true)
+
+	moves("a project edit that removes a link", true, func() {
+		f.patch(t, "/api/projects/"+projects[0], map[string]any{"initiatives": []string{}})
+	})
+	moves("an initiative edit that removes a link", true, func() {
+		f.patch(t, "/api/initiatives/"+byInitiative, map[string]any{"projectIds": []string{}})
+	})
+	link("after the removal", false)
+	check("after the removal", open)
+}
+
+// A caller who is not shown a link of the project cannot send it back, so an
+// edit of the project's list leaves that link on both records.
+func TestInitiativeLinkKeepsUnseenLinks(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	project := f.project(t, "Shared project", f.public)
+	seen := f.initiative(t, map[string]any{"name": "Seen"})
+	unseen := f.initiative(t, map[string]any{"name": "Unseen", "leadTeamId": f.private})
+	f.patch(t, "/api/projects/"+project, map[string]any{"initiatives": []string{unseen, seen}})
+	data := f.bootstrap(t)
+	checkInitiativeLink(t, "seen, linked", data, project, seen, true)
+	checkInitiativeLink(t, "unseen, linked", data, project, unseen, true)
+
+	token := scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public})
+	if status, _ := f.request(t, http.DefaultClient, token, http.MethodGet, f.host.URL+"/api/initiatives/"+unseen, ""); status == http.StatusOK {
+		t.Fatal("the limited key can open the initiative it must not see")
+	}
+	for range 2 {
+		if status, body := f.request(t, http.DefaultClient, token, http.MethodPatch, f.host.URL+"/api/projects/"+project, `{"initiatives":[]}`); status != http.StatusOK {
+			t.Fatalf("project edit with a limited key: %d %s", status, body)
+		}
+		data = f.bootstrap(t)
+		checkInitiativeLink(t, "seen, after the limited edit", data, project, seen, false)
+		checkInitiativeLink(t, "unseen, after the limited edit", data, project, unseen, true)
+	}
+
+	f.patch(t, "/api/projects/"+project, map[string]any{"initiatives": []string{}})
+	checkInitiativeLink(t, "unseen, after the administrator's edit", f.bootstrap(t), project, unseen, false)
+}
+
+// Every other way to store a project's links stores them on both records.
+func TestInitiativeLinkWriters(t *testing.T) {
+	repository, actor, ctx := newMCPToolTestContext(t)
+	service := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
+	handler := newHandler(service)
+	boot := func() domain.Bootstrap {
+		t.Helper()
+		return requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
+	}
+	team := boot().Teams[0].ID
+	initiative := func(name string) string {
+		t.Helper()
+		return requestJSON[domain.Initiative](t, handler, http.MethodPost, "/api/initiatives", map[string]any{"name": name}, http.StatusCreated).ID
+	}
+	create := func(input map[string]any) string {
+		t.Helper()
+		return requestJSON[domain.Project](t, handler, http.MethodPost, "/api/projects", input, http.StatusCreated).ID
+	}
+	restore := func(kind, id string) {
+		t.Helper()
+		for _, entry := range boot().Trash {
+			if entry.ResourceType == kind && entry.ResourceID == id {
+				requestJSON[any](t, handler, http.MethodPost, "/api/trash/"+entry.ID+"/restore", nil, http.StatusOK)
+				return
+			}
+		}
+		t.Fatalf("%s %s is not in the trash", kind, id)
+	}
+
+	t.Run("create", func(t *testing.T) {
+		linked := initiative("Create")
+		project := create(map[string]any{"name": "Created", "teamIds": []string{team}, "initiatives": []string{linked}})
+		checkInitiativeLink(t, "create", boot(), project, linked, true)
+	})
+	t.Run("template", func(t *testing.T) {
+		linked := initiative("Template")
+		template := requestJSON[domain.ProjectTemplate](t, handler, http.MethodPost, "/api/project-templates", map[string]any{"name": "Links", "teamIds": []string{team}, "initiativeIds": []string{linked}}, http.StatusCreated)
+		project := create(map[string]any{"name": "From template", "teamIds": []string{team}, "templateId": template.ID})
+		checkInitiativeLink(t, "template", boot(), project, linked, true)
+	})
+	t.Run("tool", func(t *testing.T) {
+		linked := initiative("Tool")
+		save := func(args map[string]any) string {
+			t.Helper()
+			result, err := service.callFlowTool(ctx, actor, "save_project", args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var project domain.Project
+			if err := jsonClone(result, &project); err != nil {
+				t.Fatal(err)
+			}
+			return project.ID
+		}
+		project := save(map[string]any{"name": "Tool project", "setTeams": []any{team}, "setInitiatives": []any{linked}})
+		checkInitiativeLink(t, "tool create", boot(), project, linked, true)
+		save(map[string]any{"id": project, "removeInitiatives": []any{linked}})
+		checkInitiativeLink(t, "tool removal", boot(), project, linked, false)
+		save(map[string]any{"id": project, "addInitiatives": []any{linked}})
+		checkInitiativeLink(t, "tool edit", boot(), project, linked, true)
+	})
+	t.Run("restored project", func(t *testing.T) {
+		linked := initiative("Project trash")
+		project := create(map[string]any{"name": "Deleted project", "teamIds": []string{team}, "initiatives": []string{linked}})
+		requestJSON[any](t, handler, http.MethodDelete, "/api/projects/"+project, nil, http.StatusNoContent)
+		// The initiative loses its half while the project is in the trash.
+		requestJSON[any](t, handler, http.MethodPatch, "/api/initiatives/"+linked, map[string]any{"projectIds": []string{}}, http.StatusOK)
+		restore("project", project)
+		checkInitiativeLink(t, "restored project", boot(), project, linked, true)
+	})
+	t.Run("restored initiative", func(t *testing.T) {
+		linked := initiative("Initiative trash")
+		project := create(map[string]any{"name": "Kept project", "teamIds": []string{team}, "initiatives": []string{linked}})
+		requestJSON[any](t, handler, http.MethodDelete, "/api/initiatives/"+linked, nil, http.StatusNoContent)
+		restore("initiative", linked)
+		checkInitiativeLink(t, "restored initiative", boot(), project, linked, true)
+	})
+	t.Run("restored initiative named by the project alone", func(t *testing.T) {
+		data := domain.Bootstrap{Projects: []domain.Project{{ID: "project"}}, Initiatives: []domain.Initiative{{ID: "initiative"}}}
+		restoreInitiativeLinks(&data, "initiative", &domain.TrashLinks{ProjectIDs: []string{"project", "deleted"}})
+		checkInitiativeLink(t, "one-sided trash entry", data, "project", "initiative", true)
+		if got := data.Initiatives[0].ProjectIDs; len(got) != 1 {
+			t.Errorf("the restored initiative names %v", got)
+		}
+	})
+}
+
+func TestInitiativeLinkImport(t *testing.T) {
+	data := domain.Bootstrap{
+		Teams:             []domain.Team{{ID: "team"}},
+		Projects:          []domain.Project{{ID: "existing", TeamIDs: []string{"team"}, Initiatives: []string{"kept"}}},
+		Initiatives:       []domain.Initiative{{ID: "kept", ProjectIDs: []string{"existing"}}},
+		ProjectUpdates:    map[string][]domain.ProjectUpdate{},
+		InitiativeUpdates: map[string][]domain.InitiativeUpdate{},
+	}
+	// Each source link is stored on one record only.
+	bundle := domain.MigrationBundle{
+		Projects: []domain.Project{{ID: "source-mapped", Name: "Mapped", Initiatives: []string{"source-initiative"}}, {ID: "source-new", Name: "New"}},
+		Initiatives: []domain.Initiative{
+			{ID: "source-initiative", Name: "Named by the project"},
+			{ID: "source-second", Name: "Names the project", ProjectIDs: []string{"source-new"}},
+		},
+	}
+	job := domain.MigrationJob{Mappings: []domain.MigrationEntityMapping{{EntityType: "project", SourceID: "source-mapped", TargetID: "existing", Action: "map"}}}
+	if err := applyFlowMigration(&data, &job, bundle, "team"); err != nil {
+		t.Fatal(err)
+	}
+	target := func(kind, source string) string {
+		t.Helper()
+		for _, mapping := range job.Mappings {
+			if mapping.EntityType == kind && mapping.SourceID == source {
+				return mapping.TargetID
+			}
+		}
+		t.Fatalf("%s %s was not imported", kind, source)
+		return ""
+	}
+	checkInitiativeLink(t, "existing link", data, "existing", "kept", true)
+	checkInitiativeLink(t, "link of a mapped project", data, "existing", target("initiative", "source-initiative"), true)
+	checkInitiativeLink(t, "link of a new project", data, target("project", "source-new"), target("initiative", "source-second"), true)
+}
+
+// The maintenance worker completes stored one-sided links as it starts.
+func TestInitiativeLinksCompletedAtStart(t *testing.T) {
+	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	service := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
+	key := repository.Bootstrap().Workspace.URLKey
+	if err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.initiative_link", "", nil, func(data *domain.Bootstrap) error {
+		data.Projects = append(data.Projects, domain.Project{ID: "start-project", Name: "Project", Initiatives: []string{"start-initiative"}})
+		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "start-initiative", Name: "Initiative", ProjectIDs: []string{}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.runStorageMaintenance(store.WithColdWork(ctx, "storage-maintenance"), time.Hour)
+	}()
+	defer func() { cancel(); <-done }()
+	waitForCondition(t, func() bool {
+		data := repository.Bootstrap()
+		initiative, err := initiativeByID(&data, "start-initiative")
+		return err == nil && slices.Contains(initiative.ProjectIDs, "start-project")
+	})
+	checkInitiativeLink(t, "after the start", repository.Bootstrap(), "start-project", "start-initiative", true)
+}

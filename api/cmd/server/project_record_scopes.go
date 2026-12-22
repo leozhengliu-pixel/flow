@@ -46,6 +46,10 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 		fields(field, "teams", "teamSettings", "teamParents", "labels", "labelGroups", "projectStatuses", "workspaceSettings", "settings")
 		if kind == "project" {
 			fields("projectTemplates", "projectRelations", "documents", "states", "cycles", "cycleSettings", "members", "teamMembers", "userSettings", "notificationPreferences", "pushSubscriptions")
+			if value, ok := input.(domain.ProjectMutationInput); ok && (len(value.Initiatives) != 0 || value.TemplateID != "") {
+				// The new project is added to its initiatives' project lists.
+				fields("initiatives")
+			}
 		} else {
 			fields("projects", "initiativeRelations", "initiativeUpdates", "favorites")
 		}

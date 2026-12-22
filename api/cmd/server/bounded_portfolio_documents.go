@@ -22,13 +22,17 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	id, workspace := r.PathValue("id"), workspaceKey(r)
+	removable, err := s.projectInitiativeRemovals(r, id, input.Initiatives)
+	if err != nil {
+		issueRecordsErrorFor(w, r, err)
+		return
+	}
 	var updated domain.Project
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "project.updated")
-	mutate := projectEditWithSuggestionPrune(postCommit, id, input, &updated)
+	mutate := projectEditWithSuggestionPrune(postCommit, id, input, removable, &updated)
 	scopeInput := input
 	scopeInput.Archived = nil // Suggestion cleanup runs after the project commit.
 	scope, simple := boundedProjectEditScope(id, scopeInput)
-	var err error
 	if simple {
 		ctx := store.WithScopedSelectionWrite(ctx)
 		err = s.store.MutateWorkspaceScoped(ctx, workspace, "project.updated", id, input, scope, mutate)
