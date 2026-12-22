@@ -110,6 +110,22 @@ func (s *server) buildPulseEventSource(ctx context.Context, workspace string, so
 			return store.ErrAuthForbidden
 		}
 		defer read.Close()
+		source.pulseBehind = !read.MatchesEventMetadata(source.version)
+		// A lagging image contributes no fields to a live project proof.
+		// Read the bounded SQL image directly, including its record fence.
+		input, _ := ctx.Value(eventSourceBuildKey{}).(eventSourceBuildInput)
+		if source.pulseBehind && input.projectPolicy != nil && source.event.Type == "project.updated" && !durableEventReplay(ctx) {
+			read.Close()
+			ok, err := s.loadLiveProject(ctx, workspace, source)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errProjectImageMissing
+			}
+			source.projectProof = true
+			return nil
+		}
 		kind := "initiative"
 		if strings.HasPrefix(source.event.Type, "project") {
 			kind = "project"

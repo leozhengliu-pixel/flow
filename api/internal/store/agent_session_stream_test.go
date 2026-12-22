@@ -354,7 +354,7 @@ func TestSessionAggregateFrames(t *testing.T) {
 			for _, webhook := range []bool{false, true} {
 				publication, err := repo.prepareMetadataAggregatePublication(t.Context(),
 					metadataAggregateImage{Source: left}, metadataAggregateImage{Source: right},
-					"session", webhook, json.RawMessage("null"), "agent.message_updated")
+					RecordKey{ID: "session"}, webhook, json.RawMessage("null"), "agent.message_updated")
 				if err != nil {
 					t.Fatal(err)
 				}

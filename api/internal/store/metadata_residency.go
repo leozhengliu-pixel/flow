@@ -181,6 +181,13 @@ type metadataResidency struct {
 	// per workspace (resident_generation.go).
 	residentBuilds residentImageBuilds
 	reloadBuilds   residentImageBuilds
+	writerRefresh  map[string]*writerRefreshFlight
+	// unpublished: workspaces whose installed copy lacks a write this server
+	// committed (unpublished_write.go).
+	unpublished sync.Map
+	// journalRepairFailed holds when a refresh last failed to repair a
+	// workspace's record journal; see RefreshUnpublishedWorkspace.
+	journalRepairFailed sync.Map
 	// documentDisplay: per workspace, the records a document edit's display
 	// check found current (document_point_write.go).
 	documentDisplay map[string]*documentDisplayMemo
@@ -211,6 +218,34 @@ func (s *SQLiteStore) residentStamp(workspace string) (copyStamp, int64, bool) {
 	defer s.metadataResidency.mu.Unlock()
 	stamp, ok := s.metadataResidency.stamps[workspace]
 	return stamp, s.metadataResidency.applied[workspace], ok
+}
+
+// WorkspaceRevision is a stored metadata revision of one workspace. Every write
+// of its settings, teams and other metadata moves it.
+type WorkspaceRevision struct{ stamp copyStamp }
+
+// After reports that r is not covered by a copy at other. A workspace created
+// again under the same key counts from the start.
+func (r WorkspaceRevision) After(other WorkspaceRevision) bool {
+	return r.stamp.workspaceID != other.stamp.workspaceID || r.stamp.revision > other.stamp.revision
+}
+
+// InstalledCopyReached reports, without SQL, whether the installed copy holds
+// every metadata write up to want. Like WorkspacePeerState it accepts the
+// resident policy or an intact logical source. An unknown revision may miss
+// another server's write, so it does not count.
+func (s *SQLiteStore) InstalledCopyReached(workspace string, want WorkspaceRevision) bool {
+	r := s.metadataResidency
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if policy, known := r.stamps[workspace]; known && !want.After(WorkspaceRevision{policy}) {
+		return true
+	}
+	source := r.logical[workspace]
+	return source != nil && !source.behind.Load() && !want.After(WorkspaceRevision{source.Stamp()})
 }
 
 func (s *SQLiteStore) admitMetadataWork(ctx context.Context, bytes int) (context.Context, func(), error) {

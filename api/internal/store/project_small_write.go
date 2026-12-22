@@ -4,9 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"maps"
 	"reflect"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"flow/api/internal/domain"
 )
@@ -25,75 +26,94 @@ func (s *SQLiteStore) RemoveProjectResource(ctx context.Context, workspace, id, 
 }
 
 func (s *SQLiteStore) writeProjectResources(ctx context.Context, workspace, id, resourceID, event string, payload any, mutate func(*domain.Bootstrap) error, legacy func() error) error {
-	if !s.SmallRecordWritesEnabled() {
+	if !s.SmallRecordWritesEnabled() || id == "" || !utf8.ValidString(id) || !validMetadataKey(RecordKey{Kind: "projects", ID: id}) {
 		return legacy()
 	}
-	err := s.smallRecordWrite(ctx, workspace, true, func(ctx context.Context, a *smallRecordAttempt) error {
-		present, err := a.projectResourcePresent(ctx, id, resourceID)
+	_, keyed := ctx.Value(projectResourceCredentialKey{}).(projectResourceCredential)
+	actor, hasActor := actorFromContext(ctx)
+	audit, hasAudit := AuditRequestFrom(ctx)
+	if hasAudit && audit.UserID != "" && (!hasActor || audit.UserID != actor.ID) {
+		return ErrAuthForbidden
+	}
+	if !projectWriterCredentialed(ctx, actor) || !keyed && hasAudit && audit.ActorType != "" && audit.ActorType != AuditActorUser {
+		return ErrAuthForbidden
+	}
+	err := s.smallRecordWrite(ctx, workspace, keyed, func(ctx context.Context, a *smallRecordAttempt) error {
+		f, err := a.beginProjectResourceFence(ctx, id)
 		if err != nil {
 			return err
 		}
-		if !present {
+		if f == nil || resourceID != "" && !slices.ContainsFunc(f.project.Resources, func(link domain.ProjectResource) bool { return link.ID == resourceID }) {
 			return mutate(&domain.Bootstrap{})
 		}
+		if keyed && f.revision != a.base.revision {
+			return errMutationCopyStale
+		}
+		a.base.revision = f.revision
 		var data domain.Bootstrap
-		if actor, found := actorFromContext(ctx); found {
-			if err := a.readActorRole(ctx, &data, actor, ""); err != nil {
-				return PreWriteDatabaseError(err)
-			}
-		}
-		ordinal, node, err := findProjectWriteNode(ctx, a.source, id)
-		if err != nil {
+		if err := f.authorize(ctx, a, &data); err != nil {
 			return err
 		}
-		value, err := a.owner.projectNode(ctx, node, "ID", "SlugID", "Position", "Resources", "UpdatedAt")
-		if err != nil {
-			return err
-		}
-		data.Projects = []domain.Project{value.Interface().(domain.Project)}
+		actor := data
+		// Keep the event preimage independent of in-place deletion by the callback.
+		prior := f.project
+		data.Projects = []domain.Project{{ID: id, SlugID: prior.SlugID, Position: prior.Position, Resources: slices.Clone(prior.Resources), UpdatedAt: prior.UpdatedAt}}
 		if err := mutate(&data); err != nil {
 			return err
 		}
-		updated := data.Projects[0]
-		patch, err := a.prepareRecordJSONPatch(ctx, "projects", id, []string{"resources", "updatedAt"}, []any{updated.Resources, updated.UpdatedAt})
-		if err != nil {
-			return err
+		if len(data.Projects) != 1 || data.Projects[0].ID != id {
+			return ErrBoundedMetadataCoverage
 		}
-		changes := map[string]reflect.Value{
-			"Resources": reflect.ValueOf(updated.Resources), "UpdatedAt": reflect.ValueOf(updated.UpdatedAt),
+		updated := prior
+		updated.Resources, updated.UpdatedAt = data.Projects[0].Resources, data.Projects[0].UpdatedAt
+		// New links have the same wire representation as loaded links.
+		// Keep the stored row, event preimage and next installed edit in sync.
+		for i := range updated.Resources {
+			if updated.Resources[i].PinnedTeamIDs == nil {
+				updated.Resources[i].PinnedTeamIDs = []string{}
+			}
 		}
-		candidate, err := a.replaceFields(ctx, "projects", ordinal, changes)
-		if err != nil {
-			return err
-		}
-		field, _, _ := metadataLogicalField("projects")
-		if prior := a.source.fields[field].documentProjectIndex(); prior != nil {
-			if _, err := buildDocumentProjectIndex(ctx, candidate, prior, []residentRecordChange{{field: "projects", ordinal: ordinal, after: updated}}, false); err != nil {
-				candidate.Release()
+		if !keyed {
+			// A different local write can publish during the callback. Reapply
+			// this key to that winner and let Install compare the retained base.
+			current, err := s.retainMetadataLogicalSource(ctx, a.workspace)
+			if err != nil {
 				return err
 			}
-		}
-		// Realtime uses the project header; legacy progress arrays have their
-		// own history endpoint. Leave them in SQL and the installed source.
-		before := make(map[string]reflect.Value, len(legacyProgressHistoryFields))
-		for _, name := range legacyProgressHistoryFields {
-			field, _ := node.typ.FieldByName(name)
-			before[name] = reflect.Zero(field.Type)
-		}
-		after := maps.Clone(before)
-		maps.Copy(after, changes)
-		return a.commitResolvedEvent(ctx, candidate, event, id, payload, func(prior bool) (metadataAggregateNode, error) {
-			if prior {
-				return legacyDiscussionNativeDelta{base: node, changed: before}, nil
+			if current.Stamp().workspaceID != a.base.workspaceID {
+				current.Release()
+				return ErrResourceAccessChanged
 			}
-			return legacyDiscussionNativeDelta{base: node, changed: after}, nil
+			a.owner.source.Release()
+			a.source, a.owner.source = current, current
+		}
+		association := projectResourceAssociation{exact: a.source.Stamp() == a.base && !a.source.behind.Load()}
+		patch, err := a.prepareResourceUpdate(ctx, f, updated, &association)
+		if err != nil {
+			return err
+		}
+		prior = f.project
+		updated.Lead, updated.Creator, updated.CreatorID = prior.Lead, prior.Creator, prior.CreatorID
+		updated.Comments, updated.DescriptionRevisions, updated.Milestones = prior.Comments, prior.DescriptionRevisions, prior.Milestones
+		install := updated
+		if association.progress != nil {
+			copyProjectProgressHistories(&install, *association.progress)
+		}
+		candidate, err := f.resourceCandidate(ctx, a, install, association.exact)
+		if err != nil {
+			return err
+		}
+		a.fenceRecipients = true
+		return a.commitResolvedEvent(ctx, candidate, event, id, payload, func(before bool) (metadataAggregateNode, error) {
+			if before {
+				return metadataAggregateNativeNode{reflect.ValueOf(prior)}, nil
+			}
+			return metadataAggregateNativeNode{reflect.ValueOf(updated)}, nil
 		}, func() error {
-			if err := a.lockProjectActor(ctx, data, false, false); err != nil {
+			if err := f.lock(ctx, a, actor); err != nil {
 				return err
 			}
-			if err := a.tx.measureWriteLock(ctx, func() error { return a.lockArrayRecord(ctx, "projects", id) }); err != nil {
-				return err
-			}
+			a.recordFenced = !keyed
 			return patch()
 		}, nil)
 	})
@@ -103,33 +123,37 @@ func (s *SQLiteStore) writeProjectResources(ctx context.Context, workspace, id, 
 	return err
 }
 
-// Probe only the requested project so a missing resource can return before
-// taking a row lock or walking the installed project collection.
-func (a *smallRecordAttempt) projectResourcePresent(ctx context.Context, id, resourceID string) (bool, error) {
-	column := "1"
-	var args []any
-	if resourceID != "" {
-		match := `EXISTS (SELECT 1 FROM json_each(data,'$.resources') r WHERE json_extract(r.value,'$.id')=?)`
-		switch a.tx.dialect {
-		case "mysql":
-			match = `JSON_CONTAINS(JSON_EXTRACT(CONVERT(data USING utf8mb4),'$.resources'),JSON_OBJECT('id',?))`
-		case "postgres":
-			match = `flow_utf8(data)::jsonb->'resources' @> jsonb_build_array(jsonb_build_object('id',?::text))`
+func (f *projectResourceFence) candidate(ctx context.Context, a *smallRecordAttempt, updated domain.Project) (*metadataLogicalSource, error) {
+	return f.resourceCandidate(ctx, a, updated, a.source.Stamp() == a.base && !a.source.behind.Load())
+}
+
+func (f *projectResourceFence) resourceCandidate(ctx context.Context, a *smallRecordAttempt, updated domain.Project, exact bool) (*metadataLogicalSource, error) {
+	if !exact {
+		// Replace only the named key. An earlier incarnation of this project
+		// can occupy a different ordinal, or be absent altogether. Replacing
+		// one complete project cannot certify the rest of the workspace.
+		scope := MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: updated.ID}}}
+		return a.source.Fork(WithScopedSelectionWrite(ctx), domain.Bootstrap{}, domain.Bootstrap{Projects: []domain.Project{updated}}, scope, a.source.Stamp(), map[metadataRecordKey]int{{"projects", updated.ID}: f.order})
+	}
+	ordinal, _, err := findProjectWriteNode(ctx, a.source, updated.ID)
+	if err != nil {
+		return nil, err
+	}
+	changes := map[string]reflect.Value{
+		"Resources": reflect.ValueOf(updated.Resources), "UpdatedAt": reflect.ValueOf(updated.UpdatedAt),
+	}
+	candidate, err := a.replaceFields(ctx, "projects", ordinal, changes)
+	if err != nil {
+		return nil, err
+	}
+	field, _, _ := metadataLogicalField("projects")
+	if prior := a.source.fields[field].documentProjectIndex(); prior != nil {
+		if _, err := buildDocumentProjectIndex(ctx, candidate, prior, []residentRecordChange{{field: "projects", ordinal: ordinal, after: updated}}, false); err != nil {
+			candidate.Release()
+			return nil, err
 		}
-		column = `CASE WHEN ` + match + ` THEN 1 ELSE 0 END`
-		args = append(args, resourceID)
 	}
-	var found int
-	err := a.tx.QueryRowContext(ctx, `SELECT `+column+` FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND `+a.store.metadataRecordKeyEquals("record_key", "?"),
-		append(args, a.workspace, id)...).Scan(&found)
-	if !errors.Is(err, sql.ErrNoRows) {
-		return found != 0, err
-	}
-	inline, err := metadataFieldStoredInline(ctx, a.tx, a.tx.dialect, a.workspace, "projects")
-	if inline && err == nil {
-		return false, ErrMetadataFieldInline
-	}
-	return false, err
+	return candidate, nil
 }
 
 func findProjectWriteNode(ctx context.Context, source *metadataLogicalSource, id string) (int, metadataLogicalNode, error) {
@@ -177,27 +201,51 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 	if !s.SmallRecordWritesEnabled() || input.TemplateID != "" {
 		return legacy()
 	}
-	err := s.smallRecordWrite(ctx, workspace, true, func(ctx context.Context, a *smallRecordAttempt) error {
+	simple := simpleProjectCreate(ctx, input)
+	_, keyed := ctx.Value(projectResourceCredentialKey{}).(projectResourceCredential)
+	_, session := ctx.Value(projectResourceSessionKey{}).(projectResourceSession)
+	_, run := ctx.Value(projectResourceRunScopeKey{}).(projectResourceRunScope)
+	// Only a server without authentication leaves the team to the callback. A
+	// request with a credential to recheck stays with the fence.
+	defaultTeam := simple && len(input.TeamIDs) == 0 && !keyed && !session && !run
+	if simple {
+		actor, _ := actorFromContext(ctx)
+		audit, hasAudit := AuditRequestFrom(ctx)
+		if !projectWriterCredentialed(ctx, actor) || hasAudit && (audit.UserID != "" && audit.UserID != actor.ID || !keyed && audit.ActorType != "" && audit.ActorType != AuditActorUser) {
+			return ErrAuthForbidden
+		}
+	}
+	create := func(ctx context.Context, a *smallRecordAttempt) error {
 		var sqliteEpoch string
-		if a.tx.dialect == "sqlite" {
-			var err error
-			sqliteEpoch, err = readAuthzEpoch(ctx, a.tx, a.base.workspaceID)
+		var f *projectCreateFence
+		var data domain.Bootstrap
+		var position float64
+		var err error
+		if simple {
+			f, data, position, err = a.prepareProjectCreate(ctx, input, keyed)
 			if err != nil {
 				return err
 			}
+		} else {
+			if a.tx.dialect == "sqlite" {
+				sqliteEpoch, err = readAuthzEpoch(ctx, a.tx, a.base.workspaceID)
+				if err != nil {
+					return err
+				}
+			}
+			index, err := buildDocumentProjectIndex(ctx, a.source, nil, nil, false)
+			if err != nil {
+				return err
+			}
+			if index == nil {
+				return ErrMetadataFieldInline
+			}
+			data, err = a.projectCreateInputs(ctx, input, index)
+			if err != nil {
+				return err
+			}
+			position = index.nextPosition
 		}
-		index, err := buildDocumentProjectIndex(ctx, a.source, nil, nil, false)
-		if err != nil {
-			return err
-		}
-		if index == nil {
-			return ErrMetadataFieldInline
-		}
-		data, err := a.projectCreateInputs(ctx, input, index)
-		if err != nil {
-			return err
-		}
-		position := index.nextPosition
 		id, err := mutate(&data, &position)
 		if err != nil {
 			return err
@@ -206,7 +254,39 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 			return ErrBoundedMetadataCoverage
 		}
 		newProject := data.Projects[0]
+		if f != nil {
+			if defaultTeam && len(newProject.TeamIDs) != 0 {
+				return errProjectCreateDefaultTeam
+			}
+			if err := f.validate(newProject, data); err != nil {
+				return err
+			}
+			a.fenceRecipients = true
+			a.recordFenced = f.point
+			if a.recordFenced {
+				current, err := s.retainMetadataLogicalSource(ctx, a.workspace)
+				if err != nil {
+					return err
+				}
+				if current.Stamp().workspaceID != a.base.workspaceID {
+					current.Release()
+					return ErrResourceAccessChanged
+				}
+				defer a.owner.source.Release() // Retain the rank index through the locking check.
+				a.source, a.owner.source = current, current
+			}
+		}
+		index, err := buildDocumentProjectIndex(ctx, a.source, nil, nil, false)
+		if err != nil {
+			return err
+		}
+		if index == nil {
+			return ErrBoundedMetadataCoverage
+		}
 		if len(index.projects[id]) != 0 {
+			if a.source.Stamp() != a.base || a.source.behind.Load() {
+				return errMutationCopyStale
+			}
 			return ErrConcurrentWrite
 		}
 		project, err := a.prepareProjectArrayInsert(ctx, "projects", id, newProject, true, 0)
@@ -250,7 +330,22 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 		if a.tx.dialect == "mysql" {
 			// A create writes new records. Recheck membership at commit so
 			// these inserts and their journal changes do not hold the grants.
-			check = func() error { return a.lockProjectActor(ctx, data, true, true) }
+			actor := data
+			if f != nil {
+				actor = f.actor
+			}
+			check = func() error { return a.lockProjectActor(ctx, actor, true, true) }
+		}
+		if f != nil && f.point {
+			membership := check
+			check = func() error {
+				if membership != nil {
+					if err := membership(); err != nil {
+						return err
+					}
+				}
+				return f.checkOrder(ctx, a, id)
+			}
 		}
 		return a.commitResolvedEvent(ctx, candidate, event, id, input, func(prior bool) (metadataAggregateNode, error) {
 			if prior {
@@ -258,6 +353,12 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 			}
 			return metadataAggregateNativeNode{reflect.ValueOf(newProject)}, nil
 		}, func() error {
+			if f != nil {
+				if err := f.lock(ctx, a, id); err != nil {
+					return err
+				}
+				return project()
+			}
 			if a.tx.dialect == "sqlite" {
 				if err := a.reserveSQLiteProjectWrite(ctx, sqliteEpoch); err != nil {
 					return err
@@ -278,7 +379,12 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 			}
 			return nil
 		}, check)
-	})
+	}
+	err := s.smallRecordWrite(ctx, workspace, !simple || keyed, create)
+	if errors.Is(err, errProjectCreateDefaultTeam) {
+		simple = false
+		err = s.smallRecordWrite(ctx, workspace, true, create)
+	}
 	if errors.Is(err, ErrMetadataFieldInline) {
 		return legacy()
 	}
@@ -286,23 +392,11 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 }
 
 func (a *smallRecordAttempt) reserveSQLiteProjectWrite(ctx context.Context, epoch string) error {
-	if err := a.tx.beginRecordJournal(ctx); !sqliteBusy(err) {
+	restarted, err := a.startSQLiteProjectWrite(ctx)
+	if err != nil || !restarted {
 		return err
 	}
-	// A concurrent SQLite writer can invalidate the read snapshot. Keep the
-	// prepared project if its metadata and policy are still current. The first
-	// statement of the replacement transaction can wait for the writer slot.
-	if err := a.tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
-		return err
-	}
-	tx, err := a.store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	a.tx = tx
-	if err := tx.beginRecordJournal(ctx); err != nil {
-		return err
-	}
+	tx := a.tx
 	stamp, currentEpoch, err := a.store.accessStampAndEpochFrom(ctx, tx, a.workspace)
 	if err != nil {
 		return err
@@ -472,4 +566,27 @@ func (a *smallRecordAttempt) prepareProjectArrayInsert(ctx context.Context, kind
 		}
 		return writeOwnedMetadataRecordRow(ctx, a.store, a.tx, a.workspace, metadataRecordKey{kind, id}, metadataRecord{order: int(boundary.Int64) + step + offset, data: raw}, nil)
 	}, nil
+}
+
+// If the read snapshot expired, the caller must recheck its own inputs
+// under the replacement transaction's SQLite writer reservation.
+func (a *smallRecordAttempt) startSQLiteProjectWrite(ctx context.Context) (bool, error) {
+	if err := a.tx.beginRecordJournal(ctx); !sqliteBusy(err) {
+		return false, err
+	}
+	// A concurrent SQLite writer can invalidate the read snapshot. Keep the
+	// prepared project if its metadata and policy are still current. The first
+	// statement of the replacement transaction can wait for the writer slot.
+	if err := a.tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		return false, err
+	}
+	tx, err := a.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	a.tx = tx
+	if err := tx.beginRecordJournal(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
 }

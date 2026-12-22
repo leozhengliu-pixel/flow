@@ -7,8 +7,17 @@ import (
 
 // WorkspaceReloadTrace measures a single reload for the load rig.
 type WorkspaceReloadTrace struct {
-	DeltaAttempts, DeltaRaces, FullAttempts          int
-	DeltaBuild, FullBuild, InstallWait, LockedReload time.Duration
+	// Process-local identifier for the most recent load-rig slot request.
+	BuildID uint64
+	// Count the first failed predicate at each rejected delta. A local
+	// displacement need not imply that the winner has full coverage.
+	RaceNumbering, RaceScan, RaceInstall, RaceRevision          int
+	RacePending, RaceHead, RaceBoundary                         int
+	DeltaAttempts, DeltaRaces, FullAttempts                     int
+	ProjectRecoveries                                           int
+	ProjectReasons                                              uint32
+	Fallback                                                    string
+	BuildWait, DeltaBuild, FullBuild, InstallWait, LockedReload time.Duration
 }
 
 type workspaceReloadTraceKey struct{}

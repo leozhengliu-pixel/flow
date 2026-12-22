@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -47,7 +48,18 @@ func UnpackProjectProgress(ctx context.Context, config DatabaseConfig, check boo
 				return err
 			}
 		}
-		var err error
+		// The offline pool does not run migrations. Older installations
+		// have no split table. Newer ones must use the normal phase gate.
+		applied, err := s.migrationApplied(ctx, projectSplitSchemaVersion)
+		if err != nil {
+			return err
+		}
+		if applied {
+			s.db.store = s
+			if err := s.detectProjectSplitReads(ctx); err != nil {
+				return err
+			}
+		}
 		report, err = s.walkProjectProgressMaintenance(ctx, true, check, 0, progress)
 		return errors.Join(err, s.unpackInlineProjectProgress(ctx, check, &report))
 	})
@@ -59,6 +71,10 @@ func (s *SQLiteStore) nextProjectProgressRecord(ctx context.Context, after proje
 	condition := ` AND ` + marker + ` IS NULL AND ` + firstProjectProgressSampleSQL(s.dialect) + ` IS NOT NULL`
 	if unpack {
 		condition = ` AND ` + marker + ` IS NOT NULL`
+	}
+	if s.db.projectSplitReads.Load() {
+		split := s.jsonText("data", projectSplitCompactKey)
+		condition = " AND ((" + split + " IS NULL" + condition + ") OR (" + split + " IS NOT NULL AND " + s.compactProgressFilter(unpack, false) + "))"
 	}
 	var next projectProgressRecord
 	err := s.db.QueryRowContext(ctx, `SELECT workspace_key,record_key FROM workspace_metadata_records WHERE field=? AND (workspace_key>? OR (workspace_key=? AND record_key>?))`+
@@ -134,12 +150,44 @@ func (s *SQLiteStore) rewriteProjectProgress(ctx context.Context, record project
 		return false, err
 	}
 	var raw []byte
-	if err := tx.QueryRowContext(ctx, `SELECT data`+where, args...).Scan(&raw); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT data`+where+lock, args...).Scan(&raw); err != nil {
 		return false, err
 	}
 	var object map[string]json.RawMessage
 	if err := unmarshalMetadataRecord(raw, &object); err != nil {
 		return false, err
+	}
+	var before *domain.Project
+	if s.db.store != nil {
+		dual, err := tx.pinProjectWriter(ctx, record.workspace)
+		if err != nil {
+			return false, err
+		}
+		if tx.projectSplit.phase >= projectSplitCompact {
+			if object[projectSplitCompactKey] != nil || tx.projectSplit.phase == projectSplitComplete {
+				return s.rewriteCompactProgress(ctx, tx, owner, record, raw, unpack)
+			}
+			var ranges splitProgressRanges
+			var prior domain.Project
+			input := bytes.NewReader(raw)
+			if err := scanProgressFields(ctx, owner, input, int64(len(raw)), &prior, &ranges); err != nil {
+				return false, err
+			}
+			if err := ranges.target.read(ctx, tx, owner, record.workspace, record.id, input, int64(len(raw)), &prior, tx.projectSplit.phase); err != nil {
+				return false, err
+			}
+			if err := ranges.target.validate(ctx, tx, tx.projectSplit.id, record.id, &prior); err != nil {
+				return false, err
+			}
+		} else if object[projectSplitCompactKey] != nil {
+			return false, errProjectSplitMismatch
+		}
+		if dual {
+			before, err = maintenanceProgressImage(ctx, owner, record.id, object)
+			if err != nil {
+				return false, err
+			}
+		}
 	}
 	changed, err := rewriteProgressObject(ctx, owner, object, unpack)
 	if err != nil || !changed {
@@ -154,6 +202,15 @@ func (s *SQLiteStore) rewriteProjectProgress(ctx context.Context, record project
 		return false, err
 	}
 	tx.metadataWritten = true
+	if before != nil {
+		after, err := maintenanceProgressImage(ctx, owner, record.id, object)
+		if err != nil {
+			return false, err
+		}
+		if err := s.writeProjectSplitProgress(ctx, tx, record.workspace, before, after); err != nil {
+			return false, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
@@ -161,6 +218,41 @@ func (s *SQLiteStore) rewriteProjectProgress(ctx context.Context, record project
 		s.dropMetadataCache(ctx, record.workspace)
 	}
 	return true, nil
+}
+
+// Decode just the values changed by maintenance, including explicit [] on
+// older rows. The caller already owns the raw object and its description.
+func maintenanceProgressImage(ctx context.Context, owner *ResourceRead, id string, object map[string]json.RawMessage) (*domain.Project, error) {
+	p := &domain.Project{}
+	for _, field := range [...]struct {
+		key string
+		dst any
+	}{
+		{"id", &p.ID}, {"descriptionOmitted", &p.DescriptionOmitted},
+		{"_flowProgressCompact", &p.ProgressHistoryCompact},
+		{"issueCountHistory", &p.IssueCountHistory}, {"scopeHistory", &p.ScopeHistory},
+		{"completedScopeHistory", &p.CompletedScopeHistory}, {"inProgressScopeHistory", &p.InProgressScopeHistory},
+		{"progressHistory", &p.ProgressHistory},
+	} {
+		raw := object[field.key]
+		if raw == nil {
+			continue
+		}
+		cost, err := metadataAggregatePayloadJSONWork(ctx, raw)
+		if err != nil {
+			return nil, err
+		}
+		if err := owner.reserve(ctx, cost+4096); err != nil {
+			return nil, err
+		}
+		if err := unmarshalMetadataRecord(raw, field.dst); err != nil {
+			return nil, err
+		}
+	}
+	if p.ID != id || p.DescriptionOmitted {
+		return nil, errProjectSplitProgress
+	}
+	return p, nil
 }
 
 func rewriteProgressObject(ctx context.Context, owner *ResourceRead, object map[string]json.RawMessage, unpack bool) (bool, error) {
@@ -175,24 +267,8 @@ func rewriteProgressObject(ctx context.Context, owner *ResourceRead, object map[
 			return false, err
 		}
 	}
-	if unpack {
-		if !project.ProgressHistoryCompact {
-			return false, nil
-		}
-		if len(project.ProgressHistory) == 0 {
-			return false, ErrMetadataRecordQuery
-		}
-		start, end := project.ProgressHistory[0].Date, project.ProgressHistory[len(project.ProgressHistory)-1].Date
-		weeks := (end.Unix()-start.Unix())/(7*86400) + 2
-		if weeks < 1 || weeks > maxProjectProgressRewriteBytes/512 {
-			return false, ErrMetadataWorkBudget
-		}
-		if err := owner.reserve(ctx, uint64(weeks)*2048); err != nil {
-			return false, err
-		}
-		unpackStoredProgress(&project)
-	} else if !compactStoredProgress(&project) {
-		return false, nil
+	if changed, err := rewriteStoredProgress(ctx, owner, &project, unpack); err != nil || !changed {
+		return false, err
 	}
 	delete(object, "_flowProgressCompact")
 	if project.ProgressHistoryCompact {
@@ -210,6 +286,27 @@ func rewriteProgressObject(ctx context.Context, owner *ResourceRead, object map[
 		}
 	}
 	return true, nil
+}
+
+func rewriteStoredProgress(ctx context.Context, owner *ResourceRead, project *domain.Project, unpack bool) (bool, error) {
+	if !unpack {
+		return compactStoredProgress(project), nil
+	}
+	if !project.ProgressHistoryCompact {
+		return false, nil
+	}
+	if len(project.ProgressHistory) == 0 {
+		return false, ErrMetadataRecordQuery
+	}
+	start, end := project.ProgressHistory[0].Date, project.ProgressHistory[len(project.ProgressHistory)-1].Date
+	weeks := (end.Unix()-start.Unix())/(7*86400) + 2
+	if weeks < 1 || weeks > maxProjectProgressRewriteBytes/512 {
+		return false, ErrMetadataWorkBudget
+	}
+	if err := owner.reserve(ctx, uint64(weeks)*2048); err != nil {
+		return false, err
+	}
+	return unpackStoredProgress(project), nil
 }
 
 // Inline projects are rare (for example, duplicate IDs in an imported root).
@@ -303,6 +400,15 @@ func (s *SQLiteStore) unpackInlineProgressWorkspace(ctx context.Context, workspa
 	}
 	if converted == 0 {
 		return nil
+	}
+	if s.db.store != nil {
+		dual, err := tx.projectSplitDualWrite(ctx, workspace)
+		if err != nil {
+			return err
+		}
+		if dual {
+			return ErrMetadataFieldInline
+		}
 	}
 	root["projects"], err = marshalMetadataRecord(projects)
 	if err != nil {

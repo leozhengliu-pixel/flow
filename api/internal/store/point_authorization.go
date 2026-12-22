@@ -237,6 +237,22 @@ func (s *SQLiteStore) PreparePointProjectRead(ctx context.Context, workspace, us
 	}()
 	owner := point.owner
 	data, err := owner.installed(ctx, &point.policy, "projects", ref)
+	if err == nil && slices.ContainsFunc(data.Projects, func(p domain.Project) bool {
+		return p.Lead != nil && p.Lead.ID != "" || p.Creator != nil && p.Creator.ID != ""
+	}) {
+		current, indexed := owner.installedProjectDisplayReady()
+		if !current && !indexed {
+			var matched bool
+			matched, err = point.overlayPointProjectUsers(ctx, data.Projects)
+			if err == nil && !matched {
+				// Never combine generations or treat inline users as missing.
+				point.Close()
+				return s.prepareProjectRead(ctx, workspace, userID, key, ref, true)
+			}
+		} else if !current {
+			err = owner.overlayInstalledProjectDetail(ctx, data.Projects)
+		}
+	}
 	if err == nil {
 		owner.Data, owner.Allowed, err = resourceReadMetadata(&point.policy, data, "projects", ref)
 	}

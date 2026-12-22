@@ -134,6 +134,10 @@ func TestExternalDatabaseWorkspacePurge(t *testing.T) {
 			}
 			serial := 900000 + index*2 + ownerIndex
 			values := map[string]any{table.column: value}
+			if table.table == "project_split_state" {
+				// MySQL reports the empty default as a required column.
+				values["checkpoint"] = ""
+			}
 			err := insertExternalRow(t, repo, table.table, schema[table.table], values, serial)
 			if err != nil && strings.Contains(strings.ToLower(err.Error()), "foreign key") {
 				values["user_id"], values["inviter_id"] = userID, userID

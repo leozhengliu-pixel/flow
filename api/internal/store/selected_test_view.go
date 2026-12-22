@@ -81,6 +81,24 @@ func (s *SQLiteStore) BoundedMetadataViewForWorkspacesForTesting(ctx context.Con
 	if err := view.captureLogicalTestView(ctx, s, keys); err != nil {
 		return nil, err
 	}
+	// A selected view retains the owner's logical source. Carry over the
+	// corresponding comparison base only when the policy read and that
+	// exact source agree. The view owns its own reference to the base.
+	for _, key := range keys {
+		known, ok := knownColdPublication(coldLabelCacheKey{s.metadataResidency, key})
+		if !ok {
+			continue
+		}
+		r := view.metadataResidency
+		r.mu.Lock()
+		exact := r.logical[key] == known.source && r.stamps[key] == known.state.stamp &&
+			known.source.Stamp() == known.state.stamp && !known.source.behind.Load()
+		r.mu.Unlock()
+		if exact {
+			rememberInstalledPublication(coldLabelCacheKey{r, key}, known.source, known.state)
+		}
+		known.source.Release()
+	}
 	if !selected[last] {
 		last = firstWorkspaceKey(view.workspaces)
 	}
