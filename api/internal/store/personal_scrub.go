@@ -98,23 +98,43 @@ func scrubByteLength(dialect, column string) string {
 	return "LENGTH(" + column + ")"
 }
 
-// scrubPersonCopiesBounded retains the existing native SQL sources and exact
-// ScrubPersonJSON codec. A repeatable-read write transaction makes chunk reads
-// coherent and publishes every rewrite atomically; no rewritten body outlives
-// its one-record admission or accumulates in an outer update slice.
+// Each page locks its candidate rows before the first chunk is read.
+// No rewritten body outlives its one-record allowance.
 func (s *SQLiteStore) scrubPersonCopiesBounded(ctx context.Context, workspaceKey, workspaceID string, anonymous domain.User) (int, error) {
 	ctx, release, err := s.admitMetadataWork(ctx, scrubFixedWork)
 	if err != nil {
 		return 0, err
 	}
 	defer release()
-	options := *metadataReadOptions(s.dialect)
-	options.ReadOnly = false
-	tx, err := s.db.BeginTx(ctx, &options)
+	for attempt := 0; ; attempt++ {
+		count, err := s.scrubPersonAttempt(ctx, workspaceKey, workspaceID, anonymous)
+		if !errors.Is(err, errScrubLockConflict) || attempt == 2 || ctx.Err() != nil {
+			return count, err
+		}
+	}
+}
+
+func (s *SQLiteStore) scrubPersonAttempt(ctx context.Context, workspaceKey, workspaceID string, anonymous domain.User) (count int, err error) {
+	// Read a fresh view after acquiring the phase lock. A partial backfill
+	// may have inserted children without changing the parent or checkpoint.
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer func() {
+		_ = tx.Rollback()
+		// A page can report a lock conflict on iteration as well as at
+		// query time. Never replay an ambiguous commit.
+		if err != nil && !tx.commitStarted {
+			err = scrubConflict(err)
+		}
+	}()
+	if err := lockProjectScrub(ctx, tx, workspaceKey, workspaceID); err != nil {
+		return 0, err
+	}
+	projects := scrubProjectSet{owner: &ResourceRead{store: s}}
+	defer projects.owner.Close()
+	directory := newScrubDirectory(anonymous)
 	changed := 0
 	for index, target := range personScrubTargets {
 		scope := any(workspaceKey)
@@ -137,7 +157,7 @@ func (s *SQLiteStore) scrubPersonCopiesBounded(ctx context.Context, workspaceKey
 					if !valid {
 						continue
 					}
-					_, release, err := s.tryAdmitAdditionalMetadataWork(ctx, cost)
+					rowCtx, release, err := s.tryAdmitAdditionalMetadataWork(ctx, cost)
 					if err != nil {
 						return 0, err
 					}
@@ -147,9 +167,17 @@ func (s *SQLiteStore) scrubPersonCopiesBounded(ctx context.Context, workspaceKey
 						if _, err := io.ReadFull(io.NewSectionReader(reader, part.offset, part.size), raw); err != nil {
 							return false, err
 						}
-						next, changed := ScrubPersonJSON(raw, anonymous, target.table == "domain_events" && header.aggregate == anonymous.ID)
+						apply := directory.forRow(target.table, header.keys)
+						next, changed := scrubPersonJSON(raw, anonymous, target.table == "domain_events" && header.aggregate == anonymous.ID, apply)
 						if !changed {
 							return false, nil
+						}
+						if column == "data" && part.offset == 0 && part.size == header.size {
+							var err error
+							next, err = s.scrubProjectEncoding(rowCtx, target.table, header.keys, raw, next)
+							if err != nil {
+								return false, err
+							}
 						}
 						value := any(next)
 						if personTextColumns[column] {
@@ -159,8 +187,19 @@ func (s *SQLiteStore) scrubPersonCopiesBounded(ctx context.Context, workspaceKey
 						for _, key := range header.keys {
 							args = append(args, key)
 						}
-						if _, err := tx.ExecContext(ctx, target.updates[column], args...); err != nil {
+						result, err := tx.ExecContext(ctx, target.updates[column], args...)
+						if err != nil {
 							return false, err
+						}
+						if n, err := result.RowsAffected(); err != nil {
+							return false, err
+						} else if n != 1 {
+							return false, ErrConcurrentWrite
+						}
+						if column == "data" {
+							if err := projects.observe(rowCtx, tx, workspaceID, target.table, header.keys, raw, next); err != nil {
+								return false, err
+							}
 						}
 						return true, nil
 					}()
@@ -180,6 +219,9 @@ func (s *SQLiteStore) scrubPersonCopiesBounded(ctx context.Context, workspaceKey
 	}
 	if changed == 0 {
 		return 0, nil
+	}
+	if err := projects.finish(ctx, tx, workspaceKey); err != nil {
+		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
@@ -221,7 +263,11 @@ func (s *SQLiteStore) scrubHeaders(ctx context.Context, tx *sqlTx, index int, co
 	if len(target.keys) != 0 {
 		order = " ORDER BY " + strings.Join(target.keys, ",")
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT "+strings.Join(selected, ",")+" FROM "+target.table+" WHERE "+where+order+" LIMIT 50", args...)
+	lock := ""
+	if tx.dialect != "sqlite" {
+		lock = " FOR UPDATE NOWAIT"
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT "+strings.Join(selected, ",")+" FROM "+target.table+" WHERE "+where+order+" LIMIT 50"+lock, args...)
 	if err != nil {
 		return nil, fmt.Errorf("scan %s.%s: %w", target.table, column, err)
 	}

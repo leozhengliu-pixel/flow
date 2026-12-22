@@ -1,0 +1,805 @@
+package store
+
+import (
+	"context"
+	"database/sql/driver"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+)
+
+type discussionWriteFixture struct {
+	scaleFixture
+	view    *SQLiteStore
+	ws      string
+	actor   domain.User
+	session string
+	watcher string
+	issues  []domain.Issue
+	at      time.Time
+}
+
+// newDiscussionWriteFixture seeds two issues that differ only in their IDs, so
+// that the two writers can be compared on one workspace.
+func newDiscussionWriteFixture(t *testing.T) *discussionWriteFixture {
+	t.Helper()
+	return newDiscussionThreadFixture(t, true)
+}
+
+func newDiscussionThreadFixture(t *testing.T, subscribed bool) *discussionWriteFixture {
+	t.Helper()
+	f := &discussionWriteFixture{scaleFixture: journalScaleDatabase(t)}
+	f.ws, f.actor = f.data.Workspace.URLKey, f.data.Viewer
+	f.at = time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	_, session, err := f.createSession(t.Context(), f.actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.session, f.watcher = session, idgen.New("user_")
+	for i, letter := range []string{"a", "b"} {
+		f.issues = append(f.issues, domain.Issue{ID: "issue_" + letter + strings.TrimPrefix(f.watcher, "user_"), Title: "Target", Version: 1, Number: i + 1,
+			Identifier: fmt.Sprintf("DISC-%d", i+1), Team: f.data.Teams[0], State: f.data.States[0], Creator: f.actor, CreatedAt: f.at, UpdatedAt: f.at, SubscriberIDs: []string{f.actor.ID, f.watcher}})
+	}
+	if err := f.ImportIssues(t.Context(), f.ws, f.issues); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "discussion fixture"), f.ws, "test.discussion_fixture", "", nil, func(data *domain.Bootstrap) error {
+		// Defaults filled in on load carry the time of that load.
+		settings, preferences := defaultUserSettings(f.watcher), defaultNotificationPreferences(f.watcher)
+		settings.UpdatedAt, preferences.UpdatedAt = f.at, f.at
+		data.UserSettings[f.watcher], data.NotificationPreferences[f.watcher] = settings, preferences
+		data.Users = append(data.Users, domain.User{ID: f.watcher, Name: "Watcher", DisplayName: "Watcher", Email: "watcher@example.test", Active: true})
+		for _, issue := range f.issues {
+			root := issue.ID + "-root"
+			data.Comments[issue.ID] = []domain.Comment{
+				{ID: root, Version: 1, Body: "Root", User: f.actor, CreatedAt: f.at, Reactions: map[string][]string{}},
+				{ID: issue.ID + "-reply", Version: 1, Body: "Reply", ParentID: &root, User: f.actor, CreatedAt: f.at, Reactions: map[string][]string{}},
+			}
+			if !subscribed {
+				continue
+			}
+			data.ThreadSubscriptions = append(data.ThreadSubscriptions, domain.ThreadSubscription{ID: issue.ID + "-watch", UserID: f.watcher, IssueID: issue.ID, CommentID: root, State: "subscribed", CreatedAt: f.at, UpdatedAt: f.at})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+		t.Fatalf("prepare: %+v %v", report, err)
+	}
+	f.view = coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
+	return f
+}
+
+func (f *discussionWriteFixture) admit(t *testing.T, ctx context.Context, write DiscussionWrite) context.Context {
+	t.Helper()
+	epoch, err := readAuthzEpoch(ctx, f.db, f.data.Workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write.Session = f.session
+	return WithDiscussionWrite(WithWriteAuthority(ctx, &WriteAuthority{workspace: f.ws, workspaceID: f.data.Workspace.ID, actor: f.actor.ID, epoch: epoch}), write)
+}
+
+type discussionOperation struct {
+	event, comment string
+	payload        map[string]any
+	input          *domain.CommentCreateInput
+	write          DiscussionWrite
+	edit           func(*domain.Bootstrap, domain.Issue) error
+}
+
+// notify stands in for the handler's notification builder.
+func (f *discussionWriteFixture) notify(data *domain.Bootstrap, issue domain.Issue, comment, activity string, at time.Time) {
+	preferences := data.NotificationPreferences[f.watcher]
+	if !slices.ContainsFunc(data.Users, func(user domain.User) bool { return user.ID == f.watcher }) || !preferences.Inbox.Enabled {
+		return
+	}
+	group := f.watcher + ":" + issue.ID + ":comments"
+	for i := range data.Notifications {
+		if item := &data.Notifications[i]; item.GroupKey == group && item.ReadAt == nil {
+			item.OccurrenceCount++
+			item.CommentID, item.UpdatedAt = comment, at
+			for j := range data.NotificationDeliveries {
+				if data.NotificationDeliveries[j].NotificationID == item.ID {
+					data.NotificationDeliveries[j].UpdatedAt = at
+				}
+			}
+			return
+		}
+	}
+	id := "notification_" + activity
+	data.Notifications = append(data.Notifications, domain.Notification{ID: id, RecipientID: f.watcher, Type: "comment", Category: "comments", GroupKey: group,
+		OccurrenceCount: 1, LatestActorIDs: []string{f.actor.ID}, SourceType: "comment", SourceID: comment, IssueID: issue.ID, CommentID: comment, ActivityID: activity,
+		Actor: data.Viewer, CreatedAt: at, UpdatedAt: at})
+	data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{ID: "delivery_" + id + "_email", NotificationID: id, RecipientID: f.watcher,
+		Channel: "email", Status: "digest", CreatedAt: at, UpdatedAt: at})
+}
+
+func (f *discussionWriteFixture) activity(data *domain.Bootstrap, issue domain.Issue, event, comment string, at time.Time) string {
+	id := "activity_" + issue.ID + "_" + event + at.Format("150405")
+	RecordIssueActivity(data, issue.ID, domain.ActivityEvent{ID: id, Type: event, Actor: data.Viewer, Metadata: map[string]string{"commentId": comment}, CreatedAt: at})
+	return id
+}
+
+func (f *discussionWriteFixture) operations(issue domain.Issue) []discussionOperation {
+	root := issue.ID + "-root"
+	create := func(suffix string, parent *string, at time.Time) discussionOperation {
+		id := issue.ID + suffix
+		input := domain.CommentCreateInput{Body: "New" + suffix, ParentID: parent}
+		return discussionOperation{event: "comment.created", input: &input, payload: map[string]any{"body": input.Body, "commentId": id}, edit: func(data *domain.Bootstrap, issue domain.Issue) error {
+			data.Comments[issue.ID] = append(data.Comments[issue.ID], domain.Comment{ID: id, Version: 1, Body: input.Body, ParentID: parent, User: data.Viewer, CreatedAt: at, Reactions: map[string][]string{}})
+			f.notify(data, issue, id, f.activity(data, issue, "comment.created", id, at), at)
+			return nil
+		}}
+	}
+	edit := func(event, comment string, at time.Time, change func(*domain.Comment)) discussionOperation {
+		return discussionOperation{event: event, comment: comment, payload: map[string]any{"commentId": comment}, edit: func(data *domain.Bootstrap, issue domain.Issue) error {
+			index := slices.IndexFunc(data.Comments[issue.ID], func(item domain.Comment) bool { return item.ID == comment })
+			if index < 0 {
+				return errors.New("comment is missing")
+			}
+			change(&data.Comments[issue.ID][index])
+			if event != "comment.reaction_toggled" {
+				f.notify(data, issue, comment, f.activity(data, issue, event, comment, at), at)
+			}
+			return nil
+		}}
+	}
+	at := func(minute int) time.Time { return f.at.Add(time.Duration(minute) * time.Minute) }
+	return []discussionOperation{
+		create("-top", nil, at(1)),
+		create("-answer", &root, at(2)),
+		edit("comment.updated", root, at(3), func(c *domain.Comment) { c.Body, c.Version = "Edited", c.Version+1 }),
+		edit("comment.resolved", root, at(4), func(c *domain.Comment) { c.Resolved, c.Version = true, c.Version+1 }),
+		edit("comment.reaction_toggled", issue.ID+"-reply", at(5), func(c *domain.Comment) { c.Reactions = map[string][]string{"+1": {f.actor.ID}} }),
+		{event: "comment.thread_subscription", comment: issue.ID + "-reply", payload: map[string]any{"commentId": root, "state": "muted"}, edit: func(data *domain.Bootstrap, issue domain.Issue) error {
+			data.ThreadSubscriptions = append(data.ThreadSubscriptions, domain.ThreadSubscription{ID: issue.ID + "-own", UserID: f.actor.ID, IssueID: issue.ID, CommentID: root, State: "muted", CreatedAt: at(6), UpdatedAt: at(6)})
+			return nil
+		}},
+		{event: "issue.reaction_toggled", payload: map[string]any{"emoji": "+1"}, edit: func(data *domain.Bootstrap, issue domain.Issue) error {
+			data.Issues[0].Reactions = map[string][]string{"+1": {f.actor.ID}}
+			data.Issues[0].Version++
+			data.Issues[0].UpdatedAt = at(7)
+			return nil
+		}},
+		{event: "comment.deleted", comment: root, payload: map[string]any{"commentId": root}, edit: func(data *domain.Bootstrap, issue domain.Issue) error {
+			data.Comments[issue.ID] = slices.DeleteFunc(data.Comments[issue.ID], func(c domain.Comment) bool {
+				return c.ID == root || c.ParentID != nil && *c.ParentID == root
+			})
+			data.ThreadSubscriptions = slices.DeleteFunc(data.ThreadSubscriptions, func(item domain.ThreadSubscription) bool {
+				return item.IssueID == issue.ID && item.CommentID == root
+			})
+			f.activity(data, issue, "comment.deleted", root, at(8))
+			return nil
+		}},
+	}
+}
+
+func (f *discussionWriteFixture) run(t *testing.T, ctx context.Context, issue domain.Issue, op discussionOperation, admitted bool) error {
+	t.Helper()
+	ctx = ContextWithActor(ctx, f.actor)
+	mutate := func(data *domain.Bootstrap) error {
+		if len(data.Issues) != 1 {
+			return errors.New("issue is missing")
+		}
+		return op.edit(data, data.Issues[0])
+	}
+	if admitted {
+		op.write.IssueID, op.write.CommentID = issue.ID, op.comment
+		ctx = f.admit(t, ctx, op.write)
+	}
+	if op.input != nil {
+		return f.view.MutateIssueCommentCreation(ctx, f.ws, issue.ID, *op.input, op.payload, mutate)
+	}
+	if !admitted {
+		ctx = WithIssueRecordMutations(ctx, issue.ID)
+		if op.event != "issue.reaction_toggled" {
+			ctx = WithIssueDiscussionMutation(ctx, issue.ID, op.comment)
+		}
+	}
+	return f.view.MutateWorkspace(ctx, f.ws, op.event, issue.ID, op.payload, mutate)
+}
+
+// Rows, events and realtime payloads are those of the ordinary writer.
+func TestDiscussionWriteMatchesOrdinaryWriter(t *testing.T) {
+	f := newDiscussionWriteFixture(t)
+	var realtime []any
+	f.view.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		realtime = append(realtime, []any{event.Type, event.AggregateID, event.ActorID, event.Payload})
+	})
+	reference, admitted := f.operations(f.issues[0]), f.operations(f.issues[1])
+	for i := range reference {
+		var results [2]string
+		for j, op := range []discussionOperation{reference[i], admitted[i]} {
+			issue, seen := f.issues[j], eventIDs(t, f.view, f.ws)
+			realtime = nil
+			if err := f.run(t, scaleResourceOutputContext(t), issue, op, j == 1); err != nil {
+				t.Fatalf("%s admitted=%v: %v", op.event, j == 1, err)
+			}
+			business := businessRows(t, f.view, f.ws, issue.ID)
+			business.Content = slices.DeleteFunc(business.Content, func(row any) bool {
+				raw, _ := json.Marshal(row)
+				return !strings.Contains(string(raw), issue.ID)
+			})
+			threads, err := f.view.subscriptionsOf(t.Context(), f.ws, issue.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal([]any{business.IssueVersion, business.Issue, business.Content, threads, newEvents(t, f.view, f.ws, seen), realtime})
+			if err != nil {
+				t.Fatal(err)
+			}
+			results[j] = strings.NewReplacer(issue.ID, "issue", issue.Identifier, "identifier", fmt.Sprintf(`"number":%d`, issue.Number), `"number":0`).Replace(string(raw))
+		}
+		if results[0] != results[1] {
+			t.Errorf("%s differs\nordinary %s\nadmitted %s", reference[i].event, results[0], results[1])
+		}
+	}
+	// The one metadata change this replica could install is installed.
+	coldIncrementalAssertExact(t, f.scaleFixture, f.view, f.ws, "after thread subscriptions")
+}
+
+func (s *SQLiteStore) subscriptionsOf(ctx context.Context, workspace, issue string) ([]domain.ThreadSubscription, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='threadSubscriptions' ORDER BY record_key`, workspace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []domain.ThreadSubscription
+	for rows.Next() {
+		var raw []byte
+		var item domain.ThreadSubscription
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return nil, err
+		}
+		if item.IssueID == issue {
+			result = append(result, item)
+		}
+	}
+	return result, rows.Err()
+}
+
+// A replica that is behind and stays behind serves the write from SQL, while
+// another writer holds the process lock and the installed image never moves.
+func TestDiscussionWriteOnReplicaBehind(t *testing.T) {
+	f := newDiscussionWriteFixture(t)
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "peer rename"), f.ws, "test.peer_rename", "", nil, func(data *domain.Bootstrap) error {
+		for i := range data.Teams {
+			data.Teams[i].Name = "Renamed by a peer"
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	installed := f.view.metadataResidency.logical[f.ws]
+	if stamp, err := readMetadataStamp(t.Context(), f.db, f.ws); err != nil || stamp == installed.Stamp() {
+		t.Fatalf("the replica is not behind: %v", err)
+	}
+	var realtime []domain.RealtimeEvent
+	f.view.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { realtime = append(realtime, event) })
+	f.view.writeMu.Lock()
+	defer f.view.writeMu.Unlock()
+	ctx, cancel := context.WithTimeout(scaleResourceOutputContext(t), 30*time.Second)
+	defer cancel()
+	operations := f.operations(f.issues[0])
+	for _, op := range operations {
+		if err := f.run(t, ctx, f.issues[0], op, true); err != nil {
+			t.Fatalf("%s: %v", op.event, err)
+		}
+	}
+	if f.view.metadataResidency.logical[f.ws] != installed {
+		t.Fatal("the request replaced the installed image")
+	}
+	if len(realtime) != len(operations) {
+		t.Fatalf("published %d events, want %d", len(realtime), len(operations))
+	}
+	for _, event := range realtime {
+		if !strings.Contains(string(event.Payload), "Renamed by a peer") {
+			t.Fatalf("%s carries the installed team name: %s", event.Type, event.Payload)
+		}
+	}
+	for _, scope := range [][2]string{{"notification", f.issues[0].ID}, {"delivery", ""}} {
+		var count int
+		if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND owner_id=?`, f.ws, scope[0], scope[1], f.watcher).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("%s rows=%d: %v", scope[0], count, err)
+		}
+	}
+}
+
+// Losing access between the admission and the commit stores and publishes
+// nothing, whichever record carried it.
+func TestDiscussionWriteRevokedBeforeCommit(t *testing.T) {
+	for _, during := range []bool{false, true} {
+		for _, scenario := range []string{"epoch", "session"} {
+			name := scenario + " after admission"
+			if during {
+				name = scenario + " during the write"
+			}
+			t.Run(name, func(t *testing.T) {
+				f := newDiscussionWriteFixture(t)
+				if during && (f.dialect == "sqlite" || scenario == "session") {
+					t.Skip("the write already holds the row this revocation changes; see TestDiscussionWriteHoldsSession")
+				}
+				published := 0
+				f.view.SetRealtimeSink(func(string, domain.RealtimeEvent) { published++ })
+				issue := f.issues[0]
+				revoke := func() {
+					ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+					defer cancel()
+					if scenario == "epoch" {
+						advanceCommentEpoch(t, ctx, f.scaleFixture)
+					} else if err := f.Logout(ctx, f.session); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before, seen := businessRows(t, f.view, f.ws, issue.ID), eventIDs(t, f.view, f.ws)
+				for _, op := range f.operations(issue)[:1] {
+					calls := 0
+					ctx := f.admit(t, ContextWithActor(scaleResourceOutputContext(t), f.actor), DiscussionWrite{IssueID: issue.ID, CommentID: op.comment})
+					if !during {
+						revoke()
+					}
+					err := f.view.MutateIssueCommentCreation(ctx, f.ws, issue.ID, *op.input, op.payload, func(data *domain.Bootstrap) error {
+						calls++
+						if during {
+							revoke()
+						}
+						return op.edit(data, data.Issues[0])
+					})
+					if !errors.Is(err, ErrAuthForbidden) && !errors.Is(err, ErrResourceAccessChanged) {
+						t.Fatalf("revoked write returned %v", err)
+					}
+					if during != (calls == 1) && scenario == "epoch" {
+						t.Fatalf("callbacks=%d", calls)
+					}
+				}
+				if after := businessRows(t, f.view, f.ws, issue.ID); !reflect.DeepEqual(before, after) || published != 0 || len(newEvents(t, f.view, f.ws, seen)) != 0 {
+					t.Fatal("a refused write left something behind")
+				}
+			})
+		}
+	}
+}
+
+// A session that ends during the write: the logout waits for the commit, so
+// the write counts as made before it, and the next write is refused.
+func TestDiscussionWriteHoldsSession(t *testing.T) {
+	f := newDiscussionWriteFixture(t)
+	if f.dialect == "sqlite" {
+		t.Skip("SQLite admits one writer at a time")
+	}
+	issue, operations := f.issues[0], f.operations(f.issues[0])
+	seen := eventIDs(t, f.view, f.ws)
+	loggedOut, overtook := make(chan error, 1), errors.New("the logout did not wait for the write")
+	calls, edit := 0, operations[0].edit
+	operations[0].edit = func(data *domain.Bootstrap, issue domain.Issue) error {
+		if calls++; calls == 1 {
+			go func() { loggedOut <- f.Logout(t.Context(), f.session) }()
+		}
+		select {
+		case err := <-loggedOut:
+			return errors.Join(overtook, err)
+		case <-time.After(time.Second):
+		}
+		return edit(data, issue)
+	}
+	if err := f.run(t, scaleResourceOutputContext(t), issue, operations[0], true); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-loggedOut; err != nil {
+		t.Fatal(err)
+	}
+	if events := newEvents(t, f.view, f.ws, seen); len(events) != 1 {
+		t.Fatalf("the write stored %d events", len(events))
+	}
+	before, seen := businessRows(t, f.view, f.ws, issue.ID), eventIDs(t, f.view, f.ws)
+	if err := f.run(t, scaleResourceOutputContext(t), issue, operations[1], true); !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("a write after the logout returned %v", err)
+	}
+	if after := businessRows(t, f.view, f.ws, issue.ID); !reflect.DeepEqual(before, after) || len(newEvents(t, f.view, f.ws, seen)) != 0 {
+		t.Fatal("a refused write left something behind")
+	}
+}
+
+// native authorizes the comment for the older writer, as its HTTP route does.
+func (f *discussionWriteFixture) native(t *testing.T, ctx context.Context, issue string, input domain.CommentCreateInput, merge func(*domain.Bootstrap)) context.Context {
+	t.Helper()
+	_, access, err := f.view.IssueQueryAccess(t.Context(), f.ws, f.actor.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := f.view.BeginIssueWriteAuthorizationRead(ctx, f.actor.ID, nil, IssueWriteAuthorizationRequest{
+		Query: IssueRecordQuery{Workspace: f.ws, Access: &access}, IDs: []string{issue}, CommentCreationIssueID: issue,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(read.Close)
+	if ctx, err = read.Context(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if merge == nil {
+		ctx = read.NativeCommentContext(ctx, f.session, issue, input)
+	} else {
+		ctx, _ = read.WithNativeCommentNotifications(ctx, f.session, issue, input, merge)
+	}
+	if ctx.Value(nativeCommentSessionKey{}) == nil {
+		t.Fatal("the snapshot writer was not selected")
+	}
+	return ctx
+}
+
+// A policy change that leaves the author's access alone costs the older writer
+// one new authorization, not the comment. That holds for its snapshot path and
+// for a write it hands to its ordinary path.
+func TestDiscussionWriteAuthorizesAgainAfterPolicyChange(t *testing.T) {
+	for _, writer := range []string{"snapshot", "ordinary"} {
+		t.Run(writer, func(t *testing.T) {
+			f := newDiscussionWriteFixture(t)
+			if f.dialect == "sqlite" && writer == "ordinary" {
+				t.Skip("SQLite admits one writer at a time")
+			}
+			issue := f.issues[0]
+			issue.ID, issue.Number, issue.Identifier = idgen.New("issue_"), 3, "DISC-3"
+			if err := f.ImportIssues(t.Context(), f.ws, []domain.Issue{issue}); err != nil {
+				t.Fatal(err)
+			}
+			if writer == "ordinary" {
+				// More notifications than the snapshot path merges.
+				tx, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				for i := range commentHistoryLimit + 1 {
+					id := fmt.Sprintf("%s-old-%03d", issue.ID, i)
+					if err := writeContentRecord(t.Context(), tx, f.ws, "notification", issue.ID, domain.Notification{ID: id, RecipientID: f.watcher, Type: "comment", Category: "comments",
+						GroupKey: id, IssueID: issue.ID, ReadAt: &f.at, ArchivedAt: &f.at, CreatedAt: f.at, UpdatedAt: f.at}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, seen := businessRows(t, f.view, f.ws, issue.ID), eventIDs(t, f.view, f.ws)
+			input, id := domain.CommentCreateInput{Body: "Still allowed"}, issue.ID+"-new"
+			calls := 0
+			write := func(retry *NativeCommentRetry) error {
+				activity := ""
+				ctx := f.native(t, ContextWithActor(scaleResourceOutputContext(t), f.actor), issue.ID, input, func(data *domain.Bootstrap) {
+					f.notify(data, data.Issues[0], id, activity, f.at)
+				})
+				if retry != nil {
+					ctx = retry.Context(ctx)
+				}
+				return f.view.MutateIssueCommentCreation(ctx, f.ws, issue.ID, input, map[string]any{"body": input.Body, "commentId": id}, func(data *domain.Bootstrap) error {
+					if calls++; calls == 1 {
+						advanceCommentEpoch(t, t.Context(), f.scaleFixture)
+					}
+					data.Comments[issue.ID] = append(data.Comments[issue.ID], domain.Comment{ID: id, Version: 1, Body: input.Body, User: data.Viewer, CreatedAt: f.at, Reactions: map[string][]string{}})
+					activity = f.activity(data, data.Issues[0], "comment.created", id, f.at)
+					return nil
+				})
+			}
+			err := write(nil)
+			retry, ok := err.(*NativeCommentRetry)
+			if !ok || calls != 1 {
+				t.Fatalf("after %d callbacks: %T %v", calls, err, err)
+			}
+			if after := businessRows(t, f.view, f.ws, issue.ID); !reflect.DeepEqual(before, after) || len(newEvents(t, f.view, f.ws, seen)) != 0 {
+				t.Fatal("the interrupted write left something behind")
+			}
+			if err := write(retry); err != nil || calls != 2 {
+				t.Fatalf("after %d callbacks: %v", calls, err)
+			}
+			var stored int
+			if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND resource_id=?`, f.ws, issue.ID).Scan(&stored); err != nil || stored != 1 || len(newEvents(t, f.view, f.ws, seen)) != 1 {
+				t.Fatalf("stored %d comments: %v", stored, err)
+			}
+		})
+	}
+}
+
+// The database may not answer COMMIT, and a stored write may fail to reach the
+// installed copy. The request keeps its error and does not run again, and the
+// next reader finds the write. A write known to have failed marks nothing.
+func TestDiscussionWriteCommitOutcome(t *testing.T) {
+	for _, writer := range []string{"record", "snapshot", "ordinary", "issue without its row", "comment action"} {
+		t.Run(writer, func(t *testing.T) {
+			f := newDiscussionWriteFixture(t) // One server, without a coordinator.
+			issues := slices.Clone(f.issues)
+			if writer == "snapshot" {
+				issues[0].ID, issues[0].Number, issues[0].Identifier, issues[0].SubscriberIDs = idgen.New("issue_"), 3, "DISC-3", []string{f.actor.ID}
+				if err := f.ImportIssues(t.Context(), f.ws, issues[:1]); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.view.ReloadWorkspace(t.Context(), f.ws); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// write runs one write under hooks and returns its error and the
+			// number of events it stored. Its COMMIT is the only one with a
+			// metadata stamp.
+			write := func(issue domain.Issue, hooks *commitHooks) (error, int) {
+				t.Helper()
+				seen, calls := eventIDs(t, f.view, f.ws), 0
+				op := f.operations(issue)[5] // Changes a thread subscription.
+				ctx := scaleResourceOutputContext(t)
+				if writer == "snapshot" {
+					op = f.operations(issue)[0]
+					ctx = f.native(t, ContextWithActor(ctx, f.actor), issue.ID, *op.input, nil)
+				}
+				edit := op.edit
+				op.edit = func(data *domain.Bootstrap, issue domain.Issue) error {
+					calls++
+					return edit(data, issue)
+				}
+				mutate := func(data *domain.Bootstrap) error { return op.edit(data, issue) }
+				ctx = ContextWithActor(ctx, f.actor)
+				f.view.db.commitHooks.Store(hooks)
+				var err error
+				switch writer {
+				case "issue without its row":
+					// The caller did not declare the issue it changes.
+					err = f.view.MutateWorkspace(ctx, f.ws, op.event, issue.ID, op.payload, mutate)
+				case "comment action":
+					action := domain.CommentAction{ID: issue.ID + "-action", CommentID: issue.ID + "-root", IssueID: issue.ID}
+					op.edit = func(data *domain.Bootstrap, _ domain.Issue) error {
+						calls++
+						data.CommentActions = append(data.CommentActions, action)
+						return nil
+					}
+					ctx = ContextWithCommentActionProposal(WithIssueDiscussionMutation(ctx, issue.ID, action.CommentID),
+						CommentActionProposal{IssueID: issue.ID, CommentID: action.CommentID, Proposed: []domain.CommentAction{action}})
+					err = f.view.MutateWorkspace(ctx, f.ws, "comment.actions_updated", issue.ID, op.payload, mutate)
+				default:
+					err = f.run(t, ctx, issue, op, writer == "record")
+				}
+				f.view.db.commitHooks.Store(nil)
+				if calls != 1 {
+					t.Fatalf("%d callbacks: %v", calls, err)
+				}
+				return err, len(newEvents(t, f.view, f.ws, seen))
+			}
+			refused := errors.New("refused before COMMIT")
+			err, stored := write(issues[0], &commitHooks{beforeCommit: func(tx *sqlTx) {
+				if tx.metadataCommitStamps[f.ws] != nil {
+					tx.writeErr = refused
+				}
+			}})
+			if !errors.Is(err, refused) || stored != 0 || f.view.WorkspaceUnpublished(f.ws) {
+				t.Fatalf("known failure: %v, %d events, marked=%t", err, stored, f.view.WorkspaceUnpublished(f.ws))
+			}
+			err, stored = write(issues[0], &commitHooks{commitAnswer: func(tx *sqlTx, err error) error {
+				if err == nil && tx.metadataCommitStamps[f.ws] != nil {
+					return driver.ErrBadConn
+				}
+				return err
+			}})
+			if !errors.Is(err, driver.ErrBadConn) || errors.Is(err, ErrDatabaseWriteBusy) || errors.Is(err, ErrDatabaseUnavailable) || stored != 1 {
+				t.Fatalf("unknown outcome: %v, %d events", err, stored)
+			}
+			assertUnpublishedThenRefreshed(t, f.scaleFixture, f.view, f.ws)
+			if writer == "snapshot" {
+				return // It installs nothing.
+			}
+			err, stored = write(issues[1], &commitHooks{afterCommit: func(tx *sqlTx) {
+				delete(tx.metadataCommitStamps, f.ws) // The installation needs it.
+			}})
+			if !errors.Is(err, ErrBoundedMetadataCoverage) || stored != 1 {
+				t.Fatalf("failed installation: %v, %d events", err, stored)
+			}
+			assertUnpublishedThenRefreshed(t, f.scaleFixture, f.view, f.ws)
+		})
+	}
+}
+
+// A logout or a member's removal holds the session and then moves the epoch.
+// Every comment writer waits for the session before it holds anything else, so
+// the two never wait for each other.
+func TestDiscussionWriteWaitsForRemoval(t *testing.T) {
+	// The callbacks that run before the write needs the session.
+	for writer, callbacks := range map[string]int{"record": 0, "snapshot": 1, "ordinary": 0} {
+		t.Run(writer, func(t *testing.T) {
+			f := newDiscussionWriteFixture(t)
+			if f.dialect == "sqlite" {
+				t.Skip("SQLite admits one writer at a time")
+			}
+			issue, op := f.issues[0], f.operations(f.issues[0])[0]
+			ctx := ContextWithActor(scaleResourceOutputContext(t), f.actor)
+			if writer == "record" {
+				ctx = f.admit(t, ctx, DiscussionWrite{IssueID: issue.ID})
+			} else {
+				issue.ID, issue.Number, issue.Identifier, issue.SubscriberIDs = idgen.New("issue_"), 3, "DISC-3", []string{f.actor.ID}
+				if err := f.ImportIssues(t.Context(), f.ws, []domain.Issue{issue}); err != nil {
+					t.Fatal(err)
+				}
+				op = f.operations(issue)[0]
+				ctx = f.native(t, ctx, issue.ID, *op.input, nil)
+				if writer == "ordinary" {
+					// A new subscriber sends the write to the ordinary writer.
+					issue.SubscriberIDs = append(issue.SubscriberIDs, f.watcher)
+					if err := f.ImportIssues(t.Context(), f.ws, []domain.Issue{issue}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			before, seen := businessRows(t, f.view, f.ws, issue.ID), eventIDs(t, f.view, f.ws)
+			removal, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer removal.Rollback()
+			var held string
+			if err := removal.QueryRowContext(t.Context(), `SELECT user_id FROM auth_sessions WHERE token_hash=? FOR UPDATE`, tokenHash(f.session)).Scan(&held); err != nil {
+				t.Fatal(err)
+			}
+			waiting, once := make(chan struct{}), sync.Once{}
+			ctx = WithSQLStatementObserver(ctx, func(query string) {
+				if strings.Contains(query, "FROM auth_sessions") {
+					once.Do(func() { close(waiting) })
+				}
+			})
+			calls, done := 0, make(chan error, 1)
+			go func() {
+				done <- f.view.MutateIssueCommentCreation(ctx, f.ws, issue.ID, *op.input, op.payload, func(data *domain.Bootstrap) error {
+					calls++
+					return op.edit(data, data.Issues[0])
+				})
+			}()
+			select {
+			case <-waiting:
+			case err := <-done:
+				t.Fatalf("the write did not ask for the session: %v", err)
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("the write did not wait for the session: %v", err)
+			case <-time.After(500 * time.Millisecond):
+			}
+			for _, statement := range []struct {
+				query string
+				args  []any
+			}{
+				{`DELETE FROM auth_sessions WHERE token_hash=?`, []any{tokenHash(f.session)}},
+				{`DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, []any{f.data.Workspace.ID, f.actor.ID}},
+			} {
+				if _, err := removal.ExecContext(t.Context(), statement.query, statement.args...); err != nil {
+					t.Fatalf("the removal failed: %v", err)
+				}
+			}
+			if err := removal.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; !errors.Is(err, ErrAuthForbidden) || calls != callbacks {
+				t.Fatalf("after %d callbacks: %v", calls, err)
+			}
+			if after := businessRows(t, f.view, f.ws, issue.ID); !reflect.DeepEqual(before, after) || len(newEvents(t, f.view, f.ws, seen)) != 0 {
+				t.Fatal("a refused write left something behind")
+			}
+		})
+	}
+}
+
+// The recipient and the delivery worker change their rows without the issue
+// lock. Only that conflict is retried, on the current row.
+func TestDiscussionWriteKeepsNotificationProgress(t *testing.T) {
+	f := newDiscussionWriteFixture(t)
+	if f.dialect == "sqlite" {
+		t.Skip("SQLite admits one writer at a time")
+	}
+	issue, operations := f.issues[0], f.operations(f.issues[0])
+	if err := f.run(t, scaleResourceOutputContext(t), issue, operations[0], true); err != nil {
+		t.Fatal(err)
+	}
+	calls, edit := 0, operations[1].edit
+	operations[1].edit = func(data *domain.Bootstrap, issue domain.Issue) error {
+		if calls++; calls == 1 {
+			delivery := data.NotificationDeliveries[0]
+			delivery.Status, delivery.Attempts = "sent", 1
+			raw, err := json.Marshal(delivery)
+			if err != nil {
+				return err
+			}
+			if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_content_records SET data=?,status='sent' WHERE workspace_key=? AND kind='delivery' AND id=?`, raw, f.ws, delivery.ID); err != nil {
+				return err
+			}
+		} else if data.NotificationDeliveries[0].Status != "sent" {
+			t.Error("the retry did not read the current delivery")
+		}
+		return edit(data, issue)
+	}
+	if err := f.run(t, scaleResourceOutputContext(t), issue, operations[1], true); err != nil || calls != 2 {
+		t.Fatalf("calls=%d: %v", calls, err)
+	}
+}
+
+// The first subscription of a workspace declares its collection in the root.
+// It waits for the root before it holds the issue, or it would deadlock with
+// a writer that holds the root and wants the issue.
+func TestDiscussionFirstSubscriptionLocksRootBeforeIssue(t *testing.T) {
+	f := newDiscussionThreadFixture(t, false)
+	if f.dialect == "sqlite" {
+		t.Skip("SQLite admits one writer at a time")
+	}
+	issue := f.issues[0]
+	var raw []byte
+	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_states WHERE workspace_key=?`, f.ws).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]json.RawMessage
+	shapes := map[string]string{}
+	if err := errors.Join(json.Unmarshal(raw, &root), json.Unmarshal(root[metadataCollectionsKey], &shapes)); err != nil {
+		t.Fatal(err)
+	}
+	delete(root, "threadSubscriptions")
+	delete(shapes, "threadSubscriptions")
+	var err error
+	if root[metadataCollectionsKey], err = json.Marshal(shapes); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err = json.Marshal(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_states SET data=? WHERE workspace_key=?`, raw, f.ws); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback()
+	var locked int
+	if err := holder.QueryRowContext(t.Context(), `SELECT 1 FROM workspace_states WHERE workspace_key=? FOR UPDATE`, f.ws).Scan(&locked); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(scaleResourceOutputContext(t), 20*time.Second)
+	defer cancel()
+	waiting, done := make(chan struct{}, 8), make(chan error, 1)
+	ctx = WithSQLStatementObserver(ctx, func(query string) {
+		if strings.Contains(query, "FROM workspace_states WHERE") && strings.Contains(query, "FOR UPDATE") {
+			select {
+			case waiting <- struct{}{}:
+			default:
+			}
+		}
+	})
+	var subscribe discussionOperation
+	for _, op := range f.operations(issue) {
+		if op.event == "comment.thread_subscription" {
+			subscribe = op
+		}
+	}
+	go func() { done <- f.run(t, ctx, issue, subscribe, true) }()
+	select {
+	case <-waiting:
+	case err := <-done:
+		t.Fatalf("the write did not wait for the root: %v", err)
+	}
+	if err := holder.QueryRowContext(t.Context(), `SELECT 1 FROM issue_records WHERE workspace_key=? AND id=? FOR UPDATE NOWAIT`, f.ws, issue.ID).Scan(&locked); err != nil {
+		t.Fatalf("the write holds the issue while it waits for the root: %v", err)
+	}
+	if err := holder.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := f.view.subscriptionsOf(t.Context(), f.ws, issue.ID); err != nil || len(saved) != 1 {
+		t.Fatalf("saved %+v: %v", saved, err)
+	}
+}

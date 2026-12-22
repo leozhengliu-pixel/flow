@@ -296,6 +296,10 @@ func openOutageVerificationDB(t *testing.T, config store.DatabaseConfig) *sql.DB
 		driver = "pgx"
 	case "sqlite":
 		dsn = config.Path
+	case "mysql":
+		if target, err := url.Parse(dsn); err == nil && target.Scheme == "mysql" {
+			dsn = fmt.Sprintf("%s@tcp(%s)%s?interpolateParams=true", target.User, target.Host, target.Path)
+		}
 	}
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
@@ -441,7 +445,7 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 		{"issue-move-member-directory", "UpdateIssueRecord", "FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id", moveIssue},
 		{"personal-key", "mutateWorkspaceScopedWithAggregate", roleRead, outageRequest{http.MethodPost, "/api/api-keys", `{"name":"Outage request","scopes":["read"]}`, cookie}},
 		{"personal-key-teams", "mutateWorkspaceScopedWithAggregate", teamIDsRead, outageRequest{http.MethodPost, "/api/api-keys", `{"name":"Outage request","scopes":["read"]}`, cookie}},
-		{"issue-create", "createBoundedIssueRecords", roleRead, createIssue},
+		{"issue-create", "createBoundedIssueRecords", "FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id", createIssue},
 		{"issue-create-default-team", "createIssue", "FROM workspace_memberships ", outageRequest{http.MethodPost, "/api/issue-records", `{"title":"Outage issue"}`, cookie}},
 		{"issue-edit", "UpdateIssueRecord", roleRead, outageRequest{http.MethodPatch, "/api/issue-records/" + issue.ID, `{"title":"Outage edit"}`, cookie}},
 		{"issue-permissions", "mutateIssueScope", roleRead, outageRequest{http.MethodPut, "/api/issues/" + issue.ID + "/permissions", `{"permissions":[]}`, cookie}},
@@ -450,7 +454,7 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 		{"review-submit", "submitReview", roleRead, outageRequest{http.MethodPost, reviewPath + "/submit", `{"decision":"approve"}`, cookie}},
 		{"review-comment", "commentOnReview", roleRead, outageRequest{http.MethodPost, reviewPath + "/comments", `{"body":"Outage review comment"}`, cookie}},
 		{"review-resolve", "resolveReviewThread", roleRead, outageRequest{http.MethodPatch, reviewPath + "/comments/outage-thread", `{"resolved":true}`, cookie}},
-		{"project-record", "mutateWorkspaceScopedWithAggregate", roleRead, outageRequest{http.MethodPatch, "/api/projects/" + project.ID, `{"summary":"Outage edit"}`, cookie}},
+		{"project-record", "writeProjectSummary", roleRead, outageRequest{http.MethodPatch, "/api/projects/" + project.ID, `{"summary":"Outage edit"}`, cookie}},
 		{"scoped-workflow-state", "mutateScoped", roleRead, outageRequest{http.MethodPost, teamPath + "/states", `{"name":"Outage state","type":"started"}`, cookie}},
 		{"team-create", "CreateTeamRecords", roleRead, outageRequest{http.MethodPost, workspacePath + "/teams", `{"name":"Outage team","key":"OUT"}`, cookie}},
 		{"team-create-members", "createTeam", teamMembersRead, outageRequest{http.MethodPost, workspacePath + "/teams", `{"name":"Outage team","key":"OUT"}`, cookie}},

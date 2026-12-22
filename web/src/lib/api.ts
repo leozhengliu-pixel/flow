@@ -1,6 +1,7 @@
 import { trackUserSettingsWrite } from './user-settings-overrides';
 import { flushBeforeSessionEnd } from "@/lib/session-cache-registry";
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
+import { beginProjectRead, type beginProjectEdit } from './project-journal'
 import { clearLocalStores } from '@/lib/local-store-db'
 import { enqueueDocumentWrite } from '@/lib/serial-save'
 import type {
@@ -447,8 +448,17 @@ export function fetchBootstrap(workspaceKey?: string, projection?: BootstrapProj
   if (projection) headers['X-Flow-Projection'] = projection
   // The server bounds concurrent metadata loads and answers a crowd with 503 + Retry-After.
   const shadow = captureLocalStoreBootstrap(headers, projection)
+  const read = workspaceKey ? beginProjectRead(workspaceKey, projection ? undefined : headers) : undefined
   // Fetch the viewer's current snapshot without queuing behind an HTTP cache fill.
-  return requestRetryingBusy<BootstrapData>('/api/issue-records/bootstrap', {headers, signal, quiet, cache: 'no-store', onResponse: shadow?.observe}).then(normalizeBootstrapData).then(rememberTrashRetention).then(rememberUploadLimit).then(rememberChatPlatform).then(data => shadow?.record(data) ?? data)
+  return requestRetryingBusy<BootstrapData>('/api/issue-records/bootstrap', {
+    headers, signal, quiet, cache: 'no-store',
+    onResponse(response) {
+      shadow?.observe(response)
+      read?.observe(response)
+    },
+  }).then(normalizeBootstrapData).then(rememberTrashRetention).then(rememberUploadLimit).then(rememberChatPlatform)
+    .then(data => shadow?.record(data) ?? data)
+    .then(data => signal?.aborted ? data : read?.record(data) ?? data)
 }
 export type IssueQueryInput = {
   q?: string;
@@ -3871,10 +3881,12 @@ export function createProject(input: ProjectCreateInput): Promise<Project> {
 export function updateProject(
   projectId: string,
   input: ProjectMutationInput,
+  edit?: ReturnType<typeof beginProjectEdit>,
 ): Promise<Project> {
   return request(`/api/projects/${projectId}`, {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...edit?.headers },
+    onResponse: edit?.observe,
     body: JSON.stringify(input),
   });
 }

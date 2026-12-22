@@ -811,7 +811,8 @@ func TestColdIncrementalPublicationAfterHotWriters(t *testing.T) {
 		if err != nil {
 			t.Fatal("HOT workflow run", err)
 		}
-		if err := view.MutateLabelDeletion(t.Context(), workspace, "label.deleted", fmt.Sprintf("ci-label-%d", i), false, func(*domain.Bootstrap) error { return nil }); err != nil {
+		id := fmt.Sprintf("ci-label-%d", i)
+		if err := view.MutateLabelDeletion(t.Context(), workspace, "label.deleted", id, false, removeColdFixtureLabel(id)); err != nil {
 			t.Fatal("HOT label deletion", err)
 		}
 		coldIncrementalAssertExact(t, f, view, workspace, fmt.Sprintf("after HOT writes %d", i))
@@ -1087,6 +1088,10 @@ func TestOptimisticResidentReloadPreservesConcurrentLocalWrite(t *testing.T) {
 	coldIncrementalAssertExact(t, f, view, workspace, "after raced optimistic reload")
 }
 
+// Only the journal head moves during this build. The image is installed at the
+// head it read, never at the newer one, and later changes are still applied.
+// TestFullReloadInstallsWhileJournalAdvances covers a moved revision, which
+// still forces a rebuild.
 func TestOptimisticResidentReloadRetriesJournalHeadRace(t *testing.T) {
 	f, view, workspace := coldIncrementalFixture(t)
 	forgetColdPublications(view.metadataResidency, workspace)
@@ -1129,10 +1134,26 @@ func TestOptimisticResidentReloadRetriesJournalHeadRace(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, applied, ok := view.residentStamp(workspace)
-	if !ok || after == before || applied != beforeHead+1 {
-		t.Fatalf("journal-head race installed stamp %v at head %d, want changed stamp and head %d (before %v)", after, applied, beforeHead+1, before)
+	if !ok || after == before || applied != beforeHead {
+		t.Fatalf("journal-head race installed stamp %v at head %d, want changed stamp and the head it read, %d (before %v)", after, applied, beforeHead, before)
 	}
 	coldIncrementalAssertExact(t, f, view, workspace, "after journal-head race")
+	tx := beginFenceTx(t, f.SQLiteStore)
+	journalScalePut(t, tx, workspace, "workspaceSettings", "requireTwoFactor", true)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	stamp, head, _, err := view.readResidentPublicationStamp(t.Context(), workspace, f.data.Workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ReloadWorkspace(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	if got, applied, _ := view.residentStamp(workspace); got != stamp || applied != head || got == after {
+		t.Fatalf("next reload installed stamp %v at head %d, want %v at %d", got, applied, stamp, head)
+	}
+	coldIncrementalAssertExact(t, f, view, workspace, "after the change behind the newer head")
 }
 
 func TestColdIncrementalReloadChecksJournalHead(t *testing.T) {

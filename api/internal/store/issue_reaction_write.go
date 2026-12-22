@@ -82,14 +82,12 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 			return err
 		}
 	}
+	// Release links need an exact image even without a coordinator.
+	// Refresh without the callback's timestamp operation or lease.
+	needsRefresh := releases || timing && s.coordinator != nil
+	refreshCtx := ctx
 	if timing {
 		ctx, _ = s.WithMetadataTimestampInputs(ctx)
-		var release func()
-		ctx, release, err = s.tryAdmitAdditionalMetadataWork(ctx, metadataTimestampInputBytes)
-		if err != nil {
-			return err
-		}
-		defer release()
 	}
 	ctx, finishTimestampInputs, err := s.startMetadataTimestampInputs(ctx)
 	if err != nil {
@@ -102,6 +100,7 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 	committed := false
 	var changedIssues []string
 	traceStart(ctx, "issue")
+	var callbackStarted bool
 	apply := func(ctx context.Context) error {
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
@@ -109,10 +108,9 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		defer s.writeMu.Unlock()
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
-		if releases || timing && s.coordinator != nil {
-			reload := context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
-			if err := s.reloadResidentWorkspace(reload, workspace); err != nil {
-				return fmt.Errorf("reload workspace before mutation: %w", err)
+		if needsRefresh {
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
+				return err
 			}
 		}
 		if _, found := s.storedWorkspace(workspace); !found {
@@ -207,7 +205,7 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		if data.Workspace.ID != baseStamp.workspaceID {
 			return ErrResourceAccessChanged
 		}
-		if releases && stored.Stamp() != baseStamp {
+		if needsRefresh && (stored.Stamp() != baseStamp || stored.behind.Load()) {
 			return errMutationCopyStale
 		}
 		attempt.rows = s.newIssueMutationRows(tx, workspace)
@@ -372,6 +370,7 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		}
 		transferred = true
 		traceMark(ctx, "load")
+		callbackStarted = true
 		aggregate, callbackErr := mutate(&data)
 		data.FormerMembers, data.CollaborationUpdates = nil, nil
 		if err := attempt.lookups.check(); err != nil {
@@ -479,7 +478,7 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		}
 		var previous json.RawMessage
 		if webhookEnabled {
-			eventPublication, err := s.prepareMetadataAggregatePrevious(ctx, metadataAggregateImage{Source: selected}, metadataAggregateImage{Source: restored}, aggregate)
+			eventPublication, err := s.prepareMetadataAggregatePrevious(ctx, metadataAggregateImage{Source: selected}, metadataAggregateImage{Source: restored}, eventAggregateRef(eventType, aggregate))
 			if err != nil {
 				return err
 			}
@@ -519,7 +518,7 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		}
 		defer eventSource.Release()
 		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: metadataBefore},
-			metadataAggregateImage{Source: eventSource}, aggregate, false, payloadRaw, eventType)
+			metadataAggregateImage{Source: eventSource}, eventAggregateRef(eventType, aggregate), false, payloadRaw, eventType)
 		if err != nil {
 			return err
 		}
@@ -584,12 +583,38 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		committed = true
 		return nil
 	}
+	refresh := s.refreshConflictedLogicalMetadata(refreshCtx, workspace)
 	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
-		if timing && s.coordinator != nil {
-			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
+		callbackStarted = false
+		if needsRefresh {
+			if err := s.refreshCoordinatedSource(refreshCtx, workspace); err != nil {
+				return PreWriteDatabaseError(err)
+			}
+		}
+		if timing {
+			var release func()
+			var err error
+			ctx, release, err = s.tryAdmitAdditionalMetadataWork(ctx, metadataTimestampInputBytes)
+			if err != nil {
+				return err
+			}
+			defer release()
+			if s.coordinator != nil {
+				return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
+			}
 		}
 		return apply(ctx)
-	}, s.refreshConflictedLogicalMetadata(ctx, workspace))
+	}, func(conflict error) error {
+		if needsRefresh && errors.Is(conflict, errMutationCopyStale) {
+			// Only a pre-callback conflict may use the next preflight
+			// to recover a missing baseline.
+			if callbackStarted {
+				return conflict
+			}
+			return nil
+		}
+		return refresh(conflict)
+	})
 	if metadataWritten || timing && committed {
 		s.dropMetadataCache(ctx, workspace)
 	}

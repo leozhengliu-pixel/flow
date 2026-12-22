@@ -29,7 +29,12 @@ func visitPendingProjectProgress(ctx context.Context, projects metadataLogicalNo
 
 func (s *SQLiteStore) backfillInstalledProjectProgress(ctx context.Context, workspace string) error {
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			s.writeMu.Unlock()
+		}
+	}()
 	read, found, err := s.BeginInstalledMetadataRead(ctx, workspace)
 	if err != nil || !found {
 		return err
@@ -54,12 +59,16 @@ func (s *SQLiteStore) backfillInstalledProjectProgress(ctx context.Context, work
 	}
 	if source.Stamp() != base {
 		// A peer may have built a history or changed its inputs since the
-		// startup load. Retry the pending check on the current generation.
+		// startup load. Drop the transaction, read lease and writer lock
+		// before waiting for a refresh. The background retry must check
+		// for missing histories again even if someone else caught us up.
 		if err := tx.Rollback(); err != nil {
 			return err
 		}
 		read.Close()
-		if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
+		locked = false
+		s.writeMu.Unlock()
+		if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
 			return err
 		}
 		return ErrConcurrentWrite

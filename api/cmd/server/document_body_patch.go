@@ -185,35 +185,72 @@ func documentBodyFields(input documentInput) bool {
 	return input.Content != nil || input.ContentData != nil || input.ContentState != nil
 }
 
+type documentBodyHead struct {
+	collaboration  string
+	version        int64
+	contentVersion int64
+	role           string
+}
+
+// Return only the body fence. Keep the permission projection and any
+// retained document strings inside their read lifetime.
+func (s *server) documentBodyHead(ctx context.Context, workspace, id, userID string, key *domain.APIKey) (documentBodyHead, error) {
+	var data domain.Bootstrap
+	if s.store.DocumentPointSaveEnabled() && key == nil {
+		read, err := s.store.BeginIssueReadSnapshot(ctx, workspace)
+		if err != nil {
+			return documentBodyHead{}, err
+		}
+		defer read.Close()
+		data, err = read.DocumentSaveAccess(workspace, userID, id, nil)
+		if err != nil {
+			return documentBodyHead{}, err
+		}
+		if _, err := read.End(); err != nil {
+			return documentBodyHead{}, err
+		}
+		if err := read.Validate(); err != nil {
+			return documentBodyHead{}, err
+		}
+	} else {
+		read, err := s.store.BeginDocumentDetailRead(ctx, workspace, userID, key, store.DocumentReadRequest{
+			Ref: id, SkipProjects: true, AuthorizationOnly: true,
+		})
+		if err != nil {
+			return documentBodyHead{}, err
+		}
+		defer read.Close()
+		data = read.Data
+	}
+	document, err := documentByID(&data, id)
+	if err != nil || document.ID != id {
+		return documentBodyHead{}, nil
+	}
+	return documentBodyHead{
+		collaboration: strings.Clone(firstNonEmpty(document.CollaborationID, document.ID)),
+		version:       document.Version, contentVersion: document.ContentVersion,
+		role: strings.Clone(documentRole(s, data, *document)),
+	}, nil
+}
+
 func (s *server) prepareDocumentBodyPatch(r *http.Request, generation store.DocumentBodyGeneration, input documentInput) (documentInput, func(), error) {
 	ctx := r.Context()
-	if s.canUseDocumentPointSave(r) {
-		if err := s.ensureCurrentWorkspace(ctx, generation.Workspace); err != nil {
-			return input, nil, err
-		}
-	}
 	userID := authUser(r).ID
 	if s.authDisabled {
 		userID = ""
 	}
-	read, err := s.store.BeginDocumentDetailRead(ctx, generation.Workspace, userID, documentRecordCredential(r), store.DocumentReadRequest{
-		Ref: generation.RecordID, SkipProjects: true, AuthorizationOnly: true,
-	})
+	head, err := s.documentBodyHead(ctx, generation.Workspace, generation.RecordID, userID, documentRecordCredential(r))
 	if err != nil {
 		return input, nil, err
 	}
-	document, err := documentByID(&read.Data, generation.RecordID)
-	if err != nil || !canEditDocument(documentRole(s, read.Data, *document)) {
-		read.Close()
+	if !canEditDocument(head.role) {
 		return input, nil, store.ErrAuthForbidden
 	}
-	version, contentVersion := document.Version, document.ContentVersion
-	current := firstNonEmpty(document.CollaborationID, document.ID)
-	read.Close()
+	version, contentVersion, current := head.version, head.contentVersion, head.collaboration
 	if current != generation.CollaborationID || input.ExpectedContentVersion != nil && *input.ExpectedContentVersion != contentVersion {
 		return input, nil, store.ErrDocumentBodyGeneration
 	}
-	base, err := s.store.BeginDocumentCheckpointBase(ctx, generation.Workspace, generation.RecordID, version, contentVersion, true)
+	base, err := s.store.BeginDocumentBodyBase(ctx, generation.Workspace, generation.RecordID, version, contentVersion)
 	if err != nil {
 		return input, nil, err
 	}

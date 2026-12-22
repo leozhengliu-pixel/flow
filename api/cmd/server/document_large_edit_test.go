@@ -42,10 +42,12 @@ func TestDocumentLargeEditAcrossWritePaths(t *testing.T) {
 
 func testDocumentLargeEditAcrossWritePaths(t *testing.T, repo *store.SQLiteStore) {
 	ctx := t.Context()
-	const workspace = "test-workspace"
 	service := &server{store: repo, uploadPath: t.TempDir()}
 	host := httptest.NewServer(newHandler(service))
-	defer host.Close()
+	// Its own workspace and admin: the seeded admin exists only in a database
+	// no other test has added a user to.
+	fixture := scaleCreateFixture(t, repo, service, host)
+	admin, workspace := fixture.admin, fixture.data.Workspace.URLKey
 	var sinkMu sync.Mutex
 	published := map[string]json.RawMessage{}
 	repo.SetWebhookSink(func(workspace string, event domain.DomainEvent) {
@@ -78,21 +80,11 @@ func testDocumentLargeEditAcrossWritePaths(t *testing.T, repo *store.SQLiteStore
 	}); err != nil {
 		t.Fatal(err)
 	}
-	admin := authClient(t)
-	authRequest[domain.AuthSession](t, admin, http.MethodPost, host.URL+"/api/auth/login", map[string]string{"email": "admin@example.test", "password": "test-password"}, "", http.StatusOK)
 	key := authRequest[struct {
-		ID     string `json:"id"`
 		Secret string `json:"secret"`
 	}](t, admin, http.MethodPost, host.URL+"/api/api-keys", map[string]any{"name": "Large documents " + suffix, "scopes": []string{"read", "write"}}, workspace, http.StatusCreated)
 	keySecret := key.Secret
 	scaleWarmCredential(t, repo, workspace, keySecret)
-	defer func() {
-		_ = repo.MutateWorkspace(ctx, workspace, "test.cleanup", webhookID, nil, func(data *domain.Bootstrap) error {
-			data.Webhooks = slices.DeleteFunc(data.Webhooks, func(item domain.Webhook) bool { return item.ID == webhookID })
-			data.APIKeys = slices.DeleteFunc(data.APIKeys, func(item domain.APIKey) bool { return item.ID == key.ID })
-			return nil
-		})
-	}()
 	documentURL := func(id string) string { return host.URL + "/api/documents/" + id }
 	read := func(id string) domain.Document {
 		return authRequest[domain.Document](t, admin, http.MethodGet, documentURL(id), nil, workspace, http.StatusOK)
@@ -152,7 +144,7 @@ func testDocumentLargeEditAcrossWritePaths(t *testing.T, repo *store.SQLiteStore
 	}
 
 	// MCP save_document with an API key.
-	mcp := &mcpContractFixture{repository: repo, service: service, host: host, data: repo.Bootstrap(), secret: keySecret}
+	mcp := &mcpContractFixture{repository: repo, service: service, host: host, data: fixture.data, secret: keySecret}
 	viaMCP := largeDocumentMarkdown("mcp", 200<<10)
 	mcpObject(t, mcp, "save_document", map[string]any{"id": created.ID, "content": viaMCP})
 	if got := read(created.ID); got.Content != viaMCP || got.Version != 2 {

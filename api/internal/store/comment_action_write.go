@@ -637,7 +637,7 @@ func (s *SQLiteStore) mutateBoundedCommentActionProposal(ctx context.Context, wo
 		}
 		defer eventSource.Release()
 		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: attempt.inputs.source},
-			metadataAggregateImage{Source: eventSource}, aggregate, false, payloadRaw, eventType)
+			metadataAggregateImage{Source: eventSource}, eventAggregateRef(eventType, aggregate), false, payloadRaw, eventType)
 		if err != nil {
 			return err
 		}
@@ -647,10 +647,10 @@ func (s *SQLiteStore) mutateBoundedCommentActionProposal(ctx context.Context, wo
 			Payload: payloadRaw, CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: data.Workspace.ID, WorkspaceKey: workspace}); err != nil {
 			return err
 		}
-		if err := tx.Commit(); err != nil {
+		if err := s.markCommitted(tx, workspace, tx.Commit()); err != nil {
 			return err
 		}
-		if err := install(); err != nil {
+		if err := s.markCommitted(tx, workspace, install()); err != nil {
 			return err
 		}
 		traceMark(ctx, "persist")

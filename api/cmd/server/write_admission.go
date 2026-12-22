@@ -160,6 +160,9 @@ func noteWriteRefusal(w http.ResponseWriter, err error) {
 // store refusal.
 func writeRefusalStage(err error) (telemetry.Stage, string) {
 	switch {
+	case errors.Is(err, store.ErrResourceAccessChanged):
+		// The access policy moved during every attempt.
+		return telemetry.Authorization, "access_changed"
 	case errors.Is(err, store.ErrWriteLockBusy):
 		return telemetry.WriteLockWait, "write_lock_busy"
 	case errors.Is(err, store.ErrMetadataWorkBudget):

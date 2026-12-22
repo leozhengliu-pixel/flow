@@ -23,6 +23,7 @@ type legacyDiscussionAttempt struct {
 	lookups    *issueEditorLookups
 	releases   *issueReleaseInputs
 	base       *legacyRecordBase
+	target     legacyDiscussionTarget
 	ctx        context.Context
 	workspace  string
 	once       sync.Once
@@ -210,7 +211,7 @@ func (s *SQLiteStore) prepareLegacyDiscussionAttempt(ctx context.Context, worksp
 		if err != nil {
 			return nil, err
 		}
-		if !missing {
+		if !missing && family.kind != "issue" {
 			continue
 		}
 		var tx *sqlTx
@@ -226,7 +227,19 @@ func (s *SQLiteStore) prepareLegacyDiscussionAttempt(ctx context.Context, worksp
 		}
 		var frozen *metadataLogicalSource
 		if family.kind == "issue" {
-			frozen, err = s.prepareLegacyIssueImage(capture, tx, workspace, current)
+			r.target, err = r.discussionTarget(capture, tx, issueID, false)
+			if !missing {
+				// A warm native image may contain duplicate issue occurrences.
+				// Keep them intact and verify its selected occurrence at write.
+				release()
+				if err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if err == nil {
+				frozen, err = s.prepareLegacyIssueImage(capture, tx, workspace, current)
+			}
 		} else {
 			frozen, err = s.prepareLegacyContentImage(capture, tx, workspace, current, family.kind)
 		}
@@ -337,19 +350,19 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 	}
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	ctx = trackMetadataWorkDemand(ctx)
-	ctx, release, err := s.tryAdmitAdditionalMetadataWork(ctx, metadataTimestampInputBytes)
-	if err != nil {
-		return err
-	}
-	defer release()
+	// A refresh builds an independent source and cannot borrow unbound
+	// timestamp inputs from the pending callback.
+	refreshCtx := ctx
 	ctx, finishInputs, err := s.startMetadataTimestampInputs(ctx)
 	if err != nil {
 		return err
 	}
 	defer finishInputs()
+	var boundTarget *legacyDiscussionTarget
 	var committed domain.DomainEvent
 	var realtime json.RawMessage
 	written := false
+	needsRefresh := releases || s.coordinator != nil
 	apply := func(ctx context.Context) error {
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
@@ -358,10 +371,11 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
 		traceStart(ctx, "full")
-		if releases || s.coordinator != nil {
-			reload := context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
-			if err := s.reloadResidentWorkspace(reload, workspace); err != nil {
-				return fmt.Errorf("reload workspace before mutation: %w", err)
+		if needsRefresh {
+			// A peer may have committed while we waited for either lock.
+			// Reject that attempt before binding inputs or calling mutate.
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
+				return fmt.Errorf("check workspace before mutation: %w", err)
 			}
 			traceMark(ctx, "reload")
 		}
@@ -386,6 +400,9 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 				attempt.Close()
 			}
 		}()
+		if boundTarget != nil && attempt.target != *boundTarget {
+			return errLegacyDiscussionTargetChanged
+		}
 		if releases {
 			attempt.releases, err = s.loadIssueReleaseInputs(ctx, attempt.inputs.input.source, attempt.Data, issueID, releaseInput.requested)
 			if err != nil {
@@ -404,6 +421,8 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 		}
 		transferred = true
 		traceMark(ctx, "load")
+		target := attempt.target
+		boundTarget = &target
 		aggregate, callbackErr := mutate(attempt.Data)
 		attempt.Data.FormerMembers, attempt.Data.CollaborationUpdates = nil, nil
 		attempt.Data.ViewerRole, attempt.Data.ViewerTeamIDs = attempt.NativeRole, nil
@@ -442,7 +461,7 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 		}
 		var previous json.RawMessage
 		if webhookEnabled {
-			eventPublication, err := s.prepareMetadataAggregatePrevious(ctx, metadataAggregateImage{Source: attempt.Before}, metadataAggregateImage{Source: callback}, aggregate)
+			eventPublication, err := s.prepareMetadataAggregatePrevious(ctx, metadataAggregateImage{Source: attempt.Before}, metadataAggregateImage{Source: callback}, eventAggregateRef(eventType, aggregate))
 			if err != nil {
 				return err
 			}
@@ -471,7 +490,7 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 		}
 		event := domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregate,
 			Payload: payloadRaw, PreviousValues: previous, CreatedAt: time.Now().UTC()}
-		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: attempt.Before}, metadataAggregateImage{Source: counted}, aggregate, false, payloadRaw, eventType)
+		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: attempt.Before}, metadataAggregateImage{Source: counted}, eventAggregateRef(eventType, aggregate), false, payloadRaw, eventType)
 		if err != nil {
 			return err
 		}
@@ -501,6 +520,9 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 			return errMutationCopyStale
 		}
 		if err := attempt.base.LockForPersistence(ctx, tx, workspace, counted); err != nil {
+			return err
+		}
+		if err := attempt.checkDiscussionTarget(ctx, tx, issueID); err != nil {
 			return err
 		}
 		if err := s.persistLegacyImportInputs(ctx, tx, workspace, counted); err != nil {
@@ -559,23 +581,45 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 			CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: baseStamp.workspaceID, WorkspaceKey: workspace}); err != nil {
 			return err
 		}
-		if err := tx.Commit(); err != nil {
+		if err := s.markCommitted(tx, workspace, tx.Commit()); err != nil {
 			return err
 		}
 		written = true
-		if err := publication.Install(); err != nil {
+		if err := s.markCommitted(tx, workspace, publication.Install()); err != nil {
 			return err
 		}
 		committed, realtime = event, nextRealtime
 		traceMark(ctx, "persist")
 		return nil
 	}
+	refresh := s.refreshConflictedLogicalMetadata(refreshCtx, workspace)
 	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		if needsRefresh {
+			if err := s.refreshCoordinatedSource(refreshCtx, workspace); err != nil {
+				return fmt.Errorf("reload workspace before mutation: %w", PreWriteDatabaseError(err))
+			}
+		}
+		// Do not hold the parser allowance while waiting for a refresh.
+		ctx, release, err := s.tryAdmitAdditionalMetadataWork(ctx, metadataTimestampInputBytes)
+		if err != nil {
+			return err
+		}
+		defer release()
 		if s.coordinator != nil {
 			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
 		}
 		return apply(ctx)
-	}, s.refreshConflictedLogicalMetadata(ctx, workspace))
+	}, func(conflict error) error {
+		// The next preflight also handles a lost incremental baseline.
+		// Preserve the existing record-specific retry for other conflicts.
+		if needsRefresh && errors.Is(conflict, errMutationCopyStale) {
+			return nil
+		}
+		return refresh(conflict)
+	})
+	if errors.Is(err, errLegacyDiscussionTargetChanged) {
+		return ErrConcurrentWrite
+	}
 	if written {
 		s.dropMetadataCache(ctx, workspace)
 	}
