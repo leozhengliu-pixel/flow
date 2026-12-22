@@ -33,7 +33,10 @@ func TestWorkspaceReloadKeepsDeltaAfterInstallRaces(t *testing.T) {
 	if err := view.ReloadWorkspace(WithWorkspaceReloadTrace(ctx, &trace), workspace); err != nil {
 		t.Fatal(err)
 	}
-	if trace.DeltaAttempts != 2 || trace.DeltaRaces != 2 || trace.FullAttempts != 0 || updates != 2 {
+	// Two races are followed by a third optimistic installation. All
+	// three attempts must stay incremental and outside the writer lock.
+	if trace.DeltaAttempts != 3 || trace.DeltaRaces != 2 || trace.RaceRevision != 2 ||
+		trace.FullAttempts != 0 || trace.LockedReload != 0 || updates != 3 {
 		t.Fatalf("reload did not keep the incremental path: %+v (hook calls %d)", trace, updates)
 	}
 	coldIncrementalAssertExact(t, f, view, workspace, "after two install races")

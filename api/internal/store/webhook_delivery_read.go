@@ -20,11 +20,12 @@ func (s *SQLiteStore) WebhookTeamsArePublic(ctx context.Context, workspace strin
 	return reason == "" && err == nil, err
 }
 
+const webhookUnknownTeamScope = "Could not determine the event's team scope"
+
 // WebhookTeamScopeRejection allows private teams only by explicit selection.
 func (s *SQLiteStore) WebhookTeamScopeRejection(ctx context.Context, workspace string, ids, selected []string) (string, error) {
-	const unknown = "Could not determine the event's team scope"
 	if ids == nil {
-		return unknown, nil
+		return webhookUnknownTeamScope, nil
 	}
 	if len(ids) == 0 {
 		return "", nil
@@ -34,45 +35,65 @@ func (s *SQLiteStore) WebhookTeamScopeRejection(ctx context.Context, workspace s
 		workspace = s.lastWorkspaceKey
 		s.mu.RUnlock()
 	}
+	query := `SELECT ` + s.jsonText("t.data", "private") + `,` + s.jsonText("p.data", "access") + `,` + s.jsonText("p.data", "parentTeamId") + `
+		FROM workspace_metadata_records t LEFT JOIN workspace_metadata_records p
+		ON p.workspace_key=t.workspace_key AND p.field='teamSettings' AND p.record_key=t.record_key
+		WHERE t.workspace_key=? AND t.field='teams' AND ` + s.metadataRecordKeyEquals("t.record_key", "?")
+	// For a single root team the join answers the whole question. Keep
+	// only that bounded read on the short pool, never an ancestor walk.
+	if len(ids) == 1 && ids[0] != "" && len(selected) == 0 && s.db.critical != nil && !workspaceReadPinned(ctx) {
+		tx, err := s.db.beginTxOn(ctx, metadataReadOptions(s.dialect), s.db.critical)
+		if err != nil {
+			return "", err
+		}
+		parent, reason, err := webhookTeamBoundary(ctx, tx, query, workspace, ids[0], false)
+		tx.Rollback()
+		if err != nil || parent == "" {
+			return reason, err
+		}
+		// The child might have moved. Discard the probe and start from
+		// the child again so the entire chain comes from one snapshot.
+	}
 	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
-	query := `SELECT ` + s.jsonText("t.data", "private") + `,` + s.jsonText("p.data", "access") + `,` + s.jsonText("p.data", "parentTeamId") + `
-		FROM workspace_metadata_records t LEFT JOIN workspace_metadata_records p
-		ON p.workspace_key=t.workspace_key AND p.field='teamSettings' AND p.record_key=t.record_key
-		WHERE t.workspace_key=? AND t.field='teams' AND ` + s.metadataRecordKeyEquals("t.record_key", "?")
 	for _, id := range ids {
 		if id == "" {
-			return unknown, nil
+			return webhookUnknownTeamScope, nil
 		}
 		explicit := slices.Contains(selected, id)
 		seen := map[string]bool{}
 		for id != "" {
 			if seen[id] {
-				return unknown, nil
+				return webhookUnknownTeamScope, nil
 			}
 			seen[id] = true
-			var private, access, parent sql.NullString
-			err := tx.QueryRowContext(ctx, query, workspace, id).Scan(&private, &access, &parent)
-			if errors.Is(err, sql.ErrNoRows) {
-				return unknown, nil
+			parent, reason, err := webhookTeamBoundary(ctx, tx, query, workspace, id, explicit)
+			if err != nil || reason != "" {
+				return reason, err
 			}
-			if err != nil {
-				return "", err
-			}
-			if explicit {
-				break
-			}
-			team := domain.Team{Private: private.String == "1" || private.String == "true"}
-			if privateTeamBoundary(team, domain.TeamSettings{Access: access.String, ParentTeamID: parent.String}) {
-				return "Event involves a private team outside this webhook's scope", nil
-			}
-			id = parent.String
+			id = parent
 		}
 	}
 	return "", nil
+}
+
+func webhookTeamBoundary(ctx context.Context, tx *sqlTx, query, workspace, id string, explicit bool) (string, string, error) {
+	var private, access, parent sql.NullString
+	err := tx.QueryRowContext(ctx, query, workspace, id).Scan(&private, &access, &parent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", webhookUnknownTeamScope, nil
+	}
+	if err != nil || explicit {
+		return "", "", err
+	}
+	team := domain.Team{Private: private.String == "1" || private.String == "true"}
+	if privateTeamBoundary(team, domain.TeamSettings{Access: access.String, ParentTeamID: parent.String}) {
+		return parent.String, "Event involves a private team outside this webhook's scope", nil
+	}
+	return parent.String, "", nil
 }
 
 // WebhookForDelivery reads current routing and enablement for a queued attempt.
@@ -210,11 +231,12 @@ func TeamIsPublic(data *domain.Bootstrap, id string) bool {
 // WebhookDeliveryRead owns the installed identity, routing and actor values
 // used by one original accessor. Keep actor/routing reads open through enqueue.
 type WebhookDeliveryRead struct {
-	Data    domain.Bootstrap
-	source  *metadataLogicalSource
-	store   *SQLiteStore
-	release []func()
-	once    sync.Once
+	Data      domain.Bootstrap
+	source    *metadataLogicalSource
+	store     *SQLiteStore
+	workspace string // Empty for a read pinned to an earlier generation.
+	release   []func()
+	once      sync.Once
 }
 
 func (r *WebhookDeliveryRead) Close() {
@@ -250,6 +272,9 @@ func (s *SQLiteStore) BeginWebhookDeliveryRead(ctx context.Context, workspace st
 		return nil, true, err
 	}
 	r := &WebhookDeliveryRead{source: source, store: s}
+	if !owner.pinned {
+		r.workspace = owner.workspace
+	}
 	defer func() {
 		if err != nil {
 			r.Close()
@@ -264,7 +289,13 @@ func (s *SQLiteStore) BeginWebhookDeliveryRead(ctx context.Context, workspace st
 	if !routing {
 		return r, true, nil
 	}
-	err = r.field("webhooks").Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
+	receivers, err := s.eventReceivers(ctx, owner, "webhooks")
+	if err != nil {
+		return nil, true, err
+	}
+	r.release = append(r.release, receivers.Release)
+	index, _, _ := metadataLogicalField("webhooks")
+	err = receivers.fields[index].Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
 		var enabled, audit bool
 		var emptyURL bool
 		if err := record.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
@@ -367,6 +398,9 @@ func (r *WebhookDeliveryRead) LoadUsers(ctx context.Context, actorID, subjectID 
 		return ctx.Err()
 	}
 	loaded := map[string]bool{}
+	if err := r.loadCurrentUsers(ctx, wanted, loaded); err != nil || len(loaded) == len(wanted) {
+		return err
+	}
 	return r.field("users").Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
 		var matchID string
 		matched := false

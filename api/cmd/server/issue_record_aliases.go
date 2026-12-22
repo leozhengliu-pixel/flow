@@ -56,12 +56,24 @@ func (s *server) issueRecordAuthorizationData(r *http.Request) (domain.Bootstrap
 	// on it: a body the first attempt read stays available to the second.
 	prepareAuthorizationBody(r)
 	ctx := r.Context()
+	limit := 3
+	retry := commentRetryFrom(r)
+	if retry != nil {
+		limit -= retry.reads
+		if limit <= 0 {
+			return domain.Bootstrap{}, store.ErrAuthForbidden
+		}
+	}
 	data, err := s.buildIssueRecordAuthorizationData(r)
-	for attempt := 1; attempt < 3 && errors.Is(err, store.ErrIssueAuthorizationPolicyChanged) && ctx.Err() == nil && ctx.Value(authorizationRetryKey{}) == nil; attempt++ {
+	attempt := 1
+	for ; attempt < limit && errors.Is(err, store.ErrIssueAuthorizationPolicyChanged) && ctx.Err() == nil && ctx.Value(authorizationRetryKey{}) == nil; attempt++ {
 		// The failed read closed before transferring its output. Rebuild the
 		// SQL visibility filter as well as the policy on the next attempt.
 		*r = *r.WithContext(context.WithValue(ctx, issueRequestAccessKey{}, nil))
 		data, err = s.buildIssueRecordAuthorizationData(r)
+	}
+	if retry != nil {
+		retry.reads += attempt
 	}
 	noteAuthorizationError(r, err)
 	if err == nil {

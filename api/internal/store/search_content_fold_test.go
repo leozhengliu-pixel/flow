@@ -407,7 +407,8 @@ var searchFoldWriterInventory = map[string]string{
 	"internal/store/metadata_sql_stage_accounting.go:statementQuery":                  "staged Go text; the PostgreSQL fold trigger lowers it",
 	"internal/store/search_content_fold.go:writeFoldedIssueSearchRows":                "binds lower(?) and compares with lower() in SQL",
 	"internal/store/search_index_cap.go:applySearchIndexCap":                          "cuts copies in place on SQLite and MySQL only; PostgreSQL rebuilds from the issues",
-	"internal/store/search_metadata_index.go:ensureMetadataSearchIndex":               "record triggers use metadataSearchContent, folded on PostgreSQL",
+	"internal/store/search_journal_apply.go:writeSearchDelta":                         "bound canonical issue and metadata text use foldSearchContent and the PostgreSQL trigger",
+	"internal/store/search_metadata_index.go:installSearchTriggers":                   "record triggers use metadataSearchContent, folded on PostgreSQL",
 	"internal/store/search_metadata_index.go:repairShortMySQLSearchDocuments":         "MySQL only",
 	"internal/store/search_metadata_index.go:writeMetadataSearchPage":                 "metadataSearchContent, folded on PostgreSQL; the UPDATE branch is MySQL",
 }
@@ -510,7 +511,8 @@ func TestPostgresSearchFoldWriterInventory(t *testing.T) {
 		}
 	}
 	called("internal/store/issue_search_index.go:ensureIssueSearchIndex", "searchContentFoldStatements", "issue_search_documents")
-	called("internal/store/search_metadata_index.go:ensureMetadataSearchIndex", "searchContentFoldStatements", "metadata_search_documents")
+	called("internal/store/search_metadata_index.go:ensureMetadataSearchIndex", "installSearchTriggers")
+	called("internal/store/search_metadata_index.go:installSearchTriggers", "searchContentFoldStatements", "metadata_search_documents")
 	called("internal/store/search_metadata_index.go:metadataSearchContent", "foldSearchContent")
 	called("internal/store/issue_search_index.go:migrateIssueSearchIndexBounded", "foldSearchContent")
 	called("internal/store/issue_search_index.go:writeIssueSearchIndex", "writeFoldedIssueSearchRows")

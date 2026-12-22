@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/store"
 	"flow/api/internal/telemetry"
 )
@@ -43,17 +44,22 @@ type workspaceReload struct {
 var diagnoseWorkspaceRefusal func(*server, *http.Request, string, error, time.Duration)
 var diagnoseWorkspaceReload func(time.Time, time.Duration, store.WorkspaceReloadTrace, error)
 
-// advanceOwn records this server's own change n when it already held every
-// earlier one (its copy then includes n); otherwise a request reloads.
-func (v *workspaceVersions) advanceOwn(workspace string, n int64) {
+// An event can arrive after the candidate was discarded, partially
+// installed or displaced. Do not let its notification fill a local gap.
+func (s *server) advanceOwn(workspace string, n int64, event domain.RealtimeEvent) {
+	v := &s.workspaceVersions
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.applied == nil {
 		v.applied = map[string]int64{}
 	}
-	if v.applied[workspace] == n-1 {
-		v.applied[workspace] = n
+	if v.applied[workspace] != n-1 {
+		return
 	}
+	if event.Type == "project.updated" && s.store.BoundedMetadataEnabled() && !s.store.InstalledProjectEvent(workspace, event.ID) {
+		return
+	}
+	v.applied[workspace] = n
 }
 
 // record notes that this server's copy includes every change up to n.
@@ -80,7 +86,7 @@ func (s *server) workspaceVersionKey(workspace string) string {
 
 // bumpWorkspaceVersion marks a committed change to a workspace's state for
 // every server. It runs before the change's peer event is published.
-func (s *server) bumpWorkspaceVersion(workspace string) {
+func (s *server) bumpWorkspaceVersion(workspace string, event domain.RealtimeEvent) {
 	if s.coordinator == nil || workspace == "" {
 		return
 	}
@@ -91,7 +97,7 @@ func (s *server) bumpWorkspaceVersion(workspace string) {
 		log.Printf("Redis workspace version workspace=%s: %v", workspace, err)
 		return
 	}
-	s.workspaceVersions.advanceOwn(workspace, n)
+	s.advanceOwn(workspace, n, event)
 }
 
 // sharedWorkspaceVersion is the newest committed change version in Redis.
@@ -109,28 +115,32 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if s.coordinator == nil || workspace == "" {
+	// Without authentication a request can leave the workspace out and read
+	// the default one. Only this server's own writes are checked for it.
+	own := workspace
+	if own == "" && s.authDisabled && s.store != nil {
+		own = s.store.DefaultWorkspaceKey()
+	}
+	if own == "" {
+		return nil
+	}
+	peers := s.coordinator != nil && workspace != ""
+	unpublished := s.store != nil && s.store.WorkspaceUnpublished(own)
+	if !peers && !unpublished {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if s.recordPeerSyncMode() != "off" {
-		for {
-			state, err := s.store.WorkspacePeerState(ctx, workspace)
-			if err != nil {
-				return err
-			}
-			if state.Current {
-				return nil
-			}
-			current, err := s.waitForPeerRefresh(ctx, workspace)
-			if err != nil {
-				return err
-			}
-			if current {
-				return nil
-			}
+	if unpublished {
+		if err := s.refreshUnpublishedWorkspace(ctx, own); err != nil {
+			return err
 		}
+	}
+	if !peers {
+		return nil
+	}
+	if s.recordPeerSyncMode() != "off" {
+		return s.awaitCoveringCopy(ctx, workspace, store.PeerWorkspaceState{})
 	}
 	shared, err := s.sharedWorkspaceVersion(ctx, workspace)
 	if err != nil {
@@ -139,6 +149,7 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 	}
 	present := s.store.HasWorkspace(workspace)
 	applied := s.workspaceVersions.current(workspace)
+	var first store.PeerWorkspaceState
 	if present && shared > applied {
 		// A bounded writer can install the exact generation before the
 		// legacy Redis version counter is observed here. Confirm that
@@ -147,6 +158,9 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 		if stateErr == nil && state.Current {
 			s.workspaceVersions.record(workspace, shared)
 			return nil
+		}
+		if stateErr == nil {
+			first = state
 		}
 	}
 	if present && shared <= applied {
@@ -158,12 +172,65 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 		}
 		return nil
 	}
-	return s.reloadWorkspaceDeadlineResult(workspace, shared, s.reloadWorkspaceTo(ctx, workspace, shared))
+	err = s.reloadWorkspaceDeadlineResult(workspace, shared, s.reloadWorkspaceTo(ctx, workspace, shared))
+	if err != nil || ctx.Err() != nil || !s.store.BoundedMetadataEnabled() {
+		return err
+	}
+	return s.awaitCoveringCopy(ctx, workspace, first)
+}
+
+// awaitCoveringCopy waits until the installed copy is current, or includes
+// everything that was committed at this request's first probe while access is
+// still what it was then. Under steady commits of other servers a copy is
+// rarely current when a refresh ends. That a refresh ended proves nothing by
+// itself: it may have read SQL before this request began. If access changed
+// meanwhile, the copy has to include that change too.
+func (s *server) awaitCoveringCopy(ctx context.Context, workspace string, first store.PeerWorkspaceState) error {
+	for {
+		state, err := s.store.WorkspacePeerState(ctx, workspace)
+		if err != nil {
+			return err
+		}
+		if state.Current || s.store.WorkspaceCovers(workspace, first, state) {
+			return nil
+		}
+		if !first.SameAccess(state) {
+			first = state
+		}
+		current, err := s.waitForPeerRefresh(ctx, workspace)
+		if err != nil {
+			return err
+		}
+		if current {
+			return nil
+		}
+	}
+}
+
+// refreshUnpublishedWorkspace waits until the copy includes the writes this
+// server committed but could not install. Requests share one reload.
+func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace string) error {
+	for s.store.WorkspaceUnpublished(workspace) {
+		load := s.startPeerRefresh(workspace, s.store.RefreshUnpublishedWorkspace)
+		select {
+		case <-load.done:
+			if load.err != nil {
+				return load.err
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // A request's deadline stops its wait, not the shared install. Otherwise a
 // large fallback snapshot can be decoded and discarded on every retry.
 func (s *server) startWorkspacePeerRefresh(workspace string) *workspaceReload {
+	return s.startPeerRefresh(workspace, s.syncPeerWorkspace)
+}
+
+func (s *server) startPeerRefresh(workspace string, syncPeer func(context.Context, string) error) *workspaceReload {
 	versions := &s.workspaceVersions
 	versions.mu.Lock()
 	if versions.loading == nil {
@@ -174,11 +241,17 @@ func (s *server) startWorkspacePeerRefresh(workspace string) *workspaceReload {
 		load = &workspaceReload{done: make(chan struct{}), started: time.Now()}
 		versions.loading[workspace] = load
 		if !s.goBackground(func(context.Context) {
-			workerCtx, cancel := context.WithTimeout(s.workerContext(), workspaceReloadTimeout)
+			// Like the Redis listener, this worker installs peer commits.
+			// Keep the catch-up policy off the waiting requests.
+			workerCtx, cancel := context.WithTimeout(store.WithPeerInstall(s.workerContext()), workspaceReloadTimeout)
 			defer cancel()
-			err := s.syncPeerWorkspace(workerCtx, workspace)
+			var trace store.WorkspaceReloadTrace
 			if diagnoseWorkspaceReload != nil {
-				diagnoseWorkspaceReload(load.started, 0, store.WorkspaceReloadTrace{}, err)
+				workerCtx = store.WithWorkspaceReloadTrace(workerCtx, &trace)
+			}
+			err := syncPeer(workerCtx, workspace)
+			if diagnoseWorkspaceReload != nil {
+				diagnoseWorkspaceReload(load.started, 0, trace, err)
 			}
 			versions.mu.Lock()
 			load.err = err
@@ -266,6 +339,13 @@ func (s *server) requireCurrentWorkspace(w http.ResponseWriter, r *http.Request,
 // reloadWorkspaceTo reloads the workspace unless a reload in flight or done
 // meanwhile already brought it to version target.
 func (s *server) reloadWorkspaceTo(ctx context.Context, workspace string, target int64) error {
+	return s.reloadWorkspaceTarget(ctx, workspace, target, true)
+}
+
+// A request waiting for an older install can prove the newer target
+// without rebuilding. A Redis batch has separate event coverage rules.
+func (s *server) reloadWorkspaceTarget(ctx context.Context, workspace string, target int64, request bool) error {
+	joined := false
 	versions := &s.workspaceVersions
 	bounded := s.store != nil && s.store.BoundedMetadataEnabled()
 	for {
@@ -292,6 +372,7 @@ func (s *server) reloadWorkspaceTo(ctx context.Context, workspace string, target
 				}
 				// A reload shared with the peer worker can have captured a
 				// lower version. Recheck the target before serving this read.
+				joined = true
 				continue
 			case <-ctx.Done():
 				return ctx.Err()
@@ -312,7 +393,9 @@ func (s *server) reloadWorkspaceTo(ctx context.Context, workspace string, target
 		if !s.goBackground(func(context.Context) {
 			parent, stop := s.detachedContext(ctx)
 			defer stop()
-			reloadCtx, cancel := context.WithTimeout(parent, workspaceReloadTimeout)
+			// It installs other servers' commits: its install goes ahead of
+			// writers queued on this server (store.WithPeerInstall).
+			reloadCtx, cancel := context.WithTimeout(store.WithPeerInstall(parent), workspaceReloadTimeout)
 			defer cancel()
 			var (
 				version     int64
@@ -346,6 +429,12 @@ func (s *server) reloadWorkspaceTo(ctx context.Context, workspace string, target
 			// counts (a writer commits before it bumps the version).
 			version, versionErr = s.sharedWorkspaceVersion(reloadCtx, workspace)
 			versionWait = time.Since(load.started)
+			// Only the elected successor probes, after sampling its own
+			// target. An older worker's snapshot cannot prove this version.
+			if request && joined && versionErr == nil && version >= target && s.store.HasWorkspace(workspace) &&
+				s.store.InstalledWorkspaceCurrent(reloadCtx, workspace) {
+				return
+			}
 			reload := s.store.ReloadWorkspace
 			if s.reloadWorkspaceFn != nil {
 				reload = s.reloadWorkspaceFn

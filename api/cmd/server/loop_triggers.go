@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // The reference app's trigger events per entity type (see docs/verification/loops-api-contract.md).
@@ -584,53 +585,50 @@ func loopEventEntityName(data domain.Bootstrap, event loopEvent) string {
 }
 
 // dispatchLoopTriggers starts entity-triggered loops that match a domain event.
-func (s *server) dispatchLoopTriggers(workspace string, event domain.DomainEvent) {
+func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error {
+	workspace, event := e.workspace, e.event
 	if !loopEventCandidate(event) {
-		return
+		return nil
 	}
-	ctx := context.Background()
 	probe, ok, err := s.store.BeginLoopScheduleRead(ctx, workspace, "event-probe")
 	if err != nil {
-		log.Printf("Loop trigger metadata workspace=%s: %v", workspace, err)
-		return
+		return fmt.Errorf("loops: %w", err)
 	}
 	if !ok {
-		return
+		return nil
 	}
 	hasLoops := probe.HasLoops
 	probe.Close()
 	if !hasLoops {
-		return
+		return nil
 	}
 	read, ok, err := s.store.BeginLoopScheduleRead(ctx, workspace, "event")
 	if err != nil {
-		log.Printf("Loop trigger metadata workspace=%s: %v", workspace, err)
-		return
+		return fmt.Errorf("loops: %w", err)
 	}
 	if !ok {
-		return
+		return nil
 	}
 	defer read.Close()
 	if !read.HasLoops {
-		return
+		return nil
 	}
 	if err := read.LoadTriggerEntity(ctx, event); err != nil {
-		log.Printf("Loop trigger entity workspace=%s: %v", workspace, err)
-		return
+		return fmt.Errorf("entity: %w", err)
 	}
 	resolved, ok := s.resolveLoopEvent(workspace, read.Data, event)
 	if !ok {
-		return
+		return nil
 	}
 	if err := read.LoadTriggerContext(ctx, resolved.Issue, resolved.Kind, resolved.Previous); err != nil {
-		log.Printf("Loop trigger context workspace=%s: %v", workspace, err)
-		return
+		return fmt.Errorf("context: %w", err)
 	}
 	data := read.Data
 	sourceKey, fromLoop := loopEventSource(data, resolved.Issue, resolved.Kind)
 	if fromLoop {
-		return
+		return nil
 	}
+	var refused error
 	for _, loop := range data.Loops {
 		if !loopLive(loop) || loop.TriggerType != resolved.EntityType {
 			continue
@@ -647,9 +645,55 @@ func (s *server) dispatchLoopTriggers(workspace string, event domain.DomainEvent
 			continue
 		}
 		trigger := loopTrigger{Kind: "event", EventType: event.Type, ActorID: event.ActorID, EntityType: resolved.EntityType, EntityID: resolved.EntityID, SourceKey: sourceKey, Label: reason.label(loopEventEntityName(data, resolved)), Reason: reason}
-		if _, err := s.startLoopRun(workspace, loop.ID, trigger, ""); err != nil && !errors.Is(err, errConflict) && !errors.Is(err, errLoopUnavailable) {
-			log.Printf("Loop trigger workspace=%s loop=%s: %v", workspace, loop.ID, err)
+		if e.loops[loop.ID] {
+			continue
 		}
+		_, err := s.startLoopRun(ctx, workspace, loop.ID, trigger, "")
+		if store.MetadataWorkContended(err) {
+			refused = err
+			continue
+		}
+		if e.loops == nil {
+			e.loops = map[string]bool{}
+		}
+		e.loops[loop.ID] = true
+		// The loop was matched in SQL. The installed copy a run starts from can
+		// still lack it, or have it paused: another server just changed it.
+		if errors.Is(err, errNotFound) || errors.Is(err, errLoopUnavailable) && s.agent.Enabled {
+			s.startLoopRunAfterRefresh(ctx, workspace, loop.ID, trigger)
+			continue
+		}
+		logLoopStart(workspace, loop.ID, err)
+	}
+	return refused
+}
+
+// startLoopRunAfterRefresh starts the run once this server has the change,
+// after the request that caused the event has its answer.
+func (s *server) startLoopRunAfterRefresh(ctx context.Context, workspace, loopID string, trigger loopTrigger) {
+	run := func(lifetime context.Context) {
+		err := s.retryForWorkRoom(lifetime, func(ctx context.Context, _ bool) error {
+			refresh, stop := bindLifetime(ctx, lifetime)
+			defer stop()
+			if err := s.store.RefreshInstalledMetadataSource(s.coldWorkerContext(refresh), workspace); err != nil {
+				return err
+			}
+			_, err := s.startLoopRun(ctx, workspace, loopID, trigger, "")
+			return err
+		})
+		logLoopStart(workspace, loopID, err)
+	}
+	if !s.goBackground(run) {
+		// The server is shutting down, and waits for this event.
+		last, cancel := context.WithTimeout(context.WithoutCancel(ctx), waitingEventsDrain)
+		defer cancel()
+		run(last)
+	}
+}
+
+func logLoopStart(workspace, loopID string, err error) {
+	if err != nil && !errors.Is(err, errConflict) && !errors.Is(err, errLoopUnavailable) {
+		log.Printf("Loop trigger workspace=%s loop=%s: %v", workspace, loopID, err)
 	}
 }
 

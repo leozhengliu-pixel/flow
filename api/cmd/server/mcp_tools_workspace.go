@@ -1172,7 +1172,7 @@ func (s *server) saveMCPReaction(ctx context.Context, actor mcpActor, data domai
 	default:
 		id := stringArg(args, "commentId")
 		for _, project := range data.Projects {
-			for _, comment := range project.Comments {
+			for _, comment := range store.ChildrenOf(&project).Comments() {
 				if comment.ID == id {
 					kind, targetID, reactions = "projectComment", id, comment.Reactions
 					path, handler = "/api/projects/"+pathID(project.ID)+"/comments/"+pathID(id)+"/reactions", s.toggleProjectCommentReaction

@@ -26,8 +26,26 @@ type searchMetadataStamp struct {
 }
 
 func (s *SQLiteStore) newSearchMetadataCache(ctx context.Context, policy domain.Bootstrap, q SearchMetadataQuery) searchMetadataCache {
+	if !s.RecordJournalReady() || q.Scope.Workspace == "" || policy.Workspace.ID == "" || len(q.Terms) == 0 || q.SkipSharedCache || q.Scope.Access == nil {
+		return searchMetadataCache{}
+	}
 	cache := s.sharedResults(ctx)
-	if cache == nil || !s.RecordJournalReady() || q.Scope.Workspace == "" || policy.Workspace.ID == "" || len(q.Terms) == 0 || q.SkipSharedCache || q.Scope.Access == nil {
+	binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+	if pinned {
+		// Only this reader obtains both the cache stamp and every fill from
+		// the transaction that supplied the request's authorization.
+		held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+		if !binding.matches(s, held) || binding.workspace != q.Scope.Workspace ||
+			binding.stamp.workspaceID != policy.Workspace.ID || binding.stamp.revision < 0 ||
+			q.Scope.Access.WorkspaceID != policy.Workspace.ID || policy.Viewer.ID == "" || q.Scope.Access.UserID != policy.Viewer.ID {
+			return searchMetadataCache{}
+		}
+		cache, _ = s.coordinator.(sharedResultCache)
+		if cache == nil || !cache.SharedCacheEnabled() {
+			return searchMetadataCache{}
+		}
+	}
+	if cache == nil {
 		return searchMetadataCache{}
 	}
 	fields := make([]string, 0, len(searchMetadataKinds))
@@ -69,39 +87,52 @@ func (s *SQLiteStore) newSearchMetadataCache(ctx context.Context, policy domain.
 	if err != nil {
 		return searchMetadataCache{}
 	}
-	return searchMetadataCache{s, cache, q.Scope.Workspace, policy.Workspace.ID, string(raw), stamp}
+	material := string(raw)
+	if pinned {
+		// Keep snapshot fills separate from ordinary fills. A caller already
+		// holding the only connection must never wait for a fill that needs it.
+		material = "snapshot:" + strconv.FormatInt(binding.stamp.revision, 10) + ":" + material
+	}
+	return searchMetadataCache{s, cache, q.Scope.Workspace, policy.Workspace.ID, material, stamp}
 }
 
-func (c searchMetadataCache) read(ctx context.Context, kind searchMetadataKind, prepare func(context.Context) (context.Context, error), compute func(context.Context) (searchMetadataProjection, error)) (searchMetadataProjection, error) {
-	var sourceCtx context.Context
+func (c searchMetadataCache) read(ctx context.Context, kind searchMetadataKind, prepare func(context.Context) (context.Context, func(), error), compute func(context.Context) (searchMetadataProjection, error)) (searchMetadataProjection, error) {
+	var fields []string
+	var version string
+	var current bool
 	fill := func(ctx context.Context) (searchMetadataProjection, error) {
-		var err error
-		sourceCtx, err = prepare(ctx)
+		sourceCtx, release, err := prepare(ctx)
 		if err != nil {
 			return searchMetadataProjection{}, err
 		}
-		return compute(sourceCtx)
+		if release != nil {
+			defer release()
+		}
+		result, err := compute(sourceCtx)
+		if err == nil && fields != nil {
+			// Finish validation before releasing the fill snapshot. Only the
+			// result and this decision need to survive the cache write.
+			stamp := c.store.readSearchMetadataStamp(sourceCtx, c.workspace, c.workspaceID, fields)
+			current = stamp.generation == c.stamp.generation && stamp.version(fields) == version
+		}
+		return result, err
 	}
 	// Releases depend on live issue visibility and pipeline records as well.
 	if c.cache == nil || kind.kind == "release" {
 		return fill(ctx)
 	}
-	fields := []string{kind.field}
+	fields = []string{kind.field}
 	if kind.kind == "initiative" || kind.kind == "view" {
 		fields = append(fields, "projects")
 	}
-	version := c.stamp.version(fields)
+	version = c.stamp.version(fields)
 	key := c.cache.SharedCacheKey(c.workspace, "search-meta", version, c.workspaceID, c.stamp.generation, c.store.dialect, strconv.Itoa(c.store.db.searchMaxChars), kind.kind, c.material)
-	return sharedJSONResult(ctx, c.cache, key, fill, func(context.Context) bool {
-		// Check the version against the rows' snapshot. A batched MySQL
-		// fill already holds a connection until the search ends.
-		current := c.store.readSearchMetadataStamp(sourceCtx, c.workspace, c.workspaceID, fields)
-		return current.generation == c.stamp.generation && current.version(fields) == version
-	})
+	return sharedJSONResult(ctx, c.cache, key, fill, func(context.Context) bool { return current })
 }
 
 func (stamp searchMetadataStamp) version(fields []string) string {
-	parts := []string{"3", strconv.FormatInt(stamp.epoch, 10), strconv.FormatInt(stamp.repair, 10)}
+	// Earlier entries could contain a transient miss from a coverage gap.
+	parts := []string{"4", strconv.FormatInt(stamp.epoch, 10), strconv.FormatInt(stamp.repair, 10)}
 	for _, field := range fields {
 		parts = append(parts, strconv.FormatInt(stamp.versions[field], 10))
 	}
@@ -126,7 +157,14 @@ func (s *SQLiteStore) readSearchMetadataStamp(ctx context.Context, workspace, wo
 		dest = append(dest, &sums[i])
 	}
 	args = append(args, workspace, workspaceID)
-	if err := s.db.QueryRowContext(ctx, "SELECT "+strings.Join(columns, ",")+" FROM workspace_states w CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND w.workspace_id=? AND m.id=1 AND m.enabled=1", args...).Scan(dest...); err != nil {
+	// A dirty key in another field can suppress all stamped candidates
+	// without changing any field sum. Gate both lookup and fill in the
+	// stamp statement, using the fill's existing snapshot when present.
+	coverage, coverageArgs := recordJournalCoverageSQL(s.db, workspace)
+	args = append(args, coverageArgs...)
+	query := "SELECT " + strings.Join(columns, ",") + ` FROM workspace_states w CROSS JOIN record_journal_mode m
+		WHERE w.workspace_key=? AND w.workspace_id=? AND m.id=1 AND m.enabled=1 AND m.capturing=1 AND (` + coverage + `)=0`
+	if err := s.db.QueryRowContext(ctx, query, args...).Scan(dest...); err != nil {
 		return searchMetadataStamp{}
 	}
 	stamp.versions = make(map[string]int64, len(fields))
