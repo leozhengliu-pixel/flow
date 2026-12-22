@@ -158,7 +158,7 @@ func (s *SQLiteStore) applyMetadataOrdinalProfile(
 	}
 	publication, err := s.prepareMetadataAggregatePublication(ctx,
 		metadataAggregateImage{Source: before}, metadataAggregateImage{Source: patched},
-		aggregate, hooks && s.webhookConfigured(), payloadRaw, eventType)
+		eventAggregateRef(eventType, aggregate), hooks && s.webhookConfigured(), payloadRaw, eventType)
 	traceMark(ctx, "ordinal-publication")
 	if err != nil {
 		return result, err

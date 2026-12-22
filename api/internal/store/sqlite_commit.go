@@ -86,6 +86,7 @@ const recordJournalSQLCommitData = `WITH guard AS MATERIALIZED (SELECT flow_rj_s
 		'Key',workspace_key,'ID',workspace_id,'Catalog',json(catalog),'Events',json(events),
 		'Change',json_object('txId',journal_id,'seq','','authzEpoch',epoch,
 			'records',json(CASE WHEN LENGTH(CAST(deltas AS BLOB))>64512 THEN '[]' ELSE deltas END),
+			'eventOnly',json(CASE WHEN deltas='[]' AND authz=0 AND events<>'[]' THEN 'true' ELSE 'false' END),
 			'invalidations',json(CASE WHEN LENGTH(CAST(deltas AS BLOB))>64512 OR (deltas='[]' AND authz=0) THEN '["workspace"]' WHEN authz<>0 THEN '["authz"]' ELSE '[]' END))))) AS data
 	FROM work
 	WHERE (SELECT ok FROM guard)=1

@@ -65,6 +65,13 @@ func (s *SQLiteStore) RegisterDocumentBodyGeneration(ctx context.Context, worksp
 	return tx.Commit()
 }
 
+type documentBodySessionKey struct{}
+
+// WithDocumentBodySession binds a socket append to its live browser session.
+func WithDocumentBodySession(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, documentBodySessionKey{}, token)
+}
+
 type documentBodyReplacementKey struct{}
 
 type DocumentBodyReplacement struct{ RecordID, CollaborationID string }
@@ -161,14 +168,24 @@ func (s *SQLiteStore) AppendDocumentBodyDelta(ctx context.Context, workspace, re
 	if err := requireDocumentCommitDurability(ctx, tx); err != nil {
 		return false, err
 	}
+	lock := s.documentBodyReadLock()
+	if lock != "" && !strings.Contains(epoch, ":revision:") {
+		if err := lockDocumentJournalMode(ctx, tx); err != nil {
+			return false, err
+		}
+	}
+	var deadline time.Time
+	if token, ok := ctx.Value(documentBodySessionKey{}).(string); ok {
+		deadline, err = lockSessionLifetime(ctx, tx, workspace, token, actor)
+		if err != nil {
+			return false, err
+		}
+	}
 	if err := s.checkDocumentBodyGeneration(ctx, tx, workspace, record, update.DocumentID); err != nil {
 		return false, err
 	}
-	if lock := s.documentBodyReadLock(); lock != "" {
-		// Match the document-then-policy ordering of checkpoint writes. A
-		// shared lock lets editors append concurrently and fences revocation
-		// through commit. SQLite rejects a write from a stale read snapshot.
-		if err := s.lockDocumentBodyEpoch(ctx, tx, workspace, epoch, lock); err != nil {
+	if lock != "" {
+		if err := s.lockBodyPolicy(ctx, tx, workspace, epoch, lock); err != nil {
 			return false, err
 		}
 	}
@@ -206,7 +223,7 @@ func (s *SQLiteStore) AppendDocumentBodyDelta(ctx context.Context, workspace, re
 		update.ID, workspace, update.DocumentID, update.ClientID, update.Data, createdAt); err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	return true, tx.commitChecked(nil, func() error { return checkDocumentDeadline(deadline) })
 }
 
 func (s *SQLiteStore) documentBodyReadLock() string {
@@ -231,6 +248,15 @@ func (s *SQLiteStore) checkDocumentBodyGeneration(ctx context.Context, tx *sqlTx
 }
 
 func (s *SQLiteStore) lockDocumentBodyEpoch(ctx context.Context, tx *sqlTx, workspace, epoch, lock string) error {
+	if !strings.Contains(epoch, ":revision:") {
+		if err := lockDocumentJournalMode(ctx, tx); err != nil {
+			return err
+		}
+	}
+	return s.lockBodyPolicy(ctx, tx, workspace, epoch, lock)
+}
+
+func (s *SQLiteStore) lockBodyPolicy(ctx context.Context, tx *sqlTx, workspace, epoch, lock string) error {
 	if strings.Contains(epoch, ":revision:") {
 		// Unjournaled databases advance the metadata revision on policy writes.
 		rows, err := tx.QueryContext(ctx, `SELECT revision FROM workspace_cache_revisions WHERE workspace_key=? AND kind=?`+lock, workspace, cacheKindMetadata)
@@ -241,13 +267,6 @@ func (s *SQLiteStore) lockDocumentBodyEpoch(ctx context.Context, tx *sqlTx, work
 		for rows.Next() {
 		}
 		return rows.Err()
-	}
-	var mode string
-	if err := tx.QueryRowContext(ctx, `SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1`+lock).Scan(&mode); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrResourceAccessChanged
-		}
-		return err
 	}
 	var workspaceID string
 	if err := tx.QueryRowContext(ctx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&workspaceID); err != nil {

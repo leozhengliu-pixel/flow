@@ -12,6 +12,31 @@ import (
 	"flow/api/internal/domain"
 )
 
+// Unproven or oversized defaults require reloading before a viewer
+// change can be certified. A count of zero proves all creators explicit.
+type initiativeCreatorDefaults struct {
+	offset, size int64
+	ordinals     [16]int
+	count        int
+}
+
+func (frame metadataLogicalNode) rememberInitiativeDefaults(d initiativeCreatorDefaults) {
+	d.offset, d.size = frame.offset, frame.size
+	frame.source.memoMu.Lock()
+	frame.source.initiativeDefaults = &d
+	frame.source.memoMu.Unlock()
+}
+
+func (frame metadataLogicalNode) initiativeCreatorDefaults() *initiativeCreatorDefaults {
+	frame.source.memoMu.Lock()
+	defer frame.source.memoMu.Unlock()
+	d := frame.source.initiativeDefaults
+	if d == nil || frame.offset != d.offset || frame.size != d.size {
+		return nil
+	}
+	return d
+}
+
 type metadataLogicalNormalizer struct {
 	store    *SQLiteStore
 	source   *metadataLogicalSource
@@ -122,7 +147,7 @@ func (s *SQLiteStore) newMetadataLogicalNormalizer(ctx context.Context, source *
 		return nil, ctx, nil, err
 	}
 	n.baseWork = int(baseCost)
-	ctx, releaseBase, err := s.admitMetadataWork(ctx, n.baseWork)
+	ctx, releaseBase, err := s.admitPublicationWork(ctx, n.baseWork)
 	if err != nil {
 		return nil, ctx, nil, err
 	}
@@ -207,14 +232,31 @@ func (n *metadataLogicalNormalizer) field(ctx context.Context, builder *metadata
 	if err := builder.BeginCollection(name, nilValue); err != nil {
 		return err
 	}
+	var defaults *initiativeCreatorDefaults
+	if name == "initiatives" {
+		defaults = &initiativeCreatorDefaults{}
+	}
 	ordinal := 0
 	if err := node.Children(ctx, func(key reflect.Value, item metadataLogicalNode) error {
-		normalized, release, err := n.item(ctx, name, key, item, ordinal)
-		ordinal++
+		owned, release, err := n.value(ctx, name, item)
 		if err != nil {
 			return err
 		}
 		defer release()
+		// Capture provenance before normalization substitutes the viewer.
+		if defaults != nil && owned.Interface().(domain.Initiative).Creator.ID == "" {
+			if defaults.count == len(defaults.ordinals) {
+				defaults = nil
+			} else {
+				defaults.ordinals[defaults.count] = ordinal
+				defaults.count++
+			}
+		}
+		normalized, err := n.record(ctx, name, key, owned, ordinal)
+		ordinal++
+		if err != nil {
+			return err
+		}
 		if node.typ.Kind() == reflect.Slice {
 			key = reflect.Value{}
 		}
@@ -234,7 +276,13 @@ func (n *metadataLogicalNormalizer) field(ctx context.Context, builder *metadata
 	if err := n.missing(ctx, builder, name); err != nil {
 		return err
 	}
-	return builder.EndCollection()
+	if err := builder.EndCollection(); err != nil {
+		return err
+	}
+	if defaults != nil {
+		builder.source.fields[index].rememberInitiativeDefaults(*defaults)
+	}
+	return nil
 }
 
 // item normalizes one raw collection item (item, under key) of field name at

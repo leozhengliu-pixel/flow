@@ -93,6 +93,8 @@ func TestEventSourceCacheSharesOnlyStaleBuilds(t *testing.T) {
 		calls int32
 	}{
 		{"obsolete live source", errLiveEventSourceStale, 1},
+		{"journal source mismatch", errJournalProofMismatch, 1},
+		{"other unsupported event", errEventSourceUnsupported, 2},
 		{"legacy snapshot mismatch", errRealtimeProjectionStale, 2},
 		{"builder canceled", context.Canceled, 2},
 	} {
@@ -108,7 +110,7 @@ func TestEventSourceCacheSharesOnlyStaleBuilds(t *testing.T) {
 						<-release
 						return nil, scenario.err
 					}
-					if scenario.err == errLiveEventSourceStale && !allowFresh.Load() {
+					if scenario.calls == 1 && !allowFresh.Load() {
 						return nil, scenario.err
 					}
 					return fresh, nil
@@ -121,8 +123,8 @@ func TestEventSourceCacheSharesOnlyStaleBuilds(t *testing.T) {
 				}
 				go load(nil, scenario.err)
 				synctest.Wait()
-				for range 8 {
-					if scenario.err == errLiveEventSourceStale {
+				for range 24 {
+					if scenario.calls == 1 {
 						go load(nil, scenario.err)
 					} else {
 						go load(fresh, nil)
