@@ -12,6 +12,11 @@ import (
 // The payload is decoded only after its access predicate has matched. Both
 // identifiers and internal IDs use the same authorized point-read contract.
 func (s *SQLiteStore) AuthorizedIssueRecord(ctx context.Context, query IssueRecordQuery, id string) (domain.Issue, error) {
+	binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+	held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	if pinned && binding.workspace == query.Workspace && binding.matches(s, held) && id != "" {
+		return s.snapshotIssueDetail(ctx, query, id)
+	}
 	resolvedID, err := s.authorizedIssueLookupID(ctx, query.Workspace, id)
 	if err != nil {
 		return domain.Issue{}, err
@@ -31,7 +36,55 @@ func (s *SQLiteStore) AuthorizedIssueRecord(ctx context.Context, query IssueReco
 			}
 		}
 	}
-	statement, args, err := authorizedIssueByIDStatement(s.dialect, query, resolvedID, "i.data")
+	return s.readAuthorizedIssueRow(ctx, query, resolvedID, true)
+}
+
+// A bound issue snapshot never uses the detail cache. Check existence and
+// visibility in the same primary-key lookup. A hidden row shadows even a
+// visible identifier or alias, so return its ID but never transfer its body.
+func (s *SQLiteStore) snapshotIssueDetail(ctx context.Context, query IssueRecordQuery, id string) (domain.Issue, error) {
+	where, args, err := issueDetailPredicate(s.dialect, query)
+	if err != nil {
+		// Keep lookup precedence for an invalid scope and an unknown key.
+		if _, lookupErr := s.authorizedIssueLookupID(ctx, query.Workspace, id); lookupErr != nil {
+			return domain.Issue{}, lookupErr
+		}
+		return domain.Issue{}, err
+	}
+	prefix, prefixArgs := issuePointAccessCTE(query, []string{id})
+	statement := prefix + "SELECT i.id,CASE WHEN " + where + " THEN i.data END FROM issue_records i WHERE i.workspace_key=? AND i.id=?"
+	args = append(append(prefixArgs, args...), query.Workspace, id)
+	var resolved string
+	var raw sql.Null[[]byte]
+	err = s.db.QueryRowContext(ctx, statement, args...).Scan(&resolved, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		resolved, err = s.issueIdentifierOrAlias(ctx, query.Workspace, id)
+		if err != nil {
+			return domain.Issue{}, err
+		}
+	} else if err != nil {
+		return domain.Issue{}, err
+	} else if resolved == id {
+		if !raw.Valid {
+			return domain.Issue{}, sql.ErrNoRows
+		}
+		return s.decodeAuthorizedIssueRow(ctx, query.Workspace, id, raw.V, true)
+	}
+	// Aliases, identifiers and non-byte-exact collation matches must use
+	// the canonical ID for the ancestor walk, as in the unpinned path.
+	return s.readAuthorizedIssueRow(ctx, query, resolved, true)
+}
+
+// AuthorizedIssueRecordByID reads a canonical mutation target, including
+// current permissions, without consulting or populating the detail cache.
+// As for AuthorizedIssueRecord, only the workspace and visibility scope
+// apply. Callers with collection filters must use QueryIssueRecords.
+func (s *SQLiteStore) AuthorizedIssueRecordByID(ctx context.Context, query IssueRecordQuery, id string) (domain.Issue, error) {
+	return s.readAuthorizedIssueRow(ctx, query, id, false)
+}
+
+func (s *SQLiteStore) readAuthorizedIssueRow(ctx context.Context, query IssueRecordQuery, id string, populateCache bool) (domain.Issue, error) {
+	statement, args, err := authorizedIssueByIDStatement(s.dialect, query, id, "i.data")
 	if err != nil {
 		return domain.Issue{}, err
 	}
@@ -39,13 +92,21 @@ func (s *SQLiteStore) AuthorizedIssueRecord(ctx context.Context, query IssueReco
 	if err := s.db.QueryRowContext(ctx, statement, args...).Scan(&raw); err != nil {
 		return domain.Issue{}, err
 	}
+	return s.decodeAuthorizedIssueRow(ctx, query.Workspace, id, raw, populateCache)
+}
+
+func (s *SQLiteStore) decodeAuthorizedIssueRow(ctx context.Context, workspace, id string, raw []byte, populateCache bool) (domain.Issue, error) {
 	issue, err := unmarshalIssueRecord(raw)
 	if err != nil {
 		return issue, err
 	}
-	s.cacheSetIssue(ctx, query.Workspace, issue.ID, raw)
+	if populateCache {
+		s.cacheSetIssue(ctx, workspace, issue.ID, raw)
+	} else if issue.ID != id {
+		return domain.Issue{}, ErrIssueQuery
+	}
 	issues := []domain.Issue{issue}
-	if err := s.resolveIssueReferences(ctx, query.Workspace, issues); err != nil {
+	if err := s.resolveIssueReferences(ctx, workspace, issues); err != nil {
 		return domain.Issue{}, err
 	}
 	return issues[0], nil
@@ -87,6 +148,11 @@ func (s *SQLiteStore) authorizedIssueLookupID(ctx context.Context, workspace, id
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
+	return s.issueIdentifierOrAlias(ctx, workspace, id)
+}
+
+func (s *SQLiteStore) issueIdentifierOrAlias(ctx context.Context, workspace, id string) (string, error) {
+	var resolved string
 	if err := s.db.QueryRowContext(ctx, `SELECT id FROM issue_records WHERE workspace_key=? AND identifier=?`, workspace, strings.ToUpper(id)).Scan(&resolved); err == nil {
 		return resolved, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -96,9 +162,12 @@ func (s *SQLiteStore) authorizedIssueLookupID(ctx context.Context, workspace, id
 	return resolved, err
 }
 
+func issueDetailPredicate(dialect string, query IssueRecordQuery) (string, []any, error) {
+	return issueRecordWhere(dialect, IssueRecordQuery{Workspace: query.Workspace, Access: query.Access, AllowedTeamIDs: query.AllowedTeamIDs, Archived: "all"})
+}
+
 func authorizedIssueByIDStatement(dialect string, query IssueRecordQuery, id, column string) (string, []any, error) {
-	query = IssueRecordQuery{Workspace: query.Workspace, Access: query.Access, AllowedTeamIDs: query.AllowedTeamIDs, Archived: "all"}
-	where, args, err := issueRecordWhere(dialect, query)
+	where, args, err := issueDetailPredicate(dialect, query)
 	if err != nil {
 		return "", nil, err
 	}

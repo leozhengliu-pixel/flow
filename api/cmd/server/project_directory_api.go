@@ -11,6 +11,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 func projectListBootstrapRequested(r *http.Request) bool {
@@ -32,10 +33,32 @@ func (s *server) projectListIssueBootstrap(ctx context.Context, data *domain.Boo
 }
 
 func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
-	metadata, found := s.store.WorkspaceSettingsMetadata(workspaceKey(r))
-	if !found {
-		issueRequestAccessError(w, r, store.ErrAuthForbidden)
-		return
+	// The request is in one step at a time, so a slow log accounts for all of
+	// the handler's time.
+	timing := telemetry.Begin(r.Context(), telemetry.ProjectListAccess)
+	defer func() { timing.End() }()
+	enter := func(stage telemetry.Stage) {
+		timing.End()
+		timing = telemetry.Begin(r.Context(), stage)
+	}
+	var metadata domain.Bootstrap
+	pinned := pinnedProjectList(r)
+	if pinned {
+		// The installed copy can be behind: settings come from the read's
+		// snapshot (resolved during authorization).
+		var err error
+		metadata, _, err = s.requestIssueQueryAccess(r)
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return
+		}
+	} else {
+		var found bool
+		metadata, found = s.store.WorkspaceSettingsMetadata(workspaceKey(r))
+		if !found {
+			issueRequestAccessError(w, r, store.ErrAuthForbidden)
+			return
+		}
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	filters := []store.ProjectDirectoryFilter{}
@@ -78,6 +101,7 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	enter(telemetry.ProjectListPage)
 	query := store.ProjectRecordQuery{
 		Workspace:    metadata.Workspace.URLKey,
 		TeamIDs:      splitQueryValues(r.URL.Query().Get("teamId")),
@@ -145,7 +169,7 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 	if !query.Admin {
 		query.AllowedTeamIDs = access.VisibleTeamIDs
 		if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {
-			query.AllowedTeamIDs = slices.DeleteFunc(query.AllowedTeamIDs, func(id string) bool { return !slices.Contains(key.TeamIDs, id) })
+			query.AllowedTeamIDs = slices.DeleteFunc(slices.Clone(query.AllowedTeamIDs), func(id string) bool { return !slices.Contains(key.TeamIDs, id) })
 		}
 	}
 	// An absent flag counts as enabled, like the web client.
@@ -155,16 +179,23 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 	includeCustomers := (customersEnabled || !flagged) && metadata.ViewerRole != "guest" && customerScope
 	summaryQuery := store.IssueRecordQuery{Workspace: query.Workspace}
 	if includeCustomers {
-		if credential && apiKeyTeamRestrictionSelected(key) {
+		// A visible project may span a private team. Bind both the filter
+		// and the page summary to the issue policy used for the counts.
+		selected := credential && apiKeyTeamRestrictionSelected(key)
+		if !s.authDisabled || selected {
 			summaryQuery.Access = &access
+		}
+		if selected {
 			summaryQuery.AllowedTeamIDs = append([]string{}, key.TeamIDs...)
 		}
 		if customerFilters {
+			enter(telemetry.ProjectListCustomers)
 			query.CustomerSummaries, err = s.store.ScopedProjectCustomerSummaries(r.Context(), summaryQuery)
 			if err != nil {
 				issueRecordsError(w, err)
 				return
 			}
+			enter(telemetry.ProjectListPage)
 		}
 	} else if customerFilters {
 		writeError(w, http.StatusBadRequest, "invalid project filter")
@@ -195,6 +226,7 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	var response any = page
 	if includeCustomers {
+		enter(telemetry.ProjectListCustomers)
 		summaries := query.CustomerSummaries
 		if !customerFilters {
 			summaryQuery.ProjectIDs = make([]string, 0, len(page.Items))
@@ -207,12 +239,35 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		response = s.projectPageWithCustomers(r, query.Workspace, page, summaries)
+		response, err = s.projectPageWithCustomers(r, query.Workspace, page, summaries)
+		if err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
+	}
+	enter(telemetry.ProjectListAccessCheck)
+	if pinned {
+		// Ends the snapshot, then checks the credential and the
+		// authorization epoch the access was resolved at, live.
+		// Redispatch is synchronous. Drop a rejected page before the
+		// next attempt requests memory, but keep a valid page through encoding.
+		if s.validateIssueRead(w, r, func() {
+			timing.End() // The next attempt times its own steps.
+			timing = telemetry.Timing{}
+			response = nil
+			page = store.ProjectRecordPage{}
+			boundedPage.Close()
+		}) {
+			enter(telemetry.ProjectListEncode)
+			writeJSON(w, http.StatusOK, response)
+		}
+		return
 	}
 	if err := s.validateProjectDirectoryAccess(r, recordAccess); err != nil {
 		issueRequestAccessError(w, r, err)
 		return
 	}
+	enter(telemetry.ProjectListEncode)
 	writeJSON(w, http.StatusOK, response)
 }
 
@@ -258,7 +313,7 @@ type projectCustomerPage struct {
 	Customers         []domain.Customer                        `json:"customers"`
 }
 
-func (s *server) projectPageWithCustomers(r *http.Request, workspace string, page store.ProjectRecordPage, summaries map[string]*store.ProjectCustomerSummary) projectCustomerPage {
+func (s *server) projectPageWithCustomers(r *http.Request, workspace string, page store.ProjectRecordPage, summaries map[string]*store.ProjectCustomerSummary) (projectCustomerPage, error) {
 	result := projectCustomerPage{ProjectRecordPage: page, CustomerSummaries: map[string]*store.ProjectCustomerSummary{}, Customers: []domain.Customer{}}
 	ids := []string{}
 	seen := map[string]bool{}
@@ -275,8 +330,10 @@ func (s *server) projectPageWithCustomers(r *http.Request, workspace string, pag
 			}
 		}
 	}
-	if customers, err := s.store.CustomersByID(r.Context(), workspace, ids); err == nil {
-		result.Customers = customers
+	customers, err := s.store.CustomersByID(r.Context(), workspace, ids)
+	if err != nil {
+		return projectCustomerPage{}, err
 	}
-	return result
+	result.Customers = customers
+	return result, nil
 }

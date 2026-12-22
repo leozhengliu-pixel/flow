@@ -1,0 +1,288 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"sync"
+	"testing"
+
+	"flow/api/internal/domain"
+)
+
+// The work budget can refuse both the publication and the reload of a write
+// that already committed. The installed copy is then older than this server's
+// own write, and stays marked until a refresh reaches SQL.
+func TestUnpublishedWriteStaysMarkedUntilRefreshed(t *testing.T) {
+	f, view, workspace := coldIncrementalFixture(t)
+	status := domain.ProjectStatus{ID: "unpublished-status", Name: "Unpublished", Type: "planned", Position: 90}
+	restore := view.SetMetadataWorkLimitForTesting(1)
+	defer restore()
+	err := view.WithColdMetadataMutation(t.Context(), coldDispatchWrite, workspace, "project_status.created", nil, func(ctx context.Context, facade *SQLiteStore) error {
+		return facade.MutateWorkspace(ctx, workspace, "project_status.created", status.ID, nil, func(data *domain.Bootstrap) error {
+			data.ProjectStatuses = append(data.ProjectStatuses, status)
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := view.checkResidentMutationCopy(t.Context(), workspace); !errors.Is(err, errMutationCopyStale) {
+		t.Fatal("the write must commit without reaching the installed copy", err)
+	}
+	if !view.WorkspaceUnpublished(workspace) {
+		t.Fatal("the copy lacks a committed write but is not marked")
+	}
+	if err := view.RefreshUnpublishedWorkspace(t.Context(), workspace); err == nil || !view.WorkspaceUnpublished(workspace) {
+		t.Fatalf("a refused refresh cleared the mark: %v", err)
+	}
+	restore()
+	if err := view.RefreshUnpublishedWorkspace(t.Context(), workspace); err != nil || view.WorkspaceUnpublished(workspace) {
+		t.Fatalf("refresh left the copy marked: %v", err)
+	}
+	coldIncrementalAssertExact(t, f, view, workspace, "after the refresh")
+}
+
+// During a rolling restart a server that predates the journal can write between
+// this server's commit and its publication. The journal gap refuses the
+// publication, so the refresh must repair it: every request is refused until
+// the mark is gone, and no writer gets far enough to do it.
+func TestUnpublishedWriteRefreshRepairsJournalGap(t *testing.T) {
+	f, view, workspace := coldIncrementalFixture(t)
+	view.startupLock, view.startupLockTimeout = f.startupLock, f.startupLockTimeout
+	oldServerWrites := func() error {
+		if _, err := f.db.DB.ExecContext(t.Context(), rewriteSQL(`UPDATE workspace_memberships SET role='member' WHERE workspace_id=? AND user_id=?`, f.dialect), f.data.Workspace.ID, f.data.Viewer.ID); err != nil {
+			return err
+		}
+		if f.RecordJournalCapture() == RecordJournalCaptureApplication {
+			_, err := f.ScheduleRecordJournalResync(t.Context(), workspace)
+			return err
+		}
+		return nil
+	}
+	var once sync.Once
+	var oldErr error
+	view.db.commitHooks.Store(&commitHooks{afterCommit: func(*sqlTx) { once.Do(func() { oldErr = oldServerWrites() }) }})
+	defer view.db.commitHooks.Store(nil)
+	const event = "project_status.created"
+	err := view.WithColdMetadataMutation(t.Context(), coldDispatchWrite, workspace, event, nil, func(ctx context.Context, facade *SQLiteStore) error {
+		return facade.MutateWorkspace(ctx, workspace, event, "gap-status", nil, func(data *domain.Bootstrap) error {
+			data.ProjectStatuses = append(data.ProjectStatuses, domain.ProjectStatus{ID: "gap-status", Name: "Gap", Type: "planned", Position: 90})
+			return nil
+		})
+	})
+	view.db.commitHooks.Store(nil)
+	if err != nil || oldErr != nil {
+		t.Fatal(err, oldErr)
+	}
+	if err := checkRecordJournalCoverage(t.Context(), view.db, workspace); !errors.Is(err, ErrRecordJournalCoverage) {
+		t.Fatalf("the old server left no journal gap: %v", err)
+	}
+	assertUnpublishedThenRefreshed(t, f, view, workspace)
+	if err := checkRecordJournalCoverage(t.Context(), view.db, workspace); err != nil {
+		t.Fatalf("the refresh left the journal gap: %v", err)
+	}
+}
+
+// The client can leave right after the commit, which cancels the reload that
+// would install a record edit.
+func TestDeferredRecordRefreshMarksWorkspace(t *testing.T) {
+	f, view, workspace := coldIncrementalFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx = WithMetadataRecords(ctx, MetadataRecordScope{Write: []RecordKey{{Kind: "projects", ID: "ci-project-01"}}})
+	view.db.commitHooks.Store(&commitHooks{afterCommit: func(*sqlTx) { cancel() }})
+	defer view.db.commitHooks.Store(nil)
+	err := view.mutateResidentRecords(ctx, workspace, "project.updated", nil, func(data *domain.Bootstrap) (string, error) {
+		for i := range data.Projects {
+			if data.Projects[i].ID == "ci-project-01" {
+				data.Projects[i].Name = "Renamed before leaving"
+			}
+		}
+		return "ci-project-01", nil
+	})
+	view.db.commitHooks.Store(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertUnpublishedThenRefreshed(t, f, view, workspace)
+}
+
+// Issue creation and deletion keep their success response when only the
+// installation failed. They leave the installed source behind.
+func TestSourceLeftBehindIsUnpublished(t *testing.T) {
+	f, view, workspace := coldIncrementalFixture(t)
+	if view.WorkspaceUnpublished(workspace) {
+		t.Fatal("a current copy is marked")
+	}
+	cause := errors.New("installation failed")
+	created := issueCreateSession{store: view, workspace: workspace, workspaceID: f.data.Workspace.ID}
+	if err := created.commitFailure(t.Context(), true, cause); err != nil {
+		t.Fatal(err)
+	}
+	assertUnpublishedThenRefreshed(t, f, view, workspace)
+	deleted := issueDeleteSession{issueCreateSession: created}
+	if err := deleted.commitFailure(t.Context(), true, cause); err != nil {
+		t.Fatal(err)
+	}
+	assertUnpublishedThenRefreshed(t, f, view, workspace)
+}
+
+// A commit that loses the installation to another write is in neither copy.
+func TestDroppedCommitIsUnpublished(t *testing.T) {
+	f, view, workspace := coldIncrementalFixture(t)
+	patch := func(base *metadataLogicalSource, committed int64) *metadataLogicalSource {
+		t.Helper()
+		next, err := base.Transform(t.Context(), func(_ string, n metadataLogicalNode) (metadataAggregateNode, bool, error) {
+			return metadataAggregateStoredNode{n}, false, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stamp := base.committedStamp()
+		if err := next.setPublicationStamp(copyStamp{workspaceID: stamp.workspaceID, revision: -1}, copyStamp{workspaceID: stamp.workspaceID, revision: stamp.revision + committed}); err != nil {
+			t.Fatal(err)
+		}
+		return next
+	}
+	commit := func(version int) { writerPeerChange(t, f, workspace, version) }
+	installed := func() *metadataLogicalSource {
+		t.Helper()
+		source, err := view.retainMetadataLogicalSource(t.Context(), workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return source
+	}
+	t.Run("another write installed first", func(t *testing.T) {
+		base := installed()
+		defer base.Release()
+		commit(1)
+		view.installLogicalCandidate(workspace, patch(base, 1), base, nil)
+		if view.WorkspaceUnpublished(workspace) {
+			t.Fatal("a source that contains its own write is marked")
+		}
+		commit(2)
+		view.installLogicalCandidate(workspace, patch(base, 2), base, nil)
+		assertUnpublishedThenRefreshed(t, f, view, workspace)
+	})
+	t.Run("a later commit installed first", func(t *testing.T) {
+		base := installed()
+		defer base.Release()
+		commit(3)
+		commit(4)
+		view.installLogicalCandidate(workspace, patch(base, 2), base, nil)
+		view.installLogicalCandidate(workspace, patch(base, 1), base, nil)
+		assertUnpublishedThenRefreshed(t, f, view, workspace)
+	})
+	t.Run("a patch of a copy whose installation failed", func(t *testing.T) {
+		base := installed()
+		defer base.Release()
+		commit(5)
+		session := issueCreateSession{store: view, workspace: workspace, workspaceID: f.data.Workspace.ID}
+		if err := session.commitFailure(t.Context(), true, errors.New("installation failed")); err != nil {
+			t.Fatal(err)
+		}
+		view.installLogicalCandidate(workspace, patch(base, 1), base, nil)
+		assertUnpublishedThenRefreshed(t, f, view, workspace)
+	})
+}
+
+// Marks that gather before a refresh cost one reload. A write that commits
+// and marks while the reload runs keeps its own mark.
+func TestUnpublishedMarksShareOneReload(t *testing.T) {
+	f, view, workspace := coldIncrementalFixture(t)
+	reloads := func() int64 {
+		return residentReloadIncrementals.Load() + residentReloadFulls.Load()
+	}
+	refresh := func() int64 {
+		t.Helper()
+		before := reloads()
+		if err := view.RefreshUnpublishedWorkspace(t.Context(), workspace); err != nil {
+			t.Fatal(err)
+		}
+		return reloads() - before
+	}
+	writerPeerChange(t, f, workspace, 1)
+	for range 10 {
+		view.markUnpublished(workspace)
+	}
+	if n := refresh(); n != 1 || view.WorkspaceUnpublished(workspace) {
+		t.Fatalf("ten marks ran %d reloads, marked=%t", n, view.WorkspaceUnpublished(workspace))
+	}
+	coldIncrementalAssertExact(t, f, view, workspace, "ten marks")
+
+	writerPeerChange(t, f, workspace, 2)
+	view.markUnpublished(workspace)
+	raced := false
+	hook := func() {
+		if !raced {
+			raced = true
+			writerPeerChange(t, f, workspace, 3)
+			view.markUnpublished(workspace)
+		}
+	}
+	residentReloadBeforeInstall.Store(&hook)
+	defer residentReloadBeforeInstall.Store(nil)
+	refresh()
+	residentReloadBeforeInstall.Store(nil)
+	if !raced || !view.WorkspaceUnpublished(workspace) {
+		t.Fatalf("a mark set during the reload was lost, raced=%t", raced)
+	}
+	refresh()
+	if view.WorkspaceUnpublished(workspace) {
+		t.Fatal("the second refresh left the mark")
+	}
+	coldIncrementalAssertExact(t, f, view, workspace, "a mark during the reload")
+	view.markUnpublished(workspace)
+	if n := refresh(); n != 0 || view.WorkspaceUnpublished(workspace) {
+		t.Fatalf("a mark on a current copy ran %d reloads", n)
+	}
+}
+
+func assertUnpublishedThenRefreshed(t *testing.T, f scaleFixture, view *SQLiteStore, workspace string) {
+	t.Helper()
+	if !view.WorkspaceUnpublished(workspace) {
+		t.Fatal("the copy lacks a committed write but is not marked")
+	}
+	if err := view.RefreshUnpublishedWorkspace(t.Context(), workspace); err != nil || view.WorkspaceUnpublished(workspace) {
+		t.Fatalf("refresh left the copy marked: %v", err)
+	}
+	coldIncrementalAssertExact(t, f, view, workspace, "after the refresh")
+}
+
+func TestScopedCommitOutcomeMarksWorkspace(t *testing.T) {
+	f, view, workspace := coldIncrementalFixture(t)
+	refused := errors.New("refused before COMMIT")
+	for _, item := range []struct {
+		name    string
+		prepare func(*sqlTx) error
+		err     error
+		marked  bool
+	}{
+		{"stored", func(*sqlTx) error { return nil }, nil, false},
+		{"known failure", func(tx *sqlTx) error { tx.writeErr = refused; return nil }, refused, false},
+		// The transaction ends out of sight, so COMMIT cannot tell its outcome.
+		{"unknown outcome", func(tx *sqlTx) error { return tx.Tx.Commit() }, sql.ErrTxDone, true},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			tx, err := f.db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if err := item.prepare(tx); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.commitOrMark(tx, workspace); !errors.Is(err, item.err) {
+				t.Fatalf("COMMIT returned %v, want %v", err, item.err)
+			}
+			if view.WorkspaceUnpublished(workspace) != item.marked {
+				t.Fatalf("unpublished=%t, want %t", !item.marked, item.marked)
+			}
+			if err := view.RefreshUnpublishedWorkspace(t.Context(), workspace); err != nil || view.WorkspaceUnpublished(workspace) {
+				t.Fatal("the workspace stayed unpublished", err)
+			}
+		})
+	}
+}

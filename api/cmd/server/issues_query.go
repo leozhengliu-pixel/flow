@@ -493,7 +493,7 @@ func issueFieldValues(issue domain.Issue, field string, data domain.Bootstrap) [
 			for _, labelID := range project.LabelIDs {
 				values = append(values, "project-label:"+labelID)
 			}
-			for _, milestone := range project.Milestones {
+			for _, milestone := range store.ChildrenOf(project).Milestones() {
 				values = append(values, "project-milestone-name-contains:"+strings.ToLower(milestone.Name))
 			}
 		}

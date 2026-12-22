@@ -14,6 +14,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -39,16 +40,17 @@ type documentDirectoryProjection struct {
 // DocumentDirectoryRead owns policy, headers and their immutable source.
 // Its caller owns final authority validation when lending a SQL snapshot.
 type DocumentDirectoryRead struct {
-	Data      domain.Bootstrap
-	Entries   []DocumentDirectoryEntry
-	owner     *ResourceRead
-	nodes     []metadataLogicalNode
-	visible   map[int]documentDirectoryProjection
-	workspace string
-	stamp     copyStamp
-	epoch     string
-	borrowed  bool
-	principal bool
+	Data         domain.Bootstrap
+	Entries      []DocumentDirectoryEntry
+	owner        *ResourceRead
+	nodes        []metadataLogicalNode
+	visible      map[int]documentDirectoryProjection
+	workspace    string
+	stamp        copyStamp
+	epoch        string
+	borrowed     bool
+	principal    bool
+	pinnedReader *sqlTx
 }
 
 func (r *DocumentDirectoryRead) Close() {
@@ -70,6 +72,9 @@ func (s *SQLiteStore) BeginDocumentDirectoryRead(ctx context.Context, workspace,
 		return nil, ErrBoundedMetadataCoverage
 	}
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
+	if issueRecordSQLSnapshot(ctx) {
+		return s.pinnedDocumentDirectory(ctx, workspace, userID, nil)
+	}
 	installed, found, err := s.BeginInstalledMetadataRead(ctx, workspace)
 	if err != nil || !found {
 		if err == nil {
@@ -173,6 +178,170 @@ func (s *SQLiteStore) BeginDocumentDirectoryRead(ctx context.Context, workspace,
 	return r, nil
 }
 
+// The request's workspaceRead contains team policy only. Neither a caller
+// capture of that projection nor an uncertified installed source can supply
+// the documents. Keep the original binding through every nested SQL read.
+func (s *SQLiteStore) pinnedDocumentDirectory(ctx context.Context, workspace, userID string, page *ResourceDirectoryRead) (_ *DocumentDirectoryRead, err error) {
+	binding, _ := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+	held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	if !binding.matches(s, held) || binding.workspace != workspace || userID == "" {
+		return nil, ErrPeerSnapshotRequired
+	}
+	r := &DocumentDirectoryRead{owner: &ResourceRead{store: s}, workspace: workspace, stamp: binding.stamp, borrowed: true, principal: true, pinnedReader: held.reader}
+	defer func() {
+		if err != nil {
+			r.Close()
+		}
+	}()
+	if err = r.owner.reserve(ctx, 2<<20); err != nil {
+		return nil, err
+	}
+	ctx = r.owner.metadataOutputContext(ctx)
+	r.owner.source, err = s.retainInstalledSourceAt(ctx, workspace, r.stamp)
+	if err != nil {
+		return nil, err
+	}
+	nativeProjects := r.owner.source != nil
+	if r.owner.source == nil {
+		if err = s.checkAuthorizationJournal(ctx, held.reader, workspace); err != nil {
+			return nil, err
+		}
+		fields := append(slices.Clone(documentDirectoryContentFields), "documents")
+		inline, err := s.authorizationInlineFields(ctx, held.reader, workspace, []string{"projects"})
+		if err != nil {
+			return nil, err
+		}
+		nativeProjects = len(inline) > 0
+		scoped := context.WithValue(ctx, authorizationSnapshotKey{}, authorizationSnapshotScope{})
+		if err = r.owner.recoverDirectorySource(scoped, held.reader, workspace, r.stamp, append(fields, inline...), true); err != nil {
+			return nil, err
+		}
+	}
+	if r.owner.source.Stamp() != binding.stamp {
+		return nil, ErrPeerSnapshotRequired
+	}
+	if _, err = r.nativePolicy(ctx, documentDirectoryContentFields); err != nil {
+		return nil, err
+	}
+	// Projection compacts team slices and deletes settings. Never mutate the
+	// policy that authorized this request and will be used for its final check.
+	teamsSize := uint64(len(held.metadata.Teams)) * uint64(reflect.TypeFor[domain.Team]().Size())
+	settingsSize := uint64(len(held.metadata.TeamSettings)) * (256 + uint64(reflect.TypeFor[domain.TeamSettings]().Size()))
+	if err = r.owner.reserve(ctx, 4096+teamsSize+settingsSize); err != nil {
+		return nil, err
+	}
+	r.Data.Teams, r.Data.TeamSettings = slices.Clone(held.metadata.Teams), maps.Clone(held.metadata.TeamSettings)
+	if page == nil {
+		if _, err = r.headers(ctx); err != nil {
+			return nil, err
+		}
+		// A redacted team or project link can make two different occurrences
+		// appear identical. Preserve the original ordinal through projection.
+		for i := range r.Data.Documents {
+			r.Data.Documents[i].Title = strconv.Itoa(i)
+		}
+	} else {
+		page.owner = r.owner
+		if err = page.policy(ctx); err != nil {
+			return nil, err
+		}
+		r.Data.Documents = page.Data.Documents
+	}
+	if err = r.readLinkedProjects(ctx, nativeProjects); err != nil {
+		return nil, err
+	}
+	if err = r.projectViewer(ctx, held.reader, userID, false); err != nil {
+		return nil, err
+	}
+	if page == nil {
+		if err = r.restoreDocumentOrdinals(ctx); err != nil {
+			return nil, err
+		}
+	} else {
+		r.Data.IssueCollectionPaged = true
+		page.Data = r.Data
+	}
+	return r, ctx.Err()
+}
+
+func (r *DocumentDirectoryRead) restoreDocumentOrdinals(ctx context.Context) error {
+	if err := r.owner.reserve(ctx, 4096+uint64(len(r.Data.Documents))*1024); err != nil {
+		return err
+	}
+	r.visible = make(map[int]documentDirectoryProjection, len(r.Data.Documents))
+	previous := -1
+	for i, header := range r.Data.Documents {
+		ordinal, err := strconv.Atoi(header.Title)
+		if err != nil || ordinal <= previous || ordinal >= len(r.Entries) || r.Entries[ordinal].Document.ID != header.ID {
+			return ErrBoundedMetadataCoverage
+		}
+		previous = ordinal
+		header.Title = r.Entries[ordinal].Document.Title
+		r.Data.Documents[i] = header
+		r.Entries[i] = DocumentDirectoryEntry{header, ordinal}
+		r.visible[ordinal] = documentDirectoryProjection{header.Favorite, header.TeamIDs, header.ProjectIDs, header.IssueID}
+	}
+	r.Entries = r.Entries[:len(r.Data.Documents)]
+	return ctx.Err()
+}
+
+// Project links require just the identity and team scope of each target.
+// Never recover a project's descriptions or history to decide visibility.
+func (r *DocumentDirectoryRead) readLinkedProjects(ctx context.Context, native bool) error {
+	ids := map[string]bool{}
+	for _, document := range r.Data.Documents {
+		for _, id := range document.ProjectIDs {
+			ids[id] = true
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := r.owner.reserve(ctx, uint64(len(ids))*256); err != nil {
+		return err
+	}
+	// A non-nil empty collection also redacts dangling links.
+	r.Data.Projects = []domain.Project{}
+	if native {
+		field, _, _ := metadataLogicalField("projects")
+		return r.owner.source.fields[field].visitProjectIDs(ctx, ids, func(_ int, node metadataLogicalNode) error {
+			value, err := r.decodeHeader(ctx, node, []string{"ID", "TeamIDs"}, true)
+			if err == nil {
+				r.Data.Projects = append(r.Data.Projects, value.Interface().(domain.Project))
+			}
+			return err
+		})
+	}
+	s := r.owner.store
+	header := s.projectDetailHeader("id", "teamIds")
+	for batch := range slices.Chunk(slices.Sorted(maps.Keys(ids)), 200) {
+		where, args := bindBootstrapRecordKeys("record_key", batch, s.dialect == "sqlite")
+		from := " FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND " + where
+		err := r.owner.visitProjectRouteHeaders(ctx, r.pinnedReader, telemetry.AuthorizationProject, header, from, append([]any{r.workspace}, args...), func(raw []byte) error {
+			var project domain.Project
+			if err := json.Unmarshal(raw, &project); err != nil {
+				return err
+			}
+			if ids[project.ID] {
+				r.Data.Projects = append(r.Data.Projects, project)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Reserve accounts for a spooled response's in-memory tail until Close.
+func (r *DocumentDirectoryRead) Reserve(ctx context.Context, size uint64) error {
+	if r == nil || r.owner == nil || r.owner.source == nil {
+		return errMetadataLogicalClosed
+	}
+	return r.owner.reserve(ctx, size)
+}
+
 func (r *DocumentDirectoryRead) nativePolicy(ctx context.Context, fields []string) (*DocumentRead, error) {
 	document := &DocumentRead{Data: r.Data, owner: r.owner}
 	for _, field := range fields {
@@ -216,6 +385,11 @@ func (r *DocumentDirectoryRead) projectViewer(ctx context.Context, tx *sqlTx, us
 			if id != "" {
 				requested[id] = true
 			}
+		}
+	}
+	for _, project := range data.Projects {
+		for _, id := range project.TeamIDs {
+			requested[id] = true
 		}
 	}
 	if err := r.owner.reserve(ctx, 4096+uint64(len(requested))*4096); err != nil {
@@ -529,6 +703,14 @@ func (r *DocumentDirectoryRead) Validate(ctx context.Context) error {
 	if r == nil || r.owner == nil || r.owner.source == nil {
 		return errMetadataLogicalClosed
 	}
+	if binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); pinned || r.pinnedReader != nil {
+		held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+		if r.pinnedReader != binding.reader || !binding.matches(r.owner.store, held) || binding.workspace != r.workspace || binding.stamp != r.stamp {
+			return ErrPeerSnapshotRequired
+		}
+		// The caller checks the live epoch after ending this transaction.
+		return ctx.Err()
+	}
 	if !r.borrowed && r.principal && r.epoch != "" {
 		stamp, epoch, err := r.owner.store.accessStampAndEpoch(ctx, r.workspace)
 		if err != nil {
@@ -787,7 +969,7 @@ func (r *DocumentDirectoryRead) load(ctx context.Context, ordinal int, validate 
 	if !ok || ordinal < 0 || ordinal >= len(r.nodes) {
 		return nil, ErrMetadataRecordQuery
 	}
-	if validate {
+	if validate || r.pinnedReader != nil {
 		if err := r.Validate(ctx); err != nil {
 			return nil, err
 		}
