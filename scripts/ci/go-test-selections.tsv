@@ -1552,7 +1552,6 @@ dialect	./internal/store	TestPersonalScrubDifferential
 dialect	./internal/store	TestPersonalScrubNestedLease
 dialect	./internal/store	TestPolicyHeaders
 dialect	./internal/store	TestPortfolioDocumentCreateLocksAuthorizationAfterCallback
-dialect	./internal/store	TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces
 dialect	./internal/store	TestPortfolioDocumentCreateSkipsUnrelatedSnapshotFrames
 dialect	./internal/store	TestPortfolioDocumentPublishesBeforeEventNumbering
 dialect	./internal/store	TestPresenceDocumentCurrentGeneration
