@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/telemetry"
@@ -149,6 +150,19 @@ func (p *legacyResidentPublication) Install() error {
 	final, ready := base.capture.result()
 	if !ready {
 		return ErrBoundedMetadataCoverage
+	}
+	if base.exact && base.store.dialect != "sqlite" {
+		// This path still owns writeMu. Decline a saturated pool and
+		// bound the race for the last connection as well as the read.
+		stats := base.store.db.queryPool(base.ctx, "SELECT "+metadataStampColumns).Stats()
+		if stats.MaxOpenConnections > 0 && stats.InUse >= stats.MaxOpenConnections {
+			base.exact = false
+			base.candidate.behind.Store(true)
+		} else {
+			ctx, cancel := context.WithTimeout(base.ctx, 100*time.Millisecond)
+			base.certifyCommittedStamp(ctx, final)
+			cancel()
+		}
 	}
 	if base.staleCommitReload() {
 		p.policy = domain.Bootstrap{}

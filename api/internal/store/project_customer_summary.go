@@ -75,6 +75,11 @@ func (s *SQLiteStore) ScopedProjectCustomerSummaries(ctx context.Context, query 
 			args = append(args, values...)
 		}
 	}
+	if s.dialect == "mysql" && prefix != "" {
+		// Only requests references shared_issues. Keep SELECT outermost so
+		// mysqlReadSQL can tag and interrupt the pinned read on disconnect.
+		requests, prefix = prefix+requests, ""
+	}
 	rows, err := s.db.QueryContext(ctx, prefix+`SELECT r.project_id,r.customer_id,r.important,c.customer_id IS NOT NULL,COALESCE(c.owner_id,''),COALESCE(c.status_value,''),COALESCE(c.tier_value,''),COALESCE(c.revenue,0),COALESCE(c.customer_size,0)
 		FROM (`+requests+`) r LEFT JOIN customer_filter_records c ON c.workspace_key=r.workspace_key AND c.customer_id=r.customer_id ORDER BY r.request_id`, args...)
 	if err != nil {
@@ -137,9 +142,11 @@ func (s *SQLiteStore) CustomersByID(ctx context.Context, workspace string, ids [
 				rows.Close()
 				return nil, err
 			}
-			if json.Unmarshal(raw, &customer) == nil {
-				customers = append(customers, customer)
+			if err := json.Unmarshal(raw, &customer); err != nil {
+				rows.Close()
+				return nil, err
 			}
+			customers = append(customers, customer)
 		}
 		err = rows.Err()
 		rows.Close()

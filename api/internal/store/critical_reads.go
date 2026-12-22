@@ -16,8 +16,10 @@ import (
 // hold a connection for a whole snapshot, and with writers' transactions:
 // under load they queued for a connection behind that work for tens of
 // seconds. Their standalone statements now run on a small pool of their own
-// (criticalConnections), so they never wait for a connection a metadata read
-// or a write holds. SQLite already serves standalone SELECTs from a
+// (criticalConnections), separate from long snapshots and business writes.
+// The MySQL sequencer can borrow at most one of these connections for an
+// initial numbering transaction after the business commit. It releases the
+// connection before any retry. SQLite serves standalone SELECTs from a
 // connection of their own (sqliteReads).
 //
 // The statements are the same and run outside any transaction, so they read

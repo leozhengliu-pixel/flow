@@ -9,7 +9,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func (s *server) boundedIssueCreateTargets(w http.ResponseWriter, r *http.Request, workspace string, input domain.IssueCreateInput) (domain.Bootstrap, func(), bool) {
+func (s *server) boundedIssueCreateTargets(w http.ResponseWriter, r *http.Request, workspace string, input domain.IssueCreateInput) (domain.Bootstrap, *store.InstalledMetadataRead, func(), bool) {
 	ctx := context.WithoutCancel(r.Context())
 	installed, found, err := s.store.BeginInstalledMetadataRead(ctx, workspace)
 	if err != nil || !found {
@@ -17,7 +17,7 @@ func (s *server) boundedIssueCreateTargets(w http.ResponseWriter, r *http.Reques
 			err = store.ErrAuthForbidden
 		}
 		issueRecordsError(w, err)
-		return domain.Bootstrap{}, nil, false
+		return domain.Bootstrap{}, nil, nil, false
 	}
 	releases := []func(){installed.Close}
 	release := func() {
@@ -25,10 +25,10 @@ func (s *server) boundedIssueCreateTargets(w http.ResponseWriter, r *http.Reques
 			releases[index]()
 		}
 	}
-	fail := func(err error) (domain.Bootstrap, func(), bool) {
+	fail := func(err error) (domain.Bootstrap, *store.InstalledMetadataRead, func(), bool) {
 		release()
 		issueRecordsError(w, err)
-		return domain.Bootstrap{}, nil, false
+		return domain.Bootstrap{}, nil, nil, false
 	}
 	var data domain.Bootstrap
 	if s.authDisabled {
@@ -133,7 +133,7 @@ func (s *server) boundedIssueCreateTargets(w http.ResponseWriter, r *http.Reques
 			data.IssueTemplates = []domain.IssueTemplate{*template.Template}
 		}
 	}
-	return data, release, true
+	return data, installed, release, true
 }
 
 func (s *server) boundedIssueCreateDefaultTeam(r *http.Request) (domain.Bootstrap, func(), error) {

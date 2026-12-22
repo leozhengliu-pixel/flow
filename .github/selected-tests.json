@@ -1,0 +1,1 @@
+[{"name": "probe", "db": "sqlite", "command": "go test -timeout 35m -count=1 -v -run 'TestScaleProjectUpdateOutcomes$/^(summary|name|archive|update-schedule-never|many-fields)$' ./cmd/server 2>&1 | grep -v \" INFO \\| WARN \" | grep \"ZZ\\|FAIL\\|combined\\|panic\\|cannot\\|undefined\\|\\.go:\\|^  \" | cut -c1-900; exit 1"}]

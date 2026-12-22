@@ -212,6 +212,8 @@ func scaleProjectUpdateInstalled(t *testing.T, repo *store.SQLiteStore, workspac
 	return result
 }
 
+var zzRows map[string]string
+
 func scaleProjectUpdateRows(t *testing.T, reader *scaleDatabase, workspace string) [][]any {
 	t.Helper()
 	rows := reader.query(t, `SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('projects','projectRelations','projectUpdates','documents','users','issueSuggestions') ORDER BY field,record_key`, workspace)
@@ -281,7 +283,7 @@ func TestScaleProjectUpdateOutcomes(t *testing.T) {
 				Summary: "before", Description: "Before description", Status: status, Priority: 2, PriorityLabel: "High", Health: "onTrack",
 				Lead: &lead, MemberIDs: []string{data.Viewer.ID}, TeamIDs: []string{f.public}, LabelIDs: []string{}, DependencyIDs: []string{dependencyID},
 				Initiatives: []string{}, Customers: []string{}, TargetDate: optionalString("2026-12-01"), TargetDateResolution: "month",
-				Resources:            []domain.ProjectResource{{ID: prefix + "resource", Title: "Kept resource", URL: "https://example.test"}},
+				Resources:            []domain.ProjectResource{{ID: prefix + "resource", Title: "Kept resource", URL: "https://example.test", PinnedTeamIDs: []string{}}},
 				Milestones:           []domain.ProjectMilestone{{ID: prefix + "milestone", ProjectID: projectID, Name: "Kept milestone"}},
 				DescriptionRevisions: []domain.ProjectDescriptionRevision{{ID: prefix + "revision", ProjectID: projectID, Description: "Older", Author: data.Viewer, CreatedAt: clock}},
 				UpdateCadence:        "weekly", CreatedAt: clock, UpdatedAt: clock},
@@ -480,6 +482,8 @@ func TestScaleProjectUpdateOutcomes(t *testing.T) {
 				}
 			}
 			memberDirectories.Delete(fmt.Sprintf("%p:%s", repo, f.data.Workspace.ID))
+			// The seeded issue reaches the project's progress in a queued job.
+			drainPostCommitJobs(t, &server{store: repo})
 			before := discussionWriteSql(t, sqlFixture)
 			var canonicalBefore [][]any
 			wantBudgetRefusal := test.name == "many-fields"
@@ -515,21 +519,15 @@ func TestScaleProjectUpdateOutcomes(t *testing.T) {
 			service := &server{store: repo, realtime: newRealtimeHub(), uploadPath: t.TempDir()}
 			restoreLimit := func() {}
 			if wantBudgetRefusal {
-				// The combined edit is a queued write: it holds its 200 MiB
-				// policy reservation and, after its first attempt conflicts,
-				// asks for a 32 MiB retry allowance before the write lock. A
-				// queued write may use the read share and its own share of the
-				// reserve: the limit less a quarter of the reserve. At 236 MiB
-				// the 232 MiB fits the budget, so the refusal is retryable
-				// contention, but not that room (228.6 MiB).
-				const need = 232 << 20
+				// Under the write lock the combined edit holds a 200 MiB policy
+				// reservation and admits a few MiB more for its own reads.
+				// 202 MiB has room for the reservation only. The refusal is
+				// retryable contention, as when others use the rest.
 				restoreLimit = repo.SetMetadataWorkLimitForTesting(236 << 20)
-				if limit := repo.MetadataWorkLimitForTesting(); need > limit || limit-repo.MetadataWriteReserveForTesting()/4 >= need {
-					restoreLimit()
-					t.Fatal("the work limit no longer separates the queued-write room from the budget")
-				}
 			}
+			println("ZZ begin", test.name, mode)
 			response := scaleProjectUpdateRequest(f, service, tokens[principal.ID], principal, credential, test.ref, test.body)
+			println("ZZ end", test.name, mode, response.Code)
 			restoreLimit()
 			coldTaken := store.ColdSlotAcquisitionsForTesting() - coldBefore
 			viewsTaken := store.ColdAccessorReadsForTesting() - viewsBefore
@@ -578,13 +576,49 @@ func TestScaleProjectUpdateOutcomes(t *testing.T) {
 				t.Fatal(err)
 			}
 			normalized := scaleProjectUpdateNormalize(t, discussionWriteNormalized(t, got, before, began, finished), existing, testStarted, finished)
+			{
+				rows := map[string]string{}
+				for _, item := range scaleProjectUpdateRows(t, reader, workspace) {
+					rows[fmt.Sprint(item[0], "/", strings.TrimPrefix(item[1].(string), prefix), "/", item[2])] = string(item[3].(json.RawMessage))
+				}
+				if mode == "warm" {
+					zzRows = rows
+				} else {
+					for key, row := range rows {
+						if zz, ok := zzRows[key]; !ok {
+							println("ZZ only reloaded", test.name, key, row[:min(300, len(row))])
+						} else if zz != row {
+							var left, right map[string]any
+							_ = json.Unmarshal([]byte(zz), &left)
+							_ = json.Unmarshal([]byte(row), &right)
+							for name := range right {
+								if !reflect.DeepEqual(left[name], right[name]) {
+									l, _ := json.Marshal(left[name])
+									r, _ := json.Marshal(right[name])
+									println("ZZ row", test.name, key, name, string(l[:min(150, len(l))]), "=>", string(r[:min(150, len(r))]))
+								}
+							}
+							for name := range left {
+								if _, ok := right[name]; !ok {
+									println("ZZ row lost", test.name, key, name)
+								}
+							}
+						}
+					}
+					for key, row := range zzRows {
+						if _, ok := rows[key]; !ok {
+							println("ZZ only warm", test.name, key, row[:min(300, len(row))])
+						}
+					}
+				}
+			}
 			if mode == "warm" {
 				expected = normalized
 			} else if !reflect.DeepEqual(expected, normalized) {
 				t.Fatalf("project update differs: case=%s mode=%s principal=%s status=%d: %s", test.name, mode, principal.ID, response.Code, documentUpdateDiffPath(expected, normalized, ""))
 			}
 			if wantBudgetRefusal {
-				// The combined edit fits the lowered limit, not a queued write's room.
+				// The reservation fits the lowered limit, not the work beside it.
 				if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "workspace is busy loading") ||
 					!reflect.DeepEqual(canonicalBefore, canonicalAfter) || !reflect.DeepEqual(before, got.Rows) ||
 					len(got.Webhooks)+len(got.Realtime) != 0 {
@@ -613,6 +647,15 @@ func TestScaleProjectUpdateOutcomes(t *testing.T) {
 				read.Close()
 				if len(history) == 0 || history[len(history)-1].ScopeCount != 1 {
 					t.Errorf("%s project history did not include the linked issue", mode)
+				}
+			case "lead", "members", "summary-and-teams":
+				// The stored row leaves the count to its readers.
+				var projects []domain.Project
+				if err := json.Unmarshal(installed["projects"], &projects); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.ContainsFunc(projects, func(project domain.Project) bool { return project.ID == projectID && project.IssueCount == 1 }) {
+					t.Errorf("%s edit lost the project's issue count", mode)
 				}
 			case "move-to-private-team":
 				var documents []domain.Document

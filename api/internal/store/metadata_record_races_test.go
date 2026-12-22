@@ -71,6 +71,21 @@ func progressScope(history []domain.ProjectProgressHistoryPoint) int {
 	return history[len(history)-1].ScopeCount
 }
 
+// settleProjectProgress runs the queued progress jobs of workspace on repo.
+func settleProjectProgress(t *testing.T, repo *SQLiteStore, workspace string) {
+	t.Helper()
+	for {
+		var queued int
+		if err := repo.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM post_commit_jobs WHERE workspace_key=? AND kind='project_progress'`, workspace).Scan(&queued); err != nil {
+			t.Fatal(err)
+		}
+		if queued == 0 {
+			return
+		}
+		runProjectProgressFixture(t, repo, workspace)
+	}
+}
+
 func projectIssue(template domain.Issue, project domain.Project) domain.Issue {
 	template.Project = &domain.ProjectSummary{ID: project.ID, Name: project.Name}
 	return template
@@ -116,8 +131,9 @@ func seedPeerIssueMove(t *testing.T, repo *SQLiteStore, workspace string, issue 
 	return team, state
 }
 
-// Two issues created in one project on two servers both count in the
-// project's progress: the second creation's server had not seen the first.
+// Issues created in one project on two servers all count in the project's
+// progress, although neither the creating servers nor the workers that record
+// the progress had seen each other's issues.
 func TestIssueCreationsOnTwoServersBothCountInProjectProgress(t *testing.T) {
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
@@ -127,9 +143,12 @@ func TestIssueCreationsOnTwoServersBothCountInProjectProgress(t *testing.T) {
 			project := storedProject(t, first, workspace, projectID)
 			// The first issue builds the history; both servers then hold it.
 			createPeerIssue(t, second, workspace, "race-progress-a-"+raceStamp(), projectIssue(template, project))
+			settleProjectProgress(t, second, workspace)
 			reloadPeers(t, first)
 			createPeerIssue(t, second, workspace, "race-progress-b-"+raceStamp(), projectIssue(template, project))
+			settleProjectProgress(t, second, workspace)
 			createPeerIssue(t, first, workspace, "race-progress-c-"+raceStamp(), projectIssue(template, project))
+			settleProjectProgress(t, first, workspace)
 			if got := progressScope(storedProgress(t, first, workspace, projectID)); got != 3 {
 				t.Fatalf("project progress counts %d issues, want 3", got)
 			}
@@ -138,7 +157,8 @@ func TestIssueCreationsOnTwoServersBothCountInProjectProgress(t *testing.T) {
 }
 
 // A project edit on one server and an issue creation in the project on the
-// other keep both the edit and the issue's progress, in either order.
+// other keep both the edit and the progress the other server records for the
+// issue, in either order.
 func TestProjectEditAndIssueCreationOnTwoServersKeepBoth(t *testing.T) {
 	for name, pair := range peerStoreSets(t) {
 		t.Run(name, func(t *testing.T) {
@@ -169,15 +189,18 @@ func TestProjectEditAndIssueCreationOnTwoServersKeepBoth(t *testing.T) {
 				t.Fatal(err)
 			}
 			createPeerIssue(t, second, workspace, "race-edit-b-"+raceStamp(), projectIssue(template, project))
+			settleProjectProgress(t, second, workspace)
 			stored := storedProject(t, first, workspace, projectID)
 			if scope := progressScope(storedProgress(t, first, workspace, projectID)); stored.Name != "Renamed on the first server" || scope != 2 {
 				t.Fatalf("after rename then issue: name %q, progress %d; want the rename and 2", stored.Name, scope)
 			}
 
-			// The rename loads the project, the issue commits, then the rename writes.
+			// The rename loads the project, the issue and its progress commit,
+			// then the rename writes.
 			reloadPeers(t, second)
 			release, wait := pausedMutation(t, rename(first, "Renamed again"), setName("Renamed again"))
 			createPeerIssue(t, second, workspace, "race-edit-c-"+raceStamp(), projectIssue(template, project))
+			settleProjectProgress(t, second, workspace)
 			release()
 			if _, err := wait(); err != nil {
 				t.Fatal(err)

@@ -1,0 +1,238 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+type realtimeSessionKey struct{}
+type realtimeSession struct {
+	workspaceID string
+	read        *store.IssueReadSnapshot
+	metadata    domain.Bootstrap
+	access      store.IssueRecordAccess
+}
+
+func (s *server) realtimeSessionRead(r *http.Request, workspace string) bool {
+	if r.Method != http.MethodGet || r.URL.Path != "/api/realtime/events" ||
+		r.URL.RawQuery != "" || r.Header.Get("Last-Event-ID") != "" || r.Header.Get("X-Flow-Sync") != "" ||
+		r.Header.Get("Authorization") != "" || workspace == "" || r.Header.Get("X-Workspace-Key") != workspace ||
+		s.authDisabled || s.coordinator == nil || !s.store.BoundedMetadataEnabled() || !s.store.RecordJournalReady() {
+		return false
+	}
+	mux, _ := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux)
+	if mux == nil {
+		return false
+	}
+	_, pattern := mux.Handler(r)
+	if pattern != "GET /api/realtime/events" {
+		return false
+	}
+	user := authUser(r)
+	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	cookie, err := r.Cookie(sessionCookieName)
+	_, chat := chatIdentityFromRequest(r)
+	return err == nil && !chat && user.ID != "" && user.Active && !user.App && user.Via == nil && user.OAuthClientID == "" &&
+		credential.apiKey == nil && credential.userID == user.ID && credential.sessionToken != "" && credential.sessionToken == cookie.Value
+}
+
+// End the SQL snapshot before Redis, registration or any network write.
+// Retain the policy reservation only until the initial roster is checked.
+func (s *server) endRealtimeSessionRead(w http.ResponseWriter, r *http.Request, data domain.Bootstrap, access store.IssueRecordAccess) bool {
+	attempt := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	live, err := attempt.End()
+	if err != nil {
+		attempt.Close()
+		issueRecordsErrorFor(w, r, err)
+		return false
+	}
+	session := &realtimeSession{workspaceID: data.Workspace.ID, read: attempt.IssueReadSnapshot, metadata: data, access: access}
+	*r = *r.WithContext(context.WithValue(live, realtimeSessionKey{}, session))
+	return true
+}
+
+func (session *realtimeSession) release() {
+	if session.read != nil {
+		session.read.Close()
+		session.read = nil
+		session.metadata = domain.Bootstrap{}
+		session.access = store.IssueRecordAccess{}
+	}
+}
+
+func (s *server) initialRealtimePresence(r *http.Request, session *realtimeSession, values []domain.Presence) ([]domain.Presence, error) {
+	if session == nil {
+		return s.pagedPresence(r, values)
+	}
+	query := store.IssueRecordQuery{Workspace: workspaceKey(r)}
+	query.Access, query.AllowedTeamIDs = s.issueRecordAccess(r, session.metadata, session.access)
+	return s.pagedPresenceFor(r, session.metadata, query, values)
+}
+
+// Keep the original subscription and cursor. A policy change while we
+// registered can invalidate the roster, but registering again could drop
+// events queued since the first head read. No response has started yet.
+func (s *server) admitRealtimePresence(w http.ResponseWriter, r *http.Request, session *realtimeSession, values []domain.Presence) ([]domain.Presence, bool) {
+	for attempt := 0; ; attempt++ {
+		visible, err := s.initialRealtimePresence(r, session, values)
+		if err != nil {
+			if !writeStoreReadUnavailable(w, err) {
+				issueRecordsError(w, err)
+			}
+			return nil, false
+		}
+		if session == nil {
+			return visible, true
+		}
+		if !s.authorizeAuthenticationPolicy(w, r, session.metadata, session.metadata.ViewerRole) {
+			return nil, false
+		}
+		err = s.checkRealtimeCredential(r, session)
+		if err == nil {
+			session.release()
+			return visible, true
+		}
+		if attempt == 0 && err == store.ErrResourceAccessChanged && r.Context().Err() == nil &&
+			!strings.HasPrefix(authUser(r).ID, "app_") && s.realtimeSessionRead(r, workspaceKey(r)) {
+			// End returned the live context. Release the old policy before
+			// admission, then filter the original roster using the new one.
+			_, previous := session.read.Authority()
+			session.release()
+			if !s.authorizeWorkspaceRequest(w, r, authUser(r)) {
+				return nil, false
+			}
+			fresh, _ := r.Context().Value(realtimeSessionKey{}).(*realtimeSession)
+			if fresh != nil && fresh != session {
+				defer fresh.release()
+				_, current := fresh.read.Authority()
+				if fresh.workspaceID == session.workspaceID && realtimeEpochAdvanced(previous, current) {
+					session = fresh
+					continue
+				}
+			}
+		}
+		if !writeAuthorizationReadFailure(w, r, err) {
+			writeError(w, http.StatusForbidden, "You don't have access to this workspace")
+		}
+		return nil, false
+	}
+}
+
+// A different journal generation cannot validate the original cursor.
+func realtimeEpochAdvanced(previous, current string) bool {
+	generation, value, ok := strings.Cut(previous, ":")
+	next, number, found := strings.Cut(current, ":")
+	if !ok || !found || generation == "" || generation != next {
+		return false
+	}
+	before, err := strconv.ParseInt(value, 10, 64)
+	after, nextErr := strconv.ParseInt(number, 10, 64)
+	return err == nil && nextErr == nil && before >= 0 && after > before
+}
+
+func (s *server) checkRealtimeCredential(r *http.Request, session *realtimeSession) error {
+	credential, ok := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	cookie, cookieErr := r.Cookie(sessionCookieName)
+	userID := authUser(r).ID
+	var err error
+	switch {
+	case !ok || cookieErr != nil || credential.apiKey != nil || credential.userID != userID ||
+		credential.sessionToken == "" || cookie.Value != credential.sessionToken:
+		err = store.ErrAuthForbidden
+	case strings.HasPrefix(userID, "app_"):
+		// Application sessions additionally validate the installation.
+		if err = s.issueReadCredentialValid(r.Context(), r); err == nil {
+			err = session.read.ValidateMember(workspaceKey(r), userID)
+		}
+	default:
+		err = session.read.ValidateRealtimeSession(r.Context(), workspaceKey(r), credential.sessionToken, userID)
+	}
+	return err
+}
+
+// Each roster uses a single source, including when a lagging replica must
+// recover documents from SQL. Keep the original team policy for visibility.
+func (s *server) sessionDocumentPresence(r *http.Request, session *realtimeSession, data domain.Bootstrap, values []domain.Presence) ([]domain.Presence, error) {
+	ctx := r.Context()
+	point, err := s.store.BeginPointAuthorization(ctx, workspaceKey(r), authUser(r).ID, nil, "documents")
+	if err != nil {
+		return nil, err
+	}
+	defer point.Close()
+	if point.Workspace.ID != session.workspaceID || data.Workspace.ID != session.workspaceID {
+		return nil, store.ErrAuthForbidden
+	}
+	visible := make(map[string]bool)
+	filtered := make([]domain.Presence, 0, len(values))
+	for _, value := range values {
+		if ref := value.DocumentID; ref != "" {
+			allowed, ok := visible[ref]
+			if !ok {
+				doc, found, err := point.PresenceDocument(ctx, ref)
+				if err != nil {
+					return nil, err
+				}
+				allowed = found && s.rosterDocumentVisible(r, data, doc)
+				visible[ref] = allowed
+			}
+			if !allowed {
+				continue
+			}
+		}
+		filtered = append(filtered, value)
+	}
+	return filtered, point.Validate(ctx)
+}
+
+// writeSharedEventFrame already tried the common projection. Session
+// streams never negotiate summaries, so use the dedicated projections once.
+func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession, event domain.RealtimeEvent) (domain.RealtimeEvent, bool, error) {
+	if event.Type == "presence.updated" {
+		access, err := s.resolveSyncAccess(r)
+		if err != nil {
+			return event, false, err
+		}
+		if access.WorkspaceID != session.workspaceID {
+			return event, false, store.ErrAuthForbidden
+		}
+		data, query, err := access.RealtimePolicy()
+		if err != nil {
+			return event, false, err
+		}
+		projected, visible, err := s.projectPresenceRoster(r, event, data, query)
+		if err != nil {
+			return event, false, err
+		}
+		if err = s.issueReadCredentialValid(r.Context(), r); err != nil {
+			return event, false, err
+		}
+		if err = access.Validate(r.Context()); err != nil {
+			return event, false, err
+		}
+		return projected, visible, nil
+	}
+	check := func() (store.EventSourceVersion, string, error) {
+		return s.store.InstalledEventVersion(r.Context(), workspaceKey(r), session.workspaceID)
+	}
+	before, epoch, err := check()
+	if err != nil {
+		return event, false, err
+	}
+	projected, visible, err := s.legacyPagedRealtimeEvent(r, event)
+	if err != nil {
+		return event, false, err
+	}
+	after, current, err := check()
+	if err != nil {
+		return event, false, err
+	}
+	if before != after || epoch != current {
+		return event, false, store.ErrEventAccessStale
+	}
+	return projected, visible, nil
+}

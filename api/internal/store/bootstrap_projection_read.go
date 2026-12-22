@@ -24,17 +24,19 @@ import (
 // fields are omitted before materialization; the handler supplies their final
 // nil/empty response shapes.
 type IssueBootstrapRead struct {
-	Data      domain.Bootstrap
-	body      *bootstrapBodyProjection
-	owner     *ResourceRead
-	access    AccessContext
-	epoch     string
-	head      string
-	keyed     bool
-	principal string
-	borrowed  bool
-	output    *issueBootstrapOutput
-	once      sync.Once
+	Data       domain.Bootstrap
+	body       *bootstrapBodyProjection
+	owner      *ResourceRead
+	access     AccessContext
+	epoch      string
+	head       string
+	keyed      bool
+	principal  string
+	borrowed   bool
+	sessionSQL bool
+	eventHead  int64
+	output     *issueBootstrapOutput
+	once       sync.Once
 	// resident: Data came from a shared image that matches the pinned
 	// source's projected fields. It holds
 	// every value itself (no body tokens); the caller encodes it as flag-off
@@ -44,6 +46,7 @@ type IssueBootstrapRead struct {
 }
 
 type residentBootstrapKey struct{}
+type bootstrapPolicyOwnerKey struct{}
 type bootstrapJournalHeadKey struct{}
 type pagedBootstrapBodiesKey struct{}
 
@@ -102,6 +105,9 @@ func pagedBootstrapBodiesOmitted(ctx context.Context) bool {
 	omitted, _ := ctx.Value(pagedBootstrapBodiesKey{}).(bool)
 	return omitted
 }
+
+// EventHead is the legacy change cursor captured by the session projection.
+func (r *IssueBootstrapRead) EventHead() int64 { return r.eventHead }
 
 func (r *IssueBootstrapRead) JournalSnapshot() (epoch, head string) {
 	return r.epoch, r.head
@@ -193,7 +199,7 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 		}
 	}()
 	var image *coldDecodedImage
-	if resident {
+	if resident && !r.sessionSQL {
 		if image, err = r.findResidentImage(ctx, workspace); err != nil {
 			return nil, err
 		}
@@ -206,12 +212,42 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 			return nil, err
 		}
 		if !s.RecordJournalReady() {
+			if r.sessionSQL {
+				return nil, ErrRecordJournalUnavailable
+			}
 			break
 		}
 		var stamp copyStamp
 		stamp, r.epoch, err = s.accessStampAndEpochFrom(ctx, tx, workspace)
 		if err != nil {
 			return nil, err
+		}
+		if r.sessionSQL {
+			// Require positive revision evidence even for sources whose write
+			// committed without an exact stamp. Never install on this read.
+			if r.epoch == "" {
+				return nil, ErrRecordJournalUnavailable
+			}
+			if found.Stamp() != stamp || found.behind.Load() {
+				recovery := telemetry.Begin(ctx, telemetry.BootstrapSnapshotRecover)
+				err = r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, residentBootstrapFields)
+				recovery.End()
+				if err != nil {
+					return nil, err
+				}
+			}
+			// A cached image can still save work. Do not wait for an image
+			// build (possibly for an old generation) inside the transaction.
+			if resident {
+				request := r.residentImageRequest()
+				request.stripped = pagedBootstrapBodiesOmitted(ctx)
+				image, err = s.metadataResidency.currentResidentImage(ctx, workspace, request)
+				if err != nil {
+					return nil, err
+				}
+				found = r.owner.source
+			}
+			break
 		}
 		err = checkDirectorySource(r.owner.source, stamp)
 		if err == nil {
@@ -381,15 +417,25 @@ func (r *IssueBootstrapRead) StreamString(ctx context.Context, value string, vis
 // BeginIssueBootstrapRead preserves the paged accessor's source distinction:
 // authenticated explicit snapshots retain all handed collections; ordinary
 // and development reads clear the five heavy collections before projection.
-func (s *SQLiteStore) BeginIssueBootstrapRead(ctx context.Context, workspace, userID string, key *domain.APIKey) (*IssueBootstrapRead, error) {
+// An optional session projection runs synchronously in the owned snapshot.
+// It must not retain the context or read, or write a response. Failed work
+// admission can retry the complete projection.
+func (s *SQLiteStore) BeginIssueBootstrapRead(ctx context.Context, workspace, userID string, key *domain.APIKey, session ...func(context.Context, *IssueBootstrapRead) error) (*IssueBootstrapRead, error) {
 	_, borrowed := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	var project func(context.Context, *IssueBootstrapRead) error
+	if len(session) != 0 {
+		if len(session) != 1 || session[0] == nil || borrowed || workspace == "" || userID == "" || key != nil {
+			return nil, ErrBoundedMetadataCoverage
+		}
+		project = session[0]
+	}
 	if !residentBootstrapRequested(ctx) || borrowed {
-		return s.beginIssueBootstrapRead(ctx, workspace, userID, key)
+		return s.beginIssueBootstrapRead(ctx, workspace, userID, key, project)
 	}
 	deadline := time.Now().Add(time.Duration(metadataWorkRetryWait.Load()))
 	for {
 		attempt, demand := withMetadataWorkDemand(ctx)
-		read, err := s.beginIssueBootstrapRead(attempt, workspace, userID, key)
+		read, err := s.beginIssueBootstrapRead(attempt, workspace, userID, key, project)
 		// A failed attempt has closed its projection and rolled back its SQL
 		// snapshot. The next attempt resolves source and authority afresh.
 		if !MetadataWorkContended(err) || !s.awaitMetadataWork(ctx, demand, deadline) {
@@ -398,12 +444,12 @@ func (s *SQLiteStore) BeginIssueBootstrapRead(ctx context.Context, workspace, us
 	}
 }
 
-func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, userID string, key *domain.APIKey) (_ *IssueBootstrapRead, err error) {
+func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, userID string, key *domain.APIKey, project func(context.Context, *IssueBootstrapRead) error) (_ *IssueBootstrapRead, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
 	}
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
-	read := &IssueBootstrapRead{owner: &ResourceRead{store: s}, principal: userID, keyed: key != nil}
+	read := &IssueBootstrapRead{owner: &ResourceRead{store: s}, principal: userID, keyed: key != nil, sessionSQL: project != nil}
 	defer func() {
 		if err != nil {
 			read.Close()
@@ -571,6 +617,23 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 	read.Data.ProjectUpdates, read.Data.InitiativeUpdates = nil, nil
 	read.Data.ProviderJobs, read.Data.CommentActions = nil, nil
 	read.Data.LoopRuns, read.Data.LoopVersions, read.Data.LoopAttachments = nil, nil, nil
+	if project != nil {
+		read.eventHead, err = s.WorkspaceChangeHead(snapshot, workspace)
+		if err != nil {
+			return nil, err
+		}
+		// Only the resident bootstrap loop retries a busy policy admission
+		// after releasing the projection and its SQL reader.
+		if residentBootstrapRequested(ctx) {
+			snapshot = context.WithValue(snapshot, bootstrapPolicyOwnerKey{}, s)
+		}
+		if err := project(snapshot, read); err != nil {
+			return nil, err
+		}
+		if err := metadataOutputError(snapshot); err != nil {
+			return nil, err
+		}
+	}
 	if !borrowed {
 		if err := tx.Rollback(); err != nil {
 			return nil, err
@@ -590,7 +653,7 @@ func (r *IssueBootstrapRead) validateAccess(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if current == r.epoch || !r.keyed && s.sessionPolicyEpoch(ctx, workspaceID, r.epoch) != "" {
+		if current == r.epoch || !r.sessionSQL && !r.keyed && s.sessionPolicyEpoch(ctx, workspaceID, r.epoch) != "" {
 			return nil
 		}
 		return ErrAccessChanged
