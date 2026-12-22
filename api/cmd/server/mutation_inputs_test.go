@@ -79,6 +79,9 @@ func checkHotWriteOutcomes(t *testing.T, fresh bool) {
 		t.Fatalf("document lost an inherited issue or project team: %v", linked.InheritedTeamIDs)
 	}
 	requestJSON[domain.Team](t, handler, http.MethodPatch, "/api/workspaces/test-workspace/teams/"+team.ID, map[string]any{"name": "P04 renamed team"}, http.StatusOK)
+	// Project progress follows the issue writes in durable jobs. Run them as
+	// a serving worker does, so the reopened database has nothing to rebuild.
+	drainPostCommitJobs(t, publisher)
 	warm := hotMutationRows(t, database)
 	head, err := repo.RecordJournalHead(t.Context(), database.workspaceID)
 	if err != nil || head == before {

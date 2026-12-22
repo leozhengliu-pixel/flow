@@ -257,6 +257,20 @@ type pendingRecordJournal struct {
 	events    []string
 	bytes     int
 	oversize  bool
+	hasDirty  bool
+}
+
+// eventOnly is private journal evidence for search. Leave the public
+// invalidation intact for consumers of legacy side tables.
+func (p *pendingRecordJournal) marshal() ([]byte, error) {
+	only := !p.oversize && !p.hasDirty && len(p.events) > 0 && len(p.change.Records) == 0 && len(p.change.Invalidations) == 1 && p.change.Invalidations[0] == "workspace"
+	if !only {
+		return json.Marshal(p.change)
+	}
+	return json.Marshal(struct {
+		CommittedChange
+		EventOnly bool `json:"eventOnly"`
+	}{p.change, true})
 }
 
 func (pending *pendingRecordJournal) add(delta RecordDelta) {
@@ -335,6 +349,9 @@ func (tx *sqlTx) retryLegacyRecordJournalBudget(err error) error {
 }
 
 func (tx *sqlTx) deferRecordJournalBudget() error {
+	if tx.sharedProjectCatalog {
+		return tx.retryExclusiveCatalog()
+	}
 	// New derived SQL must not turn a previously valid large business write
 	// into a rejected import/cascade. Retain trigger-captured keys/versions,
 	// atomically make the catalog unavailable, and require bounded repair.
@@ -484,6 +501,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 			entry := batch[i]
 			dirty := entry.recordJournalDirty
 			p := get(dirty.workspace)
+			p.hasDirty = true
 			if dirty.source == "workspace_metadata_records" || dirty.source == "workspace_states" {
 				tx.queueCacheRevision(dirty.workspace, cacheKindMetadata)
 			} else if dirty.source == "issue_records" || dirty.source == "workspace_content_records" {
@@ -607,7 +625,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		}
 		p.change.AuthzEpoch, err = readAuthzEpoch(ctx, tx, workspaceID)
 		if err != nil {
-			return err
+			return beforeCommitReadError(ctx, err)
 		}
 		slices.Sort(p.change.Invalidations)
 		p.change.Invalidations = slices.Compact(p.change.Invalidations)
@@ -628,7 +646,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		if err != nil {
 			return err
 		}
-		raw, err := json.Marshal(p.change)
+		raw, err := p.marshal()
 		if err != nil {
 			return err
 		}
@@ -829,16 +847,37 @@ func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace stri
 // such a writer re-created the record: it is revived (reviveCanonicalRecord)
 // and the returned live delta replaces the tombstone.
 func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalDirty, deleted bool) (retired *RecordDelta, err error) {
+	if tx.sharedProjectCatalog {
+		return nil, tx.retryExclusiveCatalog()
+	}
+	input, written := tx.journalCatalogInputs[dirty]
+	// The scoped patch owns this canonical row. Its projection, including
+	// the hash of the complete stored bytes, cannot change while another
+	// writer holds the collection checkpoint. Do not pre-read catalog rows.
+	var prepared *metadataCatalogRow
+	if !deleted && !written && !tx.journalRepair && tx.patchedProject != nil && *tx.patchedProject == dirty {
+		row, err := tx.projectPatchedSummary(ctx, dirty)
+		if err != nil {
+			return nil, err
+		}
+		shared, err := tx.shareProjectCatalog(ctx, dirty, row)
+		if err != nil {
+			return nil, err
+		}
+		if shared {
+			return nil, tx.storeCatalogSummary(ctx, dirty, *row, 0)
+		}
+		prepared = row
+	}
 	// Backfill locks the checkpoint before catalog rows. Use the same order
 	// so a dual write cannot deadlock a backfill installing this record.
 	if _, err := tx.ExecContext(ctx, `UPDATE metadata_catalog_collections SET revision=? WHERE workspace_key=? AND field=?`, tx.journalToken, dirty.workspace, dirty.field); err != nil {
 		return nil, err
 	}
-	input, written := tx.journalCatalogInputs[dirty]
 	var size, order int64
 	var sample []byte
 	var oldOmitted int
-	if !deleted && !written {
+	if !deleted && !written && prepared == nil {
 		err := tx.readCanonicalRecordSummaryInput(ctx, dirty, &size, &order, &sample, &oldOmitted)
 		if errors.Is(err, sql.ErrNoRows) {
 			retired, err = tx.recordCanonicalDeletion(ctx, dirty, &size, &order, &sample, &oldOmitted)
@@ -854,7 +893,7 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 		}
 		deleted = retired == nil
 	}
-	if deleted || written {
+	if deleted || written || prepared != nil {
 		err := tx.QueryRowContext(ctx, `SELECT omitted FROM metadata_catalog WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&oldOmitted)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
@@ -868,6 +907,9 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 		}
 		return retired, tx.updateCatalogOmissions(ctx, dirty.workspace, dirty.field, dirty.id, -oldOmitted)
 	}
+	if prepared != nil {
+		return nil, tx.storeCatalogSummary(ctx, dirty, *prepared, oldOmitted)
+	}
 	if written {
 		sample, size, order = input.raw, int64(len(input.raw)), input.order.Int64
 		if !input.order.Valid {
@@ -877,6 +919,37 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 			}
 		}
 	}
+	row, err := tx.projectJournalRecord(ctx, dirty, size, order, sample)
+	if err != nil {
+		return nil, err
+	}
+	return nil, tx.storeCatalogSummary(ctx, dirty, row, oldOmitted)
+}
+
+func (tx *sqlTx) projectPatchedSummary(ctx context.Context, dirty recordJournalDirty) (*metadataCatalogRow, error) {
+	data := "data"
+	if tx.dialect == "sqlite" {
+		data = "CAST(data AS BLOB)"
+	}
+	var size, order int64
+	var sample []byte
+	err := tx.QueryRowContext(ctx, `SELECT LENGTH(`+data+`),collection_order,
+ CASE WHEN LENGTH(`+data+`)<=4096 THEN `+data+` ELSE SUBSTR(`+data+`,1,64) END
+ FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&size, &order, &sample)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	row, err := tx.projectJournalRecord(ctx, dirty, size, order, sample)
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+func (tx *sqlTx) projectJournalRecord(ctx context.Context, dirty recordJournalDirty, size, order int64, sample []byte) (metadataCatalogRow, error) {
 	key := RecordKey{dirty.field, dirty.id}
 	reader := &canonicalMetadataReader{ctx: ctx, tx: tx, workspace: dirty.workspace, key: key, size: size}
 	if int64(len(sample)) == size {
@@ -888,29 +961,33 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 		var err error
 		reader.pageBytes, err = integrationDeliveryCanonicalPageBytes(ctx, tx)
 		if err != nil {
-			return nil, err
+			return metadataCatalogRow{}, err
 		}
 		row, err = projectCatalogRecord(ctx, reader)
 		if err != nil {
-			return nil, err
+			return metadataCatalogRow{}, err
 		}
 	} else {
 		hash := sha256.New()
 		if _, err := io.Copy(hash, reader); err != nil {
-			return nil, err
+			return metadataCatalogRow{}, err
 		}
 		summary, _ := json.Marshal(map[string]string{"id": dirty.id})
 		row = metadataCatalogRow{key: key, bodyBytes: size, version: hex.EncodeToString(hash.Sum(nil)), summary: summary, omitted: true}
 	}
 	row.order = order
+	return row, nil
+}
+
+func (tx *sqlTx) storeCatalogSummary(ctx context.Context, dirty recordJournalDirty, row metadataCatalogRow, oldOmitted int) error {
 	newOmitted := 0
 	if row.omitted {
 		newOmitted = 1
 	}
 	if err := writeMetadataCatalogRow(ctx, tx, dirty.workspace, row); err != nil {
-		return nil, err
+		return err
 	}
-	return nil, tx.updateCatalogOmissions(ctx, dirty.workspace, dirty.field, dirty.id, newOmitted-oldOmitted)
+	return tx.updateCatalogOmissions(ctx, dirty.workspace, dirty.field, dirty.id, newOmitted-oldOmitted)
 }
 
 // readCanonicalRecordSummaryInput reads the canonical row's size, order and
@@ -1012,11 +1089,17 @@ func (tx *sqlTx) updateCatalogOmissions(ctx context.Context, workspace, field, i
 }
 
 func (tx *sqlTx) advanceRecordJournalHead(ctx context.Context, workspaceID string, count int) (int64, error) {
-	if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_record_journal_heads(workspace_id,head,pruned) VALUES(?,?,0) ON CONFLICT(workspace_id) DO UPDATE SET head=workspace_record_journal_heads.head+excluded.head`, workspaceID, count); err != nil {
+	// MySQL and SQLite fallback commits issue an explicit upsert. SQLite
+	// small commits advance the head in a trigger. PostgreSQL batches
+	// the head change with event numbering in sequencePostgresBatch.
+	started := time.Now()
+	_, err := tx.ExecContext(ctx, `INSERT INTO workspace_record_journal_heads(workspace_id,head,pruned) VALUES(?,?,0) ON CONFLICT(workspace_id) DO UPDATE SET head=workspace_record_journal_heads.head+excluded.head`, workspaceID, count)
+	sequencing.journalHeadSQL.since(started)
+	if err != nil {
 		return 0, err
 	}
 	var head int64
-	err := tx.QueryRowContext(ctx, `SELECT head FROM workspace_record_journal_heads WHERE workspace_id=?`, workspaceID).Scan(&head)
+	err = tx.QueryRowContext(ctx, `SELECT head FROM workspace_record_journal_heads WHERE workspace_id=?`, workspaceID).Scan(&head)
 	return head, err
 }
 
@@ -1197,14 +1280,25 @@ func (s *SQLiteStore) ReadCommittedChanges(ctx context.Context, workspaceID, aft
 	if maxBytes < 1024 {
 		return page, ErrMetadataPageBudget
 	}
-	if err := s.rescueStaleSequencing(ctx, workspaceID); err != nil {
-		return page, err
+	var tx *sqlTx
+	if binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); pinned {
+		// PrepareSyncChangesRead ran before the request opened this view.
+		// A rescue here would need a writer and its result would be invisible.
+		held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+		if !binding.matches(s, held) || binding.stamp.workspaceID != workspaceID {
+			return page, ErrPeerSnapshotRequired
+		}
+		tx = held.reader
+	} else {
+		if err := s.rescueStaleSequencing(ctx, workspaceID); err != nil {
+			return page, err
+		}
+		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return page, err
+		}
+		defer tx.Rollback()
 	}
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
-		return page, err
-	}
-	defer tx.Rollback()
 	var workspace string
 	var head, pruned int64
 	if err := tx.QueryRowContext(ctx, `SELECT workspace_key FROM workspace_states WHERE workspace_id=?`, workspaceID).Scan(&workspace); err != nil {
@@ -1338,6 +1432,9 @@ func (s *SQLiteStore) PruneRecordJournal(ctx context.Context, workspaceID string
 		ids := make([]string, len(batch))
 		for i, item := range batch {
 			ids[i] = item.id
+		}
+		if err := retainProgressJobSequences(ctx, tx, workspaceID, ids); err != nil {
+			return 0, err
 		}
 		clause, args := bindList("journal_id", ids)
 		if _, err := tx.ExecContext(ctx, `DELETE FROM record_journal_events WHERE `+clause, args...); err != nil {

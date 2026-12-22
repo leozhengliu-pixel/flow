@@ -814,11 +814,14 @@ func (s *SQLiteStore) DeprovisionSCIMUser(ctx context.Context, workspaceID, id s
 		return nil, err
 	}
 	stamp := formatStoredTime(time.Now())
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := lockMemberRows(ctx, tx, workspaceID, true, item.User.ID); err != nil {
+		return nil, err
+	}
 	statements := []struct {
 		query string
 		args  []any
@@ -1244,11 +1247,15 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 		return nil, err
 	}
 	stamp := formatStoredTime(time.Now())
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	affected := append(sortedKeys(nextMembers), sortedKeys(previous)...)
+	if err := lockMemberRows(ctx, tx, workspaceID, false, affected...); err != nil {
+		return nil, err
+	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM scim_team_memberships WHERE workspace_id=? AND team_id=? AND group_id=?`, workspaceID, teamID, groupID); err != nil {
 		return nil, err
 	}

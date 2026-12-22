@@ -41,10 +41,24 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 		timing.End()
 		timing = telemetry.Begin(r.Context(), stage)
 	}
-	metadata, found := s.store.WorkspaceSettingsMetadata(workspaceKey(r))
-	if !found {
-		issueRequestAccessError(w, r, store.ErrAuthForbidden)
-		return
+	var metadata domain.Bootstrap
+	pinned := pinnedProjectList(r)
+	if pinned {
+		// The installed copy can be behind: settings come from the read's
+		// snapshot (resolved during authorization).
+		var err error
+		metadata, _, err = s.requestIssueQueryAccess(r)
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return
+		}
+	} else {
+		var found bool
+		metadata, found = s.store.WorkspaceSettingsMetadata(workspaceKey(r))
+		if !found {
+			issueRequestAccessError(w, r, store.ErrAuthForbidden)
+			return
+		}
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	filters := []store.ProjectDirectoryFilter{}
@@ -126,6 +140,9 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 			}
 			boundedProjects, err = s.store.BeginResourceDirectoryRead(ctx, workspace, userID, credential, "projects", handed)
 			if err != nil {
+				if s.writePolicyMoved(w, r, &err) {
+					return
+				}
 				if s.authDisabled && errors.Is(err, store.ErrAuthForbidden) {
 					writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "workspace not found")
 				} else if errors.Is(err, store.ErrAuthForbidden) {
@@ -155,7 +172,7 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 	if !query.Admin {
 		query.AllowedTeamIDs = access.VisibleTeamIDs
 		if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {
-			query.AllowedTeamIDs = slices.DeleteFunc(query.AllowedTeamIDs, func(id string) bool { return !slices.Contains(key.TeamIDs, id) })
+			query.AllowedTeamIDs = slices.DeleteFunc(slices.Clone(query.AllowedTeamIDs), func(id string) bool { return !slices.Contains(key.TeamIDs, id) })
 		}
 	}
 	// An absent flag counts as enabled, like the web client.
@@ -165,8 +182,13 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 	includeCustomers := (customersEnabled || !flagged) && metadata.ViewerRole != "guest" && customerScope
 	summaryQuery := store.IssueRecordQuery{Workspace: query.Workspace}
 	if includeCustomers {
-		if credential && apiKeyTeamRestrictionSelected(key) {
+		// A visible project may span a private team. Bind both the filter
+		// and the page summary to the issue policy used for the counts.
+		selected := credential && apiKeyTeamRestrictionSelected(key)
+		if !s.authDisabled || selected {
 			summaryQuery.Access = &access
+		}
+		if selected {
 			summaryQuery.AllowedTeamIDs = append([]string{}, key.TeamIDs...)
 		}
 		if customerFilters {
@@ -202,7 +224,9 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 		page = boundedPage.Page
 	}
 	if err != nil {
-		issueRecordsError(w, err)
+		if !s.writePolicyMoved(w, r, &err) {
+			issueRecordsError(w, err)
+		}
 		return
 	}
 	var response any = page
@@ -220,11 +244,34 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		response = s.projectPageWithCustomers(r, query.Workspace, page, summaries)
+		response, err = s.projectPageWithCustomers(r, query.Workspace, page, summaries)
+		if err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
 	}
 	enter(telemetry.ProjectListAccessCheck)
+	if pinned {
+		// Ends the snapshot, then checks the credential and the
+		// authorization epoch the access was resolved at, live.
+		// Redispatch is synchronous. Drop a rejected page before the
+		// next attempt requests memory, but keep a valid page through encoding.
+		if s.validateIssueRead(w, r, func() {
+			timing.End() // The next attempt times its own steps.
+			timing = telemetry.Timing{}
+			response = nil
+			page = store.ProjectRecordPage{}
+			boundedPage.Close()
+		}) {
+			enter(telemetry.ProjectListEncode)
+			writeJSON(w, http.StatusOK, response)
+		}
+		return
+	}
 	if err := s.validateProjectDirectoryAccess(r, recordAccess); err != nil {
-		issueRequestAccessError(w, r, err)
+		if !s.writePolicyMoved(w, r, &err) {
+			issueRequestAccessError(w, r, err)
+		}
 		return
 	}
 	enter(telemetry.ProjectListEncode)
@@ -273,7 +320,7 @@ type projectCustomerPage struct {
 	Customers         []domain.Customer                        `json:"customers"`
 }
 
-func (s *server) projectPageWithCustomers(r *http.Request, workspace string, page store.ProjectRecordPage, summaries map[string]*store.ProjectCustomerSummary) projectCustomerPage {
+func (s *server) projectPageWithCustomers(r *http.Request, workspace string, page store.ProjectRecordPage, summaries map[string]*store.ProjectCustomerSummary) (projectCustomerPage, error) {
 	result := projectCustomerPage{ProjectRecordPage: page, CustomerSummaries: map[string]*store.ProjectCustomerSummary{}, Customers: []domain.Customer{}}
 	ids := []string{}
 	seen := map[string]bool{}
@@ -290,8 +337,10 @@ func (s *server) projectPageWithCustomers(r *http.Request, workspace string, pag
 			}
 		}
 	}
-	if customers, err := s.store.CustomersByID(r.Context(), workspace, ids); err == nil {
-		result.Customers = customers
+	customers, err := s.store.CustomersByID(r.Context(), workspace, ids)
+	if err != nil {
+		return projectCustomerPage{}, err
 	}
-	return result
+	result.Customers = customers
+	return result, nil
 }

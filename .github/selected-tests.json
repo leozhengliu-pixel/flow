@@ -1,0 +1,1 @@
+[{"name": "sqlite ./internal/store", "db": "sqlite", "command": "go test -p 1 -timeout 35m -count=1 -v -run '^TestBorrowedSourceOriginGuard$' ./internal/store"}]

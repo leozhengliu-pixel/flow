@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"flow/api/internal/domain"
 	jsoniter "github.com/json-iterator/go"
@@ -120,26 +121,18 @@ func resourceWindowCollections(kind string) ([]string, error) {
 	return nil, ErrMetadataRecordQuery
 }
 
-// resourceWindowCycleFields are what a cycle needs besides the summary fields:
-// its team decides who may read it, its number is its address, and its dates
-// are shown and sorted by.
-var resourceWindowCycleFields = [...]string{"teamId", "number", "startsAt", "endsAt"}
-
-func resourceWindowHeaderField(collection, field string) bool {
-	if collection == "cycles" && slices.Contains(resourceWindowCycleFields[:], field) {
-		return true
-	}
+func resourceWindowHeaderField(field string) bool {
 	return (metadataSummaryFields[field] || field == "resources") && field != "milestones"
 }
 
 var resourceWindowProjectPolicyFields = [...]string{"id", "teamIds", "labelIds", "archivedAt"}
 
-func resourceWindowNativeFields(collection string, typ reflect.Type, policyOnly bool) []string {
+func resourceWindowNativeFields(typ reflect.Type, policyOnly bool) []string {
 	fields := []string{}
 	for i := 0; i < typ.NumField(); i++ {
 		field := typ.Field(i)
 		name := strings.Split(field.Tag.Get("json"), ",")[0]
-		if policyOnly && slices.Contains(resourceWindowProjectPolicyFields[:], name) || !policyOnly && resourceWindowHeaderField(collection, name) {
+		if policyOnly && slices.Contains(resourceWindowProjectPolicyFields[:], name) || !policyOnly && resourceWindowHeaderField(name) {
 			fields = append(fields, field.Name)
 		}
 	}
@@ -204,7 +197,7 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
 			return err
 		}
 		value.Set(reflect.MakeSlice(value.Type(), count, count))
-		selected := resourceWindowNativeFields(name, node.typ.Elem(), name == "projects" && r.projectPolicyOnly)
+		selected := resourceWindowNativeFields(node.typ.Elem(), name == "projects" && r.projectPolicyOnly)
 		if name == "trash" {
 			selected = directoryOutputFields(node.typ.Elem(), "Payload", "Links")
 		}
@@ -430,6 +423,42 @@ func resourceWindowJSONField(typ reflect.Type, name string) (reflect.StructField
 	return folded, found
 }
 
+// History rows repeat the same small set of keys on every point. Cache only
+// this fixed schema, never input names. Include the quotes so escaped and
+// folded spellings still go through the normal decoder on a miss.
+var progressPointFields = func() map[string]reflect.Type {
+	typ := reflect.TypeFor[domain.ProjectProgressHistoryPoint]()
+	fields := make(map[string]reflect.Type, typ.NumField())
+	for i := range typ.NumField() {
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		if name == "" || !utf8.ValidString(name) {
+			continue
+		}
+		if field, ok := resourceWindowJSONField(typ, name); ok {
+			key, _ := json.Marshal(name)
+			fields[string(key)] = field.Type
+		}
+	}
+	return fields
+}()
+
+func resourceWindowKeyType(typ reflect.Type, key []byte) (reflect.Type, error) {
+	if typ == reflect.TypeFor[domain.ProjectProgressHistoryPoint]() {
+		if field := progressPointFields[string(key)]; field != nil {
+			return field, nil
+		}
+	}
+	var name string
+	if err := json.Unmarshal(key, &name); err != nil {
+		return nil, err
+	}
+	field, ok := resourceWindowJSONField(typ, name)
+	if !ok {
+		return nil, nil
+	}
+	return field.Type, nil
+}
+
 // Count typed values before json.Unmarshal, not just JSON bytes or objects.
 // For example [null,null] still allocates two full User structs in []User.
 func resourceWindowTypedJSONWork(ctx context.Context, raw []byte, typ reflect.Type) (uint64, error) {
@@ -500,15 +529,11 @@ func resourceWindowTypedJSONWork(ctx context.Context, raw []byte, typ reflect.Ty
 			}, depth)
 		case reflect.Struct:
 			return scanner.object(func(key, value metadataCollectionRange) error {
-				var name string
-				if err := json.Unmarshal(raw[key.offset:key.offset+key.size], &name); err != nil {
+				field, err := resourceWindowKeyType(typ, raw[key.offset:key.offset+key.size])
+				if err != nil || field == nil {
 					return err
 				}
-				field, found := resourceWindowJSONField(typ, name)
-				if !found {
-					return nil
-				}
-				return walk(raw[value.offset:value.offset+value.size], field.Type, depth+1)
+				return walk(raw[value.offset:value.offset+value.size], field, depth+1)
 			}, depth)
 		case reflect.Map:
 			return scanner.object(func(_, value metadataCollectionRange) error {
@@ -857,7 +882,7 @@ func (r *ResourceWindowRead) canonicalSummary(ctx context.Context, tx *sqlTx, wo
 			if field == "payload" && !payload {
 				raw, _ := json.Marshal(project(true))
 				result[field] = raw
-			} else if resourceWindowHeaderField(key.Kind, field) {
+			} else if resourceWindowHeaderField(field) {
 				reader.boundedCapture, reader.captureLeft = true, metadataSummaryMaxBytes-used
 				raw := iter.SkipAndReturnBytes()
 				reader.boundedCapture = false

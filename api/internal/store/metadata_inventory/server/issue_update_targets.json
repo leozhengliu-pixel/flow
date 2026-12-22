@@ -13,7 +13,7 @@
       "temperature": "hot",
       "temperatureReason": "PATCH /api/issue-records/{id} without authentication (development mode).",
       "callers": [
-        "server/issue_records_api.go:updateIssueRecord"
+        "server/issue_records_api.go:prepareIssueUpdate"
       ]
     },
     "boundedIssueUpdateTargets": {
@@ -30,7 +30,7 @@
       "temperature": "hot",
       "temperatureReason": "Direct issue-update route in the owner hot workload.",
       "callers": [
-        "server/issue_records_api.go:updateIssueRecord"
+        "server/issue_records_api.go:prepareIssueUpdate"
       ]
     }
   }

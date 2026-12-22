@@ -81,6 +81,9 @@ func (s *SQLiteStore) syncInstallationIdentity(ctx context.Context, ref Installa
 		if installation.Name == name && installation.AvatarURL == avatarURL && userCurrent {
 			return current, errApplicationIdentityCurrent
 		}
+		if err := lockMemberRows(ctx, tx, current.Workspace.ID, true, installation.UserID); err != nil {
+			return current, err
+		}
 		now := time.Now().UTC()
 		installation.Name, installation.AvatarURL, installation.UpdatedAt = name, avatarURL, now
 		raw, err := json.Marshal(installation)
