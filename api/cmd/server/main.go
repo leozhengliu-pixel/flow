@@ -3596,19 +3596,6 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 		}
 		input.TeamIDs = []string{projected.Teams[0].ID}
 	}
-	// The request's authorization checked the initiatives it names. A template
-	// can name others: the project joins the ones the caller can see.
-	visibleInitiatives := map[string]bool{}
-	if !s.authDisabled && input.TemplateID != "" && len(input.Initiatives) == 0 {
-		projected, err := s.store.PagedWorkspaceMetadata(r.Context(), workspaceKey(r), authUser(r).ID)
-		if err != nil {
-			respondMutation(w, err, http.StatusCreated, nil)
-			return
-		}
-		for _, initiative := range projected.Initiatives {
-			visibleInitiatives[initiative.ID] = true
-		}
-	}
 	ctx := r.Context()
 	if input.TemplateID != "" {
 		// The template's legacy linked issues move into the new project and
@@ -3616,7 +3603,11 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 		ctx = projectTemplateScope(ctx, nil, input.TemplateID)
 	}
 	ctx = projectRecordScope(ctx, "project", "create", "", input)
-	err := s.store.CreateProjectRecord(ctx, workspaceKey(r), input, func(data *domain.Bootstrap, nextPosition *float64) (string, error) {
+	// create fills input from the template, so each attempt starts from the
+	// request.
+	request := input
+	var mayJoin func(string) bool
+	create := func(data *domain.Bootstrap, nextPosition *float64) (string, error) {
 		var template *domain.ProjectTemplate
 		if input.TemplateID != "" {
 			index := slices.IndexFunc(data.ProjectTemplates, func(template domain.ProjectTemplate) bool { return template.ID == input.TemplateID })
@@ -3667,7 +3658,7 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 			if len(input.Initiatives) == 0 {
 				input.Initiatives = slices.DeleteFunc(slices.Clone(template.InitiativeIDs), func(id string) bool {
 					_, err := initiativeByID(data, id)
-					return err != nil || !s.authDisabled && !visibleInitiatives[id]
+					return err != nil || !mayJoin(id)
 				})
 			}
 		}
@@ -3760,8 +3751,13 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		return created.ID, nil
+	}
+	s.answerLinkWrite(w, r, http.StatusCreated, func() any { return created }, func() (func(string) bool, string, error) {
+		return s.newProjectLinks(r, request)
+	}, func(may func(string) bool, epoch string) error {
+		input, mayJoin = request, may
+		return s.store.CreateProjectRecord(store.WithExpectedAuthzEpoch(ctx, epoch), workspaceKey(r), input, create)
 	})
-	respondMutation(w, err, http.StatusCreated, created)
 }
 
 func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {

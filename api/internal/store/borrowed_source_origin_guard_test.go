@@ -93,8 +93,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// server/main.go adds triageRunState (a mutex and scalar sequence counters;
 	// no snapshot, source or origin). triage_suggestions.go closes its owned
 	// reads before re-reading if a concurrent triage run completed.
-	// Edits of project and initiative links pass the policy epoch of their
-	// access decision as a string in the write context. The writers compare it
+	// Edits of project and initiative links, and a project's creation with
+	// links, pass the policy epoch of their access decision as a string in the
+	// write context. The writers compare it
 	// with a scalar read in their own transaction. The links themselves change
 	// in the data the mutation owns.
 	contracts := map[string]string{
@@ -130,7 +131,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "a3c918d83736851649868360b61c6ac06af53468d9b11d27dcb0375da2b13a41",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "b4c83e66401b850d72f8d728f880f3f47ae77db7a494caa78d4e78d7852e9932",
+		"../../cmd/server/main.go":               "93e4b9f73daf04358786f9da5c96f0f34cc457bb2336e996cd2f624320d012dc",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
