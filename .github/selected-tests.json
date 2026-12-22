@@ -1,0 +1,1 @@
+[{"name": "go", "db": "sqlite", "command": "go build ./cmd/server"}]

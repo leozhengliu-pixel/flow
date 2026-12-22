@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -617,13 +616,7 @@ func (s *SQLiteStore) ScrubPersonCopies(ctx context.Context, workspaceKey, userI
 			return err
 		}
 		defer s.writeMu.Unlock()
-		var count int
-		var err error
-		if bounded {
-			count, err = s.scrubPersonCopiesBounded(writeCtx, workspaceKey, data.Workspace.ID, anonymous)
-		} else {
-			count, err = s.scrubPersonCopies(ctx, workspaceKey, data.Workspace.ID, anonymous)
-		}
+		count, err := s.scrubPersonCopies(writeCtx, workspaceKey, data.Workspace.ID, anonymous)
 		changed = count
 		return err
 	}
@@ -699,86 +692,9 @@ func (s *SQLiteStore) textCast(column string) string {
 }
 
 func (s *SQLiteStore) scrubPersonCopies(ctx context.Context, workspaceKey, workspaceID string, anonymous domain.User) (int, error) {
-	type update struct {
-		query string
-		args  []any
-	}
-	updates := []update{}
-	for _, target := range personScrubTargets {
-		scope := any(workspaceKey)
-		if target.byID {
-			scope = workspaceID
-		}
-		events := target.table == "domain_events"
-		for _, column := range target.columns {
-			selected := append(append([]string{}, target.keys...), column)
-			query := `SELECT ` + strings.Join(selected, ",") + ` FROM ` + target.table + ` WHERE ` + target.scope + `=? AND ` + s.textCast(column) + ` LIKE ? ESCAPE '!'`
-			args := []any{scope, labelReferencePattern(anonymous.ID)}
-			if events {
-				// The events about the person (their profile, username and
-				// identity updates) carry their profile without their id.
-				query = `SELECT id,` + column + `,aggregate_id FROM domain_events WHERE workspace_id=? AND ` + column + ` IS NOT NULL AND (aggregate_id=? OR ` + s.textCast(column) + ` LIKE ? ESCAPE '!')`
-				args = []any{scope, anonymous.ID, labelReferencePattern(anonymous.ID)}
-			}
-			rows, err := s.db.QueryContext(ctx, query, args...)
-			if err != nil {
-				return 0, fmt.Errorf("scan %s.%s: %w", target.table, column, err)
-			}
-			for rows.Next() {
-				keys := make([]string, len(target.keys))
-				dest := make([]any, 0, len(selected)+1)
-				for index := range keys {
-					dest = append(dest, &keys[index])
-				}
-				var raw []byte
-				var aggregate string
-				dest = append(dest, &raw)
-				if events {
-					dest = append(dest, &aggregate)
-				}
-				if err := rows.Scan(dest...); err != nil {
-					rows.Close()
-					return 0, err
-				}
-				next, changed := ScrubPersonJSON(raw, anonymous, events && aggregate == anonymous.ID)
-				if !changed {
-					continue
-				}
-				value := any(next)
-				if personTextColumns[column] {
-					value = string(next)
-				}
-				updateArgs := []any{value, scope}
-				for index := range target.keys {
-					updateArgs = append(updateArgs, keys[index])
-				}
-				updates = append(updates, update{target.updates[column], updateArgs})
-			}
-			err = rows.Err()
-			rows.Close()
-			if err != nil {
-				return 0, err
-			}
-		}
-	}
-	if len(updates) == 0 {
-		return 0, nil
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	for _, item := range updates {
-		if _, err := tx.ExecContext(ctx, item.query, item.args...); err != nil {
-			return 0, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	slog.Info("scrubbed stored copies of an erased person", "workspace", workspaceKey, "values", len(updates))
-	return len(updates), nil
+	// All callers must read their pages under the same project fence, even
+	// when this store has no resident work pool.
+	return s.scrubPersonCopiesBounded(ctx, workspaceKey, workspaceID, anonymous)
 }
 
 // ScrubPersonJSON rewrites the copies of a person in a stored JSON value:
@@ -788,6 +704,10 @@ func (s *SQLiteStore) scrubPersonCopies(ctx context.Context, workspaceKey, works
 // fields anywhere in the value are blanked too. It reports whether anything
 // changed; invalid JSON is left as it is.
 func ScrubPersonJSON(raw []byte, anonymous domain.User, aboutPerson bool) ([]byte, bool) {
+	return scrubPersonJSON(raw, anonymous, aboutPerson, nil)
+}
+
+func scrubPersonJSON(raw []byte, anonymous domain.User, aboutPerson bool, directory func(any) bool) ([]byte, bool) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return raw, false
 	}
@@ -797,7 +717,7 @@ func ScrubPersonJSON(raw []byte, anonymous domain.User, aboutPerson bool) ([]byt
 	if decoder.Decode(&value) != nil {
 		return raw, false
 	}
-	changed := false
+	changed := directory != nil && directory(value)
 	var walk func(any)
 	walk = func(node any) {
 		switch typed := node.(type) {

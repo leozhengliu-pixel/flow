@@ -330,11 +330,7 @@ func (s *SQLiteStore) mutateBoundedDesktopAck(ctx context.Context, workspace, ev
 		}
 	}
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
-	ctx, release, err := s.tryAdmitAdditionalMetadataWork(ctx, metadataTimestampInputBytes)
-	if err != nil {
-		return err
-	}
-	defer release()
+	refreshCtx := ctx
 	ctx, finish, err := s.startMetadataTimestampInputs(ctx)
 	if err != nil {
 		return err
@@ -342,15 +338,16 @@ func (s *SQLiteStore) mutateBoundedDesktopAck(ctx context.Context, workspace, ev
 	defer finish()
 	var event domain.DomainEvent
 	var realtime json.RawMessage
-	written := false
+	written, callbackStarted := false, false
 	apply := func(ctx context.Context) error {
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
 		}
 		defer s.writeMu.Unlock()
 		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(context.WithValue(ctx, metadataWorkLeaseKey{}, nil), workspace); err != nil {
-				return fmt.Errorf("reload workspace before mutation: %w", err)
+			// The preflight may have lost a race while acquiring either lock.
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
+				return err
 			}
 		}
 		if _, found := s.storedWorkspace(workspace); !found {
@@ -376,6 +373,7 @@ func (s *SQLiteStore) mutateBoundedDesktopAck(ctx context.Context, workspace, ev
 			return ErrBoundedMetadataCoverage
 		}
 		transferred = true
+		callbackStarted = true
 		aggregate, err := mutate(&attempt.data)
 		if err != nil {
 			return err
@@ -391,7 +389,7 @@ func (s *SQLiteStore) mutateBoundedDesktopAck(ctx context.Context, workspace, ev
 		attempt.data.ViewerRole, attempt.data.ViewerTeamIDs = attempt.nativeRole, nil
 		var previous json.RawMessage
 		if webhook {
-			eventPublication, err := s.prepareMetadataAggregatePrevious(ctx, metadataAggregateImage{Source: attempt.before}, metadataAggregateImage{Source: callback}, aggregate)
+			eventPublication, err := s.prepareMetadataAggregatePrevious(ctx, metadataAggregateImage{Source: attempt.before}, metadataAggregateImage{Source: callback}, eventAggregateRef(eventType, aggregate))
 			if err != nil {
 				return err
 			}
@@ -408,7 +406,7 @@ func (s *SQLiteStore) mutateBoundedDesktopAck(ctx context.Context, workspace, ev
 			return err
 		}
 		nextEvent := domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregate, Payload: payloadRaw, PreviousValues: previous, CreatedAt: time.Now().UTC()}
-		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: attempt.before}, metadataAggregateImage{Source: counted}, aggregate, false, payloadRaw, eventType)
+		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: attempt.before}, metadataAggregateImage{Source: counted}, eventAggregateRef(eventType, aggregate), false, payloadRaw, eventType)
 		if err != nil {
 			return err
 		}
@@ -488,12 +486,36 @@ func (s *SQLiteStore) mutateBoundedDesktopAck(ctx context.Context, workspace, ev
 		event, realtime = nextEvent, nextRealtime
 		return nil
 	}
+	refresh := s.refreshConflictedLogicalMetadata(refreshCtx, workspace)
 	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		callbackStarted = false
+		if s.coordinator != nil {
+			if err := s.refreshCoordinatedSource(refreshCtx, workspace); err != nil {
+				return fmt.Errorf("reload workspace before mutation: %w", PreWriteDatabaseError(err))
+			}
+		}
+		// Only this attempt binds the parser. Release its allowance before
+		// waiting for another source or refreshing conflicting records.
+		ctx, release, err := s.tryAdmitAdditionalMetadataWork(ctx, metadataTimestampInputBytes)
+		if err != nil {
+			return err
+		}
+		defer release()
 		if s.coordinator != nil {
 			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
 		}
 		return apply(ctx)
-	}, s.refreshConflictedLogicalMetadata(ctx, workspace))
+	}, func(conflict error) error {
+		if s.coordinator != nil && errors.Is(conflict, errMutationCopyStale) {
+			// Only a rejected preflight may rely on the next attempt to
+			// recover a missing base. Keep explicit business retries below.
+			if callbackStarted {
+				return conflict
+			}
+			return nil
+		}
+		return refresh(conflict)
+	})
 	if written {
 		s.dropMetadataCache(ctx, workspace)
 	}

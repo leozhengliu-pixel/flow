@@ -33,6 +33,16 @@ type authorizationRetry struct {
 // preceding a response or mutation may ask to restart the request.
 func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && !s.authDisabled && s.store != nil && s.store.BoundedMetadataEnabled() && canRetryComment(r) {
+			retryCommentAuthorization(w, r, next)
+			return
+		}
+		if r.Method == http.MethodPatch && s.coordinator != nil && !s.authDisabled && s.store != nil && s.store.BoundedMetadataEnabled() && r.Header.Get("Authorization") == "" && r.URL.RawQuery == "" {
+			if _, ok := scaleEscapedRouteParts(r, "/api/projects/{id}"); ok {
+				retrySummaryAdmission(w, r, next)
+				return
+			}
+		}
 		patch := boundedIssuePointPatchRequest(r)
 		get := r.Method == http.MethodGet || r.Method == http.MethodHead
 		directory := isPublicDirectoryRequest(r) || get && slices.Contains([]string{"/api/projects", "/api/project-milestones", "/api/initiatives", "/api/documents"}, r.URL.Path)
@@ -182,6 +192,7 @@ func (s *server) boundedIssueRecordAuthorizationMetadata(r *http.Request) (domai
 		if update.AssigneeID != nil {
 			request.AssigneeID = *update.AssigneeID
 		}
+		request.PolicyNeutral = store.IssueUpdatePolicyNeutral(update)
 	}
 	read, err := s.store.BeginIssueWriteAuthorizationRead(r.Context(), userID, credential, request)
 	if err != nil {

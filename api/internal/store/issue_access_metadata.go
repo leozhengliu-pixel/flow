@@ -16,6 +16,9 @@ import (
 // request memory. A transaction snapshot, when present, remains authoritative.
 func (s *SQLiteStore) IssueAccessMetadata(ctx context.Context, workspace string) (domain.Bootstrap, bool) {
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && (workspace == "" || workspace == snapshot.workspace) {
+		if binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); pinned && !binding.matches(s, snapshot) {
+			return domain.Bootstrap{}, false
+		}
 		return issueAccessMetadata(snapshot.metadata), true
 	}
 	s.mu.RLock()
@@ -23,8 +26,8 @@ func (s *SQLiteStore) IssueAccessMetadata(ctx context.Context, workspace string)
 	if workspace == "" {
 		workspace = s.lastWorkspaceKey
 	}
-	data, ok := s.workspaces[workspace]
-	if !ok {
+	data, ok, err := s.storedWorkspaceForReadLocked(ctx, workspace)
+	if err != nil || !ok {
 		return domain.Bootstrap{}, false
 	}
 	return issueAccessMetadata(data), true

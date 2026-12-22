@@ -299,10 +299,7 @@ func TestLoadRigSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Issue references the driver uses: a spread sample over every team.
-	step := max(1, issueCount/4000)
-	if step%5 == 0 {
-		step++
-	}
+	step := loadRigIssueRefStep(issueCount, len(world.teams))
 	for i := 0; i < issueCount; i += step {
 		if i%25 != 0 { // archived issues refuse edits
 			fixture.Issues = append(fixture.Issues, world.ref(i))
@@ -517,6 +514,25 @@ func newLoadRigWorld(data domain.Bootstrap, fixture loadRigFixture, issues int) 
 		world.users = []domain.User{data.Viewer}
 	}
 	return world
+}
+
+// loadRigIssueRefStep is the stride of the driver's issue references (about
+// 4,000 of them). Issue i belongs to team i%teams, so the stride shares no
+// factor with the team count (12 over 30 teams sampled only 5 of them), nor
+// with 5 (every 25th issue is archived and skipped).
+func loadRigIssueRefStep(issueCount, teams int) int {
+	step := max(1, issueCount/4000)
+	for loadRigGCD(step, max(1, teams)) != 1 || step%5 == 0 {
+		step++
+	}
+	return step
+}
+
+func loadRigGCD(a, b int) int {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
 }
 
 func (w *loadRigWorld) ref(i int) loadRigIssueRef {
