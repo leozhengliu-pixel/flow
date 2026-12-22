@@ -36,6 +36,9 @@ type documentProjectRow struct {
 	previous  []string
 	resources []string
 	position  float64
+	// A full header walk proved both user pointers nil on this row.
+	// A missing directory entry or a partial link patch cannot prove it.
+	noDisplay bool
 }
 
 type documentProjectDisplay struct {
@@ -131,7 +134,9 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 	index.resources = make(map[string][]int, count)
 	patches := map[int]domain.Project{}
 	if prior != nil {
-		if len(prior.rows) != count || prior.present != present {
+		// Lookup-only rebuilds can reuse unchanged frames across an
+		// insertion. Display checks require matching ordinal ranges.
+		if (checkDisplay && len(prior.rows) != count) || prior.present != present {
 			prior = nil
 		}
 		for _, change := range changes {
@@ -167,12 +172,13 @@ func buildDocumentProjectIndex(ctx context.Context, source *metadataLogicalSourc
 				}
 				row.resources = append(row.resources, resource.ID)
 			}
-		case prior != nil && sameDocumentProjectFrame(node, prior.rows[ordinal].node):
+		case prior != nil && ordinal < len(prior.rows) && sameDocumentProjectFrame(node, prior.rows[ordinal].node):
 			previous := prior.rows[ordinal]
 			if err := index.reserve(int64(len(previous.id)+len(previous.slug)+len(previous.name)) + decodedValueBytes(reflect.ValueOf(previous.previous))); err != nil {
 				return err
 			}
 			row.id, row.name, row.slug, row.previous, row.resources, row.position = previous.id, previous.name, previous.slug, previous.previous, previous.resources, previous.position
+			row.noDisplay = previous.noDisplay
 			for _, id := range row.resources {
 				if err := index.reserve(128 + int64(len(id))); err != nil {
 					return err
@@ -256,6 +262,9 @@ func (i *documentProjectIndex) checkDisplay(ctx context.Context, source *metadat
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if row.noDisplay {
+			continue
+		}
 		if _, replaced := patches[ordinal]; known && !replaced && sameDocumentProjectFrame(row.node, prior.rows[ordinal].node) {
 			continue
 		}
@@ -330,7 +339,7 @@ func (i *documentProjectIndex) readRow(ctx context.Context, row *documentProject
 	if err := readDocumentProjectPosition(ctx, row); err != nil {
 		return err
 	}
-	resources, err := legacyMetadataRecordField(ctx, row.node, "Resources")
+	resources, err := row.readResources(ctx)
 	if err != nil || resources.typ == nil {
 		return err
 	}
@@ -341,6 +350,44 @@ func (i *documentProjectIndex) readRow(ctx context.Context, row *documentProject
 		}
 		return err
 	})
+}
+
+// Reuse the walk to Resources. If both pointers are nil, finish checking
+// the headers here instead of repeating that work on each directory change.
+// Set the proof only before publishing the index. The normal display check
+// remains responsible for any unsupported or incomplete row.
+func (row *documentProjectRow) readResources(ctx context.Context) (metadataLogicalNode, error) {
+	node := row.node
+	if node.typ != reflect.TypeFor[domain.Project]() || node.generic || node.blocked || node.unavailable {
+		return legacyMetadataRecordField(ctx, node, "Resources")
+	}
+	var resources metadataLogicalNode
+	empty := 0
+	err := node.Children(ctx, func(field reflect.Value, child metadataLogicalNode) error {
+		name := field.String()
+		if name == "Resources" {
+			resources = child
+			if empty != 2 {
+				return errMetadataAggregateStop
+			}
+		}
+		if metadataAggregateRefreshReplaces("projects", name) && !child.generic && !child.blocked && !child.unavailable {
+			if absent, err := child.isNil(ctx); err == nil && absent {
+				empty++
+			}
+		}
+		return nil
+	})
+	if resources.typ == nil {
+		return resources, err
+	}
+	if err := ctx.Err(); err != nil {
+		return metadataLogicalNode{}, err
+	}
+	// Errors past Resources cannot invalidate the lookup itself. They
+	// leave the full display and canonical row checks on the original path.
+	row.noDisplay = err == nil && empty == 2
+	return resources, nil
 }
 
 // Document resource edits project only the link fields into their callback.
@@ -439,4 +486,57 @@ func (i *documentProjectIndex) selected(projects, documents []string) []int {
 	}
 	slices.Sort(ordinals)
 	return ordinals
+}
+
+// keepSummaryProjectIndex is only for the exact-source replaceFields before
+// publication. Summary and UpdatedAt affect neither ordinal lookups nor the
+// Lead and Creator checks against the same users. A lagging source can have
+// a different project at that ordinal and must use the regular builder.
+func keepSummaryProjectIndex(ctx context.Context, before, after *metadataLogicalSource, updated domain.Project) error {
+	field, _, _ := metadataLogicalField("projects")
+	prior := before.fields[field].documentProjectIndex()
+	if prior == nil {
+		return nil
+	}
+	frame := after.fields[field]
+	usersField, _, _ := metadataLogicalField("users")
+	users, keyed := coldFrameKeyOf(after.fields[usersField])
+	display := prior.display.Load()
+	if frame.source != nil && !frame.generic && !frame.blocked && !frame.unavailable && keyed && display != nil && display.users == users {
+		headers, ok := frame.source.childIndex(frame.offset, frame.size, frame.offset+metadataLogicalCollectionHeaderBytes, len(prior.rows))
+		if ok {
+			return prior.rebindSummary(ctx, frame, headers, display)
+		}
+	}
+	return keepScopedProjectIndex(ctx, before, after, []domain.Project{updated}, []metadataRecordChange{{field: "projects", key: updated.ID}})
+}
+
+func (prior *documentProjectIndex) rebindSummary(ctx context.Context, frame metadataLogicalNode, headers []metadataLogicalChildHeader, display *documentProjectDisplay) error {
+	frame.window = nil
+	index := &documentProjectIndex{
+		frame: frame, present: prior.present, recordIDs: prior.recordIDs,
+		projects: prior.projects, slugs: prior.slugs, resources: prior.resources, nextPosition: prior.nextPosition,
+	}
+	// Charge the entire index to each frame even though immutable lookup
+	// data is shared. Either frame may release its memo first.
+	if err := index.reserve(prior.bytes); err != nil {
+		return nil
+	}
+	index.display.Store(display)
+	index.rows = make([]documentProjectRow, len(headers))
+	// A longer summary shifts later records. Every node must refer to the
+	// new storage, including records before the edit and borrowed ranges.
+	for ordinal, header := range headers {
+		if err := ctx.Err(); err != nil {
+			documentProjectIndexBytes.Add(-index.bytes)
+			return err
+		}
+		row := prior.rows[ordinal]
+		row.node = header.node(frame.source, frame.typ.Elem())
+		index.rows[ordinal] = row
+	}
+	if frame.source.keepDocumentProjectIndex(index) != index {
+		documentProjectIndexBytes.Add(-index.bytes)
+	}
+	return nil
 }

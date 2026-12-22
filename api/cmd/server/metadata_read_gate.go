@@ -38,7 +38,7 @@ type metadataReadGate struct {
 	served, rejected, cancelled atomic.Int64
 }
 
-var observeLoadRigGates = func(bootstrap, resource *metadataReadGate) {}
+var observeLoadRigGates = func(*server) {}
 
 const (
 	defaultReadService    = time.Second

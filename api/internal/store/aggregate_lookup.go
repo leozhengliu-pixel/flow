@@ -81,6 +81,7 @@ func findAggregateValue(value reflect.Value, id string) any {
 	switch value.Kind() {
 	case reflect.Struct:
 		if plan.idIndex != nil {
+			countAggregateRecords(1)
 			if field, err := value.FieldByIndexErr(plan.idIndex); err == nil && field.String() == id {
 				return value.Interface()
 			}
@@ -120,6 +121,7 @@ func findAggregateValue(value reflect.Value, id string) any {
 			for i := 0; i < value.Len(); i++ {
 				item := value.Index(i)
 				if elemPlan.idIndex != nil {
+					countAggregateRecords(1)
 					if field, err := item.FieldByIndexErr(elemPlan.idIndex); err == nil && field.String() == id {
 						return item.Interface()
 					}

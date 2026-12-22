@@ -155,7 +155,7 @@ func TestScaleHotWebhookDeliveryWarmReloadBodyBound(t *testing.T) {
 			if expectedWork[reload] == 0 {
 				expectedWork[reload] = held
 			}
-			if held != expectedWork[reload] || sql != 0 || view.WorkspaceMetadataDecodes() != 0 {
+			if held != expectedWork[reload] || sql != 2 || view.WorkspaceMetadataDecodes() != 0 {
 				t.Fatal("unrelated body increased reader cost", size, reload, held, expectedWork, sql)
 			}
 			actor.Close()

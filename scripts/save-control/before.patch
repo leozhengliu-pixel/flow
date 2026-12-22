@@ -1,0 +1,1841 @@
+diff --git a/api/cmd/server/bounded_discussion_authorization_race_test.go b/api/cmd/server/bounded_discussion_authorization_race_test.go
+index c05cb489b6c2d31115d238c65c369727dcaa6219..054b2b74488ebf831c2da1b1ce940c8900be30e0 100644
+--- a/api/cmd/server/bounded_discussion_authorization_race_test.go
++++ b/api/cmd/server/bounded_discussion_authorization_race_test.go
+@@ -4 +3,0 @@ import (
+-	"context"
+@@ -12 +10,0 @@ import (
+-	"time"
+@@ -14 +11,0 @@ import (
+-	"flow/api/internal/coordination"
+@@ -18,2 +14,0 @@ import (
+-
+-	"github.com/alicebob/miniredis/v2"
+@@ -25,4 +19,0 @@ import (
+-//
+-// With a coordinator the comment takes no process lock and restarts the
+-// request when the policy moved. Without one it waits its turn and decides
+-// again in place, so another issue's grants never refuse it.
+@@ -31,78 +22,8 @@ func TestIssueCommentCreationHTTPAuthority(t *testing.T) {
+-		t.Run(scenario, func(t *testing.T) { commentCreationHTTPAuthority(t, scenario, true) })
+-		t.Run(scenario+"/single", func(t *testing.T) { commentCreationHTTPAuthority(t, scenario, false) })
+-	}
+-}
+-
+-func commentCreationHTTPAuthority(t *testing.T, scenario string, coordinated bool) {
+-	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+-	repo := openScaleServerTestStore(t, config)
+-	f := resourceAccessScaleFixture(t, repo)
+-	ws, wid := f.data.Workspace.URLKey, f.data.Workspace.ID
+-	private := createReferenceTeam(t, f, "DISC", true)
+-	if !private.Private {
+-		t.Fatal("expected private team")
+-	}
+-	client, guest := resourceAccessScaleJoin(t, f, "Commenter", idgen.New("discussion-")+"@example.test", "guest", f.data.Teams[0].ID)
+-	create := func(title string) domain.Issue {
+-		t.Helper()
+-		return authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+-			map[string]any{"title": title, "teamId": private.ID, "priority": 3}, ws, http.StatusCreated)
+-	}
+-	target, other := create("Comment target"), create("Other issue")
+-	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.comment_authority", "", nil, func(data *domain.Bootstrap) error {
+-		issue, err := issueByID(data, target.ID)
+-		if err != nil {
+-			return err
+-		}
+-		issue.SubscriberIDs = []string{guest.ID}
+-		return nil
+-	}); err != nil {
+-		t.Fatal(err)
+-	}
+-	grant := func(host, issue, role string) {
+-		t.Helper()
+-		items := authRequest[[]domain.IssuePermission](t, f.admin, http.MethodPut, host+"/api/issues/"+issue+"/permissions",
+-			map[string]any{"permissions": []map[string]string{{"subjectType": "user", "subjectId": guest.ID, "role": role}}}, ws, http.StatusOK)
+-		if len(items) != 1 || items[0].IssueID != issue || items[0].SubjectID != guest.ID || items[0].Role != role {
+-			t.Fatal("failed to set the direct issue grant")
+-		}
+-	}
+-	grant(f.host.URL, target.ID, "commenter")
+-	var project domain.Project
+-	if scenario == "prior-summary" {
+-		project = authRequest[domain.Project](t, f.admin, http.MethodPost, f.host.URL+"/api/projects",
+-			map[string]any{"name": "Unrelated project", "teamIds": []string{f.data.Teams[0].ID}}, ws, http.StatusCreated)
+-		if project.ID == "" {
+-			t.Fatal("missing unrelated project")
+-		}
+-	}
+-	peer := openScaleServerTestStore(t, config)
+-	if !repo.BoundedMetadataEnabled() || !peer.BoundedMetadataEnabled() || !repo.RecordJournalReady() || !peer.RecordJournalReady() {
+-		t.Fatal("expected two serving stores with journal coverage")
+-	}
+-	peerService := &server{store: peer, uploadPath: t.TempDir()}
+-	peerHost := httptest.NewServer(newTestHandler(t, peerService))
+-	t.Cleanup(peerHost.Close)
+-	if err := peerService.stopDeliveryScheduler(t.Context()); err != nil {
+-		t.Fatal(err)
+-	}
+-	reader := &scaleDatabase{config: config}
+-	t.Cleanup(func() {
+-		if reader.reader != nil {
+-			_ = reader.reader.Close()
+-		}
+-	})
+-	checkInputs := func(want string) {
+-		t.Helper()
+-		role, status, err := repo.WorkspaceRole(t.Context(), wid, guest.ID)
+-		if err != nil || role != "guest" || status != "active" {
+-			t.Fatalf("unexpected membership %q/%q: %v", role, status, err)
+-		}
+-		rows := reader.query(t, "SELECT id,data FROM issue_records WHERE workspace_key=?", ws)
+-		defer rows.Close()
+-		found := false
+-		for rows.Next() {
+-			var id string
+-			var raw []byte
+-			if err := rows.Scan(&id, &raw); err != nil {
+-				t.Fatal(err)
++		t.Run(scenario, func(t *testing.T) {
++			config := platformDatabaseFixtureScaleDatabaseConfig(t)
++			repo := openScaleServerTestStore(t, config)
++			f := resourceAccessScaleFixture(t, repo)
++			ws, wid := f.data.Workspace.URLKey, f.data.Workspace.ID
++			private := createReferenceTeam(t, f, "DISC", true)
++			if !private.Private {
++				t.Fatal("expected private team")
+@@ -110,2 +31,5 @@ func commentCreationHTTPAuthority(t *testing.T, scenario string, coordinated boo
+-			if id != target.ID {
+-				continue
++			client, guest := resourceAccessScaleJoin(t, f, "Commenter", idgen.New("discussion-")+"@example.test", "guest", f.data.Teams[0].ID)
++			create := func(title string) domain.Issue {
++				t.Helper()
++				return authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
++					map[string]any{"title": title, "teamId": private.ID, "priority": 3}, ws, http.StatusCreated)
+@@ -113,2 +37,9 @@ func commentCreationHTTPAuthority(t *testing.T, scenario string, coordinated boo
+-			var issue domain.Issue
+-			if err := json.Unmarshal(raw, &issue); err != nil {
++			target, other := create("Comment target"), create("Other issue")
++			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.comment_authority", "", nil, func(data *domain.Bootstrap) error {
++				issue, err := issueByID(data, target.ID)
++				if err != nil {
++					return err
++				}
++				issue.SubscriberIDs = []string{guest.ID}
++				return nil
++			}); err != nil {
+@@ -117,4 +48,7 @@ func commentCreationHTTPAuthority(t *testing.T, scenario string, coordinated boo
+-			if found || issue.ID != target.ID || issue.Team.ID != private.ID || issue.ParentID != nil || issue.Creator.ID == guest.ID ||
+-				!slices.Equal(issue.SubscriberIDs, []string{guest.ID}) || len(issue.Permissions) != 1 ||
+-				issue.Permissions[0].SubjectType != "user" || issue.Permissions[0].SubjectID != guest.ID || issue.Permissions[0].Role != want {
+-				t.Fatalf("target no longer has only the actor subscribed with grant %q", want)
++			grant := func(host, issue, role string) {
++				t.Helper()
++				items := authRequest[[]domain.IssuePermission](t, f.admin, http.MethodPut, host+"/api/issues/"+issue+"/permissions",
++					map[string]any{"permissions": []map[string]string{{"subjectType": "user", "subjectId": guest.ID, "role": role}}}, ws, http.StatusOK)
++				if len(items) != 1 || items[0].IssueID != issue || items[0].SubjectID != guest.ID || items[0].Role != role {
++					t.Fatal("failed to set the direct issue grant")
++				}
+@@ -122,62 +56,8 @@ func commentCreationHTTPAuthority(t *testing.T, scenario string, coordinated boo
+-			found = true
+-		}
+-		if err := rows.Err(); err != nil || !found {
+-			t.Fatalf("target found=%t: %v", found, err)
+-		}
+-	}
+-	checkInputs("commenter")
+-	origin, err := url.Parse(f.host.URL)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	ref := target.ID
+-	if scenario == "identifier" {
+-		ref = target.Identifier
+-		if !issueIdentifierPattern.MatchString(ref) || ref == target.ID {
+-			t.Fatal("expected a public reference distinct from the canonical ID")
+-		}
+-	}
+-	const body = "Plain top level comment"
+-	request := func() *http.Request {
+-		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/issue-records/"+ref+"/comments",
+-			strings.NewReader(`{"body":"`+body+`"}`))
+-		r.Header.Set("Content-Type", "application/json")
+-		r.Header.Set("X-Workspace-Key", ws)
+-		if scenario == "keyed-grant" {
+-			r.Header.Set("Idempotency-Key", "comment-authority")
+-		}
+-		for _, cookie := range client.Jar.Cookies(origin) {
+-			r.AddCookie(cookie)
+-		}
+-		return r
+-	}
+-	read := func() commentAuthorityState {
+-		return readCommentAuthorityState(t, reader, ws, wid, target.ID)
+-	}
+-	updateOther := func() {
+-		t.Helper()
+-		updated := authRequest[domain.Issue](t, f.admin, http.MethodPatch, peerHost.URL+"/api/issue-records/"+other.ID,
+-			map[string]int{"priority": 2}, ws, http.StatusOK)
+-		if updated.ID != other.ID || updated.Priority != 2 || updated.Version <= other.Version {
+-			t.Fatal("peer did not edit the unrelated issue")
+-		}
+-	}
+-	if scenario == "prior-issue" || scenario == "prior-summary" {
+-		// Leave the original instance untouched after the peer writes.
+-		// A business-only edit must not turn a valid grant into a denial.
+-		epoch, err := repo.AuthzEpoch(t.Context(), wid)
+-		if err != nil {
+-			t.Fatal(err)
+-		}
+-		prior, err := repo.WorkspacePeerState(t.Context(), ws)
+-		if err != nil {
+-			t.Fatal(err)
+-		}
+-		if scenario == "prior-issue" {
+-			updateOther()
+-		} else {
+-			const summary = "Peer changed the summary"
+-			updated := authRequest[domain.Project](t, f.admin, http.MethodPatch, peerHost.URL+"/api/projects/"+project.ID,
+-				map[string]string{"summary": summary}, ws, http.StatusOK)
+-			if updated.ID != project.ID || updated.Summary != summary || updated.Summary == project.Summary {
+-				t.Fatal("peer did not edit the unrelated project")
++			grant(f.host.URL, target.ID, "commenter")
++			var project domain.Project
++			if scenario == "prior-summary" {
++				project = authRequest[domain.Project](t, f.admin, http.MethodPost, f.host.URL+"/api/projects",
++					map[string]any{"name": "Unrelated project", "teamIds": []string{f.data.Teams[0].ID}}, ws, http.StatusCreated)
++				if project.ID == "" {
++					t.Fatal("missing unrelated project")
++				}
+@@ -185,55 +65,3 @@ func commentCreationHTTPAuthority(t *testing.T, scenario string, coordinated boo
+-		}
+-		current, err := repo.AuthzEpoch(t.Context(), wid)
+-		if err != nil || epoch == "" || current != epoch {
+-			t.Fatalf("peer business edit changed authorization: %v", err)
+-		}
+-		state, err := repo.WorkspacePeerState(t.Context(), ws)
+-		if err != nil || state.WorkspaceID != wid {
+-			t.Fatalf("missing workspace state: %v", err)
+-		}
+-		t.Logf("prior peer edit metadata=%d -> %d installed=%d current=%t", prior.MetadataRevision, state.MetadataRevision, state.InstalledRevision, state.Current)
+-		if scenario == "prior-summary" && (state.MetadataRevision <= prior.MetadataRevision || state.Current) {
+-			t.Fatal("expected a peer metadata change not yet installed by the original instance")
+-		}
+-		checkInputs("commenter")
+-	}
+-	var before commentAuthorityState
+-	entered, wantEntries := 0, 1
+-	if coordinated && (scenario == "other-grant" || scenario == "grant-churn") {
+-		wantEntries = 2
+-	}
+-	var session string
+-	s := f.service
+-	if coordinated {
+-		coordinateTestServer(t, s)
+-	}
+-	if scenario == "other-grant" {
+-		limits := defaultAPIRateLimitConfig()
+-		limits.Budgets[apiRateSession] = apiRateBudget{Requests: 1}
+-		s.apiRateLimiter = newAPIRateLimiter(limits, nil)
+-	}
+-	var receiptKey string
+-	checkReceipt := func(want int) {
+-		t.Helper()
+-		rows := reader.query(t, "SELECT COUNT(*) FROM agent_run_keys WHERE run_id='public-create' AND idem_key=?", receiptKey)
+-		defer rows.Close()
+-		var got int
+-		if !rows.Next() {
+-			t.Fatal("missing receipt count", rows.Err())
+-		}
+-		if err := rows.Scan(&got); err != nil || got != want {
+-			t.Fatalf("receipt rows=%d, want %d: %v", got, want, err)
+-		}
+-	}
+-	mux := http.NewServeMux()
+-	mux.HandleFunc("POST /api/issue-records/{id}/comments", s.issueRecordAlias(func(w http.ResponseWriter, r *http.Request) {
+-		credential, ok := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+-		entered++
+-		if entered > wantEntries || !ok || credential.sessionToken == "" || credential.apiKey != nil || credential.userID != guest.ID ||
+-			authUser(r).ID != guest.ID || r.PathValue("id") != target.ID || store.CommentCreationKey(r.Context()) != "" {
+-			t.Fatalf("unexpected comment entry %d or incorrect session or issue", entered)
+-		}
+-		if scenario == "keyed-grant" {
+-			workspace, key, ok := s.httpCreateReceiptKey(w, r, r.Header.Get("Idempotency-Key"))
+-			if !ok || workspace != ws || key == "" {
+-				t.Fatal("unexpected receipt scope")
++			peer := openScaleServerTestStore(t, config)
++			if !repo.BoundedMetadataEnabled() || !peer.BoundedMetadataEnabled() || !repo.RecordJournalReady() || !peer.RecordJournalReady() {
++				t.Fatal("expected two serving stores with journal coverage")
+@@ -241,8 +69,5 @@ func commentCreationHTTPAuthority(t *testing.T, scenario string, coordinated boo
+-			receiptKey = key
+-			checkReceipt(1)
+-		}
+-		if entered == 1 {
+-			session = credential.sessionToken
+-		} else {
+-			if credential.sessionToken != session {
+-				t.Fatal("comment retry changed the session")
++			peerService := &server{store: peer, uploadPath: t.TempDir()}
++			peerHost := httptest.NewServer(newTestHandler(t, peerService))
++			t.Cleanup(peerHost.Close)
++			if err := peerService.stopDeliveryScheduler(t.Context()); err != nil {
++				t.Fatal(err)
+@@ -250,21 +75,38 @@ func commentCreationHTTPAuthority(t *testing.T, scenario string, coordinated boo
+-			// Check the failed attempt before the next peer write can
+-			// change the notification or delivery baseline.
+-			checkCommentAuthorityDelta(t, before, read(), guest.ID, domain.Comment{}, 0)
+-		}
+-		epoch, err := repo.AuthzEpoch(t.Context(), wid)
+-		if err != nil || epoch == "" {
+-			t.Fatal("missing authorization epoch", err)
+-		}
+-		changeOtherGrant := scenario == "grant-churn" || scenario == "keyed-grant" || scenario == "other-grant" && entered == 1
+-		switch scenario {
+-		case "other-issue":
+-			updateOther()
+-		case "downgrade":
+-			grant(peerHost.URL, target.ID, "viewer")
+-		}
+-		if changeOtherGrant {
+-			// A different role on each entry forces a real epoch change
+-			// without changing the target's direct commenter grant.
+-			role := "viewer"
+-			if entered == 2 {
+-				role = "commenter"
++			reader := &scaleDatabase{config: config}
++			t.Cleanup(func() {
++				if reader.reader != nil {
++					_ = reader.reader.Close()
++				}
++			})
++			checkInputs := func(want string) {
++				t.Helper()
++				role, status, err := repo.WorkspaceRole(t.Context(), wid, guest.ID)
++				if err != nil || role != "guest" || status != "active" {
++					t.Fatalf("unexpected membership %q/%q: %v", role, status, err)
++				}
++				rows := reader.query(t, "SELECT id,data FROM issue_records WHERE workspace_key=?", ws)
++				defer rows.Close()
++				found := false
++				for rows.Next() {
++					var id string
++					var raw []byte
++					if err := rows.Scan(&id, &raw); err != nil {
++						t.Fatal(err)
++					}
++					if id != target.ID {
++						continue
++					}
++					var issue domain.Issue
++					if err := json.Unmarshal(raw, &issue); err != nil {
++						t.Fatal(err)
++					}
++					if found || issue.ID != target.ID || issue.Team.ID != private.ID || issue.ParentID != nil || issue.Creator.ID == guest.ID ||
++						!slices.Equal(issue.SubscriberIDs, []string{guest.ID}) || len(issue.Permissions) != 1 ||
++						issue.Permissions[0].SubjectType != "user" || issue.Permissions[0].SubjectID != guest.ID || issue.Permissions[0].Role != want {
++						t.Fatalf("target no longer has only the actor subscribed with grant %q", want)
++					}
++					found = true
++				}
++				if err := rows.Err(); err != nil || !found {
++					t.Fatalf("target found=%t: %v", found, err)
++				}
+@@ -272,9 +113,0 @@ func commentCreationHTTPAuthority(t *testing.T, scenario string, coordinated boo
+-			grant(peerHost.URL, other.ID, role)
+-		}
+-		current, err := repo.AuthzEpoch(t.Context(), wid)
+-		if err != nil || current == "" || (current != epoch) != (scenario == "downgrade" || changeOtherGrant) {
+-			t.Fatalf("unexpected authority transition: changed=%t err=%v", current != epoch, err)
+-		}
+-		if scenario == "downgrade" {
+-			checkInputs("viewer")
+-		} else {
+@@ -282,72 +115,211 @@ func commentCreationHTTPAuthority(t *testing.T, scenario string, coordinated boo
+-		}
+-		before = read()
+-		holds := commentAuthorityDiscussionHolds()
+-		s.createComment(w, r)
+-		delta := commentAuthorityDiscussionHolds() - holds
+-		t.Logf("driver=%s completed discussion writeMu holds=%d", config.Driver, delta)
+-		if coordinated && scenario != "identifier" && delta != 0 {
+-			t.Errorf("native comment took the discussion write lock %d times", delta)
+-		}
+-		if !coordinated && delta == 0 {
+-			t.Error("the comment of a single server did not queue")
+-		}
+-	}))
+-	api := s.limitAuthenticatedAPI(s.withHTTPCreateReceipts(mux, mux))
+-	handler := s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, s.authenticate(api)))
+-	w := httptest.NewRecorder()
+-	serve := requestBodyBudget(markInteractiveWrites(handler))
+-	serve.ServeHTTP(w, request())
+-	if entered == 0 {
+-		t.Fatalf("initial commenter did not reach the write boundary, status=%d", w.Code)
+-	}
+-	if entered != wantEntries {
+-		t.Errorf("comment entries=%d, want %d, status=%d", entered, wantEntries, w.Code)
+-	}
+-	after := read()
+-	want, code := 1, http.StatusCreated
+-	if scenario == "downgrade" || coordinated && (scenario == "grant-churn" || scenario == "keyed-grant") {
+-		want, code = 0, http.StatusForbidden
+-	}
+-	if w.Code != code {
+-		t.Errorf("comment status=%d, want %d", w.Code, code)
+-	}
+-	var saved domain.Comment
+-	if want == 1 && (json.Unmarshal(w.Body.Bytes(), &saved) != nil || saved.ID == "" || saved.User.ID != guest.ID ||
+-		saved.Body != body || saved.ParentID != nil || saved.Version != 1) {
+-		t.Error("response does not contain the expected comment")
+-	}
+-	checkCommentAuthorityDelta(t, before, after, guest.ID, saved, want)
+-	if scenario == "keyed-grant" {
+-		// A definite refusal must release the original claim.
+-		checkReceipt(want)
+-	}
+-	if scenario == "other-grant" {
+-		header := w.Result().Header
+-		if header.Get("X-RateLimit-Requests-Limit") != "1" || header.Get("X-RateLimit-Requests-Remaining") != "0" ||
+-			header.Get("X-RateLimit-Requests-Reset") == "" || header.Get("X-Complexity") == "" {
+-			t.Error("retried comment lost the original rate limit headers")
+-		}
+-		again := httptest.NewRecorder()
+-		serve.ServeHTTP(again, request())
+-		if again.Code != http.StatusTooManyRequests || again.Header().Get("Retry-After") == "" || entered != wantEntries {
+-			t.Errorf("next request status=%d, entries=%d, expected rate limit before the handler", again.Code, entered)
+-		}
+-		checkCommentAuthorityDelta(t, after, read(), guest.ID, domain.Comment{}, 0)
+-	}
+-	if scenario == "downgrade" {
+-		again := httptest.NewRecorder()
+-		f.host.Config.Handler.ServeHTTP(again, request())
+-		if again.Code != http.StatusForbidden {
+-			t.Errorf("fresh viewer request returned %d", again.Code)
+-		}
+-		checkCommentAuthorityDelta(t, after, read(), guest.ID, domain.Comment{}, 0)
+-	}
+-}
+-
+-// coordinateTestServer gives a running single server a coordinator.
+-func coordinateTestServer(t *testing.T, s *server) {
+-	t.Helper()
+-	coordinator, err := coordination.Open(t.Context(), coordination.Config{Mode: "standalone", Addrs: []string{miniredis.RunT(t).Addr()},
+-		Prefix: idgen.New("comment-authority-"), ConnectTimeout: time.Second, LockTTL: 5 * time.Second, LockWait: 5 * time.Second})
+-	if err != nil {
+-		t.Fatal(err)
++			origin, err := url.Parse(f.host.URL)
++			if err != nil {
++				t.Fatal(err)
++			}
++			ref := target.ID
++			if scenario == "identifier" {
++				ref = target.Identifier
++				if !issueIdentifierPattern.MatchString(ref) || ref == target.ID {
++					t.Fatal("expected a public reference distinct from the canonical ID")
++				}
++			}
++			const body = "Plain top level comment"
++			request := func() *http.Request {
++				r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/issue-records/"+ref+"/comments",
++					strings.NewReader(`{"body":"`+body+`"}`))
++				r.Header.Set("Content-Type", "application/json")
++				r.Header.Set("X-Workspace-Key", ws)
++				if scenario == "keyed-grant" {
++					r.Header.Set("Idempotency-Key", "comment-authority")
++				}
++				for _, cookie := range client.Jar.Cookies(origin) {
++					r.AddCookie(cookie)
++				}
++				return r
++			}
++			read := func() commentAuthorityState {
++				return readCommentAuthorityState(t, reader, ws, wid, target.ID)
++			}
++			updateOther := func() {
++				t.Helper()
++				updated := authRequest[domain.Issue](t, f.admin, http.MethodPatch, peerHost.URL+"/api/issue-records/"+other.ID,
++					map[string]int{"priority": 2}, ws, http.StatusOK)
++				if updated.ID != other.ID || updated.Priority != 2 || updated.Version <= other.Version {
++					t.Fatal("peer did not edit the unrelated issue")
++				}
++			}
++			if scenario == "prior-issue" || scenario == "prior-summary" {
++				// Leave the original instance untouched after the peer writes.
++				// A business-only edit must not turn a valid grant into a denial.
++				epoch, err := repo.AuthzEpoch(t.Context(), wid)
++				if err != nil {
++					t.Fatal(err)
++				}
++				prior, err := repo.WorkspacePeerState(t.Context(), ws)
++				if err != nil {
++					t.Fatal(err)
++				}
++				if scenario == "prior-issue" {
++					updateOther()
++				} else {
++					const summary = "Peer changed the summary"
++					updated := authRequest[domain.Project](t, f.admin, http.MethodPatch, peerHost.URL+"/api/projects/"+project.ID,
++						map[string]string{"summary": summary}, ws, http.StatusOK)
++					if updated.ID != project.ID || updated.Summary != summary || updated.Summary == project.Summary {
++						t.Fatal("peer did not edit the unrelated project")
++					}
++				}
++				current, err := repo.AuthzEpoch(t.Context(), wid)
++				if err != nil || epoch == "" || current != epoch {
++					t.Fatalf("peer business edit changed authorization: %v", err)
++				}
++				state, err := repo.WorkspacePeerState(t.Context(), ws)
++				if err != nil || state.WorkspaceID != wid {
++					t.Fatalf("missing workspace state: %v", err)
++				}
++				t.Logf("prior peer edit metadata=%d -> %d installed=%d current=%t", prior.MetadataRevision, state.MetadataRevision, state.InstalledRevision, state.Current)
++				if scenario == "prior-summary" && (state.MetadataRevision <= prior.MetadataRevision || state.Current) {
++					t.Fatal("expected a peer metadata change not yet installed by the original instance")
++				}
++				checkInputs("commenter")
++			}
++			var before commentAuthorityState
++			entered, wantEntries := 0, 1
++			if scenario == "other-grant" || scenario == "grant-churn" {
++				wantEntries = 2
++			}
++			var session string
++			s := f.service
++			if scenario == "other-grant" {
++				limits := defaultAPIRateLimitConfig()
++				limits.Budgets[apiRateSession] = apiRateBudget{Requests: 1}
++				s.apiRateLimiter = newAPIRateLimiter(limits, nil)
++			}
++			var receiptKey string
++			checkReceipt := func(want int) {
++				t.Helper()
++				rows := reader.query(t, "SELECT COUNT(*) FROM agent_run_keys WHERE run_id='public-create' AND idem_key=?", receiptKey)
++				defer rows.Close()
++				var got int
++				if !rows.Next() {
++					t.Fatal("missing receipt count", rows.Err())
++				}
++				if err := rows.Scan(&got); err != nil || got != want {
++					t.Fatalf("receipt rows=%d, want %d: %v", got, want, err)
++				}
++			}
++			mux := http.NewServeMux()
++			mux.HandleFunc("POST /api/issue-records/{id}/comments", s.issueRecordAlias(func(w http.ResponseWriter, r *http.Request) {
++				credential, ok := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
++				entered++
++				if entered > wantEntries || !ok || credential.sessionToken == "" || credential.apiKey != nil || credential.userID != guest.ID ||
++					authUser(r).ID != guest.ID || r.PathValue("id") != target.ID || store.CommentCreationKey(r.Context()) != "" {
++					t.Fatalf("unexpected comment entry %d or incorrect session or issue", entered)
++				}
++				if scenario == "keyed-grant" {
++					workspace, key, ok := s.httpCreateReceiptKey(w, r, r.Header.Get("Idempotency-Key"))
++					if !ok || workspace != ws || key == "" {
++						t.Fatal("unexpected receipt scope")
++					}
++					receiptKey = key
++					checkReceipt(1)
++				}
++				if entered == 1 {
++					session = credential.sessionToken
++				} else {
++					if credential.sessionToken != session {
++						t.Fatal("comment retry changed the session")
++					}
++					// Check the failed attempt before the next peer write can
++					// change the notification or delivery baseline.
++					checkCommentAuthorityDelta(t, before, read(), guest.ID, domain.Comment{}, 0)
++				}
++				epoch, err := repo.AuthzEpoch(t.Context(), wid)
++				if err != nil || epoch == "" {
++					t.Fatal("missing authorization epoch", err)
++				}
++				changeOtherGrant := scenario == "grant-churn" || scenario == "keyed-grant" || scenario == "other-grant" && entered == 1
++				switch scenario {
++				case "other-issue":
++					updateOther()
++				case "downgrade":
++					grant(peerHost.URL, target.ID, "viewer")
++				}
++				if changeOtherGrant {
++					// A different role on each entry forces a real epoch change
++					// without changing the target's direct commenter grant.
++					role := "viewer"
++					if entered == 2 {
++						role = "commenter"
++					}
++					grant(peerHost.URL, other.ID, role)
++				}
++				current, err := repo.AuthzEpoch(t.Context(), wid)
++				if err != nil || current == "" || (current != epoch) != (scenario == "downgrade" || changeOtherGrant) {
++					t.Fatalf("unexpected authority transition: changed=%t err=%v", current != epoch, err)
++				}
++				if scenario == "downgrade" {
++					checkInputs("viewer")
++				} else {
++					checkInputs("commenter")
++				}
++				before = read()
++				holds := commentAuthorityDiscussionHolds()
++				s.createComment(w, r)
++				delta := commentAuthorityDiscussionHolds() - holds
++				t.Logf("driver=%s completed discussion writeMu holds=%d", config.Driver, delta)
++				if scenario != "identifier" && delta != 0 {
++					t.Errorf("native comment took the discussion write lock %d times", delta)
++				}
++			}))
++			api := s.limitAuthenticatedAPI(s.withHTTPCreateReceipts(mux, mux))
++			handler := s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, s.authenticate(api)))
++			w := httptest.NewRecorder()
++			serve := requestBodyBudget(markInteractiveWrites(handler))
++			serve.ServeHTTP(w, request())
++			if entered == 0 {
++				t.Fatalf("initial commenter did not reach the write boundary, status=%d", w.Code)
++			}
++			if entered != wantEntries {
++				t.Errorf("comment entries=%d, want %d, status=%d", entered, wantEntries, w.Code)
++			}
++			after := read()
++			want, code := 1, http.StatusCreated
++			if scenario == "downgrade" || scenario == "grant-churn" || scenario == "keyed-grant" {
++				want, code = 0, http.StatusForbidden
++			}
++			if w.Code != code {
++				t.Errorf("comment status=%d, want %d", w.Code, code)
++			}
++			var saved domain.Comment
++			if want == 1 && (json.Unmarshal(w.Body.Bytes(), &saved) != nil || saved.ID == "" || saved.User.ID != guest.ID ||
++				saved.Body != body || saved.ParentID != nil || saved.Version != 1) {
++				t.Error("response does not contain the expected comment")
++			}
++			checkCommentAuthorityDelta(t, before, after, guest.ID, saved, want)
++			if scenario == "keyed-grant" {
++				// A definite refusal must release the original claim.
++				checkReceipt(0)
++			}
++			if scenario == "other-grant" {
++				header := w.Result().Header
++				if header.Get("X-RateLimit-Requests-Limit") != "1" || header.Get("X-RateLimit-Requests-Remaining") != "0" ||
++					header.Get("X-RateLimit-Requests-Reset") == "" || header.Get("X-Complexity") == "" {
++					t.Error("retried comment lost the original rate limit headers")
++				}
++				again := httptest.NewRecorder()
++				serve.ServeHTTP(again, request())
++				if again.Code != http.StatusTooManyRequests || again.Header().Get("Retry-After") == "" || entered != wantEntries {
++					t.Errorf("next request status=%d, entries=%d, expected rate limit before the handler", again.Code, entered)
++				}
++				checkCommentAuthorityDelta(t, after, read(), guest.ID, domain.Comment{}, 0)
++			}
++			if scenario == "downgrade" {
++				again := httptest.NewRecorder()
++				f.host.Config.Handler.ServeHTTP(again, request())
++				if again.Code != http.StatusForbidden {
++					t.Errorf("fresh viewer request returned %d", again.Code)
++				}
++				checkCommentAuthorityDelta(t, after, read(), guest.ID, domain.Comment{}, 0)
++			}
++		})
+@@ -355,5 +326,0 @@ func coordinateTestServer(t *testing.T, s *server) {
+-	t.Cleanup(func() { _ = coordinator.Close() })
+-	ctx, cancel := context.WithCancel(context.Background())
+-	t.Cleanup(cancel)
+-	s.store.SetWorkspaceCoordinator(coordinator)
+-	s.coordinator, s.coordinationContext = coordinator, ctx
+diff --git a/api/cmd/server/bounded_portfolio_documents.go b/api/cmd/server/bounded_portfolio_documents.go
+index 91d9665680972491eb2cb3c05b82b402ccafe17f..05738fee676442a31533051432ee504d1de2da92 100644
+--- a/api/cmd/server/bounded_portfolio_documents.go
++++ b/api/cmd/server/bounded_portfolio_documents.go
+@@ -75,3 +74,0 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request)
+-		if s.coordinator == nil {
+-			ctx = store.WithProcessQueue(ctx)
+-		}
+diff --git a/api/cmd/server/discussion_write_admission.go b/api/cmd/server/discussion_write_admission.go
+index 43532657ae01af98ec4f3cb930e56f8bcc9845ab..13337ce239aadc707831cec4da0f190b4afda7b3 100644
+--- a/api/cmd/server/discussion_write_admission.go
++++ b/api/cmd/server/discussion_write_admission.go
+@@ -59,21 +58,0 @@ func discussionWriteGrant(s *server, r *http.Request, admitted *writeAdmission)
+-// commentAccessCheck decides again whether the request may comment on the
+-// issue, from the snapshot its context names and never from the access the
+-// request was admitted with.
+-func (s *server) commentAccessCheck(r *http.Request, id string) func(context.Context) error {
+-	return func(ctx context.Context) error {
+-		again := r.WithContext(context.WithValue(ctx, issueRequestAccessKey{}, nil))
+-		data, query, err := s.issueRecordsQuery(again)
+-		if err != nil {
+-			return err
+-		}
+-		issues, _, err := s.store.DiscussionAuthority(again.Context(), query, id, "")
+-		if err != nil {
+-			return err
+-		}
+-		if data.Issues = issues; len(issues) == 0 || !s.discussionWriteAllowed(data, http.MethodPost, []string{"comments"}, "") {
+-			return store.ErrAuthForbidden
+-		}
+-		return nil
+-	}
+-}
+-
+diff --git a/api/cmd/server/document_queued_save_test.go b/api/cmd/server/document_queued_save_test.go
+deleted file mode 100644
+index 5af23c613c42f85e1e8820e18e95c6140a5d066b..0000000000000000000000000000000000000000
+--- a/api/cmd/server/document_queued_save_test.go
++++ /dev/null
+@@ -1,244 +0,0 @@
+-package main
+-
+-import (
+-	"context"
+-	"fmt"
+-	"net/http"
+-	"net/http/httptest"
+-	"strings"
+-	"sync/atomic"
+-	"testing"
+-	"time"
+-
+-	"flow/api/internal/domain"
+-	"flow/api/internal/store"
+-)
+-
+-// Change the policy after preparing the edit and its audience, before
+-// starting the commit transaction. Count the attempts up to that boundary.
+-func TestDocumentSaveQueuedAccess(t *testing.T) {
+-	for _, change := range []string{"project", "feature", "grant", "membership", "restored", "session", "subscriber"} {
+-		t.Run(change, func(t *testing.T) {
+-			repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+-			f := resourceAccessScaleFixture(t, repo)
+-			ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+-			member, user := resourceAccessScaleJoin(t, f, "Editor", fmt.Sprintf("edit%d@example.com", time.Now().UnixNano()), "member", team)
+-			doc := domain.Document{ID: "document_queued", Title: "Before", Creator: f.data.Viewer, Version: 1, Restricted: true, TeamIDs: []string{team}}
+-			doc.Permissions = defaultDocumentGrants(doc, time.Now().UTC())
+-			editor := member
+-			if change == "subscriber" {
+-				editor = f.admin
+-				doc.SubscriberIDs = []string{user.ID}
+-			}
+-			mutate := func(fn func(*domain.Bootstrap)) {
+-				t.Helper()
+-				ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer))
+-				if err := repo.MutateWorkspace(ctx, ws, "test.policy", "", nil, func(data *domain.Bootstrap) error {
+-					fn(data)
+-					return nil
+-				}); err != nil {
+-					t.Fatal(err)
+-				}
+-			}
+-			setFeature := func(data *domain.Bootstrap, enabled bool) {
+-				if data.WorkspaceSettings.FeatureFlags == nil {
+-					data.WorkspaceSettings.FeatureFlags = make(map[string]bool)
+-				}
+-				data.WorkspaceSettings.FeatureFlags["documents"] = enabled
+-			}
+-			mutate(func(data *domain.Bootstrap) {
+-				data.Documents = append(data.Documents, doc)
+-				if change == "feature" {
+-					setFeature(data, true)
+-				}
+-			})
+-			membership := func(on bool) {
+-				t.Helper()
+-				if err := repo.SetTeamMembership(t.Context(), f.data.Workspace.ID, team, user.ID, "member", on); err != nil {
+-					t.Fatal(err)
+-				}
+-			}
+-			var attempts, checks atomic.Int32
+-			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+-				if attempts.Load() > 0 && strings.Contains(query, "SELECT provider,issuer,mfa_verified_at FROM auth_session_security") {
+-					checks.Add(1)
+-				}
+-			})
+-			url := f.host.URL + "/api/documents/" + doc.ID
+-			req := httptest.NewRequestWithContext(ctx, http.MethodPatch, url, strings.NewReader(`{"title":"After","content":"Saved"}`))
+-			req.Header.Set("Content-Type", "application/json")
+-			req.Header.Set("X-Workspace-Key", ws)
+-			var token string
+-			for _, cookie := range editor.Jar.Cookies(req.URL) {
+-				req.AddCookie(cookie)
+-				if cookie.Name == sessionCookieName {
+-					token = cookie.Value
+-				}
+-			}
+-			var changing atomic.Bool
+-			defer store.SetResidentWriteBeforeCommitForTesting(func() {
+-				if changing.Load() || attempts.Add(1) != 1 {
+-					return
+-				}
+-				changing.Store(true)
+-				defer changing.Store(false)
+-				switch change {
+-				case "project":
+-					authRequest[domain.Project](t, f.admin, http.MethodPost, f.host.URL+"/api/projects", map[string]any{"name": "Unrelated", "teamIds": []string{team}}, ws, http.StatusCreated)
+-				case "feature":
+-					before, err := repo.AuthzEpoch(t.Context(), f.data.Workspace.ID)
+-					if err != nil {
+-						t.Fatal(err)
+-					}
+-					mutate(func(data *domain.Bootstrap) { setFeature(data, false) })
+-					after, err := repo.AuthzEpoch(t.Context(), f.data.Workspace.ID)
+-					if err != nil || before != after {
+-						t.Fatalf("expected only the workspace settings version to protect this change, epoch moved=%t err=%v", before != after, err)
+-					}
+-				case "grant":
+-					mutate(func(data *domain.Bootstrap) {
+-						for i := range data.Documents {
+-							if data.Documents[i].ID == doc.ID {
+-								data.Documents[i].Permissions = []domain.DocumentPermission{{ID: "owner", DocumentID: doc.ID, SubjectType: "user", SubjectID: doc.Creator.ID, Role: "owner"}}
+-							}
+-						}
+-					})
+-				case "membership", "subscriber":
+-					membership(false)
+-				case "restored":
+-					membership(false)
+-					membership(true)
+-				case "session":
+-					if err := repo.Logout(t.Context(), token); err != nil {
+-						t.Fatal(err)
+-					}
+-				}
+-			})()
+-			w := httptest.NewRecorder()
+-			f.host.Config.Handler.ServeHTTP(w, req)
+-			if change == "feature" {
+-				mutate(func(data *domain.Bootstrap) { setFeature(data, true) })
+-			}
+-			got := authRequest[domain.Document](t, f.admin, http.MethodGet, url, nil, ws, http.StatusOK)
+-			wantAttempts := int32(1)
+-			if change == "subscriber" {
+-				wantAttempts = 2
+-			}
+-			if attempts.Load() != wantAttempts {
+-				t.Fatalf("status %d, attempts %d, want %d", w.Code, attempts.Load(), wantAttempts)
+-			}
+-			if change == "project" || change == "restored" || change == "subscriber" {
+-				if w.Code != http.StatusOK || got.Title != "After" || got.Content != "Saved" || checks.Load() == 0 {
+-					t.Fatalf("status %d, policy checks %d, saved %q / %q", w.Code, checks.Load(), got.Title, got.Content)
+-				}
+-			} else if w.Code != http.StatusForbidden && w.Code != http.StatusUnauthorized || got.Title != doc.Title || got.Content != "" || got.Version != doc.Version {
+-				t.Fatalf("status %d, stored %q / %q version %d", w.Code, got.Title, got.Content, got.Version)
+-			}
+-			if change == "subscriber" {
+-				page, err := repo.QueryNotifications(t.Context(), store.NotificationQuery{Workspace: ws, UserID: user.ID, IncludeArchived: true, IncludeDeleted: true, IncludeSnoozed: true, Limit: 200})
+-				if err != nil {
+-					t.Fatal(err)
+-				}
+-				for _, notice := range page.Notifications {
+-					if notice.SourceID == doc.ID {
+-						t.Fatal("a subscriber who lost access was notified")
+-					}
+-				}
+-			}
+-		})
+-	}
+-}
+-
+-// A creation has no stored grant to project, so its provider check can
+-// reach the budget with less than 2 MiB free. Hold that room until both
+-// the response and a second workspace writer have finished.
+-func TestDocumentSaveQueuedCreation(t *testing.T) {
+-	for _, budget := range []bool{false, true} {
+-		t.Run(fmt.Sprintf("budget=%t", budget), func(t *testing.T) {
+-			repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+-			f := resourceAccessScaleFixture(t, repo)
+-			ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+-			var other string
+-			if budget {
+-				_, user := resourceAccessScaleJoin(t, f, "Writer", fmt.Sprintf("writer%d@example.com", time.Now().UnixNano()), "member", team)
+-				other = user.ID
+-				defer store.SetMetadataWorkRetryWaitForTesting(time.Second)()
+-			}
+-			var attempts atomic.Int32
+-			var moving atomic.Bool
+-			defer store.SetResidentWriteBeforeCommitForTesting(func() {
+-				if moving.Load() || attempts.Add(1) != 1 {
+-					return
+-				}
+-				moving.Store(true)
+-				defer moving.Store(false)
+-				authRequest[domain.Project](t, f.admin, http.MethodPost, f.host.URL+"/api/projects", map[string]any{"name": "Unrelated", "teamIds": []string{team}}, ws, http.StatusCreated)
+-			})()
+-			var last, read atomic.Bool
+-			var release func()
+-			done := make(chan error, 1)
+-			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+-			defer cancel()
+-			ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+-				if attempts.Load() == 0 {
+-					return
+-				}
+-				if last.Load() && strings.Contains(query, "SELECT created_at,expires_at FROM auth_sessions") {
+-					read.Store(true)
+-				}
+-				if !(strings.HasPrefix(query, "SELECT epoch,(SELECT generation FROM record_journal_mode") ||
+-					strings.HasPrefix(query, "SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs")) || last.Swap(true) || !budget {
+-					return
+-				}
+-				room := repo.MetadataWorkLimitForTesting() - repo.MetadataWorkUsedForTesting()
+-				var err error
+-				release, err = repo.HoldMetadataWorkForTesting(room - 1<<20)
+-				if err != nil {
+-					t.Fatal(err)
+-				}
+-				go func() {
+-					// Changing a role updates the same workspace epoch.
+-					write, stop := context.WithTimeout(t.Context(), 600*time.Millisecond)
+-					defer stop()
+-					done <- repo.SetTeamMembership(write, f.data.Workspace.ID, team, other, "owner", true)
+-				}()
+-			})
+-			url := f.host.URL + "/api/documents"
+-			req := httptest.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(`{"title":"Queued creation"}`))
+-			req.Header.Set("Content-Type", "application/json")
+-			req.Header.Set("X-Workspace-Key", ws)
+-			for _, cookie := range f.admin.Jar.Cookies(req.URL) {
+-				req.AddCookie(cookie)
+-			}
+-			w := httptest.NewRecorder()
+-			f.host.Config.Handler.ServeHTTP(w, req)
+-			if release != nil {
+-				err := <-done
+-				release()
+-				if err != nil {
+-					t.Fatalf("second writer blocked during budget refusal: %v", err)
+-				}
+-			}
+-			if ctx.Err() != nil || !last.Load() || attempts.Load() != 1 || read.Load() == budget {
+-				t.Fatalf("status=%d deadline=%v epoch lock=%t attempts=%d decision read=%t", w.Code, ctx.Err(), last.Load(), attempts.Load(), read.Load())
+-			}
+-			if budget {
+-				if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || repo.MetadataWorkUsedForTesting() != 0 {
+-					t.Fatalf("status=%d retry=%q work=%d", w.Code, w.Header().Get("Retry-After"), repo.MetadataWorkUsedForTesting())
+-				}
+-			} else if w.Code != http.StatusCreated {
+-				t.Fatalf("status=%d", w.Code)
+-			}
+-			docs := authRequest[[]domain.Document](t, f.admin, http.MethodGet, url, nil, ws, http.StatusOK)
+-			count := 0
+-			for _, doc := range docs {
+-				if doc.Title == "Queued creation" {
+-					count++
+-				}
+-			}
+-			if budget && count != 0 || !budget && count != 1 {
+-				t.Fatalf("stored %d creations", count)
+-			}
+-		})
+-	}
+-}
+diff --git a/api/cmd/server/document_save_authorization.go b/api/cmd/server/document_save_authorization.go
+index 9642181bf7254473ad54225a3308987294f0cefe..c592e16c1e4aa0a9655626cb05b00a0da4e51d06 100644
+--- a/api/cmd/server/document_save_authorization.go
++++ b/api/cmd/server/document_save_authorization.go
+@@ -103,33 +102,0 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
+-	admitted := writeAdmissionFrom(r.Context())
+-	create := r.Method == http.MethodPost
+-	plain := input.ProjectIDs == nil && input.IssueID == nil && input.Archived == nil && input.Icon == nil && input.Color == nil &&
+-		(create || input.TeamIDs == nil && (input.Title != nil || documentBodyFields(input)))
+-	if plain && s.coordinator == nil && !s.authDisabled && admitted != nil && admitted.key == nil &&
+-		admitted.session != "" && credential.sessionToken == admitted.session {
+-		permission, restricted := permissionForRequest(r), guestRestrictedPath(r.URL.Path)
+-		request.RecheckEditorSave = func(ctx context.Context, data domain.Bootstrap) error {
+-			role := data.ViewerRole
+-			if data.Workspace.ID != admitted.workspaceID || data.Viewer.ID != admitted.actor ||
+-				!data.Viewer.Active || data.Viewer.Deleted || data.Viewer.App ||
+-				role == "guest" && restricted || permission != "" && !workspacePermissionAllows(data.WorkspaceSettings, permission, role) ||
+-				!workspaceFeatureEnabled(data.WorkspaceSettings, "documents") {
+-				return store.ErrAuthForbidden
+-			}
+-			auth, err := s.store.SessionAuthentication(ctx, admitted.session)
+-			if err != nil {
+-				return err
+-			}
+-			principal := policyPrincipal{auth: auth, found: true}
+-			if failure := s.workspaceAuthenticationFailure(ctx, admitted.workspace, data, role, principal, false); failure != nil {
+-				if failure.cause != nil {
+-					return failure.cause
+-				}
+-				return store.ErrAuthForbidden
+-			}
+-			if !create && (len(data.Documents) != 1 || data.Documents[0].ID != admitted.documentID ||
+-				!canEditDocument(documentRole(s, data, data.Documents[0]))) {
+-				return store.ErrAuthForbidden
+-			}
+-			return s.checkDocumentDestinations(data, input)
+-		}
+-	}
+diff --git a/api/cmd/server/document_save_lag_test.go b/api/cmd/server/document_save_lag_test.go
+index 5ebcfa02de2284aec43c0ecbae967c885c3e3134..e6fde6845d9cecacbc28a903301292da144e6192 100644
+--- a/api/cmd/server/document_save_lag_test.go
++++ b/api/cmd/server/document_save_lag_test.go
+@@ -149 +149 @@ func TestDocumentSaveStandaloneReadback(t *testing.T) {
+-// On a coordinated server, move another team between admission and commit. The
++// Move a different team's policy between each admission and commit. The
+@@ -152,2 +152 @@ func TestDocumentSaveExhaustedAdmission(t *testing.T) {
+-	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+-	repo := openScaleServerTestStore(t, config)
++	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+@@ -157,4 +155,0 @@ func TestDocumentSaveExhaustedAdmission(t *testing.T) {
+-	peer := documentDetailPeer(t, config, ws)
+-	mux := http.NewServeMux()
+-	mux.HandleFunc("PATCH /api/documents/{id}", peer.updateDocument)
+-	handler := peer.documentRequestBodies(peer.withColdMetadataRouteMux(mux, peer.authenticate(mux)))
+@@ -180 +175 @@ func TestDocumentSaveExhaustedAdmission(t *testing.T) {
+-	handler.ServeHTTP(w, req)
++	f.host.Config.Handler.ServeHTTP(w, req)
+diff --git a/api/cmd/server/issue_records_api.go b/api/cmd/server/issue_records_api.go
+index a7c4ebb9270a74d5b0a22590338e515eed124e6c..c93f0364b470ed9df17156cb2370627fe82e02b8 100644
+--- a/api/cmd/server/issue_records_api.go
++++ b/api/cmd/server/issue_records_api.go
+@@ -344,6 +344 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
+-	if s.coordinator == nil && !s.authDisabled && !chat && credential.userID == user.ID {
+-		// One server creates issues through its queue. The writer decides the
+-		// access again when the policy moved while it waited.
+-		r = r.WithContext(bindQueuedWriteCredential(r.Context(), credential))
+-	}
+-	if s.coordinator != nil && !s.authDisabled && !chat && r.Header.Get("Authorization") == "" && cookieErr == nil &&
++	if !s.authDisabled && !chat && r.Header.Get("Authorization") == "" && cookieErr == nil &&
+@@ -452,13 +446,0 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
+-// bindQueuedWriteCredential hands the writer the credential that admitted the
+-// request. A run without a stored key has none, and its access was decided
+-// before the write.
+-func bindQueuedWriteCredential(ctx context.Context, credential authenticatedCredential) context.Context {
+-	if credential.apiKey != nil {
+-		return store.WithProjectResourceCredential(ctx, *credential.apiKey, applicationApproved)
+-	}
+-	if credential.sessionToken != "" {
+-		return store.WithProjectResourceSession(ctx, credential.sessionToken, allowedAuthenticationMethodPolicy)
+-	}
+-	return ctx
+-}
+-
+diff --git a/api/cmd/server/main.go b/api/cmd/server/main.go
+index 75ec3a639992d9552b90efaffc3e26f640609086..a67b55df3133f1da654ba9e285adad78d0329599 100644
+--- a/api/cmd/server/main.go
++++ b/api/cmd/server/main.go
+@@ -5487,3 +5486,0 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
+-	if s.coordinator == nil && read != nil && !chat && !s.authDisabled && credential.userID == authUser(r).ID {
+-		ctx = store.WithQueuedComment(bindQueuedWriteCredential(ctx, credential), s.commentAccessCheck(r, id))
+-	}
+diff --git a/api/internal/store/authz_epoch_lock_test.go b/api/internal/store/authz_epoch_lock_test.go
+index f01f1e9d7ecfa3f3f3db207139e46a089804ebdf..7a2be8c31aa6396a955f31313dcbbc618c4b3dbb 100644
+--- a/api/internal/store/authz_epoch_lock_test.go
++++ b/api/internal/store/authz_epoch_lock_test.go
+@@ -56 +56 @@ func TestAuthzEpochLockSiteInventory(t *testing.T) {
+-		"projectResourceFence.authenticate":  `foreign.authorizationEpoch(keyCtx, "")`,
++		"projectResourceFence.authorize":     `foreign.authorizationEpoch(keyCtx, "")`,
+diff --git a/api/internal/store/borrowed_source_origin_guard_test.go b/api/internal/store/borrowed_source_origin_guard_test.go
+index 9a5f8738f55bdb320ca63c1b8f3cdfc724564d76..9bec332a6a0d0bfe664343bf1ac70ee51c7e37af 100644
+--- a/api/internal/store/borrowed_source_origin_guard_test.go
++++ b/api/internal/store/borrowed_source_origin_guard_test.go
+@@ -113,2 +112,0 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
+-	// A queued writer binds its own transaction for the access decision and
+-	// drops the binding before it returns. It never closes or commits it.
+@@ -162 +160 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
+-		"../../cmd/server/main.go":               "ecee0a701007352f9280dc662eee784dd6ba8b4f7abef6287824140ca9daedd9",
++		"../../cmd/server/main.go":               "e982f216a3425a2987a76db585028050ecb6e35046b133c6b7163cd5cf551a90",
+@@ -348,2 +345,0 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
+-		// A new decision borrows only the attempt's transaction and
+-		// returns an error without retaining its policy or grant.
+@@ -352 +348 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
+-		"document_save_record_fence.go": "69686e0ded28afff8988b8f9e480545af252761c5ff2ad29c950b0e59ff46b79",
++		"document_save_record_fence.go": "b8d67207fa5583120262967fc485e4c4cd0abd251e47bae023d40ebaef6b1710",
+@@ -359 +355 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
+-		"issue_read_snapshot.go": "54106bd094ce108683ee9d47ed4a2f098766907dfdfb052609aa61db81867fd9",
++		"issue_read_snapshot.go": "b6b0ae7d12a4e87998ff4365cc8cf603e2d0e4d5fb1714698b05d765403b5a20",
+@@ -406 +402 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
+-		"project_resource_fence.go": "55500e0d6ab04561ab7e17f56dc70553215516c25676da07f0d5fb0efec322f4",
++		"project_resource_fence.go": "54c670ae1bd910265c385847d9f15eeef54a1d03148c6d68da79f905c661d0fd",
+@@ -431,2 +427,2 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
+-		"issue_read_snapshot.go:bind:metadata":                              1,
+-		"issue_read_snapshot.go:bind:sql":                                   1,
++		"issue_read_snapshot.go:BeginIssueReadSnapshot:metadata":            1,
++		"issue_read_snapshot.go:BeginIssueReadSnapshot:sql":                 1,
+@@ -466 +462 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
+-		"project_resource_fence.go:readContext:sql":                         1,
++		"project_resource_fence.go:authorize:sql":                           1,
+diff --git a/api/internal/store/bounded_discussion_write.go b/api/internal/store/bounded_discussion_write.go
+index 3d8d670e235c9395a1b0c423e0861e76c8987ebe..8849354e1f6f2e20a493c18ed17103d28ec82804 100644
+--- a/api/internal/store/bounded_discussion_write.go
++++ b/api/internal/store/bounded_discussion_write.go
+@@ -159,5 +159 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
+-	var access *queuedWriteAccess
+-	if refreshCreation && guarded {
+-		access = queuedCommentAccess(ctx, policy)
+-	}
+-	snapshot := native && access == nil
++	snapshot := native
+@@ -262,2 +257,0 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
+-		} else if access != nil {
+-			options = s.queuedWriteTxOptions()
+@@ -270,5 +263,0 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
+-		if access != nil {
+-			if err := access.observe(ctx, tx, data.Workspace.ID); err != nil {
+-				return err
+-			}
+-		}
+@@ -322,6 +311 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
+-		small := newSmallRecordAttempt(s, tx, attempt.owner, workspace, baseStamp, source)
+-		if access != nil {
+-			if err := access.recheck(ctx, small); err != nil {
+-				return err
+-			}
+-		} else if expectedEpoch != "" {
++		if expectedEpoch != "" {
+@@ -653,5 +637 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
+-		if access != nil {
+-			if err := access.confirm(ctx, small, len(audience)+len(data.Notifications)+len(data.NotificationDeliveries) > 0); err != nil {
+-				return err
+-			}
+-		} else if expectedEpoch != "" {
++		if expectedEpoch != "" {
+@@ -701,4 +680,0 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
+-		if access != nil && sqliteBusy(err) {
+-			// Another connection wrote after this one began to read.
+-			err = errors.Join(ErrConcurrentWrite, err)
+-		}
+@@ -724,3 +699,0 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
+-		if access != nil {
+-			return queuedWriteFailure(err)
+-		}
+diff --git a/api/internal/store/document_save_record_fence.go b/api/internal/store/document_save_record_fence.go
+index 79c0aaf122e4f1fadf8f399d22a4df120390c565..8b95bbf070f9e3b65676565338e0ae7cedc5c21a 100644
+--- a/api/internal/store/document_save_record_fence.go
++++ b/api/internal/store/document_save_record_fence.go
+@@ -66,7 +66 @@ func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, muta
+-		if e.profile.request.RecheckEditorSave != nil {
+-			e.access = &queuedWriteAccess{epoch: authority.epoch, seen: e.authzEpoch, decide: e.recheckDocumentAccess}
+-			a := newSmallRecordAttempt(e.store, tx, e.owner, e.workspace, e.saveStamp(), nil)
+-			if err := e.access.recheck(ctx, a); err != nil {
+-				return err
+-			}
+-		} else if authority.epoch != e.authzEpoch {
++		if authority.epoch != e.authzEpoch {
+@@ -83 +76,0 @@ func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, muta
+-	e.notifies = webhook
+@@ -105,33 +97,0 @@ func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, muta
+-// The preparation snapshot and the commit transaction both pin ctx to
+-// a.tx. In particular, do not consult an installed policy after taking
+-// the epoch lock or take any further row locks there.
+-func (e *residentDocumentEdit) recheckDocumentAccess(ctx context.Context, a *smallRecordAttempt) error {
+-	// The provider check reuses this lease. Never queue for it while
+-	// holding the epoch lock or the preparation snapshot.
+-	ctx, release, err := a.store.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
+-	if err != nil {
+-		return err
+-	}
+-	defer release()
+-	request := e.profile.request
+-	deadline, err := readSessionLifetime(ctx, a.tx, a.workspace, request.EditorSessionToken, e.actor.ID, "")
+-	if err != nil {
+-		return err
+-	}
+-	e.access.fence.expires = &deadline
+-	reserve := func(size uint64) error { return a.owner.reserve(ctx, size) }
+-	policy, stamp, _, err := a.store.readResidentWorkspacePolicy(ctx, a.tx, a.workspace, reserve, true, "teams", "teamSettings", "workspaceSettings", "teamParents")
+-	if err != nil {
+-		return err
+-	}
+-	if stamp.workspaceID != a.base.workspaceID {
+-		return ErrAuthForbidden
+-	}
+-	normalizeStoredMetadata(&policy)
+-	data, err := a.owner.documentSaveAccess(ctx, a.tx, issueAccessMetadata(policy), a.workspace, e.actor.ID, request.Ref, nil)
+-	if err != nil {
+-		return err
+-	}
+-	return request.RecheckEditorSave(ctx, data)
+-}
+-
+diff --git a/api/internal/store/document_save_write.go b/api/internal/store/document_save_write.go
+index 95791b854b92440ca45d10cd4803cb24cebeb1bc..ffd3803966d54b532a0a52933a8c8972643ab7cf 100644
+--- a/api/internal/store/document_save_write.go
++++ b/api/internal/store/document_save_write.go
+@@ -10 +9,0 @@ import (
+-	"strings"
+@@ -48,6 +46,0 @@ func lockDocumentJournalMode(ctx context.Context, tx *sqlTx) error {
+-	return lockDocumentJournalGeneration(ctx, tx, "")
+-}
+-
+-// A journal reset invalidates the versions read during preparation even
+-// if the editor would still be allowed by the new policy.
+-func lockDocumentJournalGeneration(ctx context.Context, tx *sqlTx, epoch string) error {
+@@ -56 +49 @@ func lockDocumentJournalGeneration(ctx context.Context, tx *sqlTx, epoch string)
+-	if errors.Is(err, sql.ErrNoRows) || err == nil && epoch != "" && !strings.HasPrefix(epoch, mode+":") {
++	if errors.Is(err, sql.ErrNoRows) {
+@@ -186,4 +178,0 @@ func (r *IssueReadSnapshot) DocumentSaveAccess(workspace, userID, ref string, pr
+-	return r.work.documentSaveAccess(ctx, r.tx, data, workspace, userID, ref, projects)
+-}
+-
+-func (r *ResourceRead) documentSaveAccess(ctx context.Context, tx *sqlTx, data domain.Bootstrap, workspace, userID, ref string, projects []string) (domain.Bootstrap, error) {
+@@ -191 +180 @@ func (r *ResourceRead) documentSaveAccess(ctx context.Context, tx *sqlTx, data d
+-		user, role, teams, err := r.store.resourceAccessPrincipal(ctx, data.Workspace.ID, userID)
++		user, role, teams, err := r.store.resourceAccessPrincipal(ctx, r.workspaceID, userID)
+@@ -198 +187 @@ func (r *ResourceRead) documentSaveAccess(ctx context.Context, tx *sqlTx, data d
+-		id, err := r.store.documentSaveTarget(ctx, tx, workspace, ref)
++		id, err := r.store.documentSaveTarget(ctx, r.tx, workspace, ref)
+@@ -204 +193 @@ func (r *ResourceRead) documentSaveAccess(ctx context.Context, tx *sqlTx, data d
+-			err = r.visitAuthorizationReference(ctx, tx, workspace, "documents", id, nil, reflect.TypeFor[documentSaveHeader](), fields, func(value reflect.Value) {
++			err = r.work.visitAuthorizationReference(ctx, r.tx, workspace, "documents", id, nil, reflect.TypeFor[documentSaveHeader](), fields, func(value reflect.Value) {
+@@ -223 +212 @@ func (r *ResourceRead) documentSaveAccess(ctx context.Context, tx *sqlTx, data d
+-		err := r.visitAuthorizationReference(ctx, tx, workspace, "projects", id, nil, reflect.TypeFor[domain.Project](), []string{"ID", "TeamIDs"}, func(value reflect.Value) {
++		err := r.work.visitAuthorizationReference(ctx, r.tx, workspace, "projects", id, nil, reflect.TypeFor[domain.Project](), []string{"ID", "TeamIDs"}, func(value reflect.Value) {
+diff --git a/api/internal/store/document_update_write.go b/api/internal/store/document_update_write.go
+index 5074977261a4e381d1c863a50eac82cf8c7f3494..cea9d10d4624e95ecd3628d815418aa919d17cb6 100644
+--- a/api/internal/store/document_update_write.go
++++ b/api/internal/store/document_update_write.go
+@@ -21,2 +21 @@ type DocumentUpdateWriteRequest struct {
+-	// attempt. Standalone browser saves can decide access again from
+-	// committed rows if policy moves before the last lock.
++	// attempt. The commit checks the same authorization epoch.
+@@ -24 +22,0 @@ type DocumentUpdateWriteRequest struct {
+-	RecheckEditorSave  func(context.Context, domain.Bootstrap) error
+diff --git a/api/internal/store/issue_archive_point.go b/api/internal/store/issue_archive_point.go
+index 663dd3f596f0d8d0360d6b8a501aba707d2c658f..85c00d47bf735939f9de44691585445021801877 100644
+--- a/api/internal/store/issue_archive_point.go
++++ b/api/internal/store/issue_archive_point.go
+@@ -26 +26 @@ func (s *SQLiteStore) archivePointWrite(ctx context.Context, expected *int64, sc
+-	if s.coordinator == nil || scope.archive == nil || scope.archive.team == "" || scope.archive.at.IsZero() || expected == nil || *expected <= 0 ||
++	if scope.archive == nil || scope.archive.team == "" || scope.archive.at.IsZero() || expected == nil || *expected <= 0 ||
+diff --git a/api/internal/store/issue_create_write.go b/api/internal/store/issue_create_write.go
+index 6ebb36613f65d986a006bdc31e5cbe2eac2b14af..09d685d5d03b236245ae06d19c56c7bef763eca6 100644
+--- a/api/internal/store/issue_create_write.go
++++ b/api/internal/store/issue_create_write.go
+@@ -86 +85,0 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
+-	queued := !session && s.RecordJournalReady() && queuedWriteCredential(ctx)
+@@ -107 +105,0 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
+-		var access *issueCreateAccess
+@@ -109,6 +106,0 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
+-			if queued {
+-				if access, err = s.decideIssueCreate(ctx, workspace, input); err != nil {
+-					return err
+-				}
+-				traceMark(ctx, "access")
+-			}
+@@ -180,5 +172 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
+-		options := s.recordTxOptions()
+-		if queued {
+-			options = s.queuedWriteTxOptions()
+-		}
+-		tx, err := s.db.BeginTx(ctx, options)
++		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+@@ -501,5 +488,0 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
+-		} else if queued {
+-			small := newSmallRecordAttempt(s, tx, attempt.owner, workspace, baseStamp, source)
+-			if err := access.confirmIssues(ctx, small, data, previous); err != nil {
+-				return err
+-			}
+@@ -548,3 +530,0 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
+-		if queued {
+-			return queuedWriteFailure(err)
+-		}
+diff --git a/api/internal/store/issue_priority_write.go b/api/internal/store/issue_priority_write.go
+index f704b2cbb322f239d8cdef366e816f191d9307e8..620b0249b5ffdab723668d24673d9a04f154cdc4 100644
+--- a/api/internal/store/issue_priority_write.go
++++ b/api/internal/store/issue_priority_write.go
+@@ -18 +18 @@ func (s *SQLiteStore) priorityPointWrite(ctx context.Context, workspace string,
+-	if s.coordinator == nil || !ok || input.Priority == nil || len(scope.RelatedIDs) != 0 || scope.IncludeFamily || scope.NewParentID != "" ||
++	if !ok || input.Priority == nil || len(scope.RelatedIDs) != 0 || scope.IncludeFamily || scope.NewParentID != "" ||
+diff --git a/api/internal/store/issue_read_snapshot.go b/api/internal/store/issue_read_snapshot.go
+index adb87254f12c35390a12d11c0de49f8a3cd34e38..e0c2c3cf847d51e91bed183144f936f7c896fdee 100644
+--- a/api/internal/store/issue_read_snapshot.go
++++ b/api/internal/store/issue_read_snapshot.go
+@@ -82,15 +81,0 @@ func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace stri
+-	source, current, err := read.bind(ctx, workspace, func() { cost.mark(started) })
+-	if err != nil {
+-		return nil, err
+-	}
+-	elapsed := time.Since(started)
+-	read.hold.opened(elapsed, source)
+-	cost.finish(elapsed, source)
+-	noteIssueReadSnapshot(ctx, current, false, elapsed)
+-	return read, nil
+-}
+-
+-// bind reads the policy that read.tx sees and sets read.ctx. It neither opens
+-// a transaction nor waits for a refresh.
+-func (read *IssueReadSnapshot) bind(ctx context.Context, workspace string, mark func()) (source string, current bool, err error) {
+-	s := read.store
+@@ -101 +86 @@ func (read *IssueReadSnapshot) bind(ctx context.Context, workspace string, mark
+-		return "", false, err
++		return nil, err
+@@ -103 +88 @@ func (read *IssueReadSnapshot) bind(ctx context.Context, workspace string, mark
+-	mark()
++	cost.mark(started)
+@@ -108 +93 @@ func (read *IssueReadSnapshot) bind(ctx context.Context, workspace string, mark
+-	current = found && known && installed == stamp && data.Workspace.ID == stamp.workspaceID
++	current := found && known && installed == stamp && data.Workspace.ID == stamp.workspaceID
+@@ -113 +98 @@ func (read *IssueReadSnapshot) bind(ctx context.Context, workspace string, mark
+-	source = "resident"
++	source := "resident"
+@@ -118 +103 @@ func (read *IssueReadSnapshot) bind(ctx context.Context, workspace string, mark
+-			return "", false, err
++			return nil, err
+@@ -121 +106 @@ func (read *IssueReadSnapshot) bind(ctx context.Context, workspace string, mark
+-	mark()
++	cost.mark(started)
+@@ -130 +115 @@ func (read *IssueReadSnapshot) bind(ctx context.Context, workspace string, mark
+-			return "", false, readErr
++			return nil, readErr
+@@ -139 +124,5 @@ func (read *IssueReadSnapshot) bind(ctx context.Context, workspace string, mark
+-	return source, current, nil
++	elapsed := time.Since(started)
++	read.hold.opened(elapsed, source)
++	cost.finish(elapsed, source)
++	noteIssueReadSnapshot(ctx, current, false, elapsed)
++	return read, nil
+diff --git a/api/internal/store/issue_state_point.go b/api/internal/store/issue_state_point.go
+index 33aa92f0a00fc42cbe06f1ef0dc8f849f1001a92..6338cb2b1d7a98f0640686a0087f8f24f0bfd51c 100644
+--- a/api/internal/store/issue_state_point.go
++++ b/api/internal/store/issue_state_point.go
+@@ -18 +18 @@ func (s *SQLiteStore) pointStateID(ctx context.Context, workspace string, scope
+-	if s.coordinator == nil || !ok || input.StateID == nil || *input.StateID == "" || !scope.IncludeFamily ||
++	if !ok || input.StateID == nil || *input.StateID == "" || !scope.IncludeFamily ||
+diff --git a/api/internal/store/metadata_inventory/store/issue_read_snapshot.json b/api/internal/store/metadata_inventory/store/issue_read_snapshot.json
+index 6643c9e4547c1f2cc3b9bd9fb705582c1db20cfb..71a71edec9397209deb5c97c6591ebc099c75306 100644
+--- a/api/internal/store/metadata_inventory/store/issue_read_snapshot.json
++++ b/api/internal/store/metadata_inventory/store/issue_read_snapshot.json
+@@ -5 +5 @@
+-    "bind": {
++    "BeginIssueReadSnapshot": {
+diff --git a/api/internal/store/project_resource_fence.go b/api/internal/store/project_resource_fence.go
+index 95bbc515e42491e887a743a1712ba0c8aba3ddd8..7bddbf47042c5737344bbbe76e946262298c27f0 100644
+--- a/api/internal/store/project_resource_fence.go
++++ b/api/internal/store/project_resource_fence.go
+@@ -285,27 +284,0 @@ func (f *projectResourceFence) authorize(ctx context.Context, a *smallRecordAtte
+-	actor, found := actorFromContext(ctx)
+-	access, err := f.authenticate(ctx, a, data)
+-	if err != nil || !found {
+-		return err
+-	}
+-	ctx = a.readContext(ctx)
+-	// A run can have a stored key as well, that of the request which started
+-	// it. Then both must allow the team.
+-	if run, ok := ctx.Value(projectResourceRunScopeKey{}).(projectResourceRunScope); ok {
+-		access.key = narrowCredentialTeams(access.key, run.key)
+-		if err := f.authorizeRunRequester(ctx, a, actor, run.requester, access); err != nil {
+-			return err
+-		}
+-	}
+-	return f.authorizeTeams(ctx, a, *data, access)
+-}
+-
+-// readContext sends the reads of the store's helpers to this attempt's
+-// transaction, so none of them asks for a second connection.
+-func (a *smallRecordAttempt) readContext(ctx context.Context) context.Context {
+-	return context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: a.store.db, workspace: a.workspace, reader: a.tx})
+-}
+-
+-// authenticate reads the actor's account, membership and session or key in
+-// this attempt. The result names no team yet.
+-func (f *projectResourceFence) authenticate(ctx context.Context, a *smallRecordAttempt, data *domain.Bootstrap) (resourceAccessPolicy, error) {
+-	var access resourceAccessPolicy
+@@ -317 +290 @@ func (f *projectResourceFence) authenticate(ctx context.Context, a *smallRecordA
+-			return access, ErrAuthForbidden
++			return ErrAuthForbidden
+@@ -319 +292 @@ func (f *projectResourceFence) authenticate(ctx context.Context, a *smallRecordA
+-		return access, nil
++		return nil
+@@ -322 +295,2 @@ func (f *projectResourceFence) authenticate(ctx context.Context, a *smallRecordA
+-	ctx = a.readContext(ctx)
++	ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: a.store.db, workspace: a.workspace, reader: a.tx})
++	var access resourceAccessPolicy
+@@ -326 +300 @@ func (f *projectResourceFence) authenticate(ctx context.Context, a *smallRecordA
+-			return access, ErrAuthForbidden
++			return ErrAuthForbidden
+@@ -330 +304 @@ func (f *projectResourceFence) authenticate(ctx context.Context, a *smallRecordA
+-			return access, err
++			return err
+@@ -347 +321 @@ func (f *projectResourceFence) authenticate(ctx context.Context, a *smallRecordA
+-			return access, err
++			return err
+@@ -351 +325 @@ func (f *projectResourceFence) authenticate(ctx context.Context, a *smallRecordA
+-			return access, ErrAuthForbidden
++			return ErrAuthForbidden
+@@ -358 +332 @@ func (f *projectResourceFence) authenticate(ctx context.Context, a *smallRecordA
+-			return access, PreWriteDatabaseError(err)
++			return PreWriteDatabaseError(err)
+@@ -362 +336 @@ func (f *projectResourceFence) authenticate(ctx context.Context, a *smallRecordA
+-				return access, err
++				return err
+@@ -366 +340 @@ func (f *projectResourceFence) authenticate(ctx context.Context, a *smallRecordA
+-				return access, err
++				return err
+@@ -370 +344,9 @@ func (f *projectResourceFence) authenticate(ctx context.Context, a *smallRecordA
+-	return access, nil
++	// A run can have a stored key as well, that of the request which started
++	// it. Then both must allow the team.
++	if run, ok := ctx.Value(projectResourceRunScopeKey{}).(projectResourceRunScope); ok {
++		access.key = narrowCredentialTeams(access.key, run.key)
++		if err := f.authorizeRunRequester(ctx, a, actor, run.requester, access); err != nil {
++			return err
++		}
++	}
++	return f.authorizeTeams(ctx, a, *data, access)
+@@ -435,11 +416,0 @@ func (f *projectResourceFence) authorizeTeams(ctx context.Context, a *smallRecor
+-	if err := a.readTeamAccess(ctx, principal, &access, f.project.TeamIDs); err != nil {
+-		return err
+-	}
+-	if !access.projectAllowed(f.project) {
+-		return ErrAuthForbidden
+-	}
+-	return nil
+-}
+-
+-// readTeamAccess gives access the principal's current scope in these teams.
+-func (a *smallRecordAttempt) readTeamAccess(ctx context.Context, principal domain.Bootstrap, access *resourceAccessPolicy, ids []string) error {
+@@ -452 +423 @@ func (a *smallRecordAttempt) readTeamAccess(ctx context.Context, principal domai
+-	teams, err := policy.load(ctx, ids...)
++	teams, err := policy.load(ctx, f.project.TeamIDs...)
+@@ -457,0 +429,3 @@ func (a *smallRecordAttempt) readTeamAccess(ctx context.Context, principal domai
++	if !access.projectAllowed(f.project) {
++		return ErrAuthForbidden
++	}
+diff --git a/api/internal/store/project_summary_write.go b/api/internal/store/project_summary_write.go
+index 5b80a11f0e0d7dabe59d21c38b2744aeee45f4c3..b396a1ee4a4f5fab1ae201fe34d041d14fba7792 100644
+--- a/api/internal/store/project_summary_write.go
++++ b/api/internal/store/project_summary_write.go
+@@ -72,2 +71,0 @@ func (s *SQLiteStore) TryProjectSummary(ctx context.Context, workspace, workspac
+-// On a single server (WithProcessQueue) the attempt holds writeMu from its
+-// start instead, so the other queued writes cannot use up its attempts.
+@@ -102 +100 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
+-	err = s.queuedRecordAttempts(ctx, workspace, false, processQueue(ctx), initial, func(ctx context.Context, a *smallRecordAttempt) error {
++	err = s.smallRecordAttempts(ctx, workspace, false, initial, func(ctx context.Context, a *smallRecordAttempt) error {
+@@ -189,2 +187,2 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
+-		installOnly := a.releaseQueue == nil && s.writeMu.shared == nil && (f.member == nil || keepSelection)
+-		locked := !installOnly && a.releaseQueue == nil
++		installOnly := s.writeMu.shared == nil && (f.member == nil || keepSelection)
++		locked := !installOnly
+@@ -202,2 +199,0 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
+-			} else if a.releaseQueue != nil {
+-				a.releaseQueue()
+diff --git a/api/internal/store/queued_write_access.go b/api/internal/store/queued_write_access.go
+deleted file mode 100644
+index b38f4cf39e9a4aee4f9c56bc0b13db406cd3bdef..0000000000000000000000000000000000000000
+--- a/api/internal/store/queued_write_access.go
++++ /dev/null
+@@ -1,337 +0,0 @@
+-package store
+-
+-import (
+-	"context"
+-	"database/sql"
+-	"errors"
+-	"reflect"
+-	"slices"
+-	"time"
+-
+-	"flow/api/internal/domain"
+-)
+-
+-// A write that waited in the process queue was authorized before it waited.
+-// queuedWriteAccess remembers the policy counter (workspace_authz_epochs) that
+-// decision was made at. The writer locks the counter for share as its last row
+-// lock and compares:
+-//
+-//   - unmoved: the decision still holds, commit;
+-//   - moved: decide again under the lock, from rows committed before it was
+-//     granted. The transaction must read committed rows for that
+-//     (queuedWriteTxOptions);
+-//   - moved and the write notifies others: ErrConcurrentWrite runs the
+-//     attempt again, since their access may have changed as well.
+-//
+-// ErrAuthForbidden always means that access is gone, never that the counter
+-// moved for another reason. No read here takes a second connection, and none
+-// waits for the process queue, a coordinator or a refresh.
+-type queuedWriteAccess struct {
+-	mode  authzEpochLock // Shared unless the write can advance the counter itself.
+-	fence projectResourceFence
+-	epoch string // As readAuthzEpoch returns it.
+-	seen  string // The counter this attempt started from.
+-	// decide reads the access of this write through ctx and a.tx alone.
+-	decide func(context.Context, *smallRecordAttempt) error
+-}
+-
+-type processQueueKey struct{}
+-
+-// WithProcessQueue makes a scoped record write wait its turn behind the other
+-// writes of this process. Only a server without a coordinator asks for it:
+-// between servers the queue would not order anything.
+-func WithProcessQueue(ctx context.Context) context.Context {
+-	return context.WithValue(ctx, processQueueKey{}, true)
+-}
+-
+-func processQueue(ctx context.Context) bool {
+-	queued, _ := ctx.Value(processQueueKey{}).(bool)
+-	return queued
+-}
+-
+-// queuedWriteTxOptions makes a queued writer read committed rows. On MySQL a
+-// repeatable snapshot would keep showing the access from before the wait. A
+-// SQLite transaction keeps its first snapshot, but cannot write once another
+-// connection has changed the database after it.
+-func (s *SQLiteStore) queuedWriteTxOptions() *sql.TxOptions {
+-	if s.dialect == "sqlite" {
+-		return nil
+-	}
+-	return recordWriteTxOptions
+-}
+-
+-// authenticate reads the actor and the session or key of the request.
+-func (q *queuedWriteAccess) authenticate(ctx context.Context, a *smallRecordAttempt) (domain.Bootstrap, resourceAccessPolicy, error) {
+-	var principal domain.Bootstrap
+-	q.fence = projectResourceFence{}
+-	access, err := q.fence.authenticate(ctx, a, &principal)
+-	return principal, access, err
+-}
+-
+-// observe reads the counter as the first statement of an attempt. All the
+-// attempt reads later is at least that new, so confirm notices whatever
+-// changes in between, also under the people it chose to notify.
+-func (q *queuedWriteAccess) observe(ctx context.Context, tx *sqlTx, workspaceID string) error {
+-	epoch, err := readAuthzEpoch(ctx, tx, workspaceID)
+-	if errors.Is(err, sql.ErrNoRows) {
+-		return ErrAuthForbidden // The workspace is gone.
+-	}
+-	q.seen = epoch
+-	return err
+-}
+-
+-// recheck decides again when the counter moved between the last decision and
+-// this attempt. It holds nothing: confirm compares once more.
+-func (q *queuedWriteAccess) recheck(ctx context.Context, a *smallRecordAttempt) error {
+-	if q.seen == q.epoch {
+-		return nil
+-	}
+-	if err := q.decide(a.readContext(ctx), a); err != nil {
+-		return err
+-	}
+-	q.epoch = q.seen
+-	return nil
+-}
+-
+-// confirm holds the policy until the transaction ends. Call it after every
+-// other row lock and before the event. others tells that the write notifies
+-// somebody besides its actor.
+-func (q *queuedWriteAccess) confirm(ctx context.Context, a *smallRecordAttempt, others bool) error {
+-	return a.tx.measureWriteLock(ctx, func() error {
+-		var epoch string
+-		var err error
+-		if a.tx.dialect == "sqlite" {
+-			// The transaction has written, so nothing else can.
+-			epoch, err = readAuthzEpoch(ctx, a.tx, a.base.workspaceID)
+-		} else {
+-			epoch, err = lockAuthzEpochRow(ctx, a.tx, a.base.workspaceID, q.mode)
+-		}
+-		if errors.Is(err, sql.ErrNoRows) {
+-			return ErrAuthForbidden // The workspace is gone.
+-		}
+-		if err != nil {
+-			return err
+-		}
+-		if epoch != q.epoch {
+-			if others {
+-				return ErrConcurrentWrite
+-			}
+-			if err := q.decide(a.readContext(ctx), a); err != nil {
+-				return err
+-			}
+-			q.epoch = epoch
+-		}
+-		return q.checkLifetime(ctx, a)
+-	})
+-}
+-
+-// checkLifetime catches what ends without moving the counter: the expiry of
+-// the session or key, and a registration owned by another workspace.
+-func (q *queuedWriteAccess) checkLifetime(ctx context.Context, a *smallRecordAttempt) error {
+-	if err := q.fence.lockRegistration(ctx, a); err != nil {
+-		return err
+-	}
+-	expires := q.fence.expires
+-	if credential, keyed := ctx.Value(projectResourceCredentialKey{}).(projectResourceCredential); keyed && expires == nil {
+-		expires = credential.key.ExpiresAt
+-	}
+-	if expires != nil && !expires.After(time.Now()) {
+-		return ErrAuthForbidden
+-	}
+-	if admitted, session := ctx.Value(projectResourceSessionKey{}).(projectResourceSession); session {
+-		actor, _ := actorFromContext(ctx)
+-		valid, err := a.store.SessionValid(a.readContext(ctx), admitted.token, actor.ID)
+-		if err != nil {
+-			return err
+-		}
+-		if !valid {
+-			return ErrAuthForbidden
+-		}
+-	}
+-	return nil
+-}
+-
+-type queuedCommentKey struct{}
+-
+-// WithQueuedComment makes the creation of a comment wait its turn in the
+-// process queue. check decides the issue's comment access again. It runs
+-// inside the writer's transaction and may read only through its context.
+-func WithQueuedComment(ctx context.Context, check func(context.Context) error) context.Context {
+-	return context.WithValue(ctx, queuedCommentKey{}, check)
+-}
+-
+-// queuedCommentAccess starts from the decision of the request's
+-// authorization read. It returns nil for a comment which did not ask for the
+-// queue: that one keeps comparing the counter only.
+-func queuedCommentAccess(ctx context.Context, policy commentCreationPolicy) *queuedWriteAccess {
+-	check, _ := ctx.Value(queuedCommentKey{}).(func(context.Context) error)
+-	if check == nil || !queuedWriteCredential(ctx) {
+-		return nil
+-	}
+-	q := &queuedWriteAccess{epoch: policy.epoch}
+-	if credential, _ := ctx.Value(projectResourceCredentialKey{}).(projectResourceCredential); credential.key.OAuthClientID != "" {
+-		// The application may be registered in another workspace, whose
+-		// changes do not move this counter. Deciding finds that one.
+-		q.epoch = ""
+-	}
+-	q.decide = func(ctx context.Context, a *smallRecordAttempt) error {
+-		if _, _, err := q.authenticate(ctx, a); err != nil {
+-			return err
+-		}
+-		read, release, err := a.issueReadContext(ctx)
+-		if err != nil {
+-			return err
+-		}
+-		defer release()
+-		return check(read)
+-	}
+-	return q
+-}
+-
+-// issueReadContext gives issue reads this attempt's transaction, with the
+-// team policy it sees, like the context of an IssueReadSnapshot.
+-func (a *smallRecordAttempt) issueReadContext(ctx context.Context) (context.Context, func(), error) {
+-	read := &IssueReadSnapshot{store: a.store, live: ctx, tx: a.tx, work: &ResourceRead{store: a.store}}
+-	release := func() {
+-		read.tx = nil // The writer ends its own transaction.
+-		read.Close()
+-	}
+-	if _, _, err := read.bind(ctx, a.workspace, func() {}); err != nil {
+-		release()
+-		return nil, nil, err
+-	}
+-	return read.ctx, release, nil
+-}
+-
+-// queuedWriteCredential reports whether the request bound its session or
+-// stored key. Any other caller decided the access itself.
+-func queuedWriteCredential(ctx context.Context) bool {
+-	_, keyed := ctx.Value(projectResourceCredentialKey{}).(projectResourceCredential)
+-	_, session := ctx.Value(projectResourceSessionKey{}).(projectResourceSession)
+-	return keyed || session
+-}
+-
+-// queuedWriteFailure answers a write that used up its attempts. Nothing is
+-// stored and nobody edited the same record, so it is the server's to retry
+-// later, not a conflict.
+-func queuedWriteFailure(err error) error {
+-	if errors.Is(err, ErrConcurrentWrite) {
+-		return errors.Join(ErrDatabaseWriteBusy, err)
+-	}
+-	return err
+-}
+-
+-// issueCreateAccess decides a queued issue creation: the teams of its new
+-// issues and the project named in the request.
+-type issueCreateAccess struct {
+-	queuedWriteAccess
+-	teams   []string
+-	project string
+-}
+-
+-// decideIssueCreate decides before the writer joins the queue, so that a write
+-// whose policy did not move holds the queue for few more statements. A new
+-// issue has no sharing rows, so the creation itself never moves the counter.
+-func (s *SQLiteStore) decideIssueCreate(ctx context.Context, workspace string, input domain.IssueCreateInput) (*issueCreateAccess, error) {
+-	owner := &ResourceRead{store: s}
+-	defer owner.Close()
+-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+-	if err != nil {
+-		return nil, err
+-	}
+-	defer tx.Rollback()
+-	stamp, err := readMetadataStamp(ctx, tx, workspace)
+-	if err != nil {
+-		return nil, err
+-	}
+-	a := newSmallRecordAttempt(s, tx, owner, workspace, stamp, nil)
+-	epoch, err := readAuthzEpoch(ctx, tx, stamp.workspaceID)
+-	if err != nil {
+-		return nil, err
+-	}
+-	create := &issueCreateAccess{teams: []string{input.TeamID}}
+-	if input.ProjectID != nil {
+-		create.project = *input.ProjectID
+-	}
+-	create.epoch, create.decide = epoch, create.check
+-	return create, create.check(a.readContext(ctx), a)
+-}
+-
+-func (c *issueCreateAccess) check(ctx context.Context, a *smallRecordAttempt) error {
+-	principal, access, err := c.authenticate(ctx, a)
+-	if err != nil {
+-		return err
+-	}
+-	teams := c.teams
+-	project := domain.Project{ID: c.project}
+-	if c.project != "" {
+-		if project.TeamIDs, err = a.readProjectTeams(ctx, c.project); err != nil {
+-			return err
+-		}
+-		// One allowed team admits the project, and all of c.teams must be.
+-		if !slices.ContainsFunc(project.TeamIDs, func(id string) bool { return slices.Contains(c.teams, id) }) {
+-			teams = slices.Concat(teams, project.TeamIDs)
+-		}
+-	}
+-	if err := a.readTeamAccess(ctx, principal, &access, teams); err != nil {
+-		return err
+-	}
+-	if slices.ContainsFunc(c.teams, func(id string) bool { return !access.teamAllowed(id) }) || !access.projectAllowed(project) {
+-		return ErrAuthForbidden
+-	}
+-	return nil
+-}
+-
+-// confirmIssues also decides teams the callback chose, for example those of a
+-// template's sub-issues.
+-//
+-// People to notify were chosen from the installed image. When that image lacks
+-// a commit it may still show somebody's old access, so refresh it first.
+-func (c *issueCreateAccess) confirmIssues(ctx context.Context, a *smallRecordAttempt, data domain.Bootstrap, previous map[string]domain.Issue) error {
+-	others := len(data.Notifications) > 0 || len(data.NotificationDeliveries) > 0
+-	added := false
+-	for _, issue := range data.Issues {
+-		if _, exists := previous[issue.ID]; exists {
+-			continue
+-		}
+-		others = others || issueReachesOthers(issue, data.Viewer.ID)
+-		if !slices.Contains(c.teams, issue.Team.ID) {
+-			c.teams, added = append(c.teams, issue.Team.ID), true
+-		}
+-	}
+-	if others && a.source.lacksCommit(a.base) {
+-		return errMutationCopyStale
+-	}
+-	if added {
+-		if err := c.check(a.readContext(ctx), a); err != nil {
+-			return err
+-		}
+-	}
+-	return c.confirm(ctx, a, others)
+-}
+-
+-func issueReachesOthers(issue domain.Issue, actor string) bool {
+-	return issue.Assignee != nil && issue.Assignee.ID != actor || issue.Delegate != nil && issue.Delegate.ID != actor ||
+-		slices.ContainsFunc(issue.SubscriberIDs, func(id string) bool { return id != actor })
+-}
+-
+-// readProjectTeams returns the project's current teams. A new issue cannot
+-// name a project that is gone.
+-func (a *smallRecordAttempt) readProjectTeams(ctx context.Context, id string) ([]string, error) {
+-	inline, err := a.store.authorizationInlineFields(ctx, a.tx, a.workspace, []string{"projects"})
+-	if err != nil {
+-		return nil, err
+-	}
+-	policy := projectDetailTeamPolicy{owner: a.owner, inline: inline, snapshot: a.tx,
+-		principal: domain.Bootstrap{Workspace: domain.Workspace{ID: a.base.workspaceID, URLKey: a.workspace}}}
+-	var project domain.Project
+-	err = policy.readHeaders(ctx, "projects", id, a.store.projectDetailHeader("id", "teamIds"), reflect.TypeFor[domain.Project](),
+-		[]string{"ID", "TeamIDs"}, func(value reflect.Value) error {
+-			project = value.Interface().(domain.Project)
+-			return nil
+-		})
+-	if err == nil && project.ID != id {
+-		err = ErrAuthForbidden
+-	}
+-	return project.TeamIDs, err
+-}
+diff --git a/api/internal/store/resident_document_write.go b/api/internal/store/resident_document_write.go
+index ac9f1a76b19d6e779ec44dca193cf317614402e7..24fe7d82a08dc9e483f023439f61c70992ce77ce 100644
+--- a/api/internal/store/resident_document_write.go
++++ b/api/internal/store/resident_document_write.go
+@@ -136,2 +135,0 @@ type residentDocumentEdit struct {
+-	access        *queuedWriteAccess
+-	notifies      bool
+@@ -206,3 +203,0 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
+-			if request.request.RecheckEditorSave != nil {
+-				return true, ErrDatabaseWriteBusy
+-			}
+@@ -924,5 +919 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
+-	options := s.recordTxOptions()
+-	if e.access != nil {
+-		options = s.queuedWriteTxOptions()
+-	}
+-	tx, err := s.db.BeginTx(ctx, options)
++	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+@@ -1034,5 +1025 @@ func (e *residentDocumentEdit) lockEditorSave(ctx context.Context, tx *sqlTx) er
+-	var epoch string
+-	if e.access != nil {
+-		epoch = e.access.seen
+-	}
+-	if err := lockDocumentJournalGeneration(ctx, tx, epoch); err != nil {
++	if err := lockDocumentJournalMode(ctx, tx); err != nil {
+@@ -1086,8 +1072,0 @@ func (e *residentDocumentEdit) lockEditorSaveEpoch(ctx context.Context, tx *sqlT
+-	if e.access != nil {
+-		e.access.mode = mode
+-		a := newSmallRecordAttempt(e.store, tx, e.owner, e.workspace, e.saveStamp(), nil)
+-		if err := e.access.confirm(ctx, a, e.notifies); err != nil {
+-			return err
+-		}
+-		return authority.CheckDeadline()
+-	}
+@@ -1171 +1149,0 @@ func (e *residentDocumentEdit) writeNotifications(ctx context.Context, tx *sqlTx
+-	e.notifies = true
+diff --git a/api/internal/store/small_record_write.go b/api/internal/store/small_record_write.go
+index 03153e3e7494ff4ce3351322d260ceba38bb1755..a2a4d56872e29c6f2f4155dec1bc8f8d0a074212 100644
+--- a/api/internal/store/small_record_write.go
++++ b/api/internal/store/small_record_write.go
+@@ -10 +9,0 @@ import (
+-	"sync"
+@@ -25,4 +23,0 @@ func (s *SQLiteStore) smallRecordWrite(ctx context.Context, workspace string, re
+-func (s *SQLiteStore) smallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, apply func(context.Context, *smallRecordAttempt) error) error {
+-	return s.queuedRecordAttempts(ctx, workspace, requireCurrentSource, false, initial, apply)
+-}
+-
+@@ -31,3 +26 @@ func (s *SQLiteStore) smallRecordAttempts(ctx context.Context, workspace string,
+-// queued attempts hold writeMu from their start: apply must not take it, and
+-// releases it after the install with a.releaseQueue.
+-func (s *SQLiteStore) queuedRecordAttempts(ctx context.Context, workspace string, requireCurrentSource, queued bool, initial *sql.TxOptions, apply func(context.Context, *smallRecordAttempt) error) error {
++func (s *SQLiteStore) smallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, apply func(context.Context, *smallRecordAttempt) error) error {
+@@ -42,15 +34,0 @@ func (s *SQLiteStore) queuedRecordAttempts(ctx context.Context, workspace string
+-		release := func() {}
+-		if queued {
+-			// Join before the attempt holds a connection: the write ahead in
+-			// the queue needs one to finish. Refreshes between attempts run
+-			// after the release.
+-			if err := s.writeMu.LockContext(ctx); err != nil {
+-				return err
+-			}
+-			traceLocked(ctx)
+-			release = sync.OnceFunc(func() {
+-				traceUnlocked(ctx)
+-				s.writeMu.Unlock()
+-			})
+-			defer release()
+-		}
+@@ -80,3 +57,0 @@ func (s *SQLiteStore) queuedRecordAttempts(ctx context.Context, workspace string
+-		if queued {
+-			a.releaseQueue = release
+-		}
+@@ -198 +172,0 @@ type smallRecordAttempt struct {
+-	releaseQueue       func() // Set while the attempt holds the process queue.
+diff --git a/api/internal/store/write_authority.go b/api/internal/store/write_authority.go
+index c51764af19604d22c036a1365309ef11cb5e3074..0cc638ad690adcc803299258db1a2df696416be9 100644
+--- a/api/internal/store/write_authority.go
++++ b/api/internal/store/write_authority.go
+@@ -121,5 +120,0 @@ func lockSessionLifetime(ctx context.Context, tx *sqlTx, workspace, token, userI
+-	return readSessionLifetime(ctx, tx, workspace, token, userID, lock)
+-}
+-
+-// A policy recheck after the last lock must use an ordinary read.
+-func readSessionLifetime(ctx context.Context, tx *sqlTx, workspace, token, userID, lock string) (time.Time, error) {
+diff --git a/api/internal/store/write_lock_sites_guard_test.go b/api/internal/store/write_lock_sites_guard_test.go
+index 2bc5f551a372d241cfae09de78cf092a9765e500..9f607249c8c0d102ba04c841e9f57b34ad66a98a 100644
+--- a/api/internal/store/write_lock_sites_guard_test.go
++++ b/api/internal/store/write_lock_sites_guard_test.go
+@@ -76 +75,0 @@ var auditedWriteLockSites = map[string]int{
+-	"small_record_write.go queuedRecordAttempts LockContext":                   1,

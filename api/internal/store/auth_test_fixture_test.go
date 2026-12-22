@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -197,6 +198,13 @@ func TestAuthTestFixtureConstructorCallers(t *testing.T) {
 	if guarded != 1 {
 		t.Fatalf("ensureAuthTestFixture test-profile guards=%d", guarded)
 	}
+	// The offline clone preparation is a constructor wrapper. Its only
+	// entry point lives in a load-test _test.go file. Keep following both
+	// methods transitively so a new server-side caller fails this guard.
+	source, err := os.ReadFile("loadrig_project_split.go")
+	if err != nil || !strings.HasPrefix(string(source), "//go:build loadtest\n\n") {
+		t.Fatalf("offline clone preparation must be loadtest-only: %v", err)
+	}
 	// Constructors close transitively over wrappers: every caller is a
 	// constructor wrapper, the process entry point or a CLI subcommand that
 	// only main dispatches, never a handler or ticker.
@@ -212,6 +220,7 @@ func TestAuthTestFixtureConstructorCallers(t *testing.T) {
 		for _, caller := range callers {
 			switch caller {
 			case "database.go:OpenDatabase", "database.go:OpenDatabaseContext",
+				"loadrig_project_split.go:inspectOfflineProjectClone", "loadrig_project_split.go:PrepareProjectSplit",
 				"database_maintenance.go:OpenDatabaseForMaintenance", "sqlite.go:OpenSQLite", "sqlite.go:OpenSQLiteTestFixture", "audit_log.go:runAuditVerifyCommand",
 				"metadata_prepare.go:metadataPrepare", "metadata_prepare.go:runMetadataPrepareCommand",
 				"record_journal_capture.go:recordJournalCaptureCommand", "record_journal_capture.go:runRecordJournalCaptureCommand":
@@ -226,7 +235,7 @@ func TestAuthTestFixtureConstructorCallers(t *testing.T) {
 			allowed[caller] = true
 		}
 	}
-	if !allowed["main.go:main"] || !constructors["runAuditVerifyCommand"] || !constructors["runMetadataPrepareCommand"] {
+	if !constructors["inspectOfflineProjectClone"] || !constructors["PrepareProjectSplit"] || !allowed["main.go:main"] || !constructors["runAuditVerifyCommand"] || !constructors["runMetadataPrepareCommand"] {
 		t.Fatalf("store constructor closure=%v", constructors)
 	}
 }

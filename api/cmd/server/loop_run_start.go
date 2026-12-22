@@ -11,8 +11,8 @@ import (
 
 // startLoopRun selects the loop and its target, commits the version stamp,
 // then hands the run to a local or remote worker.
-func (s *server) startLoopRun(workspace, loopID string, trigger loopTrigger, actorID string) (domain.LoopRun, error) {
-	read, ok, err := s.store.BeginLoopRunStartRead(context.Background(), workspace, loopID)
+func (s *server) startLoopRun(ctx context.Context, workspace, loopID string, trigger loopTrigger, actorID string) (domain.LoopRun, error) {
+	read, ok, err := s.store.BeginLoopRunStartRead(ctx, workspace, loopID)
 	if err != nil {
 		return domain.LoopRun{}, err
 	}
@@ -40,8 +40,8 @@ func (s *server) startLoopRun(workspace, loopID string, trigger loopTrigger, act
 			run.EntityIdentifier = issue.Identifier
 		}
 	} else if trigger.EntityID != "" {
-		if err := read.LoadEntity(context.Background(), trigger.EntityType, trigger.EntityID); err != nil {
-			loopGuards.release(guardKey)
+		if err := read.LoadEntity(ctx, trigger.EntityType, trigger.EntityID); err != nil {
+			loopGuards.abandon(guardKey, err)
 			return domain.LoopRun{}, err
 		}
 		run.EntityIdentifier = loopEventEntityName(read.Data, loopEvent{EntityType: trigger.EntityType, EntityID: trigger.EntityID})
@@ -86,7 +86,7 @@ func (s *server) startLoopRun(workspace, loopID string, trigger loopTrigger, act
 		if budgetErr == nil && !onWorker {
 			registry.unreserve(workspace)
 		}
-		loopGuards.release(guardKey)
+		loopGuards.abandon(guardKey, err)
 		return domain.LoopRun{}, err
 	}
 	if budgetErr != nil {

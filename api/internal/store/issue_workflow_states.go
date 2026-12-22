@@ -29,6 +29,10 @@ func (r *issueWorkflowStates) close() {
 // Like storedWorkspace, this reads the installed physical workspace generation,
 // independently of a request's borrowed read snapshot.
 func (s *SQLiteStore) loadIssueWorkflowStates(ctx context.Context, workspace string, data *domain.Bootstrap, payload any) (_ *issueWorkflowStates, err error) {
+	return s.loadIssueWorkflowStatesFrom(ctx, workspace, data, payload, nil)
+}
+
+func (s *SQLiteStore) loadIssueWorkflowStatesFrom(ctx context.Context, workspace string, data *domain.Bootstrap, payload any, source *metadataLogicalSource) (_ *issueWorkflowStates, err error) {
 	read := &issueWorkflowStates{}
 	defer func() {
 		if err != nil {
@@ -45,7 +49,7 @@ func (s *SQLiteStore) loadIssueWorkflowStates(ctx context.Context, workspace str
 	if err := reserve(64 << 10); err != nil {
 		return nil, err
 	}
-	read.source, err = s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
+	read.source, err = s.issueInputSource(ctx, workspace, source)
 	if err != nil {
 		return nil, err
 	}
