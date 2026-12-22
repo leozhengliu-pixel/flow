@@ -208,3 +208,60 @@ func TestSharedCacheNilIsComputeOnly(t *testing.T) {
 	}
 	cache.Set(t.Context(), "k", []byte("v"), time.Minute)
 }
+
+func TestSharedCacheIndependentFill(t *testing.T) {
+	server := miniredis.RunT(t)
+	cache := NewSharedCache(openTestRedis(t, server.Addr()), SharedCacheConfig{OpTimeout: time.Second})
+	key := cache.Key("acme", "unit", "1", "no-wait")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	started, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := cache.Do(ctx, key, time.Minute, func(ctx context.Context) ([]byte, error) {
+			close(started)
+			select {
+			case <-release:
+				return []byte("leader"), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	noWait := WithoutCacheFillWait(ctx)
+	raw, hit, err := cache.Do(noWait, key, time.Minute, func(context.Context) ([]byte, error) {
+		return []byte("private"), nil
+	})
+	if err != nil || hit || string(raw) != "private" {
+		t.Errorf("independent fill=%q hit=%v err=%v", raw, hit, err)
+	}
+	if _, found := cache.Get(ctx, key); found {
+		t.Error("independent result was published")
+	}
+	canceled, stop := context.WithCancel(noWait)
+	stop()
+	_, _, err = cache.Do(canceled, key, time.Minute, func(context.Context) ([]byte, error) {
+		t.Error("canceled follower computed")
+		return nil, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled fill err=%v", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	raw, hit, err = cache.Do(noWait, key, time.Minute, func(context.Context) ([]byte, error) {
+		t.Error("completed fill was ignored")
+		return nil, nil
+	})
+	if err != nil || !hit || string(raw) != "leader" {
+		t.Fatalf("original fill=%q hit=%v err=%v", raw, hit, err)
+	}
+}

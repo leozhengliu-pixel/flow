@@ -36,9 +36,11 @@ type issueEditorLookups struct {
 	// live membership list (loadMemberAccess): without memberships that
 	// list is empty, so no snapshot member counts as former.
 	liveMembers bool
-	err         error
-	releases    []func()
-	closed      bool
+	// A partial publication has no proof for the legacy members array.
+	requireLiveFormer bool
+	err               error
+	releases          []func()
+	closed            bool
 }
 
 type issueEditorDocument struct {
@@ -148,7 +150,7 @@ func (r *issueEditorLookups) failure(err error) error {
 }
 
 func (r *issueEditorLookups) check() error {
-	if r.closed || r.store == nil || r.source == nil || r.legacy && r.reader == nil ||
+	if r.closed || r.store == nil || r.source == nil && !r.liveMembers || r.legacy && r.reader == nil ||
 		!r.legacy && (r.tx == nil || r.tx.database != r.store.db) {
 		return r.failure(ErrMetadataRecordQuery)
 	}
@@ -207,6 +209,9 @@ func (r *issueEditorLookups) loadFormer() error {
 	if !hasMemberships {
 		if r.liveMembers {
 			return nil
+		}
+		if r.requireLiveFormer {
+			return r.failure(errMutationCopyStale)
 		}
 		if err := r.loadNativeFormer(); err != nil {
 			return r.failure(err)

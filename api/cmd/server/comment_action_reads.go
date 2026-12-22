@@ -26,6 +26,9 @@ func (s *server) commentActionReadInputs(r *http.Request, issueID string, valida
 	if data, handed := r.Context().Value(issueRecordAuthorizationContext{}).(domain.Bootstrap); handed {
 		return data, nil, unchanged, nil
 	}
+	if attempt, _ := r.Context().Value(discussionAttemptKey{}).(*discussionAttempt); attempt != nil {
+		return attempt.admitted.granted, nil, unchanged, nil
+	}
 	metadata, access, err := s.requestIssueQueryAccess(r)
 	if err != nil {
 		return domain.Bootstrap{}, nil, unchanged, err

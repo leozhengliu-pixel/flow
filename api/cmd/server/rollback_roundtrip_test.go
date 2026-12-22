@@ -662,6 +662,9 @@ func TestWorkspaceRoundTripJournalGolden(t *testing.T) {
 		assertRead("/api/issue-records?limit=5", http.DefaultClient, run.apiKey, http.StatusUnauthorized)
 	}
 	checkViews()
+	// Project progress follows the issue writes in durable jobs. Run them as
+	// a serving worker does, so the reopened database has nothing to rebuild.
+	drainPostCommitJobs(t, run.st.svc)
 	warm := rtReads(run)
 	status, body := run.do(run.st.admin, "", http.MethodGet, "/api/sync/changes?after="+url.QueryEscape(initial), nil)
 	var page syncV2ChangesResponse
@@ -708,6 +711,72 @@ func TestWorkspaceRoundTripJournalGolden(t *testing.T) {
 	if err := json.Unmarshal(raw, &issue); err != nil || issue.Title != "RT issue edited" ||
 		issue.Project == nil || issue.Project.ID != ids["project"] || issue.Assignee == nil || issue.Assignee.ID != ids["memberUser"] {
 		t.Fatalf("persisted issue fields were lost on reopen: %v", err)
+	}
+}
+
+// A server can stop before the worker stores a project's progress history.
+// The next start may write it once. Later starts and the late job must find
+// nothing left to write.
+func TestPendingProjectProgressIsStoredOnceAcrossRestarts(t *testing.T) {
+	config := metadataPrepareDatabase(t)
+	config.FixtureProfile, config.FixturePassword = "test", "test-password"
+	run := &rtRun{t: t, st: rtOpenDatabase(t, config, nil), labels: map[string]string{}}
+	defer func() { run.st.close() }()
+	request := func(method, path string, body any, want int, result any) {
+		t.Helper()
+		status, raw := run.do(run.st.admin, "", method, path, body)
+		if status != want {
+			t.Fatalf("%s %s = %d, want %d: %s", method, path, status, want, raw)
+		}
+		if err := json.Unmarshal(raw, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var boot domain.Bootstrap
+	request(http.MethodGet, "/api/bootstrap", nil, http.StatusOK, &boot)
+	if len(boot.Teams) == 0 {
+		t.Fatal("team fixture missing")
+	}
+	var project domain.Project
+	request(http.MethodPost, "/api/projects", map[string]any{"name": "Pending progress", "teamIds": []string{boot.Teams[0].ID}}, http.StatusCreated, &project)
+	drainPostCommitJobs(t, run.st.svc)
+	var issue domain.Issue
+	request(http.MethodPost, "/api/issue-records", map[string]any{"title": "Pending", "teamId": boot.Teams[0].ID, "projectId": project.ID}, http.StatusCreated, &issue)
+	head := func() int64 {
+		t.Helper()
+		raw, err := run.st.repo.RecordJournalHead(t.Context(), boot.Workspace.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		value, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	reopen := func() {
+		t.Helper()
+		run.st.close()
+		run.st = rtOpenDatabase(t, config, run.st.admin)
+	}
+	stopped := head()
+	reopen()
+	started := head()
+	if started > stopped+1 {
+		t.Fatalf("the first start wrote %d changes for one pending project", started-stopped)
+	}
+	reopen()
+	if got := head(); got != started {
+		t.Fatalf("the second start moved the journal from %d to %d", started, got)
+	}
+	drainPostCommitJobs(t, run.st.svc)
+	settled := head()
+	if settled > stopped+1 {
+		t.Fatalf("startup and the late job wrote %d changes for one pending project", settled-stopped)
+	}
+	reopen()
+	if got := head(); got != settled {
+		t.Fatalf("a start after the job moved the journal from %d to %d", settled, got)
 	}
 }
 

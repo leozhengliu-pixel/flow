@@ -71,6 +71,21 @@ func progressScope(history []domain.ProjectProgressHistoryPoint) int {
 	return history[len(history)-1].ScopeCount
 }
 
+// settleProjectProgress runs the queued progress jobs of workspace on repo.
+func settleProjectProgress(t *testing.T, repo *SQLiteStore, workspace string) {
+	t.Helper()
+	for {
+		var queued int
+		if err := repo.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM post_commit_jobs WHERE workspace_key=? AND kind='project_progress'`, workspace).Scan(&queued); err != nil {
+			t.Fatal(err)
+		}
+		if queued == 0 {
+			return
+		}
+		runProjectProgressFixture(t, repo, workspace)
+	}
+}
+
 func projectIssue(template domain.Issue, project domain.Project) domain.Issue {
 	template.Project = &domain.ProjectSummary{ID: project.ID, Name: project.Name}
 	return template
@@ -465,6 +480,7 @@ func TestConcurrentIssueAndProjectWritesOnTwoServers(t *testing.T) {
 			for err := range errs {
 				t.Error(err)
 			}
+			settleProjectProgress(t, first, workspace)
 			for _, id := range projects {
 				var count int
 				if err := first.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM issue_records WHERE workspace_key=? AND project_id=?`, workspace, id).Scan(&count); err != nil {

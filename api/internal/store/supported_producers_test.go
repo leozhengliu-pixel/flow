@@ -174,6 +174,12 @@ func TestScaleSupportedProducerCodecs(t *testing.T) {
 		// bounded logical reader see the unchanged wire format.
 		"internal/store.*projectMetadataHeader.UnmarshalJSON":  unmarshal,
 		"internal/store.*skippedProjectProgress.UnmarshalJSON": unmarshal,
+		// Read-only checks inside function-local row structs. They decode as
+		// the plain slice and string do, but refuse a repeated member: a
+		// project's child collections, and the IDs a run notification reads.
+		// Neither type is part of the logical metadata or is ever encoded.
+		"internal/store.*projectSplitItems[T].UnmarshalJSON": unmarshal,
+		"internal/store.*workflowNotifyID.UnmarshalJSON":     unmarshal,
 	}
 	allowedTypes := map[reflect.Type]bool{}
 	for _, typ := range []reflect.Type{

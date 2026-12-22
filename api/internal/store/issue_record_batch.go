@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 
 	"flow/api/internal/domain"
 )
@@ -22,9 +23,13 @@ type storedIssueRecord struct {
 // loadIssueRecordsByID reads issue records by id in batches (one round trip
 // per issueRecordBatchSize ids). Unknown ids are skipped.
 func (s *SQLiteStore) loadIssueRecordsByID(ctx context.Context, tx *sqlTx, workspace string, ids []string, lock bool) (map[string]storedIssueRecord, error) {
-	suffix := ""
+	table, suffix := "issue_records", ""
 	if lock && s.dialect != "sqlite" {
-		suffix = " FOR UPDATE"
+		suffix = " ORDER BY id FOR UPDATE"
+		if s.dialect == "mysql" {
+			// Row locks follow the index scan.
+			table += " FORCE INDEX (PRIMARY)"
+		}
 	}
 	result := make(map[string]storedIssueRecord, len(ids))
 	pending := make([]string, 0, len(ids))
@@ -35,9 +40,12 @@ func (s *SQLiteStore) loadIssueRecordsByID(ctx context.Context, tx *sqlTx, works
 			pending = append(pending, id)
 		}
 	}
+	if suffix != "" {
+		slices.Sort(pending)
+	}
 	for start := 0; start < len(pending); start += issueRecordBatchSize {
 		clause, args := bindList("id", pending[start:min(start+issueRecordBatchSize, len(pending))])
-		rows, err := tx.QueryContext(ctx, `SELECT id,collection_order,data FROM issue_records WHERE workspace_key=? AND `+clause+suffix, append([]any{workspace}, args...)...)
+		rows, err := tx.QueryContext(ctx, `SELECT id,collection_order,data FROM `+table+` WHERE workspace_key=? AND `+clause+suffix, append([]any{workspace}, args...)...)
 		if err != nil {
 			return nil, err
 		}

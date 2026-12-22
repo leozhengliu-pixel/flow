@@ -138,6 +138,17 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 }
 
 func projectRecordScope(ctx context.Context, kind, operation, id string, input any) context.Context {
+	if kind == "project" && (operation == "resource" || operation == "create") {
+		if admitted, ok := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential); ok {
+			if admitted.apiKey != nil {
+				ctx = store.WithProjectResourceCredential(ctx, *admitted.apiKey, applicationApproved)
+			} else {
+				ctx = store.WithProjectResourceSession(ctx, admitted.sessionToken, allowedAuthenticationMethodPolicy)
+			}
+		} else if key, ok := ctx.Value(apiKeyContextKey{}).(domain.APIKey); ok {
+			ctx = store.WithProjectResourceCredential(ctx, key, applicationApproved)
+		}
+	}
 	requirements := projectRecordRequirements(kind, operation, id, input)
 	ctx = store.WithMetadataRecords(ctx, requirements)
 	if slices.Contains([]string{"edit", "delete", "resource", "comment", "milestone", "update", "relation"}, operation) {

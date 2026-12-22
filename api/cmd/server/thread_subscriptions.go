@@ -68,7 +68,7 @@ func (s *server) setThreadSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 	issueID, commentID := r.PathValue("id"), r.PathValue("commentId")
 	var saved domain.ThreadSubscription
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "comment.thread_subscription", issueID, map[string]string{"commentId": commentID, "state": input.State}, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(discussionContext(r, commentID, "", nil), workspaceKey(r), "comment.thread_subscription", issueID, map[string]string{"commentId": commentID, "state": input.State}, func(data *domain.Bootstrap) error {
 		if _, err := issueByID(data, issueID); err != nil {
 			return err
 		}
@@ -93,12 +93,16 @@ func (s *server) setThreadSubscription(w http.ResponseWriter, r *http.Request) {
 		data.ThreadSubscriptions = append(data.ThreadSubscriptions, saved)
 		return nil
 	})
+	err, moved := s.settleDiscussion(r, err)
+	if moved {
+		return
+	}
 	respondMutation(w, err, http.StatusOK, saved)
 }
 
 func (s *server) clearThreadSubscription(w http.ResponseWriter, r *http.Request) {
 	issueID, commentID := r.PathValue("id"), r.PathValue("commentId")
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "comment.thread_subscription", issueID, map[string]string{"commentId": commentID, "state": ""}, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(discussionContext(r, commentID, "", nil), workspaceKey(r), "comment.thread_subscription", issueID, map[string]string{"commentId": commentID, "state": ""}, func(data *domain.Bootstrap) error {
 		rootID, ok := threadRootID(data.Comments[issueID], commentID)
 		if !ok {
 			return errNotFound
@@ -108,5 +112,9 @@ func (s *server) clearThreadSubscription(w http.ResponseWriter, r *http.Request)
 		})
 		return nil
 	})
+	err, moved := s.settleDiscussion(r, err)
+	if moved {
+		return
+	}
 	respondMutation(w, err, http.StatusNoContent, nil)
 }
