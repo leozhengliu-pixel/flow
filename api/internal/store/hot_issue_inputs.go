@@ -291,6 +291,11 @@ func (s *SQLiteStore) loadIssueSelectedInputs(ctx context.Context, workspace str
 	if _, found := s.storedWorkspace(workspace); !found {
 		return nil, sql.ErrNoRows
 	}
+	return s.loadIssueSelectedInputsFrom(ctx, workspace, data, target, input, nil)
+}
+
+func (s *SQLiteStore) loadIssueSelectedInputsFrom(ctx context.Context, workspace string, data *domain.Bootstrap, target domain.Issue, input domain.IssueUpdateInput, source *metadataLogicalSource) (_ *issueHotInputs, err error) {
+
 	read := &issueHotInputs{store: s}
 	defer func() {
 		if err != nil {
@@ -300,7 +305,7 @@ func (s *SQLiteStore) loadIssueSelectedInputs(ctx context.Context, workspace str
 	if err := read.reserve(ctx, 64<<10); err != nil {
 		return nil, err
 	}
-	read.source, err = s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
+	read.source, err = s.issueInputSource(ctx, workspace, source)
 	if err != nil {
 		return nil, err
 	}

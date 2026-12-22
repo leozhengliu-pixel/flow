@@ -220,7 +220,13 @@ func (s *server) cycleCalendarToken(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) cycleCalendar(w http.ResponseWriter, r *http.Request) {
 	id, token := strings.TrimSuffix(r.PathValue("id"), ".ics"), r.URL.Query().Get("token")
-	cycle, found := s.store.CycleForCalendar(id, token)
+	cycle, found, err := s.store.CycleForCalendar(r.Context(), id, token)
+	if err != nil {
+		if !writeStoreReadUnavailable(w, err) {
+			writeError(w, http.StatusServiceUnavailable, "Calendar is temporarily unavailable")
+		}
+		return
+	}
 	if !found {
 		http.NotFound(w, r)
 		return

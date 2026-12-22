@@ -376,7 +376,7 @@ func (s *server) agentSessionEventBody(ctx context.Context, app domain.Applicati
 	case document != nil:
 		comments, _, _ = s.store.IssueContent(ctx, task.WorkspaceKey, document.ID)
 	case project != nil:
-		comments = agentProjectComments(&data, project.Comments)
+		comments = agentProjectComments(&data, store.ChildrenOf(project).Comments())
 	}
 	var trigger *domain.Comment
 	if task.CommentID != "" {

@@ -8,10 +8,12 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"modernc.org/sqlite"
 )
@@ -111,22 +113,36 @@ func databaseConnectionCode(err error) string {
 	return ""
 }
 
+// databaseContextError reports the end of ctx for a database error that it
+// caused. database/sql rolls a transaction back as soon as its context ends,
+// so the next statement can fail with that rollback instead of the reason.
+func databaseContextError(ctx context.Context, err error) error {
+	if ended := ctx.Err(); ended != nil && !errors.Is(err, ended) && (IsDatabaseError(err) || databaseErrorText(err, "sql: statement is closed")) {
+		return errors.Join(ended, err)
+	}
+	return err
+}
+
 // database/sql does not export the sentinel it returns after DB.Close.
 func databasePoolClosed(err error) bool {
+	return databaseErrorText(err, "sql: database is closed")
+}
+
+func databaseErrorText(err error, text string) bool {
 	switch err := err.(type) {
 	case nil:
 		return false
 	case interface{ Unwrap() []error }:
 		for _, cause := range err.Unwrap() {
-			if databasePoolClosed(cause) {
+			if databaseErrorText(cause, text) {
 				return true
 			}
 		}
 		return false
 	case interface{ Unwrap() error }:
-		return databasePoolClosed(err.Unwrap())
+		return databaseErrorText(err.Unwrap(), text)
 	default:
-		return err.Error() == "sql: database is closed"
+		return err.Error() == text
 	}
 }
 
@@ -181,6 +197,31 @@ func databaseLockWait(err error) bool {
 func sqliteBusy(err error) bool {
 	var sqliteErr *sqlite.Error
 	return errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == 5
+}
+
+// commitRolledBack reports an error of COMMIT with which the database itself
+// says that it wrote nothing. A lost connection, a shutdown and every error
+// not known to mean that leave the outcome open.
+func commitRolledBack(err error) bool {
+	var mysqlErr *mysql.MySQLError
+	var pgErr *pgconn.PgError
+	var sqliteErr *sqlite.Error
+	switch {
+	case errors.As(err, &mysqlErr):
+		// Class 40 is a transaction rollback. COMMIT answers 1205 when a
+		// global read lock outlasts its wait, after the server rolled back
+		// (TestMySQLCommitLockWaitEndsTransaction).
+		return string(mysqlErr.SQLState[:2]) == "40" || mysqlErr.Number == 1205
+	case errors.As(err, &pgErr):
+		// The server raises ERROR only before its commit record. FATAL can
+		// follow it.
+		return pgErr.SeverityUnlocalized == "ERROR" && !strings.HasPrefix(pgErr.Code, "08") && pgErr.Code != "40003"
+	case errors.As(err, &sqliteErr):
+		// SQLITE_BUSY and SQLITE_CONSTRAINT keep the transaction open. The
+		// driver's Commit rolls it back before it returns the connection.
+		return sqliteErr.Code()&0xff == 5 || sqliteErr.Code()&0xff == 19
+	}
+	return errors.Is(err, pgx.ErrTxCommitRollback)
 }
 
 // databaseDeadlock reports a transaction the database rolled back to break a
