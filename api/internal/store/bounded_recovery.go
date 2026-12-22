@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"flow/api/internal/domain"
@@ -272,38 +273,63 @@ func (s *SQLiteStore) validateResidentJournal(ctx context.Context, tx *sqlTx, wo
 	return nil
 }
 
-// The caller supplies a repeatable-read transaction. Header pages never carry
-// bodies; only the rows fitting the next byte-bounded page are fetched.
 func (s *SQLiteStore) scanResidentMetadataField(ctx context.Context, reader metadataReader, workspace, field string, stamp copyStamp, visit func([]metadataCacheRow) error) error {
-	if metadataResidencyFields()[field] != "policy" {
-		return fmt.Errorf("%w: unregistered resident field %q", ErrBoundedMetadataCoverage, field)
+	return s.scanResidentPolicyFields(ctx, reader, workspace, []string{field}, stamp, func(_ string, rows []metadataCacheRow) error {
+		return visit(rows)
+	})
+}
+
+// A fixed snapshot lets us reject invalid keys for the whole projection
+// before transferring any of them. Keep per-field checks on moving reads.
+func (s *SQLiteStore) scanResidentPolicyFields(ctx context.Context, reader metadataReader, workspace string, fields []string, stamp copyStamp, visit func(string, []metadataCacheRow) error) error {
+	for _, field := range fields {
+		if metadataResidencyFields()[field] != "policy" {
+			return fmt.Errorf("%w: unregistered resident field %q", ErrBoundedMetadataCoverage, field)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	keyOrder, keyBound, bodyLength := "record_key", "?", "LENGTH(data)"
-	keyLength := "LENGTH(record_key)"
+	tx, direct := reader.(*sqlTx)
+	fixedSnapshot := direct && (tx.repeatableRead || tx.dialect == "sqlite")
+	for i, field := range fields {
+		if i == 0 || !fixedSnapshot {
+			check := fields
+			if !fixedSnapshot {
+				check = fields[i : i+1]
+			}
+			if err := s.checkResidentPolicyKeys(ctx, reader, workspace, check); err != nil {
+				return err
+			}
+		}
+		if err := s.scanCheckedResidentField(ctx, reader, workspace, field, stamp, fixedSnapshot, nil, visit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *SQLiteStore) invalidResidentKeysSQL(workspace string, fields []string) (string, []any) {
+	clause, args := bindList("field", fields)
+	args = append([]any{workspace}, args...)
+	from := " FROM workspace_metadata_records WHERE workspace_key=? AND " + clause
+	length := "LENGTH(record_key)"
+	if s.dialect == "postgres" {
+		length = "OCTET_LENGTH(record_key)"
+	}
+	query := "SELECT 1" + from + " AND " + length + ">191 LIMIT 1"
 	if s.dialect == "sqlite" {
-		keyOrder, keyBound = "CAST(record_key AS BLOB)", "CAST(? AS BLOB)"
-		bodyLength = "LENGTH(CAST(data AS BLOB))"
-		keyLength = "LENGTH(CAST(record_key AS BLOB))"
-	} else if s.dialect == "postgres" {
-		keyLength = "OCTET_LENGTH(record_key)"
+		// TEXT and BLOB can alias one cache key, but only within a field.
+		query = "SELECT 1 WHERE EXISTS(SELECT 1" + from + " AND LENGTH(CAST(record_key AS BLOB))>191)" +
+			" OR EXISTS(SELECT 1" + from + " GROUP BY field,CAST(record_key AS BLOB) HAVING COUNT(*)>1)"
+		args = append(args, args...)
 	}
-	structOrder := field == "workspaceSettings"
-	if structOrder && s.dialect == "postgres" {
-		keyOrder = `record_key COLLATE "C"`
-	}
-	// Validate byte-sized keys before transferring them. Distinct SQLite
-	// storage classes must not alias the same string-keyed cache identity.
-	preflight := `SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND ` + keyLength + `>191 LIMIT 1`
-	preflightArgs := []any{workspace, field}
-	if s.dialect == "sqlite" {
-		preflight = `SELECT 1 WHERE EXISTS(SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND ` + keyLength + `>191)
-			OR EXISTS(SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field=? GROUP BY ` + keyOrder + ` HAVING COUNT(*)>1)`
-		preflightArgs = append(preflightArgs, workspace, field)
-	}
-	rows, err := reader.QueryContext(ctx, preflight, preflightArgs...)
+	return query, args
+}
+
+func (s *SQLiteStore) checkResidentPolicyKeys(ctx context.Context, reader metadataReader, workspace string, fields []string) error {
+	query, args := s.invalidResidentKeysSQL(workspace, fields)
+	rows, err := reader.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -315,50 +341,71 @@ func (s *SQLiteStore) scanResidentMetadataField(ctx context.Context, reader meta
 	if invalid {
 		return ErrMetadataRecordQuery
 	}
+	return nil
+}
+
+// Header pages never carry bodies. Only rows fitting the next byte-bounded
+// page are fetched, with the same per-field ordering as the typed decoder.
+func (s *SQLiteStore) scanCheckedResidentField(ctx context.Context, reader metadataReader, workspace, field string, stamp copyStamp, fixedSnapshot bool, first []residentPolicyHeader, visit func(string, []metadataCacheRow) error) error {
+	keyOrder, keyBound, bodyLength := "record_key", "?", "LENGTH(data)"
+	if s.dialect == "sqlite" {
+		keyOrder, keyBound = "CAST(record_key AS BLOB)", "CAST(? AS BLOB)"
+		bodyLength = "LENGTH(CAST(data AS BLOB))"
+	}
+	structOrder := field == "workspaceSettings"
+	if structOrder && s.dialect == "postgres" {
+		keyOrder = `record_key COLLATE "C"`
+	}
 	last, lastOrder, started := "", 0, false
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		where, args := "workspace_key=? AND field=?", []any{workspace, field}
-		if started {
-			if structOrder {
-				where += " AND (collection_order>? OR (collection_order=? AND " + keyOrder + ">" + keyBound + "))"
-				args = append(args, lastOrder, lastOrder, last)
-			} else {
-				where += " AND " + keyOrder + ">" + keyBound
-				args = append(args, last)
+		headers := first
+		first = nil
+		if headers == nil {
+			where, args := "workspace_key=? AND field=?", []any{workspace, field}
+			if started {
+				if structOrder {
+					where += " AND (collection_order>? OR (collection_order=? AND " + keyOrder + ">" + keyBound + "))"
+					args = append(args, lastOrder, lastOrder, last)
+				} else {
+					where += " AND " + keyOrder + ">" + keyBound
+					args = append(args, last)
+				}
 			}
-		}
-		orderBy := keyOrder
-		if structOrder {
-			orderBy = "collection_order," + keyOrder
-		}
-		rows, err := reader.QueryContext(ctx, `SELECT record_key,collection_order,`+bodyLength+` FROM workspace_metadata_records WHERE `+where+` ORDER BY `+orderBy+` LIMIT 32`, args...)
-		if err != nil {
-			return err
-		}
-		type header struct {
-			key         string
-			order, size int
-		}
-		headers := []header{}
-		for rows.Next() {
-			var h header
-			if err := rows.Scan(&h.key, &h.order, &h.size); err != nil {
-				rows.Close()
+			orderBy := keyOrder
+			if structOrder {
+				orderBy = "collection_order," + keyOrder
+			}
+			rows, err := reader.QueryContext(ctx, `SELECT record_key,collection_order,`+bodyLength+` FROM workspace_metadata_records WHERE `+where+` ORDER BY `+orderBy+` LIMIT ?`, append(args, metadataRecoveryPageRows)...)
+			if err != nil {
 				return err
 			}
-			if !validMetadataKey(RecordKey{field, h.key}) || h.size < 0 {
-				rows.Close()
-				return ErrMetadataRecordQuery
+			headers = make([]residentPolicyHeader, 0, metadataRecoveryPageRows)
+			for rows.Next() {
+				var h residentPolicyHeader
+				if err := rows.Scan(&h.key, &h.order, &h.size); err != nil {
+					rows.Close()
+					return err
+				}
+				if !validMetadataKey(RecordKey{field, h.key}) || h.size < 0 {
+					rows.Close()
+					return ErrMetadataRecordQuery
+				}
+				headers = append(headers, h)
 			}
-			headers = append(headers, h)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return err
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return err
+			}
+		} else {
+			for _, h := range headers {
+				if !validMetadataKey(RecordKey{field, h.key}) || h.size < 0 {
+					return ErrMetadataRecordQuery
+				}
+			}
 		}
 		if len(headers) == 0 {
 			return nil
@@ -385,6 +432,7 @@ func (s *SQLiteStore) scanResidentMetadataField(ctx context.Context, reader meta
 				missing = append(missing, key)
 			}
 		}
+		hits := len(batch)
 		if len(missing) > 0 {
 			clause, values := bindList(keyOrder, missing)
 			if s.dialect == "sqlite" {
@@ -392,8 +440,8 @@ func (s *SQLiteStore) scanResidentMetadataField(ctx context.Context, reader meta
 					values[index] = []byte(key)
 				}
 			}
-			args = append([]any{MetadataRecordPageMaxBytes - metadataPageOverhead, workspace, field}, values...)
-			rows, err = reader.QueryContext(ctx, `SELECT record_key,collection_order,`+bodyLength+`,CASE WHEN `+bodyLength+`<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+` ORDER BY `+keyOrder, args...)
+			args := append([]any{MetadataRecordPageMaxBytes - metadataPageOverhead, workspace, field}, values...)
+			rows, err := reader.QueryContext(ctx, `SELECT record_key,collection_order,`+bodyLength+`,CASE WHEN `+bodyLength+`<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+` ORDER BY `+keyOrder, args...)
 			if err != nil {
 				return err
 			}
@@ -429,8 +477,9 @@ func (s *SQLiteStore) scanResidentMetadataField(ctx context.Context, reader meta
 				return err
 			}
 		}
-		// Never cache an unvalidated or partly fetched page.
-		for _, row := range batch {
+		// Validate the whole page before caching the SQL suffix. Hits
+		// already moved to the LRU front and have private visitor copies.
+		for _, row := range batch[hits:] {
 			s.metadataResidency.cacheRow(metadataResidentCacheKey{workspace, stamp.workspaceID, stamp.revision, field, row.Key}, row)
 		}
 		// Repeated physical aliases can update the same typed struct field.
@@ -440,8 +489,13 @@ func (s *SQLiteStore) scanResidentMetadataField(ctx context.Context, reader meta
 		}
 		// Teams restore canonical order after decoding. Struct properties
 		// already use canonical order because aliases can update one field.
-		if err := visit(batch); err != nil {
+		if err := visit(field, batch); err != nil {
 			return err
+		}
+		// In this snapshot a short header page proves exhaustion only
+		// when the byte limit left no rows for the next page.
+		if len(headers) < metadataRecoveryPageRows && len(keys) == len(headers) && fixedSnapshot {
+			return ctx.Err()
 		}
 		last, lastOrder, started = keys[len(keys)-1], headers[len(keys)-1].order, true
 	}
@@ -524,6 +578,34 @@ func (s *SQLiteStore) readResidentWorkspaceAdmitted(ctx context.Context, tx *sql
 	return s.readResidentWorkspacePolicy(ctx, tx, workspace, reserve, false)
 }
 
+// The parent remains complete through the read-rows phase. Milestone
+// rows remain outside the top-level collections even after compaction.
+// The logical reader expands them, the policy projection excludes them.
+// Only widen the physical coverage predicate, never the manifest or the
+// set of fields to hydrate. The phase lookup is uncorrelated and shares
+// the recovery snapshot, including when publication borrows the root.
+func recoveryRecordFields(dialect, workspace string, shapes map[string]string) (string, []any) {
+	names := make([]string, 0, len(shapes))
+	for name := range shapes {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	clause, args := bindList("field", names)
+	if shapes["projects"] != "array" {
+		return clause, args
+	}
+	mirror := "field=?"
+	args = append(args, projectMilestoneField)
+	if dialect == "mysql" {
+		mirror = "CAST(field AS BINARY)=? AND CAST(workspace_key AS BINARY)=?"
+		args = append(args, workspace)
+	}
+	clause += " OR (" + mirror + ` AND EXISTS (
+		SELECT 1 FROM workspace_states w JOIN project_split_state p ON p.workspace_id=w.workspace_id
+		WHERE w.workspace_key=? AND p.phase IN (?,?,?,?,?)))`
+	return clause, append(args, workspace, projectSplitDualWrite, projectSplitBackfill, projectSplitReadRows, projectSplitCompact, projectSplitComplete)
+}
+
 // When fields are selected for a SQL point read, auxiliary indexes and
 // unrelated collections are outside that read's authority.
 func (s *SQLiteStore) readResidentWorkspacePolicy(ctx context.Context, tx *sqlTx, workspace string, reserve func(uint64) error, legacyInlineTeams bool, fieldsOnly ...string) (domain.Bootstrap, copyStamp, int, error) {
@@ -538,7 +620,23 @@ func (s *SQLiteStore) readResidentWorkspacePolicy(ctx context.Context, tx *sqlTx
 	if s.dialect == "sqlite" {
 		bodyLength = "LENGTH(CAST(data AS BLOB))"
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`,`+bodyLength+`,CASE WHEN `+bodyLength+`<=? THEN data ELSE NULL END FROM workspace_states WHERE workspace_key=?`, workspace, cacheKindMetadata, MetadataRecordPageMaxBytes, workspace).Scan(&stamp.workspaceID, &stamp.revision, &size, &raw); err != nil {
+	query := "SELECT " + metadataStampColumns + "," + bodyLength + ",CASE WHEN " + bodyLength + "<=? THEN data ELSE NULL END"
+	args := []any{workspace, cacheKindMetadata, MetadataRecordPageMaxBytes}
+	dest := []any{&stamp.workspaceID, &stamp.revision, &size, &raw}
+	// On a fixed snapshot both issue policy and session settings can
+	// check key bounds with the root, before transferring any keys.
+	preflight := (tx.repeatableRead || tx.dialect == "sqlite") &&
+		(slices.Equal(fieldsOnly, []string{"workspaceSettings"}) ||
+			slices.Equal(fieldsOnly, []string{"teams", "teamSettings", "workspaceSettings"}))
+	var invalid int
+	if preflight {
+		probe, values := s.invalidResidentKeysSQL(workspace, fieldsOnly)
+		query += ",CASE WHEN EXISTS(" + probe + ") THEN 1 ELSE 0 END"
+		args = append(args, values...)
+		dest = append(dest, &invalid)
+	}
+	query += " FROM workspace_states WHERE workspace_key=?"
+	if err := tx.QueryRowContext(ctx, query, append(args, workspace)...).Scan(dest...); err != nil {
 		return data, stamp, 0, err
 	}
 	var root []byte
@@ -573,12 +671,7 @@ func (s *SQLiteStore) readResidentWorkspacePolicy(ctx context.Context, tx *sqlTx
 		}
 	}
 	if len(fieldsOnly) == 0 {
-		knownFields := make([]string, 0, len(shapes))
-		for field := range shapes {
-			knownFields = append(knownFields, field)
-		}
-		slices.Sort(knownFields)
-		clause, values := bindList("field", knownFields)
+		clause, values := recoveryRecordFields(tx.dialect, workspace, shapes)
 		var unknown string
 		err = tx.QueryRowContext(ctx, `SELECT field FROM workspace_metadata_records WHERE workspace_key=? AND NOT (`+clause+`) ORDER BY field,record_key LIMIT 1`, append([]any{workspace}, values...)...).Scan(&unknown)
 		if err == nil {
@@ -639,34 +732,54 @@ func (s *SQLiteStore) readResidentWorkspacePolicy(ctx context.Context, tx *sqlTx
 		order, index int
 	}
 	teamOrders := []teamOrder{}
-	for _, field := range fields {
-		err := s.scanResidentMetadataField(ctx, tx, workspace, field, stamp, func(rows []metadataCacheRow) error {
-			for _, row := range rows {
-				rowCost, err := metadataResidentCost(row.Data)
-				if err != nil {
+	visit := func(field string, rows []metadataCacheRow) error {
+		for _, row := range rows {
+			rowCost, err := metadataResidentCost(row.Data)
+			if err != nil {
+				return err
+			}
+			if rowCost > s.metadataResidency.policyLimit-cost {
+				return ErrMetadataWorkBudget
+			}
+			cost += rowCost
+			if reserve != nil {
+				if err := reserve(metadataPolicyRowWork(row, rowCost)); err != nil {
 					return err
-				}
-				if rowCost > s.metadataResidency.policyLimit-cost {
-					return ErrMetadataWorkBudget
-				}
-				cost += rowCost
-				if reserve != nil {
-					if err := reserve(metadataPolicyRowWork(row, rowCost)); err != nil {
-						return err
-					}
-				}
-				if err := appendResidentMetadataRow(&data, row, shapes[field]); err != nil {
-					return err
-				}
-				if field == "teams" {
-					teamOrders = append(teamOrders, teamOrder{row.Key, row.Order, len(data.Teams) - inlineTeams - 1})
 				}
 			}
-			return nil
-		})
+			if err := appendResidentMetadataRow(&data, row, shapes[field]); err != nil {
+				return err
+			}
+			if field == "teams" {
+				teamOrders = append(teamOrders, teamOrder{row.Key, row.Order, len(data.Teams) - inlineTeams - 1})
+			}
+		}
+		return nil
+	}
+	if preflight {
+		// The missing-field check above already rejected any rows outside
+		// the manifest. The remaining fields were checked by this same tx.
+		if err := ctx.Err(); err != nil {
+			return data, stamp, 0, err
+		}
+		if invalid != 0 {
+			return data, stamp, 0, ErrMetadataRecordQuery
+		}
+		heads, err := issuePolicyHeaders(ctx, tx, workspace, fields)
 		if err != nil {
 			return data, stamp, 0, err
 		}
+		for i, field := range fields {
+			var first []residentPolicyHeader
+			if heads != nil {
+				first = heads.pages[i][:heads.count[i]]
+			}
+			if err := s.scanCheckedResidentField(ctx, tx, workspace, field, stamp, true, first, visit); err != nil {
+				return data, stamp, 0, err
+			}
+		}
+	} else if err := s.scanResidentPolicyFields(ctx, tx, workspace, fields, stamp, visit); err != nil {
+		return data, stamp, 0, err
 	}
 	// The typed decoder keeps inline Teams first, then appends split rows in
 	// canonical order. Reorder only that suffix, without a second Team slice.
@@ -754,14 +867,36 @@ func appendResidentMetadataRow(data *domain.Bootstrap, row metadataCacheRow, sha
 	return fmt.Errorf("%w: unknown resident field %s", ErrBoundedMetadataCoverage, row.Field)
 }
 
-func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context) error {
+// Startup and private views have no concurrent publishers. A live reload
+// passes its normal queue admission and takes writeMu only after commit.
+func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(context.Context) error) error {
 	// Admission: every workspace this pass installs is audited in full.
 	ctx = withMetadataBackfillAudit(metadataLogicalUnpinnedContext(ctx))
-	ctx, release, err := s.metadataResidency.work.acquire(ctx, metadataPolicyBytes+2<<20)
+	r := s.metadataResidency
+	ctx, release, err := r.work.acquire(ctx, metadataPolicyBytes+2<<20)
 	if err != nil {
 		return err
 	}
 	defer release()
+	var base *residentCatalogBase
+	if len(lock) != 0 {
+		var finish func()
+		base, finish, err = s.captureCatalogBase(ctx)
+		if err != nil {
+			return err
+		}
+		defer finish()
+	}
+	// Read local defaults before taking a SQL connection. A legacy writer
+	// may hold mu while waiting for that very connection.
+	s.mu.RLock()
+	lastWorkspace, viewer := s.lastWorkspaceKey, s.viewer
+	initial := len(s.workspaces) == 0
+	s.mu.RUnlock()
+	r.mu.Lock()
+	buildLogical := r.requireCoverage || len(r.logical) != 0
+	viewerCost := r.policy[""]
+	r.mu.Unlock()
 	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
 		return err
@@ -769,9 +904,6 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context) error {
 	defer tx.Rollback()
 	workspaces, costs := map[string]domain.Bootstrap{}, map[string]int{}
 	stamps, heads := map[string]copyStamp{}, map[string]int64{}
-	s.metadataResidency.mu.Lock()
-	buildLogical := s.metadataResidency.requireCoverage || len(s.metadataResidency.logical) != 0
-	s.metadataResidency.mu.Unlock()
 	sources := map[string]*metadataLogicalSource{}
 	defer func() {
 		for _, source := range sources {
@@ -779,10 +911,7 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context) error {
 		}
 	}()
 	states := map[string]*coldPublishState{}
-	s.mu.RLock()
-	lastWorkspace, viewer := s.lastWorkspaceKey, s.viewer
-	initial := len(s.workspaces) == 0
-	s.mu.RUnlock()
+	var reused *catalogProjectReuse
 	if initial {
 		var raw []byte
 		var size int
@@ -799,14 +928,21 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context) error {
 				return err
 			}
 			costs[""] = cost
+			// A live store can become empty after its last workspace is
+			// deleted. Decoding into its shallow viewer copy must not mutate
+			// the installed slices or timestamp before the catalog swap.
+			viewer.AppScopes = slices.Clone(viewer.AppScopes)
+			viewer.AppTeamIDs = slices.Clone(viewer.AppTeamIDs)
+			if viewer.OutOfOfficeUntil != nil {
+				until := *viewer.OutOfOfficeUntil
+				viewer.OutOfOfficeUntil = &until
+			}
 			if err := json.Unmarshal(raw, &viewer); err != nil {
 				return err
 			}
 		}
 	} else {
-		s.metadataResidency.mu.Lock()
-		costs[""] = s.metadataResidency.policy[""]
-		s.metadataResidency.mu.Unlock()
+		costs[""] = viewerCost
 	}
 	var workspaceCount int64
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_states`).Scan(&workspaceCount); err != nil {
@@ -857,7 +993,15 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context) error {
 				}
 				var source *metadataLogicalSource
 				current, currentErr := s.retainMetadataLogicalSource(ctx, key)
-				if currentErr == nil && current.Stamp() == stamp {
+				var reuse bool
+				if currentErr == nil && !current.behind.Load() && current.Stamp() == stamp {
+					reuse, reused, err = s.catalogProjectSource(ctx, tx, base, workspaceCount, key, stamp, current)
+					if err != nil {
+						current.Release()
+						return fmt.Errorf("verify catalog source: %w", err)
+					}
+				}
+				if reuse {
 					source = current
 					if s.metadataResidency.requireCoverage {
 						err = s.validateResidentBackfill(ctx, tx, key)
@@ -878,8 +1022,10 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context) error {
 					return fmt.Errorf("recover logical workspace: %w", err)
 				}
 				sources[key] = source
-				if state := s.coldPublishReloadState(ctx, tx, key, source); state != nil {
-					states[key] = state
+				if reused == nil {
+					if state := s.coldPublishReloadState(ctx, tx, key, source); state != nil {
+						states[key] = state
+					}
 				}
 			} else {
 				data, stamp, cost, err = s.readResidentWorkspace(ctx, tx, key)
@@ -894,7 +1040,9 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context) error {
 			loaded++
 			workspaces[key], costs[key] = data, cost
 			stamps[key] = stamp
-			if heads[key], err = residentJournalHead(ctx, tx, data.Workspace.ID); err != nil {
+			if reused != nil {
+				heads[key] = reused.head
+			} else if heads[key], err = residentJournalHead(ctx, tx, data.Workspace.ID); err != nil {
 				return err
 			}
 		}
@@ -912,25 +1060,6 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if err := s.metadataResidency.replacePolicyCosts(costs); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.workspaces, s.copyRevisions = workspaces, nil
-	s.metadataResidency.mu.Lock()
-	s.metadataResidency.stamps, s.metadataResidency.applied = stamps, heads
-	oldSources := s.metadataResidency.logical
-	s.metadataResidency.logical = sources
-	installed := sources
-	sources = nil
-	s.metadataResidency.mu.Unlock()
-	for key, state := range states {
-		rememberColdPublication(coldLabelCacheKey{s.metadataResidency, key}, installed[key], state)
-	}
-	for _, source := range oldSources {
-		source.Release()
-	}
 	// Legacy copy revisions certify complete metadata. Policy-only copies
 	// leave them unknown so native record readers use canonical SQL records.
 	if _, ok := workspaces[lastWorkspace]; !ok {
@@ -942,7 +1071,67 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context) error {
 			viewer = bootstrapViewer()
 		}
 	}
+	// The scan already accounted for every policy. Check the viewer
+	// charge too, including the empty catalog and any invalid cost.
+	total = 0
+	for _, cost := range costs {
+		if cost < 0 || cost > r.policyLimit-total {
+			return ErrMetadataWorkBudget
+		}
+		total += cost
+	}
+	// Dropping a displaced generation may close its spool. Do it after
+	// releasing all locks, including the writer queue.
+	capacity := len(states)
+	if base != nil {
+		capacity += len(base.logical)
+	}
+	displaced := make([]*metadataLogicalSource, 0, capacity)
+	defer func() {
+		for _, source := range displaced {
+			source.Release()
+		}
+	}()
+	if base != nil {
+		if err := lock[0](ctx); err != nil {
+			return err
+		}
+		defer s.writeMu.Unlock()
+		// Compact reuse is limited to a single-workspace catalog. All
+		// scanning has finished and the snapshot connection is closed.
+		if reused != nil {
+			if err := reused.boundary.checkProjectBoundary(ctx, s.db, reused.head); err != nil {
+				if errors.Is(err, errColdPublishInexact) {
+					return errResidentReloadRace
+				}
+				return err
+			}
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if base != nil && !base.unchanged(s) {
+		return errResidentReloadRace
+	}
+	if reused != nil && !reused.installBoundary() {
+		return errResidentReloadRace
+	}
+	s.workspaces, s.copyRevisions = workspaces, nil
+	r.policy, r.policyBytes = costs, total
+	r.stamps, r.applied = stamps, heads
+	r.logical, sources = sources, r.logical
 	s.lastWorkspaceKey, s.viewer = lastWorkspace, viewer
+	displaced = retireCatalogPublications(r, sources, displaced)
+	for key, state := range states {
+		if previous := replaceKnownPublication(coldLabelCacheKey{r, key}, r.logical[key], state); previous != nil {
+			displaced = append(displaced, previous)
+		}
+	}
 	return nil
 }
 
@@ -950,21 +1139,29 @@ func (s *SQLiteStore) reloadResidentWorkspace(ctx context.Context, workspace str
 	return s.reloadResidentWorkspaceLogical(ctx, workspace, false)
 }
 
-// checkResidentMutationCopy checks the installed generation under the writer lock.
-// The writer checks the logical source itself because an uncertified source
-// can outlive the policy snapshot's stamp.
+// A preflight is only a hint. Check again under the writer lock, against
+// the installed logical source itself. A policy-only stamp cannot certify it.
 func (s *SQLiteStore) checkResidentMutationCopy(ctx context.Context, workspace string) error {
-	source, err := s.retainMetadataLogicalSource(ctx, workspace)
-	if err != nil {
-		return errMutationCopyStale
+	r := s.metadataResidency
+	if r == nil {
+		return ErrBoundedMetadataCoverage
 	}
-	stamp := source.Stamp()
-	source.Release()
-	current, err := readMetadataStamp(ctx, s.db, workspace)
+	readStamp := readMetadataStamp
+	if r.requireCoverage {
+		readStamp = readMetadataStampWithCoverage
+	}
+	stamp, err := readStamp(ctx, s.db, workspace)
 	if err != nil {
 		return PreWriteDatabaseError(err)
 	}
-	if current != stamp {
+	return r.checkInstalledStamp(workspace, stamp)
+}
+
+func (r *metadataResidency) checkInstalledStamp(workspace string, stamp copyStamp) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	source := r.logical[workspace]
+	if source == nil || source.Stamp() != stamp || source.behind.Load() {
 		return errMutationCopyStale
 	}
 	return nil
@@ -979,14 +1176,22 @@ func (s *SQLiteStore) reloadResidentWorkspaceOptimistic(ctx context.Context, wor
 	return true, s.reloadResidentWorkspaceLogical(ctx, workspace, false)
 }
 
+var lockedFullReloads, installOnlyFullReloads atomic.Int64
+
 // reloadResidentWorkspaceLogical is reloadResidentWorkspace; logical also
 // builds the installed logical source of a workspace a test view does not
 // hold yet (a COLD rename's new key on a view that captured the old one).
 func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, workspace string, logical bool) error {
+	return s.recoverResidentWorkspace(ctx, workspace, logical, nil)
+}
+
+func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace string, logical bool, retry *fullReloadRetry) error {
 	ctx = trackMetadataWorkDemand(metadataLogicalUnpinnedContext(ctx))
 	optimistic, _ := ctx.Value(optimisticResidentReloadKey{}).(bool)
 	s.metadataResidency.mu.Lock()
-	hasLogical := s.metadataResidency.logical[workspace] != nil || logical
+	base := s.metadataResidency.logical[workspace]
+	baseStamp, baseHead := s.metadataResidency.stamps[workspace], s.metadataResidency.applied[workspace]
+	hasLogical := base != nil || logical
 	s.metadataResidency.mu.Unlock()
 	if !s.metadataResidency.requireCoverage && !hasLogical {
 		ctx, release, err := s.metadataResidency.work.acquire(ctx, metadataPolicyBytes+2<<20)
@@ -1003,6 +1208,18 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 		return nil
 	}
 	started := time.Now()
+	trace := workspaceReloadTrace(ctx)
+	var buildDone time.Time
+	if optimistic && trace != nil {
+		trace.FullAttempts++
+		defer func() {
+			if buildDone.IsZero() {
+				buildDone = time.Now()
+			}
+			trace.FullBuild += buildDone.Sub(started)
+		}()
+	}
+	markBuildPhase(ctx, "full.admit")
 	ctx, releaseParser, err := s.metadataResidency.work.acquire(ctx, 2<<20)
 	if err != nil {
 		return err
@@ -1010,26 +1227,64 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 	defer releaseParser()
 	owner := &ResourceRead{store: s}
 	defer owner.Close()
+	markBuildPhase(ctx, "full.begin")
 	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	markBuildPhase(ctx, "full.check")
 	storedStamp, err := readMetadataStamp(ctx, tx, workspace)
 	if err != nil {
 		return err
 	}
 	installedExact := false
 	if current, err := s.retainMetadataLogicalSource(ctx, workspace); err == nil {
-		installedExact = current.Stamp() == storedStamp
+		installedExact = current.Stamp() == storedStamp && s.checkColdProjectReuse(ctx, tx, storedStamp) == nil
 		current.Release()
 		if installedExact && !optimistic {
 			return tx.Commit()
 		}
 	}
-	data, stamp, cost, source, err := s.readMetadataLogicalWorkspaceAdmitted(ctx, tx, workspace, func(cost uint64) error {
+	var head int64
+	var generation string
+	var state *coldPublishState
+	finish := func(image *metadataLogicalSource) error {
+		var err error
+		head, err = residentJournalHead(ctx, tx, image.Stamp().workspaceID)
+		if err != nil {
+			return err
+		}
+		generation, err = residentJournalGeneration(ctx, tx)
+		if err != nil {
+			return err
+		}
+		state = s.coldPublishReloadState(ctx, tx, workspace, image)
+		if optimistic && peerInstall(ctx) && s.db.projectSplitReads.Load() && image.projectBoundary.Load() == nil {
+			// A missing optional directory can still be safe before
+			// compaction. After it, a revision cannot cover child rows.
+			phase, err := s.coldProjectPhase(ctx, tx, image.Stamp())
+			if err != nil {
+				return err
+			}
+			if phase >= projectSplitCompact {
+				return errResidentReloadRace
+			}
+		}
+		return tx.Commit()
+	}
+	var finishRead func(*metadataLogicalSource) error
+	if optimistic {
+		finishRead = func(raw *metadataLogicalSource) error {
+			if raw.Stamp() != storedStamp {
+				return errResidentReloadRace
+			}
+			return finish(raw)
+		}
+	}
+	data, stamp, cost, source, err := s.readLogicalWorkspaceWithFinish(ctx, tx, workspace, func(cost uint64) error {
 		return owner.reserve(ctx, cost)
-	})
+	}, finishRead)
 	if err != nil {
 		return err
 	}
@@ -1038,40 +1293,69 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 			source.Release()
 		}
 	}()
-	head, err := residentJournalHead(ctx, tx, data.Workspace.ID)
-	if err != nil {
-		return err
+	if data.Workspace.ID != stamp.workspaceID {
+		return ErrMetadataRecordQuery
 	}
-	generation, err := residentJournalGeneration(ctx, tx)
-	if err != nil {
-		return err
-	}
-	// The inputs the reloaded generation is exact at: the next reload or
-	// COLD publication derives from it (cold_incremental.go).
-	state := s.coldPublishReloadState(ctx, tx, workspace, source)
-	if err := tx.Commit(); err != nil {
-		return err
+	if !optimistic {
+		if err := finish(source); err != nil {
+			return err
+		}
 	}
 	if optimistic {
 		if hook := residentReloadBeforeInstall.Load(); hook != nil {
 			(*hook)()
 		}
-		trace := workspaceReloadTrace(ctx)
-		buildDone := time.Now()
-		if err := s.writeMu.LockContext(ctx); err != nil {
-			return err
-		}
-		defer s.writeMu.Unlock()
+		markBuildPhase(ctx, "full.install-wait")
+		buildDone = time.Now()
+		err := s.writeMu.LockInstall(ctx, reloadInstallKey{workspace, stamp})
 		if trace != nil {
-			trace.FullAttempts++
-			trace.FullBuild += buildDone.Sub(started)
 			trace.InstallWait += time.Since(buildDone)
 		}
-		current, currentHead, currentGeneration, err := s.readResidentPublicationStamp(ctx, workspace, data.Workspace.ID)
 		if err != nil {
 			return err
 		}
-		if current != stamp || currentHead != head || currentGeneration != generation {
+		markBuildPhase(ctx, "full.install")
+		defer s.writeMu.Unlock()
+		var boundary *coldPublishState
+		probe := ctx
+		if peerInstall(ctx) {
+			boundary = source.projectBoundary.Load()
+			probe = s.db.withCriticalReads(ctx)
+		}
+		beforeCompact := peerInstall(ctx) && boundary == nil && s.db.projectSplitReads.Load()
+		current, currentHead, currentGeneration, err := s.publicationStampAt(probe, workspace, data.Workspace.ID, boundary, head, beforeCompact)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		r := s.metadataResidency
+		r.mu.Lock()
+		winner := r.logical[workspace]
+		policy, applied := r.stamps[workspace], r.applied[workspace]
+		unchanged := winner == base && policy == baseStamp && applied == baseHead
+		// A local writer may have installed while we were building. Its
+		// receipt is only a lower bound, never evidence for the image.
+		replaced := retry != nil && peerInstall(ctx) && base != nil && winner != nil && winner != base &&
+			canRetryAfterLocalInstall(stamp, current, winner.committedStamp(), policy, applied, currentHead)
+		behind := winner != nil && winner.behind.Load()
+		r.mu.Unlock()
+		if !unchanged || current != stamp || currentHead != head || currentGeneration != generation {
+			if retry != nil && (unchanged || replaced) && base != nil && metadataStampPrecedes(stamp, current) &&
+				currentHead > head && currentGeneration == generation && state != nil &&
+				state.projectPhase == projectSplitComplete && state.generation == generation &&
+				state.settledProjectJournal(head) && state.journal.head == head {
+				// Transfer only the private, normalized source. The read transaction
+				// is closed and the policy and parser leases end with this attempt.
+				source.pinFenceState(workspace, state)
+				if source.fenceState.Load() == state {
+					retry.known = coldPublishKnown{source: source, state: state, buildOnly: true}
+					retry.base, retry.stamp, retry.head = winner, policy, applied
+					retry.behind, retry.floor = behind, current
+					source = nil
+				}
+			}
 			return errResidentReloadRace
 		}
 		if installedExact {
@@ -1087,7 +1371,14 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 	installed := source
 	source = nil
 	if state != nil {
-		rememberColdPublication(coldLabelCacheKey{s.metadataResidency, workspace}, installed, state)
+		rememberInstalledPublication(coldLabelCacheKey{s.metadataResidency, workspace}, installed, state)
+	}
+	// Only the optimistic path built outside writeMu. An incremental
+	// refresh returned earlier, unless it fell back to this full build.
+	if optimistic {
+		installOnlyFullReloads.Add(1)
+	} else {
+		lockedFullReloads.Add(1)
 	}
 	residentReloadFulls.Add(1)
 	residentReloadFullNanos.Add(int64(time.Since(started)))
@@ -1128,7 +1419,10 @@ func (s *SQLiteStore) installResidentPolicySource(workspace string, data domain.
 	residency := s.metadataResidency
 	residency.mu.Lock()
 	current := residency.logical[workspace]
-	if metadataStampPrecedes(stamp, residency.stamps[workspace]) {
+	// Keep the policy and logical swaps together if a newer logical
+	// commit won while its policy stamp was still unknown.
+	if metadataStampPrecedes(stamp, residency.stamps[workspace]) ||
+		len(sources) == 1 && current != nil && metadataStampPrecedes(stamp, current.committedStamp()) {
 		if len(sources) == 1 {
 			markDroppedCommit(current)
 		}
@@ -1154,17 +1448,19 @@ func (s *SQLiteStore) installResidentPolicySource(workspace string, data domain.
 		s.lastWorkspaceKey = workspace
 	}
 	s.forgetCopyRevisionLocked(workspace)
+	// A failed recovery can retain this write while missing a peer.
+	// Preserve the source's commit order but never certify its policy.
+	if len(sources) == 1 && sources[0].behind.Load() {
+		stamp.revision, head = -1, 0
+	}
 	residency.stamps[workspace], residency.applied[workspace] = stamp, head
 	var previous *metadataLogicalSource
-	if len(sources) == 1 && (current == nil || !metadataStampPrecedes(stamp, current.committedStamp())) {
+	if len(sources) == 1 {
 		if residency.logical == nil {
 			residency.logical = map[string]*metadataLogicalSource{}
 		}
 		previous = residency.logical[workspace]
 		residency.logical[workspace] = sources[0]
-	} else if len(sources) == 1 {
-		markDroppedCommit(current)
-		previous = sources[0]
 	}
 	residency.mu.Unlock()
 	s.mu.Unlock()

@@ -281,7 +281,7 @@ func TestScaleProjectUpdateOutcomes(t *testing.T) {
 				Summary: "before", Description: "Before description", Status: status, Priority: 2, PriorityLabel: "High", Health: "onTrack",
 				Lead: &lead, MemberIDs: []string{data.Viewer.ID}, TeamIDs: []string{f.public}, LabelIDs: []string{}, DependencyIDs: []string{dependencyID},
 				Initiatives: []string{}, Customers: []string{}, TargetDate: optionalString("2026-12-01"), TargetDateResolution: "month",
-				Resources:            []domain.ProjectResource{{ID: prefix + "resource", Title: "Kept resource", URL: "https://example.test"}},
+				Resources:            []domain.ProjectResource{{ID: prefix + "resource", Title: "Kept resource", URL: "https://example.test", PinnedTeamIDs: []string{}}},
 				Milestones:           []domain.ProjectMilestone{{ID: prefix + "milestone", ProjectID: projectID, Name: "Kept milestone"}},
 				DescriptionRevisions: []domain.ProjectDescriptionRevision{{ID: prefix + "revision", ProjectID: projectID, Description: "Older", Author: data.Viewer, CreatedAt: clock}},
 				UpdateCadence:        "weekly", CreatedAt: clock, UpdatedAt: clock},
@@ -480,6 +480,8 @@ func TestScaleProjectUpdateOutcomes(t *testing.T) {
 				}
 			}
 			memberDirectories.Delete(fmt.Sprintf("%p:%s", repo, f.data.Workspace.ID))
+			// The seeded issue reaches the project's progress in a queued job.
+			drainPostCommitJobs(t, &server{store: repo})
 			before := discussionWriteSql(t, sqlFixture)
 			var canonicalBefore [][]any
 			wantBudgetRefusal := test.name == "many-fields"
@@ -515,19 +517,11 @@ func TestScaleProjectUpdateOutcomes(t *testing.T) {
 			service := &server{store: repo, realtime: newRealtimeHub(), uploadPath: t.TempDir()}
 			restoreLimit := func() {}
 			if wantBudgetRefusal {
-				// The combined edit is a queued write: it holds its 200 MiB
-				// policy reservation and, after its first attempt conflicts,
-				// asks for a 32 MiB retry allowance before the write lock. A
-				// queued write may use the read share and its own share of the
-				// reserve: the limit less a quarter of the reserve. At 236 MiB
-				// the 232 MiB fits the budget, so the refusal is retryable
-				// contention, but not that room (228.6 MiB).
-				const need = 232 << 20
-				restoreLimit = repo.SetMetadataWorkLimitForTesting(236 << 20)
-				if limit := repo.MetadataWorkLimitForTesting(); need > limit || limit-repo.MetadataWriteReserveForTesting()/4 >= need {
-					restoreLimit()
-					t.Fatal("the work limit no longer separates the queued-write room from the budget")
-				}
+				// Under the write lock the combined edit holds a 200 MiB policy
+				// reservation and admits a few MiB more for its own reads.
+				// 202 MiB has room for the reservation only. The refusal is
+				// retryable contention, as when others use the rest.
+				restoreLimit = repo.SetMetadataWorkLimitForTesting(202 << 20)
 			}
 			response := scaleProjectUpdateRequest(f, service, tokens[principal.ID], principal, credential, test.ref, test.body)
 			restoreLimit()
@@ -584,7 +578,7 @@ func TestScaleProjectUpdateOutcomes(t *testing.T) {
 				t.Fatalf("project update differs: case=%s mode=%s principal=%s status=%d: %s", test.name, mode, principal.ID, response.Code, documentUpdateDiffPath(expected, normalized, ""))
 			}
 			if wantBudgetRefusal {
-				// The combined edit fits the lowered limit, not a queued write's room.
+				// The reservation fits the lowered limit, not the work beside it.
 				if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "workspace is busy loading") ||
 					!reflect.DeepEqual(canonicalBefore, canonicalAfter) || !reflect.DeepEqual(before, got.Rows) ||
 					len(got.Webhooks)+len(got.Realtime) != 0 {

@@ -67,6 +67,9 @@ func (s *server) getProjectProgressHistory(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer read.Close()
+	if !s.validateIssueRead(w, r, read.Close) {
+		return
+	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, read.History)
 }

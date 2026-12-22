@@ -1,0 +1,1 @@
+[{"name": "without the fixes ./internal/store", "db": "sqlite", "command": "go test -p 1 -timeout 35m -count=1 -v -run 'TestPointProjectRunLimits$' ./internal/store"}, {"name": "without the fixes ./cmd/server", "db": "sqlite", "command": "go test -p 1 -timeout 35m -count=1 -v -run 'TestProjectCreateDefaultTeamLookup$|TestProjectWriteDatabaseOutage$' ./cmd/server"}]
