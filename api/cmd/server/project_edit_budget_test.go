@@ -182,13 +182,15 @@ func TestScaleProjectEditBudget(t *testing.T) {
 			w := httptest.NewRecorder()
 			var sample cost
 			r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) { sample.sql++ }))
-			before := counts()
+			// The typed publication check reads every project. Only tests run it.
+			before, checks := counts(), store.AggregateCheckSpoolBytesForTesting()
 			repo.MetadataWorkPeakForTesting()
 			start := time.Now()
 			handler.ServeHTTP(w, r)
 			sample.elapsed = time.Since(start)
 			after := counts()
-			sample.spool, sample.decoded = after.SpoolBytes-before.SpoolBytes, after.DecodedBytes-before.DecodedBytes
+			sample.spool = after.SpoolBytes - before.SpoolBytes - (store.AggregateCheckSpoolBytesForTesting() - checks)
+			sample.decoded = after.DecodedBytes - before.DecodedBytes
 			sample.work = repo.MetadataWorkPeakForTesting()
 			if w.Code != http.StatusOK {
 				t.Fatalf("%s %.60s returned %d: %.300s", method, body, w.Code, w.Body.String())
@@ -257,11 +259,12 @@ func TestScaleProjectEditByChangedActor(t *testing.T) {
 			{http.MethodGet, ""},
 		} {
 			w := httptest.NewRecorder()
-			before := counts()
+			before, checks := counts(), store.AggregateCheckSpoolBytesForTesting()
 			handler.ServeHTTP(w, request(step.method, step.body))
 			after := counts()
 			if step.method == http.MethodPatch {
-				sample = cost{after.SpoolBytes - before.SpoolBytes, after.DecodedBytes - before.DecodedBytes}
+				checks = store.AggregateCheckSpoolBytesForTesting() - checks
+				sample = cost{after.SpoolBytes - before.SpoolBytes - checks, after.DecodedBytes - before.DecodedBytes}
 			}
 			if w.Code != http.StatusOK {
 				t.Fatalf("%s returned %d: %.300s", step.method, w.Code, w.Body.String())

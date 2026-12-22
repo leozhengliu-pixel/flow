@@ -68,6 +68,7 @@ type realtimeSocketClient struct {
 	documentAccess map[string]*documentSocketAccess
 	// checkDocument re-reads the socket user's role on a standalone
 	// document (by collaboration id) when its access changes.
+	checkBodyRole   func(context.Context, string, string) (string, bool, error)
 	checkDocument   func(collaborationID string) (role string, conflict bool, err error)
 	checkBodyAccess func(context.Context, string) (documentBodySocketAccess, error)
 	send            chan realtimeSocketMessage
@@ -354,6 +355,22 @@ func (s *server) realtimeSocket(w http.ResponseWriter, r *http.Request) {
 	client.userID = authUser(r).ID
 	client.checkDocument = func(collaborationID string) (string, bool, error) {
 		return s.socketDocumentRole(r, workspace, collaborationID)
+	}
+	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	if s.store.DocumentPointSaveEnabled() && (s.authDisabled || credential.sessionToken != "" && credential.userID == client.userID) {
+		client.checkBodyRole = func(ctx context.Context, record, collaboration string) (string, bool, error) {
+			head, err := s.documentBodyHead(ctx, workspace, record, client.userID, nil)
+			if err != nil {
+				return "", false, err
+			}
+			if head.collaboration == "" {
+				return "", false, errNotFound
+			}
+			if canEditDocument(head.role) && !socketCredentialMayWrite(r, "/api/documents/"+record) {
+				head.role = "viewer"
+			}
+			return head.role, head.collaboration != collaboration, nil
+		}
 	}
 	client.checkBodyAccess = func(ctx context.Context, id string) (documentBodySocketAccess, error) {
 		return s.documentBodyAccess(ctx, client, id)

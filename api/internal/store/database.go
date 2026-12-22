@@ -76,10 +76,15 @@ func (s *SQLiteStore) SmallRecordWritesEnabled() bool {
 
 type sqlDatabase struct {
 	*sql.DB
+	store                         *SQLiteStore // owner of retained work in row-level persistence hooks
 	authorizationStatementTimeout time.Duration
 	dialect                       string
 	maxTransactionBytes           int
 	projectProgressCompaction     bool
+	projectSplitReads             atomic.Bool
+	searchAsync                   atomic.Bool
+	searchStamps                  atomic.Bool // the search tables have their source stamp columns
+	searchRules                   string      // immutable fingerprint computed before serving
 	labelDeleteOnce               sync.Once
 	labelDeleteSlots              *semaphore.Weighted
 	labelDeleteLimit              int64
@@ -96,7 +101,7 @@ type sqlDatabase struct {
 	legacyDocumentPacking        atomic.Bool
 	recoverDocumentCheckpoints   atomic.Bool
 	packedDocuments              atomic.Bool
-	documentSaves                residentImageBuilds
+	committedNumbers             committedNumberQueue
 	// searchMaxChars caps the text indexed per issue and per document; 0
 	// indexes everything.
 	searchMaxChars int
@@ -106,8 +111,8 @@ type sqlDatabase struct {
 	// sqliteReads serves standalone queries without waiting for the sole
 	// writer or taking a connection needed by a retained snapshot.
 	sqliteReads *sql.DB
-	// critical serves session and account statements on MySQL and
-	// PostgreSQL (critical_reads.go).
+	// critical serves short statements and at most one initial MySQL
+	// event numbering transaction at a time (critical_reads.go).
 	critical *sql.DB
 	// authorizationControl interrupts cancelled MySQL reads independently
 	// of the serving connections.
@@ -147,18 +152,27 @@ type commitHooks struct {
 
 type sqlTx struct {
 	*sql.Tx
+	// Only native read-only network transactions with explicitly requested
+	// snapshot isolation. Keep manually wrapped or moving readers conservative.
+	repeatableRead      bool
 	dialect             string
 	maxTransactionBytes int
 	writtenBytes        int
 	writeErr            error
 	database            *sqlDatabase
+	projectSplit        *projectSplitPin
+	searchModes         map[string]bool
 	signals             []notificationSignal
 	// issueCounts: the issue counter deltas and revisions this transaction
 	// applies when it commits (issue_stats.go).
 	issueCounts *pendingIssueCounts
+	// Split projects affected by this attempt, attached to its source event.
+	progressJobs []string
 	// rebasedMetadata: the metadata records this transaction locked and
 	// compared with the writer's copy (metadata_record_merge.go).
 	rebasedMetadata map[metadataRecordKey]bool
+	// Absent keys reserved by this transaction, cleaned before commit.
+	fenceReservations map[string][]RecordKey
 	// metadataWritten: a metadata record or the workspace document changed,
 	// so the shared metadata cache must be dropped after commit.
 	metadataWritten       bool
@@ -193,9 +207,14 @@ type sqlTx struct {
 	labelCascadeWorkspace  string
 	journalOrder           recordJournalOrder
 	journalCatalogInputs   map[recordJournalDirty]recordJournalCatalogInput
+	patchedProject         *recordJournalDirty
+	projectCatalogAttempt  *projectCatalogAttempt
+	sharedProjectCatalog   bool
 	metadataCommitStamps   map[string]*metadataCommitStamp
 	writeLockAcquired      time.Time
-	commitStarted          bool
+	// commitStarted means that a failed Commit may have committed. It stays
+	// false if the database refused COMMIT and rolled the transaction back.
+	commitStarted bool
 	// Staged input must be consumed and deleted before its write commits.
 	metadataSQLStages      int
 	metadataSQLStageOwners map[string]*metadataSQLWriteStage
@@ -242,6 +261,12 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	if tx.writeErr != nil {
 		_ = tx.Rollback()
 		return tx.writeErr
+	}
+	// A progress selection belongs to a single source event. Never commit
+	// issue changes if a writer forgot to persist that event and its jobs.
+	if len(tx.progressJobs) != 0 {
+		_ = tx.Rollback()
+		return ErrBoundedMetadataCoverage
 	}
 	// Event numbering runs after commit and inherits the canonical
 	// writer's context. It does not write a document or consume a receipt.
@@ -328,6 +353,15 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			return err
 		}
 	}
+	if len(tx.fenceReservations) != 0 {
+		if err := tx.releaseRecordReservations(); err != nil {
+			_ = tx.Rollback()
+			if write != nil {
+				write.fail()
+			}
+			return err
+		}
+	}
 	if err := tx.flushCacheRevisions(); err != nil {
 		_ = tx.Rollback()
 		if write != nil {
@@ -376,6 +410,7 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			// It may have committed all the same.
 			write.fail()
 		}
+		tx.commitStarted = !commitRolledBack(err)
 		return err
 	}
 	if write != nil {
@@ -584,6 +619,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 		dialect: driver, fixtureProfile: strings.TrimSpace(config.FixtureProfile), fixturePassword: config.FixturePassword,
 		maxStateBytes: maxStateBytes, recordJournalCapture: normalizeRecordJournalCapture(config.RecordJournalCapture),
 	}
+	s.db.store = s
 	s.db.boundedCatalog.Store(true)
 	if driver == "sqlite" {
 		s.db.useSQLiteSnapshots = purpose == openDatabaseServing
@@ -621,6 +657,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 	}{
 		{"checkRecordJournalCaptureAuthority", s.checkRecordJournalCaptureAuthority},
 		{"migrate", s.migrate},
+		{"detectProjectSplitReads", s.detectProjectSplitReads},
 		{"detectDocumentCheckpointRollout", s.RefreshDocumentCheckpointRollout},
 		{"detectRecordJournalCapture", s.detectRecordJournalCapture},
 		{"ensureIssueRecords", s.ensureIssueRecords},
@@ -642,6 +679,15 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 		{"ensureWebhookDeliveries", s.ensureWebhookDeliveries},
 		{"ensureOffloadedContent", s.ensureOffloadedContent},
 		{"detectPackedDocuments", s.detectPackedDocuments},
+		{"detectSearchJournal", func(ctx context.Context) error {
+			if err := s.detectSearchJournal(ctx); err != nil {
+				return err
+			}
+			if purpose == openDatabaseServing && s.db.searchAsync.Load() {
+				return s.verifyActiveSearchJournal(ctx)
+			}
+			return nil
+		}},
 		{"applySearchIndexCap", s.applySearchIndexCap},
 		{"ensureMetadataSearchIndex", s.ensureMetadataSearchIndex},
 		{"ensureAPIKeyLookup", s.ensureAPIKeyLookup},
@@ -931,6 +977,12 @@ func (d *sqlDatabase) queryPool(ctx context.Context, query string) *sql.DB {
 var claimTxOptions = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 
 func (d *sqlDatabase) BeginTx(ctx context.Context, options *sql.TxOptions) (*sqlTx, error) {
+	return d.beginTxOn(ctx, options, d.DB)
+}
+
+// Only the sequencer may select a different writer pool. In particular a
+// critical read context never changes a caller's transaction routing.
+func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, pool *sql.DB) (*sqlTx, error) {
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == d {
 		return nil, errors.New("cannot start a transaction inside a workspace read snapshot")
 	}
@@ -943,18 +995,18 @@ func (d *sqlDatabase) BeginTx(ctx context.Context, options *sql.TxOptions) (*sql
 			return tx, err
 		}
 	}
-	pool := d.DB
 	if d.snapshots != nil && options != nil && options.ReadOnly && (d.useSQLiteSnapshots || d.isSQLiteSearchRead(ctx)) {
 		pool = d.snapshots
 	}
 	timing := telemetry.Begin(ctx, telemetry.SQLBegin)
-	tx, err := pool.BeginTx(ctx, options)
+	tx, err := beginBuildPoolTx(ctx, pool, options)
 	timing.End()
 	if err != nil {
 		recordTransactionConflict(ctx, d.dialect, err, false)
 		return nil, err
 	}
 	read := &sqlTx{Tx: tx, dialect: d.dialect, maxTransactionBytes: d.maxTransactionBytes, database: d, ctx: ctx}
+	read.repeatableRead = (d.dialect == "mysql" || d.dialect == "postgres") && options != nil && options.ReadOnly && options.Isolation == sql.LevelRepeatableRead
 	read.watchMySQLRead(options)
 	return read, nil
 }
