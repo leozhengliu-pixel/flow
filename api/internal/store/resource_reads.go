@@ -63,7 +63,7 @@ func (s *SQLiteStore) ResourceWindowMetadata(ctx context.Context, workspace, use
 	for _, field := range persistedMetadataFields() {
 		if slices.Contains([]string{"core", "documents", "projects", "initiatives", "cycles", "trash"}, kind) && slices.Contains([]string{"documents", "projects", "initiatives", "cycles"}, field.name) {
 			fields = append(fields, field.name)
-			value.Field(field.index).Set(resourceWindowHeaders(field.name, value.Field(field.index)))
+			value.Field(field.index).Set(resourceWindowHeaders(value.Field(field.index)))
 		}
 	}
 	switch kind {
@@ -135,8 +135,10 @@ func (s *SQLiteStore) readResourceWindowMetadata(ctx context.Context, tx *sqlTx,
 	if err != nil {
 		return domain.Bootstrap{}, err
 	}
+	keep := func(field string) bool {
+		return (metadataSummaryFields[field] || field == "resources") && field != "milestones"
+	}
 	for _, collection := range collections {
-		keep := func(field string) bool { return resourceWindowHeaderField(collection, field) }
 		if split[collection] == "array" {
 			if err := s.readCanonicalRecordHeaders(ctx, tx, workspace, collection, &data, keep); err != nil {
 				return domain.Bootstrap{}, err
@@ -341,13 +343,13 @@ func projectLegacyRecordHeader(iter *jsoniter.Iterator, reader *canonicalMetadat
 	return json.Marshal(result)
 }
 
-func resourceWindowHeaders(collection string, value reflect.Value) reflect.Value {
+func resourceWindowHeaders(value reflect.Value) reflect.Value {
 	result := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
 	for i := range value.Len() {
 		item, target := value.Index(i), result.Index(i)
 		for field := range item.NumField() {
 			name := strings.Split(item.Type().Field(field).Tag.Get("json"), ",")[0]
-			if resourceWindowHeaderField(collection, name) {
+			if (metadataSummaryFields[name] || name == "resources") && name != "milestones" {
 				target.Field(field).Set(item.Field(field))
 			}
 		}

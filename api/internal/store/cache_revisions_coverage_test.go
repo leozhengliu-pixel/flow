@@ -194,6 +194,9 @@ var nonMetadataTableBuilders = map[string]bool{
 	"rewriteWorkspaceKeyJSON":     true,
 	// Only private bounded SQLite stage tables, never the canonical database.
 	"legacy_progress_image.go:build": true,
+	// Only the derived search rows: issue_search_documents and
+	// metadata_search_documents. It moves their own cache revision.
+	"search_journal_apply.go:writeSearchDelta": true,
 }
 
 // expectedWorkspaceArg is the index of the bound value naming the workspace a

@@ -630,6 +630,7 @@ var errOAuthMetadataStale = fmt.Errorf("%w: installed OAuth metadata image is st
 // runs is retried.
 func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, workspace string, mutate func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error)) error {
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
+	callbackStarted := false
 	apply := func() error {
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
@@ -639,21 +640,13 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 		if !found {
 			return ErrAuthForbidden
 		}
-		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
-				return err
-			}
-			if policy, found = s.storedWorkspace(workspace); !found {
-				return ErrAuthForbidden
-			}
-		}
 		stored, err := s.retainMetadataLogicalSource(ctx, workspace)
 		if err != nil {
 			return err
 		}
 		state := &oauthMetadataBoundedTx{inputs: &issueHotInputs{store: s, source: stored}, handed: map[string][]int{}, before: map[metadataRecordKey][]byte{}}
 		defer state.close()
-		tx, err := s.db.BeginTx(ctx, nil)
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
 			return err
 		}
@@ -665,12 +658,19 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 		if s.dialect != "sqlite" {
 			lock = " FOR UPDATE"
 		}
-		base, err := readMetadataStamp(ctx, tx, workspace)
+		// The preflight can lose a race before either lock is acquired.
+		// Verify the exact source again in the transaction that reads the
+		// selected application records, before any callback can run.
+		readStamp := readMetadataStamp
+		if s.coordinator != nil && s.metadataResidency.requireCoverage {
+			readStamp = readMetadataStampWithCoverage
+		}
+		base, err := readStamp(ctx, tx, workspace)
 		if err != nil {
 			return err
 		}
 		exact := stored.Stamp() == base
-		if s.coordinator != nil && !exact {
+		if s.coordinator != nil && (!exact || stored.behind.Load()) {
 			return errOAuthMetadataStale
 		}
 		// The callback's copy: the resident policy copy without records; the
@@ -678,6 +678,7 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 		current := policy
 		current.Users, current.APIKeys, current.OAuthAuthorizations, current.OAuthApplications, current.Settings = nil, nil, nil, nil, nil
 		oauthMetadataBoundedTxs.Store(tx, state)
+		callbackStarted = true
 		next, err := mutate(tx, lock, current)
 		oauthMetadataBoundedTxs.Delete(tx)
 		if err != nil {
@@ -713,11 +714,14 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 	var err error
 	for attempt := 1; ; attempt++ {
 		if s.coordinator != nil {
+			if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
+				return PreWriteDatabaseError(err)
+			}
 			err = s.coordinator.WithWorkspaceLock(ctx, workspace, apply)
 		} else {
 			err = apply()
 		}
-		if !errors.Is(err, errOAuthMetadataStale) || attempt >= fullMutationAttempts {
+		if callbackStarted || !errors.Is(err, errOAuthMetadataStale) || attempt >= fullMutationAttempts {
 			return err
 		}
 	}

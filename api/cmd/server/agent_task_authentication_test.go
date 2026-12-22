@@ -189,11 +189,12 @@ func TestScaleAgentTaskAppPollWork(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-		if err != nil {
+		// The serving store publishes its own use of the credential. A partial
+		// test view would keep the older copy and read every team from SQL.
+		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 			t.Fatal(err)
 		}
-		service := &server{store: view}
+		service := &server{store: repo}
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /api/agent-tasks", service.listApplicationAgentTasks)
 		admissions := make(chan int64, 2)
@@ -234,13 +235,13 @@ func TestScaleAgentTaskAppPollWork(t *testing.T) {
 					reads++
 				}
 			}))
-			view.MetadataWorkPeakForTesting()
+			repo.MetadataWorkPeakForTesting()
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, req)
 			if w.Code != http.StatusOK {
 				t.Fatalf("app poll: HTTP %d", w.Code)
 			}
-			peak := view.MetadataWorkPeakForTesting()
+			peak := repo.MetadataWorkPeakForTesting()
 			select {
 			case count := <-admissions:
 				t.Logf("poll=%d installation reads=%d admissions=%d peak admitted bytes=%d", poll, reads, count, peak)

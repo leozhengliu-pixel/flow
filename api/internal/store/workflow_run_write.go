@@ -120,10 +120,10 @@ func (s *SQLiteStore) MutateWorkflowRun(ctx context.Context, workspace, workflow
 		defer traceUnlocked(ctx)
 		noteBackgroundWriteLocked(ctx)
 		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
-			traceMark(ctx, "reload")
+			traceMark(ctx, "workflow-recheck")
 		}
 		if _, found := s.storedWorkspace(workspace); !found {
 			return fmt.Errorf("workspace %q: not found", workspace)
@@ -138,7 +138,10 @@ func (s *SQLiteStore) MutateWorkflowRun(ctx context.Context, workspace, workflow
 		return s.workflowRunFullAttempt(ctx, w)
 	}
 	for {
-		err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		// Prepare the peer delta before either lock. A peer can still
+		// commit before apply, so check the installed source there. A
+		// stale check returns before any action and refreshes off lock.
+		err = s.scopedWriterAttempts(ctx, workspace, true, fullMutationAttempts, func(ctx context.Context) error {
 			if s.coordinator != nil {
 				return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
 			}
@@ -289,6 +292,11 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 		return err
 	}
 	traceMark(ctx, "records")
+	if s.dialect == "mysql" && s.metadataResidency.requireCoverage {
+		if err := s.lockMySQLFullWorkflowHistory(ctx, tx, workspace); err != nil {
+			return err
+		}
+	}
 	return s.workflowRunCommit(ctx, w, attempt, tx, stored, stamp, counted, payloadRaw, previous)
 }
 

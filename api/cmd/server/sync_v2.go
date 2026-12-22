@@ -1,15 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -257,6 +260,30 @@ func (s *server) syncChangesWithJournal(w http.ResponseWriter, r *http.Request, 
 	}
 	encoding := s.syncPageEncoding(r.Context())
 	defer encoding.close()
+	if pinnedSyncChanges(r.Context()) {
+		var key *domain.APIKey
+		if credential, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
+			key = &credential
+		}
+		ctx, access, err := s.store.ResolveSyncChangesAccess(r.Context(), workspaceKey(r), authUser(r).ID, key)
+		if errors.Is(err, store.ErrEventSourceBudget) {
+			writeSyncChangesUnavailable(w, r, err)
+			return
+		}
+		if err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
+		// Repeating a projection inside the same transaction cannot repair
+		// it. A policy change at delivery reauthorizes the entire request.
+		result, err := s.collectSyncChanges(r.WithContext(ctx), access, journal, after, limit, &encoding)
+		if err != nil {
+			writeSyncChangesUnavailable(w, r, err)
+			return
+		}
+		s.writeSyncChangesPage(w, r, result, &encoding)
+		return
+	}
 	var result syncV2ChangesResponse
 	for attempt := 1; ; attempt++ {
 		access, err := s.resolveSyncAccess(r)
@@ -309,12 +336,30 @@ func (s *server) syncChangesWithJournal(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
+	s.writeSyncChangesPage(w, r, result, &encoding)
+}
+
+func pinnedSyncChanges(ctx context.Context) bool {
+	_, pinned := ctx.Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	return pinned
+}
+
+func (s *server) writeSyncChangesPage(w http.ResponseWriter, r *http.Request, result syncV2ChangesResponse, encoding *realtimeJSONEncoding) {
 	raw, release, err := s.marshalSyncJSON(r.Context(), result)
-	if release != nil {
-		defer release()
+	closePage := func() {
+		encoding.close()
+		if release != nil {
+			release()
+			release = nil
+		}
+		raw = nil
 	}
+	defer closePage()
 	if err != nil || len(raw) > syncV2DeltaBytes {
 		writeError(w, http.StatusServiceUnavailable, "Changes are temporarily unavailable")
+		return
+	}
+	if pinnedSyncChanges(r.Context()) && !s.validateIssueRead(w, r, closePage) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -430,7 +475,7 @@ func (s *server) syncChangesRaced(r *http.Request, access store.EventAccess, err
 // sentinel when a fresh authority read proves that the source moved while the
 // caller's authorization epoch and credential remain valid.
 func (s *server) syncChangesProjectionError(r *http.Request, access store.EventAccess, err error) error {
-	if err == nil || !errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, errRealtimeProjectionStale) ||
+	if err == nil || pinnedSyncChanges(r.Context()) || !errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, errRealtimeProjectionStale) ||
 		r.Context().Err() != nil || access.CheckCredential() != nil {
 		return err
 	}
@@ -508,11 +553,13 @@ func (s *server) syncPageEncoding(ctx context.Context) realtimeJSONEncoding {
 }
 
 func (s *server) collectSyncChanges(r *http.Request, access store.EventAccess, journal committedChangeReader, after string, limit int, encoding *realtimeJSONEncoding) (syncV2ChangesResponse, error) {
-	ctx, err := s.store.LiveEventContext(r.Context())
-	if err != nil {
-		return syncV2ChangesResponse{}, err
+	if !pinnedSyncChanges(r.Context()) {
+		ctx, err := s.store.LiveEventContext(r.Context())
+		if err != nil {
+			return syncV2ChangesResponse{}, err
+		}
+		r = r.WithContext(ctx)
 	}
-	r = r.WithContext(ctx)
 	page, err := journal.ReadCommittedChanges(r.Context(), access.WorkspaceID, after, limit, syncV2DeltaBytes)
 	if err != nil {
 		return syncV2ChangesResponse{}, err
@@ -535,6 +582,14 @@ func (s *server) collectSyncChanges(r *http.Request, access store.EventAccess, j
 	}
 	result, err = project(r.Context())
 	return result, s.syncChangesProjectionError(r, access, err)
+}
+
+func (s *server) validateSyncProjection(ctx context.Context, access store.EventAccess) error {
+	if pinnedSyncChanges(ctx) {
+		_, err := s.store.SyncChangesPolicy(ctx, access)
+		return err
+	}
+	return s.store.ValidateEventAccess(ctx, access)
 }
 
 func (s *server) projectSyncPage(r *http.Request, access store.EventAccess, page store.CommittedPage, result syncV2ChangesResponse, encoding *realtimeJSONEncoding) (syncV2ChangesResponse, error) {
@@ -585,8 +640,7 @@ func (s *server) projectSyncPage(r *http.Request, access store.EventAccess, page
 		result.Next = page.Next
 		result.HasMore = page.HasMore
 	}
-	// A revoke while records were queued/read cancels the complete response.
-	if err := s.store.ValidateEventAccess(r.Context(), access); err != nil {
+	if err := s.validateSyncProjection(r.Context(), access); err != nil {
 		return result, err
 	}
 	size, err := result.jsonBytes()
@@ -648,6 +702,11 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 			return invalidateCommittedChange(change), nil
 		}
 		if record.Key.Kind != "issues" {
+			if record.Deleted || syncMetadataEvent(record.Key.Kind) == "" {
+				// Sync cannot deliver this record, so the client refetches the
+				// whole change. Do not read its issues first.
+				return invalidateCommittedChange(change), nil
+			}
 			continue
 		}
 		if record.Deleted {
@@ -666,7 +725,10 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 			return tx, err
 		}
 		event := domain.RealtimeEvent{ID: change.TxID, Seq: seq, Type: "issue.batch_updated", Payload: payload}
-		source, err := s.eventSourceForAuthority(r.Context(), workspaceKey(r), event, eventAuthority{access.SourceVersion(), access.AuthzEpoch})
+		source, closeSource, err := s.syncProjectionSource(r, access, event, ids, store.RecordKey{}, "")
+		if closeSource != nil {
+			defer closeSource()
+		}
 		if errors.Is(err, store.ErrEventSourceBudget) {
 			return invalidateCommittedChange(change), nil
 		}
@@ -720,9 +782,6 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 	}
 	for _, record := range change.Records {
 		if record.Key.Kind != "issues" {
-			if record.Deleted {
-				return invalidateCommittedChange(change), nil
-			}
 			upsert, visible, err := s.projectCommittedMetadata(r, access, change, record, encoding.marshal)
 			if errors.Is(err, store.ErrEventSourceBudget) || errors.Is(err, errEventSourceUnsupported) {
 				return invalidateCommittedChange(change), nil
@@ -770,16 +829,23 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 	return tx, nil
 }
 
-func (s *server) projectCommittedMetadata(r *http.Request, access store.EventAccess, change store.CommittedChange, record store.RecordDelta, encode func(any) ([]byte, error)) (syncV2Upsert, bool, error) {
-	kind := ""
-	switch record.Key.Kind {
+// syncMetadataEvent names the event prefix of a record kind that sync delivers
+// as a summary besides issues, and "" for every other kind.
+func syncMetadataEvent(kind string) string {
+	switch kind {
 	case "projects":
-		kind = "project"
+		return "project"
 	case "initiatives":
-		kind = "initiative"
+		return "initiative"
 	case "documents":
-		kind = "document"
-	default:
+		return "document"
+	}
+	return ""
+}
+
+func (s *server) projectCommittedMetadata(r *http.Request, access store.EventAccess, change store.CommittedChange, record store.RecordDelta, encode func(any) ([]byte, error)) (syncV2Upsert, bool, error) {
+	kind := syncMetadataEvent(record.Key.Kind)
+	if kind == "" {
 		return syncV2Upsert{}, false, errEventSourceUnsupported
 	}
 	seq, err := strconv.ParseInt(change.Seq, 10, 64)
@@ -798,12 +864,18 @@ func (s *server) projectCommittedMetadata(r *http.Request, access store.EventAcc
 		return syncV2Upsert{}, false, errEventSourceUnsupported
 	}
 	event := domain.RealtimeEvent{ID: change.TxID + "/" + record.Key.Kind + "/" + record.Key.ID, Seq: seq, Type: kind + ".updated", AggregateID: record.Key.ID, Payload: json.RawMessage(`{}`)}
-	source, err := s.eventSourceForAuthority(r.Context(), workspaceKey(r), event, eventAuthority{access.SourceVersion(), access.AuthzEpoch})
+	var source *EventSource
+	if pinnedSyncChanges(r.Context()) {
+		var closeSource func()
+		source, closeSource, err = s.syncProjectionSource(r, access, event, nil, record.Key, current)
+		if closeSource != nil {
+			defer closeSource()
+		}
+	} else {
+		source, err = s.committedMetadataSource(r, event, access, record)
+	}
 	if err != nil {
 		return syncV2Upsert{}, false, err
-	}
-	if source.recordVersion == "" || source.recordVersion != record.Version || source.documentMissing {
-		return syncV2Upsert{}, false, errEventSourceUnsupported
 	}
 	frame, err := ProjectEvent(r.Context(), source, access)
 	if err != nil {
@@ -855,11 +927,161 @@ func (s *server) committedDeletionSource(r *http.Request, access store.EventAcce
 			return nil, errEventSourceUnsupported
 		}
 		record := page.Records[0]
+		event := domain.RealtimeEvent{ID: record.Event.ID, Seq: seq, Type: record.Event.Type, AggregateID: record.Event.AggregateID, ActorID: record.ActorID, Payload: record.Event.Payload, CreatedAt: record.Event.CreatedAt}
+		if pinnedSyncChanges(r.Context()) {
+			// The only input to visibleDeletedIssueIDs is this exact event.
+			return &EventSource{event: event}, nil
+		}
 		ctx := context.WithValue(r.Context(), eventSourceBuildKey{}, eventSourceBuildInput{epoch: access.AuthzEpoch})
-		return s.BuildEventSource(ctx, workspaceKey(r), domain.RealtimeEvent{ID: record.Event.ID, Seq: seq, Type: record.Event.Type, AggregateID: record.Event.AggregateID, ActorID: record.ActorID, Payload: record.Event.Payload, CreatedAt: record.Event.CreatedAt})
+		return s.BuildEventSource(ctx, workspaceKey(r), event)
 	}
-	if s.realtime != nil {
+	if s.realtime != nil && !pinnedSyncChanges(r.Context()) {
 		return s.realtime.rules.sources.load(r.Context(), key, build)
 	}
 	return build()
+}
+
+// The regular stream can use an installed image under a different
+// contract. Only share journal sources after checking their record proof.
+func (s *server) committedMetadataSource(r *http.Request, event domain.RealtimeEvent, access store.EventAccess, record store.RecordDelta) (*EventSource, error) {
+	version := access.SourceVersion()
+	epoch := access.AuthzEpoch
+	if !s.store.RealtimeEpochsReady() {
+		epoch = ""
+	}
+	identity := &EventSource{event: event, version: version, authzEpoch: epoch}
+	key := "journal/" + identity.cacheKey() + "/" + record.Version
+	build := func() (*EventSource, error) {
+		input := eventSourceBuildInput{epoch: epoch, expected: &version}
+		ctx := context.WithValue(r.Context(), eventSourceBuildKey{}, input)
+		source, err := s.BuildEventSource(ctx, workspaceKey(r), event)
+		if err != nil {
+			return nil, err
+		}
+		if source.recordVersion == "" || source.recordVersion != record.Version || source.documentMissing {
+			return nil, errEventSourceUnsupported
+		}
+		if source.pulseBehind {
+			if err := s.checkCommittedProject(r, source, record); err != nil {
+				return nil, err
+			}
+		}
+		source.cacheID = key
+		return source, nil
+	}
+	if s.realtime == nil {
+		return build()
+	}
+	return s.realtime.rules.sources.load(r.Context(), key, build)
+}
+
+// An installed patch can be exact for this project without certifying
+// the whole workspace. Compare only the proposed summary before applying
+// viewer filters. The SQL record itself is never sent to the client.
+func (s *server) checkCommittedProject(r *http.Request, source *EventSource, record store.RecordDelta) error {
+	if record.Key.Kind != "projects" || source.rules == nil {
+		return errJournalProofMismatch
+	}
+	item := source.rules.projects[record.Key.ID]
+	if item == nil {
+		return errJournalProofMismatch
+	}
+	ctx := r.Context()
+	encoding := s.syncPageEncoding(ctx)
+	const work = 8 * store.MetadataRecordPageMaxBytes
+	if !encoding.budget.acquire(work) {
+		return store.ErrEventSourceBudget
+	}
+	defer encoding.budget.release(work)
+	canonical, err := s.store.JournalProjectProof(ctx, workspaceKey(r), record)
+	if err != nil {
+		return err
+	}
+	if canonical == nil {
+		return errJournalProofMismatch
+	}
+	defer encoding.close()
+	raw, err := encoding.marshal(item)
+	if err != nil {
+		return err
+	}
+	actual, id, _, err := syncRecordSummary("projects", raw, encoding.marshal)
+	if err != nil {
+		return err
+	}
+	expected, key, _, err := syncRecordSummary("projects", canonical, encoding.marshal)
+	if err != nil {
+		return err
+	}
+	if id != record.Key.ID || key != id || !bytes.Equal(actual, expected) {
+		return errJournalProofMismatch
+	}
+	return nil
+}
+
+// Realtime delivery builds against live authority and can use installed
+// records. A sync page instead projects canonical rows from its own snapshot
+// using the same ProjectEvent viewer filters, limits and encoding budget.
+func (s *server) syncProjectionSource(r *http.Request, access store.EventAccess, event domain.RealtimeEvent, ids []string, key store.RecordKey, version string) (*EventSource, func(), error) {
+	if !pinnedSyncChanges(r.Context()) {
+		source, err := s.eventSourceForAuthority(r.Context(), workspaceKey(r), event, eventAuthority{access.SourceVersion(), access.AuthzEpoch})
+		return source, nil, err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	policy, err := s.store.SyncChangesPolicy(ctx, access)
+	if err != nil {
+		return nil, nil, err
+	}
+	source := &EventSource{event: event, version: access.SourceVersion(), authzEpoch: access.AuthzEpoch, policy: policy, recordVersion: version}
+	source.bytes = len(event.Payload)*2 + policy.Bytes() + 1024
+	if s.realtime != nil {
+		source.budget = s.realtime.budget
+		release, err := acquireRealtimeWork(ctx, source.budget, 2<<20)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer release()
+	}
+	if len(ids) > 0 {
+		source.kind, source.issueIDs = "batch", ids
+		source.issues, err = s.store.ReadRealtimeIssueSource(ctx, workspaceKey(r), ids, source.version)
+		if err != nil {
+			return nil, nil, err
+		}
+		source.bytes += source.issues.Bytes()
+		if source.bytes > eventSourceCacheBytes {
+			return nil, nil, store.ErrEventSourceBudget
+		}
+		return source, nil, nil
+	}
+	read, err := s.store.ReadSyncMetadataSource(ctx, access, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	var input any
+	if read.Document != nil {
+		source.kind, source.document = "document", read.Document
+		input = read.Document
+	} else {
+		// Keep the aggregate limit used by cloneRealtimeValue even though
+		// this source already owns its SQL value.
+		var root any
+		if key.Kind == "projects" {
+			root = read.Pulse.Projects[0]
+		} else {
+			root = read.Pulse.Initiatives[0]
+		}
+		if _, ok := realtimeValueBytes(reflect.ValueOf(root), 128<<10, 0); !ok {
+			return nil, read.Close, store.ErrEventSourceBudget
+		}
+		source.kind, source.pulse, source.rules = "pulse", read.Pulse, newPulseRules(read.Pulse)
+		input = source.rules
+	}
+	cost, ok := realtimeValueBytes(reflect.ValueOf(input), eventSourceCacheBytes-source.bytes, 0)
+	if !ok {
+		return nil, read.Close, store.ErrEventSourceBudget
+	}
+	source.bytes += cost
+	return source, read.Close, nil
 }

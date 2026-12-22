@@ -20,14 +20,20 @@ type SlackNotificationTeam struct {
 type SlackNotificationRead struct {
 	Data   domain.Bootstrap
 	source *InstalledMetadataRead
-	owner  *ResourceRead
-	once   sync.Once
+	// Connections and team channels, current for the routed event.
+	receivers []*metadataLogicalSource
+	owner     *ResourceRead
+	once      sync.Once
 }
 
 func (r *SlackNotificationRead) Close() {
 	if r != nil {
 		r.once.Do(func() {
 			r.Data = domain.Bootstrap{}
+			for _, receivers := range r.receivers {
+				receivers.Release()
+			}
+			r.receivers = nil
 			if r.source != nil {
 				r.source.Close()
 				r.source = nil
@@ -61,7 +67,12 @@ func (s *SQLiteStore) BeginSlackNotificationRead(ctx context.Context, workspace 
 	if err = read.owner.reserve(ctx, 64<<10); err != nil {
 		return nil, true, err
 	}
-	err = source.source.VisitFields(ctx, func(name string, node metadataLogicalNode) error {
+	receivers, err := s.eventReceivers(ctx, source, "integrationConnections")
+	if err != nil {
+		return nil, true, err
+	}
+	read.receivers = append(read.receivers, receivers)
+	err = receivers.VisitFields(ctx, func(name string, node metadataLogicalNode) error {
 		switch name {
 		case "workspace":
 			value, err := read.owner.projectNode(ctx, node, "URLKey")
@@ -171,8 +182,16 @@ func (r *SlackNotificationRead) LoadTeams(ctx context.Context, requests []SlackN
 	if r == nil || r.source == nil || r.owner == nil {
 		return errMetadataLogicalClosed
 	}
-	return r.source.source.VisitFields(ctx, func(name string, collection metadataLogicalNode) error {
-		if name != "teamSettings" || len(requests) == 0 {
+	if len(requests) == 0 {
+		return nil
+	}
+	receivers, err := r.source.store.eventReceivers(ctx, r.source, "teamSettings")
+	if err != nil {
+		return err
+	}
+	r.receivers = append(r.receivers, receivers)
+	return receivers.VisitFields(ctx, func(name string, collection metadataLogicalNode) error {
+		if name != "teamSettings" {
 			return nil
 		}
 		return collection.MapEntries(ctx, func(key, record metadataLogicalNode) error {

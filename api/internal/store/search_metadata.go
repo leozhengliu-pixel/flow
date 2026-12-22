@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
 )
 
@@ -84,19 +85,11 @@ func (s *SQLiteStore) SearchMetadata(ctx context.Context, policy domain.Bootstra
 	q.Limit = limit
 	q.Terms = normalizeSearchTerms(q.Terms)
 	cache := s.newSearchMetadataCache(ctx, policy, q)
-	// Release catalog snapshots before waiting on another cache fill. MySQL
-	// retains the existing batched-hit snapshot.
-	perKindSnapshot := s.dialect != "mysql" && cache.cache != nil
+	// Only MySQL's shared candidate batch spans multiple cache keys.
+	// Other fills own their snapshot through the final stamp check.
+	perKindSnapshot := cache.cache != nil && !(s.dialect == "mysql" && s.batchMetadataSearch(q))
 	var releaseSearch func()
 	var searchCtx context.Context
-	prepareSearch := func(runCtx context.Context) (context.Context, error) {
-		if searchCtx != nil {
-			return searchCtx, nil
-		}
-		var err error
-		searchCtx, releaseSearch, err = s.beginMetadataSearch(runCtx, &q, !perKindSnapshot)
-		return searchCtx, err
-	}
 	defer func() {
 		if releaseSearch != nil {
 			releaseSearch()
@@ -109,17 +102,28 @@ func (s *SQLiteStore) SearchMetadata(ctx context.Context, policy domain.Bootstra
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		prepare := prepareSearch
-		if perKindSnapshot && kind.kind != "project" && kind.kind != "document" {
-			prepare = func(ctx context.Context) (context.Context, error) { return ctx, nil }
+		prepare := func(runCtx context.Context) (context.Context, func(), error) {
+			if perKindSnapshot {
+				return s.beginMetadataSearch(runCtx, &q, kind.kind)
+			}
+			if searchCtx == nil {
+				var err error
+				searchCtx, releaseSearch, err = s.beginMetadataSearch(runCtx, &q, "")
+				if err != nil {
+					return nil, nil, err
+				}
+			}
+			return searchCtx, nil, nil
 		}
-		collection, err := cache.read(ctx, kind, prepare, func(searchCtx context.Context) (searchMetadataProjection, error) {
+		cacheCtx := ctx
+		if cache.cache != nil && releaseSearch != nil {
+			// A previous MySQL miss pinned our batch. A concurrent fill
+			// may need this very connection to produce its result.
+			cacheCtx = coordination.WithoutCacheFillWait(ctx)
+		}
+		collection, err := cache.read(cacheCtx, kind, prepare, func(searchCtx context.Context) (searchMetadataProjection, error) {
 			return s.searchMetadataCollection(searchCtx, policy, q, allowed, memberTeams, linkScope, kind, limit)
 		})
-		if perKindSnapshot && releaseSearch != nil {
-			releaseSearch()
-			searchCtx, releaseSearch = nil, nil
-		}
 		result.Projects = append(result.Projects, collection.Projects...)
 		result.Documents = append(result.Documents, collection.Documents...)
 		result.Initiatives = append(result.Initiatives, collection.Initiatives...)
@@ -215,6 +219,9 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 		}
 	}
 	fields := append([]string{"id", "slugId", "createdAt", "updatedAt", "archivedAt"}, kind.fields...)
+	if !useCatalog && kind.kind == "project" && s.db != nil && s.db.projectSplitReads.Load() {
+		fields = append(fields, projectSplitCompactKey, "leadId")
+	}
 	if useCatalog {
 		fields = slices.DeleteFunc(fields, func(field string) bool { return field == textField })
 	}
@@ -466,28 +473,27 @@ func (s *SQLiteStore) searchMetadataPageSQL(page, direction, table, column strin
 
 const mysqlMetadataTermMatch = "MATCH(s.content) AGAINST (? IN BOOLEAN MODE)"
 
-// Prepare the candidate sources lazily, so an all-cache-hit request never
-// opens a transaction. The catalog proof and candidate and shell reads must
-// use the same snapshot.
-func (s *SQLiteStore) beginMetadataSearch(ctx context.Context, q *SearchMetadataQuery, allowBatch bool) (context.Context, func(), error) {
-	if len(q.Terms) == 0 || !s.BoundedMetadataEnabled() {
+func (s *SQLiteStore) batchMetadataSearch(q SearchMetadataQuery) bool {
+	if len(q.Terms) != 1 || !s.BoundedMetadataEnabled() {
+		return false
+	}
+	runes := utf8.RuneCountInString(q.Terms[0])
+	return s.dialect == "mysql" && runes >= 2 || (s.dialect == "postgres" || s.dialect == "sqlite") && runes >= 3
+}
+
+// Empty kind prepares a shared search. A per-kind cache fill must pin even
+// canonical-only reads: a journal gap can appear and disappear between the
+// admission stamp and the fill stamp, leaving the field revisions unchanged.
+func (s *SQLiteStore) beginMetadataSearch(ctx context.Context, q *SearchMetadataQuery, kind string) (context.Context, func(), error) {
+	if len(q.Terms) == 0 || kind == "release" {
 		return ctx, nil, nil
 	}
-	batchHits := false
-	if allowBatch && len(q.Terms) == 1 {
-		runes := utf8.RuneCountInString(q.Terms[0])
-		switch s.dialect {
-		case "mysql":
-			batchHits = runes >= 2
-		case "postgres", "sqlite":
-			batchHits = runes >= 3
-		}
-	}
+	batchHits := kind == "" && s.batchMetadataSearch(*q)
 	// TeamIDs also looks at the unprojected singular teamId field. Keep
 	// that predicate on canonical JSON even for types that store teamIds.
-	useCatalog := len(q.Scope.TeamIDs) == 0 &&
-		(q.Types["project"] || q.Types["document"]) && s.RecordJournalReady()
-	if !batchHits && !useCatalog {
+	catalogKind := kind == "project" || kind == "document" || kind == "" && (q.Types["project"] || q.Types["document"])
+	useCatalog := catalogKind && s.BoundedMetadataEnabled() && len(q.Scope.TeamIDs) == 0 && s.RecordJournalReady()
+	if kind == "" && !batchHits && !useCatalog {
 		return ctx, nil, nil
 	}
 	release := func() {}
@@ -566,7 +572,7 @@ func (s *SQLiteStore) metadataSearchHits(ctx context.Context, workspace, term st
 	args = append(args, fieldsArgs...)
 	source, match, value := s.metadataTermMatch(term)
 	args = append(args, value, maxHits+1)
-	rows, err := s.db.QueryContext(ctx, "SELECT "+fieldIndex+",s.record_key FROM "+source+" WHERE s.workspace_key=? AND "+clause+" AND "+match+" LIMIT ?", args...)
+	rows, err := s.db.QueryContext(ctx, "SELECT "+fieldIndex+",s.record_key FROM "+source+" WHERE s.workspace_key=? AND "+clause+" AND "+match+" AND "+s.searchCandidateCurrent("s", "s.field", "record_key")+" LIMIT ?", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -590,7 +596,7 @@ func (s *SQLiteStore) metadataSearchHits(ctx context.Context, workspace, term st
 // term; its placeholders are workspace, field and the returned value.
 func (s *SQLiteStore) metadataTermSelection(term string) (string, string) {
 	source, match, value := s.metadataTermMatch(term)
-	return "SELECT s.record_key FROM " + source + " WHERE s.workspace_key=? AND s.field=? AND " + match, value
+	return "SELECT s.record_key FROM " + source + " WHERE s.workspace_key=? AND s.field=? AND " + match + " AND " + s.searchCandidateCurrent("s", "s.field", "record_key"), value
 }
 
 func (s *SQLiteStore) metadataTermMatch(term string) (source, match, value string) {
@@ -614,7 +620,7 @@ func (s *SQLiteStore) metadataTermMatch(term string) (source, match, value strin
 
 // SearchDocumentIDs returns the ids of documents whose indexed title and body
 // contain every term (matchAll) or any of them, at most limit. It reads only
-// record keys from the full-text index; callers check access and rank.
+// keys from the search and canonical indexes. Callers check access and rank.
 func (s *SQLiteStore) SearchDocumentIDs(ctx context.Context, workspace string, terms []string, matchAll bool, limit int) ([]string, error) {
 	terms = normalizeSearchTerms(terms)
 	if len(terms) == 0 {
@@ -626,12 +632,15 @@ func (s *SQLiteStore) SearchDocumentIDs(ctx context.Context, workspace string, t
 			// InnoDB's default stopwords ("at", "in", "on", "as"…) drop ngrams of most
 			// English words, so the ngram index misses them; match those terms on this
 			// workspace's document rows instead.
-			matches = append(matches, "LOWER(content) LIKE ? ESCAPE '!'")
+			matches = append(matches, "LOWER(d.content) LIKE ? ESCAPE '!'")
 			args = append(args, "%"+escapeIssueLike(strings.ToLower(term))+"%")
 			continue
 		}
-		selection, value := s.metadataTermSelection(term)
-		matches = append(matches, "record_key IN ("+selection+")")
+		// The outer predicate checks the stamp once for all terms,
+		// including the MySQL LIKE fallback.
+		source, match, value := s.metadataTermMatch(term)
+		selection := "SELECT s.record_key FROM " + source + " WHERE s.workspace_key=? AND s.field=? AND " + match
+		matches = append(matches, "d.record_key IN ("+selection+")")
 		args = append(args, workspace, "documents", value)
 	}
 	join := " OR "
@@ -639,7 +648,10 @@ func (s *SQLiteStore) SearchDocumentIDs(ctx context.Context, workspace string, t
 		join = " AND "
 	}
 	args = append(args, limit)
-	rows, err := s.db.QueryContext(ctx, "SELECT record_key FROM metadata_search_documents WHERE workspace_key=? AND field=? AND ("+strings.Join(matches, join)+") LIMIT ?", args...)
+	// A dangling hit must not displace a live key at the candidate cap.
+	current := s.searchCandidateCurrent("d", "d.field", "record_key")
+	exists := "EXISTS (SELECT 1 FROM workspace_metadata_records m WHERE m.workspace_key=d.workspace_key AND m.field=d.field AND " + s.metadataRecordKeyEquals("m.record_key", "d.record_key") + ")"
+	rows, err := s.db.QueryContext(ctx, "SELECT d.record_key FROM metadata_search_documents d WHERE d.workspace_key=? AND d.field=? AND ("+strings.Join(matches, join)+") AND "+current+" AND "+exists+" LIMIT ?", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -768,6 +780,10 @@ func (s *SQLiteStore) searchMetadataFilter(kind string, node IssueFilter, depth 
 			field = "displayName"
 		}
 		column := s.jsonText("data", field)
+		if field == "lead.id" && kind == "project" && s.db != nil && s.db.projectSplitReads.Load() {
+			// Apply the same assignee predicate before paging either source.
+			column = "CASE WHEN SUBSTR(" + s.jsonText("data", projectSplitCompactKey) + ",1,3)='v2:' THEN " + s.jsonText("data", "leadId") + " ELSE " + column + " END"
+		}
 		dateField := field == "createdAt" || field == "updatedAt"
 		if dateField {
 			column = "NULLIF(NULLIF(" + s.timestampTextKey(column) + ",''),'" + formatStoredTime(time.Time{}) + "')"
@@ -842,6 +858,26 @@ func decodeSearchMetadataPage(rows []searchMetadataPageRow, fields []string, kin
 				raw, _ := json.Marshal(value.String)
 				object[field] = raw
 			}
+		}
+		if kind == "project" && object[projectSplitCompactKey] != nil {
+			var marker string
+			if err := json.Unmarshal(object[projectSplitCompactKey], &marker); err != nil {
+				return nil, err
+			}
+			if strings.HasPrefix(marker, "v2:") {
+				if object["lead"] != nil {
+					return nil, errProjectSplitMismatch
+				}
+				if id := object["leadId"]; id != nil {
+					var lead string
+					if json.Unmarshal(id, &lead) != nil || !validProjectChildID(lead) {
+						return nil, errProjectSplitMismatch
+					}
+					object["lead"] = json.RawMessage(`{"id":` + string(id) + "}")
+				}
+			}
+			delete(object, "leadId")
+			delete(object, projectSplitCompactKey)
 		}
 		raw, err := json.Marshal(object)
 		if err != nil {

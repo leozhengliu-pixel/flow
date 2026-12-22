@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -296,6 +297,10 @@ func openOutageVerificationDB(t *testing.T, config store.DatabaseConfig) *sql.DB
 		driver = "pgx"
 	case "sqlite":
 		dsn = config.Path
+	case "mysql":
+		if target, err := url.Parse(dsn); err == nil && target.Scheme == "mysql" {
+			dsn = fmt.Sprintf("%s@tcp(%s)%s?interpolateParams=true", target.User, target.Host, target.Path)
+		}
 	}
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
@@ -321,6 +326,32 @@ func outageMutationCounts(t *testing.T, db *sql.DB) [6]int {
 		}
 	}
 	return counts
+}
+
+func outageJournal(t *testing.T, db *sql.DB) map[string]store.CommittedChange {
+	t.Helper()
+	rows, err := db.QueryContext(t.Context(), `SELECT id,payload FROM record_journal`)
+	if err != nil {
+		t.Fatal("could not read the record journal", err)
+	}
+	defer rows.Close()
+	changes := map[string]store.CommittedChange{}
+	for rows.Next() {
+		var id string
+		var payload []byte
+		var change store.CommittedChange
+		if err := rows.Scan(&id, &payload); err != nil {
+			t.Fatal("could not read the record journal", err)
+		}
+		if err := json.Unmarshal(payload, &change); err != nil {
+			t.Fatal("could not decode a journal row", err)
+		}
+		changes[id] = change
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal("could not read the record journal", err)
+	}
+	return changes
 }
 
 func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
@@ -441,7 +472,7 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 		{"issue-move-member-directory", "UpdateIssueRecord", "FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id", moveIssue},
 		{"personal-key", "mutateWorkspaceScopedWithAggregate", roleRead, outageRequest{http.MethodPost, "/api/api-keys", `{"name":"Outage request","scopes":["read"]}`, cookie}},
 		{"personal-key-teams", "mutateWorkspaceScopedWithAggregate", teamIDsRead, outageRequest{http.MethodPost, "/api/api-keys", `{"name":"Outage request","scopes":["read"]}`, cookie}},
-		{"issue-create", "createBoundedIssueRecords", roleRead, createIssue},
+		{"issue-create", "createBoundedIssueRecords", "FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id", createIssue},
 		{"issue-create-default-team", "createIssue", "FROM workspace_memberships ", outageRequest{http.MethodPost, "/api/issue-records", `{"title":"Outage issue"}`, cookie}},
 		{"issue-edit", "UpdateIssueRecord", roleRead, outageRequest{http.MethodPatch, "/api/issue-records/" + issue.ID, `{"title":"Outage edit"}`, cookie}},
 		{"issue-permissions", "mutateIssueScope", roleRead, outageRequest{http.MethodPut, "/api/issues/" + issue.ID + "/permissions", `{"permissions":[]}`, cookie}},
@@ -450,7 +481,7 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 		{"review-submit", "submitReview", roleRead, outageRequest{http.MethodPost, reviewPath + "/submit", `{"decision":"approve"}`, cookie}},
 		{"review-comment", "commentOnReview", roleRead, outageRequest{http.MethodPost, reviewPath + "/comments", `{"body":"Outage review comment"}`, cookie}},
 		{"review-resolve", "resolveReviewThread", roleRead, outageRequest{http.MethodPatch, reviewPath + "/comments/outage-thread", `{"resolved":true}`, cookie}},
-		{"project-record", "mutateWorkspaceScopedWithAggregate", roleRead, outageRequest{http.MethodPatch, "/api/projects/" + project.ID, `{"summary":"Outage edit"}`, cookie}},
+		{"project-record", "writeProjectSummary", roleRead, outageRequest{http.MethodPatch, "/api/projects/" + project.ID, `{"summary":"Outage edit"}`, cookie}},
 		{"scoped-workflow-state", "mutateScoped", roleRead, outageRequest{http.MethodPost, teamPath + "/states", `{"name":"Outage state","type":"started"}`, cookie}},
 		{"team-create", "CreateTeamRecords", roleRead, outageRequest{http.MethodPost, workspacePath + "/teams", `{"name":"Outage team","key":"OUT"}`, cookie}},
 		{"team-create-members", "createTeam", teamMembersRead, outageRequest{http.MethodPost, workspacePath + "/teams", `{"name":"Outage team","key":"OUT"}`, cookie}},
@@ -566,6 +597,14 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 	}
 	t.Run("team-settings-grant-revoked-at-write", func(t *testing.T) {
 		path := "/api/teams/" + private.ID + "/settings"
+		// Edit a membership as a server that predates the record journal does.
+		// The settings change then commits but cannot be published.
+		for _, status := range []string{"suspended", "active"} {
+			if _, err := db.ExecContext(t.Context(), `UPDATE workspace_memberships SET status=? WHERE workspace_id=? AND user_id=?`,
+				status, metadata.Workspace.ID, member.User.ID); err != nil {
+				t.Fatal("could not update fixture membership")
+			}
+		}
 		outageResponse[domain.TeamSettings](t, handler, outageRequest{http.MethodPatch, path, `{"settingsPermission":"teamMembers"}`, cookie}, http.StatusOK)
 		if err := repo.UpdateMemberRole(t.Context(), metadata.Workspace.ID, member.User.ID, "member"); err != nil {
 			t.Fatal("could not set fixture workspace role")
@@ -573,9 +612,28 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 		if err := repo.SetTeamMembership(t.Context(), metadata.Workspace.ID, private.ID, member.User.ID, "member", true); err != nil {
 			t.Fatal("could not grant fixture team access")
 		}
-		before := outageMutationCounts(t, db)
+		// The request repairs the journal gap before its writer runs: one row
+		// that names no record. Nothing else may change until then, and
+		// nothing at all once the access is revoked.
+		start, known := outageMutationCounts(t, db), outageJournal(t, db)
+		var before [6]int
 		request := outageRequest{http.MethodPatch, path, `{"description":"must be refused"}`, outageCookie(workspace, memberToken)}
 		w := serveAtWriterRead(t, t.Context(), handler, request, "authorizeTeamSettingsWrite", roleRead, func() {
+			before = outageMutationCounts(t, db)
+			repaired := start
+			repaired[len(repaired)-1]++
+			if before != repaired {
+				t.Fatalf("counts before the revocation are %v, want only the repair's journal row after %v", before, start)
+			}
+			for id, change := range outageJournal(t, db) {
+				if _, ok := known[id]; ok {
+					continue
+				}
+				slices.Sort(change.Invalidations)
+				if len(change.Records) != 0 || !slices.Equal(change.Invalidations, []string{"authz", "workspace"}) {
+					t.Fatalf("journal row before the revocation is not the repair's: %+v", change)
+				}
+			}
 			if _, err := db.ExecContext(t.Context(), `DELETE FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`,
 				metadata.Workspace.ID, private.ID, member.User.ID); err != nil {
 				t.Fatal("could not revoke fixture team access")
