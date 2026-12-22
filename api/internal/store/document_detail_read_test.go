@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -118,5 +119,64 @@ func TestDocumentDetailReadDuringAPIKeyUse(t *testing.T) {
 				t.Fatal("usage commit did not reach the read check")
 			}
 		})
+	}
+}
+
+func TestDocumentDetailPinnedReaderBinding(t *testing.T) {
+	cfg := journalScaleDatabaseConfig(t)
+	cfg.MaxOpenConns = 1
+	f := openJournalScaleDatabase(t, cfg)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	workspace, user := f.data.Workspace.URLKey, f.data.Viewer
+	doc := domain.Document{ID: "detail-pinned", Creator: user, Content: "pinned document"}
+	if err := f.MutateWorkspace(WithColdWork(ctx, "document detail fixture"), workspace, "test.document_detail_seed", doc.ID, nil, func(data *domain.Bootstrap) error {
+		data.Documents = append(data.Documents, doc)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := f.BeginIssueReadSnapshot(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	req := DocumentReadRequest{Ref: doc.ID, ReadOnly: true}
+	pinned := owner.Context()
+	binding := pinned.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+	held := pinned.Value(workspaceReadKey{}).(workspaceRead)
+	held.reader = &sqlTx{database: f.db}
+	binding.stamp.revision++
+	reject := func(ctx context.Context, ws string, who string, want error) {
+		t.Helper()
+		read, err := f.BeginDocumentDetailRead(ctx, ws, who, nil, req)
+		if read != nil {
+			read.Close()
+		}
+		if read != nil || !errors.Is(err, want) {
+			t.Fatalf("invalid binding returned read=%t err=%v", read != nil, err)
+		}
+	}
+	reject(context.WithValue(pinned, workspaceReadKey{}, held), workspace, user.ID, ErrPeerSnapshotRequired)
+	reject(context.WithValue(pinned, issueRecordSQLSnapshotKey{}, binding), workspace, user.ID, ErrPeerSnapshotRequired)
+	reject(pinned, workspace+"-other", user.ID, ErrPeerSnapshotRequired)
+	reject(pinned, "", user.ID, ErrPeerSnapshotRequired)
+	reject(pinned, workspace, "", ErrAuthForbidden)
+	for range 2 {
+		read, err := f.BeginDocumentDetailRead(pinned, workspace, user.ID, nil, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read.Origin() != DocumentReadCaller || len(read.Data.Documents) != 1 || read.Data.Documents[0].Content != doc.Content {
+			read.Close()
+			t.Fatal("detail escaped the caller snapshot")
+		}
+		read.Close()
+	}
+	if _, err := owner.End(); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

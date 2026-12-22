@@ -47,20 +47,26 @@ func (s *server) searchWorkspace(w http.ResponseWriter, r *http.Request) {
 			delete(types, "release")
 		}
 	}
-	if query != "" && types["document"] && !s.reconcileSearchDocuments(w, r, scope.Workspace) {
+	if query != "" && types["document"] && !s.authorizeAfterSearchCheckpoints(w, r, scope.Workspace) {
 		return
 	}
-	userID := policy.Viewer.ID
-	historyDone := phase("history")
-	if query != "" {
-		_ = s.store.RecordSearch(r.Context(), policy.Workspace.ID, userID, query)
-	}
-	history, _ := s.store.SearchHistory(r.Context(), policy.Workspace.ID, userID, 8)
+	read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	var history []domain.SearchHistoryEntry
 	recent := []domain.RecentResource{}
-	if query == "" {
-		recent, _ = s.store.RecentResources(r.Context(), policy.Workspace.ID, userID, 12)
+	loadHistory := func(ctx context.Context) {
+		historyDone := phase("history")
+		defer historyDone()
+		if query != "" {
+			_ = s.store.RecordSearch(ctx, policy.Workspace.ID, policy.Viewer.ID, query)
+		}
+		history, _ = s.store.SearchHistory(ctx, policy.Workspace.ID, policy.Viewer.ID, 8)
+		if query == "" {
+			recent, _ = s.store.RecentResources(ctx, policy.Workspace.ID, policy.Viewer.ID, 12)
+		}
 	}
-	historyDone()
+	if !pinned || query == "" {
+		loadHistory(ctx)
+	}
 	terms := []string{}
 	if query != "" {
 		terms = append(terms, query)
@@ -140,6 +146,19 @@ func (s *server) searchWorkspace(w http.ResponseWriter, r *http.Request) {
 		results = results[:limit]
 	}
 	s.attachSearchResultLinks(r, results, data)
+	if pinned {
+		if !s.validateIssueRead(w, r, nil) {
+			return
+		}
+		if query != "" {
+			// History is personal state. Record only the accepted attempt, once
+			// the read transaction has released even a single-connection pool.
+			deadline, _ := ctx.Deadline()
+			live, stop := context.WithDeadline(read.request.Context(), deadline)
+			loadHistory(live)
+			stop()
+		}
+	}
 	encodeDone := phase("encode")
 	writeJSON(w, http.StatusOK, domain.SearchResponse{Results: results, History: history, Recent: recent})
 	encodeDone()

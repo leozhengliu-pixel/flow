@@ -1,0 +1,21 @@
+# S4 parent codec
+
+A candidate stays private to one repeatable read transaction. The caller must pin the workspace identity, deployment, phase, generation, coverage and authority, use a bounded private spool, and discard its output on error. The codec neither advances the cursor nor publishes a row. Before replacing a parent, the caller still needs to recheck the parent and child versions and exclude inserts, deletes and moves since the snapshot. Counts alone cannot prove that the contents of two equally long sets agree.
+
+## Invariants
+
+The source is a complete canonical project. Each top-level key must be an exact known spelling and occur at most once. Keep each ordinary member from the opening key quote through the last byte of its value in input order. Whitespace between members is not significant. User references follow their own display migration. The codec changes only the three collections and the six progress fields.
+
+The only extra member is `"_flowProjectSplit":"v1:00000000ffffffff00000000000000000000000000"`. Three lower-case eight-digit hexadecimal counts describe comments, revisions and milestones in that order. All ones means null and zero means an empty array. Two hexadecimal digits describe the six progress fields in projectSplitExactProgress order. The last sixteen hexadecimal digits encode a full-replacement serial. Omission requires a nil slice or a false flag. Values including explicit null, empty array and false are in the one mandatory progress row. The high two bits must be zero. Version, length and alphabet are checked before reading child bodies.
+
+1. For a legacy project the exact verifier requires a bijection between original elements and canonical SQL rows, including predecessor or ordinal, payload, scope and absence of extra rows. It checks JSON numbers lexically. Progress must match every present value and omitted defaults. An old phase-4 parent is usable only under that same proof. Phase 5 rejects it.
+2. For a compact project the header forbids all embedded child fields. The snapshot readers check chain order, cardinality, parent identity and canonical encoding. The unique progress row and its presence mask reconstruct the original fields. Together with the unchanged header spans this recovers equivalent JSON under the exact verifier. A missing tail, missing progress, extra row or malformed marker fails closed.
+3. The marker and its key have fixed byte length, including on the first insertion into a null collection. Header length is independent of child count with all ordinary members fixed. Parsing keeps at most one span per known field and copies one chunk at a time. The existing backfill index and serving readers charge separately for IDs and decoded rows. Encoding retains one child value at a time. Parent input and output use the existing logical frame bound.
+
+Exercise the same parent with zero, one and a thousand comments. Corrupt a same-ID child before compaction, remove a tail after compaction, change null to an empty list, omit a present progress field, and cancel or exhaust work admission. Reject a duplicate key, case or escape alias, mixed format and unknown version. Do not enable live cutover from passing these codec tests.
+
+## Visibility and schema evolution
+
+The codec is internal storage machinery. Before any user-visible read, the resource handler must bind the same transaction to its authorized workspace, call readProjectSplitAuthority and apply the normal project/team visibility predicate. After assembly it must still apply masking and validate the live credential and epoch before delivery. The codec independently rejects a malformed ID or team list, including invalid surrogate pairs and NULs. SQLite must have exactly one physical parent across both text and binary spellings. A well-formed header does not grant visibility.
+
+Only exact keys known to this version of domain.Project and the storage marker are recognized. A syntactically valid future key, even if harmless, blocks compaction and reconstruction until a compatible version explicitly understands it. Neither an escaped alias nor a marker alongside legacy child fields may be interpreted as a different format. The marker is reserved for storage. If the public model ever gains a colliding field, both operations must refuse the row until a new wire version separates them.

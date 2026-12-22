@@ -22,6 +22,7 @@ const recordJournalScopedPolicyVersion = 45
 const recordJournalSeedCursorVersion = 46
 const mysqlJournalInlinePolicyVersion = 47
 const recordJournalDocumentCreationVersion = 48
+const metadataFieldCaptureVersion = 53
 
 var ErrRecordJournalTriggerPermission = errors.New("record journal trigger permission denied; grant TRIGGER or configure server.database.recordJournalCapture as auto or application")
 
@@ -37,6 +38,7 @@ var recordJournalTriggerMigrations = []recordJournalTriggerMigration{
 	{recordJournalScopedPolicyVersion, "scope record journal authorization epochs to policy changes", false},
 	{mysqlJournalInlinePolicyVersion, "preserve full MySQL inline policy keys", true},
 	{recordJournalDocumentCreationVersion, "keep authorization current on first document insert", false},
+	{metadataFieldCaptureVersion, "capture metadata collection versions", false},
 }
 
 type journalStartupStageObserverKey struct{}
@@ -117,6 +119,7 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS record_journal_context(id INTEGER PRIMARY KEY,tx_id VARCHAR(64) NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS record_journal_active(tx_id VARCHAR(64) PRIMARY KEY)`,
 		`CREATE TABLE IF NOT EXISTS record_versions(workspace_key ` + key + ` NOT NULL,field ` + key + ` NOT NULL,record_key ` + recordKey + ` NOT NULL,version BIGINT NOT NULL,deleted INTEGER NOT NULL,PRIMARY KEY(workspace_key,field,record_key))`,
+		metadataFieldVersionSchema(key),
 		`CREATE TABLE IF NOT EXISTS record_journal_dirty(tx_id VARCHAR(64) NOT NULL,workspace_key ` + key + ` NOT NULL,field ` + key + ` NOT NULL,record_key ` + recordKey + ` NOT NULL,source VARCHAR(40) NOT NULL,PRIMARY KEY(tx_id,workspace_key,field,record_key))`,
 		`CREATE TABLE IF NOT EXISTS workspace_authz_epochs(workspace_id VARCHAR(191) PRIMARY KEY,epoch BIGINT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS workspace_record_journal_heads(workspace_id VARCHAR(191) PRIMARY KEY,head BIGINT NOT NULL,pruned BIGINT NOT NULL)`,
@@ -629,6 +632,11 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 					}
 				}
 				spec.body = version(workspace, field, id, deleted) + dirty(workspace, field, id, table)
+				if table == "workspace_metadata_records" {
+					spec.body += metadataFieldVersionTrigger(dialect, event, row)
+				} else if table == "workspace_states" && event != "DELETE" {
+					spec.body += metadataRootVersionTrigger(dialect, event)
+				}
 				if table == "workspace_metadata_records" || table == "workspace_states" || table == "issue_records" || table == "workspace_content_records" {
 					// Old/direct writers do not queue cache revisions. Without
 					// this, a new epoch could be paired with stale installed policy.

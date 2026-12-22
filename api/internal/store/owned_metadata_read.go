@@ -144,6 +144,9 @@ func (s *SQLiteStore) BeginInstalledMetadataRead(ctx context.Context, workspace 
 // charged independently, and nested authority/read helpers admit their own
 // work instead of borrowing its deliberately small descriptor allowance.
 func (r *InstalledMetadataRead) Context(ctx context.Context) (context.Context, error) {
+	if err := requireUnpinnedWorkspace(ctx); err != nil {
+		return nil, err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -159,6 +162,9 @@ func (r *InstalledMetadataRead) Context(ctx context.Context) (context.Context, e
 }
 
 func (r *InstalledMetadataRead) retainSource(ctx context.Context, workspace string) (*metadataLogicalSource, error) {
+	if err := requireUnpinnedWorkspace(ctx); err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -344,6 +350,9 @@ func (s *OwnedMetadataSelection) Close() {
 }
 
 func installedMetadataReadFromContext(ctx context.Context, s *SQLiteStore, workspace string) (*InstalledMetadataRead, bool, error) {
+	if err := requireUnpinnedWorkspace(ctx); err != nil {
+		return nil, true, err
+	}
 	if writing, _ := ctx.Value(scopedMetadataWriteKey{}).(bool); writing {
 		return nil, false, nil
 	}

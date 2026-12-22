@@ -4286,8 +4286,8 @@ func (s *server) downloadExport(w http.ResponseWriter, r *http.Request) {
 				if projectIndex := slices.IndexFunc(data.Projects, func(item domain.Project) bool { return item.ID == projectID }); projectIndex >= 0 {
 					project := data.Projects[projectIndex]
 					if milestoneID != "" {
-						if milestoneIndex := slices.IndexFunc(project.Milestones, func(item domain.ProjectMilestone) bool { return item.ID == milestoneID }); milestoneIndex >= 0 {
-							milestoneName = project.Milestones[milestoneIndex].Name
+						if milestone := store.ChildrenOf(&project).Milestone(milestoneID); milestone != nil {
+							milestoneName = milestone.Name
 						}
 					}
 					for _, initiativeID := range project.Initiatives {
