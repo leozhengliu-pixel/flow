@@ -267,6 +267,7 @@ dialect	./cmd/server	TestImportMultipartSourceHold
 dialect	./cmd/server	TestImportedTeamAggregateCollision
 dialect	./cmd/server	TestInitiativeLinkKeepsUnseenLinks
 dialect	./cmd/server	TestInitiativeLinkReaders
+dialect	./cmd/server	TestInitiativeLinkRemovalAccessChange
 dialect	./cmd/server	TestInstalledDefaultTaskSourceDifferential
 dialect	./cmd/server	TestInstalledExportIdentityLifetime
 dialect	./cmd/server	TestInstalledExportNamespaceDifferential

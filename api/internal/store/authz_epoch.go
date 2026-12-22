@@ -49,6 +49,31 @@ func (s *SQLiteStore) AuthzEpoch(ctx context.Context, workspaceID string) (strin
 	return readAuthzEpoch(ctx, s.db, workspaceID)
 }
 
+type expectedAuthzEpochKey struct{}
+
+// WithExpectedAuthzEpoch makes a project edit commit only while the
+// workspace's policy epoch is the one its caller's access was decided at. The
+// write otherwise fails with ErrResourceAccessChanged before it stores
+// anything, and the caller decides again. An empty epoch expects nothing.
+func WithExpectedAuthzEpoch(ctx context.Context, epoch string) context.Context {
+	return context.WithValue(ctx, expectedAuthzEpochKey{}, epoch)
+}
+
+// checkExpectedAuthzEpoch runs in the write transaction before its first
+// write: the write itself can move the epoch. It takes no lock, because the
+// epoch row comes after the records in the order the writers lock rows.
+func checkExpectedAuthzEpoch(ctx context.Context, tx *sqlTx, workspaceID string) error {
+	expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string)
+	if expected == "" {
+		return nil
+	}
+	current, err := readAuthzEpoch(ctx, tx, workspaceID)
+	if err == nil && current != expected {
+		err = ErrResourceAccessChanged
+	}
+	return err
+}
+
 // ReadMemberJournalStamp returns the journal position alongside live workspace
 // membership and its epoch. Changes endpoints authorize record delivery separately.
 func (s *SQLiteStore) ReadMemberJournalStamp(ctx context.Context, workspace, viewer string) (workspaceID, epoch, head string, err error) {

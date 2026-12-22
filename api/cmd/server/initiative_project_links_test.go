@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 	"flow/api/internal/store"
@@ -302,6 +304,78 @@ func TestInitiativeLinkKeepsUnseenLinks(t *testing.T) {
 
 	f.patch(t, "/api/projects/"+project, map[string]any{"initiatives": []string{}})
 	checkInitiativeLink(t, "unseen, after the administrator's edit", f.bootstrap(t), project, unseen, false)
+}
+
+// changesBeforeWrite runs change before each of the next workspace writes of a
+// store: after the request's access was decided and before the write starts.
+type changesBeforeWrite struct {
+	*coordination.Redis
+	writes int
+	change func() error
+	err    error
+}
+
+func (c *changesBeforeWrite) WithWorkspaceLock(ctx context.Context, workspace string, write func() error) error {
+	if c.writes > 0 {
+		c.writes--
+		c.err = errors.Join(c.err, c.change())
+	}
+	return c.Redis.WithWorkspaceLock(ctx, workspace, write)
+}
+
+// Access that changes between the decision about a removal and its write
+// counts. The link stays when the caller loses the initiative, and a change
+// that does not concern the caller does not refuse the edit.
+func TestInitiativeLinkRemovalAccessChange(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	member, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("link-editor-")+"@example.test", "member", f.public, f.private)
+	_, other := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Other", idgen.New("link-other-")+"@example.test", "member", f.public)
+	project := f.project(t, "Shared project", f.public)
+	linked := f.initiative(t, map[string]any{"name": "Linked", "leadTeamId": f.private})
+	peer, workspaceID := f.peers.stores[1], f.data.Workspace.ID
+	setMember := func(team, userID string, joins bool) error {
+		before, err := peer.AuthzEpoch(t.Context(), workspaceID)
+		if err != nil {
+			return err
+		}
+		if err := peer.SetTeamMembership(t.Context(), workspaceID, team, userID, "member", joins); err != nil {
+			return err
+		}
+		if after, err := peer.AuthzEpoch(t.Context(), workspaceID); err != nil || after == before {
+			return fmt.Errorf("the membership change left the policy epoch at %q: %w", after, err)
+		}
+		return nil
+	}
+	hook := &changesBeforeWrite{Redis: f.peers.servers[0].coordinator}
+	f.peers.stores[0].SetWorkspaceCoordinator(hook)
+	remove := func(when string, writes int, change func() error, linkStays bool) {
+		t.Helper()
+		f.patch(t, "/api/projects/"+project, map[string]any{"initiatives": []string{linked}})
+		checkInitiativeLink(t, when+", before", f.bootstrap(t), project, linked, true)
+		hook.writes, hook.change, hook.err = writes, change, nil
+		status, body := f.request(t, member, "", http.MethodPatch, f.host.URL+"/api/projects/"+project, `{"initiatives":[]}`)
+		if hook.err != nil {
+			t.Fatalf("%s: %v", when, hook.err)
+		}
+		if hook.writes != 0 {
+			t.Errorf("%s: the edit was not decided again, %d changes left", when, hook.writes)
+		}
+		if status != http.StatusOK {
+			t.Errorf("%s: project edit answered %d %s", when, status, body)
+		}
+		checkInitiativeLink(t, when, f.bootstrap(t), project, linked, linkStays)
+	}
+
+	joins := false
+	remove("unrelated changes", 2, func() error {
+		err := setMember(f.public, other.ID, joins)
+		joins = !joins
+		return err
+	}, false)
+	remove("access lost", 1, func() error { return setMember(f.private, user.ID, false) }, true)
+	if status, _ := f.request(t, member, "", http.MethodGet, f.host.URL+"/api/initiatives/"+linked, ""); status == http.StatusOK {
+		t.Fatal("the caller still opens the initiative")
+	}
 }
 
 // Every other way to store a project's links stores them on both records.

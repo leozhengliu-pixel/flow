@@ -54,40 +54,62 @@ func linkProjectInitiatives(data *domain.Bootstrap, project *domain.Project, sto
 	}
 }
 
-// projectInitiativeRemovals decides which initiative links an edit of the
-// project may take away from it: the ones the caller is shown on the project
-// and whose initiative the caller may open. sent is the list of the edit, nil
-// when it leaves the links alone. This is the only place that decides about
-// removing a link through the project; adding one is decided with the
-// request's authorization (projectMutationAllowed).
-func (s *server) projectInitiativeRemovals(r *http.Request, projectID string, sent []string) (func(string) bool, error) {
-	if s.authDisabled {
-		return func(string) bool { return true }, nil
-	}
-	if sent == nil {
-		return func(string) bool { return false }, nil
-	}
-	sent = normalizedStrings(sent)
-	for attempt := 0; ; attempt++ {
-		ids, err := s.readableProjectInitiatives(r, projectID, sent)
-		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 2 {
-			return func(id string) bool { return slices.Contains(ids, id) }, err
+// answerProjectEdit runs the write of a project edit and answers the request.
+// sent is the edit's initiative list, nil when it leaves the links alone.
+// removable decides which links the edit may take away. The write commits only
+// at the policy epoch of that decision (store.WithExpectedAuthzEpoch); when the
+// epoch has moved, the decision is made again and the write runs with the new
+// one, three times at most.
+func (s *server) answerProjectEdit(w http.ResponseWriter, r *http.Request, id string, sent []string, updated *domain.Project, write func(removable func(string) bool, epoch string) error) {
+	for attempt := 1; ; attempt++ {
+		removable, epoch, err := s.projectInitiativeRemovals(r, id, sent)
+		if err == nil {
+			err = write(removable, epoch)
+			if !errors.Is(err, store.ErrResourceAccessChanged) {
+				respondMutation(w, err, http.StatusOK, *updated)
+				return
+			}
+		}
+		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 3 {
+			issueRecordsErrorFor(w, r, err)
+			return
 		}
 	}
 }
 
+// projectInitiativeRemovals decides which initiative links an edit of the
+// project may take away from it: the ones the caller is shown on the project
+// and whose initiative the caller may open. It also returns the policy epoch
+// of the decision, empty when no link can go. This is the only place that
+// decides about removing a link through the project; adding one is decided with
+// the request's authorization (projectMutationAllowed).
+func (s *server) projectInitiativeRemovals(r *http.Request, projectID string, sent []string) (func(string) bool, string, error) {
+	if s.authDisabled {
+		return func(string) bool { return true }, "", nil
+	}
+	if sent == nil {
+		return func(string) bool { return false }, "", nil
+	}
+	ids, epoch, err := s.readableProjectInitiatives(r, projectID, normalizedStrings(sent))
+	if len(ids) == 0 {
+		epoch = ""
+	}
+	return func(id string) bool { return slices.Contains(ids, id) }, epoch, err
+}
+
 // readableProjectInitiatives lists the initiatives the caller is shown on the
-// project and may open, without the ones in skip.
-func (s *server) readableProjectInitiatives(r *http.Request, projectID string, skip []string) ([]string, error) {
+// project and may open, without the ones in skip, and returns the policy epoch
+// they were read at.
+func (s *server) readableProjectInitiatives(r *http.Request, projectID string, skip []string) ([]string, string, error) {
 	ctx, release := beginIndependentMetadataOutputReads(r.Context())
 	defer release()
 	access, err := s.store.ResolveAccess(ctx, workspaceKey(r), authUser(r).ID, documentRecordCredential(r))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	data, allowed, err := s.store.ResourceReadMetadata(ctx, access, "projects", projectID)
 	if err != nil || !allowed {
-		return nil, err
+		return nil, "", err
 	}
 	var ids []string
 	for _, project := range data.Projects {
@@ -100,7 +122,7 @@ func (s *server) readableProjectInitiatives(r *http.Request, projectID string, s
 			}
 			read, err := s.store.BeginResourceAuthorizationRead(ctx, access, "initiatives", id)
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			if read.Allowed {
 				ids = append(ids, id)
@@ -108,5 +130,5 @@ func (s *server) readableProjectInitiatives(r *http.Request, projectID string, s
 			read.Close()
 		}
 	}
-	return ids, nil
+	return ids, access.AuthzEpoch, nil
 }

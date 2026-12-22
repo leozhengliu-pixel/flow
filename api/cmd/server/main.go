@@ -3774,16 +3774,12 @@ func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	removable, err := s.projectInitiativeRemovals(r, id, input.Initiatives)
-	if err != nil {
-		issueRecordsErrorFor(w, r, err)
-		return
-	}
 	var updated domain.Project
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "project.updated")
-	mutate := projectEditWithSuggestionPrune(postCommit, id, input, removable, &updated)
-	err = s.store.UpdatePortfolioProject(ctx, workspaceKey(r), id, input, mutate)
-	respondMutation(w, err, http.StatusOK, updated)
+	s.answerProjectEdit(w, r, id, input.Initiatives, &updated, func(removable func(string) bool, epoch string) error {
+		mutate := projectEditWithSuggestionPrune(postCommit, id, input, removable, &updated)
+		return s.store.UpdatePortfolioProject(store.WithExpectedAuthzEpoch(ctx, epoch), workspaceKey(r), id, input, mutate)
+	})
 }
 
 func (s *server) deleteProject(w http.ResponseWriter, r *http.Request) {
