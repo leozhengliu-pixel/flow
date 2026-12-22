@@ -152,7 +152,9 @@ func TestMySQLIssuePatchConcurrentWorkspaceWrite(t *testing.T) {
 			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 				match := stampQuery
 				if test.insideWrite {
-					match = "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR UPDATE"
+					// A priority-only PATCH holds the epoch shared. Revoke just
+					// before that read, while the membership change can still commit.
+					match = "FROM workspace_authz_epochs WHERE workspace_id=? FOR SHARE"
 				}
 				if !strings.Contains(query, match) {
 					return
@@ -178,6 +180,7 @@ func TestMySQLIssuePatchConcurrentWorkspaceWrite(t *testing.T) {
 			body := fmt.Sprintf(`{"priority":%d,"expectedVersion":%d}`, priority, beforeIssue.Version)
 			w := request(ctx, member, http.MethodPatch, path, body)
 			after := storedIssue(t)
+			t.Logf("%s: after %d concurrent writes, issue PATCH = %d", test.name, writes, w.Code)
 			if writes == 0 || test.continuous && writes != 2 || w.Code != test.wantStatus {
 				t.Fatalf("after %d concurrent writes, issue PATCH = %d (Retry-After %q): %s; stored priority=%d version=%d", writes, w.Code, w.Header().Get("Retry-After"), w.Body, after.Priority, after.Version)
 			}

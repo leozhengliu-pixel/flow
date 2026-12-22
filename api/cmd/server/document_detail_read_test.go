@@ -15,7 +15,15 @@ import (
 )
 
 func TestInlineDocumentEditorSnapshot(t *testing.T) {
-	db := newScaleDatabase(t)
+	// Network databases normally enable checkpoints. Exercise inline reads
+	// with the same explicit mode on the writer and its peer.
+	config := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)
+	config.DocumentCheckpoints = new(false)
+	repo, err := store.OpenDatabase(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := newScaleDatabaseForStore(t, repo, config, true)
 	reader, err := store.OpenDatabase(db.config)
 	if err != nil {
 		t.Fatal(err)

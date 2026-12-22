@@ -52,3 +52,25 @@ func TestLoadRigSeedUsesRealIDPrefixes(t *testing.T) {
 		t.Fatal("no seeded relation was checked")
 	}
 }
+
+// The driver gives each virtual user the issue references in its teams (all
+// of them when it has none), so the sample must reach every team: a 50,000
+// issue seed over 30 teams sampled only 5 teams, and members of the others
+// read and edited issues outside their teams (404 and 403 answers).
+func TestLoadRigIssueRefsCoverEveryTeam(t *testing.T) {
+	for _, size := range []struct{ issues, teams int }{{50000, 30}, {1000, 6}, {500000, 30}, {120000, 12}, {50000, 7}} {
+		step := loadRigIssueRefStep(size.issues, size.teams)
+		seen := map[int]int{}
+		for i := 0; i < size.issues; i += step {
+			if i%25 != 0 {
+				seen[i%size.teams]++
+			}
+		}
+		if len(seen) != size.teams {
+			t.Fatalf("%d issues over %d teams: step %d samples %d teams", size.issues, size.teams, step, len(seen))
+		}
+		if refs := size.issues / step; size.issues >= 8000 && (refs < 2000 || refs > 4500) {
+			t.Fatalf("%d issues: step %d gives %d references", size.issues, step, refs)
+		}
+	}
+}

@@ -113,7 +113,7 @@ func TestLoopAppendOccurrencesAreDates(t *testing.T) {
 	var scheduled domain.LoopRun
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		var err error
-		if scheduled, err = srv.startLoopRun("test-workspace", loop.ID, loopTrigger{Kind: "schedule", ScheduledAt: yesterday}, ""); err == nil || !errors.Is(err, errConflict) || time.Now().After(deadline) {
+		if scheduled, err = srv.startLoopRun(t.Context(), "test-workspace", loop.ID, loopTrigger{Kind: "schedule", ScheduledAt: yesterday}, ""); err == nil || !errors.Is(err, errConflict) || time.Now().After(deadline) {
 			if err != nil {
 				t.Fatal(err)
 			}

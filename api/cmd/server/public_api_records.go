@@ -59,6 +59,9 @@ func (s *server) getTeamRecord(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
+			if s.writePolicyMoved(w, r, &err) {
+				return
+			}
 			if errors.Is(err, store.ErrAuthForbidden) {
 				writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 			} else if errors.Is(err, store.ErrMetadataPageBudget) || errors.Is(err, store.ErrMetadataWorkBudget) {
@@ -156,6 +159,9 @@ func (s *server) getIssueLabelRecord(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		fail := func(err error) {
+			if s.writePolicyMoved(w, r, &err) {
+				return
+			}
 			if errors.Is(err, store.ErrAuthForbidden) {
 				writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 			} else {
@@ -310,6 +316,9 @@ func (s *server) getProjectRecord(w http.ResponseWriter, r *http.Request) {
 					read, err = s.store.BeginProjectedInstalledResourcePointRead(r.Context(), access, "projects", r.PathValue("id"))
 				}
 				if err != nil {
+					if s.writePolicyMoved(w, r, &err) {
+						return
+					}
 					if errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, sql.ErrNoRows) {
 						writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 					} else {
@@ -386,6 +395,9 @@ func (s *server) getInitiativeRecord(w http.ResponseWriter, r *http.Request) {
 					read, err = s.store.BeginProjectedInstalledResourcePointRead(r.Context(), access, "initiatives", r.PathValue("id"))
 				}
 				if err != nil {
+					if s.writePolicyMoved(w, r, &err) {
+						return
+					}
 					if errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, sql.ErrNoRows) {
 						writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 					} else {

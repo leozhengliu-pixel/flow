@@ -46,7 +46,7 @@ func (s *SQLiteStore) AuthenticateAPIKeyRecord(ctx context.Context, workspaceHin
 	if ctx.Value(pollingCredentialKey{}) == true {
 		defer telemetry.Begin(ctx, telemetry.CredentialPolicy).End()
 	}
-	return s.checkLiveKeyRecord(ctx, result, workspace, hash, approved)
+	return s.checkLiveKeyRecord(ctx, result, workspace, hash, approved, nil)
 }
 
 // APIKeyAuthenticationByID is AuthenticateAPIKeyRecord for a caller that holds
@@ -54,6 +54,12 @@ func (s *SQLiteStore) AuthenticateAPIKeyRecord(ctx context.Context, workspaceHin
 // the same live checks, including revocation, expiry, the owner's membership,
 // application and authorization state.
 func (s *SQLiteStore) APIKeyAuthenticationByID(ctx context.Context, workspace, keyID string, approved func(*domain.Bootstrap, string, []string) bool) (APIKeyAuthentication, error) {
+	return s.apiKeyAuthenticationByID(ctx, workspace, keyID, approved, nil)
+}
+
+// bindHome runs before reading registration policy. Writers can bind a
+// foreign registration to their transaction without a second credential read.
+func (s *SQLiteStore) apiKeyAuthenticationByID(ctx context.Context, workspace, keyID string, approved func(*domain.Bootstrap, string, []string) bool, bindHome func(string, string) error) (APIKeyAuthentication, error) {
 	result := APIKeyAuthentication{}
 	if workspace == "" || keyID == "" {
 		return result, ErrAuthForbidden
@@ -72,10 +78,10 @@ func (s *SQLiteStore) APIKeyAuthenticationByID(ctx context.Context, workspace, k
 	if result.Key.ID != keyID || result.Key.SecretHash == "" {
 		return result, ErrAuthForbidden
 	}
-	return s.checkLiveKeyRecord(ctx, result, workspace, result.Key.SecretHash, approved)
+	return s.checkLiveKeyRecord(ctx, result, workspace, result.Key.SecretHash, approved, bindHome)
 }
 
-func (s *SQLiteStore) checkLiveKeyRecord(ctx context.Context, result APIKeyAuthentication, workspace, hash string, approved func(*domain.Bootstrap, string, []string) bool) (APIKeyAuthentication, error) {
+func (s *SQLiteStore) checkLiveKeyRecord(ctx context.Context, result APIKeyAuthentication, workspace, hash string, approved func(*domain.Bootstrap, string, []string) bool, bindHome func(string, string) error) (APIKeyAuthentication, error) {
 	var raw []byte
 	key := result.Key
 	if key.GrantType == "" && key.AuthorizationID == "" && strings.HasPrefix(key.OAuthClientID, "flow_client_") {
@@ -88,6 +94,7 @@ func (s *SQLiteStore) checkLiveKeyRecord(ctx context.Context, result APIKeyAuthe
 		return result, err
 	}
 	principalID := result.User.ID
+	ctx = applicationPolicyContext(ctx, principalID, result.Workspace.ID)
 	app, err := s.resolveAppUser(ctx, &result.User)
 	if err != nil {
 		return result, err
@@ -125,6 +132,11 @@ func (s *SQLiteStore) checkLiveKeyRecord(ctx context.Context, result APIKeyAuthe
 		}
 		if !ok {
 			return result, ErrAuthForbidden
+		}
+		if bindHome != nil && home != workspace {
+			if err := bindHome(home, key.OAuthClientID); err != nil {
+				return result, err
+			}
 		}
 		client, err := s.workspaceOAuthApplication(ctx, home, key.OAuthClientID)
 		if err != nil {

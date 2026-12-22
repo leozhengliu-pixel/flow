@@ -45,6 +45,10 @@ func TestColdDispatchRegistrationAndCancellation(t *testing.T) {
 
 func TestColdDispatchNestedAndPublication(t *testing.T) {
 	f, view, workspace := scaleColdReadFixture(t)
+	// Publish the writer's own native postimage. The path from a known
+	// publication needs more work than this fixture admits
+	// (TestUnpublishedWriteStaysMarkedUntilRefreshed).
+	forgetColdPublications(view.metadataResidency, workspace)
 	expected, found := f.WorkspaceMetadata(workspace)
 	if !found {
 		t.Fatal("owned source missing")
