@@ -128,7 +128,10 @@ func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, 
 		return nil, err
 	}
 	issueQuery := IssueRecordQuery{Workspace: query.Workspace, Access: &issueAccess}
-	if err := refreshProjectPageIssueCounts(ctx, tx, issueQuery, read.Page.Items); err != nil {
+	counts := telemetry.Begin(ctx, telemetry.ProjectListIssueCounts)
+	err = refreshProjectPageIssueCounts(ctx, tx, issueQuery, read.Page.Items)
+	counts.End()
+	if err != nil {
 		return nil, err
 	}
 	if err := tx.Rollback(); err != nil {
@@ -808,11 +811,14 @@ func (p *projectDirectoryPager) canonical(ctx context.Context, s *SQLiteStore, t
 func (p *projectDirectoryPager) projectJSON(ctx context.Context, cursor *ResourceRead, input io.ReaderAt, size int64) error {
 	part := metadataCollectionRange{size: size}
 	parser := taskIssueJSON{ctx: ctx, input: input, owner: cursor, fields: projectDirectoryJSONFields(p.fields, false)}
-	if err := parser.validate(part, reflect.TypeFor[domain.Project](), 0); err != nil {
+	// One pass checks the record and finds its fields. The histories and bodies
+	// a list leaves out are most of a record, and are not read again.
+	fields, err := parser.validateFields(part, reflect.TypeFor[domain.Project](), 0, true)
+	if err != nil {
 		return err
 	}
 	var predicate domain.Project
-	if err := parser.project(part, reflect.ValueOf(&predicate).Elem(), 0); err != nil {
+	if err := parser.projectFields(part, fields, reflect.ValueOf(&predicate).Elem()); err != nil {
 		return err
 	}
 	selected, stop := p.accepts(predicate)
@@ -826,7 +832,7 @@ func (p *projectDirectoryPager) projectJSON(ctx context.Context, cursor *Resourc
 	parser.owner = output
 	parser.fields = projectDirectoryJSONFields(append(slices.Clone(projectDirectoryListFields), "Milestones"), true)
 	var project domain.Project
-	if err := parser.project(part, reflect.ValueOf(&project).Elem(), 0); err != nil {
+	if err := parser.projectFields(part, fields, reflect.ValueOf(&project).Elem()); err != nil {
 		output.Close()
 		return err
 	}
