@@ -383,6 +383,17 @@ func TestIssueReactionWriterGolden(t *testing.T) {
 					if got.Calls != wantCalls || len(got.Events) != wantEvents || len(got.Webhooks) != wantEvents || len(got.Realtime) != wantEvents {
 						t.Fatal("reaction callback/publication count changed", got.Calls, len(got.Events), len(got.Webhooks), len(got.Realtime))
 					}
+					var progressJobs int
+					if err := repo.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM post_commit_jobs WHERE workspace_key=? AND kind='project_progress'`, workspace).Scan(&progressJobs); err != nil {
+						t.Fatal(err)
+					}
+					wantProgress := 0
+					if scoped && !failed && mode != "stale-progress" {
+						wantProgress = 1
+					}
+					if progressJobs != wantProgress {
+						t.Fatalf("queued progress jobs=%d want %d", progressJobs, wantProgress)
+					}
 					if failed {
 						if !reflect.DeepEqual(got.Business, before) || !reflect.DeepEqual(got.Metadata, beforeMetadata) || !reflect.DeepEqual(got.Indexes, beforeIndexes) {
 							t.Fatal("failed reaction changed business, metadata, or index rows")
@@ -438,6 +449,13 @@ func TestIssueReactionWriterGolden(t *testing.T) {
 						}
 						if scoped && len(got.Webhooks[0].([]any)[4].(json.RawMessage)) != 0 {
 							t.Fatal("issue-record reaction added ordinary PreviousValues")
+						}
+						if wantProgress == 1 {
+							pending := documentPointStoredProject(t, f, "p21-project")
+							if len(pending.ProgressHistory) != 0 {
+								t.Fatal("reaction wrote progress in the foreground")
+							}
+							runProjectProgressFixture(t, repo, workspace)
 						}
 						// The installed image omits progress histories; the
 						// rebuild is checked on the stored project row.

@@ -326,7 +326,7 @@ func TestLoopRunStartOutcomes(t *testing.T) {
 					var results []outcome
 					start := func() outcome {
 						trigger := loopTrigger{Kind: "manual", EntityType: spec.entity[0], EntityID: spec.entity[1]}
-						run, err := service.startLoopRun(workspace, loopID, trigger, f.data.Viewer.ID)
+						run, err := service.startLoopRun(t.Context(), workspace, loopID, trigger, f.data.Viewer.ID)
 						switch {
 						case spec.wantErr != nil && !errors.Is(err, spec.wantErr):
 							t.Errorf("start error %v, want %v", err, spec.wantErr)
@@ -365,7 +365,7 @@ func TestLoopRunStartOutcomes(t *testing.T) {
 					case "event":
 						event := spec.event
 						event.ID, event.Payload, event.CreatedAt = prefix+"event", json.RawMessage(`{}`), started
-						service.dispatchLoopTriggers(workspace, event)
+						service.dispatchLoopTriggers(t.Context(), &routedEvent{workspace: workspace, event: event})
 					}
 					if spec.rejectCreate || spec.rejectEnqueue {
 						dropRejection()

@@ -356,7 +356,7 @@ func (w *savedViewWrite) validateAccess(ctx context.Context, s *SQLiteStore, tx 
 	}
 	epoch, err := readAuthzEpoch(ctx, tx, workspaceID)
 	if err != nil || epoch == access.AuthzEpoch {
-		return err
+		return beforeCommitReadError(ctx, err)
 	}
 	// Check the policy on the same transaction that owns the view inputs.
 	if s.dialect == "sqlite" && access.policy.key == nil &&
@@ -413,17 +413,6 @@ func (s *SQLiteStore) BeginSharedSavedViewRead(ctx context.Context, workspace, t
 		}
 	}
 	return data, owner.Close, nil
-}
-
-func (s *SQLiteStore) reloadSavedViewSource(ctx context.Context, workspace string) error {
-	if s.dialect == "sqlite" {
-		return s.ReloadWorkspace(ctx, workspace)
-	}
-	if err := s.writeMu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer s.writeMu.Unlock()
-	return s.reloadResidentWorkspace(ctx, workspace)
 }
 
 func (s *SQLiteStore) readInstalledSharedSavedView(ctx context.Context, workspace, token string) (_ domain.Bootstrap, _ func(), err error) {

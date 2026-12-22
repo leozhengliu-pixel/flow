@@ -82,6 +82,10 @@ var captureTables = map[string]*captureTable{
 	"domain_events": {name: "domain_events", pk: []string{"id"}, inserts: true},
 }
 
+func (t *captureTable) metadata() bool {
+	return t.name == "workspace_metadata_records" || t.name == "workspace_states"
+}
+
 func (t *captureTable) touched(assigned map[string]captureValue) bool {
 	if !t.updates {
 		return false
@@ -136,6 +140,9 @@ func (t *captureTable) columns(q string) []string {
 	case "workspace_states":
 		policy := "SHA2(" + journalRootPolicySQL("mysql", c("data")) + ",256)"
 		cols = append(cols, c("workspace_key"), "'@core'", "'root'", "SHA2("+c("data")+",256)", policy, c("workspace_id"))
+		for _, field := range fenceableFields {
+			cols = append(cols, "SHA2("+metadataRootFieldSQL("mysql", c("data"), field)+",256)")
+		}
 	case "issue_records":
 		cols = append(cols, c("workspace_key"), "'issues'", c("id"), "SHA2(CONCAT("+c("collection_order")+",'|',"+c("data")+"),256)", policyState(), "''")
 	case "workspace_content_records":
@@ -167,6 +174,7 @@ type captureRow struct {
 	pk                                   []string
 	workspace, field, key, state, policy string
 	aux                                  string
+	rootFields                           []string
 }
 
 func (r captureRow) id() string { return strings.Join(r.pk, "\x00") }
@@ -195,6 +203,7 @@ type captureMember struct{ workspaceID, workspaceKey, user string }
 // captureEffects collects the journal inputs one statement produces.
 type captureEffects struct {
 	versions        [][4]any
+	fieldBumps      map[[2]string]int
 	dirty           [][4]string
 	epochs          map[string]bool
 	events          [][2]string
@@ -232,8 +241,12 @@ func (tx *sqlTx) captureExec(ctx context.Context, query string, args ...any) err
 	return err
 }
 
-func scanCaptureRow(rows *sql.Rows, width int) (captureRow, error) {
-	values := make([]sql.NullString, width+6)
+func scanCaptureRow(rows *sql.Rows, table *captureTable) (captureRow, error) {
+	width, extra := len(table.pk), 0
+	if table.name == "workspace_states" {
+		extra = len(fenceableFields)
+	}
+	values := make([]sql.NullString, width+6+extra)
 	targets := make([]any, len(values))
 	for i := range values {
 		targets[i] = &values[i]
@@ -247,6 +260,9 @@ func scanCaptureRow(rows *sql.Rows, width int) (captureRow, error) {
 	}
 	row.workspace, row.field, row.key = values[width].String, values[width+1].String, values[width+2].String
 	row.state, row.policy, row.aux = values[width+3].String, values[width+4].String, values[width+5].String
+	for _, value := range values[width+6:] {
+		row.rootFields = append(row.rootFields, value.String)
+	}
 	return row, nil
 }
 
@@ -281,7 +297,7 @@ func (tx *sqlTx) readCaptureRows(ctx context.Context, table *captureTable, keys 
 			query += " FOR UPDATE"
 		}
 		err := tx.captureQuery(ctx, query, args, func(rows *sql.Rows) error {
-			row, err := scanCaptureRow(rows, width)
+			row, err := scanCaptureRow(rows, table)
 			result = append(result, row)
 			return err
 		})
@@ -314,6 +330,14 @@ func (tx *sqlTx) captureBefore(ctx context.Context, query string, args []any) (*
 	plan := &capturePlan{table: table, st: st, pre: map[string]captureRow{}}
 	switch st.verb {
 	case captureUpdate:
+		// A multi-table UPDATE reports one combined count. The locked
+		// rows of its first table cannot account for all of its writes.
+		if table.metadata() && st.from != table.name {
+			if _, _, multi, ok := targetFrom(st.from); !ok || multi {
+				plan.coarse = "multi-table metadata update"
+				return plan, nil
+			}
+		}
 		if !table.touched(st.assigned) {
 			return nil, nil
 		}
@@ -428,7 +452,7 @@ func (tx *sqlTx) capturePreFilter(ctx context.Context, plan *capturePlan) error 
 	}
 	query += " FOR UPDATE"
 	return tx.captureQuery(ctx, query, st.filterArgs, func(rows *sql.Rows) error {
-		row, err := scanCaptureRow(rows, len(plan.table.pk))
+		row, err := scanCaptureRow(rows, plan.table)
 		if err == nil && plan.pre[row.id()].pk == nil {
 			plan.pre[row.id()] = row
 			plan.preOrder = append(plan.preOrder, row)
@@ -616,6 +640,12 @@ func (tx *sqlTx) captureChanged(ctx context.Context, table *captureTable, row ca
 		return nil
 	}
 	effects.versions = append(effects.versions, [4]any{row.workspace, row.field, row.key, 0})
+	if table.name == "workspace_metadata_records" {
+		effects.bumpField(row)
+		if old != nil && old.workspace == row.workspace && old.field != row.field {
+			effects.bumpField(*old)
+		}
+	}
 	effects.dirty = append(effects.dirty, [4]string{row.workspace, row.field, row.key, table.name})
 	kind := cacheKindIssues
 	if table.name == "workspace_metadata_records" || table.name == "workspace_states" {
@@ -635,6 +665,11 @@ func (tx *sqlTx) captureChanged(ctx context.Context, table *captureTable, row ca
 			return tx.capturePolicyEpoch(ctx, row.workspace, effects)
 		}
 	case "workspace_states":
+		for i, field := range fenceableFields {
+			if old == nil || old.rootFields[i] != row.rootFields[i] {
+				effects.bumpField(captureRow{workspace: row.workspace, field: field})
+			}
+		}
 		if old == nil || old.policy != row.policy || old.workspace != row.workspace || old.aux != row.aux {
 			effects.epochs[row.aux] = true
 			if old != nil && old.aux != row.aux {
@@ -771,6 +806,9 @@ func (tx *sqlTx) captureDeleted(ctx context.Context, plan *capturePlan, effects 
 }
 
 func (tx *sqlTx) captureTombstone(table *captureTable, row captureRow, effects *captureEffects) {
+	if table.name == "workspace_metadata_records" {
+		effects.bumpField(row)
+	}
 	effects.versions = append(effects.versions, [4]any{row.workspace, row.field, row.key, 1})
 	effects.dirty = append(effects.dirty, [4]string{row.workspace, row.field, row.key, table.name})
 	if tx.journalToken == "" {
@@ -789,6 +827,18 @@ func (tx *sqlTx) captureTombstone(table *captureTable, row captureRow, effects *
 
 func (tx *sqlTx) captureUpdated(ctx context.Context, plan *capturePlan, affected int64, counted bool, effects *captureEffects) error {
 	table, st := plan.table, plan.st
+	if table.metadata() {
+		// At READ COMMITTED a row absent from the locking SELECT can be
+		// inserted before the UPDATE. The read-back below only knows the
+		// locked keys. Counts can exclude unchanged rows, so this is an
+		// upper bound, not an equality check for batched writes.
+		if !counted || affected < 0 {
+			return ErrRecordJournalCoverage
+		}
+		if affected > int64(len(plan.preOrder)) {
+			return ErrConcurrentWrite
+		}
+	}
 	keyChanged := false
 	for _, column := range table.pk {
 		if _, ok := st.assigned[column]; ok {
@@ -805,7 +855,7 @@ func (tx *sqlTx) captureUpdated(ctx context.Context, plan *capturePlan, affected
 		return key
 	}
 	if !keyChanged && counted && affected == int64(len(plan.preOrder)) && table.onlyRelevant(st.assigned) &&
-		table.name != "workspace_metadata_records" && table.name != "workspace_states" && table.name != "application_installations" && table.name != "auth_sessions" && table.name != "issue_records" {
+		!table.metadata() && table.name != "application_installations" && table.name != "auth_sessions" && table.name != "issue_records" {
 		// Every locked row changed a relevant column: no read-back needed.
 		for _, row := range plan.preOrder {
 			old := row
@@ -924,6 +974,9 @@ func (tx *sqlTx) applyCaptureEffects(ctx context.Context, effects *captureEffect
 			return err
 		}
 	}
+	if err := tx.applyFieldBumps(ctx, effects.fieldBumps); err != nil {
+		return err
+	}
 	// Match the trigger's first-version check after applying the version writes.
 	for start := 0; start < len(effects.documentInserts); start += captureKeyBatchSize {
 		part := effects.documentInserts[start:min(start+captureKeyBatchSize, len(effects.documentInserts))]
@@ -1009,6 +1062,13 @@ func (tx *sqlTx) captureResync(ctx context.Context, plan *capturePlan) error {
 		table = "unknown"
 	}
 	slog.Warn("record journal application capture scheduled a journal repair", "table", table, "reason", plan.coarse)
+	// The repair rebuilds per-record versions. Invalidate field snapshots too,
+	// including those taken before the first change in an empty collection.
+	if table == "workspace_metadata_records" || table == "workspace_states" || table == "unknown" {
+		if err := tx.invalidateFieldVersions(ctx, "1=1", nil); err != nil {
+			return err
+		}
+	}
 	if err := tx.captureExec(ctx, "INSERT INTO record_journal_coverage(workspace_key,phase,last_field,last_key) SELECT workspace_key,0,'','' FROM workspace_states ON DUPLICATE KEY UPDATE phase=0,last_field='',last_key=''"); err != nil {
 		return err
 	}

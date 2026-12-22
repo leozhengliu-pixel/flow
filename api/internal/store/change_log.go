@@ -54,6 +54,26 @@ type domainEventRow struct {
 	WorkspaceKey          string
 }
 
+const insertDomainEventSQL = `INSERT INTO domain_events(id,event_type,aggregate_id,payload,previous_values,created_at,workspace_id,seq,actor_id,aggregate_field) VALUES(?,?,?,?,?,?,?,?,?,?)`
+
+type scopedEventFieldKey struct{}
+
+type scopedEventField struct {
+	eventID, field string
+}
+
+// A registered event can deliberately have no type, for example when an
+// imported integration ID also identifies a nested object.
+func storedAggregateField(ctx context.Context, row domainEventRow) any {
+	if ref := eventAggregateRef(row.Type, row.AggregateID); ref.Kind != "" {
+		return ref.Kind
+	}
+	if selected, ok := ctx.Value(scopedEventFieldKey{}).(scopedEventField); ok && selected.eventID == row.ID {
+		return selected.field
+	}
+	return nil
+}
+
 // insertDomainEvent appends the event and assigns its change-log cursor. It
 // must run inside the mutation's transaction so the event and the change
 // commit together; through an *sqlTx on MySQL or PostgreSQL the cursor is
@@ -100,7 +120,7 @@ func insertDomainEvent(ctx context.Context, db domainEventExecer, row domainEven
 			actor = user.ID
 		}
 	}
-	return db.ExecContext(ctx, `INSERT INTO domain_events(id,event_type,aggregate_id,payload,previous_values,created_at,workspace_id,seq,actor_id) VALUES(?,?,?,?,?,?,?,?,?)`, row.ID, row.Type, eventAggregateKey(row.AggregateID), row.Payload, row.PreviousValues, normalizeStoredTime(row.CreatedAt), workspace, seq, actor)
+	return db.ExecContext(ctx, insertDomainEventSQL, row.ID, row.Type, eventAggregateKey(row.AggregateID), row.Payload, row.PreviousValues, normalizeStoredTime(row.CreatedAt), workspace, seq, actor, storedAggregateField(ctx, row))
 }
 
 func nextWorkspaceSeq(ctx context.Context, db domainEventExecer, workspaceID string) (int64, error) {
@@ -220,10 +240,23 @@ func (s *SQLiteStore) WorkspaceChangeHead(ctx context.Context, workspaceKey stri
 // is not in the change log.
 func (s *SQLiteStore) DomainEventSeq(ctx context.Context, eventID string) int64 {
 	var seq sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, `SELECT seq FROM domain_events WHERE id=?`, eventID).Scan(&seq); err != nil {
+	if err := s.db.QueryRowContext(s.db.withCriticalReads(ctx), `SELECT seq FROM domain_events WHERE id=?`, eventID).Scan(&seq); err != nil {
 		return 0
 	}
 	return seq.Int64
+}
+
+// Old events keep NULL. A rolling upgrade can still insert old-format
+// rows without a default or a backfill of inferred types.
+func (s *SQLiteStore) addDomainEventAggregateField(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `ALTER TABLE domain_events ADD COLUMN aggregate_field VARCHAR(191)`)
+	if err != nil {
+		message := strings.ToLower(err.Error())
+		if strings.Contains(message, "duplicate column") || strings.Contains(message, "already exists") {
+			return nil
+		}
+	}
+	return err
 }
 
 func (s *SQLiteStore) addChangeLog(ctx context.Context) error {

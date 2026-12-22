@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,11 +124,13 @@ func assertInstalled(t *testing.T, view *SQLiteStore, workspace string, prior *m
 }
 
 func TestDiscussionMetadataAtomicPublication(t *testing.T) {
-	for _, mode := range []string{
+	for _, name := range []string{
 		"point-update", "point-delete", "complete-field", "peer-field-merge",
 		"peer-deleted", "complete-peer-merge", "unknown-source", "noop-core-declaration", "rollback", "commit-rejected",
+		"peer-field-merge/full", "peer-deleted/full", "complete-peer-merge/full",
 	} {
-		t.Run(mode, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
+			mode, full := strings.CutSuffix(name, "/full")
 			f, view, source := discussionFixture(t, mode == "unknown-source")
 			workspace := f.data.Workspace.URLKey
 			readScope := MetadataRecordScope{Fields: []string{"threadSubscriptions", "integrationConnections", "settings", "cycles", "userSettings"}}
@@ -270,6 +273,19 @@ func TestDiscussionMetadataAtomicPublication(t *testing.T) {
 				if !retryJSONEqual(discussionRow(t, f.db, workspace), canonicalWanted) {
 					t.Fatal("canonical metadata lost callback delta or peer merge")
 				}
+				// A selected view inherits a verified baseline. Exercise the
+				// same peer commits without one to force canonical recovery.
+				if peerChanged {
+					var n int
+					err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='userSettings' AND record_key=?`, workspace, f.data.Viewer.ID).Scan(&n)
+					if err != nil || n != 0 {
+						t.Fatal("expected generated settings without a stored row", n, err)
+					}
+					if full {
+						forgetColdPublications(view.metadataResidency, workspace)
+					}
+				}
+				incrementals, fulls := residentReloadIncrementals.Load(), residentReloadFulls.Load()
 				reloadStarted := time.Now()
 				if err := publication.Install(); err != nil {
 					t.Fatal(err)
@@ -279,14 +295,24 @@ func TestDiscussionMetadataAtomicPublication(t *testing.T) {
 				actual, selectErr := current.Select(t.Context(), readScope, 2<<20)
 				stamp, stampErr := readMetadataStamp(t.Context(), f.db, workspace)
 				if peerChanged {
-					// A captured peer commit forces a canonical reload. The warm
-					// fixture omits viewer settings, so recovery adds the default.
+					want := [2]int64{1, 0}
+					if full {
+						want = [2]int64{0, 1}
+					}
+					if got := [2]int64{residentReloadIncrementals.Load() - incrementals, residentReloadFulls.Load() - fulls}; got != want {
+						t.Fatalf("incremental/full reloads = %v, want %v", got, want)
+					}
 					user := f.data.Viewer.ID
 					settings := defaultUserSettings(user)
-					settings.UpdatedAt = actual.UserSettings[user].UpdatedAt
-					if settings.UpdatedAt.Before(reloadStarted) || settings.UpdatedAt.After(time.Now()) {
-						t.Fatal("peer recovery did not synthesize current viewer defaults", settings.UpdatedAt)
+					observed := actual.UserSettings[user]
+					if full {
+						if observed.UpdatedAt.Before(reloadStarted) || observed.UpdatedAt.After(time.Now()) {
+							t.Fatal("peer recovery did not synthesize current viewer defaults", observed.UpdatedAt)
+						}
+					} else if observed.UpdatedAt.IsZero() || !reflect.DeepEqual(observed, native.UserSettings[user]) {
+						t.Fatal("incremental reload changed the untouched viewer settings")
 					}
+					settings.UpdatedAt = observed.UpdatedAt
 					expected.UserSettings = map[string]domain.UserSettings{user: settings}
 				} else if !exact {
 					stamp.revision = -1

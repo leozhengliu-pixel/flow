@@ -85,6 +85,18 @@ func (g *loopRunGuard) release(key string) {
 	g.recent[key] = time.Now()
 }
 
+// abandon releases a key whose run did not start for err. A start refused
+// work room is tried again, so it does not begin the retrigger cooldown.
+func (g *loopRunGuard) abandon(key string, err error) {
+	if !store.MetadataWorkContended(err) {
+		g.release(key)
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.inFlight, key)
+}
+
 func loopByID(data *domain.Bootstrap, id string) *domain.Loop {
 	for index := range data.Loops {
 		if data.Loops[index].ID == id {
@@ -277,7 +289,7 @@ func (s *server) runLoopNow(w http.ResponseWriter, r *http.Request) {
 		}
 		trigger.EntityType, trigger.EntityID = entityType, entityID
 	}
-	run, err := s.startLoopRun(data.Workspace.URLKey, loop.ID, trigger, authUser(r).ID)
+	run, err := s.startLoopRun(context.Background(), data.Workspace.URLKey, loop.ID, trigger, authUser(r).ID)
 	if errors.Is(err, errLoopUnavailable) {
 		writeError(w, http.StatusConflict, strings.TrimPrefix(err.Error(), errLoopUnavailable.Error()+": "))
 		return
@@ -1464,7 +1476,7 @@ func (s *server) runDueLoops(workspace string, now time.Time) {
 			continue
 		}
 		s.setLoopNextRun(workspace, loop.ID, nextLoopRun(loop.TriggerConfig, loop.CreatedAt, now))
-		if _, err := s.startLoopRun(workspace, loop.ID, loopTrigger{Kind: "schedule", ScheduledAt: *next}, ""); err != nil && !errors.Is(err, errConflict) {
+		if _, err := s.startLoopRun(context.Background(), workspace, loop.ID, loopTrigger{Kind: "schedule", ScheduledAt: *next}, ""); err != nil && !errors.Is(err, errConflict) {
 			log.Printf("Scheduled loop workspace=%s loop=%s: %v", workspace, loop.ID, err)
 		}
 	}

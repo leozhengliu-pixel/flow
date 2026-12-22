@@ -588,7 +588,7 @@ func (m *mentionResolver) urlTarget(raw, text string, link bool) (mentionAttrs, 
 			break
 		}
 		if milestoneID, ok := strings.CutPrefix(hash, "milestone-"); ok {
-			for _, milestone := range project.Milestones {
+			for _, milestone := range store.ChildrenOf(project).Milestones() {
 				if milestone.ID == milestoneID {
 					return mentionAttrs{Kind: "milestone", ID: milestone.ID, Label: milestone.Name, Href: m.projectPath(*project) + "#milestone-" + milestone.ID}, true
 				}

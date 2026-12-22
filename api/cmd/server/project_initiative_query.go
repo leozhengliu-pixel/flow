@@ -444,7 +444,7 @@ noCustomers:
 			}
 			dates = append(dates, from.Format("2006-01-02"), to.Format("2006-01-02"))
 		}
-		for _, m := range project.Milestones {
+		for _, m := range store.ChildrenOf(&project).Milestones() {
 			dates = append(dates, scaleString(m.TargetDate))
 		}
 		for _, date := range dates {
@@ -529,8 +529,8 @@ func scaleProjectValues(p domain.Project, q scaleQuery) map[string][]string {
 		}
 	}
 	milestones := []string{}
-	if len(p.Milestones) > 0 {
-		milestones = []string{p.Milestones[0].Name}
+	if items := store.ChildrenOf(&p).Milestones(); len(items) > 0 {
+		milestones = []string{items[0].Name}
 	}
 	return map[string][]string{"status": {p.Status.Name}, "priority": {map[int]string{0: "none", 1: "urgent", 2: "high", 3: "medium", 4: "low"}[p.Priority]}, "lead": {lead}, "members": p.MemberIDs, "health": {map[string]string{"onTrack": "on-track", "atRisk": "at-risk", "offTrack": "off-track", "noUpdate": "no-update"}[p.Health]}, "dates": dates, "labels": labels, "teams": p.TeamIDs, "milestones": milestones, "project": {p.ID}}
 }
