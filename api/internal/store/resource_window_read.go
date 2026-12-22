@@ -87,11 +87,17 @@ func (s *SQLiteStore) beginResourceWindowRead(ctx context.Context, workspace, us
 	}
 	if current {
 		r.owner.source = source
-		err = r.installed(ctx, kind, userID)
+		err = r.installed(trackMetadataWorkDemand(ctx), kind, userID)
 	} else {
-		stamp, epoch, err = r.canonical(ctx, workspace, kind, userID)
+		stamp, epoch, err = r.canonical(trackMetadataWorkDemand(ctx), workspace, kind, userID)
 	}
 	if err != nil {
+		if errors.Is(err, ErrMetadataWorkBudget) && !MetadataWorkContended(err) {
+			// The window does not fit, however idle the server is: a page
+			// budget refusal sends the client to the compatibility reads, a
+			// work budget one would ask it to try again.
+			err = errors.Join(ErrMetadataPageBudget, err)
+		}
 		return nil, err
 	}
 	output := r.owner.metadataOutputContext(ctx)
