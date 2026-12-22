@@ -1,0 +1,103 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"flow/api/internal/coordination"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+
+	"github.com/alicebob/miniredis/v2"
+)
+
+func TestProjectSummaryAdmissionRace(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	writer := openScaleServerTestStore(t, config)
+	f := apiKeyScopeFixture(t, writer)
+	ws, id := f.data.Workspace.URLKey, f.data.Workspace.ID
+	member, actor := resourceAccessScaleJoin(t, f, "Summary editor", idgen.New("summary-member-")+"@example.test", "member", "scope-public")
+	_, other := resourceAccessScaleJoin(t, f, "Other editor", idgen.New("other-")+"@example.test", "member", "scope-public")
+	redis := miniredis.RunT(t)
+	coordinator, err := coordination.Open(t.Context(), coordination.Config{
+		Mode: "standalone", Addrs: []string{redis.Addr()}, Prefix: idgen.New("summary-lag"), ConnectTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = coordinator.Close() })
+	reader := openScaleServerTestStore(t, config)
+	var refreshes atomic.Int64
+	peer := &server{store: reader, coordinator: coordinator, uploadPath: t.TempDir(),
+		reloadWorkspaceFn: func(context.Context, string) error {
+			refreshes.Add(1)
+			return errors.New("summary waited for a workspace refresh")
+		},
+	}
+	peer.coordinationStarted.Store(true)
+	handler := newTestHandler(t, peer)
+	if err := peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	const project = "scope-allowed-project"
+	for _, test := range []struct {
+		name           string
+		status         int
+		checks, events int64
+	}{
+		{"unrelated", http.StatusOK, 2, 1},
+		{"continuous", http.StatusServiceUnavailable, 2, 0},
+		{"revoked", http.StatusForbidden, 1, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := writer.UpdateMemberRole(t.Context(), id, other.ID, "member"); err != nil {
+				t.Fatal(err)
+			}
+			var checks, events atomic.Int64
+			ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if strings.Contains(q, "INSERT INTO domain_events(") && len(args) >= 3 && args[1] == "project.updated" && args[2] == project {
+					events.Add(1)
+				}
+				if !strings.Contains(q, "FROM workspace_states w CROSS JOIN record_journal_mode m") || !strings.Contains(q, "LEFT JOIN auth_sessions s") {
+					return
+				}
+				// The pinned read has ended. Move the live epoch before the final check.
+				n := checks.Add(1)
+				var err error
+				switch {
+				case test.name == "revoked" && n == 1:
+					err = writer.RemoveMember(t.Context(), id, actor.ID)
+				case test.name == "unrelated" && n == 1:
+					err = writer.UpdateMemberRole(t.Context(), id, other.ID, "admin")
+				case test.name == "continuous":
+					role := "admin"
+					if n%2 == 0 {
+						role = "member"
+					}
+					err = writer.UpdateMemberRole(t.Context(), id, other.ID, role)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			})
+			req := httptest.NewRequestWithContext(ctx, http.MethodPatch, f.host.URL+"/api/projects/"+project, strings.NewReader(`{"summary":"`+test.name+`"}`))
+			req.Header.Set("X-Workspace-Key", ws)
+			req.Header.Set("Content-Type", "application/json")
+			for _, cookie := range member.Jar.Cookies(req.URL) {
+				req.AddCookie(cookie)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if w.Code != test.status || checks.Load() != test.checks || events.Load() != test.events || refreshes.Load() != 0 {
+				t.Fatalf("status=%d checks=%d events=%d refreshes=%d", w.Code, checks.Load(), events.Load(), refreshes.Load())
+			}
+		})
+	}
+}

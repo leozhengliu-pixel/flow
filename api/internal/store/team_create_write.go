@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,49 +55,27 @@ func (s *SQLiteStore) CreateTeamRecords(ctx context.Context, workspace string, p
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	var event domain.DomainEvent
 	var realtime json.RawMessage
-	apply := func(ctx context.Context) error {
+	var callbackStarted bool
+	// write runs the callback on inputs and persists its result. stored is the
+	// installed image the result is installed over. Without a fence the caller
+	// holds the workspace's write locks and stored is current.
+	write := func(ctx context.Context, stored *metadataLogicalSource, inputs *teamCreateInputs, complete map[string]bool, fence *teamCreateFence) error {
 		event, realtime = domain.DomainEvent{}, nil
-		if err := s.writeMu.LockContext(ctx); err != nil {
-			return err
-		}
-		defer s.writeMu.Unlock()
-		if _, found := s.storedWorkspace(workspace); !found {
-			return fmt.Errorf("workspace %q: %w", workspace, errors.New("not found"))
-		}
-		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
-				return fmt.Errorf("reload workspace before mutation: %w", err)
-			}
-		}
-		stored, err := s.retainMetadataLogicalSource(ctx, workspace)
-		if err != nil {
-			return err
-		}
-		defer stored.Release()
-		// The original callback sees the installed snapshot, whose members
-		// carry their users' current display values (the load's display
-		// pass); complete member lists are written back as handed.
-		display, err := s.refreshLegacyDisplayImage(ctx, stored)
-		if err != nil {
-			return err
-		}
-		defer display.Release()
-		inputs, complete, err := s.loadTeamCreateInputs(ctx, display, workspace, request)
-		if err != nil {
-			return err
-		}
-		defer inputs.close()
 		data := inputs.data
 		storedViewer, storedRole := data.Viewer, data.ViewerRole
 		domain.EnsureTeamDirectory(&data)
 		snap := snapshotTeamMutation(eventType, request.TeamID, &data, false)
 		if actor, ok := actorFromContext(ctx); ok {
 			data.Viewer = actor
-			role, err := s.mutationWorkspaceRole(ctx, data.Workspace.ID, actor.ID)
-			if err != nil {
-				return err
+			if fence != nil {
+				data.ViewerRole = fence.actor.ViewerRole
+			} else {
+				role, err := s.mutationWorkspaceRole(ctx, data.Workspace.ID, actor.ID)
+				if err != nil {
+					return err
+				}
+				data.ViewerRole = role
 			}
-			data.ViewerRole = role
 			// The original replaces the actor in its users without persisting it.
 			if index := slices.IndexFunc(data.Users, func(user domain.User) bool { return user.ID == actor.ID }); index >= 0 {
 				data.Users[index] = actor
@@ -104,6 +83,12 @@ func (s *SQLiteStore) CreateTeamRecords(ctx context.Context, workspace string, p
 				data.Users = append(data.Users, actor)
 			}
 		}
+		filled := inputs.teamMembersEmpty && inputs.live
+		if filled {
+			// The current memberships, not the ones the caller read earlier.
+			data.TeamMembers = teamMembersOrPlaceholder(inputs.memberships)
+		}
+		callbackStarted = true
 		aggregateID, err := callback(&data)
 		data.Viewer, data.ViewerRole = storedViewer, storedRole
 		if aggregateID == "" {
@@ -111,6 +96,9 @@ func (s *SQLiteStore) CreateTeamRecords(ctx context.Context, workspace string, p
 		}
 		if err != nil {
 			return err
+		}
+		if filled {
+			data.TeamMembers = inputs.memberships
 		}
 		upserts, err := collectDirtyTeamRecords(eventType, aggregateID, &snap, data)
 		if err != nil {
@@ -164,6 +152,16 @@ func (s *SQLiteStore) CreateTeamRecords(ctx context.Context, workspace string, p
 					return fmt.Errorf("%w: %s became inline", ErrConcurrentWrite, name)
 				}
 			}
+			if fence != nil {
+				candidate, err := teamCreateCandidate(ctx, stored, data, upserts, inline, membersChanged, teamMembersChanged)
+				if err != nil {
+					return err
+				}
+				if publication, err = fence.publication(ctx, tx, candidate); err != nil {
+					candidate.Release()
+				}
+				return err
+			}
 			stamp, err := readMetadataStamp(ctx, tx, workspace)
 			if err != nil {
 				return err
@@ -185,19 +183,103 @@ func (s *SQLiteStore) CreateTeamRecords(ctx context.Context, workspace string, p
 			}
 			return err
 		}
-		if _, err := s.persistTeamMetadata(ctx, nil, workspace, data, &event, upserts, membersChanged, teamMembersChanged, prepare, nil); err != nil {
+		var tx *sqlTx
+		if fence != nil {
+			if tx, err = fence.begin(ctx, fields, teamMembersChanged); err != nil {
+				return err
+			}
+			defer tx.Rollback()
+		}
+		if _, err := s.persistTeamMetadata(ctx, tx, workspace, data, &event, upserts, membersChanged, teamMembersChanged, prepare, nil); err != nil {
 			return err
+		}
+		if fence != nil {
+			// The team is committed: an error would run the callback again.
+			if err := publication.publication.Install(); err != nil {
+				s.markUnpublished(workspace)
+				slog.Warn("bounded metadata: created team is served after the next refresh", "workspace", workspace, "error", err)
+			}
+			s.setLastWorkspaceKey(workspace)
+			return nil
 		}
 		return publication.Install()
 	}
-	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
-		if s.coordinator != nil {
-			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
+	apply := func(ctx context.Context) error {
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			return err
 		}
-		return apply(ctx)
-	}, s.refreshConflictedLogicalMetadata(ctx, workspace))
+		defer s.writeMu.Unlock()
+		if _, found := s.storedWorkspace(workspace); !found {
+			return ErrWorkspaceNotFound
+		}
+		stored, err := s.retainMetadataLogicalSource(ctx, workspace)
+		if err != nil {
+			return err
+		}
+		defer stored.Release()
+		if s.coordinator != nil {
+			// A peer may have committed while we waited for either lock.
+			// Validate the exact source retained for the callback.
+			readStamp := readMetadataStamp
+			if s.metadataResidency.requireCoverage {
+				readStamp = readMetadataStampWithCoverage
+			}
+			stamp, err := readStamp(ctx, s.db, workspace)
+			if err != nil {
+				return PreWriteDatabaseError(err)
+			}
+			if stored.Stamp() != stamp || stored.behind.Load() {
+				return errMutationCopyStale
+			}
+		}
+		// The legacy display pass changes just one of the selected fields,
+		// workspace members. Only development reads that list.
+		// Always derive the installation from stored, never from display.
+		display := stored
+		if request.Development {
+			scratch := metadataLogicalSourceScratchContext(ctx, stored)
+			display, err = stored.Transform(scratch, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+				base := metadataAggregateStoredNode{value: node}
+				if name != "members" {
+					return base, false, nil
+				}
+				members := metadataAggregateRefreshField(stored, name, base)
+				if collection, ok := members.(metadataAggregateRefreshCollection); ok && metadataDisplayRefreshKeep.Load() {
+					unchanged, err := collection.unchanged(scratch)
+					if err != nil || unchanged {
+						return base, false, err
+					}
+				}
+				return members, true, nil
+			})
+			if err != nil {
+				return err
+			}
+			defer display.Release()
+		}
+		inputs, complete, err := s.loadTeamCreateInputs(ctx, s.db, display, workspace, request)
+		if err != nil {
+			return err
+		}
+		defer inputs.close()
+		return write(ctx, stored, inputs, complete, nil)
+	}
+	handled, err := s.tryCreateTeam(ctx, workspace, request, write)
+	if !handled {
+		err = s.createTeamLocked(ctx, workspace, apply, &callbackStarted)
+	}
 	if errors.Is(err, ErrNoMutation) {
 		err = nil
+	}
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, ErrAuthForbidden) || errors.Is(err, ErrResourceAccessChanged) {
+		// The workspace can have been deleted meanwhile, or its key given to
+		// another one.
+		if _, lookup := s.WorkspaceIDForKey(ctx, workspace); errors.Is(lookup, ErrAuthForbidden) {
+			return ErrWorkspaceNotFound
+		}
+		if errors.Is(err, ErrResourceAccessChanged) {
+			return ErrAuthForbidden
+		}
 	}
 	if err != nil {
 		return err
@@ -225,18 +307,58 @@ func (s *SQLiteStore) CreateTeamRecords(ctx context.Context, workspace string, p
 	return nil
 }
 
+// createTeamLocked runs apply under the workspace's write locks: development,
+// inline fields and stores without a complete journal have no versions that a
+// creation outside the locks could check.
+func (s *SQLiteStore) createTeamLocked(ctx context.Context, workspace string, apply func(context.Context) error, callbackStarted *bool) error {
+	refresh := s.refreshConflictedLogicalMetadata(ctx, workspace)
+	return mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		*callbackStarted = false
+		if s.coordinator != nil {
+			if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
+				return fmt.Errorf("reload workspace before mutation: %w", PreWriteDatabaseError(err))
+			}
+			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
+		}
+		return apply(ctx)
+	}, func(conflict error) error {
+		if s.coordinator != nil && errors.Is(conflict, errMutationCopyStale) {
+			// Only a pre-callback race may use the next preflight to
+			// recover even when the comparison base is no longer present.
+			if *callbackStarted {
+				return conflict
+			}
+			return nil
+		}
+		return refresh(conflict)
+	})
+}
+
 type teamCreateInputs struct {
 	*issueHotInputs
+	// memberships are team_memberships' rows: the actor's, or everyone's when
+	// the root lists no team members. live is false without an actor.
+	memberships []domain.TeamMember
+	live        bool
 	// teamMembersEmpty: the stored team members are empty, so the selected
 	// (empty) list is the complete one.
 	teamMembersEmpty bool
+}
+
+// teamMembersOrPlaceholder keeps the callback from taking an empty list for
+// one it has to fill: no team matches the placeholder.
+func teamMembersOrPlaceholder(members []domain.TeamMember) []domain.TeamMember {
+	if len(members) == 0 {
+		return []domain.TeamMember{{}}
+	}
+	return slices.Clone(members)
 }
 
 // loadTeamCreateInputs selects the callback's inputs from one installed
 // image. complete names the fields handed whole: the policy fields, every
 // written field the root keeps inline (persisted whole) and, in development,
 // the member directories.
-func (s *SQLiteStore) loadTeamCreateInputs(ctx context.Context, source *metadataLogicalSource, workspace string, request TeamCreateWrite) (_ *teamCreateInputs, complete map[string]bool, err error) {
+func (s *SQLiteStore) loadTeamCreateInputs(ctx context.Context, q metadataRowQuerier, source *metadataLogicalSource, workspace string, request TeamCreateWrite) (_ *teamCreateInputs, complete map[string]bool, err error) {
 	if err := source.Retain(); err != nil {
 		return nil, nil, err
 	}
@@ -247,7 +369,7 @@ func (s *SQLiteStore) loadTeamCreateInputs(ctx context.Context, source *metadata
 		}
 	}()
 	complete = map[string]bool{}
-	inline, err := s.inlineMetadataFields(ctx, s.db, workspace, teamCreateWrittenFields...)
+	inline, err := s.inlineMetadataFields(ctx, q, workspace, teamCreateWrittenFields...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -306,12 +428,8 @@ func (s *SQLiteStore) loadTeamCreateInputs(ctx context.Context, source *metadata
 		// Signed in, the callback reads team members only for the viewer's
 		// role (the first of their memberships in a team's ancestry) and
 		// fills an empty list from the membership tables. Hand it the
-		// viewer's memberships in order, behind a placeholder no team
-		// matches when only other members' rows exist.
-		viewer := data.Viewer.ID
-		if actor, ok := actorFromContext(ctx); ok {
-			viewer = actor.ID
-		}
+		// viewer's memberships as stored in those tables: the root's list is
+		// a copy that a later change of a membership does not update.
 		index, _, _ := metadataLogicalField("teamMembers")
 		node := source.fields[index]
 		count := 0
@@ -322,19 +440,32 @@ func (s *SQLiteStore) loadTeamCreateInputs(ctx context.Context, source *metadata
 			return nil, nil, err
 		}
 		read.teamMembersEmpty = count == 0
-		if count > 0 {
-			viewers, err := read.keys(ctx, viewer)
+		actor, live := actorFromContext(ctx)
+		if read.live = live; live {
+			if count == 0 {
+				read.memberships, err = s.ListTeamMembers(ctx, data.Workspace.ID)
+			} else {
+				read.memberships, err = s.ListTeamMembersForUser(ctx, data.Workspace.ID, actor.ID)
+			}
 			if err != nil {
 				return nil, nil, err
 			}
-			if err := read.selectSlice(ctx, "teamMembers", func(record metadataLogicalNode) (bool, error) {
-				return issueHotMatches(ctx, record, "UserID", viewers)
-			}); err != nil {
-				return nil, nil, err
+		}
+		if count > 0 {
+			if live {
+				data.TeamMembers = read.memberships
+			} else {
+				viewers, err := read.keys(ctx, data.Viewer.ID)
+				if err != nil {
+					return nil, nil, err
+				}
+				if err := read.selectSlice(ctx, "teamMembers", func(record metadataLogicalNode) (bool, error) {
+					return issueHotMatches(ctx, record, "UserID", viewers)
+				}); err != nil {
+					return nil, nil, err
+				}
 			}
-			if len(data.TeamMembers) == 0 {
-				data.TeamMembers = []domain.TeamMember{{}}
-			}
+			data.TeamMembers = teamMembersOrPlaceholder(data.TeamMembers)
 		}
 	}
 	return read, complete, nil

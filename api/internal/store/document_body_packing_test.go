@@ -124,7 +124,14 @@ func TestScalePackedDocumentCompatibility(t *testing.T) {
 			t.Fatal(err)
 		}
 		const attachmentID = "small-write-attachment"
-		if err := repo.AppendDocumentAttachment(t.Context(), workspace, id, attachmentID, func(data *domain.Bootstrap) error {
+		var shared, exclusive bool
+		observed := WithSQLStatementObserver(t.Context(), func(q string) {
+			if strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=") {
+				shared = shared || strings.Contains(q, "FOR SHARE")
+				exclusive = exclusive || strings.Contains(q, "FOR UPDATE")
+			}
+		})
+		if err := repo.AppendDocumentAttachment(observed, workspace, id, attachmentID, func(data *domain.Bootstrap) error {
 			if len(data.Documents) != 1 || data.Documents[0].Content != "" || len(data.Documents[0].Revisions) != 0 {
 				t.Fatal("attachment writer decoded the body or history")
 			}
@@ -134,6 +141,9 @@ func TestScalePackedDocumentCompatibility(t *testing.T) {
 			return nil
 		}); err != nil {
 			t.Fatal(err)
+		}
+		if repo.dialect != "sqlite" && (!exclusive || shared) {
+			t.Error("packed attachment must hold the epoch exclusively before writing")
 		}
 		var stored []byte
 		if err := repo.db.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?`, workspace, id).Scan(&stored); err != nil {

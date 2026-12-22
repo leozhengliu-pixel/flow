@@ -15,13 +15,13 @@ type DocumentUpdateWriteRequest struct {
 	Ref               string
 	ProjectIDs        []string
 	ReadExistingIssue bool
-	// EditorSave changes only the title or body. The installed generation
-	// and the SQL commit fence replace workspace writer serialization.
+	// EditorSave selects the canonical SQL writer for the editor and create routes.
 	EditorSave bool
 	// PrepareEditorSave refreshes request-side authorization inputs at each
 	// attempt. The commit checks the same authorization epoch.
 	PrepareEditorSave  func(context.Context, domain.Bootstrap) error
 	EditorSessionToken string
+	BodyGeneration     *DocumentBodyGeneration
 }
 
 type documentUpdateWriteKey struct{}

@@ -74,7 +74,7 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 		defer s.writeMu.Unlock()
 		ctx = withCriticalAdmission(ctx)
 		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
 		}
@@ -128,7 +128,7 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 			return ErrResourceAccessChanged
 		}
 		exactSource := baseStamp == source.Stamp()
-		if s.coordinator != nil && !exactSource {
+		if s.coordinator != nil && (!exactSource || source.behind.Load()) {
 			return ErrConcurrentWrite
 		}
 		lock := ""
@@ -338,14 +338,25 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 		candidate = nil
 		return nil
 	}
+	refresh := s.refreshConflictedLogicalMetadata(ctx, workspace)
 	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		return s.retryMetadataWriteWork(ctx, func(ctx context.Context, callbackStarted func()) error {
 			if s.coordinator != nil {
+				if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
+					return PreWriteDatabaseError(err)
+				}
 				return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx, callbackStarted) })
 			}
 			return apply(ctx, callbackStarted)
 		})
-	}, s.refreshConflictedLogicalMetadata(ctx, workspace))
+	}, func(conflict error) error {
+		// The next preflight can recover a lost publication even when
+		// the incremental conflict refresh has no baseline to use.
+		if s.coordinator != nil && errors.Is(conflict, errMutationCopyStale) {
+			return nil
+		}
+		return refresh(conflict)
+	})
 	if err != nil {
 		if errors.Is(err, ErrNoMutation) {
 			return nil

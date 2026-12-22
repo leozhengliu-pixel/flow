@@ -18,14 +18,6 @@
         "BootstrapFor"
       ]
     },
-    "RemoveWorkspaceFromCatalog": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "Bounded coordinated branch reads only workspace identity after existing resident reload, preserving the catalog lock and deletion event. Exact off BootstrapFor branch remains. TestPurgeLifecycleDifferential covers both coordinator modes, complete receipt and deletion counts, cross-workspace state, cancellation/retry and unchanged unrelated cache/canonical data.",
-      "accessors": [
-        "BootstrapFor"
-      ]
-    },
     "WorkspacesDueForDeletion": {
       "owner": "P21",
       "status": "reviewed",
@@ -34,12 +26,12 @@
         "resident-state"
       ]
     },
-    "removeWorkspaceFromCatalog": {
+    "dropWorkspaceCopyLocked": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Uses only identities and shallow references in the process-byte-capped resident catalog; no record bodies are copied. Existing SQL transaction and post-commit catalog publication remain. Bounded post-commit cleanup removes this workspace's policy cost, stamps/applied cursor and cache entries under existing write/mutex order. TestPurgeLifecycleDifferential proves owned residency state is released, unrelated cache/policy retained and policy byte totals stay exact alongside old/new SQL side effects.",
+      "reason": "Copies only identities and shallow references of the process-byte-capped resident catalog without the workspace that SQL no longer stores; no record bodies are copied. The caller holds the write locks. Its policy cost, stamps, applied cursor and cache entries are released under the existing mutex order. TestPurgeLifecycleDifferential proves the policy byte totals stay exact and unrelated workspaces are retained; TestWorkspaceCatalogIgnoresOtherWriters covers a workspace that another server created or deleted.",
       "accessors": [
-        "Bootstrap"
+        "resident-state"
       ]
     }
   }

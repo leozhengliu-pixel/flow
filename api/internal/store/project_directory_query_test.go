@@ -655,6 +655,43 @@ func TestProjectDirectoryReadsFrameHeadersOnce(t *testing.T) {
 	}
 }
 
+// A longer progress history adds bytes to a directory page read from the
+// database, not work admissions: none of its numbers needs one of its own.
+func TestProjectDirectoryAdmissionsIgnoreHistoryLength(t *testing.T) {
+	admissions := map[int]int{}
+	for _, points := range []int{120, 480} {
+		s, workspace := catalogScaleDatabase(t)
+		view := &SQLiteStore{db: s.db, dialect: s.dialect, metadataResidency: newMetadataResidency(), workspaces: map[string]domain.Bootstrap{}}
+		defer view.releaseMetadataLogicalSources()
+		projects := make([]domain.Project, 0, 30)
+		for i := range 30 {
+			project := projectDirectoryQueryProjects(1)[0]
+			project.ID, project.SlugID, project.PreviousSlugIDs = fmt.Sprintf("project_history_%02d", i), fmt.Sprintf("history-%012d", i), nil
+			project.ProgressHistory = make([]domain.ProjectProgressHistoryPoint, points)
+			for at := range project.ProgressHistory {
+				project.ProgressHistory[at] = domain.ProjectProgressHistoryPoint{Date: time.Date(2026, 1, 1, at, 0, 0, 0, time.UTC), Value: float64(at) / 8, ScopeCount: at}
+			}
+			if raw := catalogScalePut(t, s, workspace, "projects", project.ID, i, project); len(raw) <= 8<<10 || len(raw) > 64<<10 {
+				t.Fatalf("record of %d bytes is not a batched wide record", len(raw))
+			}
+			projects = append(projects, project)
+		}
+		query := ProjectRecordQuery{Workspace: workspace, Admin: true, Archived: "all", IncludeTotal: true}
+		ctx := &aggregateReadCounter{Context: t.Context()}
+		read, err := view.BeginProjectDirectoryQuery(ctx, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		scaleEqual(t, filterProjectDirectory(projects, query), read.Page)
+		admissions[points] = ctx.leases
+	}
+	t.Logf("admissions by history length: %v", admissions)
+	if extra := admissions[480] - admissions[120]; extra > 30 {
+		t.Fatalf("360 more points in each of 30 projects took %d more admissions", extra)
+	}
+}
+
 // A directory page read from the database fetches records over the inline
 // size in batches, not with one query per record.
 func TestProjectDirectoryBatchesWideRecords(t *testing.T) {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -17,28 +18,49 @@ type issueQueryMembership struct {
 // Only the principal's memberships can be keyed by the authorization epoch.
 // Profile edits need not advance it. Read the profile live with the stamp.
 func (s *SQLiteStore) issueQueryViewer(ctx context.Context, workspace, workspaceID, userID string) (domain.User, issueQueryMembership, error) {
-	cache := s.sharedResults(ctx)
-	if cache != nil && cache.SharedCacheViewerEnabled() && workspace != "" && userID != "" && s.RecordJournalReady() && !strings.HasPrefix(userID, "app_") {
-		user, generation, epoch, err := s.readIssueViewerEpoch(ctx, workspaceID, userID)
-		if err == nil && generation != "" {
-			version := "1." + strconv.FormatInt(epoch, 10)
-			stamp := generation + ":" + strconv.FormatInt(epoch, 10)
-			key := cache.SharedCacheKey(workspace, "viewer", version, workspaceID, userID, generation)
-			membership, err := sharedJSONResult(ctx, cache, key, func(ctx context.Context) (issueQueryMembership, error) {
-				role, status, err := s.WorkspaceRole(ctx, workspaceID, userID)
+	if workspace != "" && userID != "" && s.RecordJournalReady() && !strings.HasPrefix(userID, "app_") {
+		if epoch := s.searchViewerEpoch(ctx, workspace, workspaceID); epoch != "" {
+			if cache, ok := s.coordinator.(sharedResultCache); ok && cache.SharedCacheEnabled() && cache.SharedCacheViewerEnabled() {
+				// Keep flights separate. A live fill may need the connection
+				// held by this snapshot. Read the profile even on cache hits.
+				user, err := s.authUserByID(ctx, userID)
 				if err != nil {
-					return issueQueryMembership{}, err
+					return domain.User{}, issueQueryMembership{}, err
 				}
-				if status != "active" {
-					return issueQueryMembership{}, ErrAuthForbidden
-				}
-				return s.readIssueMemberships(ctx, workspaceID, userID, role)
-			}, func(ctx context.Context) bool {
-				current, err := s.AuthzEpoch(ctx, workspaceID)
-				return err == nil && current == stamp
-			})
+				key := cache.SharedCacheKey(workspace, "viewer", "snapshot.1", workspaceID, userID, epoch)
+				membership, err := s.cachedIssueMembership(ctx, cache, key, workspaceID, userID, func(ctx context.Context) bool {
+					// Every fill uses the original repeatable snapshot. An
+					// independent live probe here could exhaust the pool.
+					return s.searchViewerEpoch(ctx, workspace, workspaceID) == epoch
+				})
+				return user, membership, err
+			}
+		} else if cache := s.sharedResults(ctx); cache != nil && cache.SharedCacheViewerEnabled() {
+			user, generation, epoch, err := s.readIssueViewerEpoch(ctx, workspaceID, userID)
+			if err == nil && generation != "" {
+				version := "1." + strconv.FormatInt(epoch, 10)
+				stamp := generation + ":" + strconv.FormatInt(epoch, 10)
+				key := cache.SharedCacheKey(workspace, "viewer", version, workspaceID, userID, generation)
+				membership, err := s.cachedIssueMembership(ctx, cache, key, workspaceID, userID, func(ctx context.Context) bool {
+					current, err := s.AuthzEpoch(ctx, workspaceID)
+					return err == nil && current == stamp
+				})
+				return user, membership, err
+			}
+		}
+	}
+	if workspace != "" && workspaceID != "" && userID != "" && !strings.HasPrefix(userID, "app_") && s.pinnedIssueViewer(ctx, workspace, workspaceID) {
+		// Keep team rows separate so large memberships never repeat the profile.
+		user, role, _, err := s.readResourcePrincipal(ctx, workspaceID, userID, false)
+		if err == nil {
+			membership, err := s.readIssueMemberships(ctx, workspaceID, userID, role)
 			return user, membership, err
 		}
+		if !errors.Is(err, ErrAuthForbidden) {
+			return domain.User{}, issueQueryMembership{}, err
+		}
+		// An inner join cannot distinguish a missing account from an
+		// inactive or missing membership. Preserve the original error.
 	}
 	role, status, err := s.WorkspaceRole(ctx, workspaceID, userID)
 	if err != nil {
@@ -47,12 +69,25 @@ func (s *SQLiteStore) issueQueryViewer(ctx context.Context, workspace, workspace
 	if status != "active" {
 		return domain.User{}, issueQueryMembership{}, ErrAuthForbidden
 	}
-	user, err := s.authUserByID(ctx, userID)
+	user, err := s.authUserByID(applicationPolicyContext(ctx, userID, workspaceID), userID)
 	if err != nil {
 		return user, issueQueryMembership{}, err
 	}
 	membership, err := s.readIssueMemberships(ctx, workspaceID, userID, role)
 	return user, membership, err
+}
+
+func (s *SQLiteStore) cachedIssueMembership(ctx context.Context, cache sharedResultCache, key, workspaceID, userID string, current func(context.Context) bool) (issueQueryMembership, error) {
+	return sharedJSONResult(ctx, cache, key, func(ctx context.Context) (issueQueryMembership, error) {
+		role, status, err := s.WorkspaceRole(ctx, workspaceID, userID)
+		if err != nil {
+			return issueQueryMembership{}, err
+		}
+		if status != "active" {
+			return issueQueryMembership{}, ErrAuthForbidden
+		}
+		return s.readIssueMemberships(ctx, workspaceID, userID, role)
+	}, current)
 }
 
 func (s *SQLiteStore) readIssueViewerEpoch(ctx context.Context, workspaceID, userID string) (domain.User, string, int64, error) {

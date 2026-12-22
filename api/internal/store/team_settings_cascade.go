@@ -48,9 +48,9 @@ type teamIssueCascade struct {
 }
 
 // loadTeamIssueCascade loads the teams' issue records in the write transaction,
-// opening one if needed. It resolves references against data in collection
+// opening one if needed (lockMembers then precedes the issue locks). It resolves references against data in collection
 // order and returns nil when the teams have no issues.
-func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, teams []string) (*teamIssueCascade, []domain.Issue, error) {
+func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, teams []string, lockMembers func(*sqlTx) error) (*teamIssueCascade, []domain.Issue, error) {
 	teams = slices.DeleteFunc(slices.Clone(teams), func(id string) bool { return id == "" })
 	if len(teams) == 0 {
 		return nil, nil, nil
@@ -60,6 +60,10 @@ func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, works
 		var err error
 		tx, err = s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
+			return nil, nil, err
+		}
+		if err := lockMembers(tx); err != nil {
+			_ = tx.Rollback()
 			return nil, nil, err
 		}
 	}

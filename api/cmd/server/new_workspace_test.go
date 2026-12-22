@@ -198,6 +198,9 @@ func TestCreatedWorkspaceSurvivesRestart(t *testing.T) {
 	if len(run.failed) > 0 {
 		t.Fatalf("fixture writes failed:\n%s", strings.Join(run.failed, "\n"))
 	}
+	// Project progress follows the issue writes in durable jobs. Run them as
+	// a serving worker does, so the reopened database has nothing to rebuild.
+	drainPostCommitJobs(t, st.svc)
 	reads := newWorkspaceReads(run)
 	for path, body := range reads {
 		if !strings.HasPrefix(body, "200 ") {

@@ -194,6 +194,10 @@ func (g *firstByteGuard) answerBusy() {
 	header.Del("Content-Length")
 	header.Del("Content-Encoding")
 	header.Del("Content-Type")
+	// The refused projection did not deliver either stream's snapshot.
+	header.Del(changeCursorHeader)
+	header.Del(localStoreHeader)
+	header.Del(journalBarrierHeader)
 	header.Add("Server-Timing", fmt.Sprintf("first-byte-deadline;desc=%q;dur=%.2f", pending.String(), float64(time.Since(g.arrived).Microseconds())/1000))
 	header.Add("Server-Timing", fmt.Sprintf("first-byte-queue;dur=%.2f", float64(queue.Microseconds())/1000))
 	if timing := g.image.Sample().ServerTiming(); timing != "" {

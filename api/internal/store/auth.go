@@ -41,6 +41,7 @@ var (
 	// ErrWorkspaceKeyTaken is returned when a workspace is created or renamed to a
 	// URL key another workspace already uses; the API reports it as a conflict.
 	ErrWorkspaceKeyTaken = errors.New("workspace key already exists")
+	ErrWorkspaceNotFound = errors.New("workspace not found")
 )
 
 type actorContextKey struct{}
@@ -658,7 +659,7 @@ func (s *SQLiteStore) EnforceSessionDuration(ctx context.Context, token string, 
 		return ErrAuthInvalid
 	}
 	var createdRaw string
-	if err := scanPresenceRow(ctx, s.db, telemetry.PresenceSessionDuration, `SELECT created_at FROM auth_sessions WHERE token_hash=?`, []any{tokenHash(token)}, &createdRaw); err != nil {
+	if err := scanPresenceRow(s.db.withCriticalReads(ctx), s.db, telemetry.PresenceSessionDuration, `SELECT created_at FROM auth_sessions WHERE token_hash=?`, []any{tokenHash(token)}, &createdRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAuthInvalid
 		}
@@ -707,12 +708,22 @@ func (s *SQLiteStore) UpdateProfile(ctx context.Context, userID, displayName, us
 	if err != nil {
 		return domain.User{}, err
 	}
+	if current.Deleted {
+		return domain.User{}, ErrAuthForbidden
+	}
 	// The current values again leave the row (and its updated_at) as it is.
 	if current.Name == username && current.DisplayName == displayName && current.AvatarURL == avatarURL {
 		return current, nil
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE auth_users SET name=?,display_name=?,avatar_url=?,updated_at=? WHERE id=?`, username, displayName, avatarURL, formatStoredTime(time.Now()), userID); err != nil {
+	// Erasure can commit after the pre-read. Check the same row at write time.
+	result, err := s.db.ExecContext(ctx, `UPDATE auth_users SET name=?,display_name=?,avatar_url=?,updated_at=? WHERE id=? AND deleted_at IS NULL`, username, displayName, avatarURL, formatStoredTime(time.Now()), userID)
+	if err != nil {
 		return domain.User{}, err
+	}
+	if count, err := result.RowsAffected(); err != nil {
+		return domain.User{}, err
+	} else if count != 1 {
+		return domain.User{}, ErrAuthForbidden
 	}
 	current.Name, current.DisplayName, current.AvatarURL = username, displayName, avatarURL
 	return current, nil
@@ -733,14 +744,19 @@ func (s *SQLiteStore) UpdateMemberIdentity(ctx context.Context, userID, displayN
 	if err != nil {
 		return domain.User{}, err
 	}
+	if current.Deleted {
+		return domain.User{}, ErrAuthForbidden
+	}
 	if current.DisplayName == displayName && current.Name == username && current.Email == email {
 		return current, nil
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE auth_users SET display_name=?,name=?,email=?,updated_at=? WHERE id=?`, displayName, username, email, formatStoredTime(time.Now()), userID)
+	result, err := s.db.ExecContext(ctx, `UPDATE auth_users SET display_name=?,name=?,email=?,updated_at=? WHERE id=? AND deleted_at IS NULL`, displayName, username, email, formatStoredTime(time.Now()), userID)
 	if err != nil {
 		return domain.User{}, err
 	}
-	if count, _ := result.RowsAffected(); count != 1 {
+	if count, err := result.RowsAffected(); err != nil {
+		return domain.User{}, err
+	} else if count != 1 {
 		return domain.User{}, ErrAuthForbidden
 	}
 	current.DisplayName, current.Name, current.Email = displayName, username, email
@@ -980,7 +996,8 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 
 func (s *SQLiteStore) WorkspaceRole(ctx context.Context, workspaceID, userID string) (string, string, error) {
 	var role, status string
-	err := s.db.scanAuthorizationRow(ctx, s.db, telemetry.AuthorizationWorkspaceRole, telemetry.PresenceWorkspaceRole,
+	// A bound workspace reader still takes precedence over pool selection.
+	err := s.db.scanAuthorizationRow(s.db.withCriticalReads(ctx), s.db, telemetry.AuthorizationWorkspaceRole, telemetry.PresenceWorkspaceRole,
 		`SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}, &role, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", ErrAuthForbidden
@@ -1612,11 +1629,14 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		return InvitationAcceptance{}, ErrAuthForbidden
 	}
 	now := time.Now().UTC()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return InvitationAcceptance{}, err
 	}
 	defer tx.Rollback()
+	if err := lockMemberRows(ctx, tx, workspaceID, false, userID); err != nil {
+		return InvitationAcceptance{}, err
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=excluded.role,status='active'`, workspaceID, userID, role, "active", formatStoredTime(now), formatStoredTime(now))
 	if err != nil {
 		return InvitationAcceptance{}, err

@@ -45,12 +45,12 @@ func benchmarkWorkspace(b *testing.B, kind string, teams int) (*SQLiteStore, str
 func benchmarkTeamCreate(b *testing.B, teams int) {
 	repo, key := benchmarkWorkspace(b, "create", teams)
 	run := benchmarkRunSeq.Add(1)
-	ctx := context.Background()
+	ctx := ContextWithActor(b.Context(), repo.Bootstrap().Viewer)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		id := fmt.Sprintf("team_bench_%d_%d", run, i)
-		if err := repo.MutateWorkspace(ctx, key, "team.created", id, nil, func(next *domain.Bootstrap) error {
+		if err := repo.CreateTeamRecords(ctx, key, nil, TeamCreateWrite{TeamID: id}, func(next *domain.Bootstrap) error {
 			next.Teams = append(next.Teams, domain.Team{ID: id, Name: id, Key: "BNC"})
 			next.TeamSettings[id] = bulkTeamSettings(id)
 			return nil

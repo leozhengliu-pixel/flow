@@ -147,8 +147,19 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		origin = domain.TeamMemberOriginOrDefault(request.Origin)
 	}
 	data, workspaceKey, ok := s.workspaceByID(workspaceID)
-	if !ok || !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID }) {
+	if !ok {
 		return result, ErrAuthForbidden
+	}
+	if !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID }) {
+		if !request.Member || !s.BoundedMetadataEnabled() {
+			return result, ErrAuthForbidden
+		}
+		// This server may not have installed a committed team yet, even one
+		// that it created itself.
+		var err error
+		if data, err = s.storedTeamWithAncestors(ctx, data.Workspace, teamID); err != nil {
+			return result, err
+		}
 	}
 	workspaceRole, err := s.mutationWorkspaceRole(ctx, workspaceID, userID)
 	if err != nil {
@@ -158,28 +169,13 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	// application instances on databases that support SELECT ... FOR UPDATE.
 	s.teamMembershipMu.Lock()
 	defer s.teamMembershipMu.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return result, err
 	}
 	defer tx.Rollback()
 	if s.dialect != "sqlite" && !request.DryRun {
-		rows, err := tx.QueryContext(ctx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND team_id=? ORDER BY user_id FOR UPDATE`, workspaceID, teamID)
-		if err != nil {
-			return result, err
-		}
-		for rows.Next() {
-			var lockedUserID string
-			if err := rows.Scan(&lockedUserID); err != nil {
-				rows.Close()
-				return result, err
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return result, err
-		}
-		if err := rows.Close(); err != nil {
+		if err := lockTeamChangeRows(ctx, tx, workspaceID, teamID, userID); err != nil {
 			return result, err
 		}
 	}
@@ -311,6 +307,27 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	return result, tx.Commit()
 }
 
+// storedTeamWithAncestors reads one team and the teams above it from SQL.
+func (s *SQLiteStore) storedTeamWithAncestors(ctx context.Context, workspace domain.Workspace, teamID string) (domain.Bootstrap, error) {
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return domain.Bootstrap{}, err
+	}
+	defer tx.Rollback()
+	inline, err := s.authorizationInlineFields(ctx, tx, workspace.URLKey, []string{"teams", "teamSettings"})
+	if err != nil {
+		return domain.Bootstrap{}, err
+	}
+	owner := &ResourceRead{store: s}
+	defer owner.Close()
+	policy := projectDetailTeamPolicy{owner: owner, principal: domain.Bootstrap{Workspace: workspace}, inline: inline, point: true, snapshot: tx, rows: map[string]projectDetailTeamRow{}}
+	data, err := policy.load(ctx, teamID)
+	if err == nil && !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID }) {
+		err = ErrAuthForbidden
+	}
+	return data, err
+}
+
 // addTeamAncestorMemberships is syncTeamAncestorMembers for one user who
 // just joined teamID: they become an ordinary member of every ancestor team
 // they are not on yet, with the same origin. Guests do not propagate.
@@ -352,11 +369,14 @@ func (s *SQLiteStore) RemoveMemberWithChanges(ctx context.Context, workspaceID, 
 		return nil, err
 	}
 	data, _, _ := s.workspaceByID(workspaceID)
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := lockMemberRows(ctx, tx, workspaceID, false, userID); err != nil {
+		return nil, err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT m.team_id,m.role,m.origin,
 		CASE WHEN EXISTS (SELECT 1 FROM scim_team_memberships sm WHERE sm.workspace_id=m.workspace_id AND sm.team_id=m.team_id AND sm.user_id=m.user_id AND sm.managed=1) THEN 1 ELSE 0 END
 		FROM team_memberships m WHERE m.workspace_id=? AND m.user_id=? ORDER BY m.team_id`, workspaceID, userID)

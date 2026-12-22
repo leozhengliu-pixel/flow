@@ -589,13 +589,14 @@ func TestScaleTeamCreateDifferential(t *testing.T) {
 		}},
 		{name: "member-sub-team-refused", user: member, body: map[string]any{"name": "Refused", "key": "RFS", "parentTeamId": "tm-parent"}, code: http.StatusForbidden},
 		{name: "guest-sub-team-refused", user: guest, body: map[string]any{"name": "Refused", "key": "RFG", "parentTeamId": f.public}, code: http.StatusForbidden},
-		// The stored root list (not the membership tables) decides while it
-		// is not empty; an empty one is filled from the tables and written.
-		{name: "team-owner-hidden-by-root-list", user: member, body: map[string]any{"name": "Owned", "key": "OWN", "parentTeamId": "tm-parent"}, code: http.StatusForbidden, setup: teamOwner(member, "tm-parent")},
-		{name: "empty-root-team-owner", user: member, body: map[string]any{"name": "Owned", "key": "OWE", "parentTeamId": "tm-parent"}, setup: emptyRootOwner("tm-parent"), code: -1},
-		{name: "empty-root-team-owner-of-ancestor", user: member, body: map[string]any{"name": "Owned", "key": "OWA", "parentTeamId": "tm-sub"}, setup: emptyRootOwner("tm-parent"), code: -1},
+		// team_memberships decides who owns the parent, as in team settings,
+		// whatever the root's copy of it lists. An empty copy is filled from
+		// the table and written.
+		{name: "team-owner-hidden-by-root-list", user: member, body: map[string]any{"name": "Owned", "key": "OWN", "parentTeamId": "tm-parent"}, setup: teamOwner(member, "tm-parent")},
+		{name: "empty-root-team-owner", user: member, body: map[string]any{"name": "Owned", "key": "OWE", "parentTeamId": "tm-parent"}, setup: emptyRootOwner("tm-parent")},
+		{name: "empty-root-team-owner-of-ancestor", user: member, body: map[string]any{"name": "Owned", "key": "OWA", "parentTeamId": "tm-sub"}, setup: emptyRootOwner("tm-parent")},
 		{name: "empty-root-member-refused", user: member, body: map[string]any{"name": "Refused", "key": "OWR", "parentTeamId": "tm-triage"}, code: http.StatusForbidden, setup: emptyRootOwner("tm-parent")},
-		{name: "stale-root-team-owner", user: member, body: map[string]any{"name": "Root owner", "key": "ROO", "parentTeamId": "tm-parent"}, setup: func(t *testing.T) {
+		{name: "stale-root-team-owner", user: member, body: map[string]any{"name": "Root owner", "key": "ROO", "parentTeamId": "tm-parent"}, code: http.StatusForbidden, setup: func(t *testing.T) {
 			f.mutate(t, "scale_p21.team_create_root_members", func(data *domain.Bootstrap) {
 				data.TeamMembers = []domain.TeamMember{
 					{TeamID: "tm-parent", UserID: guest.ID, Role: "owner", JoinedAt: at},
@@ -604,7 +605,7 @@ func TestScaleTeamCreateDifferential(t *testing.T) {
 				}
 			})
 		}},
-		{name: "stale-root-other-members", user: member, body: map[string]any{"name": "Root others", "key": "ROT", "parentTeamId": "tm-parent"}, code: http.StatusForbidden, setup: func(t *testing.T) {
+		{name: "stale-root-other-members", user: member, body: map[string]any{"name": "Root others", "key": "ROT", "parentTeamId": "tm-parent"}, setup: func(t *testing.T) {
 			teamOwner(member, "tm-parent")(t)
 			f.mutate(t, "scale_p21.team_create_root_members", func(data *domain.Bootstrap) {
 				data.TeamMembers = []domain.TeamMember{{TeamID: "tm-parent", UserID: guest.ID, Role: "owner", JoinedAt: at}}

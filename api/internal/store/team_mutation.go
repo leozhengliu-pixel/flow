@@ -165,8 +165,23 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		ctx, copyWrite := s.watchMetadataWriteFrom(ctx, workspaceKey, base, baseKnown)
 		actor, hasActor := actorFromContext(ctx)
 		var settingsMembership issueQueryMembership
+		// Memberships are locked before anything the workspace holds.
+		lockMembers := func(tx *sqlTx) error {
+			if eventType != "team.settings_updated" {
+				return nil
+			}
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				return err
+			}
+			team := teamReference(current.Teams, mutationAggregateID(ctx), func(domain.Team) bool { return true })
+			return lockTeamWriteMembers(ctx, tx, &current, eventType, team, raw, actor.ID)
+		}
 		if tx != nil {
 			tx.ctx = ctx
+			if err := lockMembers(tx); err != nil {
+				return PreWriteDatabaseError(err)
+			}
 			var err error
 			settingsMembership, err = s.authorizeTeamSettingsWrite(ctx, tx, &current, mutationAggregateID(ctx), actor, patch.authorization)
 			if err != nil {
@@ -222,7 +237,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		if resolve := teamIssueCascadeFromContext(ctx); resolve != nil && eventType == "team.settings_updated" {
 			var issues []domain.Issue
 			var err error
-			cascade, issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, resolve(&next))
+			cascade, issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, resolve(&next), lockMembers)
 			if err != nil {
 				next.ViewerRole, next.Viewer = originalViewerRole, originalViewer
 				rollbackTeamMutation(&next, &snap, snap.hintID)
@@ -1105,12 +1120,17 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 	}
 	if tx == nil {
 		var err error
-		if tx, err = s.db.BeginTx(ctx, nil); err != nil {
+		if tx, err = s.db.BeginTx(ctx, s.recordTxOptions()); err != nil {
 			return 0, err
 		}
 		defer tx.Rollback()
 	}
 	var err error
+	if event != nil {
+		if err = lockTeamWriteMembers(ctx, tx, &next, event.Type, event.AggregateID, event.Payload); err != nil {
+			return 0, err
+		}
+	}
 	if cascade != nil && len(cascade.issues) > 0 {
 		metadata := next
 		metadata.Issues = nil
@@ -1127,11 +1147,8 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 		}
 	}
 	if event != nil && event.Type == "team.settings_updated" {
-		var change map[string]json.RawMessage
-		if json.Unmarshal(event.Payload, &change) == nil && change["parentTeamId"] != nil {
-			if err := syncTeamAncestorMembers(ctx, tx, next, event.AggregateID); err != nil {
-				return 0, err
-			}
+		if err := writeTeamMembers(ctx, tx, next, event.Type, event.AggregateID, event.Payload); err != nil {
+			return 0, err
 		}
 	}
 	// Fields stored inline (entries without unique IDs) have no rows: write
@@ -1175,7 +1192,7 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 			return 0, err
 		}
 		if next.Workspace.ID != "" {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM team_memberships WHERE workspace_id=? AND team_id=?`, next.Workspace.ID, event.AggregateID); err != nil {
+			if err := writeTeamMembers(ctx, tx, next, event.Type, event.AggregateID, nil); err != nil {
 				return 0, err
 			}
 		}
@@ -1229,12 +1246,13 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 }
 
 type metadataRecordChange struct {
-	field  string
-	key    string
-	insert bool
-	drop   bool
-	order  int
-	raw    json.RawMessage
+	missingAtRebase bool
+	field           string
+	key             string
+	insert          bool
+	drop            bool
+	order           int
+	raw             json.RawMessage
 	// base is the record the writer loaded and changed into raw (nil: it saw
 	// none). writeMetadataRecordChanges merges raw's change onto the row when
 	// another write changed it since (rebaseMetadataRecordWrite).
@@ -1270,7 +1288,7 @@ func writeMetadataRecordChanges(ctx context.Context, tx *sqlTx, workspace string
 	skipped := map[int]bool{}
 	for _, index := range order {
 		change := &changes[index]
-		raw, write, err := rebaseMetadataRecordWrite(ctx, tx, workspace, refs, change.field, change.key, change.base, change.raw)
+		raw, write, err := rebaseMetadataRecordWriteObserved(ctx, tx, workspace, refs, change.field, change.key, change.base, change.raw, &change.missingAtRebase)
 		if err != nil {
 			return err
 		}
@@ -1293,8 +1311,12 @@ func writeMetadataRecordChanges(ctx context.Context, tx *sqlTx, workspace string
 			positions = append(positions, index)
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, change.field, change.key); err != nil {
+		cleanup, err := tx.deleteMetadataParentRow(ctx, workspace, metadataRecordKey{change.field, change.key})
+		if err != nil {
 			return err
+		}
+		if !cleanup {
+			continue
 		}
 		if err := syncMetadataSearchDocument(ctx, tx, workspace, change.field, change.key, nil); err != nil {
 			return err
@@ -1370,6 +1392,43 @@ func writeMetadataRecordUpserts(ctx context.Context, tx *sqlTx, workspace string
 		upserts[i].raw = stored
 		if batchTeamSettings {
 			batchArgs = append(batchArgs, workspace, change.field, change.key, order, stored)
+		} else if change.field == "projects" {
+			err := func() error {
+				var serial uint64
+				before, dual, release, err := tx.prepareParentRows(ctx, workspace, change.key, true, &serial)
+				defer release()
+				if err != nil {
+					return err
+				}
+				statement := insert + conflict
+				if dual && change.missingAtRebase && before != nil {
+					return tx.failProjectSplit(ErrConcurrentWrite)
+				}
+				if dual && before == nil {
+					statement = insert
+				}
+				if dual && tx.projectSplit.phase >= projectSplitCompact {
+					physical, release, err := tx.compactReplacement(ctx, change.key, serial, change.raw)
+					defer release()
+					if err != nil {
+						return tx.failProjectSplit(err)
+					}
+					stored = physical
+				}
+				if _, err := tx.ExecContext(ctx, statement, workspace, change.field, change.key, order, stored); err != nil {
+					if dual && before == nil {
+						return tx.projectSplitInsertError(err)
+					}
+					return err
+				}
+				if dual {
+					return tx.syncProjectSplitRows(ctx, workspace, change.key, before, change.raw)
+				}
+				return nil
+			}()
+			if err != nil {
+				return err
+			}
 		} else if _, err := tx.ExecContext(ctx, insert+conflict, workspace, change.field, change.key, order, stored); err != nil {
 			return err
 		}
@@ -1383,7 +1442,14 @@ func writeMetadataRecordUpserts(ctx context.Context, tx *sqlTx, workspace string
 			if tx.dialect == "postgres" {
 				dirty.workspace, dirty.id = StripNUL(dirty.workspace), StripNUL(dirty.id)
 			}
-			tx.journalCatalogInputs[dirty] = recordJournalCatalogInput{raw: stored, order: existing}
+			if change.field == "projects" && tx.projectSplit.phase >= projectSplitCompact {
+				// The install and search use the full logical row. Let the
+				// journal reread the locked physical postimage after its
+				// short-lived encoding allowance is released.
+				delete(tx.journalCatalogInputs, dirty)
+			} else {
+				tx.journalCatalogInputs[dirty] = recordJournalCatalogInput{raw: stored, order: existing}
+			}
 		}
 		if err := syncMetadataSearchDocument(ctx, tx, workspace, change.field, change.key, []byte(change.raw)); err != nil {
 			return err
