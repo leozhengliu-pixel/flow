@@ -600,7 +600,14 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 			}
 		}
 	}
-	store.UniteInitiativeLinks(data, 0, func(_, initiativeID string) bool { return importedInitiatives[initiativeID] })
+	// The source can name a link on either record. An imported initiative is
+	// always new, so no removal can be undone here: complete both records.
+	store.CompleteInitiativeLinks(data, 0, func(_, initiativeID string) bool { return importedInitiatives[initiativeID] })
+	for _, initiative := range data.Initiatives {
+		if importedInitiatives[initiative.ID] {
+			syncInitiativeProjects(data, initiative.ID, nil, initiative.ProjectIDs)
+		}
+	}
 	for _, source := range bundle.Customers {
 		oldID := source.ID
 		source.ID = migrationID("customer")

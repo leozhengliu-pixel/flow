@@ -50,8 +50,8 @@ func trashRetentionDays() int {
 // rows written by earlier versions and, less often, deletes offloaded bodies
 // nothing refers to any more. All of it runs in small batches.
 //
-// Initiative links that only one record holds decide wrongly who may open the
-// initiative, so they are completed at once and not with the first pass.
+// Initiative links that only the project holds do not count for who may open
+// the initiative, so they are completed at once and not with the first pass.
 func (s *server) runStorageMaintenance(ctx context.Context, eventRetention time.Duration) {
 	repair := func() error { s.repairInitiativeLinks(ctx); return nil }
 	if s.coordinator == nil {

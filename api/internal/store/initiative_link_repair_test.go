@@ -7,12 +7,14 @@ import (
 	"flow/api/internal/domain"
 )
 
-func TestUniteInitiativeLinks(t *testing.T) {
+// Only a link that the project names is completed. i1 names p3, which does not
+// name it: that is how a removal stored on the project alone looks.
+func TestCompleteInitiativeLinks(t *testing.T) {
 	fixture := func() domain.Bootstrap {
 		return domain.Bootstrap{
 			Projects: []domain.Project{
 				{ID: "p1", Initiatives: []string{"i1", "gone"}},
-				{ID: "p2", Initiatives: []string{"i2"}},
+				{ID: "p2", Initiatives: []string{"i2", "i1"}},
 				{ID: "p3"},
 			},
 			Initiatives: []domain.Initiative{
@@ -34,22 +36,22 @@ func TestUniteInitiativeLinks(t *testing.T) {
 			}
 		}
 	}
-	projects := [][]string{{"i1", "gone"}, {"i2"}, {"i1"}}
-	initiatives := [][]string{{"p3", "p1"}, {"p2", "deleted"}}
+	projects := [][]string{{"i1", "gone"}, {"i2", "i1"}, nil}
+	initiatives := [][]string{{"p3", "p1", "p2"}, {"p2", "deleted"}}
 	t.Run("all", func(t *testing.T) {
 		data := fixture()
-		if got := UniteInitiativeLinks(&data, 0, nil); got != 2 {
+		if got := CompleteInitiativeLinks(&data, 0, nil); got != 2 {
 			t.Errorf("completed %d links, want 2", got)
 		}
 		check(t, data, projects, initiatives)
-		if got := UniteInitiativeLinks(&data, 0, nil); got != 0 {
+		if got := CompleteInitiativeLinks(&data, 0, nil); got != 0 {
 			t.Errorf("a second pass completed %d links", got)
 		}
 	})
 	t.Run("limited", func(t *testing.T) {
 		data := fixture()
 		for pass, want := range []int{1, 1, 0} {
-			if got := UniteInitiativeLinks(&data, 1, nil); got != want {
+			if got := CompleteInitiativeLinks(&data, 1, nil); got != want {
 				t.Errorf("pass %d completed %d links, want %d", pass, got, want)
 			}
 		}
@@ -57,28 +59,29 @@ func TestUniteInitiativeLinks(t *testing.T) {
 	})
 	t.Run("selected", func(t *testing.T) {
 		data := fixture()
-		if got := UniteInitiativeLinks(&data, 0, func(project, _ string) bool { return project == "p3" }); got != 1 {
+		if got := CompleteInitiativeLinks(&data, 0, func(project, _ string) bool { return project == "p2" }); got != 1 {
 			t.Errorf("completed %d links, want 1", got)
 		}
-		check(t, data, projects, [][]string{{"p3"}, {"p2", "deleted"}})
+		check(t, data, projects, [][]string{{"p3", "p2"}, {"p2", "deleted"}})
 	})
 	t.Run("shared lists stay unchanged", func(t *testing.T) {
 		data := fixture()
 		shared := append(make([]string, 0, 8), "p3")
 		data.Initiatives[0].ProjectIDs = shared
-		UniteInitiativeLinks(&data, 0, nil)
+		CompleteInitiativeLinks(&data, 0, nil)
 		if extended := shared[:2]; extended[1] != "" {
 			t.Errorf("the repair wrote %q into a shared list", extended[1])
 		}
 	})
 }
 
-// A link that only one of the two records holds is completed on both, once,
-// and again when a server of an earlier version stores another one.
+// A link that only the project holds is completed on the initiative, once, and
+// again when a server of an earlier version stores another one. A removal such
+// a server stored on the project alone stays a removal.
 func TestInitiativeLinkRepair(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey
-	const byProject, byInitiative, later = "link-by-project", "link-by-initiative", "link-later"
+	const byProject, byInitiative, later, removed = "link-by-project", "link-by-initiative", "link-later", "link-removed"
 	write := func(event string, edit func(*domain.Bootstrap)) {
 		t.Helper()
 		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, event, "", nil, func(data *domain.Bootstrap) error {
@@ -91,11 +94,12 @@ func TestInitiativeLinkRepair(t *testing.T) {
 	write("scale.initiative_link_seed", func(data *domain.Bootstrap) {
 		data.Projects = append(data.Projects,
 			domain.Project{ID: "link-project", Name: "Linked", Initiatives: []string{byProject, "link-gone"}},
-			domain.Project{ID: "link-other", Name: "Other", Initiatives: []string{}})
+			domain.Project{ID: "link-other", Name: "Other", Initiatives: []string{removed}})
 		data.Initiatives = append(data.Initiatives,
 			domain.Initiative{ID: byProject, Name: "Named by the project", ProjectIDs: []string{}},
 			domain.Initiative{ID: byInitiative, Name: "Names the project", ProjectIDs: []string{"link-project", "link-deleted"}},
-			domain.Initiative{ID: later, Name: "Linked later", ProjectIDs: []string{}})
+			domain.Initiative{ID: later, Name: "Linked later", ProjectIDs: []string{}},
+			domain.Initiative{ID: removed, Name: "Removed later", ProjectIDs: []string{"link-other"}})
 	})
 	epoch := func() string {
 		t.Helper()
@@ -130,14 +134,14 @@ func TestInitiativeLinkRepair(t *testing.T) {
 		}
 	}
 
-	if pending, err := f.oneSidedInitiativeLinks(t.Context(), workspace); err != nil || pending != 2 {
-		t.Fatalf("found %d one-sided links (%v), want 2", pending, err)
+	if pending, err := f.pendingInitiativeLinks(t.Context(), workspace); err != nil || pending != 1 {
+		t.Fatalf("found %d links to complete (%v), want 1", pending, err)
 	}
 	before := epoch()
 	repair()
 	check("first run",
-		map[string][]string{"link-project": {byProject, "link-gone", byInitiative}, "link-other": {}},
-		map[string][]string{byProject: {"link-project"}, byInitiative: {"link-project", "link-deleted"}, later: {}})
+		map[string][]string{"link-project": {byProject, "link-gone"}, "link-other": {removed}},
+		map[string][]string{byProject: {"link-project"}, byInitiative: {"link-project", "link-deleted"}, later: {}, removed: {"link-other"}})
 	if epoch() == before {
 		t.Error("the repair changed who may open an initiative without moving the policy epoch")
 	}
@@ -148,15 +152,31 @@ func TestInitiativeLinkRepair(t *testing.T) {
 		t.Error("a repeated run wrote again")
 	}
 
-	write("scale.initiative_link_old_write", func(data *domain.Bootstrap) {
-		for i := range data.Projects {
-			if data.Projects[i].ID == "link-other" {
-				data.Projects[i].Initiatives = []string{later}
+	// Earlier versions write a project's list without the initiative's.
+	oldEdit := func(initiatives ...string) {
+		t.Helper()
+		write("scale.initiative_link_old_write", func(data *domain.Bootstrap) {
+			for i := range data.Projects {
+				if data.Projects[i].ID == "link-other" {
+					data.Projects[i].Initiatives = initiatives
+				}
 			}
-		}
-	})
+		})
+	}
+	oldEdit()
+	head = scaleHead(t, f)
 	repair()
-	check("after another one-sided write",
+	check("after an old removal",
+		map[string][]string{"link-other": {}},
+		map[string][]string{removed: {"link-other"}})
+	if scaleHead(t, f) != head {
+		t.Error("the repair wrote after an old removal")
+	}
+
+	// The same pass completes a new link and leaves the removal alone.
+	oldEdit(later)
+	repair()
+	check("after an old link",
 		map[string][]string{"link-other": {later}},
-		map[string][]string{byProject: {"link-project"}, later: {"link-other"}})
+		map[string][]string{byProject: {"link-project"}, later: {"link-other"}, removed: {"link-other"}})
 }

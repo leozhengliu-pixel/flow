@@ -5,7 +5,7 @@
     "repairWorkspaceInitiativeLinks": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Background repair of initiative links that only one record holds. Two SQL reads of the link lists select the workspaces first; only those are written, through the workspace writer restricted to the projects and initiatives fields and without issue record mutations. TestInitiativeLinkRepair covers both kinds of one-sided link, a repeated run that writes nothing and a link stored after the first run.",
+      "reason": "Background repair of initiative links that only the project holds. Two SQL reads of the link lists select the workspaces first; only those are written, through the workspace writer restricted to the projects and initiatives fields and without issue record mutations. TestInitiativeLinkRepair covers a link that only the project holds, a removal stored on the project alone that stays removed, a repeated run that writes nothing and a link stored after the first run.",
       "accessors": [
         "MutateWorkspace"
       ],

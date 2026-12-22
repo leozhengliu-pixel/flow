@@ -365,6 +365,15 @@ func TestInitiativeLinkWriters(t *testing.T) {
 		save(map[string]any{"id": project, "addInitiatives": []any{linked}})
 		checkInitiativeLink(t, "tool edit", boot(), project, linked, true)
 	})
+	t.Run("removed before the repair", func(t *testing.T) {
+		linked := initiative("Removed")
+		project := create(map[string]any{"name": "Unlinked project", "teamIds": []string{team}, "initiatives": []string{linked}})
+		requestJSON[any](t, handler, http.MethodPatch, "/api/projects/"+project, map[string]any{"initiatives": []string{}}, http.StatusOK)
+		if err := repository.RepairInitiativeLinks(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		checkInitiativeLink(t, "repaired", boot(), project, linked, false)
+	})
 	t.Run("restored project", func(t *testing.T) {
 		linked := initiative("Project trash")
 		project := create(map[string]any{"name": "Deleted project", "teamIds": []string{team}, "initiatives": []string{linked}})
@@ -373,6 +382,30 @@ func TestInitiativeLinkWriters(t *testing.T) {
 		requestJSON[any](t, handler, http.MethodPatch, "/api/initiatives/"+linked, map[string]any{"projectIds": []string{}}, http.StatusOK)
 		restore("project", project)
 		checkInitiativeLink(t, "restored project", boot(), project, linked, true)
+	})
+	t.Run("restored project without a link the initiative names", func(t *testing.T) {
+		linked := initiative("Removed before the trash")
+		project := create(map[string]any{"name": "Deleted without a link", "teamIds": []string{team}, "initiatives": []string{linked}})
+		// Earlier versions stored the removal on the project alone.
+		if err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), boot().Workspace.URLKey, "test.initiative_link", "", nil, func(data *domain.Bootstrap) error {
+			stored, err := fullProjectByID(data, project)
+			if err == nil {
+				stored.Initiatives = []string{}
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		requestJSON[any](t, handler, http.MethodDelete, "/api/projects/"+project, nil, http.StatusNoContent)
+		restore("project", project)
+		data := boot()
+		restored, err := fullProjectByID(&data, project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(restored.Initiatives) != 0 {
+			t.Errorf("the restored project names %v", restored.Initiatives)
+		}
 	})
 	t.Run("restored initiative", func(t *testing.T) {
 		linked := initiative("Initiative trash")
@@ -426,7 +459,8 @@ func TestInitiativeLinkImport(t *testing.T) {
 	checkInitiativeLink(t, "link of a new project", data, target("project", "source-new"), target("initiative", "source-second"), true)
 }
 
-// The maintenance worker completes stored one-sided links as it starts.
+// The maintenance worker completes the links that only a project holds as it
+// starts, and leaves a removal stored on the project alone as it is.
 func TestInitiativeLinksCompletedAtStart(t *testing.T) {
 	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {
@@ -437,7 +471,8 @@ func TestInitiativeLinksCompletedAtStart(t *testing.T) {
 	key := repository.Bootstrap().Workspace.URLKey
 	if err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.initiative_link", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, domain.Project{ID: "start-project", Name: "Project", Initiatives: []string{"start-initiative"}})
-		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "start-initiative", Name: "Initiative", ProjectIDs: []string{}})
+		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "start-initiative", Name: "Initiative", ProjectIDs: []string{}},
+			domain.Initiative{ID: "start-removed", Name: "Removed", ProjectIDs: []string{"start-project"}})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -454,5 +489,13 @@ func TestInitiativeLinksCompletedAtStart(t *testing.T) {
 		initiative, err := initiativeByID(&data, "start-initiative")
 		return err == nil && slices.Contains(initiative.ProjectIDs, "start-project")
 	})
-	checkInitiativeLink(t, "after the start", repository.Bootstrap(), "start-project", "start-initiative", true)
+	data := repository.Bootstrap()
+	checkInitiativeLink(t, "after the start", data, "start-project", "start-initiative", true)
+	project, err := fullProjectByID(&data, "start-project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(project.Initiatives, "start-removed") {
+		t.Error("the start put a removed link back on the project")
+	}
 }
