@@ -51,7 +51,7 @@ func (s *SQLiteStore) AuthzEpoch(ctx context.Context, workspaceID string) (strin
 
 type expectedAuthzEpochKey struct{}
 
-// WithExpectedAuthzEpoch makes a project edit commit only while the
+// WithExpectedAuthzEpoch makes a project or initiative edit commit only while the
 // workspace's policy epoch is the one its caller's access was decided at. The
 // write otherwise fails with ErrResourceAccessChanged before it stores
 // anything, and the caller decides again. An empty epoch expects nothing.

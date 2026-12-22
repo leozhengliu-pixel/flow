@@ -34,6 +34,8 @@ func TestLinkProjectInitiatives(t *testing.T) {
 			wantProject: []string{"a", "c"}, wantLinked: []string{"a", "c"}},
 		{name: "unseen link keeps its place", stored: []string{"a", "b", "c"}, alreadyLinked: []string{"a", "b", "c"}, sent: []string{"a", "c"},
 			wantProject: []string{"a", "b", "c"}, wantLinked: []string{"a", "b", "c"}},
+		{name: "new order around an unseen link", stored: []string{"a", "b", "c"}, alreadyLinked: []string{"a", "b", "c"}, sent: []string{"c", "a"},
+			removable: []string{"a", "c"}, wantProject: []string{"c", "b", "a"}, wantLinked: []string{"a", "b", "c"}},
 		{name: "deleted initiative goes", stored: []string{"gone", "a"}, alreadyLinked: []string{"a"}, sent: []string{"a"},
 			wantProject: []string{"a"}, wantLinked: []string{"a"}},
 		{name: "unchanged", stored: []string{"a"}, sent: []string{"a"}, wantProject: []string{"a"}},
@@ -306,6 +308,49 @@ func TestInitiativeLinkKeepsUnseenLinks(t *testing.T) {
 	checkInitiativeLink(t, "unseen, after the administrator's edit", f.bootstrap(t), project, unseen, false)
 }
 
+// The same holds for the project list of an initiative: a project the caller is
+// not shown stays on both records, whatever list is sent back.
+func TestInitiativeLinkKeepsUnseenProjects(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	seen, unseen := f.project(t, "Seen project", f.public), f.project(t, "Unseen project", f.private)
+	shared := f.initiative(t, map[string]any{"name": "Shared", "leadTeamId": f.public})
+	path := "/api/initiatives/" + shared
+	f.patch(t, path, map[string]any{"projectIds": []string{unseen, seen}})
+	token := scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public})
+	if status, _ := f.request(t, http.DefaultClient, token, http.MethodGet, f.host.URL+"/api/projects/"+unseen, ""); status == http.StatusOK {
+		t.Fatal("the limited key can open the project it must not see")
+	}
+	for _, edit := range []struct {
+		body      string
+		seenStays bool
+	}{
+		{`{"projectIds":["` + seen + `"]}`, true},
+		{`{"name":"Shared, renamed"}`, true},
+		{`{"projectIds":[]}`, false},
+		{`{"projectIds":[]}`, false},
+	} {
+		if status, body := f.request(t, http.DefaultClient, token, http.MethodPatch, f.host.URL+path, edit.body); status != http.StatusOK {
+			t.Fatalf("initiative edit with a limited key, %s: %d %s", edit.body, status, body)
+		}
+		data := f.bootstrap(t)
+		checkInitiativeLink(t, "seen, after "+edit.body, data, seen, shared, edit.seenStays)
+		checkInitiativeLink(t, "unseen, after "+edit.body, data, unseen, shared, true)
+	}
+
+	// A caller who sees every project can remove any of them.
+	for _, kept := range [][]string{{seen}, {unseen}, {}} {
+		f.patch(t, path, map[string]any{"projectIds": []string{unseen, seen}})
+		data := f.bootstrap(t)
+		checkInitiativeLink(t, "seen, linked again", data, seen, shared, true)
+		checkInitiativeLink(t, "unseen, linked again", data, unseen, shared, true)
+		f.patch(t, path, map[string]any{"projectIds": kept})
+		data = f.bootstrap(t)
+		when := fmt.Sprintf("after the administrator keeps %d projects", len(kept))
+		checkInitiativeLink(t, "seen, "+when, data, seen, shared, slices.Contains(kept, seen))
+		checkInitiativeLink(t, "unseen, "+when, data, unseen, shared, slices.Contains(kept, unseen))
+	}
+}
+
 // changesBeforeWrite runs change before each of the next workspace writes of a
 // store: after the request's access was decided and before the write starts.
 type changesBeforeWrite struct {
@@ -324,14 +369,13 @@ func (c *changesBeforeWrite) WithWorkspaceLock(ctx context.Context, workspace st
 }
 
 // Access that changes between the decision about a removal and its write
-// counts. The link stays when the caller loses the initiative, and a change
-// that does not concern the caller does not refuse the edit.
+// counts, on both sides of the link. The link stays when the caller loses the
+// record at its other end, and a change that does not concern the caller does
+// not refuse the edit.
 func TestInitiativeLinkRemovalAccessChange(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	member, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("link-editor-")+"@example.test", "member", f.public, f.private)
-	_, other := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Other", idgen.New("link-other-")+"@example.test", "member", f.public)
-	project := f.project(t, "Shared project", f.public)
-	linked := f.initiative(t, map[string]any{"name": "Linked", "leadTeamId": f.private})
+	_, colleague := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Other", idgen.New("link-other-")+"@example.test", "member", f.public)
 	peer, workspaceID := f.peers.stores[1], f.data.Workspace.ID
 	setMember := func(team, userID string, joins bool) error {
 		before, err := peer.AuthzEpoch(t.Context(), workspaceID)
@@ -348,33 +392,57 @@ func TestInitiativeLinkRemovalAccessChange(t *testing.T) {
 	}
 	hook := &changesBeforeWrite{Redis: f.peers.servers[0].coordinator}
 	f.peers.stores[0].SetWorkspaceCoordinator(hook)
-	remove := func(when string, writes int, change func() error, linkStays bool) {
-		t.Helper()
-		f.patch(t, "/api/projects/"+project, map[string]any{"initiatives": []string{linked}})
-		checkInitiativeLink(t, when+", before", f.bootstrap(t), project, linked, true)
-		hook.writes, hook.change, hook.err = writes, change, nil
-		status, body := f.request(t, member, "", http.MethodPatch, f.host.URL+"/api/projects/"+project, `{"initiatives":[]}`)
-		if hook.err != nil {
-			t.Fatalf("%s: %v", when, hook.err)
-		}
-		if hook.writes != 0 {
-			t.Errorf("%s: the edit was not decided again, %d changes left", when, hook.writes)
-		}
-		if status != http.StatusOK {
-			t.Errorf("%s: project edit answered %d %s", when, status, body)
-		}
-		checkInitiativeLink(t, when, f.bootstrap(t), project, linked, linkStays)
-	}
-
+	// Shared by the subtests: each change has to move the epoch, also when an
+	// earlier subtest stopped halfway.
 	joins := false
-	remove("unrelated changes", 2, func() error {
-		err := setMember(f.public, other.ID, joins)
-		joins = !joins
-		return err
-	}, false)
-	remove("access lost", 1, func() error { return setMember(f.private, user.ID, false) }, true)
-	if status, _ := f.request(t, member, "", http.MethodGet, f.host.URL+"/api/initiatives/"+linked, ""); status == http.StatusOK {
-		t.Fatal("the caller still opens the initiative")
+	for _, side := range []struct {
+		name, path, list, hidden string
+		project, initiative      string
+	}{
+		{name: "project edit", path: "/api/projects/", list: "initiatives", hidden: "/api/initiatives/",
+			project:    f.project(t, "Shared project", f.public),
+			initiative: f.initiative(t, map[string]any{"name": "Private", "leadTeamId": f.private})},
+		{name: "initiative edit", path: "/api/initiatives/", list: "projectIds", hidden: "/api/projects/",
+			project:    f.project(t, "Private project", f.private),
+			initiative: f.initiative(t, map[string]any{"name": "Shared", "leadTeamId": f.public})},
+	} {
+		t.Run(side.name, func(t *testing.T) {
+			edited, other := side.project, side.initiative
+			if side.list == "projectIds" {
+				edited, other = other, edited
+			}
+			remove := func(when string, writes int, change func() error, linkStays bool) {
+				t.Helper()
+				f.patch(t, side.path+edited, map[string]any{side.list: []string{other}})
+				checkInitiativeLink(t, when+", before", f.bootstrap(t), side.project, side.initiative, true)
+				hook.writes, hook.change, hook.err = writes, change, nil
+				status, body := f.request(t, member, "", http.MethodPatch, f.host.URL+side.path+edited, `{"`+side.list+`":[]}`)
+				if hook.err != nil {
+					t.Fatalf("%s: %v", when, hook.err)
+				}
+				if hook.writes != 0 {
+					t.Errorf("%s: the edit was not decided again, %d changes left", when, hook.writes)
+				}
+				hook.writes = 0
+				if status != http.StatusOK {
+					t.Errorf("%s: answered %d %s", when, status, body)
+				}
+				checkInitiativeLink(t, when, f.bootstrap(t), side.project, side.initiative, linkStays)
+			}
+
+			remove("unrelated changes", 2, func() error {
+				err := setMember(f.public, colleague.ID, joins)
+				joins = !joins
+				return err
+			}, false)
+			remove("access lost", 1, func() error { return setMember(f.private, user.ID, false) }, true)
+			if status, _ := f.request(t, member, "", http.MethodGet, f.host.URL+side.hidden+other, ""); status == http.StatusOK {
+				t.Error("the caller still opens the other record")
+			}
+			if err := setMember(f.private, user.ID, true); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
@@ -441,7 +509,9 @@ func TestInitiativeLinkWriters(t *testing.T) {
 	})
 	t.Run("removed before the repair", func(t *testing.T) {
 		linked := initiative("Removed")
-		project := create(map[string]any{"name": "Unlinked project", "teamIds": []string{team}, "initiatives": []string{linked}})
+		project := create(map[string]any{"name": "Unlinked project", "teamIds": []string{team}})
+		requestJSON[any](t, handler, http.MethodPatch, "/api/initiatives/"+linked, map[string]any{"projectIds": []string{project}}, http.StatusOK)
+		checkInitiativeLink(t, "linked from the initiative", boot(), project, linked, true)
 		requestJSON[any](t, handler, http.MethodPatch, "/api/projects/"+project, map[string]any{"initiatives": []string{}}, http.StatusOK)
 		if err := repository.RepairInitiativeLinks(t.Context()); err != nil {
 			t.Fatal(err)

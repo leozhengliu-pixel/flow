@@ -14,7 +14,7 @@ import (
 // writers run this one callback: the literal MutateWorkspace dispatch and,
 // with bounded metadata on, the scoped metadata writer for the edits
 // boundedProjectEditScope admits. removable names the initiative links the
-// edit may take away (projectInitiativeRemovals).
+// edit may take away (linkRemovals).
 func projectEditCallback(id string, input domain.ProjectMutationInput, removable func(string) bool, updated *domain.Project) func(*domain.Bootstrap) error {
 	return func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, id)

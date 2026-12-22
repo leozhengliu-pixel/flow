@@ -3776,7 +3776,7 @@ func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var updated domain.Project
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "project.updated")
-	s.answerProjectEdit(w, r, id, input.Initiatives, &updated, func(removable func(string) bool, epoch string) error {
+	s.answerLinkEdit(w, r, "projects", id, input.Initiatives, func() any { return updated }, func(removable func(string) bool, epoch string) error {
 		mutate := projectEditWithSuggestionPrune(postCommit, id, input, removable, &updated)
 		return s.store.UpdatePortfolioProject(store.WithExpectedAuthzEpoch(ctx, epoch), workspaceKey(r), id, input, mutate)
 	})
@@ -3870,28 +3870,39 @@ func (s *server) updateInitiative(w http.ResponseWriter, r *http.Request) {
 	if event == "initiative.updated" && !s.store.BoundedMetadataEnabled() {
 		ctx = projectRecordScope(ctx, "initiative", "edit", id, input)
 	}
-	err := s.store.MutateWorkspace(ctx, workspaceKey(r), event, id, input, func(data *domain.Bootstrap) error {
-		initiative, err := initiativeByID(data, id)
-		if err != nil {
-			return err
-		}
-		before := slices.Clone(initiative.ProjectIDs)
-		original, favoritesBefore := *initiative, len(data.Favorites)
-		previous := initiativeTrackedProperties(*initiative)
-		if err := applyInitiativeUpdate(data, initiative, input); err != nil {
-			return err
-		}
-		if unchangedEdit(original, *initiative) && len(data.Favorites) == favoritesBefore {
-			updated = original
-			return store.ErrNoMutation
-		}
-		initiative.UpdatedAt = time.Now().UTC()
-		syncInitiativeProjects(data, id, before, initiative.ProjectIDs)
-		appendInitiativeAudit(data, previous, *initiative)
-		updated = *initiative
-		return nil
+	var sent []string
+	if input.ProjectIDs != nil {
+		sent = append([]string{}, *input.ProjectIDs...)
+	}
+	s.answerLinkEdit(w, r, "initiatives", id, sent, func() any { return updated }, func(removable func(string) bool, epoch string) error {
+		return s.store.MutateWorkspace(store.WithExpectedAuthzEpoch(ctx, epoch), workspaceKey(r), event, id, input, func(data *domain.Bootstrap) error {
+			initiative, err := initiativeByID(data, id)
+			if err != nil {
+				return err
+			}
+			before := slices.Clone(initiative.ProjectIDs)
+			original, favoritesBefore := *initiative, len(data.Favorites)
+			previous := initiativeTrackedProperties(*initiative)
+			if err := applyInitiativeUpdate(data, initiative, input); err != nil {
+				return err
+			}
+			if input.ProjectIDs != nil {
+				initiative.ProjectIDs = keepUnseenLinks(before, initiative.ProjectIDs, removable, func(id string) bool {
+					_, err := fullProjectByID(data, id)
+					return err == nil
+				})
+			}
+			if unchangedEdit(original, *initiative) && len(data.Favorites) == favoritesBefore {
+				updated = original
+				return store.ErrNoMutation
+			}
+			initiative.UpdatedAt = time.Now().UTC()
+			syncInitiativeProjects(data, id, before, initiative.ProjectIDs)
+			appendInitiativeAudit(data, previous, *initiative)
+			updated = *initiative
+			return nil
+		})
 	})
-	respondMutation(w, err, http.StatusOK, updated)
 }
 
 func (s *server) deleteInitiative(w http.ResponseWriter, r *http.Request) {
