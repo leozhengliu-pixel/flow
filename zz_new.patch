@@ -1,0 +1,890 @@
+diff --git a/api/cmd/server/resource_reads.go b/api/cmd/server/resource_reads.go
+index 11e4e3f7e..99f979b98 100644
+--- a/api/cmd/server/resource_reads.go
++++ b/api/cmd/server/resource_reads.go
+@@ -51,7 +51,7 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
+ 		return domain.Bootstrap{}, "", access, false
+ 	}
+ 	if err != nil {
+-		if errors.Is(err, store.ErrMetadataPageBudget) {
++		if resourceWindowTooLarge(err) {
+ 			if kind == "core" {
+ 				s.writeSyncFallbackManifest(w, r, "manifest_budget")
+ 			} else {
+@@ -83,6 +83,14 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
+ 	return data, revision, access, true
+ }
+ 
++// resourceWindowTooLarge tells a workspace whose window can never be read
++// within the limits, which the compatibility reads serve instead, from a
++// server that is busy now, which answers 503 with Retry-After.
++func resourceWindowTooLarge(err error) bool {
++	return errors.Is(err, store.ErrMetadataPageBudget) ||
++		errors.Is(err, store.ErrMetadataWorkBudget) && !store.MetadataWorkContended(err)
++}
++
+ func resourceWindowUnavailable() string {
+ 	if !store.RecordCursorReady() {
+ 		return "cursor_key_unavailable"
+@@ -106,15 +114,33 @@ func (s *server) resourceReadsScaleManifest(w http.ResponseWriter, r *http.Reque
+ 		writeSyncError(w, err)
+ 		return true
+ 	}
++	r = r.WithContext(store.TrackMetadataRead(r.Context()))
+ 	data, revision, access, ok := s.resourceReadsScaleMetadata(w, r, "core")
+ 	if !ok {
+ 		return true
+ 	}
++	refused := func(err error) bool {
++		err = s.store.MetadataReadRefusal(r.Context(), err)
++		switch {
++		case err == nil:
++			return false
++		case resourceWindowTooLarge(err):
++			s.writeSyncFallbackManifest(w, r, "manifest_budget")
++		default:
++			writeSyncError(w, err)
++		}
++		return true
++	}
+ 	// These rows have already served the projection. The manifest carries
+ 	// their revisions; the directories serialize the rows on demand.
+ 	data.Documents, data.Projects, data.Initiatives, data.Cycles = nil, nil, nil, nil
+ 	data.Users, data.Members, data.TeamMembers, data.DepartedMembers, data.Invitations = nil, nil, nil, nil, nil
+-	raw, _ := json.Marshal(data)
++	// The allowance for encoding also covers the copies that core takes of raw.
++	raw, release, err := s.marshalSyncJSON(r.Context(), data)
++	if refused(err) {
++		return true
++	}
++	defer release()
+ 	var core map[string]json.RawMessage
+ 	_ = json.Unmarshal(raw, &core)
+ 	for field, value := range core {
+@@ -131,12 +157,16 @@ func (s *server) resourceReadsScaleManifest(w http.ResponseWriter, r *http.Reque
+ 		return true
+ 	}
+ 	result := map[string]any{"schema": 2, "workspaceId": data.Workspace.ID, "viewerId": data.Viewer.ID, "authzEpoch": access.AuthzEpoch, "head": strconv.FormatInt(head, 10), "capabilities": []string{"resource-windows"}, "core": core, "collections": collections}
+-	encoded, _ := json.Marshal(result)
++	encoded, releaseResult, err := s.marshalSyncJSON(r.Context(), result)
++	if refused(err) {
++		return true
++	}
++	defer releaseResult()
+ 	if len(encoded)+1 > store.MetadataRecordPageMaxBytes {
+ 		s.writeSyncFallbackManifest(w, r, "manifest_budget")
+ 		return true
+ 	}
+-	s.writeSyncJSON(w, r, result, store.MetadataRecordPageMaxBytes)
++	writeSyncBody(w, encoded)
+ 	return true
+ }
+ 
+diff --git a/api/cmd/server/sync_manifest.go b/api/cmd/server/sync_manifest.go
+index a3b3850a3..8cb5012b4 100644
+--- a/api/cmd/server/sync_manifest.go
++++ b/api/cmd/server/sync_manifest.go
+@@ -207,6 +207,10 @@ func (s *server) writeSyncJSON(w http.ResponseWriter, r *http.Request, value any
+ 		writeError(w, http.StatusServiceUnavailable, "Sync response exceeds the page budget")
+ 		return
+ 	}
++	writeSyncBody(w, raw)
++}
++
++func writeSyncBody(w http.ResponseWriter, raw []byte) {
+ 	w.Header().Set("Content-Type", "application/json")
+ 	w.Header().Set("Cache-Control", "private, no-store")
+ 	w.WriteHeader(http.StatusOK)
+diff --git a/api/internal/store/resource_reads.go b/api/internal/store/resource_reads.go
+index e20c2e948..5d98b7d72 100644
+--- a/api/internal/store/resource_reads.go
++++ b/api/internal/store/resource_reads.go
+@@ -28,9 +28,7 @@ func (s *SQLiteStore) ResourceWindowMetadata(ctx context.Context, workspace, use
+ 		return domain.Bootstrap{}, "", ErrMetadataRecordQuery
+ 	}
+ 	if s.BoundedMetadataEnabled() {
+-		// Other windows use projects to filter linked resources and compute
+-		// counts. Only the projects directory presents project headers.
+-		read, err := s.beginResourceWindowRead(ctx, workspace, userID, key, kind, kind != "projects")
++		read, err := s.BeginResourceWindowRead(ctx, workspace, userID, key, kind)
+ 		if err != nil {
+ 			return domain.Bootstrap{}, "", err
+ 		}
+diff --git a/api/internal/store/resource_window_read.go b/api/internal/store/resource_window_read.go
+index 503c89535..9bfe0c9a6 100644
+--- a/api/internal/store/resource_window_read.go
++++ b/api/internal/store/resource_window_read.go
+@@ -19,16 +19,30 @@ import (
+ )
+ 
+ const resourceWindowMaxWork = 128 << 20
++
++// What a window charges for each byte of a node's cost. The cost already counts
++// a value about twice: decoding was measured to allocate 0.27 to 0.37 of it for
++// typed rows and at most 0.87 for open-ended JSON (document templates and
++// settings). A core field is charged 4 times its cost, which leaves room for
++// the maps and copies of the projection with a margin of more than two. Of a
++// header no more than one page is copied, so it is charged twice. In a workspace
++// of 2,500 projects and 1,000 people no window held more than 0.35 of its charge
++// at once. JSON encoding is not part of either: whoever encodes a window admits
++// that work.
++const (
++	resourceWindowFieldWork  = 4
++	resourceWindowHeaderWork = 2
++)
++
+ const resourceWindowKeyBytes = 8 << 10
+ 
+ // ResourceWindowRead owns the complete admitted window summary graph. Global
+ // window projection still scales with summaries; this is not a 2 MiB page.
+ type ResourceWindowRead struct {
+-	Data              domain.Bootstrap
+-	Revision          string
+-	owner             *ResourceRead
+-	work              uint64
+-	projectPolicyOnly bool
++	Data     domain.Bootstrap
++	Revision string
++	owner    *ResourceRead
++	work     uint64
+ }
+ 
+ func (r *ResourceWindowRead) Close() {
+@@ -51,20 +65,21 @@ func (r *ResourceWindowRead) reserve(ctx context.Context, cost uint64) error {
+ 
+ // A window uses one installed or SQL snapshot. Its revision binds pagination;
+ // only an authorization change makes an already selected snapshot unsafe.
++//
++// A refusal is MetadataWorkContended when the window would fit but other work
++// holds the room. A plain ErrMetadataWorkBudget means that the window itself
++// is too large, now and on a retry.
+ func (s *SQLiteStore) BeginResourceWindowRead(ctx context.Context, workspace, userID string, key *domain.APIKey, kind string) (_ *ResourceWindowRead, err error) {
+-	return s.beginResourceWindowRead(ctx, workspace, userID, key, kind, false)
+-}
+-
+-func (s *SQLiteStore) beginResourceWindowRead(ctx context.Context, workspace, userID string, key *domain.APIKey, kind string, projectPolicyOnly bool) (_ *ResourceWindowRead, err error) {
+ 	if !s.BoundedMetadataEnabled() {
+ 		return nil, ErrBoundedMetadataCoverage
+ 	}
+-	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
++	ctx = trackMetadataWorkDemand(context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil))
++	defer func() { err = s.MetadataReadRefusal(ctx, err) }()
+ 	stamp, epoch, err := s.accessStampAndEpoch(ctx, workspace)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	r := &ResourceWindowRead{owner: &ResourceRead{store: s}, projectPolicyOnly: projectPolicyOnly}
++	r := &ResourceWindowRead{owner: &ResourceRead{store: s}}
+ 	defer func() {
+ 		if err != nil {
+ 			r.Close()
+@@ -109,6 +124,34 @@ func (s *SQLiteStore) beginResourceWindowRead(ctx context.Context, workspace, us
+ 	return r, nil
+ }
+ 
++// TrackMetadataRead lets MetadataWorkContended tell a refusal of ctx's reads
++// for want of room now from one of reads that can never fit.
++func TrackMetadataRead(ctx context.Context) context.Context {
++	return trackMetadataWorkDemand(ctx)
++}
++
++// MetadataReadRefusal returns the plain refusal for a tracked read that needs
++// more than reads may ever hold together: writes keep a reserve, so no retry
++// of a larger one can succeed, even on an idle server.
++func (s *SQLiteStore) MetadataReadRefusal(ctx context.Context, err error) error {
++	demand := metadataWorkDemandFrom(ctx)
++	if demand == nil || !MetadataWorkContended(err) || s.metadataResidency == nil {
++		return err
++	}
++	demand.mu.Lock()
++	need := demand.need
++	demand.mu.Unlock()
++	budget := s.metadataResidency.work
++	budget.mu.Lock()
++	share := budget.limit - budget.reserve()
++	budget.mu.Unlock()
++	if need > share {
++		return ErrMetadataWorkBudget
++	}
++	return err
++}
++
++// resourceWindowCollections names what the unbounded reference reader loads.
+ func resourceWindowCollections(kind string) ([]string, error) {
+ 	switch kind {
+ 	case "core", "documents", "projects", "initiatives", "cycles":
+@@ -121,30 +164,104 @@ func resourceWindowCollections(kind string) ([]string, error) {
+ 	return nil, ErrMetadataRecordQuery
+ }
+ 
++// resourceWindowPortfolio returns the collections a window reads: those it
++// presents, and those read only for whether a record is visible.
++func resourceWindowPortfolio(kind string) (present, policy []string, err error) {
++	switch kind {
++	case "core":
++		// A favorite or subscription is kept while its record is visible, and
++		// a label counts its projects and initiatives.
++		return nil, []string{"documents", "projects", "initiatives", "cycles"}, nil
++	case "documents":
++		return []string{kind}, []string{"projects"}, nil
++	case "projects":
++		// Links to restricted documents the viewer cannot open are left out.
++		return []string{kind}, []string{"documents"}, nil
++	case "initiatives":
++		return []string{kind}, []string{"documents", "projects"}, nil
++	case "cycles", "trash":
++		return []string{kind}, nil, nil
++	case "users", "members", "teamMembers", "departedMembers", "invitations":
++		return nil, nil, nil
++	}
++	return nil, nil, ErrMetadataRecordQuery
++}
++
++// resourceWindowPolicyFields are the fields a record's visibility, or a count
++// of it, depends on. Each is also a header field. A name ending in ".id" reads
++// only the ID of the person in that field.
++var resourceWindowPolicyFields = map[string][]string{
++	"documents":   {"id", "slugId", "creator.id", "teamIds", "inheritedTeamIds", "permissions", "restricted"},
++	"projects":    {"id", "teamIds", "labelIds", "archivedAt"},
++	"initiatives": {"id", "leadTeamId", "contributingTeamIds", "projectIds", "labelIds"},
++	// A header has no team, so a viewer's projection keeps no cycle.
++	"cycles": {"id"},
++}
++
++// resourceWindowFields returns the core fields a window reads. Only the core
++// window presents them. A page needs those that decide what its viewer sees,
++// the viewer's favorites, and what its rows show from a workspace setting.
++func resourceWindowFields(kind, userID string) []string {
++	if kind == "core" || userID == "" {
++		return resourceWindowCoreFields
++	}
++	fields := []string{"teams", "teamSettings", "teamParents", "workspaceSettings", "userSettings", "favorites"}
++	switch kind {
++	case "projects":
++		// A stored project's status is refreshed from the workspace's statuses.
++		return append(fields, "projectStatuses")
++	case "users", "members", "teamMembers", "departedMembers", "invitations":
++		// The settings say who is away.
++		return append(fields, "settings")
++	}
++	return fields
++}
++
+ func resourceWindowHeaderField(field string) bool {
+ 	return (metadataSummaryFields[field] || field == "resources") && field != "milestones"
+ }
+ 
+-var resourceWindowProjectPolicyFields = [...]string{"id", "teamIds", "labelIds", "archivedAt"}
+-
+-func resourceWindowNativeFields(typ reflect.Type, policyOnly bool) []string {
++// resourceWindowNativeFields names the header fields of typ, or only those in
++// policy when it is not nil.
++func resourceWindowNativeFields(typ reflect.Type, policy []string) []string {
+ 	fields := []string{}
+ 	for i := 0; i < typ.NumField(); i++ {
+ 		field := typ.Field(i)
+ 		name := strings.Split(field.Tag.Get("json"), ",")[0]
+-		if policyOnly && slices.Contains(resourceWindowProjectPolicyFields[:], name) || !policyOnly && resourceWindowHeaderField(name) {
++		if policy != nil && slices.Contains(policy, name) || policy == nil && resourceWindowHeaderField(name) {
+ 			fields = append(fields, field.Name)
++		} else if slices.Contains(policy, name+".id") {
++			fields = append(fields, field.Name+".ID")
+ 		}
+ 	}
+ 	return fields
+ }
+ 
++// The projection for a viewer replaces the member directories with the
++// membership tables' and keeps only the viewer's own rows of the others.
++func resourceWindowReplacedField(name string) bool {
++	switch name {
++	case "users", "members", "teamMembers", "invitations", "departedMembers":
++		return true
++	}
++	return false
++}
++
++func resourceWindowViewerField(name string) bool {
++	switch name {
++	case "userSettings", "favorites", "favoriteFolders", "subscriptions", "threadSubscriptions":
++		return true
++	}
++	return false
++}
++
+ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string) error {
+-	collections, err := resourceWindowCollections(kind)
++	present, policy, err := resourceWindowPortfolio(kind)
+ 	if err != nil {
+ 		return err
+ 	}
+-	fields := append([]string{"workspace", "viewer", "viewerRole"}, resourceWindowCoreFields...)
++	collections := slices.Concat(present, policy)
++	fields := append([]string{"workspace", "viewer", "viewerRole"}, resourceWindowFields(kind, userID)...)
+ 	fields = append(fields, collections...)
+ 	nextField, _ := reflect.TypeFor[domain.Bootstrap]().FieldByName("NextIssueNumber")
+ 	nextNode := r.owner.source.fields[nextField.Index[0]]
+@@ -156,30 +273,26 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
+ 		index, field, _ := metadataLogicalField(name)
+ 		node := r.owner.source.fields[index]
+ 		value := target.Field(field.Index[0])
+-		if name == "threadSubscriptions" && userID != "" {
+-			r.Data.ThreadSubscriptions = []domain.ThreadSubscription{}
+-			if err := r.visitViewerThreads(ctx, node, userID, func(child metadataLogicalNode) error {
+-				if child.cost > (resourceWindowMaxWork-512)/8 {
+-					return ErrMetadataWorkBudget
+-				}
+-				if err := r.reserve(ctx, child.cost*8+512); err != nil {
+-					return err
+-				}
+-				item, err := child.WireValue(ctx, int(child.cost))
+-				if err == nil {
+-					r.Data.ThreadSubscriptions = append(r.Data.ThreadSubscriptions, item.Interface().(domain.ThreadSubscription))
+-				}
+-				return err
+-			}); err != nil {
++		if userID != "" && resourceWindowReplacedField(name) {
++			continue
++		}
++		if userID != "" && resourceWindowViewerField(name) {
++			if err := r.viewerRows(ctx, name, node, userID, value); err != nil {
+ 				return err
+ 			}
+ 			continue
+ 		}
+ 		if !slices.Contains(collections, name) {
+-			item, err := r.windowField(ctx, name, node)
++			item, err := r.windowField(ctx, node)
+ 			if err != nil {
+ 				return err
+ 			}
++			if name == "settings" {
++				// The projection passes posts, meetings and dashboards through JSON.
++				if err := r.admitEncoding(ctx, item.Interface()); err != nil {
++					return err
++				}
++			}
+ 			value.Set(item)
+ 			continue
+ 		}
+@@ -197,7 +310,11 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
+ 			return err
+ 		}
+ 		value.Set(reflect.MakeSlice(value.Type(), count, count))
+-		selected := resourceWindowNativeFields(node.typ.Elem(), name == "projects" && r.projectPolicyOnly)
++		var only []string
++		if slices.Contains(policy, name) {
++			only = resourceWindowPolicyFields[name]
++		}
++		selected := resourceWindowNativeFields(node.typ.Elem(), only)
+ 		if name == "trash" {
+ 			selected = directoryOutputFields(node.typ.Elem(), "Payload", "Links")
+ 		}
+@@ -229,20 +346,13 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
+ 	return ctx.Err()
+ }
+ 
+-func (r *ResourceWindowRead) windowField(ctx context.Context, name string, node metadataLogicalNode) (reflect.Value, error) {
+-	// The decoder owns its output, so projection can use it in place. The
+-	// typed team fields need an allowance for decoder windows and for the
+-	// derived team maps and copies. Keep the wider allowance for other core
+-	// fields, including the open-ended settings map and its JSON projection.
+-	copies := uint64(32)
+-	switch name {
+-	case "teams", "teamSettings", "teamParents", "cycleSettings":
+-		copies = 4
+-	}
+-	if node.cost > (resourceWindowMaxWork-(128<<10))/copies {
++func (r *ResourceWindowRead) windowField(ctx context.Context, node metadataLogicalNode) (reflect.Value, error) {
++	// The decoder owns its output, so projection can use it in place. The fixed
++	// part covers decoder windows.
++	if node.cost > (resourceWindowMaxWork-(128<<10))/resourceWindowFieldWork {
+ 		return reflect.Value{}, ErrMetadataWorkBudget
+ 	}
+-	if err := r.reserve(ctx, node.cost*copies+128<<10); err != nil {
++	if err := r.reserve(ctx, node.cost*resourceWindowFieldWork+128<<10); err != nil {
+ 		return reflect.Value{}, err
+ 	}
+ 	return node.Value(ctx, int(node.cost))
+@@ -250,24 +360,27 @@ func (r *ResourceWindowRead) windowField(ctx context.Context, name string, node
+ 
+ func (r *ResourceWindowRead) windowHeader(ctx context.Context, node metadataLogicalNode, fields []string) (reflect.Value, error) {
+ 	node.sparse = true
+-	children := make([]struct {
++	type headerField struct {
+ 		name string
+ 		node metadataLogicalNode
+-	}, 0, len(fields))
++	}
++	children, nested := make([]headerField, 0, len(fields)), []headerField(nil)
+ 	cost := uint64(256)
+ 	if err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
+ 		name := key.String()
++		if slices.Contains(fields, name+".ID") {
++			// A person is much larger than the ID that a policy compares.
++			nested = append(nested, headerField{name, child})
++			return nil
++		}
+ 		if !slices.Contains(fields, name) {
+ 			return nil
+ 		}
+-		if child.cost > (resourceWindowMaxWork-cost)/4 {
++		if child.cost > (resourceWindowMaxWork-cost)/resourceWindowHeaderWork {
+ 			return ErrMetadataWorkBudget
+ 		}
+-		cost += child.cost * 4
+-		children = append(children, struct {
+-			name string
+-			node metadataLogicalNode
+-		}{name, child})
++		cost += child.cost * resourceWindowHeaderWork
++		children = append(children, headerField{name, child})
+ 		return nil
+ 	}); err != nil {
+ 		return reflect.Value{}, err
+@@ -289,10 +402,53 @@ func (r *ResourceWindowRead) windowHeader(ctx context.Context, node metadataLogi
+ 		}
+ 		value.FieldByName(child.name).Set(field)
+ 	}
++	for _, child := range nested {
++		field, err := r.windowHeader(ctx, child.node, []string{"ID"})
++		if err != nil {
++			return reflect.Value{}, err
++		}
++		value.FieldByName(child.name).Set(field)
++	}
+ 	return value, nil
+ }
+ 
+-func (r *ResourceWindowRead) visitViewerThreads(ctx context.Context, node metadataLogicalNode, userID string, visit func(metadataLogicalNode) error) error {
++// viewerRows decodes only the viewer's own rows of a list or of a map keyed by
++// user. Everyone else's are read past without being decoded or charged.
++func (r *ResourceWindowRead) viewerRows(ctx context.Context, name string, node metadataLogicalNode, userID string, target reflect.Value) error {
++	_, present, err := metadataLogicalCollectionSize(ctx, node)
++	if err != nil {
++		return err
++	}
++	decode := func(child metadataLogicalNode) (reflect.Value, error) {
++		if child.cost > (resourceWindowMaxWork-512)/8 {
++			return reflect.Value{}, ErrMetadataWorkBudget
++		}
++		if err := r.reserve(ctx, child.cost*8+512); err != nil {
++			return reflect.Value{}, err
++		}
++		if name == "threadSubscriptions" {
++			return child.WireValue(ctx, int(child.cost))
++		}
++		return child.Value(ctx, int(child.cost))
++	}
++	if node.typ.Kind() == reflect.Map {
++		if present {
++			target.Set(reflect.MakeMap(target.Type()))
++		}
++		return node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
++			if key.String() != userID {
++				return nil
++			}
++			item, err := decode(child)
++			if err == nil {
++				target.SetMapIndex(key, item)
++			}
++			return err
++		})
++	}
++	if present || name == "threadSubscriptions" {
++		target.Set(reflect.MakeSlice(target.Type(), 0, 0))
++	}
+ 	return r.owner.nativeArray(ctx, node, func(_ int, child metadataLogicalNode) error {
+ 		owner, err := issueHotField(ctx, child, "UserID")
+ 		if err != nil {
+@@ -302,7 +458,11 @@ func (r *ResourceWindowRead) visitViewerThreads(ctx context.Context, node metada
+ 		if err != nil || !match {
+ 			return err
+ 		}
+-		return visit(child)
++		item, err := decode(child)
++		if err == nil {
++			target.Set(reflect.Append(target, item))
++		}
++		return err
+ 	})
+ }
+ 
+@@ -470,6 +630,26 @@ func resourceWindowTypedJSONWork(ctx context.Context, raw []byte, typ reflect.Ty
+ 	if err != nil {
+ 		return 0, err
+ 	}
++	return resourceWindowTypedWork(ctx, raw, typ, base, nil)
++}
++
++// resourceWindowRowWork is the work of decoding one value of a window. Typed
++// values take the size of their Go types and at most the bytes of their
++// strings. Only open-ended JSON is charged by its tokens, as in
++// resourceWindowTypedJSONWork, which charges typed rows that way too.
++func resourceWindowRowWork(ctx context.Context, raw []byte, typ reflect.Type) (uint64, error) {
++	if !json.Valid(raw) {
++		var value struct{}
++		return 0, json.Unmarshal(raw, &value)
++	}
++	return resourceWindowTypedWork(ctx, raw, typ, uint64(len(raw))*2, func(open []byte) (uint64, error) {
++		return metadataAggregatePayloadJSONWork(ctx, open)
++	})
++}
++
++// resourceWindowTypedWork adds the size of every typed value of valid JSON to
++// base, and what open, if any, charges for each untyped one.
++func resourceWindowTypedWork(ctx context.Context, raw []byte, typ reflect.Type, base uint64, open func([]byte) (uint64, error)) (uint64, error) {
+ 	if base > resourceWindowMaxWork {
+ 		return 0, ErrMetadataWorkBudget
+ 	}
+@@ -491,7 +671,21 @@ func resourceWindowTypedJSONWork(ctx context.Context, raw []byte, typ reflect.Ty
+ 			return walk(raw, typ.Elem(), depth+1)
+ 		}
+ 		raw = bytes.TrimSpace(raw)
+-		if len(raw) == 0 || typ.Kind() == reflect.Interface {
++		if len(raw) == 0 {
++			return nil
++		}
++		if typ.Kind() == reflect.Interface {
++			if open == nil {
++				return nil
++			}
++			cost, err := open(raw)
++			if err != nil {
++				return err
++			}
++			if cost > resourceWindowMaxWork-base {
++				return ErrMetadataWorkBudget
++			}
++			base += cost
+ 			return nil
+ 		}
+ 		switch typ.Kind() {
+@@ -553,8 +747,9 @@ func resourceWindowTypedJSONWork(ctx context.Context, raw []byte, typ reflect.Ty
+ 	return base, nil
+ }
+ 
++// admitJSON charges for decoding raw and for the copies of the projection.
+ func (r *ResourceWindowRead) admitJSON(ctx context.Context, raw []byte, typ reflect.Type) error {
+-	cost, err := resourceWindowTypedJSONWork(ctx, raw, typ)
++	cost, err := resourceWindowRowWork(ctx, raw, typ)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -573,12 +768,12 @@ func (r *ResourceWindowRead) admitEncoding(ctx context.Context, value any) error
+ }
+ 
+ func (r *ResourceWindowRead) canonical(ctx context.Context, workspace, kind, userID string) (stamp copyStamp, epoch string, err error) {
+-	collections, err := resourceWindowCollections(kind)
++	present, policy, err := resourceWindowPortfolio(kind)
+ 	if err != nil {
+ 		return stamp, epoch, err
+ 	}
+-	// Fixed scratch covers bounded SQL key/value rows, the original 2 MiB
+-	// core raw accumulation and its active JSON preflight keys/codec buffers.
++	// Fixed scratch covers bounded SQL key/value rows and the active JSON
++	// preflight keys/codec buffers.
+ 	if err := r.reserve(ctx, 16<<20); err != nil {
+ 		return stamp, epoch, err
+ 	}
+@@ -592,25 +787,24 @@ func (r *ResourceWindowRead) canonical(ctx context.Context, workspace, kind, use
+ 	if err != nil {
+ 		return stamp, epoch, err
+ 	}
+-	if err := r.loadCanonical(ctx, tx, workspace, userID, collections); err != nil {
++	if err := r.loadCanonical(ctx, tx, workspace, kind, userID, present, policy); err != nil {
+ 		return stamp, epoch, err
+ 	}
+ 	return stamp, epoch, tx.Rollback()
+ }
+ 
+-func (r *ResourceWindowRead) loadCanonical(ctx context.Context, tx *sqlTx, workspace, userID string, collections []string) error {
++func (r *ResourceWindowRead) loadCanonical(ctx context.Context, tx *sqlTx, workspace, kind, userID string, present, policy []string) error {
+ 	var err error
+-	r.Data, err = r.canonicalCore(ctx, tx, workspace, userID)
++	r.Data, err = r.canonicalCore(ctx, tx, workspace, kind, userID)
+ 	if err != nil {
+ 		return err
+ 	}
+-	for _, collection := range collections {
+-		if collection == "projects" && r.projectPolicyOnly {
+-			if err := r.canonicalProjectPolicy(ctx, tx, workspace); err != nil {
+-				return err
+-			}
+-			continue
++	for _, collection := range policy {
++		if err := r.canonicalPolicy(ctx, tx, workspace, collection); err != nil {
++			return err
+ 		}
++	}
++	for _, collection := range present {
+ 		for offset := 0; ; offset += 128 {
+ 			rows, err := tx.QueryContext(ctx, `SELECT LENGTH(record_key),CASE WHEN LENGTH(record_key)<=? THEN record_key ELSE NULL END,LENGTH(data) FROM workspace_metadata_records WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key LIMIT 128 OFFSET ?`, resourceWindowKeyBytes/4, workspace, collection, offset)
+ 			if err != nil {
+@@ -664,39 +858,47 @@ func (r *ResourceWindowRead) loadCanonical(ctx context.Context, tx *sqlTx, works
+ 	return nil
+ }
+ 
+-func (r *ResourceWindowRead) canonicalProjectPolicy(ctx context.Context, tx *sqlTx, workspace string) error {
+-	// The manifest needs only project visibility and label counts. Project JSON
+-	// bodies can be large, so extract the four fields before transferring rows.
++// canonicalPolicy reads only a collection's policy fields. Record bodies can
++// be large, so extract the fields before transferring rows.
++func (r *ResourceWindowRead) canonicalPolicy(ctx context.Context, tx *sqlTx, workspace, collection string) error {
+ 	s := r.owner.store
+-	projectJSON := "json_object"
++	_, field, ok := metadataLogicalField(collection)
++	if !ok {
++		return ErrMetadataRecordQuery
++	}
++	target := reflect.ValueOf(&r.Data).Elem().Field(field.Index[0])
++	object := "json_object"
+ 	if s.dialect == "postgres" {
+-		projectJSON = "jsonb_build_object"
++		object = "jsonb_build_object"
+ 	}
+-	var fields []string
+-	for _, name := range resourceWindowProjectPolicyFields {
+-		field := "json_extract(data,'$." + name + "')"
++	extract := func(path string) string {
+ 		switch s.dialect {
+ 		case "mysql":
+-			field = "JSON_EXTRACT(CONVERT(data USING utf8mb4),'$." + name + "')"
++			return "JSON_EXTRACT(CONVERT(data USING utf8mb4),'$." + path + "')"
+ 		case "postgres":
+-			field = "(flow_utf8(data)::jsonb -> '" + name + "')"
++			return "(flow_utf8(data)::jsonb #> '{" + strings.ReplaceAll(path, ".", ",") + "}')"
++		}
++		// json_extract turns a boolean into a number. The arrow keeps the JSON
++		// value, as the other databases do.
++		return "(data -> '$." + path + "')"
++	}
++	var fields []string
++	for _, path := range resourceWindowPolicyFields[collection] {
++		name, person := strings.CutSuffix(path, ".id")
++		value := extract(path)
++		if person {
++			value = object + "('id'," + value + ")"
+ 		}
+-		fields = append(fields, "'"+name+"'", field)
++		fields = append(fields, "'"+name+"'", value)
+ 	}
+-	value := projectJSON + "(" + strings.Join(fields, ",") + ")"
++	value := object + "(" + strings.Join(fields, ",") + ")"
+ 	if s.dialect == "postgres" {
+ 		value = "(" + value + ")::text"
+ 	}
+ 	query := `SELECT CASE WHEN LENGTH(record_key)<=? THEN record_key ELSE NULL END,CASE WHEN ` + r.owner.byteLength(value) + `<=? THEN ` + value + ` ELSE NULL END
+-		FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' ORDER BY collection_order,record_key LIMIT 128 OFFSET ?`
+-	type policyHeader struct {
+-		ID         string     `json:"id"`
+-		TeamIDs    []string   `json:"teamIds"`
+-		LabelIDs   []string   `json:"labelIds"`
+-		ArchivedAt *time.Time `json:"archivedAt"`
+-	}
++		FROM workspace_metadata_records WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key LIMIT 128 OFFSET ?`
+ 	for offset := 0; ; offset += 128 {
+-		rows, err := tx.QueryContext(ctx, query, resourceWindowKeyBytes/4, metadataSummaryMaxBytes, workspace, offset)
++		rows, err := tx.QueryContext(ctx, query, resourceWindowKeyBytes/4, metadataSummaryMaxBytes, workspace, collection, offset)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -716,22 +918,17 @@ func (r *ResourceWindowRead) canonicalProjectPolicy(ctx context.Context, tx *sql
+ 				rows.Close()
+ 				return ErrMetadataPageBudget
+ 			}
+-			// The fixed SQL scratch covers the raw row. In this typed
+-			// header only the strings and []string backing arrays grow
+-			// with the input. Each array slot consumes at least three
+-			// JSON bytes including its separator. Charge for decoding,
+-			// slice growth and the copies used by project projection.
+-			work := uint64(len(raw))*20 + uint64(reflect.TypeFor[domain.Project]().Size())*4 + 1024
+-			if err := r.reserve(ctx, work); err != nil {
++			// The fixed SQL scratch covers the raw row.
++			if err := r.admitJSON(ctx, raw, target.Type().Elem()); err != nil {
+ 				rows.Close()
+ 				return err
+ 			}
+-			var project policyHeader
+-			if err := json.Unmarshal(raw, &project); err != nil {
++			value := reflect.New(target.Type().Elem())
++			if err := json.Unmarshal(raw, value.Interface()); err != nil {
+ 				rows.Close()
+ 				return err
+ 			}
+-			r.Data.Projects = append(r.Data.Projects, domain.Project{ID: project.ID, TeamIDs: project.TeamIDs, LabelIDs: project.LabelIDs, ArchivedAt: project.ArchivedAt})
++			target.Set(reflect.Append(target, value.Elem()))
+ 			count++
+ 		}
+ 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+@@ -743,12 +940,36 @@ func (r *ResourceWindowRead) canonicalProjectPolicy(ctx context.Context, tx *sql
+ 	}
+ }
+ 
+-func (r *ResourceWindowRead) canonicalCore(ctx context.Context, tx *sqlTx, workspace, userID string) (domain.Bootstrap, error) {
++func (r *ResourceWindowRead) canonicalCore(ctx context.Context, tx *sqlTx, workspace, kind, userID string) (domain.Bootstrap, error) {
+ 	s := r.owner.store
+-	root := map[string]json.RawMessage{}
+-	fields := append([]string{"workspace", "viewer", "viewerRole", metadataCollectionsKey}, resourceWindowCoreFields...)
++	var data domain.Bootstrap
++	target := reflect.ValueOf(&data).Elem()
++	// Each value is decoded as it is read, so no more than one row or root
++	// field is held as JSON.
++	decode := func(raw []byte, value reflect.Value) error {
++		if err := r.admitJSON(ctx, raw, value.Type()); err != nil {
++			return err
++		}
++		return json.Unmarshal(raw, value.Addr().Interface())
++	}
++	core := resourceWindowFields(kind, userID)
++	if userID != "" {
++		// The projection reads the directories from the membership tables, but
++		// stored display names are refreshed from users.
++		core = append(slices.DeleteFunc(slices.Clone(core), resourceWindowReplacedField), "users")
++	}
++	fields := append([]string{"workspace", "viewer", "viewerRole", metadataCollectionsKey}, core...)
++	coreIndex := make(map[string][]int, len(fields))
++	var collections map[string]string
+ 	remaining := 2 << 20
+ 	for _, field := range fields {
++		if field != metadataCollectionsKey {
++			_, logical, ok := metadataLogicalField(field)
++			if !ok {
++				return domain.Bootstrap{}, ErrMetadataRecordQuery
++			}
++			coreIndex[field] = logical.Index
++		}
+ 		expression := s.jsonText("data", field)
+ 		var size sql.NullInt64
+ 		var value sql.NullString
+@@ -769,29 +990,41 @@ func (r *ResourceWindowRead) canonicalCore(ctx context.Context, tx *sqlTx, works
+ 		if remaining < 0 {
+ 			return domain.Bootstrap{}, ErrMetadataPageBudget
+ 		}
+-		root[field] = raw
+-	}
+-	var collections map[string]string
+-	if raw := root[metadataCollectionsKey]; len(raw) > 0 {
+-		if err := r.admitJSON(ctx, raw, reflect.TypeFor[map[string]string]()); err != nil {
+-			return domain.Bootstrap{}, err
++		output := reflect.ValueOf(&collections).Elem()
++		if field != metadataCollectionsKey {
++			output = target.FieldByIndex(coreIndex[field])
+ 		}
+-		if err := json.Unmarshal(raw, &collections); err != nil {
++		if err := decode(raw, output); err != nil {
+ 			return domain.Bootstrap{}, err
+ 		}
+ 	}
+-	delete(root, metadataCollectionsKey)
+-	for _, field := range resourceWindowCoreFields {
++	for _, field := range core {
+ 		kind := collections[field]
+ 		if kind == "" {
+ 			continue
+ 		}
+-		array := []json.RawMessage{}
+-		object := map[string]json.RawMessage{}
++		value := target.FieldByIndex(coreIndex[field])
++		// A struct, such as the workspace settings, is stored by its keys.
++		var object map[string]json.RawMessage
++		switch {
++		case kind == "array" && value.Kind() == reflect.Slice:
++			value.Set(reflect.MakeSlice(value.Type(), 0, 0))
++		case kind != "array" && value.Kind() == reflect.Map:
++			value.Set(reflect.MakeMap(value.Type()))
++		case kind != "array" && value.Kind() == reflect.Struct:
++			value.SetZero()
++			object = map[string]json.RawMessage{}
++		default:
++			return domain.Bootstrap{}, ErrBoundedMetadataCoverage
++		}
+ 		where := "workspace_key=? AND field=?"
+ 		args := []any{resourceWindowKeyBytes / 4, MetadataRecordPageMaxBytes, workspace, field}
+-		if field == "threadSubscriptions" && userID != "" {
+-			where += " AND " + s.metadataRecordKeyEquals(s.jsonText("data", "userId"), "?")
++		if userID != "" && resourceWindowViewerField(field) {
++			owner := s.jsonText("data", "userId")
++			if kind != "array" {
++				owner = "record_key"
++			}
++			where += " AND " + s.metadataRecordKeyEquals(owner, "?")
+ 			args = append(args, userID)
+ 		}
+ 		for offset := 0; ; offset += 128 {
+@@ -818,14 +1051,28 @@ func (r *ResourceWindowRead) canonicalCore(ctx context.Context, tx *sqlTx, works
+ 					rows.Close()
+ 					return domain.Bootstrap{}, ErrMetadataPageBudget
+ 				}
+-				if err := r.reserve(ctx, uint64(len(id.String))*8+uint64(len(raw))*4+1024); err != nil {
++				if object != nil {
++					if err := r.reserve(ctx, uint64(len(id.String)+len(raw))*4+1024); err != nil {
++						rows.Close()
++						return domain.Bootstrap{}, err
++					}
++					object[id.String] = raw
++					count++
++					continue
++				}
++				item := reflect.New(value.Type().Elem()).Elem()
++				if err := decode(raw, item); err != nil {
+ 					rows.Close()
+ 					return domain.Bootstrap{}, err
+ 				}
+ 				if kind == "array" {
+-					array = append(array, raw)
++					value.Set(reflect.Append(value, item))
+ 				} else {
+-					object[id.String] = raw
++					if err := r.reserve(ctx, uint64(len(id.String))*2+256); err != nil {
++						rows.Close()
++						return domain.Bootstrap{}, err
++					}
++					value.SetMapIndex(reflect.ValueOf(id.String).Convert(value.Type().Key()), item)
+ 				}
+ 				count++
+ 			}
+@@ -838,31 +1085,23 @@ func (r *ResourceWindowRead) canonicalCore(ctx context.Context, tx *sqlTx, works
+ 				break
+ 			}
+ 		}
+-		var value any = object
+-		if kind == "array" {
+-			value = array
+-		}
+-		if err := r.admitEncoding(ctx, value); err != nil {
+-			return domain.Bootstrap{}, err
++		if object != nil {
++			if err := r.admitEncoding(ctx, object); err != nil {
++				return domain.Bootstrap{}, err
++			}
++			raw, err := json.Marshal(object)
++			if err == nil {
++				err = decode(raw, value)
++			}
++			if err != nil {
++				return domain.Bootstrap{}, err
++			}
+ 		}
+-		root[field], _ = json.Marshal(value)
+-	}
+-	if err := r.admitEncoding(ctx, root); err != nil {
+-		return domain.Bootstrap{}, err
+ 	}
+-	raw, err := json.Marshal(root)
+-	if err != nil {
+-		return domain.Bootstrap{}, err
+-	}
+-	if err := r.admitJSON(ctx, raw, reflect.TypeFor[domain.Bootstrap]()); err != nil {
+-		return domain.Bootstrap{}, err
+-	}
+-	var data domain.Bootstrap
+-	err = json.Unmarshal(raw, &data)
+ 	if userID != "" {
+ 		data.ThreadSubscriptions = slices.DeleteFunc(data.ThreadSubscriptions, func(item domain.ThreadSubscription) bool { return item.UserID != userID })
+ 	}
+-	return data, err
++	return data, nil
+ }
+ 
+ func (r *ResourceWindowRead) canonicalSummary(ctx context.Context, tx *sqlTx, workspace string, key RecordKey, size int64) (json.RawMessage, error) {

@@ -27,3 +27,16 @@ regexes = [
   # A fixed local-store mutation ID (a UUID) in local_store_issue_writes_test.go.
   '''667e3c46-1d81-4fc8-a556-776cdb6a906b''',
 ]
+
+# This test pins the SHA-256 of reviewed source files. For a file name with
+# "access" in it, the generic rule takes the digest for a key. Both the file
+# and the shape of the line must match, so a key in this file is still found.
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "SHA-256 digests of Go source files"
+condition = "AND"
+paths = ['''^api/internal/store/borrowed_source_origin_guard_test\.go$''']
+regexTarget = "line"
+regexes = ['''^\s*"[A-Za-z0-9_./-]+\.go":\s+"[0-9a-f]{64}",\s*$''']

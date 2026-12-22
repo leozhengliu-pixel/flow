@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 func scaleIssuePersistenceFixture(t *testing.T, projects []domain.Project, documents []domain.Document) (scaleFixture, domain.Issue) {
@@ -230,12 +231,6 @@ func TestScaleIssuePersistenceSplitBusiness(t *testing.T) {
 				})
 				prior := scaleIssuePhysical(t, repo, workspace, "projects").Rows[1].Raw
 				issues = append(issues, scaleIssuePersistenceUpdate(t, repo, workspace, issue, true))
-				state := scaleIssuePhysical(t, repo, workspace, "projects")
-				if string(prior) != string(state.Rows[1].Raw) {
-					t.Fatal("unrelated project row changed")
-				}
-				physical = append(physical, state)
-				native = append(native, scaleIssueNative(t, repo, workspace, "projects"))
 				outputs := map[string][]json.RawMessage{}
 				rows, err := f.db.QueryContext(t.Context(), `SELECT kind,data FROM workspace_content_records WHERE workspace_key=? AND kind IN ('activity','notification','delivery') ORDER BY kind,id`, workspace)
 				if err != nil {
@@ -283,6 +278,15 @@ func TestScaleIssuePersistenceSplitBusiness(t *testing.T) {
 				encoded, _ = json.Marshal(content)
 				outputs["issue-search"] = []json.RawMessage{encoded}
 				effects = append(effects, outputs)
+				if repo.BoundedMetadataEnabled() {
+					runProjectProgressFixture(t, repo, workspace)
+				}
+				state := scaleIssuePhysical(t, repo, workspace, "projects")
+				if string(prior) != string(state.Rows[1].Raw) {
+					t.Fatal("unrelated project row changed")
+				}
+				physical = append(physical, state)
+				native = append(native, scaleIssueNative(t, repo, workspace, "projects"))
 				if bounded && (repo.WorkspaceMetadataDecodes() != 0 || repo.MetadataWorkUsedForTesting() != 0) {
 					t.Fatal("bounded writer decoded full metadata or leaked work")
 				}
@@ -387,6 +391,12 @@ func TestScaleIssuePersistenceDocumentChaining(t *testing.T) {
 					if err == nil {
 						publication, err = repo.persistSelectedIssueMetadata(ctx, tx, workspace, selected, []domain.Issue{issue}, []domain.Issue{updated}, updatedDocuments, inputs)
 					}
+					if err == nil && len(tx.progressJobs) > 0 {
+						_, err = insertDomainEvent(ctx, tx, domainEventRow{
+							ID: idgen.New("evt_"), Type: "issue.updated", AggregateID: issue.ID, Payload: []byte("{}"),
+							CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), WorkspaceID: f.data.Workspace.ID, WorkspaceKey: workspace,
+						})
+					}
 					if err == nil {
 						err = tx.Commit()
 					}
@@ -400,6 +410,9 @@ func TestScaleIssuePersistenceDocumentChaining(t *testing.T) {
 					repo.writeMu.Unlock()
 					if err != nil {
 						t.Fatal("document/progress transaction failed", reload, err)
+					}
+					if !inlineProjects {
+						runProjectProgressFixture(t, repo, workspace)
 					}
 					projectRows := scaleIssuePhysical(t, repo, workspace, "projects")
 					storedProjects := scaleIssueStoredProjects(t, projectRows)
@@ -673,6 +686,13 @@ func TestScaleIssuePersistenceCanonicalPeerRebase(t *testing.T) {
 			peak = max(peak, repo.MetadataWorkUsedForTesting())
 		})
 		scaleIssuePersistenceUpdate(t, repo, workspace, issue, false, ctx)
+		if repo.BoundedMetadataEnabled() {
+			prior := scaleIssuePhysical(t, repo, workspace, "projects")
+			if len(prior.Rows) != 1 || string(prior.Rows[0].Raw) != string(raw) {
+				t.Fatal("foreground issue update rewrote peer project")
+			}
+			runProjectProgressFixture(t, repo, workspace)
+		}
 		state := scaleIssuePhysical(t, repo, workspace, "projects")
 		physical = append(physical, state)
 		records := scaleIssueNative(t, repo, workspace, "projects").([]domain.Project)
@@ -692,8 +712,13 @@ func TestScaleIssuePersistenceCanonicalPeerRebase(t *testing.T) {
 			t.Fatal("peer-rebased source lost the committed stamp or leaked work", stamp, want, err)
 		}
 	}
-	if !reflect.DeepEqual(physical[0], physical[1]) || !reflect.DeepEqual(native[0], native[1]) || peak < len(body)*8 {
-		t.Fatal("peer rebase physical/native equality or row admission differs", peak)
+	if !reflect.DeepEqual(physical[0], physical[1]) || !reflect.DeepEqual(native[0], native[1]) {
+		t.Fatal("peer rebase physical/native equality differs")
+	}
+	// The synchronous rebase formerly admitted at least 8x the peer
+	// body. Issue writers must now fit below one copy of that body.
+	if peak == 0 || peak >= len(body) {
+		t.Fatal("foreground admission includes the canonical project body", peak)
 	}
 	t.Logf("selected_canonical_bytes=%d live_admission=%d", len(body), peak)
 }
