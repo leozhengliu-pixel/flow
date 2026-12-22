@@ -65,6 +65,13 @@ func (s *SQLiteStore) RegisterDocumentBodyGeneration(ctx context.Context, worksp
 	return tx.Commit()
 }
 
+type documentBodySessionKey struct{}
+
+// WithDocumentBodySession binds a socket append to its live browser session.
+func WithDocumentBodySession(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, documentBodySessionKey{}, token)
+}
+
 type documentBodyReplacementKey struct{}
 
 type DocumentBodyReplacement struct{ RecordID, CollaborationID string }
@@ -163,6 +170,11 @@ func (s *SQLiteStore) AppendDocumentBodyDelta(ctx context.Context, workspace, re
 	}
 	if err := s.checkDocumentBodyGeneration(ctx, tx, workspace, record, update.DocumentID); err != nil {
 		return false, err
+	}
+	if token, ok := ctx.Value(documentBodySessionKey{}).(string); ok {
+		if err := lockDocumentEditorSession(ctx, tx, token, actor); err != nil {
+			return false, err
+		}
 	}
 	if lock := s.documentBodyReadLock(); lock != "" {
 		// Match the document-then-policy ordering of checkpoint writes. A

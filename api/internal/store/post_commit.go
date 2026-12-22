@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	PostCommitProjectProgress    = "project_progress"
 	PostCommitTriage             = "triage"
 	PostCommitCompact            = "compact_collaboration"
 	PostCommitDiscard            = "discard_collaboration"
@@ -32,6 +33,7 @@ type PostCommitJob struct {
 	Attempts            int       `json:"-"`
 	AvailableAt         time.Time `json:"-"`
 
+	EnqueuedAtMS   int64     `json:"enqueuedAtMs,omitempty"`
 	Subject        string    `json:"subject,omitempty"`
 	IDs            []string  `json:"ids,omitempty"`
 	UserID         string    `json:"userId,omitempty"`
@@ -48,8 +50,10 @@ type postCommitCompletionKey struct{}
 // PostCommitPlan is owned by one mutation. Its callback stages the work of
 // its current attempt; only the transaction inserting that event can save it.
 type PostCommitPlan struct {
-	event string
-	jobs  []PostCommitJob
+	projectDisplay projectDisplayReceipt
+	event          string
+	jobs           []PostCommitJob
+	projectBarrier *projectJournalReceipt
 }
 
 func WithPostCommitPlan(ctx context.Context, event string) (context.Context, *PostCommitPlan) {
@@ -57,7 +61,13 @@ func WithPostCommitPlan(ctx context.Context, event string) (context.Context, *Po
 	return context.WithValue(ctx, postCommitPlanKey{}, plan), plan
 }
 
-func (p *PostCommitPlan) Reset() { p.jobs = p.jobs[:0] }
+func (p *PostCommitPlan) Reset() {
+	p.jobs = p.jobs[:0]
+	p.projectDisplay = projectDisplayReceipt{}
+	if p.projectBarrier != nil {
+		p.projectBarrier.workspaceID, p.projectBarrier.eventID = "", ""
+	}
+}
 
 func (p *PostCommitPlan) Add(job PostCommitJob) { p.jobs = append(p.jobs, job) }
 
@@ -103,6 +113,12 @@ func persistPostCommitWork(ctx context.Context, tx *sqlTx, row domainEventRow) e
 		if err := deletePostCommitJob(ctx, tx, completion.job); err != nil {
 			return err
 		}
+	}
+	if len(tx.progressJobs) != 0 {
+		if err := tx.persistProjectProgressJobs(ctx, row); err != nil {
+			return err
+		}
+		tx.progressJobs = nil
 	}
 	plan, _ := ctx.Value(postCommitPlanKey{}).(*PostCommitPlan)
 	if plan == nil || plan.event != row.Type {
@@ -151,6 +167,11 @@ func (s *SQLiteStore) ClaimPostCommitJob(ctx context.Context, now time.Time, lea
 	}
 	if err != nil {
 		return PostCommitJob{}, err
+	}
+	if job.Kind == PostCommitProjectProgress {
+		// Progress is recomputable and its publication checks the token.
+		// A crashed worker must not reserve a chart for the full job timeout.
+		lease = min(lease, progressClaimLease)
 	}
 	job.Token = idgen.New("job_")
 	// A cascade can release its claim or finish as a different kind of job.

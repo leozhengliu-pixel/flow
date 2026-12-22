@@ -11,7 +11,6 @@ import (
 )
 
 var (
-	ErrDocumentSaveSourceBehind      = errors.New("document save source is behind")
 	ErrDocumentSavePendingCheckpoint = errors.Join(ErrDocumentCheckpointConflict, errors.New("document has a pending checkpoint"))
 	errDocumentSaveDeadline          = errors.Join(ErrDatabaseWriteBusy, errors.New("document transaction deadline exceeded"))
 )
@@ -128,4 +127,70 @@ func (e *residentDocumentEdit) lockNotificationRow(ctx context.Context, tx *sqlT
 		return residentFallback("content rows changed")
 	}
 	return err
+}
+
+// Stored revision bodies can be aliases (the "document" marker), which
+// are expanded only by the body reader. Validate and project just the grant
+// and generation so admission never needs to interpret a revision body.
+type documentSaveHeader struct {
+	ID               string                      `json:"id"`
+	Creator          domain.User                 `json:"creator"`
+	Permissions      []domain.DocumentPermission `json:"permissions"`
+	Restricted       bool                        `json:"restricted"`
+	TeamIDs          []string                    `json:"teamIds"`
+	InheritedTeamIDs []string                    `json:"inheritedTeamIds"`
+	Version          int64                       `json:"version"`
+	ContentVersion   int64                       `json:"contentVersion"`
+	CollaborationID  string                      `json:"collaborationId"`
+}
+
+// DocumentSaveAccess reads the grant and move destinations in the same
+// snapshot as the middleware's workspace policy and membership checks.
+func (r *IssueReadSnapshot) DocumentSaveAccess(workspace, userID, ref string, projects []string) (domain.Bootstrap, error) {
+	ctx := r.Context()
+	data, ok := r.store.IssueAccessMetadata(ctx, workspace)
+	if !ok || data.Workspace.ID != r.workspaceID {
+		return domain.Bootstrap{}, ErrAuthForbidden
+	}
+	if userID != "" {
+		user, role, teams, err := r.store.resourceAccessPrincipal(ctx, r.workspaceID, userID)
+		if err != nil {
+			return domain.Bootstrap{}, err
+		}
+		data.Viewer, data.ViewerRole, data.TeamMembers = user, role, teams
+	}
+	if ref != "" {
+		id, err := r.store.documentSaveTarget(ctx, r.tx, workspace, ref)
+		if err != nil {
+			return domain.Bootstrap{}, err
+		}
+		if id != "" {
+			fields := []string{"ID", "Creator", "Permissions", "Restricted", "TeamIDs", "InheritedTeamIDs", "Version", "ContentVersion", "CollaborationID"}
+			err = r.work.visitAuthorizationReference(ctx, r.tx, workspace, "documents", id, nil, reflect.TypeFor[documentSaveHeader](), fields, func(value reflect.Value) {
+				h := value.Interface().(documentSaveHeader)
+				doc := domain.Document{
+					ID: h.ID, Creator: h.Creator, Permissions: h.Permissions, Restricted: h.Restricted,
+					TeamIDs: h.TeamIDs, InheritedTeamIDs: h.InheritedTeamIDs, Version: h.Version,
+					ContentVersion: h.ContentVersion, CollaborationID: h.CollaborationID,
+				}
+				normalizeDocumentPermissions(&doc)
+				data.Documents = append(data.Documents, doc)
+			})
+			if err != nil {
+				return domain.Bootstrap{}, err
+			}
+			if len(data.Documents) != 1 || data.Documents[0].ID != id {
+				return domain.Bootstrap{}, ErrRecordJournalCoverage
+			}
+		}
+	}
+	for _, id := range projects {
+		err := r.work.visitAuthorizationReference(ctx, r.tx, workspace, "projects", id, nil, reflect.TypeFor[domain.Project](), []string{"ID", "TeamIDs"}, func(value reflect.Value) {
+			data.Projects = append(data.Projects, value.Interface().(domain.Project))
+		})
+		if err != nil {
+			return domain.Bootstrap{}, err
+		}
+	}
+	return data, nil
 }

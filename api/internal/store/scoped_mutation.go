@@ -398,7 +398,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		}
 		previousValues := json.RawMessage(nil)
 		if webhookEnabled {
-			previousValues = aggregatePreviousValues(current, next, aggregateID)
+			previousValues = aggregatePreviousValuesRef(current, next, eventAggregateRef(eventType, aggregateID))
 		}
 		payloadRaw, err := preparedPayload, payloadErr
 		if !portfolioWrite {
@@ -413,11 +413,11 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if narrowPortfolio {
 			// Own the entity across installation so the JSON encoding can run
 			// after the transaction and both workspace locks.
-			if entity := nativeAggregateEntity(next, aggregateID); entity != nil {
+			if entity := nativeAggregateEntityRef(next, eventAggregateRef(eventType, aggregateID)); entity != nil {
 				realtimeEntity = cloneSnapshotValue(reflect.ValueOf(entity)).Interface()
 			}
 		} else {
-			realtimePayload = enrichRealtimePayload(payloadRaw, aggregateJSONValue(next, aggregateID), eventType)
+			realtimePayload = enrichRealtimePayload(payloadRaw, aggregateJSONValueRef(next, eventAggregateRef(eventType, aggregateID)), eventType)
 		}
 		written, err := s.persistScopedRecords(ctx, tx, workspaceKey, next, loaded, payloads, scope.CreateIssues, keys, loadedDeliveries)
 		if err != nil {

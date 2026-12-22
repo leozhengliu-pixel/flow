@@ -27,7 +27,7 @@ func projectEditCallback(id string, input domain.ProjectMutationInput, updated *
 			relationsBefore = projectRelationsOf(data, id)
 		}
 		if input.Description != nil && *input.Description != project.Description {
-			project.DescriptionRevisions = append([]domain.ProjectDescriptionRevision{{ID: idgen.New("project_description_revision_"), ProjectID: id, Description: project.Description, Author: data.Viewer, CreatedAt: time.Now().UTC()}}, project.DescriptionRevisions...)
+			store.ChildrenOf(project).AddRevision(domain.ProjectDescriptionRevision{ID: idgen.New("project_description_revision_"), ProjectID: id, Description: project.Description, Author: data.Viewer, CreatedAt: time.Now().UTC()})
 		}
 		previous := projectTrackedProperties(*project)
 		if err := applyProjectUpdate(data, project, input); err != nil {

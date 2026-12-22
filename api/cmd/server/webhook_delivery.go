@@ -1382,38 +1382,30 @@ func webhookBodyWithTimestamp(payload json.RawMessage, timestamp int64) []byte {
 // recordWebhookHealth tracks a webhook's failing period and disables it when
 // deliveries keep failing. It only writes when the state changes.
 func (s *server) recordWebhookHealth(workspace string, webhook domain.Webhook, delivery domain.WebhookDelivery, now time.Time) {
+	var since *time.Time
 	switch {
 	case delivery.Status == domain.WebhookDeliverySucceeded && webhook.FailingSince != nil:
-		s.updateWebhookHealth(workspace, webhook.ID, func(item *domain.Webhook) bool {
-			if item.FailingSince == nil {
-				return false
-			}
-			item.FailingSince = nil
-			return true
-		})
-	case delivery.Status == domain.WebhookDeliveryRetrying && webhook.FailingSince == nil:
-		s.updateWebhookHealth(workspace, webhook.ID, func(item *domain.Webhook) bool {
-			if item.FailingSince != nil {
-				return false
-			}
-			item.FailingSince = &now
-			return true
-		})
-	case delivery.Status == domain.WebhookDeliveryFailed:
-		if webhook.FailingSince == nil {
-			s.updateWebhookHealth(workspace, webhook.ID, func(item *domain.Webhook) bool {
-				if item.FailingSince != nil {
-					return false
-				}
-				item.FailingSince = &now
-				return true
-			})
-			return
+	case (delivery.Status == domain.WebhookDeliveryRetrying || delivery.Status == domain.WebhookDeliveryFailed) && webhook.FailingSince == nil:
+		since = &now
+	default:
+		if delivery.Status == domain.WebhookDeliveryFailed && webhook.FailingSince != nil && now.Sub(*webhook.FailingSince) >= webhookDisableAfter {
+			s.disableFailingWebhook(workspace, webhook, now)
 		}
-		if now.Sub(*webhook.FailingSince) >= webhookDisableAfter {
-			s.disableFailingWebhook(workspace, webhook.ID, now)
-		}
+		return
 	}
+	if handled, err := s.store.TryWebhookHealth(context.Background(), workspace, webhook.ID, since); handled {
+		if err != nil {
+			log.Printf("Flow webhook health workspace=%s id=%s: %v", workspace, webhook.ID, err)
+		}
+		return
+	}
+	s.updateWebhookHealth(workspace, webhook.ID, func(item *domain.Webhook) bool {
+		if (item.FailingSince == nil) == (since == nil) {
+			return false
+		}
+		item.FailingSince = since
+		return true
+	})
 }
 
 func (s *server) updateWebhookHealth(workspace, webhookID string, apply func(*domain.Webhook) bool) {
@@ -1432,15 +1424,23 @@ func (s *server) updateWebhookHealth(workspace, webhookID string, apply func(*do
 
 // disableFailingWebhook turns a webhook off after sustained failures and
 // tells its creator in the inbox (with the usual email/desktop deliveries).
-func (s *server) disableFailingWebhook(workspace, webhookID string, now time.Time) {
+func (s *server) disableFailingWebhook(workspace string, sent domain.Webhook, now time.Time) {
+	webhookID := sent.ID
 	scope := store.WithMutationScope(context.Background(), store.MutationScope{Resources: []string{webhookID}})
 	var disabled bool
 	mutate := func(data *domain.Bootstrap) error {
+		disabled = false
 		index := slices.IndexFunc(data.Webhooks, func(item domain.Webhook) bool { return item.ID == webhookID })
 		if index < 0 || !data.Webhooks[index].Enabled {
 			return store.ErrNoMutation
 		}
 		item := &data.Webhooks[index]
+		// A delayed failure belongs to the endpoint and failure period observed
+		// before sending. Recovery or a new period invalidates this decision.
+		if sent.FailingSince == nil || item.FailingSince == nil || !item.FailingSince.Equal(*sent.FailingSince) ||
+			now.Sub(*item.FailingSince) < webhookDisableAfter || item.URL != sent.URL || !item.CreatedAt.Equal(sent.CreatedAt) {
+			return store.ErrNoMutation
+		}
 		item.Enabled, item.DisabledReason, item.DisabledAt, item.UpdatedAt = false, "deliveryFailures", &now, now
 		appendAudit(data, "disabled", "webhook", item.ID, map[string]any{"reason": "deliveryFailures", "failingSince": item.FailingSince})
 		recipient := userByID(data, item.CreatorID)

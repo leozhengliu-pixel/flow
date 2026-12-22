@@ -16,7 +16,7 @@ func (s *SQLiteStore) ensureIssueSearchIndex(ctx context.Context) error {
 	if s.dialect == "mysql" {
 		textType = "MEDIUMTEXT"
 	}
-	statements := []string{`CREATE TABLE IF NOT EXISTS issue_search_documents(workspace_key VARCHAR(191) NOT NULL,issue_id VARCHAR(191) NOT NULL,content ` + textType + ` NOT NULL,PRIMARY KEY(workspace_key,issue_id))`,
+	statements := []string{`CREATE TABLE IF NOT EXISTS issue_search_documents(workspace_key VARCHAR(191) NOT NULL,issue_id VARCHAR(191) NOT NULL,content ` + textType + ` NOT NULL,source_version BIGINT,source_generation VARCHAR(64),PRIMARY KEY(workspace_key,issue_id))`,
 		`CREATE TABLE IF NOT EXISTS issue_search_migrations(workspace_key VARCHAR(191) PRIMARY KEY,last_id VARCHAR(191) NOT NULL,complete INTEGER NOT NULL)`}
 	switch s.dialect {
 	case "sqlite":
@@ -41,6 +41,9 @@ func (s *SQLiteStore) ensureIssueSearchIndex(ctx context.Context) error {
 }
 
 func writeIssueSearchIndex(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue) error {
+	if async, err := tx.asyncSearch(ctx, workspace); err != nil || async {
+		return err
+	}
 	ids := []string{}
 	rows := [][]string{}
 	for _, issue := range issues {
@@ -58,6 +61,11 @@ func (s *SQLiteStore) migrateIssueSearchIndex(ctx context.Context) error {
 		return s.migrateIssueSearchIndexBounded(ctx)
 	}
 	for workspace := range s.workspaces {
+		if skip, err := s.skipSearchRepair(ctx, workspace); err != nil {
+			return err
+		} else if skip {
+			continue
+		}
 		if _, err := s.db.ExecContext(ctx, `INSERT INTO issue_search_migrations(workspace_key,last_id,complete) VALUES(?,'',0) ON CONFLICT DO NOTHING`, workspace); err != nil {
 			return err
 		}
@@ -157,6 +165,11 @@ func (s *SQLiteStore) migrateIssueSearchIndexBounded(ctx context.Context) error 
 		conflict = " ON DUPLICATE KEY UPDATE content=IF(NOT (" + s.metadataRecordKeyEquals("content", "VALUES(content)") + "),VALUES(content),content)"
 	}
 	for _, workspace := range s.WorkspaceKeys() {
+		if skip, err := s.skipSearchRepair(ctx, workspace); err != nil {
+			return err
+		} else if skip {
+			continue
+		}
 		if _, err := s.db.ExecContext(ctx, `INSERT INTO issue_search_migrations(workspace_key,last_id,complete) VALUES(?,'',0) ON CONFLICT DO NOTHING`, workspace); err != nil {
 			return err
 		}
@@ -277,12 +290,12 @@ func (s *SQLiteStore) issueTextSelection(workspace, term string) (string, []any)
 	if s.dialect == "postgres" {
 		match = s.postgresSearchMatch()
 	}
-	return "SELECT s.issue_id FROM issue_search_documents s WHERE s.workspace_key=? AND " + match, []any{workspace, value}
+	return "SELECT s.issue_id FROM issue_search_documents s WHERE s.workspace_key=? AND " + match + " AND " + searchCandidateCurrent(s.dialect, "s", "'issues'", "issue_id"), []any{workspace, value}
 }
 
 func sqliteIssueTextSelection(workspace, match string) (string, []any) {
 	// Drive the join from FTS hits and look up each document by rowid.
-	return "SELECT s.issue_id FROM issue_search_fts CROSS JOIN issue_search_documents s ON issue_search_fts.rowid=s.rowid WHERE s.workspace_key=? AND issue_search_fts MATCH ?", []any{workspace, match}
+	return "SELECT s.issue_id FROM issue_search_fts CROSS JOIN issue_search_documents s ON issue_search_fts.rowid=s.rowid WHERE s.workspace_key=? AND issue_search_fts MATCH ? AND " + searchCandidateCurrent("sqlite", "s", "'issues'", "issue_id"), []any{workspace, match}
 }
 
 func sqliteIssuePhrase(term string) string {

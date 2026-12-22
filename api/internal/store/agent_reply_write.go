@@ -341,7 +341,7 @@ func (p agentReplyImageProfile) inputs(ctx context.Context, owner *ResourceRead,
 		}
 		data.Projects = projects.Interface().([]domain.Project)
 		for _, project := range data.Projects {
-			comments = append(comments, project.Comments...)
+			comments = append(comments, ChildrenOf(&project).Comments()...)
 		}
 		subscriptions, err := agentReplySelectNodes(ctx, owner, source, "threadSubscriptions", func(record metadataLogicalNode) (bool, error) {
 			return issueHotMatches(ctx, record, "ProjectID", anchors)
@@ -414,7 +414,7 @@ func agentReplyImageAudience(data domain.Bootstrap, reply AgentReplyNotification
 		}
 	}
 	for _, project := range data.Projects {
-		for _, comment := range project.Comments {
+		for _, comment := range ChildrenOf(&project).Comments() {
 			audience[comment.User.ID] = true
 		}
 	}

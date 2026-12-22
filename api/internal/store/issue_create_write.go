@@ -28,13 +28,21 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		workspace = s.lastWorkspaceKey
 		s.mu.RUnlock()
 	}
+	binding, session := ctx.Value(issueCreateSessionKey{}).(issueCreateSession)
 	if _, found := s.storedWorkspace(workspace); !found {
+		if session {
+			return ErrAuthForbidden
+		}
 		return fmt.Errorf("workspace not found")
 	}
 	// The literal writer captures its actor before the retry loop. A
 	// concurrent profile refresh during a metadata rebase must not change the
 	// actor of the retried creation.
 	actor, hasActor := actorFromContext(ctx)
+	if session && (!hasActor || actor.ID != binding.actor || binding.store != s || workspace != binding.workspace ||
+		!binding.matches(input) || IssueCreationKey(ctx) != "" || !s.RecordJournalReady()) {
+		return ErrAuthForbidden
+	}
 	if !hasActor {
 		entryCtx := metadataLogicalUnpinnedContext(context.WithoutCancel(ctx))
 		entryCtx = context.WithValue(entryCtx, metadataWorkLeaseKey{}, nil)
@@ -95,13 +103,18 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			}
 		}()
 		traceMark(ctx, "snapshot")
-		if err := s.writeMu.LockContext(ctx); err != nil {
-			return err
+		if !session {
+			if err := s.writeMu.LockContext(ctx); err != nil {
+				return err
+			}
+			defer s.writeMu.Unlock()
+			traceLocked(ctx)
+			defer traceUnlocked(ctx)
 		}
-		defer s.writeMu.Unlock()
-		traceLocked(ctx)
-		defer traceUnlocked(ctx)
 		if _, found := s.storedWorkspace(workspace); !found {
+			if session {
+				return ErrAuthForbidden
+			}
 			return fmt.Errorf("workspace not found")
 		}
 		unbind, err := s.bindMetadataTimestampInputs(ctx)
@@ -142,12 +155,19 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return err
 		}
 		data.Viewer = actor
-		if hasActor {
+		if hasActor && !session {
 			role, err := s.mutationWorkspaceRole(ctx, data.Workspace.ID, actor.ID)
 			if err != nil {
 				return err
 			}
 			data.ViewerRole = role
+		}
+		var workflowVersions map[string]int64
+		if binding.target.project != "" {
+			workflowVersions, err = binding.workflowVersions(ctx)
+			if err != nil {
+				return err
+			}
 		}
 		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
@@ -164,14 +184,22 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		}
 		data.NextIssueNumber = last + 1
 		readStamp := readMetadataStamp
-		if s.metadataResidency.requireCoverage {
+		if session || s.metadataResidency.requireCoverage {
 			readStamp = readMetadataStampWithCoverage
 		}
 		baseStamp, err := readStamp(ctx, tx, workspace)
+		if session && (errors.Is(err, sql.ErrNoRows) || err == nil && baseStamp.workspaceID != binding.workspaceID) {
+			return ErrAuthForbidden
+		}
 		if err != nil {
 			return err
 		}
 		if data.Workspace.ID != baseStamp.workspaceID {
+			// SQL still names the authorized workspace. Discard this generation
+			// before entering the callback and use the bounded refresh path.
+			if session {
+				return errMutationCopyStale
+			}
 			return ErrResourceAccessChanged
 		}
 		attempt.rows = s.newIssueMutationRows(tx, workspace)
@@ -239,6 +267,15 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		}
 		attempt.inputs = inputs.issueHotInputs
 		inputs.install(&data)
+		var point *smallRecordAttempt
+		var expires time.Time
+		if session {
+			point = newSmallRecordAttempt(s, tx, attempt.owner, workspace, baseStamp, source)
+			expires, err = binding.verify(ctx, point, &data)
+			if err != nil {
+				return err
+			}
+		}
 		data.Activities, data.Comments = map[string][]domain.ActivityEvent{}, map[string][]domain.Comment{}
 		data.Notifications, data.NotificationDeliveries = []domain.Notification{}, []domain.NotificationDelivery{}
 		attempt.lookups, err = newIssueEditorLookups(ctx, inputs.issueHotInputs, tx, workspace, data.Workspace.ID, domain.Issue{})
@@ -283,6 +320,10 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			if !exists || !reflect.DeepEqual(old, issue) {
 				changed = append(changed, issue)
 			}
+		}
+		if binding.target.project != "" && (!binding.matches(input) || created.Team.ID != binding.team ||
+			created.Project == nil || created.Project.ID != binding.target.project || created.State.ID != binding.target.state) {
+			return ErrAuthForbidden
 		}
 		if err := s.writeIssueCreateRows(ctx, tx, workspace, attempt.rows, changed, data); err != nil {
 			return err
@@ -339,38 +380,44 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return err
 		}
 		defer releasePatches()
-		patches["nextIssueNumber"] = metadataAggregateNativeNode{reflect.ValueOf(data.NextIssueNumber)}
-		requested, err := source.Transform(ctx, func(name string, original metadataLogicalNode) (metadataAggregateNode, bool, error) {
-			if patch, ok := patches[name]; ok {
-				return patch, true, nil
+		// NextIssueNumber is transient and does not appear in the logical
+		// field transform. A plain create only advances its SQL sequence.
+		recordsOnly := session && len(patches) == 0 && len(data.Issues) == 1 && created.Project == nil
+		var merged *metadataLogicalSource
+		if !recordsOnly {
+			patches["nextIssueNumber"] = metadataAggregateNativeNode{reflect.ValueOf(data.NextIssueNumber)}
+			requested, err := source.Transform(ctx, func(name string, original metadataLogicalNode) (metadataAggregateNode, bool, error) {
+				if patch, ok := patches[name]; ok {
+					return patch, true, nil
+				}
+				return metadataAggregateStoredNode{original}, false, nil
+			})
+			if err != nil {
+				return err
 			}
-			return metadataAggregateStoredNode{original}, false, nil
-		})
-		if err != nil {
-			return err
+			defer requested.Release()
+			loaded := make([]domain.Issue, 0, len(previous))
+			for _, issue := range previous {
+				loaded = append(loaded, issue)
+			}
+			progress, err := s.prepareScopedIssueReactionProgress(ctx, requested, loaded, data.Issues)
+			if err != nil {
+				return err
+			}
+			defer progress.Close()
+			fields := []string{}
+			for name := range patches {
+				fields = append(fields, name)
+			}
+			slices.Sort(fields)
+			persistCtx := context.WithValue(ctx, legacyMetadataExtraFieldsKey{}, fields)
+			persistCtx = withLegacyMetadataPointFields(persistCtx, pointProjects)
+			merged, err = s.persistLegacyMetadataImageWithProgress(persistCtx, tx, workspace, source, requested, progress)
+			if err != nil {
+				return err
+			}
+			defer merged.Release()
 		}
-		defer requested.Release()
-		loaded := make([]domain.Issue, 0, len(previous))
-		for _, issue := range previous {
-			loaded = append(loaded, issue)
-		}
-		progress, err := s.prepareScopedIssueReactionProgress(ctx, requested, loaded, data.Issues)
-		if err != nil {
-			return err
-		}
-		defer progress.Close()
-		fields := []string{}
-		for name := range patches {
-			fields = append(fields, name)
-		}
-		slices.Sort(fields)
-		persistCtx := context.WithValue(ctx, legacyMetadataExtraFieldsKey{}, fields)
-		persistCtx = withLegacyMetadataPointFields(persistCtx, pointProjects)
-		merged, err := s.persistLegacyMetadataImageWithProgress(persistCtx, tx, workspace, source, requested, progress)
-		if err != nil {
-			return err
-		}
-		defer merged.Release()
 		traceMark(ctx, "metadata")
 		eventWork, err := attempt.reserveIssueCreateEvent(ctx, payload, created)
 		if err != nil {
@@ -389,39 +436,88 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		realtime = enrichMetadataRealtimePayload(raw, created, event.Type)
 		previousEvent()
 		traceMark(ctx, "event-prepare")
-		candidate, err := metadataLogicalInstalledCandidate(ctx, merged)
-		if err != nil {
-			return err
+		var install func() error
+		if recordsOnly {
+			// Retain the precommit continuity check even without an install.
+			tx.captureMetadataCommitStampFrom(workspace, baseStamp)
+		} else {
+			candidate, err := metadataLogicalInstalledCandidate(ctx, merged)
+			if err != nil {
+				return err
+			}
+			projects, _, _ := metadataLogicalField("projects")
+			if prior := source.fields[projects].documentProjectIndex(); prior != nil {
+				_, _ = buildDocumentProjectIndex(ctx, candidate, prior, nil, true)
+			}
+			traceMark(ctx, "publication-index")
+			publication, err := s.prepareIssueCreatePublication(ctx, tx, workspace, source, candidate, baseStamp)
+			if err != nil {
+				candidate.Release()
+				return err
+			}
+			defer publication.Close()
+			traceMark(ctx, "publication-policy")
+			install = publication.Install
+			if session {
+				// A stale candidate cannot replace a concurrent install.
+				// Publication must never try to reload under the swap lock.
+				base := publication.publication
+				if !base.exact || base.reload {
+					return errMutationCopyStale
+				}
+				base.expected, base.issueCreateInstall = source, true
+				base.policy = &fencedViewerPolicy{data: publication.policy, cost: publication.cost}
+				install = base.Install
+			}
 		}
-		projects, _, _ := metadataLogicalField("projects")
-		if prior := source.fields[projects].documentProjectIndex(); prior != nil {
-			_, _ = buildDocumentProjectIndex(ctx, candidate, prior, nil, true)
+		var check func() error
+		if session {
+			if err := binding.lock(ctx, point, actor, expires); err != nil {
+				return err
+			}
+			if binding.target.project != "" {
+				if err := binding.lockWorkflow(ctx, tx, workflowVersions); err != nil {
+					return err
+				}
+			}
+			check = func() error { return binding.checkLifetime(ctx, tx, expires) }
+			if binding.target.project == "" {
+				if err := check(); err != nil {
+					return err
+				}
+			}
 		}
-		traceMark(ctx, "publication-index")
-		publication, err := s.prepareIssueCreatePublication(ctx, tx, workspace, source, candidate, baseStamp)
-		if err != nil {
-			candidate.Release()
-			return err
-		}
-		defer publication.Close()
-		traceMark(ctx, "publication-policy")
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: id, Payload: raw, CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: data.Workspace.ID, WorkspaceKey: workspace}); err != nil {
 			return err
 		}
 		traceMark(ctx, "event-prepare")
-		if err := tx.commit(func() error {
+		committed := false
+		if err := tx.commitChecked(func() error {
+			committed = true
 			defer telemetry.Begin(ctx, telemetry.MetadataPublicationInstall).End()
 			metadataWritten = tx.metadataWritten
-			return publication.Install()
-		}); err != nil {
+			if install != nil {
+				return install()
+			}
+			return nil
+		}, check); err != nil {
+			if session && tx.commitStarted {
+				return binding.commitFailure(ctx, committed, err)
+			}
 			return err
 		}
 		traceMark(ctx, "commit")
 		return nil
 	}
+	refresh := s.refreshConflictedLogicalMetadata(ctx, workspace)
+	if session {
+		refresh = func(error) error {
+			return PreWriteDatabaseError(s.RefreshInstalledMetadataSource(ctx, workspace))
+		}
+	}
 	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		return s.retryMetadataWriteWork(ctx, apply)
-	}, s.refreshConflictedLogicalMetadata(ctx, workspace))
+	}, refresh)
 	if metadataWritten {
 		s.dropMetadataCache(ctx, workspace)
 	}

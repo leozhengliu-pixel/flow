@@ -147,11 +147,16 @@ func (s *server) workspaceMemberDirectory(ctx context.Context, workspace string)
 		defer identity.Close()
 		workspaceID = identity.Identity.ID
 	}
-	if workspaceID == "" {
+	checkEpoch, _ := ctx.Value(memberDirectoryFreshEpochKey{}).(bool)
+	return s.memberDirectoryForWorkspace(ctx, workspaceID, checkEpoch)
+}
+
+func (s *server) memberDirectoryForWorkspace(ctx context.Context, workspaceID string, checkEpoch bool) memberDirectory {
+	directory := memberDirectory{users: map[string]domain.User{}, roles: map[string]string{}, teams: map[string][]string{}}
+	if s.authDisabled || workspaceID == "" {
 		return directory
 	}
 	key := fmt.Sprintf("%p:%s", s.store, workspaceID)
-	checkEpoch, _ := ctx.Value(memberDirectoryFreshEpochKey{}).(bool)
 	epoch := ""
 	if checkEpoch {
 		if current, err := s.store.AuthzEpoch(ctx, workspaceID); err == nil && current != "" {

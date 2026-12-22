@@ -95,6 +95,13 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	if !c.initialized {
+		// Numbered hints already received are covered by the next SQL
+		// observation. Clear them before sampling H0: a hint arriving
+		// during installation may belong to an event after H0. Redis
+		// journal heads and SQL event cursors cannot be compared.
+		s.remoteEvents.clearClients(workspace)
+	}
 	state, err := s.store.WorkspacePeerState(ctx, workspace)
 	if errors.Is(err, sql.ErrNoRows) {
 		// ReloadWorkspace cannot remove a deleted or renamed key.
@@ -135,8 +142,9 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 		}
 		baseline := store.CommittedPage{Next: strconv.FormatInt(state.Head, 10), Head: strconv.FormatInt(state.Head, 10)}
 		_, _ = s.store.ApplyCommittedPage(ctx, state.WorkspaceID, baseline)
-		s.remoteEvents.clearClients(workspace)
 		if replaced {
+			// Hints carry no workspace identity across a replacement.
+			s.remoteEvents.clearClients(workspace)
 			s.peerResync(workspace, "workspace-replaced")
 		} else if !state.Current {
 			s.peerResync(workspace, "workspace-initialized-behind")
