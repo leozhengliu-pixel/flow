@@ -3446,6 +3446,8 @@ export interface RealtimeEvent {
     /** Issues the viewer must drop (hidden by a permission change or batch move). */
     removedIssueIds?: string[];
     commentActionsChanged?: boolean;
+    /** The server finished updating this project's progress history. */
+    progressHistory?: boolean;
     transactions?: SyncTransaction[];
     schema?: number;
     transaction?: unknown;

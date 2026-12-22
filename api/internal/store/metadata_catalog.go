@@ -60,6 +60,10 @@ func projectCatalogRecord(ctx context.Context, r *canonicalMetadataReader) (meta
 	source := io.TeeReader(r, io.MultiWriter(hash, &number))
 	iter := jsoniter.Parse(jsoniter.ConfigCompatibleWithStandardLibrary, source, 4096)
 	used := 0
+	var split projectCatalogSplit
+	var splitErr error
+	var leadID []byte
+	var duplicateID bool
 	var projectObject func(bool) map[string]json.RawMessage
 	projectObject = func(milestone bool) map[string]json.RawMessage {
 		result := map[string]json.RawMessage{}
@@ -69,6 +73,28 @@ func projectCatalogRecord(ctx context.Context, r *canonicalMetadataReader) (meta
 			r.boundedCapture = false
 			if field == "" || iter.Error != nil {
 				break
+			}
+			if !milestone && key.Kind == "projects" {
+				if field == "leadId" {
+					duplicateID = duplicateID || leadID != nil
+					r.boundedCapture, r.captureLeft = true, metadataSummaryMaxBytes-used
+					leadID = iter.SkipAndReturnBytes()
+					r.boundedCapture = false
+					continue
+				}
+				if field == "creatorId" && result[field] != nil {
+					duplicateID = true
+				}
+				if field == projectSplitCompactKey {
+					splitErr = split.readMarker(r, iter)
+					if splitErr != nil {
+						return result
+					}
+					continue
+				}
+				if isProjectSplitChildField(field) {
+					split.embedded = true
+				}
 			}
 			if !metadataSummaryFields[field] || milestone && field == "milestones" {
 				iter.Skip()
@@ -112,6 +138,9 @@ func projectCatalogRecord(ctx context.Context, r *canonicalMetadataReader) (meta
 		iter.Skip()
 		row.omitted = true
 	}
+	if splitErr != nil {
+		return row, splitErr
+	}
 	scalarEOF := iter.Error == io.EOF && r.offset == r.size && len(r.buffer) == 0 && number.complete() && ctx.Err() == nil
 	if iter.Error != nil && !scalarEOF {
 		// The iterator decorates reader errors; the exhausted capture budget
@@ -130,6 +159,18 @@ func projectCatalogRecord(ctx context.Context, r *canonicalMetadataReader) (meta
 		return row, err
 	}
 	row.version = hex.EncodeToString(hash.Sum(nil))
+	if split.marker != nil && !row.omitted {
+		if split.marker.v2 {
+			used, splitErr = catalogProjectDisplay(*split.marker, summary, leadID, duplicateID, used)
+			if splitErr != nil {
+				return row, splitErr
+			}
+		}
+		row.omitted, splitErr = split.complete(ctx, r, summary, used)
+		if splitErr != nil {
+			return row, splitErr
+		}
+	}
 	if row.omitted {
 		summary = map[string]json.RawMessage{}
 		id, _ := json.Marshal(key.ID)
@@ -306,6 +347,10 @@ type metadataCatalogCustomers struct {
 }
 
 func (s *SQLiteStore) ReadMetadataCatalogProjectPage(ctx context.Context, query ProjectRecordQuery, q PageRequest) (RecordPage, error) {
+	return s.readCatalogProjectPage(ctx, query, q, nil)
+}
+
+func (s *SQLiteStore) readCatalogProjectPage(ctx context.Context, query ProjectRecordQuery, q PageRequest, policy *resourceAccessPolicy) (RecordPage, error) {
 	filter := struct {
 		ProjectRecordQuery
 		CustomerDigest string
@@ -316,7 +361,7 @@ func (s *SQLiteStore) ReadMetadataCatalogProjectPage(ctx context.Context, query 
 		return RecordPage{}, err
 	}
 	q.Kind, q.Filter = "projects", string(raw)
-	return s.readMetadataCatalogPage(ctx, query.Workspace, q, &query)
+	return s.readMetadataCatalogPage(ctx, query.Workspace, q, &query, policy)
 }
 
 func metadataCatalogCustomerDigest(summaries map[string]*ProjectCustomerSummary) string {
@@ -344,8 +389,8 @@ func metadataCatalogCustomerDigest(summaries map[string]*ProjectCustomerSummary)
 
 func (s *SQLiteStore) MetadataCatalogStatus(ctx context.Context, workspace, kind string) (MetadataCatalogStatus, error) {
 	status := MetadataCatalogStatus{Shadow: true}
-	var phase int
-	err := s.db.QueryRowContext(ctx, `SELECT phase,revision FROM metadata_catalog_collections WHERE workspace_key=? AND field=?`, workspace, kind).Scan(&phase, &status.Revision)
+	phase, revision, _, err := s.catalogPageStamp(ctx, s.db, workspace, kind)
+	status.Revision = revision
 	if errors.Is(err, sql.ErrNoRows) {
 		return status, nil
 	}
@@ -359,10 +404,10 @@ func (s *SQLiteStore) MetadataCatalogStatus(ctx context.Context, workspace, kind
 // currently support unfiltered summary pages. No canonical body is fetched.
 // Public access-bound tokens and field redaction belong to resource access/sync authorization.
 func (s *SQLiteStore) ReadMetadataCatalogPage(ctx context.Context, workspace string, q PageRequest) (RecordPage, error) {
-	return s.readMetadataCatalogPage(ctx, workspace, q, nil)
+	return s.readMetadataCatalogPage(ctx, workspace, q, nil, nil)
 }
 
-func (s *SQLiteStore) readMetadataCatalogPage(ctx context.Context, workspace string, q PageRequest, projectQuery *ProjectRecordQuery) (RecordPage, error) {
+func (s *SQLiteStore) readMetadataCatalogPage(ctx context.Context, workspace string, q PageRequest, projectQuery *ProjectRecordQuery, policy *resourceAccessPolicy) (RecordPage, error) {
 	page := RecordPage{Items: []MetadataRecord{}}
 	limit, budget, err := metadataPageLimits(q)
 	if err != nil {
@@ -406,7 +451,7 @@ func (s *SQLiteStore) readMetadataCatalogPage(ctx context.Context, workspace str
 			return page, err
 		}
 	}
-	err = tx.QueryRowContext(ctx, `SELECT phase,revision,omissions FROM metadata_catalog_collections WHERE workspace_key=? AND field=?`, workspace, q.Kind).Scan(&phase, &page.Revision, &omissions)
+	phase, page.Revision, omissions, err = s.catalogPageStamp(ctx, tx, workspace, q.Kind)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (phase != 2 || q.Kind == "projects" && omissions > 0) {
 		return page, ErrMetadataCatalogGap
 	}
@@ -469,7 +514,7 @@ func (s *SQLiteStore) readMetadataCatalogPage(ctx context.Context, workspace str
 			// The canonical helper is the oracle for nil/empty team scopes,
 			// legacy slugs, negation, milestone names and customer filters.
 			query.Cursor, query.Limit, query.IncludeTotal = "", 1, false
-			if len(filterProjectDirectory([]domain.Project{project}, query).Items) == 0 {
+			if !canReadProjectRecord(policy, project) || len(filterProjectDirectory([]domain.Project{project}, query).Items) == 0 {
 				last = position
 				continue
 			}
@@ -497,8 +542,19 @@ func (s *SQLiteStore) readMetadataCatalogPage(ctx context.Context, workspace str
 		page.Items = append(page.Items, item)
 		last = position
 	}
-	if err := rows.Err(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return page, err
+	}
+	if q.Kind == "projects" && s.db.projectSplitReads.Load() {
+		if err := s.restoreCatalogDisplays(ctx, tx, workspace, page.Items, nil); err != nil {
+			return RecordPage{}, err
+		}
+		// Access pages are measured again after redaction.
+		if policy == nil {
+			if err := fitRecordBatch(page.Items, budget); err != nil {
+				return RecordPage{}, err
+			}
+		}
 	}
 	if page.HasMore {
 		raw, _ := json.Marshal(last)

@@ -158,28 +158,13 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	// application instances on databases that support SELECT ... FOR UPDATE.
 	s.teamMembershipMu.Lock()
 	defer s.teamMembershipMu.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return result, err
 	}
 	defer tx.Rollback()
 	if s.dialect != "sqlite" && !request.DryRun {
-		rows, err := tx.QueryContext(ctx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND team_id=? ORDER BY user_id FOR UPDATE`, workspaceID, teamID)
-		if err != nil {
-			return result, err
-		}
-		for rows.Next() {
-			var lockedUserID string
-			if err := rows.Scan(&lockedUserID); err != nil {
-				rows.Close()
-				return result, err
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return result, err
-		}
-		if err := rows.Close(); err != nil {
+		if err := lockTeamChangeRows(ctx, tx, workspaceID, teamID, userID); err != nil {
 			return result, err
 		}
 	}
@@ -352,11 +337,14 @@ func (s *SQLiteStore) RemoveMemberWithChanges(ctx context.Context, workspaceID, 
 		return nil, err
 	}
 	data, _, _ := s.workspaceByID(workspaceID)
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := lockMemberRows(ctx, tx, workspaceID, false, userID); err != nil {
+		return nil, err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT m.team_id,m.role,m.origin,
 		CASE WHEN EXISTS (SELECT 1 FROM scim_team_memberships sm WHERE sm.workspace_id=m.workspace_id AND sm.team_id=m.team_id AND sm.user_id=m.user_id AND sm.managed=1) THEN 1 ELSE 0 END
 		FROM team_memberships m WHERE m.workspace_id=? AND m.user_id=? ORDER BY m.team_id`, workspaceID, userID)
