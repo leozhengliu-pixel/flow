@@ -423,6 +423,7 @@ import { applyLabelUpdate, archiveProjectUpdateReminders, mergeRefreshedIssues, 
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { LabelGroupIcon } from '@/components/issue/issue-icons'
 import { canInviteMembers, setViewerCanInvite } from '@/lib/invite-navigation'
+import { canEditInitiatives, setViewerCanEditInitiatives } from '@/lib/initiative-permission'
 import { DOCUMENT_ACCESS_CHANGED_EVENT } from '@/lib/document-access-api'
 import { DOCUMENT_TEMPLATES_CHANGED_EVENT } from '@/lib/document-templates-api'
 
@@ -674,6 +675,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const reportedIssueErrors=useRef(new WeakSet<ApiError>());
   // Pickers deep in the tree hide "Invite and assign…" when the viewer cannot invite.
   if (data) setViewerCanInvite(canInviteMembers(data));
+  // The project page shows its initiatives read-only when the viewer cannot edit them.
+  if (data) setViewerCanEditInitiatives(canEditInitiatives(data));
   const acceptBootstrap = useCallback((next:BootstrapData, before:ReturnType<typeof projectUpdatesSnapshot>)=>{
     if(next.viewer.id!==sessionViewerRef.current) return;
     // Retry after a failed same-epoch refresh: the kept rows are replaced, never merged into the new baseline.

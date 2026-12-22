@@ -15,6 +15,7 @@ import { formatProjectPropertyDate } from '@/components/project-detail/project-d
 import { useI18n } from '@/i18n/i18n'
 import { MentionTextField } from '@/components/editor/mention-text-field'
 import { SyncedMentionField } from '@/components/ui/synced-mention-field'
+import { viewerCanEditInitiatives } from '@/lib/initiative-permission'
 import { markdownPlainText } from '@/lib/markdown-plain-text'
 import type { PersonalAgentSkill, ProjectDependencyRelationInput } from '@/types/flow'
 import { UserAvatar } from '@/components/ui/user-avatar'
@@ -461,7 +462,8 @@ function projectTemplateDraftValues(template: NewProjectTemplateChoice, choices:
   const memberIds = (template.memberIds ?? []).filter(id => known(choices.members, id))
   if (memberIds.length) values.memberIds = memberIds
   if (template.teamIds?.length) values.teamIds = [...template.teamIds]
-  if (template.initiativeIds?.length) values.initiativeIds = [...template.initiativeIds]
+  // The server leaves a template's initiatives out as well when the viewer may not edit them.
+  if (template.initiativeIds?.length && viewerCanEditInitiatives()) values.initiativeIds = [...template.initiativeIds]
   if (template.labelIds) values.labelIds = template.labelIds.filter(id => labelOptionIds.has(id))
   const dependencyOptions = choices.dependencies?.filter(option => !option.id.startsWith('__'))
   const relations = (template.dependencyRelations ?? (template.dependencyIds ?? []).map(projectId => ({ projectId, type: 'blocked_by' as const })))
