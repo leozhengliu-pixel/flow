@@ -18,6 +18,26 @@ func (s *SQLiteStore) BeginDocumentDetailRead(ctx context.Context, workspace, us
 	if !s.RecordJournalReady() {
 		return nil, ErrRecordJournalUnavailable
 	}
+	if issueRecordSQLSnapshot(ctx) {
+		// Validate the binding before even the first SQL query. In particular,
+		// never recover through a different transaction on the same database.
+		binding, epoch, err := s.directorySnapshot(ctx, workspace, userID)
+		if err != nil {
+			return nil, err
+		}
+		owner := &ResourceRead{store: s}
+		read := &DocumentRead{owner: owner, workspace: workspace, stamp: binding.stamp, epoch: epoch, origin: DocumentReadCaller}
+		ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
+		if err = owner.reserve(ctx, 64<<10); err == nil {
+			err = read.selectDocumentSnapshot(ctx, binding.reader, workspace, userID, key, request)
+		}
+		if err != nil {
+			read.Close()
+			return nil, err
+		}
+		// The HTTP caller owns the transaction and live delivery check.
+		return read, nil
+	}
 	if workspace == "" {
 		s.mu.RLock()
 		workspace = s.lastWorkspaceKey
@@ -174,6 +194,10 @@ func (r *DocumentRead) documentDetailFromSnapshot(ctx context.Context, workspace
 		return ErrResourceAccessChanged
 	}
 	r.stamp = stamp
+	return r.selectDocumentSnapshot(ctx, tx, workspace, userID, key, request)
+}
+
+func (r *DocumentRead) selectDocumentSnapshot(ctx context.Context, tx *sqlTx, workspace, userID string, key *domain.APIKey, request DocumentReadRequest) error {
 	policyFields := append([]string{"workspace", "viewer"}, documentReadPolicyFields...)
 	fields := append(slices.Clone(policyFields), "documents")
 	if request.Trash {
@@ -185,8 +209,15 @@ func (r *DocumentRead) documentDetailFromSnapshot(ctx context.Context, workspace
 	if (&resourceAccessPolicy{key: key}).selected() {
 		fields = append(fields, "projects")
 	}
-	if err := r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, fields); err != nil {
+	if err := r.owner.recoverSnapshotSource(ctx, tx, workspace, r.stamp, fields); err != nil {
 		return err
+	}
+	if r.origin == DocumentReadCaller {
+		if r.owner.source.Stamp() != r.stamp {
+			return ErrPeerSnapshotRequired
+		}
+		// residentField verifies the field's identity against this source.
+		r.owner.image = r.owner.store.metadataResidency.cachedResidentImage(workspace)
 	}
 	for _, field := range policyFields {
 		if err := r.documentNativeField(ctx, field, true); err != nil {

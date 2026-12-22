@@ -28,6 +28,10 @@ func (s *SQLiteStore) validateResidentRecordBody(raw []byte) error {
 // Native policy consumers need no body collection or complete-copy stamp.
 // ResolveAccess already holds a read transaction and a reentrant work lease.
 func (s *SQLiteStore) readResidentResourcePolicy(ctx context.Context, workspace, workspaceID string) (domain.Bootstrap, error) {
+	return s.readResidentPolicy(ctx, workspace, workspaceID, nil)
+}
+
+func (s *SQLiteStore) readResidentPolicy(ctx context.Context, workspace, workspaceID string, proof *liveAccessRead) (domain.Bootstrap, error) {
 	ctx, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
 	if err != nil {
 		return domain.Bootstrap{}, err
@@ -49,18 +53,27 @@ func (s *SQLiteStore) readResidentResourcePolicy(ctx context.Context, workspace,
 		defer tx.Rollback()
 		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
 	}
-	stamp, err := readMetadataStamp(ctx, tx, workspace)
-	if err != nil {
-		return domain.Bootstrap{}, err
-	}
-	if stamp.workspaceID != workspaceID {
-		return domain.Bootstrap{}, ErrResourceAccessChanged
-	}
-	if s.metadataResidency.requireCoverage {
-		// The database wrapper routes to tx but preserves the legacy coverage
-		// reader's dirty-token rules; passing tx changes that contract.
-		if err := s.checkAuthorizationJournal(ctx, s.db, workspace); err != nil {
+	if proof != nil {
+		if tx != proof.tx || workspace != proof.workspace {
+			return domain.Bootstrap{}, ErrResourceAccessChanged
+		}
+		if err := proof.check(); err != nil {
 			return domain.Bootstrap{}, err
+		}
+	} else {
+		stamp, err := readMetadataStamp(ctx, tx, workspace)
+		if err != nil {
+			return domain.Bootstrap{}, err
+		}
+		if stamp.workspaceID != workspaceID {
+			return domain.Bootstrap{}, ErrResourceAccessChanged
+		}
+		if s.metadataResidency.requireCoverage {
+			// The database wrapper routes to tx but preserves the legacy coverage
+			// reader's dirty-token rules; passing tx changes that contract.
+			if err := s.checkAuthorizationJournal(ctx, s.db, workspace); err != nil {
+				return domain.Bootstrap{}, err
+			}
 		}
 	}
 	data := domain.Bootstrap{Workspace: domain.Workspace{ID: workspaceID, URLKey: workspace}}

@@ -230,8 +230,12 @@ func TestStartupResumesJournalAndCatalogRepair(t *testing.T) {
 		WHERE d.workspace_key=? AND d.field='projects' AND d.record_key=?`, workspace, searchID).Scan(&searchContent, &searchRules); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(searchContent, "Before upgrade") || searchRules != upgraded.metadataSearchRules() {
-		t.Fatal("startup did not reconcile the index before recording the current search rules")
+	wantContent := "Before upgrade"
+	if upgraded.dialect == "postgres" {
+		wantContent = strings.ToLower(wantContent) // its copies are stored folded
+	}
+	if !strings.Contains(searchContent, wantContent) || searchRules != upgraded.metadataSearchRules() {
+		t.Fatalf("startup did not reconcile the index before recording the current search rules: content %q, current rules %t", searchContent, searchRules == upgraded.metadataSearchRules())
 	}
 	var summary []byte
 	if err := upgraded.db.QueryRowContext(t.Context(), `SELECT summary FROM metadata_catalog WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, updatedID).Scan(&summary); err != nil {

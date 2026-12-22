@@ -422,7 +422,10 @@ func TestOrdinalKernelRetriesWithCapturedLargeOutput(t *testing.T) {
 	repo.SetWorkspaceCoordinator(nil)
 	repo.SetWebhookSink(nil)
 	repo.SetRealtimeSink(nil)
-	if err != nil || locks != 2 || callbacks != 2 || len(webhooks) != 1 || len(realtime) != 1 {
+	// The key refresh leaves the source at an unknown revision. The second
+	// lock finds that before its callback, and the source is brought up to SQL
+	// outside the lock, so the callback runs again under the third.
+	if err != nil || locks != 3 || callbacks != 2 || len(webhooks) != 1 || len(realtime) != 1 {
 		budget := repo.metadataResidency.work
 		budget.mu.Lock()
 		used, limit := budget.used, budget.limit

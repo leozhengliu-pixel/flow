@@ -64,6 +64,9 @@ func (s *SQLiteStore) UninstallApplication(ctx context.Context, workspace, id st
 		if removed.Builtin || removed.ClientID == BuiltinApplicationClientID {
 			return current, ErrBuiltinApplication
 		}
+		if err := lockMemberRows(ctx, tx, current.Workspace.ID, true, removed.UserID); err != nil {
+			return current, err
+		}
 		if err := oauthMetadataSelect(ctx, tx, &current, "oauthAuthorizations", []string{"ClientID"}, removed.ClientID); err != nil {
 			return current, err
 		}

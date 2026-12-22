@@ -53,7 +53,9 @@ func (s *server) writeDocumentDetail(w http.ResponseWriter, r *http.Request, wor
 		versionBody = make([]byte, versionSize)
 	}
 	if err := validate(); err != nil {
-		writeSyncError(w, err)
+		if !s.writePolicyMoved(w, r, &err) {
+			writeSyncError(w, err)
+		}
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

@@ -235,3 +235,43 @@ func (s *SQLiteStore) RealtimeMetadataVersion(ctx context.Context, workspace str
 	}
 	return version, err
 }
+
+// JournalProjectProof reads one small canonical row and its committed version
+// in one snapshot. A missing proof invalidates the delta. In particular, never
+// stream or fingerprint a large body just to reject its abbreviated form.
+func (s *SQLiteStore) JournalProjectProof(ctx context.Context, workspace string, record RecordDelta) ([]byte, error) {
+	key := record.Key
+	if workspace == "" || key.Kind != "projects" || !validMetadataKey(key) || key.ID == "" || record.Version == "" || record.Deleted || !s.RecordJournalReady() {
+		return nil, nil
+	}
+	if s.metadataResidency != nil {
+		admitted, release, err := s.admitMetadataWork(ctx, 2<<20)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		ctx = admitted
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var raw []byte
+	query := "SELECT CASE WHEN " + metadataByteLength(s.dialect, "data") + "<=? THEN data END FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?"
+	err = tx.QueryRowContext(ctx, query, MetadataRecordPageMaxBytes-metadataPageOverhead-1024, workspace, key.Kind, key.ID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	item := MetadataRecord{Key: key}
+	if err := s.committedMetadataRecordVersion(ctx, tx, workspace, &item); err != nil {
+		return nil, err
+	}
+	if item.Version != record.Version {
+		return nil, nil
+	}
+	return raw, nil
+}

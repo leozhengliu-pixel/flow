@@ -1,0 +1,106 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"maps"
+	"slices"
+	"strings"
+)
+
+// Only these cold collections may be fenced as a whole. Both capture modes
+// and the fence use this list. Hot collections always need individual keys.
+var fenceableFields = []string{"teams", "users", "states", "labels", "workspaceSettings", "teamSettings", "projectStatuses"}
+
+func metadataFieldVersionSchema(key string) string {
+	return "CREATE TABLE IF NOT EXISTS metadata_field_versions(workspace_key " + key + " NOT NULL,field " + key + " NOT NULL,version BIGINT NOT NULL,PRIMARY KEY(workspace_key,field))"
+}
+
+func metadataFieldVersionTrigger(dialect, event, row string) string {
+	bump := func(alias, condition string) string {
+		field := alias + ".field"
+		if dialect == "mysql" {
+			field = "CAST(" + field + " AS BINARY)"
+		}
+		return rewriteSQL("INSERT INTO metadata_field_versions(workspace_key,field,version) SELECT "+alias+".workspace_key,"+alias+".field,1 WHERE "+field+" IN ('"+strings.Join(fenceableFields, "','")+"')"+condition+" ON CONFLICT(workspace_key,field) DO UPDATE SET version=metadata_field_versions.version+1", dialect) + ";"
+	}
+	body := bump(row, "")
+	if event == "UPDATE" {
+		// A workspace rename moves the counters before the canonical rows.
+		// Do not recreate counters under the retired key.
+		body += bump("OLD", " AND OLD.workspace_key=NEW.workspace_key AND ("+journalColumnsChanged(dialect, "field")+")")
+	}
+	return body
+}
+
+func (effects *captureEffects) bumpField(row captureRow) {
+	if !slices.Contains(fenceableFields, row.field) {
+		return
+	}
+	if effects.fieldBumps == nil {
+		effects.fieldBumps = make(map[[2]string]int)
+	}
+	effects.fieldBumps[[2]string{row.workspace, row.field}]++
+}
+
+func (tx *sqlTx) applyFieldBumps(ctx context.Context, bumps map[[2]string]int) error {
+	if len(bumps) == 0 {
+		return nil
+	}
+	keys := slices.SortedFunc(maps.Keys(bumps), func(a, b [2]string) int {
+		return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
+	})
+	for part := range slices.Chunk(keys, 200) {
+		args := make([]any, 0, 3*len(part))
+		for _, key := range part {
+			args = append(args, key[0], key[1], bumps[key])
+		}
+		query := "INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES " + strings.TrimSuffix(strings.Repeat("(?,?,?),", len(part)), ",") + " ON DUPLICATE KEY UPDATE version=version+VALUES(version)"
+		if err := tx.captureExec(ctx, query, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// A legacy inline value or a switch between inline and split storage changes
+// what a collection reader sees even without a canonical record write.
+func metadataRootFieldSQL(dialect, data, field string) string {
+	return journalPolicyJSON(dialect, data, field, metadataCollectionsKey+"."+field)
+}
+
+func metadataRootVersionTrigger(dialect, event string) string {
+	const insert = "INSERT INTO metadata_field_versions(workspace_key,field,version) "
+	const bump = " ON CONFLICT(workspace_key,field) DO UPDATE SET version=metadata_field_versions.version+1"
+	if event == "INSERT" {
+		return rewriteSQL(insert+"VALUES(NEW.workspace_key,'"+strings.Join(fenceableFields, "',1),(NEW.workspace_key,'")+"',1)"+bump, dialect) + ";"
+	}
+	if dialect == "postgres" {
+		// Do the potentially large bytea conversions once per root.
+		var changes []string
+		for _, field := range fenceableFields {
+			value := func(doc string) string {
+				return "jsonb_build_array(" + journalPostgresPolicyExtract(doc, field) + "," + journalPostgresPolicyExtract(doc, metadataCollectionsKey+"."+field) + ")"
+			}
+			changes = append(changes, "('"+field+"',"+journalPolicyDistinct(dialect, value("roots.prior"), value("roots.current_doc"))+")")
+		}
+		return "WITH roots AS MATERIALIZED (SELECT flow_utf8(OLD.data)::jsonb AS prior,flow_utf8(NEW.data)::jsonb AS current_doc) " +
+			insert + "SELECT NEW.workspace_key,f.name,1 FROM roots CROSS JOIN LATERAL (VALUES " + strings.Join(changes, ",") + ") AS f(name,changed) WHERE f.changed" + bump + ";"
+	}
+	var body strings.Builder
+	for _, field := range fenceableFields {
+		changed := journalPolicyDistinct(dialect, metadataRootFieldSQL(dialect, "OLD.data", field), metadataRootFieldSQL(dialect, "NEW.data", field))
+		body.WriteString(rewriteSQL(insert+"SELECT NEW.workspace_key,'"+field+"',1 WHERE "+changed+bump, dialect) + ";")
+	}
+	return body.String()
+}
+
+// Repair can change the canonical key set without another trigger firing.
+func (tx *sqlTx) invalidateFieldVersions(ctx context.Context, filter string, args []any) error {
+	for _, field := range fenceableFields {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO metadata_field_versions(workspace_key,field,version) SELECT workspace_key,?,1 FROM workspace_states WHERE "+filter+" ON CONFLICT(workspace_key,field) DO UPDATE SET version=metadata_field_versions.version+1", append([]any{field}, args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}

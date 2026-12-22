@@ -40,7 +40,7 @@ func (s *server) mergeLabels(w http.ResponseWriter, r *http.Request) {
 	}
 	ids := append([]string{input.ToLabelID}, from...)
 	// Only issues carrying one of the labels change.
-	ctx := store.WithMutationScope(r.Context(), store.MutationScope{LabelIssues: ids})
+	ctx := store.WithMutationScope(r.Context(), store.MutationScope{LabelIssues: ids, Retires: retiredRecords("labels", ids...)})
 	ctx = store.WithLabelAutomationScope(ctx, func(domain.Bootstrap) []string { return from })
 	ctx, postCommit := store.WithPostCommitPlan(ctx, "label.merged")
 	var merged domain.IssueLabel

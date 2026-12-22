@@ -19,7 +19,7 @@
     "ArchiveStaleProjects": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Only the rollback branch uses a field-scoped mutation. The bounded writer checks the live metadata stamp under the workspace row lock, reads the selected project headers and team retention settings, and persists an overlay of the two archive timestamps.",
+      "reason": "Only the rollback branch uses a field-scoped mutation. For split projects with journal coverage, the scheduler rechecks up to 100 candidates in one normalized snapshot, fences project versions and team and status policy, then patches the two timestamps. Inline collections retain the exact-image conversion. TestPointProjectArchiveMixedPrefix checks that an unsupported mixed collection cannot publish an incomplete view. TestPointProjectArchiveAfterUnrelatedPeerCommit checks the reload and workspace lock counters.",
       "accessors": ["MutateWorkspace"],
       "callers": ["server/server.maintainTeamSettings"]
     }

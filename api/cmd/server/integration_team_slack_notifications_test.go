@@ -214,7 +214,7 @@ func TestScaleTeamSlackNotificationsDifferential(t *testing.T) {
 					if test.variant == "default" {
 						key = ""
 					}
-					(&server{store: source}).dispatchTeamSlackEvent(key, domain.DomainEvent{Type: test.event, AggregateID: test.aggregate, PreviousValues: json.RawMessage(test.previous)})
+					(&server{store: source}).dispatchTeamSlackEvent(context.Background(), &routedEvent{workspace: key, event: domain.DomainEvent{Type: test.event, AggregateID: test.aggregate, PreviousValues: json.RawMessage(test.previous)}})
 					var current []output
 					var held []scaleSlackPost
 					want := test.want

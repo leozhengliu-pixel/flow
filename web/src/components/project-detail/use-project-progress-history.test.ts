@@ -1,0 +1,57 @@
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { fetchProjectProgressHistory } from '@/lib/api'
+import { PROJECT_PROGRESS_CHANGED, useProjectProgressHistory } from './use-project-progress-history'
+
+vi.mock('@/lib/api', () => ({ fetchProjectProgressHistory: vi.fn() }))
+
+const history = (scope: number[]) => ({
+  issueCountHistory: [], completedScopeHistory: [], inProgressScopeHistory: [], progressHistory: [],
+  scopeHistory: scope.map(value => ({ date: '2026-12-01', value })),
+}) as unknown as Awaited<ReturnType<typeof fetchProjectProgressHistory>>
+const announce = (workspaceKey: string, projectId: string) => act(() => {
+  window.dispatchEvent(new CustomEvent(PROJECT_PROGRESS_CHANGED, { detail: { workspaceKey, projectId } }))
+})
+
+beforeEach(() => { vi.mocked(fetchProjectProgressHistory).mockReset() })
+
+it('reads the history again when the server has updated it, and keeps the old chart meanwhile', async () => {
+  vi.mocked(fetchProjectProgressHistory).mockResolvedValueOnce(history([]))
+  const { result } = renderHook(() => useProjectProgressHistory('acme', 'u1', 'p1', '2026-11-01', 'r1'))
+  await waitFor(() => expect(result.current.history?.scopeHistory).toEqual([]))
+
+  // Another project or workspace changes nothing here.
+  announce('acme', 'p2')
+  announce('globex', 'p1')
+  expect(fetchProjectProgressHistory).toHaveBeenCalledTimes(1)
+
+  let respond!: (value: Awaited<ReturnType<typeof fetchProjectProgressHistory>>) => void
+  vi.mocked(fetchProjectProgressHistory).mockReturnValueOnce(new Promise(resolve => { respond = resolve }))
+  announce('acme', 'p1')
+  expect(fetchProjectProgressHistory).toHaveBeenCalledTimes(2)
+  expect(result.current).toEqual({ loading: false, history: history([]) })
+  await act(async () => { respond(history([2])) })
+  expect(result.current.history?.scopeHistory).toHaveLength(1)
+})
+
+it('keeps the chart when reading an update fails, and shows the error only without a chart', async () => {
+  vi.mocked(fetchProjectProgressHistory).mockResolvedValueOnce(history([1]))
+  const { result } = renderHook(() => useProjectProgressHistory('acme', 'u1', 'p3', '2026-11-01', 'r1'))
+  await waitFor(() => expect(result.current.history?.scopeHistory).toHaveLength(1))
+
+  vi.mocked(fetchProjectProgressHistory).mockRejectedValueOnce(new Error('offline'))
+  announce('acme', 'p3')
+  await act(async () => {})
+  expect(fetchProjectProgressHistory).toHaveBeenCalledTimes(2)
+  expect(result.current).toEqual({ loading: false, history: history([1]) })
+
+  // The next update is read as usual.
+  vi.mocked(fetchProjectProgressHistory).mockResolvedValueOnce(history([1, 2]))
+  announce('acme', 'p3')
+  await waitFor(() => expect(result.current.history?.scopeHistory).toHaveLength(2))
+
+  // An invalidation removes the chart, so its failed read is an error.
+  vi.mocked(fetchProjectProgressHistory).mockRejectedValueOnce(new Error('offline'))
+  act(() => { window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: 'acme' } })) })
+  await waitFor(() => expect(result.current).toEqual({ loading: false, error: true }))
+})
