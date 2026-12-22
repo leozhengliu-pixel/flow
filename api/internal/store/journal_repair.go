@@ -258,6 +258,9 @@ func (s *SQLiteStore) pruneOrphanRecordCatalog(ctx context.Context, workspace st
 		complete = complete && len(batch) < 128
 	}
 	if complete {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM metadata_field_versions WHERE workspace_key=?`, workspace); err != nil {
+			return progress, err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM metadata_catalog_collections WHERE workspace_key=?`, workspace); err != nil {
 			return progress, err
 		}

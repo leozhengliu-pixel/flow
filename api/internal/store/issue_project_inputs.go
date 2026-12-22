@@ -17,10 +17,14 @@ func issueProjectInputsSupported(_ domain.Issue, _ domain.IssueUpdateInput) bool
 }
 
 func (s *SQLiteStore) loadIssueProjectInputs(ctx context.Context, workspace string, data *domain.Bootstrap, target domain.Issue, input domain.IssueUpdateInput) (_ *issueHotInputs, err error) {
+	return s.loadIssueProjectInputsFrom(ctx, workspace, data, target, input, nil)
+}
+
+func (s *SQLiteStore) loadIssueProjectInputsFrom(ctx context.Context, workspace string, data *domain.Bootstrap, target domain.Issue, input domain.IssueUpdateInput, source *metadataLogicalSource) (_ *issueHotInputs, err error) {
 	if !issueProjectInputsSupported(target, input) {
 		return nil, ErrBoundedMetadataCoverage
 	}
-	read, err := s.loadIssueSelectedInputs(ctx, workspace, data, target, input)
+	read, err := s.loadIssueSelectedInputsFrom(ctx, workspace, data, target, input, source)
 	if err != nil {
 		return nil, err
 	}

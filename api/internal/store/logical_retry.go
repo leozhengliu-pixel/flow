@@ -311,6 +311,11 @@ func metadataLogicalPatchRecordsWith(ctx context.Context, source *metadataLogica
 		if !ok {
 			return current, false, nil
 		}
+		if (name == "labels" || name == "labelGroups") && large == nil && generic == nil {
+			if removals, ok := labelDirectoryRemovals(ctx, name, node, changes); ok {
+				return removals, true, nil
+			}
+		}
 		shape := node
 		if node.typ.Kind() == reflect.Map {
 			shape, err = fresh.writeValue(reflect.MakeMap(node.typ), 0, false)
@@ -348,11 +353,22 @@ func metadataLogicalPatchRecordsWith(ctx context.Context, source *metadataLogica
 	})
 }
 
+// Catch up before the first coordinated attempt. Each attempt still checks
+// its own locked source. A race unwinds both locks before mutationAttempts
+// calls refresh, including on the over-limit path.
+func (s *SQLiteStore) scopedWriterAttempts(ctx context.Context, workspace string, coordinated bool, attempts int, attempt func(context.Context) error, refresh func(error) error) error {
+	if coordinated && s.coordinator != nil {
+		if err := s.RefreshInstalledMetadataSource(ctx, workspace); err != nil {
+			return PreWriteDatabaseError(err)
+		}
+	}
+	return mutationAttempts(ctx, attempts, attempt, refresh)
+}
+
 func (s *SQLiteStore) refreshConflictedLogicalMetadata(ctx context.Context, workspace string) func(error) error {
 	return func(conflict error) error {
 		if errors.Is(conflict, errMutationCopyStale) {
-			ctx := context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
-			return PreWriteDatabaseError(s.ReloadWorkspace(ctx, workspace))
+			return PreWriteDatabaseError(s.RefreshInstalledMetadataSource(ctx, workspace))
 		}
 		keys, ok := conflictedMetadataKeys(conflict)
 		if !ok {

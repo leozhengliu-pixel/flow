@@ -136,6 +136,22 @@ func (m *resourcePolicyMemo) installed(ctx context.Context, stamp copyStamp, epo
 }
 
 func (s *SQLiteStore) retainInstalledResourcePolicy(ctx context.Context, workspace string, stamp copyStamp) (*ResourceRead, error) {
+	source, err := s.retainInstalledSourceAt(ctx, workspace, stamp)
+	if err != nil || source == nil {
+		return nil, err
+	}
+	return &ResourceRead{store: s, source: source}, nil
+}
+
+// stamp must come from the caller's SQL reader. A mismatch is a cache
+// miss, so the caller reads the rows in that same transaction.
+func (s *SQLiteStore) retainInstalledSourceAt(ctx context.Context, workspace string, stamp copyStamp) (*metadataLogicalSource, error) {
+	if binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); pinned {
+		held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+		if !binding.matches(s, held) || workspace != binding.workspace || stamp != binding.stamp {
+			return nil, ErrPeerSnapshotRequired
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -153,5 +169,5 @@ func (s *SQLiteStore) retainInstalledResourcePolicy(ctx context.Context, workspa
 	if err != nil || !current {
 		return nil, err
 	}
-	return &ResourceRead{store: s, source: source}, nil
+	return source, nil
 }
