@@ -370,6 +370,7 @@ import { useRouteDocument } from "@/hooks/use-route-document";
 import { applyProjectBody, documentContentPending, loadProjectBody, projectDescriptionPending, retainLoadedBodies } from '@/lib/resource-bodies';
 import { useProjectBody } from '@/hooks/use-project-body';
 import { isPulseRealtimeEvent, pulseSidebarPath, pulseUnread } from "@/components/pulse/pulse-unread";
+import { beginProjectEdit, confirmProjectReads, retiredProjectRead } from "@/lib/project-journal";
 import { projectUpdatesSnapshot, rebaseBootstrapProjectUpdates, useEntityUpdatesLoader, useRequestEntityUpdates } from "@/lib/entity-updates";
 import { applyFavoriteDelta, FAVORITES_CHANGED, overlayPendingFavoriteIntents, toggleFavoriteFor } from '@/lib/favorites';
 import { applyTeamResourcesChange, onTeamResourcesChange, refreshTeamResourcesForEvent } from '@/lib/team-resource-sync';
@@ -519,6 +520,19 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   sessionViewerRef.current=session?.user.id;
   const dataRef=useRef(baseData);
   dataRef.current=baseData;
+  const projectRows = baseData?.projects;
+  const projectWorkspaceId = baseData?.workspace.id;
+  const projectWorkspaceKey = baseData?.workspace.urlKey;
+  const projectViewerId = baseData?.viewer.id;
+  const projectPaged = baseData?.issueCollectionPaged;
+  const projectSync = baseData?.sync;
+  useLayoutEffect(() => {
+    if (!projectRows || !projectWorkspaceId || !projectWorkspaceKey || !projectViewerId || projectViewerId !== session?.user.id) return;
+    confirmProjectReads({
+      projects: projectRows, workspace: { id: projectWorkspaceId, urlKey: projectWorkspaceKey },
+      viewer: { id: projectViewerId }, issueCollectionPaged: projectPaged, sync: projectSync,
+    });
+  }, [projectRows, projectWorkspaceId, projectWorkspaceKey, projectViewerId, session?.user.id, projectPaged, projectSync]);
   const locationKey = useLatestRef(location.key);
   const [projectDocumentDraft, setProjectDocumentDraft] = useState<{
     locationKey: string; workspaceId: string; viewerId: string; document: DocumentBreadcrumbRecord; dismiss: () => void;
@@ -675,7 +689,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   // Pickers deep in the tree hide "Invite and assign…" when the viewer cannot invite.
   if (data) setViewerCanInvite(canInviteMembers(data));
   const acceptBootstrap = useCallback((next:BootstrapData, before:ReturnType<typeof projectUpdatesSnapshot>)=>{
-    if(next.viewer.id!==sessionViewerRef.current) return;
+    if(next.viewer.id!==sessionViewerRef.current || retiredProjectRead(next)) return;
     // Retry after a failed same-epoch refresh: the kept rows are replaced, never merged into the new baseline.
     const previous = localCheckpointRef.current;
     const replacesInvalidated = Boolean(previous?.invalidated && previous.workspaceKey === next.workspace.urlKey && previous.viewerId === next.viewer.id);
@@ -700,7 +714,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const reloadWorkspaceMetadata = useCallback(async (workspaceKey: string, load: (workspaceKey: string) => Promise<BootstrapData> = fetchBootstrap): Promise<BootstrapData> => {
     const before = projectUpdatesSnapshot(dataRef.current);
     const next = await load(workspaceKey);
-    if (next.viewer.id !== sessionViewerRef.current) return next;
+    if (next.viewer.id !== sessionViewerRef.current || retiredProjectRead(next)) return next;
     const loaded = dataRef.current;
     const releasedIssueIds = loaded?.workspace.urlKey === workspaceKey && !loaded.issueCollectionPaged ? newlyReleasedIssueIds(loaded, next) : [];
     setData(current => {
@@ -1413,7 +1427,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     settleBootstrapRequest(request, load)
       .then(next => {
         if (cancelled) return;
-        if (request.controller.signal.aborted || next.viewer.id!==sessionViewerRef.current) { syncClientFor(next)?.dispose(); return; }
+        if (request.controller.signal.aborted || next.viewer.id!==sessionViewerRef.current || retiredProjectRead(next)) { syncClientFor(next)?.dispose(); return; }
         if (refreshIdentifier && (openIssueIdentifier.current !== refreshIdentifier || localCheckpointRef.current !== invalidatedBaseline)) return;
         bootstrapFailures.current = { key: '', count: 0 };
         rememberWorkspace(account.viewer.id, requestedWorkspaceKey);
@@ -2455,7 +2469,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         if(checkVisibility && sessionViewerRef.current===viewerId)setDetailAccessPending(workspace);
         throw error;
       }
-      if(sessionViewerRef.current!==viewerId || next.viewer.id!==viewerId)return;
+      if(sessionViewerRef.current!==viewerId || next.viewer.id!==viewerId || retiredProjectRead(next))return;
       const checked=new Set(checkedIds), visible=visibility ? new Set(visibility.ids):undefined;
       if(checkVisibility)setDetailAccessPending(workspace);
       if (visible && initialIssueRef.current?.key.startsWith(`${workspace}:`) && !visible.has(initialIssueRef.current.issue.id)) {
@@ -2466,7 +2480,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const deletedLabelIds = Array.isArray(payload?.labelIds) ? new Set(payload.labelIds as string[]) : undefined;
       const deletedWorkflowState=event.type==='workflow_state.deleted' ? payload : undefined;
       setData(current=>{
-        if (current?.workspace.urlKey !== workspace || current.viewer.id !== viewerId || syncClientFor(current) || openedDocument()) return current;
+        if (current?.workspace.urlKey !== workspace || current.viewer.id !== viewerId || syncClientFor(current) || openedDocument() || retiredProjectRead(next)) return current;
         const authorized=visible?new Set([...visible,...current.issues.filter(issue=>!checked.has(issue.id)).map(issue=>issue.id)]):undefined;
         const merged=mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(projectUpdatesBefore,current,next),authorized);
         if(deletedLabelIds)merged.issues=merged.issues.map(issue=>issue.labels.some(label=>deletedLabelIds.has(label.id))?{...issue,labels:issue.labels.filter(label=>!deletedLabelIds.has(label.id))}:issue);
@@ -3533,6 +3547,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     refreshAfterConfirmedWrite(() => refreshActivity(issue.id));
   };
   const refreshProjectRelations = (id: string) => refreshAfterConfirmedWrite(async () => {
+    if (!data || sessionViewerRef.current !== data.viewer.id || dataRef.current?.workspace.id !== data.workspace.id) return;
     const { nodes } = await listProjectRelations(id);
     setData(current => current && current.workspace.id === data?.workspace.id && current.viewer.id === data?.viewer.id
       ? { ...current, projectRelations: mergeProjectRelations(current, id, nodes) }
@@ -3555,21 +3570,28 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     return project;
   };
   const changeProject = async (id: string, input: ProjectMutationInput) => {
+    if (!data || sessionViewerRef.current !== data.viewer.id || dataRef.current?.workspace.id !== data.workspace.id ||
+        dataRef.current.viewer.id !== data.viewer.id || dataRef.current.workspace.urlKey !== data.workspace.urlKey) {
+      throw new DOMException("Project scope changed", "AbortError");
+    }
+    const edit = beginProjectEdit(data, id, input);
     const project = await run(
-      () => updateProject(id, input),
+      () => updateProject(id, input, edit),
       "Could not update project",
     );
-    setData((current) =>
-      current
-        ? {
-            ...current,
-            projects: current.projects.map((item) =>
-              item.id === id ? project : item,
-            ),
-            issues: syncIssueProjectSummaries(current.issues, project),
-          }
-        : current,
-    );
+    if (!edit.active(dataRef.current) || sessionViewerRef.current !== data.viewer.id) return project;
+    edit.complete(project);
+    if (!edit.current(dataRef.current)) return project;
+    setData((current) => {
+      if (!current || sessionViewerRef.current !== current.viewer.id || !edit.current(current)) return current;
+      const previous = current.projects.find(item => item.id === id);
+      const next = previous ? edit.merge(previous, project) : project;
+      return {
+        ...current,
+        projects: current.projects.map(item => item.id === id ? next : item),
+        issues: syncIssueProjectSummaries(current.issues, next),
+      };
+    });
     if (input.dependencyIds !== undefined || input.dependencyRelations !== undefined) refreshProjectRelations(id);
     return project;
   };

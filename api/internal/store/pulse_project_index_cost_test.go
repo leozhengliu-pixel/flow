@@ -1,0 +1,124 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+
+	"flow/api/internal/domain"
+)
+
+func pulseProjectIndexFixture(t *testing.T, projects []domain.Project, indexed bool) *PulseRead {
+	t.Helper()
+	source, err := captureMetadataLogicalSource(t.Context(), domain.Bootstrap{Projects: projects}, copyStamp{workspaceID: "pulse-projects", revision: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &PulseRead{Snapshot: &PulseFeedSnapshot{}, source: source, store: &SQLiteStore{}}
+	t.Cleanup(r.Close)
+	if indexed {
+		if index, err := buildDocumentProjectIndex(t.Context(), source, nil, nil, false); err != nil || index == nil {
+			t.Fatalf("building project index: %v", err)
+		}
+	}
+	if (r.field("projects").documentProjectIndex() != nil) != indexed {
+		t.Fatalf("expected indexed=%t", indexed)
+	}
+	return r
+}
+
+func TestPulseProjectIndexRoot(t *testing.T) {
+	projects := []domain.Project{
+		{ID: "duplicate", Name: "first"},
+		{ID: "duplicate", Name: "last"},
+		{ID: "other", SlugID: "duplicate", Name: "slug collision"},
+		{ID: "named", SlugID: "alias", PreviousSlugIDs: []string{"previous"}, Name: "unique"},
+		{ID: "", Name: "empty"},
+	}
+	for _, indexed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("indexed=%t", indexed), func(t *testing.T) {
+			r := pulseProjectIndexFixture(t, projects, indexed)
+			for _, tc := range []struct{ id, name string }{
+				{"duplicate", "last"}, {"named", "unique"}, {"", "empty"},
+				{"missing", ""}, {"alias", ""}, {"previous", ""},
+			} {
+				start := len(r.Snapshot.Projects)
+				if err := r.LoadSourceRoot(t.Context(), "project", tc.id); err != nil {
+					t.Fatalf("load %q: %v", tc.id, err)
+				}
+				rows := r.Snapshot.Projects[start:]
+				if tc.name == "" {
+					if len(rows) != 0 {
+						t.Fatalf("unexpected match for %q", tc.id)
+					}
+				} else if len(rows) != 1 || rows[0].ID != tc.id || rows[0].Name != tc.name {
+					t.Fatalf("want one %q named %q, got %+v", tc.id, tc.name, rows)
+				}
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			for _, id := range []string{"named", "missing"} {
+				if err := r.LoadSourceRoot(ctx, "project", id); !errors.Is(err, context.Canceled) {
+					t.Fatalf("canceled lookup %q: %v", id, err)
+				}
+			}
+			if !indexed && r.field("projects").documentProjectIndex() != nil {
+				t.Fatal("a point read built a collection index")
+			}
+		})
+	}
+}
+
+func TestPulseProjectIndexRootReads(t *testing.T) {
+	old := metadataLogicalSpoolCounting.Swap(true)
+	defer metadataLogicalSpoolCounting.Store(old)
+
+	// Simulate two passes of 33 independent source builds, one more
+	// than the server's source cache holds. Exclude index construction.
+	const targets = 33
+	measure := func(unrelated int) (hits, misses int64) {
+		t.Helper()
+		var projects []domain.Project
+		for i := range unrelated {
+			projects = append(projects, domain.Project{ID: fmt.Sprintf("other-%04d", i)})
+		}
+		selected := make([]string, targets)
+		for i := range selected {
+			selected[i] = fmt.Sprintf("target-%02d", i)
+			projects = append(projects, domain.Project{ID: selected[i]})
+		}
+		r := pulseProjectIndexFixture(t, projects, true)
+		defer r.Close()
+		start := metadataLogicalSpoolReadCalls.Load()
+		for range 2 {
+			for _, id := range selected {
+				if err := r.LoadSourceRoot(t.Context(), "project", id); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		hits = metadataLogicalSpoolReadCalls.Load() - start
+		start = metadataLogicalSpoolReadCalls.Load()
+		if err := r.LoadSourceRoot(t.Context(), "project", "missing"); err != nil {
+			t.Fatal(err)
+		}
+		misses = metadataLogicalSpoolReadCalls.Load() - start
+		if len(r.Snapshot.Projects) != 2*targets {
+			t.Fatalf("unexpected project count %d", len(r.Snapshot.Projects))
+		}
+		for i, row := range r.Snapshot.Projects {
+			if row.ID != selected[i%targets] {
+				t.Fatalf("project %d got %q", i, row.ID)
+			}
+		}
+		t.Logf("unrelated=%d spool reads for %d hits=%d one miss=%d", unrelated, 2*targets, hits, misses)
+		return hits, misses
+	}
+	smallHits, smallMiss := measure(1)
+	largeHits, largeMiss := measure(1000)
+	// Allow one extra frame read per lookup for layout differences.
+	if largeHits > smallHits+2*targets || largeMiss > smallMiss+1 {
+		t.Errorf("project lookup scanned unrelated rows: hits %d -> %d, miss %d -> %d", smallHits, largeHits, smallMiss, largeMiss)
+	}
+}

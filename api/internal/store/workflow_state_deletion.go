@@ -49,7 +49,9 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 			if base, reason = s.captureColdPublishBase(ctx, workspace); base == nil {
 				noteColdPublishFallback(reason)
 			}
-			tx, err = s.db.BeginTx(ctx, nil)
+			// Count references committed by writers that held a shared state
+			// lock while this transaction was acquiring the catalog.
+			tx, err = s.db.BeginTx(ctx, s.recordTxOptions())
 			if err != nil {
 				return err
 			}
