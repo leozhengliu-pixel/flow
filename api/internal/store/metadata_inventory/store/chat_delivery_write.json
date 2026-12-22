@@ -1,0 +1,20 @@
+{
+  "source": "store/chat_delivery_write.go",
+  "unmigrated": 0,
+  "consumers": {
+    "UpdateChatDelivery": {
+      "owner": "P18",
+      "status": "reviewed",
+      "reason": "Only delivery time, error and update time are patched on the selected connection under the provider lock. Historical IDs and inline storage keep the scoped writer for nested event precedence. TestChatDeliveryPointWrite, TestChatDeliveryCompatibility and TestChatHealthMutationOutcomes check ordering, missing rows, unchanged fields, events and reload.",
+      "accessors": [
+        "Bootstrap",
+        "MutateWorkspaceScoped"
+      ],
+      "temperature": "hot",
+      "temperatureReason": "Reachable from owner hot middleware/ticker",
+      "callers": [
+        "server/server.recordChatDeliveryResultLocked"
+      ]
+    }
+  }
+}

@@ -685,11 +685,13 @@ func mcpProjectWriteReceipt(project domain.Project, visible domain.Bootstrap, ke
 				store.RedactUserTeams(user, allowedTeam)
 			}
 		}
-		for i := range project.Comments {
-			store.RedactUserTeams(&project.Comments[i].User, allowedTeam)
+		children := store.ChildrenOf(&project)
+		comments, revisions := children.Comments(), children.Revisions()
+		for i := range comments {
+			store.RedactUserTeams(&comments[i].User, allowedTeam)
 		}
-		for i := range project.DescriptionRevisions {
-			store.RedactUserTeams(&project.DescriptionRevisions[i].Author, allowedTeam)
+		for i := range revisions {
+			store.RedactUserTeams(&revisions[i].Author, allowedTeam)
 		}
 	}
 	projection := domain.Bootstrap{Projects: []domain.Project{project}}
@@ -879,7 +881,7 @@ func (s *server) saveMCPMilestone(ctx context.Context, _ mcpActor, data domain.B
 		}
 		return invokeJSONHandler(ctx, http.MethodPost, map[string]string{"id": project.ID}, input, s.createProjectMilestone)
 	}
-	for _, item := range project.Milestones {
+	for _, item := range store.ChildrenOf(&project).Milestones() {
 		if equalFoldAny(id, item.ID, item.Name) {
 			result, err := invokeJSONHandler(ctx, http.MethodPatch, map[string]string{"id": project.ID, "milestoneId": item.ID}, input, s.updateProjectMilestone)
 			if err == nil {
@@ -1165,50 +1167,48 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 				payload.CommentID, payload.ParentID = result.ID, result.ParentID
 			}
 		}()
-		findIn := func(items *[]domain.Comment) (bool, error) {
-			index := slices.IndexFunc(*items, func(item domain.Comment) bool { return item.ID == targetID })
-			if index < 0 {
-				return false, nil
+		findIn := func(items store.CommentList) bool {
+			comment := items.Comment(targetID)
+			if comment == nil {
+				return false
 			}
 			switch operation {
 			case "update":
 				now := time.Now().UTC()
-				(*items)[index].Body = body
-				(*items)[index].BodyData = bodyData
-				(*items)[index].EditedAt = &now
-				(*items)[index].Version++
-				result = (*items)[index]
+				comment.Body = body
+				comment.BodyData = bodyData
+				comment.EditedAt = &now
+				comment.Version++
+				result = *comment
 			case "reply":
-				parent := (*items)[index].ID
+				parent := comment.ID
 				result = newMCPComment(next.Viewer, body, bodyData, &parent)
-				*items = append(*items, result)
+				items.AddComment(result)
 			case "delete":
-				*items = slices.DeleteFunc(*items, func(item domain.Comment) bool {
-					return item.ID == targetID || item.ParentID != nil && *item.ParentID == targetID
-				})
+				items.DeleteComment(targetID)
 			}
-			return true, nil
+			return true
 		}
 		for key, items := range next.Comments {
 			copy := items
-			if found, _ := findIn(&copy); found {
+			if findIn(store.CommentsOf(&copy)) {
 				next.Comments[key] = copy
 				return nil
 			}
 		}
 		for index := range next.Projects {
-			if found, _ := findIn(&next.Projects[index].Comments); found {
+			if findIn(store.ChildrenOf(&next.Projects[index]).CommentList) {
 				return nil
 			}
 		}
 		for index := range next.Initiatives {
-			if found, _ := findIn(&next.Initiatives[index].Comments); found {
+			if findIn(store.CommentsOf(&next.Initiatives[index].Comments)) {
 				return nil
 			}
 		}
 		for key, updates := range next.ProjectUpdates {
 			for index := range updates {
-				if found, _ := findIn(&updates[index].Comments); found {
+				if findIn(store.CommentsOf(&updates[index].Comments)) {
 					next.ProjectUpdates[key] = updates
 					return nil
 				}
@@ -1216,7 +1216,7 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 		}
 		for key, updates := range next.InitiativeUpdates {
 			for index := range updates {
-				if found, _ := findIn(&updates[index].Comments); found {
+				if findIn(store.CommentsOf(&updates[index].Comments)) {
 					next.InitiativeUpdates[key] = updates
 					return nil
 				}
@@ -1230,7 +1230,7 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 			}
 			if project, err := fullProjectByID(next, targetID); err == nil {
 				result = newMCPComment(next.Viewer, body, bodyData, nil)
-				project.Comments = append(project.Comments, result)
+				store.ChildrenOf(project).AddComment(result)
 				return nil
 			}
 			if initiative, err := initiativeByID(next, targetID); err == nil {
@@ -1246,7 +1246,7 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 				}
 			}
 			for _, project := range next.Projects {
-				for _, milestone := range project.Milestones {
+				for _, milestone := range store.ChildrenOf(&project).Milestones() {
 					if milestone.ID == targetID {
 						result = newMCPComment(next.Viewer, body, bodyData, nil)
 						next.Comments[targetID] = append(next.Comments[targetID], result)
@@ -1598,7 +1598,7 @@ func resolveMilestoneID(data domain.Bootstrap, projectID *string, query string) 
 	if err != nil {
 		return "", err
 	}
-	for _, item := range project.Milestones {
+	for _, item := range store.ChildrenOf(&project).Milestones() {
 		if equalFoldAny(query, item.ID, item.Name) {
 			return item.ID, nil
 		}

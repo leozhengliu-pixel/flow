@@ -12,7 +12,8 @@
       "temperature": "hot",
       "temperatureReason": "Shared storage-shape planning for selected project/document issue persistence.",
       "callers": [
-        "store/SQLiteStore.persistSelectedIssueMetadata"
+        "store/SQLiteStore.persistSelectedIssueMetadata",
+        "store/SQLiteStore.deferIssueProgress"
       ]
     }
   }

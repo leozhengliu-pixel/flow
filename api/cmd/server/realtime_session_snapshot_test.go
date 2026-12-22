@@ -1,0 +1,322 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"flow/api/internal/coordination"
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+
+	"github.com/alicebob/miniredis/v2"
+)
+
+func TestRealtimeSessionPeerLag(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	writer := openScaleServerTestStore(t, config)
+	f := apiKeyScopeFixture(t, writer)
+	ws := f.data.Workspace.URLKey
+	member, user := resourceAccessScaleJoin(t, f, "Stream member", idgen.New("stream-member-")+"@example.test", "member", "scope-public")
+	other, bystander := resourceAccessScaleJoin(t, f, "Other stream", idgen.New("other-stream-")+"@example.test", "member", "scope-public")
+	redis := miniredis.RunT(t)
+	coordinator, err := coordination.Open(t.Context(), coordination.Config{Mode: "standalone", Addrs: []string{redis.Addr()}, Prefix: idgen.New("stream-lag"), ConnectTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = coordinator.Close() })
+	reader := openScaleServerTestStore(t, config)
+	var reloads atomic.Int64
+	peer := &server{store: reader, coordinator: coordinator, uploadPath: t.TempDir(), reloadWorkspaceFn: func(context.Context, string) error {
+		reloads.Add(1)
+		return errors.New("unexpected reload during stream setup")
+	}}
+	// Every step needs the copy to stay behind, so the refresh that follows a
+	// request is held back.
+	peer.workspaceCatchUps.grace = time.Hour
+	peer.coordinationStarted.Store(true)
+	handler := newTestHandler(t, peer)
+	if err := peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var whenHead func()
+	var atValidation func(int32)
+	var queued string
+	var showPrivate bool
+	var live *domain.RealtimeEvent
+	var roster, documents bool
+	connect := func(t *testing.T, want int, preceding ...domain.RealtimeEvent) string {
+		t.Helper()
+		before := reloads.Load()
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+		var heads, validations atomic.Int32
+		ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+			if strings.Contains(q, "SELECT e.head FROM workspace_states w JOIN workspace_event_seq e") {
+				heads.Add(1)
+			}
+			if strings.Contains(q, "FROM auth_sessions s") && strings.Contains(q, "JOIN workspace_memberships m") && strings.Contains(q, "workspace_authz_epochs") {
+				if heads.Load() == 0 {
+					t.Error("session recheck before subscription head")
+				}
+				n := validations.Add(1)
+				if atValidation != nil {
+					atValidation(n)
+				}
+			}
+			if whenHead != nil && strings.Contains(q, "SELECT e.head FROM workspace_states w JOIN workspace_event_seq e") {
+				op := whenHead
+				whenHead = nil
+				op()
+			}
+		})
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, f.host.URL+"/api/realtime/events", nil)
+		req.Header.Set("X-Workspace-Key", ws)
+		for _, cookie := range member.Jar.Cookies(req.URL) {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		sent := false
+		var handshakeChecks int32
+		w := encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
+			if queued != "" && !sent {
+				sent = true
+				return
+			}
+			if live != nil && !sent {
+				sent = true
+				handshakeChecks = validations.Load()
+				for _, event := range preceding {
+					peer.realtime.publish(ws, event)
+				}
+				peer.realtime.publish(ws, *live)
+				return
+			}
+			cancel()
+		}}
+		handler.ServeHTTP(w, req)
+		if atValidation != nil {
+			if validations.Load() != 2 || heads.Load() != 1 {
+				t.Fatalf("status=%d validation reads=%d head reads=%d, want 2 and 1", rec.Code, validations.Load(), heads.Load())
+			}
+		} else if len(preceding) > 0 || live != nil && live.Type == "notification.created" {
+			// Notification delivery may recheck the session after the handshake.
+			if handshakeChecks != 1 {
+				t.Fatalf("session checks at connected frame = %d, want 1", handshakeChecks)
+			}
+		} else if want == http.StatusOK && validations.Load() != 1 {
+			t.Fatalf("live session checks after registration = %d, want 1", validations.Load())
+		}
+		if queued != "" && strings.Count(rec.Body.String(), `"id":"`+queued+`"`) != 1 {
+			t.Fatal("event queued during authorization not delivered exactly once")
+		}
+		if strings.Contains(rec.Body.String(), "private-session") != (showPrivate && want == http.StatusOK) {
+			t.Fatal("incorrect private issue visibility")
+		}
+		peer.realtime.mu.Lock()
+		remaining := len(peer.realtime.subscribers[ws])
+		peer.realtime.mu.Unlock()
+		if live != nil {
+			if !sent || ctx.Err() == context.DeadlineExceeded || !strings.Contains(rec.Body.String(), live.Type) || !strings.Contains(rec.Body.String(), live.ID) || strings.Contains(rec.Body.String(), "resync_required") || strings.Contains(rec.Body.String(), "hidden-update") {
+				t.Fatalf("no valid live %s response: sent=%t timeout=%t retry=%t", live.Type, sent, ctx.Err() == context.DeadlineExceeded, strings.Contains(rec.Body.String(), "retry:"))
+			}
+			if live.Type == "project.updated" && !strings.Contains(rec.Body.String(), "Committed remotely") {
+				t.Fatal("missing current project")
+			}
+			if live.Type == "presence.updated" && !strings.Contains(rec.Body.String(), "visible-update") {
+				t.Fatal("missing visible presence")
+			}
+		}
+		if remaining != 0 {
+			t.Fatal("subscriber not released")
+		}
+		if strings.Contains(rec.Body.String(), "hidden-session") || strings.Contains(rec.Body.String(), "public-session") != (roster && want == http.StatusOK) {
+			t.Fatal("incorrect initial presence visibility")
+		}
+		if strings.Contains(rec.Body.String(), "missing-doc-session") || strings.Contains(rec.Body.String(), "visible-doc-session") != (documents && want == http.StatusOK) {
+			t.Fatalf("incorrect document visibility, status=%d", rec.Code)
+		}
+		connected := strings.Contains(rec.Body.String(), `"type":"connected"`)
+		if rec.Code != want || connected != (want == http.StatusOK) || reloads.Load() != before {
+			t.Fatalf("handshake status=%d connected=%t reloads=%d want=%d", rec.Code, connected, reloads.Load()-before, want)
+		}
+		return rec.Body.String()
+	}
+	t.Run("current", func(t *testing.T) { connect(t, http.StatusOK) })
+	authRequest[domain.Project](t, f.admin, http.MethodPatch, f.host.URL+"/api/projects/scope-allowed-project", map[string]string{"name": "Committed remotely"}, ws, http.StatusOK)
+	if _, err := coordinator.CacheIncr(t.Context(), peer.workspaceVersionKey(ws)); err != nil {
+		t.Fatal(err)
+	}
+	lag := func() {
+		state, err := reader.WorkspacePeerState(t.Context(), ws)
+		if err != nil || state.Current || state.MetadataRevision <= state.InstalledRevision || peer.workspaceVersions.current(ws) != 0 {
+			t.Fatalf("expected an uninstalled peer revision: %v", err)
+		}
+	}
+	lag()
+	t.Run("lagging", func(t *testing.T) { connect(t, http.StatusOK) })
+	lag()
+	for _, entry := range []domain.Presence{
+		{ClientID: "public-session", User: f.data.Viewer, LastSeenAt: time.Now()},
+		{ClientID: "hidden-session", User: f.data.Viewer, IssueID: "nonexistent-issue", LastSeenAt: time.Now()},
+	} {
+		if _, err := coordinator.UpdatePresence(t.Context(), ws, entry.ClientID, entry, presenceTTL); err != nil {
+			t.Fatal(err)
+		}
+	}
+	roster = true
+	t.Run("lagging-roster", func(t *testing.T) { connect(t, http.StatusOK) })
+	lag()
+	t.Run("single-viewer-project", func(t *testing.T) {
+		live = &domain.RealtimeEvent{ID: "session-live-project", Type: "project.updated", AggregateID: "scope-allowed-project", Payload: []byte("{}"), CreatedAt: time.Now().UTC()}
+		defer func() { live = nil }()
+		connect(t, http.StatusOK)
+	})
+	// Both users can see scope-issue, but only the administrator owns
+	// scope-notification. The signal's recipient and entity can be stale.
+	t.Run("lagging-foreign-notification-before-project", func(t *testing.T) {
+		notification := func(id, recipient string) domain.RealtimeEvent {
+			return domain.RealtimeEvent{
+				ID: id, Type: "notification.created", AggregateID: "scope-notification", CreatedAt: time.Now().UTC(),
+				Payload: mustJSON(t, map[string]string{"id": "scope-notification", "recipientId": recipient}),
+			}
+		}
+		live = &domain.RealtimeEvent{ID: "project-after-notification", Type: "project.updated", AggregateID: "scope-allowed-project", Payload: []byte("{}"), CreatedAt: time.Now().UTC()}
+		defer func() { live = nil }()
+		body := connect(t, http.StatusOK, notification("foreign-signal", f.data.Viewer.ID), notification("misdirected-signal", user.ID))
+		if strings.Contains(body, "notification.created") || strings.Contains(body, "scope-notification") || strings.Contains(body, "retry:") ||
+			strings.Count(body, `"id":"project-after-notification"`) != 1 {
+			t.Fatal("foreign notification leaked or interrupted the following project update")
+		}
+	})
+	lag()
+	t.Run("lagging-own-notification", func(t *testing.T) {
+		original := member
+		member = f.admin
+		defer func() { member, live = original, nil }()
+		live = &domain.RealtimeEvent{
+			ID: "owner-signal", Type: "notification.created", AggregateID: "scope-notification", CreatedAt: time.Now().UTC(),
+			Payload: mustJSON(t, map[string]any{"id": "stale-id", "recipientId": user.ID, "entity": map[string]string{"issueId": "stale-issue"}}),
+		}
+		body := connect(t, http.StatusOK)
+		if strings.Contains(body, "retry:") || strings.Count(body, `"type":"notification.created"`) != 1 {
+			t.Fatal("expected one notification without a retry")
+		}
+		for line := range strings.SplitSeq(body, "\n") {
+			raw, ok := strings.CutPrefix(line, "data: ")
+			if !ok {
+				continue
+			}
+			var frame domain.RealtimeEvent
+			if err := json.Unmarshal([]byte(raw), &frame); err != nil {
+				t.Fatal(err)
+			}
+			if frame.ID != live.ID {
+				continue
+			}
+			var payload struct {
+				ID          string              `json:"id"`
+				RecipientID string              `json:"recipientId"`
+				Entity      domain.Notification `json:"entity"`
+			}
+			if err := json.Unmarshal(frame.Payload, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if frame.Type != live.Type || frame.AggregateID != live.AggregateID || payload.ID != live.AggregateID || payload.RecipientID != f.data.Viewer.ID ||
+				payload.Entity.ID != live.AggregateID || payload.Entity.RecipientID != f.data.Viewer.ID || payload.Entity.IssueID != "scope-issue" {
+				t.Fatal("notification did not reflect the stored record")
+			}
+			return
+		}
+		t.Fatal("missing notification frame")
+	})
+	lag()
+	t.Run("lagging-presence-update", func(t *testing.T) {
+		live = &domain.RealtimeEvent{ID: "session-live-presence", Type: "presence.updated", Payload: []byte(`{"presence":[{"clientId":"visible-update"},{"clientId":"hidden-update","issueId":"missing"}]}`), CreatedAt: time.Now().UTC()}
+		defer func() { live = nil }()
+		connect(t, http.StatusOK)
+	})
+	lag()
+	t.Run("epoch-changes-twice", func(t *testing.T) {
+		atValidation = func(n int32) {
+			role := "admin"
+			if n == 2 {
+				role = "member"
+			}
+			if err := writer.UpdateMemberRole(t.Context(), f.data.Workspace.ID, bystander.ID, role); err != nil {
+				t.Fatal(err)
+			}
+		}
+		defer func() { atValidation = nil }()
+		connect(t, http.StatusServiceUnavailable)
+	})
+	t.Run("epoch-retry-keeps-events-and-refilters-roster", func(t *testing.T) {
+		private := func(join bool) {
+			if err := writer.SetTeamMembership(t.Context(), f.data.Workspace.ID, "scope-private", user.ID, "member", join); err != nil {
+				t.Fatal(err)
+			}
+		}
+		private(true)
+		item := domain.Presence{ClientID: "private-session", User: f.data.Viewer, IssueID: "scope-hidden-issue", LastSeenAt: time.Now()}
+		if _, err := coordinator.UpdatePresence(t.Context(), ws, item.ClientID, item, presenceTTL); err != nil {
+			t.Fatal(err)
+		}
+		showPrivate = true
+		defer func() { showPrivate, queued, atValidation = false, "", nil }()
+		connect(t, http.StatusOK)
+		showPrivate = false
+		queued = "queued-during-validation"
+		atValidation = func(n int32) {
+			if n == 1 {
+				private(false)
+				peer.realtime.publish(ws, domain.RealtimeEvent{ID: queued, Type: "project.updated", AggregateID: "scope-allowed-project", Payload: []byte("{}"), CreatedAt: time.Now().UTC()})
+			}
+		}
+		connect(t, http.StatusOK)
+	})
+	t.Run("logout-during-registration", func(t *testing.T) {
+		original := member
+		member = other
+		defer func() { member = original }()
+		for _, cookie := range other.Jar.Cookies(httptest.NewRequest(http.MethodGet, f.host.URL, nil).URL) {
+			if cookie.Name == sessionCookieName {
+				var logoutErr error
+				whenHead = func() { logoutErr = writer.Logout(t.Context(), cookie.Value) }
+				connect(t, http.StatusForbidden)
+				if whenHead != nil || logoutErr != nil {
+					t.Fatalf("logout at head: %v", logoutErr)
+				}
+				return
+			}
+		}
+		t.Fatal("missing session")
+	})
+	for _, entry := range []domain.Presence{
+		{ClientID: "visible-doc-session", User: f.data.Viewer, DocumentID: "scope-document", LastSeenAt: time.Now()},
+		{ClientID: "missing-doc-session", User: f.data.Viewer, DocumentID: "missing-doc", LastSeenAt: time.Now()},
+	} {
+		if _, err := coordinator.UpdatePresence(t.Context(), ws, entry.ClientID, entry, presenceTTL); err != nil {
+			t.Fatal(err)
+		}
+	}
+	documents = true
+	t.Run("lagging-documents", func(t *testing.T) { connect(t, http.StatusOK) })
+	lag()
+	t.Run("revoked-between-registration-and-response", func(t *testing.T) {
+		var removeErr error
+		whenHead = func() { removeErr = writer.RemoveMember(t.Context(), f.data.Workspace.ID, user.ID) }
+		connect(t, http.StatusForbidden)
+		if whenHead != nil || removeErr != nil {
+			t.Fatalf("membership change during head read: %v", removeErr)
+		}
+	})
+	t.Run("removed", func(t *testing.T) { connect(t, http.StatusForbidden) })
+}

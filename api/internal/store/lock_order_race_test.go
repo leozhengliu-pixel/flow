@@ -1,0 +1,220 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+)
+
+func TestPointFencesLockEpochLast(t *testing.T) {
+	const project, document = "ci-project-05", "lock-order-document"
+	root := func(workspace string) rowLock {
+		return rowLock{"SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root'", []any{workspace}}
+	}
+	t.Run("journal mode before resource epoch", func(t *testing.T) {
+		f, view, workspace := lockOrderFixture(t)
+		ctx := ContextWithActor(t.Context(), f.data.Viewer)
+		requireLockOrder(t, f, rowLock{"SELECT id FROM record_journal_mode WHERE id=?", []any{1}}, epochRow(f), func() error {
+			return pointProjectAdd(ctx, view, workspace, project, "ordered", nil)
+		})
+	})
+	t.Run("session before summary epoch", func(t *testing.T) {
+		f, _, workspace := lockOrderFixture(t)
+		actor, token := rotationMember(t, f, true)
+		view := coldIncrementalReloadedView(t, f, workspace)
+		ctx := WithProjectResourceSession(summaryEditContext(t.Context(), actor), token, allowProjectFixtureMethod)
+		requireLockOrder(t, f, rowLock{"SELECT token_hash FROM auth_sessions WHERE token_hash=?", []any{tokenHash(token)}}, epochRow(f), func() error {
+			return editSummary(ctx, view, workspace, "ordered", nil)
+		})
+	})
+	t.Run("field version before summary epoch", func(t *testing.T) {
+		f, _, workspace := lockOrderFixture(t)
+		actor, token := rotationMember(t, f, true)
+		view := coldIncrementalReloadedView(t, f, workspace)
+		ctx := WithProjectResourceSession(summaryEditContext(t.Context(), actor), token, allowProjectFixtureMethod)
+		requireLockOrder(t, f, rowLock{"SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='users'", []any{workspace}}, epochRow(f), func() error {
+			return editSummary(ctx, view, workspace, "ordered", nil)
+		})
+	})
+	t.Run("version before create epoch", func(t *testing.T) {
+		f, view, workspace := lockOrderFixture(t)
+		ctx := ContextWithActor(t.Context(), f.data.Viewer)
+		requireLockOrder(t, f, root(workspace), epochRow(f), func() error {
+			return pointProjectCreate(ctx, view, workspace, "ordered-project", nil)
+		})
+	})
+	t.Run("row before archive version", func(t *testing.T) {
+		f, view, workspace, snapshot, now := archiveProjectFixture(t, 2)
+		id := snapshot.Projects[0].ID
+		requireLockOrder(t, f,
+			rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?", []any{workspace, id}},
+			rowLock{"SELECT version FROM record_versions WHERE workspace_key=? AND field='projects' AND record_key=?", []any{workspace, id}},
+			func() error { return view.ArchiveStaleProjects(t.Context(), workspace, snapshot, now) })
+	})
+	t.Run("version before document epoch", func(t *testing.T) {
+		f, view, workspace := lockOrderFixture(t)
+		create := projectLinkCreate(view, workspace, document, nil, time.Now().UTC())
+		requireLockOrder(t, f, root(workspace), epochRow(f), func() error {
+			return create(scaleResourceOutputContext(t))
+		})
+	})
+}
+
+func TestScheduledNotifyLockOrder(t *testing.T) {
+	const id = "workflow_lock_order"
+	now := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	fixture := func(t *testing.T) (scaleFixture, string, func() error) {
+		f, _, workspace := lockOrderFixture(t)
+		creator := f.data.Viewer.ID
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "workflow.lock_order", "", nil, func(data *domain.Bootstrap) error {
+			data.WorkflowDefinitions = append(data.WorkflowDefinitions, domain.WorkflowDefinition{
+				ID: id, CreatorID: creator, Enabled: true, Name: id, Trigger: "schedule", Schedule: "* * * * *", MaxAttempts: 3, NextRunAt: &now,
+				Actions: []domain.WorkflowAction{{Type: "notify", Config: map[string]string{}}},
+			})
+			data.WorkflowRuns = []domain.WorkflowRun{}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		view := coldIncrementalReloadedView(t, f, workspace)
+		ctx := scaleResourceOutputContext(t)
+		return f, workspace, func() error {
+			handled, err := view.TryScheduledNotify(ctx, workspace, WorkflowScheduleItem{WorkflowID: id, Trigger: "schedule"}, func(data *domain.Bootstrap) error {
+				next, d := now.Add(time.Minute), &data.WorkflowDefinitions[0]
+				data.Notifications = []domain.Notification{{
+					ID: "notification_lock_order", RecipientID: creator, Type: "workflow", SourceType: "workflow", SourceID: d.ID,
+					Actor: data.Viewer, Category: "loops", GroupKey: "workflow:" + d.ID, OccurrenceCount: 1,
+					LatestActorIDs: []string{creator}, CreatedAt: now, UpdatedAt: now,
+				}}
+				data.WorkflowRuns = append(data.WorkflowRuns, domain.WorkflowRun{
+					ID: "workflow_run_lock_order", WorkflowID: d.ID, Trigger: "schedule", Status: "succeeded", Attempt: 1,
+					Output: map[string]string{}, ScheduledAt: now, StartedAt: now, CompletedAt: &now,
+				})
+				d.LastRunAt, d.UpdatedAt, d.NextRunAt = &now, now, &next
+				d.LastRunStatus, d.ConsecutiveErr = "succeeded", 0
+				return nil
+			})
+			if err == nil && !handled {
+				return errors.New("the bounded notify declined the job")
+			}
+			return err
+		}
+	}
+	version := func(workspace string) rowLock {
+		return rowLock{"SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root'", []any{workspace}}
+	}
+	t.Run("journal mode before account", func(t *testing.T) {
+		f, _, notify := fixture(t)
+		requireLockOrder(t, f, rowLock{"SELECT id FROM record_journal_mode WHERE id=?", []any{1}},
+			rowLock{"SELECT id FROM auth_users WHERE id=?", []any{f.data.Viewer.ID}}, notify)
+	})
+	t.Run("account before membership", func(t *testing.T) {
+		f, _, notify := fixture(t)
+		requireLockOrder(t, f, rowLock{"SELECT id FROM auth_users WHERE id=?", []any{f.data.Viewer.ID}},
+			rowLock{"SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=?", []any{f.data.Workspace.ID, f.data.Viewer.ID}}, notify)
+	})
+	t.Run("definition before version", func(t *testing.T) {
+		f, workspace, notify := fixture(t)
+		requireLockOrder(t, f, rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='workflowDefinitions' AND record_key=?", []any{workspace, id}},
+			version(workspace), notify)
+	})
+	t.Run("version before epoch", func(t *testing.T) {
+		f, workspace, notify := fixture(t)
+		requireLockOrder(t, f, version(workspace), epochRow(f), notify)
+	})
+}
+
+func TestLabelDeletionLockOrder(t *testing.T) {
+	fixture := func(t *testing.T) (scaleFixture, string, string, func() error) {
+		f, labels := labelBurstFixture(t, 1)
+		ctx, workspace, id := t.Context(), f.data.Workspace.URLKey, labels[0].ID
+		_, token, err := f.createSession(ctx, f.data.Viewer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view := prepareLabelBurstView(t, f)
+		request := WithLabelDeletionAuthorization(ContextWithActor(ctx, f.data.Viewer), LabelDeletionAuthorization{
+			WorkspaceID: f.data.Workspace.ID, PrincipalID: f.data.Viewer.ID, SessionToken: token, SessionUserID: f.data.Viewer.ID,
+			Check: func(context.Context, domain.Bootstrap, IssueRecordAccess) error { return nil },
+		})
+		return f, tokenHash(token), id, func() error {
+			return view.MutateLabelDeletion(request, workspace, "label.deleted", id, false, removeTestLabel(id))
+		}
+	}
+	session := func(hash string) rowLock {
+		return rowLock{"SELECT token_hash FROM auth_sessions WHERE token_hash=?", []any{hash}}
+	}
+	t.Run("journal mode before session", func(t *testing.T) {
+		f, hash, _, remove := fixture(t)
+		requireLockOrder(t, f, rowLock{"SELECT id FROM record_journal_mode WHERE id=?", []any{1}}, session(hash), remove)
+	})
+	t.Run("session before label", func(t *testing.T) {
+		f, hash, id, remove := fixture(t)
+		requireLockOrder(t, f, session(hash),
+			rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key=?", []any{f.data.Workspace.URLKey, id}}, remove)
+	})
+}
+
+// Two writers queue behind a third for a counter neither has seen. If the
+// insert shared the existing row, both would then wait for the other to let
+// go before raising the lock.
+func TestExclusiveReservationsQueue(t *testing.T) {
+	f, view, workspace := lockOrderFixture(t)
+	if f.dialect == "sqlite" {
+		t.Skip("SQLite has one writer")
+	}
+	if _, err := f.db.ExecContext(t.Context(), "INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES(?,'users',0) ON CONFLICT(workspace_key,field) DO NOTHING", workspace); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name    string
+		held    rowLock
+		reserve func(context.Context, *sqlTx) error
+	}{
+		{"field version", rowLock{"SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='users'", []any{workspace}},
+			func(_ context.Context, tx *sqlTx) error {
+				err := lockFieldVersions(tx, workspace, []string{"users"}, nil, "users")
+				if errors.Is(err, errFieldVersionConflict) {
+					return nil // The counter had moved before this test.
+				}
+				return err
+			}},
+		{"epoch", epochRow(f), func(ctx context.Context, tx *sqlTx) error {
+			a := &smallRecordAttempt{store: view, tx: tx, base: copyStamp{workspaceID: f.data.Workspace.ID}, lock: " FOR UPDATE"}
+			if err := a.reserveAuthorizationEpoch(ctx, true); err != nil {
+				return err
+			}
+			_, err := a.authorizationEpoch(ctx, a.lock)
+			return err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			holder := beginFenceTx(t, f.SQLiteStore)
+			if err := lockRows(ctx, holder, test.held.query+" FOR UPDATE", test.held.args...); err != nil {
+				t.Fatal(err)
+			}
+			results := make(chan error, 2)
+			for range 2 {
+				go func() {
+					tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+					if err == nil {
+						err = errors.Join(test.reserve(ctx, tx), tx.Rollback())
+					}
+					results <- err
+				}()
+			}
+			awaitRowLockWaiters(t, f.SQLiteStore, 2, nil)
+			if err := holder.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			if err := errors.Join(<-results, <-results); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

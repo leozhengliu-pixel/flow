@@ -220,6 +220,7 @@ func metadataAggregateFind(ctx context.Context, node metadataAggregateNode, id s
 	switch kind.Kind() {
 	case reflect.Struct:
 		if plan.idIndex != nil {
+			countAggregateRecords(1)
 			idNode, err := metadataAggregateIDNode(ctx, node, plan.idIndex)
 			if err != nil {
 				return nil, err
@@ -248,6 +249,7 @@ func metadataAggregateFind(ctx context.Context, node metadataAggregateNode, id s
 		return nil, nil
 	case reflect.Map:
 		if kind.Key().Kind() == reflect.String {
+			countAggregateRecords(1)
 			var idNode metadataAggregateNode
 			var err error
 			if lazy, ok := node.(metadataAggregateMapNode); ok {
@@ -433,6 +435,7 @@ func metadataAggregateResolve(ctx context.Context, image metadataAggregateImage,
 		index, _, _ := metadataLogicalField(field)
 		if projects := image.Source.fields[index].documentProjectIndex(); projects != nil && len(projects.projects[id]) == 1 {
 			for i := range image.Selected.Projects {
+				countAggregateRecords(1)
 				if image.Selected.Projects[i].ID == id {
 					return metadataAggregateNativeNode{reflect.ValueOf(&image.Selected.Projects[i]).Elem()}, ctx.Err()
 				}
@@ -450,6 +453,7 @@ func metadataAggregateResolve(ctx context.Context, image metadataAggregateImage,
 				if !ok || path.Type.Kind() != reflect.String {
 					return nil
 				}
+				countAggregateRecords(1)
 				idNode, err := metadataAggregateIDNode(ctx, child, path.Index)
 				if err != nil {
 					return err
@@ -469,6 +473,7 @@ func metadataAggregateResolve(ctx context.Context, image metadataAggregateImage,
 			return found, err
 		}
 	}
+	countAggregateImageSearch()
 	err := image.visit(ctx, func(_ string, node metadataAggregateNode) error {
 		var err error
 		found, err = metadataAggregateFind(ctx, node, id)

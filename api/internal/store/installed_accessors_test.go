@@ -46,7 +46,10 @@ func TestInstalledAccessorsSurviveReload(t *testing.T) {
 	answers := func(s *SQLiteStore) map[string]string {
 		result := map[string]string{}
 		for _, ref := range []struct{ id, token string }{{cycleID, token}, {cycleID, "wrong"}, {"missing", token}} {
-			cycle, found := s.CycleForCalendar(ref.id, ref.token)
+			cycle, found, err := s.CycleForCalendar(t.Context(), ref.id, ref.token)
+			if err != nil {
+				t.Fatal(err)
+			}
 			result["CycleForCalendar "+ref.id+" "+ref.token] = fmt.Sprint(found, encode(cycle))
 		}
 		for _, key := range []string{workspace, "", workspace + "-missing"} {

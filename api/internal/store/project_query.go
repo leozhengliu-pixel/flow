@@ -80,15 +80,13 @@ func decodeProjectCursor(cursor string) int {
 func ProjectListProjection(project domain.Project) domain.Project {
 	project.Description = ""
 	project.Resources = nil
-	project.Comments = nil
-	project.CommentAttachments = nil
-	project.DescriptionRevisions = nil
+	children := ChildrenOf(&project)
+	children.OmitHistory()
 	clearProjectProgressHistories(&project)
 	project.UpdateSchedule = nil
-	project.Milestones = slices.Clone(project.Milestones)
-	for index := range project.Milestones {
-		project.Milestones[index].Description = ""
-		project.Milestones[index].DescriptionRevisions = nil
+	milestones := children.Milestones()
+	for i := range milestones {
+		milestones[i].Description = ""
 	}
 	return project
 }
@@ -292,6 +290,19 @@ func (s *SQLiteStore) queryProjectDirectoryLegacy(ctx context.Context, query Pro
 	// the copy can lag the metadata revision the cache key names.
 	if projects, ok := s.projectSnapshot(query.Workspace); ok {
 		return filterProjectDirectory(projects, query), nil
+	}
+	// Pools prepared for split reads must also restore compact milestones
+	// when catalog coverage is unavailable and no installed copy exists.
+	if s.db != nil && s.db.projectSplitReads.Load() {
+		read, err := s.canonicalProjectDirectoryQueryOwned(ctx, query, false)
+		if err != nil {
+			return page, err
+		}
+		defer read.Close()
+		if cacheable {
+			s.cacheSetProjectQuery(ctx, cacheKey, read.Page)
+		}
+		return read.Page, nil
 	}
 	limit := query.Limit
 	if limit <= 0 || limit > 100 {
@@ -524,7 +535,7 @@ func projectDirectoryValueMatches(project domain.Project, field, value string) b
 		}
 		return value == "overdue" && project.TargetDate != nil && *project.TargetDate != "" && *project.TargetDate < time.Now().UTC().Format("2006-01-02")
 	case "milestones":
-		return slices.ContainsFunc(project.Milestones, func(item domain.ProjectMilestone) bool { return item.ID == value || item.Name == value })
+		return slices.ContainsFunc(ChildrenOf(&project).Milestones(), func(item domain.ProjectMilestone) bool { return item.ID == value || item.Name == value })
 	case "labels":
 		return value == "" && len(project.LabelIDs) == 0 || slices.Contains(project.LabelIDs, value)
 	case "teams":

@@ -156,7 +156,7 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 		}
 		defer s.writeMu.Unlock()
 		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
 		}
@@ -383,6 +383,12 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 	}
 	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		if s.coordinator != nil {
+			// A cursor refresh can leave an unknown revision. Prepare on
+			// every attempt before either lock, then recheck under both
+			// before reading delivery policy, even on a disabled tick.
+			if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
+				return PreWriteDatabaseError(err)
+			}
 			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
 		}
 		return apply(ctx)

@@ -3,10 +3,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/coordination"
@@ -15,6 +17,43 @@ import (
 
 	"flow/api/internal/store"
 )
+
+func TestLoadRigProbeRedisSharedDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		time.Sleep(49 * time.Millisecond) // Simulated SQL probe.
+		calls := 0
+		lookup := func(got context.Context, workspace string) (int64, error) {
+			calls++
+			if got != ctx || workspace != "ws" {
+				t.Fatal("lookup did not reuse the workspace and context")
+			}
+			time.Sleep(500 * time.Microsecond)
+			return 7, nil
+		}
+		canceled, stop := context.WithCancel(ctx)
+		stop()
+		if got := loadRigProbeRedis(canceled, "ws", lookup); got != (loadRigRedisProbe{skipped: true, remaining: time.Millisecond}) || calls != 0 {
+			t.Fatalf("already canceled: %+v, calls=%d", got, calls)
+		}
+		want := loadRigRedisProbe{version: 7, ok: true, remaining: time.Millisecond, elapsed: 500 * time.Microsecond}
+		if got := loadRigProbeRedis(ctx, "ws", lookup); got != want || calls != 1 {
+			t.Fatalf("live probe: %+v, calls=%d", got, calls)
+		}
+		failed := loadRigProbeRedis(ctx, "ws", func(ctx context.Context, _ string) (int64, error) {
+			calls++
+			<-ctx.Done()
+			return 0, ctx.Err()
+		})
+		if failed != (loadRigRedisProbe{remaining: 500 * time.Microsecond, elapsed: 500 * time.Microsecond}) || calls != 2 {
+			t.Fatalf("deadline during lookup: %+v, calls=%d", failed, calls)
+		}
+		if got := loadRigProbeRedis(ctx, "ws", lookup); got != (loadRigRedisProbe{skipped: true}) || calls != 2 {
+			t.Fatalf("deadline before lookup: %+v, calls=%d", got, calls)
+		}
+	})
+}
 
 func TestLoadRigMetricsDuringStartup(t *testing.T) {
 	t.Setenv("FLOW_LOADRIG_METRICS_ADDR", "127.0.0.1:0")
@@ -65,7 +104,7 @@ func TestLoadRigMetricsDuringStartup(t *testing.T) {
 		projectionGate: newMetadataReadGate(3, 0, time.Second, time.Second),
 	}
 	newTestHandler(t, s)
-	observeLoadRigGates(s.metadataGate, s.projectionGate)
+	observeLoadRigGates(s)
 	if _, err := s.waitForPeerRefresh(t.Context(), "test-workspace"); err != nil {
 		t.Fatalf("peer refresh during coordination start: %v", err)
 	}

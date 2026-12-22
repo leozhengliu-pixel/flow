@@ -1,0 +1,160 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+)
+
+func priorityTestPolicy(t *testing.T, s *SQLiteStore, w string) context.Context {
+	t.Helper()
+	stamp, epoch, err := s.accessStampAndEpoch(t.Context(), w)
+	if err != nil || epoch == "" {
+		t.Fatalf("point policy unavailable %v", err)
+	}
+	read := &IssueWriteAuthorizationRead{pointPolicy: true, pointPolicyNeutral: true, pointStamp: stamp, pointEpoch: epoch, owner: &ResourceRead{store: s}, query: IssueRecordQuery{Workspace: w}}
+	return context.WithValue(t.Context(), issuePointWritePolicyKey{}, read)
+}
+
+func TestIssuePriorityPoint(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+	s := scaleIssuePersistenceView(t, f, true, false)
+	w := f.data.Workspace.URLKey
+	ctx, cancel := context.WithTimeout(priorityTestPolicy(t, s, w), 4*time.Second)
+	defer cancel()
+	input := domain.IssueUpdateInput{Priority: new(2), ExpectedVersion: &issue.Version}
+	scope := IssueMutationScope{Payload: input}
+	if !s.priorityPointWrite(ctx, w, scope) {
+		t.Fatal("point write not selected")
+	}
+	mixed := input
+	mixed.Title = new("title")
+	if !s.priorityPointWrite(ctx, w, IssueMutationScope{Payload: mixed}) {
+		t.Fatal("title and priority point write not selected")
+	}
+	mixed.StateID = new("state")
+	if s.priorityPointWrite(ctx, w, IssueMutationScope{Payload: mixed}) || s.priorityPointWrite(t.Context(), w, scope) {
+		t.Fatal("unreviewed input selected")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	called := 0
+	update := func(data *domain.Bootstrap, current *domain.Issue) error { called++; current.Priority = 2; return nil }
+	if _, err := s.UpdateIssueRecord(ctx, w, issue.ID, &issue.Version, scope, func(data *domain.Bootstrap, current *domain.Issue) error { current.Team.ID = "wrong"; return nil }); !errors.Is(err, ErrBoundedMetadataCoverage) {
+		t.Fatalf("outside scope: %v", err)
+	}
+	updated, err := s.UpdateIssueRecord(ctx, w, issue.ID, &issue.Version, scope, update)
+	if err != nil || updated.Priority != 2 || updated.Version != issue.Version+1 {
+		t.Fatalf("version=%d priority=%d err=%v", updated.Version, updated.Priority, err)
+	}
+	if _, err := s.UpdateIssueRecord(ctx, w, issue.ID, &issue.Version, scope, update); !errors.Is(err, ErrIssueVersion) {
+		t.Fatalf("expected stale version: %v", err)
+	}
+	read := ctx.Value(issuePointWritePolicyKey{}).(*IssueWriteAuthorizationRead)
+	read.pointEpoch = "obsolete"
+	if _, err := s.UpdateIssueRecord(ctx, w, issue.ID, nil, scope, update); !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("obsolete grant: %v", err)
+	}
+	var jobs int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM post_commit_jobs WHERE workspace_key=? AND kind='project_progress'", w).Scan(&jobs); err != nil || jobs != 1 || called != 1 {
+		t.Fatalf("jobs=%d callbacks=%d err=%v", jobs, called, err)
+	}
+}
+
+func TestIssuePriorityParallel(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver == "sqlite" {
+		t.Skip("requires concurrent writers")
+	}
+	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
+	w := f.data.Workspace.URLKey
+	other := issue
+	other.ID, other.Identifier, other.Number, other.Project = "p21-other", "P21-2", 2, nil
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), w, "priority.seed", "", nil, func(data *domain.Bootstrap) error { data.Issues = append(data.Issues, other); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	s := scaleIssuePersistenceView(t, f, true, false)
+	a, b := priorityTestPolicy(t, s, w), priorityTestPolicy(t, s, w)
+	ctx, cancel := context.WithTimeout(a, 10*time.Second)
+	defer cancel()
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	scope := IssueMutationScope{Payload: domain.IssueUpdateInput{Priority: new(2)}}
+	go func() {
+		_, err := s.UpdateIssueRecord(ctx, w, issue.ID, &issue.Version, scope, func(data *domain.Bootstrap, target *domain.Issue) error {
+			select {
+			case <-entered:
+			default:
+				close(entered)
+			}
+			select {
+			case <-release:
+				target.Priority = 2
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("callback not reached: %v", err)
+	}
+	b, stop := context.WithTimeout(b, 4*time.Second)
+	defer stop()
+	second, err := s.UpdateIssueRecord(b, w, other.ID, &other.Version, scope, func(data *domain.Bootstrap, target *domain.Issue) error { target.Priority = 2; return nil })
+	close(release)
+	first := <-done
+	if first != nil || err != nil || second.Priority != 2 {
+		t.Fatalf("blocked writes first=%v second=%v", first, err)
+	}
+}
+
+func TestIssueTitlePriorityPoint(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
+	s := scaleIssuePersistenceView(t, f, true, false)
+	w := f.data.Workspace.URLKey
+	ctx, cancel := context.WithTimeout(priorityTestPolicy(t, s, w), 4*time.Second)
+	defer cancel()
+	input := domain.IssueUpdateInput{Priority: new(2), ExpectedVersion: &issue.Version}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	for _, title := range []*string{nil, new("  requested  ")} {
+		input.Title = title
+		scope := IssueMutationScope{Payload: input}
+		_, err := s.UpdateIssueRecord(ctx, w, issue.ID, &issue.Version, scope, func(_ *domain.Bootstrap, current *domain.Issue) error {
+			if title != nil {
+				*title = "unrequested"
+			}
+			current.Title = "unrequested"
+			return nil
+		})
+		if !errors.Is(err, ErrBoundedMetadataCoverage) {
+			t.Fatalf("unexpected title change: %v", err)
+		}
+	}
+	input.Title = new("  requested  ")
+	scope := IssueMutationScope{Payload: input}
+	calls := 0
+	update := func(_ *domain.Bootstrap, current *domain.Issue) error {
+		calls++
+		current.Title = "requested"
+		current.Priority = 2
+		return nil
+	}
+	got, err := s.UpdateIssueRecord(ctx, w, issue.ID, &issue.Version, scope, update)
+	if err != nil || got.Title != "requested" || got.Priority != 2 || got.Version != issue.Version+1 {
+		t.Fatalf("version=%d err=%v", got.Version, err)
+	}
+	if _, err := s.UpdateIssueRecord(ctx, w, issue.ID, &issue.Version, scope, update); !errors.Is(err, ErrIssueVersion) {
+		t.Fatalf("stale title version: %v", err)
+	}
+	read := ctx.Value(issuePointWritePolicyKey{}).(*IssueWriteAuthorizationRead)
+	read.pointEpoch = "obsolete"
+	if _, err := s.UpdateIssueRecord(ctx, w, issue.ID, nil, scope, update); !errors.Is(err, ErrAuthForbidden) || calls != 1 {
+		t.Fatalf("revoked: calls=%d err=%v", calls, err)
+	}
+}

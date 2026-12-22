@@ -1,6 +1,8 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { labelGroupOptions } from '@/components/issue-explorer/issue-grouping'
 import { toast } from '@/lib/toast'
+import { beginProjectRead, mergeProjectSummaries } from '@/lib/project-journal'
+import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useRequestEntityUpdates } from '@/lib/entity-updates'
 import { teamHierarchy, type TeamHierarchySettings } from '@/lib/team-hierarchy'
 import type { BootstrapData, Customer, Initiative, Invitation, Issue, IssueLabel, LabelGroup, PersonalAgentSkill, Presence, Project, ProjectDependencyRelationInput, ProjectMilestone, ProjectRelation, ProjectStatus, ProjectTemplate, ProjectUpdate, SavedView, SavedViewMutationInput, Subscription, Team, User } from '@/types/flow'
@@ -250,6 +252,11 @@ export function ProjectsPage({
   const [directoryCursor, setDirectoryCursor] = useState<string>()
   const [directoryHasMore, setDirectoryHasMore] = useState(false)
   const directoryRequest = useRef<AbortController | null>(null)
+  const directoryWorkspaceId = customerData?.workspace?.id
+  const directoryWorkspaceKey = customerData?.workspace?.urlKey
+  const directoryViewerId = customerData?.viewer?.id
+  const directoryScope = JSON.stringify([workspaceKey, directoryWorkspaceId, directoryWorkspaceKey, directoryViewerId, viewerId ?? viewer?.id])
+  const activeDirectory = useLatestRef(directoryScope)
   // Per-project customers from the project directory (the project-list bootstrap carries no requests).
   const [directoryCustomers, setDirectoryCustomers] = useState<{ summaries: Record<string, ProjectCustomerSummary>; customers: Customer[] }>({ summaries: {}, customers: [] })
   const mergeDirectoryCustomers = useCallback((page: ProjectQueryPage, reset: boolean) => setDirectoryCustomers(current => {
@@ -270,21 +277,39 @@ export function ProjectsPage({
     directoryRequest.current = controller
     let cancelled = false
     const load = async () => {
+      // A session cache clear (a resync or access change) retires reads in flight: ask again, the rows are still needed.
+      let retired = false
+      const reread = () => { retired = true; setDirectoryRetry(value => value + 1) }
       setDirectoryLoading(true)
       setDirectoryError(null)
       try {
+        const read = beginProjectRead(workspaceKey)
         const page = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: 100 }, controller.signal, workspaceKey)
-        if (!cancelled) startTransition(() => { setPagedProjects(page.items); mergeDirectoryCustomers(page, true) })
-        if (!cancelled) { setDirectoryCursor(page.nextCursor); setDirectoryHasMore(page.hasMore) }
+        if (cancelled || activeDirectory.current !== directoryScope) return
+        if (!read.active()) return reread()
+        const rows = read.directory(page.items)
+        startTransition(() => {
+          setPagedProjects(current => {
+            if (!read.active()) { queueMicrotask(reread); return current }
+            if (!directoryWorkspaceId || !directoryWorkspaceKey || !directoryViewerId || directoryWorkspaceKey !== workspaceKey) return rows
+            return mergeProjectSummaries({
+              workspace: { id: directoryWorkspaceId, urlKey: directoryWorkspaceKey },
+              viewer: { id: directoryViewerId },
+            }, current, rows)
+          })
+          mergeDirectoryCustomers(page, true)
+        })
+        setDirectoryCursor(page.nextCursor)
+        setDirectoryHasMore(page.hasMore)
       } catch (error) {
         if (!cancelled && !(error instanceof DOMException && error.name === 'AbortError')) setDirectoryError(error instanceof Error ? error.message : 'Could not load projects')
       } finally {
-        if (!cancelled) setDirectoryLoading(false)
+        if (!cancelled && !retired) setDirectoryLoading(false)
       }
     }
     const frame = requestAnimationFrame(() => { void load() })
     return () => { cancelled = true; cancelAnimationFrame(frame); controller.abort() }
-  }, [directoryRetry, mergeDirectoryCustomers, projectFilterQuery, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
+  }, [activeDirectory, directoryScope, directoryWorkspaceId, directoryWorkspaceKey, directoryViewerId, directoryRetry, mergeDirectoryCustomers, projectFilterQuery, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
   const loadMoreProjects = useCallback(async () => {
     if (projectWindow.enabled) {
       if (projectWindow.page?.hasMore && !projectWindow.loading) await projectWindow.load(projectWindow.page.index + 1)
@@ -295,8 +320,15 @@ export function ProjectsPage({
     directoryRequest.current = controller
     setDirectoryLoadingMore(true)
     try {
+      const read = beginProjectRead(workspaceKey)
       const page = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: 100, cursor: directoryCursor }, controller.signal, workspaceKey)
-      startTransition(() => { setPagedProjects(current => [...current, ...page.items.filter(item => !current.some(existing => existing.id === item.id))]); mergeDirectoryCustomers(page, false) })
+      if (controller.signal.aborted || !read.active() || activeDirectory.current !== directoryScope) return
+      startTransition(() => {
+        setPagedProjects(current => read.active()
+          ? [...current, ...page.items.filter(item => !current.some(existing => existing.id === item.id))]
+          : current)
+        mergeDirectoryCustomers(page, false)
+      })
       setDirectoryCursor(page.nextCursor)
       setDirectoryHasMore(page.hasMore)
     } catch (error) {
@@ -304,7 +336,7 @@ export function ProjectsPage({
     } finally {
       setDirectoryLoadingMore(false)
     }
-  }, [directoryCursor, directoryHasMore, directoryLoadingMore, mergeDirectoryCustomers, projectFilterQuery, projectWindow, scopeTeamId, workspaceKey])
+  }, [activeDirectory, directoryScope, directoryCursor, directoryHasMore, directoryLoadingMore, mergeDirectoryCustomers, projectFilterQuery, projectWindow, scopeTeamId, workspaceKey])
   const projectCollection = projectWindow.enabled ? projectWindow.page?.items ?? EMPTY_PROJECTS : pagedProjects.length || seedProjects.length === 0 ? pagedProjects : seedProjects
   const projectDirectoryCustomers = projectWindow.enabled ? { summaries: projectWindow.page?.customerSummaries ?? {}, customers: projectWindow.page?.customers ?? [] } : directoryCustomers
   const currentProjectRelations = useMemo(() => projectWindow.enabled ? projectWindow.metadata?.projectRelations ?? [] : projectRelations, [projectWindow.enabled, projectWindow.metadata, projectRelations])
@@ -367,12 +399,18 @@ export function ProjectsPage({
   })), [blockedByIds, customerSource, dateFormats, projectDirectoryCustomers.summaries, issueIdsByProject, itemIndexes, milestoneProgress, projectHref, projectUpdates, scopedProjects, projectWindow.enabled, projectWindow.metadata])
   // With the project-list projection the app store holds no projects, so the directory page
   // (pagedProjects) must absorb timeline edits itself or bars snap back until the next fetch.
-  const syncPagedProject = useCallback((project: Project) => setPagedProjects(current => current.map(item => item.id === project.id ? project : item)), [])
   const updateTimelineProject = useCallback(async (projectId: string, input: ProjectMutationInput) => {
     if (!onUpdateProject) return
+    const read = beginProjectRead(workspaceKey)
     const project = await onUpdateProject(projectId, input)
-    if (project) syncPagedProject(project)
-  }, [onUpdateProject, syncPagedProject])
+    if (!project || project.id !== projectId || !read.active() || activeDirectory.current !== directoryScope) return
+    setPagedProjects(current => !read.active() ? current : current.map(item => item.id !== projectId ? item : {
+      ...item,
+      ...(input.startDate !== undefined && { startDate: project.startDate, startDateResolution: project.startDateResolution }),
+      ...(input.targetDate !== undefined && { targetDate: project.targetDate, targetDateResolution: project.targetDateResolution }),
+      ...(input.dependencyRelations !== undefined && { dependencyIds: project.dependencyIds }),
+    }))
+  }, [activeDirectory, directoryScope, onUpdateProject, workspaceKey])
   const updateTimelineMilestone = useCallback(async (projectId: string, milestoneId: string, input: { targetDate: string }) => {
     if (!onUpdateProjectMilestone) return
     const milestone = await onUpdateProjectMilestone(projectId, milestoneId, input)
