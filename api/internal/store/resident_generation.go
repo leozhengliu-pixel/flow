@@ -148,6 +148,23 @@ func (b *residentImageBuilds) tryLock(workspace string) (func(), bool) {
 // lockContext takes workspace's build lock, or gives up with ctx's error
 // when ctx ends first.
 func (b *residentImageBuilds) lockContext(ctx context.Context, workspace string) (func(), error) {
+	unlock, _, err := b.lockWithQueue(ctx, workspace)
+	return unlock, err
+}
+
+type queuedReloadKey struct{}
+
+// A predecessor might already have installed our target. This hint is
+// neither a freshness certificate nor permission to skip the queue.
+func (b *residentImageBuilds) lockReload(ctx context.Context, workspace string) (context.Context, func(), error) {
+	unlock, queued, err := b.lockWithQueue(ctx, workspace)
+	if err == nil && (queued || ctx.Value(queuedReloadKey{}) != nil) {
+		ctx = context.WithValue(ctx, queuedReloadKey{}, queued)
+	}
+	return ctx, unlock, err
+}
+
+func (b *residentImageBuilds) lockWithQueue(ctx context.Context, workspace string) (func(), bool, error) {
 	b.mu.Lock()
 	if b.locks == nil {
 		b.locks = map[string]*residentImageBuild{}
@@ -157,6 +174,7 @@ func (b *residentImageBuilds) lockContext(ctx context.Context, workspace string)
 		build = &residentImageBuild{slot: make(chan struct{}, 1)}
 		b.locks[workspace] = build
 	}
+	queued := build.waiters > 0
 	build.waiters++
 	b.mu.Unlock()
 	leave := func() {
@@ -172,10 +190,10 @@ func (b *residentImageBuilds) lockContext(ctx context.Context, workspace string)
 		return func() {
 			<-build.slot
 			leave()
-		}, nil
+		}, queued, nil
 	case <-ctx.Done():
 		leave()
-		return nil, ctx.Err()
+		return nil, false, ctx.Err()
 	}
 }
 

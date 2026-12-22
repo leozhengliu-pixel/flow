@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 
 	"flow/api/internal/domain"
 )
@@ -22,6 +24,16 @@ type metadataRowQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+func inlineMetadataShape(field metadataField) string {
+	if updateMetadataField(field.name) {
+		return "updates"
+	}
+	if reflect.TypeFor[domain.Bootstrap]().Field(field.index).Type.Kind() == reflect.Slice {
+		return "array"
+	}
+	return "map"
+}
+
 // metadataFieldStoredInline reports whether the stored root holds a non-null
 // value for field without listing it as kept in rows of its kind (see
 // metadataFieldRecordBacked). A missing or null field is not inline: record
@@ -31,14 +43,7 @@ func metadataFieldStoredInline(ctx context.Context, q metadataRowQuerier, dialec
 	if !ok {
 		return false, nil
 	}
-	kind := reflect.TypeFor[domain.Bootstrap]().Field(meta.index).Type
-	want := "map"
-	switch {
-	case updateMetadataField(field):
-		want = "updates"
-	case kind.Kind() == reflect.Slice:
-		want = "array"
-	}
+	want := inlineMetadataShape(meta)
 	text := (&SQLiteStore{dialect: dialect}).jsonText
 	var shape sql.NullString
 	var present int
@@ -52,22 +57,55 @@ func metadataFieldStoredInline(ctx context.Context, q metadataRowQuerier, dialec
 	return present == 1 && shape.String != want, nil
 }
 
+// Each field needs two columns. Keep the common team write (six fields)
+// in one statement and bound the projection for wider scopes.
+const inlineMetadataBatchSize = 8
+
 // inlineMetadataFields returns the fields among names the stored root keeps
-// inline, in names order.
+// inline, in names order. Each call checks the caller's current SQL view.
 func (s *SQLiteStore) inlineMetadataFields(ctx context.Context, q metadataRowQuerier, workspace string, names ...string) ([]string, error) {
-	var inline []string
+	if len(names) == 1 {
+		stored, err := metadataFieldStoredInline(ctx, q, s.dialect, workspace, names[0])
+		if err != nil || !stored {
+			return nil, err
+		}
+		return []string{names[0]}, nil
+	}
+
+	var fields []metadataField
 	seen := map[string]bool{}
 	for _, name := range names {
 		if seen[name] {
 			continue
 		}
-		seen[name] = true
-		stored, err := metadataFieldStoredInline(ctx, q, s.dialect, workspace, name)
-		if err != nil {
+		if field, ok := metadataFieldByName(name); ok {
+			seen[name] = true
+			fields = append(fields, field)
+		}
+	}
+	var inline []string
+	for batch := range slices.Chunk(fields, inlineMetadataBatchSize) {
+		columns := make([]string, len(batch))
+		shapes := make([]sql.NullString, len(batch))
+		present := make([]int, len(batch))
+		dest := make([]any, 0, 2*len(batch))
+		for i, field := range batch {
+			columns[i] = s.jsonText("data", metadataCollectionsKey+"."+field.name) +
+				",CASE WHEN " + s.jsonText("data", field.name) + " IS NULL THEN 0 ELSE 1 END"
+			dest = append(dest, &shapes[i], &present[i])
+		}
+		query := "SELECT " + strings.Join(columns, ",") + " FROM workspace_states WHERE workspace_key=?"
+		if err := q.QueryRowContext(ctx, query, workspace).Scan(dest...); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
 			return nil, err
 		}
-		if stored {
-			inline = append(inline, name)
+		// Compare in Go even on databases with case-insensitive collations.
+		for i, field := range batch {
+			if present[i] == 1 && shapes[i].String != inlineMetadataShape(field) {
+				inline = append(inline, field.name)
+			}
 		}
 	}
 	return inline, nil

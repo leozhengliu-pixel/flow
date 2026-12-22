@@ -157,6 +157,10 @@ func loadRigWriteJSON(path string, value any, mode os.FileMode) error {
 // loadRigCall sends one JSON request and decodes a 2xx answer into out.
 // Errors never include credentials.
 func loadRigCall(ctx context.Context, client *http.Client, method, url, workspace string, input, out any) (int, error) {
+	return loadRigCallObserved(ctx, client, method, url, workspace, input, out, nil)
+}
+
+func loadRigCallObserved(ctx context.Context, client *http.Client, method, url, workspace string, input, out any, onUnavailable func(http.Header)) (int, error) {
 	var body io.Reader
 	if input != nil {
 		raw, err := json.Marshal(input)
@@ -181,6 +185,9 @@ func loadRigCall(ctx context.Context, client *http.Client, method, url, workspac
 	}
 	defer response.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(response.Body, 64<<20))
+	if response.StatusCode == http.StatusServiceUnavailable && onUnavailable != nil {
+		onUnavailable(response.Header)
+	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		message := string(raw)
 		if len(message) > 300 {

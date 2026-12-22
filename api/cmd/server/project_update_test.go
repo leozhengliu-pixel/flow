@@ -480,6 +480,8 @@ func TestScaleProjectUpdateOutcomes(t *testing.T) {
 				}
 			}
 			memberDirectories.Delete(fmt.Sprintf("%p:%s", repo, f.data.Workspace.ID))
+			// Progress and the stored issue count follow in a queued job.
+			drainPostCommitJobs(t, &server{store: repo})
 			before := discussionWriteSql(t, sqlFixture)
 			var canonicalBefore [][]any
 			wantBudgetRefusal := test.name == "many-fields"
@@ -514,6 +516,15 @@ func TestScaleProjectUpdateOutcomes(t *testing.T) {
 			began := time.Now().UTC()
 			service := &server{store: repo, realtime: newRealtimeHub(), uploadPath: t.TempDir()}
 			restoreLimit := func() {}
+			if wantBudgetRefusal { // ZZ
+				for _, limit := range []int{200, 202, 204, 206, 208, 212, 220, 228, 236} {
+					restore := repo.SetMetadataWorkLimitForTesting(limit << 20)
+					response := scaleProjectUpdateRequest(f, service, tokens[principal.ID], principal, credential, test.ref, test.body)
+					room := repo.MetadataWorkLimitForTesting() - repo.MetadataWriteReserveForTesting()/4
+					restore()
+					t.Errorf("ZZ limit=%d room=%d code=%d", limit, room>>10, response.Code)
+				}
+			}
 			if wantBudgetRefusal {
 				// The combined edit is a queued write: it holds its 200 MiB
 				// policy reservation and, after its first attempt conflicts,
@@ -547,6 +558,27 @@ func TestScaleProjectUpdateOutcomes(t *testing.T) {
 			repo.SetRealtimeSink(nil)
 			if repo.MetadataWorkUsedForTesting() != 0 {
 				t.Fatal("project edit left work admitted", repo.MetadataWorkUsedForTesting())
+			}
+			for _, row := range scaleProjectUpdateRows(t, reader, workspace) { // ZZ
+				var zz struct {
+					ID           string
+					IssueCount   int
+					ScopeHistory []any
+				}
+				if json.Unmarshal(row[3].(json.RawMessage), &zz) == nil && zz.ID == projectID && row[0] == "projects" {
+					t.Errorf("ZZ %s %s undrained count=%d scope=%v", test.name, mode, zz.IssueCount, zz.ScopeHistory)
+				}
+			}
+			drainPostCommitJobs(t, &server{store: repo})
+			for _, row := range scaleProjectUpdateRows(t, reader, workspace) { // ZZ
+				var zz struct {
+					ID           string
+					IssueCount   int
+					ScopeHistory []any
+				}
+				if json.Unmarshal(row[3].(json.RawMessage), &zz) == nil && zz.ID == projectID && row[0] == "projects" {
+					t.Errorf("ZZ %s %s drained count=%d scope=%v", test.name, mode, zz.IssueCount, zz.ScopeHistory)
+				}
 			}
 			installed := scaleProjectUpdateInstalled(t, repo, workspace)
 			got.Code, got.Header, got.Rows = response.Code, response.Header(), discussionWriteSql(t, sqlFixture)

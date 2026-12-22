@@ -1,0 +1,205 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"flow/api/internal/domain"
+)
+
+// WriteAuthority is what an admitted write was authorized with, read from the
+// one SQL snapshot that also supplied its policy. Every revocation moves an
+// epoch in its own transaction: sessions, keys, members, teams and settings
+// that of the workspace, a foreign OAuth registration that of its home. Only
+// the clock ends an authority without a statement, hence the deadline.
+type WriteAuthority struct {
+	workspace, workspaceID, actor, epoch string
+	homeID, homeEpoch                    string
+	deadline                             time.Time // Zero when nothing expires.
+}
+
+type writeAuthorityKey struct{}
+
+// WithWriteAuthority hands the authority to the writer. It outlives the snapshot.
+func WithWriteAuthority(ctx context.Context, authority *WriteAuthority) context.Context {
+	return context.WithValue(ctx, writeAuthorityKey{}, authority)
+}
+
+func writeAuthorityFrom(ctx context.Context) *WriteAuthority {
+	authority, _ := ctx.Value(writeAuthorityKey{}).(*WriteAuthority)
+	return authority
+}
+
+// WriteAuthority reads the lifetime of the credential inside the snapshot: a
+// session by its token with the workspace's session duration, or an API key.
+// The caller still checks the live credential after End.
+func (r *IssueReadSnapshot) WriteAuthority(actor, token string, duration time.Duration, key *domain.APIKey) (*WriteAuthority, error) {
+	if r.tx == nil || actor == "" || (token == "") == (key == nil) {
+		return nil, ErrAuthForbidden
+	}
+	binding, _ := r.ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+	authority := &WriteAuthority{workspace: binding.workspace, workspaceID: r.workspaceID, actor: actor, epoch: r.epoch}
+	if key == nil {
+		var created, expires string
+		err := r.tx.QueryRowContext(r.ctx, `SELECT created_at,expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?`, tokenHash(token), actor).Scan(&created, &expires)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrAuthForbidden
+		}
+		if err != nil {
+			return nil, err
+		}
+		if authority.deadline, err = sessionDeadline(created, expires, duration); err != nil {
+			return nil, ErrAuthForbidden
+		}
+		return authority, nil
+	}
+	if key.ExpiresAt != nil {
+		authority.deadline = *key.ExpiresAt
+	}
+	if key.GrantType != "client_credentials" && key.GrantType != "developer_token" && !strings.HasPrefix(key.OAuthClientID, "flow_client_") {
+		return authority, nil
+	}
+	home, found, err := r.store.LookupOAuthApplicationHome(r.ctx, key.OAuthClientID)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, ErrAuthForbidden
+	}
+	if home == authority.workspace {
+		return authority, nil
+	}
+	stamp, err := readMetadataStamp(r.ctx, r.tx, home)
+	if err != nil {
+		return nil, err
+	}
+	authority.homeID = stamp.workspaceID
+	authority.homeEpoch, err = readAuthzEpoch(r.ctx, r.tx, stamp.workspaceID)
+	return authority, err
+}
+
+// CheckDeadline refuses a credential that has run out since the snapshot.
+func (a *WriteAuthority) CheckDeadline() error {
+	if !a.deadline.IsZero() && !time.Now().Before(a.deadline) {
+		return ErrAuthForbidden
+	}
+	return nil
+}
+
+func sessionDeadline(created, expires string, duration time.Duration) (time.Time, error) {
+	from, err := time.Parse(time.RFC3339Nano, created)
+	if err != nil {
+		return time.Time{}, err
+	}
+	until, err := time.Parse(time.RFC3339Nano, expires)
+	if limit := from.Add(duration); limit.Before(until) {
+		until = limit
+	}
+	return until, err
+}
+
+// lockSessionLifetime holds a browser session's row until the transaction ends
+// and returns when the session runs out: at its own expiry, or when it reaches
+// the workspace's session duration, whichever is first. ErrAuthExpired reports
+// a session that is gone, another user's or already over.
+//
+// Call it once, before any record, issue or epoch lock. The clock moves on
+// while the transaction works, so compare the returned time again just before
+// commit instead of locking the row a second time. A change of the duration
+// setting moves the workspace's epoch, which the caller checks.
+func lockSessionLifetime(ctx context.Context, tx *sqlTx, workspace, token, userID string) (time.Time, error) {
+	lock := ""
+	if tx.dialect != "sqlite" {
+		lock = " FOR SHARE"
+	}
+	var created, expires string
+	err := tx.QueryRowContext(ctx, `SELECT created_at,expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?`+lock, tokenHash(token), userID).Scan(&created, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, ErrAuthExpired
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	// The root holds the setting only while its collection is not split.
+	var split, inline sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT r.data,CASE WHEN r.data IS NULL THEN `+journalPolicyExtract(tx.dialect, "w.data", "workspaceSettings.sessionDurationDays")+` END
+		FROM workspace_states w LEFT JOIN workspace_metadata_records r ON r.workspace_key=w.workspace_key
+		AND r.field='workspaceSettings' AND r.record_key='sessionDurationDays' WHERE w.workspace_key=?`, workspace).Scan(&split, &inline)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, ErrAuthExpired
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	days := 0
+	if stored := cmp.Or(split.String, inline.String); stored != "" && stored != "null" {
+		if days, err = strconv.Atoi(stored); err != nil {
+			return time.Time{}, err
+		}
+	}
+	if days < 1 {
+		days = 30
+	}
+	deadline, err := sessionDeadline(created, expires, time.Duration(days)*24*time.Hour)
+	if err != nil || !time.Now().Before(deadline) {
+		return time.Time{}, ErrAuthExpired
+	}
+	return deadline, nil
+}
+
+// lockWriteAuthority holds the authority until the transaction ends. Call it
+// after every row lock and before the event insert, with authzEpochExclusive
+// when a statement of the transaction can move the epoch, and then before that
+// statement. ErrResourceAccessChanged asks for a new admission after rollback;
+// ErrAuthForbidden is final.
+func (s *SQLiteStore) lockWriteAuthority(ctx context.Context, tx *sqlTx, authority *WriteAuthority, mode authzEpochLock) error {
+	if authority == nil || tx.database != s.db {
+		return ErrAuthForbidden
+	}
+	type policy struct {
+		id, epoch string
+		mode      authzEpochLock
+	}
+	policies := []policy{{authority.workspaceID, authority.epoch, mode}}
+	if authority.homeID != "" && authority.homeID != authority.workspaceID {
+		policies = append(policies, policy{authority.homeID, authority.homeEpoch, authzEpochShared})
+		slices.SortFunc(policies, func(a, b policy) int { return cmp.Compare(a.id, b.id) })
+	}
+	for _, p := range policies {
+		if s.dialect != "sqlite" {
+			if err := lockAuthzEpochRow(ctx, tx, p.id, p.mode); err != nil {
+				return err
+			}
+		}
+		current, err := readAuthzEpoch(ctx, tx, p.id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAuthForbidden
+		}
+		if err != nil {
+			return err
+		}
+		if current != p.epoch {
+			return ErrResourceAccessChanged
+		}
+	}
+	return authority.CheckDeadline()
+}
+
+func lockAuthzEpochRow(ctx context.Context, tx *sqlTx, workspaceID string, mode authzEpochLock) error {
+	query := `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?` + authzEpochLockClause(tx.dialect, mode)
+	var locked int64
+	err := tx.QueryRowContext(ctx, query, workspaceID).Scan(&locked)
+	if errors.Is(err, sql.ErrNoRows) {
+		// A missing row cannot be locked. Create it, then lock the winner's.
+		if _, err = tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING`, workspaceID); err == nil {
+			err = tx.QueryRowContext(ctx, query, workspaceID).Scan(&locked)
+		}
+	}
+	return err
+}
