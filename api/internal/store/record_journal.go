@@ -607,6 +607,11 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		}
 		p.change.AuthzEpoch, err = readAuthzEpoch(ctx, tx, workspaceID)
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				// Only the read's own limit expired. COMMIT was not sent and
+				// the caller rolls back, so the write can safely be repeated.
+				err = PreWriteDatabaseError(err)
+			}
 			return err
 		}
 		slices.Sort(p.change.Invalidations)

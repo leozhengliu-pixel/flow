@@ -376,7 +376,7 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			// It may have committed all the same.
 			write.fail()
 		}
-		return err
+		return PreWriteDatabaseError(err)
 	}
 	if write != nil {
 		write.observe(revision, revisionErr)
