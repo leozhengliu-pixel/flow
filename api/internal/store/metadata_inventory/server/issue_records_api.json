@@ -51,7 +51,7 @@
       ],
       "reason": "The bounded representation uses the proven IssueQueryAccess policy and SQL visibility query only. The borrowed-store query helper retains the literal full development fallback for legacy stores, including COLD draft facades. issue creation compares creation/fields/permission/query-scope behavior and unchanged projection SQL (19/admin,14/other); issue record authorization covers 960 general authorization route/principal/reload comparisons; draft and settings reads proves COLD draft capture timing and literal old behavior through mutation/response. Bootstrap filters, grouping, old identifiers, selected keys and issue/reference reads retain their existing proven native paths. No partial Bootstrap is passed as full mutation input."
     },
-    "updateIssueRecord": {
+    "prepareIssueUpdate": {
       "owner": "P21",
       "status": "reviewed",
       "accessors": [
@@ -61,7 +61,8 @@
       "temperature": "hot",
       "temperatureReason": "Direct issue-update route in the owner hot workload.",
       "callers": [
-        "PATCH /api/issue-records/{id}"
+        "updateIssueRecord",
+        "prepareAdmittedIssueUpdate"
       ],
       "reason": "Bounded mode replaces the PagedWorkspaceMetadata/handoff read with boundedIssueUpdateTargets (owned literal projection of policy fields and live directory, projected project/cycle lookups) or, without authentication, boundedIssueUpdatePresence (installed ID lookups); the off branch is literal. The callback is unchanged: issueRole reads the projected viewer, role, teams, settings and memberships with the writer's issues, and applyUpdate/moveIssueToTeam/notifications read the bounded UpdateIssueRecord closure (selected users, labels with same-named move labels, states, cycles, SLA rules of both teams, attached documents, issueMoveAudience members, owned editor lookups). Issue Update tests{Fields,TeamMove,Scheduler,Concurrent,Inline,StoreBoundaries,WithoutAuth}: legacy/warm/SQL-reloaded byte-exact responses, rows, sequence, aliases, documents, collaboration updates, activity (including merged update entries), notifications and their audience, events with previous values, webhooks and realtime. mentions closes ContentState with the separately imported admitted CRDT engine, preserves malformed-new/invalid-old error behavior and retained/queued/deleted mention semantics, and compares actual update/batch routes plus the permission matrix with no leaked work. The flag-off dependency/path is unchanged."
     }

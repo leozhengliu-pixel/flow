@@ -162,6 +162,7 @@ func (s *SQLiteStore) BeginResourceRead(ctx context.Context, access AccessContex
 	}
 	read.source = source
 	var data domain.Bootstrap
+	projected := false
 	if current {
 		read.image = s.metadataResidency.cachedResidentImage(p.workspace)
 		data, err = read.installed(ctx, p, kind, ref)
@@ -184,9 +185,33 @@ func (s *SQLiteStore) BeginResourceRead(ctx context.Context, access AccessContex
 		var inline bool
 		inline, err = read.inlineSnapshotSource(snapshot, tx, p.workspace, resourceReadCanonicalFields)
 		if err == nil && inline {
-			data, err = read.installed(ctx, p, kind, ref)
+			data, err = read.installed(snapshot, p, kind, ref)
 		} else if err == nil {
-			data, err = s.resourceReadRecords(snapshot, p, kind, ref)
+			if kind == "projects" && s.db.projectSplitReads.Load() {
+				var id string
+				var phase int
+				err = tx.QueryRowContext(ctx, `SELECT workspace_id,COALESCE((SELECT phase FROM project_split_state WHERE workspace_id=workspace_states.workspace_id),0) FROM workspace_states WHERE workspace_key=?`, p.workspace).Scan(&id, &phase)
+				if err == nil {
+					switch {
+					case id != access.WorkspaceID:
+						err = ErrResourceAccessChanged
+					case phase < projectSplitEmbedded || phase > projectSplitComplete:
+						err = ErrBoundedMetadataCoverage
+					case phase >= projectSplitReadRows:
+						// readProjectRecords acquires its own comparison source and
+						// applies the authorized projection exactly once.
+						if read.source != nil {
+							read.source.Release()
+							read.source = nil
+						}
+						err = read.readProjectRecords(snapshot, tx, p, ref, phase)
+						projected = true
+					}
+				}
+			}
+			if err == nil && !projected {
+				data, err = s.resourceReadRecords(snapshot, p, kind, ref)
+			}
 		}
 		if !borrowed {
 			closeErr := tx.Rollback()
@@ -195,7 +220,7 @@ func (s *SQLiteStore) BeginResourceRead(ctx context.Context, access AccessContex
 			}
 		}
 	}
-	if err == nil {
+	if err == nil && !projected {
 		read.Data, read.Allowed, err = resourceReadMetadata(p, data, kind, ref)
 	}
 	if err == nil {
@@ -658,7 +683,7 @@ func (r *ResourceRead) installed(ctx context.Context, p *resourceAccessPolicy, k
 		}
 		if full {
 			if kind == "projects" {
-				value, err = r.projectDetailNode(ctx, choice.node)
+				value, err = r.installedProjectDetail(ctx, p.workspace, choice.node)
 			} else {
 				value, err = r.residentRecord(ctx, kind, choice.ordinal, choice.node, true)
 			}

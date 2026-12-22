@@ -147,11 +147,16 @@ func (s *server) workspaceMemberDirectory(ctx context.Context, workspace string)
 		defer identity.Close()
 		workspaceID = identity.Identity.ID
 	}
-	if workspaceID == "" {
+	checkEpoch, _ := ctx.Value(memberDirectoryFreshEpochKey{}).(bool)
+	return s.memberDirectoryForWorkspace(ctx, workspaceID, checkEpoch)
+}
+
+func (s *server) memberDirectoryForWorkspace(ctx context.Context, workspaceID string, checkEpoch bool) memberDirectory {
+	directory := memberDirectory{users: map[string]domain.User{}, roles: map[string]string{}, teams: map[string][]string{}}
+	if s.authDisabled || workspaceID == "" {
 		return directory
 	}
 	key := fmt.Sprintf("%p:%s", s.store, workspaceID)
-	checkEpoch, _ := ctx.Value(memberDirectoryFreshEpochKey{}).(bool)
 	epoch := ""
 	if checkEpoch {
 		if current, err := s.store.AuthzEpoch(ctx, workspaceID); err == nil && current != "" {
@@ -176,6 +181,20 @@ func (s *server) workspaceMemberDirectory(ctx context.Context, workspace string)
 	defer func() {
 		memberDirectories.Store(key, cachedMemberDirectory{directory: directory, epoch: epoch, loadedAt: time.Now()})
 	}()
+	directory.populate(members, teamMembers)
+	return directory
+}
+
+func (s *server) documentSaveDirectory(data domain.Bootstrap) memberDirectory {
+	directory := memberDirectory{users: map[string]domain.User{}, roles: map[string]string{}, teams: map[string][]string{}}
+	if !s.authDisabled {
+		directory.loaded, directory.activeOnly = true, true
+		directory.populate(data.Members, data.TeamMembers)
+	}
+	return directory
+}
+
+func (directory memberDirectory) populate(members []domain.WorkspaceMember, teamMembers []domain.TeamMember) {
 	for _, member := range members {
 		if member.Status != "" && member.Status != "active" {
 			continue
@@ -188,7 +207,6 @@ func (s *server) workspaceMemberDirectory(ctx context.Context, workspace string)
 			directory.teams[member.UserID] = append(directory.teams[member.UserID], member.TeamID)
 		}
 	}
-	return directory
 }
 
 func (directory memberDirectory) user(data *domain.Bootstrap, id string) *domain.User {

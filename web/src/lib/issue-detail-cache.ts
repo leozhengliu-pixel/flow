@@ -1,5 +1,6 @@
 import type { BootstrapData, Issue } from '@/types/flow'
 import { mergeAgentSessions } from '@/lib/agent-session-merge'
+import { mergeProjectSummaries, retiredProjectRead } from './project-journal'
 import { cacheStringBytes, ISSUE_DETAIL_CACHE_MAX_BYTES } from '@/lib/realtime-cache-limits'
 
 const detailBytes = new WeakMap<Issue, number>()
@@ -117,6 +118,7 @@ export function retainLocalIssueDetail(current: Issue[], next: Issue[], identifi
 
 export function mergeWorkspaceDirectory(current: BootstrapData | null, next: BootstrapData, visibleIds?: ReadonlySet<string>): BootstrapData {
   if (!current || current.workspace.id !== next.workspace.id || current.viewer.id !== next.viewer.id || !next.issueCollectionPaged) return next
+  if (retiredProjectRead(next)) return current
   // Chats the app already read whole keep their messages over the summaries a bootstrap sends.
   const agentSessions = mergeAgentSessions(current.agentSessions, next.agentSessions)
   const retained = visibleIds ? current.issues.filter(issue => visibleIds.has(issue.id)) : current.issues
@@ -154,6 +156,7 @@ export function mergeWorkspaceDirectory(current: BootstrapData | null, next: Boo
     return { ...Object.fromEntries(Object.entries(previous).filter(([id]) => ids.has(id))), ...Object.fromEntries(Object.entries(fresh).filter(([, list]) => list?.length)) }
   }
   return {...next, issues, agentSessions,
+    projects: mergeProjectSummaries(next, current.projects, next.projects),
     projectUpdates: retainUpdates(current.projectUpdates, next.projectUpdates, next.projects),
     initiativeUpdates: retainUpdates(current.initiativeUpdates, next.initiativeUpdates, next.initiatives),
     comments: retainHistory(current.comments, next.comments),

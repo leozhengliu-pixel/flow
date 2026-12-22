@@ -35,7 +35,8 @@ import (
 
 // realtimeEntityPayloadKeys are the mutation input fields kept beside the
 // entity: identifiers of the changed child, never other resources' links.
-var realtimeEntityPayloadKeys = []string{"commentId", "parentId", "updateId", "projectId", "initiativeId", "milestoneId", "resourceId", "id", "deleted", "state"}
+// progressHistory tells an open project that its chart can be read again.
+var realtimeEntityPayloadKeys = []string{"commentId", "parentId", "updateId", "projectId", "initiativeId", "milestoneId", "resourceId", "id", "deleted", "state", "progressHistory"}
 
 // realtimeScopeFields are the input fields of an update that change which
 // resources the entity links to (and so who sees it, or what they see).

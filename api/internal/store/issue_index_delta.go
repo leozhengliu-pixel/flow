@@ -84,34 +84,46 @@ func syncIssueIndexes(ctx context.Context, tx *sqlTx, workspace string, issues [
 		if spec.table == "issue_label_records" {
 			labelID = func(value string) string { return value }
 		}
-		if err := syncIssueIndexRowsGuarded(ctx, tx, workspace, spec.table, spec.columns, spec.keyColumns, ids, spec.rows, labelID); err != nil {
+		if err := syncIssueIndexRowsGuarded(ctx, tx, workspace, spec.table, spec.columns, spec.keyColumns, ids, spec.rows, issueIndexGuard{labelID: labelID}); err != nil {
 			return err
 		}
 	}
-	return writeIssueAttributes(ctx, tx, workspace, issues)
+	return syncIssueAttributes(ctx, tx, workspace, issues, issueIndexGuard{sourceWritten: true})
 }
 
 func syncIssueIndexRows(ctx context.Context, tx *sqlTx, workspace, table string, columns []string, keyColumns int, ids []string, desired [][]string) error {
-	return syncIssueIndexRowsGuarded(ctx, tx, workspace, table, columns, keyColumns, ids, desired, nil)
+	return syncIssueIndexRowsGuarded(ctx, tx, workspace, table, columns, keyColumns, ids, desired, issueIndexGuard{})
 }
 
-func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table string, columns []string, keyColumns int, ids []string, desired [][]string, labelID func(string) string) error {
+type issueIndexGuard struct {
+	labelID       func(string) string
+	sourceWritten bool
+}
+
+func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table string, columns []string, keyColumns int, ids []string, desired [][]string, guard issueIndexGuard) error {
 	if len(ids) == 0 {
 		return nil
 	}
 	key := func(row []string) string { raw, _ := json.Marshal(row[:keyColumns]); return string(raw) }
 	previous := map[string][]string{}
-	lock := ""
-	if labelID != nil && tx.dialect == "mysql" {
-		// A compatibility writer can own a repeatable-read snapshot older
-		// than a cascade commit. Compare against the current index rows.
-		lock = " FOR UPDATE"
+	from, lock := table, ""
+	if tx.dialect == "mysql" {
+		// A repeatable-read snapshot may predate the last source write or
+		// a label cascade. After writing the issue, diff even an empty set
+		// of relations against current attributes, using the source key.
+		// A migration that merely scanned a snapshot has no such source lock.
+		if guard.sourceWritten {
+			from += " FORCE INDEX (PRIMARY)"
+		}
+		if guard.sourceWritten || guard.labelID != nil {
+			lock = " FOR UPDATE"
+		}
 	}
 	preimage, _ := ctx.Value(emptyIssueIndexesKey{}).(emptyIssueIndexes)
 	empty := len(ids) == 1 && preimage.tx == tx && preimage.workspace == workspace && preimage.id == ids[0] && slices.Contains(issueIndexTables[:], table)
 	for start := 0; !empty && start < len(ids); start += 250 {
 		where, args := bindList("issue_id", ids[start:min(start+250, len(ids))])
-		rows, err := tx.QueryContext(ctx, "SELECT "+strings.Join(columns, ",")+" FROM "+table+" WHERE workspace_key=? AND "+where+lock, append([]any{workspace}, args...)...)
+		rows, err := tx.QueryContext(ctx, "SELECT "+strings.Join(columns, ",")+" FROM "+from+" WHERE workspace_key=? AND "+where+lock, append([]any{workspace}, args...)...)
 		if err != nil {
 			return err
 		}
@@ -152,8 +164,8 @@ func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table 
 			same = old[i] == row[i]
 		}
 		if !same {
-			if !exists && labelID != nil {
-				if id := labelID(row[1]); id != "" {
+			if !exists && guard.labelID != nil {
+				if id := guard.labelID(row[1]); id != "" {
 					addedLabels = append(addedLabels, id)
 				}
 			}
