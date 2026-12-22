@@ -621,3 +621,110 @@ func TestDocumentSaveMissingInstalledSourceRefusesScopedWriter(t *testing.T) {
 		t.Fatalf("handled=%v reason=%s lock=%v err=%v", handled, trace.fallbackReason, trace.lockHeld, err)
 	}
 }
+
+// A saturated pool can expire the editor's first authorization statement
+// while the parent request is still live. No edit has been attempted.
+func TestDocumentSaveAuthorizationDeadline(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	config.AuthorizationStatementTimeout = 250 * time.Millisecond
+	f := openJournalScaleDatabase(t, config)
+	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
+	seedDocumentPointDocuments(t, f, time.Now().UTC())
+	view := documentPointView(t, f)
+	view.metadataResidency.requireCoverage = true
+	ctx, cancel := context.WithTimeout(ContextWithActor(t.Context(), f.data.Viewer), 10*time.Second)
+	defer cancel()
+	ctx, trace := newMutationTrace(ctx, time.Now())
+	ctx = WithMetadataOutputOwner(ctx, func(close func()) bool { t.Cleanup(close); return true })
+	ctx = withMutationAggregateID(ctx, ref)
+	pool := view.db.queryPool(view.db.withCriticalReads(ctx), "SELECT 1")
+	limit := pool.Stats().MaxOpenConnections
+	defer pool.SetMaxOpenConns(limit)
+	pool.SetMaxOpenConns(1)
+	conn, err := pool.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	before := pool.Stats().WaitCount
+	profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref, EditorSave: true}}
+	out := &residentWriteOutcome{}
+	calls := 0
+	handled, err := view.writeResidentDocument(ctx, workspace, "document.updated", nil, profile, func(*domain.Bootstrap) (string, error) {
+		calls++
+		return ref, ErrInvalidValue
+	}, false, out)
+	waits := pool.Stats().WaitCount - before
+	conn.Close()
+	if !handled || calls != 0 || out.written || trace.lockHeld != 0 || waits != 1 || ctx.Err() != nil {
+		t.Fatalf("handled=%t calls=%d written=%t held=%s waits=%d request=%v err=%v", handled, calls, out.written, trace.lockHeld, waits, ctx.Err(), err)
+	}
+	var events int
+	if e := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='document.updated' AND aggregate_id=?", f.data.Workspace.ID, ref).Scan(&events); e != nil || events != 0 {
+		t.Fatalf("events=%d err=%v", events, e)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrDatabaseUnavailable) {
+		t.Fatalf("expected a pre-write authorization deadline, got %v", err)
+	}
+}
+
+func TestDocumentSaveAccessPools(t *testing.T) {
+	view, ws := realtimePoolFixture(t)
+	edit := residentDocumentEdit{store: view, workspace: ws}
+	ctx, db, short := t.Context(), view.db, view.db.critical
+	defer db.SetMaxOpenConns(db.Stats().MaxOpenConnections)
+	defer short.SetMaxOpenConns(short.Stats().MaxOpenConnections)
+	db.SetMaxOpenConns(1)
+	short.SetMaxOpenConns(1)
+	stamp, epoch, err := view.accessStampAndEpoch(ctx, ws)
+	if err != nil || epoch == "" {
+		t.Fatal("missing initial authority", err)
+	}
+	check := func(t *testing.T, ctx context.Context) {
+		t.Helper()
+		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		got, version, err := edit.saveAccessStamp(bounded)
+		if err != nil || got != stamp || version != epoch {
+			t.Fatalf("stamp=%v epoch=%q err=%v", got, version, err)
+		}
+	}
+	t.Run("main occupied", func(t *testing.T) {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		before := db.Stats().WaitCount
+		check(t, ctx)
+		if db.Stats().WaitCount != before {
+			t.Fatal("editor queued behind business transactions")
+		}
+	})
+	t.Run("short occupied", func(t *testing.T) {
+		conn, err := short.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		before := short.Stats().WaitCount
+		bounded, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		_, _, err = edit.saveAccessStamp(bounded)
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrDatabaseUnavailable) || short.Stats().WaitCount != before+1 {
+			t.Fatal("expected one short wait without main fallback", err)
+		}
+		tx, err := db.BeginTx(ctx, metadataReadOptions(db.dialect))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		pinned := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: db, workspace: ws, reader: tx})
+		check(t, pinned)
+	})
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err := edit.saveAccessStamp(canceled); !errors.Is(err, context.Canceled) || errors.Is(err, ErrDatabaseUnavailable) {
+		t.Fatal("misclassified caller cancellation", err)
+	}
+}

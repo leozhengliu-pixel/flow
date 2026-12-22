@@ -277,6 +277,7 @@ func TestScaleProjectLinkedIssueCreateBudget(t *testing.T) {
 			if planned := legacyMetadataPointPlans.Load() - plans; calls != wantCallbacks || planned != wantPlans {
 				t.Fatalf("%s ran %d callbacks and %d point plans, want %d and %d", id, calls, planned, wantCallbacks, wantPlans)
 			}
+			runProjectProgressFixture(t, repo, workspace)
 			if saved := documentPointStoredProject(t, f, project.ID); len(saved.IssueCountHistory) == 0 ||
 				saved.IssueCountHistory[len(saved.IssueCountHistory)-1].Value != float64(wantIssues) {
 				t.Fatalf("%s did not persist progress for %d issues", id, wantIssues)
@@ -289,8 +290,8 @@ func TestScaleProjectLinkedIssueCreateBudget(t *testing.T) {
 			}
 			return cost
 		}
-		create(view, "warm", 2, 1, 1)
-		cost := create(view, "measured", 2, 1, 2)
+		create(view, "warm", 0, 1, 1)
+		cost := create(view, "measured", 0, 1, 2)
 		read, found, err := view.BeginInstalledMetadataRead(t.Context(), workspace)
 		if err != nil || !found {
 			t.Fatal(found, err)
@@ -305,9 +306,9 @@ func TestScaleProjectLinkedIssueCreateBudget(t *testing.T) {
 		if count == 40 {
 			peer := documentPointView(t, f)
 			legacyMetadataPointRefusedForTesting.Store(true)
-			create(view, "refused", 2, 2, 3)
+			create(view, "refused", 0, 1, 3)
 			legacyMetadataPointRefusedForTesting.Store(false)
-			create(peer, "stale", 2, 1, 4)
+			create(peer, "stale", 0, 1, 4)
 			if events != 3 || countIssueRows(t, view, workspace) != 4 {
 				t.Fatalf("create retry changed event or issue counts: %d events", events)
 			}
@@ -326,7 +327,7 @@ func TestScaleProjectLinkedIssueCreateBudget(t *testing.T) {
 	if small.statements != large.statements || large.written > small.written+256 {
 		t.Fatal("unrelated projects increased SQL statements or write bytes")
 	}
-	// The point plan walks frame headers. It must not reread project bodies.
+	// Project selection must not reread unrelated project bodies.
 	if large.read-small.read > (largeBytes-smallBytes)/16 {
 		t.Fatal("create read unrelated project bodies")
 	}
@@ -376,11 +377,13 @@ func TestScaleIssueCreateStaleProjectPlan(t *testing.T) {
 		return count
 	}
 	fresh := create(view, "fresh")
+	runProjectProgressFixture(t, view, workspace)
 	stamp, err := readMetadataStamp(t.Context(), f.db, workspace)
 	if err != nil || source.Stamp() == stamp {
 		t.Fatalf("expected the second writer to have a stale generation: %v", err)
 	}
 	stale := create(peer, "stale")
+	runProjectProgressFixture(t, peer, workspace)
 	if saved := documentPointStoredProject(t, f, project.ID); len(saved.IssueCountHistory) == 0 || saved.IssueCountHistory[len(saved.IssueCountHistory)-1].Value != 2 {
 		t.Fatal("lost a peer's progress")
 	}

@@ -341,6 +341,11 @@ func teamSettingsPatchStatement(query, dialect string) bool {
 	if strings.HasPrefix(query, "SELECT CASE WHEN EXISTS(SELECT 1 FROM record_journal_coverage WHERE workspace_key=?) OR EXISTS(SELECT 1 FROM record_journal_dirty WHERE workspace_key=? AND (?='' OR tx_id<>?)) OR NOT EXISTS(SELECT 1 FROM record_journal_mode WHERE id=1 AND enabled=1) THEN 1 ELSE 0 END") {
 		return true
 	}
+	// Record-fenced publication takes its field versions, epoch and
+	// sequenced head in one read. No additional metadata bodies are allowed.
+	if query == "SELECT field,version,0,0 FROM metadata_field_versions WHERE workspace_key=? UNION ALL SELECT NULL,h.head,1,COALESCE((SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?),0) FROM workspace_record_journal_heads h WHERE h.workspace_id=? AND h.head>=0 AND h.pruned<=h.head AND NOT EXISTS (SELECT 1 FROM record_journal WHERE workspace_id=? AND seq IS NULL)" {
+		return true
+	}
 	// Cold publication validates the collection manifest using only index
 	// keys. MySQL's covering-index hint leaves the query's scope the same.
 	table := "workspace_metadata_records"
@@ -349,6 +354,12 @@ func teamSettingsPatchStatement(query, dialect string) bool {
 	}
 	if fields, ok := strings.CutPrefix(query, "SELECT field FROM "+table+" WHERE workspace_key=? AND NOT (field IN ("); ok {
 		fields, ok = strings.CutSuffix(fields, ")) LIMIT 1")
+		// Split milestones are a mirror only in the five active phases.
+		mirror := "field=?"
+		if dialect == "mysql" {
+			mirror = "CAST(field AS BINARY)=? AND CAST(workspace_key AS BINARY)=?"
+		}
+		fields = strings.TrimSuffix(fields, ") OR ("+mirror+" AND EXISTS ( SELECT 1 FROM workspace_states w JOIN project_split_state p ON p.workspace_id=w.workspace_id WHERE w.workspace_key=? AND p.phase IN (?,?,?,?,?))")
 		return ok && fields == strings.Repeat("?,", len(fields)/2)+"?"
 	}
 	for _, prefix := range []string{
@@ -386,7 +397,30 @@ func teamSettingsPatchStatement(query, dialect string) bool {
 		strings.Contains(query, ") INSERT INTO metadata_catalog_collections(workspace_key,field,last_record_key,started,phase,omissions,digest,revision)")
 }
 
+func teamPatchNumberingRead(query string) bool {
+	const prefix = "SELECT (SELECT COUNT(*) FROM domain_events WHERE seq IS NULL AND id IN ("
+	const middle = "))+(SELECT COUNT(*) FROM record_journal WHERE seq IS NULL AND id IN ("
+	ids, rest, ok := strings.Cut(strings.TrimPrefix(query, prefix), middle)
+	if !ok || !strings.HasPrefix(query, prefix) || len(ids) == 0 || len(ids) > 999 || rest != ids+"))" {
+		return false
+	}
+	return ids == "?"+strings.Repeat(",?", len(ids)/2)
+}
+
+func TestTeamPatchNumberingRead(t *testing.T) {
+	const query = "SELECT (SELECT COUNT(*) FROM domain_events WHERE seq IS NULL AND id IN (?,?))+(SELECT COUNT(*) FROM record_journal WHERE seq IS NULL AND id IN (?,?))"
+	if !portableTeamSettingsPatchStatement(query, "mysql") || portableTeamSettingsPatchStatement(query, "postgres") ||
+		teamPatchNumberingRead(query+" OR 1=1") || teamPatchNumberingRead(strings.Replace(query, "?,?", "?", 1)) ||
+		teamPatchNumberingRead(strings.ReplaceAll(query, "?,?", "1,2")) ||
+		teamPatchNumberingRead(strings.ReplaceAll(query, "?,?", "?"+strings.Repeat(",?", 500))) {
+		t.Fatal("expected only bounded, equal placeholder lists in the MySQL numbering read")
+	}
+}
+
 func portableTeamSettingsPatchStatement(query, dialect string) bool {
+	if dialect == "mysql" && teamPatchNumberingRead(query) {
+		return true
+	}
 	// Journal flushes, bounded publication and scoped collection markers.
 	for _, prefix := range []string{
 		"SELECT record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key IN (",

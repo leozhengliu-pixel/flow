@@ -17,7 +17,7 @@ func (s *SQLiteStore) AuthenticationProviderPolicy(ctx context.Context, workspac
 	// budget full of metadata reads does not hold every request at sign-in
 	// (critical_reads.go).
 	ctx = s.db.withCriticalReads(withCriticalAdmission(ctx))
-	ctx, release, err := s.admitMetadataWork(ctx, 2<<20)
+	ctx, release, err := s.admitProviderPolicy(ctx)
 	if err != nil {
 		return false, false, err
 	}
@@ -53,4 +53,14 @@ func (s *SQLiteStore) AuthenticationProviderPolicy(ctx context.Context, workspac
 		boolInt((auth.Provider == "oidc" || auth.Provider == "saml") && trimmedIssuer != ""), trimmedIssuer, workspace}
 	err = s.db.scanAuthorizationRowCount(ctx, s.db, telemetry.AuthorizationProviders, telemetry.SQL, query, args, &count, &anyEnforced, &anyMatched, &count)
 	return anyEnforced != 0, anyMatched != 0, err
+}
+
+func (s *SQLiteStore) admitProviderPolicy(ctx context.Context) (context.Context, func(), error) {
+	const work = 2 << 20
+	// A projection or pinned issue read owns a connection that other work may need
+	// to finish. Let the owner unwind before retrying a busy admission.
+	if owner, _ := ctx.Value(bootstrapPolicyOwnerKey{}).(*SQLiteStore); owner == s || issueRecordSQLSnapshot(ctx) {
+		return s.tryAdmitSnapshotWork(ctx, work, true)
+	}
+	return s.admitMetadataWork(ctx, work)
 }

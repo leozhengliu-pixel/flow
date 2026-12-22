@@ -146,7 +146,7 @@ func (s *SQLiteStore) mutateResidentRecords(ctx context.Context, workspace, even
 			if prior {
 				data = before
 			}
-			if entity := nativeAggregateEntity(data, aggregate); entity != nil {
+			if entity := nativeAggregateEntityRef(data, eventAggregateRef(eventType, aggregate)); entity != nil {
 				return metadataAggregateNativeNode{value: reflect.ValueOf(entity)}, nil
 			}
 			return nil, ctx.Err()

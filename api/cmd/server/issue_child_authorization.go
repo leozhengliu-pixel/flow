@@ -124,6 +124,9 @@ func (s *server) boundedIssueWriteAuthorizationMetadata(r *http.Request) (domain
 			credential = &key
 		}
 	}
+	if !s.authDisabled && r.Method == http.MethodPost && len(parts) == 4 && parts[3] == "comments" {
+		request.CommentCreationIssueID = parts[2]
+	}
 	read, err := s.store.BeginIssueWriteAuthorizationRead(r.Context(), userID, credential, request)
 	// A concurrent resolution may publish a new generation while the
 	// second request reads the issue. Recheck against live authorization
@@ -135,6 +138,12 @@ func (s *server) boundedIssueWriteAuthorizationMetadata(r *http.Request) (domain
 	}
 	if err != nil {
 		return domain.Bootstrap{}, true, err
+	}
+	if request.CommentCreationIssueID != "" {
+		if err := s.validateReadCredential(r); err != nil {
+			read.Close()
+			return domain.Bootstrap{}, true, err
+		}
 	}
 	ctx, err := read.Context(r.Context())
 	if err != nil {

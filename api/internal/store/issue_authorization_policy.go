@@ -76,6 +76,17 @@ func (r *IssueWriteAuthorizationRead) loadPolicy(ctx context.Context, userID str
 	if err != nil {
 		return err
 	}
+	if policy := r.commentPolicy; policy != nil {
+		// Bind the policy snapshot, not a later sample taken by a writer
+		// that may already have missed a revocation.
+		if epoch == "" || stamp.workspaceID == "" {
+			return issuePointPolicyChanged(false)
+		}
+		if !borrowed && r.owner.source.lacksCommit(stamp) {
+			return errCommentPolicySourceStale
+		}
+		policy.workspaceID, policy.epoch = stamp.workspaceID, epoch
+	}
 	data, err := r.issueAuthorizationPolicy(snapshot, caller, borrowed)
 	if err != nil {
 		return err
@@ -143,6 +154,11 @@ func (r *IssueWriteAuthorizationRead) loadPolicy(ctx context.Context, userID str
 	if err := r.owner.reserve(snapshot, cost); err != nil {
 		return err
 	}
+	if r.commentPolicy != nil {
+		if err := r.checkCommentQueryAccess(snapshot, data, key); err != nil {
+			return err
+		}
+	}
 	allowed := visibleTeamSet(&data, userID, role)
 	scope := viewerTeamScope(data, allowed, userID, role)
 	r.projectionScope = ViewerProjectionScope{Teams: scope.Teams, Content: scope.Content}
@@ -165,6 +181,18 @@ func (r *IssueWriteAuthorizationRead) loadPolicy(ctx context.Context, userID str
 			}
 		}
 	}
+	r.Data = data
+	if r.commentPolicy != nil {
+		// Release membership lives in the original caller or installed
+		// source. The SQL-only snapshot below has no release directory.
+		if err := r.applyReleaseScope(ctx, &r.query); err != nil {
+			return err
+		}
+		r.query.ReleaseIDs = nil
+		if err := r.loadIssueHeaders(snapshot); err != nil {
+			return err
+		}
+	}
 	if err := metadataOutputError(snapshot); err != nil {
 		return err
 	}
@@ -185,7 +213,32 @@ func (r *IssueWriteAuthorizationRead) loadPolicy(ctx context.Context, userID str
 			}
 		}
 	}
-	r.Data = data
+	return ctx.Err()
+}
+
+// A request can cache its SQL visibility query before this snapshot.
+// Compare against the unfiltered team graph and never widen the query's
+// independent credential restriction, including a selected empty scope.
+func (r *IssueWriteAuthorizationRead) checkCommentQueryAccess(ctx context.Context, data domain.Bootstrap, key *domain.APIKey) error {
+	old := r.query.Access
+	if old == nil || old.UserID != data.Viewer.ID || old.WorkspaceID != data.Workspace.ID || len(old.closedTeamIDs) != 0 {
+		return ErrAuthForbidden
+	}
+	if (&resourceAccessPolicy{key: key}).selected() &&
+		(r.query.AllowedTeamIDs == nil || !slices.Equal(r.query.AllowedTeamIDs, key.TeamIDs)) {
+		return ErrAuthForbidden
+	}
+	cost := uint64(len(data.Teams))*1024 + uint64(len(data.TeamSettings)+len(data.TeamMembers))*256 + 4096
+	release, err := r.owner.retain(ctx, cost)
+	if err != nil {
+		return err
+	}
+	defer release()
+	current := issueAccessFromPolicy(data, data.Viewer.ID, data.ViewerRole)
+	if old.Admin != current.Admin || old.WorkspaceAdmin != current.WorkspaceAdmin ||
+		!slices.Equal(old.VisibleTeamIDs, current.VisibleTeamIDs) || !slices.Equal(old.ArchivedTeamIDs, current.ArchivedTeamIDs) {
+		return issuePointPolicyChanged(true)
+	}
 	return ctx.Err()
 }
 

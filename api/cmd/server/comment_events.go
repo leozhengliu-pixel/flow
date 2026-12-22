@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // Comment writes and their domain events. Every write path (the REST routes,
@@ -115,7 +116,7 @@ func mcpCommentEvent(data domain.Bootstrap, targetID, operation string) (eventTy
 		}
 	}
 	for _, project := range data.Projects {
-		if has(project.Comments) {
+		if has(store.ChildrenOf(&project).Comments()) {
 			return named("project", project.ID, "")
 		}
 	}

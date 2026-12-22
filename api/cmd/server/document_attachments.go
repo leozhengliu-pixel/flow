@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -53,7 +55,12 @@ func (s *server) createDocumentAttachment(w http.ResponseWriter, r *http.Request
 		return
 	}
 	attachment := domain.Attachment{ID: attachmentID, Title: filename, URL: "/uploads/" + objectKey, ContentType: contentType, Size: size, CreatedAt: time.Now().UTC()}
-	attachment, err = s.recordDocumentAttachment(r.Context(), workspaceKey(r), documentID, attachment)
+	if cred, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential); cred.apiKey == nil {
+		err = s.validateReadCredential(r)
+	}
+	if err == nil {
+		attachment, err = s.recordDocumentAttachment(r.Context(), workspaceKey(r), documentID, attachment)
+	}
 	if err != nil {
 		_ = storage.Delete(context.WithoutCancel(r.Context()), objectKey)
 	}
@@ -67,13 +74,35 @@ func (s *server) createDocumentAttachment(w http.ResponseWriter, r *http.Request
 // empty is the actor.
 func (s *server) recordDocumentAttachment(ctx context.Context, workspace, documentID string, attachment domain.Attachment) (domain.Attachment, error) {
 	defer telemetry.Begin(ctx, telemetry.DocumentSave).End()
+	if cred, _ := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential); cred.apiKey != nil {
+		// Capture before the live check so that revocation during or after it
+		// also invalidates the transaction. Never open a second connection in it.
+		epoch, err := s.store.DocumentBodySocketEpoch(ctx, workspace)
+		if err != nil {
+			return attachment, err
+		}
+		current, err := s.recheckAdmittedAPIKey(ctx, workspace, cred)
+		if errors.Is(err, store.ErrAuthInvalid) || errors.Is(err, store.ErrAuthExpired) || errors.Is(err, sql.ErrNoRows) {
+			return attachment, store.ErrAuthForbidden
+		}
+		if err != nil {
+			return attachment, err
+		}
+		if !sameAdmittedKeyScope(current.Key, *cred.apiKey) {
+			return attachment, store.ErrAuthForbidden
+		}
+		ctx, err = store.WithAttachmentKeyEpoch(ctx, epoch, current.Key.ExpiresAt, current.Key.Actor == "app" && apiKeyTeamRestrictionSelected(current.Key))
+		if err != nil {
+			return attachment, err
+		}
+	}
 	err := s.store.AppendDocumentAttachment(ctx, workspace, documentID, attachment.ID, func(data *domain.Bootstrap) error {
 		document, err := documentByID(data, documentID)
 		if err != nil {
 			return err
 		}
 		policy := telemetry.Begin(ctx, telemetry.DocumentWritePolicy)
-		editable := canEditDocument(documentRole(s, *data, *document))
+		editable := !documentOutsideCredentialScope(ctx, *data, *document) && canEditDocument(documentRole(s, *data, *document))
 		policy.End()
 		if !editable {
 			return store.ErrAuthForbidden

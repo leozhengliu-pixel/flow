@@ -108,3 +108,45 @@ func TestMutationWorkRefusalCarriesRetryAfterAndCause(t *testing.T) {
 		t.Fatal("expected the metadata refusal and its cause in the log")
 	}
 }
+
+func TestWriterCatchUpAuthorizationBusy(t *testing.T) {
+	// No business write was attempted. Both authorization callers must
+	// report the exhausted install race as retryable.
+	err := errors.Join(store.ErrDatabaseWriteBusy, store.ErrConcurrentWrite)
+	for _, path := range []string{"/api/issue-records/ISS-1", "/api/recent"} {
+		t.Run(path, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			if path == "/api/recent" {
+				issueRecordsErrorFor(w, httptest.NewRequest(http.MethodPost, path, nil), err)
+			} else if !writeAuthorizationReadFailure(w, httptest.NewRequest(http.MethodPatch, path, nil), err) {
+				t.Fatal("authorization error not handled")
+			}
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+				t.Fatalf("status=%d retry=%q", w.Code, w.Header().Get("Retry-After"))
+			}
+		})
+	}
+}
+
+func TestDocumentSaveReadDeadlineResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		retry  string
+	}{
+		{"before write", store.PreWriteDatabaseError(context.DeadlineExceeded), http.StatusServiceUnavailable, "2"},
+		{"unknown outcome", context.DeadlineExceeded, http.StatusInternalServerError, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := apiErrorEnvelope(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				respondMutation(w, tc.err, http.StatusOK, nil)
+			}))
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPatch, "/api/documents/doc", nil))
+			if w.Code != tc.status || w.Header().Get("Retry-After") != tc.retry || strings.Contains(w.Body.String(), context.DeadlineExceeded.Error()) {
+				t.Fatalf("status %d retry=%q body=%s", w.Code, w.Header().Get("Retry-After"), w.Body.String())
+			}
+		})
+	}
+}
