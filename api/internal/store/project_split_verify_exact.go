@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"flow/api/internal/domain"
 )
@@ -53,13 +54,11 @@ func (l *largeProjectBackfill) verifyExactChild(ctx context.Context, kind string
 	if err := owner.reserve(ctx, uint64(len(body)+1)); err != nil {
 		return err
 	}
-	unwrapped := make([]byte, len(body)+1)
+	var unwrapped []byte
 	if kind == projectMilestoneField {
-		unwrapped[0] = '{'
-		copy(unwrapped[1:], body)
+		unwrapped = slices.Concat([]byte("{"), body)
 	} else {
-		copy(unwrapped, body)
-		unwrapped[len(body)] = '}'
+		unwrapped = slices.Concat(body, []byte("}"))
 	}
 	original, err := largeRowPartBytes(ctx, owner, part, 1)
 	if err != nil {

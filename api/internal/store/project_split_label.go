@@ -72,8 +72,5 @@ func spliceRemovedLabelIDs(ctx context.Context, work *ResourceRead, before []byt
 	if len(StripJSONNUL(value)) != len(value) {
 		return nil, ErrMetadataRecordQuery
 	}
-	out := make([]byte, 0, len(before)-int(part.size)+len(value))
-	out = append(out, before[:part.start]...)
-	out = append(out, value...)
-	return append(out, before[end:]...), ctx.Err()
+	return slices.Concat(before[:part.start], value, before[end:]), ctx.Err()
 }
