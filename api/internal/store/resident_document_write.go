@@ -1,13 +1,16 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,48 +20,9 @@ import (
 	"flow/api/internal/idgen"
 )
 
-// The resident document write (design in
-// docs/bounded-metadata-performance.md, "What document and project edits
-// spend").
-//
-// The scoped image writer (mutateBoundedScopedImage) derives a document
-// edit's callback inputs, its row comparison, its stored rows and its webhook
-// and realtime payloads from the spool, streaming the document's body
-// several times, all under the workspace write lock. This path derives all of
-// them from point reads of the installed generation the writer pinned
-// (readDocumentPointBase, document_point_write.go: the document, the projects
-// it links or unlinks and the callback's authorization inputs, nothing else
-// decoded) and the callback's result. Editor saves commit with SQL row and
-// authorization locks and a metadata revision fence. They leave the shared
-// viewer and user directory alone. Other edits retain the scoped writer's
-// workspace lock and display reconciliation.
-//
-// What the edit's outputs depend on besides the edited records, and how this
-// path stays exact:
-//
-//   - Display refresh (refreshLegacyDisplayImage) rewrites the people embedded
-//     in members, projects, initiatives, project and initiative updates and
-//     the loaded comments, activities and notifications with the user
-//     directory's current values, and the scoped writer persists whatever it
-//     rewrote. This path runs only when that refresh changes nothing: the
-//     scoped writer's own check of each record (documentPointDisplayCurrent,
-//     remembered per record frame) and, for the loaded content, per edit.
-//   - Actor substitution (prepareLegacyActorImage) replaces the viewer and
-//     the actor's user record with the request's actor, and the scoped writer
-//     persists both. This path runs only when the stored user equals the
-//     actor (Via aside, which is never stored).
-//   - The callback reads the workspace's authorization collections, the user
-//     directory, the document, its subscriptions and linked projects, the
-//     document's comments, activities and notifications (SQL rows) and the
-//     former-member and collaboration lookups (SQL). The metadata come from
-//     the pinned generation, verified by the stored stamp. The content rows
-//     and any lookups used by the callback are rechecked in the transaction.
-//   - The previous values and the realtime entity are resolved as the scoped
-//     writer resolves them (metadataAggregateResolve), in the pinned and the
-//     next generation.
-//
-// The scoped writer remains the fallback for edits outside this path.
-// Editor saves retry races and refuse shapes whose point inputs cannot be proved current.
+// Editor requests use a canonical SQL snapshot and a per-document commit
+// fence. The installed source participates only in best-effort publication.
+// Other resident mutations still use the legacy display and viewer protocol.
 
 // Resident write counters (load measurement and tests).
 var (
@@ -133,8 +97,9 @@ type residentRecordChange struct {
 	raw, previous []byte
 	// displayOnly: the rows differ only in display data, which the
 	// scoped writer's array fast path does not write.
-	displayOnly  bool
-	packDocument bool
+	displayOnly   bool
+	packDocument  bool
+	resourcePatch *documentResourcePatch
 }
 
 // residentDocumentEdit is one prepared edit: everything the commit writes.
@@ -166,7 +131,11 @@ type residentDocumentEdit struct {
 	actor         domain.User
 	lookups       *issueEditorLookups
 	optimistic    bool
+	unchanged     bool
 	authzEpoch    string
+	deadline      time.Time
+	saveFence     *documentSaveFence
+	writesPolicy  bool
 	packDocument  bool
 }
 
@@ -177,23 +146,22 @@ func (e *residentDocumentEdit) release() {
 	}
 }
 
-// writeResidentDocument makes the document edit from point reads of the
-// installed generation when it can. handled is false when the edit is left to the scoped writer
-// (nothing was written); otherwise err is the edit's outcome.
+// Scope paged verification to the editor's incremental retry. A journal
+// generation change must still refuse the save without starting a full load.
+type documentSaveCatchUpKey struct{}
+
+type documentSaveLockedHookKey struct{}
+
+// Only legacy mutations may hand off to the scoped image writer.
 func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, eventType string, payload any, request *documentUpdateImageProfile, mutate func(*domain.Bootstrap) (string, error), webhookEnabled bool, outcome *residentWriteOutcome) (handled bool, err error) {
 	optimistic := request.request.EditorSave && s.DocumentPointSaveEnabled()
 	finish := func(reason string) (bool, error) {
-		// A chunked body this database cannot rewrite as a point write never
-		// becomes writable by retrying; the scoped writer saves it.
-		if optimistic && reason != residentChunkedBody {
+		if optimistic {
 			traceDocumentFallback(ctx, reason, "refused")
-			if residentSourceBehind(reason) {
-				return true, errors.Join(ErrDatabaseWriteBusy, ErrDocumentSaveSourceBehind)
-			}
 			if reason == residentSaveBeforeCommitDeadline {
 				return true, errDocumentSaveDeadline
 			}
-			return true, ErrDatabaseWriteBusy
+			return true, ErrConcurrentWrite
 		}
 		traceDocumentFallback(ctx, reason, "scoped")
 		return false, nil
@@ -203,27 +171,11 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 		return finish("bounded metadata unavailable")
 	case ctx.Value(metadataTimestampOperationKey{}) != nil:
 		return finish("timestamp operation")
-	case len(request.scope.IssueIDs) != 0:
+	case !optimistic && len(request.scope.IssueIDs) != 0:
 		return finish("explicit issue scope")
 	}
-	if optimistic {
-		// Editor saves already take the workspace authorization lock at
-		// commit. Take turns locally before preparation so the next save
-		// starts with the generation the previous one has installed.
-		wait, cancel := context.WithTimeout(ctx, documentSaveQueueLimit)
-		release, err := s.db.documentSaves.lockContext(wait, workspace)
-		cancel()
-		traceMark(ctx, "save_queue")
-		if err != nil {
-			if ctx.Err() != nil {
-				return true, ctx.Err()
-			}
-			return finish("editor save queue busy")
-		}
-		defer release()
-	}
 	var retryUntil time.Time
-	deadlineRetries, sourceRefreshes := 0, 0
+	deadlineRetries := 0
 	retryWindow := documentSaveRetryWindow
 	attemptLimit := residentWriteAttempts
 	if optimistic {
@@ -248,19 +200,7 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 		} else if !residentRaceReason(reason) {
 			return finish(reason)
 		}
-		// Rerun the callback against a fresh generation after an abandoned
-		// transaction or a concurrent change. Coordinated writers can reload
-		// a peer revision here; the uncoordinated scoped writer merges it.
 		if optimistic {
-			if attempt >= minimumDocumentSaveAttempts-1 && sourceRefreshes < documentSaveSourceRefreshes && residentSourceBehind(reason) {
-				sourceRefreshes++
-				if s.tryRefreshKnownMetadataSource(ctx, workspace) {
-					retryUntil = time.Time{}
-				}
-				traceMark(ctx, "snapshot_refresh")
-			}
-			// Allow a few complete attempts even when preparation or rollback
-			// uses the time normally reserved for waiting on publication.
 			if retryUntil.IsZero() {
 				retryUntil = time.Now().Add(retryWindow)
 			} else if attempt >= minimumDocumentSaveAttempts && time.Now().After(retryUntil) {
@@ -274,8 +214,8 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 			if s.coordinator == nil {
 				return finish(reason)
 			}
-			if err := s.ReloadWorkspace(ctx, workspace); err != nil {
-				return finish(reason)
+			if err := s.RefreshInstalledMetadataSource(ctx, workspace); err != nil {
+				return true, PreWriteDatabaseError(err)
 			}
 		}
 		if !optimistic {
@@ -289,8 +229,6 @@ const (
 	residentWriteAttempts            = 3
 	documentSaveAttempts             = 20
 	minimumDocumentSaveAttempts      = 4
-	documentSaveSourceRefreshes      = 2
-	documentSaveQueueLimit           = time.Second
 	documentSaveRetryWindow          = 650 * time.Millisecond
 	documentSaveCommitLimit          = 750 * time.Millisecond
 	mysqlDocumentSaveCommitLimit     = 1500 * time.Millisecond
@@ -308,14 +246,6 @@ const (
 	residentSaveBeforeCommitDeadline = "document transaction deadline"
 	residentChunkedBody              = "document body stored in chunks"
 )
-
-func residentSourceBehind(reason string) bool {
-	switch reason {
-	case residentBehind, "generation stamp unknown", "workspace not installed", "record row missing":
-		return true
-	}
-	return false
-}
 
 // residentRaceReason: the fallback was caused by a concurrent write, so the
 // edit can be prepared again on the generation that write installed.
@@ -338,7 +268,7 @@ func (s *SQLiteStore) writeResidentDocumentOnce(ctx context.Context, workspace, 
 	} else {
 		traceStart(ctx, "resident")
 	}
-	err = edit.prepare(ctx, payload, mutate, webhookEnabled)
+	dsPath(ctx,optimistic,"prep");err = edit.prepare(ctx, payload, mutate, webhookEnabled)
 	if errors.Is(err, ErrMetadataWorkBudget) && !optimistic {
 		// The scoped writer can stream records the in-memory edit cannot
 		// admit. Nothing has reached the write transaction yet.
@@ -350,6 +280,9 @@ func (s *SQLiteStore) writeResidentDocumentOnce(ctx context.Context, workspace, 
 			(*hook)()
 		}
 		err = edit.commit(ctx, outcome)
+	}
+	if optimistic && !outcome.written && errors.Is(err, ErrConcurrentWrite) {
+		err = residentFallback("concurrent commit")
 	}
 	if reason, fallback := residentFallbackReason(err); fallback {
 		// The scoped writer admits its own work and runs the callback
@@ -390,11 +323,18 @@ func (s *SQLiteStore) writeResidentDocumentOnce(ctx context.Context, workspace, 
 	return true, "", err
 }
 
-// prepare pins the installed generation, reads the edit's base from it, runs
-// the callback on inputs taken from the base and derives every output of the
-// edit.
+// Keep legacy callback selection separate from the SQL snapshot.
 func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate func(*domain.Bootstrap) (string, error), webhookEnabled bool) error {
 	s := e.store
+	owner := &ResourceRead{store: s}
+	e.owner = owner
+	if !registerMetadataOutputClose(ctx, owner.Close) {
+		owner.Close()
+		return ErrBoundedMetadataCoverage
+	}
+	if e.optimistic {
+		return e.prepareSQL(ctx, payload, mutate, webhookEnabled)
+	}
 	stored, err := s.retainMetadataLogicalSource(ctx, e.workspace)
 	if err != nil {
 		if errors.Is(err, ErrBoundedMetadataCoverage) {
@@ -402,32 +342,14 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 		}
 		return err
 	}
-	e.stored = stored
-	// The generation is released when the edit's outputs are: the
-	// callback's result may reference its values.
-	owner := &ResourceRead{store: s, source: stored}
-	e.owner = owner
-	if !registerMetadataOutputClose(ctx, owner.Close) {
-		owner.Close()
-		return ErrBoundedMetadataCoverage
-	}
+	e.stored, owner.source = stored, stored
 	if stored.Stamp().revision < 0 || stored.behind.Load() {
 		return residentFallback("generation stamp unknown")
 	}
-	if e.optimistic {
-		stamp, epoch, err := s.accessStampAndEpoch(ctx, e.workspace)
-		if err != nil {
-			return err
-		}
-		if stamp != stored.Stamp() {
-			return residentFallback(residentBehind)
-		}
-		e.authzEpoch = epoch
-		traceMark(ctx, "point_stamp")
-	} else if current, err := s.residentStampCurrent(ctx, nil, e.workspace, stored); err != nil {
+	if current, err := s.residentStampCurrent(ctx, nil, e.workspace, stored); err != nil {
 		return err
 	} else if !current {
-		return residentFallback("generation behind the stored stamp")
+		return residentFallback(residentBehind)
 	}
 	if err := owner.reserve(ctx, 128<<10); err != nil {
 		return err
@@ -441,15 +363,10 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 	if base.data.Workspace.ID == "" || base.data.Workspace.ID != stored.Stamp().workspaceID {
 		return residentFallback("workspace identity")
 	}
-	if e.optimistic && len(base.documents) > 1 {
-		return residentFallback("document stored more than once")
-	}
-	if !e.optimistic {
-		if current, err := s.metadataResidency.documentPointDisplayCurrent(ctx, e.workspace, stored); err != nil {
-			return err
-		} else if !current {
-			return residentFallback("display refresh pending")
-		}
+	if current, err := s.metadataResidency.documentPointDisplayCurrent(ctx, e.workspace, stored); err != nil {
+		return err
+	} else if !current {
+		return residentFallback("display refresh pending")
 	}
 	traceMark(ctx, "display_check")
 	actor, hasActor := actorFromContext(ctx)
@@ -470,18 +387,15 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 		if err != nil {
 			return err
 		}
-		if e.optimistic && !applyRole {
-			return ErrAuthForbidden
-		}
 	}
-	if e.optimistic && e.profile.request.PrepareEditorSave != nil {
-		policy := domain.Bootstrap{Workspace: base.data.Workspace, WorkspaceSettings: base.data.WorkspaceSettings, ViewerRole: role}
-		if err := e.profile.request.PrepareEditorSave(ctx, policy); err != nil {
-			return err
-		}
-	}
+	return e.runCallback(ctx, payload, mutate, webhookEnabled, role, teams, applyRole)
+}
+
+func (e *residentDocumentEdit) runCallback(ctx context.Context, payload any, mutate func(*domain.Bootstrap) (string, error), webhookEnabled bool, role string, teams []string, applyRole bool) error {
+	base, s, owner := e.base, e.store, e.owner
+	actor, hasActor := e.actor, e.actor.ID != ""
 	selected, found := base.selectedDocument()
-	if found && e.profile.request.ReadExistingIssue && selected.IssueID != "" {
+	if !e.optimistic && found && e.profile.request.ReadExistingIssue && selected.IssueID != "" {
 		return residentFallback("linked issue scope")
 	}
 	resource := e.profile.request.Ref
@@ -510,6 +424,9 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 
 	data := e.inputs(actor, hasActor)
 	data.Issues = []domain.Issue{}
+	if e.optimistic {
+		data.Issues = base.data.Issues
+	}
 	data.Comments, data.Activities = e.content.Comments, e.content.Activities
 	data.Notifications, data.NotificationDeliveries = e.content.Notifications, e.content.NotificationDeliveries
 	if applyRole {
@@ -537,8 +454,7 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 		return err
 	}
 	e.before = cloneCallbackInput(data)
-	lookups, err := newIssueEditorLookups(ctx, &issueHotInputs{store: s, source: stored}, reader, e.workspace, data.Workspace.ID,
-		domain.Issue{DocumentContent: &domain.DocumentContent{ID: scopedImageEditorDocument(e.profile, data)}})
+	lookups, err := e.editorLookups(ctx, reader, data.Workspace.ID, scopedImageEditorDocument(e.profile, data))
 	if err != nil {
 		return err
 	}
@@ -569,31 +485,38 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 	rows.Close()
 	_ = reader.Rollback()
 	traceMark(ctx, "callback")
+	if e.optimistic && e.base.best >= 0 && errors.Is(callbackErr, ErrNoMutation) {
+		// A peer can change the row after the comparison. Check the same
+		// preimage and grant under lock before acknowledging a no-op.
+		e.unchanged, e.data = true, e.before
+		e.lookups = lookups
+		e.owner.release = append(e.owner.release, lookups.close)
+		return nil
+	}
 	if callbackErr != nil {
-		// The answer was computed on the pinned generation: it is the
-		// answer only while that generation is still the stored one.
 		if e.optimistic {
-			stamp, epoch, err := s.accessStampAndEpoch(ctx, e.workspace)
+			stamp, epoch, err := e.saveAccessStamp(ctx)
 			if err != nil {
 				return err
 			}
-			if epoch != e.authzEpoch {
+			if epoch != e.authzEpoch || stamp.workspaceID != e.saveFence.stamp.workspaceID {
 				return residentFallback("authorization changed")
 			}
-			if stamp != stored.Stamp() {
-				return residentFallback("generation changed during the callback")
-			}
-		} else if current, err := s.residentStampCurrent(ctx, nil, e.workspace, stored); err != nil {
+		} else if current, err := s.residentStampCurrent(ctx, nil, e.workspace, e.stored); err != nil {
 			return err
 		} else if !current {
 			return residentFallback("generation changed during the callback")
 		}
 		return callbackErr
 	}
-	if err := scopedImageCheckAggregate(ctx, e.profile, e.before, data, aggregate); err != nil {
+	var validation scopedImageWriteProfile = e.profile
+	if e.eventType == "document.created" {
+		validation = &portfolioDocumentImage{create: &PortfolioDocumentCreate{}}
+	}
+	if err := scopedImageCheckAggregate(ctx, validation, e.before, data, aggregate); err != nil {
 		return err
 	}
-	if err := e.profile.validate(e.before, data); err != nil {
+	if err := validation.validate(e.before, data); err != nil {
 		return err
 	}
 	e.data, e.aggregate = data, aggregate
@@ -602,7 +525,7 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 	}
 	// Keep the original lookup results until the commit transaction checks
 	// them. Neither the callback nor its read transaction runs again there.
-	if lookups.formerLoaded || lookups.updatesLoaded {
+	if lookups.formerLoaded || lookups.updatesLoaded { if dsActive.Load(){dsMu.Lock();dsCounts[fmt.Sprintf("opt%t-former%t-updates%t",e.optimistic,lookups.formerLoaded,lookups.updatesLoaded)]++;dsMu.Unlock()}
 		if !e.optimistic {
 			return residentFallback("callback read a lookup")
 		}
@@ -677,6 +600,12 @@ func (e *residentDocumentEdit) outputs(ctx context.Context, payload any, webhook
 	if len(e.profile.documentOrdinals) > 1 {
 		return residentFallback("document stored more than once")
 	}
+	if e.eventType == "document.created" {
+		next := after.Documents[0]
+		e.changes = append(e.changes, residentRecordChange{field: "documents", id: next.ID, after: next})
+		e.writesPolicy = true
+		e.profile.documentIndex = 0
+	}
 	for index, record := range base.documents {
 		if reflect.DeepEqual(before.Documents[index], after.Documents[index]) {
 			continue
@@ -715,6 +644,9 @@ func (e *residentDocumentEdit) outputs(ctx context.Context, payload any, webhook
 			index := e.profile.documentIndex
 			resolve := func(prior bool) (metadataAggregateNode, error) {
 				doc := after.Documents[index]
+				if prior && e.eventType == "document.created" {
+					return nil, nil
+				}
 				if prior {
 					doc = base.documents[index].value
 				}
@@ -725,11 +657,7 @@ func (e *residentDocumentEdit) outputs(ctx context.Context, payload any, webhook
 			}
 		}
 		traceMark(ctx, "publication")
-		if err := e.rebase(ctx); err != nil {
-			return err
-		}
-		traceMark(ctx, "rebase")
-		return e.prepareCandidate(ctx)
+		return e.encodeSQLChanges(ctx)
 	}
 	// The next generation: the pinned one with the changed records
 	// replaced, every other frame shared.
@@ -759,11 +687,12 @@ func (e *residentDocumentEdit) outputs(ctx context.Context, payload any, webhook
 			return err
 		}
 		defer nextImage.Release()
+		ref := eventAggregateRef(e.eventType, e.aggregate)
 		resolve := func(prior bool) (metadataAggregateNode, error) {
 			if prior {
-				return metadataAggregateResolve(ctx, metadataAggregateImage{Source: priorImage}, e.aggregate)
+				return metadataAggregateResolveRef(ctx, metadataAggregateImage{Source: priorImage}, ref)
 			}
-			return metadataAggregateResolve(ctx, metadataAggregateImage{Source: nextImage}, e.aggregate)
+			return metadataAggregateResolveRef(ctx, metadataAggregateImage{Source: nextImage}, ref)
 		}
 		if err := e.preparePublication(ctx, resolve, webhookEnabled); err != nil {
 			return err
@@ -797,22 +726,6 @@ func (e *residentDocumentEdit) preparePublication(ctx context.Context, resolve f
 	}
 	e.previous, e.realtime = publication.PreviousValues, publication.RealtimePayload
 	e.owner.release = append(e.owner.release, publication.Close)
-	return nil
-}
-
-func (e *residentDocumentEdit) prepareCandidate(ctx context.Context) error {
-	if e.packDocument {
-		// SQL packing can replace history bodies with references. Frame the
-		// final record once those references are known.
-		return nil
-	}
-	// The base is already an installed source, without transient content.
-	candidate, err := e.generation(ctx)
-	if err != nil {
-		return err
-	}
-	e.release()
-	e.candidate = candidate
 	return nil
 }
 
@@ -960,30 +873,51 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 			return err
 		}
 	}
-	baseStamp, err := e.commitStamp(ctx, tx)
+	if hook, ok := ctx.Value(documentSaveLockedHookKey{}).(func()); ok && e.optimistic {
+		hook()
+	}
+	dsBase(ctx);dsPath(ctx,e.optimistic,"rows");baseStamp, err := e.commitStamp(ctx, tx)
 	if err != nil {
 		return err
 	}
-	if baseStamp != e.stored.Stamp() {
-		return residentFallback("stored stamp moved")
-	}
-	if !e.optimistic {
-		if err := e.checkContent(ctx, tx); err != nil {
+	if e.optimistic {
+		if baseStamp.workspaceID != e.saveFence.stamp.workspaceID {
+			return ErrAuthForbidden
+		}
+		if err := e.checkSaveFence(ctx, tx, baseStamp); err != nil {
 			return err
 		}
+	} else if baseStamp != e.stored.Stamp() {
+		return residentFallback("stored stamp moved")
+	}
+	if err := e.checkContent(ctx, tx); err != nil {
+		return err
 	}
 	if err := e.checkLookups(ctx, tx); err != nil {
 		return err
 	}
 	if e.optimistic {
+		if err := e.writeNotifications(ctx, tx); err != nil {
+			return err
+		}
+		if err := e.lockSaveVersions(ctx, tx); err != nil {
+			return err
+		}
 		if err := e.lockEditorSaveEpoch(ctx, tx); err != nil {
 			return err
 		}
+		if e.unchanged {
+			return ErrNoMutation
+		}
+		if create := e.saveFence.create; create != nil {
+			a := newSmallRecordAttempt(s, tx, e.owner, e.workspace, baseStamp, nil)
+			if err := create.prependOrder(ctx, a); err != nil {
+				return err
+			}
+			e.changes[0].order = create.order
+		}
 	}
 	if err := e.writeRows(ctx, tx); err != nil {
-		return err
-	}
-	if err := e.writeNotifications(ctx, tx); err != nil {
 		return err
 	}
 	if err := e.writeViewer(ctx, tx); err != nil {
@@ -1029,87 +963,65 @@ func (e *residentDocumentEdit) commitStamp(ctx context.Context, tx *sqlTx) (copy
 // lockEditorSave keeps a checkpoint or permission change from passing the
 // editor's preimage check and then committing ahead of this save.
 func (e *residentDocumentEdit) lockEditorSave(ctx context.Context, tx *sqlTx) error {
-	lock := ""
-	if tx.dialect != "sqlite" {
-		lock = " FOR UPDATE"
-	}
-	var present int
-	err := tx.measureWriteLock(ctx, func() error {
-		return tx.QueryRowContext(ctx, `SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?`+lock,
-			e.workspace, e.base.selectedID).Scan(&present)
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return residentFallback("record row missing")
-	}
-	if err != nil {
+	if err := lockDocumentJournalMode(ctx, tx); err != nil {
 		return err
 	}
 	if token := e.profile.request.EditorSessionToken; token != "" {
-		// Session revocation locks the credential before changing the epoch.
-		if err := lockDocumentEditorSession(ctx, tx, token, e.actor.ID); err != nil {
+		deadline, err := lockDocumentSession(ctx, tx, e.workspace, token, e.actor.ID)
+		if err != nil {
+			return err
+		}
+		e.deadline = deadline
+	}
+	if e.saveFence.create == nil {
+		a := newSmallRecordAttempt(e.store, tx, e.owner, e.workspace, e.saveStamp(), nil)
+		err := tx.measureWriteLock(ctx, func() error {
+			return a.lockRecord(ctx, "documents", e.base.selectedID)
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrConcurrentWrite
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if head := e.profile.request.BodyGeneration; head != nil {
+		if head.Workspace != e.workspace || head.RecordID != e.base.selectedID {
+			return ErrDocumentBodyGeneration
+		}
+		var seed []byte
+		err := tx.QueryRowContext(ctx, "SELECT seed FROM document_body_generations WHERE workspace_key=? AND record_id=? AND collaboration_id=?",
+			e.workspace, head.RecordID, head.CollaborationID).Scan(&seed)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !bytes.Equal(seed, head.Seed) {
+			return ErrDocumentBodyGeneration
+		}
+		if err != nil {
 			return err
 		}
 	}
 	return e.checkEditorCheckpoint(ctx, tx)
 }
 
+// A legacy record can acquire normalized permissions even when the editor
+// only changes its title. Decide before taking the lock to avoid two shared
+// holders upgrading to exclusive during journal capture.
 func (e *residentDocumentEdit) lockEditorSaveEpoch(ctx context.Context, tx *sqlTx) error {
-	lock := ""
-	if tx.dialect != "sqlite" {
-		lock = " FOR UPDATE"
+	mode := authzEpochShared
+	if e.writesPolicy {
+		mode = authzEpochExclusive
 	}
-	workspaceID := e.stored.Stamp().workspaceID
-	var locked int64
+	authority := writeAuthorityFrom(ctx)
+	if authority == nil {
+		// A background fold or an internal edit has no HTTP admission.
+		authority = &WriteAuthority{workspace: e.workspace, workspaceID: e.saveStamp().workspaceID, epoch: e.authzEpoch}
+	}
 	err := tx.measureWriteLock(ctx, func() error {
-		err := tx.QueryRowContext(ctx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+lock, workspaceID).Scan(&locked)
-		if errors.Is(err, sql.ErrNoRows) {
-			// Normally the journal setup has already seeded this row.
-			_, err = tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING`, workspaceID)
-			if err == nil {
-				err = tx.QueryRowContext(ctx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+lock, workspaceID).Scan(&locked)
-			}
-		}
-		return err
+		return e.store.lockWriteAuthority(ctx, tx, authority, mode)
 	})
-	if err != nil {
-		return err
-	}
-	epoch, err := readAuthzEpoch(ctx, tx, workspaceID)
-	if err != nil {
-		return err
-	}
-	if epoch != e.authzEpoch {
+	if errors.Is(err, ErrResourceAccessChanged) && writeAuthorityFrom(ctx) == nil {
 		return residentFallback("authorization changed")
 	}
-	return nil
-}
-
-// The candidate changes no policy fields. A newer installation can already
-// include this SQL commit, in which case it keeps its generation.
-func (e *residentDocumentEdit) commitEditorSave(ctx context.Context, tx *sqlTx, base copyStamp, outcome *residentWriteOutcome) error {
-	if e.candidate == nil {
-		e.packDocument = false
-		if err := e.prepareCandidate(ctx); err != nil {
-			return err
-		}
-	}
-	publication, err := e.store.prepareMetadataLogicalPublication(ctx, tx, e.workspace, e.candidate, base, true, true)
-	if err != nil {
-		return err
-	}
-	e.candidate = nil
-	defer publication.Close()
-	if err := tx.commit(func() error {
-		outcome.written = true
-		return publication.Install()
-	}); err != nil {
-		if errors.Is(err, ErrConcurrentWrite) {
-			return residentFallback("concurrent commit")
-		}
-		return err
-	}
-	traceMark(ctx, "commit")
-	return nil
+	return err
 }
 
 // residentDeadlockFallback turns a transaction the database rolled back to
@@ -1145,8 +1057,7 @@ func (e *residentDocumentEdit) checkLookups(ctx context.Context, tx *sqlTx) erro
 	if before == nil {
 		return nil
 	}
-	current, err := newIssueEditorLookups(ctx, &issueHotInputs{store: e.store, source: e.stored}, tx, e.workspace, before.workspaceID,
-		domain.Issue{DocumentContent: &domain.DocumentContent{ID: before.documentID}})
+	current, err := e.editorLookups(ctx, tx, before.workspaceID, before.documentID)
 	if err != nil {
 		return err
 	}
@@ -1229,6 +1140,7 @@ func (e *residentDocumentEdit) rebaseRecord(ctx context.Context, reader *sqlTx, 
 		// The exact installed stamp covers the preimage, including bodies
 		// that are larger than the normal row comparison budget.
 		change.packDocument, e.packDocument = true, true
+		e.writesPolicy = true
 		return nil
 	}
 	if err := work.reserve(ctx, uint64(size)*3+4096); err != nil {
@@ -1242,11 +1154,25 @@ func (e *residentDocumentEdit) rebaseRecord(ctx context.Context, reader *sqlTx, 
 	if row == nil || int64(len(row)) != size {
 		return residentFallback("stored stamp moved before the rebase")
 	}
+	if change.field == "projects" {
+		phase, err := e.store.coldProjectPhase(ctx, reader, e.saveStamp())
+		if err != nil {
+			return err
+		}
+		if phase >= projectSplitCompact {
+			return e.prepareDocumentResources(ctx, reader, work, change, row, phase)
+		}
+		// Never merge an orphaned compact header as an ordinary project.
+		if _, err := legacySummaryImage(ctx, work, row); err != nil {
+			return err
+		}
+	}
 	if isPackedDocumentRecord(change.field, row) {
 		if !e.optimistic || !canPack {
 			return residentFallback(residentChunkedBody)
 		}
 		change.packDocument, e.packDocument = true, true
+		e.writesPolicy = true
 		return nil
 	}
 	base, releaseBase, err := e.store.encodeMetadataMutationPayload(ctx, change.before)
@@ -1304,10 +1230,155 @@ func (e *residentDocumentEdit) rebaseRecord(ctx context.Context, reader *sqlTx, 
 		}
 	}
 	change.displayOnly = refs.equalDisplayData(base, ours)
+	if e.optimistic && !change.displayOnly && !e.writesPolicy {
+		e.writesPolicy = !editorPolicyUnchanged(change.field, row, StripJSONNUL(ours))
+	}
 	change.previous, change.raw = base, ours
 	e.owner.release = append(e.owner.release, releaseBase, releaseOurs)
 	releaseBase, releaseOurs = nil, nil
 	return nil
+}
+
+// A document edit can change only a project's resources. Full-row merge
+// would interpret a compact header's absent children as deletions. Keep
+// the exact installed project and patch one physical member instead.
+type documentResourcePatch struct {
+	image        projectResourceImage
+	phase        int
+	compact      bool
+	offset, size int64
+	value        []byte
+}
+
+// rebase has checked the installed stamp in this repeatable read snapshot.
+// Check the physical parent and its children here, before taking any locks.
+func (e *residentDocumentEdit) prepareDocumentResources(ctx context.Context, reader *sqlTx, work *ResourceRead, change *residentRecordChange, row []byte, phase int) error {
+	a := newSmallRecordAttempt(e.store, reader, work, e.workspace, e.saveStamp(), e.stored)
+	image, err := a.projectResourceImage(ctx, change.id, "")
+	if err != nil {
+		return err
+	}
+	if image.size != int64(len(row)) {
+		return ErrRecordJournalCoverage
+	}
+	if err := work.reserve(ctx, 128<<10); err != nil {
+		return err
+	}
+	index, err := projectSplitCompactHeader(ctx, legacySessionJSONPart{bytes.NewReader(row), 0, image.size}, change.id, phase)
+	if err != nil {
+		return err
+	}
+	if index.compact {
+		if reader.dialect == "sqlite" {
+			if err := rejectCompactProjectAliases(ctx, reader, e.workspace, change.id); err != nil {
+				return err
+			}
+		}
+		// Reuse the header above instead of spooling and parsing it again.
+		writer := projectSplitCompactWriter{ctx: ctx, out: io.Discard}
+		if err := writer.expand(index, work, reader, e.workspace, change.id); err != nil {
+			return err
+		}
+	} else if err := work.writeExpandedProject(ctx, reader, e.workspace, change.id, phase, io.Discard); err != nil {
+		// A mixed-phase embedded project must still match its child rows.
+		return err
+	}
+	ranges := index.resourceRanges()
+	part := ranges[0]
+	if part.field != "resources" {
+		part = ranges[1]
+	}
+	value, err := encodeOwnedMetadataValue(ctx, e.owner, change.after.(domain.Project).Resources)
+	if err != nil {
+		return err
+	}
+	if err := e.owner.reserve(ctx, uint64(len(part.prefix)+len(value))*2+128); err != nil {
+		return err
+	}
+	value = StripJSONNUL(value)
+	if part.prefix != "" {
+		value = append([]byte(part.prefix), value...)
+	}
+	if image.size-part.size+int64(len(value)) > metadataLogicalFrameBytes {
+		return ErrMetadataWorkBudget
+	}
+	change.resourcePatch = &documentResourcePatch{
+		image: image, phase: phase, compact: index.compact,
+		offset: part.offset, size: part.size, value: value,
+	}
+	return nil
+}
+
+func (p *documentResourcePatch) apply(ctx context.Context, a *smallRecordAttempt, id string) error {
+	// The document and epoch are locked already. In particular never
+	// queue behind a writer which may next require either of them.
+	if a.lock != "" {
+		a.lock += " NOWAIT"
+		a.shareLock += " NOWAIT"
+	}
+	if err := a.lockRecord(ctx, "projects", id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) || databaseLockWait(err) || DatabaseErrorCode(err) == "mysql_3572" {
+			return ErrConcurrentWrite
+		}
+		return err
+	}
+	if err := a.lockResourceSplitPhase(ctx, id, p.phase, p.compact); err != nil {
+		return err
+	}
+	current, err := a.projectResourceImage(ctx, id, a.shareLock)
+	if err != nil {
+		return err
+	}
+	if current != p.image {
+		return ErrConcurrentWrite
+	}
+	expr := "CAST(SUBSTR(CAST(data AS BLOB),1,?) || ? || SUBSTR(CAST(data AS BLOB),?) AS BLOB)"
+	switch a.tx.dialect {
+	case "mysql":
+		expr = "CONCAT(SUBSTR(data,1,?),?,SUBSTR(data,?))"
+	case "postgres":
+		expr = "SUBSTR(data,1,?) || ?::bytea || SUBSTR(data,?)"
+	}
+	return a.recordPatch(ctx, "projects", id, expr, []any{p.offset, p.value, p.offset + p.size + 1})()
+}
+
+// Compare the actual stored policy paths with the proposed row, before
+// the write transaction. Comparing two normalized Go values would miss
+// synthesized fields. Reuse the journal path list and the existing rebase
+// scratch admission. Packed records lack a comparable preimage.
+func editorPolicyUnchanged(field string, stored, next []byte) bool {
+	if bytes.Equal(stored, next) {
+		return true
+	}
+	var paths []string
+	for _, p := range journalPolicyFields {
+		if p.field == field {
+			paths = p.paths
+			break
+		}
+	}
+	if len(paths) == 0 {
+		return false
+	}
+	var before, after map[string]json.RawMessage
+	if json.Unmarshal(stored, &before) != nil || json.Unmarshal(next, &after) != nil {
+		return false
+	}
+	for _, path := range paths {
+		name, sub, nested := strings.Cut(path, ".")
+		left, right := before[name], after[name]
+		if bytes.Equal(left, right) {
+			continue
+		}
+		if !nested || strings.Contains(sub, ".") {
+			return false
+		}
+		var a, b map[string]json.RawMessage
+		if json.Unmarshal(left, &a) != nil || json.Unmarshal(right, &b) != nil || !bytes.Equal(a[sub], b[sub]) {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *residentDocumentEdit) adoptRebasedRecord(ctx context.Context, work *ResourceRead, change *residentRecordChange, kind reflect.Type, result storedMerge) error {
@@ -1338,6 +1409,9 @@ func (e *residentDocumentEdit) writeRows(ctx context.Context, tx *sqlTx) error {
 	for index := range e.changes {
 		change := &e.changes[index]
 		if change.packDocument {
+			if err := checkDocumentBodyReplacement(ctx, tx, e.workspace, change.id); err != nil {
+				return err
+			}
 			plan := &legacyMetadataWritePlan{store: e.store, tx: tx, workspace: e.workspace}
 			doc := change.after.(domain.Document)
 			owner := &ResourceRead{store: e.store}
@@ -1355,6 +1429,15 @@ func (e *residentDocumentEdit) writeRows(ctx context.Context, tx *sqlTx) error {
 			continue
 		}
 		if change.displayOnly {
+			continue
+		}
+		if patch := change.resourcePatch; patch != nil {
+			a := newSmallRecordAttempt(e.store, tx, e.owner, e.workspace, e.saveStamp(), e.stored)
+			if err := patch.apply(ctx, a, change.id); errors.Is(err, ErrConcurrentWrite) {
+				return residentFallback("concurrent commit")
+			} else if err != nil {
+				return err
+			}
 			continue
 		}
 		if err := writeOwnedMetadataRecordRow(ctx, e.store, tx, e.workspace, metadataRecordKey{change.field, change.id}, metadataRecord{data: change.raw, order: change.order}, change.previous); err != nil {

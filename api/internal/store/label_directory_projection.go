@@ -45,10 +45,10 @@ func (r *ResourceDirectoryRead) beginLabelDirectorySnapshot(ctx context.Context)
 // cannot be certified at its revision.
 func (r *ResourceDirectoryRead) bindLabelDirectorySource(ctx context.Context, tx *sqlTx) error {
 	source := r.owner.source
-	if source.Stamp().workspaceID != r.stamp.workspaceID {
+	if source != nil && source.Stamp().workspaceID != r.stamp.workspaceID {
 		return ErrAuthForbidden
 	}
-	current := source.Stamp() == r.stamp && !source.behind.Load() || r.owner.adoptDirectorySnapshotSource(ctx, r.workspace, r.stamp)
+	current := source != nil && source.Stamp() == r.stamp && !source.behind.Load() || r.owner.adoptDirectorySnapshotSource(ctx, r.workspace, r.stamp)
 	if current && r.labelPage {
 		return nil
 	}

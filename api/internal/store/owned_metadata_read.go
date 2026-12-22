@@ -25,6 +25,7 @@ type InstalledMetadataRead struct {
 	release    func()
 	selections map[*OwnedMetadataSelection]struct{}
 	closed     bool
+	pinned     bool // The caller asked for the generation of an earlier read.
 }
 
 // OwnedMetadataSelection owns Data and its complete processing/encoding
@@ -75,6 +76,7 @@ func (s *SQLiteStore) BeginInstalledMetadataRead(ctx context.Context, workspace 
 		return &InstalledMetadataRead{
 			store: s, workspace: strings.Clone(parent.workspace), source: source,
 			release: release, selections: map[*OwnedMetadataSelection]struct{}{},
+			pinned: true,
 		}, true, nil
 	}
 	for {
@@ -144,6 +146,9 @@ func (s *SQLiteStore) BeginInstalledMetadataRead(ctx context.Context, workspace 
 // charged independently, and nested authority/read helpers admit their own
 // work instead of borrowing its deliberately small descriptor allowance.
 func (r *InstalledMetadataRead) Context(ctx context.Context) (context.Context, error) {
+	if err := requireUnpinnedWorkspace(ctx); err != nil {
+		return nil, err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -159,6 +164,9 @@ func (r *InstalledMetadataRead) Context(ctx context.Context) (context.Context, e
 }
 
 func (r *InstalledMetadataRead) retainSource(ctx context.Context, workspace string) (*metadataLogicalSource, error) {
+	if err := requireUnpinnedWorkspace(ctx); err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -344,6 +352,9 @@ func (s *OwnedMetadataSelection) Close() {
 }
 
 func installedMetadataReadFromContext(ctx context.Context, s *SQLiteStore, workspace string) (*InstalledMetadataRead, bool, error) {
+	if err := requireUnpinnedWorkspace(ctx); err != nil {
+		return nil, true, err
+	}
 	if writing, _ := ctx.Value(scopedMetadataWriteKey{}).(bool); writing {
 		return nil, false, nil
 	}

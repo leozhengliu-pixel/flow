@@ -44,8 +44,14 @@ func (s *SQLiteStore) RealtimeSourceVersion(ctx context.Context, workspace strin
 	if err != nil {
 		return EventSourceVersion{}, err
 	}
+	// Route only the live proof. Sync pages call eventSourceVersionAt
+	// directly and must retain their bound SQL snapshot.
+	return s.eventSourceVersionAt(s.db.withCriticalReads(ctx), workspace)
+}
+
+func (s *SQLiteStore) eventSourceVersionAt(ctx context.Context, workspace string) (EventSourceVersion, error) {
 	var version EventSourceVersion
-	err = s.db.QueryRowContext(ctx, `SELECT `+realtimeSourceVersionColumns+` FROM workspace_states WHERE workspace_key=?`, workspace, workspace, workspace, workspace).Scan(&version.WorkspaceID, &version.Metadata, &version.Issues)
+	err := s.db.QueryRowContext(ctx, `SELECT `+realtimeSourceVersionColumns+` FROM workspace_states WHERE workspace_key=?`, workspace, workspace, workspace, workspace).Scan(&version.WorkspaceID, &version.Metadata, &version.Issues)
 	return version, err
 }
 
@@ -63,7 +69,7 @@ func (s *SQLiteStore) RealtimeSourceVersionAndEpoch(ctx context.Context, workspa
 	var epoch int64
 	var generation string
 	var enabled int
-	err = s.db.QueryRowContext(ctx, `SELECT `+realtimeSourceVersionColumns+`,
+	err = s.db.QueryRowContext(s.db.withCriticalReads(ctx), `SELECT `+realtimeSourceVersionColumns+`,
 	 COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=`+recordJournalIdentity(s.db, "workspace_states.workspace_id")+`),0),m.generation,m.enabled
 	 FROM workspace_states CROSS JOIN record_journal_mode m WHERE workspace_key=? AND m.id=1`, workspace, workspace, workspace, workspace).
 		Scan(&version.WorkspaceID, &version.Metadata, &version.Issues, &epoch, &generation, &enabled)
@@ -90,6 +96,8 @@ type EventPolicySource struct {
 	version   EventSourceVersion
 	metadata  domain.Bootstrap
 	bytes     int
+	live      *liveTeamSlot
+	installed bool // projected from a matching logical image, not sparse SQL
 }
 
 type eventPolicySourceKey struct{}
@@ -227,6 +235,24 @@ func (s *SQLiteStore) RefreshEventResetAccess(ctx context.Context, previous Even
 }
 
 func (s *SQLiteStore) ResolveEventAccessFromSource(ctx context.Context, source *EventPolicySource, principal string, key *domain.APIKey) (EventAccess, error) {
+	return s.resolveEventAccess(ctx, source, principal, key, "")
+}
+
+// ResolveLiveProjectAccess allows unrelated writes between the live authority
+// sample and a cache miss. The caller must prove the project version, epoch and
+// credential again at delivery. This does not certify a replay snapshot.
+func (s *SQLiteStore) ResolveLiveProjectAccess(ctx context.Context, source *EventPolicySource, version EventSourceVersion, epoch, principal string, key *domain.APIKey) (EventAccess, error) {
+	if !s.RealtimeEpochsReady() || epoch == "" ||
+		source == nil || source.version != version || version.Metadata < 0 || version.WorkspaceID == "" {
+		return EventAccess{}, ErrEventAccessStale
+	}
+	if !s.BoundedMetadataEnabled() || !s.metadataResidency.requireCoverage {
+		return s.ResolveEventAccessFromSource(ctx, source, principal, key)
+	}
+	return s.resolveEventAccess(ctx, source, principal, key, epoch)
+}
+
+func (s *SQLiteStore) resolveEventAccess(ctx context.Context, source *EventPolicySource, principal string, key *domain.APIKey, liveEpoch string) (EventAccess, error) {
 	if source == nil || source.store != s || principal == "" {
 		return EventAccess{}, ErrAuthForbidden
 	}
@@ -234,6 +260,10 @@ func (s *SQLiteStore) ResolveEventAccessFromSource(ctx context.Context, source *
 	if err != nil {
 		return EventAccess{}, err
 	}
+	return s.resolveEventAccessAt(ctx, source, principal, key, liveEpoch)
+}
+
+func (s *SQLiteStore) resolveEventAccessAt(ctx context.Context, source *EventPolicySource, principal string, key *domain.APIKey, liveEpoch string) (EventAccess, error) {
 	workspace := source.workspace
 	var expiresAt *time.Time
 	if key != nil {
@@ -253,8 +283,16 @@ func (s *SQLiteStore) ResolveEventAccessFromSource(ctx context.Context, source *
 			expiresAt = &deadline
 		}
 	}
-	ctx = context.WithValue(ctx, eventPolicySourceKey{}, source)
-	access, err := s.ResolveAccess(ctx, workspace, principal, key)
+	var live *EventPolicySource
+	if liveEpoch == "" {
+		ctx = context.WithValue(ctx, eventPolicySourceKey{}, source)
+	} else {
+		// Never let the borrowed source verify its own label. Only a
+		// matching independent SQL proof can supply the team directory.
+		ctx = context.WithValue(ctx, eventPolicySourceKey{}, struct{}{})
+		live = source
+	}
+	access, err := s.resolveAccess(ctx, workspace, principal, key, false, live)
 	if err != nil {
 		return EventAccess{}, err
 	}
@@ -264,13 +302,60 @@ func (s *SQLiteStore) ResolveEventAccessFromSource(ctx context.Context, source *
 	if !access.policy.metadata.Viewer.Active || access.policy.metadata.Viewer.Deleted {
 		return EventAccess{}, ErrAuthForbidden
 	}
-	if access.policy.stamp.workspaceID != source.version.WorkspaceID || access.policy.stamp.revision != source.version.Metadata {
+	stamp := access.policy.stamp
+	if stamp.workspaceID != source.version.WorkspaceID {
+		return EventAccess{}, ErrEventAccessStale
+	}
+	if liveEpoch != "" {
+		current, shared := &access.policy.metadata, &source.metadata
+		if access.AuthzEpoch != liveEpoch || stamp.revision < source.version.Metadata ||
+			current.Workspace != shared.Workspace || !reflect.DeepEqual(current.Teams, shared.Teams) ||
+			!sameProjectEventSettings(current.TeamSettings, shared.TeamSettings, source.installed) {
+			return EventAccess{}, ErrEventAccessStale
+		}
+		// Retain one charged directory and the newly resolved principal and scope.
+		current.Workspace, current.Teams, current.TeamSettings = shared.Workspace, shared.Teams, shared.TeamSettings
+	} else if stamp.revision != source.version.Metadata {
 		// ResolveAccess read a newer policy than the source: a revision race,
 		// not a denial. Live principal and credential checks above and in
 		// ResolveAccess still deny genuinely revoked access first.
 		return EventAccess{}, ErrEventAccessStale
 	}
 	return EventAccess{AccessContext: access, version: source.version, source: source, expiresAt: expiresAt}, nil
+}
+
+// A certified installed image may supply these four defaults for sparse
+// SQL settings. No project visibility check distinguishes an empty membership
+// restriction from "open". Preserve the grants derived from the live SQL read.
+func sameProjectEventSettings(current, shared map[string]domain.TeamSettings, installed bool) bool {
+	if !installed {
+		return reflect.DeepEqual(current, shared)
+	}
+	if (current == nil) != (shared == nil) || len(current) != len(shared) {
+		return false
+	}
+	for id, row := range current {
+		other, ok := shared[id]
+		if !ok {
+			return false
+		}
+		if row.MembershipRestriction == "" && other.MembershipRestriction == "open" {
+			row.MembershipRestriction = "open"
+		}
+		if row.SettingsPermission == "" && other.SettingsPermission == "allMembers" {
+			row.SettingsPermission = "allMembers"
+		}
+		if row.LabelPermission == "" && other.LabelPermission == "allMembers" {
+			row.LabelPermission = "allMembers"
+		}
+		if row.MemberPermission == "" && other.MemberPermission == "allMembers" {
+			row.MemberPermission = "allMembers"
+		}
+		if !reflect.DeepEqual(row, other) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *SQLiteStore) ValidateEventAccess(ctx context.Context, access EventAccess) error {
@@ -343,6 +428,10 @@ type realtimeIssueScope struct {
 	grants       []domain.IssuePermission
 }
 
+func realtimeIssueScopeRowBytes(id, team, parent string) int {
+	return len(id) + len(team) + len(parent) + 256
+}
+
 // RealtimeIssueSource contains only the touched records, their referenced
 // scopes and ancestor grants. Projection below does no SQL and owns its slices.
 type RealtimeIssueSource struct {
@@ -408,7 +497,22 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 		}
 		var raw []byte
 		var size int
-		if err := s.db.QueryRowContext(ctx, `SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM issue_records WHERE workspace_key=? AND id=?`, (1<<20)-source.bytes, workspace, id).Scan(&size, &raw); errors.Is(err, sql.ErrNoRows) {
+		var storedID, team, parent string
+		var hasGrants bool
+		var err error
+		const body = `SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END`
+		const point = ` FROM issue_records WHERE workspace_key=? AND id=?`
+		if len(ids) == 1 {
+			// Check the same indexed keys as the scope join in the body read.
+			// Joining the grants here would repeat the body once per grant.
+			const scope = `,id,team_id,parent_id,EXISTS (SELECT 1 FROM issue_permission_records p
+				WHERE p.workspace_key=issue_records.workspace_key AND p.issue_id=issue_records.id)`
+			err = s.db.QueryRowContext(ctx, body+scope+point, (1<<20)-source.bytes, workspace, id).
+				Scan(&size, &raw, &storedID, &team, &parent, &hasGrants)
+		} else {
+			err = s.db.QueryRowContext(ctx, body+point, (1<<20)-source.bytes, workspace, id).Scan(&size, &raw)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		} else if err != nil {
 			return nil, err
@@ -434,7 +538,6 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 			return nil, err
 		}
 		source.issues[id] = issue
-		refs[id] = true
 		if issue.ParentID != nil {
 			refs[*issue.ParentID] = true
 		}
@@ -443,6 +546,16 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 		}
 		for _, relation := range issue.Relations {
 			refs[relation.RelatedIssueID] = true
+		}
+		// The join would return exactly one row with NULL grant columns.
+		// A case-insensitive SQL match need not be the requested map key.
+		if len(ids) == 1 && storedID == id && !hasGrants && parent == "" && issue.ParentID == nil && len(refs) == 1 {
+			source.bytes += realtimeIssueScopeRowBytes(storedID, team, parent)
+			if source.bytes > 2<<20 {
+				return nil, ErrEventSourceBudget
+			}
+			source.scopes[storedID] = realtimeIssueScope{team: team}
+			delete(refs, id)
 		}
 		if issue.Project != nil {
 			projectIDs[issue.Project.ID] = true
@@ -516,7 +629,7 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 					scope.grants = append(scope.grants, domain.IssuePermission{SubjectType: kind.String, SubjectID: subject.String, Role: role.String})
 				}
 				source.scopes[id] = scope
-				source.bytes += len(id) + len(team) + len(parent) + len(kind.String) + len(subject.String) + len(role.String) + 256
+				source.bytes += realtimeIssueScopeRowBytes(id, team, parent) + len(kind.String) + len(subject.String) + len(role.String)
 				if source.bytes > 2<<20 {
 					rows.Close()
 					return nil, ErrEventSourceBudget
@@ -581,6 +694,16 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 				return nil, err
 			}
 		}
+	}
+	// A sync page builds the source in the transaction that supplied its
+	// version. Delivery rechecks the live credential and epoch after End.
+	if pinned, ok := ctx.Value(syncChangesPolicyKey{}).(*EventPolicySource); ok {
+		binding, _ := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+		held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+		if !binding.matches(s, held) || held.workspace != workspace || pinned.store != s || pinned.version != version {
+			return nil, ErrPeerSnapshotRequired
+		}
+		return source, nil
 	}
 	// Detect changes during the source build, including a grant being removed.
 	current, err := s.RealtimeSourceVersion(ctx, workspace)

@@ -93,7 +93,7 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 		return apply()
 	}))
 	handler := (&scaleDatabase{repo: repo, key: key, users: []domain.User{user}}).handler(t, true)
-	made, reasonsBefore := scaleResidentStats()
+	store.DSStart();made, reasonsBefore := scaleResidentStats()
 	decodes, images := repo.WorkspaceMetadataDecodes(), store.ResidentImageStatsForTesting()["builds"]
 	type sample struct {
 		elapsed time.Duration
@@ -165,7 +165,7 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 		t.Fatalf("got %d saves, point writes=%d, locks=%d, reasons=%v", len(timings), after-made, locks.Load(), reasons)
 	}
 	p50, p95 := timings[(len(timings)-1)/2], timings[(95*len(timings)+99)/100-1]
-	t.Logf("%s %d saves: p50=%s p95=%s point writes=%d workspace locks=%d fallback attempts=%v", config.Driver, len(timings), p50, p95, after-made, locks.Load(), reasons)
+	t.Logf("BUDGET %s",store.DSStop()); t.Logf("%s %d saves: p50=%s p95=%s point writes=%d workspace locks=%d fallback attempts=%v", config.Driver, len(timings), p50, p95, after-made, locks.Load(), reasons)
 	if after-made != writers*saves || locks.Load() != 0 || p95 >= time.Second ||
 		repo.WorkspaceMetadataDecodes() != decodes || store.ResidentImageStatsForTesting()["builds"] != images || repo.MetadataWorkUsedForTesting() != 0 {
 		t.Fatalf("point save budget exceeded: workspace decodes=%d image builds=%d retained work=%d", repo.WorkspaceMetadataDecodes()-decodes,

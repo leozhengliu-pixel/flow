@@ -109,7 +109,7 @@ func (tx *sqlTx) flushCacheRevisions() error {
 	})
 	ctx := tx.context()
 	for _, key := range keys {
-		shard := rand.IntN(cacheRevisionShards)
+		if key.kind==cacheKindMetadata{tx.dsMeta=true};shard := rand.IntN(cacheRevisionShards)
 		result, err := tx.Tx.ExecContext(ctx, rewriteSQL(`UPDATE workspace_cache_revisions SET revision=revision+1 WHERE workspace_key=? AND kind=? AND shard=?`, tx.dialect), textArgs(tx.dialect, []any{key.workspace, key.kind, shard})...)
 		if err != nil {
 			return err

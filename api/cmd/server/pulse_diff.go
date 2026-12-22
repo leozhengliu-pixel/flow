@@ -43,7 +43,7 @@ func (s *server) projectPulseSnapshot(ctx context.Context, workspace string, pro
 		progress = float64(summary.Completed) / float64(summary.Total)
 	}
 	snapshot.Progress = &progress
-	for _, milestone := range project.Milestones {
+	for _, milestone := range store.ChildrenOf(&project).Milestones() {
 		totals := summary.Milestones[milestone.ID]
 		value := 0.0
 		if totals.Total > 0 {

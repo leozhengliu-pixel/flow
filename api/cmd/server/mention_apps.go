@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // App mentions written as markdown (@<app name>) by MCP callers become the same
@@ -188,7 +189,7 @@ func mentionTeamIDs(data domain.Bootstrap, targetID string) []string {
 		}
 	}
 	for _, project := range data.Projects {
-		if slices.ContainsFunc(project.Comments, func(item domain.Comment) bool { return item.ID == targetID }) {
+		if store.ChildrenOf(&project).Comment(targetID) != nil {
 			return resolve(project.ID)
 		}
 	}
