@@ -1,0 +1,228 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+)
+
+// Interleave the peer change synchronously at the end of the business callback.
+// No sleeps, no externally held database lock and no test-only write hooks.
+func TestNativeCommentNotificationBoundary(t *testing.T) {
+	for _, name := range []string{"self", "64", "65", "reopen", "grow", "revoked", "delivery", "worker"} {
+		t.Run(name, func(t *testing.T) {
+			f := journalScaleDatabase(t)
+			if name == "worker" && f.dialect == "sqlite" {
+				t.Skip("requires a peer commit during the issue write transaction")
+			}
+			const channel = "delivery_group_000_email"
+			deliveryCase := name == "worker" || name == "delivery"
+			actor, ws := f.data.Viewer, f.data.Workspace.URLKey
+			_, token, err := f.createSession(t.Context(), actor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stamp := time.Now().UTC().Add(-time.Minute)
+			const recipient = "other-subscriber"
+			issue := domain.Issue{ID: idgen.New("discussion-"), Identifier: "DISC-1", Number: 1, Title: "History", Version: 1, Team: f.data.Teams[0], Creator: actor, CreatedAt: stamp, UpdatedAt: stamp, SubscriberIDs: []string{actor.ID}}
+			if name != "self" {
+				issue.SubscriberIDs = append(issue.SubscriberIDs, recipient)
+			}
+			if err := f.ImportIssues(t.Context(), ws, []domain.Issue{issue}); err != nil {
+				t.Fatal(err)
+			}
+			seed := func(ctx context.Context, start, end int) {
+				t.Helper()
+				tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				for i := start; i < end; i++ {
+					n := domain.Notification{ID: fmt.Sprintf("group_%03d", i), IssueID: issue.ID, RecipientID: recipient, Category: "comments", GroupKey: recipient + ":" + issue.ID + ":comments", Type: "comment", Actor: actor, OccurrenceCount: 1, ReadAt: &stamp, CreatedAt: stamp, UpdatedAt: stamp}
+					if deliveryCase && i == 0 {
+						n.ReadAt = nil
+						d := domain.NotificationDelivery{ID: channel, NotificationID: n.ID, RecipientID: recipient, Channel: "email", Attempts: 1, Status: "pending", CreatedAt: stamp, UpdatedAt: stamp}
+						if err := writeContentRecord(ctx, tx, ws, "delivery", "", d); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := writeContentRecord(ctx, tx, ws, "notification", issue.ID, n); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			count := 1
+			switch name {
+			case "64", "grow":
+				count = 64
+			case "65", "self", "worker", "delivery":
+				count = 65
+			}
+			seed(t.Context(), 0, count)
+			if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+				t.Fatalf("prepare: %+v %v", report, err)
+			}
+			view := coldIncrementalReloadedView(t, f, ws)
+			_, access, err := view.IssueQueryAccess(t.Context(), ws, actor.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := ContextWithActor(scaleResourceOutputContext(t), actor)
+			read, err := view.BeginIssueWriteAuthorizationRead(ctx, actor.ID, nil, IssueWriteAuthorizationRequest{Query: IssueRecordQuery{Workspace: ws, Access: &access}, IDs: []string{issue.ID}, CommentCreationIssueID: issue.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Close()
+			ctx, err = read.Context(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := domain.CommentCreateInput{Body: "Plain business callback"}
+			merges := 0
+			ctx, declared := read.WithNativeCommentNotifications(ctx, token, issue.ID, input, func(data *domain.Bootstrap) {
+				merges++
+				if deliveryCase {
+					if len(data.NotificationDeliveries) != 1 || data.NotificationDeliveries[0].ID != channel {
+						t.Fatal("missing email delivery")
+					}
+					// Requeue the channel as the production merge does. The
+					// attempts counter belongs to the delivery worker.
+					data.NotificationDeliveries[0].Status = "digest"
+					data.Notifications[0].OccurrenceCount++
+				}
+				if name == "reopen" {
+					if len(data.Notifications) != 1 || data.Notifications[0].ID != "group_000" || data.Notifications[0].ReadAt != nil {
+						t.Fatal("did not re-read the reopened group")
+					}
+					data.Notifications[0].OccurrenceCount++
+					data.Notifications[0].CommentID = data.Comments[issue.ID][0].ID
+				}
+			})
+			if !declared {
+				t.Fatal("native declaration refused")
+			}
+			var probes, comparisons atomic.Int64
+			ctx = WithSQLStatementObserver(ctx, func(q string) {
+				if strings.Contains(q, "SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=? AND data=?") {
+					comparisons.Add(1)
+				}
+				if strings.Contains(q, "kind='notification' AND resource_id=? ORDER BY id LIMIT 65") {
+					probes.Add(1)
+				}
+			})
+			var held []bool
+			var hooks []domain.DomainEvent
+			view.SetWebhookSink(func(_ string, event domain.DomainEvent) { hooks = append(hooks, event) })
+			payload := map[string]string{"body": input.Body}
+			err = view.MutateIssueCommentCreation(ctx, ws, issue.ID, input, payload, func(data *domain.Bootstrap) error {
+				locked := !view.writeMu.TryLock()
+				if !locked {
+					view.writeMu.Unlock()
+				}
+				held = append(held, locked)
+				if name == "worker" && len(held) == 1 {
+					if !locked || len(data.NotificationDeliveries) != 1 || data.NotificationDeliveries[0].Attempts != 1 {
+						t.Fatal("expected the original delivery on fallback")
+					}
+					probe, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+					defer cancel()
+					if err := f.MutateNotificationDelivery(probe, ws, channel, func(d *domain.NotificationDelivery) error { d.Attempts++; return nil }); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if len(held) == 1 && !locked {
+					probe, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+					defer cancel()
+					switch name {
+					case "reopen":
+						_, err := f.UpdateNotificationRecord(probe, ws, recipient, "group_000", "notification.updated", nil, func(n *domain.Notification) { n.ReadAt = nil; n.UpdatedAt = time.Now().UTC() })
+						if err != nil {
+							t.Fatal(err)
+						}
+					case "grow":
+						seed(probe, 64, 65)
+					case "revoked":
+						if err := f.Logout(probe, token); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				id := fmt.Sprintf("comment_%d", len(held))
+				payload["commentId"] = id
+				data.Comments[issue.ID] = []domain.Comment{{ID: id, User: actor, Body: input.Body, Version: 1, CreatedAt: stamp}}
+				RecordIssueActivity(data, issue.ID, domain.ActivityEvent{ID: "activity_" + id, Type: "comment.created", Actor: actor, Metadata: map[string]string{"commentId": id}, CreatedAt: stamp})
+				return nil
+			})
+			wantHeld, wantMerges, wantCalls, wantProbes := []bool{false}, 1, 1, int64(2)
+			switch name {
+			case "self":
+				wantMerges, wantProbes = 0, 0
+			case "worker":
+				wantHeld, wantProbes = []bool{true, true}, 1
+			case "65", "delivery":
+				wantHeld, wantProbes = []bool{true}, 1
+			case "grow":
+				wantHeld = []bool{false, true}
+			case "revoked":
+				wantMerges, wantCalls, wantProbes = 0, 0, 1
+				if !errors.Is(err, ErrAuthForbidden) {
+					t.Fatalf("revoked session: %v", err)
+				}
+			}
+			if name != "revoked" && err != nil {
+				t.Fatal(err)
+			}
+			if deliveryCase {
+				var raw []byte
+				var d domain.NotificationDelivery
+				if err := f.db.QueryRowContext(t.Context(), "SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?", ws, channel).Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(raw, &d); err != nil || d.Attempts != len(wantHeld) || d.Status != "digest" {
+					t.Fatalf("worker state lost: attempts=%d status=%q err=%v", d.Attempts, d.Status, err)
+				}
+				if comparisons.Load() != int64(2*len(wantHeld)) {
+					t.Fatalf("expected notification and delivery preimage checks, got %d", comparisons.Load())
+				}
+			}
+			if !slices.Equal(held, wantHeld) || merges != wantMerges || len(hooks) != wantCalls || probes.Load() != wantProbes {
+				t.Fatalf("locks=%v merges=%d publications=%d probes=%d", held, merges, len(hooks), probes.Load())
+			}
+			for _, kind := range []string{"comment", "activity"} {
+				var count int
+				var saved string
+				err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*),COALESCE(MAX(id),'') FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=?`, ws, kind, issue.ID).Scan(&count, &saved)
+				want := payload["commentId"]
+				if kind == "activity" {
+					want = "activity_" + want
+				}
+				if err != nil || count != wantCalls || count != 0 && saved != want {
+					t.Fatalf("stored %s=%d id=%q: %v", kind, count, saved, err)
+				}
+			}
+			if name == "reopen" {
+				var raw []byte
+				var saved domain.Notification
+				if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id='group_000'`, ws, issue.ID).Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(raw, &saved); err != nil || saved.OccurrenceCount != 2 || saved.ReadAt != nil || saved.CommentID != payload["commentId"] {
+					t.Fatalf("reopened group was lost: %v", err)
+				}
+			}
+		})
+	}
+}

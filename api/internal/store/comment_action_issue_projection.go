@@ -26,7 +26,17 @@ var issueAuthorizationRecurrenceTimingFields = func() map[reflect.Type][]string 
 	return fields
 }()
 
+var issueAuthorizationCommentCreationFields = func() map[reflect.Type][]string {
+	fields := maps.Clone(issueAuthorizationFields)
+	issue := reflect.TypeFor[domain.Issue]()
+	fields[issue] = append(slices.Clone(fields[issue]), "SubscriberIDs")
+	return fields
+}()
+
 func (r *IssueWriteAuthorizationRead) projectionFields() map[reflect.Type][]string {
+	if r.commentPolicy != nil && !r.fullPermissions && !r.commentActionValidation && !r.query.Summary {
+		return issueAuthorizationCommentCreationFields
+	}
 	if r.pointPolicy {
 		return issuePointAuthorizationFields
 	}

@@ -234,60 +234,22 @@ func (s *SQLiteStore) ArchiveStaleProjects(ctx context.Context, workspace string
 			return nil
 		})
 	}
-	return s.smallRecordWrite(ctx, workspace, true, func(ctx context.Context, a *smallRecordAttempt) error {
-		// Settings and project edits lock this row before writing metadata.
-		var workspaceID string
-		if err := a.tx.QueryRowContext(ctx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+a.lock, a.workspace).Scan(&workspaceID); err != nil {
-			return err
+	return s.smallRecordWrite(ctx, workspace, false, func(ctx context.Context, a *smallRecordAttempt) error {
+		if s.SmallRecordWritesEnabled() && s.RecordJournalReady() {
+			if handled, err := a.archiveProjectBatch(ctx, event, ids, now); handled || err != nil {
+				return err
+			}
 		}
+		// An inline collection needs the exact-image writer to preserve
+		// duplicate IDs. In a mixed collection it would treat a missing
+		// canonical row for a prefix project as a peer deletion.
 		if err := a.current(ctx); err != nil {
 			return err
 		}
-		if err := a.source.Retain(); err != nil {
+		if err := a.checkArchiveLayout(ctx); err != nil {
 			return err
 		}
-		inputs := &issueHotInputs{store: s, source: a.source}
-		defer inputs.close()
-		teams := map[string]bool{}
-		projects := map[int]domain.Project{}
-		if err := scopedImageVisit(ctx, a.source, "projects", func(ordinal int, node metadataLogicalNode) error {
-			match, err := issueHotMatches(ctx, node, "ID", ids)
-			if err != nil || !match {
-				return err
-			}
-			value, err := cycleScheduleProjectNode(ctx, a.owner, node, "Status", "TeamIDs", "UpdatedAt", "ArchivedAt")
-			if err != nil {
-				return err
-			}
-			project := value.Interface().(domain.Project)
-			for _, id := range project.TeamIDs {
-				if err := inputs.addKey(ctx, teams, id); err != nil {
-					return err
-				}
-			}
-			projects[ordinal] = project
-			return nil
-		}); err != nil {
-			return err
-		}
-		if err := inputs.selectMap(ctx, "teamSettings", teams, "AutoArchiveMonths"); err != nil {
-			return err
-		}
-		patch := map[int]map[string]reflect.Value{}
-		for ordinal, project := range projects {
-			if projectAutoArchiveDue(project, inputs.data.TeamSettings, now) {
-				patch[ordinal] = map[string]reflect.Value{"ArchivedAt": reflect.ValueOf(&now), "UpdatedAt": reflect.ValueOf(now)}
-			}
-		}
-		if len(patch) == 0 {
-			return ErrNoMutation
-		}
-		image, err := a.source.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
-			if name == "projects" {
-				return portfolioCollection{base: node, fields: patch}, true, nil
-			}
-			return metadataAggregateStoredNode{node}, false, nil
-		})
+		image, _, err := a.archiveProjectImage(ctx, a.source, ids, now)
 		if err != nil {
 			return err
 		}
@@ -298,4 +260,118 @@ func (s *SQLiteStore) ArchiveStaleProjects(ctx context.Context, workspace string
 		}
 		return a.commitEvent(ctx, candidate, event, "workspace", nil)
 	})
+}
+
+// The maintenance list is only a set of candidates. Re-evaluate the entire
+// predicate using the normalized projects and settings of one generation.
+func (a *smallRecordAttempt) archiveProjectImage(ctx context.Context, source *metadataLogicalSource, ids map[string]bool, now time.Time) (*metadataLogicalSource, []RecordKey, error) {
+	if err := source.Retain(); err != nil {
+		return nil, nil, err
+	}
+	inputs := &issueHotInputs{store: a.store, source: source}
+	defer inputs.close()
+	teams := map[string]bool{}
+	projects := map[int]domain.Project{}
+	visit := func(ordinal int, node metadataLogicalNode) error {
+		value, err := cycleScheduleProjectNode(ctx, a.owner, node, "ID", "Status", "TeamIDs", "UpdatedAt", "ArchivedAt")
+		if err != nil {
+			return err
+		}
+		project := value.Interface().(domain.Project)
+		for _, id := range project.TeamIDs {
+			if err := inputs.addKey(ctx, teams, id); err != nil {
+				return err
+			}
+		}
+		projects[ordinal] = project
+		return nil
+	}
+	field, _, _ := metadataLogicalField("projects")
+	if index := source.fields[field].documentProjectIndex(); index != nil {
+		for id := range ids {
+			for _, ordinal := range index.projects[id] {
+				if err := visit(ordinal, index.rows[ordinal].node); err != nil {
+					return nil, nil, err
+				}
+			}
+		}
+	} else if err := scopedImageVisit(ctx, source, "projects", func(ordinal int, node metadataLogicalNode) error {
+		match, err := issueHotMatches(ctx, node, "ID", ids)
+		if err != nil || !match {
+			return err
+		}
+		return visit(ordinal, node)
+	}); err != nil {
+		return nil, nil, err
+	}
+	if err := inputs.selectMap(ctx, "teamSettings", teams, "AutoArchiveMonths"); err != nil {
+		return nil, nil, err
+	}
+	var keys []RecordKey
+	patch := map[int]map[string]reflect.Value{}
+	for ordinal, project := range projects {
+		if projectAutoArchiveDue(project, inputs.data.TeamSettings, now) {
+			patch[ordinal] = map[string]reflect.Value{"ArchivedAt": reflect.ValueOf(&now), "UpdatedAt": reflect.ValueOf(now)}
+			keys = append(keys, RecordKey{Kind: "projects", ID: project.ID})
+		}
+	}
+	if len(patch) == 0 {
+		return nil, nil, ErrNoMutation
+	}
+	image, err := source.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+		if name == "projects" {
+			return portfolioCollection{base: node, fields: patch}, true, nil
+		}
+		return metadataAggregateStoredNode{node}, false, nil
+	})
+	return image, keys, err
+}
+
+// Archive sweeps can move the journal by hundreds of entries without
+// changing the metadata revision. Keep the local proof within reach of
+// the next writer. This is a hint, never an acknowledgement of delivery.
+type archiveCheckpointKey struct{}
+
+// TryArchiveCheckpoint runs between independent, already committed issue
+// writes. Never queue for a workspace lock, retry, or start a full rebuild.
+// The normal incremental verifier checks all intervening transactions;
+// the number of candidates says nothing about their contents or order.
+func (s *SQLiteStore) TryArchiveCheckpoint(ctx context.Context, workspace string, completed int) bool {
+	const interval = 64
+	r := s.metadataResidency
+	if completed <= 0 || completed%interval != 0 || r == nil || !r.requireCoverage || !s.RecordJournalReady() ||
+		!s.db.projectSplitReads.Load() || coldIncrementalDisabled.Load() || ctx.Err() != nil ||
+		workspaceReadPinned(ctx) || ctx.Value(authorizationSnapshotKey{}) != nil || ctx.Value(metadataRecordScopeKey{}) != nil {
+		return false
+	}
+	key := coldLabelCacheKey{r, workspace}
+	known, ok := knownColdPublication(key)
+	if !ok {
+		return false
+	}
+	base := coldPublishBase{workspace: workspace, source: known.source, state: known.state}
+	exact := base.exactProjectBase()
+	base.release()
+	if !exact {
+		return false
+	}
+	ctx, release, ok := r.reloadBuilds.tryReload(ctx, workspace, "checkpoint")
+	if !ok {
+		return false
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	ctx = context.WithValue(ctx, archiveCheckpointKey{}, true)
+	ctx = context.WithValue(ctx, refreshWithoutWaitKey{}, true)
+	return s.prepareAndInstallKnown(ctx, workspace, true, false) == nil
+}
+
+// A sweep retains its maintenance read. Both the parser and the subsequent
+// normalizer need independent allowances, without waiting for that read.
+func (s *SQLiteStore) admitPublicationWork(ctx context.Context, bytes int) (context.Context, func(), error) {
+	if ctx.Value(archiveCheckpointKey{}) != nil {
+		return s.tryMetadataWork(ctx, bytes, true)
+	}
+	return s.admitMetadataWork(ctx, bytes)
 }

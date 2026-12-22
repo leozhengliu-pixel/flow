@@ -97,6 +97,11 @@ func (s *SQLiteStore) migrateMetadataSearchIndexBounded(ctx context.Context) err
 	}
 	defer release()
 	for workspace := range s.workspaces {
+		if skip, err := s.skipSearchRepair(ctx, workspace); err != nil {
+			return err
+		} else if skip {
+			continue
+		}
 		for _, kind := range searchMetadataKinds {
 			if err := s.migrateSearchFieldBounded(ctx, workspace, kind.field); err != nil {
 				return err

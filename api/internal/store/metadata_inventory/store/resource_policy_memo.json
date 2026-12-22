@@ -2,14 +2,14 @@
   "source": "store/resource_policy_memo.go",
   "unmigrated": 0,
   "consumers": {
-    "retainInstalledResourcePolicy": {
+    "retainInstalledSourceAt": {
       "owner": "P21",
       "status": "reviewed",
       "reason": "Retains the installed logical source under store/residency locks only when it is current and has the exact certified SQL workspace/revision stamp. Callers project team policy under work admission outside the locks and close the retained source and work. Memo callers transfer policy allowance to the same-store/workspace/transaction memo. Unknown, stale and newer sources use canonical recovery. Principals and live authority are checked on every resolution, with higher-priority event and current-copy sources still first. Installed Policy Memo and Projects directory tests cover source transitions, policy parity, revocation, quota and ownership.",
       "accessors": ["resident-state"],
       "temperature": "hot",
       "temperatureReason": "Shared principal policy resolution in bounded resource reads.",
-      "callers": ["store/resource_access.go:resolveAccess", "store/resource_policy_memo.go:installed"]
+      "callers": ["store/resource_policy_memo.go:retainInstalledResourcePolicy", "store/project_directory_query.go:projectDirectoryPageAt"]
     }
   }
 }
