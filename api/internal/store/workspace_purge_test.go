@@ -114,6 +114,9 @@ func insertSyntheticRow(t *testing.T, repo *SQLiteStore, table string, columns [
 			switch {
 			case item.name == column:
 				args = append(args, value)
+			case table == "project_split_state" && item.name == "phase":
+				// The synthetic checkpoint is valid during backfill.
+				args = append(args, projectSplitBackfill)
 			case realUser && (item.name == "user_id" || item.name == "inviter_id"):
 				// These user columns reference auth_users.
 				args = append(args, userID)

@@ -30,8 +30,9 @@ import (
 
 // mcpAttachmentTarget is the record an attachment tool writes to: an issue or a document.
 type mcpAttachmentTarget struct {
-	issue    domain.Issue
-	document domain.Document
+	workspaceID string
+	issue       domain.Issue
+	document    domain.Document
 }
 
 func (t mcpAttachmentTarget) onDocument() bool { return t.document.ID != "" }
@@ -84,7 +85,7 @@ func (s *server) mcpAttachmentTarget(data domain.Bootstrap, tool string, args ma
 	if !canEditDocument(documentRole(s, data, document)) {
 		return mcpAttachmentTarget{}, mcpDocumentNotEditable(document)
 	}
-	return mcpAttachmentTarget{document: document}, nil
+	return mcpAttachmentTarget{document: document, workspaceID: data.Workspace.ID}, nil
 }
 
 // mcpAttachmentInsert reads `insert`: "append" places the file at the end of
@@ -299,6 +300,7 @@ func (s *server) attachMCPFile(ctx context.Context, actor mcpActor, target mcpAt
 		}
 		return mcpAttachmentResult(args, saved, target, insert), nil
 	}
+	ctx = store.WithDocumentAttachmentAuthority(ctx, target.workspaceID, actor.User.ID, "")
 	saved, err := s.recordDocumentAttachment(ctx, actor.WorkspaceKey, target.document.ID, attachment)
 	if err != nil {
 		return nil, target.writeError(err)

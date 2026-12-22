@@ -78,7 +78,12 @@ func (s *SQLiteStore) readBoundedEventPolicySource(ctx context.Context, workspac
 	if err != nil {
 		return nil, err
 	}
-	return newEventPolicySource(s, workspace, version, data)
+	result, err := newEventPolicySource(s, workspace, version, data)
+	if err == nil {
+		result.installed = current
+		result.live = &liveTeamSlot{owner: result}
+	}
+	return result, err
 }
 
 // Project the certified logical generation itself. A separately refreshed

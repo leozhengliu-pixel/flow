@@ -27,45 +27,49 @@ const (
 	slackTeamIssueTriage    = "issueTriage"
 )
 
-// dispatchDomainEvent fans a committed domain event out to every outbound
-// channel: HTTP webhooks and team Slack channels.
-func (s *server) dispatchDomainEvent(workspace string, event domain.DomainEvent) {
-	s.dispatchWebhookEvent(workspace, event)
-	s.dispatchTeamSlackEvent(workspace, event)
-	s.dispatchLoopTriggers(workspace, event)
-}
-
 type teamSlackMessage struct {
 	teamID string
 	key    string
 	text   string
 }
 
+// teamSlackEvent reports whether teamSlackMessages can write a message for the
+// event.
+func teamSlackEvent(event domain.DomainEvent) bool {
+	switch event.Type {
+	case "issue.created", "comment.created", "project.update_created", "initiative.update_created":
+		return true
+	case "issue.updated":
+		return slackStateChanged(event.PreviousValues)
+	}
+	return false
+}
+
 // dispatchTeamSlackEvent posts to each affected team's Slack channel when the
 // team opted into that notification and the workspace has Slack connected.
-func (s *server) dispatchTeamSlackEvent(workspace string, event domain.DomainEvent) {
-	if !strings.HasPrefix(event.Type, "issue.") && event.Type != "comment.created" && event.Type != "project.update_created" && event.Type != "initiative.update_created" {
-		return
+func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) error {
+	workspace, event := e.workspace, e.event
+	if !teamSlackEvent(event) {
+		return nil
 	}
 	if s.store.BoundedMetadataEnabled() {
-		read, found, err := s.store.BeginSlackNotificationRead(context.Background(), workspace)
+		read, found, err := s.store.BeginSlackNotificationRead(ctx, workspace)
 		if err != nil {
-			log.Printf("Flow team Slack preflight workspace=%s: %v", workspace, err)
-			return
+			return fmt.Errorf("preflight: %w", err)
 		}
 		if !found {
-			return
+			return nil
 		}
 		_, connected := slackConnection(read.Data)
 		read.Close()
 		if !connected {
-			return
+			return nil
 		}
 	} else {
 		if connections, ok := s.store.WorkspaceMetadataFields(workspace, "integrationConnections"); !ok {
-			return
+			return nil
 		} else if _, connected := slackConnection(connections); !connected {
-			return
+			return nil
 		}
 	}
 	// Only the collections the messages read; never the whole workspace.
@@ -74,10 +78,9 @@ func (s *server) dispatchTeamSlackEvent(workspace string, event domain.DomainEve
 	var ok bool
 	if s.store.BoundedMetadataEnabled() {
 		var err error
-		read, ok, err = s.store.BeginSlackNotificationRead(context.Background(), workspace)
+		read, ok, err = s.store.BeginSlackNotificationRead(ctx, workspace)
 		if err != nil {
-			log.Printf("Flow team Slack source workspace=%s: %v", workspace, err)
-			return
+			return fmt.Errorf("source: %w", err)
 		}
 		if ok {
 			defer func() {
@@ -92,9 +95,8 @@ func (s *server) dispatchTeamSlackEvent(workspace string, event domain.DomainEve
 				kind = "initiative"
 			}
 			if kind != "" {
-				if err := read.LoadTarget(context.Background(), kind, event.AggregateID); err != nil {
-					log.Printf("Flow team Slack target workspace=%s: %v", workspace, err)
-					return
+				if err := read.LoadTarget(ctx, kind, event.AggregateID); err != nil {
+					return fmt.Errorf("target: %w", err)
 				}
 			}
 			data = read.Data
@@ -103,7 +105,7 @@ func (s *server) dispatchTeamSlackEvent(workspace string, event domain.DomainEve
 		data, ok = s.store.WorkspaceMetadataFields(workspace, "integrationConnections", "teamSettings", "projects", "initiatives")
 	}
 	if !ok {
-		return
+		return nil
 	}
 	type delivery struct{ channel, text string }
 	deliveries := []delivery{}
@@ -113,9 +115,8 @@ func (s *server) dispatchTeamSlackEvent(workspace string, event domain.DomainEve
 		for _, message := range messages {
 			teams = append(teams, store.SlackNotificationTeam{TeamID: message.teamID, Key: message.key})
 		}
-		if err := read.LoadTeams(context.Background(), teams); err != nil {
-			log.Printf("Flow team Slack settings workspace=%s: %v", workspace, err)
-			return
+		if err := read.LoadTeams(ctx, teams); err != nil {
+			return fmt.Errorf("settings: %w", err)
 		}
 		data = read.Data
 	}
@@ -132,26 +133,26 @@ func (s *server) dispatchTeamSlackEvent(workspace string, event domain.DomainEve
 		deliveries = append(deliveries, delivery{channel, message.text})
 	}
 	if len(deliveries) == 0 {
-		return
+		return nil
 	}
 	// The token is read from encrypted storage only when there is something
 	// to post.
 	token := s.slackBotToken(context.Background(), workspace, data)
 	if token == "" {
-		return
+		return nil
 	}
 	if read != nil {
 		var inputBytes uint64
 		for _, item := range deliveries {
 			inputBytes += uint64(len(item.channel)) + uint64(len(item.text)) + uint64(len(token))
 		}
-		if err := read.ReservePosts(context.Background(), len(deliveries), inputBytes); err != nil {
-			log.Printf("Flow team Slack output workspace=%s: %v", workspace, err)
-			return
+		if err := read.ReservePosts(ctx, len(deliveries), inputBytes); err != nil {
+			return fmt.Errorf("output: %w", err)
 		}
 	}
 	output := read
-	if s.goBackground(func(lifetime context.Context) {
+	read = nil
+	post := func(lifetime context.Context) {
 		if output != nil {
 			defer output.Close()
 		}
@@ -166,9 +167,12 @@ func (s *server) dispatchTeamSlackEvent(workspace string, event domain.DomainEve
 			})
 		}
 		posts.Wait()
-	}) {
-		read = nil
 	}
+	if !s.goBackground(post) {
+		// The server is shutting down, and waits for this event.
+		post(context.WithoutCancel(ctx))
+	}
+	return nil
 }
 
 func (s *server) teamSlackMessages(workspace string, data domain.Bootstrap, event domain.DomainEvent) []teamSlackMessage {

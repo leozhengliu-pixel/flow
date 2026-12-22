@@ -349,6 +349,15 @@ func (c *SharedCache) Set(ctx context.Context, key string, value []byte, ttl tim
 	c.count(func(s *SharedCacheStats) *atomic.Int64 { return &s.BytesWritten }, int64(len(encoded)))
 }
 
+type noCacheFillWaitKey struct{}
+
+// WithoutCacheFillWait lets a caller holding a resource needed by another
+// fill compute privately on a collision. Hits and uncontended fills still
+// use the cache.
+func WithoutCacheFillWait(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noCacheFillWaitKey{}, true)
+}
+
 // Do returns the cached value of key or computes, stores and returns it.
 // Concurrent callers for the same key on this replica wait for one compute
 // (a waiter whose context ends returns its context error). A compute error is
@@ -362,6 +371,14 @@ func (c *SharedCache) Do(ctx context.Context, key string, ttl time.Duration, com
 	c.mu.Lock()
 	if flight := c.flights[key]; flight != nil {
 		c.mu.Unlock()
+		if ctx.Value(noCacheFillWaitKey{}) == true {
+			if err := ctx.Err(); err != nil {
+				return nil, false, err
+			}
+			// Only the original fill may publish or wake its waiters.
+			value, err := compute(ctx)
+			return value, false, err
+		}
 		select {
 		case <-flight.done:
 			if flight.err == nil {

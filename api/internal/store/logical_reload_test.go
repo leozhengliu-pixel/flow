@@ -55,6 +55,11 @@ func knownWarmReloadFixture(t *testing.T) (scaleFixture, *SQLiteStore, MetadataR
 }
 
 func TestLogicalReloadWarmPeerAndRetainedHandoff(t *testing.T) {
+	t.Run("cold", func(t *testing.T) { testWarmHandoff(t, false) })
+	t.Run("incremental", func(t *testing.T) { testWarmHandoff(t, true) })
+}
+
+func testWarmHandoff(t *testing.T, incremental bool) {
 	f, view, scope := knownWarmReloadFixture(t)
 	workspace := f.data.Workspace.URLKey
 	expected, found, err := view.WorkspaceMetadataScoped(t.Context(), workspace, scope)
@@ -67,6 +72,22 @@ func TestLogicalReloadWarmPeerAndRetainedHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer oldSource.Release()
+	// Selected views now inherit the owner's exact comparison base.
+	// Exercise both the original literal cold load and a reused field.
+	var inherited domain.Bootstrap
+	if incremental {
+		base, ok := knownColdPublication(coldLabelCacheKey{view.metadataResidency, workspace})
+		if !ok {
+			t.Fatal("missing inherited comparison base")
+		}
+		defer base.source.Release()
+		inherited, err = base.source.Select(t.Context(), scope, 2<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		forgetColdPublications(view.metadataResidency, workspace)
+	}
 	reloadStarted := time.Now().UTC()
 	for _, repo := range []*SQLiteStore{f.SQLiteStore, view} {
 		if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
@@ -122,12 +143,18 @@ func TestLogicalReloadWarmPeerAndRetainedHandoff(t *testing.T) {
 			continue
 		}
 		observed := actual.UserSettings[userID]
-		if preference.UpdatedAt.Before(reloadStarted) || observed.UpdatedAt.Before(reloadStarted) ||
+		if incremental {
+			original, ok := inherited.UserSettings[userID]
+			if !ok || !reflect.DeepEqual(observed, original) || original.UpdatedAt.IsZero() {
+				t.Fatal("incremental reload changed an untouched generated preference")
+			}
+		}
+		if preference.UpdatedAt.Before(reloadStarted) || (!incremental && observed.UpdatedAt.Before(reloadStarted)) ||
 			preference.UpdatedAt.After(time.Now().UTC()) || observed.UpdatedAt.After(time.Now().UTC()) {
 			t.Fatal("missing preference did not get its own actual cold-load timestamp")
 		}
-		// Independent literal cold loads generate this timestamp. The SQL
-		// absence and load windows prove the only aligned field is generated.
+		// SQL absence proves this timestamp was generated. The incremental
+		// case also proves the exact inherited value above.
 		preference.UpdatedAt = observed.UpdatedAt
 		expected.UserSettings[userID] = preference
 	}
