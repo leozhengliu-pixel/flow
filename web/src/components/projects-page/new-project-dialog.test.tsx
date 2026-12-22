@@ -373,6 +373,14 @@ describe('NewProjectDialog', () => {
       milestoneDetails: [expect.objectContaining({ name: 'Beta', description: expect.stringContaining('[Roadmap](/workspace/initiative/roadmap/overview)') })],
     }))
   })
+  it.each([true, false])('shows the initiatives picker when the viewer may edit initiatives: %s', allowed => {
+    setViewerCanEditInitiatives(allowed)
+    onTestFinished(() => setViewerCanEditInitiatives(true))
+    render(<I18nProvider><NewProjectDialog initiatives={[{ id: 'initiative-1', label: 'Growth' }]} open onClose={vi.fn()} onCreate={vi.fn()} teams={[{ id: 'team-1', label: 'Team' }]}/></I18nProvider>)
+    expect(screen.queryAllByRole('combobox', { name: 'Change project initiatives' })).toHaveLength(allowed ? 1 : 0)
+    expect(screen.getByRole('combobox', { name: 'Change labels' })).toBeVisible()
+  })
+
   it.each([[true, ['initiative-1']], [false, []]])('takes the initiatives of a template when the viewer may edit initiatives: %s', async (allowed, initiativeIds) => {
     setViewerCanEditInitiatives(allowed)
     onTestFinished(() => setViewerCanEditInitiatives(true))
