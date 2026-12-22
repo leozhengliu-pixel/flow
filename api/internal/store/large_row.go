@@ -392,7 +392,9 @@ func largeRowDisplayMember(ctx context.Context, owner *ResourceRead, directory *
 // occurrence, RawMessage compaction, display users re-encoded). decided is
 // false for shapes the exact in-memory comparison must decide: a
 // non-object, an update wrapper (parent plus item) or an oversized user.
-func largeRowDisplayEqual(ctx context.Context, owner *ResourceRead, directory *metadataLogicalSource, left, right legacySessionJSONPart) (equal, decided bool, err error) {
+// Only a dual-write project's locked SQL row (left) and loaded base (right)
+// may differ by the one-way normalization performed by normalize.
+func largeRowDisplayEqual(ctx context.Context, owner *ResourceRead, directory *metadataLogicalSource, left, right legacySessionJSONPart, projectPreimage bool) (equal, decided bool, err error) {
 	if left.size == 0 {
 		return false, false, nil
 	}
@@ -444,6 +446,9 @@ func largeRowDisplayEqual(ctx context.Context, owner *ResourceRead, directory *m
 		}
 		if !display {
 			same, err := legacySessionPartEqual(ctx, owner, a, b)
+			if err == nil && !same && projectPreimage && name == "resources" {
+				same, err = largeProjectResourceDefaults(ctx, owner, a, b)
+			}
 			if err != nil || !same {
 				return false, err == nil, err
 			}
@@ -462,6 +467,64 @@ func largeRowDisplayEqual(ctx context.Context, owner *ResourceRead, directory *m
 		}
 	}
 	return true, true, ctx.Err()
+}
+
+// After ordinary equality has failed, accept only null -> [] at the
+// pinnedTeamIds member of a resource. Match the two sides of that token
+// byte for byte, including object keys, order and all other values. Never
+// equate null and [] for resources itself or for any project history.
+func largeProjectResourceDefaults(ctx context.Context, owner *ResourceRead, stored, loaded legacySessionJSONPart) (bool, error) {
+	if stored.size <= loaded.size {
+		return false, nil
+	}
+	left, err := legacySessionJSONArray(ctx, owner, stored)
+	if err != nil || len(left) == 0 {
+		return false, err
+	}
+	right, err := legacySessionJSONArray(ctx, owner, loaded)
+	if err != nil || len(left) != len(right) {
+		return false, err
+	}
+	changed := false
+	for i, a := range left {
+		b := right[i]
+		if same, err := legacySessionRawEqual(ctx, a, b); err != nil {
+			return false, err
+		} else if same {
+			continue
+		}
+		if a.size != b.size+2 {
+			return false, nil
+		}
+		scratch := &ResourceRead{store: owner.store}
+		fields, err := legacySessionJSONObject(ctx, scratch, a)
+		pins := fields["pinnedTeamIds"]
+		scratch.Close()
+		if err != nil || pins.size != 4 {
+			return false, err
+		}
+		at := pins.start - a.start
+		var old [4]byte
+		var next [2]byte
+		if _, err := a.input.ReadAt(old[:], pins.start); err != nil {
+			return false, err
+		}
+		if _, err := b.input.ReadAt(next[:], b.start+at); err != nil {
+			return false, err
+		}
+		if string(old[:]) != "null" || string(next[:]) != "[]" {
+			return false, nil
+		}
+		if same, err := legacySessionRawEqual(ctx, legacySessionJSONPart{a.input, a.start, at}, legacySessionJSONPart{b.input, b.start, at}); err != nil || !same {
+			return false, err
+		}
+		tail := a.size - at - 4
+		if same, err := legacySessionRawEqual(ctx, legacySessionJSONPart{a.input, pins.start + 4, tail}, legacySessionJSONPart{b.input, b.start + at + 2, tail}); err != nil || !same {
+			return false, err
+		}
+		changed = true
+	}
+	return changed, ctx.Err()
 }
 
 // largeRowLongStringBytes is the raw length above which a JSON string token

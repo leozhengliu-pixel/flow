@@ -1,0 +1,19 @@
+{
+  "source": "store/project_progress_outbox.go",
+  "unmigrated": 0,
+  "consumers": {
+    "readTarget": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The progress worker borrows one repeatable read transaction and admits a 2 MiB root cursor. It checks the projects manifest, rejects mixed storage and selects only the first matching inline entry or one canonical project. Publication validates the journal generation, root and record versions. TestProjectProgressOutboxInlineRecovery covers deletion, restoration, duplicate IDs, reordering and mixed storage.",
+      "accessors": [
+        "metadataCollectionsInSnapshot"
+      ],
+      "temperature": "cold",
+      "temperatureReason": "Background project progress reconciliation runs with explicit cold work admission after the issue commit.",
+      "callers": [
+        "store/SQLiteStore.projectProgressPage"
+      ]
+    }
+  }
+}

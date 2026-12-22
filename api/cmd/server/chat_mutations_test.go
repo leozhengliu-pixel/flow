@@ -280,7 +280,7 @@ func TestChatMutationGolden(t *testing.T) {
 							delivery := &server{store: source, authDisabled: true}
 							cleanupTestServer(t, delivery)
 							for _, event := range webhooks {
-								delivery.dispatchWebhookEvent(workspace, event)
+								delivery.dispatchWebhookEvent(t.Context(), &routedEvent{workspace: workspace, event: event})
 							}
 							envelope, _ := receiver.waitFor(t, func(envelope map[string]any, _ http.Header) bool {
 								data, _ := envelope["data"].(map[string]any)

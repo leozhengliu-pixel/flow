@@ -87,7 +87,7 @@ func (s *SQLiteStore) SeedDocumentBudgetProjectsForTesting(ctx context.Context, 
 	if err := s.installResidentPolicy(workspace, policy, stamp, head, cost, candidate); err != nil {
 		return err
 	}
-	rememberColdPublication(coldLabelCacheKey{s.metadataResidency, workspace}, candidate, state)
+	rememberInstalledPublication(coldLabelCacheKey{s.metadataResidency, workspace}, candidate, state)
 	candidate = nil // The resident policy owns the generation now.
 	return nil
 }

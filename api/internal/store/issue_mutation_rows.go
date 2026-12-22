@@ -192,6 +192,13 @@ func (r *issueMutationRows) headers(ctx context.Context, ids []string, lock bool
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
+	// COUNT only sizes admission. At read committed a peer can delete
+	// a selected row before the locking query acquires it. Retry the whole
+	// writer on a shortened, otherwise complete result. Keep malformed rows,
+	// scan failures and all post-lock payload errors distinct.
+	if lock && int64(len(headers)) < count.Int64 {
+		return nil, ErrConcurrentWrite
+	}
 	if int64(len(headers)) != count.Int64 {
 		return nil, io.ErrUnexpectedEOF
 	}

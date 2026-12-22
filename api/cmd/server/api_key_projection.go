@@ -149,11 +149,13 @@ func redactAPIKeyReferences(data *domain.Bootstrap, key domain.APIKey) {
 	for i := range data.Projects {
 		item := &data.Projects[i]
 		users = append(users, item.Creator, item.Lead)
-		for j := range item.Comments {
-			users = append(users, &item.Comments[j].User)
+		children := store.ChildrenOf(item)
+		comments, revisions := children.Comments(), children.Revisions()
+		for j := range comments {
+			users = append(users, &comments[j].User)
 		}
-		for j := range item.DescriptionRevisions {
-			users = append(users, &item.DescriptionRevisions[j].Author)
+		for j := range revisions {
+			users = append(users, &revisions[j].Author)
 		}
 		item.DependencyIDs = slices.DeleteFunc(item.DependencyIDs, func(id string) bool { return !projects[id] })
 		item.Initiatives = slices.DeleteFunc(item.Initiatives, func(id string) bool { return !initiatives[id] })

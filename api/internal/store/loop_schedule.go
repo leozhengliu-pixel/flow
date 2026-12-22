@@ -12,12 +12,15 @@ import (
 	"flow/api/internal/domain"
 )
 
+var loopRoutingFields = []string{"loops", "workspaceSettings", "teams", "teamSettings", "states"}
+
 // LoopScheduleRead owns the installed scalar inputs used before run dispatch.
 // It does not load instructions, versions, or execute the separate run boundary.
 type LoopScheduleRead struct {
 	Data     domain.Bootstrap
 	HasLoops bool
 	source   *metadataLogicalSource
+	routing  *metadataLogicalSource // Loops and the policies that match an event to them.
 	store    *SQLiteStore
 	release  []func()
 	once     sync.Once
@@ -30,6 +33,10 @@ func (r *LoopScheduleRead) Close() {
 			if r.source != nil {
 				r.source.Release()
 				r.source = nil
+			}
+			if r.routing != nil {
+				r.routing.Release()
+				r.routing = nil
 			}
 			for _, release := range r.release {
 				release()
@@ -64,6 +71,15 @@ func (s *SQLiteStore) BeginLoopScheduleRead(ctx context.Context, workspace, mode
 			r.Close()
 		}
 	}()
+	switch mode {
+	case "event-probe":
+		r.routing, err = s.eventReceivers(ctx, owner, "loops")
+	case "event":
+		r.routing, err = s.eventReceivers(ctx, owner, loopRoutingFields...)
+	}
+	if err != nil {
+		return nil, true, err
+	}
 	if err := r.reserve(ctx, 64<<10); err != nil {
 		return nil, true, err
 	}
@@ -168,6 +184,9 @@ func (r *LoopScheduleRead) reserveNode(ctx context.Context, node metadataLogical
 
 func (r *LoopScheduleRead) field(name string) metadataLogicalNode {
 	index, _, _ := metadataLogicalField(name)
+	if r.routing != nil && slices.Contains(loopRoutingFields, name) {
+		return r.routing.fields[index]
+	}
 	return r.source.fields[index]
 }
 

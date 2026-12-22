@@ -10,6 +10,16 @@ import (
 )
 
 func (s *SQLiteStore) logicalWebhookNeeded(ctx context.Context, source *metadataLogicalSource, workspace string) (bool, error) {
+	needed, err := logicalWebhookRecipients(ctx, source)
+	if err != nil || needed {
+		return needed, err
+	}
+	return s.chatSnapshotFlag(ctx, workspace), nil
+}
+
+// Keep the metadata predicates independent of chat's separate authority.
+// Writers with a SQL snapshot must read chat through that same transaction.
+func logicalWebhookRecipients(ctx context.Context, source *metadataLogicalSource) (bool, error) {
 	needed := false
 	err := source.VisitFields(ctx, func(name string, collection metadataLogicalNode) error {
 		if name != "webhooks" && name != "loops" && name != "integrationConnections" {
@@ -97,10 +107,7 @@ func (s *SQLiteStore) logicalWebhookNeeded(ctx context.Context, source *metadata
 	if errors.Is(err, errMetadataAggregateStop) {
 		err = nil
 	}
-	if err != nil || needed {
-		return needed, err
-	}
-	return s.chatSnapshotFlag(ctx, workspace), nil
+	return needed, err
 }
 
 func metadataLogicalNonSpace(ctx context.Context, value metadataLogicalNode) (bool, error) {
