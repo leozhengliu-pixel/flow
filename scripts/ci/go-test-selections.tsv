@@ -171,6 +171,7 @@ dialect	./cmd/server	TestCollaborationHeaderRefusals
 dialect	./cmd/server	TestCollaborationHeaderRevocationAndTeardown
 dialect	./cmd/server	TestCommentActionReadOutcomes
 dialect	./cmd/server	TestCommentActionReadRoutesDifferential
+dialect	./cmd/server	TestCommitPolicyReadStalled
 dialect	./cmd/server	TestCompatibilityBootstrapConcurrentAdmission
 dialect	./cmd/server	TestConcurrentCreationDifferential
 dialect	./cmd/server	TestConcurrentWorkers
@@ -415,7 +416,6 @@ dialect	./cmd/server	TestResourceAuthorizationSQL
 dialect	./cmd/server	TestResourceReadDeliveryRechecksAdmittedAPIKey
 dialect	./cmd/server	TestBearerAuthorizationAfterMetadataWrite
 dialect	./cmd/server	TestMCPProjectReadReauthorizesAfterMetadataWrite
-dialect	./cmd/server	TestResourceWindowCyclesFollowTeamAccess
 dialect	./cmd/server	TestProjectListSlowLogAccountsForItsTime
 dialect	./cmd/server	TestResourceWindowDeliveryRechecksCredential
 dialect	./cmd/server	TestResourceWindowRoutesOutcomes
@@ -1093,6 +1093,7 @@ dialect	./internal/store	TestCommentActionsOutputOwner
 dialect	./internal/store	TestCommentActionsPinnedLifetimeAndConcurrent
 dialect	./internal/store	TestCommentActionsShapesAndDuplicates
 dialect	./internal/store	TestCommentActionsWarmReload
+dialect	./internal/store	TestCommitDeadlineStaysAmbiguous
 dialect	./internal/store	TestComparisonCloneReleasedAfterMerge
 dialect	./internal/store	TestConflictRefreshDifferential
 dialect	./internal/store	TestContentRowOwnership
