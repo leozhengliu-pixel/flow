@@ -161,6 +161,15 @@ const (
 	AuthorizationCatalog
 	BootstrapBatchWait
 	BootstrapBatchEncode
+	// The project list handler's steps, one after another: resolving the
+	// viewer's access, reading the page (its issue counts are also timed on
+	// their own), its customers, checking the access live, and the response.
+	ProjectListAccess
+	ProjectListPage
+	ProjectListIssueCounts
+	ProjectListCustomers
+	ProjectListAccessCheck
+	ProjectListEncode
 	stageCount
 )
 
@@ -202,6 +211,8 @@ var stageNames = [stageCount]string{
 	"authorization.sql.journal", "authorization.sql.metadata_root", "authorization.sql.metadata_rows",
 	"authorization.sql.catalog",
 	"bootstrap.batch.wait", "bootstrap.batch.encode",
+	"project.list.access", "project.list.page", "project.list.issue_counts", "project.list.customers",
+	"project.list.access_check", "project.list.encode",
 }
 
 func (s Stage) authorizationTable() string {

@@ -11,6 +11,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 func projectListBootstrapRequested(r *http.Request) bool {
@@ -32,6 +33,14 @@ func (s *server) projectListIssueBootstrap(ctx context.Context, data *domain.Boo
 }
 
 func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
+	// The request is in one step at a time, so a slow log accounts for all of
+	// the handler's time.
+	timing := telemetry.Begin(r.Context(), telemetry.ProjectListAccess)
+	defer func() { timing.End() }()
+	enter := func(stage telemetry.Stage) {
+		timing.End()
+		timing = telemetry.Begin(r.Context(), stage)
+	}
 	metadata, found := s.store.WorkspaceSettingsMetadata(workspaceKey(r))
 	if !found {
 		issueRequestAccessError(w, r, store.ErrAuthForbidden)
@@ -78,6 +87,7 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	enter(telemetry.ProjectListPage)
 	query := store.ProjectRecordQuery{
 		Workspace:    metadata.Workspace.URLKey,
 		TeamIDs:      splitQueryValues(r.URL.Query().Get("teamId")),
@@ -160,11 +170,13 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 			summaryQuery.AllowedTeamIDs = append([]string{}, key.TeamIDs...)
 		}
 		if customerFilters {
+			enter(telemetry.ProjectListCustomers)
 			query.CustomerSummaries, err = s.store.ScopedProjectCustomerSummaries(r.Context(), summaryQuery)
 			if err != nil {
 				issueRecordsError(w, err)
 				return
 			}
+			enter(telemetry.ProjectListPage)
 		}
 	} else if customerFilters {
 		writeError(w, http.StatusBadRequest, "invalid project filter")
@@ -195,6 +207,7 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	var response any = page
 	if includeCustomers {
+		enter(telemetry.ProjectListCustomers)
 		summaries := query.CustomerSummaries
 		if !customerFilters {
 			summaryQuery.ProjectIDs = make([]string, 0, len(page.Items))
@@ -209,10 +222,12 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 		}
 		response = s.projectPageWithCustomers(r, query.Workspace, page, summaries)
 	}
+	enter(telemetry.ProjectListAccessCheck)
 	if err := s.validateProjectDirectoryAccess(r, recordAccess); err != nil {
 		issueRequestAccessError(w, r, err)
 		return
 	}
+	enter(telemetry.ProjectListEncode)
 	writeJSON(w, http.StatusOK, response)
 }
 
