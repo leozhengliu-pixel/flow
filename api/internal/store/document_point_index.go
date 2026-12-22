@@ -12,6 +12,7 @@ import (
 // The document resolver prefers the first current ID or slug over any old
 // slug. Keep that ordering and all ordinals for a duplicate stored ID.
 type documentPointIndex struct {
+	attachment       *documentAttachmentProof // one checked version, only for this immutable document frame
 	frame            metadataLogicalNode
 	present          bool
 	rows             []documentPointHeader

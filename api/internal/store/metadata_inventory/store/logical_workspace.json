@@ -6,16 +6,25 @@
       "owner": "P21",
       "status": "reviewed",
       "reason": "The existing validated logical loader accepts an optional actual-policy admission callback before native allocation; the normalizer independently admits its retained base only for that callback path. Nil-callback behavior remains unchanged. reload admission proves warm/stale reload, a normalization base larger than the parser lease, cancellation/release and policy denial before decode; personal scrub/logical source/coverage normalize/large root regressions pass. Final normal, persistent SQLite twice and race checks cover the public and private reload paths.",
-      "accessors": ["readRawMetadataLogicalSourceValidated"],
+      "accessors": ["readLogicalWorkspaceWithFinish"],
       "temperature": "hot",
       "temperatureReason": "Shared installed source reload supports HOT request and ticker freshness.",
-      "callers": ["store/bounded_recovery.go:reloadResidentWorkspace"]
+      "callers": ["store/project_archive_fence.go:archiveProjectSource", "store/logical_workspace.go:readMetadataLogicalWorkspace"]
+    },
+    "readLogicalWorkspaceWithFinish": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Validates the raw workspace identity before the optional snapshot finalizer. Owned reloads finish reading the journal and return their SQL connection before normalization. The normalized stamp must match the raw stamp and retain the project boundary. The parser, normalization base and resident policy retain separate admission checks. A caller-owned transaction supplies no finalizer.",
+      "accessors": ["readRawMetadataLogicalSourceValidated"],
+      "temperature": "hot",
+      "temperatureReason": "The shared loader serves installed source freshness as well as lifecycle reads.",
+      "callers": ["store/bounded_recovery.go:recoverResidentWorkspace", "store/logical_workspace.go:readMetadataLogicalWorkspaceAdmitted"]
     },
     "readMetadataLogicalWorkspace": {
       "owner": "P21",
       "status": "reviewed",
       "reason": "Cold lifecycle constructs a fully validated typed disk source, compares its raw workspace identity before normalization, and derives only admitted resident core/policy. The source owns no SQL snapshot after return. logical source/coverage normalize cold and warm normalization differentials plus large root complete large-Members, real peer reload and cancellation controls cover publication and cleanup. Production catalog/journal readiness remains mandatory.",
-      "accessors": ["readRawMetadataLogicalSourceValidated"]
+      "accessors": ["readMetadataLogicalWorkspaceAdmitted"]
     }
   }
 }

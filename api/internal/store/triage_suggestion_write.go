@@ -910,7 +910,7 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		}
 		defer eventSource.Release()
 		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: metadataBefore},
-			metadataAggregateImage{Source: eventSource}, aggregate, false, payloadRaw, eventType)
+			metadataAggregateImage{Source: eventSource}, eventAggregateRef(eventType, aggregate), false, payloadRaw, eventType)
 		if err != nil {
 			return err
 		}

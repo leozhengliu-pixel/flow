@@ -16,6 +16,7 @@ type IssueWriteAuthorizationRequest struct {
 	Query                     IssueRecordQuery
 	IDs                       []string
 	CommentIssueID, CommentID string
+	CommentCreationIssueID    string
 	FullPermissions           bool
 	CommentActionValidation   bool
 	PointPolicy               bool
@@ -23,6 +24,9 @@ type IssueWriteAuthorizationRequest struct {
 	TeamIDs                   []string
 	ProjectID, CycleID        string
 	AssigneeID                string
+	// PolicyNeutral marks a point write that cannot change authorization
+	// (IssueUpdatePolicyNeutral). Its commit holds the epoch shared.
+	PolicyNeutral bool
 }
 
 func (r *IssueWriteAuthorizationRead) HasPointPolicy() bool {
@@ -42,6 +46,8 @@ type IssueWriteAuthorizationRead struct {
 	commentActionValidation bool
 	recurrenceTiming        bool
 	pointPolicy             bool
+	commentPolicy           *commentCreationPolicy
+	pointPolicyNeutral      bool
 	pointStamp              copyStamp
 	pointEpoch              string
 	pointCredential         bool
@@ -66,13 +72,39 @@ func (r *IssueWriteAuthorizationRead) Context(ctx context.Context) (context.Cont
 	if err == nil && r.HasPointPolicy() && r.pointEpoch != "" {
 		ctx = context.WithValue(ctx, issuePointWritePolicyKey{}, r)
 	}
+	if err == nil && r.commentPolicy != nil {
+		ctx = context.WithValue(ctx, commentCreationPolicyKey{}, *r.commentPolicy)
+	}
 	return ctx, err
+}
+
+type commentCreationPolicyKey struct{}
+
+var errCommentPolicySourceStale = errors.New("comment authorization source behind")
+
+// Keep only immutable bindings across the handler handoff and write retries.
+// The issue grant itself is still evaluated by the normal child authorization.
+type commentCreationPolicy struct {
+	store                                        *SQLiteStore
+	workspace, workspaceID, viewer, issue, epoch string
 }
 
 type issuePointWritePolicyKey struct{}
 
+// IssueUpdatePolicyNeutral reports whether a point PATCH with this input
+// leaves authorization unchanged. Only a team move (issue_records.team_id,
+// the scope of attached documents, renumbering) and a parent change
+// (issue_records.parent_id) reach a statement that bumps the epoch; every
+// other field is reviewed in TestIssueUpdatePolicyFieldInventory.
+func IssueUpdatePolicyNeutral(update domain.IssueUpdateInput) bool {
+	return update.TeamID == nil && update.ParentID == nil
+}
+
 // Lock the policy through commit. A revoked preflight can be repeated before
 // the mutation callback runs, including when a peer committed the revocation.
+// A policy-neutral write holds the epoch shared, so such writes on other
+// issues commit side by side; a team or parent move holds it exclusively,
+// as its own trigger then bumps the epoch.
 func (s *SQLiteStore) validateIssuePointWrite(ctx context.Context, tx *sqlTx, workspace string) error {
 	read, _ := ctx.Value(issuePointWritePolicyKey{}).(*IssueWriteAuthorizationRead)
 	if read == nil {
@@ -82,14 +114,20 @@ func (s *SQLiteStore) validateIssuePointWrite(ctx context.Context, tx *sqlTx, wo
 		return ErrAuthForbidden
 	}
 	workspaceID := read.pointStamp.workspaceID
-	lock := ""
-	if s.dialect != "sqlite" {
-		lock = " FOR UPDATE"
+	mode := authzEpochExclusive
+	if read.pointPolicyNeutral {
+		mode = authzEpochShared
 	}
+	lock := authzEpochLockClause(s.dialect, mode)
 	var locked int64
 	err := tx.QueryRowContext(ctx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+lock, workspaceID).Scan(&locked)
 	if errors.Is(err, sql.ErrNoRows) && s.dialect != "sqlite" {
 		_, err = tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING`, workspaceID)
+		// A concurrent initializer may have inserted zero first. A conflict
+		// alone does not hold that row through this transaction on PostgreSQL.
+		if err == nil {
+			err = tx.QueryRowContext(ctx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+lock, workspaceID).Scan(&locked)
+		}
 	}
 	if err != nil && !(s.dialect == "sqlite" && errors.Is(err, sql.ErrNoRows)) {
 		return err
@@ -124,7 +162,9 @@ func (r *IssueWriteAuthorizationRead) ValidatePointPolicy(ctx context.Context) e
 		}
 		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{})
 	}
-	stamp, epoch, err := s.accessStampAndEpoch(ctx, r.query.Workspace)
+	// This live, single-statement check must not queue behind the
+	// transaction whose snapshot we just left.
+	stamp, epoch, err := s.accessStampAndEpoch(s.db.withCriticalReads(ctx), r.query.Workspace)
 	if err != nil {
 		return err
 	}
@@ -155,7 +195,7 @@ func (s *SQLiteStore) BeginIssueWriteAuthorizationRead(ctx context.Context, user
 		installed.Close()
 		return nil, err
 	}
-	read := &IssueWriteAuthorizationRead{owner: &ResourceRead{store: s, source: source}, installed: installed, query: request.Query, fullPermissions: request.FullPermissions, commentActionValidation: request.CommentActionValidation, pointPolicy: request.PointPolicy}
+	read := &IssueWriteAuthorizationRead{owner: &ResourceRead{store: s, source: source}, installed: installed, query: request.Query, fullPermissions: request.FullPermissions, commentActionValidation: request.CommentActionValidation, pointPolicy: request.PointPolicy, pointPolicyNeutral: request.PointPolicy && request.PolicyNeutral}
 	if read.query.Workspace == "" {
 		read.query.Workspace = installed.workspace
 	}
@@ -182,6 +222,12 @@ func (s *SQLiteStore) BeginIssueWriteAuthorizationRead(ctx context.Context, user
 	read.query.GroupValue, read.query.GroupValues = nil, nil
 	read.query.TeamIDs, read.query.ProjectIDs, read.query.StateIDs = nil, nil, nil
 	read.query.Text = ""
+	if request.CommentCreationIssueID != "" && s.metadataResidency.requireCoverage {
+		if userID == "" || request.PointPolicy || !slices.Contains(request.IDs, request.CommentCreationIssueID) {
+			return nil, ErrAuthForbidden
+		}
+		read.commentPolicy = &commentCreationPolicy{store: s, workspace: read.query.Workspace, viewer: userID, issue: request.CommentCreationIssueID}
+	}
 	if request.PointPolicy {
 		if err = read.loadPointIssuePolicy(ctx, userID, key, request); err != nil {
 			return nil, err
@@ -189,11 +235,32 @@ func (s *SQLiteStore) BeginIssueWriteAuthorizationRead(ctx context.Context, user
 		return read, nil
 	}
 	if err = read.loadPolicy(ctx, userID, key); err != nil {
+		if errors.Is(err, errCommentPolicySourceStale) {
+			// loadPolicy has closed its transaction. Never refresh a caller's
+			// pinned view or carry the original visibility query across a reload.
+			if _, pinned := ctx.Value(metadataLogicalReadKey{}).(metadataLogicalRead); pinned {
+				return nil, issuePointPolicyChanged(false)
+			}
+			if read, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && read.reader != nil {
+				return nil, issuePointPolicyChanged(false)
+			}
+			workspace := read.query.Workspace
+			read.Close()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if err := s.refreshDiscussionCreation(ctx, workspace); err != nil {
+				return nil, err
+			}
+			return nil, issuePointPolicyChanged(true)
+		}
 		return nil, err
 	}
 	read.Data.Comments = map[string][]domain.Comment{}
-	if err = read.loadIssueHeaders(ctx); err != nil {
-		return nil, err
+	if read.commentPolicy == nil {
+		if err = read.loadIssueHeaders(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if request.CommentID != "" {
 		if err = read.loadCommentHeader(ctx, request.CommentIssueID, request.CommentID); err != nil {

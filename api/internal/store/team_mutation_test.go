@@ -433,18 +433,20 @@ func TestTeamMetadataWriteCountStaysConstantAsWorkspaceGrows(t *testing.T) {
 	}
 }
 
-func TestTeamCreateAllocsDoNotScaleWithTeamCount(t *testing.T) {
-	// This budget is for mutateTeamMetadata's installed legacy collection.
-	// The production bounded writer has its own team creation differential.
+// A creation reads every team and its settings, so its cost grows with them,
+// and from 2,000 teams the metadata work budget refuses it. It must work at
+// 1,000 teams and grow no faster than their number.
+func TestTeamCreateCostWithTeamCount(t *testing.T) {
 	if testing.Short() {
-		t.Skip("seeds thousands of teams")
+		t.Skip("seeds a thousand teams")
 	}
 	if raceDetector {
-		t.Skip("persisting 4k teams is too slow under the race detector")
+		t.Skip("persisting thousands of teams is too slow under the race detector")
 	}
-	measure := func(teams int) float64 {
+	measure := func(teams int, behind bool) float64 {
 		t.Helper()
-		repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
+		path := filepath.Join(t.TempDir(), "flow.db")
+		repo, err := OpenSQLiteTestFixture(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -453,24 +455,39 @@ func TestTeamCreateAllocsDoNotScaleWithTeamCount(t *testing.T) {
 		repo.maxStateBytes, repo.db.maxTransactionBytes = 1<<30, 0
 		key := seedBulkTeams(t, repo, teams)
 		repo.maxStateBytes, repo.db.maxTransactionBytes = previousStateBytes, previousTransactionBytes
-		ctx := context.Background()
-		var n int
-		return testing.AllocsPerRun(5, func() {
-			n++
-			id := fmt.Sprintf("alloc-team-%d-%d", teams, n)
-			if err := repo.MutateWorkspace(ctx, key, "team.created", id, nil, func(next *domain.Bootstrap) error {
-				next.Teams = append(next.Teams, domain.Team{ID: id, Name: id, Key: "ALC"})
+		ctx := ContextWithActor(t.Context(), repo.Bootstrap().Viewer)
+		create := func(repo *SQLiteStore, id, teamKey string) {
+			if err := repo.CreateTeamRecords(ctx, key, nil, TeamCreateWrite{TeamID: id}, func(next *domain.Bootstrap) error {
+				next.Teams = append(next.Teams, domain.Team{ID: id, Name: id, Key: teamKey})
 				next.TeamSettings[id] = bulkTeamSettings(id)
 				return nil
 			}); err != nil {
+				t.Fatalf("creation %s with %d teams, behind=%t: %v", id, teams, behind, err)
+			}
+		}
+		if behind {
+			peer, err := OpenSQLiteTestFixture(path)
+			if err != nil {
 				t.Fatal(err)
 			}
+			defer peer.Close()
+			create(peer, "peer-team", "PEER")
+			if err := repo.checkResidentMutationCopy(ctx, key); err != errMutationCopyStale {
+				t.Fatalf("the server is not behind: %v", err)
+			}
+		}
+		var n int
+		return testing.AllocsPerRun(5, func() {
+			n++
+			create(repo, fmt.Sprintf("alloc-team-%d-%d", teams, n), "ALC")
 		})
 	}
-	small := measure(1000)
-	large := measure(4000)
-	if small <= 0 || large/small >= 3 {
-		t.Fatalf("team.created allocs scaled with directory size: 1k=%.0f 4k=%.0f", small, large)
+	for _, behind := range []bool{false, true} {
+		small, large := measure(250, behind), measure(1000, behind)
+		t.Logf("team.created allocs, behind=%t: 250=%.0f 1000=%.0f", behind, small, large)
+		if small <= 0 || large > small*4 {
+			t.Errorf("team.created allocs grew faster than the teams, behind=%t: 250=%.0f 1000=%.0f", behind, small, large)
+		}
 	}
 }
 

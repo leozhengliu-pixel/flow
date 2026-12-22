@@ -637,7 +637,7 @@ func (s *SQLiteStore) mutateBoundedCommentActionProposal(ctx context.Context, wo
 		}
 		defer eventSource.Release()
 		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: attempt.inputs.source},
-			metadataAggregateImage{Source: eventSource}, aggregate, false, payloadRaw, eventType)
+			metadataAggregateImage{Source: eventSource}, eventAggregateRef(eventType, aggregate), false, payloadRaw, eventType)
 		if err != nil {
 			return err
 		}

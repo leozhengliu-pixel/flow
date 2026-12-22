@@ -81,6 +81,9 @@ type metadataLogicalSource struct {
 	stores []*metadataLogicalStorage
 	// committed orders installs even when the source cannot claim exactness.
 	committed copyStamp
+	// Only the writer of this image can acknowledge its own project event.
+	// Never copy this ID into a fork or a rebuilt source.
+	projectEventID string
 	// behind: this generation is known to lack another server's commit. A
 	// conflict refresh replaced only the records the lost race named, so the
 	// rest of that commit (records it added, removed or changed beside them)
@@ -89,6 +92,11 @@ type metadataLogicalSource struct {
 	behind atomic.Bool
 	// Full writers reuse verified progress inputs across COLD facades.
 	progressChecks atomic.Pointer[projectProgressChecks]
+	// The exact publication inputs of this generation, when available.
+	fenceState atomic.Pointer[coldPublishState]
+	// Separate from the immutable directory. Only a verified snapshot or
+	// a verified interval without project changes can certify this head.
+	projectBoundary atomic.Pointer[coldPublishState]
 }
 
 // Storage owners contain no parent-generation links, so sharing an unchanged
@@ -143,6 +151,9 @@ type metadataLogicalStorage struct {
 	documentProjects *documentProjectIndex
 	documentPoints   *documentPointIndex
 	directoryIndexes map[directoryIndexKey]*directoryFrameIndex
+	// The normalized initiatives frame records which creators use the viewer.
+	// Unchanged fields keep their own storage and this proof with it.
+	initiativeDefaults *initiativeCreatorDefaults
 
 	// borrows are the ranges whose bytes other storages hold
 	// (logical_borrowed_range.go), replaced whole under pendingMu;
@@ -475,6 +486,7 @@ func (s *metadataLogicalSource) Release() {
 		}
 		s.stores, s.fields = nil, nil
 		s.progressChecks.Store(nil)
+		s.fenceState.Store(nil)
 	}
 }
 
@@ -485,7 +497,9 @@ func (s *metadataLogicalStorage) Retain() error {
 func (s *metadataLogicalStorage) retain(asLender bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.refs == 0 {
+	// Once only loans remain, the storage no longer owns its borrowed
+	// ranges. Existing loans can still share its own immutable bytes.
+	if s.refs == 0 || !asLender && s.refs == s.lenderRefs {
 		return errMetadataLogicalClosed
 	}
 	s.refs++
@@ -510,13 +524,22 @@ func (s *metadataLogicalStorage) release(asLender bool) {
 		s.lenderRefs--
 	} else if s.refs != 0 && s.refs == s.lenderRefs {
 		// Loan recipients read the bytes through their own frames. Once the
-		// last direct reader leaves, the old document index serves no reads.
+		// last direct reader leaves, old lookup indexes serve no reads.
 		s.memoMu.Lock()
+		if index := s.documentProjects; index != nil {
+			documentProjectIndexBytes.Add(-index.bytes)
+			s.documentProjects = nil
+		}
 		if index := s.documentPoints; index != nil {
 			documentPointIndexBytes.Add(-index.bytes)
 			s.documentPoints = nil
 		}
 		s.memoMu.Unlock()
+		// lent resolves every loan to the storage owning the bytes.
+		// No borrower needs this storage's loans from older generations.
+		if s.borrows.Load() != nil {
+			s.releaseBorrowed()
+		}
 	}
 	if s.refs == 0 {
 		// An orphan still occupies the temporary volume and keeps its charge.

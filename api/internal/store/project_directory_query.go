@@ -18,9 +18,10 @@ import (
 // ProjectDirectoryQueryRead owns the complete list page, without retaining
 // fields stripped by ProjectListProjection. Close after the final response use.
 type ProjectDirectoryQueryRead struct {
-	Page  ProjectRecordPage
-	owner *ResourceRead
-	rows  []*ResourceRead
+	Page     ProjectRecordPage
+	owner    *ResourceRead
+	rows     []*ResourceRead
+	required map[string]bool
 }
 
 func (r *ProjectDirectoryQueryRead) Close() {
@@ -32,6 +33,7 @@ func (r *ProjectDirectoryQueryRead) Close() {
 		owner.Close()
 	}
 	r.rows = nil
+	r.required = nil
 	if r.owner != nil {
 		r.owner.Close()
 	}
@@ -105,11 +107,18 @@ func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, 
 	if access.policy.selected() || access.policy.key != nil && access.policy.key.Actor == "app" {
 		return nil, ErrMetadataCatalogGap
 	}
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
-		return nil, err
+	// A request pinned to one SQL snapshot (BeginIssueReadSnapshot) reads its
+	// page there, in the snapshot its access was resolved in.
+	tx, held := heldWorkspaceReader(ctx, s, query.Workspace)
+	if !held {
+		if err := requireUnpinnedWorkspace(ctx); err != nil {
+			return nil, err
+		}
+		if tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect)); err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
 	}
-	defer tx.Rollback()
 	stamp, err := s.projectReadStamp(ctx, tx, access)
 	if err != nil {
 		return nil, err
@@ -127,25 +136,40 @@ func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, 
 	if err := s.projectDirectoryPageAt(ctx, tx, stamp, query, read); err != nil {
 		return nil, err
 	}
-	issueQuery := IssueRecordQuery{Workspace: query.Workspace, Access: &issueAccess}
-	if err := refreshProjectPageIssueCounts(ctx, tx, issueQuery, read.Page.Items); err != nil {
+	if err := read.overlayProjectDirectory(ctx, tx, query.Workspace); err != nil {
 		return nil, err
 	}
-	if err := tx.Rollback(); err != nil {
+	issueQuery := IssueRecordQuery{Workspace: query.Workspace, Access: &issueAccess}
+	counts := telemetry.Begin(ctx, telemetry.ProjectListIssueCounts)
+	err = refreshProjectPageIssueCounts(ctx, tx, issueQuery, read.Page.Items)
+	counts.End()
+	if err != nil {
 		return nil, err
+	}
+	if !held {
+		if err := tx.Rollback(); err != nil {
+			return nil, err
+		}
 	}
 	return read, ctx.Err()
 }
 
+// heldWorkspaceReader is the SQL snapshot ctx pins for workspace, if any.
+func heldWorkspaceReader(ctx context.Context, s *SQLiteStore, workspace string) (*sqlTx, bool) {
+	held, ok := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	if !ok || held.database != s.db || held.workspace != workspace || held.reader == nil {
+		return nil, false
+	}
+	return held.reader, true
+}
+
 func (s *SQLiteStore) projectDirectoryPageAt(ctx context.Context, tx *sqlTx, stamp copyStamp, query ProjectRecordQuery, read *ProjectDirectoryQueryRead) error {
 	if s.BoundedMetadataEnabled() {
-		if source, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), query.Workspace); err == nil {
-			if source.Stamp() == stamp && !source.behind.Load() {
-				read.owner.source = source
-			} else {
-				source.Release()
-			}
+		source, err := s.retainInstalledSourceAt(ctx, query.Workspace, stamp)
+		if err != nil {
+			return err
 		}
+		read.owner.source = source
 	} else {
 		s.mu.RLock()
 		installed := s.workspaces[query.Workspace]
@@ -294,6 +318,10 @@ type projectDirectoryPager struct {
 	query, predicate       ProjectRecordQuery
 	offset, limit, matched int
 	fields                 []string
+	splitPhase             int
+	catalog                bool
+	beforeMilestones       ProjectRecordQuery
+	pendingMilestones      []projectDirectoryMilestone
 }
 
 func newProjectDirectoryPager(read *ProjectDirectoryQueryRead, query ProjectRecordQuery) *projectDirectoryPager {
@@ -585,12 +613,30 @@ func (s *SQLiteStore) canonicalProjectDirectoryQueryOwned(ctx context.Context, q
 	if err := read.queryRecords(ctx, tx, query, table, payload); err != nil {
 		return nil, err
 	}
+	if len(read.required) > 0 {
+		if err := read.overlayProjectDirectory(ctx, tx, query.Workspace); err != nil {
+			return nil, err
+		}
+	}
 	return read, ctx.Err()
 }
 
 func (read *ProjectDirectoryQueryRead) queryRecords(ctx context.Context, tx *sqlTx, query ProjectRecordQuery, table, payload string) error {
 	s := read.owner.store
 	pager := newProjectDirectoryPager(read, query)
+	pager.catalog = table == "metadata_catalog"
+	if table == "workspace_metadata_records" && s.db.projectSplitReads.Load() {
+		phase, err := projectCatalogPhase(ctx, tx, query.Workspace)
+		if err != nil {
+			return err
+		}
+		pager.splitPhase = phase
+		if phase >= projectSplitCompact && slices.Contains(pager.fields, "Milestones") {
+			// Authorize and narrow candidates before fetching any child.
+			pager.beforeMilestones = pager.predicate
+			pager.beforeMilestones.Filters = slices.DeleteFunc(slices.Clone(pager.predicate.Filters), func(f ProjectDirectoryFilter) bool { return f.Field == "milestones" })
+		}
+	}
 	cursor := &ResourceRead{store: s}
 	defer cursor.Close()
 	length := cursor.byteLength("record_key")
@@ -620,6 +666,7 @@ func (read *ProjectDirectoryQueryRead) queryRecords(ctx context.Context, tx *sql
 	if s.dialect == "sqlite" {
 		keyType = "typeof(record_key)"
 	}
+scan:
 	for offset := 0; ; {
 		rows, err := tx.QueryContext(ctx, "SELECT CASE WHEN "+length+"<=? THEN record_key ELSE NULL END,"+keyType+","+cursor.byteLength(payload)+
 			",CASE WHEN "+cursor.byteLength(payload)+"<=? THEN "+payload+" ELSE NULL END"+
@@ -656,8 +703,7 @@ func (read *ProjectDirectoryQueryRead) queryRecords(ctx context.Context, tx *sql
 			headers[index].data = nil
 			if err != nil {
 				if errors.Is(err, ErrMetadataIterationDone) {
-					pager.finish()
-					return nil
+					break scan
 				}
 				return err
 			}
@@ -666,6 +712,9 @@ func (read *ProjectDirectoryQueryRead) queryRecords(ctx context.Context, tx *sql
 			break
 		}
 		offset += len(headers)
+	}
+	if err := pager.loadPendingMilestones(ctx); err != nil {
+		return err
 	}
 	pager.finish()
 	return ctx.Err()
@@ -754,7 +803,7 @@ func (p *projectDirectoryPager) canonical(ctx context.Context, s *SQLiteStore, t
 	cursor := &ResourceRead{store: s}
 	defer cursor.Close()
 	if header.data != nil && int64(len(header.data)) == header.size {
-		return p.projectJSON(ctx, cursor, bytes.NewReader(header.data), header.size)
+		return p.projectJSON(ctx, cursor, tx, header.key, bytes.NewReader(header.data), header.size)
 	}
 	// Each SQLite SUBSTR walks the record's overflow pages. Read wide
 	// records in bounded pages to avoid repeating that work for every parser
@@ -802,18 +851,63 @@ func (p *projectDirectoryPager) canonical(ctx context.Context, s *SQLiteStore, t
 		}
 		offset += size
 	}
-	return p.projectJSON(ctx, cursor, spool, header.size)
+	return p.projectJSON(ctx, cursor, tx, header.key, spool, header.size)
 }
 
-func (p *projectDirectoryPager) projectJSON(ctx context.Context, cursor *ResourceRead, input io.ReaderAt, size int64) error {
+func (p *projectDirectoryPager) projectJSON(ctx context.Context, cursor *ResourceRead, tx *sqlTx, id string, input io.ReaderAt, size int64) error {
 	part := metadataCollectionRange{size: size}
 	parser := taskIssueJSON{ctx: ctx, input: input, owner: cursor, fields: projectDirectoryJSONFields(p.fields, false)}
-	if err := parser.validate(part, reflect.TypeFor[domain.Project](), 0); err != nil {
+	// One pass checks the record and finds its fields. The histories and bodies
+	// a list leaves out are most of a record, and are not read again.
+	fields, err := parser.validateFields(part, reflect.TypeFor[domain.Project](), 0, true)
+	if err != nil {
 		return err
 	}
 	var predicate domain.Project
-	if err := parser.project(part, reflect.ValueOf(&predicate).Elem(), 0); err != nil {
+	if err := parser.projectFields(part, fields, reflect.ValueOf(&predicate).Elem()); err != nil {
 		return err
+	}
+	// The catalog already includes the milestone projection. A raw
+	// fallback (including omitted summaries) must see the same names and
+	// IDs before advancing the cursor, even during mixed-format scans.
+	var shape *projectSplitParentShape
+	var display *projectSplitDisplayRefs
+	if p.splitPhase >= projectSplitCompact {
+		if err := cursor.reserve(ctx, 128<<10); err != nil {
+			return err
+		}
+		index, err := projectSplitCompactHeader(ctx, legacySessionJSONPart{input, 0, size}, id, p.splitPhase)
+		if err != nil {
+			return err
+		}
+		if index.compact {
+			shape = &index.marker.shape
+			display = index.display
+			if display != nil {
+				display.projectShell(&predicate)
+			}
+		}
+	}
+	var milestones *ResourceRead
+	load := func() ([]domain.ProjectMilestone, error) {
+		milestones = &ResourceRead{store: cursor.store}
+		reader := projectSplitMilestoneReader{owner: milestones, tx: tx, workspace: p.query.Workspace, project: id}
+		return reader.directoryMilestones(ctx, *shape)
+	}
+	defer func() {
+		if milestones != nil {
+			milestones.Close()
+		}
+	}()
+	if shape != nil && slices.Contains(p.fields, "Milestones") {
+		if len(filterProjectDirectory([]domain.Project{predicate}, p.beforeMilestones).Items) == 0 {
+			return nil
+		}
+		var err error
+		predicate.Milestones, err = load()
+		if err != nil {
+			return err
+		}
 	}
 	selected, stop := p.accepts(predicate)
 	if stop {
@@ -826,9 +920,57 @@ func (p *projectDirectoryPager) projectJSON(ctx context.Context, cursor *Resourc
 	parser.owner = output
 	parser.fields = projectDirectoryJSONFields(append(slices.Clone(projectDirectoryListFields), "Milestones"), true)
 	var project domain.Project
-	if err := parser.project(part, reflect.ValueOf(&project).Elem(), 0); err != nil {
+	if err := parser.projectFields(part, fields, reflect.ValueOf(&project).Elem()); err != nil {
 		output.Close()
 		return err
+	}
+	required := display != nil && (display.leadID != "" || display.creator)
+	if display != nil {
+		if err := output.reserve(ctx, 4096); err != nil {
+			output.Close()
+			return err
+		}
+		display.projectShell(&project)
+	} else if p.catalog && cursor.store.db.projectSplitReads.Load() {
+		fields, err := projectBackfillFields(ctx, legacySessionJSONPart{input, 0, size}, projectCatalogDisplayKey)
+		if err != nil {
+			output.Close()
+			return err
+		}
+		required = fields[projectCatalogDisplayKey].input != nil
+	}
+	if required {
+		if err := p.read.requireProjectDisplay(project); err != nil {
+			output.Close()
+			return err
+		}
+	}
+	if shape != nil {
+		if milestones != nil {
+			project.Milestones = predicate.Milestones
+		} else if shape.milestones <= 1 {
+			var err error
+			project.Milestones, err = reserveDirectoryMilestones(ctx, output, *shape)
+			if err != nil {
+				output.Close()
+				return err
+			}
+			p.pendingMilestones = append(p.pendingMilestones, projectDirectoryMilestone{
+				reader: projectSplitMilestoneReader{owner: output, tx: tx, workspace: p.query.Workspace, project: id},
+				index:  len(p.read.Page.Items), count: shape.milestones,
+			})
+		} else {
+			var err error
+			project.Milestones, err = load()
+			if err != nil {
+				output.Close()
+				return err
+			}
+		}
+		if milestones != nil {
+			p.read.rows = append(p.read.rows, milestones)
+			milestones = nil
+		}
 	}
 	p.read.Page.Items = append(p.read.Page.Items, project)
 	p.read.rows = append(p.read.rows, output)

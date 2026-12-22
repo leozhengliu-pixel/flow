@@ -70,7 +70,7 @@ func documentContentScope(ctx context.Context, id string) context.Context {
 
 // projectIssueScope loads a project's issues (project deletion detaches them).
 func projectIssueScope(ctx context.Context, projectID string) context.Context {
-	return store.WithMutationScope(ctx, store.MutationScope{ProjectIssues: []string{projectID}})
+	return store.WithMutationScope(ctx, store.MutationScope{ProjectIssues: []string{projectID}, Retires: retiredRecords("projects", projectID)})
 }
 
 // Project updates archive reminder notifications owned by their parent.
@@ -119,8 +119,16 @@ func cycleIssueScope(ctx context.Context, allCycles bool, teams func(domain.Boot
 		if len(ids) == 0 {
 			return store.MutationScope{}
 		}
-		return store.MutationScope{IssueColumns: []store.IssueColumnScope{{Column: "cycle_id", Values: ids}}}
+		return store.MutationScope{IssueColumns: []store.IssueColumnScope{{Column: "cycle_id", Values: ids}}, Retires: retiredRecords("cycles", ids...)}
 	}})
+}
+
+func retiredRecords(kind string, ids ...string) []store.RecordKey {
+	keys := make([]store.RecordKey, len(ids))
+	for i, id := range ids {
+		keys[i] = store.RecordKey{Kind: kind, ID: id}
+	}
+	return keys
 }
 
 func teamAndDescendants(teamID string) func(domain.Bootstrap) []string {

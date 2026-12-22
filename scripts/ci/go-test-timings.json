@@ -6720,7 +6720,7 @@
     "TestSweepKeepsBodiesReferencedAgain": 7.47,
     "TestSyncRequestSnapshot": 7.25,
     "TestTeamContentVisibleSplitsAdminRowsFromContent": 0,
-    "TestTeamCreateAllocsDoNotScaleWithTeamCount": 152.7,
+    "TestTeamCreateCostWithTeamCount": 152.7,
     "TestTeamCreateRollbackRacesMembershipReaders": 4.8,
     "TestTeamCreatedMutationWritesOnlyChangedRecords": 24.55,
     "TestTeamDefaultFavoritesMergeAndOverride": 7.02,
