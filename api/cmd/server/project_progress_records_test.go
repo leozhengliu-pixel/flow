@@ -66,13 +66,20 @@ func TestRecordIssueWritesMaintainProjectProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer repository.Close()
-	handler := newHandler(&server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
+	service := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
+	handler := newHandler(service)
 	project := requestJSON[domain.Project](t, handler, http.MethodPost, "/api/projects", map[string]any{"name": "Graph", "teamIds": []string{"team_test"}, "statusId": "ps_progress"}, http.StatusCreated)
 	if len(projectWithHistory(t, repository, project.ID).ScopeHistory) != 0 {
 		t.Fatal("a project without issues should not have a history yet")
 	}
 	first := requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issue-records", map[string]any{"title": "Scope one", "teamId": "team_test", "projectId": project.ID}, http.StatusCreated)
 	requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues", map[string]any{"title": "Scope two", "teamId": "team_test", "projectId": project.ID, "estimate": 3}, http.StatusCreated)
+	if repository.BoundedMetadataEnabled() {
+		if len(projectWithHistory(t, repository, project.ID).ScopeHistory) != 0 {
+			t.Fatal("foreground create published project history")
+		}
+		drainPostCommitJobs(t, service)
+	}
 	stored := projectWithHistory(t, repository, project.ID)
 	if len(stored.ScopeHistory) == 0 || stored.ScopeHistory[len(stored.ScopeHistory)-1].ScopeCount != 2 {
 		t.Fatalf("issue creation did not build the project history: %+v", stored.ScopeHistory)
@@ -100,6 +107,13 @@ func TestRecordIssueWritesMaintainProjectProgress(t *testing.T) {
 		}
 	}
 	requestJSON[domain.Issue](t, handler, http.MethodPatch, "/api/issue-records/"+first.ID, map[string]any{"stateId": done}, http.StatusOK)
+	if repository.BoundedMetadataEnabled() {
+		before := projectWithHistory(t, repository, project.ID)
+		if before.CompletedScopeHistory[len(before.CompletedScopeHistory)-1].CompletedIssueCount != 0 {
+			t.Fatal("foreground completion rewrote project history")
+		}
+		drainPostCommitJobs(t, service)
+	}
 	stored = projectWithHistory(t, repository, project.ID)
 	completed := stored.CompletedScopeHistory[len(stored.CompletedScopeHistory)-1]
 	if completed.CompletedIssueCount != 1 || completed.Value != 1 || stored.CompletedScopeHistory[0].Value != 0 {
@@ -107,6 +121,13 @@ func TestRecordIssueWritesMaintainProjectProgress(t *testing.T) {
 	}
 	// Moving the other issue out of the project removes it from today's scope.
 	requestJSON[domain.Issue](t, handler, http.MethodPatch, "/api/issues/"+first.ID, map[string]any{"projectId": ""}, http.StatusOK)
+	if repository.BoundedMetadataEnabled() {
+		before := projectWithHistory(t, repository, project.ID)
+		if before.ScopeHistory[len(before.ScopeHistory)-1].ScopeCount != 2 {
+			t.Fatal("foreground move rewrote project history")
+		}
+		drainPostCommitJobs(t, service)
+	}
 	stored = projectWithHistory(t, repository, project.ID)
 	if last := stored.ScopeHistory[len(stored.ScopeHistory)-1]; last.ScopeCount != 1 || last.Value != 3 {
 		t.Fatalf("scope after moving an issue out = %+v", last)

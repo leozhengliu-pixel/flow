@@ -38,9 +38,12 @@ test('loads project progress separately and keeps the overview usable when histo
     expect(issue.status()).toBe(201)
   }
   const path = `/api/projects/${project.id}/progress-history`
-  const history = await request.get(`${path}?from=${startDate}`, { headers })
-  expect(history.ok()).toBe(true)
-  expect((await history.json()).scopeHistory.at(-1).scopeCount).toBe(2)
+  // The server adds issue edits to the history shortly after they commit.
+  await expect.poll(async () => {
+    const history = await request.get(`${path}?from=${startDate}`, { headers })
+    expect(history.ok()).toBe(true)
+    return (await history.json()).scopeHistory.at(-1)?.scopeCount
+  }).toBe(2)
 
   await page.setViewportSize(isMobile ? { width: 390, height: 844 } : { width: 1440, height: 900 })
   await page.emulateMedia({ colorScheme: isMobile ? 'dark' : 'light' })

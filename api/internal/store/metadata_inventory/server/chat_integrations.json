@@ -61,21 +61,6 @@
         "DELETE /api/integrations/{provider}/chat (server/chat_integrations.go:255)"
       ]
     },
-    "recordChatDeliveryResultLocked": {
-      "owner": "P18",
-      "status": "reviewed",
-      "reason": "MutateWorkspaceScoped declares only integrationConnections/ConnectionID Write under the configuration lock after a live connection lookup. TestChatHealthMutationOutcomes verifies missing and disconnected rows, clearing or preserving delivery errors, platform and processing failures, and identical-error no-ops. It checks ordered canonical connections, unchanged unrelated bytes, event effects, nested aggregate precedence, and work release before and after reload. Strict chat job scope actual job lifecycle separately confirms health writes reach FinishChatJob.",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace"
-      ],
-      "temperature": "hot",
-      "temperatureReason": "Reachable from owner hot middleware/ticker",
-      "callers": [
-        "server/server.recordChatDeliveryResult",
-        "server/server.processChatJobs"
-      ]
-    },
     "writeChatConnection": {
       "owner": "P18",
       "status": "reviewed",

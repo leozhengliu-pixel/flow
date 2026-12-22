@@ -44,7 +44,7 @@ func (s *server) moveWorkspaceLabelGroupToTeams(w http.ResponseWriter, r *http.R
 				ids = append(ids, label.ID)
 			}
 		}
-		return store.MutationScope{LabelIssues: ids}
+		return store.MutationScope{LabelIssues: ids, Retires: retiredRecords("labels", ids...)}
 	}})
 	ctx = store.WithLabelAutomationScope(ctx, func(data domain.Bootstrap) []string {
 		var ids []string

@@ -211,6 +211,9 @@ func (s *SQLiteStore) writeApplicationInstallationTx(ctx context.Context, tx *sq
 	} else {
 		return current, a, err
 	}
+	if err := lockMemberRows(ctx, tx, current.Workspace.ID, true, a.UserID); err != nil {
+		return current, a, err
+	}
 	a.TeamIDs = slices.Compact(slices.Sorted(slices.Values(a.TeamIDs)))
 	a.Scopes = slices.Compact(slices.Sorted(slices.Values(a.Scopes)))
 	if _, err := domain.NormalizeApplicationScopes(a.Scopes); err != nil {

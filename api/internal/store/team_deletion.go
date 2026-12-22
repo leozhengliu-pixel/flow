@@ -447,7 +447,7 @@ func deleteTeamOwnedIssueRecords(ctx context.Context, tx *sqlTx, workspace, team
 			return 0, err
 		}
 	}
-	if err := deleteRowsByIDs(ctx, tx, "workspace_content_records", "resource_id", workspace, ids); err != nil {
+	if err := deleteTeamIssueContent(ctx, tx, workspace, ids); err != nil {
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM issue_records WHERE workspace_key=? AND team_id=?`, workspace, teamID); err != nil {
@@ -460,7 +460,35 @@ func deleteTeamOwnedIssueRecords(ctx context.Context, tx *sqlTx, workspace, team
 	return removed, nil
 }
 
+func deleteTeamIssueContent(ctx context.Context, tx *sqlTx, workspace string, ids []string) error {
+	// Resource IDs can also identify projects and import jobs. Even a
+	// notification can be keyed by SourceID when it has no IssueID.
+	issueID := (&SQLiteStore{dialect: tx.dialect}).jsonText("data", "issueId")
+	for chunk := range slices.Chunk(ids, 500) {
+		resources, args := bindList("resource_id", chunk)
+		// Use the activity IDs while they still exist. The cycle index has
+		// a (workspace_key, activity_id) prefix, not an issue_id prefix.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM issue_activity_cycles
+			WHERE workspace_key=? AND (activity_id, issue_id) IN (
+				SELECT id, resource_id FROM workspace_content_records
+				WHERE workspace_key=? AND kind='activity' AND `+resources+`)`, append([]any{workspace, workspace}, args...)...); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records
+			WHERE workspace_key=? AND kind IN ('comment','activity','`+issueFieldHistoryKind+`','notification') AND `+resources+`
+			AND CASE WHEN kind='notification' THEN `+issueID+`=resource_id ELSE TRUE END`, append([]any{workspace}, args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func deleteRowsByIDs(ctx context.Context, tx *sqlTx, table, column, workspace string, ids []string) error {
+	if table == "issue_search_documents" {
+		if async, err := tx.asyncSearch(ctx, workspace); err != nil || async {
+			return err
+		}
+	}
 	const batch = 500
 	for start := 0; start < len(ids); start += batch {
 		chunk := ids[start:min(start+batch, len(ids))]

@@ -18,8 +18,10 @@ import (
 type coldWriteMutex struct {
 	// local is served by class (write_admission.go): interactive writes
 	// before background writers.
-	local  writeLockQueue
-	shared *coldWriteMutex
+	// releases changes before local is handed off, including a direct queue transfer.
+	releases atomic.Uint64
+	local    writeLockQueue
+	shared   *coldWriteMutex
 	// A default COLD legacy write (coldLegacyMutation) brings the facade
 	// up to the parent's latest generation right after it takes the shared
 	// lock and publishes its result to the parent right before it returns
@@ -46,7 +48,7 @@ type coldWriteMutex struct {
 const coldWriteRefreshAttempts = 2
 
 func (m *coldWriteMutex) Lock() {
-	_ = m.lock(context.Background(), writeLockNormal)
+	_ = m.lockAs(context.Background(), nil)
 }
 
 // LockContext takes the lock as ctx's writer class (writeLockClassFrom): an
@@ -58,7 +60,47 @@ func (m *coldWriteMutex) LockContext(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := m.lock(ctx, writeLockClassFrom(ctx)); err != nil {
+	return m.lockAs(ctx, nil)
+}
+
+// LockInstall takes the lock for a prepared reload's install of key's
+// version, as LockContext does for ctx's class. When ctx is a peer install
+// (WithPeerInstall) the install is served right after the current holder,
+// ahead of writers already waiting (writeLockQueue bounds this so writers
+// are not starved): a replica behind a peer's commit cannot serve its queued
+// writers until the install lands. Any other reload, such as the one a
+// writer runs for its own stale copy, keeps its place in the queue. Every
+// waiter re-checks the installed generation under the lock, so the order is
+// not a correctness property.
+func (m *coldWriteMutex) LockInstall(ctx context.Context, key reloadInstallKey) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !peerInstall(ctx) {
+		return m.lockAs(ctx, nil)
+	}
+	return m.lockAs(ctx, key)
+}
+
+type peerInstallKey struct{}
+
+// WithPeerInstall marks ctx as a reload that installs changes another server
+// committed (the freshness reload and the peer change listener). Only such
+// a reload's install goes ahead of queued writers (LockInstall).
+func WithPeerInstall(ctx context.Context) context.Context {
+	return context.WithValue(ctx, peerInstallKey{}, true)
+}
+
+// PeerInstall reports whether ctx is a peer install (WithPeerInstall).
+func PeerInstall(ctx context.Context) bool { return peerInstall(ctx) }
+
+func peerInstall(ctx context.Context) bool {
+	marked, _ := ctx.Value(peerInstallKey{}).(bool)
+	return marked
+}
+
+func (m *coldWriteMutex) lockAs(ctx context.Context, installKey any) error {
+	if err := m.lock(ctx, writeLockClassFrom(ctx), installKey); err != nil {
 		return err
 	}
 	if admission := WriteAdmissionFrom(ctx); admission != nil {
@@ -69,12 +111,12 @@ func (m *coldWriteMutex) LockContext(ctx context.Context) error {
 	return nil
 }
 
-func (m *coldWriteMutex) lock(ctx context.Context, class writeLockClass) error {
+func (m *coldWriteMutex) lock(ctx context.Context, class writeLockClass, installKey any) error {
 	if m.shared != nil {
 		for attempt := 0; ; attempt++ {
 			if !m.shared.TryLock() {
 				started := time.Now()
-				if err := m.shared.lockLocal(ctx, class, 3); err != nil {
+				if err := m.shared.lockLocal(ctx, class, installKey, 3); err != nil {
 					return err
 				}
 				observeWriteLockWait(&coldWriterLockWaits, started)
@@ -89,12 +131,12 @@ func (m *coldWriteMutex) lock(ctx context.Context, class writeLockClass) error {
 		m.locked()
 		return nil
 	}
-	return m.lockLocal(ctx, class, 5)
+	return m.lockLocal(ctx, class, installKey, 6)
 }
 
 // lockLocal takes local (m has no shared lock). skip drops the lock's own
 // frames from the recorded holder (heldBy).
-func (m *coldWriteMutex) lockLocal(ctx context.Context, class writeLockClass, skip int) error {
+func (m *coldWriteMutex) lockLocal(ctx context.Context, class writeLockClass, installKey any, skip int) error {
 	if m.local.tryLock() {
 		m.heldBy(skip)
 		return nil
@@ -108,9 +150,13 @@ func (m *coldWriteMutex) lockLocal(ctx context.Context, class writeLockClass, sk
 		defer timer.Stop()
 		expired = timer.C
 	}
-	err := m.local.lock(ctx.Done(), func() error { return context.Cause(ctx) }, expired, class)
+	err := m.local.lock(ctx.Done(), func() error { return context.Cause(ctx) }, expired, class, installKey)
 	waited := time.Since(started)
-	timing.EndKind(class.String())
+	if installKey != nil {
+		timing.EndKind("install")
+	} else {
+		timing.EndKind(class.String())
+	}
 	admission.noteLockWait(waited)
 	if err != nil {
 		writeLockRefusals.Add(1)
@@ -184,6 +230,7 @@ func (m *coldWriteMutex) Unlock() {
 		return
 	}
 	holder, acquired := m.holder, m.acquired
+	m.releases.Add(1)
 	m.local.unlock()
 	noteWriteLockHold(&holder, acquired)
 }

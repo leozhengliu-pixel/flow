@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useWorkspaceRealtime } from './use-workspace-realtime'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
 import { CODING_SESSION_EVENT } from '@/components/coding-sessions/coding-session-events'
+import { PROJECT_PROGRESS_CHANGED } from '@/components/project-detail/use-project-progress-history'
 import { updatePresence } from '@/lib/api'
 
 vi.mock('@/lib/api', () => ({
@@ -130,6 +131,23 @@ describe('useWorkspaceRealtime', () => {
     } finally {
       window.removeEventListener(AGENT_TASK_ACTIVITY_EVENT, onTask)
       window.removeEventListener(CODING_SESSION_EVENT, onSession)
+    }
+  })
+
+  it('announces an updated project progress history on arrival, although a later project event replaces the queued one', async () => {
+    const changes: unknown[] = []
+    const listen = (event: Event) => { changes.push((event as CustomEvent).detail) }
+    window.addEventListener(PROJECT_PROGRESS_CHANGED, listen)
+    try {
+      renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/acme', baselineCursor: 'evt_0', onRemoteSync: vi.fn(async () => undefined) }))
+      const entity = { id: 'p1', name: 'Delivery' }
+      act(() => {
+        FakeEventSource.all[0].emit('evt_1', { type: 'project.updated', aggregateId: 'p1', payload: { progressHistory: true, entity } })
+        FakeEventSource.all[0].emit('evt_2', { type: 'project.updated', aggregateId: 'p1', payload: { entity } })
+      })
+      expect(changes).toEqual([{ workspaceKey: 'acme', projectId: 'p1' }])
+    } finally {
+      window.removeEventListener(PROJECT_PROGRESS_CHANGED, listen)
     }
   })
 

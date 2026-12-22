@@ -1,0 +1,274 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+)
+
+// awaitRowLockWait returns once a transaction waits for another one's row
+// lock, or when done closes first. The database itself is the barrier.
+func awaitRowLockWait(t *testing.T, repo *SQLiteStore, done <-chan struct{}) bool {
+	t.Helper()
+	return awaitRowLockWaiters(t, repo, 1, done)
+}
+
+func awaitRowLockWaiters(t *testing.T, repo *SQLiteStore, count int, done <-chan struct{}) bool {
+	t.Helper()
+	query := "SELECT COUNT(DISTINCT REQUESTING_ENGINE_TRANSACTION_ID) FROM performance_schema.data_lock_waits"
+	if repo.dialect == "postgres" {
+		query = "SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'"
+	}
+	deadline := time.After(20 * time.Second)
+	for {
+		var waiting int
+		if err := repo.db.QueryRowContext(t.Context(), query).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting >= count {
+			return true
+		}
+		select {
+		case <-done:
+			return false
+		case <-deadline:
+			t.Fatal("no transaction reached the row lock")
+		default:
+		}
+	}
+}
+
+// crossRowLocks runs two transactions that each take a first and a second
+// lock. The second one starts while the first holds only its first lock, and
+// the first one goes on when the second has either finished its first step or
+// waits. Transactions that follow one order always both finish.
+func crossRowLocks(t *testing.T, repo *SQLiteStore, first, second [2]func(*sqlTx) error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	begin := func() *sqlTx {
+		tx, err := repo.db.BeginTx(ctx, repo.recordTxOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+	a, b := begin(), begin()
+	defer a.Rollback()
+	defer b.Rollback()
+	if err := first[0](a); err != nil {
+		t.Fatalf("first step: %v", err)
+	}
+	entered, result := make(chan struct{}), make(chan error, 1)
+	go func() {
+		err := second[0](b)
+		close(entered)
+		if err == nil {
+			err = second[1](b)
+		}
+		if err == nil {
+			err = b.Commit()
+		} else {
+			_ = b.Rollback()
+		}
+		result <- err
+	}()
+	waiting := awaitRowLockWait(t, repo, entered)
+	if !waiting {
+		// Its first lock was free. Let it reach the one the first holds.
+		finished := make(chan struct{})
+		go func() {
+			err := <-result
+			result <- err
+			close(finished)
+		}()
+		awaitRowLockWait(t, repo, finished)
+	}
+	err := first[1](a)
+	if err == nil {
+		err = a.Commit()
+	} else {
+		_ = a.Rollback()
+	}
+	if err = errors.Join(err, <-result); err != nil {
+		t.Fatalf("the two lock orders form a cycle: %v", err)
+	}
+}
+
+type rowLock struct {
+	query string
+	args  []any
+}
+
+// requireLockOrder holds one row while write runs. Once write waits for it,
+// a row that comes later in the global order must still be free: the holder
+// of the first row may be about to take it.
+func requireLockOrder(t *testing.T, f scaleFixture, held, later rowLock, write func() error) {
+	t.Helper()
+	if f.dialect == "sqlite" {
+		t.Skip("SQLite has one writer")
+	}
+	peer := beginFenceTx(t, f.SQLiteStore)
+	if err := lockRows(t.Context(), peer, held.query+" FOR UPDATE", held.args...); err != nil {
+		t.Fatal(err)
+	}
+	done, result := make(chan struct{}), make(chan error, 1)
+	go func() {
+		defer close(done)
+		result <- write()
+	}()
+	if !awaitRowLockWait(t, f.SQLiteStore, done) {
+		t.Fatalf("the write did not wait for the held row: %v", <-result)
+	}
+	order := lockRows(t.Context(), peer, later.query+" FOR UPDATE NOWAIT", later.args...)
+	if err := peer.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(order, <-result); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func epochRow(f scaleFixture) rowLock {
+	return rowLock{"SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?", []any{f.data.Workspace.ID}}
+}
+
+// Materialize the epoch: NOWAIT cannot probe a row that does not exist.
+func lockOrderFixture(t *testing.T) (scaleFixture, *SQLiteStore, string) {
+	t.Helper()
+	f, view, workspace := coldIncrementalFixture(t)
+	if _, err := f.db.ExecContext(t.Context(), "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT(workspace_id) DO NOTHING", f.data.Workspace.ID); err != nil {
+		t.Fatal(err)
+	}
+	return f, view, workspace
+}
+
+func TestLockReferencedRecords(t *testing.T) {
+	f, _, workspace := coldIncrementalFixture(t)
+	a, b := RecordKey{"projects", "ci-project-00"}, RecordKey{"projects", "ci-project-01"}
+	state, gone := RecordKey{"states", "ci-state-0"}, RecordKey{"labels", "ci-label-gone"}
+	tx := beginFenceTx(t, f.SQLiteStore)
+	missing, err := lockReferencedRecords(t.Context(), tx, workspace, []RecordKey{state, b, gone, a, b, gone})
+	if err != nil || !slices.Equal(missing, []RecordKey{gone}) {
+		t.Fatalf("missing %v: %v", missing, err)
+	}
+	if _, err := lockReferencedRecords(t.Context(), tx, workspace, []RecordKey{{"states", ""}, {"", "x"}}); !errors.Is(err, ErrMetadataRecordQuery) {
+		t.Fatalf("invalid key: %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if f.dialect == "sqlite" {
+		return
+	}
+	// The caller's order does not matter: each transaction starts with the
+	// smallest key it needs.
+	lock := func(update bool, keys ...RecordKey) func(*sqlTx) error {
+		return func(tx *sqlTx) error {
+			_, err := lockRecordRows(t.Context(), tx, workspace, keys, update)
+			return err
+		}
+	}
+	crossRowLocks(t, f.SQLiteStore,
+		[2]func(*sqlTx) error{lock(false, a), lock(false, state, b)},
+		[2]func(*sqlTx) error{lock(true, state, b, a), lock(true, a)})
+}
+
+// An imported project can have an ID no row can hold. Its collection then
+// stays in the workspace row. Deleting it must work, and must hold that row
+// when it commits.
+func TestDeleteProjectWithOverlongID(t *testing.T) {
+	project := "imported-" + strings.Repeat("x", 192)
+	remove := func(data *domain.Bootstrap) error {
+		data.Projects = slices.DeleteFunc(data.Projects, func(v domain.Project) bool { return v.ID == project })
+		return nil
+	}
+	for name, scope := range map[string]func(context.Context) context.Context{
+		"full replace": func(ctx context.Context) context.Context { return ctx },
+		"scope": func(ctx context.Context) context.Context {
+			return WithMutationScope(ctx, MutationScope{ProjectIssues: []string{project}, Retires: []RecordKey{{"projects", project}}})
+		},
+		"project records": func(ctx context.Context) context.Context {
+			ctx = WithMutationScope(ctx, MutationScope{ProjectIssues: []string{project}, Retires: []RecordKey{{"projects", project}}})
+			return WithProjectRecordSelection(ctx, func(domain.Bootstrap) (MetadataRecordScope, bool) {
+				return MetadataRecordScope{Write: []RecordKey{{"projects", project}}}, true
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _, workspace := coldIncrementalFixture(t)
+			ctx := WithColdWork(t.Context(), "overlong project")
+			if err := f.MutateWorkspace(ctx, workspace, "project.created", project, nil, func(data *domain.Bootstrap) error {
+				data.Projects = append(data.Projects, domain.Project{ID: project, Name: "Imported"})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			deletions, held := 0, false
+			f.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+				var events int
+				if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM domain_events WHERE event_type='project.deleted' AND aggregate_id=?`, eventAggregateKey(project)).Scan(&events); err != nil {
+					tx.writeErr = err
+				}
+				if events == 0 {
+					return
+				}
+				// Later transactions, such as the event sequencer's, see the
+				// committed event too.
+				if deletions++; deletions == 1 && f.dialect != "sqlite" {
+					var id string
+					err := f.db.QueryRowContext(ctx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=? FOR UPDATE NOWAIT`, workspace).Scan(&id)
+					code := DatabaseErrorCode(err)
+					held = code == "mysql_3572" || code == "postgres_55P03"
+				}
+			}})
+			defer f.db.commitHooks.Store(nil)
+			err := f.MutateWorkspace(scope(ctx), workspace, "project.deleted", project, nil, remove)
+			f.db.commitHooks.Store(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if deletions == 0 || !held && f.dialect != "sqlite" {
+				t.Fatalf("deletion commits=%d, workspace row locked=%t", deletions, held)
+			}
+			data, err := f.coldReceiver().loadWorkspaceState(ctx, workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(data.Projects) == 0 || slices.ContainsFunc(data.Projects, func(v domain.Project) bool { return v.ID == project }) {
+				t.Fatalf("%d projects after the deletion", len(data.Projects))
+			}
+		})
+	}
+}
+
+func TestLockRecordRowsKeyValidity(t *testing.T) {
+	f, _, workspace := lockOrderFixture(t)
+	overlong := RecordKey{"projects", strings.Repeat("x", 192)}
+	for _, test := range []struct {
+		key RecordKey
+		err error
+	}{
+		{overlong, nil},
+		{RecordKey{"projects", overlong.ID + "\x00"}, ErrMetadataRecordQuery},
+		{RecordKey{"projects", "a\x00"}, ErrMetadataRecordQuery},
+		{RecordKey{"", overlong.ID}, ErrMetadataRecordQuery},
+	} {
+		tx, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		present, err := lockRecordRows(t.Context(), tx, workspace, []RecordKey{test.key}, true)
+		if !errors.Is(err, test.err) || present[test.key] {
+			t.Errorf("key of %d bytes in %q: present=%t err=%v, want %v", len(test.key.ID), test.key.Kind, present[test.key], err, test.err)
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
