@@ -106,6 +106,7 @@ const apiScenarios = [
   'search',
   'integrations',
   'api-sdk-mcp',
+  'directories',
   'memory',
 ]
 
@@ -121,6 +122,7 @@ const scenarioMixes = {
   search: 'search=65,issue.list=10,document.detail=10,notifications=5,sync.changes=5',
   integrations: 'admin.webhooks=20,workflow.runs=20,workflow.run=4,project.list=10,notifications=10,issue.list=10,search=5',
   'api-sdk-mcp': 'apikey.issue.list=20,issue.list=15,search=10,project.list=10,document.detail=8,notifications=8,issue.detail=8,sync.changes=5',
+  directories: 'issue.detail=10,team.list=8,user.list=8,state.list=8,issue-label.list=8,label.list=8,initiative.list=8,project.list=8,document.list=8,page.bootstrap=8,issue.update=8,issue.create=6,issue.delete=4',
   memory: 'document.update=30,document.detail=20,issue.create=15,issue.comment=15,issue.list=10,issue.detail=10',
 }
 
@@ -137,6 +139,7 @@ const scenarioDescriptions = {
   search: 'Issue, document and global search',
   integrations: 'Webhooks, schedulers, workflows, imports and exports surfaces',
   'api-sdk-mcp': 'REST, SDK-shaped and MCP representative calls',
+  directories: 'Directory reads (users, states, labels, initiatives, teams, projects, documents), bootstrap and issue writes',
   memory: 'Large bodies, concurrent requests and bounded-memory pressure',
   documents: 'Document checkpoint benchmark at 50 KB, 3 MB and 24 MB',
   frontend: 'Production web first load, route transitions, long tasks and heap',
@@ -1147,6 +1150,9 @@ function extractLoadrigMetrics(report, databaseMetrics = null) {
     ops,
     hotspotOps,
     realtime: report.realtime ?? {},
+    // Single-workspace gate counters of the run (writeMu holds, full reloads,
+    // Redis workspace lock by route, 503s by cause, read sources).
+    gate: report.gate ?? null,
     replicas,
     database: databaseMetrics ?? {
       status: 'unavailable',

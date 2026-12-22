@@ -1,0 +1,545 @@
+package store
+
+import (
+	"context"
+	"crypto/subtle"
+	"database/sql"
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"flow/api/internal/domain"
+)
+
+type projectResourceCredentialKey struct{}
+type projectResourceSessionKey struct{}
+
+type projectResourceSession struct {
+	token         string
+	methodAllowed func(domain.Bootstrap, string, SessionAuthentication, bool, bool) bool
+}
+
+// WithProjectResourceSession carries the request's sign-in policy into each
+// attempt. A retry can observe a stricter policy than the HTTP preflight.
+func WithProjectResourceSession(ctx context.Context, token string, methodAllowed func(domain.Bootstrap, string, SessionAuthentication, bool, bool) bool) context.Context {
+	return context.WithValue(ctx, projectResourceSessionKey{}, projectResourceSession{token, methodAllowed})
+}
+
+func (f *projectResourceFence) validateSession(ctx context.Context, a *smallRecordAttempt, session projectResourceSession, actor, role string) error {
+	if session.token == "" || session.methodAllowed == nil {
+		return ErrAuthForbidden
+	}
+	var auth SessionAuthentication
+	var createdRaw string
+	var err error
+	joined := f.summarySnapshot && !strings.HasPrefix(actor, "app_")
+	if joined {
+		auth, createdRaw, err = f.summarySession(ctx, a, session.token, actor)
+		if err != nil {
+			return err
+		}
+	} else {
+		valid, err := a.store.SessionValid(ctx, session.token, actor)
+		if err != nil {
+			return err
+		}
+		if !valid {
+			return ErrAuthForbidden
+		}
+	}
+	policy, stamp, _, err := a.store.readResidentWorkspacePolicy(ctx, a.tx, a.workspace, func(n uint64) error {
+		return a.owner.reserve(ctx, n)
+	}, true, "workspaceSettings")
+	if err != nil {
+		return err
+	}
+	if stamp.workspaceID != a.base.workspaceID {
+		return ErrResourceAccessChanged
+	}
+	if !joined {
+		auth, err = a.store.SessionAuthentication(ctx, session.token)
+		if err != nil {
+			return err
+		}
+	}
+	if policy.WorkspaceSettings.RequireTwoFactor && auth.MFAVerifiedAt == nil {
+		return ErrAuthForbidden
+	}
+	policyCtx, release, err := a.store.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
+	if err != nil {
+		return err
+	}
+	enforced, matched, err := a.store.AuthenticationProviderPolicy(policyCtx, a.workspace, auth)
+	release()
+	if err != nil {
+		return err
+	}
+	if !session.methodAllowed(policy, role, auth, enforced, matched) {
+		return ErrAuthForbidden
+	}
+	var created time.Time
+	if joined {
+		created, err = time.Parse(time.RFC3339Nano, createdRaw)
+	} else {
+		created, err = a.store.SessionCreatedAt(ctx, session.token)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAuthForbidden
+	}
+	if err != nil {
+		return err
+	}
+	days := policy.WorkspaceSettings.SessionDurationDays
+	if days < 1 {
+		days = 30
+	}
+	expires := created.Add(time.Duration(days) * 24 * time.Hour)
+	if !time.Now().Before(expires) {
+		return ErrAuthForbidden
+	}
+	f.expires = &expires
+	return nil
+}
+
+type projectResourceCredential struct {
+	key      domain.APIKey
+	approved func(*domain.Bootstrap, string, []string) bool
+}
+
+// WithProjectResourceCredential binds the authenticated key to the resource
+// writer. Key requests keep the exact-source path and must still match the
+// live key, subject and effective scope on every attempt.
+func WithProjectResourceCredential(ctx context.Context, key domain.APIKey, approved func(*domain.Bootstrap, string, []string) bool) context.Context {
+	key.TeamIDs = slices.Clone(key.TeamIDs)
+	key.Scopes = slices.Clone(key.Scopes)
+	return context.WithValue(ctx, projectResourceCredentialKey{}, projectResourceCredential{key, approved})
+}
+
+type projectRegistrationFence struct {
+	home, workspaceID, client string
+	epoch                     sql.NullInt64
+}
+
+type projectResourceFence struct {
+	summarySnapshot     bool
+	summaryAccount      *summaryAccount
+	summaryPhase        int
+	summaryCompact      bool
+	member              *summaryMemberWrite
+	checkActorTeams     bool
+	checkSummaryProfile bool
+	registration        *projectRegistrationFence
+	revision            int64
+	expires             *time.Time
+	generation          string
+	root, version       int64
+	epoch               sql.NullInt64
+	project             domain.Project
+	order               int
+	blob                bool
+}
+
+// READ COMMITTED can move between statements. Bind the bounded SQL header,
+// the shape of the root and the counters protecting them in one statement.
+func (a *smallRecordAttempt) beginProjectResourceFence(ctx context.Context, id string) (*projectResourceFence, error) {
+	return a.readProjectResourceFence(ctx, id, false)
+}
+
+// Only summary preparation supplies a base read from this same transaction.
+// In particular a document merge can supply a stamp from an earlier snapshot.
+func (a *smallRecordAttempt) readProjectResourceFence(ctx context.Context, id string, summary bool) (*projectResourceFence, error) {
+	if a.source.Stamp().workspaceID != a.base.workspaceID {
+		return nil, ErrResourceAccessChanged
+	}
+	s := a.store
+	key, versionKey := s.metadataRecordKeyEquals("record_key", "?"), s.metadataRecordKeyEquals("v.record_key", "?")
+	storage := "0"
+	revision := "(SELECT COALESCE(SUM(revision),0) FROM workspace_cache_revisions WHERE workspace_key=? AND kind=?)"
+	args := []any{a.workspace, cacheKindMetadata}
+	reuse := summary && a.tx.repeatableRead
+	if reuse {
+		revision = "0"
+		args = nil
+	}
+	args = append(args, metadataWorkBytes()/16, a.workspace, id)
+	if s.dialect == "sqlite" {
+		key, versionKey = "record_key IN (?,?)", "v.record_key IN (?,?)"
+		storage = "CASE WHEN typeof(record_key)='blob' THEN 1 ELSE 0 END"
+		args = append(args, []byte(id), id, []byte(id))
+	} else {
+		args = append(args, id)
+	}
+	query := "SELECT m.generation,b.version,e.epoch," + revision + "," + s.jsonText("w.data", metadataCollectionsKey+".projects") +
+		",CASE WHEN " + journalNoInlineArraySQL(s.dialect, "w.data", "projects") + ` THEN 1 ELSE 0 END,
+		v.version,v.deleted,p.collection_order,p.blob_key,CASE WHEN ` + metadataByteLength(s.dialect, "p.header") + `<=? THEN p.header END
+		FROM workspace_states w JOIN record_versions b ON b.workspace_key=w.workspace_key
+		  AND b.field='@core' AND b.record_key='root' AND b.deleted=0
+		LEFT JOIN workspace_authz_epochs e ON e.workspace_id=w.workspace_id
+		LEFT JOIN (SELECT workspace_key,collection_order,` + storage + ` AS blob_key,` + projectRecordWithoutProgressSQL(s.dialect) + ` AS header
+		  FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND ` + key + `) p ON p.workspace_key=w.workspace_key
+		LEFT JOIN record_versions v ON v.workspace_key=w.workspace_key AND v.field='projects' AND ` + versionKey + `
+		CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND w.workspace_id=? AND m.id=1 AND m.enabled=1 AND m.capturing=1`
+	rows, err := a.tx.QueryContext(ctx, query, append(args, a.workspace, a.base.workspaceID)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var f projectResourceFence
+	var shape sql.NullString
+	var split int
+	var version, deleted, order, blob sql.NullInt64
+	var raw []byte
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, ErrRecordJournalCoverage
+	}
+	if err := rows.Scan(&f.generation, &f.root, &f.epoch, &f.revision, &shape, &split, &version, &deleted, &order, &blob, &raw); err != nil {
+		return nil, err
+	}
+	if reuse {
+		f.revision = a.base.revision
+	}
+	// Duplicate SQLite TEXT/BLOB identities are ambiguous.
+	if rows.Next() || f.generation == "" || f.root <= 0 {
+		return nil, ErrRecordJournalCoverage
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if state := a.source.fenceState.Load(); state != nil && state.generation != f.generation {
+		return nil, ErrRecordJournalCoverage
+	}
+	if shape.String != "array" || split != 1 {
+		return nil, ErrMetadataFieldInline
+	}
+	if !order.Valid {
+		if version.Valid && (version.Int64 <= 0 || deleted.Int64 != 1) {
+			return nil, ErrRecordJournalCoverage
+		}
+		return nil, nil
+	}
+	if version.Int64 <= 0 || deleted.Int64 != 0 {
+		return nil, ErrRecordJournalCoverage
+	}
+	if raw == nil {
+		return nil, ErrMetadataWorkBudget
+	}
+	work, err := metadataAggregatePayloadJSONWork(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.owner.reserve(ctx, work); err != nil {
+		return nil, err
+	}
+	if err := unmarshalMetadataRecord(raw, &f.project); err != nil {
+		return nil, err
+	}
+	if f.project.ID != id {
+		return nil, ErrRecordJournalCoverage
+	}
+	// Preserve the installed representation of legacy links when the
+	// physical header predates the pinned-team list.
+	for i := range f.project.Resources {
+		if f.project.Resources[i].PinnedTeamIDs == nil {
+			f.project.Resources[i].PinnedTeamIDs = []string{}
+		}
+	}
+	f.version, f.order, f.blob = version.Int64, int(order.Int64), blob.Int64 != 0
+	return &f, nil
+}
+
+func (f *projectResourceFence) authorize(ctx context.Context, a *smallRecordAttempt, data *domain.Bootstrap) error {
+	actor, found := actorFromContext(ctx)
+	credential, keyed := ctx.Value(projectResourceCredentialKey{}).(projectResourceCredential)
+	admitted, session := ctx.Value(projectResourceSessionKey{}).(projectResourceSession)
+	if !found {
+		if keyed || session {
+			return ErrAuthForbidden
+		}
+		return nil
+	}
+	// All credential, team and ancestor lookups use this attempt's reader.
+	ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: a.store.db, workspace: a.workspace, reader: a.tx})
+	var access resourceAccessPolicy
+	if keyed {
+		key := credential.key
+		if key.ID == "" || key.SecretHash == "" || credential.approved == nil {
+			return ErrAuthForbidden
+		}
+		keyCtx, release, err := a.store.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
+		if err != nil {
+			return err
+		}
+		live, err := a.store.apiKeyAuthenticationByID(keyCtx, a.workspace, key.ID, credential.approved, func(home, client string) error {
+			stamp, err := readMetadataStamp(keyCtx, a.tx, home)
+			if err != nil {
+				return err
+			}
+			foreign := smallRecordAttempt{tx: a.tx, base: stamp}
+			epoch, err := foreign.authorizationEpoch(keyCtx, "")
+			if err != nil {
+				return err
+			}
+			f.registration = &projectRegistrationFence{home: home, workspaceID: stamp.workspaceID, client: client, epoch: epoch}
+			return nil
+		})
+		release()
+		if err != nil {
+			return err
+		}
+		if live.User.ID != actor.ID || live.Workspace.ID != a.base.workspaceID || subtle.ConstantTimeCompare([]byte(live.Key.SecretHash), []byte(key.SecretHash)) != 1 ||
+			!reflect.DeepEqual(resourceAccessCredential(&live.Key), resourceAccessCredential(&key)) {
+			return ErrAuthForbidden
+		}
+		data.Viewer, data.ViewerRole = live.User, live.Role
+		f.expires = live.Key.ExpiresAt
+		access.key = resourceAccessCredential(&live.Key)
+	} else {
+		if err := a.readActorRole(ctx, data, actor, ""); err != nil {
+			return PreWriteDatabaseError(err)
+		}
+		if session {
+			if err := f.validateSession(ctx, a, admitted, actor.ID, data.ViewerRole); err != nil {
+				return err
+			}
+		} else {
+			var active int
+			if err := a.tx.QueryRowContext(ctx, "SELECT active FROM auth_users WHERE id=? AND deleted_at IS NULL", actor.ID).Scan(&active); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return ErrAuthForbidden
+				}
+				return err
+			}
+			if active != 1 {
+				return ErrAuthForbidden
+			}
+		}
+	}
+	if len(f.project.TeamIDs) == 0 {
+		if access.selected() {
+			return ErrAuthForbidden
+		}
+		return nil
+	}
+	inline, err := a.store.authorizationInlineFields(ctx, a.tx, a.workspace, []string{"teams", "teamSettings"})
+	if err != nil {
+		return err
+	}
+	principal := *data
+	principal.Workspace = domain.Workspace{ID: a.base.workspaceID, URLKey: a.workspace}
+	policy := projectDetailTeamPolicy{owner: a.owner, principal: principal, inline: inline, point: true, snapshot: a.tx, rows: map[string]projectDetailTeamRow{}}
+	teams, err := policy.load(ctx, f.project.TeamIDs...)
+	if err != nil {
+		return err
+	}
+	visible := visibleTeamSet(&teams, actor.ID, data.ViewerRole)
+	access.teams = viewerTeamScope(teams, visible, actor.ID, data.ViewerRole)
+	if !access.projectAllowed(f.project) {
+		return ErrAuthForbidden
+	}
+	return nil
+}
+
+// A registration can be owned by another workspace. Its policy changes
+// independently of the project. Fail fast on lock contention so opposite
+// cross-workspace operations cannot wait on each other's policy rows.
+func (f *projectResourceFence) lockRegistration(ctx context.Context, a *smallRecordAttempt) error {
+	r := f.registration
+	if r == nil {
+		return nil
+	}
+	foreign := smallRecordAttempt{tx: a.tx, base: copyStamp{workspaceID: r.workspaceID}}
+	lock := a.shareLock
+	if lock != "" {
+		lock += " NOWAIT"
+	}
+	epoch, err := foreign.authorizationEpoch(ctx, lock)
+	if code := DatabaseErrorCode(err); code == "mysql_3572" || code == "postgres_55P03" {
+		return ErrConcurrentWrite
+	}
+	if err != nil {
+		return err
+	}
+	if !epoch.Valid {
+		return ErrRecordJournalCoverage
+	}
+	if epoch != r.epoch {
+		return ErrConcurrentWrite
+	}
+	check, release, err := a.store.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
+	if err != nil {
+		return err
+	}
+	defer release()
+	check = context.WithValue(check, workspaceReadKey{}, workspaceRead{database: a.store.db, workspace: r.home, reader: a.tx})
+	home, ok, err := a.store.LookupOAuthApplicationHome(check, r.client)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrAuthForbidden
+	}
+	if home != r.home {
+		return ErrConcurrentWrite
+	}
+	stamp, err := readMetadataStamp(check, a.tx, home)
+	if err != nil {
+		return err
+	}
+	if stamp.workspaceID != r.workspaceID {
+		return ErrConcurrentWrite
+	}
+	return nil
+}
+
+func (f *projectResourceFence) lockActor(ctx context.Context, a *smallRecordAttempt, actor domain.Bootstrap) error {
+	if a.tx.dialect == "sqlite" {
+		if _, err := a.startSQLiteProjectWrite(ctx); err != nil {
+			return err
+		}
+	}
+	if err := a.lockProjectActor(ctx, actor, f.checkActorTeams, false); err != nil {
+		return err
+	}
+	if f.checkSummaryProfile {
+		if err := a.checkSummaryAccount(ctx, actor.Viewer, a.shareLock); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *projectResourceFence) lock(ctx context.Context, a *smallRecordAttempt, actor domain.Bootstrap) error {
+	if err := f.lockActor(ctx, a, actor); err != nil {
+		return err
+	}
+	return a.tx.measureWriteLock(ctx, func() error {
+		// A locking SELECT cannot protect a missing epoch. Reserve the
+		// initial value and then check the winner of a simultaneous insert.
+		if !f.epoch.Valid {
+			if _, err := a.tx.ExecContext(ctx, "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING", a.base.workspaceID); err != nil {
+				return err
+			}
+			f.epoch.Valid = true
+		}
+		epochLock := a.shareLock
+		if f.member != nil && f.member.insert {
+			epochLock = a.lock
+		}
+		epoch, err := a.authorizationEpoch(ctx, epochLock)
+		if err != nil {
+			return err
+		}
+		if !epoch.Valid {
+			return ErrRecordJournalCoverage
+		}
+		if epoch != f.epoch {
+			return ErrConcurrentWrite
+		}
+		if err := f.lockRegistration(ctx, a); err != nil {
+			return err
+		}
+		var generation string
+		var root int64
+		if f.member != nil && !f.member.directoryOnly {
+			// Never exclusively lock the global mode row for a viewer change.
+			err = a.tx.QueryRowContext(ctx, `SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1`+a.shareLock).Scan(&generation)
+			if err == nil {
+				err = a.tx.QueryRowContext(ctx, `SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0`+a.lock, a.workspace).Scan(&root)
+			}
+		} else {
+			err = a.tx.QueryRowContext(ctx, `SELECT m.generation,v.version FROM record_journal_mode m CROSS JOIN record_versions v
+			WHERE m.id=1 AND m.enabled=1 AND m.capturing=1 AND v.workspace_key=? AND v.field='@core'
+			AND v.record_key='root' AND v.deleted=0`+a.shareLock, a.workspace).Scan(&generation, &root)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrRecordJournalCoverage
+		}
+		if err != nil {
+			return err
+		}
+		if generation != f.generation {
+			return ErrRecordJournalCoverage
+		}
+		if root != f.root && (root < f.root || f.member == nil || len(f.member.root) == 0) {
+			return ErrConcurrentWrite
+		}
+		key := RecordKey{Kind: "projects", ID: f.project.ID}
+		locked, err := a.tx.reserveAndLockVersions(a.workspace, []RecordKey{key}, nil, true)
+		if err != nil {
+			return err
+		}
+		row, ok := locked[key]
+		if !ok || row.version <= 0 {
+			return ErrRecordJournalCoverage
+		}
+		if row.deleted || row.version != f.version {
+			return &errRecordVersionConflict{keys: []metadataRecordKey{{key.Kind, key.ID}}}
+		}
+		// Older writers can hold the physical row while a journal trigger
+		// waits on its version. Never wait on that row with our version held.
+		physicalLock := a.lock
+		if physicalLock != "" {
+			physicalLock += " NOWAIT"
+		}
+		var actual string
+		if f.member != nil && !f.member.directoryOnly {
+			// A legacy transaction may already own the root while its
+			// journal trigger waits for the version we hold.
+			err = a.tx.QueryRowContext(ctx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+physicalLock, a.workspace).Scan(&actual)
+			if code := DatabaseErrorCode(err); code == "mysql_3572" || code == "postgres_55P03" {
+				return ErrConcurrentWrite
+			}
+			if err != nil {
+				return err
+			}
+			if actual != a.base.workspaceID {
+				return ErrResourceAccessChanged
+			}
+			if root != f.root {
+				if err := f.checkSummaryRoot(ctx, a, actor.Viewer); err != nil {
+					return err
+				}
+			}
+		}
+		err = a.tx.QueryRowContext(ctx, "SELECT "+a.store.jsonText("data", "id")+" FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?"+physicalLock, a.workspace, f.physicalKey()).Scan(&actual)
+		if code := DatabaseErrorCode(err); code == "mysql_3572" || code == "postgres_55P03" {
+			// NOWAIT did not spend the database wait budget. In particular,
+			// do not classify PostgreSQL 55P03 as an elapsed lock timeout.
+			return ErrConcurrentWrite
+		}
+		if errors.Is(err, sql.ErrNoRows) || err == nil && actual != key.ID {
+			return ErrRecordJournalCoverage
+		}
+		if err != nil {
+			return err
+		}
+		// Time-based expiry need not advance the epoch while the callback
+		// runs or while this attempt waits for the project lock.
+		if f.expires != nil && !f.expires.After(time.Now()) {
+			return ErrAuthForbidden
+		}
+		if admitted, session := ctx.Value(projectResourceSessionKey{}).(projectResourceSession); session {
+			snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: a.store.db, workspace: a.workspace, reader: a.tx})
+			valid, err := a.store.SessionValid(snapshot, admitted.token, actor.Viewer.ID)
+			if err != nil {
+				return err
+			}
+			if !valid {
+				return ErrAuthForbidden
+			}
+		}
+		return checkRecordJournalCoverage(ctx, a.tx, a.workspace)
+	})
+}
+
+func (f *projectResourceFence) physicalKey() any {
+	if f.blob {
+		return []byte(f.project.ID)
+	}
+	return f.project.ID
+}

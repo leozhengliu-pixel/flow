@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -44,8 +45,14 @@ func (s *SQLiteStore) RealtimeSourceVersion(ctx context.Context, workspace strin
 	if err != nil {
 		return EventSourceVersion{}, err
 	}
+	// Route only the live proof. Sync pages call eventSourceVersionAt
+	// directly and must retain their bound SQL snapshot.
+	return s.eventSourceVersionAt(s.db.withCriticalReads(ctx), workspace)
+}
+
+func (s *SQLiteStore) eventSourceVersionAt(ctx context.Context, workspace string) (EventSourceVersion, error) {
 	var version EventSourceVersion
-	err = s.db.QueryRowContext(ctx, `SELECT `+realtimeSourceVersionColumns+` FROM workspace_states WHERE workspace_key=?`, workspace, workspace, workspace, workspace).Scan(&version.WorkspaceID, &version.Metadata, &version.Issues)
+	err := s.db.QueryRowContext(ctx, `SELECT `+realtimeSourceVersionColumns+` FROM workspace_states WHERE workspace_key=?`, workspace, workspace, workspace, workspace).Scan(&version.WorkspaceID, &version.Metadata, &version.Issues)
 	return version, err
 }
 
@@ -63,7 +70,7 @@ func (s *SQLiteStore) RealtimeSourceVersionAndEpoch(ctx context.Context, workspa
 	var epoch int64
 	var generation string
 	var enabled int
-	err = s.db.QueryRowContext(ctx, `SELECT `+realtimeSourceVersionColumns+`,
+	err = s.db.QueryRowContext(s.db.withCriticalReads(ctx), `SELECT `+realtimeSourceVersionColumns+`,
 	 COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=`+recordJournalIdentity(s.db, "workspace_states.workspace_id")+`),0),m.generation,m.enabled
 	 FROM workspace_states CROSS JOIN record_journal_mode m WHERE workspace_key=? AND m.id=1`, workspace, workspace, workspace, workspace).
 		Scan(&version.WorkspaceID, &version.Metadata, &version.Issues, &epoch, &generation, &enabled)
@@ -73,23 +80,46 @@ func (s *SQLiteStore) RealtimeSourceVersionAndEpoch(ctx context.Context, workspa
 	return version, generation + ":" + strconv.FormatInt(epoch, 10), nil
 }
 
+// EventForeignEpoch binds a cross-workspace OAuth application registration
+// to its home workspace's authorization epoch. Suspending the app or reducing
+// its scopes in that home workspace moves only the home epoch.
+type EventForeignEpoch struct {
+	WorkspaceKey string
+	WorkspaceID  string
+	AuthzEpoch   string
+}
+
+// LiveEventAccessPolicy supplies the server's shared connect-path validators
+// for ResolveLiveEventAccess so live delivery enforces the exact same session
+// and application policies without duplicating them.
+type LiveEventAccessPolicy struct {
+	ApplicationApproved func(*domain.Bootstrap, string, []string) bool
+	CheckSession        func(context.Context, domain.WorkspaceSettings, string, SessionAuthentication) error
+}
+
 // EventAccess binds immutable resource access policy to a source snapshot. Cached policy
 // must match live authority at delivery, never just when an event is queued.
 type EventAccess struct {
 	AccessContext
-	version   EventSourceVersion
-	source    *EventPolicySource
-	expiresAt *time.Time
+	version       EventSourceVersion
+	source        *EventPolicySource
+	expiresAt     *time.Time
+	foreignEpochs []EventForeignEpoch
 }
+
+func (a EventAccess) ForeignEpochs() []EventForeignEpoch { return a.foreignEpochs }
 
 // EventPolicySource is the immutable workspace policy shared by an event's
 // viewers. Principal contexts are validated by epoch at the delivery boundary.
 type EventPolicySource struct {
-	store     *SQLiteStore
-	workspace string
-	version   EventSourceVersion
-	metadata  domain.Bootstrap
-	bytes     int
+	store        *SQLiteStore
+	workspace    string
+	version      EventSourceVersion
+	metadata     domain.Bootstrap
+	authSettings domain.WorkspaceSettings
+	bytes        int
+	live         *liveTeamSlot
+	installed    bool // projected from a matching logical image, not sparse SQL
 }
 
 type eventPolicySourceKey struct{}
@@ -102,7 +132,12 @@ func eventPolicySourceFor(ctx context.Context, s *SQLiteStore, workspace string,
 	return source.metadata, true
 }
 
-func (source *EventPolicySource) Bytes() int { return source.bytes }
+func (source *EventPolicySource) Bytes() int                  { return source.bytes }
+func (source *EventPolicySource) WorkspaceKey() string        { return source.workspace }
+func (source *EventPolicySource) Version() EventSourceVersion { return source.version }
+func (source *EventPolicySource) AuthWorkspaceSettings() domain.WorkspaceSettings {
+	return source.authSettings
+}
 func (source *EventPolicySource) HasTeam(id string) bool {
 	return slices.ContainsFunc(source.metadata.Teams, func(team domain.Team) bool { return team.ID == id })
 }
@@ -133,6 +168,7 @@ func (s *SQLiteStore) ReadEventPolicySource(ctx context.Context, workspace strin
 }
 
 func (a EventAccess) SourceVersion() EventSourceVersion { return a.version }
+func (a EventAccess) PolicySource() *EventPolicySource  { return a.source }
 func (a EventAccess) WorkspaceKey() string {
 	if a.policy == nil {
 		return ""
@@ -227,6 +263,24 @@ func (s *SQLiteStore) RefreshEventResetAccess(ctx context.Context, previous Even
 }
 
 func (s *SQLiteStore) ResolveEventAccessFromSource(ctx context.Context, source *EventPolicySource, principal string, key *domain.APIKey) (EventAccess, error) {
+	return s.resolveEventAccess(ctx, source, principal, key, "")
+}
+
+// ResolveLiveProjectAccess allows unrelated writes between the live authority
+// sample and a cache miss. The caller must prove the project version, epoch and
+// credential again at delivery. This does not certify a replay snapshot.
+func (s *SQLiteStore) ResolveLiveProjectAccess(ctx context.Context, source *EventPolicySource, version EventSourceVersion, epoch, principal string, key *domain.APIKey) (EventAccess, error) {
+	if !s.RealtimeEpochsReady() || epoch == "" ||
+		source == nil || source.version != version || version.Metadata < 0 || version.WorkspaceID == "" {
+		return EventAccess{}, ErrEventAccessStale
+	}
+	if !s.BoundedMetadataEnabled() || !s.metadataResidency.requireCoverage {
+		return s.ResolveEventAccessFromSource(ctx, source, principal, key)
+	}
+	return s.resolveEventAccess(ctx, source, principal, key, epoch)
+}
+
+func (s *SQLiteStore) resolveEventAccess(ctx context.Context, source *EventPolicySource, principal string, key *domain.APIKey, liveEpoch string) (EventAccess, error) {
 	if source == nil || source.store != s || principal == "" {
 		return EventAccess{}, ErrAuthForbidden
 	}
@@ -234,6 +288,10 @@ func (s *SQLiteStore) ResolveEventAccessFromSource(ctx context.Context, source *
 	if err != nil {
 		return EventAccess{}, err
 	}
+	return s.resolveEventAccessAt(ctx, source, principal, key, liveEpoch)
+}
+
+func (s *SQLiteStore) resolveEventAccessAt(ctx context.Context, source *EventPolicySource, principal string, key *domain.APIKey, liveEpoch string) (EventAccess, error) {
 	workspace := source.workspace
 	var expiresAt *time.Time
 	if key != nil {
@@ -253,8 +311,16 @@ func (s *SQLiteStore) ResolveEventAccessFromSource(ctx context.Context, source *
 			expiresAt = &deadline
 		}
 	}
-	ctx = context.WithValue(ctx, eventPolicySourceKey{}, source)
-	access, err := s.ResolveAccess(ctx, workspace, principal, key)
+	var live *EventPolicySource
+	if liveEpoch == "" {
+		ctx = context.WithValue(ctx, eventPolicySourceKey{}, source)
+	} else {
+		// Never let the borrowed source verify its own label. Only a
+		// matching independent SQL proof can supply the team directory.
+		ctx = context.WithValue(ctx, eventPolicySourceKey{}, struct{}{})
+		live = source
+	}
+	access, err := s.resolveAccess(ctx, workspace, principal, key, false, live)
 	if err != nil {
 		return EventAccess{}, err
 	}
@@ -264,13 +330,60 @@ func (s *SQLiteStore) ResolveEventAccessFromSource(ctx context.Context, source *
 	if !access.policy.metadata.Viewer.Active || access.policy.metadata.Viewer.Deleted {
 		return EventAccess{}, ErrAuthForbidden
 	}
-	if access.policy.stamp.workspaceID != source.version.WorkspaceID || access.policy.stamp.revision != source.version.Metadata {
+	stamp := access.policy.stamp
+	if stamp.workspaceID != source.version.WorkspaceID {
+		return EventAccess{}, ErrEventAccessStale
+	}
+	if liveEpoch != "" {
+		current, shared := &access.policy.metadata, &source.metadata
+		if access.AuthzEpoch != liveEpoch || stamp.revision < source.version.Metadata ||
+			current.Workspace != shared.Workspace || !reflect.DeepEqual(current.Teams, shared.Teams) ||
+			!sameProjectEventSettings(current.TeamSettings, shared.TeamSettings, source.installed) {
+			return EventAccess{}, ErrEventAccessStale
+		}
+		// Retain one charged directory and the newly resolved principal and scope.
+		current.Workspace, current.Teams, current.TeamSettings = shared.Workspace, shared.Teams, shared.TeamSettings
+	} else if stamp.revision != source.version.Metadata {
 		// ResolveAccess read a newer policy than the source: a revision race,
 		// not a denial. Live principal and credential checks above and in
 		// ResolveAccess still deny genuinely revoked access first.
 		return EventAccess{}, ErrEventAccessStale
 	}
 	return EventAccess{AccessContext: access, version: source.version, source: source, expiresAt: expiresAt}, nil
+}
+
+// A certified installed image may supply these four defaults for sparse
+// SQL settings. No project visibility check distinguishes an empty membership
+// restriction from "open". Preserve the grants derived from the live SQL read.
+func sameProjectEventSettings(current, shared map[string]domain.TeamSettings, installed bool) bool {
+	if !installed {
+		return reflect.DeepEqual(current, shared)
+	}
+	if (current == nil) != (shared == nil) || len(current) != len(shared) {
+		return false
+	}
+	for id, row := range current {
+		other, ok := shared[id]
+		if !ok {
+			return false
+		}
+		if row.MembershipRestriction == "" && other.MembershipRestriction == "open" {
+			row.MembershipRestriction = "open"
+		}
+		if row.SettingsPermission == "" && other.SettingsPermission == "allMembers" {
+			row.SettingsPermission = "allMembers"
+		}
+		if row.LabelPermission == "" && other.LabelPermission == "allMembers" {
+			row.LabelPermission = "allMembers"
+		}
+		if row.MemberPermission == "" && other.MemberPermission == "allMembers" {
+			row.MemberPermission = "allMembers"
+		}
+		if !reflect.DeepEqual(row, other) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *SQLiteStore) ValidateEventAccess(ctx context.Context, access EventAccess) error {
@@ -343,6 +456,10 @@ type realtimeIssueScope struct {
 	grants       []domain.IssuePermission
 }
 
+func realtimeIssueScopeRowBytes(id, team, parent string) int {
+	return len(id) + len(team) + len(parent) + 256
+}
+
 // RealtimeIssueSource contains only the touched records, their referenced
 // scopes and ancestor grants. Projection below does no SQL and owns its slices.
 type RealtimeIssueSource struct {
@@ -393,6 +510,32 @@ func (s *SQLiteStore) ReadRealtimeIssueAccess(ctx context.Context, workspace str
 }
 
 func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace string, ids []string, version EventSourceVersion, hydrate bool) (*RealtimeIssueSource, error) {
+	source, err := s.readRealtimeIssueSourceSnapshot(ctx, workspace, ids, version, hydrate)
+	if err != nil {
+		return nil, err
+	}
+	// A sync page builds the source in the transaction that supplied its
+	// version. Delivery rechecks the live credential and epoch after End.
+	if pinned, ok := ctx.Value(syncChangesPolicyKey{}).(*EventPolicySource); ok {
+		binding, _ := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+		held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+		if !binding.matches(s, held) || held.workspace != workspace || pinned.store != s || pinned.version != version {
+			return nil, ErrPeerSnapshotRequired
+		}
+		return source, nil
+	}
+	// Detect changes during the source build, including a grant being removed.
+	current, err := s.RealtimeSourceVersion(ctx, workspace)
+	if err != nil {
+		return nil, err
+	}
+	if current != version {
+		return nil, ErrAuthForbidden
+	}
+	return source, nil
+}
+
+func (s *SQLiteStore) readRealtimeIssueSourceSnapshot(ctx context.Context, workspace string, ids []string, version EventSourceVersion, hydrate bool) (*RealtimeIssueSource, error) {
 	if hydrate && len(ids) > 50 || len(ids) > eventSourceMaxReferences {
 		return nil, ErrEventSourceBudget
 	}
@@ -408,7 +551,22 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 		}
 		var raw []byte
 		var size int
-		if err := s.db.QueryRowContext(ctx, `SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM issue_records WHERE workspace_key=? AND id=?`, (1<<20)-source.bytes, workspace, id).Scan(&size, &raw); errors.Is(err, sql.ErrNoRows) {
+		var storedID, team, parent string
+		var hasGrants bool
+		var err error
+		const body = `SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END`
+		const point = ` FROM issue_records WHERE workspace_key=? AND id=?`
+		if len(ids) == 1 {
+			// Check the same indexed keys as the scope join in the body read.
+			// Joining the grants here would repeat the body once per grant.
+			const scope = `,id,team_id,parent_id,EXISTS (SELECT 1 FROM issue_permission_records p
+				WHERE p.workspace_key=issue_records.workspace_key AND p.issue_id=issue_records.id)`
+			err = s.db.QueryRowContext(ctx, body+scope+point, (1<<20)-source.bytes, workspace, id).
+				Scan(&size, &raw, &storedID, &team, &parent, &hasGrants)
+		} else {
+			err = s.db.QueryRowContext(ctx, body+point, (1<<20)-source.bytes, workspace, id).Scan(&size, &raw)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		} else if err != nil {
 			return nil, err
@@ -434,7 +592,6 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 			return nil, err
 		}
 		source.issues[id] = issue
-		refs[id] = true
 		if issue.ParentID != nil {
 			refs[*issue.ParentID] = true
 		}
@@ -443,6 +600,16 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 		}
 		for _, relation := range issue.Relations {
 			refs[relation.RelatedIssueID] = true
+		}
+		// The join would return exactly one row with NULL grant columns.
+		// A case-insensitive SQL match need not be the requested map key.
+		if len(ids) == 1 && storedID == id && !hasGrants && parent == "" && issue.ParentID == nil && len(refs) == 1 {
+			source.bytes += realtimeIssueScopeRowBytes(storedID, team, parent)
+			if source.bytes > 2<<20 {
+				return nil, ErrEventSourceBudget
+			}
+			source.scopes[storedID] = realtimeIssueScope{team: team}
+			delete(refs, id)
 		}
 		if issue.Project != nil {
 			projectIDs[issue.Project.ID] = true
@@ -516,7 +683,7 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 					scope.grants = append(scope.grants, domain.IssuePermission{SubjectType: kind.String, SubjectID: subject.String, Role: role.String})
 				}
 				source.scopes[id] = scope
-				source.bytes += len(id) + len(team) + len(parent) + len(kind.String) + len(subject.String) + len(role.String) + 256
+				source.bytes += realtimeIssueScopeRowBytes(id, team, parent) + len(kind.String) + len(subject.String) + len(role.String)
 				if source.bytes > 2<<20 {
 					rows.Close()
 					return nil, ErrEventSourceBudget
@@ -581,14 +748,6 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 				return nil, err
 			}
 		}
-	}
-	// Detect changes during the source build, including a grant being removed.
-	current, err := s.RealtimeSourceVersion(ctx, workspace)
-	if err != nil {
-		return nil, err
-	}
-	if current != version {
-		return nil, ErrAuthForbidden
 	}
 	return source, nil
 }
@@ -719,4 +878,1287 @@ func (source *RealtimeIssueSource) ProjectionKey(query IssueRecordQuery) string 
 	raw, _ := json.Marshal(decisions)
 	sum := sha256.Sum256(raw)
 	return string(sum[:])
+}
+
+// LiveAuthzEpoch reads only the workspace identity and current authorization
+// epoch from SQL. Unrelated non-policy writes never advance this value.
+func (s *SQLiteStore) LiveAuthzEpoch(ctx context.Context, workspace string) (string, string, error) {
+	if !s.RealtimeEpochsReady() {
+		return "", "", ErrRecordJournalUnavailable
+	}
+	ctx, err := s.LiveEventContext(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	var workspaceID, generation string
+	var epoch int64
+	var enabled int
+	err = s.db.QueryRowContext(s.db.withCriticalReads(ctx), `SELECT w.workspace_id,
+		COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=`+recordJournalIdentity(s.db, "w.workspace_id")+`),0),m.generation,m.enabled
+		FROM workspace_states w CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND m.id=1`, workspace).
+		Scan(&workspaceID, &epoch, &generation, &enabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrAuthForbidden
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if enabled == 0 || generation == "" {
+		return "", "", ErrRecordJournalUnavailable
+	}
+	return workspaceID, generation + ":" + strconv.FormatInt(epoch, 10), nil
+}
+
+func (s *SQLiteStore) readLiveEpochInTx(ctx context.Context, tx *sqlTx, workspace string) (string, string, error) {
+	var workspaceID, generation string
+	var epoch int64
+	var enabled int
+	err := tx.QueryRowContext(ctx, `SELECT w.workspace_id,
+		COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=`+recordJournalIdentity(tx, "w.workspace_id")+`),0),m.generation,m.enabled
+		FROM workspace_states w CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND m.id=1`, workspace).
+		Scan(&workspaceID, &epoch, &generation, &enabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrAuthForbidden
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if enabled == 0 || generation == "" {
+		return "", "", ErrRecordJournalUnavailable
+	}
+	return workspaceID, generation + ":" + strconv.FormatInt(epoch, 10), nil
+}
+
+func (s *SQLiteStore) liveSnapshotTxContext(ctx context.Context, workspace string, tx *sqlTx) context.Context {
+	return context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
+}
+
+func (s *SQLiteStore) readLiveAuthWorkspaceSettingsInTx(ctx context.Context, tx *sqlTx, workspace string) (domain.WorkspaceSettings, error) {
+	var settings domain.WorkspaceSettings
+	keys := []string{"sessionDurationDays", "emailAuthEnabled", "googleAuthEnabled", "disableAdminBypass", "requireTwoFactor"}
+	clause, args := bindList("record_key", keys)
+	rows, err := tx.QueryContext(ctx,
+		`SELECT record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field='workspaceSettings' AND `+clause,
+		append([]any{workspace}, args...)...)
+	if err != nil {
+		return settings, err
+	}
+	seen := map[string]bool{}
+	for rows.Next() {
+		var key string
+		var raw []byte
+		if err := rows.Scan(&key, &raw); err != nil {
+			rows.Close()
+			return settings, err
+		}
+		seen[key] = true
+		switch key {
+		case "sessionDurationDays":
+			if err := json.Unmarshal(raw, &settings.SessionDurationDays); err != nil {
+				rows.Close()
+				return settings, err
+			}
+		case "emailAuthEnabled":
+			if err := json.Unmarshal(raw, &settings.EmailAuthEnabled); err != nil {
+				rows.Close()
+				return settings, err
+			}
+		case "googleAuthEnabled":
+			if err := json.Unmarshal(raw, &settings.GoogleAuthEnabled); err != nil {
+				rows.Close()
+				return settings, err
+			}
+		case "disableAdminBypass":
+			if err := json.Unmarshal(raw, &settings.DisableAdminBypass); err != nil {
+				rows.Close()
+				return settings, err
+			}
+		case "requireTwoFactor":
+			if err := json.Unmarshal(raw, &settings.RequireTwoFactor); err != nil {
+				rows.Close()
+				return settings, err
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return settings, err
+	}
+	rows.Close()
+	if len(seen) == len(keys) {
+		return settings, nil
+	}
+	// Legacy unsplit roots may still keep workspaceSettings inline in workspace_states.data.
+	var inlineDays, inlineEmail, inlineGoogle, inlineBypass, inlineMFA sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT `+
+		journalPolicyExtract(tx.dialect, "data", "workspaceSettings.sessionDurationDays")+`,`+
+		journalPolicyExtract(tx.dialect, "data", "workspaceSettings.emailAuthEnabled")+`,`+
+		journalPolicyExtract(tx.dialect, "data", "workspaceSettings.googleAuthEnabled")+`,`+
+		journalPolicyExtract(tx.dialect, "data", "workspaceSettings.disableAdminBypass")+`,`+
+		journalPolicyExtract(tx.dialect, "data", "workspaceSettings.requireTwoFactor")+
+		` FROM workspace_states WHERE workspace_key=?`, workspace).
+		Scan(&inlineDays, &inlineEmail, &inlineGoogle, &inlineBypass, &inlineMFA)
+	if errors.Is(err, sql.ErrNoRows) {
+		return settings, ErrAuthForbidden
+	}
+	if err != nil {
+		return settings, err
+	}
+	parseInlineBool := func(val sql.NullString) (bool, bool, error) {
+		if !val.Valid {
+			return false, false, nil
+		}
+		s := strings.TrimSpace(val.String)
+		if s == "" || s == "null" {
+			return false, false, nil
+		}
+		switch s {
+		case "true", "1":
+			return true, true, nil
+		case "false", "0":
+			return false, true, nil
+		default:
+			var b bool
+			if err := json.Unmarshal([]byte(s), &b); err != nil {
+				return false, false, err
+			}
+			return b, true, nil
+		}
+	}
+	if !seen["sessionDurationDays"] && inlineDays.Valid {
+		if raw := strings.TrimSpace(inlineDays.String); raw != "" && raw != "null" {
+			days, err := strconv.Atoi(raw)
+			if err != nil {
+				return settings, err
+			}
+			settings.SessionDurationDays = days
+		}
+	}
+	if !seen["emailAuthEnabled"] {
+		if b, ok, err := parseInlineBool(inlineEmail); err != nil {
+			return settings, err
+		} else if ok {
+			settings.EmailAuthEnabled = b
+		}
+	}
+	if !seen["googleAuthEnabled"] {
+		if b, ok, err := parseInlineBool(inlineGoogle); err != nil {
+			return settings, err
+		} else if ok {
+			settings.GoogleAuthEnabled = b
+		}
+	}
+	if !seen["disableAdminBypass"] {
+		if b, ok, err := parseInlineBool(inlineBypass); err != nil {
+			return settings, err
+		} else if ok {
+			settings.DisableAdminBypass = b
+		}
+	}
+	if !seen["requireTwoFactor"] {
+		if b, ok, err := parseInlineBool(inlineMFA); err != nil {
+			return settings, err
+		} else if ok {
+			settings.RequireTwoFactor = b
+		}
+	}
+	return settings, nil
+}
+
+func (s *SQLiteStore) readLiveSessionAuthInTx(ctx context.Context, tx *sqlTx, token string) (SessionAuthentication, error) {
+	result := SessionAuthentication{Provider: "legacy"}
+	var date sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT provider,issuer,mfa_verified_at FROM auth_session_security WHERE token_hash=?`, tokenHash(token)).
+		Scan(&result.Provider, &result.Issuer, &date)
+	if errors.Is(err, sql.ErrNoRows) {
+		return result, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	if date.Valid {
+		if parsed, err := time.Parse(time.RFC3339Nano, date.String); err == nil {
+			result.MFAVerifiedAt = &parsed
+		}
+	}
+	return result, nil
+}
+
+func (s *SQLiteStore) findForeignOAuthRegistrationWorkspacesInTx(ctx context.Context, tx *sqlTx, workspace, clientID string) ([]string, error) {
+	if clientID == "" || strings.ContainsRune(clientID, '\x00') {
+		return nil, nil
+	}
+	stringColumn := func(field string) string {
+		if s.dialect == "mysql" {
+			column := "JSON_EXTRACT(CONVERT(data USING utf8mb4), '$." + field + "')"
+			return "CASE WHEN JSON_TYPE(" + column + ")='STRING' THEN JSON_UNQUOTE(" + column + ") ELSE '' END"
+		}
+		return "COALESCE(" + s.jsonText("data", field) + ",'')"
+	}
+	table, predicate, args := s.oauthClientLookup("("+stringColumn("clientId")+")", clientID)
+	rows, err := tx.QueryContext(ctx,
+		`SELECT DISTINCT workspace_key FROM `+table+` WHERE field='oauthApplications' AND workspace_key<>? AND `+predicate+` ORDER BY workspace_key ASC`,
+		append([]any{workspace}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var homes []string
+	for rows.Next() {
+		var home string
+		if err := rows.Scan(&home); err != nil {
+			return nil, err
+		}
+		if home != "" && home != workspace {
+			homes = append(homes, home)
+		}
+	}
+	return homes, rows.Err()
+}
+
+func earliestEventDeadline(current *time.Time, candidate time.Time) *time.Time {
+	if candidate.IsZero() {
+		return current
+	}
+	if current == nil || candidate.Before(*current) {
+		value := candidate
+		return &value
+	}
+	return current
+}
+
+// ReadLiveEventPolicy reads the workspace team/settings policy and its
+// authorization epoch from one repeatable-read SQL snapshot, independent of
+// the installed workspace image.
+func (s *SQLiteStore) ReadLiveEventPolicy(ctx context.Context, workspace string) (*EventPolicySource, string, error) {
+	if !s.BoundedMetadataEnabled() || !s.RealtimeEpochsReady() {
+		return nil, "", ErrRecordJournalUnavailable
+	}
+	ctx, err := s.LiveEventContext(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return nil, "", err
+	}
+	defer tx.Rollback()
+	workspaceID, epoch, err := s.readLiveEpochInTx(ctx, tx, workspace)
+	if err != nil {
+		return nil, "", err
+	}
+	txCtx := s.liveSnapshotTxContext(ctx, workspace, tx)
+	data, err := s.readLegacyEventPolicyRecords(txCtx, workspace, workspaceID)
+	if err != nil {
+		return nil, "", err
+	}
+	authSettings, err := s.readLiveAuthWorkspaceSettingsInTx(txCtx, tx, workspace)
+	if err != nil {
+		return nil, "", err
+	}
+	source, err := newEventPolicySource(s, workspace, EventSourceVersion{WorkspaceID: workspaceID}, data)
+	if err != nil {
+		return nil, "", err
+	}
+	source.authSettings = authSettings
+	source.live = &liveTeamSlot{owner: source}
+	return source, epoch, nil
+}
+
+// ResolveLiveEventAccess resolves the viewer's role, team memberships and live
+// credential against an epoch-bound policy source in one repeatable-read SQL
+// snapshot. Revoked credentials or memberships always fail with ErrAuthForbidden
+// before checking whether the policy epoch moved.
+func (s *SQLiteStore) ResolveLiveEventAccess(ctx context.Context, source *EventPolicySource, epoch, principal string, key *domain.APIKey, sessionToken string, opts LiveEventAccessPolicy) (EventAccess, error) {
+	if source == nil || source.store != s || principal == "" || epoch == "" {
+		return EventAccess{}, ErrAuthForbidden
+	}
+	if !s.RealtimeEpochsReady() {
+		return EventAccess{}, ErrRecordJournalUnavailable
+	}
+	ctx, err := s.LiveEventContext(ctx)
+	if err != nil {
+		return EventAccess{}, err
+	}
+	if s.metadataResidency != nil {
+		admitted, release, err := s.admitMetadataWork(ctx, 2<<20)
+		if err != nil {
+			return EventAccess{}, err
+		}
+		defer release()
+		ctx = admitted
+	}
+	workspace := source.workspace
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return EventAccess{}, err
+	}
+	defer tx.Rollback()
+	var ownedClosers []func()
+	defer func() {
+		for i := len(ownedClosers) - 1; i >= 0; i-- {
+			ownedClosers[i]()
+		}
+	}()
+	txCtx := WithMetadataOutputOwner(s.liveSnapshotTxContext(ctx, workspace, tx), func(fn func()) bool {
+		ownedClosers = append(ownedClosers, fn)
+		return true
+	})
+	liveWorkspaceID, liveEpoch, err := s.readLiveEpochInTx(ctx, tx, workspace)
+	if err != nil {
+		return EventAccess{}, err
+	}
+	var expiresAt *time.Time
+	var foreignEpochs []EventForeignEpoch
+	var sessionCreated, sessionExpiry string
+	var sessionAuth SessionAuthentication
+	if key != nil {
+		var raw []byte
+		if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='apiKeys' AND record_key=?`, workspace, key.ID).Scan(&raw); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return EventAccess{}, ErrAuthForbidden
+			}
+			return EventAccess{}, err
+		}
+		var live domain.APIKey
+		if err := json.Unmarshal(raw, &live); err != nil {
+			return EventAccess{}, err
+		}
+		hash := key.SecretHash
+		if hash == "" {
+			hash = live.SecretHash
+		}
+		var foreignKeys []string
+		addForeign := func(home string) {
+			if home != "" && home != workspace && !slices.Contains(foreignKeys, home) {
+				foreignKeys = append(foreignKeys, home)
+			}
+		}
+		auth, err := s.checkLiveKeyRecord(txCtx, APIKeyAuthentication{Key: live}, workspace, hash, opts.ApplicationApproved, func(home, _ string) error {
+			addForeign(home)
+			return nil
+		})
+		if err != nil {
+			return EventAccess{}, err
+		}
+		if auth.Key.ID != key.ID || auth.User.ID != principal || auth.Key.SubjectID() != principal ||
+			!reflect.DeepEqual(resourceAccessCredential(key), resourceAccessCredential(&auth.Key)) {
+			return EventAccess{}, ErrAuthForbidden
+		}
+		if auth.Key.ExpiresAt != nil {
+			expiresAt = earliestEventDeadline(expiresAt, *auth.Key.ExpiresAt)
+		}
+		if auth.User.App && auth.Key.OAuthClientID != "" {
+			homes, err := s.findForeignOAuthRegistrationWorkspacesInTx(txCtx, tx, workspace, auth.Key.OAuthClientID)
+			if err != nil {
+				return EventAccess{}, err
+			}
+			for _, home := range homes {
+				addForeign(home)
+			}
+		}
+		for _, fk := range foreignKeys {
+			fkID, fkEpoch, err := s.readLiveEpochInTx(ctx, tx, fk)
+			if err != nil {
+				return EventAccess{}, err
+			}
+			foreignEpochs = append(foreignEpochs, EventForeignEpoch{
+				WorkspaceKey: fk,
+				WorkspaceID:  fkID,
+				AuthzEpoch:   fkEpoch,
+			})
+		}
+	} else if sessionToken != "" {
+		var owner string
+		if err := tx.QueryRowContext(ctx, `SELECT user_id,created_at,expires_at FROM auth_sessions WHERE token_hash=?`, tokenHash(sessionToken)).Scan(&owner, &sessionCreated, &sessionExpiry); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return EventAccess{}, ErrAuthForbidden
+			}
+			return EventAccess{}, err
+		}
+		until, err := time.Parse(time.RFC3339Nano, sessionExpiry)
+		if err != nil || owner != principal || !time.Now().Before(until) {
+			return EventAccess{}, ErrAuthForbidden
+		}
+		expiresAt = earliestEventDeadline(expiresAt, until)
+		sessionAuth, err = s.readLiveSessionAuthInTx(txCtx, tx, sessionToken)
+		if err != nil {
+			return EventAccess{}, err
+		}
+	}
+	user, role, members, err := s.resourceAccessPrincipal(txCtx, liveWorkspaceID, principal)
+	if err != nil {
+		return EventAccess{}, err
+	}
+	user.AppTeamIDs = slices.Clone(user.AppTeamIDs)
+	user.AppScopes = slices.Clone(user.AppScopes)
+	if !user.Active || user.Deleted {
+		return EventAccess{}, ErrAuthForbidden
+	}
+	if liveWorkspaceID != source.version.WorkspaceID || liveEpoch != epoch {
+		return EventAccess{}, ErrEventAccessStale
+	}
+	if key == nil && sessionToken != "" {
+		days := source.authSettings.SessionDurationDays
+		if days < 1 {
+			days = 30
+		}
+		duration := time.Duration(days) * 24 * time.Hour
+		deadline, err := sessionDeadline(sessionCreated, sessionExpiry, duration)
+		if err != nil {
+			return EventAccess{}, ErrAuthForbidden
+		}
+		expiresAt = earliestEventDeadline(expiresAt, deadline)
+		if source.authSettings.RequireTwoFactor && sessionAuth.MFAVerifiedAt != nil {
+			expiresAt = earliestEventDeadline(expiresAt, sessionAuth.MFAVerifiedAt.Add(duration))
+		}
+		if expiresAt == nil || !time.Now().Before(*expiresAt) {
+			return EventAccess{}, ErrAuthForbidden
+		}
+		if opts.CheckSession != nil {
+			if err := opts.CheckSession(txCtx, source.authSettings, role, sessionAuth); err != nil {
+				return EventAccess{}, err
+			}
+		}
+	}
+	data := domain.Bootstrap{
+		Workspace:    source.metadata.Workspace,
+		Teams:        source.metadata.Teams,
+		TeamSettings: source.metadata.TeamSettings,
+		Viewer:       user,
+		ViewerRole:   role,
+		TeamMembers:  members,
+	}
+	policy := &resourceAccessPolicy{
+		store:     s,
+		workspace: workspace,
+		principal: principal,
+		stamp:     copyStamp{workspaceID: liveWorkspaceID, revision: source.version.Metadata},
+		metadata:  data,
+		epoch:     epoch,
+	}
+	policy.key = resourceAccessCredential(key)
+	raw, err := json.Marshal(policy.key)
+	if err != nil {
+		return EventAccess{}, err
+	}
+	policy.scope = fmt.Sprintf("%x", sha256.Sum256(raw))
+	allowed := visibleTeamSet(&data, principal, role)
+	policy.teams = viewerTeamScope(data, allowed, principal, role)
+	policy.settingsTeams = resourceSettingsTeams(data)
+	return EventAccess{
+		AccessContext: AccessContext{liveWorkspaceID, principal, policy.scope, epoch, policy},
+		version:       source.version,
+		source:        source,
+		expiresAt:     expiresAt,
+		foreignEpochs: foreignEpochs,
+	}, nil
+}
+
+// ReadLiveRealtimeIssueSource reads the issue record(s), references, ancestor
+// scopes and grants inside one repeatable-read SQL snapshot, independent of
+// the installed image and unrelated workspace writes.
+func (s *SQLiteStore) ReadLiveRealtimeIssueSource(ctx context.Context, workspace, workspaceID string, ids []string, hydrate bool) (*RealtimeIssueSource, error) {
+	ctx, err := s.LiveEventContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	txCtx := s.liveSnapshotTxContext(ctx, workspace, tx)
+	return s.readRealtimeIssueSourceSnapshot(txCtx, workspace, ids, EventSourceVersion{WorkspaceID: workspaceID}, hydrate)
+}
+
+const liveInitiativeCollectionLimit = 256
+
+func (s *SQLiteStore) resolveLiveDocumentSlugInTx(ctx context.Context, tx *sqlTx, workspace, ref string) (string, bool, error) {
+	if ref == "" {
+		return "", false, nil
+	}
+	var phase int
+	var omissions int64
+	err := tx.QueryRowContext(ctx, `SELECT phase,omissions FROM metadata_catalog_collections WHERE workspace_key=? AND field='documents'`, workspace).Scan(&phase, &omissions)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if phase != 2 || omissions != 0 {
+		return "", false, ErrRecordJournalCoverage
+	}
+	var id string
+	err = tx.QueryRowContext(ctx, `SELECT r.record_key FROM metadata_catalog_relations r
+		JOIN metadata_catalog c ON c.workspace_key=r.workspace_key AND c.field=r.field AND c.record_key=r.record_key
+		WHERE r.workspace_key=? AND r.field='documents' AND r.relation='slugId' AND r.value_hash=?
+		ORDER BY c.collection_order ASC, r.record_key ASC LIMIT 1`,
+		workspace, metadataFingerprint([]byte(ref))).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return id, true, nil
+}
+
+// ReadLiveRealtimeDocument reads a document by ID (or indexed current slug when
+// allowSlug is true), its inherited team scope and optional comments from one
+// repeatable-read SQL snapshot, independent of the installed workspace image.
+func (s *SQLiteStore) ReadLiveRealtimeDocument(ctx context.Context, workspace, ref string, withComments, allowSlug bool, policy *EventPolicySource) (*domain.Document, []domain.Comment, int, bool, error) {
+	if policy == nil || policy.store != s || policy.workspace != workspace {
+		return nil, nil, 0, false, ErrAuthForbidden
+	}
+	ctx, err := s.LiveEventContext(ctx)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	if ref == "" {
+		return nil, nil, 0, true, nil
+	}
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	defer tx.Rollback()
+	txCtx := s.liveSnapshotTxContext(ctx, workspace, tx)
+	lengthSQL := metadataByteLength(s.dialect, "data")
+	var raw []byte
+	var found bool
+	var matchedBySlug bool
+	if validMetadataKey(RecordKey{"documents", ref}) {
+		var size int64
+		err = tx.QueryRowContext(ctx,
+			`SELECT `+lengthSQL+`,CASE WHEN `+lengthSQL+`<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND `+s.metadataRecordKeyEquals("record_key", "?"),
+			MetadataRecordPageMaxBytes, workspace, ref).Scan(&size, &raw)
+		if err == nil {
+			if raw == nil {
+				return nil, nil, 0, false, ErrEventSourceBudget
+			}
+			found = true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, 0, false, err
+		}
+	}
+	if !found {
+		if !allowSlug {
+			return nil, nil, 0, true, nil
+		}
+		resolvedID, ok, err := s.resolveLiveDocumentSlugInTx(ctx, tx, workspace, ref)
+		if err != nil {
+			return nil, nil, 0, false, err
+		}
+		if !ok || !validMetadataKey(RecordKey{"documents", resolvedID}) {
+			return nil, nil, 0, true, nil
+		}
+		var size int64
+		err = tx.QueryRowContext(ctx,
+			`SELECT `+lengthSQL+`,CASE WHEN `+lengthSQL+`<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND `+s.metadataRecordKeyEquals("record_key", "?"),
+			MetadataRecordPageMaxBytes, workspace, resolvedID).Scan(&size, &raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, 0, true, nil
+		}
+		if err != nil {
+			return nil, nil, 0, false, err
+		}
+		if raw == nil {
+			return nil, nil, 0, false, ErrEventSourceBudget
+		}
+		matchedBySlug = true
+	}
+	document, err := DecodeRealtimeDocument(raw)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	if matchedBySlug && document.SlugID != ref {
+		return nil, nil, 0, true, nil
+	}
+	if len(document.Permissions) == 0 && document.Creator.ID != "" {
+		if document.CreatedAt.IsZero() && s.BoundedMetadataEnabled() {
+			if installed, found, readErr := s.BeginPresenceDocumentRead(ctx, workspace, document.ID); readErr == nil && found {
+				if installed.Found {
+					if perm, ok, permErr := installed.FirstUserPermission(ctx, document.Creator.ID); permErr == nil && ok {
+						document.Permissions = append(document.Permissions, perm)
+					}
+				}
+				installed.Close()
+			}
+			if ctx.Err() != nil {
+				return nil, nil, 0, false, ctx.Err()
+			}
+		}
+		if len(document.Permissions) == 0 {
+			normalizeDocumentPermissions(&document)
+		}
+	}
+	teams, _, err := s.ReadRealtimeProjectTeams(txCtx, workspace, document.ProjectIDs)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	projects := make([]domain.Project, 0, len(document.ProjectIDs))
+	for _, id := range document.ProjectIDs {
+		if ids, exists := teams[id]; exists {
+			projects = append(projects, domain.Project{ID: id, TeamIDs: ids})
+		}
+	}
+	issueTeam := ""
+	if document.IssueID != "" {
+		issueTeam = document.IssueTeamID
+		var currentTeam string
+		err := tx.QueryRowContext(ctx, `SELECT team_id FROM issue_records WHERE workspace_key=? AND id=?`, workspace, document.IssueID).Scan(&currentTeam)
+		if err == nil && currentTeam != "" {
+			issueTeam = currentTeam
+		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, 0, false, err
+		}
+	}
+	document.InheritedTeamIDs = domain.InheritedDocumentTeams(issueTeam, document.ProjectIDs, projects, policy.metadata.Teams)
+	document.IssueTeamID = issueTeam
+	cost := len(raw) * 3
+	for _, permission := range document.Permissions {
+		cost += len(permission.ID) + len(permission.SubjectID) + len(permission.SubjectType) + len(permission.Role) + 256
+	}
+	var comments []domain.Comment
+	if withComments {
+		loaded, commentCost, commentErr := s.ReadRealtimeDocumentComments(txCtx, workspace, document.ID)
+		if commentErr != nil {
+			return nil, nil, 0, false, commentErr
+		}
+		comments = loaded
+		cost += commentCost
+	}
+	return &document, comments, cost, false, nil
+}
+
+// ReadLiveRealtimeProject reads a project, its direct dependency teams and
+// optional updates from one repeatable-read SQL snapshot, bound to epoch.
+// found is false when the project does not exist (e.g. deleted).
+func (s *SQLiteStore) ReadLiveRealtimeProject(ctx context.Context, workspace, workspaceID, epoch, id string, withUpdates bool) (domain.Project, []domain.Project, []ProjectEventDependency, []domain.ProjectUpdate, string, bool, error) {
+	if !s.RealtimeEpochsReady() || workspace == "" || workspaceID == "" || epoch == "" || id == "" || !validMetadataKey(RecordKey{"projects", id}) {
+		return domain.Project{}, nil, nil, nil, "", false, ErrEventAccessStale
+	}
+	ctx, err := s.LiveEventContext(ctx)
+	if err != nil {
+		return domain.Project{}, nil, nil, nil, "", false, err
+	}
+	admitted, release, err := s.admitMetadataWork(ctx, 4*ProjectEventProofBytes)
+	if err != nil {
+		return domain.Project{}, nil, nil, nil, "", false, err
+	}
+	defer release()
+	ctx = admitted
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return domain.Project{}, nil, nil, nil, "", false, err
+	}
+	defer tx.Rollback()
+	txCtx := s.liveSnapshotTxContext(ctx, workspace, tx)
+	coverage, args := recordJournalCoverageSQL(tx, workspace)
+	var liveKey, liveID, generation string
+	var policyNum, revision int64
+	var gaps, phase int
+	var raw []byte
+	split := s.db.projectSplitReads.Load()
+	body := ",CASE WHEN " + metadataByteLength(s.dialect, "p.data") + "<=? THEN p.data END"
+	args = append(args, ProjectEventProofBytes)
+	fields := []any{&liveKey, &liveID, &generation, &policyNum, &revision, &gaps, &raw}
+	if split {
+		body += ",COALESCE((SELECT phase FROM project_split_state WHERE workspace_id=w.workspace_id),0)"
+		fields = append(fields, &phase)
+	}
+	join := " JOIN workspace_metadata_records p ON " + s.metadataRecordKeyEquals("p.workspace_key", "w.workspace_key") + " AND " + s.metadataRecordKeyEquals("p.field", "v.field") + " AND " + s.metadataRecordKeyEquals("p.record_key", "v.record_key")
+	q := "SELECT w.workspace_key,w.workspace_id,m.generation,COALESCE(a.epoch,0),v.version," + coverage + body +
+		" FROM workspace_states w CROSS JOIN record_journal_mode m LEFT JOIN workspace_authz_epochs a ON a.workspace_id=" + recordJournalIdentity(tx, "w.workspace_id") +
+		" JOIN record_versions v ON v.workspace_key=" + recordJournalIdentity(tx, "w.workspace_key") + join +
+		" WHERE w.workspace_key=? AND m.id=1 AND m.enabled=1 AND " + s.metadataRecordKeyEquals("v.field", "'projects'") + " AND " + s.metadataRecordKeyEquals("v.record_key", "?") + " AND v.deleted=0"
+	err = tx.QueryRowContext(ctx, q, append(args, workspace, id)...).Scan(fields...)
+	if errors.Is(err, sql.ErrNoRows) {
+		wsID, liveEpoch, checkErr := s.readLiveEpochInTx(ctx, tx, workspace)
+		if checkErr != nil {
+			return domain.Project{}, nil, nil, nil, "", false, checkErr
+		}
+		if wsID != workspaceID || liveEpoch != epoch {
+			return domain.Project{}, nil, nil, nil, "", false, ErrEventAccessStale
+		}
+		return domain.Project{}, nil, nil, nil, "", false, nil
+	}
+	if err != nil {
+		return domain.Project{}, nil, nil, nil, "", false, err
+	}
+	if gaps != 0 {
+		return domain.Project{}, nil, nil, nil, "", false, ErrRecordJournalCoverage
+	}
+	if liveKey != workspace || liveID != workspaceID || generation == "" || generation+":"+strconv.FormatInt(policyNum, 10) != epoch {
+		return domain.Project{}, nil, nil, nil, "", false, ErrEventAccessStale
+	}
+	current := strconv.FormatInt(revision, 10)
+	if split && len(raw) > 0 {
+		var users int64
+		raw, users, err = s.expandEventProject(txCtx, tx, workspace, id, raw, phase, true)
+		if err != nil {
+			return domain.Project{}, nil, nil, nil, "", false, err
+		}
+		if users > 0 {
+			current += "@users=" + strconv.FormatInt(users, 10)
+		}
+	}
+	if len(raw) == 0 || len(raw) > ProjectEventProofBytes {
+		return domain.Project{}, nil, nil, nil, "", false, ErrEventSourceBudget
+	}
+	var item domain.Project
+	ok, err := s.decodeProjectEvent(txCtx, raw, id, &item)
+	if err != nil {
+		return domain.Project{}, nil, nil, nil, "", false, err
+	}
+	if !ok {
+		return domain.Project{}, nil, nil, nil, "", false, ErrEventSourceBudget
+	}
+	var deps []domain.Project
+	var refs []ProjectEventDependency
+	if len(item.DependencyIDs) > 0 {
+		var depsOK bool
+		deps, refs, depsOK, err = s.readProjectEventDependenciesAt(txCtx, workspace, id, item.DependencyIDs, true)
+		if err != nil {
+			return domain.Project{}, nil, nil, nil, "", false, err
+		}
+		if !depsOK {
+			teams, _, teamErr := s.ReadRealtimeProjectTeams(txCtx, workspace, item.DependencyIDs)
+			if teamErr != nil {
+				return domain.Project{}, nil, nil, nil, "", false, teamErr
+			}
+			deps = make([]domain.Project, 0, len(teams))
+			for depID, teamIDs := range teams {
+				if depID != id {
+					deps = append(deps, domain.Project{ID: depID, TeamIDs: teamIDs})
+				}
+			}
+			refs = nil
+		}
+	}
+	var updates []domain.ProjectUpdate
+	if withUpdates {
+		updates, err = s.readLiveProjectUpdatesInTx(ctx, tx, workspace, id)
+		if err != nil {
+			return domain.Project{}, nil, nil, nil, "", false, err
+		}
+	}
+	return item, deps, refs, updates, current, true, nil
+}
+
+func (s *SQLiteStore) readLiveProjectUpdatesInTx(ctx context.Context, tx *sqlTx, workspace, parentID string) ([]domain.ProjectUpdate, error) {
+	const maxBytes = 256 << 10
+	lengthSQL := metadataByteLength(s.dialect, "data")
+	updates := []domain.ProjectUpdate{}
+	used := 0
+	scanRow := func(raw []byte) error {
+		if raw == nil {
+			return ErrEventSourceBudget
+		}
+		used += len(raw)*3 + 128
+		if used > maxBytes {
+			return ErrEventSourceBudget
+		}
+		trimmed := strings.TrimSpace(string(raw))
+		if strings.HasPrefix(trimmed, "[") {
+			var list []domain.ProjectUpdate
+			if err := json.Unmarshal(raw, &list); err != nil {
+				return err
+			}
+			updates = append(updates, list...)
+			return nil
+		}
+		var wrapped struct {
+			Parent string                `json:"parent"`
+			Null   bool                  `json:"null"`
+			Item   *domain.ProjectUpdate `json:"item"`
+		}
+		if err := json.Unmarshal(raw, &wrapped); err != nil {
+			return err
+		}
+		if wrapped.Item != nil && wrapped.Parent == parentID {
+			updates = append(updates, *wrapped.Item)
+		}
+		return nil
+	}
+	// Check map-layout row first (record_key = parentID).
+	var mapRaw []byte
+	err := tx.QueryRowContext(ctx, `SELECT CASE WHEN `+lengthSQL+`<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field='projectUpdates' AND `+s.metadataRecordKeyEquals("record_key", "?"), maxBytes, workspace, parentID).Scan(&mapRaw)
+	if err == nil {
+		if err := scanRow(mapRaw); err != nil {
+			return nil, err
+		}
+		return updates, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	// Split updates-layout rows indexed by parent.
+	var q string
+	var args []any
+	switch s.dialect {
+	case "mysql":
+		digest := sha256.Sum256([]byte(parentID))
+		q = `SELECT CASE WHEN ` + lengthSQL + `<=? THEN data ELSE NULL END FROM workspace_metadata_records FORCE INDEX (` + projectUpdateParentIndex + `) WHERE workspace_key=? AND field='projectUpdates' AND project_update_parent_digest=? ORDER BY collection_order ASC, record_key ASC LIMIT 257`
+		args = []any{maxBytes, workspace, digest[:]}
+	case "postgres":
+		q = `SELECT CASE WHEN ` + lengthSQL + `<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field='projectUpdates' AND flow_project_update_parent(data)=? ORDER BY collection_order ASC, record_key ASC LIMIT 257`
+		args = []any{maxBytes, workspace, parentID}
+	default:
+		q = `SELECT CASE WHEN ` + lengthSQL + `<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field='projectUpdates' AND (` + sqliteProjectUpdateParent + `)=? ORDER BY collection_order ASC, record_key ASC LIMIT 257`
+		args = []any{maxBytes, workspace, parentID}
+	}
+	rows, err := tx.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		count++
+		if count > 256 {
+			return nil, ErrEventSourceBudget
+		}
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if err := scanRow(raw); err != nil {
+			return nil, err
+		}
+	}
+	return updates, rows.Err()
+}
+
+// ReadLiveRealtimeInitiative reads an initiative, its parent initiatives,
+// linked projects' teams and optional updates from one repeatable-read SQL
+// snapshot, independent of the installed workspace image.
+func (s *SQLiteStore) ReadLiveRealtimeInitiative(ctx context.Context, workspace, id string, withUpdates bool) (*PulseFeedSnapshot, map[string][]string, int, bool, error) {
+	ctx, err := s.LiveEventContext(ctx)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	if id == "" || !validMetadataKey(RecordKey{"initiatives", id}) {
+		return &PulseFeedSnapshot{ProjectUpdates: map[string][]domain.ProjectUpdate{}, InitiativeUpdates: map[string][]domain.InitiativeUpdate{}}, nil, 0, false, nil
+	}
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	defer tx.Rollback()
+	txCtx := s.liveSnapshotTxContext(ctx, workspace, tx)
+	lengthSQL := metadataByteLength(s.dialect, "data")
+	var raw []byte
+	err = tx.QueryRowContext(ctx, `SELECT CASE WHEN `+lengthSQL+`<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field='initiatives' AND `+s.metadataRecordKeyEquals("record_key", "?"), 256<<10, workspace, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &PulseFeedSnapshot{ProjectUpdates: map[string][]domain.ProjectUpdate{}, InitiativeUpdates: map[string][]domain.InitiativeUpdate{}}, nil, 0, false, nil
+	}
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	if raw == nil {
+		return nil, nil, 0, false, ErrEventSourceBudget
+	}
+	var root domain.Initiative
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return nil, nil, 0, false, err
+	}
+	cost := len(raw)*3 + 512
+	compact := &PulseFeedSnapshot{
+		Initiatives:       []domain.Initiative{root},
+		ProjectUpdates:    map[string][]domain.ProjectUpdate{},
+		InitiativeUpdates: map[string][]domain.InitiativeUpdate{},
+	}
+	parents := slices.Clone(root.ParentInitiativeIDs)
+	// Bounded PK prefix scan on (workspace_key, field='initiativeRelations').
+	// Never scan an unbounded collection per event: exceeding the cap returns
+	// ErrEventSourceBudget so the stream emits a live-validated resync marker.
+	relRows, err := tx.QueryContext(ctx,
+		`SELECT CASE WHEN `+lengthSQL+`<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field='initiativeRelations' ORDER BY record_key ASC LIMIT ?`,
+		64<<10, workspace, liveInitiativeCollectionLimit+1)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	relCount := 0
+	for relRows.Next() {
+		relCount++
+		if relCount > liveInitiativeCollectionLimit {
+			relRows.Close()
+			return nil, nil, 0, false, ErrEventSourceBudget
+		}
+		var relRaw []byte
+		if err := relRows.Scan(&relRaw); err != nil {
+			relRows.Close()
+			return nil, nil, 0, false, err
+		}
+		if relRaw == nil {
+			relRows.Close()
+			return nil, nil, 0, false, ErrEventSourceBudget
+		}
+		var rel domain.InitiativeRelation
+		if err := json.Unmarshal(relRaw, &rel); err != nil {
+			relRows.Close()
+			return nil, nil, 0, false, err
+		}
+		if rel.Type == "parent" && rel.InitiativeID == id && rel.RelatedInitiativeID != "" && !slices.Contains(parents, rel.RelatedInitiativeID) {
+			parents = append(parents, rel.RelatedInitiativeID)
+		}
+		if len(parents) > liveInitiativeCollectionLimit {
+			relRows.Close()
+			return nil, nil, 0, false, ErrEventSourceBudget
+		}
+	}
+	if err := relRows.Err(); err != nil {
+		relRows.Close()
+		return nil, nil, 0, false, err
+	}
+	relRows.Close()
+	if len(parents) > 0 {
+		parentScopes, err := s.ReadRealtimeMetadataScopes(txCtx, workspace, "initiatives", parents)
+		if err != nil {
+			return nil, nil, 0, false, err
+		}
+		for _, parentID := range parents {
+			rawScope, exists := parentScopes[parentID]
+			if !exists {
+				continue
+			}
+			var parent domain.Initiative
+			if err := json.Unmarshal(rawScope, &parent); err != nil {
+				return nil, nil, 0, false, err
+			}
+			compact.Initiatives = append(compact.Initiatives, parent)
+			compact.InitiativeRelations = append(compact.InitiativeRelations, domain.InitiativeRelation{ID: parentID, Type: "parent", InitiativeID: id, RelatedInitiativeID: parentID})
+			cost += len(rawScope)*3 + 128
+		}
+	}
+	projectIDs := []string{}
+	initiativeProjects := map[string][]string{}
+	for _, item := range compact.Initiatives {
+		initiativeProjects[item.ID] = slices.Clone(item.ProjectIDs)
+		projectIDs = append(projectIDs, item.ProjectIDs...)
+	}
+	if len(projectIDs) > 0 {
+		teams, teamCost, err := s.ReadRealtimeProjectTeams(txCtx, workspace, projectIDs)
+		if err != nil {
+			return nil, nil, 0, false, err
+		}
+		cost += teamCost
+		for projectID, teamIDs := range teams {
+			compact.Projects = append(compact.Projects, domain.Project{ID: projectID, TeamIDs: teamIDs})
+		}
+	}
+	if withUpdates {
+		const maxUpdateBytes = 256 << 10
+		used := 0
+		updates := []domain.InitiativeUpdate{}
+		// 1. Check map-layout row first by PK (record_key = id).
+		var mapRaw []byte
+		mapErr := tx.QueryRowContext(ctx,
+			`SELECT CASE WHEN `+lengthSQL+`<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field='initiativeUpdates' AND `+s.metadataRecordKeyEquals("record_key", "?"),
+			maxUpdateBytes, workspace, id).Scan(&mapRaw)
+		if mapErr == nil {
+			if mapRaw == nil {
+				return nil, nil, 0, false, ErrEventSourceBudget
+			}
+			used = len(mapRaw)*3 + 128
+			if used > maxUpdateBytes {
+				return nil, nil, 0, false, ErrEventSourceBudget
+			}
+			if err := json.Unmarshal(mapRaw, &updates); err != nil {
+				return nil, nil, 0, false, err
+			}
+		} else if !errors.Is(mapErr, sql.ErrNoRows) {
+			return nil, nil, 0, false, mapErr
+		} else {
+			// 2. Check split-layout parent marker by PK (sha256("parent:"+id)).
+			// If absent, this initiative has no split update rows.
+			markerKey := fmt.Sprintf("%x", sha256.Sum256([]byte("parent:"+id)))
+			var markerExists int
+			markerErr := tx.QueryRowContext(ctx,
+				`SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='initiativeUpdates' AND `+s.metadataRecordKeyEquals("record_key", "?"),
+				workspace, markerKey).Scan(&markerExists)
+			if markerErr != nil && !errors.Is(markerErr, sql.ErrNoRows) {
+				return nil, nil, 0, false, markerErr
+			}
+			if markerErr == nil {
+				// 3. Bounded PK prefix read on (workspace_key, field='initiativeUpdates').
+				// Exceeding liveInitiativeCollectionLimit returns ErrEventSourceBudget
+				// so the stream emits a live-validated resync instead of scanning.
+				rows, err := tx.QueryContext(ctx,
+					`SELECT collection_order,record_key,CASE WHEN `+lengthSQL+`<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field='initiativeUpdates' ORDER BY record_key ASC LIMIT ?`,
+					maxUpdateBytes, workspace, liveInitiativeCollectionLimit+1)
+				if err != nil {
+					return nil, nil, 0, false, err
+				}
+				defer rows.Close()
+				type orderedUpdate struct {
+					order int64
+					key   string
+					item  domain.InitiativeUpdate
+				}
+				matched := []orderedUpdate{}
+				count := 0
+				for rows.Next() {
+					count++
+					if count > liveInitiativeCollectionLimit {
+						return nil, nil, 0, false, ErrEventSourceBudget
+					}
+					var order int64
+					var key string
+					var uRaw []byte
+					if err := rows.Scan(&order, &key, &uRaw); err != nil {
+						return nil, nil, 0, false, err
+					}
+					if uRaw == nil {
+						return nil, nil, 0, false, ErrEventSourceBudget
+					}
+					var wrapped struct {
+						Parent string                   `json:"parent"`
+						Item   *domain.InitiativeUpdate `json:"item"`
+					}
+					if err := json.Unmarshal(uRaw, &wrapped); err != nil {
+						return nil, nil, 0, false, err
+					}
+					if wrapped.Item != nil && wrapped.Parent == id {
+						used += len(uRaw)*3 + 128
+						if used > maxUpdateBytes {
+							return nil, nil, 0, false, ErrEventSourceBudget
+						}
+						matched = append(matched, orderedUpdate{order: order, key: key, item: *wrapped.Item})
+					}
+				}
+				if err := rows.Err(); err != nil {
+					return nil, nil, 0, false, err
+				}
+				slices.SortFunc(matched, func(a, b orderedUpdate) int {
+					if c := cmp.Compare(a.order, b.order); c != 0 {
+						return c
+					}
+					return cmp.Compare(a.key, b.key)
+				})
+				for _, m := range matched {
+					updates = append(updates, m.item)
+				}
+			}
+		}
+		compact.InitiativeUpdates[id] = updates
+		cost += used
+	}
+	return compact, initiativeProjects, cost, true, nil
+}
+
+// LivePolicyRecordResult is one policy-ruled metadata record and its direct
+// authorization references read in a single SQL snapshot.
+type LivePolicyRecordResult struct {
+	Raw          json.RawMessage
+	Field        string
+	Found        bool
+	ProjectTeams map[string][]string
+	Issues       *RealtimeIssueSource
+	Bytes        int
+}
+
+// ReadLiveRealtimePolicyRecord reads one policy-ruled metadata record and any
+// referenced project teams or issue visibility scopes from one repeatable-read
+// SQL snapshot.
+func (s *SQLiteStore) ReadLiveRealtimePolicyRecord(ctx context.Context, workspace, workspaceID string, fields []string, aggregateID string) (LivePolicyRecordResult, error) {
+	var result LivePolicyRecordResult
+	ctx, err := s.LiveEventContext(ctx)
+	if err != nil {
+		return result, err
+	}
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return result, err
+	}
+	defer tx.Rollback()
+	txCtx := s.liveSnapshotTxContext(ctx, workspace, tx)
+	lengthSQL := metadataByteLength(s.dialect, "data")
+	for _, field := range fields {
+		if !validMetadataKey(RecordKey{field, aggregateID}) {
+			continue
+		}
+		var raw []byte
+		err := tx.QueryRowContext(ctx, `SELECT CASE WHEN `+lengthSQL+`<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+s.metadataRecordKeyEquals("record_key", "?"), MetadataRecordPageMaxBytes, workspace, field, aggregateID).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return result, err
+		}
+		if raw == nil {
+			return result, ErrEventSourceBudget
+		}
+		result.Raw = raw
+		result.Field = field
+		result.Found = true
+		result.Bytes += len(raw) * 3
+		break
+	}
+	if !result.Found {
+		return result, nil
+	}
+	var refs struct {
+		ProjectID string   `json:"projectId"`
+		IssueID   string   `json:"issueId"`
+		IssueIDs  []string `json:"issueIds"`
+	}
+	if err := json.Unmarshal(result.Raw, &refs); err != nil {
+		return result, err
+	}
+	if refs.ProjectID != "" {
+		teams, cost, err := s.ReadRealtimeProjectTeams(txCtx, workspace, []string{refs.ProjectID})
+		if err != nil {
+			return result, err
+		}
+		result.ProjectTeams = teams
+		result.Bytes += cost
+	}
+	issueIDs := slices.Clone(refs.IssueIDs)
+	if refs.IssueID != "" {
+		issueIDs = append(issueIDs, refs.IssueID)
+	}
+	if len(issueIDs) > 0 {
+		issues, err := s.readRealtimeIssueSourceSnapshot(txCtx, workspace, issueIDs, EventSourceVersion{WorkspaceID: workspaceID}, false)
+		if err != nil {
+			return result, err
+		}
+		result.Issues = issues
+		result.Bytes += issues.Bytes()
+	}
+	return result, nil
+}
+
+// ReadLivePresenceVisibility resolves issue and document visibility inputs for
+// a presence roster from one repeatable-read SQL snapshot, independent of the
+// installed workspace image.
+func (s *SQLiteStore) ReadLivePresenceVisibility(ctx context.Context, workspace string, issueIDs, docRefs []string, query IssueRecordQuery, policy *EventPolicySource) (map[string]bool, map[string]domain.Document, error) {
+	if policy == nil || policy.store != s || policy.workspace != workspace {
+		return nil, nil, ErrAuthForbidden
+	}
+	ctx, err := s.LiveEventContext(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	txCtx := s.liveSnapshotTxContext(ctx, workspace, tx)
+	var visibleIssues map[string]bool
+	if len(issueIDs) > 0 {
+		visibleIssues, err = s.VisibleIssueRecordIDs(txCtx, query, issueIDs)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	docs := map[string]domain.Document{}
+	seen := map[string]bool{}
+	lengthSQL := metadataByteLength(s.dialect, "data")
+	for _, ref := range docRefs {
+		if ref == "" || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		var raw []byte
+		var found bool
+		var matchedBySlug bool
+		if validMetadataKey(RecordKey{"documents", ref}) {
+			err := tx.QueryRowContext(ctx,
+				`SELECT CASE WHEN `+lengthSQL+`<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND `+s.metadataRecordKeyEquals("record_key", "?"),
+				MetadataRecordPageMaxBytes, workspace, ref).Scan(&raw)
+			if err == nil {
+				if raw == nil {
+					return nil, nil, ErrEventSourceBudget
+				}
+				found = true
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return nil, nil, err
+			}
+		}
+		if !found {
+			resolvedID, ok, err := s.resolveLiveDocumentSlugInTx(ctx, tx, workspace, ref)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !ok || !validMetadataKey(RecordKey{"documents", resolvedID}) {
+				continue
+			}
+			err = tx.QueryRowContext(ctx,
+				`SELECT CASE WHEN `+lengthSQL+`<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND `+s.metadataRecordKeyEquals("record_key", "?"),
+				MetadataRecordPageMaxBytes, workspace, resolvedID).Scan(&raw)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+			if raw == nil {
+				return nil, nil, ErrEventSourceBudget
+			}
+			matchedBySlug = true
+		}
+		var header struct {
+			ID               string                      `json:"id"`
+			SlugID           string                      `json:"slugId"`
+			TeamIDs          []string                    `json:"teamIds"`
+			InheritedTeamIDs []string                    `json:"inheritedTeamIds"`
+			IssueID          string                      `json:"issueId"`
+			IssueTeamID      string                      `json:"issueTeamId"`
+			ProjectIDs       []string                    `json:"projectIds"`
+			Restricted       bool                        `json:"restricted"`
+			Creator          domain.User                 `json:"creator"`
+			Permissions      []domain.DocumentPermission `json:"permissions"`
+		}
+		if err := json.Unmarshal(raw, &header); err != nil {
+			return nil, nil, err
+		}
+		if matchedBySlug && header.SlugID != ref {
+			continue
+		}
+		doc := domain.Document{
+			ID:               header.ID,
+			SlugID:           header.SlugID,
+			TeamIDs:          header.TeamIDs,
+			InheritedTeamIDs: header.InheritedTeamIDs,
+			IssueID:          header.IssueID,
+			IssueTeamID:      header.IssueTeamID,
+			ProjectIDs:       header.ProjectIDs,
+			Restricted:       header.Restricted,
+			Creator:          header.Creator,
+			Permissions:      header.Permissions,
+		}
+		if len(doc.Permissions) == 0 && doc.Creator.ID != "" {
+			normalizeDocumentPermissions(&doc)
+		}
+		if len(doc.ProjectIDs) > 0 || doc.IssueID != "" {
+			teams, _, err := s.ReadRealtimeProjectTeams(txCtx, workspace, doc.ProjectIDs)
+			if err != nil {
+				return nil, nil, err
+			}
+			projects := make([]domain.Project, 0, len(doc.ProjectIDs))
+			for _, id := range doc.ProjectIDs {
+				if ids, exists := teams[id]; exists {
+					projects = append(projects, domain.Project{ID: id, TeamIDs: ids})
+				}
+			}
+			issueTeam := doc.IssueTeamID
+			if doc.IssueID != "" {
+				var currentTeam string
+				err := tx.QueryRowContext(ctx, `SELECT team_id FROM issue_records WHERE workspace_key=? AND id=?`, workspace, doc.IssueID).Scan(&currentTeam)
+				if err == nil && currentTeam != "" {
+					issueTeam = currentTeam
+				} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return nil, nil, err
+				}
+			}
+			doc.InheritedTeamIDs = domain.InheritedDocumentTeams(issueTeam, doc.ProjectIDs, projects, policy.metadata.Teams)
+			doc.IssueTeamID = issueTeam
+		}
+		docs[ref] = doc
+	}
+	return visibleIssues, docs, nil
 }

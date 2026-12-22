@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 func TestEventSourceCacheConcurrentBuilds(t *testing.T) {
@@ -42,13 +43,14 @@ func TestEventSourceCacheConcurrentBuilds(t *testing.T) {
 		unexpectedBuild := func() (*EventSource, error) {
 			return nil, errors.New("unexpected build")
 		}
-		hold, entered := make(chan struct{}), make(chan struct{}, 2)
+		hold, entered := make(chan struct{}), make(chan struct{}, eventSourceCacheBuilds)
 		defer func() {
 			if hold != nil {
 				close(hold)
 			}
 		}()
-		a, b := &EventSource{bytes: 1}, &EventSource{bytes: 1}
+		sources := make([]*EventSource, eventSourceCacheBuilds)
+		outs := make([]<-chan result, eventSourceCacheBuilds)
 		start := func(key string, source *EventSource, release <-chan struct{}) <-chan result {
 			return load(ctx, key, func() (*EventSource, error) {
 				entered <- struct{}{}
@@ -56,21 +58,25 @@ func TestEventSourceCacheConcurrentBuilds(t *testing.T) {
 				return source, nil
 			})
 		}
-		first := start("a", a, hold)
+		sources[0] = &EventSource{bytes: 1}
+		outs[0] = start("k0", sources[0], hold)
 		synctest.Wait()
-		duplicate := load(ctx, "a", unexpectedBuild)
-		other := start("b", b, hold)
+		duplicate := load(ctx, "k0", unexpectedBuild)
+		for i := 1; i < eventSourceCacheBuilds; i++ {
+			sources[i] = &EventSource{bytes: 1}
+			outs[i] = start("k"+string(rune('0'+i)), sources[i], hold)
+		}
 		hit := load(ctx, "warm", unexpectedBuild)
 		synctest.Wait()
-		if len(entered) != 2 {
-			t.Fatal("distinct builds did not both start")
+		if len(entered) != eventSourceCacheBuilds {
+			t.Fatalf("distinct builds started=%d, want %d", len(entered), eventSourceCacheBuilds)
 		}
 		requireResult(hit, warm, nil)
 
 		waitingCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		excess := load(waitingCtx, "c", unexpectedBuild)
-		sameKeyWait := load(waitingCtx, "b", unexpectedBuild)
+		excess := load(waitingCtx, "excess", unexpectedBuild)
+		sameKeyWait := load(waitingCtx, "k1", unexpectedBuild)
 		synctest.Wait()
 		cancel()
 		synctest.Wait()
@@ -80,9 +86,71 @@ func TestEventSourceCacheConcurrentBuilds(t *testing.T) {
 		close(hold)
 		hold = nil
 		synctest.Wait()
-		requireResult(first, a, nil)
-		requireResult(duplicate, a, nil)
-		requireResult(other, b, nil)
+		requireResult(duplicate, sources[0], nil)
+		for i := range eventSourceCacheBuilds {
+			requireResult(outs[i], sources[i], nil)
+		}
+	})
+}
+
+// TestEventSourceCacheBurstThroughput demonstrates the cost of the old
+// 2-build cap under a burst of 8 distinct concurrent edits (200 readers):
+// at builds=2, 8 × 20ms SQL builds serialize into 4 waves (80ms); at builds=8,
+// all 8 build in one concurrent wave (20ms) with singleflight deduplication.
+func TestEventSourceCacheBurstThroughput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		var cache eventSourceCache
+		const distinctEvents = 8
+		const viewersPerEvent = 25 // 200 concurrent readers total
+		const sqlLatency = 20 * time.Millisecond
+
+		var sqlBuilds atomic.Int32
+		var inFlight atomic.Int32
+		var peakInFlight atomic.Int32
+
+		start := time.Now()
+		done := make(chan error, distinctEvents*viewersPerEvent)
+		for e := range distinctEvents {
+			key := "burst-event-" + string(rune('a'+e))
+			src := &EventSource{bytes: 1024}
+			for range viewersPerEvent {
+				go func() {
+					got, err := cache.load(ctx, key, func() (*EventSource, error) {
+						cur := inFlight.Add(1)
+						for {
+							peak := peakInFlight.Load()
+							if cur <= peak || peakInFlight.CompareAndSwap(peak, cur) {
+								break
+							}
+						}
+						defer inFlight.Add(-1)
+						sqlBuilds.Add(1)
+						time.Sleep(sqlLatency)
+						return src, nil
+					})
+					if err == nil && got != src {
+						err = errors.New("wrong source returned")
+					}
+					done <- err
+				}()
+			}
+		}
+		for range distinctEvents * viewersPerEvent {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		elapsed := time.Since(start)
+		if builds := sqlBuilds.Load(); builds != distinctEvents {
+			t.Fatalf("expected %d singleflight SQL builds for 200 readers, got %d", distinctEvents, builds)
+		}
+		if peak := peakInFlight.Load(); peak != distinctEvents {
+			t.Fatalf("expected peak concurrent builds=%d (would be capped at 2 before), got %d", distinctEvents, peak)
+		}
+		if elapsed >= 2*sqlLatency {
+			t.Fatalf("8 distinct concurrent builds serialized: elapsed=%v (at builds=2 takes 4 waves = %v)", elapsed, 4*sqlLatency)
+		}
 	})
 }
 
@@ -93,6 +161,8 @@ func TestEventSourceCacheSharesOnlyStaleBuilds(t *testing.T) {
 		calls int32
 	}{
 		{"obsolete live source", errLiveEventSourceStale, 1},
+		{"journal source mismatch", errJournalProofMismatch, 1},
+		{"other unsupported event", errEventSourceUnsupported, 2},
 		{"legacy snapshot mismatch", errRealtimeProjectionStale, 2},
 		{"builder canceled", context.Canceled, 2},
 	} {
@@ -108,7 +178,7 @@ func TestEventSourceCacheSharesOnlyStaleBuilds(t *testing.T) {
 						<-release
 						return nil, scenario.err
 					}
-					if scenario.err == errLiveEventSourceStale && !allowFresh.Load() {
+					if scenario.calls == 1 && !allowFresh.Load() {
 						return nil, scenario.err
 					}
 					return fresh, nil
@@ -121,8 +191,8 @@ func TestEventSourceCacheSharesOnlyStaleBuilds(t *testing.T) {
 				}
 				go load(nil, scenario.err)
 				synctest.Wait()
-				for range 8 {
-					if scenario.err == errLiveEventSourceStale {
+				for range 24 {
+					if scenario.calls == 1 {
 						go load(nil, scenario.err)
 					} else {
 						go load(fresh, nil)
