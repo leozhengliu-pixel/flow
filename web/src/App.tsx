@@ -186,7 +186,7 @@ import {
   withoutSnapshotIssues,
 } from "@/lib/navigation-cache";
 import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-gate';
-import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProjectResource } from '@/lib/confirmed-write';
+import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource } from '@/lib/confirmed-write';
 import { DocumentPagePlaceholder } from '@/components/documents/document-page-placeholder';
 import { ReviewsLoading } from '@/components/reviews/reviews-topbar';
 import type { DocumentBreadcrumbRecord } from '@/components/documents/document-breadcrumb';
@@ -3549,8 +3549,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (data) toastProjectCreated(project, projectPath(data.workspace.urlKey, project), translateTitle);
     startTransition(() => setData((current) => {
       if (!current || current.workspace.id !== data?.workspace.id || current.viewer.id !== data?.viewer.id) return current;
-      if (current.projects.some(item => item.id === project.id)) return current;
-      return { ...current, projects: [project, ...current.projects] };
+      return withCreatedProject(current, project);
     }));
     if (input.templateId || input.dependencyIds?.length || input.dependencyRelations?.length) {
       refreshProjectRelations(project.id);
