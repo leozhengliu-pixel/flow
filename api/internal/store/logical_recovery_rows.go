@@ -27,6 +27,10 @@ type metadataRecoveryRow struct {
 	raw  []byte
 }
 
+// loadedRecordRowsKey carries every row of the recovered collections, read
+// ahead in canonical order. A row without a body is still read by key.
+type loadedRecordRowsKey struct{}
+
 func (r *metadataLogicalRecovery) canonicalColumns() (where, data, bodyLength, keyLength, physical string) {
 	where, data, bodyLength, keyLength, physical = "workspace_key=? AND field=?", "data", "LENGTH(data)", "LENGTH(record_key)", "0"
 	switch r.store.dialect {
@@ -68,6 +72,17 @@ func (r *metadataLogicalRecovery) stageCanonicalHeaders(name string) (bool, erro
 	} else if scoped && r.store.dialect == "mysql" {
 		table += " FORCE INDEX (workspace_metadata_order_idx)"
 	}
+	directory, _ := r.ctx.Value(lifecycleDirectoryKey{}).(*lifecycleDirectory)
+	paged := false
+	if directory != nil {
+		filter, params := directory.predicate(name)
+		if filter == "1=0" {
+			return false, nil
+		}
+		paged = filter == "1=1"
+		where += " AND (" + filter + ")"
+		args = append(args, params...)
+	}
 	var maxKey sql.NullInt64
 	query := `SELECT MAX(` + keyLength + `) FROM ` + table + ` WHERE ` + where
 	if err := r.tx.scanAuthorizationSnapshotRow(r.ctx, telemetry.AuthorizationMetadataRows, query, args, &maxKey); err != nil {
@@ -79,7 +94,8 @@ func (r *metadataLogicalRecovery) stageCanonicalHeaders(name string) (bool, erro
 	if _, _, err := r.recordWork(maxKey.Int64); err != nil {
 		return false, err
 	}
-	query = `SELECT record_key,collection_order,` + bodyLength + `,` + physical + ` FROM ` + table + ` WHERE ` + where + ` ORDER BY record_key`
+	query = `SELECT record_key,collection_order,` + bodyLength + `,` + physical + ` FROM ` + table + ` WHERE ` + where
+	var last metadataRecoveryRowKey
 	sequence := int64(0)
 	stage := func(rows *sql.Rows) error {
 		var key string
@@ -88,6 +104,13 @@ func (r *metadataLogicalRecovery) stageCanonicalHeaders(name string) (bool, erro
 		if err := rows.Scan(&key, &position, &size, &blob); err != nil {
 			return err
 		}
+		last = metadataRecoveryRowKey{key, blob}
+		if paged && directory.reserve != nil && !directory.read[RecordKey{name, key}] {
+			if err := directory.reserve(r.ctx, uint64(len(key))+192); err != nil {
+				return err
+			}
+		}
+		directory.remember(name, key)
 		if sequence == 0 {
 			if err := r.ensureStage(); err != nil {
 				return err
@@ -98,8 +121,24 @@ func (r *metadataLogicalRecovery) stageCanonicalHeaders(name string) (bool, erro
 			position, []byte(key), sequence, blob, size)
 		return err
 	}
-	err := r.visitCanonicalRows(query, args, stage)
-	return sequence != 0, err
+	if !paged {
+		err := r.visitCanonicalRows(query+" ORDER BY record_key", args, stage)
+		return sequence != 0, err
+	}
+	// Rule collections can span many pages. Keep the original physical
+	// key type for SQLite, where TEXT and BLOB have distinct sort orders.
+	for {
+		page, values := query, args
+		if sequence != 0 {
+			page += " AND record_key>?"
+			values = append(values, last.sqlValue(r.store.dialect))
+		}
+		before := sequence
+		err := r.visitCanonicalRows(page+" ORDER BY record_key LIMIT ?", append(values, metadataRecoveryPageRows), stage)
+		if err != nil || sequence-before < metadataRecoveryPageRows {
+			return sequence != 0, err
+		}
+	}
 }
 
 func (r *metadataLogicalRecovery) visitCanonicalRows(query string, args []any, visit func(*sql.Rows) error) error {
@@ -129,6 +168,14 @@ func (r *metadataLogicalRecovery) rows(name string, visit func(string, []byte) e
 }
 
 func (r *metadataLogicalRecovery) rowsWithFrames(name string, visit func(string, []byte) error, stream func(string, int64, bool) error) error {
+	if loaded, ok := r.ctx.Value(loadedRecordRowsKey{}).(map[string][]metadataRecoveryRow); ok {
+		for _, row := range loaded[name] {
+			if err := r.visitCanonicalRow(name, row, visit, stream); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	found, err := r.stageCanonicalHeaders(name)
 	if err != nil || !found {
 		return err

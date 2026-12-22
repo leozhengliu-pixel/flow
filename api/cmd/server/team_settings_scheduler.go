@@ -60,6 +60,7 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 			groups[key] = append(groups[key], team.ID)
 		}
 	}
+	archived := 0
 	for _, group := range order {
 		mode, teamIDs := group.mode, groups[group]
 		status := store.IssueFilter{Field: "statusType", Values: []string{"completed", "canceled"}}
@@ -80,7 +81,13 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 				if perTeam[team.ID]++; perTeam[team.ID] > 100 || !slices.Contains(batch, team.ID) {
 					continue
 				}
-				_, err := s.store.UpdateIssueRecord(ctx, key, candidate.ID, &candidate.Version, store.IssueMutationScope{IncludeFamily: mode == "stale", Payload: map[string]string{"automation": mode}}, func(data *domain.Bootstrap, issue *domain.Issue) error {
+				scope := store.IssueMutationScope{IncludeFamily: mode == "stale", Payload: map[string]string{"automation": mode}}
+				write := ctx
+				if mode == "archive" {
+					write = store.WithIssueRecordMutations(ctx, candidate.ID)
+					scope = store.ScheduledIssueArchiveScope(team.ID, now)
+				}
+				updated, err := s.store.UpdateIssueRecord(write, key, candidate.ID, &candidate.Version, scope, func(data *domain.Bootstrap, issue *domain.Issue) error {
 					if issue.Team.ID != team.ID || issue.ArchivedAt != nil {
 						return store.ErrNoMutation
 					}
@@ -138,6 +145,10 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 					appendIssueNotifications(data, *issue, activity, nil)
 					return nil
 				})
+				if err == nil && mode == "archive" && updated.Version == candidate.Version+1 && updated.ArchivedAt != nil {
+					archived++
+					s.store.TryArchiveCheckpoint(ctx, key, archived)
+				}
 				if err != nil && !errors.Is(err, store.ErrNoMutation) && !errors.Is(err, store.ErrIssueVersion) && !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}

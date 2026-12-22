@@ -18,6 +18,12 @@ import (
 // locks its own mutable inputs. A SQL-only callback can use a stale source
 // for publication, but only an exact source yields a certified generation.
 func (s *SQLiteStore) smallRecordWrite(ctx context.Context, workspace string, requireCurrentSource bool, apply func(context.Context, *smallRecordAttempt) error) error {
+	return s.smallRecordAttempts(ctx, workspace, requireCurrentSource, s.recordTxOptions(), apply)
+}
+
+// The initial transaction can be a read snapshot for a writer that ends
+// preparation and opens a separate transaction for the commit fence.
+func (s *SQLiteStore) smallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, apply func(context.Context, *smallRecordAttempt) error) error {
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	ctx = withIssueRecordWriteAdmission(ctx, s)
 	if workspace == "" {
@@ -33,18 +39,13 @@ func (s *SQLiteStore) smallRecordWrite(ctx context.Context, workspace string, re
 			return err
 		}
 		owner.source = source
-		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		tx, err := s.db.BeginTx(ctx, initial)
 		if err != nil {
 			return err
 		}
 		a := newSmallRecordAttempt(s, tx, owner, workspace, copyStamp{}, source)
 		defer func() { _ = a.tx.Rollback() }()
-		if s.metadataResidency.requireCoverage {
-			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
-				return err
-			}
-		}
-		stamp, err := readMetadataStamp(ctx, tx, workspace)
+		stamp, err := tx.smallRecordBase(ctx, workspace, s.metadataResidency.requireCoverage)
 		if err != nil {
 			return err
 		}
@@ -76,14 +77,58 @@ func (s *SQLiteStore) smallRecordWrite(ctx context.Context, workspace string, re
 	return err
 }
 
+// The initial read-only preparation sees a single immutable snapshot.
+// Bind the coverage and stamp probes to that snapshot. A missing workspace
+// must still report a coverage error first, just as the separate probes do.
+func (tx *sqlTx) smallRecordBase(ctx context.Context, workspace string, coverage bool) (copyStamp, error) {
+	if coverage {
+		if tx.repeatableRead {
+			stamp, err := readMetadataStampWithCoverage(ctx, tx, workspace)
+			if !errors.Is(err, sql.ErrNoRows) {
+				return stamp, err
+			}
+			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
+				return copyStamp{}, err
+			}
+			return stamp, err
+		}
+		if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
+			return copyStamp{}, err
+		}
+	}
+	return readMetadataStamp(ctx, tx, workspace)
+}
+
 // RefreshInstalledMetadataSource lets a retry use a commit a local writer has
 // already installed. An exact source needs neither a reload nor writeMu.
 func (s *SQLiteStore) RefreshInstalledMetadataSource(ctx context.Context, workspace string) error {
-	stamp, err := readMetadataStamp(ctx, s.db, workspace)
-	if err != nil || s.residentPeerSourceCurrent(workspace, stamp) {
+	err := s.checkResidentMutationCopy(s.writerProbeContext(ctx), workspace)
+	if !errors.Is(err, errMutationCopyStale) && !errors.Is(err, ErrRecordJournalCoverage) {
 		return err
 	}
-	return s.ReloadWorkspace(ctx, workspace)
+	// No workspace coordinator or write lock is held here. A writer refresh
+	// always queues as a writer, even if its caller was doing peer work.
+	ctx = context.WithValue(ctx, peerInstallKey{}, false)
+	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
+	ctx = wholeWorkspaceContext(ctx)
+	if errors.Is(err, ErrRecordJournalCoverage) {
+		if err := s.repairJournalBeforeReload(ctx, workspace); err != nil {
+			return err
+		}
+		if err := s.checkResidentMutationCopy(ctx, workspace); !errors.Is(err, errMutationCopyStale) {
+			return err
+		}
+	}
+	err = s.refreshWriterPublication(ctx, workspace)
+	if errors.Is(err, errResidentReloadRace) || errors.Is(err, errColdPublishInexact) {
+		err = errors.Join(errMutationCopyStale, err)
+	}
+	// Authorization also refreshes here, before attempting a mutation.
+	// Preserve the conflict for writers and signal a safe retry to HTTP.
+	if errors.Is(err, ErrConcurrentWrite) {
+		return errors.Join(ErrDatabaseWriteBusy, err)
+	}
+	return err
 }
 
 func (s *SQLiteStore) refreshSmallRecordSource(ctx context.Context, workspace string) func(error) error {
@@ -93,20 +138,29 @@ func (s *SQLiteStore) refreshSmallRecordSource(ctx context.Context, workspace st
 		}
 		// Prepare the replacement before taking writeMu. Spinning through
 		// retries while a writer holds the lock can exhaust them all before
-		// that writer publishes its generation.
-		return PreWriteDatabaseError(s.RefreshInstalledMetadataSource(ctx, workspace))
+		// that writer publishes its generation. This also recovers a source
+		// whose publication was lost, which no delta can catch up.
+		return PreWriteDatabaseError(s.refreshCoordinatedSource(ctx, workspace))
 	}
 }
 
 type smallRecordAttempt struct {
-	store     *SQLiteStore
-	tx        *sqlTx
-	owner     *ResourceRead
-	workspace string
-	base      copyStamp
-	source    *metadataLogicalSource
-	lock      string
-	shareLock string
+	store              *SQLiteStore
+	tx                 *sqlTx
+	owner              *ResourceRead
+	workspace          string
+	base               copyStamp
+	source             *metadataLogicalSource
+	lock               string
+	shareLock          string
+	recordFenced       bool
+	viewerPolicy       *fencedViewerPolicy
+	fenceRecipients    bool
+	webhookHealth      bool
+	metadataRecipients bool
+	afterInstall       func()
+	summaryInstall     bool
+	projectEventID     string
 }
 
 func newSmallRecordAttempt(s *SQLiteStore, tx *sqlTx, owner *ResourceRead, workspace string, base copyStamp, source *metadataLogicalSource) *smallRecordAttempt {
@@ -212,7 +266,7 @@ func (a *smallRecordAttempt) patchRecordJSON(ctx context.Context, kind, id strin
 	return patch()
 }
 
-func (a *smallRecordAttempt) prepareRecordJSONPatch(ctx context.Context, kind, id string, fields []string, values []any) (func() error, error) {
+func (a *smallRecordAttempt) prepareRecordJSONPatch(ctx context.Context, kind string, id any, fields []string, values []any) (func() error, error) {
 	var args []any
 	var parts []string
 	budget := &boundedDiscussionAttempt{owner: a.owner}
@@ -242,11 +296,15 @@ func (a *smallRecordAttempt) prepareRecordJSONPatch(ctx context.Context, kind, i
 	case "postgres":
 		expression = "convert_to((flow_utf8(data)::jsonb || jsonb_build_object(" + joined + "))::text,'UTF8')"
 	}
+	return a.recordPatch(ctx, kind, id, expression, args), nil
+}
+
+func (a *smallRecordAttempt) recordPatch(ctx context.Context, kind string, id any, expression string, args []any) func() error {
 	return func() error {
 		a.tx.metadataWritten = true
 		_, err := a.tx.ExecContext(ctx, "UPDATE workspace_metadata_records SET data="+expression+` WHERE workspace_key=? AND field=? AND record_key=?`, append(args, a.workspace, kind, id)...)
 		return err
-	}, nil
+	}
 }
 
 func (a *smallRecordAttempt) loadActor(ctx context.Context, data *domain.Bootstrap) error {
@@ -310,13 +368,25 @@ func (a *smallRecordAttempt) commit(ctx context.Context, candidate *metadataLogi
 
 func (a *smallRecordAttempt) commitChecked(ctx context.Context, candidate *metadataLogicalSource, check func() error, afterInstall func()) error {
 	exact := a.source.Stamp() == a.base && !a.source.behind.Load()
+	if a.viewerPolicy != nil && a.viewerPolicy.incompleteProjection {
+		exact = false
+	}
 	publication, err := a.store.prepareMetadataLogicalPublication(ctx, a.tx, a.workspace, candidate, a.base, exact, false)
 	if err != nil {
 		candidate.Release()
 		return err
 	}
 	defer publication.Close()
-	if !exact {
+	if a.recordFenced {
+		publication.capture.recordFenced = true
+		publication.expected = a.source
+		publication.policy = a.viewerPolicy
+		publication.last = a.viewerPolicy != nil && !a.viewerPolicy.keepSelection && !a.summaryInstall
+		publication.summaryInstall = a.summaryInstall
+		// Preparation verified sole ownership. A rejected candidate never
+		// exposes this receipt through the installed logical source.
+		candidate.projectEventID = a.projectEventID
+	} else if !exact {
 		// SQL preimages let this write proceed with an uncertified source.
 		// Preserve evidence of a missing commit without certifying the patch.
 		prior := a.source.committedStamp()
@@ -338,8 +408,10 @@ func (a *smallRecordAttempt) commitChecked(ctx context.Context, candidate *metad
 	return nil
 }
 
+// checkAuthorization holds the epoch shared through commit. Its callers
+// (attachment writes) change no authorization policy.
 func (a *smallRecordAttempt) checkAuthorization(ctx context.Context) error {
-	_, err := a.authorizationEpoch(ctx, a.shareLock)
+	_, err := a.authorizationEpoch(ctx, authzEpochLockClause(a.tx.dialect, authzEpochShared))
 	return err
 }
 
@@ -352,9 +424,24 @@ func (a *smallRecordAttempt) authorizationEpoch(ctx context.Context, lock string
 	return epoch, err
 }
 
+// reserveAuthorizationEpoch gives a workspace without an epoch its first row,
+// which a locking read cannot protect. An exclusive caller must not share a
+// competing insert first: MySQL does that for DO NOTHING.
+func (a *smallRecordAttempt) reserveAuthorizationEpoch(ctx context.Context, exclusive bool) error {
+	conflict := "NOTHING"
+	if exclusive {
+		conflict = "UPDATE SET epoch=workspace_authz_epochs.epoch"
+	}
+	_, err := a.tx.ExecContext(ctx, "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT(workspace_id) DO "+conflict, a.base.workspaceID)
+	return err
+}
+
+// lockAuthorizationEpoch holds the epoch exclusively: point document
+// deletes and restores (deletedAt, trash) bump it in their own triggers, as
+// do inserts into a workspace that still stores documents inline.
 func (a *smallRecordAttempt) lockAuthorizationEpoch(ctx context.Context, expected sql.NullInt64) error {
 	return a.tx.measureWriteLock(ctx, func() error {
-		current, err := a.authorizationEpoch(ctx, a.lock)
+		current, err := a.authorizationEpoch(ctx, authzEpochLockClause(a.tx.dialect, authzEpochExclusive))
 		if err != nil {
 			return err
 		}
@@ -366,12 +453,13 @@ func (a *smallRecordAttempt) lockAuthorizationEpoch(ctx context.Context, expecte
 }
 
 func (a *smallRecordAttempt) commitEvent(ctx context.Context, candidate *metadataLogicalSource, eventType, aggregate string, payload any) error {
+	ref := eventAggregateRef(eventType, aggregate)
 	return a.commitResolvedEvent(ctx, candidate, eventType, aggregate, payload, func(prior bool) (metadataAggregateNode, error) {
 		source := candidate
 		if prior {
 			source = a.source
 		}
-		return metadataAggregateResolve(ctx, metadataAggregateImage{Source: source}, aggregate)
+		return metadataAggregateResolveRef(ctx, metadataAggregateImage{Source: source}, ref)
 	}, nil, nil)
 }
 
@@ -387,8 +475,17 @@ func (a *smallRecordAttempt) commitResolvedEvent(ctx context.Context, candidate 
 	}
 	defer release()
 	webhook := false
-	if a.store.webhookConfigured() {
-		webhook, err = a.store.boundedLegacyWebhookNeeded(ctx, a.workspace)
+	configured := a.store.webhookConfigured()
+	if configured {
+		if a.webhookHealth {
+			// The enabled target is itself a recipient. The write checks
+			// its version before changing only the failure timestamp.
+			webhook = true
+		} else if a.fenceRecipients {
+			webhook, err = a.fencedWebhookNeeded(ctx)
+		} else {
+			webhook, err = a.store.boundedLegacyWebhookNeeded(ctx, a.workspace)
+		}
 		if err != nil {
 			return err
 		}
@@ -419,13 +516,37 @@ func (a *smallRecordAttempt) commitResolvedEvent(ctx context.Context, candidate 
 			return err
 		}
 	}
+	if a.webhookHealth {
+		ctx = context.WithValue(ctx, scopedEventFieldKey{}, scopedEventField{eventID: event.ID, field: "webhooks"})
+	}
 	if err := a.insertEvent(ctx, event, previous); err != nil {
 		return err
 	}
 	committing := candidate
 	candidate = nil
-	if err := a.commitChecked(ctx, committing, check, nil); err != nil {
+	if configured && a.fenceRecipients {
+		priorCheck := check
+		check = func() error {
+			if priorCheck != nil {
+				if err := priorCheck(); err != nil {
+					return err
+				}
+			}
+			return a.checkRecipients(ctx, webhook)
+		}
+	}
+	if event.Type == "project.updated" {
+		a.projectEventID = event.ID
+	}
+	if err := a.commitChecked(ctx, committing, check, a.afterInstall); err != nil {
 		return err
+	}
+	// Summary edits can bypass the general scoped commit. Save only this
+	// transaction's event ID. The HTTP handler resolves it after return.
+	if a.recordFenced && eventType == "project.updated" {
+		if actor, ok := actorFromContext(ctx); ok {
+			recordProjectJournalCommit(ctx, a.base.workspaceID, actor.ID, event)
+		}
 	}
 	a.store.publishMutation(ctx, a.workspace, event, sinks.RealtimePayload)
 	return nil

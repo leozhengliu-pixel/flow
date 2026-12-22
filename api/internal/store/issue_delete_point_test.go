@@ -1,0 +1,241 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"flow/api/internal/domain"
+)
+
+type issueDeleteFixture struct {
+	*issueCreateFixture
+	selection                      IssueDeleteSelection
+	ctx                            context.Context
+	callbacks, events, coordinated int
+}
+
+func newIssueDeleteFixture(t *testing.T, hook func(*domain.Bootstrap) error) *issueDeleteFixture {
+	t.Helper()
+	p := newIssueCreateFixture(t)
+	n, err := p.create(p.bind(t), hook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.store.metadataResidency.requireCoverage = true
+	f := &issueDeleteFixture{issueCreateFixture: p, selection: IssueDeleteSelection{ID: fmt.Sprintf("issue_%d", n), Principal: p.data.Viewer.ID}}
+	ctx := WithIssueRecordMutations(ContextWithActor(t.Context(), p.data.Viewer), f.selection.ID)
+	f.ctx, err = p.store.WithIssueDeleteSession(ctx, p.data.Workspace.URLKey, p.data.Workspace.ID, p.token, f.selection, allowProjectFixtureMethod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.ctx.Value(issueDeleteSessionKey{}).(issueDeleteSession); !ok {
+		t.Fatal("missing session")
+	}
+	f.store.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "issue.deleted" {
+			f.events++
+		}
+	})
+	f.store.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, workspace string, run func() error) error {
+		if workspace != f.data.Workspace.URLKey {
+			t.Fatal("unexpected workspace")
+		}
+		f.coordinated++
+		return run()
+	}))
+	return f
+}
+
+func (f *issueDeleteFixture) remove(ctx context.Context, hook func(*domain.Bootstrap) error) error {
+	var closes []func()
+	defer func() {
+		for i := len(closes) - 1; i >= 0; i-- {
+			closes[i]()
+		}
+	}()
+	ctx = WithMetadataOutputOwner(ctx, func(close func()) bool { closes = append(closes, close); return true })
+	return f.store.DeleteIssueScoped(ctx, f.data.Workspace.URLKey, f.selection, map[string]string{"id": f.selection.ID},
+		func(data domain.Bootstrap, target domain.Issue) bool {
+			return data.ViewerRole == "owner" && target.ID == f.selection.ID
+		},
+		func(data *domain.Bootstrap) error {
+			f.callbacks++
+			if hook != nil {
+				if err := hook(data); err != nil {
+					return err
+				}
+			}
+			if len(data.Issues) != 1 {
+				return errors.New("unexpected issue selection")
+			}
+			issue := data.Issues[0]
+			data.Trash = []domain.TrashEntry{{ID: "trash_" + issue.ID, ResourceType: "issue", ResourceID: issue.ID, DeletedAt: issue.CreatedAt}}
+			data.Issues = nil
+			delete(data.Comments, issue.ID)
+			delete(data.Activities, issue.ID)
+			return nil
+		})
+}
+
+func (f *issueDeleteFixture) check(t *testing.T, callbacks, events int) {
+	t.Helper()
+	var rows int
+	if err := f.store.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM issue_records WHERE workspace_key=? AND id=?", f.data.Workspace.URLKey, f.selection.ID).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1-events || f.callbacks != callbacks || f.events != events || f.store.MetadataWorkUsedForTesting() != 0 {
+		t.Fatalf("rows=%d callbacks=%d events=%d work=%d", rows, f.callbacks, f.events, f.store.MetadataWorkUsedForTesting())
+	}
+}
+
+func TestIssueDeleteSessionCoordinated(t *testing.T) {
+	f := newIssueDeleteFixture(t, nil)
+	unlocked := func() {
+		if !f.store.writeMu.TryLock() {
+			t.Fatal("delete held writeMu outside installation")
+		}
+		f.store.writeMu.Unlock()
+	}
+	attempts, commits, checks := 0, 0, 0
+	prior := f.store.db.commitHooks.Swap(&commitHooks{
+		beforeCommit: func(tx *sqlTx) {
+			if tx.metadataCommitStamps[f.data.Workspace.URLKey] == nil {
+				return
+			}
+			unlocked()
+			attempts++
+			if attempts == 1 {
+				tx.writeErr = ErrConcurrentWrite
+			}
+		},
+		afterCommit: func(tx *sqlTx) {
+			if tx.metadataCommitStamps[f.data.Workspace.URLKey] != nil {
+				unlocked()
+				commits++
+			}
+		},
+	})
+	defer f.store.db.commitHooks.Store(prior)
+	ctx := WithSQLStatementObserver(f.ctx, func(query string) {
+		if strings.Contains(query, "SELECT 1 FROM issue_permission_records WHERE workspace_key=") {
+			checks++
+		}
+	})
+	if err := f.remove(ctx, func(*domain.Bootstrap) error { unlocked(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 || commits != 1 || f.coordinated != 2 || checks != 2 {
+		t.Fatalf("attempts=%d commits=%d coordinated=%d checks=%d", attempts, commits, f.coordinated, checks)
+	}
+	f.check(t, 2, 1)
+}
+
+func TestIssueDeleteSessionAuthority(t *testing.T) {
+	f := newIssueDeleteFixture(t, nil)
+	actor := f.data.Viewer
+	actor.ID += "other"
+	if err := f.remove(ContextWithActor(f.ctx, actor), nil); !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("actor substitution: %v", err)
+	}
+	binding := f.ctx.Value(issueDeleteSessionKey{}).(issueDeleteSession)
+	binding.id += "other"
+	if err := f.remove(context.WithValue(f.ctx, issueDeleteSessionKey{}, binding), nil); !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("target substitution: %v", err)
+	}
+	if err := f.store.Logout(t.Context(), f.token); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.remove(f.ctx, nil); !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("revoked: %v", err)
+	}
+	f.check(t, 0, 0)
+}
+
+func TestIssueDeleteSessionLogoutDuringCallback(t *testing.T) {
+	f := newIssueDeleteFixture(t, nil)
+	raceScopedLogout(t, f.store, f.ctx, f.token, f.remove)
+	f.check(t, 1, 1)
+}
+
+func TestIssueDeleteSessionAssociationFallback(t *testing.T) {
+	f := newIssueDeleteFixture(t, func(data *domain.Bootstrap) error {
+		data.SLAEvents = append(data.SLAEvents, domain.SLAEvent{ID: "sla_event_created_0", IssueID: data.Issues[0].ID, Type: "started", CreatedAt: data.Issues[0].CreatedAt})
+		return nil
+	})
+	stop := errors.New("selected prior association")
+	err := f.remove(f.ctx, func(data *domain.Bootstrap) error {
+		if f.store.writeMu.TryLock() {
+			f.store.writeMu.Unlock()
+			return errors.New("associated issue used fast path")
+		}
+		if len(data.SLAEvents) != 1 || data.SLAEvents[0].IssueID != f.selection.ID {
+			return errors.New("lost associated event")
+		}
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+	f.check(t, 1, 0)
+}
+
+func TestIssueDeleteSessionInstallFailure(t *testing.T) {
+	f := newIssueDeleteFixture(t, nil)
+	workspace := f.data.Workspace.URLKey
+	f.store.SetWorkspaceCoordinator(nil)
+	prior := f.store.db.commitHooks.Swap(&commitHooks{afterCommit: func(tx *sqlTx) {
+		if tx.metadataCommitStamps[workspace] != nil {
+			installUnknownIssueCopy(t, f.store, workspace)
+			delete(tx.metadataCommitStamps, workspace)
+		}
+	}})
+	defer f.store.db.commitHooks.Store(prior)
+	if err := f.remove(f.ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !conflictSignalBehind(f.store, workspace) {
+		t.Fatal("failed installation left source current")
+	}
+	data := readAfterIssueInstallFailure(t, f.store, workspace, "trash")
+	if len(data.Trash) != 1 || data.Trash[0].ResourceID != f.selection.ID {
+		t.Fatal("next read missed deletion trash entry")
+	}
+	f.check(t, 1, 1)
+}
+
+func TestIssueDeleteSessionReleaseFailure(t *testing.T) {
+	f := newIssueDeleteFixture(t, nil)
+	f.store.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, run func() error) error {
+		if err := run(); err != nil {
+			return err
+		}
+		return ErrConcurrentWrite
+	}))
+	if err := f.remove(f.ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, 1, 1)
+}
+
+func TestIssueDeleteSessionRevokedOnFallback(t *testing.T) {
+	f := newIssueDeleteFixture(t, func(data *domain.Bootstrap) error {
+		data.SLAEvents = append(data.SLAEvents, domain.SLAEvent{ID: "sla_event_created_0", IssueID: data.Issues[0].ID, Type: "started", CreatedAt: data.Issues[0].CreatedAt})
+		return nil
+	})
+	f.store.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, run func() error) error {
+		err := run()
+		if errors.Is(err, errIssueDeleteComplex) {
+			if logoutErr := f.store.Logout(t.Context(), f.token); logoutErr != nil {
+				return logoutErr
+			}
+		}
+		return err
+	}))
+	if err := f.remove(f.ctx, nil); !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("fallback used revoked credentials: %v", err)
+	}
+	f.check(t, 0, 0)
+}

@@ -175,6 +175,29 @@ func (s *SQLiteStore) MutateWorkspaceScoped(ctx context.Context, workspace, even
 	if !s.BoundedMetadataEnabled() {
 		return s.MutateWorkspace(ctx, workspace, event, aggregate, payload, mutate)
 	}
+	if summary, ok := s.scopedProjectSummary(ctx, workspace, event, aggregate, payload, scope); ok {
+		if handled, err := s.writeProjectSummary(ctx, workspace, "", aggregate, summary, mutate); handled {
+			return err
+		}
+		// Freeze the selection intent before a possible out-of-lock
+		// preparation. A concurrent workspace switch must win over an edit.
+		if session, ok := ctx.Value(projectResourceSessionKey{}).(projectResourceSession); ok && session.token != "" && session.methodAllowed != nil {
+			s.mu.RLock()
+			selected := s.lastWorkspaceKey == workspace
+			s.mu.RUnlock()
+			fallback := summaryFallback{project: aggregate}
+			if selected {
+				var current sql.NullString
+				if err := s.db.QueryRowContext(ctx, "SELECT last_workspace_key FROM account_state WHERE id=1").Scan(&current); err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				if current.Valid && current.String == workspace {
+					fallback.selected = true
+				}
+			}
+			ctx = context.WithValue(ctx, summaryFallbackKey{}, fallback)
+		}
+	}
 	return s.MutateWorkspaceScopedWithAggregate(ctx, workspace, event, payload, scope, func(data *domain.Bootstrap) (string, error) {
 		return aggregate, mutate(data)
 	})
@@ -202,6 +225,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	actor, hasActor := actorFromContext(ctx)
 	actor = mutationInputActor(actor)
 	viewWrite, _ := ctx.Value(savedViewWriteKey{}).(*savedViewWrite)
+	fallback, isSummary := ctx.Value(summaryFallbackKey{}).(summaryFallback)
 	refreshActor := hasActor
 	fields, fieldScoped := metadataFieldsFromContext(ctx)
 	if original, selected := metadataRecordScopeFromContext(ctx); selected && !projectRecordSelectionEnabled(ctx) {
@@ -293,6 +317,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	ctx = context.WithValue(ctx, scopedMetadataWriteKey{}, true)
 	ctx, collector, callback := collectMutationAudit(ctx, workspace, mutate)
 	var committed domain.DomainEvent
+	var display projectDisplayReceipt
 	var realtime json.RawMessage
 	var releaseEvent func()
 	defer func() {
@@ -303,11 +328,13 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	// written: an attempt committed (a work refusal after it is not rerun).
 	written := false
 	apply := func(ctx context.Context, prepared *residentScopedProjectEdit) error {
+		display = projectDisplayReceipt{}
 		if releaseEvent != nil {
 			committed, realtime = domain.DomainEvent{}, nil
 			releaseEvent()
 			releaseEvent = nil
 		}
+		keepSelection := false
 		scope := scope
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
@@ -323,19 +350,8 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			defer releaseReservation()
 			ctx = admitted
 		}
-		if s.coordinator != nil && selection && event == "project.updated" && s.metadataResidency.requireCoverage {
+		if s.coordinator != nil {
 			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
-				return err
-			}
-		} else if s.coordinator != nil {
-			reloadCtx := ctx
-			if selection {
-				// A selection write does not pre-admit a whole policy image:
-				// the reload admits its own work, as the scoped image
-				// writers' reloads do.
-				reloadCtx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
-			}
-			if err := s.reloadResidentWorkspace(reloadCtx, workspace); err != nil {
 				return err
 			}
 		}
@@ -361,6 +377,9 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				return err
 			}
 			activeActor = err == nil
+			if isSummary && !activeActor {
+				return ErrAuthForbidden
+			}
 		}
 		hooks, err := s.logicalWebhookNeeded(ctx, logicalSource, workspace)
 		if err != nil {
@@ -371,6 +390,19 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			return err
 		}
 		defer tx.Rollback()
+		var checkSession func() error
+		if isSummary {
+			session, ok := ctx.Value(projectResourceSessionKey{}).(projectResourceSession)
+			if !ok {
+				return ErrAuthForbidden
+			}
+			a := newSmallRecordAttempt(s, tx, nil, workspace, copyStamp{}, nil)
+			deadline, err := a.lockScopedSession(ctx, actor, session.token)
+			if err != nil {
+				return PreWriteDatabaseError(err)
+			}
+			checkSession = func() error { return checkScopedSessionDeadline(deadline) }
+		}
 		// Serialize collection membership as well as existing rows. This is
 		// required for callbacks that allocate IDs or validate uniqueness.
 		lock := ""
@@ -414,12 +446,17 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			return err
 		}
 		exactSource := baseStamp == logicalSource.Stamp()
-		if !exactSource && rebuildStartDate && s.metadataResidency.requireCoverage {
+		if (s.coordinator != nil || isSummary) && logicalSource.behind.Load() {
 			return errMutationCopyStale
 		}
-		if !exactSource && (s.coordinator != nil || viewWrite != nil) {
-			recordTransactionConflict(ctx, tx.dialect, ErrConcurrentWrite, false)
-			return ErrConcurrentWrite
+		if !exactSource {
+			if isSummary || s.coordinator != nil || rebuildStartDate && s.metadataResidency.requireCoverage {
+				return errMutationCopyStale
+			}
+			if viewWrite != nil {
+				recordTransactionConflict(ctx, tx.dialect, ErrConcurrentWrite, false)
+				return ErrConcurrentWrite
+			}
 		}
 		var viewInputs *ResourceRead
 		if viewWrite != nil {
@@ -600,6 +637,12 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 					return ErrResourceAccessChanged
 				}
 			}
+			// Both username writers select the whole directory. Check it
+			// before runScopedMetadataCallback refreshes the request actor.
+			// Settings edits without a username use a separate point writer.
+			if hasActor && (event == "user_settings.updated" || event == "workspace_member.username_updated") && erasedProfileActor(event, &before, actor.ID) {
+				return ErrAuthForbidden
+			}
 			var next, validationBefore domain.Bootstrap
 			var aggregate string
 			if prepared != nil {
@@ -621,6 +664,31 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				}
 			}
 			traceMark(ctx, "callback")
+			if fallback.selected && aggregate == fallback.project && activeActor && refreshActor && before.Viewer.ID != "" {
+				// Leave the live actor in the callback, audit and event context.
+				// A missing directory entry is appended as usual. An existing
+				// entry with stale profile data still needs the original repair.
+				users := before.Users
+				existing := slices.ContainsFunc(users, func(u domain.User) bool { return u.ID == actor.ID })
+				if !existing {
+					users = next.Users
+				}
+				matched := false
+				for _, u := range users {
+					if u.ID != actor.ID {
+						continue
+					}
+					if matched || !resourceWireEqual(u, actor) {
+						matched = false
+						break
+					}
+					matched = true
+				}
+				if matched && (before.Viewer.ID != actor.ID || resourceWireEqual(before.Viewer, actor)) && resourceWireEqual(next.Viewer, actor) {
+					next.Viewer = before.Viewer
+					keepSelection = true
+				}
+			}
 			if legacyFieldScoped && !slices.Contains(fields, "viewer") {
 				next.Viewer = before.Viewer
 			}
@@ -697,7 +765,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				beforeImage = metadataAggregateImage{Source: eventSource}
 				afterImage = metadataAggregateImage{Source: cascade}
 			}
-			eventPublication, err := s.prepareMetadataAggregatePublication(ctx, beforeImage, afterImage, aggregate, hooks && s.webhookConfigured(), payloadRaw, event)
+			eventPublication, err := s.prepareMetadataAggregatePublication(ctx, beforeImage, afterImage, eventAggregateRef(event, aggregate), hooks && s.webhookConfigured(), payloadRaw, event)
 			if err != nil {
 				return err
 			}
@@ -735,11 +803,20 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				}
 			}
 			inputCtx := context.WithValue(ctx, scopedMetadataImportInputsKey{}, scopedMetadataImportInputs{data: &next, scope: writeScope})
+			if field := eventPublication.scopedField; field != "" {
+				inputCtx = context.WithValue(inputCtx, scopedEventFieldKey{}, scopedEventField{eventID: committed.ID, field: field})
+			}
 			if streamedScoped {
+				if err := s.deleteLateWebhookFailures(ctx, tx, workspace, event, &persistBefore, &complete); err != nil {
+					return err
+				}
 				if err := s.persistScopedCompleteFields(ctx, tx, workspace, &persistBefore, &complete, scope, inlineFields); err != nil {
 					return err
 				}
 				inputCtx = context.WithValue(inputCtx, scopedMetadataPersistedKey{}, true)
+			}
+			if keepSelection {
+				inputCtx = context.WithValue(inputCtx, preserveSummarySelectionKey{}, true)
 			}
 			if err := s.persistWorkspaceTx(inputCtx, tx, workspace, &persistBefore, &complete, nil, &committed, nil); err != nil {
 				return err
@@ -799,6 +876,9 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			}
 			if err := scaleWriteChanges(writeCtx, tx, workspace, newIssueReferences(next), changes); err != nil {
 				return err
+			}
+			if selectionRefreshed && event == "project.updated" && activeActor && refreshActor && projectEdit.Summary != nil && len(inlineFields) == 0 {
+				display = scopedProjectDisplay(workspace, aggregate, actor, &next, changes)
 			}
 			traceMark(ctx, "persist")
 			if cascade != nil {
@@ -869,7 +949,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			}
 			candidate = nil
 			defer publication.Close()
-			if err := tx.Commit(); err != nil {
+			if err := tx.commitChecked(nil, checkSession); err != nil {
 				return err
 			}
 			written = true
@@ -909,10 +989,13 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			}
 		}
 		traceMark(ctx, "policy")
-		if err := tx.Commit(); err != nil {
+		if err := tx.commitChecked(nil, checkSession); err != nil {
 			return err
 		}
 		written = true
+		if event == "project.updated" {
+			recordProjectJournalCommit(ctx, workspaceID, actor.ID, committed)
+		}
 		traceMark(ctx, "commit")
 		finalStamp, ready := capture.result()
 		if !ready {
@@ -928,13 +1011,13 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 		if policyWrite {
 			// The writeMu serializes policy cost changes in this store. The
 			// precommit check guarantees installation fits after commit too.
-			if err := s.installResidentPolicySource(workspace, policy, finalStamp, 0, cost, true, candidate); err != nil {
+			if err := s.installResidentPolicySource(workspace, policy, finalStamp, 0, cost, !keepSelection, candidate); err != nil {
 				return err
 			}
 			candidate = nil
 			return nil
 		}
-		s.installMetadataLogicalSourceTimed(ctx, workspace, candidate, true)
+		s.installMetadataLogicalSourceTimed(ctx, workspace, candidate, !keepSelection)
 		candidate = nil
 		s.mu.Lock()
 		s.forgetCopyRevisionLocked(workspace)
@@ -949,7 +1032,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	}
 	refresh := s.refreshConflictedLogicalMetadata(ctx, workspace)
 	if viewWrite != nil && s.coordinator == nil {
-		refresh = func(error) error { return s.reloadSavedViewSource(ctx, workspace) }
+		refresh = func(error) error { return PreWriteDatabaseError(s.refreshCoordinatedSource(ctx, workspace)) }
 	} else if profileFactory != nil && integrationDeliveryStreamEvent(ctx) != "" {
 		refresh = s.refreshIntegrationDeliveryConflict(ctx, workspace)
 	}
@@ -980,6 +1063,11 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	// another mutation after this operation has installed its source.
 	release()
 	s.publishMutation(ctx, workspace, committed, realtime)
+	if display.actor != "" && written {
+		if plan, _ := ctx.Value(postCommitPlanKey{}).(*PostCommitPlan); plan != nil && plan.event == event {
+			plan.projectDisplay = display
+		}
+	}
 	return nil
 }
 
@@ -987,7 +1075,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 // their conflict refresh.
 func (s *SQLiteStore) scopedMutationAttempts(ctx context.Context, workspace, event string, selection bool, scope MetadataRecordScope, actor domain.User, hasActor, refreshActor bool,
 	callback func(*domain.Bootstrap) (string, error), apply func(context.Context, *residentScopedProjectEdit) error, refresh func(error) error) error {
-	return mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+	return s.scopedWriterAttempts(ctx, workspace, true, fullMutationAttempts, func(ctx context.Context) error {
 		var prepared *residentScopedProjectEdit
 		if selection && event == "project.updated" && len(metadataAppendKinds(ctx)) == 0 && ctx.Value(metadataTimestampOperationKey{}) == nil {
 			var err error
@@ -1009,6 +1097,13 @@ func (s *SQLiteStore) scopedMutationAttempts(ctx context.Context, workspace, eve
 		return apply(ctx, prepared)
 	}, refresh)
 }
+
+type summaryFallbackKey struct{}
+type summaryFallback struct {
+	project  string
+	selected bool
+}
+type preserveSummarySelectionKey struct{}
 
 type scopedMetadataWriteKey struct{}
 

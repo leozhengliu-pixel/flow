@@ -52,6 +52,9 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 	actor := requestActor(s, r)
 	var updated domain.UserSettings
 	err := s.store.MutateUserSettings(r.Context(), workspaceKey(r), actor.ID, patch, func(data *domain.Bootstrap) error {
+		if _, named := patch["username"]; named && workspaceIdentityErased(data, actor.ID) {
+			return store.ErrAuthForbidden
+		}
 		input, err := mergeSettingsPatch(data.UserSettings[actor.ID], patch, "userId", "updatedAt", "commitSigningKey", "personalSettingsVersion")
 		if err != nil {
 			return err
@@ -126,6 +129,9 @@ func (s *server) updateAccountProfile(w http.ResponseWriter, r *http.Request) {
 		user.DisplayName, user.AvatarURL = input.DisplayName, input.AvatarURL
 	}
 	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "account.profile_updated", actor.ID, input, func(data *domain.Bootstrap) error {
+		if workspaceIdentityErased(data, actor.ID) {
+			return store.ErrAuthForbidden
+		}
 		// The member list is rebuilt from the accounts, so the identity
 		// changed when the account did; the handle and job title live in the
 		// account settings compared below.
@@ -620,7 +626,7 @@ func (s *server) moveWorkspaceLabelToTeams(w http.ResponseWriter, r *http.Reques
 	id := r.PathValue("id")
 	moved := []domain.IssueLabel{}
 	// Only issues carrying the label change.
-	ctx := store.WithMutationScope(r.Context(), store.MutationScope{LabelIssues: []string{id}})
+	ctx := store.WithMutationScope(r.Context(), store.MutationScope{LabelIssues: []string{id}, Retires: retiredRecords("labels", id)})
 	ctx = store.WithLabelAutomationScope(ctx, func(domain.Bootstrap) []string { return []string{id} })
 	ctx, postCommit := store.WithPostCommitPlan(ctx, "label.moved_to_teams")
 	err := s.store.MutateWorkspaceWithAggregate(ctx, workspaceKey(r), "label.moved_to_teams", id, func(data *domain.Bootstrap) (string, error) {
@@ -655,7 +661,7 @@ func (s *server) moveWorkspaceLabelToTeams(w http.ResponseWriter, r *http.Reques
 
 func (s *server) deleteWorkspaceLabel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "label.deleted")
+	ctx, postCommit := store.WithPostCommitPlan(s.labelDeletionContext(r, ""), "label.deleted")
 	err := s.store.MutateLabelDeletion(ctx, workspaceKey(r), "label.deleted", id, false, func(data *domain.Bootstrap) error {
 		postCommit.Reset()
 		before := len(data.Labels)
@@ -798,18 +804,18 @@ func (s *server) updateLabelGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteLabelGroup(w http.ResponseWriter, r *http.Request) {
-	s.deleteScopedLabelGroup(w, r, r.PathValue("id"), labelScopeIsWorkspace)
+	s.deleteScopedLabelGroup(w, r, r.PathValue("id"), "", labelScopeIsWorkspace)
 }
 
 // deleteTeamLabelGroup deletes a team-owned label group from that team's
 // label settings; the workspace route only deletes workspace groups.
 func (s *server) deleteTeamLabelGroup(w http.ResponseWriter, r *http.Request) {
 	teamID := r.PathValue("id")
-	s.deleteScopedLabelGroup(w, r, r.PathValue("groupId"), func(scope string) bool { return scope == teamID })
+	s.deleteScopedLabelGroup(w, r, r.PathValue("groupId"), teamID, func(scope string) bool { return scope == teamID })
 }
 
-func (s *server) deleteScopedLabelGroup(w http.ResponseWriter, r *http.Request, id string, inScope func(string) bool) {
-	err := s.store.MutateLabelDeletion(r.Context(), workspaceKey(r), "label_group.deleted", id, true, func(data *domain.Bootstrap) error {
+func (s *server) deleteScopedLabelGroup(w http.ResponseWriter, r *http.Request, id, teamID string, inScope func(string) bool) {
+	err := s.store.MutateLabelDeletion(s.labelDeletionContext(r, teamID), workspaceKey(r), "label_group.deleted", id, true, func(data *domain.Bootstrap) error {
 		before := len(data.LabelGroups)
 		data.LabelGroups = slices.DeleteFunc(data.LabelGroups, func(group domain.LabelGroup) bool { return group.ID == id && inScope(group.Scope) })
 		if before == len(data.LabelGroups) {

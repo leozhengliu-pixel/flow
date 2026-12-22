@@ -398,12 +398,14 @@ func TestIssueBootstrapLegacyBoundaries(t *testing.T) {
 	if !issueBootstrapBoundaryStatements(stream.Body,
 		"started := time.Now()",
 		"ctx := store.WithResidentBootstrap(r.Context())",
-		"if s.bootstrapWantsJournalHead(r) {\n\tctx = store.WithBootstrapJournalHead(ctx)\n}",
+		"shadow := s.bootstrapWantsJournalHead(r)",
+		"floor := requestedBootstrapBarrier(r)",
+		"if shadow || floor > 0 {\n\tctx = store.WithBootstrapJournalHead(ctx)\n}",
 		"if pagedIssueBootstrapOmitsBodies(r) {\n\tctx = store.WithPagedBootstrapBodiesOmitted(ctx)\n}",
 		"resident := r.WithContext(ctx)",
 		"var read *store.IssueBootstrapRead") ||
-		len(stream.Body.List) < 8 || issueBootstrapBoundaryNode(stream.Body.List[7]) != "defer read.Close()" ||
-		!strings.Contains(issueBootstrapBoundaryNode(stream.Body.List[6]), "read, err = s.openIssueRecordsBootstrapRead(w, resident)") {
+		len(stream.Body.List) < 10 || issueBootstrapBoundaryNode(stream.Body.List[9]) != "defer read.Close()" ||
+		!strings.Contains(issueBootstrapBoundaryNode(stream.Body.List[8]), "read, err = s.openIssueRecordsBootstrapRead(w, resident)") {
 		t.Error("HTTP owned entry lost its read and containing response lifetime")
 	}
 	chat := require("chatBootstrapHeaders")

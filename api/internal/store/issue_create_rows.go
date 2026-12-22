@@ -14,6 +14,17 @@ import (
 // absence. The row reader's batch bound and the per-row encoding lease keep
 // these allowances separate from the retained callback results.
 func (s *SQLiteStore) writeIssueCreateRows(ctx context.Context, tx *sqlTx, workspace string, rows *issueMutationRows, issues []domain.Issue, data domain.Bootstrap) error {
+	// A parent or sibling must already be locked. A generated ID was
+	// unknowable before taking the sequence. Admit it only as absent:
+	// rows.load rejects any preimage outside the locked family.
+	plan, _ := ctx.Value(issueLockPlanKey{}).(*issueLockPlan)
+	if plan != nil {
+		for _, issue := range issues {
+			if _, planned := plan.wanted[issue.ID]; !planned {
+				plan.wanted[issue.ID] = false
+			}
+		}
+	}
 	if len(issues) == 1 {
 		if handled, err := s.writeSingleIssueCreateRow(ctx, tx, workspace, issues[0], data); handled || err != nil {
 			return err
@@ -51,6 +62,10 @@ func (s *SQLiteStore) writeIssueCreateRows(ctx context.Context, tx *sqlTx, works
 				return err
 			}
 			written[issue.ID] = true
+			if plan != nil {
+				// An idempotency key may also be a template child ID.
+				plan.wanted[issue.ID] = true
+			}
 		}
 	}
 	return nil
@@ -69,7 +84,8 @@ func (s *SQLiteStore) writeSingleIssueCreateRow(ctx context.Context, tx *sqlTx, 
 		return false, err
 	}
 	lock := ""
-	if s.dialect != "sqlite" {
+	plan, _ := ctx.Value(issueLockPlanKey{}).(*issueLockPlan)
+	if s.dialect != "sqlite" && plan == nil {
 		lock = " FOR UPDATE"
 	}
 	length := work.byteLength("data")
@@ -80,6 +96,9 @@ func (s *SQLiteStore) writeSingleIssueCreateRow(ctx context.Context, tx *sqlTx, 
 	missing := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !missing {
 		return true, err
+	}
+	if plan != nil && !missing && !plan.wanted[issue.ID] {
+		return true, ErrConcurrentWrite
 	}
 	if size > maxPreimage {
 		return false, nil

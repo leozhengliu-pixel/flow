@@ -96,6 +96,9 @@ func metadataLogicalFrameOrigin(node metadataLogicalNode) metadataLogicalNode {
 func (s *metadataLogicalStorage) dropFrameMemo(offset, end int64) {
 	s.memoMu.Lock()
 	defer s.memoMu.Unlock()
+	if d := s.initiativeDefaults; d != nil && d.offset < end && offset < d.offset+d.size {
+		s.initiativeDefaults = nil
+	}
 	if index := s.documentProjects; index != nil && index.frame.offset < end && offset < index.frame.offset+index.frame.size {
 		documentProjectIndexBytes.Add(-index.bytes)
 		s.documentProjects = nil

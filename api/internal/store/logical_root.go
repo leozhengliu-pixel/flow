@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 )
 
 func validateMetadataLogicalRootIdentity(ctx context.Context, source *metadataLogicalSource) error {
@@ -119,12 +118,10 @@ func (s *SQLiteStore) validateMetadataLogicalRootRead(ctx context.Context, tx *s
 			return err
 		}
 	}
-	names := make([]string, 0, len(shapes))
-	for name, shape := range shapes {
+	for _, shape := range shapes {
 		if shape != "array" && shape != "map" && shape != "updates" {
 			return ErrMetadataRecordQuery
 		}
-		names = append(names, name)
 	}
 	for name, value := range fields {
 		mode := metadataResidencyFields()[name]
@@ -132,13 +129,12 @@ func (s *SQLiteStore) validateMetadataLogicalRootRead(ctx context.Context, tx *s
 			return fmt.Errorf("%w: unsplit field %q", ErrBoundedMetadataCoverage, name)
 		}
 	}
-	if _, scoped := ctx.Value(authorizationSnapshotKey{}).(authorizationSnapshotScope); scoped {
+	if _, scoped := ctx.Value(authorizationSnapshotKey{}).(authorizationSnapshotScope); scoped || ctx.Value(lifecycleDirectoryKey{}) != nil {
 		// A request recovers only named collections in a journal-checked
 		// snapshot. The canonical/catalog audit belongs to resident backfill.
 		return nil
 	}
-	slices.Sort(names)
-	clause, values := bindList("field", names)
+	clause, values := recoveryRecordFields(tx.dialect, workspace, shapes)
 	table := "workspace_metadata_records"
 	if tx.dialect == "mysql" {
 		table += " FORCE INDEX (workspace_metadata_order_idx)"

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,13 @@ import (
 var ErrIssueBatchWriteRefused = fmt.Errorf("%w: issue batch writer refused the input", ErrBoundedMetadataCoverage)
 
 type issueBatchUpdateKey struct{}
+type issueBatchResponseKey struct{}
+
+// WithIssueBatchResponse lets the SQL writer project the callback's final
+// response before commit, including on an idempotent edit.
+func WithIssueBatchResponse(ctx context.Context, updated *[]domain.Issue) context.Context {
+	return context.WithValue(ctx, issueBatchResponseKey{}, updated)
+}
 
 // ContextWithIssueBatchUpdate routes a bounded issue.batch_updated mutation
 // of the scoped issues (WithIssueRecordMutations) to the dedicated writer.
@@ -385,9 +393,8 @@ func (r *boundedDiscussionAttempt) collectionValue(ctx context.Context, node met
 
 // mutateBoundedIssueBatch is mutateIssueScope for issue.batch_updated over
 // owned installed reads: the scoped issues and, when the update changes the
-// state or parent, their parents, the children of both and the state's
-// sort-order neighbours in each team, loaded exactly as the legacy writer
-// loads them; their content rows; and the closure of the update applied to
+// state or parent, their parents, the children of both, their content
+// rows, read-only sort boundaries and the closure of the update applied to
 // every scoped issue (issueBatchInputs). Under WithIssueRenumbering it locks
 // the sequence first and reads the live member rows of the people the
 // callback can name (issueMoveAudience). The callback, its activities,
@@ -425,6 +432,11 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		return ctx.Err()
 	}
 	needsFamily := update.StateID != nil || update.ParentID != nil
+	var parentID string
+	if update.ParentID != nil {
+		parentID = *update.ParentID
+		update.ParentID = &parentID
+	}
 	ctx = metadataLogicalUnpinnedContext(ctx)
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
 	ctx = withIssueRecordWriteAdmission(ctx, s)
@@ -436,16 +448,21 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 	var event domain.DomainEvent
 	var realtime json.RawMessage
 	metadataWritten := false
+	grant := issueLifecycleWrite(ctx, eventType)
 	traceStart(ctx, "issue")
-	apply := func(ctx context.Context) error {
-		if err := s.writeMu.LockContext(ctx); err != nil {
-			return err
-		}
-		defer s.writeMu.Unlock()
-		traceLocked(ctx)
-		defer traceUnlocked(ctx)
-		if _, found := s.storedWorkspace(workspace); !found {
-			return fmt.Errorf("workspace not found")
+	apply := func(ctx context.Context) (result error) {
+		var tx *sqlTx
+		defer func() { result = issueLifecycleAttemptError(ctx, tx, result) }()
+		if grant == nil {
+			if err := s.writeMu.LockContext(ctx); err != nil {
+				return err
+			}
+			defer s.writeMu.Unlock()
+			traceLocked(ctx)
+			defer traceUnlocked(ctx)
+			if _, found := s.storedWorkspace(workspace); !found {
+				return fmt.Errorf("workspace not found")
+			}
 		}
 		unbindTimestampInputs, err := s.bindMetadataTimestampInputs(ctx)
 		if err != nil {
@@ -462,11 +479,23 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		if err := attempt.owner.reserve(ctx, 128<<10); err != nil {
 			return err
 		}
-		stored, err := s.retainMetadataLogicalSource(ctx, workspace)
+		var live *issueLifecycleInputs
+		if grant != nil {
+			fields := slices.DeleteFunc(slices.Clone(issueCreateInputFields), func(field string) bool {
+				return field == "workflowDefinitions" || field == "triageResponsibilities" || field == "triageRoutingRules" || field == "issueTemplates"
+			})
+			fields = append(fields, "slaEvents")
+			if renumber {
+				fields = append(fields, "documents")
+			}
+			live, err = s.issueLifecycleSnapshot(ctx, attempt.owner, workspace, grant, fields, domain.BatchIssueUpdateInput{IssueIDs: ids, Update: update})
+		} else {
+			attempt.owner.source, err = s.retainMetadataLogicalSource(ctx, workspace)
+		}
 		if err != nil {
 			return err
 		}
-		attempt.owner.source = stored
+		stored := attempt.owner.source
 		metadataBefore, err := metadataLogicalInstalledCandidate(ctx, stored)
 		if err != nil {
 			return err
@@ -498,19 +527,41 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 				}
 			}
 			data.Viewer = mutationInputActor(actor)
-			role, status, err := s.WorkspaceRole(ctx, data.Workspace.ID, actor.ID)
-			if err != nil || status != "active" {
-				return ErrAuthForbidden
+			if live != nil {
+				data.ViewerRole = live.role
+			} else {
+				role, err := s.mutationWorkspaceRole(ctx, data.Workspace.ID, actor.ID)
+				if err != nil {
+					return err
+				}
+				data.ViewerRole = role
 			}
-			data.ViewerRole = role
 		}
-		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		tx, err = s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback()
+		if live != nil {
+			ctx = context.WithValue(ctx, issueLockPlanKey{}, live.plan)
+			if err := live.begin(ctx, tx, domain.BatchIssueUpdateInput{IssueIDs: ids, Update: update}, nil); err != nil {
+				return err
+			}
+		}
+		if live != nil || renumber {
+			var discover func(context.Context, *issueMutationRows) error
+			if needsFamily {
+				discover = func(ctx context.Context, rows *issueMutationRows) error {
+					_, _, _, err := s.loadIssueBatchRows(ctx, tx, workspace, rows, ids, update, needsFamily)
+					return err
+				}
+			}
+			ctx, err = s.lockLifecycleIssues(ctx, tx, workspace, ids, discover)
+			if err != nil {
+				return err
+			}
+		}
 		if renumber {
-			// Like the legacy writer, lock the sequence before any other row.
 			if data.NextIssueNumber, err = s.issueTeamMoveSequence(ctx, tx, workspace, attempt.owner, cloned); err != nil {
 				return err
 			}
@@ -525,6 +576,9 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		if data.Workspace.ID != baseStamp.workspaceID {
+			if live != nil {
+				return ErrAuthForbidden
+			}
 			return ErrResourceAccessChanged
 		}
 		attempt.rows = s.newIssueMutationRows(tx, workspace)
@@ -593,6 +647,9 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		if err != nil {
 			return err
 		}
+		if live != nil {
+			attempt.batch.slaEvents += live.slaEvents
+		}
 		attempt.inputs = attempt.batch.issueHotInputs
 		attempt.batch.install(&data)
 		if renumber {
@@ -617,6 +674,14 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		attempt.lookups.allowDocuments(targets)
 		attempt.lookups.liveMembers = renumber && hasActor
 		traceMark(ctx, "batch-inputs")
+		// Only the locked issues participate in content loading, updates and
+		// publication. Expose sort boundaries solely for the status callback.
+		if update.StateID != nil {
+			data.Issues, err = appendIssueBatchNeighbors(ctx, tx, workspace, attempt.owner, data.Issues, targets, loaded, *update.StateID)
+			if err != nil {
+				return err
+			}
+		}
 		releaseCallbackEncoding, err := reserveIssueBatchCallbackEncoding(ctx, s, data, payload)
 		if err != nil {
 			return err
@@ -675,15 +740,34 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		traceMark(ctx, "mutate")
+		if live != nil && (callbackErr == nil || errors.Is(callbackErr, ErrNoMutation)) {
+			if response, ok := ctx.Value(issueBatchResponseKey{}).(*[]domain.Issue); ok {
+				if err := projectLiveIssueLabels(ctx, tx, workspace, *response, attempt.owner); err != nil {
+					return err
+				}
+			}
+		}
 		if callbackErr != nil {
+			if live != nil && errors.Is(callbackErr, ErrNoMutation) {
+				if err := live.lock(ctx, tx, data, false); err != nil {
+					return err
+				}
+			}
 			return callbackErr
+		}
+		if len(beforeCallback.Issues) > len(keys) {
+			if len(data.Issues) != len(beforeCallback.Issues) || !reflect.DeepEqual(data.Issues[len(keys):], beforeCallback.Issues[len(keys):]) {
+				return fmt.Errorf("%w: batch callback changed its ordering inputs", ErrIssueBatchWriteRefused)
+			}
+			data.Issues = data.Issues[:len(keys):len(keys)]
+			beforeCallback.Issues = beforeCallback.Issues[:len(keys):len(keys)]
 		}
 		scope := map[string]bool{}
 		for _, id := range keys {
 			scope[id] = true
 		}
 		move := attempt.batch.move
-		if err := validateIssueBatchCallback(beforeCallback, data, scope, move != nil); err != nil {
+		if err := validateIssueBatchCallback(beforeCallback, data, scope, move != nil, parentID); err != nil {
 			return err
 		}
 		var documentEdits map[int]domain.Document
@@ -706,6 +790,11 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		events, err := issueBatchSLAEvents(data.SLAEvents, attempt.batch.slaEvents)
 		if err != nil {
 			return err
+		}
+		if live != nil {
+			if err := live.lock(ctx, tx, data, !IssueUpdatePolicyNeutral(update)); err != nil {
+				return err
+			}
 		}
 		if _, err := s.writeIssueRecordBatch(ctx, tx, workspace, data.Issues, data, rawBefore); err != nil {
 			return err
@@ -831,27 +920,34 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		}
 		defer eventSource.Release()
 		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: metadataBefore},
-			metadataAggregateImage{Source: eventSource}, aggregate, false, payloadRaw, eventType)
+			metadataAggregateImage{Source: eventSource}, eventAggregateRef(eventType, aggregate), false, payloadRaw, eventType)
 		if err != nil {
 			return err
 		}
 		attempt.owner.release = append(attempt.owner.release, eventPublication.Close)
 		realtime = eventPublication.RealtimePayload
-		candidate, err := metadataLogicalInstalledCandidate(ctx, merged)
-		if err != nil {
-			return err
+		var publication *legacyResidentPublication
+		if live == nil {
+			candidate, err := metadataLogicalInstalledCandidate(ctx, merged)
+			if err != nil {
+				return err
+			}
+			publication, err = s.prepareLegacyResidentPublication(ctx, tx, workspace, candidate, baseStamp, stored.Stamp() == baseStamp, false)
+			if err != nil {
+				candidate.Release()
+				return err
+			}
+			defer publication.Close()
 		}
-		publication, err := s.prepareLegacyResidentPublication(ctx, tx, workspace, candidate, baseStamp, stored.Stamp() == baseStamp, false)
-		if err != nil {
-			candidate.Release()
-			return err
-		}
-		defer publication.Close()
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{
 			ID: event.ID, Type: event.Type, AggregateID: aggregate, Payload: payloadRaw,
 			CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: data.Workspace.ID, WorkspaceKey: workspace,
 		}); err != nil {
 			return err
+		}
+		if live != nil {
+			metadataWritten = tx.metadataWritten
+			return live.commit(ctx, tx)
 		}
 		if err := tx.Commit(); err != nil {
 			return err
@@ -863,7 +959,11 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		metadataWritten = tx.metadataWritten
 		return nil
 	}
-	err = mutationAttempts(ctx, fullMutationAttempts, apply, s.refreshConflictedLogicalMetadata(ctx, workspace))
+	var refresh func(error) error
+	if grant == nil {
+		refresh = s.refreshConflictedLogicalMetadata(ctx, workspace)
+	}
+	err = mutationAttempts(ctx, fullMutationAttempts, apply, refresh)
 	if metadataWritten {
 		s.dropMetadataCache(ctx, workspace)
 	}
@@ -877,15 +977,54 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 	return nil
 }
 
-// loadIssueBatchRows loads the rows mutateIssueScope loads for a batch
-// update: the scoped issues; with needsFamily their parents, then the
-// children of the scoped issues and of every loaded issue's parent; with a
-// state update the first and last issue in sort order of each scoped team
-// in that state. Like the legacy writer, children and state neighbours
-// replace an earlier copy with their row decoded as stored (not
-// normalized), the limits and their errors are the same and the neighbour
-// rows are read without a lock. order lists the scoped issues first, then
-// the others by ID.
+// The status callback needs only team, state, ID and sort order. Read these
+// together and never put an unlocked boundary into the mutation's write set.
+func appendIssueBatchNeighbors(ctx context.Context, tx *sqlTx, workspace string, owner *ResourceRead, issues, targets []domain.Issue, loaded map[string]domain.Issue, state string) ([]domain.Issue, error) {
+	teams := make(map[string]bool)
+	for _, target := range targets {
+		teams[target.Team.ID] = true
+	}
+	// Reserve the boundary rows and their keys before querying. Relocate
+	// existing issue slots only if there is a distinct, unlocked neighbor.
+	if len(teams) == 0 {
+		return issues, nil
+	}
+	size := uint64(reflect.TypeFor[domain.Issue]().Size())
+	if err := owner.reserve(ctx, uint64(len(teams))*2*(size+4096)); err != nil {
+		return nil, err
+	}
+	result := issues
+	seen := make(map[string]bool)
+	for _, team := range slices.Sorted(maps.Keys(teams)) {
+		for _, direction := range []string{"ASC", "DESC"} {
+			var boundary domain.Issue
+			err := tx.QueryRowContext(ctx, `SELECT id,team_id,state_id,sort_order FROM issue_records WHERE workspace_key=? AND team_id=? AND state_id=? ORDER BY sort_order `+direction+`,id `+direction+` LIMIT 1`, workspace, team, state).Scan(&boundary.ID, &boundary.Team.ID, &boundary.State.ID, &boundary.SortOrder)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if _, locked := loaded[boundary.ID]; locked || seen[boundary.ID] || boundary.Team.ID != team || boundary.State.ID != state {
+				continue
+			}
+			if len(seen) == 0 {
+				if err := owner.reserve(ctx, uint64(len(issues))*size); err != nil {
+					return nil, err
+				}
+				result = make([]domain.Issue, len(issues), len(issues)+len(teams)*2)
+				copy(result, issues)
+			}
+			seen[boundary.ID] = true
+			result = append(result, boundary)
+		}
+	}
+	return result, nil
+}
+
+// loadIssueBatchRows returns only the explicitly selected and family rows
+// locked by this transaction. Children retain their stored representation.
+// order lists the scoped issues first, then the others by ID.
 func (s *SQLiteStore) loadIssueBatchRows(ctx context.Context, tx *sqlTx, workspace string, rows *issueMutationRows, ids []string, update domain.IssueUpdateInput, needsFamily bool) (map[string]domain.Issue, map[string][]byte, []string, error) {
 	loaded, raw := map[string]domain.Issue{}, map[string][]byte{}
 	add := func(records map[string]storedIssueRecord) {
@@ -899,42 +1038,63 @@ func (s *SQLiteStore) loadIssueBatchRows(ctx context.Context, tx *sqlTx, workspa
 	}
 	add(records)
 	lock := ""
-	if s.dialect != "sqlite" {
+	if s.dialect != "sqlite" && ctx.Value(issueLockPlanKey{}) == nil {
 		lock = " FOR UPDATE"
 	}
 	if needsFamily {
 		related := []string{}
+		// The HTTP alias already includes the selected parent. Direct callers
+		// can pass just the children, so cover a missing parent in this read.
+		if update.ParentID != nil && *update.ParentID != "" && !slices.Contains(ids, *update.ParentID) {
+			related = append(related, *update.ParentID)
+		}
 		for _, id := range ids {
 			if issue, ok := loaded[id]; ok && issue.ParentID != nil {
 				related = append(related, *issue.ParentID)
 			}
 		}
 		related = slices.DeleteFunc(related, func(id string) bool { _, seen := loaded[id]; return seen })
-		records, err := rows.load(ctx, related, true)
-		if err != nil {
-			return nil, nil, nil, err
+		slices.Sort(related)
+		if len(related) > 0 {
+			records, err := rows.load(ctx, slices.Compact(related), true)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			add(records)
 		}
-		add(records)
 	}
 	if len(loaded) > 1000 {
 		return nil, nil, nil, fmt.Errorf("issue mutation scope exceeds 1000 records")
 	}
-	// asStored replaces loaded copies by the rows decoded as stored.
-	asStored := func(found []string, lock bool) error {
-		records, err := rows.load(ctx, found, lock)
-		if err != nil {
-			return err
+	// Children use their stored representation. Reuse the bytes already
+	// locked for an explicit target or parent instead of rereading them.
+	asStored := func(found []string) error {
+		if len(found) > 1000 {
+			return ErrIssueQuery
+		}
+		missing := make([]string, 0, len(found))
+		for _, id := range found {
+			if _, locked := raw[id]; !locked {
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) > 0 {
+			records, err := rows.load(ctx, missing, true)
+			if err != nil {
+				return err
+			}
+			add(records)
 		}
 		for _, id := range found {
-			record, ok := records[id]
+			body, ok := raw[id]
 			if !ok {
 				continue
 			}
 			var issue domain.Issue
-			if err := json.Unmarshal(record.raw, &issue); err != nil {
+			if err := json.Unmarshal(body, &issue); err != nil {
 				return err
 			}
-			loaded[id], raw[id] = issue, record.raw
+			loaded[id] = issue
 		}
 		return nil
 	}
@@ -961,36 +1121,18 @@ func (s *SQLiteStore) loadIssueBatchRows(ctx context.Context, tx *sqlTx, workspa
 				parentIDs = append(parentIDs, *issue.ParentID)
 			}
 		}
-		for _, id := range parentIDs {
+		slices.Sort(parentIDs)
+		for _, id := range slices.Compact(parentIDs) {
 			found, err := selectIDs(`SELECT id FROM issue_records WHERE workspace_key=? AND parent_id=? ORDER BY id LIMIT 1001`+lock, workspace, id)
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			if err := asStored(found, true); err != nil {
+			if err := asStored(found); err != nil {
 				return nil, nil, nil, err
 			}
 		}
 		if len(loaded) > 1000 {
 			return nil, nil, nil, fmt.Errorf("issue deletion requires a batch job")
-		}
-	}
-	if update.StateID != nil {
-		teams := []string{}
-		for _, id := range ids {
-			if issue, ok := loaded[id]; ok && !slices.Contains(teams, issue.Team.ID) {
-				teams = append(teams, issue.Team.ID)
-			}
-		}
-		for _, team := range teams {
-			for _, direction := range []string{"ASC", "DESC"} {
-				found, err := selectIDs(`SELECT id FROM issue_records WHERE workspace_key=? AND team_id=? AND state_id=? ORDER BY sort_order `+direction+`,id `+direction+` LIMIT 1`, workspace, team, *update.StateID)
-				if err != nil {
-					return nil, nil, nil, err
-				}
-				if err := asStored(found, false); err != nil {
-					return nil, nil, nil, err
-				}
-			}
 		}
 	}
 	order := []string{}
@@ -1000,6 +1142,9 @@ func (s *SQLiteStore) loadIssueBatchRows(ctx context.Context, tx *sqlTx, workspa
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(loaded)) {
+		if loaded[id].ID != id {
+			return nil, nil, nil, fmt.Errorf("%w: locked issue ID does not match its row", ErrIssueBatchWriteRefused)
+		}
 		if !slices.Contains(order, id) {
 			order = append(order, id)
 		}
@@ -1010,7 +1155,7 @@ func (s *SQLiteStore) loadIssueBatchRows(ctx context.Context, tx *sqlTx, workspa
 // validateIssueBatchCallback admits the batch update callback's issue and
 // timeline effects plus the metadata a legacy batch persists: suggestions,
 // SLAs, SLA events and, with a team move, the attached documents.
-func validateIssueBatchCallback(before, after domain.Bootstrap, scope map[string]bool, move bool) error {
+func validateIssueBatchCallback(before, after domain.Bootstrap, scope map[string]bool, move bool, parentID string) error {
 	refuse := func(reason string) error {
 		return fmt.Errorf("%w: batch callback %s", ErrIssueBatchWriteRefused, reason)
 	}
@@ -1021,6 +1166,11 @@ func validateIssueBatchCallback(before, after domain.Bootstrap, scope map[string
 		old := before.Issues[index]
 		if !scope[issue.ID] || issue.ID != old.ID {
 			return refuse("changed its issue scope")
+		}
+		if parent := issue.ParentID; parent != nil && *parent != "" && (old.ParentID == nil || *parent != *old.ParentID) {
+			if *parent != parentID || !scope[*parent] || *parent == issue.ID {
+				return refuse("assigned a parent outside its locked scope")
+			}
 		}
 		if !move && (issue.Team.ID != old.Team.ID || issue.Number != old.Number || issue.Identifier != old.Identifier) {
 			return refuse("moved an issue")

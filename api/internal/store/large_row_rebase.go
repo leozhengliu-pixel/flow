@@ -9,6 +9,28 @@ import (
 	"reflect"
 )
 
+// One proof per write plan. The node identifies an immutable frame in
+// this attempt. Do not keep its borrowed read window or any decoded values.
+// Even a write to another key invalidates the proof, as does a savepoint
+// rollback. A new attempt has a different transaction.
+type largeProjectLock struct {
+	key    largeProjectLockKey
+	serial uint64
+}
+
+type largeProjectLockKey struct {
+	tx            *sqlTx
+	workspace, id string
+	before        metadataLogicalNode
+	writes        uint64
+}
+
+func (p *legacyMetadataWritePlan) largeProjectLockFor(row *legacyMetadataWriteRow) largeProjectLockKey {
+	before := row.before
+	before.window = nil
+	return largeProjectLockKey{p.tx, p.workspace, row.id, before, p.tx.metadataWrites}
+}
+
 // rebaseLargeRow is rebaseRow's rebaseMetadata kernel for one large changed
 // entity row. It locks and streams the canonical row, then decides in order:
 //
@@ -39,6 +61,16 @@ func (p *legacyMetadataWritePlan) rebaseLargeRow(ctx context.Context, f *legacyM
 	if p.tx.rebasedMetadata[key] {
 		return true, nil
 	}
+	var projectLock largeProjectLock
+	if name == "projects" {
+		dual, err := p.tx.pinProjectWriter(ctx, p.workspace)
+		if err != nil {
+			return true, err
+		}
+		if dual {
+			projectLock.key = p.largeProjectLockFor(row)
+		}
+	}
 	mark := func() {
 		if p.tx.rebasedMetadata == nil {
 			p.tx.rebasedMetadata = map[metadataRecordKey]bool{}
@@ -51,7 +83,10 @@ func (p *legacyMetadataWritePlan) rebaseLargeRow(ctx context.Context, f *legacyM
 		return true, err
 	}
 	lock := ""
-	if p.tx.dialect != "sqlite" {
+	nowait := p.tx.mysqlWorkflowDefinitionNowait(p.workspace, name)
+	if nowait {
+		lock = " FOR UPDATE NOWAIT"
+	} else if p.tx.dialect != "sqlite" {
 		lock = " FOR UPDATE"
 	}
 	remember := p.tx.dialect == "sqlite" && p.tx.database != nil && p.tx.database.journalReady.Load()
@@ -61,6 +96,9 @@ func (p *legacyMetadataWritePlan) rebaseLargeRow(ctx context.Context, f *legacyM
 	var size, order int64
 	err := p.tx.QueryRowContext(ctx, "SELECT "+owner.byteLength("data")+",collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?"+lock,
 		p.workspace, name, row.id).Scan(&size, &order)
+	if nowait && DatabaseErrorCode(err) == "mysql_3572" {
+		return true, ErrConcurrentWrite
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		backed, err := metadataFieldRecordBacked(ctx, p.tx, p.workspace, name, f.before.typ)
 		if err != nil {
@@ -109,12 +147,25 @@ func (p *legacyMetadataWritePlan) rebaseLargeRow(ctx context.Context, f *legacyM
 	if err := canonical.checkAppend(size); err != nil {
 		return true, err
 	}
-	reader := &canonicalMetadataReader{ctx: ctx, tx: p.tx, workspace: p.workspace, key: RecordKey{name, row.id}, size: size}
-	if copied, err := io.CopyBuffer(canonical, reader, make([]byte, metadataRecordChunkBytes)); err != nil || copied != size {
-		if err == nil {
-			err = io.ErrUnexpectedEOF
+	if projectLock.key.tx != nil && p.tx.projectSplit.phase >= projectSplitCompact {
+		if err := p.expandLargeProject(ctx, row.id, canonical, &projectLock.serial); err != nil {
+			return true, p.tx.failProjectSplit(err)
 		}
-		return true, err
+		size = canonical.bytes
+	} else if projectLock.key.tx != nil && p.tx.dialect == "mysql" {
+		// On REPEATABLE READ a plain SELECT could return a snapshot
+		// older than the locking read of the length above.
+		if err := p.readLockedLargeProject(ctx, row.id, size, canonical); err != nil {
+			return true, err
+		}
+	} else {
+		reader := &canonicalMetadataReader{ctx: ctx, tx: p.tx, workspace: p.workspace, key: RecordKey{name, row.id}, size: size}
+		if copied, err := io.CopyBuffer(canonical, reader, make([]byte, metadataRecordChunkBytes)); err != nil || copied != size {
+			if err == nil {
+				err = io.ErrUnexpectedEOF
+			}
+			return true, err
+		}
 	}
 	if name == "documents" && size >= int64(len(packedDocumentPrefix)) {
 		var prefix [len(packedDocumentPrefix)]byte
@@ -168,7 +219,7 @@ func (p *legacyMetadataWritePlan) rebaseLargeRow(ctx context.Context, f *legacyM
 	defer base.Close()
 	same := false
 	if err := largeRowPhase(ctx, p.store, func(scratch *ResourceRead) error {
-		equal, decided, err := largeRowDisplayEqual(ctx, scratch, p.requested, legacySessionSpoolPart(canonical), legacySessionSpoolPart(base))
+		equal, decided, err := largeRowDisplayEqual(ctx, scratch, p.requested, legacySessionSpoolPart(canonical), legacySessionSpoolPart(base), projectLock.key.tx != nil)
 		same = decided && equal
 		return err
 	}); err != nil {
@@ -176,6 +227,9 @@ func (p *legacyMetadataWritePlan) rebaseLargeRow(ctx context.Context, f *legacyM
 	}
 	if same {
 		mark()
+		if projectLock.key.tx != nil {
+			p.projectLock = projectLock
+		}
 		return true, nil
 	}
 	offloadMarked := false

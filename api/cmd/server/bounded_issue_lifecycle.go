@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"slices"
@@ -12,6 +14,9 @@ import (
 )
 
 func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
+	if !s.bindIssueLifecycle(w, r, "issue.deleted") {
+		return
+	}
 	ctx := r.Context()
 	id := r.PathValue("id")
 	workspace := workspaceKey(r)
@@ -86,6 +91,28 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 				selection.Key = &key
 			}
 		}
+		// Only the ordinary session behind this request can use the
+		// retained authorization. Keep all other principals on their
+		// existing paths, including credentials supplied alongside cookies.
+		read, _ := ctx.Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead)
+		if !s.authDisabled && !keep && selection.Key == nil && read != nil && read.Data.Workspace.ID != "" && read.Data.Workspace.URLKey == workspace {
+			user := authUser(r)
+			credential, _ := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential)
+			cookie, cookieErr := r.Cookie(sessionCookieName)
+			_, chat := chatIdentityFromRequest(r)
+			if !chat && r.Header.Get("Authorization") == "" && cookieErr == nil &&
+				credential.apiKey == nil && credential.userID == user.ID && user.Active && !user.App && user.Via == nil && user.OAuthClientID == "" &&
+				credential.sessionToken != "" && credential.sessionToken == cookie.Value {
+				if !bindLifecycleSession(w, r, read.Data.Workspace.ID) {
+					return
+				}
+				ctx, err = s.store.WithIssueDeleteSession(ctx, workspace, read.Data.Workspace.ID, credential.sessionToken, selection, allowedAuthenticationMethodPolicy)
+				if err != nil {
+					issueRequestAccessError(w, r, err)
+					return
+				}
+			}
+		}
 		err = s.store.DeleteIssueScoped(ctx, workspace, selection, payload, func(data domain.Bootstrap, issue domain.Issue) bool {
 			return issuePermissionRank(issueRole(s, data, issue)) >= issuePermissionRank("editor")
 		}, mutate)
@@ -98,7 +125,10 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 		err = s.store.MutateWorkspace(ctx, workspace, "issue.deleted", id, payload, mutate)
 	}
 	if errors.Is(err, store.ErrAuthForbidden) && errors.Is(err, store.ErrResourceAccessChanged) {
-		writeError(w, http.StatusForbidden, "This resource is outside your teams")
+		s.recheckIssueDelete(w, r, workspace)
+		return
+	}
+	if s.restartIssueLifecycle(w, r, err) {
 		return
 	}
 	if err != nil {
@@ -106,6 +136,41 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// A changed policy can invalidate a previously granted delete. Decide
+// only the response on a fresh snapshot. Never run the mutation again.
+func (s *server) recheckIssueDelete(w http.ResponseWriter, r *http.Request, workspace string) {
+	snapshot, err := s.store.BeginIssueReadSnapshot(r.Context(), workspace)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	if err != nil {
+		writeProjectionBusy(w, busyDeadlineRetryAfter)
+		return
+	}
+	defer snapshot.Close()
+	ctx := context.WithValue(snapshot.Context(), issueRequestAccessKey{}, nil)
+	ctx = context.WithValue(ctx, lifecycleRequestKey{}, &lifecycleRequest{event: "issue.deleted"})
+	admission := &writeAdmission{workspace: workspace, actor: authUser(r).ID}
+	admission.workspaceID, _ = snapshot.Authority()
+	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
+		admission.key = &key
+	}
+	allowed, err := grantIssueLifecycle(s, r.WithContext(ctx), admission)
+	live, endErr := snapshot.End()
+	if endErr == nil && err == nil {
+		err = s.validateReadCredential(r.WithContext(live))
+		if err == nil {
+			err = snapshot.Validate()
+		}
+	}
+	if endErr == nil && !errors.Is(err, store.ErrAccessChanged) && (authorizationDenied(err) || err == nil && !allowed) {
+		writeError(w, http.StatusForbidden, "This resource is outside your teams")
+		return
+	}
+	writeProjectionBusy(w, busyDeadlineRetryAfter)
 }
 
 func issueDeleteNotificationKey(notification domain.Notification) string {
