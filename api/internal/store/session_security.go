@@ -40,7 +40,7 @@ func (s *SQLiteStore) SetSessionAuthentication(ctx context.Context, token, provi
 func (s *SQLiteStore) SessionAuthentication(ctx context.Context, token string) (SessionAuthentication, error) {
 	result := SessionAuthentication{Provider: "legacy"}
 	var date sql.NullString
-	err := scanPresenceRow(ctx, s.db, telemetry.PresenceSessionSecurity, `SELECT provider,issuer,mfa_verified_at FROM auth_session_security WHERE token_hash=?`, []any{tokenHash(token)}, &result.Provider, &result.Issuer, &date)
+	err := scanPresenceRow(s.db.withCriticalReads(ctx), s.db, telemetry.PresenceSessionSecurity, `SELECT provider,issuer,mfa_verified_at FROM auth_session_security WHERE token_hash=?`, []any{tokenHash(token)}, &result.Provider, &result.Issuer, &date)
 	if err == sql.ErrNoRows {
 		return result, nil
 	}

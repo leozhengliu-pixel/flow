@@ -454,6 +454,13 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 				return err
 			}
 			for _, table := range []string{"issue_label_records", "issue_permission_records", "issue_subscriber_records", "issue_actor_records", "issue_attribute_records", "issue_attachment_records", "issue_search_documents", "issue_identifier_aliases"} {
+				if table == "issue_search_documents" {
+					if async, err := tx.asyncSearch(ctx, workspace); err != nil {
+						return err
+					} else if async {
+						continue
+					}
+				}
 				if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE workspace_key=? AND issue_id=?", workspace, id); err != nil {
 					return err
 				}
@@ -548,7 +555,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			return err
 		}
 		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregate, Payload: payloadRaw, CreatedAt: time.Now().UTC()}
-		realtime = enrichRealtimePayload(payloadRaw, aggregateJSONValue(data, aggregate), eventType)
+		realtime = enrichRealtimePayload(payloadRaw, aggregateJSONValueRef(data, eventAggregateRef(eventType, aggregate)), eventType)
 		// Issue writes rarely touch metadata; persist only the fields the
 		// callback changed instead of re-encoding every metadata record.
 		if creation == nil {

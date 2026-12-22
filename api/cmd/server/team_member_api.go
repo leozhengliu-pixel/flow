@@ -58,6 +58,10 @@ type teamMemberAuditActor struct {
 	bot    *domain.ActorBot
 	source string
 	meta   map[string]any
+
+	// Only an authenticated, single membership request binds its committed
+	// workspace. Batch, invitation and development paths stay unbound.
+	committedWorkspaceID string
 }
 
 // requestTeamMemberActor attributes a request: a signed-in person (manual),
@@ -270,6 +274,16 @@ func (s *server) recordTeamMemberAudit(ctx context.Context, workspace string, ac
 	}
 	names.decorate(changes)
 	ctx = store.WithMetadataFields(context.WithoutCancel(ctx), "auditLog")
+	if actor.committedWorkspaceID != "" && s.store.BoundedMetadataEnabled() {
+		var staged domain.Bootstrap
+		appendTeamMemberAudit(&staged, actor, names, reason, changes, extra)
+		if handled, err := s.store.TryRecordTeamMemberAudit(ctx, workspace, actor.committedWorkspaceID, changes[0].TeamID, staged.AuditLog); handled {
+			if err != nil {
+				log.Printf("team member audit workspace=%s: %v", workspace, err)
+			}
+			return
+		}
+	}
 	err := s.store.MutateWorkspace(ctx, workspace, "team_member.updated", changes[0].TeamID, map[string]any{"auditEntries": len(changes)}, func(data *domain.Bootstrap) error {
 		appendTeamMemberAudit(data, actor, names, reason, changes, extra)
 		return nil
@@ -374,7 +388,11 @@ func (s *server) changeTeamMember(r *http.Request, workspace, workspaceID string
 		if len(request.RequireOrigins) == 1 {
 			declared = request.RequireOrigins[0]
 		}
-		s.recordTeamMemberAudit(r.Context(), workspace, requestTeamMemberActor(r, declared), "", result.Changes, nil)
+		actor := requestTeamMemberActor(r, declared)
+		if !s.authDisabled && actor.actor.ID != "" && request.WorkspaceID == workspaceID {
+			actor.committedWorkspaceID = workspaceID
+		}
+		s.recordTeamMemberAudit(r.Context(), workspace, actor, "", result.Changes, nil)
 	}
 	return result, err
 }

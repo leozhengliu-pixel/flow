@@ -90,7 +90,7 @@ func TestWeeklyLoopAppendsOncePerWeek(t *testing.T) {
 		t.Helper()
 		provider.script(calls...)
 		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-			run, err := srv.startLoopRun("test-workspace", loop.ID, loopTrigger{Kind: "schedule", ScheduledAt: at}, "")
+			run, err := srv.startLoopRun(t.Context(), "test-workspace", loop.ID, loopTrigger{Kind: "schedule", ScheduledAt: at}, "")
 			if err == nil {
 				return waitForRun(t, handler, loop.ID, run.ID)
 			}

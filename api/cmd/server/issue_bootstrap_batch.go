@@ -24,14 +24,14 @@ type issueBootstrapBatchScope struct {
 	workspace, principal string
 	projection           string
 	journal, gzip        bool
+	workspaceID, epoch   string
 }
 
 // Batches share one projection and gzip stream among concurrent browser
 // requests. Seal a batch before taking the SQL snapshot so every member
 // observes a read that started after it arrived, including live overlays.
-// A request that arrives after the seal joins only when the workspace's
-// IssueBootstrapRevision it reads on arrival is the one the batch read just
-// before sealing: no write the shared read could miss had committed by then.
+// SQL session reads never join a sealed batch. Other paths keep the
+// revision check for late arrivals.
 type issueBootstrapBatches struct {
 	mu      sync.Mutex
 	active  map[issueBootstrapBatchScope]*issueBootstrapBatch
@@ -67,6 +67,11 @@ func (b *issueBootstrapBatches) join(scope issueBootstrapBatchScope, limit int64
 		batch = &issueBootstrapBatch{done: make(chan struct{}), readers: 1}
 		b.active[scope] = batch
 		return batch, true, true
+	}
+	// A session snapshot includes personal overrides that don't advance
+	// the workspace revision. A late arrival needs its own gated read.
+	if batch.sealed && scope.workspaceID != "" {
+		return nil, false, false
 	}
 	if b.waiting >= limit {
 		return nil, false, false
@@ -127,9 +132,11 @@ func (s *server) batchIssueBootstrap(next http.Handler) http.Handler {
 		if batch, _ := r.Context().Value(issueBootstrapBatchKey{}).(*issueBootstrapBatch); batch != nil {
 			// Read before sealing: a later arrival that reads the same
 			// revision arrived after it, so before this read began.
-			revision, err := s.store.IssueBootstrapRevision(r.Context(), workspaceKey(r))
-			if err != nil {
-				revision = ""
+			var revision string
+			if sessionBootstrapFor(r) == nil {
+				if current, err := s.store.IssueBootstrapRevision(r.Context(), workspaceKey(r)); err == nil {
+					revision = current
+				}
 			}
 			s.issueBootstrapBatches.seal(batch, revision)
 		}
@@ -138,7 +145,7 @@ func (s *server) batchIssueBootstrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		scope, eligible := s.issueBootstrapBatchScope(r)
-		if eligible {
+		if eligible && requestedBootstrapBarrier(r) == 0 {
 			s.serveIssueBootstrapBatch(w, r, scope, gated)
 			return
 		}
@@ -159,7 +166,13 @@ func (s *server) issueBootstrapBatchScope(r *http.Request) (issueBootstrapBatchS
 	} else if projection != "issue-detail" {
 		projection = ""
 	}
-	scope := issueBootstrapBatchScope{workspaceKey(r), authUser(r).ID, projection, s.bootstrapWantsJournalHead(r), acceptsGzip(r.Header.Get("Accept-Encoding"))}
+	scope := issueBootstrapBatchScope{
+		workspace: workspaceKey(r), principal: authUser(r).ID, projection: projection,
+		journal: s.bootstrapWantsJournalHead(r), gzip: acceptsGzip(r.Header.Get("Accept-Encoding")),
+	}
+	if session := sessionBootstrapFor(r); session != nil {
+		scope.workspaceID, scope.epoch = session.workspaceID, session.epoch
+	}
 	return scope, scope.workspace != "" && scope.principal == credential.userID
 }
 
@@ -289,17 +302,23 @@ func (s *server) deliverIssueBootstrapBatch(w http.ResponseWriter, r *http.Reque
 	if r.Context().Err() != nil {
 		return true
 	}
-	if err := s.validateReadCredential(r); err != nil {
-		writeIssueBootstrapReadError(w, err)
-		return true
-	}
-	current, err := s.store.AuthzEpoch(r.Context(), batch.workspace)
-	if err != nil {
-		writeIssueBootstrapReadError(w, err)
-		return true
-	}
-	if current != batch.epoch {
-		return deferAuthorizationRetry(r, store.ErrAccessChanged)
+	if sessionBootstrapFor(r) != nil {
+		if !s.allowSessionBootstrapDelivery(w, r, batch.workspace, batch.epoch) {
+			return true
+		}
+	} else {
+		if err := s.validateReadCredential(r); err != nil {
+			writeIssueBootstrapReadError(w, err)
+			return true
+		}
+		current, err := s.store.AuthzEpoch(r.Context(), batch.workspace)
+		if err != nil {
+			writeIssueBootstrapReadError(w, err)
+			return true
+		}
+		if current != batch.epoch {
+			return deferAuthorizationRetry(r, store.ErrAccessChanged)
+		}
 	}
 	for name, values := range batch.headers {
 		w.Header()[name] = append([]string(nil), values...)

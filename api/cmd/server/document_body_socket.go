@@ -60,10 +60,16 @@ func (s *server) resolveDocumentBodyAccess(ctx context.Context, client *realtime
 			return documentBodySocketAccess{}, store.ErrAuthForbidden
 		}
 	}
-	if err := s.ensureCurrentWorkspace(ctx, client.workspace); err != nil {
-		return documentBodySocketAccess{}, err
+	var role string
+	var conflict bool
+	if client.checkBodyRole != nil {
+		role, conflict, err = client.checkBodyRole(ctx, body.recordID, id)
+	} else {
+		if err := s.ensureCurrentWorkspace(ctx, client.workspace); err != nil {
+			return documentBodySocketAccess{}, err
+		}
+		role, conflict, err = client.checkDocument(id)
 	}
-	role, conflict, err := client.checkDocument(id)
 	if errors.Is(err, store.ErrResourceAccessChanged) {
 		return documentBodySocketAccess{}, store.ErrResourceAccessChanged
 	}
@@ -145,7 +151,14 @@ func (s *server) handleDocumentBodyDelta(r *http.Request, client *realtimeSocket
 		}
 	}
 	update := store.DocumentCollaborationUpdate{ID: updateID, DocumentID: id, ClientID: client.clientID, Data: payload, CreatedAt: time.Now().UTC()}
+	if credential, ok := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential); ok && credential.sessionToken != "" {
+		ctx = store.WithDocumentBodySession(ctx, credential.sessionToken)
+	}
 	created, err := s.store.AppendDocumentBodyDelta(ctx, client.workspace, access.recordID, access.actorID, access.epoch, update)
+	if errors.Is(err, store.ErrAuthExpired) {
+		s.realtime.revokeSocketCredential(client)
+		return nil
+	}
 	if errors.Is(err, store.ErrDocumentBodyGeneration) {
 		sendSocketJSON(client, map[string]any{"type": "document.conflict", "documentId": id})
 		return nil

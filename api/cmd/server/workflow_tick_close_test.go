@@ -233,7 +233,26 @@ func TestWorkflowSchedulerDispatchGuard(t *testing.T) {
 		t.Fatal("scheduler must dispatch each tick to the installed workflow reader")
 	}
 	runText := print(runner.Body)
-	if strings.Count(runText, `s.store.MutateWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)`) != 1 || strings.Count(runText, "s.store.") != 1 {
+	const fallback = `s.store.MutateWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)`
+	const scheduled = `s.store.TryScheduledNotify(ctx, key, item, mutate)`
+	var dispatch *ast.IfStmt
+	for _, stmt := range runner.Body.List {
+		if branch, ok := stmt.(*ast.IfStmt); ok && strings.Contains(print(branch), scheduled) {
+			dispatch = branch
+		}
+	}
+	if dispatch == nil || dispatch.Init != nil || dispatch.Else != nil ||
+		print(dispatch.Cond) != `dueOnly && trigger == "schedule" && resourceType == "" && resourceID == ""` ||
+		len(dispatch.Body.List) != 2 || print(dispatch.Body.List[0]) != `item := store.WorkflowScheduleItem{WorkflowID: id, Trigger: trigger}` {
+		t.Fatal("only due schedule callbacks without resources can use the reminder writer")
+	}
+	call, ok := dispatch.Body.List[1].(*ast.IfStmt)
+	if !ok || call.Init == nil || print(call.Init) != "handled, err := "+scheduled || print(call.Cond) != "handled" ||
+		call.Else != nil || len(call.Body.List) != 1 || print(call.Body.List[0]) != "return run, err" {
+		t.Fatal("a handled reminder must return without executing the fallback")
+	}
+	if strings.Count(runText, fallback) != 1 || strings.Count(runText, scheduled) != 1 ||
+		strings.Index(runText, scheduled) > strings.Index(runText, fallback) || strings.Count(runText, "s.store.") != 2 {
 		t.Fatal("runWorkflow must dispatch the callback to the selected writer")
 	}
 }

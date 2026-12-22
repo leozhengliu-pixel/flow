@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -9,48 +8,67 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"flow/api/internal/domain"
 )
+
+// Network test databases may already contain unrelated accounts. Use the
+// registered owner and team of this fixture and prepare only its workspace.
+func searchCatalogPageReader(t *testing.T, f scaleFixture, projects []domain.Project) (*SQLiteStore, domain.Bootstrap, IssueRecordAccess) {
+	t.Helper()
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(ctx, "workspace fixture"), "projects"), workspace, "test.seed", "", nil, func(data *domain.Bootstrap) error {
+		data.Projects = append(data.Projects, projects...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ResetMetadataCatalogBackfill(ctx, workspace, "projects"); err != nil {
+		t.Fatal(err)
+	}
+	scaleCompleteWorkspaceCatalog(t, f, workspace)
+	if phase, omissions, found := scaleCatalogCheckpoint(t, f, workspace, "projects"); !found || phase != 2 || omissions != 0 {
+		t.Fatalf("projects catalog incomplete: found=%v phase=%d omissions=%d", found, phase, omissions)
+	}
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(view.releaseMetadataLogicalSources)
+	policy, access, err := f.IssueQueryAccess(ctx, workspace, f.data.Viewer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.Viewer.ID != f.data.Viewer.ID || policy.ViewerRole != "owner" || access.UserID != f.data.Viewer.ID ||
+		access.WorkspaceID != f.data.Workspace.ID || !slices.Contains(access.VisibleTeamIDs, f.data.Teams[0].ID) {
+		t.Fatalf("unexpected catalog reader: viewer=%q role=%q access=%+v", policy.Viewer.ID, policy.ViewerRole, access)
+	}
+	return view, policy, access
+}
 
 // A broad term matches most catalog shells. The page that picks keys and sort
 // values must filter and order by the catalog's own columns: extracting
 // updatedAt and archivedAt from each matched summary parsed every hit's JSON
 // several times per 64-row page (seconds per search on PostgreSQL).
 func TestMetadataSearchCatalogPagesReadNoSummaryJSON(t *testing.T) {
-	repo := openSearchOrderRepo(t)
-	defer repo.Close()
-	ctx := context.Background()
-	data := repo.Bootstrap()
-	workspace := data.Workspace.URLKey
-	t.Cleanup(func() {
-		for _, table := range []string{"workspace_metadata_records", "metadata_catalog", "metadata_search_documents"} {
-			_, _ = repo.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE workspace_key=? AND field='projects' AND record_key LIKE 'catpage-%'`, workspace)
-		}
-	})
+	f := journalScaleDatabase(t)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	var projects []domain.Project
 	type project struct{ id, updated string }
 	var want []project
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for i := range 150 {
 		id := fmt.Sprintf("catpage-%03d", (i*37)%150)
-		updated := base.Add(time.Duration(i%40) * time.Minute).Format(time.RFC3339)
-		value := map[string]any{"id": id, "name": "catalogneedle " + id, "teamIds": []string{data.Teams[0].ID}, "createdAt": base.Format(time.RFC3339), "updatedAt": updated}
+		updated := base.Add(time.Duration(i%40) * time.Minute)
+		item := domain.Project{ID: id, Name: "catalogneedle " + id, TeamIDs: []string{f.data.Teams[0].ID}, CreatedAt: base, UpdatedAt: updated}
 		if i%10 == 0 {
-			value["archivedAt"] = updated
+			item.ArchivedAt = &updated
 		} else {
-			want = append(want, project{id, updated})
+			want = append(want, project{id, updated.Format(time.RFC3339)})
 		}
-		insertSearchMetadata(t, repo, workspace, "projects", id, value)
+		projects = append(projects, item)
 	}
-	if err := repo.CompleteMetadataCatalogForTesting(ctx); err != nil {
-		t.Fatal(err)
-	}
-	view, err := repo.BoundedMetadataViewForTesting(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	policy, access, err := repo.IssueQueryAccess(ctx, workspace, data.Viewer.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	view, policy, access := searchCatalogPageReader(t, f, projects)
 	var mu sync.Mutex
 	var pages []string
 	observed := WithSQLStatementObserver(ctx, func(statement string) {
@@ -66,7 +84,7 @@ func TestMetadataSearchCatalogPagesReadNoSummaryJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	// MySQL filters project teams in SQL and reads one page of up to 200.
-	if len(pages) < 2 && !(repo.dialect == "mysql" && len(pages) == 1) {
+	if len(pages) < 2 && !(f.dialect == "mysql" && len(pages) == 1) {
 		t.Fatalf("observed %d catalog pages, want the keyset walk over the catalog", len(pages))
 	}
 	for _, page := range pages {
@@ -116,35 +134,18 @@ func searchCatalogPageSelection(statement string) (string, bool) {
 // match again for each catalog row of the field, as the inner side of a
 // nested loop: 0.7-2.9 s per 64-row page for a term matching 2,300 projects.
 func TestMetadataSearchCatalogPageRunsOncePerPage(t *testing.T) {
-	repo := openSearchOrderRepo(t)
-	defer repo.Close()
-	if repo.dialect != "postgres" {
+	f := journalScaleDatabase(t)
+	if f.dialect != "postgres" {
 		t.Skip("PostgreSQL plan shape")
 	}
-	ctx := context.Background()
-	data := repo.Bootstrap()
-	workspace := data.Workspace.URLKey
-	t.Cleanup(func() {
-		for _, table := range []string{"workspace_metadata_records", "metadata_catalog", "metadata_search_documents"} {
-			_, _ = repo.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE workspace_key=? AND field='projects' AND record_key LIKE 'catonce-%'`, workspace)
-		}
-	})
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var projects []domain.Project
 	for i := range 200 {
 		id := fmt.Sprintf("catonce-%03d", i)
-		insertSearchMetadata(t, repo, workspace, "projects", id, map[string]any{"id": id, "name": "pageonceneedle " + id, "teamIds": []string{data.Teams[0].ID}, "createdAt": base.Format(time.RFC3339), "updatedAt": base.Add(time.Duration(i) * time.Minute).Format(time.RFC3339)})
+		projects = append(projects, domain.Project{ID: id, Name: "pageonceneedle " + id, TeamIDs: []string{f.data.Teams[0].ID}, CreatedAt: base, UpdatedAt: base.Add(time.Duration(i) * time.Minute)})
 	}
-	if err := repo.CompleteMetadataCatalogForTesting(ctx); err != nil {
-		t.Fatal(err)
-	}
-	view, err := repo.BoundedMetadataViewForTesting(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	policy, access, err := repo.IssueQueryAccess(ctx, workspace, data.Viewer.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	view, policy, access := searchCatalogPageReader(t, f, projects)
 	type statement struct {
 		text string
 		args []any
@@ -158,15 +159,24 @@ func TestMetadataSearchCatalogPageRunsOncePerPage(t *testing.T) {
 			mu.Unlock()
 		}
 	})
-	if _, err := view.SearchMetadata(observed, policy, SearchMetadataQuery{Scope: IssueRecordQuery{Workspace: workspace, Access: &access}, Types: map[string]bool{"project": true}, Terms: []string{"pageonceneedle"}, Limit: 150}); err != nil {
+	got, err := view.SearchMetadata(observed, policy, SearchMetadataQuery{Scope: IssueRecordQuery{Workspace: workspace, Access: &access}, Types: map[string]bool{"project": true}, Terms: []string{"pageonceneedle"}, Limit: 150})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(got.Projects) != 150 {
+		t.Fatalf("got %d projects, want 150", len(got.Projects))
+	}
+	for i, item := range got.Projects {
+		if want := projects[len(projects)-1-i].ID; item.ID != want {
+			t.Fatalf("project %d: got %q, want %q", i, item.ID, want)
+		}
 	}
 	if len(pages) < 2 {
 		t.Fatalf("observed %d catalog pages", len(pages))
 	}
 	for _, page := range pages {
 		var raw string
-		if err := repo.db.QueryRowContext(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+page.text, page.args...).Scan(&raw); err != nil {
+		if err := f.db.QueryRowContext(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+page.text, page.args...).Scan(&raw); err != nil {
 			t.Fatal(err)
 		}
 		var plan []struct {
