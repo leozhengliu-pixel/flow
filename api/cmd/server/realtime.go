@@ -126,7 +126,7 @@ func newRealtimeHub() *realtimeHub {
 const realtimeSubscriberQueueBytes = 1 << 20
 
 func (h *realtimeHub) subscribe(workspace string) (<-chan domain.RealtimeEvent, func()) {
-	subscriber, stop := h.subscribeLockedMode(workspace, "", false)
+	subscriber, stop := h.subscribeLockedMode(workspace, "", false, false)
 	return subscriber.channel, stop
 }
 
@@ -136,11 +136,11 @@ func (h *realtimeHub) subscribe(workspace string) (<-chan domain.RealtimeEvent, 
 // event. A missing cursor means the replay window has rolled over, so callers
 // can safely fall back to a full bootstrap.
 func (h *realtimeHub) subscribeSince(workspace, sinceID string) (<-chan domain.RealtimeEvent, func()) {
-	subscriber, stop := h.subscribeLockedMode(workspace, sinceID, false)
+	subscriber, stop := h.subscribeLockedMode(workspace, sinceID, false, false)
 	return subscriber.channel, stop
 }
 
-func (h *realtimeHub) subscribeLockedMode(workspace, sinceID string, managed bool) (*realtimeSubscriber, func()) {
+func (h *realtimeHub) subscribeLockedMode(workspace, sinceID string, managed, handshaking bool) (*realtimeSubscriber, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.nextID++
@@ -173,11 +173,12 @@ func (h *realtimeHub) subscribeLockedMode(workspace, sinceID string, managed boo
 		return &realtimeSubscriber{channel: channel, closed: true}, func() {}
 	}
 	channel := make(chan domain.RealtimeEvent, capacity)
-	subscriber := &realtimeSubscriber{channel: channel, budget: h.budget, base: base, managed: managed}
+	subscriber := &realtimeSubscriber{channel: channel, budget: h.budget, base: base, managed: managed, handshaking: handshaking}
 	if h.subscribers[workspace] == nil {
 		h.subscribers[workspace] = map[uint64]*realtimeSubscriber{}
 	}
 	h.subscribers[workspace][id] = subscriber
+	countStreamOnline(1)
 	if sinceID != "" && index < 0 {
 		marker := domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}
 		if !subscriber.push(marker) {
@@ -195,6 +196,9 @@ func (h *realtimeHub) subscribeLockedMode(workspace, sinceID string, managed boo
 	return subscriber, func() {
 		h.mu.Lock()
 		if subscribers := h.subscribers[workspace]; subscribers != nil {
+			if subscribers[id] != nil {
+				countStreamOnline(-1)
+			}
 			delete(subscribers, id)
 			if len(subscribers) == 0 {
 				delete(h.subscribers, workspace)
@@ -229,6 +233,7 @@ func (h *realtimeHub) publish(workspace string, event domain.RealtimeEvent) {
 		h.publishInOrderLocked(workspace, event)
 		return
 	}
+	countStreamArrival(event)
 	h.deliverLocked(workspace, event)
 }
 
@@ -246,13 +251,17 @@ func (h *realtimeHub) publishInOrderLocked(workspace string, event domain.Realti
 		order = &realtimeSeqOrder{pending: map[int64]domain.RealtimeEvent{}}
 		h.order[workspace] = order
 	}
+	countStreamArrival(event)
 	switch {
 	case order.last == 0 && !order.peerReplay || event.Seq == order.last+1:
+		countStreamPassed(order.last, event.Seq)
+		countStream(streamInOrder, event)
 		order.last = event.Seq
 		h.deliverLocked(workspace, event)
 		h.releaseInOrderLocked(workspace, order, false)
 	case event.Seq <= order.last:
 		diagnoseRealtimeResync("late-sequence")
+		countStreamLate(event)
 		h.deliverLocked(workspace, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: event.CreatedAt})
 	default:
 		if previous, exists := order.pending[event.Seq]; exists {
@@ -264,10 +273,12 @@ func (h *realtimeHub) publishInOrderLocked(workspace string, event domain.Realti
 		if !h.budget.acquire(size) {
 			delete(order.pending, event.Seq)
 			diagnoseRealtimeResync("reorder-budget")
+			countStream(streamReorderBudget, event)
 			h.deliverLocked(workspace, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: event.CreatedAt})
 			return
 		}
 		order.pending[event.Seq] = event
+		countStream(streamHeld, event)
 		order.pendingBytes += size
 		if order.timer == nil && !order.peerReplay {
 			h.awaitGapLocked(workspace, order)
@@ -316,6 +327,8 @@ func (h *realtimeHub) releaseInOrderLocked(workspace string, order *realtimeSeqO
 		size := int64(realtimeEventBytes(next))
 		order.pendingBytes -= size
 		h.budget.release(size)
+		countStreamPassed(order.last, next.Seq)
+		countStream(streamReleased, next)
 		order.last = next.Seq
 		h.deliverLocked(workspace, next)
 		progressed = true
@@ -448,8 +461,11 @@ func (h *realtimeHub) resyncAll() {
 func (h *realtimeHub) deliverLocked(workspace string, event domain.RealtimeEvent) {
 	if len(event.Payload) > domain.MaxRealtimeLivePayloadBytes {
 		diagnoseRealtimeResync("oversized-live")
+		countStream(streamOversized, event)
 		event = domain.RealtimeEvent{ID: event.ID, Type: "workspace.resync_required", ClientID: event.ClientID, ActorID: event.ActorID, CreatedAt: event.CreatedAt}
 	}
+	countStream(streamDelivered, event)
+	countStreams(streamFanout, event, len(h.subscribers[workspace]))
 	history := append(h.history[workspace], event)
 	if h.historyBytes == nil {
 		h.historyBytes = map[string]int{}
@@ -637,6 +653,37 @@ func (h *realtimeHub) presenceCleanupDue(workspace string, interval time.Duratio
 	return true
 }
 
+// Register before sampling the head. A commit published after the read
+// must wake even the first connection, which has no cursor to replay.
+// subscribeLockedMode releases the hub mutex before we enter SQL.
+func (h *realtimeHub) subscribeWithHead(workspace, since string, durable, summary bool, readHead func() (int64, error)) (*realtimeSubscriber, func(), int64, error) {
+	if durable {
+		since = ""
+	}
+	subscriber, unsubscribe := h.subscribeLockedMode(workspace, since, true, true)
+	if summary {
+		subscriber.setSyncV2QueueLimit()
+	}
+	available := func() bool {
+		subscriber.mu.Lock()
+		defer subscriber.mu.Unlock()
+		return !subscriber.closed
+	}
+	if !available() {
+		unsubscribe()
+		return nil, nil, 0, store.ErrEventSourceBudget
+	}
+	head, err := readHead()
+	if err != nil || !available() {
+		unsubscribe()
+		if err == nil {
+			err = store.ErrEventSourceBudget
+		}
+		return nil, nil, 0, err
+	}
+	return subscriber, unsubscribe, head, nil
+}
+
 func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -656,12 +703,19 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	defer boundedWriter.releaseFrames()
 	w = boundedWriter
 	workspace := workspaceKey(r)
-	metadata, _, err := s.pagedRealtimeMetadata(r)
-	if err != nil {
-		if !writeStoreReadUnavailable(w, err) {
-			issueRecordsError(w, err)
+	session, _ := r.Context().Value(realtimeSessionKey{}).(*realtimeSession)
+	var metadata domain.Bootstrap
+	if session != nil {
+		defer session.release()
+		metadata.Workspace.ID = session.workspaceID
+	} else {
+		metadata, _, err = s.pagedRealtimeMetadata(r)
+		if err != nil {
+			if !writeStoreReadUnavailable(w, err) {
+				issueRecordsError(w, err)
+			}
+			return
 		}
-		return
 	}
 	presence, err := s.snapshotPresence(r.Context(), workspace)
 	if err != nil {
@@ -678,8 +732,6 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		since = ""
 	}
 	since = s.realtime.localCursor(since)
-	// Read the head before subscribing: events committed in between are then
-	// delivered live too, so a client never skips one.
 	// A numeric cursor is a change-log seq: replay from the durable log, which
 	// outlives the in-memory ring (restarts, eviction). Subscribe first so
 	// nothing committed during the replay is missed; live copies at or below
@@ -687,43 +739,37 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	replaySeq, numeric := strconv.ParseInt(since, 10, 64)
 	durable := numeric == nil && replaySeq >= 0
 	negotiated := s.negotiatedSummaryRequest(r)
-	var head int64
-	if negotiated {
+	subscriber, unsubscribe, head, err := s.realtime.subscribeWithHead(workspace, since, durable, negotiated, func() (int64, error) {
+		if !negotiated {
+			if session != nil {
+				return s.store.RealtimeSubscriptionHead(r.Context(), workspace)
+			}
+			return s.store.WorkspaceChangeHead(r.Context(), workspace)
+		}
 		journalHead, err := s.store.RecordJournalHead(r.Context(), metadata.Workspace.ID)
 		if err != nil {
-			if !writeStoreReadUnavailable(w, err) {
-				writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
-			}
-			return
+			return 0, err
 		}
-		head, err = strconv.ParseInt(journalHead, 10, 64)
-		if err != nil {
+		return strconv.ParseInt(journalHead, 10, 64)
+	})
+	if err != nil {
+		if !writeStoreReadUnavailable(w, err) {
 			writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
-			return
 		}
+		return
+	}
+	defer unsubscribe()
+	if negotiated {
 		cursor := head
 		if durable {
 			cursor = replaySeq
 		}
 		r = s.attachSyncStream(r, metadata.Workspace.ID, cursor)
 		w.Header().Set("X-Flow-Sync", "summary")
-	} else {
-		head, err = s.store.WorkspaceChangeHead(r.Context(), workspace)
-		if writeStoreReadUnavailable(w, err) {
-			return
-		}
-	}
-	subscriber, unsubscribe := s.realtime.subscribeTransport(workspace, since, durable)
-	if negotiated {
-		subscriber.setSyncV2QueueLimit()
 	}
 	channel := subscriber.channel
-	defer unsubscribe()
-	presence, err = s.pagedPresence(r, presence)
-	if err != nil {
-		if !writeStoreReadUnavailable(w, err) {
-			issueRecordsError(w, err)
-		}
+	presence, ok = s.admitRealtimePresence(w, r, session, presence)
+	if !ok {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
@@ -743,32 +789,42 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	if !flushRealtime(w) {
 		return
 	}
+	if traceSSEExits && boundedWriter.exit.start() {
+		defer boundedWriter.exit.report()
+	}
 	presence, initial = nil, nil
 	releaseInitial()
 	if negotiated && since != "" && !durable {
 		writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node)
 		flushRealtime(w)
+		noteSSEExit(w, "resync", "workspace.resync_required", nil, false)
 		return
 	}
 	if durable {
 		cursor, ok := s.replayChanges(w, r, metadata.Workspace.ID, replaySeq, flusher)
 		if !ok {
+			noteSSEExit(w, "replay", "", nil, false)
 			return
 		}
 		replaySeq = cursor
 	}
+	subscriber.beginLiveDelivery()
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
+			if traceSSEExits {
+				noteSSEExit(w, "context", "", r.Context().Err(), false)
+			}
 			return
 		case event, open := <-channel:
 			if !open {
+				noteSSEExit(w, "channel", "", nil, false)
 				return
 			}
 			// Take what else is waiting: a presence roster superseded by a later one in the batch is skipped
-			// (each carries the whole roster), and the batch is flushed once.
+			// (each carries the whole roster). The writer consumes the batch.
 			batch := append(make([]domain.RealtimeEvent, 0, 8), event)
 		take:
 			for len(batch) < 64 {
@@ -782,11 +838,16 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 					break take
 				}
 			}
-			if !s.writeRealtimeBatch(w, r, subscriber, batch, durable, replaySeq) {
+			rested := countStreamBusy()
+			written := s.writeRealtimeBatch(w, r, subscriber, batch, durable, replaySeq)
+			rested()
+			if !written {
+				noteSSEExit(w, "batch", "", nil, false)
 				return
 			}
 		case <-ticker.C:
-			if writeRealtimeRetry(w, s.realtimeDatabaseError()) {
+			if err := s.realtimeDatabaseError(); writeRealtimeRetry(w, err) {
+				noteSSEExit(w, "heartbeat", "", err, true)
 				return
 			}
 			// One cleanup per workspace per interval on this server, not one per open stream (each read the
@@ -808,10 +869,12 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(realtimeWriteTimeout))
 			n, err := fmt.Fprint(w, "event: keepalive\ndata: {}\n\n")
 			if err != nil {
+				noteSSEExit(w, "heartbeat_write", "", nil, false)
 				return
 			}
 			boundedWriter.recordFrame("sse", "keepalive", n)
 			if !flushRealtime(w) {
+				noteSSEExit(w, "heartbeat_flush", "", nil, false)
 				return
 			}
 		}
@@ -975,12 +1038,20 @@ func writeRealtimeSSE(w http.ResponseWriter, event domain.RealtimeEvent, node st
 		scanner := min(len(payload), 10000)*64 + 512
 		scratch := int64(headWork + scanner + (len(event.ID)+len(node))*4 + 256)
 		if err != nil || !bounded.budget.acquire(scratch) {
+			if traceSSEExits {
+				if err == nil {
+					noteSSEExit(w, "frame_budget", event.Type, errRealtimeBudget, false)
+				} else {
+					noteSSEExit(w, "encoding", event.Type, err, false)
+				}
+			}
 			return false
 		}
 		defer bounded.budget.release(scratch)
 		leased := event
 		leased.Payload = payload
 		if !bounded.retainFrame(leased) {
+			noteSSEExit(w, "frame_budget", event.Type, errRealtimeBudget, false)
 			return false
 		}
 	}
@@ -993,12 +1064,14 @@ func writeRealtimeSSE(w http.ResponseWriter, event domain.RealtimeEvent, node st
 	}
 	head, err := json.Marshal(event)
 	if err != nil {
+		noteSSEExit(w, "encoding", event.Type, err, false)
 		return false
 	}
 	if len(payload) == 0 {
 		return writeSSEParts(w, id, noCursor, transport, event.Type, head)
 	}
 	if !json.Valid(payload) {
+		noteSSEExit(w, "encoding", event.Type, nil, false)
 		return false
 	}
 	if noCursor || bytes.ContainsAny(payload, "\r\n") {
@@ -1008,6 +1081,7 @@ func writeRealtimeSSE(w http.ResponseWriter, event domain.RealtimeEvent, node st
 		if bounded, ok := w.(*realtimeBudgetWriter); ok {
 			cost := int64((size + 8191) &^ 8191)
 			if !bounded.budget.acquire(cost) {
+				noteSSEExit(w, "frame_budget", event.Type, errRealtimeBudget, false)
 				return false
 			}
 			defer bounded.budget.release(cost)
@@ -1015,6 +1089,7 @@ func writeRealtimeSSE(w http.ResponseWriter, event domain.RealtimeEvent, node st
 		_, payload = jsonwire.Compact(make([]byte, 0, size), payload)
 		at := bytes.LastIndex(head, []byte(`,"createdAt":`))
 		if at < 0 {
+			noteSSEExit(w, "encoding", event.Type, nil, false)
 			return false
 		}
 		return writeSSEParts(w, id, noCursor, transport, event.Type, head[:at], []byte(`,"payload":`), payload, head[at:])
@@ -1026,6 +1101,7 @@ func writeSSEParts(w http.ResponseWriter, id string, noCursor bool, transport, k
 	prefix := "data: "
 	if !noCursor {
 		if strings.ContainsAny(id, "\r\n\x00") {
+			noteSSEExit(w, "encoding", kind, nil, false)
 			return false
 		}
 		prefix = "id: " + id + "\ndata: "
@@ -1033,14 +1109,17 @@ func writeSSEParts(w http.ResponseWriter, id string, noCursor bool, transport, k
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if _, err := w.Write([]byte(prefix)); err != nil {
+		noteSSEExit(w, "write", kind, nil, false)
 		return false
 	}
 	for _, part := range data {
 		if _, err := w.Write(part); err != nil {
+			noteSSEExit(w, "write", kind, nil, false)
 			return false
 		}
 	}
 	if _, err := w.Write([]byte("\n\n")); err != nil {
+		noteSSEExit(w, "write", kind, nil, false)
 		return false
 	}
 	if bounded, ok := w.(*realtimeBudgetWriter); ok && bounded.telemetry != nil {
@@ -1049,6 +1128,9 @@ func writeSSEParts(w http.ResponseWriter, id string, noCursor bool, transport, k
 			written += len(part)
 		}
 		bounded.recordFrame(transport, kind, written)
+	}
+	if bounded, ok := w.(*realtimeBudgetWriter); ok {
+		bounded.streamFrame = kind
 	}
 	return true
 }

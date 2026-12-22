@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"strings"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/telemetry"
 )
 
@@ -17,7 +20,7 @@ func (s *SQLiteStore) AuthenticationProviderPolicy(ctx context.Context, workspac
 	// budget full of metadata reads does not hold every request at sign-in
 	// (critical_reads.go).
 	ctx = s.db.withCriticalReads(withCriticalAdmission(ctx))
-	ctx, release, err := s.admitMetadataWork(ctx, 2<<20)
+	ctx, release, err := s.admitProviderPolicy(ctx)
 	if err != nil {
 		return false, false, err
 	}
@@ -53,4 +56,63 @@ func (s *SQLiteStore) AuthenticationProviderPolicy(ctx context.Context, workspac
 		boolInt((auth.Provider == "oidc" || auth.Provider == "saml") && trimmedIssuer != ""), trimmedIssuer, workspace}
 	err = s.db.scanAuthorizationRowCount(ctx, s.db, telemetry.AuthorizationProviders, telemetry.SQL, query, args, &count, &anyEnforced, &anyMatched, &count)
 	return anyEnforced != 0, anyMatched != 0, err
+}
+
+// AuthenticationPolicySettings reads the sign-in settings of a workspace from
+// SQL. Requests that name no workspace need them: nothing has compared the
+// installed copy of the workspaces they reach with SQL. Settings older than
+// these fields get the defaults a load gives them. Other settings are not
+// read. Settings are always rows: every key is a short field name, and a load
+// refuses a workspace whose root document holds them (unsplit field). A
+// missing workspace returns sql.ErrNoRows.
+func (s *SQLiteStore) AuthenticationPolicySettings(ctx context.Context, workspace string) (domain.WorkspaceSettings, error) {
+	var none domain.WorkspaceSettings
+	clause, args := bindList("r.record_key", []string{"requireTwoFactor", "disableAdminBypass", "emailAuthEnabled", "googleAuthEnabled", "sessionDurationDays"})
+	ctx = s.db.withCriticalReads(withCriticalAdmission(ctx))
+	rows, err := s.db.QueryContext(ctx, `SELECT r.record_key,r.data FROM workspace_states w
+		LEFT JOIN workspace_metadata_records r ON r.workspace_key=w.workspace_key AND r.field='workspaceSettings' AND `+clause+`
+		WHERE w.workspace_key=?`, append(args, workspace)...)
+	if err != nil {
+		return none, err
+	}
+	defer rows.Close()
+	found := false
+	values := map[string]json.RawMessage{}
+	for rows.Next() {
+		found = true
+		var key sql.NullString
+		var value []byte
+		if err := rows.Scan(&key, &value); err != nil {
+			return none, err
+		}
+		if key.Valid {
+			values[key.String] = value
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return none, err
+	}
+	if !found {
+		return none, sql.ErrNoRows
+	}
+	encoded, err := json.Marshal(values)
+	if err != nil {
+		return none, err
+	}
+	var data domain.Bootstrap
+	if err := json.Unmarshal(encoded, &data.WorkspaceSettings); err != nil {
+		return none, err
+	}
+	normalizeStoredMetadata(&data)
+	return data.WorkspaceSettings, nil
+}
+
+func (s *SQLiteStore) admitProviderPolicy(ctx context.Context) (context.Context, func(), error) {
+	const work = 2 << 20
+	// A projection or pinned issue read owns a connection that other work may need
+	// to finish. Let the owner unwind before retrying a busy admission.
+	if owner, _ := ctx.Value(bootstrapPolicyOwnerKey{}).(*SQLiteStore); owner == s || issueRecordSQLSnapshot(ctx) {
+		return s.tryAdmitSnapshotWork(ctx, work, true)
+	}
+	return s.admitMetadataWork(ctx, work)
 }

@@ -27,6 +27,10 @@ type metadataRecoveryRow struct {
 	raw  []byte
 }
 
+// loadedRecordRowsKey carries every row of the recovered collections, read
+// ahead in canonical order. A row without a body is still read by key.
+type loadedRecordRowsKey struct{}
+
 func (r *metadataLogicalRecovery) canonicalColumns() (where, data, bodyLength, keyLength, physical string) {
 	where, data, bodyLength, keyLength, physical = "workspace_key=? AND field=?", "data", "LENGTH(data)", "LENGTH(record_key)", "0"
 	switch r.store.dialect {
@@ -129,6 +133,14 @@ func (r *metadataLogicalRecovery) rows(name string, visit func(string, []byte) e
 }
 
 func (r *metadataLogicalRecovery) rowsWithFrames(name string, visit func(string, []byte) error, stream func(string, int64, bool) error) error {
+	if loaded, ok := r.ctx.Value(loadedRecordRowsKey{}).(map[string][]metadataRecoveryRow); ok {
+		for _, row := range loaded[name] {
+			if err := r.visitCanonicalRow(name, row, visit, stream); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	found, err := r.stageCanonicalHeaders(name)
 	if err != nil || !found {
 		return err

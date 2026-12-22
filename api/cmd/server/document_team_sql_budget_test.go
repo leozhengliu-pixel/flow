@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"flag"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -146,7 +147,14 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 						}
 						versions[key] = strconv.FormatInt(version+1, 10)
 					}
+					counters := metadataFieldCounters(t, db)
 					observe(http.MethodPatch, teamPath, patch, http.StatusOK, false)
+					// The write counts one change in each of its two fields.
+					counters["teamSettings"]++
+					counters["teams"]++
+					if after := metadataFieldCounters(t, db); !maps.Equal(after, counters) {
+						t.Errorf("team PATCH moved field counters to %v, want %v", after, counters)
+					}
 					assertTeamPatchJournal(t, db, head, versions)
 					settings = decodeSettingsRead[domain.TeamSettings](t, read(teamPath, false, http.StatusOK))
 					if settings.Description != description {
@@ -177,6 +185,25 @@ func assertTeamPatchJournal(t *testing.T, db *scaleDatabase, head string, versio
 	if _, found, err := db.repo.RecordJournalEventSeqForType(t.Context(), db.workspaceID, change.TxID, "team.settings_updated"); err != nil || !found {
 		t.Errorf("team PATCH event missing for %s: %v", change.TxID, err)
 	}
+}
+
+func metadataFieldCounters(t *testing.T, db *scaleDatabase) map[string]int64 {
+	t.Helper()
+	rows := db.query(t, "SELECT field,version FROM metadata_field_versions WHERE workspace_key=?", db.key)
+	defer rows.Close()
+	counters := map[string]int64{}
+	for rows.Next() {
+		var field string
+		var version int64
+		if err := rows.Scan(&field, &version); err != nil {
+			t.Fatal(err)
+		}
+		counters[field] = version
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return counters
 }
 
 func assertTeamPatchCatalog(t *testing.T, db *scaleDatabase, teamID string) {
@@ -325,6 +352,8 @@ func applicationTeamSettingsPatchStatement(query string) bool {
 	case "INSERT INTO record_versions(workspace_key,field,record_key,version,deleted) VALUES (?,?,?,1,?),(?,?,?,1,?) ON DUPLICATE KEY UPDATE version=version+1,deleted=VALUES(deleted)",
 		"INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) VALUES (?,?,?,?,?),(?,?,?,?,?) ON DUPLICATE KEY UPDATE source=VALUES(source)",
 		"INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES (?,1) ON DUPLICATE KEY UPDATE epoch=epoch+1",
+		// The versions of the two written fields (metadataFieldCounters).
+		"INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES (?,?,?),(?,?,?) ON DUPLICATE KEY UPDATE version=version+VALUES(version)",
 		"INSERT INTO record_journal_event_pending(tx_id,event_id,workspace_id) VALUES (?,?,?) ON DUPLICATE KEY UPDATE tx_id=VALUES(tx_id)":
 		return true
 	}
@@ -341,6 +370,11 @@ func teamSettingsPatchStatement(query, dialect string) bool {
 	if strings.HasPrefix(query, "SELECT CASE WHEN EXISTS(SELECT 1 FROM record_journal_coverage WHERE workspace_key=?) OR EXISTS(SELECT 1 FROM record_journal_dirty WHERE workspace_key=? AND (?='' OR tx_id<>?)) OR NOT EXISTS(SELECT 1 FROM record_journal_mode WHERE id=1 AND enabled=1) THEN 1 ELSE 0 END") {
 		return true
 	}
+	// Record-fenced publication takes its field versions, epoch and
+	// sequenced head in one read. No additional metadata bodies are allowed.
+	if query == "SELECT field,version,0,0 FROM metadata_field_versions WHERE workspace_key=? UNION ALL SELECT NULL,h.head,1,COALESCE((SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?),0) FROM workspace_record_journal_heads h WHERE h.workspace_id=? AND h.head>=0 AND h.pruned<=h.head AND NOT EXISTS (SELECT 1 FROM record_journal WHERE workspace_id=? AND seq IS NULL)" {
+		return true
+	}
 	// Cold publication validates the collection manifest using only index
 	// keys. MySQL's covering-index hint leaves the query's scope the same.
 	table := "workspace_metadata_records"
@@ -349,6 +383,12 @@ func teamSettingsPatchStatement(query, dialect string) bool {
 	}
 	if fields, ok := strings.CutPrefix(query, "SELECT field FROM "+table+" WHERE workspace_key=? AND NOT (field IN ("); ok {
 		fields, ok = strings.CutSuffix(fields, ")) LIMIT 1")
+		// Split milestones are a mirror only in the five active phases.
+		mirror := "field=?"
+		if dialect == "mysql" {
+			mirror = "CAST(field AS BINARY)=? AND CAST(workspace_key AS BINARY)=?"
+		}
+		fields = strings.TrimSuffix(fields, ") OR ("+mirror+" AND EXISTS ( SELECT 1 FROM workspace_states w JOIN project_split_state p ON p.workspace_id=w.workspace_id WHERE w.workspace_key=? AND p.phase IN (?,?,?,?,?))")
 		return ok && fields == strings.Repeat("?,", len(fields)/2)+"?"
 	}
 	for _, prefix := range []string{
@@ -386,7 +426,30 @@ func teamSettingsPatchStatement(query, dialect string) bool {
 		strings.Contains(query, ") INSERT INTO metadata_catalog_collections(workspace_key,field,last_record_key,started,phase,omissions,digest,revision)")
 }
 
+func teamPatchNumberingRead(query string) bool {
+	const prefix = "SELECT (SELECT COUNT(*) FROM domain_events WHERE seq IS NULL AND id IN ("
+	const middle = "))+(SELECT COUNT(*) FROM record_journal WHERE seq IS NULL AND id IN ("
+	ids, rest, ok := strings.Cut(strings.TrimPrefix(query, prefix), middle)
+	if !ok || !strings.HasPrefix(query, prefix) || len(ids) == 0 || len(ids) > 999 || rest != ids+"))" {
+		return false
+	}
+	return ids == "?"+strings.Repeat(",?", len(ids)/2)
+}
+
+func TestTeamPatchNumberingRead(t *testing.T) {
+	const query = "SELECT (SELECT COUNT(*) FROM domain_events WHERE seq IS NULL AND id IN (?,?))+(SELECT COUNT(*) FROM record_journal WHERE seq IS NULL AND id IN (?,?))"
+	if !portableTeamSettingsPatchStatement(query, "mysql") || portableTeamSettingsPatchStatement(query, "postgres") ||
+		teamPatchNumberingRead(query+" OR 1=1") || teamPatchNumberingRead(strings.Replace(query, "?,?", "?", 1)) ||
+		teamPatchNumberingRead(strings.ReplaceAll(query, "?,?", "1,2")) ||
+		teamPatchNumberingRead(strings.ReplaceAll(query, "?,?", "?"+strings.Repeat(",?", 500))) {
+		t.Fatal("expected only bounded, equal placeholder lists in the MySQL numbering read")
+	}
+}
+
 func portableTeamSettingsPatchStatement(query, dialect string) bool {
+	if dialect == "mysql" && teamPatchNumberingRead(query) {
+		return true
+	}
 	// Journal flushes, bounded publication and scoped collection markers.
 	for _, prefix := range []string{
 		"SELECT record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key IN (",

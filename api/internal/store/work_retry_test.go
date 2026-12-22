@@ -145,3 +145,38 @@ func TestMetadataWorkDeadlineWhileWaitingIsContention(t *testing.T) {
 		t.Fatal("a deadline before admission must keep the original error")
 	}
 }
+
+func TestMetadataWorkMixedSnapshotRefusals(t *testing.T) {
+	for _, first := range []bool{true, false} {
+		d := &metadataWorkDemand{active: 2}
+		if first {
+			d.refuse(1)
+		}
+		d.refuseSnapshot(4, workHolder)
+		if !first {
+			d.refuse(1)
+		}
+		if d.need != 6 || d.readNeed != 3 {
+			t.Fatalf("ordinary first=%v, peak=%d prefix=%d", first, d.need, d.readNeed)
+		}
+	}
+
+	const limit = 256 << 20
+	b := newMetadataWorkBudget(limit)
+	repo := &SQLiteStore{metadataResidency: &metadataResidency{work: b}}
+	d := &metadataWorkDemand{active: 2 << 20}
+	d.refuseSnapshot(b.reserve()+1, workHolder)
+	d.charge(-2 << 20)
+	_, release, err := repo.tryAdmitAdditionalMetadataWork(t.Context(), limit-b.reserve()-2<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if repo.awaitMetadataWork(t.Context(), d, time.Now().Add(25*time.Millisecond)) {
+		t.Fatal("read prefix fits but the critical allocation exceeds total room")
+	}
+	release()
+	if !repo.awaitMetadataWork(t.Context(), d, time.Now().Add(time.Second)) {
+		t.Fatal("full capacity should admit both stages")
+	}
+}

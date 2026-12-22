@@ -69,3 +69,27 @@ func (r *InstalledMetadataRead) RecordIDPresent(ctx context.Context, kind, id st
 	}
 	return present, nil
 }
+
+// UnknownIssueCreateState rejects only an ID missing from a current snapshot.
+// The writer still validates membership of the team's effective workflow
+// against its own inputs, including any inherited or template state.
+func (r *InstalledMetadataRead) UnknownIssueCreateState(ctx context.Context, id string) (bool, error) {
+	owner, ctx, err := r.commentActionOwner(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer owner.Close()
+	if owner.source.behind.Load() || owner.source.Stamp().revision < 0 {
+		return false, nil
+	}
+	found := false
+	err = owner.visitNativeID(ctx, "states", id, func(_ int, _ metadataLogicalNode) error {
+		found = true
+		return ErrMetadataIterationDone
+	})
+	if err != nil || found {
+		return false, err
+	}
+	stamp, err := readMetadataStamp(ctx, r.store.db, r.workspace)
+	return err == nil && stamp == owner.source.Stamp() && !owner.source.behind.Load(), err
+}

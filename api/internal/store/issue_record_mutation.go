@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"flow/api/internal/domain"
@@ -21,9 +22,11 @@ var ErrIssueVersion = errors.New("issue version conflict")
 var ErrNoMutation = errors.New("no mutation")
 
 type IssueMutationScope struct {
+	archive       *scheduledIssueArchive
 	RelatedIDs    []string
 	IncludeFamily bool
 	NewParentID   string
+	KnownParentID string // The parent the caller read the target with. A stale one costs an attempt.
 	Payload       any
 	RebaseVersion *int64 // Optional version advanced directly from the supplied base, including on replay.
 }
@@ -43,6 +46,12 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		}
 		mutationActor = actor.ID
 	}
+	if len(scope.RelatedIDs) > 100 {
+		return domain.Issue{}, fmt.Errorf("too many related issues")
+	}
+	if writeAuthorityFrom(ctx) != nil {
+		return s.updateIssueRows(ctx, workspace, id, expected, scope, mutate)
+	}
 	webhookEnabled := false
 	if s.BoundedMetadataEnabled() {
 		if s.webhookConfigured() {
@@ -58,17 +67,26 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 	} else {
 		webhookEnabled = s.webhookConfigured() && s.webhookNeeded(ctx, workspace)
 	}
-	if len(scope.RelatedIDs) > 100 {
-		return domain.Issue{}, fmt.Errorf("too many related issues")
+	// Point writes retain one generation. Other writes serialize installation.
+	stateID := s.pointStateID(ctx, workspace, scope)
+	priority := s.priorityPointWrite(ctx, workspace, scope)
+	archive := s.archivePointWrite(ctx, expected, scope)
+	var requestedTitle *string
+	if priority {
+		if title := scope.Payload.(domain.IssueUpdateInput).Title; title != nil {
+			normalized := strings.TrimSpace(*title)
+			requestedTitle = &normalized
+		}
 	}
-	// Each attempt starts from the server's current copy of the metadata.
-	// It runs under writeMu, so the copy cannot change meanwhile.
 	fields := issueRecordCallbackFields(scope.Payload)
 	var storedMetadata domain.Bootstrap
-	loadMetadata := func() (domain.Bootstrap, error) {
-		stored, ok := s.storedWorkspace(workspace)
-		if !ok {
-			return domain.Bootstrap{}, sql.ErrNoRows
+	loadMetadata := func(stored domain.Bootstrap) (domain.Bootstrap, error) {
+		if !priority && stateID == "" && !archive {
+			var ok bool
+			stored, ok = s.storedWorkspace(workspace)
+			if !ok {
+				return domain.Bootstrap{}, sql.ErrNoRows
+			}
 		}
 		storedMetadata = stored
 		metadata := issueUpdateMetadata(stored, fields...)
@@ -106,6 +124,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 	// affected: the other issues whose version this write raised (an
 	// auto-closed parent, sub-issues moved with their parent).
 	var affected []domain.IssueVersion
+	knownParent := scope.KnownParentID
 	// A metadata record the write changes (a project's progress, a document's
 	// scope) was changed on another server in the same field: refresh it and
 	// rerun the write; after the last attempt the conflict is the error.
@@ -113,17 +132,37 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 	if s.BoundedMetadataEnabled() {
 		refresh = s.refreshConflictedLogicalMetadata(ctx, workspace)
 	}
-	apply := func(ctx context.Context, stopWorkRetry func()) error {
-		var err error
+	apply := func(ctx context.Context, stopWorkRetry func()) (err error) {
 		// The callback edits a metadata clone (sharing only what it never
 		// changes, see issueUpdateMetadata) and progress refreshes copy the
 		// projects they change, so readers keep the committed snapshot while
 		// the transaction runs (see SQLiteStore.writeMu).
-		if err := s.writeMu.LockContext(ctx); err != nil {
-			return err
+		held := false
+		unlock := func() {
+			if held {
+				held = false
+				s.writeMu.Unlock()
+			}
 		}
-		defer s.writeMu.Unlock()
-		if metadata, err = loadMetadata(); err != nil {
+		var source *metadataLogicalSource
+		var stored domain.Bootstrap
+		if priority || stateID != "" || archive {
+			stored, source, err = s.issuePointImage(ctx, workspace, archive)
+			if stateID != "" && errors.Is(err, errPriorityNeedsInstall) {
+				return errMutationCopyStale
+			}
+			if err != nil {
+				return err
+			}
+			defer source.Release()
+		} else {
+			if err := s.writeMu.LockContext(ctx); err != nil {
+				return err
+			}
+			held = true
+			defer unlock()
+		}
+		if metadata, err = loadMetadata(stored); err != nil {
 			return err
 		}
 		progressMetadata, metadataWritten, written, affected = nil, false, nil, nil
@@ -136,6 +175,31 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			return err
 		}
 		defer tx.Rollback()
+		// The policy is checked under the last row lock. An outcome found
+		// before that is only for a request whose policy still holds: a
+		// revoked one learns neither the row nor the reason. A database error
+		// or a lost race says nothing, and may have ended the transaction.
+		locked, checked := false, false
+		checkPolicy := func() error {
+			checked = true
+			err := s.validateIssuePointWrite(ctx, tx, workspace)
+			if err != nil {
+				result = domain.Issue{}
+			}
+			return err
+		}
+		defer func() {
+			if err == nil || !locked || checked {
+				return
+			}
+			if ctx.Err() != nil || errors.Is(err, ErrConcurrentWrite) || DatabaseErrorCode(err) != "" && !errors.Is(err, sql.ErrNoRows) {
+				result = domain.Issue{}
+				return
+			}
+			if refused := checkPolicy(); refused != nil {
+				err = refused
+			}
+		}()
 		if issueRenumbering(ctx) && s.BoundedMetadataEnabled() {
 			// The installed image holds NextIssueNumber (issueTeamMove).
 			if metadata.NextIssueNumber, err = s.issueUpdateSequence(ctx, tx, workspace); err != nil {
@@ -154,13 +218,71 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		if s.dialect != "sqlite" {
 			lock = " FOR UPDATE"
 		}
+		// Grants on the parents reach the issue, so the parents stay locked from
+		// the callback's access check to the commit. They are locked with the
+		// target in one pass, in ID order: an edit that waits for its parent must
+		// not hold the sub-issue a parent edit wants. So they are read first, and
+		// compared once they are locked.
+		ids, above := append([]string{id}, scope.RelatedIDs...), map[string]string{}
+		parents := []string{scope.NewParentID, knownParent}
+		if stateID != "" {
+			parents = nil // A state point edit refuses an issue with a parent.
+		}
+		for _, parent := range parents {
+			for parent != "" {
+				if _, seen := above[parent]; seen {
+					break
+				}
+				if len(above) > 64 {
+					locked = true // A refusal, like those found under the lock.
+					return fmt.Errorf("%w: issue ancestor limit exceeded", ErrInvalidValue)
+				}
+				var raw []byte
+				if err := tx.QueryRowContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND id=?`, workspace, parent).Scan(&raw); err != nil {
+					if errors.Is(err, sql.ErrNoRows) {
+						break
+					}
+					return err
+				}
+				var ancestor domain.Issue
+				if err := json.Unmarshal(raw, &ancestor); err != nil {
+					return err
+				}
+				ids = append(ids, parent)
+				above[parent] = optionalString(ancestor.ParentID)
+				parent = above[parent]
+			}
+		}
+		// A state or parent edit also loads the sub-issues and siblings. They
+		// join the same pass: an edit of a sub-issue that sorts before its
+		// parent holds the sub-issue while it waits for the parent.
+		family := []string{id}
+		if knownParent != "" {
+			family = append(family, knownParent)
+		}
+		named := slices.Clone(ids)
+		if scope.IncludeFamily && stateID == "" {
+			members, err := childIssueIDs(ctx, tx, workspace, family...)
+			if err != nil {
+				return err
+			}
+			ids = append(ids, members...)
+		}
 		var raw []byte
-		if err := tx.QueryRowContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND id=?`+lock, workspace, id).Scan(&raw); err != nil {
+		var bodies map[string][]byte
+		if len(ids) == 1 || stateID != "" {
+			// A state point edit takes its ordering boundaries below, NOWAIT.
+			err = tx.QueryRowContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND id=?`+lock, workspace, id).Scan(&raw)
+		} else if bodies, err = readIssueRows(ctx, tx, workspace, ids, true, nil); err == nil && bodies[id] == nil {
+			err = sql.ErrNoRows
+		}
+		if err != nil {
 			return err
 		}
-		if err := s.validateIssuePointWrite(ctx, tx, workspace); err != nil {
-			return err
+		if bodies != nil {
+			raw = bodies[id]
 		}
+		locked = true
 		var original domain.Issue
 		if err := json.Unmarshal(raw, &original); err != nil {
 			return err
@@ -191,48 +313,25 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				return err
 			}
 		}
-		ids := append([]string{id}, scope.RelatedIDs...)
-		if original.ParentID != nil {
-			ids = append(ids, *original.ParentID)
+		if stateID != "" && (original.ParentID != nil || len(original.SubIssueIDs) != 0) {
+			return errStateNeedsInstall
 		}
-		parents := []string{scope.NewParentID}
-		if original.ParentID != nil {
-			parents = append(parents, *original.ParentID)
+		if archive && (original.ParentID != nil || len(original.SubIssueIDs) != 0) {
+			return errArchiveNeedsInstall
 		}
-		seenParents := map[string]bool{}
-		for _, parent := range parents {
-			for parent != "" && !seenParents[parent] {
-				if len(seenParents) > 64 {
-					return fmt.Errorf("issue ancestor limit exceeded")
-				}
-				seenParents[parent] = true
-				var raw []byte
-				if err := tx.QueryRowContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND id=?`, workspace, parent).Scan(&raw); err != nil {
-					if errors.Is(err, sql.ErrNoRows) {
-						break
-					}
-					return err
-				}
-				var ancestor domain.Issue
-				if err := json.Unmarshal(raw, &ancestor); err != nil {
-					return err
-				}
-				ids = append(ids, ancestor.ID)
-				parent = ""
-				if ancestor.ParentID != nil {
-					parent = *ancestor.ParentID
-				}
-			}
+		if parent := optionalString(original.ParentID); parent != knownParent {
+			// Its row was not locked with the target, and may now only be
+			// taken with it. The next attempt knows the parent.
+			knownParent = parent
+			return ErrConcurrentWrite
 		}
-		family := "(parent_id=?"
-		familyArgs := []any{id}
-		if original.ParentID != nil {
-			family += " OR parent_id=?"
-			familyArgs = append(familyArgs, *original.ParentID)
-		}
-		family += ")"
 		previous := map[string]domain.Issue{}
 		metadata.Issues = []domain.Issue{}
+		var boundaryWork *issueHotInputs
+		if stateID != "" {
+			boundaryWork = &issueHotInputs{store: s}
+			defer boundaryWork.close()
+		}
 		addIssue := func(encoded []byte) error {
 			var issue domain.Issue
 			if err := json.Unmarshal(encoded, &issue); err != nil {
@@ -240,7 +339,27 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			}
 			normalizeIssueRecord(&issue)
 			if _, seen := previous[issue.ID]; !seen {
-				previous[issue.ID] = issue
+				before := issue
+				if stateID != "" {
+					// The target was decoded separately. Never let nested
+					// pointers in an ordering boundary alias the preimage.
+					if issue.ID == id {
+						before = original
+					} else {
+						cost, err := issueRecordDecodeWork(ctx, encoded)
+						if err == nil {
+							err = boundaryWork.reserve(ctx, cost)
+						}
+						if err != nil {
+							if errors.Is(err, ErrMetadataWorkBudget) {
+								return errStateNeedsInstall
+							}
+							return err
+						}
+						before = cloneSnapshotValue(reflect.ValueOf(issue)).Interface().(domain.Issue)
+					}
+				}
+				previous[issue.ID] = before
 				metadata.Issues = append(metadata.Issues, issue)
 			}
 			return nil
@@ -252,22 +371,65 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			args  []any
 		}
 		var lookups []lookup
-		if len(ids) == 1 {
+		switch {
+		case len(ids) == 1:
 			// The target is already locked. Decode a separate callback copy so
 			// edits to nested fields cannot modify original.
 			if err := addIssue(raw); err != nil {
 				return err
 			}
-		} else {
+		case stateID != "":
 			clause, args := bindList("id", ids)
 			lookups = append(lookups, lookup{clause, args})
 		}
-		if scope.IncludeFamily {
-			lookups = append(lookups, lookup{family, familyArgs})
+		slices.Sort(named)
+		for _, issueID := range slices.Compact(named) {
+			if encoded := bodies[issueID]; encoded != nil {
+				if err := addIssue(encoded); err != nil {
+					return err
+				}
+			}
+		}
+		for issueID, parent := range above {
+			if stored, found := previous[issueID]; !found || optionalString(stored.ParentID) != parent {
+				return ErrConcurrentWrite // Moved or deleted before it was locked.
+			}
+		}
+		if stateID != "" {
+			// A concurrent parent move can already own the boundary
+			// and be waiting for this issue.
+			if lock != "" {
+				lock += " NOWAIT"
+			}
+			var child int
+			err := tx.QueryRowContext(ctx, "SELECT 1 FROM issue_records WHERE workspace_key=? AND parent_id=? LIMIT 1"+lock, workspace, id).Scan(&child)
+			if err == nil {
+				return errStateNeedsInstall
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return workflowLockError(tx, err)
+			}
+		} else if scope.IncludeFamily {
+			members, err := childIssueIDs(ctx, tx, workspace, family...)
+			if err != nil {
+				return err
+			}
+			for _, issueID := range members {
+				encoded := bodies[issueID]
+				if encoded == nil {
+					return ErrConcurrentWrite // Joined the family before it was locked.
+				}
+				if err := addIssue(encoded); err != nil {
+					return err
+				}
+			}
 		}
 		for _, lookup := range lookups {
 			rows, err := tx.QueryContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND `+lookup.where+` ORDER BY id LIMIT 1001`+lock, append([]any{workspace}, lookup.args...)...)
 			if err != nil {
+				if stateID != "" {
+					return workflowLockError(tx, err)
+				}
 				return err
 			}
 			for rows.Next() {
@@ -283,12 +445,15 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			}
 			if err := rows.Err(); err != nil {
 				rows.Close()
+				if stateID != "" {
+					return workflowLockError(tx, err)
+				}
 				return err
 			}
 			rows.Close()
 		}
 		if len(metadata.Issues) > 1000 {
-			return fmt.Errorf("issue family exceeds the synchronous mutation limit")
+			return fmt.Errorf("%w: issue family exceeds the synchronous mutation limit", ErrInvalidValue)
 		}
 		var target *domain.Issue
 		for i := range metadata.Issues {
@@ -300,10 +465,11 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		if target == nil {
 			return sql.ErrNoRows
 		}
+		var nextState domain.WorkflowState
 		var projectInputs *issueHotInputs
 		var editor *issueEditorLookups
 		if s.BoundedMetadataEnabled() {
-			states, err := s.loadIssueWorkflowStates(ctx, workspace, &metadata, scope.Payload)
+			states, err := s.loadIssueWorkflowStatesFrom(ctx, workspace, &metadata, scope.Payload, source)
 			if err != nil {
 				return err
 			}
@@ -316,13 +482,13 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			input, _ := scope.Payload.(domain.IssueUpdateInput)
 			var inputs *issueHotInputs
 			if issueHotInputsSupported(metadata.Issues, *target, input) {
-				if inputs, err = s.loadIssueHotInputs(ctx, workspace, &metadata, *target, input); err != nil {
+				if inputs, err = s.loadIssueSelectedInputsFrom(ctx, workspace, &metadata, *target, input, source); err != nil {
 					return err
 				}
 				defer inputs.close()
 				inputs.install(&metadata, &storedMetadata)
 			} else if issueProjectInputsSupported(*target, input) {
-				if projectInputs, err = s.loadIssueProjectInputs(ctx, workspace, &metadata, *target, input); err != nil {
+				if projectInputs, err = s.loadIssueProjectInputsFrom(ctx, workspace, &metadata, *target, input, source); err != nil {
 					return err
 				}
 				defer projectInputs.close()
@@ -412,6 +578,40 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			}
 			copyMutationProjects(&metadata, storedMetadata)
 		}
+		if stateID != "" {
+			if err := lockPointWorkflow(ctx, tx, workspace, stateID, source); err != nil {
+				return err
+			}
+			var ok bool
+			nextState, ok = pointWorkflowState(&metadata, original, stateID)
+			if !ok {
+				return errStateNeedsInstall
+			}
+		}
+		// Only an archive, which carries no policy, locks more rows here.
+		// The content rows an edit changes are known after its callback, and
+		// that must not run for a revoked request.
+		if err := checkPolicy(); err != nil {
+			return err
+		}
+		if stateID != "" {
+			if err := s.prepareStateProgress(ctx, tx, workspace, &metadata, projectInputs, id, nextState); err != nil {
+				return err
+			}
+		}
+		if archive {
+			if err := s.lockIssueArchive(ctx, tx, workspace, source); err != nil {
+				return err
+			}
+			if !scope.archive.eligible(&metadata, original) {
+				return ErrNoMutation
+			}
+		}
+		if priority || archive {
+			if err := s.preparePriorityProgress(ctx, tx, workspace, &metadata, projectInputs); err != nil {
+				return err
+			}
+		}
 		stopWorkRetry()
 		err = mutate(&metadata, target)
 		metadata.CollaborationUpdates = nil
@@ -442,6 +642,16 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				return err
 			}
 			return err
+		}
+		if archive && !scope.archive.matches(original, metadata.Issues, target) {
+			return ErrBoundedMetadataCoverage
+		}
+		if priority && (!priorityPostimage(previous, metadata.Issues, id, requestedTitle) || target.ID != id) {
+			return ErrBoundedMetadataCoverage
+		}
+		if stateID != "" && (*scope.Payload.(domain.IssueUpdateInput).StateID != stateID ||
+			!pointStatePostimage(previous, metadata.Issues, target, original, nextState)) {
+			return ErrBoundedMetadataCoverage
 		}
 		target.Version = original.Version + 1
 		target.UpdatedAt = time.Now().UTC()
@@ -515,7 +725,12 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			documents = metadata.Documents
 		}
 		var publication *metadataLogicalPublication
-		if projectInputs != nil {
+		if priority || stateID != "" || archive {
+			// Project progress was staged before the callback. No image to install.
+			if tx.metadataWritten {
+				return ErrBoundedMetadataCoverage
+			}
+		} else if projectInputs != nil {
 			publication, err = s.persistSelectedIssueMetadata(ctx, tx, workspace, storedMetadata, loadedIssues, metadata.Issues, documents, projectInputs)
 			if publication != nil {
 				defer publication.Close()
@@ -565,7 +780,18 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				return err
 			}
 		}
-		if err := tx.Commit(); err != nil {
+		// The durable issue, event and progress jobs need no installation.
+		// Only release the barrier before independent event numbering when
+		// this attempt has no image or pending metadata work to publish.
+		var afterCommit func() error
+		if held && s.BoundedMetadataEnabled() && s.RecordJournalReady() &&
+			publication == nil && progressMetadata == nil && !metadataWritten && len(tx.metadataCommitStamps) == 0 {
+			afterCommit = func() error {
+				unlock()
+				return nil
+			}
+		}
+		if err := tx.commit(afterCommit); err != nil {
 			return err
 		}
 		publicationWork.Close()
@@ -587,12 +813,31 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		return nil
 	}
 	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
-		return s.retryMetadataWriteWork(ctx, apply)
+		err := s.retryMetadataWriteWork(ctx, apply)
+		if stateID != "" && errors.Is(err, errStateNeedsInstall) {
+			stateID = ""
+			return s.retryMetadataWriteWork(ctx, apply)
+		}
+		if archive && (errors.Is(err, errArchiveNeedsInstall) || errors.Is(err, errPriorityNeedsInstall)) {
+			archive = false
+			return s.retryMetadataWriteWork(ctx, apply)
+		}
+		if priority && errors.Is(err, errPriorityNeedsInstall) {
+			priority = false
+			return s.retryMetadataWriteWork(ctx, apply)
+		}
+		return err
 	}, refresh)
+	return s.finishIssueUpdate(ctx, workspace, id, result, written, affected, event, realtime, err)
+}
+
+// finishIssueUpdate answers an update after its last attempt: the receipt of
+// a refused one, or the committed issue once its event is on its way.
+func (s *SQLiteStore) finishIssueUpdate(ctx context.Context, workspace, id string, result domain.Issue, written []string, affected []domain.IssueVersion, event domain.DomainEvent, realtime json.RawMessage, err error) (domain.Issue, error) {
 	projectReceipt := func(receiptErr error) (domain.Issue, error) {
 		items := []domain.Issue{result}
 		if projectErr := s.HideDeletedIssueLabels(ctx, workspace, items); projectErr != nil {
-			return domain.Issue{}, projectErr
+			return domain.Issue{}, PreWriteDatabaseError(projectErr) // Of a refused or empty edit.
 		}
 		return items[0], receiptErr
 	}

@@ -14,6 +14,7 @@ import (
 )
 
 type entityPayloadFixture struct {
+	service  *server
 	host     *httptest.Server
 	admin    *http.Client
 	private  domain.Team
@@ -28,7 +29,8 @@ func newEntityPayloadFixture(t *testing.T, seed func(data *domain.Bootstrap, pri
 	t.Helper()
 	repo := pulseTestRepo(t)
 	key := "test-workspace"
-	host := httptest.NewServer(newHandler(&server{store: repo, uploadPath: t.TempDir()}))
+	service := &server{store: repo, uploadPath: t.TempDir()}
+	host := httptest.NewServer(newHandler(service))
 	t.Cleanup(host.Close)
 	admin := authClient(t)
 	authRequest[domain.AuthSession](t, admin, "POST", host.URL+"/api/auth/login", map[string]string{"email": "admin@example.test", "password": "test-password"}, "", http.StatusOK)
@@ -50,7 +52,7 @@ func newEntityPayloadFixture(t *testing.T, seed func(data *domain.Bootstrap, pri
 	outsider := authClient(t)
 	authRequest[domain.AuthSession](t, outsider, "POST", host.URL+"/api/auth/login", map[string]string{"email": "member@example.test", "password": "test-password"}, "", http.StatusOK)
 	return entityPayloadFixture{
-		host: host, admin: admin, private: private,
+		service: service, host: host, admin: admin, private: private,
 		insider:  collectSSE(t, insiderClient, host.URL+"/api/realtime/events"),
 		outsider: collectSSE(t, outsider, host.URL+"/api/realtime/events"),
 		adminSSE: collectSSE(t, admin, host.URL+"/api/realtime/events"),
@@ -166,6 +168,30 @@ func TestPagedProjectEventsCarryTheViewersProjection(t *testing.T) {
 	}
 	if fixture.outsider.has("project.deleted", "project_hidden") {
 		t.Fatal("the outsider learned the id of a project they could not see")
+	}
+}
+
+// The progress chart of an open project is read apart from the project. The
+// signal that its history was updated must reach the page beside the entity.
+func TestProjectProgressUpdateReachesOpenProject(t *testing.T) {
+	fixture := newEntityPayloadFixture(t, nil)
+	key, base := "test-workspace", fixture.host.URL
+	project := authRequest[domain.Project](t, fixture.admin, http.MethodPost, base+"/api/projects", map[string]any{"name": "Charted", "teamIds": []string{"team_test"}, "startDate": time.Now().AddDate(0, 0, -7).Format(time.DateOnly)}, key, http.StatusCreated)
+	authRequest[domain.Issue](t, fixture.admin, http.MethodPost, base+"/api/issues", map[string]any{"title": "In scope", "teamId": "team_test", "projectId": project.ID}, key, http.StatusCreated)
+	drainPostCommitJobs(t, fixture.service)
+	updated := func() bool {
+		return slices.ContainsFunc(fixture.outsider.find("project.updated"), func(event domain.RealtimeEvent) bool {
+			var payload struct {
+				ProgressHistory bool
+				Entity          domain.Project
+			}
+			return event.AggregateID == project.ID && json.Unmarshal(event.Payload, &payload) == nil && payload.ProgressHistory && payload.Entity.ID == project.ID
+		})
+	}
+	waitForEvents(t, updated)
+	history := authRequest[domain.ProjectProgressHistory](t, fixture.admin, http.MethodGet, base+"/api/projects/"+project.ID+"/progress-history?from="+*project.StartDate, nil, key, http.StatusOK)
+	if len(history.ScopeHistory) == 0 || history.ScopeHistory[len(history.ScopeHistory)-1].ScopeCount != 1 {
+		t.Fatalf("progress history after the signal = %+v", history)
 	}
 }
 

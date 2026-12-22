@@ -180,6 +180,22 @@ func TestProjectProgressMixedStorage(t *testing.T) {
 	}
 }
 
+// These store fixtures have no dispatcher. A single worker page covers all
+// pending events for their one project, including an earlier label edit.
+func publishProgressThroughIssueUpdate(t *testing.T, f scaleFixture, project string) {
+	t.Helper()
+	workspace := f.data.Workspace.URLKey
+	want := scaleHead(t, f)
+	runProjectProgressFixture(t, f.SQLiteStore, workspace)
+	var pending int
+	if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM post_commit_jobs WHERE workspace_key=? AND kind='project_progress'`, workspace).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if got := projectProgressFixtureCursor(t, f, project); pending != 0 || got != want {
+		t.Fatalf("progress jobs remaining=%d covered=%s want=%s", pending, got, want)
+	}
+}
+
 func TestProjectProgressCompactWriter(t *testing.T) {
 	bootstrapProjectionReadSetup(t)
 	f := journalScaleDatabase(t)
@@ -222,12 +238,21 @@ func TestProjectProgressCompactWriter(t *testing.T) {
 	if last := before.ProgressHistory[len(before.ProgressHistory)-1]; last.StartedIssueCount != 1 || last.CompletedIssueCount != 0 {
 		t.Fatalf("full writer missed issue: %+v", last)
 	}
-	if _, err := f.UpdateIssueRecord(ctx, workspace, issue.ID, nil, IssueMutationScope{}, func(_ *domain.Bootstrap, issue *domain.Issue) error {
+	if _, err := f.UpdateIssueRecord(ctx, workspace, issue.ID, nil, IssueMutationScope{}, func(data *domain.Bootstrap, issue *domain.Issue) error {
+		// The worker replays the same transition the issue handler records.
+		// Without it every earlier sample would use today's completed state.
+		previous := issue.State
 		issue.State = completed
+		data.Activities[issue.ID] = append(data.Activities[issue.ID], domain.ActivityEvent{
+			ID: "compact-writer-completed", Type: "issue.updated", CreatedAt: today, Actor: issue.Creator,
+			Metadata: domain.ActivityMetadata{"stateBeforeId": previous.ID, "stateBeforeType": previous.Type,
+				"stateId": completed.ID, "stateType": completed.Type},
+		})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+	publishProgressThroughIssueUpdate(t, f, project.ID)
 	after := check()
 	last := after.ProgressHistory[len(after.ProgressHistory)-1]
 	if last.CompletedIssueCount != 1 || last.StartedIssueCount != 0 || !slices.Equal(after.ProgressHistory[:len(after.ProgressHistory)-1], before.ProgressHistory[:len(before.ProgressHistory)-1]) {

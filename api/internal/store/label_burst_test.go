@@ -36,6 +36,11 @@ func drainLabelCascades(t *testing.T, repo *SQLiteStore) {
 func labelBurstFixture(t *testing.T, labels int) (scaleFixture, []domain.IssueLabel) {
 	t.Helper()
 	f := journalScaleDatabase(t)
+	// Workers claim jobs of every workspace. Tests that ran before on this
+	// database leave theirs behind.
+	if _, err := f.db.ExecContext(t.Context(), "DELETE FROM post_commit_jobs"); err != nil {
+		t.Fatal(err)
+	}
 	values := make([]domain.IssueLabel, labels)
 	for i := range values {
 		id := fmt.Sprintf("burst-label-%02d", i)

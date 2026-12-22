@@ -1,0 +1,445 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+)
+
+// DiscussionWrite declares one comment, reaction or thread subscription write
+// admitted from a SQL snapshot (WithWriteAuthority). The writer reads everything it needs through
+// its own transaction, so it neither waits for the installed workspace nor
+// holds the process or workspace lock. The callback may run once per attempt.
+type DiscussionWrite struct {
+	IssueID   string
+	CommentID string
+	// Text is the body an edit stores, for its @mentions. A comment creation
+	// is described by its own input (MutateIssueCommentCreation).
+	Text     string
+	BodyData map[string]any
+	Session  string // Browser session. Other credentials use the ordinary writer.
+	// PreviousValues records the issue's changed fields when a webhook
+	// receiver exists, as the /api/issues reaction does.
+	PreviousValues bool
+}
+
+// ErrDiscussionWriteUnsupported is returned before the callback runs: the
+// caller must authorize against the installed workspace and use the ordinary
+// writer.
+var ErrDiscussionWriteUnsupported = errors.New("discussion write needs the installed workspace")
+
+type discussionWriteKey struct{}
+
+func WithDiscussionWrite(ctx context.Context, write DiscussionWrite) context.Context {
+	return context.WithValue(ctx, discussionWriteKey{}, &write)
+}
+
+func discussionWriteFrom(ctx context.Context) *DiscussionWrite {
+	write, _ := ctx.Value(discussionWriteKey{}).(*DiscussionWrite)
+	return write
+}
+
+func (s *SQLiteStore) discussionWriteSupported(ctx context.Context, eventType string, write *DiscussionWrite) bool {
+	actor, ok := actorFromContext(ctx)
+	authority := writeAuthorityFrom(ctx)
+	if !ok || authority == nil || authority.actor != actor.ID || write.IssueID == "" || write.Session == "" ||
+		!s.metadataResidency.requireCoverage || !s.RecordJournalReady() || !metadataOutputOwnerPresent(ctx) || issueRenumbering(ctx) {
+		return false
+	}
+	if creation := issueCommentCreation(ctx); creation != nil || eventType == "comment.created" {
+		return creation != nil && eventType == "comment.created"
+	}
+	if eventType == "issue.reaction_toggled" {
+		// Other identifiers do not name one kind of record in the event log.
+		return eventAggregateRef(eventType, write.IssueID).Kind == "issues"
+	}
+	return write.CommentID != "" && boundedIssueDiscussionEvent(eventType)
+}
+
+func (s *SQLiteStore) writeDiscussion(ctx context.Context, workspace, eventType string, payload any, write *DiscussionWrite, mutate func(*domain.Bootstrap) (string, error)) error {
+	if workspace == "" || mutate == nil || !s.discussionWriteSupported(ctx, eventType, write) {
+		return ErrDiscussionWriteUnsupported
+	}
+	traceStart(ctx, "discussion")
+	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
+	ctx = withIssueRecordWriteAdmission(ctx, s)
+	var committed *discussionCommit
+	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		return s.retryMetadataWriteWork(ctx, func(ctx context.Context, _ func()) error {
+			var err error
+			committed, err = s.tryDiscussionWrite(ctx, workspace, eventType, payload, write, mutate)
+			if sqliteBusy(err) {
+				return errors.Join(ErrConcurrentWrite, err)
+			}
+			return err
+		})
+	}, nil)
+	if errors.Is(err, ErrNoMutation) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if committed.metadata {
+		s.dropMetadataCache(ctx, workspace)
+	}
+	s.publishMutation(ctx, workspace, committed.event, committed.realtime)
+	traceMark(ctx, "publish")
+	return nil
+}
+
+type discussionCommit struct {
+	event    domain.DomainEvent
+	realtime json.RawMessage
+	metadata bool
+}
+
+func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventType string, payload any, write *DiscussionWrite, mutate func(*domain.Bootstrap) (string, error)) (_ *discussionCommit, err error) {
+	attempt := &boundedDiscussionAttempt{owner: &ResourceRead{store: s}, data: &domain.Bootstrap{}}
+	kept := false
+	defer func() {
+		if !kept {
+			attempt.Close()
+		}
+	}()
+	if err := attempt.owner.reserve(ctx, 128<<10); err != nil {
+		return nil, err
+	}
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+	if err != nil {
+		return nil, PreWriteDatabaseError(err)
+	}
+	defer tx.Rollback()
+	// SQLite cannot upgrade a read transaction another writer overtook.
+	if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+		return nil, err
+	}
+	base, err := tx.smallRecordBase(ctx, workspace, true)
+	if err != nil {
+		return nil, err
+	}
+	authority := writeAuthorityFrom(ctx)
+	if base.workspaceID != authority.workspaceID {
+		return nil, ErrResourceAccessChanged
+	}
+	// Do no work for an authority that has already moved.
+	if epoch, err := readAuthzEpoch(ctx, tx, base.workspaceID); err != nil {
+		return nil, beforeCommitReadError(ctx, err)
+	} else if epoch != authority.epoch {
+		return nil, ErrResourceAccessChanged
+	}
+	// Row locks follow one order in every writer: the session, metadata, the
+	// issue, its content, and the authority last.
+	if _, err := lockSessionLifetime(ctx, tx, workspace, write.Session, authority.actor); err != nil {
+		if errors.Is(err, ErrAuthExpired) {
+			return nil, ErrAuthForbidden
+		}
+		return nil, err
+	}
+	small := newSmallRecordAttempt(s, tx, attempt.owner, workspace, base, nil)
+	inputs := &discussionWriteInputs{boundedDiscussionAttempt: attempt, small: small, write: write, event: eventType, creation: issueCommentCreation(ctx)}
+	if err := inputs.load(ctx); err != nil {
+		return nil, err
+	}
+	data := attempt.data
+	var formerErr error
+	var former map[string]bool
+	data.FormerMembers = func() map[string]bool {
+		if former == nil {
+			former, formerErr = readFormerMembers(ctx, tx, base.workspaceID, nil)
+		}
+		return former
+	}
+	if err := attempt.reserveCallback(ctx, *data, payload); err != nil {
+		return nil, err
+	}
+	before := domain.Bootstrap{Issues: data.Issues, Comments: data.Comments, ThreadSubscriptions: data.ThreadSubscriptions}
+	cost, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(before), 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := attempt.owner.reserve(ctx, cost*2); err != nil {
+		return nil, err
+	}
+	before = cloneBootstrap(before)
+	traceMark(ctx, "load")
+	if !registerMetadataOutputClose(ctx, attempt.Close) {
+		return nil, ErrDiscussionWriteUnsupported
+	}
+	kept = true
+	aggregate, err := mutate(data)
+	data.FormerMembers = nil
+	traceMark(ctx, "mutate")
+	if formerErr != nil {
+		return nil, formerErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := inputs.persist(ctx, before); err != nil {
+		return nil, err
+	}
+	publication, err := inputs.persistSubscriptions(ctx, before.ThreadSubscriptions)
+	if err != nil {
+		return nil, err
+	}
+	defer publication.Close()
+	if err := attempt.reserveValue(ctx, payload); err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	previous := false
+	if write.PreviousValues && s.webhookConfigured() {
+		source, err := s.retainMetadataLogicalSource(ctx, workspace)
+		if err != nil {
+			return nil, err
+		}
+		small.source = source
+		previous, err = small.fencedWebhookNeeded(ctx)
+		small.source = nil
+		source.Release()
+		if err != nil {
+			return nil, err
+		}
+	}
+	outputs, err := s.prepareMetadataAggregateResolvedOutputs(ctx, func(prior bool) (metadataAggregateNode, error) {
+		issues := data.Issues
+		if prior {
+			issues = before.Issues
+		}
+		if len(issues) == 0 {
+			return nil, nil
+		}
+		return metadataAggregateNativeNode{reflect.ValueOf(&issues[0]).Elem()}, nil
+	}, aggregate, previous, raw, eventType, true)
+	if err != nil {
+		return nil, err
+	}
+	// The realtime payload is delivered after this returns.
+	attempt.owner.release = append(attempt.owner.release, outputs.Close)
+	event := domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregate, Payload: raw,
+		PreviousValues: outputs.PreviousValues, CreatedAt: time.Now().UTC()}
+	// Policy changes wait for this shared lock until the commit. One committed
+	// since the admission refuses the write.
+	if err := s.lockWriteAuthority(ctx, tx, authority, authzEpochShared); err != nil {
+		return nil, err
+	}
+	if err := small.insertEvent(ctx, event, event.PreviousValues); err != nil {
+		return nil, err
+	}
+	install := func() error { return nil }
+	if publication != nil {
+		install = publication.Install
+	}
+	if err := tx.commit(install); err != nil {
+		return nil, err
+	}
+	traceMark(ctx, "persist")
+	return &discussionCommit{event: event, realtime: outputs.RealtimePayload, metadata: tx.metadataWritten}, nil
+}
+
+// persist writes what the callback changed. Other comments of the thread and
+// the issue are inputs only, except for the issue's own reaction.
+func (r *discussionWriteInputs) persist(ctx context.Context, before domain.Bootstrap) error {
+	data, tx, workspace, issue := r.data, r.small.tx, r.small.workspace, r.write.IssueID
+	if len(data.Issues) != len(before.Issues) {
+		return fmt.Errorf("%w: discussion callback changed its issue scope", ErrBoundedMetadataCoverage)
+	}
+	if err := r.reserveContent(ctx, *data, nil); err != nil {
+		return err
+	}
+	if tx.dialect == "mysql" {
+		if err := tx.beginRecordJournal(ctx); err != nil {
+			return err
+		}
+	}
+	if r.event == "issue.reaction_toggled" {
+		if err := validateScopedIssueReaction(domain.Bootstrap{Issues: before.Issues}, domain.Bootstrap{Issues: data.Issues}); err != nil {
+			return err
+		}
+		_, err := r.owner.store.writeIssueRecordBatch(ctx, tx, workspace, data.Issues, *data, map[string][]byte{issue: r.issueRaw})
+		return err
+	}
+	if !reflect.DeepEqual(before.Issues, data.Issues) {
+		return fmt.Errorf("%w: discussion callback changed its issue", ErrBoundedMetadataCoverage)
+	}
+	comments, deleted := data.Comments[issue], ""
+	if r.creation != nil {
+		if err := keepCreatedComment(data, issue, len(before.Comments[issue])); err != nil {
+			return err
+		}
+	} else {
+		previous := make(map[string]domain.Comment, len(before.Comments[issue]))
+		for _, comment := range before.Comments[issue] {
+			previous[comment.ID] = comment
+		}
+		present := false
+		changed := []domain.Comment{}
+		for _, comment := range comments {
+			present = present || comment.ID == r.write.CommentID
+			if !reflect.DeepEqual(previous[comment.ID], comment) {
+				changed = append(changed, comment)
+			}
+		}
+		if len(changed) > 1 || len(changed) == 1 && changed[0].ID != r.write.CommentID {
+			return fmt.Errorf("%w: discussion callback changed another comment", ErrBoundedMetadataCoverage)
+		}
+		if !present && len(before.Comments[issue]) != 0 {
+			deleted = r.write.CommentID
+		}
+		data.Comments = map[string][]domain.Comment{issue: changed}
+	}
+	if deleted != "" {
+		return persistDiscussion(ctx, tx, workspace, issue, deleted, domain.Bootstrap{Activities: data.Activities})
+	}
+	// A delivery worker or the recipient can change these rows without the
+	// issue lock. Take them only now, and only as this attempt read them.
+	if err := r.lockNotifications(ctx); err != nil {
+		return err
+	}
+	return r.persistNativeNotifications(ctx, tx, workspace, issue, r.notifications, r.deliveries)
+}
+
+// lockNotifications checks that the rows are still the ones the callback
+// coalesced into, locking them in key order.
+func (r *discussionWriteInputs) lockNotifications(ctx context.Context) error {
+	if len(r.notificationRows) != r.notifications+r.deliveries || len(r.data.Notifications) < r.notifications || len(r.data.NotificationDeliveries) < r.deliveries {
+		return fmt.Errorf("%w: discussion callback removed a notification", ErrBoundedMetadataCoverage)
+	}
+	type preimage struct {
+		kind, resource, id string
+		raw                []byte
+	}
+	rows := make([]preimage, 0, len(r.notificationRows))
+	for i, raw := range r.notificationRows {
+		row := preimage{kind: "notification", resource: r.write.IssueID, raw: raw}
+		if i < r.notifications {
+			row.id = r.data.Notifications[i].ID
+		} else {
+			row.kind, row.resource, row.id = "delivery", "", r.data.NotificationDeliveries[i-r.notifications].ID
+		}
+		rows = append(rows, row)
+	}
+	slices.SortFunc(rows, func(a, b preimage) int {
+		return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.id, b.id))
+	})
+	for _, row := range rows {
+		var present int
+		err := r.small.tx.QueryRowContext(ctx, `SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=? AND data=?`+r.small.lock,
+			r.small.workspace, row.kind, row.resource, row.id, row.raw).Scan(&present)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrConcurrentWrite
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// persistSubscriptions writes the changed thread subscriptions. The returned
+// publication is nil unless this replica's image is exactly the predecessor.
+func (r *discussionWriteInputs) persistSubscriptions(ctx context.Context, before []domain.ThreadSubscription) (_ *metadataLogicalPublication, err error) {
+	next := r.data.ThreadSubscriptions
+	if len(before) == len(next) && (len(next) == 0 || reflect.DeepEqual(before, next)) {
+		return nil, nil
+	}
+	if err := validateDiscussionThreadEdits(before, next, r.write.IssueID); err != nil {
+		return nil, err
+	}
+	s, tx, workspace := r.owner.store, r.small.tx, r.small.workspace
+	changes, _, err := scaleRecordChanges(ctx, r.owner, domain.Bootstrap{ThreadSubscriptions: before}, domain.Bootstrap{ThreadSubscriptions: next})
+	if err != nil {
+		return nil, err
+	}
+	for _, change := range changes {
+		if change.field != "threadSubscriptions" {
+			return nil, ErrBoundedMetadataCoverage
+		}
+	}
+	if !r.split["threadSubscriptions"] {
+		if err := ensureOAuthMetadataShape(ctx, tx, workspace, "threadSubscriptions", "array", r.small.lock); err != nil {
+			return nil, err
+		}
+	}
+	if err := scaleWriteChanges(ctx, tx, workspace, issueReferences{}, changes); err != nil {
+		return nil, err
+	}
+	source, err := s.retainMetadataLogicalSource(ctx, workspace)
+	if err != nil {
+		return nil, err
+	}
+	// The publication compares against this generation when it installs.
+	r.owner.release = append(r.owner.release, source.Release)
+	if source.Stamp() != r.small.base || source.behind.Load() {
+		return nil, nil
+	}
+	installed, updated, err := r.installedSubscriptions(ctx, source, before, next)
+	if err != nil {
+		return nil, err
+	}
+	candidate, err := s.discussionThreadPostimage(ctx, source, installed, updated, r.write.IssueID)
+	if err != nil {
+		return nil, err
+	}
+	publication, err := s.prepareMetadataLogicalPublication(ctx, tx, workspace, candidate, r.small.base, true, false)
+	if err != nil {
+		candidate.Release()
+		return nil, err
+	}
+	publication.capture.recordFenced = true
+	publication.expected, publication.summaryInstall = source, true
+	return publication, nil
+}
+
+// installedSubscriptions replays the change on every subscription the image
+// holds for this issue: its postimage selects them by issue.
+func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, source *metadataLogicalSource, before, next []domain.ThreadSubscription) (installed, updated []domain.ThreadSubscription, err error) {
+	if err := source.Retain(); err != nil {
+		return nil, nil, err
+	}
+	read := &issueHotInputs{store: r.owner.store, source: source}
+	r.owner.release = append(r.owner.release, read.close)
+	issues := map[string]bool{r.write.IssueID: true}
+	if err := read.selectSlice(ctx, "threadSubscriptions", func(record metadataLogicalNode) (bool, error) {
+		return issueHotMatches(ctx, record, "IssueID", issues)
+	}); err != nil {
+		return nil, nil, err
+	}
+	installed = read.data.ThreadSubscriptions
+	values := make(map[string]domain.ThreadSubscription, len(next))
+	for _, item := range next {
+		values[item.ID] = item
+	}
+	loaded := make(map[string]bool, len(before))
+	for _, item := range before {
+		loaded[item.ID] = true
+	}
+	for _, item := range installed {
+		if value, ok := values[item.ID]; ok {
+			item = value
+			delete(values, item.ID)
+		} else if loaded[item.ID] {
+			continue
+		}
+		updated = append(updated, item)
+	}
+	for _, id := range slices.Sorted(maps.Keys(values)) {
+		updated = append(updated, values[id])
+	}
+	return installed, updated, nil
+}

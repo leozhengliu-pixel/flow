@@ -1,0 +1,250 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"flow/api/internal/coordination"
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+
+	"github.com/alicebob/miniredis/v2"
+)
+
+// A committed write whose publication and reload were both refused by the work
+// budget is missing from this server's copy. A reader gets a refreshed copy or
+// a 503, never the old copy as current: without Redis nothing else compares
+// the copy with SQL, and the Redis version counter already includes the
+// server's own event.
+func TestUnpublishedWriteIsNotServedAsCurrent(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	for _, tc := range []struct {
+		name                    string
+		redis, open, withoutKey bool
+	}{
+		{name: "single server"},
+		{name: "redis", redis: true},
+		{name: "authentication disabled", open: true},
+		{name: "authentication disabled, default workspace", open: true, withoutKey: true},
+		{name: "redis, authentication disabled, default workspace", redis: true, open: true, withoutKey: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, err := store.OpenDatabaseContext(t.Context(), platformDatabaseFixtureScaleDatabaseConfig(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = repo.Close() })
+			f := resourceAccessScaleFixture(t, repo)
+			workspace := f.data.Workspace.URLKey
+			service := &server{store: repo, authDisabled: tc.open}
+			cleanupTestServer(t, service)
+			if tc.withoutKey && repo.DefaultWorkspaceKey() != workspace {
+				t.Fatalf("default workspace is %q", repo.DefaultWorkspaceKey())
+			}
+			if tc.redis {
+				coordinator, err := coordination.Open(t.Context(), coordination.Config{
+					Mode: "standalone", Addrs: []string{miniredis.RunT(t).Addr()}, Prefix: idgen.New("unpublished"), ConnectTimeout: time.Second,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = coordinator.Close() })
+				service.coordinator = coordinator
+			}
+			read := func() (int, bool) {
+				found := false
+				probe := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if !tc.open && !service.requireCurrentWorkspace(w, r, workspace) {
+						return
+					}
+					found = installedStatus(t, repo, workspace, "unpublished-status")
+				}))
+				if tc.open {
+					probe = service.authenticate(probe)
+				}
+				w := httptest.NewRecorder()
+				// The default account is no member of the fixture workspace.
+				r := httptest.NewRequest(http.MethodGet, "/api/workspaces/"+workspace+"/access-status", nil)
+				if tc.withoutKey {
+					r = httptest.NewRequest(http.MethodGet, "/api/project-statuses", nil)
+				}
+				if !tc.withoutKey {
+					r.Header.Set("X-Workspace-Key", workspace)
+				}
+				probe.ServeHTTP(w, r)
+				return w.Code, found
+			}
+			if code, _ := read(); code != http.StatusOK {
+				t.Fatalf("fixture is not current: %d", code)
+			}
+
+			restore := func() {}
+			defer func() { restore() }()
+			const event = "project_status.created"
+			if err := repo.WithColdMetadataMutation(t.Context(), "server/settings_features.go:createProjectStatus", workspace, event, nil, func(ctx context.Context, facade *store.SQLiteStore) error {
+				return facade.MutateWorkspace(ctx, workspace, event, "unpublished-status", nil, func(data *domain.Bootstrap) error {
+					data.ProjectStatuses = append(data.ProjectStatuses, domain.ProjectStatus{ID: "unpublished-status", Name: "Unpublished", Type: "planned", Position: 90})
+					restore = repo.SetMetadataWorkLimitForTesting(1)
+					return nil
+				})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			service.bumpWorkspaceVersion(workspace, domain.RealtimeEvent{ID: "unpublished", Type: event})
+			state, err := repo.WorkspacePeerState(t.Context(), workspace)
+			if err != nil || state.Current {
+				t.Fatalf("the committed write must be missing from the installed copy: current=%t err=%v", state.Current, err)
+			}
+			if code, _ := read(); code != http.StatusServiceUnavailable {
+				t.Fatalf("reader got %d while the copy lacks a committed write, want 503", code)
+			}
+			restore()
+			// Readers that arrive together share one reload, and no other
+			// write has to follow.
+			before := workspaceReloadCount()
+			var wg sync.WaitGroup
+			for range 20 {
+				wg.Go(func() {
+					if err := service.ensureCurrentWorkspace(t.Context(), map[bool]string{false: workspace}[tc.withoutKey]); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			wg.Wait()
+			if code, found := read(); code != http.StatusOK || !found {
+				t.Fatalf("reader got %d, committed write visible=%t", code, found)
+			}
+			if reloads := workspaceReloadCount() - before; reloads != 1 {
+				t.Fatalf("readers after one lost write ran %d reloads", reloads)
+			}
+		})
+	}
+}
+
+// A server that predates the record journal keeps writing during a rolling
+// restart. The gap it leaves refuses the publication of the next committed
+// write, and only the refresh before a request can repair it.
+func TestUnpublishedWriteRecoversFromJournalGap(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, repo)
+	workspace := f.data.Workspace.URLKey
+	old := openOutageVerificationDB(t, config)
+	oldServer := func(t *testing.T, query string, args ...any) {
+		t.Helper()
+		if config.Driver == "postgres" || config.Driver == "postgresql" {
+			for i := range args {
+				query = strings.Replace(query, "?", fmt.Sprintf("$%d", i+1), 1)
+			}
+		}
+		if _, err := old.ExecContext(t.Context(), query, args...); err != nil {
+			t.Fatal(err)
+		}
+		if repo.RecordJournalCapture() == store.RecordJournalCaptureApplication {
+			if _, err := repo.ScheduleRecordJournalResync(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	request := func(client *http.Client) *httptest.ResponseRecorder {
+		return resourceAccessScaleRead(t, f, client, "", http.MethodGet, "/api/teams", workspace)
+	}
+	// loseWrite removes a member on the old server, then commits a status here.
+	loseWrite := func(t *testing.T, status string) *http.Client {
+		t.Helper()
+		member, user := resourceAccessScaleJoin(t, f, "Removed member", idgen.New("journal-gap-")+"@example.test", "member")
+		for _, client := range []*http.Client{f.admin, member} {
+			if w := request(client); w.Code != http.StatusOK {
+				t.Fatalf("fixture request got %d: %s", w.Code, w.Body)
+			}
+		}
+		oldServer(t, `DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, user.ID)
+		oldServer(t, `DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, user.ID)
+		const event = "project_status.created"
+		if err := repo.WithColdMetadataMutation(t.Context(), "server/settings_features.go:createProjectStatus", workspace, event, nil, func(ctx context.Context, facade *store.SQLiteStore) error {
+			return facade.MutateWorkspace(ctx, workspace, event, status, nil, func(data *domain.Bootstrap) error {
+				data.ProjectStatuses = append(data.ProjectStatuses, domain.ProjectStatus{ID: status, Name: status, Type: "planned", Position: 90})
+				return nil
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !repo.WorkspaceUnpublished(workspace) || installedStatus(t, repo, workspace, status) {
+			t.Fatal("the write reached the copy, or the copy is not marked")
+		}
+		return member
+	}
+	recovered := func(t *testing.T, member *http.Client, status string) {
+		t.Helper()
+		before := workspaceReloadCount()
+		if w := request(member); w.Code != http.StatusForbidden || w.Header().Get("Retry-After") != "" {
+			t.Fatalf("removed member got %d, want 403 without Retry-After: %s", w.Code, w.Body)
+		}
+		if w := request(f.admin); w.Code != http.StatusOK || !installedStatus(t, repo, workspace, status) {
+			t.Fatalf("request after the gap got %d, or misses the write: %s", w.Code, w.Body)
+		}
+		if reloads := workspaceReloadCount() - before; reloads != 1 || repo.WorkspaceUnpublished(workspace) {
+			t.Fatalf("recovery ran %d reloads, marked=%t", reloads, repo.WorkspaceUnpublished(workspace))
+		}
+	}
+
+	t.Run("next request", func(t *testing.T) {
+		recovered(t, loseWrite(t, "gap-status"), "gap-status")
+	})
+	t.Run("failed repair", func(t *testing.T) {
+		member := loseWrite(t, "failed-repair-status")
+		repairs, restore := repo.FailJournalRepairForTesting(errors.New("connection reset by peer"))
+		defer restore()
+		started := time.Now()
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() {
+				if w := request(f.admin); w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "1" {
+					t.Errorf("request got %d, Retry-After %q, want 503 and 1", w.Code, w.Header().Get("Retry-After"))
+				}
+			})
+		}
+		wg.Wait()
+		for range 20 {
+			if w := request(member); w.Code != http.StatusServiceUnavailable {
+				t.Errorf("request got %d, want 503", w.Code)
+			}
+		}
+		if n, limit := repairs.Load(), 1+int64(time.Since(started)/time.Second); n < 1 || n > limit {
+			t.Errorf("40 requests ran %d repairs, want at most %d", n, limit)
+		}
+		if !repo.WorkspaceUnpublished(workspace) {
+			t.Error("a failed repair cleared the mark")
+		}
+		restore()
+		time.Sleep(time.Second)
+		recovered(t, member, "failed-repair-status")
+	})
+}
+
+func installedStatus(t *testing.T, repo *store.SQLiteStore, workspace, id string) (found bool) {
+	t.Helper()
+	if err := repo.WithColdMetadataRead(t.Context(), "server/oauth_authorized_applications.go:listAuthorizedApplications", func(_ context.Context, facade *store.SQLiteStore) error {
+		data, ok := facade.WorkspaceMetadata(workspace)
+		found = ok && slices.ContainsFunc(data.ProjectStatuses, func(status domain.ProjectStatus) bool { return status.ID == id })
+		return nil
+	}); err != nil {
+		t.Error(err)
+	}
+	return found
+}
+
+func workspaceReloadCount() int64 {
+	metrics := store.ColdMetricsSnapshot()
+	return metrics["reloadIncrementals"] + metrics["reloadFulls"]
+}

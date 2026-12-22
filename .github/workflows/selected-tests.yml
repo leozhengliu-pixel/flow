@@ -1,0 +1,79 @@
+name: Selected Go tests
+on:
+  push:
+    branches: ['ci/**']
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      matrix: ${{ steps.read.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: read
+        run: |
+          # GitHub drops an output that looks like a secret, so the commands stay in the file.
+          matrix=$(jq -c 'to_entries | map({index: .key, name: .value.name, db: .value.db})' .github/selected-tests.json)
+          [ "$(jq length <<< "$matrix")" -gt 0 ] || exit 1
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+  run:
+    name: ${{ matrix.name }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      DB: ${{ matrix.db }}
+      INDEX: ${{ matrix.index }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start the database
+        run: |
+          case "$DB" in
+            mysql) docker run -d --name db -p 3306:3306 -e MYSQL_USER=flow -e MYSQL_PASSWORD=flow -e MYSQL_DATABASE=flow -e MYSQL_ROOT_PASSWORD=root -e MYSQL_ROOT_HOST=% mysql:8.4 >/dev/null
+              echo FLOW_TEST_DATABASE_DRIVER=mysql >> "$GITHUB_ENV"; echo "FLOW_TEST_DATABASE_URL=mysql://flow:flow@127.0.0.1:3306/flow" >> "$GITHUB_ENV";;
+            postgres) docker run -d --name db -p 5432:5432 -e POSTGRES_USER=flow -e POSTGRES_PASSWORD=flow -e POSTGRES_DB=flow postgres:17-alpine >/dev/null
+              echo FLOW_TEST_DATABASE_DRIVER=postgres >> "$GITHUB_ENV"; echo "FLOW_TEST_DATABASE_URL=postgres://flow:flow@127.0.0.1:5432/flow?sslmode=disable" >> "$GITHUB_ENV";;
+          esac
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: api/go.mod
+          cache: false
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: selected-go-${{ github.ref_name }}-${{ github.sha }}-${{ strategy.job-index }}
+          restore-keys: |
+            selected-go-${{ github.ref_name }}-
+            selected-go-
+      - name: Wait for the database
+        run: |
+          for i in $(seq 60); do
+            case "$DB" in
+              mysql) docker exec db mysqladmin ping -h 127.0.0.1 -uroot -proot --silent 2>/dev/null && docker exec db mysql -h 127.0.0.1 -uroot -proot -e "GRANT ALL ON *.* TO 'flow'@'%'" 2>/dev/null && exit 0;;
+              postgres) docker exec db pg_isready -h 127.0.0.1 -U flow -d flow -q && exit 0;;
+              *) exit 0;;
+            esac
+            sleep 2
+          done
+          exit 1
+      - name: Run
+        working-directory: api
+        run: |
+          COMMAND=$(jq -er ".[$INDEX].command" ../.github/selected-tests.json) || exit 1
+          set +e
+          timeout 38m bash -c "$COMMAND" > "$RUNNER_TEMP/log" 2>&1
+          code=$?
+          echo "@@BEGIN"
+          echo "passes: $(grep -cE '^--- PASS' "$RUNNER_TEMP/log")"
+          grep -E '^\s*--- (FAIL|SKIP)' "$RUNNER_TEMP/log" | sort | uniq -c | head -60
+          if [ $code -ne 0 ]; then echo "@@MESSAGES"; grep -aE '^\s+[A-Za-z0-9_]+(_test)?\.go:[0-9]+: |^panic:|^fatal error:|WARNING: DATA RACE' "$RUNNER_TEMP/log" | cut -c1-600 | head -c 16000; echo "@@TAIL"; grep -avE '^\s*(=== (RUN|PAUSE|CONT)|--- PASS|go: downloading)|^[0-9/]+ [0-9:]+ INFO ' "$RUNNER_TEMP/log" | tail -c 24000; else tail -4 "$RUNNER_TEMP/log"; fi
+          echo "@@END exit $code"
+          exit $code

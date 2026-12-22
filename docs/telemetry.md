@@ -86,6 +86,7 @@ browser outcome, or fixed failure reason, depending on the instrument.
 | `flow.db.pool.{open,in_use,idle,max_open,waits,wait_ns}` | Connection counts, cumulative wait count and wait time by pool (`main`, `snapshots`, `reads`). |
 | `flow.mcp.tool.duration`, `flow.background.job.duration`, `flow.external.call.duration` | Tool, job, and external call duration and count. Job kinds cover webhook, import, triage, recurring, and agent runs. |
 | `flow.background.post_commit.attempts` | Durable work attempts by job kind and outcome (`completed`, `deferred`, `retry`, `lease_lost`). `flow.background.job.duration` times these attempts with `flow.kind=post_commit`. |
+| `flow.events.routing.incomplete` | Committed events that a webhook, Slack channel or loop may have missed, by outcome (`dropped`, `installed_copy`). The log line `event routing incomplete` names each event. |
 | `flow.realtime.frame.size`, `flow.document.save.size`, `flow.document.request.limit_bytes` | Frame count and size by transport and safe message kind, save size by route, and document body limit. |
 | `flow.document.point_write.fallbacks` | Point-write attempts by fixed reason (`flow.kind`) and disposition (`flow.status`), such as `retry`, `scoped`, or `refused`. The last reason also appears as `point_fallback_reason` in slow mutation logs. |
 | `flow.document.save.workspace_lock_held` | Workspace write lock hold time for document mutations, by write path (`flow.kind`). Point saves report zero. |
@@ -303,7 +304,7 @@ A write reports its admission in these stages:
 | `write.work_wait` | `admitted`, `refused` or `cancelled` | Waiting for room in the metadata work budget, before its write lock or after an attempt the budget refused |
 | `write.lock_wait` | `interactive`, `background` or `normal` (the writer's class) | Waiting for the store's write lock |
 | `cold.slot_wait` | | Waiting for the replica's COLD slot (any COLD request) |
-| `write.refused` | the cause: `work_budget`, `write_lock_busy`, `projection_gate_busy`, `cold_slot_busy`, `workspace_lock_busy`, `scratch_busy`, `database_busy`, `deadline` or `other` | Recorded once when the write was answered 503 |
+| `write.refused` | the cause: `work_budget`, `write_lock_busy`, `projection_gate_busy`, `cold_slot_busy`, `workspace_lock_busy`, `scratch_busy`, `database_busy`, `access_changed` (the access policy moved during every attempt), `deadline` or `other` | Recorded once when the write was answered 503 |
 
 The slow event of a refused write carries `flow.write.refused_stage` (the stage
 it was refused in, for example `write.lock_wait`, `write.work_wait`,
