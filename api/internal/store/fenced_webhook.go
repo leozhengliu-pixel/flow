@@ -62,7 +62,7 @@ func (a *smallRecordAttempt) receiverDecision(ctx context.Context, refresh bool)
 		parser = context.WithValue(parser, authorizationSnapshotKey{}, authorizationSnapshotScope{})
 		read := &ResourceRead{store: a.store}
 		defer read.Close()
-		read.source, err = a.readReceiverSource(parser)
+		read.source, err = a.readReceiverSource(parser, "webhooks", "loops", "integrationConnections")
 		if err != nil {
 			return false, err
 		}

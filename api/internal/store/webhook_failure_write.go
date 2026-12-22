@@ -2,14 +2,17 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/telemetry"
 )
 
 const webhookFailureWriteRetention = 50
@@ -288,12 +291,260 @@ func (s *SQLiteStore) webhookWriteAttempts(ctx context.Context, workspace string
 	})
 }
 
+// tryWebhookFailure appends one failure and applies its webhook's retention
+// to the stored rows. Writers of one webhook take turns on its row; other
+// changes in the workspace neither delay nor refuse the record. It leaves a
+// missing webhook and inline or incomplete legacy collections to the caller.
+func (s *SQLiteStore) tryWebhookFailure(ctx context.Context, workspace string, failure domain.WebhookFailureEvent, httpStatus int) (handled bool, err error) {
+	id := failure.WebhookID
+	if !s.metadataResidency.requireCoverage || !s.RecordJournalReady() || s.writeMu.shared != nil || workspace == "" ||
+		// The prefix selects this entity for the event before any embedded one.
+		!strings.HasPrefix(id, "webhook_") || !validMetadataKey(RecordKey{"webhooks", id}) || !validMetadataKey(RecordKey{"webhookFailureEvents", failure.ID}) {
+		return false, nil
+	}
+	const eventType = "webhook.delivery_failed"
+	ctx = telemetry.WithWork(ctx, telemetry.WorkWrite)
+	defer telemetry.BeginMutation(ctx, eventType).End()
+	ctx = trackMetadataWorkDemand(ctx)
+	attemptedWrite := false
+	err = s.smallRecordAttempts(ctx, workspace, false, metadataReadOptions(s.dialect), func(ctx context.Context, a *smallRecordAttempt) error {
+		h, err := a.webhookHealthSnapshot(ctx, id)
+		if err != nil {
+			return err
+		}
+		if h.target < 0 {
+			return errWebhookHealthLayout
+		}
+		inline, err := metadataFieldStoredInline(ctx, a.tx, s.dialect, workspace, "webhookFailureEvents")
+		if err != nil {
+			return err
+		}
+		if inline {
+			return errWebhookHealthLayout
+		}
+		if err := a.tx.Rollback(); err != nil {
+			return err
+		}
+		if err := a.owner.reserve(ctx, 64<<10); err != nil {
+			return err
+		}
+		raw, err := marshalMetadataRecord(failure)
+		if err != nil {
+			return err
+		}
+		// An installed image that precedes this commit holds the same rows as
+		// the transaction reads below. Any other image is never certified.
+		stored := 0
+		if err := webhookFailureWriteField(a.source, "webhookFailureEvents").Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
+			match, err := webhookFailureWriteMatches(ctx, record, "WebhookID", id)
+			if match {
+				stored++
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+		candidate, err := a.source.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+			if name == "webhookFailureEvents" {
+				return webhookFailureWriteCollection{base: node, webhookID: id, drop: max(0, stored-(webhookFailureWriteRetention-1)), failure: failure}, true, nil
+			}
+			return metadataAggregateStoredNode{node}, false, nil
+		})
+		if err != nil {
+			return err
+		}
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		if err != nil {
+			candidate.Release()
+			return err
+		}
+		a.tx = tx
+		defer tx.Rollback()
+		a.summaryInstall = true
+		a.fenceRecipients = true
+		hook := metadataAggregateNativeNode{reflect.ValueOf(h.hooks[h.target])}
+		return a.commitResolvedEvent(ctx, candidate, eventType, id, map[string]any{"executionId": failure.ExecutionID, "httpStatus": httpStatus},
+			func(bool) (metadataAggregateNode, error) { return hook, nil },
+			func() error {
+				if s.dialect == "sqlite" {
+					if err := a.tx.beginRecordJournal(ctx); err != nil {
+						return err
+					}
+				}
+				if err := h.lockJournalMode(ctx, a); err != nil {
+					return err
+				}
+				// Only a workspace's first failure has to lock and change the
+				// root.
+				backed, err := metadataFieldRecordBacked(ctx, a.tx, workspace, "webhookFailureEvents", reflect.TypeFor[[]domain.WebhookFailureEvent]())
+				if err == nil && !backed {
+					err = ensureOAuthMetadataShape(ctx, a.tx, workspace, "webhookFailureEvents", "array", a.lock)
+				}
+				if err != nil {
+					return err
+				}
+				drops, order, err := h.lockRetention(ctx, a)
+				if err != nil {
+					return err
+				}
+				a.recordFenced = true
+				attemptedWrite = true
+				a.tx.metadataWritten = true
+				changes := append(drops, metadataRecordChange{field: "webhookFailureEvents", key: failure.ID, insert: true, raw: raw})
+				writeCtx := context.WithValue(ctx, metadataAppendOrdersKey{}, map[metadataRecordKey]int{{field: "webhookFailureEvents", key: failure.ID}: order})
+				return scaleWriteChanges(writeCtx, a.tx, workspace, newIssueReferences(domain.Bootstrap{}), changes)
+			}, nil)
+	})
+	if errors.Is(err, errWebhookHealthLayout) || !attemptedWrite && (errors.Is(err, ErrRecordJournalCoverage) || errors.Is(err, ErrBoundedMetadataCoverage) || errors.Is(err, sql.ErrNoRows)) {
+		return false, nil
+	}
+	return true, err
+}
+
+func (h *webhookHealthSnapshot) lockJournalMode(ctx context.Context, a *smallRecordAttempt) error {
+	var generation string
+	if err := a.tx.QueryRowContext(ctx, `SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1`+a.shareLock).Scan(&generation); err != nil {
+		return err
+	}
+	if generation != h.generation {
+		return ErrRecordJournalCoverage
+	}
+	return nil
+}
+
+// lockRetention orders the writers of one webhook's failures and checks that
+// the webhook is still the one read for the event. It returns the webhook's
+// oldest failures to delete and the position to append at.
+//
+// All its failures are locked with the webhook, not only the ones to delete: a
+// writer that waited finds the next oldest one among them and need not retry.
+func (h *webhookHealthSnapshot) lockRetention(ctx context.Context, a *smallRecordAttempt) (drops []metadataRecordChange, order int, err error) {
+	hook := RecordKey{"webhooks", h.hooks[h.target].ID}
+	err = a.tx.measureWriteLock(ctx, func() error {
+		reserve := func(cost uint64) error { return a.owner.reserve(ctx, cost) }
+		keys, _, err := a.store.webhookFailures(ctx, a.tx, a.workspace, hook.ID, reserve)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(keys, func(key RecordKey) bool { return !validMetadataKey(key) }) {
+			return errWebhookHealthLayout
+		}
+		rows, err := lockRecordRows(ctx, a.tx, a.workspace, append(keys, hook), true)
+		if err != nil {
+			return err
+		}
+		versions, err := a.tx.lockRecordVersions(a.workspace, []RecordKey{hook}, true)
+		if err != nil {
+			return err
+		}
+		index := slices.IndexFunc(h.rows, func(row webhookHealthRow) bool { return row.id == hook.ID })
+		if v, ok := versions[hook]; !ok || !rows[hook] || index < 0 || v.deleted || v.version != h.rows[index].version {
+			return ErrConcurrentWrite
+		}
+		if keys, order, err = a.store.webhookFailures(ctx, a.tx, a.workspace, hook.ID, reserve); err != nil {
+			return err
+		}
+		for _, key := range keys[:max(0, len(keys)-(webhookFailureWriteRetention-1))] {
+			if !rows[key] {
+				return ErrConcurrentWrite
+			}
+			drops = append(drops, metadataRecordChange{field: key.Kind, key: key.ID, drop: true})
+		}
+		return checkRecordJournalCoverage(ctx, a.tx, a.workspace)
+	})
+	return drops, order, err
+}
+
+// deleteLateWebhookFailures deletes the failures of a webhook that were
+// recorded after its deletion read the workspace. A failure is recorded
+// without the workspace lock, so the deletion locks the webhook as that writer
+// does: a record either commits before and is found here, or waits and finds no
+// webhook. The caller deletes the webhook and the failures it knows. Its
+// transaction must read committed rows (recordTxOptions).
+func (s *SQLiteStore) deleteLateWebhookFailures(ctx context.Context, tx *sqlTx, workspace, event string, before, after *domain.Bootstrap) error {
+	if event != "webhook.deleted" {
+		return nil
+	}
+	for _, webhook := range before.Webhooks {
+		hook := RecordKey{"webhooks", webhook.ID}
+		if !validMetadataKey(hook) || slices.ContainsFunc(after.Webhooks, func(item domain.Webhook) bool { return item.ID == hook.ID }) ||
+			slices.ContainsFunc(after.WebhookFailureEvents, func(item domain.WebhookFailureEvent) bool { return item.WebhookID == hook.ID }) {
+			continue
+		}
+		keep := func(uint64) error { return nil }
+		keys, _, err := s.webhookFailures(ctx, tx, workspace, hook.ID, keep)
+		if err != nil {
+			return err
+		}
+		rows, err := lockRecordRows(ctx, tx, workspace, append(slices.Clone(keys), hook), true)
+		if err != nil {
+			return err
+		}
+		keys = slices.DeleteFunc(keys, func(key RecordKey) bool { return !rows[key] })
+		stored, _, err := s.webhookFailures(ctx, tx, workspace, hook.ID, keep)
+		if err != nil {
+			return err
+		}
+		for _, key := range stored {
+			// Another writer that locks this row locks the smaller one held
+			// here first, so it cannot wait for the webhook while holding it.
+			if !rows[key] && !slices.ContainsFunc(keys, func(held RecordKey) bool { return held.ID < key.ID }) {
+				return ErrConcurrentWrite
+			}
+			if slices.ContainsFunc(before.WebhookFailureEvents, func(item domain.WebhookFailureEvent) bool { return item.ID == key.ID }) {
+				continue
+			}
+			if err := deleteMetadataRecordRow(ctx, tx, workspace, metadataRecordKey{key.Kind, key.ID}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// webhookFailures reads the webhook's stored failures in collection order and
+// the position after every failure of the workspace.
+func (s *SQLiteStore) webhookFailures(ctx context.Context, tx *sqlTx, workspace, webhookID string, reserve func(uint64) error) ([]RecordKey, int, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT record_key,collection_order,COALESCE(`+s.jsonText("data", "webhookId")+`,'') FROM workspace_metadata_records
+		WHERE workspace_key=? AND field='webhookFailureEvents' ORDER BY collection_order,record_key`, workspace)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var own []RecordKey
+	next := 0
+	for rows.Next() {
+		var key, owner string
+		var order int
+		if err := rows.Scan(&key, &order, &owner); err != nil {
+			return nil, 0, err
+		}
+		next = order + 1
+		if owner != webhookID {
+			continue
+		}
+		if err := reserve(uint64(len(key)) + 128); err != nil {
+			return nil, 0, err
+		}
+		own = append(own, RecordKey{"webhookFailureEvents", key})
+	}
+	return own, next, rows.Err()
+}
+
 // RecordWebhookDeliveryFailure is the bounded audit-stream failure writer.
 // The server retains its literal MutateWorkspace callback off mode. Membership
 // selection, retention, append and event insertion share one root-locked tx.
 func (s *SQLiteStore) RecordWebhookDeliveryFailure(ctx context.Context, workspace string, failure domain.WebhookFailureEvent, httpStatus int) error {
 	if !s.BoundedMetadataEnabled() {
 		return ErrBoundedMetadataCoverage
+	}
+	if workspace == "" {
+		s.mu.RLock()
+		workspace = s.lastWorkspaceKey
+		s.mu.RUnlock()
+	}
+	if handled, err := s.tryWebhookFailure(ctx, workspace, failure, httpStatus); handled || err != nil {
+		return err
 	}
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	ctx, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
@@ -306,11 +557,6 @@ func (s *SQLiteStore) RecordWebhookDeliveryFailure(ctx context.Context, workspac
 		return err
 	}
 	defer releaseInput()
-	if workspace == "" {
-		s.mu.RLock()
-		workspace = s.lastWorkspaceKey
-		s.mu.RUnlock()
-	}
 	var committed domain.DomainEvent
 	var realtime json.RawMessage
 	var releaseEvent func()

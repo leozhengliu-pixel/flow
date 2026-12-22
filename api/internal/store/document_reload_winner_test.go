@@ -30,7 +30,7 @@ func TestDocumentReloadWinner(t *testing.T) {
 			return
 		}
 		commits++
-		if capture.recordFenced || capture.base == nil || capture.ownAdvance != 1 || capture.value.revision != capture.base.revision+1 {
+		if !capture.recordFenced || capture.base == nil || capture.ownAdvance != 1 || capture.value.revision != capture.base.revision+1 {
 			t.Fatal("expected a guarded editor commit advancing one revision")
 		}
 		final = capture.value

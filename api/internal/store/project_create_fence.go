@@ -22,6 +22,10 @@ type projectCreateFence struct {
 	actor  domain.Bootstrap
 }
 
+// The fence authorizes the requested team before the callback runs. A callback
+// that got no team and chose a default one needs the full inputs instead.
+var errProjectCreateDefaultTeam = errors.New("project create chose a default team")
+
 func simpleProjectCreate(ctx context.Context, input domain.ProjectMutationInput) bool {
 	actor, ok := actorFromContext(ctx)
 	return ok && actor.ID != "" && len(input.TeamIDs) <= 1 && input.LabelIDs == nil && input.LeadID == nil &&

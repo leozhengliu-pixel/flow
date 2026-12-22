@@ -25,6 +25,7 @@ type InstalledMetadataRead struct {
 	release    func()
 	selections map[*OwnedMetadataSelection]struct{}
 	closed     bool
+	pinned     bool // The caller asked for the generation of an earlier read.
 }
 
 // OwnedMetadataSelection owns Data and its complete processing/encoding
@@ -75,6 +76,7 @@ func (s *SQLiteStore) BeginInstalledMetadataRead(ctx context.Context, workspace 
 		return &InstalledMetadataRead{
 			store: s, workspace: strings.Clone(parent.workspace), source: source,
 			release: release, selections: map[*OwnedMetadataSelection]struct{}{},
+			pinned: true,
 		}, true, nil
 	}
 	for {

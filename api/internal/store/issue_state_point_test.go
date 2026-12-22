@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -116,6 +117,63 @@ func TestIssueStatePoint(t *testing.T) {
 	}
 	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM post_commit_jobs WHERE workspace_key=? AND kind=?", w, PostCommitProjectProgress).Scan(&jobs); err != nil || jobs != 1 {
 		t.Fatalf("progress jobs=%d err=%v", jobs, err)
+	}
+}
+
+// A stale server can hold a source but no directory for a delta. The state
+// change and other row writers must rebuild it instead of refusing for ever.
+// With a directory, a conflict costs a delta and never a full rebuild.
+func TestRowWritesRecoverLostPublication(t *testing.T) {
+	for _, test := range []struct {
+		write string
+		lost  bool
+	}{{"state", true}, {"state", false}, {"small-record", true}, {"small-record", false}} {
+		write := test.write
+		t.Run(fmt.Sprintf("%s/lost=%t", write, test.lost), func(t *testing.T) {
+			f, _, issue, scope := statePointFixture(t, false)
+			w := f.data.Workspace.URLKey
+			s := coldIncrementalReloadedView(t, f, w)
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), w, "state.peer", "", nil, func(data *domain.Bootstrap) error {
+				data.Projects[0].Name = "Renamed by a peer"
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if test.lost {
+				forgetColdPublications(s.metadataResidency, w)
+			}
+			if err := s.checkResidentMutationCopy(t.Context(), w); !errors.Is(err, errMutationCopyStale) {
+				t.Fatalf("the source is not stale: %v", err)
+			}
+			var trace WorkspaceReloadTrace
+			ctx := WithWorkspaceReloadTrace(priorityTestPolicy(t, s, w), &trace)
+			calls := 0
+			var err error
+			if write == "state" {
+				if s.pointStateID(ctx, w, scope) == "" {
+					t.Fatal("state change did not select the row writer")
+				}
+				_, err = s.UpdateIssueRecord(ctx, w, issue.ID, &issue.Version, scope, func(data *domain.Bootstrap, current *domain.Issue) error {
+					calls++
+					return statePointEdit(data, current)
+				})
+			} else {
+				err = s.smallRecordWrite(ctx, w, true, func(ctx context.Context, a *smallRecordAttempt) error {
+					calls++
+					return a.current(ctx)
+				})
+			}
+			if err != nil || calls != 1 {
+				t.Fatalf("write on a stale server: calls=%d err=%v", calls, err)
+			}
+			full, delta := 0, 1
+			if test.lost {
+				full, delta = 1, 0
+			}
+			if trace.FullAttempts != full || trace.DeltaAttempts != delta {
+				t.Fatalf("refresh used %d full builds and %d deltas, want %d and %d", trace.FullAttempts, trace.DeltaAttempts, full, delta)
+			}
+		})
 	}
 }
 

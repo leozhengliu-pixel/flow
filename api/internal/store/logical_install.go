@@ -73,18 +73,22 @@ func (s *SQLiteStore) installMetadataLogicalSource(workspace string, candidate *
 // A fenced candidate can be based on a partial image. Compare that image
 // under the same locks as the swap so no intervening install gets replaced.
 func (s *SQLiteStore) installLogicalCandidate(workspace string, candidate, expected *metadataLogicalSource, policy *fencedViewerPolicy, last ...bool) {
-	if retired := s.swapLogicalCandidate(workspace, candidate, expected, policy, nil, last...); retired != nil {
+	if retired := s.swapLogicalCandidate(workspace, candidate, expected, policy, false, last...); retired != nil {
 		retired.Release()
 	}
 }
 
 // Return the displaced or rejected reference to the caller. Final cleanup
 // may close a spool, so it must happen after the install locks are released.
-func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected *metadataLogicalSource, policy *fencedViewerPolicy, editor *residentDocumentEdit, last ...bool) *metadataLogicalSource {
+func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected *metadataLogicalSource, policy *fencedViewerPolicy, exact bool, last ...bool) *metadataLogicalSource {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.metadataResidency
 	r.mu.Lock()
+	if exact && (r.logical[workspace] != expected || expected.behind.Load() || metadataStampPrecedes(candidate.committedStamp(), r.stamps[workspace])) {
+		r.mu.Unlock()
+		return candidate
+	}
 	if r.logical == nil {
 		r.logical = map[string]*metadataLogicalSource{}
 	}
@@ -92,13 +96,6 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 	committed := candidate.committedStamp()
 	if metadataStampPrecedes(committed, r.stamps[workspace]) || previous != nil && metadataStampPrecedes(committed, previous.committedStamp()) {
 		markDroppedCommit(previous)
-		r.mu.Unlock()
-		return candidate
-	}
-	if editor != nil && previous != nil && editor.coveredByDocumentReload(previous, committed, r.stamps[workspace], r.applied[workspace]) {
-		if len(last) != 0 && last[0] {
-			s.lastWorkspaceKey = workspace
-		}
 		r.mu.Unlock()
 		return candidate
 	}

@@ -62,7 +62,7 @@ func (a *smallRecordAttempt) beginDocumentCreateFence(ctx context.Context) (*doc
 	if team.Valid {
 		f.teams["teams"] = team.Int64
 	}
-	f.reuseInputs = revision == a.base.revision && a.source.Stamp() == a.base && !a.source.behind.Load()
+	f.reuseInputs = a.source != nil && revision == a.base.revision && a.source.Stamp() == a.base && !a.source.behind.Load()
 	return f, nil
 }
 
@@ -87,11 +87,20 @@ func (f *documentCreateFence) inputs(ctx context.Context, a *smallRecordAttempt,
 // required by document creates. Read the current order boundary here, after
 // acquiring that lock, so concurrent prepends get distinct positions.
 func (f *documentCreateFence) lock(ctx context.Context, a *smallRecordAttempt, doc domain.Document) error {
-	scope := MetadataRecordScope{
-		Fields: []string{"teams"},
-		Write:  []RecordKey{{Kind: "documents", ID: doc.ID}},
+	if err := f.reserve(ctx, a, doc); err != nil {
+		return err
 	}
-	if doc.ID == "" || !utf8.ValidString(doc.ID) || !validMetadataKey(scope.Write[0]) || len(doc.ProjectIDs) != 0 || doc.IssueID != "" {
+	if err := fenceFieldVersions(a.tx, a.workspace, []string{"teams"}, f.teams); err != nil {
+		return err
+	}
+	return f.prependOrder(ctx, a)
+}
+
+func (f *documentCreateFence) reserve(ctx context.Context, a *smallRecordAttempt, doc domain.Document) error {
+	scope := MetadataRecordScope{
+		Write: []RecordKey{{Kind: "documents", ID: doc.ID}},
+	}
+	if doc.ID == "" || !utf8.ValidString(doc.ID) || !validMetadataKey(scope.Write[0]) || a.source != nil && (len(doc.ProjectIDs) != 0 || doc.IssueID != "") {
 		return ErrBoundedMetadataCoverage
 	}
 	var root int64
@@ -103,9 +112,6 @@ func (f *documentCreateFence) lock(ctx context.Context, a *smallRecordAttempt, d
 	}
 	if root != f.root {
 		return ErrConcurrentWrite
-	}
-	if err := fenceFieldVersions(a.tx, a.workspace, scope.Fields, f.teams); err != nil {
-		return err
 	}
 	locked, err := a.tx.reserveAndLockVersions(a.workspace, scope.Write, scope.Write, true)
 	if err != nil {
@@ -131,6 +137,11 @@ func (f *documentCreateFence) lock(ctx context.Context, a *smallRecordAttempt, d
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	return nil
+}
+
+// Only the order boundary needs serialization with other prepends.
+func (f *documentCreateFence) prependOrder(ctx context.Context, a *smallRecordAttempt) error {
 	var first sql.NullInt64
 	if err := a.tx.QueryRowContext(ctx, "SELECT MIN(collection_order) FROM workspace_metadata_records WHERE workspace_key=? AND field='documents'", a.workspace).Scan(&first); err != nil {
 		return err

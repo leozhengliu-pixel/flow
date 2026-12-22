@@ -200,7 +200,7 @@ func TestDocumentSaveCompactIndependent(t *testing.T) {
 		data.Documents[0].Title = "changed"
 		return ref, nil
 	}, false, out)
-	if err != nil || !handled || !out.written || calls != 2 {
+	if err != nil || !handled || !out.written || calls != 1 {
 		t.Fatalf("handled=%t written=%t calls=%d err=%v", handled, out.written, calls, err)
 	}
 	installed := documentSaveInstalledProject(t, view, ws, id)

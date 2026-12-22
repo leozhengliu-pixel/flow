@@ -127,8 +127,8 @@ func (s *SQLiteStore) TryScheduledNotify(ctx context.Context, workspace string, 
 			return in.checkNotifyCommit(ctx, a, idx, run.ID)
 		})
 		if err != nil && tx.commitStarted {
-			// Even a driver busy error has an unknown outcome after COMMIT.
-			// Keep it out of the generic pre-commit retry classifier.
+			// The outcome is unknown. Keep the driver's error out of the
+			// generic pre-commit retry classifier.
 			commitErr = err
 			return errors.New("scheduled workflow commit outcome unknown")
 		}

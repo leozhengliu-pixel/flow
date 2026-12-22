@@ -47,7 +47,7 @@ func (s *SQLiteStore) SamplePostCommitBacklog(ctx context.Context, workspace str
 		COUNT(CASE WHEN NOT claimed AND attempts>0 THEN 1 END),
 		MIN(due_at)
 	FROM (
-		SELECT due_at, due_at<=? AS is_due, claim_token<>'' AS claimed, attempts
+		SELECT ` + postCommitDueSQL + ` AS due_at, ` + postCommitDueSQL + `<=? AS is_due, claim_token<>'' AS claimed, attempts
 		FROM post_commit_jobs WHERE workspace_key=?`
 	args := []any{now.UnixMilli(), workspace}
 	if s.dialect == "mysql" {

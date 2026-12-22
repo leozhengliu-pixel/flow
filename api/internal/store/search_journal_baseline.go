@@ -20,6 +20,9 @@ func (m *DatabaseMaintenance) CertifySearchJournalBaseline(ctx context.Context, 
 	if !s.RecordJournalReady() {
 		return ErrRecordJournalUnavailable
 	}
+	if !s.db.searchStamps.Load() {
+		return errSearchJournalRebuild
+	}
 	opts := metadataReadOptions(s.dialect)
 	opts.ReadOnly = false
 	tx, err := s.db.BeginTx(ctx, opts)

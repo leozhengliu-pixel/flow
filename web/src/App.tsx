@@ -1427,7 +1427,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     settleBootstrapRequest(request, load)
       .then(next => {
         if (cancelled) return;
-        if (request.controller.signal.aborted || next.viewer.id!==sessionViewerRef.current || retiredProjectRead(next)) { syncClientFor(next)?.dispose(); return; }
+        if (request.controller.signal.aborted || next.viewer.id!==sessionViewerRef.current) { syncClientFor(next)?.dispose(); return; }
+        // A session cache clear retired this read while it was in flight; nothing else would load the route, so read again.
+        if (retiredProjectRead(next)) { syncClientFor(next)?.dispose(); setBootstrapRetry(value => value + 1); return; }
         if (refreshIdentifier && (openIssueIdentifier.current !== refreshIdentifier || localCheckpointRef.current !== invalidatedBaseline)) return;
         bootstrapFailures.current = { key: '', count: 0 };
         rememberWorkspace(account.viewer.id, requestedWorkspaceKey);

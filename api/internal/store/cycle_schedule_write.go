@@ -347,7 +347,8 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 	}
 	defer finishTimestamps()
 	webhookEnabled := false
-	if s.webhookConfigured() && !deleting {
+	document, updatingDocument := profile.(*documentUpdateImageProfile)
+	if s.webhookConfigured() && !deleting && !(updatingDocument && document.request.EditorSave && s.DocumentPointSaveEnabled()) {
 		webhookEnabled, err = s.boundedLegacyWebhookNeeded(ctx, workspace)
 		if err != nil {
 			return err
@@ -1211,7 +1212,6 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 	// held it) committed nothing: it runs again once the budget has room
 	// for it (work_retry.go).
 	wait := time.Duration(metadataWorkRetryWait.Load())
-	document, updatingDocument := profile.(*documentUpdateImageProfile)
 	if updatingDocument && document.request.EditorSave {
 		wait = min(wait, documentSaveRetryWindow)
 	}
@@ -1242,7 +1242,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			attempts := fullMutationAttempts
 			if sessionDelete {
 				refresh = func(error) error {
-					return PreWriteDatabaseError(s.RefreshInstalledMetadataSource(attemptCtx, workspace))
+					return PreWriteDatabaseError(s.refreshCoordinatedSource(attemptCtx, workspace))
 				}
 			}
 			if pointDocument {

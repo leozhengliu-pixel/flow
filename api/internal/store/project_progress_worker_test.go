@@ -93,6 +93,51 @@ func TestProjectProgressOutboxCoalesces(t *testing.T) {
 	}
 }
 
+// A worker from before progress jobs existed claims every due row and fails
+// the kinds it does not know. It must never see a progress job, in any state.
+func TestProjectProgressHiddenFromOlderWorkers(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	view := scaleIssuePersistenceView(t, f, true, false)
+	scaleIssuePersistenceUpdate(t, view, workspace, issue, true)
+	hidden := func(state string) {
+		t.Helper()
+		// The older claim, without its LIMIT and with a clock years ahead.
+		var visible, all int
+		if err := f.db.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN due_at<=? THEN 1 END),COUNT(*) FROM post_commit_jobs WHERE workspace_key=? AND kind=?`,
+			time.Now().AddDate(100, 0, 0).UnixMilli(), workspace, PostCommitProjectProgress).Scan(&visible, &all); err != nil || visible != 0 || all != 1 {
+			t.Fatalf("%s: older worker sees %d of %d progress jobs, err=%v", state, visible, all, err)
+		}
+	}
+	hidden("queued")
+	// A logical clock before other fixtures' jobs on a shared database.
+	at := time.UnixMilli(-90000)
+	if _, err := f.db.ExecContext(ctx, `UPDATE post_commit_jobs SET due_at=? WHERE workspace_key=? AND kind=?`, postCommitDue(PostCommitProjectProgress, at), workspace, PostCommitProjectProgress); err != nil {
+		t.Fatal(err)
+	}
+	claim := func(now time.Time) PostCommitJob {
+		t.Helper()
+		job, err := view.ClaimPostCommitJob(ctx, now, time.Hour)
+		if err != nil || job.Workspace != workspace || job.Kind != PostCommitProjectProgress {
+			t.Fatalf("current worker claimed %q err=%v", job.Kind, err)
+		}
+		return job
+	}
+	job := claim(at)
+	hidden("claimed")
+	if err := view.renewProgressClaim(ctx, job, at.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	hidden("renewed")
+	if err := view.RetryPostCommitJob(ctx, job, at.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	hidden("retried")
+	if err := view.RunProjectProgressJob(ctx, claim(at.Add(2*time.Second))); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestProjectProgressOutboxRollback(t *testing.T) {
 	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
 	workspace := f.data.Workspace.URLKey

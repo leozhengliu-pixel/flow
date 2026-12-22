@@ -7,6 +7,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep document saves, moves, archiving and restoration available while another server’s workspace changes are still loading.
+
+- Record a failed webhook delivery while other servers keep changing the workspace. Such a record could be lost before.
+- Keep detecting concurrent changes to teams, states and labels on PostgreSQL after a server of an older version restarts.
+- Save issue comments, replies, edits, resolutions, reactions and thread subscriptions from the database rows they touch. They no longer wait for a replica to load another server's change, or for other writes in the workspace, and an unrelated permission change no longer answers 403. A policy that keeps changing during the request now answers 409.
+- Send webhooks, chat notifications and loop events to the receivers stored in the database when a replica has not loaded the latest change. A receiver another server just added is reached, and one it disabled or removed is not.
+- Keep project progress updates for a current server when servers of different versions run together or after a downgrade. Older servers no longer pick them up and fail them.
+- Stop rebuilding the MySQL search tables, which blocked issue edits, when upgrading.
+- Keep a file uploaded to a document when a project, cycle or initiative is created during the upload. The upload is refused only if the person has really lost access.
+
 - Reuse an issue event source for live and replay requests at the same version without serving a newer record to an older replay.
 
 - Read team visibility with the issue body for standalone realtime issues with no individual grants, saving one database round trip.

@@ -33,6 +33,11 @@ func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace 
 		return false
 	}
 	if err != nil {
+		// Registered writes now reserve their policy read here, before
+		// reaching the handler's ordinary write admission reporting.
+		if store.InteractiveWrite(r.Context()) && errors.Is(err, store.ErrMetadataWorkBudget) {
+			noteWriteRefusal(w, err)
+		}
 		issueRecordsErrorFor(w, r, err)
 		return false
 	}

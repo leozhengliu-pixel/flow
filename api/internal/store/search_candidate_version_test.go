@@ -64,6 +64,70 @@ func TestSearchCandidateMigrationResume(t *testing.T) {
 	}
 }
 
+// MySQL copies a table with a FULLTEXT index to add a column, and issue
+// writes wait for the copy. Startup must leave existing tables alone; search
+// keeps reading them, and only the offline backfill adds the columns.
+func TestSearchCandidateUpgradeKeepsMySQLTables(t *testing.T) {
+	config := preparationDatabase(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	for _, table := range searchCandidateTables {
+		for _, column := range []string{"source_version", "source_generation"} {
+			if _, err := f.db.ExecContext(ctx, "ALTER TABLE "+table+" DROP COLUMN "+column); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := f.db.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version=?", searchCandidateSchemaVersion); err != nil {
+		t.Fatal(err)
+	}
+	f.db.searchStamps.Store(false)
+
+	upgraded := openPreparationDatabase(t, config)
+	defer upgraded.Close()
+	mysql := f.dialect == "mysql"
+	check := func(stamped bool) {
+		t.Helper()
+		applied, err := upgraded.migrationApplied(ctx, searchCandidateSchemaVersion)
+		if err != nil || applied != stamped || upgraded.db.searchStamps.Load() != stamped {
+			t.Fatalf("applied=%v stamps=%v want=%v err=%v", applied, upgraded.db.searchStamps.Load(), stamped, err)
+		}
+		for _, table := range searchCandidateTables {
+			missing, err := upgraded.missingSearchColumns(ctx, table)
+			if err != nil || (len(missing) == 0) != stamped {
+				t.Fatalf("%s missing=%v want stamped=%v err=%v", table, missing, stamped, err)
+			}
+		}
+	}
+	search := func(title string) {
+		t.Helper()
+		found := 0
+		if err := upgraded.SearchIssueCandidateTerms(ctx, IssueRecordQuery{Workspace: workspace, Archived: "all"}, []string{title}, nil, 10, func(domain.Issue) error {
+			found++
+			return nil
+		}); err != nil || found != 1 {
+			t.Fatalf("%s issue hits=%d err=%v", title, found, err)
+		}
+		projects, err := upgraded.metadataSearchHits(ctx, workspace, title, []string{"projects"}, 10)
+		if err != nil || len(projects["projects"]) != 1 {
+			t.Fatalf("%s project hits=%v err=%v", title, projects, err)
+		}
+	}
+	check(!mysql)
+	issues := issueSearchProjectionIssues(f.data, 1)
+	issues[0].Title = "Kestrel07"
+	if err := upgraded.ImportIssues(ctx, workspace, issues); err != nil {
+		t.Fatal(err)
+	}
+	putSearchFixture(t, f, "projects", "upgrade-project", domain.Project{ID: "upgrade-project", Name: "Kestrel07"})
+	search("Kestrel07")
+	if err := upgraded.addSearchCandidateVersions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	search("Kestrel07")
+}
+
 func TestSearchCandidateStampRollback(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey

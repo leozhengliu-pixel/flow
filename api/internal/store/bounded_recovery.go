@@ -1191,6 +1191,7 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 	s.metadataResidency.mu.Lock()
 	base := s.metadataResidency.logical[workspace]
 	baseStamp, baseHead := s.metadataResidency.stamps[workspace], s.metadataResidency.applied[workspace]
+	baseBehind := base != nil && base.behind.Load()
 	hasLogical := base != nil || logical
 	s.metadataResidency.mu.Unlock()
 	if !s.metadataResidency.requireCoverage && !hasLogical {
@@ -1238,12 +1239,13 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 	if err != nil {
 		return err
 	}
-	installedExact := false
-	if current, err := s.retainMetadataLogicalSource(ctx, workspace); err == nil {
-		installedExact = current.Stamp() == storedStamp && s.checkColdProjectReuse(ctx, tx, storedStamp) == nil
-		current.Release()
-		if installedExact && !optimistic {
-			return tx.Commit()
+	if !optimistic {
+		if current, err := s.retainMetadataLogicalSource(ctx, workspace); err == nil {
+			exact := current.Stamp() == storedStamp && s.checkColdProjectReuse(ctx, tx, storedStamp) == nil
+			current.Release()
+			if exact {
+				return tx.Commit()
+			}
 		}
 	}
 	var head int64
@@ -1341,7 +1343,12 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 			canRetryAfterLocalInstall(stamp, current, winner.committedStamp(), policy, applied, currentHead)
 		behind := winner != nil && winner.behind.Load()
 		r.mu.Unlock()
-		if !unchanged || current != stamp || currentHead != head || currentGeneration != generation {
+		// The SQL stamp certifies the image, as for an incremental build.
+		// Comments and events can advance the journal without changing it.
+		// Install the head this snapshot captured and leave the later records
+		// to the next refresh, unless a local commit missed its installation.
+		advanced := currentHead > head && behind == baseBehind
+		if !unchanged || current != stamp || currentHead != head && !advanced || currentGeneration != generation {
 			if retry != nil && (unchanged || replaced) && base != nil && metadataStampPrecedes(stamp, current) &&
 				currentHead > head && currentGeneration == generation && state != nil &&
 				state.projectPhase == projectSplitComplete && state.generation == generation &&
@@ -1357,12 +1364,6 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 				}
 			}
 			return errResidentReloadRace
-		}
-		if installedExact {
-			installed, applied, ok := s.residentStamp(workspace)
-			if !ok || installed != stamp || applied != head {
-				return errResidentReloadRace
-			}
 		}
 	}
 	if err := s.installResidentPolicy(workspace, data, stamp, head, cost, source); err != nil {

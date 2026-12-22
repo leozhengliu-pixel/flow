@@ -87,6 +87,22 @@ func CompletesPostCommitWork(ctx context.Context) bool {
 	return ok
 }
 
+// Releases before project progress jobs claim every due row, whatever its
+// kind, and fail the ones they do not know. Progress jobs therefore store
+// their due time after progressDueOffset, which such a worker never reaches:
+// they wait for a current one, during a rolling upgrade or after a downgrade.
+const progressDueOffset = int64(1) << 52
+
+func postCommitDue(kind string, due time.Time) int64 {
+	if kind == PostCommitProjectProgress {
+		return progressDueOffset + due.UnixMilli()
+	}
+	return due.UnixMilli()
+}
+
+// postCommitDueSQL is the due time of a stored job of any kind.
+var postCommitDueSQL = fmt.Sprintf("CASE WHEN due_at>=%d THEN due_at-%d ELSE due_at END", progressDueOffset/2, progressDueOffset)
+
 func (s *SQLiteStore) createPostCommitSchema(ctx context.Context) error {
 	blob := "BLOB"
 	prefix := "CREATE INDEX IF NOT EXISTS "
@@ -160,8 +176,11 @@ func (s *SQLiteStore) ClaimPostCommitJob(ctx context.Context, now time.Time, lea
 	var job PostCommitJob
 	var payload []byte
 	var due int64
-	err := s.db.QueryRowContext(ctx, `SELECT id,workspace_key,kind,due_at,attempts,data FROM post_commit_jobs
-		WHERE due_at<=? ORDER BY due_at,id LIMIT 1`, now.UnixMilli()).Scan(&job.ID, &job.Workspace, &job.Kind, &due, &job.Attempts, &payload)
+	first := `SELECT * FROM (SELECT id,workspace_key,kind,due_at,attempts,data FROM post_commit_jobs WHERE `
+	err := s.db.QueryRowContext(ctx, `SELECT id,workspace_key,kind,due_at,attempts,data FROM (`+
+		first+`due_at<=? ORDER BY due_at,id LIMIT 1) ordinary UNION ALL `+
+		first+`due_at>=? AND due_at<=? ORDER BY due_at,id LIMIT 1) progress
+		) due ORDER BY `+postCommitDueSQL+`,id LIMIT 1`, now.UnixMilli(), progressDueOffset/2, progressDueOffset+now.UnixMilli()).Scan(&job.ID, &job.Workspace, &job.Kind, &due, &job.Attempts, &payload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PostCommitJob{}, nil
 	}
@@ -178,7 +197,7 @@ func (s *SQLiteStore) ClaimPostCommitJob(ctx context.Context, now time.Time, lea
 	// Claim only the state whose payload and kind were read above.
 	result, err := s.db.ExecContext(ctx, `UPDATE post_commit_jobs SET claim_token=?,due_at=?,attempts=attempts+1
 		WHERE id=? AND workspace_key=? AND kind=? AND due_at=? AND attempts=?`,
-		job.Token, now.Add(lease).UnixMilli(), job.ID, job.Workspace, job.Kind, due, job.Attempts)
+		job.Token, postCommitDue(job.Kind, now.Add(lease)), job.ID, job.Workspace, job.Kind, due, job.Attempts)
 	if err != nil {
 		return PostCommitJob{}, err
 	}
@@ -196,7 +215,7 @@ func (s *SQLiteStore) ClaimPostCommitJob(ctx context.Context, now time.Time, lea
 }
 
 func (s *SQLiteStore) RetryPostCommitJob(ctx context.Context, job PostCommitJob, due time.Time) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE post_commit_jobs SET claim_token='',due_at=? WHERE id=? AND claim_token=?`, due.UnixMilli(), job.ID, job.Token)
+	result, err := s.db.ExecContext(ctx, `UPDATE post_commit_jobs SET claim_token='',due_at=? WHERE id=? AND claim_token=?`, postCommitDue(job.Kind, due), job.ID, job.Token)
 	return confirmPostCommitClaim(result, err)
 }
 

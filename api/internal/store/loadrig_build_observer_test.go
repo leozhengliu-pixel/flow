@@ -30,7 +30,9 @@ func TestLoadRigBuildOwnership(t *testing.T) {
 	req, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan bool, 1)
-	go func() { done <- view.refreshDocumentSaveSource(req, ws) }()
+	go func() {
+		done <- view.tryRefreshKnownMetadataSource(context.WithValue(req, documentSaveCatchUpKey{}, ws), ws)
+	}()
 	for q.members() != 2 {
 		select {
 		case <-done:

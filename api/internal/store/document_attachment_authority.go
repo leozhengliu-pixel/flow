@@ -3,8 +3,15 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
+
+// ErrAttachmentPolicyChanged reports that some access policy of the workspace
+// changed after the upload was authorized. A new project or cycle does that
+// too, so the caller must evaluate access again before refusing. A caller that
+// cannot do so treats it as ErrAuthForbidden.
+var ErrAttachmentPolicyChanged = fmt.Errorf("the workspace access policy changed during the upload: %w", ErrAuthForbidden)
 
 type attachmentAuthorityKey struct{}
 type attachmentAuthority struct {
@@ -43,7 +50,8 @@ func checkAttachmentAuthority(ctx context.Context, tx *sqlTx, workspaceID string
 }
 
 // WithAttachmentSessionPolicy binds the browser's authorization check and
-// workspace-specific session deadline to every subsequent write attempt.
+// workspace-specific session deadline to the next write. Read the epoch before
+// checking access; a later change is reported as ErrAttachmentPolicyChanged.
 func WithAttachmentSessionPolicy(ctx context.Context, epoch string, expires time.Time) (context.Context, error) {
 	a, ok := ctx.Value(attachmentAuthorityKey{}).(attachmentAuthority)
 	if !ok || a.session == "" || a.workspaceID == "" || epoch == "" || !expires.After(time.Now()) {
@@ -54,7 +62,7 @@ func WithAttachmentSessionPolicy(ctx context.Context, epoch string, expires time
 }
 
 // WithAttachmentKeyEpoch carries the stamp read before validating a live
-// API key. The same stamp must survive every write attempt.
+// API key. A later change is reported as ErrAttachmentPolicyChanged.
 func WithAttachmentKeyEpoch(ctx context.Context, epoch string, expires *time.Time, inheritedScope bool) (context.Context, error) {
 	authority, ok := ctx.Value(attachmentAuthorityKey{}).(attachmentAuthority)
 	if !ok || authority.workspaceID == "" || epoch == "" || authority.session != "" {
@@ -80,8 +88,11 @@ func (s *SQLiteStore) checkAttachmentPolicyEpoch(ctx context.Context, tx *sqlTx,
 	if err != nil {
 		return err
 	}
-	if current != authority.epoch || authority.expires != nil && !authority.expires.After(time.Now()) {
+	if authority.expires != nil && !authority.expires.After(time.Now()) {
 		return ErrAuthForbidden
+	}
+	if current != authority.epoch {
+		return ErrAttachmentPolicyChanged
 	}
 	return nil
 }

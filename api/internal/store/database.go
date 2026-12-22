@@ -83,7 +83,8 @@ type sqlDatabase struct {
 	projectProgressCompaction     bool
 	projectSplitReads             atomic.Bool
 	searchAsync                   atomic.Bool
-	searchRules                   string // immutable fingerprint computed before serving
+	searchStamps                  atomic.Bool // the search tables have their source stamp columns
+	searchRules                   string      // immutable fingerprint computed before serving
 	labelDeleteOnce               sync.Once
 	labelDeleteSlots              *semaphore.Weighted
 	labelDeleteLimit              int64
@@ -100,7 +101,6 @@ type sqlDatabase struct {
 	legacyDocumentPacking        atomic.Bool
 	recoverDocumentCheckpoints   atomic.Bool
 	packedDocuments              atomic.Bool
-	documentSaves                documentSaveQueues
 	committedNumbers             committedNumberQueue
 	// searchMaxChars caps the text indexed per issue and per document; 0
 	// indexes everything.
@@ -212,6 +212,8 @@ type sqlTx struct {
 	sharedProjectCatalog   bool
 	metadataCommitStamps   map[string]*metadataCommitStamp
 	writeLockAcquired      time.Time
+	// commitStarted means that a failed Commit may have committed. It stays
+	// false if the database refused COMMIT and rolled the transaction back.
 	commitStarted          bool
 	// Staged input must be consumed and deleted before its write commits.
 	metadataSQLStages      int
@@ -408,6 +410,7 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			// It may have committed all the same.
 			write.fail()
 		}
+		tx.commitStarted = !commitRolledBack(err)
 		return err
 	}
 	if write != nil {

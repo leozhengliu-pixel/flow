@@ -290,7 +290,7 @@ func (s *SQLiteStore) issueTextSelection(workspace, term string) (string, []any)
 	if s.dialect == "postgres" {
 		match = s.postgresSearchMatch()
 	}
-	return "SELECT s.issue_id FROM issue_search_documents s WHERE s.workspace_key=? AND " + match + " AND " + searchCandidateCurrent(s.dialect, "s", "'issues'", "issue_id"), []any{workspace, value}
+	return "SELECT s.issue_id FROM issue_search_documents s WHERE s.workspace_key=? AND " + match + " AND " + s.searchCandidateCurrent("s", "'issues'", "issue_id"), []any{workspace, value}
 }
 
 func sqliteIssueTextSelection(workspace, match string) (string, []any) {

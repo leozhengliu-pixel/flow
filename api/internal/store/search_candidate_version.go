@@ -9,15 +9,41 @@ import (
 
 const searchCandidateSchemaVersion = 56
 
-// The search tables are created after the base schema migrations. Keep the
-// columns nullable so synchronous writers continue using the existing index
-// during a rolling upgrade. No search document is rewritten by this stage.
+// The search tables are created after the base schema migrations. The columns
+// are nullable: only an offline journal backfill stamps a document, and until
+// then synchronous writers maintain every copy. MySQL cannot add a column to a
+// table with a FULLTEXT index without copying it and blocking its writers, so
+// an existing MySQL deployment keeps its tables until that backfill runs.
 func (s *SQLiteStore) ensureSearchCandidateVersions(ctx context.Context) error {
 	applied, err := s.migrationApplied(ctx, searchCandidateSchemaVersion)
-	if err != nil || applied {
+	if err != nil {
 		return err
 	}
-	for _, table := range []string{"issue_search_documents", "metadata_search_documents"} {
+	if applied {
+		s.db.searchStamps.Store(true)
+		return nil
+	}
+	if s.dialect == "mysql" {
+		for _, table := range searchCandidateTables {
+			missing, err := s.missingSearchColumns(ctx, table)
+			if err != nil || len(missing) != 0 {
+				return err
+			}
+		}
+	}
+	return s.addSearchCandidateVersions(ctx)
+}
+
+var searchCandidateTables = []string{"issue_search_documents", "metadata_search_documents"}
+
+// addSearchCandidateVersions can rebuild the search tables on MySQL. Startup
+// calls it there only when no column is missing; the offline backfill calls it
+// for any table.
+func (s *SQLiteStore) addSearchCandidateVersions(ctx context.Context) error {
+	if s.db.searchStamps.Load() {
+		return nil
+	}
+	for _, table := range searchCandidateTables {
 		missing, err := s.missingSearchColumns(ctx, table)
 		if err != nil {
 			return err
@@ -40,8 +66,11 @@ func (s *SQLiteStore) ensureSearchCandidateVersions(ctx context.Context) error {
 			}
 		}
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?) ON CONFLICT DO NOTHING`, searchCandidateSchemaVersion, "search candidate source versions", formatStoredTime(time.Now()))
-	return err
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?) ON CONFLICT DO NOTHING`, searchCandidateSchemaVersion, "search candidate source versions", formatStoredTime(time.Now())); err != nil {
+		return err
+	}
+	s.db.searchStamps.Store(true)
+	return nil
 }
 
 func (s *SQLiteStore) missingSearchColumns(ctx context.Context, table string) ([]string, error) {
@@ -79,6 +108,14 @@ func (s *SQLiteStore) missingSearchColumns(ctx context.Context, table string) ([
 // CASE keeps the common synchronous path out of the correlated key lookups.
 // Versioned hits compare the physical key, including binary MySQL identity,
 // before any result cap. A gap or a different generation invalidates a stamp.
+// Without the stamp columns every copy is maintained synchronously.
+func (s *SQLiteStore) searchCandidateCurrent(alias, field, key string) string {
+	if !s.db.searchStamps.Load() {
+		return "1=1"
+	}
+	return searchCandidateCurrent(s.dialect, alias, field, key)
+}
+
 func searchCandidateCurrent(dialect, alias, field, key string) string {
 	identity := func(column string) string { return recordJournalIdentitySQL(dialect, column) }
 	workspace := identity(alias + ".workspace_key")

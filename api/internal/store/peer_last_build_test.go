@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"flow/api/internal/idgen"
 )
 
 func TestPeerInstallLastBuildOffLock(t *testing.T) {
@@ -115,6 +119,139 @@ func testLastBuildOffLock(t *testing.T, peerInstall bool) {
 				t.Fatal(err)
 			}
 			coldIncrementalAssertExact(t, peer, view, ws, "recovery after rejected install")
+		})
+	}
+}
+
+// appendCommentEvent advances only the journal. Project, label and team
+// events also move the metadata revision (hotCacheTouch).
+func appendCommentEvent(t *testing.T, f scaleFixture, tx *sqlTx) {
+	t.Helper()
+	if _, err := insertDomainEvent(t.Context(), tx, domainEventRow{ID: idgen.New("comment-event-"), Type: "comment.created",
+		WorkspaceKey: f.data.Workspace.URLKey, WorkspaceID: f.data.Workspace.ID, AggregateID: "journal-comment",
+		Payload: []byte("{}"), CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+		t.Error(err)
+	}
+}
+
+// A comment or an event advances the journal without changing the metadata
+// revision. A full reload of an image already at that revision must finish.
+func TestFullReloadAdvancesJournalAtSameRevision(t *testing.T) {
+	for _, mode := range []string{"ordinary", "peer"} {
+		t.Run(mode, func(t *testing.T) {
+			peer, view, ws := coldIncrementalFixture(t)
+			start, applied, _ := view.residentStamp(ws)
+			tx, err := peer.db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			appendCommentEvent(t, peer, tx)
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			head := scaleHead(t, peer)
+			if stamp, err := readMetadataStamp(t.Context(), peer.db, ws); err != nil || stamp != start || head == strconv.FormatInt(applied, 10) {
+				t.Fatalf("the event must advance only the journal: %v", err)
+			}
+			// Without a derivable publication the reload reads the full image.
+			forgetColdPublications(view.metadataResidency, ws)
+			ctx := t.Context()
+			if mode == "peer" {
+				ctx = WithPeerInstall(ctx)
+			}
+			var trace WorkspaceReloadTrace
+			if err := view.ReloadWorkspace(WithWorkspaceReloadTrace(ctx, &trace), ws); err != nil {
+				t.Fatalf("reload of a current image failed after %d full builds: %v", trace.FullAttempts, err)
+			}
+			if stamp, applied, _ := view.residentStamp(ws); stamp != start || strconv.FormatInt(applied, 10) != head || trace.FullAttempts != 1 {
+				t.Fatalf("applied %d after %d full builds, want head %s after one", applied, trace.FullAttempts, head)
+			}
+			coldIncrementalAssertExact(t, peer, view, ws, "journal-only reload")
+		})
+	}
+}
+
+// Comments can keep arriving while a full reload builds its image. They do
+// not change the image, so the first build must be installed at the journal
+// head it read. A metadata change in the same window still needs a rebuild.
+func TestFullReloadInstallsWhileJournalAdvances(t *testing.T) {
+	for _, mode := range []string{"ordinary", "peer"} {
+		t.Run(mode, func(t *testing.T) {
+			peer, view, ws := coldIncrementalFixture(t)
+			start, _, _ := view.residentStamp(ws)
+			appendEvent := func() {
+				tx, err := peer.db.BeginTx(t.Context(), nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer tx.Rollback()
+				appendCommentEvent(t, peer, tx)
+				if err := tx.Commit(); err != nil {
+					t.Error(err)
+				}
+			}
+			ctx := t.Context()
+			if mode == "peer" {
+				ctx = WithPeerInstall(ctx)
+			}
+			reload := func(hook func()) (WorkspaceReloadTrace, string) {
+				t.Helper()
+				appendEvent()
+				read := scaleHead(t, peer)
+				forgetColdPublications(view.metadataResidency, ws)
+				old := residentReloadBeforeInstall.Swap(&hook)
+				defer residentReloadBeforeInstall.Store(old)
+				var trace WorkspaceReloadTrace
+				if err := view.ReloadWorkspace(WithWorkspaceReloadTrace(ctx, &trace), ws); err != nil {
+					t.Fatalf("reload failed after %d full builds: %v", trace.FullAttempts, err)
+				}
+				return trace, read
+			}
+			trace, read := reload(appendEvent)
+			if stamp, applied, _ := view.residentStamp(ws); stamp != start || strconv.FormatInt(applied, 10) != read || trace.FullAttempts != 1 {
+				t.Fatalf("applied %d after %d full builds, want the head it read, %s, after one", applied, trace.FullAttempts, read)
+			}
+			if scaleHead(t, peer) == read {
+				t.Fatal("no event arrived during the build")
+			}
+			// The copy does not claim the records after that head. A refresh
+			// at the same revision keeps it, and one after a metadata change
+			// behind the unread event brings that change in.
+			if err := view.ReloadWorkspace(ctx, ws); err != nil {
+				t.Fatal(err)
+			}
+			if stamp, applied, _ := view.residentStamp(ws); stamp != start || strconv.FormatInt(applied, 10) != read && strconv.FormatInt(applied, 10) != scaleHead(t, peer) {
+				t.Fatalf("a refresh without a metadata change installed %+v at %d", stamp, applied)
+			}
+			tx := beginFenceTx(t, peer.SQLiteStore)
+			journalScalePut(t, tx, ws, "workspaceSettings", "requireTwoFactor", true)
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.ReloadWorkspace(ctx, ws); err != nil {
+				t.Fatal(err)
+			}
+			coldIncrementalAssertExact(t, peer, view, ws, "change behind the unread event")
+			start, _, _ = view.residentStamp(ws)
+
+			changed := false
+			reload(func() {
+				appendEvent()
+				if !changed {
+					changed = true
+					tx := beginFenceTx(t, peer.SQLiteStore)
+					journalScalePut(t, tx, ws, "workspaceSettings", "requireTwoFactor", false)
+					if err := tx.Commit(); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			if stamp, _, _ := view.residentStamp(ws); stamp == start {
+				t.Fatal("installed an image older than the committed metadata")
+			}
+			coldIncrementalAssertExact(t, peer, view, ws, "reload during metadata and journal writes")
 		})
 	}
 }

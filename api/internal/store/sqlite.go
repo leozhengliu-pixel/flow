@@ -1778,6 +1778,9 @@ func (s *SQLiteStore) dispatchMutation(ctx context.Context, workspaceKey, eventT
 	}
 	if s.metadataResidency != nil {
 		ctx = trackMetadataWorkDemand(ctx)
+		if write := discussionWriteFrom(ctx); write != nil {
+			return s.writeDiscussion(ctx, workspaceKey, eventType, payload, write, mutate)
+		}
 		if advancedScheduleMaintenance(ctx) != nil && eventType == "schedules.maintained" {
 			return s.mutateBoundedAdvancedSchedule(ctx, workspaceKey, eventType, payload, mutate)
 		}
@@ -2373,6 +2376,11 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 		// commit while it runs (see recordWriteTxOptions).
 		options = s.recordTxOptions()
 	}
+	if event != nil && event.Type == "webhook.deleted" {
+		// A failure that commits while the deletion waits for its lock must
+		// be visible to the read that follows (deleteLateWebhookFailures).
+		options = s.recordTxOptions()
+	}
 	tx, err := s.db.BeginTx(ctx, options)
 	if err != nil {
 		return err
@@ -2499,6 +2507,11 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 	}
 	if before != nil && !scopedMetadataAlreadyPersisted(ctx) {
 		stored := *before
+		if event != nil {
+			if err := s.deleteLateWebhookFailures(ctx, tx, workspaceKey, event.Type, before, &data); err != nil {
+				return err
+			}
+		}
 		if base != nil && len(base.progressProjects) > 0 {
 			var err error
 			if stored, err = s.rebuildProgressTx(ctx, tx, workspaceKey, stored, &data, base.progressProjects); err != nil {

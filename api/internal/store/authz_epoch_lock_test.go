@@ -34,16 +34,18 @@ func TestAuthzEpochLockSiteInventory(t *testing.T) {
 	locked := map[string][]string{
 		// Issue PATCH: shared unless the input moves team or parent.
 		"SQLiteStore.validateIssuePointWrite": {"authzEpochLockClause(s.dialect, mode)", "authzEpochShared", "authzEpochExclusive", "read.pointPolicyNeutral"},
+		// The caller of lockWriteAuthority chooses. A foreign home is shared.
+		"lockAuthzEpochRow": {"authzEpochLockClause(tx.dialect, mode)"},
 		// The caller chooses (authorizationEpochCallers).
 		"smallRecordAttempt.authorizationEpoch": {"`+lock"},
 		// Unverified packed rows and changes to stored policy require exclusive access.
-		"residentDocumentEdit.lockEditorSaveEpoch": {"authzEpochLockClause(tx.dialect, mode)", "authzEpochShared", "authzEpochExclusive", "e.writesPolicy"},
+		"residentDocumentEdit.lockEditorSaveEpoch": {"e.store.lockWriteAuthority(ctx, tx, authority, mode)", "authzEpochShared", "authzEpochExclusive", "e.writesPolicy"},
 		// Membership was committed separately. Audit and event writes are policy neutral.
 		"SQLiteStore.TryRecordTeamMemberAudit": {"authzEpochLockClause(tx.dialect, authzEpochShared)"},
 		// Checkpoints write only their own tables.
 		"SQLiteStore.StageDocumentCheckpoint": {"authzEpochLockClause(s.dialect, authzEpochShared)"},
 		// Body deltas write only receipts (documentBodyReadLock).
-		"SQLiteStore.lockDocumentBodyEpoch": {"` + lock"},
+		"SQLiteStore.lockBodyPolicy": {"` + lock"},
 	}
 	authorizationEpochCallers := map[string]string{
 		// Preimages are unlocked. Each writer rechecks at its final lock mode.
@@ -113,7 +115,7 @@ func TestAuthzEpochLockSiteInventory(t *testing.T) {
 			if key == "SQLiteStore.documentBodyReadLock" && strings.Contains(body, "FOR UPDATE") {
 				t.Error("document body deltas hold the epoch shared")
 			}
-			if lockedRead.MatchString(body) {
+			if lockedRead.MatchString(body) || key == "residentDocumentEdit.lockEditorSaveEpoch" {
 				foundLocked[key] = true
 				want, ok := locked[key]
 				if !ok {

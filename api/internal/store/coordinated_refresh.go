@@ -67,7 +67,8 @@ func (s *SQLiteStore) refreshCoordinatedSourceWithRetry(ctx context.Context, wor
 		err = s.reloadResidentWorkspaceLogical(context.WithValue(ctx, optimisticResidentReloadKey{}, true), workspace, true)
 	}
 	if errors.Is(err, errResidentReloadRace) {
-		return errors.Join(errMutationCopyStale, err)
+		// Nothing was written. Keep the conflict and signal a safe retry.
+		return errors.Join(ErrDatabaseWriteBusy, errMutationCopyStale, err)
 	}
 	return err
 }

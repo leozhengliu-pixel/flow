@@ -368,7 +368,9 @@ func (s *SQLiteStore) scopedWriterAttempts(ctx context.Context, workspace string
 func (s *SQLiteStore) refreshConflictedLogicalMetadata(ctx context.Context, workspace string) func(error) error {
 	return func(conflict error) error {
 		if errors.Is(conflict, errMutationCopyStale) {
-			return PreWriteDatabaseError(s.RefreshInstalledMetadataSource(ctx, workspace))
+			// The refresh recovers a source whose publication was lost.
+			// A delta alone would refuse this write on every attempt.
+			return PreWriteDatabaseError(s.refreshCoordinatedSource(ctx, workspace))
 		}
 		keys, ok := conflictedMetadataKeys(conflict)
 		if !ok {

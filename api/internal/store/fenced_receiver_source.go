@@ -13,7 +13,7 @@ import (
 // reading the root length and reading its bytes. Read both in one statement,
 // including the stamp that must still match for every additional page.
 // The caller holds the directory parser lease and owns the returned source.
-func (a *smallRecordAttempt) readReceiverSource(ctx context.Context) (*metadataLogicalSource, error) {
+func (a *smallRecordAttempt) readReceiverSource(ctx context.Context, names ...string) (*metadataLogicalSource, error) {
 	s := a.store
 	ctx = s.metadataLogicalScratchContext(ctx, a.workspace)
 	read := &MetadataCollectionRead{ctx: ctx}
@@ -21,7 +21,10 @@ func (a *smallRecordAttempt) readReceiverSource(ctx context.Context) (*metadataL
 	if err := a.readReceiverRoot(ctx, read); err != nil {
 		return nil, err
 	}
-	fields := map[string]bool{"workspace": true, "webhooks": true, "loops": true, "integrationConnections": true}
+	fields := map[string]bool{"workspace": true}
+	for _, name := range names {
+		fields[name] = true
+	}
 	source, err := s.recoverRawMetadataLogicalSource(ctx, a.tx, a.workspace, read, read.stamp, s.metadataResidency != nil && s.metadataResidency.requireCoverage, fields, nil, nil)
 	if err != nil {
 		// Directory rows can also change between a header and its body.

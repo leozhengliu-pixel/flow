@@ -157,10 +157,6 @@ func (p *metadataLogicalPublication) certifyCommittedStamp(ctx context.Context, 
 }
 
 func (p *metadataLogicalPublication) Install() error {
-	return p.install(nil)
-}
-
-func (p *metadataLogicalPublication) install(editor *residentDocumentEdit) error {
 	if p == nil || p.candidate == nil {
 		return ErrBoundedMetadataCoverage
 	}
@@ -197,7 +193,7 @@ func (p *metadataLogicalPublication) install(editor *residentDocumentEdit) error
 			}
 			p.store.writeMu.Lock()
 			traceLocked(p.ctx)
-			retired := p.store.swapLogicalCandidate(p.workspace, p.candidate, p.expected, p.policy, nil, p.issueDeleteInstall && p.last)
+			retired := p.store.swapLogicalCandidate(p.workspace, p.candidate, p.expected, p.policy, false, p.issueDeleteInstall && p.last)
 			traceUnlocked(p.ctx)
 			p.store.writeMu.Unlock()
 			if retired != nil {
@@ -209,22 +205,8 @@ func (p *metadataLogicalPublication) install(editor *residentDocumentEdit) error
 		p.candidate = nil
 		return nil
 	}
-	if editor != nil && p.exact && !p.capture.missedPeer && !p.capture.recordFenced && p.capture.ownAdvance == 1 {
-		timer := telemetry.Begin(p.ctx, telemetry.MetadataInstall)
-		retired := p.store.swapLogicalCandidate(p.workspace, p.candidate, nil, nil, editor, p.last)
-		timer.End()
-		// On rejection Close still owns the candidate. The editor must
-		// not record an advance through a generation never installed.
-		if retired != p.candidate {
-			p.candidate = nil
-			if retired != nil {
-				retired.Release()
-			}
-		}
-	} else {
-		p.store.installMetadataLogicalSourceTimed(p.ctx, p.workspace, p.candidate, p.last)
-		p.candidate = nil
-	}
+	p.store.installMetadataLogicalSourceTimed(p.ctx, p.workspace, p.candidate, p.last)
+	p.candidate = nil
 	p.store.mu.Lock()
 	p.store.forgetCopyRevisionLocked(p.workspace)
 	p.store.mu.Unlock()

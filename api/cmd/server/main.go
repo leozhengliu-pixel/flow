@@ -1068,13 +1068,13 @@ func newHandler(s *server) http.Handler {
 	mux.HandleFunc("PUT /api/issue-records/{id}/permissions", s.issueRecordAlias(s.replaceIssuePermissions))
 	mux.HandleFunc("PATCH /api/issue-records/{id}/permissions/{permissionId}", s.issueRecordAlias(s.updateIssuePermission))
 	mux.HandleFunc("DELETE /api/issue-records/{id}/permissions/{permissionId}", s.issueRecordAlias(s.deleteIssuePermission))
-	mux.HandleFunc("POST /api/issue-records/{id}/reactions", s.issueRecordAlias(s.toggleIssueReaction))
-	mux.HandleFunc("POST /api/issue-records/{id}/comments", s.issueRecordAlias(s.createComment))
-	mux.HandleFunc("PUT /api/issue-records/{id}/comments/{commentId}/subscription", s.issueRecordAlias(s.setThreadSubscription))
-	mux.HandleFunc("DELETE /api/issue-records/{id}/comments/{commentId}/subscription", s.issueRecordAlias(s.clearThreadSubscription))
-	mux.HandleFunc("PATCH /api/issue-records/{id}/comments/{commentId}", s.issueRecordAlias(s.updateComment))
-	mux.HandleFunc("DELETE /api/issue-records/{id}/comments/{commentId}", s.issueRecordAlias(s.deleteComment))
-	mux.HandleFunc("POST /api/issue-records/{id}/comments/{commentId}/reactions", s.issueRecordAlias(s.toggleCommentReaction))
+	mux.HandleFunc("POST /api/issue-records/{id}/reactions", s.discussionRoute(s.issueRecordAlias(s.toggleIssueReaction), s.toggleIssueReaction))
+	mux.HandleFunc("POST /api/issue-records/{id}/comments", s.discussionRoute(s.issueRecordAlias(s.createComment), s.createComment))
+	mux.HandleFunc("PUT /api/issue-records/{id}/comments/{commentId}/subscription", s.discussionRoute(s.issueRecordAlias(s.setThreadSubscription), s.setThreadSubscription))
+	mux.HandleFunc("DELETE /api/issue-records/{id}/comments/{commentId}/subscription", s.discussionRoute(s.issueRecordAlias(s.clearThreadSubscription), s.clearThreadSubscription))
+	mux.HandleFunc("PATCH /api/issue-records/{id}/comments/{commentId}", s.discussionRoute(s.issueRecordAlias(s.updateComment), s.updateComment))
+	mux.HandleFunc("DELETE /api/issue-records/{id}/comments/{commentId}", s.discussionRoute(s.issueRecordAlias(s.deleteComment), s.deleteComment))
+	mux.HandleFunc("POST /api/issue-records/{id}/comments/{commentId}/reactions", s.discussionRoute(s.issueRecordAlias(s.toggleCommentReaction), s.toggleCommentReaction))
 	mux.HandleFunc("POST /api/issue-records/{id}/relations", s.issueRecordAlias(s.createRelation))
 	mux.HandleFunc("DELETE /api/issue-records/{id}/relations/{relationId}", s.issueRecordAlias(s.deleteRelation))
 	mux.HandleFunc("POST /api/issue-records/{id}/attachments", s.issueRecordAlias(s.createAttachment))
@@ -1208,18 +1208,18 @@ func newHandler(s *server) http.Handler {
 	mux.HandleFunc("PATCH /api/issues/{id}", s.updateIssue)
 	mux.HandleFunc("PUT /api/issues/{id}/releases", s.setIssueReleases)
 	mux.HandleFunc("DELETE /api/issues/{id}", s.deleteIssue)
-	mux.HandleFunc("POST /api/issues/{id}/reactions", s.toggleIssueReaction)
+	mux.HandleFunc("POST /api/issues/{id}/reactions", s.discussionRoute(s.toggleIssueReaction, s.toggleIssueReaction))
 	mux.HandleFunc("POST /api/issues/batch", s.batchUpdate)
-	mux.HandleFunc("POST /api/issues/{id}/comments", s.createComment)
+	mux.HandleFunc("POST /api/issues/{id}/comments", s.discussionRoute(s.createComment, s.createComment))
 	mux.HandleFunc("GET /api/issues/{id}/comment-actions", s.listCommentActions)
 	mux.HandleFunc("POST /api/issues/{id}/comment-actions/{actionId}", s.resolveCommentAction)
 	mux.HandleFunc("GET /api/issue-records/{id}/comment-actions", s.issueRecordAlias(s.listCommentActions))
 	mux.HandleFunc("POST /api/issue-records/{id}/comment-actions/{actionId}", s.issueRecordAlias(s.resolveCommentAction))
-	mux.HandleFunc("PUT /api/issues/{id}/comments/{commentId}/subscription", s.setThreadSubscription)
-	mux.HandleFunc("DELETE /api/issues/{id}/comments/{commentId}/subscription", s.clearThreadSubscription)
-	mux.HandleFunc("PATCH /api/issues/{id}/comments/{commentId}", s.updateComment)
-	mux.HandleFunc("DELETE /api/issues/{id}/comments/{commentId}", s.deleteComment)
-	mux.HandleFunc("POST /api/issues/{id}/comments/{commentId}/reactions", s.toggleCommentReaction)
+	mux.HandleFunc("PUT /api/issues/{id}/comments/{commentId}/subscription", s.discussionRoute(s.setThreadSubscription, s.setThreadSubscription))
+	mux.HandleFunc("DELETE /api/issues/{id}/comments/{commentId}/subscription", s.discussionRoute(s.clearThreadSubscription, s.clearThreadSubscription))
+	mux.HandleFunc("PATCH /api/issues/{id}/comments/{commentId}", s.discussionRoute(s.updateComment, s.updateComment))
+	mux.HandleFunc("DELETE /api/issues/{id}/comments/{commentId}", s.discussionRoute(s.deleteComment, s.deleteComment))
+	mux.HandleFunc("POST /api/issues/{id}/comments/{commentId}/reactions", s.discussionRoute(s.toggleCommentReaction, s.toggleCommentReaction))
 	mux.HandleFunc("POST /api/issues/{id}/relations", s.createRelation)
 	mux.HandleFunc("DELETE /api/issues/{id}/relations/{relationId}", s.deleteRelation)
 	mux.HandleFunc("POST /api/issues/{id}/attachments", s.createAttachment)
@@ -5488,6 +5488,9 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx = state.retry.Context(ctx)
 	}
+	if read == nil {
+		ctx = discussionContext(r, "", "", nil)
+	}
 	err := s.store.MutateIssueCommentCreation(ctx, workspaceKey(r), id, input, payload, func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, id)
 		if err != nil {
@@ -5527,6 +5530,10 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 	if deferredNotifications && state.restart(r, err, read.Data.Workspace.ID, id) {
 		return
 	}
+	err, moved := s.settleDiscussion(r, err)
+	if moved {
+		return
+	}
 	// A canceled request does not tell us whether a commit succeeded.
 	// Preserve success and specific storage errors. Never replay a cancellation.
 	if deferredNotifications && state != nil && err == context.Canceled && r.Context().Err() == context.Canceled {
@@ -5561,7 +5568,7 @@ func (s *server) updateComment(w http.ResponseWriter, r *http.Request) {
 			eventType = "comment.unresolved"
 		}
 	}
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), eventType, issueID, commentUpdatedPayload{CommentUpdateInput: input, CommentID: commentID}, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(discussionContext(r, commentID, input.Body, input.BodyData), workspaceKey(r), eventType, issueID, commentUpdatedPayload{CommentUpdateInput: input, CommentID: commentID}, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Comments[issueID], func(comment domain.Comment) bool { return comment.ID == commentID })
 		if index < 0 {
 			return errNotFound
@@ -5586,6 +5593,10 @@ func (s *server) updateComment(w http.ResponseWriter, r *http.Request) {
 		appendIssueNotifications(data, *issue, activity, &updated)
 		return nil
 	})
+	err, moved := s.settleDiscussion(r, err)
+	if moved {
+		return
+	}
 	if errors.Is(err, errConflict) {
 		writeVersionConflict(w, current)
 		return
@@ -5598,7 +5609,7 @@ func (s *server) updateComment(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	issueID, commentID := r.PathValue("id"), r.PathValue("commentId")
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "comment.deleted", issueID, map[string]string{"commentId": commentID}, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(discussionContext(r, commentID, "", nil), workspaceKey(r), "comment.deleted", issueID, map[string]string{"commentId": commentID}, func(data *domain.Bootstrap) error {
 		before := len(data.Comments[issueID])
 		data.Comments[issueID] = slices.DeleteFunc(data.Comments[issueID], func(comment domain.Comment) bool {
 			return comment.ID == commentID || (comment.ParentID != nil && *comment.ParentID == commentID)
@@ -5612,6 +5623,10 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 		appendActivity(data, issueID, "comment.deleted", data.Viewer, map[string]string{"commentId": commentID})
 		return nil
 	})
+	err, moved := s.settleDiscussion(r, err)
+	if moved {
+		return
+	}
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
@@ -5630,7 +5645,7 @@ func (s *server) toggleCommentReaction(w http.ResponseWriter, r *http.Request) {
 	// The event payload records the comment and whether the reaction was
 	// added (webhooks send it as a Reaction create or remove).
 	input.CommentID, input.Added = commentID, nil
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "comment.reaction_toggled", issueID, &input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(discussionContext(r, commentID, "", nil), workspaceKey(r), "comment.reaction_toggled", issueID, &input, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Comments[issueID], func(comment domain.Comment) bool { return comment.ID == commentID })
 		if index < 0 {
 			return errNotFound
@@ -5655,6 +5670,10 @@ func (s *server) toggleCommentReaction(w http.ResponseWriter, r *http.Request) {
 		updated = *comment
 		return nil
 	})
+	err, moved := s.settleDiscussion(r, err)
+	if moved {
+		return
+	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
@@ -5667,7 +5686,7 @@ func (s *server) toggleIssueReaction(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var updated domain.Issue
 	input.CommentID, input.Added = "", nil
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "issue.reaction_toggled", id, &input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(discussionContext(r, "", "", nil), workspaceKey(r), "issue.reaction_toggled", id, &input, func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, id)
 		if err != nil {
 			return err
@@ -5693,6 +5712,10 @@ func (s *server) toggleIssueReaction(w http.ResponseWriter, r *http.Request) {
 		updated = *issue
 		return nil
 	})
+	err, moved := s.settleDiscussion(r, err)
+	if moved {
+		return
+	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
 

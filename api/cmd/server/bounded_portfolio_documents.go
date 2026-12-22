@@ -28,8 +28,9 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 	scopeInput := input
 	scopeInput.Archived = nil // Suggestion cleanup runs after the project commit.
 	scope, simple := boundedProjectEditScope(id, scopeInput)
-	admitted, pinned := r.Context().Value(summaryAdmissionKey{}).(summaryAdmission)
-	if pinned && (!simple || admitted.project != id) {
+	admitted := writeAdmissionFrom(r.Context())
+	pinned := admitted != nil
+	if pinned && (!simple || admitted.target != id) {
 		writeError(w, http.StatusForbidden, "This resource is outside your teams")
 		return
 	}
@@ -59,10 +60,9 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 			}
 			// Inline records still need the ordinary path. The existing
 			// admission prevents this recheck from pinning another snapshot.
-			if !s.authorizeWorkspaceRequest(w, r, authUser(r)) {
+			if !s.authorizeInstalledWrite(w, r) {
 				return
 			}
-			releaseColdWriteProjection(r)
 			// The key can be reused between authorization and a retry.
 			edit := mutate
 			mutate = func(data *domain.Bootstrap) error {
@@ -125,7 +125,23 @@ func (s *server) createPortfolioDocument(w http.ResponseWriter, r *http.Request)
 		ctx, closeOutputs = beginMetadataOutputReads(ctx)
 		defer closeOutputs()
 	}
+	sqlWrite := s.documentSQLWrite(r, input)
+	if sqlWrite {
+		ctx = store.WithDocumentUpdateWrite(ctx, s.documentSQLRequest(r, input, "", nil))
+	}
 	err := s.store.CreatePortfolioDocument(ctx, workspaceKey(r), selection, input, s.documentCreateCallback(input, viewer, &created))
+	if sqlWrite && s.restartWrite(r, err) {
+		return
+	}
+	if sqlWrite && errors.Is(err, store.ErrConcurrentWrite) {
+		writeVersionConflict(w, nil)
+		return
+	}
+	if sqlWrite && (errors.Is(err, store.ErrAuthExpired) || errors.Is(err, store.ErrAuthInvalid)) {
+		clearSessionCookie(w, r)
+		writeError(w, http.StatusUnauthorized, "Your workspace session has expired")
+		return
+	}
 	respondMutation(w, err, http.StatusCreated, created)
 }
 

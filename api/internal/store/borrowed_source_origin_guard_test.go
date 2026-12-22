@@ -50,7 +50,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// Application access indexes belong to the retained collection frames.
 	// Neither the read transaction nor a workspace snapshot enters the indexes.
 	// The startup OAuth client index migration retains no workspace reader.
-	// SQLite editor save admission owns only workspace keys and waiters.
+	// Document save admission holds its policy and grant only through the snapshot.
 	// A test observer of a statement's written bytes reads only the count.
 	// WAL search routing runs after an inherited reader check. It selects a
 	// pool for store-owned reads without binding workspace metadata.
@@ -151,11 +151,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "8d478c6d373c3fe67e1e3d33e77771a495ecb6fc723207a04dee9091df27ef4d",
+		"../../cmd/server/advanced_features.go": "7e64efb9b5cc2c36455e35be27e6e92831508b14a4065cf7e2946eae56a1687a",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "50bbda941db355f12f2ab24efdaf4b5c81b680be86ba57fa4acba1f50711f2e9",
+		"../../cmd/server/main.go":               "013fc68cd52c3c5486099318f6a305b1dd5aa1d9b63f4b103539daa3ba514533",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -179,8 +179,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_create_policy.go": "116fb1896a77fd4867edebbb7e66eaf1ca65f42c9d4800dab910db0651ecacb4",
 		// A point PATCH refreshes from the outer context after the failed read closes.
 		// The comment handler returns through the request read cleanup before authenticating again.
-		// Summary admission retries after read release and never carries an installed source.
-		"../../cmd/server/issue_record_authorization_read.go": "9680c8d13a0bc0d0450b98009f46106fa7f35c6445a38e7a6bb0f5e8ffb8438d",
+		// Registered writes retry their admission after read release and never carry an installed source.
+		"../../cmd/server/issue_record_authorization_read.go": "fe33c06c04646e03fe66480ec4cccc78a1925f35fa91ad2d0db348edd5b1ef20",
 		"../../cmd/server/issue_update_targets.go":            "9fcac2945c623d8824262201006ba806f9cbcb28c117c8bd020c45bfca7ab673",
 		"../../cmd/server/triage_suggestions.go":              "48b2e811a8f6ef5f5133493fce1d56fa77c95fc98307cac52ef3e03dd24ddbcb",
 		// Reject a delayed profile edit using the existing callback image before changing the workspace.
@@ -194,7 +194,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Remember explicit read-only repeatable reads on network transactions without retaining or borrowing a source.
 		// The load-test hook samples the selected pool without retaining the caller or its source.
 		// The numbering pool choice preserves the rejection of bound workspace reads.
-		"database.go":               "5a98c4e37649dab0c99179324d5c3914e1200ebfe381cf2774358237215571fa",
+		"database.go":               "42fe506fa71fdc42453862879939a934f84e0a44aac46e56b7c5a7ad5c1437b0",
 		"issue_access_metadata.go":  "471353ced56da42dd98851892f8971bea2b9e3d2f856f74a9f8fc66f6ee1ba48",
 		"metadata_decode.go":        "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":         "8f37beba9fe0d11948ddced8c29ab457ac59feb44b7fce4b8ec7f385fc4506c1",
@@ -243,7 +243,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_projection_read.go":   "af919e023b189c3be84dd2fc48daaef380fcfe8dfc606d378d8c63d840889670",
 		"collaboration_document_read.go": "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "759234608c4d30890c729ae3018aedd5793e04a0cf14034627f0f9ac1d5df4fa",
+		"cycle_schedule_write.go":        "924dc6d11805276b14e263c8d355b4c9e3ba8b7f0e21b7491b28febdd63c8357",
 		"delivery_context.go":            "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
 		// Preflight does not borrow callback inputs. Timestamp binding ends before each parser lease is released.
 		"desktop_ack_write.go":             "db0b43f428e99d0cd59eaef71b37b76b70624ad8ca1a0ad6da68c2a4eaf0ebd7",
@@ -282,7 +282,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"directory_reads.go": "ddf120de245606b25c161663df8331c6d676ec1084dafa1632801b216d17f380",
 		"../../cmd/server/internal_record_requirements.go": "308de7e3bb152d76cb20f5e8218026d58e6be8c84b2afc58631cc557ab7b08c0",
 		"read_leaf_rows.go":              "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
-		"resource_authorization_read.go": "497c488e0a52c65662f60aef9c7972481af69368fd30f62eff54f36ed5466339",
+		"resource_authorization_read.go": "db26a3e40b0a63ed571e9ac88f76c6f4a5fb56ce10dedfd6f0921200ae8aa6db",
 		// A resource directory can replace its installed source with owned
 		// frames from its SQL snapshot and retain the caller's handoff rules.
 		// Document pages and label or initiative pages retain separate SQL bindings.
@@ -316,7 +316,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and fill stamp, including canonical-only cache misses. Per-kind
 		// readers close before publication. The MySQL batch stays request-local.
 		// Select compact lead IDs before pagination without loading user profiles.
-		"search_metadata.go": "9b77177e282078b26c3249f6d7b57b96ba0e9eeed7762954105ea377a8473977",
+		"search_metadata.go": "8e793acdc4fe433dad738291ae698e8dcc9180ebe3302429153425c75dd7649b",
 		// Cold-request route: the cold store stays inside its callback.
 		"../../cmd/server/oauth_authorized_applications.go": "8a0e9bec2c8ea317de40e3e4872b8587a6930369391d9e70fa7b895c38c94e9a",
 		// The issue read owns a SQL transaction and the policy it uses.
@@ -334,7 +334,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Both logical and resident-policy installs check the sum on the live pool.
 		// The helper masks inherited snapshots and retains only the decision, never the reader.
 		// Session creation uses the same expected-source swap as summary writes after commit.
-		"logical_publication.go": "dca6d4ef0723e76ff4d597f9dc3d2fd1c19855c96eec20adbe28d211698d50e2",
+		"logical_publication.go": "acdc6bbe10b3bb8e08e5b272f5392dc0f99e092b63e2eaff2f51d87740f8b4ad",
+		// The editor binds the membership query to its own SQL snapshot.
+		// The reader closes before the callback, and only the committed
+		// overlay can acquire a retained logical source.
+		"document_save_record_fence.go": "d09bda61f3a47519a4596cd7b95335286ad5228332f48b456f948c3c46ba8ab0",
 		// Authority exports only workspace ID and epoch for the session handoff.
 		// Bind the scalar epoch to the existing reader, workspace and stamp without retaining another source.
 		// Stage accounting retains only durations and a fixed source label, never the reader or policy.
@@ -383,14 +387,14 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_progress_read.go": "59d21a2813c32105da1323d9f62a25c67646989371cfe2a05100bb761134dba5",
 		// Project resource authorization and final session validation use
 		// only the attempt's SQL reader. Neither context escapes to the callback.
-		"project_create_fence.go": "e3a013a915bb455784ab022aa6708846f38ef30d5483384703d69c0d1a0e0521",
+		"project_create_fence.go": "9c2e82130457f40cc272cc1fb8846494f6b39702b79f27efbaf9e9b013d58ff8",
 		// Summary preparation uses the same pinned reader for three session fields. No new borrowed reader is introduced.
 		// Only a summary read in the same fixed snapshot reuses the SQL revision. No source ownership or publication changes.
 		"project_resource_fence.go": "14a37505185aa0519d652497b339ad43a566bc2cbe9e472c36c72f653c485808",
 		// Recipient and chat checks use only the attempt's transaction.
 		// The private receiver source owns its pages and is closed before
 		// the predicate returns. Only a boolean reaches publication.
-		"fenced_webhook.go": "2b6a99c487219ddcf5501efc30046e5f75b854042147e6c912317ee2c97616a0",
+		"fenced_webhook.go": "4ea9611c533f4d9d9545acaa88fbc94ce9a36f5b5bacb1c16e51596b7c920f8c",
 		// Team settings credential checks use only the writer's SQL reader.
 		// The metadata callback never receives that context.
 		"team_mutation.go": "14835dfafb67239ad92fe6f6eaef523f978011bc15be70cd0936af8c5e57e61d",
@@ -402,6 +406,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"legacy_issue_write_authorization.go": "d41b19518097270d1a0e4dd7adcbcd23afb033ebbffc203843d2860147f88223",
 	}
 	want := map[string]int{
+		"document_save_record_fence.go:readSaveSnapshot:sql":                1,
 		"authz_epoch.go:AuthzEpoch:clear":                                   1,
 		"general_bootstrap_read.go:ValidateDelivery:clear":                  1,
 		"bounded_issue_lifecycle.go:checkAccess:metadata":                   1,

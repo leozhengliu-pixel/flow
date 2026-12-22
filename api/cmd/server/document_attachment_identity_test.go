@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -18,7 +19,7 @@ import (
 func TestDocumentAttachmentUploadIdentity(t *testing.T) {
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
 	for driver, repo := range scaleServerTestStores(t) {
-		for _, mode := range []string{"current", "logout", "recreated", "policy"} {
+		for _, mode := range []string{"current", "project", "cycle", "initiative", "longer-session", "logout", "suspended", "recreated", "policy"} {
 			t.Run(driver+"/"+mode, func(t *testing.T) {
 				if !repo.SmallRecordWritesEnabled() {
 					t.Fatal("expected the bounded document writer")
@@ -54,8 +55,57 @@ func TestDocumentAttachmentUploadIdentity(t *testing.T) {
 				})
 				defer repo.SetRealtimeSink(nil)
 				interleaved := false
+				reader := f.data.Viewer.ID
+				change := func(event string, edit func(*domain.Bootstrap)) {
+					t.Helper()
+					before, err := repo.DocumentBodySocketEpoch(t.Context(), workspace)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, event, "unrelated", nil, func(data *domain.Bootstrap) error {
+						edit(data)
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+					if after, err := repo.DocumentBodySocketEpoch(t.Context(), workspace); err != nil || after == before {
+						t.Fatalf("%s did not advance the access policy stamp: %v", event, err)
+					}
+				}
 				storage.cancel = func() {
 					switch mode {
+					case "project":
+						change("project.created", func(data *domain.Bootstrap) {
+							data.Projects = append(data.Projects, domain.Project{ID: "project_unrelated", Name: "Unrelated", TeamIDs: []string{data.Teams[0].ID}})
+						})
+					case "cycle":
+						change("cycle.created", func(data *domain.Bootstrap) {
+							data.Cycles = append(data.Cycles, domain.Cycle{ID: "cycle_unrelated", Name: "Unrelated", TeamID: data.Teams[0].ID})
+						})
+					case "initiative":
+						change("initiative.created", func(data *domain.Bootstrap) {
+							data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "initiative_unrelated", Name: "Unrelated"})
+						})
+					case "longer-session":
+						// The access rules changed, but this session still satisfies them.
+						change("workspace_preferences.updated", func(data *domain.Bootstrap) {
+							data.WorkspaceSettings.SessionDurationDays = 90
+						})
+					case "suspended":
+						other, _, err := repo.Register(t.Context(), "Second owner", idgen.New("attachment-owner-")+"@example.test", "attachment-fixture-password")
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := repo.EnsureWorkspaceMembership(t.Context(), f.data.Workspace.ID, other.ID); err != nil {
+							t.Fatal(err)
+						}
+						if err := repo.UpdateMemberRole(t.Context(), f.data.Workspace.ID, other.ID, "owner"); err != nil {
+							t.Fatal(err)
+						}
+						if err := repo.SuspendMember(t.Context(), f.data.Workspace.ID, f.data.Viewer.ID); err != nil {
+							t.Fatal(err)
+						}
+						reader = other.ID
 					case "policy":
 						auth, err := repo.SessionAuthentication(t.Context(), session.Value)
 						if err != nil || auth.MFAVerifiedAt != nil {
@@ -104,8 +154,11 @@ func TestDocumentAttachmentUploadIdentity(t *testing.T) {
 					t.Fatalf("upload did not reach storage, status=%d", w.Code)
 				}
 				want := 0
-				if mode == "current" {
+				switch mode {
+				case "current", "project", "cycle", "initiative", "longer-session":
 					want = 1
+				}
+				if want == 1 {
 					if w.Code != http.StatusCreated || storage.deleted != "" {
 						t.Errorf("live session status=%d deleted=%t", w.Code, storage.deleted != "")
 					}
@@ -130,7 +183,7 @@ func TestDocumentAttachmentUploadIdentity(t *testing.T) {
 				if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
-				read, err := repo.BeginDocumentRead(t.Context(), workspace, f.data.Viewer.ID, nil, store.DocumentReadRequest{Ref: doc.ID, SkipProjects: true})
+				read, err := repo.BeginDocumentRead(t.Context(), workspace, reader, nil, store.DocumentReadRequest{Ref: doc.ID, SkipProjects: true})
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -277,16 +277,20 @@ export function ProjectsPage({
     directoryRequest.current = controller
     let cancelled = false
     const load = async () => {
+      // A session cache clear (a resync or access change) retires reads in flight: ask again, the rows are still needed.
+      let retired = false
+      const reread = () => { retired = true; setDirectoryRetry(value => value + 1) }
       setDirectoryLoading(true)
       setDirectoryError(null)
       try {
         const read = beginProjectRead(workspaceKey)
         const page = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: 100 }, controller.signal, workspaceKey)
-        if (cancelled || !read.active() || activeDirectory.current !== directoryScope) return
+        if (cancelled || activeDirectory.current !== directoryScope) return
+        if (!read.active()) return reread()
         const rows = read.directory(page.items)
         startTransition(() => {
           setPagedProjects(current => {
-            if (!read.active()) return current
+            if (!read.active()) { queueMicrotask(reread); return current }
             if (!directoryWorkspaceId || !directoryWorkspaceKey || !directoryViewerId || directoryWorkspaceKey !== workspaceKey) return rows
             return mergeProjectSummaries({
               workspace: { id: directoryWorkspaceId, urlKey: directoryWorkspaceKey },
@@ -300,7 +304,7 @@ export function ProjectsPage({
       } catch (error) {
         if (!cancelled && !(error instanceof DOMException && error.name === 'AbortError')) setDirectoryError(error instanceof Error ? error.message : 'Could not load projects')
       } finally {
-        if (!cancelled) setDirectoryLoading(false)
+        if (!cancelled && !retired) setDirectoryLoading(false)
       }
     }
     const frame = requestAnimationFrame(() => { void load() })

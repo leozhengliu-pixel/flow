@@ -512,7 +512,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 	refresh := s.refreshConflictedLogicalMetadata(ctx, workspace)
 	if session {
 		refresh = func(error) error {
-			return PreWriteDatabaseError(s.RefreshInstalledMetadataSource(ctx, workspace))
+			return PreWriteDatabaseError(s.refreshCoordinatedSource(ctx, workspace))
 		}
 	}
 	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {

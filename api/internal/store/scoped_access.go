@@ -794,6 +794,9 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				inputCtx = context.WithValue(inputCtx, scopedEventFieldKey{}, scopedEventField{eventID: committed.ID, field: field})
 			}
 			if streamedScoped {
+				if err := s.deleteLateWebhookFailures(ctx, tx, workspace, event, &persistBefore, &complete); err != nil {
+					return err
+				}
 				if err := s.persistScopedCompleteFields(ctx, tx, workspace, &persistBefore, &complete, scope, inlineFields); err != nil {
 					return err
 				}
@@ -1041,7 +1044,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	}
 	refresh := s.refreshConflictedLogicalMetadata(ctx, workspace)
 	if viewWrite != nil && s.coordinator == nil {
-		refresh = func(error) error { return PreWriteDatabaseError(s.RefreshInstalledMetadataSource(ctx, workspace)) }
+		refresh = func(error) error { return PreWriteDatabaseError(s.refreshCoordinatedSource(ctx, workspace)) }
 	} else if profileFactory != nil && integrationDeliveryStreamEvent(ctx) != "" {
 		refresh = s.refreshIntegrationDeliveryConflict(ctx, workspace)
 	}

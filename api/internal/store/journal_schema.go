@@ -543,6 +543,8 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 			}
 			spec := recordJournalTrigger{name: "flow_rj_" + table + "_" + strings.ToLower(event), table: table, event: event}
 			workspace, field, id := row+".workspace_key", "", ""
+			// tail is where the second PostgreSQL trigger takes over the body.
+			tail := 0
 			switch table {
 			case "domain_events":
 				if event != "INSERT" {
@@ -633,8 +635,10 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 				}
 				spec.body = version(workspace, field, id, deleted) + dirty(workspace, field, id, table)
 				if table == "workspace_metadata_records" {
+					tail = len(spec.body)
 					spec.body += metadataFieldVersionTrigger(dialect, event, row)
 				} else if table == "workspace_states" && event != "DELETE" {
+					tail = len(spec.body)
 					spec.body += metadataRootVersionTrigger(dialect, event)
 				}
 				if table == "workspace_metadata_records" || table == "workspace_states" || table == "issue_records" || table == "workspace_content_records" {
@@ -714,6 +718,19 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 					condition += " AND (" + spec.condition + ")"
 				}
 				spec.condition = condition
+			}
+			if dialect == "postgres" && tail != 0 {
+				// Every start replaces the PostgreSQL trigger functions, and an
+				// older replica would restore bodies without field versions. A
+				// name it does not know keeps them counting beside its triggers.
+				// PostgreSQL fires triggers in name order: this one runs second
+				// and takes everything that follows the field versions, so the
+				// epoch is still locked last. It is installed first, so that no
+				// change in between misses the epoch.
+				second := spec
+				second.name = "flow_rjf_" + table + "_" + strings.ToLower(event)
+				spec.body, second.body = spec.body[:tail], spec.body[tail:]
+				specs = append(specs, second)
 			}
 			specs = append(specs, spec)
 		}

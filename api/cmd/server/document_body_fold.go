@@ -70,26 +70,18 @@ func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDe
 	if err != nil || len(receipts) == 0 {
 		return err
 	}
-	if err := s.ensureCurrentWorkspace(ctx, head.Workspace); err != nil {
-		return err
-	}
-	read, err := s.store.BeginDocumentDetailRead(ctx, head.Workspace, "", nil, store.DocumentReadRequest{
-		Ref: head.RecordID, SkipProjects: true, AuthorizationOnly: true,
-	})
+	current, err := s.documentBodyHead(ctx, head.Workspace, head.RecordID, "", nil)
 	if err != nil {
 		return err
 	}
-	current, err := documentByID(&read.Data, head.RecordID)
-	if err != nil || firstNonEmpty(current.CollaborationID, current.ID) != head.CollaborationID {
-		read.Close()
+	if current.collaboration != head.CollaborationID {
 		ids := make([]string, 0, len(receipts))
 		for _, receipt := range receipts {
 			ids = append(ids, receipt.ID)
 		}
 		return s.store.CompleteDocumentBodyDeltas(ctx, head, ids)
 	}
-	version, contentVersion := current.Version, current.ContentVersion
-	read.Close()
+	version, contentVersion := current.version, current.contentVersion
 	base, err := s.store.BeginDocumentCheckpointBase(ctx, head.Workspace, head.RecordID, version, contentVersion, false)
 	if err != nil {
 		return err

@@ -89,9 +89,6 @@ func TestDocumentPointFallbackReasons(t *testing.T) {
 			})
 			return view
 		}},
-		{name: "document stored more than once", editorSave: true, wantErr: ErrDatabaseWriteBusy, setup: func(t *testing.T) *SQLiteStore {
-			return pointSource(t, func(data *domain.Bootstrap) { data.Documents = append(data.Documents, data.Documents[0]) })
-		}},
 		{name: "output work budget", editorSave: true, wantErr: ErrMetadataWorkBudget, setup: func(t *testing.T) *SQLiteStore {
 			t.Cleanup(view.SetMetadataWorkLimitForTesting(1024))
 			return view
@@ -275,12 +272,6 @@ func TestDocumentPointConcurrentFallbackReasons(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
-	advanceStamp := func(t *testing.T) {
-		t.Helper()
-		if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_cache_revisions SET revision=revision+1 WHERE workspace_key=? AND kind=?`, workspace, cacheKindMetadata); err != nil {
-			t.Fatal(err)
-		}
-	}
 	writeNotice := func(t *testing.T) {
 		t.Helper()
 		ctx := t.Context()
@@ -310,9 +301,6 @@ func TestDocumentPointConcurrentFallbackReasons(t *testing.T) {
 		unchanged    bool
 		removeNotice bool
 	}{
-		{reason: "generation changed during the callback", before: advanceStamp, unchanged: true},
-		{reason: "stored stamp moved before the rebase", before: advanceStamp},
-		{reason: "stored stamp moved", beforeCommit: advanceStamp},
 		{reason: "generation replaced before the lock", replace: true},
 		{reason: "content rows changed", beforeCommit: writeNotice},
 		{reason: "notification rows removed", removeNotice: true},
@@ -405,7 +393,7 @@ func TestDocumentSaveRechecksCollaborationLookupsBeforeCommit(t *testing.T) {
 	}
 }
 
-func TestDocumentSaveRetriesSlowRevisionRaces(t *testing.T) {
+func TestDocumentSaveIgnoresOtherDocumentRevision(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
@@ -418,19 +406,25 @@ func TestDocumentSaveRetriesSlowRevisionRaces(t *testing.T) {
 	attempts := 0
 	defer SetResidentWriteBeforeCommitForTesting(func() {
 		attempts++
-		if attempts > 2 {
-			return
-		}
-		if attempts == 2 {
-			time.Sleep(documentSaveRetryWindow)
-		}
-		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "document.test.peer", "", nil, func(data *domain.Bootstrap) error {
-			data.Documents[1].Title += " edited by peer"
-			return nil
-		}); err != nil {
+		// Change only the peer row. A full fixture rewrite also persists
+		// synthesized permissions and legitimately advances the policy epoch.
+		tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := view.RefreshInstalledMetadataSource(t.Context(), workspace); err != nil {
+		defer tx.Rollback()
+		const other = "document_point_01"
+		var raw []byte
+		if err := tx.QueryRowContext(ctx, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?", workspace, other).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var peer domain.Document
+		if err := json.Unmarshal(raw, &peer); err != nil {
+			t.Fatal(err)
+		}
+		peer.Title += " edited by peer"
+		journalScalePut(t, tx, workspace, "documents", other, peer)
+		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
 	})()
@@ -439,7 +433,7 @@ func TestDocumentSaveRetriesSlowRevisionRaces(t *testing.T) {
 		data.Documents[0].Title = "Saved after revision races"
 		return ref, nil
 	}, false, outcome)
-	if !handled || !outcome.written || err != nil || attempts != 3 {
+	if !handled || !outcome.written || err != nil || attempts != 1 {
 		t.Fatalf("handled=%v written=%v attempts=%d err=%v", handled, outcome.written, attempts, err)
 	}
 }
@@ -513,17 +507,8 @@ func TestDocumentSaveStaleInstalledSourceRefusesScopedWriter(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ctx, trace := newMutationTrace(t.Context(), time.Now())
-	ctx = WithMetadataOutputOwner(ctx, func(close func()) bool { t.Cleanup(close); return true })
 	profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref, EditorSave: true}}
-	handled, err := view.writeResidentDocument(ctx, workspace, "document.updated", nil, profile, func(*domain.Bootstrap) (string, error) {
-		t.Fatal("callback used stale metadata")
-		return "", nil
-	}, false, &residentWriteOutcome{})
-	if !handled || !errors.Is(err, ErrDocumentSaveSourceBehind) || trace.fallbackReason != "generation-behind-the-stored-stamp" || trace.lockHeld != 0 {
-		t.Fatalf("handled=%v reason=%s lock=%v err=%v", handled, trace.fallbackReason, trace.lockHeld, err)
-	}
-	t.Run("refresh twice from known publication", func(t *testing.T) {
+	t.Run("retry the changed document only", func(t *testing.T) {
 		ctx := withMutationAggregateID(t.Context(), ref)
 		ctx = WithMetadataOutputOwner(ctx, func(close func()) bool { t.Cleanup(close); return true })
 		outcome := &residentWriteOutcome{}
@@ -599,26 +584,13 @@ func TestDocumentSaveRechecksMembershipBeforeCommit(t *testing.T) {
 		data.Documents[0].Title = "Must not persist"
 		return nil
 	})
-	if commits != 1 || (!errors.Is(err, ErrAuthForbidden) && !errors.Is(err, ErrDatabaseWriteBusy)) || trace.lockHeld != 0 {
+	if commits != 1 || !errors.Is(err, ErrAuthForbidden) || trace.lockHeld != 0 {
 		t.Fatalf("commits=%d lock=%s err=%v stages=%v", commits, trace.lockHeld, err, trace.stages)
 	}
 	var title string
 	if err := f.db.QueryRowContext(ctx, `SELECT `+f.jsonText("data", "title")+` FROM workspace_metadata_records
 		WHERE workspace_key=? AND field='documents' AND record_key=?`, workspace, ref).Scan(&title); err != nil || title == "Must not persist" {
 		t.Fatalf("stored title=%q err=%v", title, err)
-	}
-}
-
-func TestDocumentSaveMissingInstalledSourceRefusesScopedWriter(t *testing.T) {
-	view := &SQLiteStore{db: &sqlDatabase{}, metadataResidency: newMetadataResidency()}
-	ctx, trace := newMutationTrace(t.Context(), time.Now())
-	profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: "old-doc", EditorSave: true}}
-	handled, err := view.writeResidentDocument(ctx, "workspace", "document.updated", nil, profile, func(*domain.Bootstrap) (string, error) {
-		t.Fatal("callback ran without its inputs")
-		return "", nil
-	}, false, &residentWriteOutcome{})
-	if !handled || !errors.Is(err, ErrDatabaseWriteBusy) || trace.fallbackReason != "workspace-not-installed" || trace.lockHeld != 0 {
-		t.Fatalf("handled=%v reason=%s lock=%v err=%v", handled, trace.fallbackReason, trace.lockHeld, err)
 	}
 }
 

@@ -137,8 +137,9 @@ func (s *SQLiteStore) refreshSmallRecordSource(ctx context.Context, workspace st
 		}
 		// Prepare the replacement before taking writeMu. Spinning through
 		// retries while a writer holds the lock can exhaust them all before
-		// that writer publishes its generation.
-		return PreWriteDatabaseError(s.RefreshInstalledMetadataSource(ctx, workspace))
+		// that writer publishes its generation. This also recovers a source
+		// whose publication was lost, which no delta can catch up.
+		return PreWriteDatabaseError(s.refreshCoordinatedSource(ctx, workspace))
 	}
 }
 

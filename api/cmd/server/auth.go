@@ -794,15 +794,6 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			return false
 		}
 	}
-	editorSave := false
-	if s.canUseDocumentPointSave(r) && r.Method == http.MethodPatch {
-		if _, point := scaleEscapedRouteParts(r, "/api/documents/{id}"); point {
-			if !s.decodeRequestDocumentBody(w, r) {
-				return false
-			}
-			editorSave = documentEditorSave(requestDocumentBody(r).input)
-		}
-	}
 	// A browser upload can outlive the sign-in policy checked below.
 	// Start the fence before refreshing the policy, not after transferring
 	// the file. Key-backed uploads perform their own live policy check.
@@ -833,15 +824,15 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	bootstrapSQL := s.sessionBootstrapUsesSQL(r, key)
-	summaryProject := s.summarySQLProject(r, key)
-	if retry, _ := r.Context().Value(summaryRetryKey{}).(*summaryRetry); retry != nil && retry.requested && (summaryProject == "" || summaryProject != retry.target.project || user.ID != retry.actor) {
+	admittedWrite := s.writeAdmissionFor(r, key)
+	if restart, _ := r.Context().Value(writeRestartKey{}).(*writeRestart); restart != nil && restart.admitted != nil && admittedWrite == nil && writeAdmissionFrom(r.Context()) == nil {
 		writeError(w, http.StatusForbidden, "This resource is outside your teams")
 		return false
 	}
 	streamRead := s.realtimeSessionRead(r, key)
 	rule := s.readMode(r, key)
 	snapshot := rule.mode == snapshotOnly
-	if bootstrapSQL || snapshot || streamRead || summaryProject != "" {
+	if bootstrapSQL || snapshot || streamRead || admittedWrite != nil {
 		// Reserve the directory projection before taking the SQL connection.
 		// A delivery retry shares this request's slot until holdProjections
 		// releases it, including on cancellation or failed authorization.
@@ -855,7 +846,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		if !s.pinIssueRead(w, r, key) {
 			return false
 		}
-	} else if !editorSave {
+	} else {
 		// Authorization and handlers that depend on installed metadata must
 		// wait for the workspace's committed state.
 		if !s.requireCurrentWorkspace(w, r, key) {
@@ -896,7 +887,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusForbidden, "You don't have access to this workspace")
 			return false
 		}
-	} else if bootstrapSQL || summaryProject != "" {
+	} else if bootstrapSQL || admittedWrite != nil {
 		data, ok = s.store.IssueAccessMetadata(r.Context(), key)
 	} else {
 		data, ok = s.store.WorkspaceSettingsMetadata(key)
@@ -1056,13 +1047,8 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		membership := settingsReadMembership{workspace: key, workspaceID: data.Workspace.ID, userID: user.ID, role: role}
 		*r = *r.WithContext(context.WithValue(r.Context(), settingsReadMembershipKey{}, membership))
 	}
-	if summaryProject != "" {
-		return s.authorizeSummarySQL(w, r, key, data.Workspace.ID, summaryProject)
-	}
-	if editorSave {
-		// The write checks the document grant, live credential and checkpoint
-		// fence. A preflight would load an unrelated snapshot on stale replicas.
-		return true
+	if admittedWrite != nil {
+		return s.grantWrite(w, r, admittedWrite, data)
 	}
 	if !s.authorizeResourceRequest(w, r, key, user.ID) {
 		return false

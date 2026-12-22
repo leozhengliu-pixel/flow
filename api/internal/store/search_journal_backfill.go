@@ -164,6 +164,10 @@ func (m *DatabaseMaintenance) beginSearchBackfill(ctx context.Context, workspace
 	if release == nil {
 		return nil, nil, ErrBoundedMetadataCoverage
 	}
+	if err := s.addSearchCandidateVersions(ctx); err != nil {
+		release()
+		return nil, nil, err
+	}
 	opts := metadataReadOptions(s.dialect)
 	opts.ReadOnly = false
 	tx, err := s.db.BeginTx(ctx, opts)

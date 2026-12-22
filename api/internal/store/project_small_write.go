@@ -203,6 +203,10 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 	}
 	simple := simpleProjectCreate(ctx, input)
 	_, keyed := ctx.Value(projectResourceCredentialKey{}).(projectResourceCredential)
+	_, session := ctx.Value(projectResourceSessionKey{}).(projectResourceSession)
+	// Only a server without authentication leaves the team to the callback. A
+	// request with a credential to recheck stays with the fence.
+	defaultTeam := simple && len(input.TeamIDs) == 0 && !keyed && !session
 	if simple {
 		actor, _ := actorFromContext(ctx)
 		audit, hasAudit := AuditRequestFrom(ctx)
@@ -210,7 +214,7 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 			return ErrAuthForbidden
 		}
 	}
-	err := s.smallRecordWrite(ctx, workspace, !simple || keyed, func(ctx context.Context, a *smallRecordAttempt) error {
+	create := func(ctx context.Context, a *smallRecordAttempt) error {
 		var sqliteEpoch string
 		var f *projectCreateFence
 		var data domain.Bootstrap
@@ -250,6 +254,9 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 		}
 		newProject := data.Projects[0]
 		if f != nil {
+			if defaultTeam && len(newProject.TeamIDs) != 0 {
+				return errProjectCreateDefaultTeam
+			}
 			if err := f.validate(newProject, data); err != nil {
 				return err
 			}
@@ -371,7 +378,12 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 			}
 			return nil
 		}, check)
-	})
+	}
+	err := s.smallRecordWrite(ctx, workspace, !simple || keyed, create)
+	if errors.Is(err, errProjectCreateDefaultTeam) {
+		simple = false
+		err = s.smallRecordWrite(ctx, workspace, true, create)
+	}
 	if errors.Is(err, ErrMetadataFieldInline) {
 		return legacy()
 	}

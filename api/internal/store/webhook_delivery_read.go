@@ -231,11 +231,12 @@ func TeamIsPublic(data *domain.Bootstrap, id string) bool {
 // WebhookDeliveryRead owns the installed identity, routing and actor values
 // used by one original accessor. Keep actor/routing reads open through enqueue.
 type WebhookDeliveryRead struct {
-	Data    domain.Bootstrap
-	source  *metadataLogicalSource
-	store   *SQLiteStore
-	release []func()
-	once    sync.Once
+	Data      domain.Bootstrap
+	source    *metadataLogicalSource
+	store     *SQLiteStore
+	workspace string // Empty for a read pinned to an earlier generation.
+	release   []func()
+	once      sync.Once
 }
 
 func (r *WebhookDeliveryRead) Close() {
@@ -271,6 +272,9 @@ func (s *SQLiteStore) BeginWebhookDeliveryRead(ctx context.Context, workspace st
 		return nil, true, err
 	}
 	r := &WebhookDeliveryRead{source: source, store: s}
+	if !owner.pinned {
+		r.workspace = owner.workspace
+	}
 	defer func() {
 		if err != nil {
 			r.Close()
@@ -285,7 +289,13 @@ func (s *SQLiteStore) BeginWebhookDeliveryRead(ctx context.Context, workspace st
 	if !routing {
 		return r, true, nil
 	}
-	err = r.field("webhooks").Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
+	receivers, err := s.eventReceivers(ctx, owner, "webhooks")
+	if err != nil {
+		return nil, true, err
+	}
+	r.release = append(r.release, receivers.Release)
+	index, _, _ := metadataLogicalField("webhooks")
+	err = receivers.fields[index].Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
 		var enabled, audit bool
 		var emptyURL bool
 		if err := record.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
@@ -388,6 +398,9 @@ func (r *WebhookDeliveryRead) LoadUsers(ctx context.Context, actorID, subjectID 
 		return ctx.Err()
 	}
 	loaded := map[string]bool{}
+	if err := r.loadCurrentUsers(ctx, wanted, loaded); err != nil || len(loaded) == len(wanted) {
+		return err
+	}
 	return r.field("users").Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
 		var matchID string
 		matched := false

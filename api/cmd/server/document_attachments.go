@@ -58,8 +58,15 @@ func (s *server) createDocumentAttachment(w http.ResponseWriter, r *http.Request
 	if cred, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential); cred.apiKey == nil {
 		err = s.validateReadCredential(r)
 	}
-	if err == nil {
-		attachment, err = s.recordDocumentAttachment(r.Context(), workspaceKey(r), documentID, attachment)
+	ctx := r.Context()
+	for err == nil {
+		attachment, err = s.recordDocumentAttachment(ctx, workspaceKey(r), documentID, attachment)
+		if !errors.Is(err, store.ErrAttachmentPolicyChanged) {
+			break
+		}
+		// Each round follows another committed policy change. Refuse the
+		// upload only if the fresh check does.
+		ctx, err = s.readmitAttachmentSession(r)
 	}
 	if err != nil {
 		_ = storage.Delete(context.WithoutCancel(r.Context()), objectKey)
@@ -74,6 +81,89 @@ func (s *server) createDocumentAttachment(w http.ResponseWriter, r *http.Request
 // empty is the actor.
 func (s *server) recordDocumentAttachment(ctx context.Context, workspace, documentID string, attachment domain.Attachment) (domain.Attachment, error) {
 	defer telemetry.Begin(ctx, telemetry.DocumentSave).End()
+	for {
+		saved, err := s.recordDocumentAttachmentOnce(ctx, workspace, documentID, attachment)
+		// The next round checks the live key again. A browser session is
+		// checked by its request instead.
+		if cred, _ := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential); cred.apiKey == nil || !errors.Is(err, store.ErrAttachmentPolicyChanged) {
+			return saved, err
+		}
+		if err := ctx.Err(); err != nil {
+			return saved, err
+		}
+	}
+}
+
+// readmitAttachmentSession repeats the workspace checks of an admitted browser
+// upload after a policy change. The writer checks the document grant itself.
+func (s *server) readmitAttachmentSession(r *http.Request) (context.Context, error) {
+	ctx, workspace := r.Context(), workspaceKey(r)
+	credential, _ := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	if credential.apiKey != nil || credential.sessionToken == "" {
+		return nil, store.ErrAuthForbidden
+	}
+	// Read the stamp first, so that a change during the checks is noticed.
+	epoch, err := s.store.DocumentBodySocketEpoch(ctx, workspace)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.validateReadCredential(r); err != nil {
+		return nil, err
+	}
+	created, err := s.store.SessionCreatedAt(ctx, credential.sessionToken)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, store.ErrAuthForbidden
+	}
+	if err != nil {
+		return nil, err
+	}
+	data, err := s.committedWorkspacePolicy(ctx, workspace)
+	if err != nil {
+		return nil, err
+	}
+	role, status, err := s.store.WorkspaceRole(ctx, data.Workspace.ID, credential.userID)
+	if err != nil {
+		return nil, err
+	}
+	permission, feature := permissionForRequest(r), featureForPath(r.URL.Path)
+	if status != "active" || role == "guest" && guestRestrictedPath(r.URL.Path) ||
+		permission != "" && !workspacePermissionAllows(data.WorkspaceSettings, permission, role) ||
+		feature != "" && !workspaceFeatureEnabled(data.WorkspaceSettings, feature) {
+		return nil, store.ErrAuthForbidden
+	}
+	if failure := s.workspaceAuthenticationFailure(ctx, workspace, data, role, s.policyPrincipalFor(ctx, r), false); failure != nil {
+		if failure.cause != nil {
+			return nil, failure.cause
+		}
+		return nil, store.ErrAuthForbidden
+	}
+	return store.WithAttachmentSessionPolicy(ctx, epoch, created.Add(workspaceSessionDuration(data.WorkspaceSettings)))
+}
+
+// committedWorkspacePolicy reads workspace settings at the database's current
+// revision. The installed copy can be behind another server's change.
+func (s *server) committedWorkspacePolicy(ctx context.Context, workspace string) (domain.Bootstrap, error) {
+	read, err := s.store.BeginIssueReadSnapshot(ctx, workspace)
+	if errors.Is(err, store.ErrBoundedMetadataCoverage) {
+		// Without the record journal one server owns the workspace.
+		data, ok := s.store.WorkspaceSettingsMetadata(workspace)
+		if !ok {
+			return data, store.ErrAuthForbidden
+		}
+		return data, nil
+	}
+	if err != nil {
+		return domain.Bootstrap{}, err
+	}
+	defer read.Close()
+	data, ok := s.store.IssueAccessMetadata(read.Context(), workspace)
+	if !ok {
+		return data, store.ErrAuthForbidden
+	}
+	return data, nil
+}
+
+func (s *server) recordDocumentAttachmentOnce(ctx context.Context, workspace, documentID string, attachment domain.Attachment) (domain.Attachment, error) {
 	if cred, _ := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential); cred.apiKey != nil {
 		// Capture before the live check so that revocation during or after it
 		// also invalidates the transaction. Never open a second connection in it.

@@ -5,20 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-	"weak"
 
 	"flow/api/internal/domain"
 )
 
-// Pause A before its SQL transaction or with its row locked. Document B can
-// finish, but a second spelling of the same ID must queue before the callback.
-// Use the queue's waiter count as the barrier, never a latency threshold.
-func TestDocumentSaveQueue(t *testing.T) {
+// A second document can commit while the first writer is paused, even
+// while that writer owns the SQL row. An alias of the same document
+// forces the paused callback to reread its own preimage.
+func TestDocumentSaveConcurrentRecords(t *testing.T) {
 	for _, mode := range []string{"different", "twice", "in-transaction", "epoch", "same", "slug", "previous", "revoke", "lookup", "policy", "expired-policy", "checkpoint", "content", "projects", "shared-project", "new-reference"} {
 		t.Run(mode, func(t *testing.T) {
 			config := journalScaleDatabaseConfig(t)
@@ -180,36 +178,8 @@ func TestDocumentSaveQueue(t *testing.T) {
 			}
 			ref := map[string]string{"same": first, "slug": "slug-" + first, "previous": "former-first"}[mode]
 			if ref != "" {
-				queued, drop := context.WithCancel(ctx)
-				defer drop()
-				waiting := save(queued, ref, "Cancelled", "")
-				q := &view.db.documentSaves
-				for {
-					q.mu.Lock()
-					blocked := false
-					for _, lock := range q.locks {
-						blocked = blocked || lock.waiters > 1
-					}
-					q.mu.Unlock()
-					if blocked {
-						break
-					}
-					select {
-					case r := <-waiting:
-						t.Fatalf("same document bypassed queue: %+v", r)
-					case <-ctx.Done():
-						t.Fatal(ctx.Err())
-					default:
-						runtime.Gosched()
-					}
-				}
-				// A waiting alias must leave a preparation slot free for B.
-				if r := <-save(ctx, other, "Saved second", ""); r.err != nil || !r.written || r.callbacks != 1 {
-					t.Fatalf("queued alias consumed another slot: %+v", r)
-				}
-				drop()
-				if r := <-waiting; !errors.Is(r.err, context.Canceled) || r.written || r.callbacks != 0 {
-					t.Fatalf("cancelled save: %+v", r)
+				if r := <-save(ctx, ref, "Peer edit", ""); r.err != nil || !r.written || r.callbacks != 1 {
+					t.Fatalf("alias save failed: %+v", r)
 				}
 			}
 			if ref == "" {
@@ -241,6 +211,7 @@ func TestDocumentSaveQueue(t *testing.T) {
 			switch mode {
 			case "policy", "expired-policy":
 				policyDenied.Store(true)
+				advanceCommentEpoch(t, ctx, f)
 			case "lookup":
 				update := DocumentCollaborationUpdate{ID: "lookup-" + ws, DocumentID: first, Data: []byte{0, 0}, CreatedAt: time.Now().UTC()}
 				if ok, err := view.AppendDocumentCollaborationUpdate(ctx, ws, update); err != nil || !ok {
@@ -292,12 +263,15 @@ func TestDocumentSaveQueue(t *testing.T) {
 			} else {
 				calls := 1
 				switch mode {
-				case "content", "lookup", "shared-project", "new-reference", "epoch":
+				case "same", "slug", "previous", "content", "lookup", "shared-project", "new-reference", "epoch":
 					calls = 2
 				}
 				if r.err != nil || !r.written || r.callbacks != calls {
 					t.Fatalf("first save: %+v want %d calls", r, calls)
 				}
+			}
+			if err := view.RefreshInstalledMetadataSource(ctx, ws); err != nil {
+				t.Fatal(err)
 			}
 			installed := scaleColdTeamNative(t, view, ws)
 			for _, id := range []string{first, other} {
@@ -313,7 +287,10 @@ func TestDocumentSaveQueue(t *testing.T) {
 						want = "notices=1"
 					}
 				}
-				if id == other {
+				if id == first && ref != "" {
+					events++
+				}
+				if id == other && ref == "" {
 					events = 1
 					want = "Saved second"
 					if mode == "twice" {
@@ -361,92 +338,6 @@ func TestDocumentSaveQueue(t *testing.T) {
 					t.Fatalf("%s missing installed title %q", id, want)
 				}
 			}
-			q := &view.db.documentSaves
-			q.mu.Lock()
-			remaining := len(q.locks) + len(q.windows)
-			q.mu.Unlock()
-			if remaining != 0 {
-				t.Fatalf("retained %d save locks", remaining)
-			}
 		})
-	}
-}
-
-// A missing link, a different generation with the same stamp, a write to
-// our own ordinal, or an overwritten slot invalidates the entire proof.
-func TestDocumentSaveAdvanceChain(t *testing.T) {
-	window := &documentSaveWindow{}
-	sources := make([]metadataLogicalSource, len(window.history)+2)
-	for i := range sources {
-		sources[i].stamp = copyStamp{workspaceID: "workspace", revision: int64(i)}
-	}
-	edit := &residentDocumentEdit{
-		admission: &documentSaveAdmission{window: window},
-		stored:    &sources[0], base: &documentPointBase{best: 3},
-	}
-	check := func(label string, to *metadataLogicalSource, want bool) {
-		t.Helper()
-		if _, ok := edit.advanceProjects(to); ok != want {
-			t.Fatalf("%s: accepted=%t want=%t", label, ok, want)
-		}
-	}
-	for i := range window.history {
-		window.step(int64(i)).Store(&documentSaveAdvance{
-			from: weak.Make(&sources[i]), to: weak.Make(&sources[i+1]), document: 7, project: -1,
-		})
-	}
-	last := &sources[len(window.history)]
-	check("full chain", last, true)
-	check("unrelated reload", &metadataLogicalSource{stamp: last.stamp}, false)
-	last.behind.Store(true)
-	check("behind", last, false)
-	last.behind.Store(false)
-	link := window.step(1)
-	original := link.Swap(nil)
-	check("gap", last, false)
-	other := *original
-	other.document = edit.base.best
-	link.Store(&other)
-	check("touches target", last, false)
-	other = *original
-	other.from = weak.Make(&metadataLogicalSource{stamp: sources[1].stamp})
-	link.Store(&other)
-	check("broken identity", last, false)
-	link.Store(original)
-	check("over capacity", &sources[len(window.history)+1], false)
-}
-
-func TestDocumentSaveQueueAdmission(t *testing.T) {
-	var q documentSaveQueues
-	enter := func(workspace, id string) func() {
-		t.Helper()
-		a, err := q.acquire(t.Context(), workspace, id, time.Second)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return a.release
-	}
-	busy := func(id string) {
-		t.Helper()
-		if a, err := q.acquire(t.Context(), "ws", id, time.Millisecond); err == nil {
-			a.release()
-			t.Fatalf("unexpected admission for %q", id)
-		} else if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatal(err)
-		}
-	}
-	first := enter("ws", "one")
-	busy("one")
-	busy("")
-	second := enter("ws", "two")
-	busy("three")
-	enter("other", "one")()
-	first()
-	second()
-	exclusive := enter("ws", "")
-	busy("one")
-	exclusive()
-	if len(q.locks) != 0 || len(q.windows) != 0 {
-		t.Fatal("cancelled acquisitions left queue entries")
 	}
 }

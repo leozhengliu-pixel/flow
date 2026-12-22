@@ -99,17 +99,18 @@ func (tx *sqlTx) persistProjectProgressJobs(ctx context.Context, row domainEvent
 	}
 	slices.Sort(tx.progressJobs)
 	projects := slices.Compact(tx.progressJobs)
-	now := time.Now().UnixMilli()
+	now := time.Now()
+	due := postCommitDue(PostCommitProjectProgress, now)
 	for start := 0; start < len(projects); start += progressJobBatch {
 		var values []string
 		var args []any
 		for _, project := range projects[start:min(start+progressJobBatch, len(projects))] {
-			payload, err := json.Marshal(PostCommitJob{IDs: []string{project}, Subject: row.ID, EnqueuedAtMS: now})
+			payload, err := json.Marshal(PostCommitJob{IDs: []string{project}, Subject: row.ID, EnqueuedAtMS: now.UnixMilli()})
 			if err != nil {
 				return err
 			}
 			values = append(values, "(?,?,?,?,?)")
-			args = append(args, "pg"+progressJobKey(row.WorkspaceID, project)+":"+row.ID, row.WorkspaceKey, PostCommitProjectProgress, now, payload)
+			args = append(args, "pg"+progressJobKey(row.WorkspaceID, project)+":"+row.ID, row.WorkspaceKey, PostCommitProjectProgress, due, payload)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO post_commit_jobs(id,workspace_key,kind,due_at,data) VALUES `+strings.Join(values, ","), args...); err != nil {
 			return err
@@ -123,7 +124,7 @@ func (tx *sqlTx) persistProjectProgressJobs(ctx context.Context, row domainEvent
 func (s *SQLiteStore) renewProgressClaim(ctx context.Context, job PostCommitJob, now time.Time) error {
 	result, err := s.db.ExecContext(ctx, `UPDATE post_commit_jobs SET due_at=?
 		WHERE id=? AND workspace_key=? AND kind=? AND claim_token=?`,
-		now.Add(progressClaimLease).UnixMilli(), job.ID, job.Workspace, PostCommitProjectProgress, job.Token)
+		postCommitDue(PostCommitProjectProgress, now.Add(progressClaimLease)), job.ID, job.Workspace, PostCommitProjectProgress, job.Token)
 	return confirmPostCommitClaim(result, err)
 }
 
@@ -494,7 +495,7 @@ func (p *progressPage) collect(ctx context.Context, tx *sqlTx, job PostCommitJob
 		) q ` + progressJobJournalJoin(tx.dialect)
 	// The suffix is an event ID generated in the application.
 	end := prefix + "z"
-	rows, err := tx.QueryContext(ctx, query, job.ID, prefix, end, job.Workspace, job.Kind, time.Now().UnixMilli(), progressJobBatch-1, p.workspaceID, p.workspaceID)
+	rows, err := tx.QueryContext(ctx, query, job.ID, prefix, end, job.Workspace, job.Kind, postCommitDue(job.Kind, time.Now()), progressJobBatch-1, p.workspaceID, p.workspaceID)
 	if err != nil {
 		return err
 	}

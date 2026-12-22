@@ -150,7 +150,7 @@ func (r *issueEditorLookups) failure(err error) error {
 }
 
 func (r *issueEditorLookups) check() error {
-	if r.closed || r.store == nil || r.source == nil || r.legacy && r.reader == nil ||
+	if r.closed || r.store == nil || r.source == nil && !r.liveMembers || r.legacy && r.reader == nil ||
 		!r.legacy && (r.tx == nil || r.tx.database != r.store.db) {
 		return r.failure(ErrMetadataRecordQuery)
 	}
