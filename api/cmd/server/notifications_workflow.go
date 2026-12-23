@@ -239,10 +239,15 @@ func (s *server) batchNotifications(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listNotificationDeliveries(w http.ResponseWriter, r *http.Request) {
+	hidden, err := s.hiddenNotifications(r)
+	if err != nil {
+		issueRecordsError(w, err)
+		return
+	}
 	data := s.workspaceData(r)
 	result := []domain.NotificationDelivery{}
 	for _, delivery := range data.NotificationDeliveries {
-		if delivery.RecipientID == data.Viewer.ID {
+		if delivery.RecipientID == data.Viewer.ID && !hidden.ids[delivery.NotificationID] {
 			result = append(result, delivery)
 		}
 	}

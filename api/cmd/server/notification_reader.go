@@ -239,9 +239,10 @@ func (s *server) notificationReadable(ctx context.Context, workspace, userID, id
 	return readable && err == nil, err
 }
 
-// hiddenNotifications are the person's current notifications that a bootstrap
-// leaves out, found under epoch. They are read before the bootstrap's snapshot,
-// which holds a connection of its own.
+// hiddenNotifications are the person's notifications that a bootstrap leaves
+// out, with their deliveries, which archived and deleted ones keep too. They
+// are found under epoch, before the bootstrap's snapshot, which holds a
+// connection of its own.
 type hiddenNotifications struct {
 	ids   map[string]bool
 	epoch string
@@ -260,7 +261,7 @@ func (s *server) hiddenNotifications(r *http.Request) (hiddenNotifications, erro
 		}
 	}
 	hidden := hiddenNotifications{}
-	err := s.readNotifications(r.Context(), store.NotificationQuery{Workspace: workspace, UserID: authUser(r).ID, IncludeSnoozed: true}, func(query store.NotificationQuery) error {
+	err := s.readNotifications(r.Context(), store.NotificationQuery{Workspace: workspace, UserID: authUser(r).ID, IncludeArchived: true, IncludeDeleted: true, IncludeSnoozed: true}, func(query store.NotificationQuery) error {
 		issues, others, err := s.store.HiddenNotifications(r.Context(), query)
 		hidden = hiddenNotifications{ids: map[string]bool{}, epoch: query.AccessEpoch}
 		for _, id := range slices.Concat(issues, others) {

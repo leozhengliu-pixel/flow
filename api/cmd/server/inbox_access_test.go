@@ -373,3 +373,41 @@ func TestChatInboxReadsChangedAccessAgain(t *testing.T) {
 		t.Errorf("%d reads of the access, error %v", reads, err)
 	}
 }
+
+// A closed notification takes its deliveries along, also one that was archived
+// or deleted before the access ended.
+func TestNotificationDeliveriesFollowCurrentAccess(t *testing.T) {
+	p := newNoticePeers(t)
+	client, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Delivery reader", idgen.New("delivery-reader")+"@example.com", "member")
+	closed, open := p.issue(t, noticeMarker, "private", p.data.Viewer), p.issue(t, "Open issue", "public", p.data.Viewer)
+	now, notices := time.Now().UTC(), map[string]string{}
+	p.seed(t, func(data *domain.Bootstrap) {
+		clear(notices)
+		for name, issue := range map[string]string{"closed": closed.ID, "open": open.ID} {
+			for state, notice := range map[string]domain.Notification{"current": {}, "archived": {ArchivedAt: &now}, "deleted": {DeletedAt: &now}} {
+				notice.ID, notice.RecipientID, notice.Actor, notice.CreatedAt, notice.UpdatedAt = idgen.New("notice_"), user.ID, data.Viewer, now, now
+				notice.Type, notice.Category, notice.SourceType, notice.SourceID, notice.IssueID = "comment", "comments", "issue", issue, issue
+				notices[notice.ID] = name + ", " + state
+				data.Notifications = append(data.Notifications, notice)
+				data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{ID: "delivery_" + notice.ID + "_desktop", NotificationID: notice.ID, RecipientID: user.ID, Channel: "desktop", Status: "delivered", CreatedAt: now, UpdatedAt: now})
+			}
+		}
+	})
+	check := func(place string, deliveries []domain.NotificationDelivery) {
+		t.Helper()
+		found := map[string]bool{}
+		for _, delivery := range deliveries {
+			found[notices[delivery.NotificationID]] = true
+		}
+		for _, name := range notices {
+			if want := strings.HasPrefix(name, "open"); found[name] != want {
+				t.Errorf("%s: the delivery of the notification %s is there: %v, want %v", place, name, found[name], want)
+			}
+		}
+	}
+	host := p.peers.first.URL
+	check("list", authRequest[[]domain.NotificationDelivery](t, client, http.MethodGet, host+"/api/notification-deliveries", nil, p.workspace, http.StatusOK))
+	check("bootstrap", authRequest[struct {
+		NotificationDeliveries []domain.NotificationDelivery `json:"notificationDeliveries"`
+	}](t, client, http.MethodGet, host+"/api/bootstrap", nil, p.workspace, http.StatusOK).NotificationDeliveries)
+}
