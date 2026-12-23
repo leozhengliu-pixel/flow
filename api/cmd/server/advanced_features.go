@@ -4316,6 +4316,7 @@ func (s *server) downloadExport(w http.ResponseWriter, r *http.Request) {
 		exportedDocuments[index] = s.withDocumentVersions(r, document)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	s.filterCycleResources(r, &data)
 	packageData := map[string]any{"workspace": data.Workspace, "teams": data.Teams, "users": data.Users, "issues": nil, "projects": data.Projects, "documents": exportedDocuments, "customers": data.Customers, "customerRequests": data.CustomerRequests, "releases": data.Releases, "asks": data.Asks, "comments": nil, "activities": nil, "labels": data.Labels, "workflowStates": data.States, "cycles": data.Cycles, "templates": map[string]any{"issues": data.IssueTemplates, "projects": data.ProjectTemplates}, "exportedAt": time.Now().UTC()}
 	raw, err := json.Marshal(packageData)
 	if err != nil {

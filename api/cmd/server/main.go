@@ -1394,6 +1394,7 @@ func (s *server) bootstrap(w http.ResponseWriter, r *http.Request) {
 		store.OmitAdminPrivateTeamsFromDirectory(&data)
 	}
 	filterBootstrapForAPIKey(&data, r)
+	s.filterCycleResources(r, &data)
 	if err := s.filterPreferenceIssueTeams(r, &data); err != nil {
 		issueRecordsError(w, err)
 		return
@@ -3310,11 +3311,11 @@ func (s *server) updateCycle(w http.ResponseWriter, r *http.Request) {
 			cycle.Insight = map[string]string{"measure": measure, "slice": slice, "segment": segment}
 		}
 		if unchangedEdit(before, *cycle) && len(data.Favorites) == favoritesBefore {
-			updated = before
+			updated = s.cycleForViewer(r, data, before)
 			return store.ErrNoMutation
 		}
 		cycle.UpdatedAt = time.Now().UTC()
-		updated = *cycle
+		updated = s.cycleForViewer(r, data, *cycle)
 		return nil
 	})
 	s.respondCycle(w, r, err, updated)
@@ -3339,7 +3340,7 @@ func (s *server) startCycle(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		startCycleOn(cycle, clock)
-		started = *cycle
+		started = s.cycleForViewer(r, data, *cycle)
 		return nil
 	})
 	s.respondCycle(w, r, err, started)
