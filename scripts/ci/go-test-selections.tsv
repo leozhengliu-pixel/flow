@@ -264,6 +264,7 @@ dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
 dialect	./cmd/server	TestFirstStoredSettings
 dialect	./cmd/server	TestInboxFollowsTheDocumentPage
+dialect	./cmd/server	TestInboxPagesKeepTheOrderOfTheDatabase
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
 dialect	./cmd/server	TestIssueReleaseProjection
 dialect	./cmd/server	TestIssueReleaseRouteVisibility

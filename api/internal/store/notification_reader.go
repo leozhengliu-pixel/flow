@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 
 	"flow/api/internal/domain"
 )
@@ -64,6 +63,7 @@ func notificationSourceOf(id string, raw []byte) (domain.Notification, error) {
 }
 
 type notificationRow struct {
+	listed int // the place on the page, from 1
 	cursor contentCursor
 	item   domain.Notification
 	judged bool
@@ -78,7 +78,7 @@ func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQu
 	if err != nil {
 		return nil, 0, nil, err
 	}
-	statement := rows.prefix + "SELECT p.listed,p.id,p.created_at,p.judged,p.data FROM (SELECT 1 AS listed,n.id,n.created_at," + notificationJudged + " AS judged,n.data" + rows.from + where + rows.open() + " ORDER BY n.created_at DESC,n.id DESC LIMIT ?) p"
+	statement := rows.prefix + "SELECT ROW_NUMBER() OVER (ORDER BY p.created_at DESC,p.id DESC) AS listed,p.id,p.created_at,p.judged,p.data FROM (SELECT n.id,n.created_at," + notificationJudged + " AS judged,n.data" + rows.from + where + rows.open() + " ORDER BY n.created_at DESC,n.id DESC LIMIT ?) p"
 	args = slices.Concat(rows.prefixArgs, args, rows.args, []any{size})
 	if count {
 		where, unreadArgs := s.notificationWhere(q, "readAt")
@@ -92,12 +92,11 @@ func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQu
 	defer result.Close()
 	for result.Next() {
 		var row notificationRow
-		var listed bool
 		var raw []byte
-		if err := result.Scan(&listed, &row.cursor.ID, &row.cursor.Date, &row.judged, &raw); err != nil {
+		if err := result.Scan(&row.listed, &row.cursor.ID, &row.cursor.Date, &row.judged, &raw); err != nil {
 			return nil, 0, nil, err
 		}
-		if listed {
+		if row.listed > 0 {
 			if row.item, err = decodeListedNotification(raw, q.UserID); err != nil {
 				return nil, 0, nil, err
 			}
@@ -112,13 +111,9 @@ func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQu
 			sources = append(sources, source)
 		}
 	}
-	// A union keeps no order.
-	slices.SortFunc(page, func(a, b notificationRow) int {
-		if a.cursor.Date != b.cursor.Date {
-			return -strings.Compare(a.cursor.Date, b.cursor.Date)
-		}
-		return -strings.Compare(a.cursor.ID, b.cursor.ID)
-	})
+	// A union keeps no order. The database's own is kept, because the cursor
+	// is compared there: it can sort IDs in another way than Go.
+	slices.SortFunc(page, func(a, b notificationRow) int { return a.listed - b.listed })
 	return page, unread, sources, result.Err()
 }
 

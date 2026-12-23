@@ -309,3 +309,39 @@ func TestInboxFollowsTheDocumentPage(t *testing.T) {
 		t.Errorf("the pages do not tell the people apart: %v", opened)
 	}
 }
+
+// Notifications of one moment are listed once each, page by page, in the order
+// of the database, which need not be that of their bytes.
+func TestInboxPagesKeepTheOrderOfTheDatabase(t *testing.T) {
+	p := newNoticePeers(t)
+	_, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Page reader", idgen.New("page-reader")+"@example.com", "member")
+	want, now := []string{}, time.Now().UTC()
+	prefix := idgen.New("notice_")
+	for _, end := range []string{"_a", "_B", "_c", "-A", "-b", "1", "10", "Z", "z_", "e", "F"} {
+		want = append(want, prefix+end)
+	}
+	p.seed(t, func(data *domain.Bootstrap) {
+		for _, id := range want {
+			data.Notifications = append(data.Notifications, domain.Notification{ID: id, RecipientID: user.ID, Actor: data.Viewer, Type: "integration", SourceType: "integration", SourceID: "connection", Title: noticeMarker, CreatedAt: now, UpdatedAt: now})
+		}
+	})
+	slices.Sort(want)
+	for _, limit := range []int{1, 2, 5} {
+		got, query := []string{}, store.NotificationQuery{Workspace: p.workspace, UserID: user.ID, Limit: limit}
+		for range want {
+			page, err := p.peers.servers[0].queryReadableNotifications(t.Context(), query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, item := range page.Notifications {
+				got = append(got, item.ID)
+			}
+			if query.Cursor = page.NextCursor; !page.HasMore {
+				break
+			}
+		}
+		if slices.Sort(got); !slices.Equal(got, want) {
+			t.Errorf("pages of %d: %d notifications, want %d: %q", limit, len(got), len(want), got)
+		}
+	}
+}
