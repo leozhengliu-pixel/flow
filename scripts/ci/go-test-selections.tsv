@@ -239,6 +239,7 @@ dialect	./cmd/server	TestDocumentUpdatePeerDifferential
 dialect	./cmd/server	TestDocumentUpdatePermissionDifferential
 dialect	./cmd/server	TestDynamicGETResultRejectsBootstrap
 dialect	./cmd/server	TestEditAnswerFollowsAccessChange
+dialect	./cmd/server	TestEditAnswerOfToolRecordsNamedFields
 dialect	./cmd/server	TestEditAnswerOfToolWithoutUnreadLists
 dialect	./cmd/server	TestEditAnswerWithoutUnreadLists
 dialect	./cmd/server	TestEmailIntakeLegacyAggregateClosure
@@ -305,6 +306,8 @@ dialect	./cmd/server	TestIconUploadDifferential
 dialect	./cmd/server	TestImportHandoffSource
 dialect	./cmd/server	TestImportMultipartSourceHold
 dialect	./cmd/server	TestImportedTeamAggregateCollision
+dialect	./cmd/server	TestInitiativeEditAnswersWithParentAddedMeanwhile
+dialect	./cmd/server	TestInitiativeEditByKeyKeepsUnreadParent
 dialect	./cmd/server	TestInitiativeEditFromAnswerKeepsUnseenProjects
 dialect	./cmd/server	TestInitiativeEditKeepsUnseenParents
 dialect	./cmd/server	TestInitiativeEditKeepsUnseenTeams

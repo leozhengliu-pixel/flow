@@ -242,7 +242,13 @@ func (s *server) answerInitiativeEdit(w http.ResponseWriter, r *http.Request, id
 			return *updated
 		}
 		initiative := *updated
-		if !links.bound {
+		// Adding a parent does not move the policy epoch. One that is neither
+		// shown nor sent is hidden from the caller, or somebody else added it
+		// before the write; only a new read tells which.
+		unknownParent := slices.ContainsFunc(initiative.ParentInitiativeIDs, func(id string) bool {
+			return !slices.Contains(links.parents, id) && !slices.Contains(parents, id)
+		})
+		if !links.bound || unknownParent {
 			if namesNobody(r) {
 				return initiativeWithoutLinks{Initiative: initiative}
 			}
