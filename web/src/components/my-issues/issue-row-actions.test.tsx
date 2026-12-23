@@ -68,13 +68,14 @@ describe('row context menu', () => {
     expect(onUpdateIssue).toHaveBeenCalledWith(row.id, expect.objectContaining({ subscriberIds: expect.any(Array) }))
   })
 
-  it('offers to remove a sub-issue only when the viewer can edit it, and says why a removal is refused', async () => {
+  it('does not offer to remove a sub-issue that the viewer cannot edit, and says why a removal is refused', async () => {
     layout.desktop = true
     const issue = makeIssue()
     const own = makeIssue({ id: 'own', identifier: 'TST-91' })
     const other = makeIssue({ id: 'other', identifier: 'OTH-92', team: { ...issue.team, id: 'other-team' }, creator: { ...issue.creator!, id: 'somebody' } })
-    issue.relations = [{ id: 'to-own', type: 'parent_of', issueId: issue.id, relatedIssueId: own.id }, { id: 'to-other', type: 'parent_of', issueId: issue.id, relatedIssueId: other.id }]
-    const data = makeBootstrap({ issues: [issue, own, other], viewerRole: 'member' })
+    const inherited = { ...other, id: 'inherited', identifier: 'OTH-93', parentId: 'not-loaded' }
+    issue.relations = [own, other, inherited].map(item => ({ id: `to-${item.id}`, type: 'parent_of', issueId: issue.id, relatedIssueId: item.id }))
+    const data = makeBootstrap({ issues: [issue, own, other, inherited], viewerRole: 'member' })
     data.teamMembers = [{ teamId: issue.team.id, userId: data.viewer.id } as (typeof data.teamMembers)[number]]
     const row = issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)
     const remove = vi.spyOn(api, 'deleteRelation').mockRejectedValue(new Error('Refused by the server'))
@@ -87,6 +88,7 @@ describe('row context menu', () => {
       const menu = await screen.findByText('Remove')
       fireEvent.keyDown(menu.closest('[role=menuitem]')!, { key: 'ArrowRight' })
       const item = await screen.findByText('Parent of TST-91')
+      expect(screen.getByText('Parent of OTH-93')).toBeInTheDocument()
       expect(screen.queryByText('Parent of OTH-92')).not.toBeInTheDocument()
       fireEvent.click(item)
       await waitFor(() => expect(refused).toHaveBeenCalledWith('Could not remove relation', { description: 'Refused by the server' }))

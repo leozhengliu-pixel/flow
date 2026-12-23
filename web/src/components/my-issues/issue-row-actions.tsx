@@ -3,7 +3,7 @@ import * as ContextMenu from '@radix-ui/react-context-menu'
 import { useNavigate } from 'react-router-dom'
 import { toast } from '@/lib/toast'
 import { confirmAction } from '@/components/ui/action-dialog-service'
-import { viewerCanEditIssue } from '@/lib/issue-edit-access'
+import { issueEditRefusals } from '@/lib/issue-edit-access'
 import { createIssue, createIssueLink, createIssueReminder, createRelation, deleteRelation, fetchIssueRecord } from '@/lib/api'
 import { settingsPath } from '@/lib/app-routes'
 import { enabledCodingTools, renderCodingPrompt } from '@/lib/coding-tools'
@@ -162,12 +162,13 @@ function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () =
   const relatives = useIssuesById([row.parentId, ...relations.map(relatedIssueId)], data)
   const parent = relatives.get(row.parentId ?? '')
   const removeRelation = (relation: IssueRelation) => void deleteRelation(relation.issueId, relation.id).then(() => toast.success('Relation removed')).catch(error => toast.error('Could not remove relation', { description: error instanceof Error ? error.message : undefined }))
-  // The parent belongs to the sub-issue: only who can edit that one takes it out.
+  // The parent belongs to the sub-issue: no removal where editing that one is certain to be refused.
+  const editRefused = issueEditRefusals(data)
   const removableRelations = relations.filter(relation => {
     if (relation.type !== 'parent_of' && relation.type !== 'sub_issue_of') return true
     const childId = relation.type === 'parent_of' ? relation.relatedIssueId : relation.issueId
     const child = childId === row.id ? issue : relatives.get(childId)
-    return !child || viewerCanEditIssue(child, data)
+    return !child || !editRefused(child)
   })
   const relationName = (relation: IssueRelation) => {
     const outgoing = relation.issueId === row.id

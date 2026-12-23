@@ -27,7 +27,7 @@ it('uses the notification issue path when no copy callback is supplied', async (
   copy.mockRestore()
 })
 
-it('offers only issues that the viewer can edit as sub-issues', async () => {
+it('leaves out sub-issues that the viewer cannot edit', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   const user = userEvent.setup()
   const issue = makeIssue()
