@@ -18,6 +18,24 @@ import (
 	"flow/api/internal/store"
 )
 
+// A server that shares Redis stores a summary on the grant of a snapshot. Its
+// answer leaves out the same teams and dependencies as reading the project.
+func TestSummaryAnswerFollowsAccess(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	hidden, shown := f.project(t, "Private project", f.private), f.project(t, "Shown project", f.public)
+	project := f.project(t, "Shared project", f.public)
+	f.patch(t, "/api/projects/"+project, map[string]any{"teamIds": []string{f.private, f.public}, "dependencyIds": []string{hidden, shown}})
+	client, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Member", idgen.New("summary-answer-")+"@example.test", "member", f.public)
+	status, body := linkEditor{f, client, ""}.send(t, http.MethodPatch, "/api/projects/"+project, map[string]any{"summary": "New summary"})
+	var answer domain.Project
+	if err := json.Unmarshal([]byte(body), &answer); err != nil || status != http.StatusOK {
+		t.Fatalf("answer %d: %v %s", status, err, body)
+	}
+	if answer.Summary != "New summary" || !slices.Equal(answer.TeamIDs, []string{f.public}) || !slices.Equal(answer.DependencyIDs, []string{shown}) {
+		t.Errorf("summary %q, teams %v, dependencies %v; want the public team and %s", answer.Summary, answer.TeamIDs, answer.DependencyIDs, shown)
+	}
+}
+
 // The answer to an edit follows the access of the moment after the write. A
 // change since the request was authorized counts, whether it came before the
 // commit or after it, and one of another person takes nothing away.

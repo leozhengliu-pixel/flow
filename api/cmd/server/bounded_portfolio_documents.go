@@ -69,7 +69,13 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 				}
 				return
 			}
-			respondMutation(w, writeErr, http.StatusOK, projectForTeams(updated, admitted.projectAccess.TeamContentAllowed))
+			if writeErr != nil {
+				respondMutation(w, writeErr, http.StatusOK, nil)
+				return
+			}
+			// The write committed at the epoch of the admission's access.
+			links := linkChanges{bound: true, views: []store.AccessContext{admitted.projectAccess}}
+			respondMutation(w, nil, http.StatusOK, s.shownProject(r, links, updated))
 			return
 		}
 		// Inline records still need the ordinary path. The existing

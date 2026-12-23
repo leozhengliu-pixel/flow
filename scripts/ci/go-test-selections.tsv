@@ -1083,6 +1083,7 @@ dialect	./cmd/server	TestStreamSendsNothingWithoutACredentialAnswer
 dialect	./cmd/server	TestStreamWaiterTakesNoAnswerOlderThanASignOut
 dialect	./cmd/server	TestStreamsOpenTogether
 dialect	./cmd/server	TestStreamsReturnTogetherAfterAnOutage
+dialect	./cmd/server	TestSummaryAnswerFollowsAccess
 dialect	./cmd/server	TestSummaryPeerProjectionGap
 dialect	./cmd/server	TestSyncChangesDuringPeerLag
 dialect	./cmd/server	TestSyncChangesResetAfterDocumentScopeRace
