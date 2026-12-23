@@ -88,6 +88,7 @@ func authorizeInternalJSONHandler(r *http.Request, values map[string]string, han
 		{s.createRelease, "/api/releases"}, {s.updateRelease, "/api/releases/{id}"},
 		{s.createDraft, "/api/drafts"}, {s.updateDraft, "/api/drafts/{id}"},
 		{s.createWorkspaceLabel, "/api/labels"}, {s.createLabelGroup, "/api/label-groups"},
+		{s.createTeamLabel, "/api/teams/{id}/labels"},
 		{s.createIssueLink, "/api/issue-records/{id}/links"}, {s.createRelation, "/api/issue-records/{id}/relations"},
 		{s.deleteRelation, "/api/issue-records/{id}/relations/{relationId}"}, {s.deleteAttachment, "/api/issue-records/{id}/attachments/{attachmentId}"},
 		{s.setIssueReleases, "/api/issue-records/{id}/releases"},

@@ -95,6 +95,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// reads before re-reading if a concurrent triage run completed.
 	// main.go and advanced_features.go take the comment author checks from
 	// comment_events.go. They read the mutation's data and keep nothing.
+	// internal_record_requirements.go names the route of a team's label, so that
+	// the person an application acts for is authorized for it.
 	contracts := map[string]string{
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "3d3112f9d8bf82f190cf9a2ea7c22fe558c2b7c2bf488c86021d91740605e022",
@@ -221,7 +223,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_reads.go": "0849b049c0aa356db6ab94b4294a00b1a96ac7491316653ed0cfb4076185b805",
 		// The compatibility projection borrows only a same-workspace snapshot.
 		"directory_reads.go": "52b8034c947e394339cd6309d488b363ba1976490d5da93441875c533faafc02",
-		"../../cmd/server/internal_record_requirements.go": "85476d2b43d2a20b3237195d1b19b2eca624d789610c94a3ac1a86bc8771fa42",
+		"../../cmd/server/internal_record_requirements.go": "f637c1751e0fee2f87defe6a2eb81c5c2af81c14053f1d7d8ebe5b9c94c0adab",
 		"read_leaf_rows.go":              "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		"resource_authorization_read.go": "497c488e0a52c65662f60aef9c7972481af69368fd30f62eff54f36ed5466339",
 		// A resource directory can replace its installed source with owned

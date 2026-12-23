@@ -140,7 +140,10 @@ func (s *server) createMCPLabel(ctx context.Context, actor mcpActor, data domain
 		if multiSelect, ok := args["multiSelect"].(bool); ok {
 			groupInput.MultiSelect = &multiSelect
 		}
-		return invokeJSONHandler(ctx, http.MethodPost, nil, groupInput, s.createLabelGroup)
+		if scope != "" {
+			groupInput.Scope = &scope
+		}
+		return s.invokeMCPRouteFor(ctx, actor, http.MethodPost, "/api/label-groups", nil, groupInput, s.createLabelGroup)
 	}
 	groupID := ""
 	if parent := stringArg(args, "parent"); parent != "" {
@@ -154,22 +157,13 @@ func (s *server) createMCPLabel(ctx context.Context, actor mcpActor, data domain
 			return nil, fmt.Errorf("parent label group not found")
 		}
 	}
-	input := labelInput{Name: &name, Color: &color, ResourceType: &resourceType, GroupID: &groupID}
 	description := stringArg(args, "description")
-	input.Description = &description
-	if scope == "" {
-		return invokeJSONHandler(ctx, http.MethodPost, nil, input, s.createWorkspaceLabel)
+	if scope != "" {
+		input := domain.IssueLabelMutationInput{Name: &name, Color: &color, Description: &description, ResourceType: &resourceType, GroupID: &groupID}
+		return s.invokeMCPRouteFor(ctx, actor, http.MethodPost, "/api/teams/"+pathID(scope)+"/labels", map[string]string{"id": scope}, input, s.createTeamLabel)
 	}
-	var label domain.IssueLabel
-	err := s.store.MutateWorkspace(ctx, actor.WorkspaceKey, "label.created", name, args, func(next *domain.Bootstrap) error {
-		var err error
-		label, err = newLabel(next, actor.User.ID, scope, input)
-		if err == nil {
-			next.Labels = append(next.Labels, label)
-		}
-		return err
-	})
-	return label, err
+	input := labelInput{Name: &name, Color: &color, Description: &description, ResourceType: &resourceType, GroupID: &groupID}
+	return s.invokeMCPRouteFor(ctx, actor, http.MethodPost, "/api/labels", nil, input, s.createWorkspaceLabel)
 }
 
 func (s *server) saveMCPIssue(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
