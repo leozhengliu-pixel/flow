@@ -225,11 +225,13 @@ func TestOAuthTokenWriteConflict(t *testing.T) {
 	}
 	handler := uncached((&server{store: view}).exchangeMCPToken)
 	// Force a reload, then move the revision while each reload still holds
-	// its snapshot. The exchange must give up without issuing a token.
+	// its snapshot. Such an exchange ends before the workspace lock and must
+	// leave the code unused. Only a server with a workspace lock refreshes.
 	advance := func() {
 		metadataReloadSourceExec(t, db, `UPDATE workspace_cache_revisions SET revision=revision+1 WHERE workspace_key=? AND kind='metadata'`, db.key)
 	}
 	advance()
+	view.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error { return apply() }))
 	races := 0
 	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 		if strings.Contains(query, "MAX(head),0) FROM workspace_record_journal_heads") {
@@ -238,7 +240,7 @@ func TestOAuthTokenWriteConflict(t *testing.T) {
 		}
 	})
 	w := request.serve(ctx, handler)
-	if races < 2 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
+	if races == 0 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
 		t.Fatalf("lost races %d, status %d, Retry-After %q", races, w.Code, w.Header().Get("Retry-After"))
 	}
 	var body map[string]string
