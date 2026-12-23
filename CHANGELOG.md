@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The last use of an API key or an authorized application is recorded also when the client closes the connection right after the answer. It could be missing for tools that disconnect quickly.
 - Public issue links follow the sharing setting of the issue's present team. When issue sharing is switched off for that team, or the issue moves to a team without it, its link stops at once and answers 404 like an unknown link; when sharing is switched on again, the same link works again.
 - The webhook of an application that people authorized for themselves follows their access. It delivers events of the public teams these people may read now: a guest's own teams, and no members-only team. An existing webhook loses its members-only teams, as an installed application with all public teams has none. It stops when the last of them leaves the workspace or is suspended, and starts again when a suspended member is resumed. A queued delivery stops as soon as these people lose its team.
 - Application webhooks use the application's present teams for every delivery attempt, as other webhooks do. Notifications carry issue and comment content only for a team the application was given, and a queued, retried or repeated delivery stops when that team was taken away. An agent session event needs both the session's team and the present team of its issue, document or project.

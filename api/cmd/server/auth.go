@@ -272,7 +272,8 @@ func (s *server) authenticateAPIKey(r *http.Request) (domain.User, *domain.APIKe
 			if agentTaskPoll(r) {
 				defer telemetry.Begin(r.Context(), telemetry.CredentialActivity).End()
 			}
-			_ = s.store.RecordAPIKeyUse(r.Context(), workspace, key.ID, key.AuthorizationID)
+			// After a short request's answer the client may have gone.
+			_ = s.store.RecordAPIKeyUse(context.WithoutCancel(r.Context()), workspace, key.ID, key.AuthorizationID)
 		}
 		// Credential activity can advance the metadata revision used by the
 		// request's own authorization and write. Queue it after short requests.
