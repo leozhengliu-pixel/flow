@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -76,5 +77,87 @@ func TestFirstStoredSettings(t *testing.T) {
 	}
 	if len(data.ProjectStatuses) != 5 || data.ProjectStatuses[0].Name != "Ideas" {
 		t.Errorf("reopened project statuses = %+v", data.ProjectStatuses)
+	}
+}
+
+func TestUneditedUserSettingsStayUnstored(t *testing.T) {
+	db := newScaleDatabase(t)
+	member := db.register(t, "New member")
+	if err := db.repo.EnsureWorkspaceMembership(t.Context(), db.workspaceID, member.ID); err != nil {
+		t.Fatal(err)
+	}
+	db.reopen(t)
+	image, ok := db.repo.WorkspaceMetadataFields(db.key, "userSettings")
+	prior, found := image.UserSettings[member.ID]
+	if !ok || !found {
+		t.Fatal("missing default settings")
+	}
+	db.reopen(t)
+	// Restore the same preferences from an earlier load and edit only the owner.
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.settings", "", nil, func(data *domain.Bootstrap) error {
+		if prior.UpdatedAt.Equal(data.UserSettings[member.ID].UpdatedAt) {
+			return errors.New("expected a new load timestamp")
+		}
+		data.UserSettings[member.ID] = prior
+		owner := data.UserSettings[db.users[0].ID]
+		owner.JobTitle = "Editor"
+		data.UserSettings[owner.UserID] = owner
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reader := scaleDB{db.sqlDB(t), db.config.Driver}
+	var count int
+	if err := reader.QueryRow(`SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='userSettings' AND record_key=?`, db.key, member.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("unedited member settings rows = %d, %v", count, err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		title   string
+		stored  bool
+	}{
+		{"default enabled", true, "", false},
+		{"disabled", false, "", true},
+		{"enabled with profile edit", true, "Editor", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user := db.register(t, "New member")
+			if err := db.repo.EnsureWorkspaceMembership(t.Context(), db.workspaceID, user.ID); err != nil {
+				t.Fatal(err)
+			}
+			db.reopen(t)
+			if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.settings", "", nil, func(data *domain.Bootstrap) error {
+				settings, ok := data.UserSettings[user.ID]
+				if !ok || settings.SuggestedActionsOnComments != nil || settings.JobTitle != "" {
+					return errors.New("expected default settings without a comment action preference")
+				}
+				settings.SuggestedActionsOnComments = &tc.enabled
+				settings.JobTitle = tc.title
+				data.UserSettings[user.ID] = settings
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var raw []byte
+			err := reader.QueryRow(`SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='userSettings' AND record_key=?`, db.key, user.ID).Scan(&raw)
+			if !tc.stored {
+				if err != sql.ErrNoRows {
+					t.Fatalf("expected no settings row, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got domain.UserSettings
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.SuggestedActionsOnComments == nil || *got.SuggestedActionsOnComments != tc.enabled || got.JobTitle != tc.title {
+				t.Fatalf("expected stored comment actions %t and job title %q", tc.enabled, tc.title)
+			}
+		})
 	}
 }

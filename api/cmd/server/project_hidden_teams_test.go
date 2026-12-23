@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 )
 
 // projectTeams returns the stored teams of a project, as the administrator,
@@ -92,6 +96,51 @@ func TestProjectEditKeepsUnseenTeams(t *testing.T) {
 	f.patch(t, "/api/projects/"+id, map[string]any{"teamIds": []string{public}})
 	if stored := f.projectTeams(t, id); !slices.Equal(stored, []string{public}) {
 		t.Errorf("the administrator removes the private team: stored %v", stored)
+	}
+}
+
+// An internal call may name no person or no workspace. An edit that sends
+// neither teams nor initiatives does not need them, and its answer names no team.
+func TestProjectEditWithoutAccess(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	id := f.project(t, "Shared project", f.public)
+	edit := func(person bool, workspace string, input map[string]any) (int, domain.Project) {
+		t.Helper()
+		raw, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := store.ContextWithActor(t.Context(), f.data.Viewer)
+		if person {
+			ctx = context.WithValue(ctx, authUserContextKey{}, f.data.Viewer)
+		}
+		r := httptest.NewRequest(http.MethodPatch, "/api/projects/"+id, bytes.NewReader(raw)).WithContext(ctx)
+		r.Header.Set("X-Workspace-Key", workspace)
+		r.SetPathValue("id", id)
+		w := httptest.NewRecorder()
+		f.peers.servers[0].updateProject(w, r)
+		var answer domain.Project
+		if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil {
+			t.Fatal(w.Code, err)
+		}
+		return w.Code, answer
+	}
+	for _, input := range []map[string]any{{"teamIds": []string{}}, {"initiatives": []string{}}} {
+		if status, _ := edit(false, f.key, input); status != http.StatusForbidden {
+			t.Errorf("nobody sends %v: %d", input, status)
+		}
+	}
+	for _, person := range []bool{false, true} {
+		name, want := idgen.New("Name "), []string{}
+		if person {
+			want = []string{f.public}
+		}
+		if status, answer := edit(person, f.key, map[string]any{"name": name}); status != http.StatusOK || answer.Name != name || !slices.Equal(answer.TeamIDs, want) {
+			t.Errorf("a new name, with a person %v: %d, answered %q and the teams %v", person, status, answer.Name, answer.TeamIDs)
+		}
+	}
+	if stored := f.projectTeams(t, id); !slices.Equal(stored, []string{f.public}) {
+		t.Errorf("stored the teams %v", stored)
 	}
 }
 
