@@ -401,28 +401,19 @@ func (n *codingTriggerNotifier) notifyApprovers(ctx context.Context, session dom
 		if len(members) == 0 {
 			members, teamMembers = data.Members, data.TeamMembers
 		}
-		recipients := map[string]bool{}
-		teamID := request.TeamID
+		teamID, onTeam := request.TeamID, map[string]bool{}
 		for _, member := range teamMembers {
-			if teamID != "" && member.TeamID == teamID {
-				recipients[member.UserID] = true
+			if member.TeamID == teamID {
+				onTeam[member.UserID] = true
 			}
 		}
-		roles := map[string]string{}
+		// Only a person among the members is asked: a team also lists
+		// applications, and people who no longer belong to the workspace.
+		ids := []string{}
 		for _, member := range members {
-			if member.Status != "" && member.Status != "active" {
-				delete(recipients, member.User.ID)
-				continue
-			}
-			roles[member.User.ID] = member.Role
-			if teamID == "" && codingMemberRole(member.Role) && !member.User.App {
-				recipients[member.User.ID] = true
-			}
-		}
-		ids := make([]string, 0, len(recipients))
-		for id := range recipients {
-			if codingMemberRole(roles[id]) {
-				ids = append(ids, id)
+			active := member.Status == "" || member.Status == "active"
+			if active && !member.User.App && codingMemberRole(member.Role) && (teamID == "" || onTeam[member.User.ID]) {
+				ids = append(ids, member.User.ID)
 			}
 		}
 		slices.Sort(ids)

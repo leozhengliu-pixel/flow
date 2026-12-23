@@ -12,7 +12,8 @@ import (
 
 // A request to approve a coding session reaches the people who may approve it
 // and can open its issue, or its team's content when it has no issue. Without
-// either it reaches everybody with a coding role.
+// either it reaches everybody with a coding role. It never reaches the
+// applications that work in the team.
 func TestCodingApprovalReachesOnlyPeopleWithAccess(t *testing.T) {
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
 	for name, repo := range favoriteTabTestStores(t) {
@@ -23,12 +24,16 @@ func TestCodingApprovalReachesOnlyPeopleWithAccess(t *testing.T) {
 			_, outsider := f.join(t, f.url, f.admin, "Outsider", "member", f.open.ID)
 			_, guest := f.join(t, f.url, f.admin, "Guest", "guest", f.closed.ID)
 			authRequest[any](t, f.admin, http.MethodPut, f.url+"/api/workspaces/test-workspace/teams/"+f.closed.ID+"/members/"+removed.ID, map[string]any{"member": false}, "", http.StatusNoContent)
+			app, err := repo.InstallApplication(store.WithColdWork(t.Context(), "fixture"), f.key, domain.ApplicationInstallation{ClientID: "approvals-" + f.key, Name: "Approvals", InstalledBy: f.users[0].ID, Active: true, TeamIDs: []string{f.closed.ID}, Scopes: []string{"read", "write"}}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
 			issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.url+"/api/issues", map[string]any{"title": "Needs code", "teamId": f.closed.ID}, "", http.StatusCreated)
 
 			people := []struct {
 				name string
 				user domain.User
-			}{{"member", member}, {"removed", removed}, {"outsider", outsider}, {"guest", guest}}
+			}{{"member", member}, {"removed", removed}, {"outsider", outsider}, {"guest", guest}, {"application", app.User()}}
 			notifier := &codingTriggerNotifier{s: &server{store: repo, uploadPath: t.TempDir()}}
 			for _, test := range []struct {
 				name, issue, team string
