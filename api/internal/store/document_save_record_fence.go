@@ -102,6 +102,18 @@ func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) 
 	if err := reserve(128 << 10); err != nil {
 		return err
 	}
+	// Take the installed copy before the first read opens the SQL snapshot.
+	// Every commit in the copy is then visible to the snapshot. Only the
+	// same commits add up to the same revision, even if two servers both
+	// computed it. A copy taken later could hold a commit the snapshot lacks.
+	var source *metadataLogicalSource
+	var sourceErr error
+	if e.eventType != "document.created" {
+		source, sourceErr = s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), e.workspace)
+		if sourceErr == nil {
+			defer source.Release()
+		}
+	}
 	var err error
 	b.data, f.stamp, _, err = s.readResidentWorkspacePolicy(ctx, tx, e.workspace, reserve, true, "teams", "teamSettings", "workspaceSettings", "teamParents")
 	if err != nil {
@@ -174,7 +186,7 @@ func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) 
 			return err
 		}
 	}
-	if err := e.readSaveLinks(ctx, tx); err != nil {
+	if err := e.readSaveLinks(ctx, tx, source, sourceErr); err != nil {
 		return err
 	}
 	normalizeStoredMetadata(&b.data)
@@ -358,14 +370,16 @@ func (e *residentDocumentEdit) reverseProjects(ctx context.Context, tx *sqlTx) (
 	return ids, rows.Err()
 }
 
-// indexedSaveProjects copies IDs from one retained frame without building an index.
+// indexedSaveProjects copies IDs from the frame of the copy that was taken
+// before the transaction's first read. It never builds an index.
 // On MySQL with application capture, SQL outside Flow may go unseen until resync is scheduled.
-func (e *residentDocumentEdit) indexedSaveProjects(ctx context.Context) ([]string, int, string, error) {
-	source, err := e.store.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), e.workspace)
-	if err != nil {
+func (e *residentDocumentEdit) indexedSaveProjects(ctx context.Context, source *metadataLogicalSource, sourceErr error) ([]string, int, string, error) {
+	if errors.Is(sourceErr, errMetadataLogicalClosed) {
+		return nil, 0, "project-index.refused", nil
+	}
+	if source == nil {
 		return nil, 0, "project-index.no-source", nil
 	}
-	defer source.Release()
 	if source.behind.Load() {
 		return nil, 0, "project-index.behind", nil
 	}
@@ -422,9 +436,9 @@ func (e *residentDocumentEdit) indexedSaveProjects(ctx context.Context) ([]strin
 
 // Bind the index to the version sum's snapshot, including a pending workspace
 // repair. Compare the live row count to reject inline or partial collections.
-func (e *residentDocumentEdit) prepareReverseProjects(ctx context.Context, tx *sqlTx) ([]string, error) {
+func (e *residentDocumentEdit) prepareReverseProjects(ctx context.Context, tx *sqlTx, source *metadataLogicalSource, sourceErr error) ([]string, error) {
 	mark := len(e.owner.release)
-	ids, n, reason, err := e.indexedSaveProjects(ctx)
+	ids, n, reason, err := e.indexedSaveProjects(ctx, source, sourceErr)
 	if err != nil {
 		return nil, err
 	}
@@ -498,12 +512,12 @@ func (e *residentDocumentEdit) prepareReverseProjects(ctx context.Context, tx *s
 	return ids, err
 }
 
-func (e *residentDocumentEdit) readSaveLinks(ctx context.Context, tx *sqlTx) error {
+func (e *residentDocumentEdit) readSaveLinks(ctx context.Context, tx *sqlTx, source *metadataLogicalSource, sourceErr error) error {
 	b := e.base
 	ids := slices.Clone(e.profile.request.ProjectIDs)
 	issues := slices.Clone(e.profile.scope.IssueIDs)
 	if doc, ok := b.selectedDocument(); ok {
-		reverse, err := e.prepareReverseProjects(ctx, tx)
+		reverse, err := e.prepareReverseProjects(ctx, tx, source, sourceErr)
 		if err != nil {
 			return err
 		}

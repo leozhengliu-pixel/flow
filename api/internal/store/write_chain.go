@@ -135,7 +135,8 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 		candidate.Release()
 		return nil
 	}
-	// Preserve the commit order while confirming an exact patch.
+	// The patch contains every commit through final: an exact source keeps
+	// an exact stamp, an unknown one stays unknown but orders at final.
 	stamp, committed := source.Stamp(), final
 	if !serving {
 		stamp.revision = -1
@@ -149,7 +150,6 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 		candidate.Release()
 		return err
 	}
-	s.confirmPublicationOnUnlock(ctx, use.workspace, candidate, final, false)
 	s.installMetadataLogicalSourceTimed(ctx, use.workspace, candidate)
 	s.mu.Lock()
 	s.forgetCopyRevisionLocked(use.workspace)

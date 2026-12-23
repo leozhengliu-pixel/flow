@@ -1434,7 +1434,6 @@ dialect	./internal/store	TestDocumentSaveKeepsIndexes
 dialect	./internal/store	TestDocumentSaveSeveralProjectsAfterSave
 dialect	./internal/store	TestDocumentSaveMySQLCommitAllowsJournalLatency
 dialect	./internal/store	TestDocumentSaveProjectIndex
-dialect	./internal/store	TestDocumentSaveProjectIndexConfirmation
 dialect	./internal/store	TestDocumentSaveProjectIndexOrderBudget
 dialect	./internal/store	TestDocumentSaveProjectIndexPartial
 dialect	./internal/store	TestDocumentSaveProjectIndexRandom

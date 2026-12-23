@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -17,7 +18,17 @@ import (
 // Count only the preparation, excluding the independent reference read.
 func checkSaveProjectIndex(t *testing.T, view *SQLiteStore, ws string, doc domain.Document, reason string) []string {
 	t.Helper()
+	return checkSaveProjectSnapshot(t, view, ws, doc, reason, func(*metadataLogicalSource) {})
+}
+
+// As in a save, the copy is taken before the snapshot's first read.
+func checkSaveProjectSnapshot(t *testing.T, view *SQLiteStore, ws string, doc domain.Document, reason string, opened func(*metadataLogicalSource)) []string {
+	t.Helper()
 	ctx := t.Context()
+	source, sourceErr := view.retainMetadataLogicalSource(ctx, ws)
+	if sourceErr == nil {
+		defer source.Release()
+	}
 	tx, err := view.db.BeginTx(ctx, metadataReadOptions(view.dialect))
 	if err != nil {
 		t.Fatal(err)
@@ -27,12 +38,7 @@ func checkSaveProjectIndex(t *testing.T, view *SQLiteStore, ws string, doc domai
 	if err != nil {
 		t.Fatal(err)
 	}
-	return checkSaveProjectSnapshot(t, view, ws, doc, reason, tx, stamp)
-}
-
-func checkSaveProjectSnapshot(t *testing.T, view *SQLiteStore, ws string, doc domain.Document, reason string, tx *sqlTx, stamp copyStamp) []string {
-	t.Helper()
-	ctx := t.Context()
+	opened(source)
 	edit := residentDocumentEdit{
 		store: view, workspace: ws, owner: &ResourceRead{store: view},
 		profile:   &documentUpdateImageProfile{},
@@ -56,7 +62,7 @@ func checkSaveProjectSnapshot(t *testing.T, view *SQLiteStore, ws string, doc do
 	})
 	key := "project-index." + reason
 	before := ResidentWriteStatsForTesting()[key]
-	if err := edit.readSaveLinks(observed, tx); err != nil {
+	if err := edit.readSaveLinks(observed, tx, source, sourceErr); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(want, edit.saveFence.reverse) {
@@ -106,6 +112,17 @@ func TestDocumentSaveProjectIndex(t *testing.T) {
 	source.behind.Store(true)
 	checkSaveProjectIndex(t, view, ws, doc, "behind")
 	source.behind.Store(false)
+	// The copy can fall behind after the snapshot was opened.
+	checkSaveProjectSnapshot(t, view, ws, doc, "behind", func(taken *metadataLogicalSource) { taken.behind.Store(true) })
+	source.behind.Store(false)
+	source.mu.Lock()
+	refs := source.refs
+	source.refs = 0
+	source.mu.Unlock()
+	checkSaveProjectIndex(t, view, ws, doc, "refused")
+	source.mu.Lock()
+	source.refs = refs
+	source.mu.Unlock()
 	revision := source.stamp.revision
 	source.stamp.revision = -1
 	checkSaveProjectIndex(t, view, ws, doc, "other-revision")
@@ -195,6 +212,11 @@ func TestDocumentSaveProjectIndexOrderBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	view := coldIncrementalReloadedView(t, f, ws)
+	source, err := view.retainMetadataLogicalSource(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Release()
 	tx, err := view.db.BeginTx(ctx, metadataReadOptions(view.dialect))
 	if err != nil {
 		t.Fatal(err)
@@ -218,76 +240,9 @@ func TestDocumentSaveProjectIndexOrderBudget(t *testing.T) {
 			scans++
 		}
 	})
-	ids, err := edit.prepareReverseProjects(ctx, tx)
+	ids, err := edit.prepareReverseProjects(ctx, tx, source, nil)
 	if err != nil || scans != 1 || !slices.Equal(ids, keys) || edit.saveFence.projects == 0 {
 		t.Fatalf("order fallback ids=%q scans=%d err=%v", ids, scans, err)
-	}
-}
-
-func TestDocumentSaveProjectIndexConfirmation(t *testing.T) {
-	for _, cancelRead := range []bool{false, true} {
-		f, view, ws := coldIncrementalFixture(t)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		committed, reads := false, 0
-		old := f.db.commitHooks.Swap(&commitHooks{afterCommit: func(tx *sqlTx) {
-			if tx.metadataCommitStamps[ws] != nil {
-				committed = true
-			}
-		}})
-		defer f.db.commitHooks.Store(old)
-		ctx = WithSQLStatementObserver(ctx, func(q string) {
-			if !committed || !strings.HasPrefix(q, "SELECT "+metadataStampColumns) {
-				return
-			}
-			reads++
-			if !view.writeMu.TryLock() {
-				t.Error("confirmation held writeMu")
-				return
-			}
-			view.writeMu.Unlock()
-			source, err := view.retainMetadataLogicalSource(t.Context(), ws)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			defer source.Release()
-			policy, _, _ := view.residentStamp(ws)
-			if source.Stamp().revision >= 0 || !source.behind.Load() || policy.revision >= 0 {
-				t.Error("publication was exact before confirmation")
-			}
-			if cancelRead {
-				cancel()
-			}
-		})
-		actor := f.data.Viewer
-		err := view.MutateUserSettings(ContextWithActor(ctx, actor), ws, actor.ID, map[string]string{"language": "fr"}, func(data *domain.Bootstrap) error {
-			v := data.UserSettings[actor.ID]
-			v.UserID, v.Language = actor.ID, "fr"
-			data.UserSettings[actor.ID] = v
-			return nil
-		})
-		if err != nil || !committed {
-			t.Fatal("settings commit", err)
-		}
-		live, err := readMetadataStamp(t.Context(), f.db, ws)
-		if err != nil {
-			t.Fatal(err)
-		}
-		source, err := view.retainMetadataLogicalSource(t.Context(), ws)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer source.Release()
-		policy, _, _ := view.residentStamp(ws)
-		want := 1
-		if f.dialect == "sqlite" {
-			want = 0
-		}
-		failed := cancelRead && want != 0
-		if reads != want || source.committedStamp() != live || source.behind.Load() != failed || (source.Stamp() == live) == failed || (policy == live) == failed {
-			t.Fatalf("cancel=%v reads=%d source=%v policy=%v live=%v behind=%v", cancelRead, reads, source.Stamp(), policy, live, source.behind.Load())
-		}
 	}
 }
 
@@ -307,6 +262,10 @@ func (c *saveCommitWindow) Err() error {
 	return c.Context.Err()
 }
 
+// Two servers can both compute the same next revision. This save's snapshot
+// holds the peer's project link and not the local key use. The key use is
+// installed while the save reads. Its copy has the snapshot's revision, but
+// not the link, so the save must search SQL.
 func TestDocumentSaveProjectIndexShardOrder(t *testing.T) {
 	if journalScaleDatabaseConfig(t).Driver == "sqlite" {
 		t.Skip("requires concurrent SQL writers")
@@ -314,9 +273,9 @@ func TestDocumentSaveProjectIndexShardOrder(t *testing.T) {
 	f, view, ws := coldIncrementalFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	doc := domain.Document{ID: "ci-doc-0"}
+	const doc = "ci-doc-0"
 	project := documentPointStoredProject(t, f, summaryProjectID)
-	project.Resources = []domain.ProjectResource{{ID: doc.ID, ProjectID: project.ID}}
+	project.Resources = []domain.ProjectResource{{ID: doc, ProjectID: project.ID, Type: "document", Title: "Before", PinnedTeamIDs: []string{}}}
 	base, err := readMetadataStamp(ctx, f.db, ws)
 	if err != nil {
 		t.Fatal(err)
@@ -327,63 +286,91 @@ func TestDocumentSaveProjectIndexShardOrder(t *testing.T) {
 		}
 	}
 	// Select the two shards explicitly as in TestMetadataShardPrefixCollision.
-	advance := func(tx *sqlTx, shard int) {
-		t.Helper()
+	advance := func(tx *sqlTx, shard int) error {
 		key := cacheRevisionKey{ws, cacheKindMetadata}
 		if !tx.cacheRevisions[key] {
-			t.Fatal("missing revision advance")
+			return errors.New("missing revision advance")
 		}
 		delete(tx.cacheRevisions, key)
 		q := "UPDATE workspace_cache_revisions SET revision=revision+1 WHERE workspace_key=? AND kind=? AND shard=?"
-		if _, err := tx.Tx.ExecContext(ctx, rewriteSQL(q, tx.dialect), ws, cacheKindMetadata, shard); err != nil {
-			t.Fatal(err)
-		}
+		_, err := tx.Tx.ExecContext(ctx, rewriteSQL(q, tx.dialect), ws, cacheKindMetadata, shard)
+		return err
 	}
-	var snapshot *sqlTx
-	var stamp copyStamp
-	defer func() {
-		if snapshot != nil {
-			snapshot.Rollback()
+	linked, opened, used := make(chan error, 1), make(chan struct{}), make(chan error, 1)
+	peerWrite := func() error {
+		var advanced error
+		f.db.commitHooks.Store(&commitHooks{beforeCommit: func(peer *sqlTx) { advanced = advance(peer, 1) }})
+		defer f.db.commitHooks.Store(nil)
+		peer, err := f.db.BeginTx(ctx, f.recordTxOptions())
+		if err != nil {
+			return err
 		}
-	}()
-	hooks := &commitHooks{}
-	hooks.beforeCommit = func(tx *sqlTx) {
-		advance(tx, 0)
+		defer peer.Rollback()
+		journalScalePut(t, peer, ws, "projects", project.ID, project)
+		return errors.Join(peer.Commit(), advanced)
+	}
+	hooks := &commitHooks{beforeCommit: func(tx *sqlTx) {
 		capture := tx.metadataCommitStamps[ws]
-		if capture == nil {
-			t.Fatal("missing use capture")
+		if err := advance(tx, 0); err != nil || capture == nil {
+			linked <- errors.Join(errors.New("key use cannot be followed"), err)
+			return
 		}
 		tx.ctx = &saveCommitWindow{Context: tx.ctx, capture: capture, run: func() {
-			f.db.commitHooks.Store(&commitHooks{beforeCommit: func(peer *sqlTx) { advance(peer, 1) }})
-			peer, err := f.db.BeginTx(ctx, f.recordTxOptions())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer peer.Rollback()
-			journalScalePut(t, peer, ws, "projects", project.ID, project)
-			if err := peer.Commit(); err != nil {
-				t.Fatal(err)
-			}
-			f.db.commitHooks.Store(nil)
-			snapshot, err = f.db.BeginTx(ctx, metadataReadOptions(f.dialect))
-			if err != nil {
-				t.Fatal(err)
-			}
-			stamp, err = readMetadataStamp(ctx, snapshot, ws)
-			if err != nil || stamp != capture.value || stamp.revision != base.revision+1 {
-				t.Fatalf("save=%v use=%v base=%v err=%v", stamp, capture.value, base, err)
+			linked <- peerWrite()
+			select {
+			case <-opened:
+			case <-ctx.Done():
 			}
 		}}
-	}
+	}}
 	defer f.db.commitHooks.Store(f.db.commitHooks.Swap(hooks))
-	if err := view.writeAPIKeyUse(ctx, apiKeyUse{workspace: ws, keyID: "ci-key-0", at: time.Now().UTC()}); err != nil {
-		t.Fatal(err)
+	go func() {
+		used <- view.writeAPIKeyUse(ctx, apiKeyUse{workspace: ws, keyID: "ci-key-0", at: time.Now().UTC()})
+	}()
+	select {
+	case err := <-linked:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the peer did not commit")
 	}
-	if live, err := readMetadataStamp(ctx, f.db, ws); err != nil || snapshot == nil || live.revision != base.revision+2 {
-		t.Fatalf("live=%v base=%v err=%v", live, base, err)
+	first, installed := false, false
+	observed := WithSQLStatementObserver(ctx, func(q string) {
+		if !first || installed {
+			// Only the snapshot's first read has the stamp and the root's size.
+			first = first || strings.Contains(q, metadataStampColumns) && strings.Contains(q, "LENGTH(")
+			return
+		}
+		installed = true
+		close(opened)
+		if err := <-used; err != nil {
+			t.Error(err)
+			return
+		}
+		source, err := view.retainMetadataLogicalSource(ctx, ws)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer source.Release()
+		field, _, _ := metadataLogicalField("projects")
+		if source.Stamp().revision != base.revision+1 || source.fields[field].documentProjectIndex() == nil {
+			t.Errorf("the key use must be installed with an index, stamp %v after %v", source.Stamp(), base)
+		}
+	})
+	before := ResidentWriteStatsForTesting()
+	kept := &keptIndexFixture{scaleFixture: f, ws: ws, view: view}
+	kept.save(t, observed, view, doc, false)
+	after := ResidentWriteStatsForTesting()
+	if live, err := readMetadataStamp(ctx, f.db, ws); err != nil || !installed || live.revision != base.revision+3 {
+		t.Fatalf("installed=%t live=%v base=%v err=%v", installed, live, base, err)
 	}
-	if got := checkSaveProjectSnapshot(t, view, ws, doc, "behind", snapshot, stamp); !slices.Equal(got, []string{project.ID}) {
-		t.Fatalf("expected project in save, got %q", got)
+	if after["project-index.other-revision"] != before["project-index.other-revision"]+1 || after["project-index.hit"] != before["project-index.hit"] {
+		t.Errorf("the lookup before %v after %v", before, after)
+	}
+	if got := documentPointStoredProject(t, f, project.ID).Resources; len(got) != 1 || !strings.HasPrefix(got[0].Title, "a longer title") {
+		t.Fatalf("the save missed the peer's link: %+v", got)
 	}
 }
 

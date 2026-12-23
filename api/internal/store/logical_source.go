@@ -89,7 +89,7 @@ type metadataLogicalSource struct {
 	// rest of that commit (records it added, removed or changed beside them)
 	// is missing here. A publication derived from it reloads the generation
 	// from SQL instead (installedGenerationBehind).
-	behind publicationLag
+	behind atomic.Bool
 	// Full writers reuse verified progress inputs across COLD facades.
 	progressChecks atomic.Pointer[projectProgressChecks]
 	// The exact publication inputs of this generation, when available.
@@ -561,21 +561,7 @@ func (s *metadataLogicalStorage) release(asLender bool) {
 	}
 }
 
-// A successful confirmation must never clear a concurrent invalidation.
-type publicationLag struct {
-	atomic.Bool
-	unconfirmed atomic.Bool
-}
-
-func (lag *publicationLag) Load() bool { return lag.unconfirmed.Load() || lag.Bool.Load() }
-
-func (s *metadataLogicalSource) Stamp() copyStamp {
-	stamp := s.stamp
-	if s.behind.unconfirmed.Load() {
-		stamp.revision = -1
-	}
-	return stamp
-}
+func (s *metadataLogicalSource) Stamp() copyStamp { return s.stamp }
 
 func (s *metadataLogicalSource) committedStamp() copyStamp {
 	if s.committed.workspaceID != "" {

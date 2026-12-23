@@ -332,7 +332,6 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 		if err := candidate.setStamp(sourceStamp); err != nil {
 			return err
 		}
-		s.confirmPublicationOnUnlock(ctx, workspace, candidate, finalStamp, true)
 		if err := s.installResidentPolicySource(workspace, policy, finalStamp, 0, cost, true, candidate); err != nil {
 			return err
 		}
