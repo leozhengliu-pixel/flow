@@ -336,6 +336,26 @@ func teamParentNeedsOwnerOfParent(t *testing.T, f teamRulesFixture) {
 	})
 }
 
+// The owner of a team, or of a team above it, creates teams below it.
+func TestCreatingTeamBelowOwnTeam(t *testing.T) {
+	withTeamRules(t, func(t *testing.T, f teamRulesFixture) {
+		owner, user := f.person(t)
+		upper := f.team(t, owner, "", nil)
+		parent := f.team(t, f.admin, upper, nil)
+		for name, below := range map[string]string{"KOA": upper, "KOB": parent} {
+			status, answer := f.request(t, owner, "", http.MethodPost, f.teams(), fmt.Sprintf(`{"name":%q,"key":%q,"parentTeamId":%q}`, "Below "+name, name, below))
+			var team domain.Team
+			if err := json.Unmarshal([]byte(answer), &team); err != nil || status != http.StatusCreated || f.role(t, team.ID, user.ID) != "owner" {
+				t.Errorf("%s: status %d: %.200s", name, status, answer)
+			}
+		}
+		other, _ := f.person(t, upper)
+		if status, answer := f.request(t, other, "", http.MethodPost, f.teams(), fmt.Sprintf(`{"name":"Refused","key":"KOC","parentTeamId":%q}`, upper)); status != http.StatusForbidden {
+			t.Errorf("a member of the parent team: status %d: %.200s", status, answer)
+		}
+	})
+}
+
 // An administrator who is not in a private team moves a team below it as they
 // create one there.
 func TestTeamParentAdministratorOutsideParent(t *testing.T) {

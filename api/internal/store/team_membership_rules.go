@@ -179,8 +179,10 @@ func (a *TeamSettingsPatchAuthorization) movedMembers(actorID string, grants iss
 
 type teamCreatorKey struct{}
 
-// WithTeamCreator has the creation of a team ask creator.Allow about every
-// parent team that gains creator.UserID with it. Its error refuses the team.
+// WithTeamCreator has the creation of a sub-team check that creator.UserID owns
+// the parent team or one above it, or administers the workspace, and ask
+// creator.Allow about every parent team that gains this user. Both refuse the
+// team.
 func WithTeamCreator(ctx context.Context, creator TeamMembershipChangeRequest) context.Context {
 	return context.WithValue(ctx, teamCreatorKey{}, creator)
 }
@@ -196,8 +198,13 @@ func (s *SQLiteStore) checkTeamCreator(ctx context.Context, tx *sqlTx, workspace
 	if err != nil {
 		return err
 	}
-	if membership.Role == "guest" {
-		return nil
+	settings, err := s.unchangedTeamParents(ctx, tx, workspace, data, parentID)
+	if err != nil {
+		return err
+	}
+	policy := domain.Bootstrap{TeamSettings: settings, TeamMembers: membership.Teams}
+	if !(TeamSettingsAccess{WorkspaceRole: membership.Role, TeamRole: teamSettingsActorRole(policy, parentID)}).AllowsPatch(true) {
+		return ErrAuthForbidden
 	}
 	gained := []domain.TeamMemberChange{}
 	for _, id := range parents {

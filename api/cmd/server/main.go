@@ -2265,9 +2265,6 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		if err := domain.ValidateTeamParent(data, team.ID, input.ParentTeamID); err != nil {
 			return fmt.Errorf("%w: %s", errInvalid, err)
 		}
-		if input.ParentTeamID != "" && !s.authDisabled && !canManageTeamHierarchy(data, input.ParentTeamID, data.Viewer.ID) {
-			return store.ErrAuthForbidden
-		}
 		if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && input.ParentTeamID != "" && apiKeyTeamRestrictionSelected(key) && !slices.Contains(key.TeamIDs, input.ParentTeamID) {
 			return store.ErrAuthForbidden
 		}
@@ -2341,8 +2338,9 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}
-	// The creator joins the parent teams with the new team, so each of them
-	// decides about it, as for joining a team.
+	// A sub-team needs an owner of its parent team. The creator joins the
+	// parent teams with it, so each of them decides about it, as for joining a
+	// team. Both are checked on the stored memberships, in the write.
 	creator := store.TeamMembershipChangeRequest{TeamID: team.ID, UserID: authUser(r).ID, Member: true, Role: "owner", Origin: defaultTeamMemberOrigin(r), RetryConcurrentWrites: true, Creator: true}
 	ctx := r.Context()
 	if !s.authDisabled {
