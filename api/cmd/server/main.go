@@ -7641,11 +7641,14 @@ func respondMutation(w http.ResponseWriter, err error, success int, value any) {
 }
 
 func respondMutationWithFallback(w http.ResponseWriter, err error, success int, value any, fallback string) {
-	if writeStoreRefusal(w, err) {
+	if writeStoreBusy(w, err) || writeMetadataWorkRefused(w, err) {
 		return
 	}
 	if errors.Is(err, store.ErrAuthForbidden) {
 		writeError(w, http.StatusForbidden, "You don't have permission to perform this action")
+		return
+	}
+	if writeStoreConflict(w, err) {
 		return
 	}
 	if errors.Is(err, errManualCustomerEditsDisabled) {

@@ -103,9 +103,10 @@ func writeMetadataWorkRefused(w http.ResponseWriter, err error) bool {
 // writeStoreRefusal preserves the retry delay when a store operation
 // reports both a busy database and a concurrent write.
 func writeStoreRefusal(w http.ResponseWriter, err error) bool {
-	if writeStoreBusy(w, err) || writeMetadataWorkRefused(w, err) {
-		return true
-	}
+	return writeStoreBusy(w, err) || writeMetadataWorkRefused(w, err) || writeStoreConflict(w, err)
+}
+
+func writeStoreConflict(w http.ResponseWriter, err error) bool {
 	if errors.Is(err, store.ErrResourceAccessChanged) {
 		writeProjectionBusy(w, busyDeadlineRetryAfter)
 		return true
