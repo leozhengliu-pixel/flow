@@ -91,6 +91,7 @@ dialect	./cmd/server	TestAdvancedScheduleTickerSLAGolden
 dialect	./cmd/server	TestAgentActivityDifferential
 dialect	./cmd/server	TestAgentReplyNotifiesOnlyCurrentReaders
 dialect	./cmd/server	TestAgentReplyReachesReadersOfAGrowingThread
+dialect	./cmd/server	TestAgentReplyReadsChangedAccessAgain
 dialect	./cmd/server	TestAgentRunOwnerDifferential
 dialect	./cmd/server	TestAgentSessionLifecycleGoldenMarker
 dialect	./cmd/server	TestAgentSessionLifecycleGoldenSweep
@@ -377,6 +378,7 @@ dialect	./cmd/server	TestOwnedExportsDifferential
 dialect	./cmd/server	TestPeerJournalRepairsCoverageAndReplaysTombstone
 dialect	./cmd/server	TestPeerPrunedReplayResyncsAfterInstall
 dialect	./cmd/server	TestPermissionReadDispatchIsExact
+dialect	./cmd/server	TestPersonalChatMessageWaitsForItsAccessCheck
 dialect	./cmd/server	TestPersonalNotificationCardOutcomes
 dialect	./cmd/server	TestPointDeletesSurvivesReload
 dialect	./cmd/server	TestPointProjectUpdatesRecoverSQLSnapshot

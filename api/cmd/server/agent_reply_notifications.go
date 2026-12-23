@@ -160,7 +160,14 @@ func (s *server) judgeAgentReplyReaders(ctx context.Context, task domain.AgentTa
 		if _, judged := readers[id]; judged || id == "" {
 			continue
 		}
-		deliverable, err := s.deliverableNotifications(ctx, task.WorkspaceKey, id, []domain.Notification{notice})
+		var deliverable map[string]bool
+		var err error
+		for range agentReplyRounds {
+			deliverable, err = s.deliverableNotifications(ctx, task.WorkspaceKey, id, []domain.Notification{notice})
+			if !errors.Is(err, store.ErrResourceAccessChanged) {
+				break
+			}
+		}
 		if err != nil {
 			log.Printf("agent reply notification task=%s recipient=%s: %v", task.ID, id, err)
 		}

@@ -62,7 +62,7 @@ func (s *server) deliverableNotifications(ctx context.Context, workspace, recipi
 	ctx, closeReads := beginIndependentMetadataOutputReads(ctx)
 	defer closeReads()
 	access, err := s.store.ResolveAccess(ctx, workspace, recipientID, nil)
-	if notificationRecipientRefused(err) || err == nil && !access.ViewerActive() {
+	if accessRefused(err) || err == nil && !access.ViewerActive() {
 		return result, nil
 	}
 	if err != nil {
@@ -151,9 +151,9 @@ func (s *server) visibleLoadedIssues(ctx context.Context, workspace string, scop
 	return visible, err
 }
 
-// notificationRecipientRefused tells a recipient who is not an active member
-// from access that changed while it was read.
-func notificationRecipientRefused(err error) bool {
+// accessRefused tells a person without access from access that changed while it
+// was read.
+func accessRefused(err error) bool {
 	return errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrResourceAccessChanged)
 }
 

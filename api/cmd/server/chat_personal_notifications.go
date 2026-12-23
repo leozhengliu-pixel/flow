@@ -122,6 +122,14 @@ func (s *server) queueChatPersonalNotification(ctx context.Context, key string, 
 	return code
 }
 
+// endChatPersonalDelivery fails the delivery of a job that is not tried again.
+func (s *server) endChatPersonalDelivery(ctx context.Context, job domain.ChatJob) {
+	var payload chatPersonalJob
+	if json.Unmarshal(job.Payload, &payload) == nil && payload.DeliveryID != "" {
+		s.finishChatPersonalDelivery(ctx, job.WorkspaceKey, payload.DeliveryID, "failed", chatPersonalDeliveryFailure)
+	}
+}
+
 func (s *server) finishChatPersonalDelivery(ctx context.Context, key, id, status, code string) {
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -150,7 +158,7 @@ func chatJobFinal(err error, job domain.ChatJob) bool {
 	// answer, and a Flow refusal (4xx), fail the same way every time.
 	var operation *chatOperationError
 	var refusal *chatMutationError
-	return errors.As(err, &permanent) || errors.Is(err, store.ErrAuthForbidden) || errors.As(err, &platform) && !platform.Retryable || errors.As(err, &operation) || errors.As(err, &refusal) && refusal.Status >= 400 && refusal.Status < 500 || job.Attempts >= 8
+	return errors.As(err, &permanent) || accessRefused(err) || errors.As(err, &platform) && !platform.Retryable || errors.As(err, &operation) || errors.As(err, &refusal) && refusal.Status >= 400 && refusal.Status < 500 || job.Attempts >= 8
 }
 
 // chatUnavailableToUser: the platform refuses to message this account because
@@ -207,9 +215,6 @@ func (s *server) processChatPersonalNotification(ctx context.Context, record dom
 		return fail(chatPersonalUnavailable)
 	}
 	if err != nil {
-		if chatJobFinal(err, job) {
-			s.finishChatPersonalDelivery(ctx, record.WorkspaceKey, payload.DeliveryID, "failed", chatPersonalDeliveryFailure)
-		}
 		return err
 	}
 	if err := s.chatAttachPersonalActions(ctx, actions, result); err != nil {
@@ -264,8 +269,11 @@ func (s *server) chatPersonalNotificationItem(ctx context.Context, record domain
 	}
 	// Leaving the workspace, or a deactivated account, stops delivery.
 	user, err := s.store.UserByID(ctx, payload.UserID)
-	if err != nil || !user.Active {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !user.Active {
 		return notificationEmailItem{}, chatPersonalNoAccess, nil
+	}
+	if err != nil {
+		return notificationEmailItem{}, "", err
 	}
 	notification, err := s.store.NotificationRecord(ctx, record.WorkspaceKey, payload.UserID, payload.NotificationID)
 	if errors.Is(err, sql.ErrNoRows) {

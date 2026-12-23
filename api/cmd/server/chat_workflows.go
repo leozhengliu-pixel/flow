@@ -487,6 +487,9 @@ func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) 
 		errors.As(err, &platform)
 		if chatJobFinal(err, job) {
 			status = "failed"
+			if job.Kind == chatPersonalJobKind {
+				s.endChatPersonalDelivery(ctx, job)
+			}
 		} else {
 			status = "pending"
 			delay := time.Duration(1<<min(job.Attempts, 8))*5*time.Second + time.Duration(job.ID[len(job.ID)-1]%5)*time.Second
