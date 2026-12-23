@@ -186,6 +186,7 @@ dialect	./cmd/server	TestCreatorDifferential
 dialect	./cmd/server	TestCustomerTaxonomyAtomicScopeHold
 dialect	./cmd/server	TestCustomerTaxonomySourceHold
 dialect	./cmd/server	TestCycleAuthorizationOutcomes
+dialect	./cmd/server	TestCycleCalendarFollowsTeamAccess
 dialect	./cmd/server	TestCycleScheduleAdmissionShape
 dialect	./cmd/server	TestCycleScheduleFullScopeFallback
 dialect	./cmd/server	TestCycleScheduleRefusalRollbackAndRelease
