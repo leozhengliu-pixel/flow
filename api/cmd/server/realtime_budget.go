@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -339,11 +340,23 @@ type realtimeBudgetWriter struct {
 // between them can then still subscribe and send their first frame: nobody
 // waits for more while holding a share, and the budget's use does not grow.
 func (w *realtimeBudgetWriter) acquire(size int64) bool {
-	if size <= w.share {
-		w.share -= size
-		return true
+	own := min(size, w.share)
+	if !w.budget.acquire(size - own) {
+		return false
 	}
-	return w.budget.acquire(size)
+	w.share -= own
+	return true
+}
+
+// takeFrame holds all that one large frame needs, at once and without waiting:
+// taken step by step, many of them would stop each other half way.
+func (w *realtimeBudgetWriter) takeFrame(event domain.RealtimeEvent, copies int) bool {
+	need := int64(realtimeEventBytes(event)*copies + 1<<20)
+	if !w.budget.acquire(max(0, need-w.share)) {
+		return false
+	}
+	w.share = max(need, w.share)
+	return true
 }
 
 func (w *realtimeBudgetWriter) releaseShare() {
@@ -385,11 +398,10 @@ func (w *realtimeBudgetWriter) retainFrame(event domain.RealtimeEvent) bool {
 		return false
 	}
 	reserved := int64(realtimeEventBytes(event)) + 768 // the most a frame's event takes
-	if reserved > w.share {
-		reserved = 0
-	}
+	reserved = min(reserved, w.share)
 	w.share -= reserved
 	if w.budget.retainEventWithReservation(event, reserved) != 0 {
+		w.share += reserved
 		w.budget.release(entryWork)
 		return false
 	}
@@ -440,6 +452,7 @@ func (s *server) writeProjectedRealtime(w http.ResponseWriter, r *http.Request, 
 	}
 	release, err := acquireRealtimeWork(r.Context(), s.realtime.budget, 8<<10)
 	if err != nil {
+		writeRealtimeRetry(w, err)
 		return false
 	}
 	defer release()
@@ -454,10 +467,20 @@ func (s *server) writeProjectedRealtime(w http.ResponseWriter, r *http.Request, 
 	if !s.streamWritable(w, r) {
 		return false
 	}
-	if realtimeEventBytes(projected) > realtimeWorkBytes/2 {
+	sidechannel, _ := r.Context().Value(syncV2SidechannelKey{}).(bool)
+	room := realtimeEventBytes(projected) <= realtimeWorkBytes/2
+	if bounded, ok := w.(*realtimeBudgetWriter); ok && room && len(projected.Payload) > domain.MaxRealtimeLivePayloadBytes {
+		copies := 1
+		if sidechannel || bytes.ContainsAny(projected.Payload, "\r\n") {
+			copies = 2
+		}
+		room = bounded.takeFrame(projected, copies)
+		defer bounded.releaseShare()
+	}
+	if !room {
 		projected = domain.RealtimeEvent{ID: event.ID, Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}
 	}
-	if sidechannel, _ := r.Context().Value(syncV2SidechannelKey{}).(bool); sidechannel {
+	if sidechannel {
 		return writeRealtimeSSE(w, projected, s.realtime.node, true) && flushRealtime(w)
 	}
 	return writeSSE(w, projected, s.realtime.node) && flushRealtime(w)
@@ -493,12 +516,25 @@ func (s *server) replayBudgetedPage(w http.ResponseWriter, r *http.Request, wind
 	if s.syncV2RealtimeEnabled() {
 		r = r.WithContext(context.WithValue(r.Context(), eventDeliverySuppressKey{}, true))
 	}
-	release, err := acquireRealtimeWork(r.Context(), s.realtime.budget, 9<<20)
-	if err != nil {
+	budget, held := s.realtime.budget, int64(9<<20)
+	if err := budget.wait(r.Context(), held); err != nil {
+		writeRealtimeRetry(w, err)
 		return cursor, false, false
 	}
-	defer release()
+	defer func() { budget.release(held) }()
 	page, err := s.store.ReadRealtimeReplayPage(r.Context(), window, cursor, 1<<20)
+	// Only the read needs room for the largest page. The projection waits for
+	// the budget too and must find what the page does not occupy. A page with a
+	// large change keeps room for its frame, but never all of the 9 MB.
+	kept := min(replayPageBytes(page), held)
+	if bounded, ok := w.(*realtimeBudgetWriter); ok && kept > domain.MaxRealtimeLivePayloadBytes {
+		room := max(0, 6<<20-kept)
+		bounded.share += room
+		defer bounded.releaseShare()
+		held -= room
+	}
+	budget.release(held - kept)
+	held = kept
 	if err != nil {
 		writeRealtimeRetry(w, err)
 		return cursor, false, false
@@ -514,6 +550,17 @@ func (s *server) replayBudgetedPage(w http.ResponseWriter, r *http.Request, wind
 		}
 	}
 	return cursor, page.HasMore, true
+}
+
+// replayPageBytes is the memory of a page: its records with their payloads and
+// strings, and what the event built from each needs beside them.
+func replayPageBytes(page store.ChangePage) int64 {
+	size := cap(page.Records) * int(unsafe.Sizeof(store.ChangeRecord{}))
+	for _, record := range page.Records {
+		event := record.Event
+		size += cap(event.Payload) + len(event.ID) + len(event.Type) + len(event.AggregateID) + len(record.ActorID) + 256
+	}
+	return int64(size)
 }
 
 func (s *server) handleBudgetedCollaboration(ctx context.Context, r *http.Request, client *realtimeSocketClient, kind websocket.MessageType, message []byte) error {
