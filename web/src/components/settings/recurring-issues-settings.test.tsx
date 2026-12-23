@@ -95,8 +95,11 @@ describe('recurring issues settings', () => {
     const created = makeIssue({ id: 'new-instance', recurrence: 'FREQ=WEEKLY', recurrenceSeriesId: 'series', dueDate: plusDays(7) })
     view.rerender(<MemoryRouter><I18nProvider><RecurringIssuesSettingsPage data={{ ...data, issues: [...data.issues, created] }} team={team} onBack={vi.fn()} onNavigateSubPath={vi.fn()} onReload={vi.fn()}/></I18nProvider></MemoryRouter>)
     await waitFor(() => expect(api.listRecurringIssues).toHaveBeenCalledTimes(2))
-    window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: data.workspace.urlKey, force: true } }))
+    const refreshed = vi.fn()
+    const waitUntil = (read: Promise<void>) => { void read.then(refreshed) }
+    window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated', { detail: { workspaceKey: data.workspace.urlKey, force: true, waitUntil } }))
     await waitFor(() => expect(api.listRecurringIssues).toHaveBeenCalledTimes(3))
+    expect(refreshed).toHaveBeenCalledOnce()
   })
 
   it('creates the first instance with its schedule, first due date and sub-issues', async () => {

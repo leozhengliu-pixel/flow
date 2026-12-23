@@ -7,6 +7,7 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "@/lib/toast";
 
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from "@/components/issue-explorer/paged-issue-invalidation";
+import { useResyncRead } from "@/hooks/use-resync-read";
 import { IssueDescriptionEditor } from "@/components/issue/issue-description-editor";
 import type { DescriptionSnapshot } from "@/components/issue/editor/editor-content";
 import { LabelIcon, NoAssigneeIcon, NoProjectIcon, PriorityIcon, StatusIcon, WorkflowStatusGlyph } from "@/components/issue/issue-icons";
@@ -72,18 +73,24 @@ function errorMessage(error: unknown) {
  * changes touch this team's recurring issues (paged workspaces never hold every issue).
  */
 function useRecurringIssues(data: BootstrapData, teamId: string) {
+  const read = useResyncRead(teamId);
   const [state, setState] = useState<{ teamId: string; issues: Issue[]; loaded: boolean; error?: string }>({ teamId, issues: [], loaded: false });
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
   useEffect(() => {
     const abort = new AbortController();
+    const done = read.start();
     listRecurringIssues(teamId, abort.signal)
-      .then((result) => setState({ teamId, issues: result.issues ?? [], loaded: true }))
+      .then((result) => {
+        if (abort.signal.aborted) return;
+        setState({ teamId, issues: result.issues ?? [], loaded: true });
+        done();
+      })
       .catch((error) => {
         if (!abort.signal.aborted) setState((current) => ({ teamId, issues: current.teamId === teamId ? current.issues : [], loaded: true, error: errorMessage(error) }));
       });
     return () => abort.abort();
-  }, [teamId, revision]);
+  }, [teamId, revision, read]);
   // Schedule owners and series instances of this team held by the client cache;
   // a change (new instance, edited or stopped schedule) refetches the list.
   const signature = useMemo(
@@ -114,14 +121,17 @@ function useRecurringIssues(data: BootstrapData, teamId: string) {
   }, [data.issueCollectionRevision, schedule, signature, stale]);
   useEffect(() => {
     const invalidate = (event: Event) => {
-      if ((event as CustomEvent<IssueQueryInvalidation>).detail?.workspaceKey === data.workspace.urlKey) schedule();
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail;
+      if (detail?.workspaceKey !== data.workspace.urlKey) return;
+      read.invalidate(detail);
+      schedule();
     };
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate);
     return () => {
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate);
       window.clearTimeout(timer.current);
     };
-  }, [data.workspace.urlKey, schedule]);
+  }, [data.workspace.urlKey, schedule, read]);
   const replace = useCallback((issue: Issue) => {
     setState((current) => ({ ...current, issues: issue.recurrence ? current.issues.map((item) => (item.id === issue.id ? { ...item, ...issue } : item)) : current.issues.filter((item) => item.id !== issue.id) }));
   }, []);
