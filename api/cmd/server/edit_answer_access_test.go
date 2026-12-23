@@ -27,6 +27,7 @@ func TestEditAnswerFollowsAccessChange(t *testing.T) {
 	project := f.project(t, "Shared project", f.public)
 	f.patch(t, "/api/projects/"+project, map[string]any{"teamIds": []string{f.private, f.public}, "dependencyIds": []string{hiddenProject, shownProject}})
 	initiative := f.initiative(t, map[string]any{"name": "Shared initiative", "contributingTeamIds": []string{f.private, f.public}, "projectIds": []string{hiddenProject, shownProject}, "parentInitiativeIds": []string{hidden, shown}})
+	client, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Member", idgen.New("kept-member-")+"@example.test", "member", f.public, f.private)
 	_, colleague := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Other", idgen.New("kept-other-")+"@example.test", "member", f.public)
 
 	peer, workspaceID := f.peers.stores[1], f.data.Workspace.ID
@@ -55,7 +56,9 @@ func TestEditAnswerFollowsAccessChange(t *testing.T) {
 			}
 			for _, after := range []bool{false, true} {
 				for _, lost := range []bool{false, true} {
-					client, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Member", idgen.New("kept-member-")+"@example.test", "member", f.public, f.private)
+					if err := setMember(f.private, user.ID, true); err != nil {
+						t.Fatal(err)
+					}
 					change := func() error { return setMember(f.private, user.ID, false) }
 					if !lost {
 						change = func() error {

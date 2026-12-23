@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"slices"
@@ -101,7 +102,17 @@ func (s *server) answerRecordEdit(w http.ResponseWriter, r *http.Request, edit r
 		}
 		links = linkChanges{}
 		if edit.links == nil && !edit.teams && !edit.parents {
-			return func(string) bool { return false }, "", nil // Nothing depends on the caller's access.
+			// Only whether the caller still has an access counts, unless an
+			// internal call names no person or workspace.
+			if !namesNobody(r) {
+				ctx, release := beginIndependentMetadataOutputReads(r.Context())
+				defer release()
+				var err error
+				if links.views, err = s.editViews(ctx, r, nil); err != nil {
+					return nil, "", err
+				}
+			}
+			return func(string) bool { return false }, "", nil
 		}
 		var err error
 		if links, err = s.changedLinks(r, edit.kind, edit.id, edit.links); err != nil {
@@ -225,6 +236,17 @@ func (s *server) answerInitiativeEdit(w http.ResponseWriter, r *http.Request, id
 				}
 				return nil
 			})
+			if errors.Is(err, sql.ErrNoRows) {
+				// A key may edit an initiative that it cannot read. Its answer
+				// names the visible teams and what the edit itself sent.
+				teams := keepStrings(initiative.ContributingTeamIDs, links.showsTeam)
+				answer := initiativeWithoutLinks{Initiative: initiative, ContributingTeamIDs: &teams}
+				if edit.links != nil {
+					sent := commonStrings(initiative.ProjectIDs, edit.links)
+					answer.ProjectIDs = &sent
+				}
+				return answer
+			}
 			if err != nil {
 				return initiativeWithoutLinks{Initiative: initiative}
 			}
