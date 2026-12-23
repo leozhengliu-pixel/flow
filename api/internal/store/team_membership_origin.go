@@ -120,7 +120,7 @@ func (s *SQLiteStore) ChangeTeamMembership(ctx context.Context, request TeamMemb
 		var result TeamMembershipChangeResult
 		err := s.withColdMetadataRead(WithColdWork(ctx, "team member cleanup"), func(ctx context.Context, _ *SQLiteStore) error {
 			var err error
-			result, err = s.changeTeamMembership(ctx, request, nil)
+			result, err = s.removeTeamMembership(ctx, request)
 			return err
 		})
 		return result, err
@@ -128,13 +128,16 @@ func (s *SQLiteStore) ChangeTeamMembership(ctx context.Context, request TeamMemb
 	if request.Member && request.Allow != nil {
 		return s.changeCheckedTeamMembership(ctx, request)
 	}
-	if !request.RetryConcurrentWrites || !request.Member || request.DryRun {
+	if !request.Member && !request.DryRun {
+		return s.removeTeamMembership(ctx, request)
+	}
+	if !request.RetryConcurrentWrites || request.DryRun {
 		return s.changeTeamMembership(ctx, request, nil)
 	}
 	// An addition fails with ErrConcurrentWrite only before its commit (an
 	// SQLite read transaction that cannot become a writer while another
 	// connection writes): it wrote nothing, so a rerun on fresh reads is the
-	// same request. Its only post-commit step belongs to removals.
+	// same request.
 	var result TeamMembershipChangeResult
 	err := mutationAttempts(ctx, backgroundWriteAttempts, func(ctx context.Context) error {
 		var err error
@@ -142,6 +145,22 @@ func (s *SQLiteStore) ChangeTeamMembership(ctx context.Context, request TeamMemb
 		return err
 	}, nil)
 	return result, err
+}
+
+// removeTeamMembership runs a removal that lost a write race or a deadlock
+// again, which wrote nothing, and cleans up once after its commit.
+func (s *SQLiteStore) removeTeamMembership(ctx context.Context, request TeamMembershipChangeRequest) (TeamMembershipChangeResult, error) {
+	var result TeamMembershipChangeResult
+	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		var err error
+		result, err = s.changeTeamMembership(ctx, request, nil)
+		return err
+	}, nil)
+	if err != nil || len(result.Changes) == 0 {
+		return result, err
+	}
+	_, workspaceKey, _ := s.workspaceByID(request.WorkspaceID)
+	return result, s.cleanupTeamMemberData(ctx, workspaceKey, request.TeamID, request.UserID)
 }
 
 // chain names the team and its parent teams, nil for those of the installed
@@ -263,10 +282,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		if _, err := tx.ExecContext(ctx, `DELETE FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, teamID, userID); err != nil {
 			return result, err
 		}
-		if err := tx.Commit(); err != nil {
-			return result, err
-		}
-		return result, s.cleanupTeamMemberData(ctx, workspaceKey, teamID, userID)
+		return result, tx.Commit()
 	}
 	if managed > 0 {
 		return result, ErrManagedTeamMembership
