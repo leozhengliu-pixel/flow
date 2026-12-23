@@ -316,11 +316,11 @@ func (s *realtimeSubscriber) close() {
 	s.retained, s.base, s.pending, s.held = 0, 0, nil, nil
 }
 
-func (h *realtimeHub) subscribeTransport(workspace, since string, durable bool) (*realtimeSubscriber, func()) {
+func (h *realtimeHub) subscribeTransport(workspace, since string, durable bool, acquire func(int64) bool) (*realtimeSubscriber, func()) {
 	if durable {
 		since = ""
 	}
-	return h.subscribeLockedMode(workspace, since, true)
+	return h.subscribeLockedMode(workspace, since, true, acquire)
 }
 
 // A lease survives projection, Write and Flush. ResponseController unwraps
@@ -331,6 +331,29 @@ type realtimeBudgetWriter struct {
 	telemetry  *telemetry.Recorder
 	frames     []realtimeEventKey
 	frameBytes int64
+	share      int64 // held for the opening and not spent yet
+	wrote      bool
+}
+
+// acquire pays from the share first. Openings that hold the whole budget
+// between them can then still subscribe and send their first frame: nobody
+// waits for more while holding a share, and the budget's use does not grow.
+func (w *realtimeBudgetWriter) acquire(size int64) bool {
+	if size <= w.share {
+		w.share -= size
+		return true
+	}
+	return w.budget.acquire(size)
+}
+
+func (w *realtimeBudgetWriter) releaseShare() {
+	w.budget.release(w.share)
+	w.share = 0
+}
+
+func (w *realtimeBudgetWriter) Write(data []byte) (int, error) {
+	w.wrote = true
+	return w.ResponseWriter.Write(data)
 }
 
 func (w *realtimeBudgetWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -358,10 +381,15 @@ func (w *realtimeBudgetWriter) releaseFrames() {
 func (w *realtimeBudgetWriter) retainFrame(event domain.RealtimeEvent) bool {
 	// Include the growth history of the slice of keys held through Flush.
 	const entryWork = 384
-	if !w.budget.acquire(entryWork) {
+	if !w.acquire(entryWork) {
 		return false
 	}
-	if !w.budget.retainEvent(event) {
+	reserved := int64(realtimeEventBytes(event)) + 768 // the most a frame's event takes
+	if reserved > w.share {
+		reserved = 0
+	}
+	w.share -= reserved
+	if w.budget.retainEventWithReservation(event, reserved) != 0 {
 		w.budget.release(entryWork)
 		return false
 	}

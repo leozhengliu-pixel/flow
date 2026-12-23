@@ -824,10 +824,13 @@ dialect	./cmd/server	TestStreamCredentialReadsAreShared
 dialect	./cmd/server	TestStreamEndsAfterAnotherServersSignOut
 dialect	./cmd/server	TestStreamEndsWithItsCredential
 dialect	./cmd/server	TestStreamFollowsSignInRules
+dialect	./cmd/server	TestStreamOpensOnItsOwnShare
 dialect	./cmd/server	TestStreamReadsApplicationTokensEachTime
+dialect	./cmd/server	TestStreamRefusesAFirstFrameWithoutRoom
 dialect	./cmd/server	TestStreamReplayStopsWithItsCredential
 dialect	./cmd/server	TestStreamSendsNothingWithoutACredentialAnswer
 dialect	./cmd/server	TestStreamWaiterTakesNoAnswerOlderThanASignOut
+dialect	./cmd/server	TestStreamsOpenTogether
 dialect	./cmd/server	TestStreamsReturnTogetherAfterAnOutage
 dialect	./cmd/server	TestSyncChangesResetAfterDocumentScopeRace
 dialect	./cmd/server	TestSyncManifestWithUncoveredWriter

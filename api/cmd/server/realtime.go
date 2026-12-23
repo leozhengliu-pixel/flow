@@ -127,7 +127,7 @@ func newRealtimeHub() *realtimeHub {
 const realtimeSubscriberQueueBytes = 1 << 20
 
 func (h *realtimeHub) subscribe(workspace string) (<-chan domain.RealtimeEvent, func()) {
-	subscriber, stop := h.subscribeLockedMode(workspace, "", false)
+	subscriber, stop := h.subscribeLockedMode(workspace, "", false, h.budget.acquire)
 	return subscriber.channel, stop
 }
 
@@ -137,11 +137,11 @@ func (h *realtimeHub) subscribe(workspace string) (<-chan domain.RealtimeEvent, 
 // event. A missing cursor means the replay window has rolled over, so callers
 // can safely fall back to a full bootstrap.
 func (h *realtimeHub) subscribeSince(workspace, sinceID string) (<-chan domain.RealtimeEvent, func()) {
-	subscriber, stop := h.subscribeLockedMode(workspace, sinceID, false)
+	subscriber, stop := h.subscribeLockedMode(workspace, sinceID, false, h.budget.acquire)
 	return subscriber.channel, stop
 }
 
-func (h *realtimeHub) subscribeLockedMode(workspace, sinceID string, managed bool) (*realtimeSubscriber, func()) {
+func (h *realtimeHub) subscribeLockedMode(workspace, sinceID string, managed bool, acquire func(int64) bool) (*realtimeSubscriber, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.nextID++
@@ -168,7 +168,7 @@ func (h *realtimeHub) subscribeLockedMode(workspace, sinceID string, managed boo
 	// window would turn every longer replay into a resync.
 	capacity := 64 + len(replay)
 	base := subscriberBaseBytes(capacity)
-	if !h.budget.acquire(base) {
+	if !acquire(base) {
 		channel := make(chan domain.RealtimeEvent)
 		close(channel)
 		return &realtimeSubscriber{channel: channel, closed: true}, func() {}
@@ -647,13 +647,13 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := bindLifetime(r.Context(), s.backgroundWork().serving)
 	defer cancel()
 	r = r.WithContext(ctx)
-	releaseInitial, err := acquireRealtimeWork(r.Context(), s.realtime.budget, 4<<20)
-	if err != nil {
+	const openingShare = 4 << 20
+	if err := s.realtime.budget.wait(r.Context(), openingShare); err != nil {
 		writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
 		return
 	}
-	defer releaseInitial()
-	boundedWriter := &realtimeBudgetWriter{ResponseWriter: w, budget: s.realtime.budget, telemetry: s.telemetry}
+	boundedWriter := &realtimeBudgetWriter{ResponseWriter: w, budget: s.realtime.budget, telemetry: s.telemetry, share: openingShare}
+	defer boundedWriter.releaseShare()
 	defer boundedWriter.releaseFrames()
 	w = boundedWriter
 	workspace := workspaceKey(r)
@@ -716,7 +716,7 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	subscriber, unsubscribe := s.realtime.subscribeTransport(workspace, since, durable)
+	subscriber, unsubscribe := s.realtime.subscribeTransport(workspace, since, durable, boundedWriter.acquire)
 	if negotiated {
 		subscriber.setSyncV2QueueLimit()
 	}
@@ -749,13 +749,17 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	initial, _ := json.Marshal(initialPayload)
 	if !writeSSE(w, domain.RealtimeEvent{ID: idgen.New("connected_"), Type: "connected", Payload: initial, CreatedAt: time.Now().UTC()}, "") {
+		if !boundedWriter.wrote {
+			w.Header().Set("Retry-After", "1")
+			writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
+		}
 		return
 	}
 	if !flushRealtime(w) {
 		return
 	}
 	presence, initial = nil, nil
-	releaseInitial()
+	boundedWriter.releaseShare()
 	if negotiated && since != "" && !durable {
 		writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node)
 		flushRealtime(w)
@@ -985,7 +989,7 @@ func writeRealtimeSSE(w http.ResponseWriter, event domain.RealtimeEvent, node st
 		headWork, err := store.MetadataJSONEncodingWork(context.Background(), event)
 		scanner := min(len(payload), 10000)*64 + 512
 		scratch := int64(headWork + scanner + (len(event.ID)+len(node))*4 + 256)
-		if err != nil || !bounded.budget.acquire(scratch) {
+		if err != nil || !bounded.acquire(scratch) {
 			return false
 		}
 		defer bounded.budget.release(scratch)
@@ -1018,7 +1022,7 @@ func writeRealtimeSSE(w http.ResponseWriter, event domain.RealtimeEvent, node st
 		size, _ := jsonwire.Compact(nil, payload)
 		if bounded, ok := w.(*realtimeBudgetWriter); ok {
 			cost := int64((size + 8191) &^ 8191)
-			if !bounded.budget.acquire(cost) {
+			if !bounded.acquire(cost) {
 				return false
 			}
 			defer bounded.budget.release(cost)

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Open realtime event streams reliably when many tabs connect at the same moment. Each stream pays its queue and its first frame from the memory it reserved for opening, so it does not depend on what other openings hold. A stream that still cannot send its first frame is answered with 503 and `Retry-After`.
 - Spread the reconnects of open tabs after the server closed their realtime event streams at the same moment. A tab waits a random time between half and all of its retry delay; the first retry still comes within one second.
 - Apply the workspace's sign-in rules to open realtime event streams: single sign-on, allowed sign-in methods, second factor and session duration. A stream whose session does not satisfy them is closed within one second while events flow, and within 15 seconds when idle.
 - Check the session or API key of an open realtime event stream before anything is sent on it. The stream closes when the session ends, the key is revoked or expires, or the member is suspended or removed. Nothing is sent on an answer that is older than one second, and idle streams close within 15 seconds even when no other server announced the change.
