@@ -55,6 +55,14 @@ func keepUnseenLinks(stored, sent []string, removable, exists func(string) bool)
 	return links
 }
 
+// undecidedLink reports whether a project edit adds a link that its access
+// decision did not name. The link was stored when the access was decided, so
+// it counted as unchanged, and another edit has removed it since. Such a
+// removal need not move the policy epoch. A nil function allows any link.
+func undecidedLink(stored, sent []string, may func(string) bool) bool {
+	return may != nil && slices.ContainsFunc(sent, func(id string) bool { return !slices.Contains(stored, id) && !may(id) })
+}
+
 // linkRefusal is the answer to an edit whose links the caller may not change.
 type linkRefusal string
 
@@ -102,9 +110,10 @@ func (s *server) answerLinkWrite(w http.ResponseWriter, r *http.Request, success
 }
 
 // linkRemovals decides about the links an edit of a project or an initiative
-// changes. It returns the ones the edit may take away, which are the ones the
-// caller is shown on the record and whose other record the caller may open, and
-// the policy epoch of the decision, empty when nothing depends on it.
+// changes. It returns the ones the edit may change: the ones it may take away,
+// which the caller is shown on the record and whose other record the caller may
+// open, and the ones a project edit adds. The policy epoch of the decision is
+// empty when nothing depends on it.
 //
 // A project edit that adds or takes away a link also edits the initiative, and
 // is refused when the caller may not do that.
@@ -124,7 +133,7 @@ func (s *server) linkRemovals(r *http.Request, kind, id string, sent []string) (
 	if len(links.removed) == 0 && (kind == "initiatives" || len(sent) == 0) {
 		links.epoch = ""
 	}
-	return func(id string) bool { return slices.Contains(links.removed, id) }, links.epoch, err
+	return func(id string) bool { return slices.Contains(links.removed, id) || slices.Contains(links.added, id) }, links.epoch, err
 }
 
 // newProjectLinks decides which initiatives a new project may join, as
