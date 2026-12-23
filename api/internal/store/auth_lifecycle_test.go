@@ -128,11 +128,26 @@ func TestAccountAuthenticationAndSessionLifecycle(t *testing.T) {
 	if err != nil || updated.Email != "workspace.member@example.test" {
 		t.Fatalf("identity=%#v err=%v", updated, err)
 	}
-	if err := repository.ChangePassword(ctx, user.ID, "wrong-password", "next-password"); !errors.Is(err, ErrAuthInvalid) {
+	_, otherToken, err := repository.Login(ctx, updated.Email, "initial-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.ChangePassword(ctx, user.ID, token, "wrong-password", "next-password"); !errors.Is(err, ErrAuthInvalid) {
 		t.Fatalf("wrong password error=%v", err)
 	}
-	if err := repository.ChangePassword(ctx, user.ID, "initial-password", "next-password"); err != nil {
+	for name, kept := range map[string]string{"current": token, "other": otherToken} {
+		if _, err := repository.AuthenticateSession(ctx, kept); err != nil {
+			t.Fatalf("a wrong password ended the %s session: %v", name, err)
+		}
+	}
+	if err := repository.ChangePassword(ctx, user.ID, token, "initial-password", "next-password"); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := repository.AuthenticateSession(ctx, token); err != nil {
+		t.Fatalf("the current session ended with the password change: %v", err)
+	}
+	if _, err := repository.AuthenticateSession(ctx, otherToken); !errors.Is(err, ErrAuthInvalid) {
+		t.Fatalf("another session after the password change: %v", err)
 	}
 	secondSession, secondToken, err := repository.Login(ctx, updated.Email, "next-password")
 	if err != nil || secondSession.User.ID != user.ID {

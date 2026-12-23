@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 
 	"flow/api/internal/coding"
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 )
 
 // codingAccessFixture is a coding-enabled workspace with the fixture's owner
@@ -174,7 +177,7 @@ func TestCodingIssueSessionAccess(t *testing.T) {
 }
 
 // "Configure/Fix with agent" sessions are admin settings; pull request and
-// loop sessions without an issue are workspace-wide like reviews and loops.
+// workspace loop sessions without an issue follow the workspace rule.
 func TestCodingEnvironmentAndPullRequestSessionAccess(t *testing.T) {
 	f := newCodingAccessFixture(t)
 	environment := f.start(coding.StartInput{Source: domain.CodingSourceEnvironmentSetup, SourceID: "env_1", ResourceType: codingEnvironmentAnchorResource, ResourceID: "env_1", CreatorID: "usr_admin"})
@@ -183,6 +186,12 @@ func TestCodingEnvironmentAndPullRequestSessionAccess(t *testing.T) {
 
 	review := f.start(coding.StartInput{Source: domain.CodingSourcePullRequest, SourceID: "review_1", ResourceType: "pullRequest", ResourceID: "review_1", CreatorID: "usr_admin"})
 	f.reads("usr_member", review, true)
+	if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace.Workspace.URLKey, "loop.created", "loop_1", nil, func(data *domain.Bootstrap) error {
+		data.Loops = append(data.Loops, domain.Loop{ID: "loop_1", Level: "workspace", Name: "Weekly"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	loop := f.start(coding.StartInput{Source: domain.CodingSourceLoop, SourceID: "run_1", ResourceType: "loop", CreatorID: "usr_admin", LoopID: "loop_1"})
 	f.reads("usr_member", loop, true)
 	external := f.start(coding.StartInput{Source: domain.CodingSourceExternal, SourceID: "mail_1", ResourceType: domain.CodingSourceExternal, CreatorID: "usr_admin"})
@@ -219,5 +228,210 @@ func TestCodingAnchorAccessRule(t *testing.T) {
 	}
 	if codingAnchorResource(domain.AgentTask{ResourceType: "document", CodingSessionID: "cs"}) || !codingAnchorResource(domain.AgentTask{ResourceType: "agentChat"}) || codingAnchorResource(domain.AgentTask{ResourceType: "pullRequest"}) {
 		t.Fatal("codingAnchorResource")
+	}
+}
+
+func TestCodingTeamLoopSessionAccess(t *testing.T) {
+	f := newCodingAccessFixture(t)
+	team := domain.Team{ID: "team_loop", Key: "LPR", Name: "Loop team", Private: true}
+	loop := domain.Loop{ID: "scheduled_loop", TeamID: team.ID, Level: "team", Name: "Weekly", OwnerID: "usr_admin"}
+	if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace.Workspace.URLKey, "loop.created", loop.ID, nil, func(data *domain.Bootstrap) error {
+		data.Teams = append(data.Teams, team)
+		data.Loops = append(data.Loops, loop, domain.Loop{ID: "shared_loop", Level: "workspace", Name: "Shared"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	start := func(id, run string) domain.CodingSession {
+		return f.start(coding.StartInput{Source: domain.CodingSourceLoop, SourceID: run, ResourceType: "loop", CreatorID: "usr_admin", LoopID: id})
+	}
+	private := start(loop.ID, "run_private")
+	shared := start("shared_loop", "run_shared")
+	f.reads("usr_admin", private, true)
+	f.reads("usr_member", shared, true)
+	f.reads("usr_member", private, false)
+	if err := f.s.store.SetTeamMembership(t.Context(), f.workspace.Workspace.ID, team.ID, "usr_member", "member", true); err != nil {
+		t.Fatal(err)
+	}
+	f.reads("usr_member", private, true)
+	f.reads("usr_member", start("missing_loop", "run_missing"), false)
+
+	mine := f.start(coding.StartInput{Source: domain.CodingSourceLoop, SourceID: "run_mine", ResourceType: "loop", CreatorID: "usr_member", LoopID: loop.ID})
+	if err := f.s.store.SetTeamMembership(t.Context(), f.workspace.Workspace.ID, team.ID, "usr_member", "member", false); err != nil {
+		t.Fatal(err)
+	}
+	f.reads("usr_member", mine, false)
+	limited := domain.APIKey{ID: "key_limited", SecretHash: secretHash("coding-loop-limited"), CreatorID: "usr_admin", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{team.ID}}
+	if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace.Workspace.URLKey, "api_key.created", limited.ID, nil, func(data *domain.Bootstrap) error {
+		data.APIKeys = append(data.APIKeys, limited)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.secrets["limited"] = "coding-loop-limited"
+	if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace.Workspace.URLKey, "loop.deleted", loop.ID, nil, func(data *domain.Bootstrap) error {
+		data.Loops = slices.DeleteFunc(data.Loops, func(item domain.Loop) bool { return item.ID == loop.ID })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.reads("usr_member", mine, true)
+	f.reads("usr_admin", mine, true)
+	f.expect("usr_member", http.MethodPost, "/api/coding/sessions/"+mine.ID+"/stop", http.StatusNotFound)
+	f.reads("usr_member", private, false)
+	f.reads("limited", private, false)
+	f.reads("limited", mine, false)
+	f.reads("usr_member", shared, true)
+	if err := f.s.store.UpdateMemberRole(t.Context(), f.workspace.Workspace.ID, "usr_member", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	f.reads("usr_member", private, true)
+}
+
+func TestCodingLoopAnchorBatch(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := setupPolicyDifferential(t, repo)
+		workspace := f.data.Workspace.URLKey
+		owner := f.principals[1].user
+		var ids []string
+		// The fourth session belongs to a loop that no longer exists.
+		for range 4 {
+			id := idgen.New("session-")
+			ids = append(ids, id)
+			session := domain.CodingSession{ID: id, WorkspaceKey: workspace, AgentSessionID: "task-" + id, CreatorID: owner.ID, Source: domain.CodingSourceLoop, LoopID: "loop-" + id, CreatedAt: time.Now().UTC()}
+			task := domain.AgentTask{ID: session.AgentSessionID, WorkspaceKey: workspace, CreatorID: owner.ID, ResourceType: "loop", ResourceID: "run-" + id, CodingSessionID: id, Status: "pending"}
+			if _, _, err := repo.CreateCodingSession(t.Context(), session, task, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.loops", "", nil, func(data *domain.Bootstrap) error {
+			private, err := fullProjectByID(data, "m2-unrelated")
+			if err != nil {
+				return err
+			}
+			for i, team := range []string{f.public, private.TeamIDs[0], ""} {
+				data.Loops = append(data.Loops, domain.Loop{ID: "loop-" + ids[i], TeamID: team, OwnerID: owner.ID})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+			t.Fatal(err)
+		}
+		s := &server{store: f.probe}
+		r := f.literalRequest(owner, &domain.APIKey{TeamRestriction: "selected", TeamIDs: []string{f.public}}, nil)
+		r.Method = http.MethodGet
+		if _, _, err := s.requestIssueQueryAccess(r); err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) { count++ }))
+		got, err := s.visibleCodingLoopAnchors(r, workspace, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 || len(got) != 2 || got[ids[0]] != "task-"+ids[0] || got[ids[2]] != "task-"+ids[2] {
+			t.Fatalf("visible loop anchors = %v in %d statements", got, count)
+		}
+		r = f.literalRequest(owner, nil, nil)
+		r.Method = http.MethodGet
+		if _, _, err := s.requestIssueQueryAccess(r); err != nil {
+			t.Fatal(err)
+		}
+		count = 0
+		r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) { count++ }))
+		got, err = s.visibleCodingLoopAnchors(r, workspace, ids)
+		if err != nil || count != 1 || got[ids[3]] != "task-"+ids[3] {
+			t.Fatalf("creator's loop history = %v in %d statements: %v", got, count, err)
+		}
+	}
+}
+
+func TestCodingLoopReadFailures(t *testing.T) {
+	f := newCodingAccessFixture(t)
+	session := f.start(coding.StartInput{Source: domain.CodingSourceLoop, SourceID: "run", ResourceType: "loop", CreatorID: "usr_admin", LoopID: "loop"})
+	workspace := f.workspace.Workspace.URLKey
+	task, err := f.s.store.AgentTask(t.Context(), workspace, session.AgentSessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := codingArtifactObjectPrefix + session.ID + "_file.png"
+	if err := f.s.store.AddCodingArtifact(t.Context(), workspace, domain.CodingArtifact{ID: "file", SessionID: session.ID}, name); err != nil {
+		t.Fatal(err)
+	}
+	key, err := f.s.fileSigningKey(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := signedFileURLFor(key, "", name, time.Now().Add(time.Hour), fileSigner{Subject: "usr_admin", Workspace: workspace})
+	f.s.authDisabled = false
+	defer func() { f.s.authDisabled = true }()
+	for _, route := range []struct {
+		path, id string
+		handler  func(*server, http.ResponseWriter, *http.Request)
+	}{
+		{"/api/coding/sessions", "", (*server).listCodingSessions},
+		{"/api/coding/sessions/" + session.ID, session.ID, (*server).getCodingSession},
+		{"/api/coding/sessions/" + session.ID + "/diff", session.ID, (*server).getCodingSessionDiff},
+		{"/api/coding/sessions/" + session.ID + "/artifacts", session.ID, (*server).listCodingSessionArtifacts},
+		{"/api/coding/sessions/" + session.ID + "/artifacts/file/content", session.ID, (*server).getCodingSessionArtifactContent},
+		{"/api/files/signed/" + name, "", (*server).serveSignedFile},
+		{"/api/agent-tasks/" + task.ID, task.ID, (*server).getApplicationAgentTask},
+		{"/api/agent-tasks", "", (*server).listApplicationAgentTasks},
+	} {
+		user := domain.User{ID: "usr_admin"}
+		if route.path == "/api/agent-tasks" {
+			user = domain.User{ID: task.AppUserID, App: true}
+		}
+		for _, tc := range []struct {
+			stage   string
+			failure error
+			status  int
+		}{
+			{"policy", io.ErrUnexpectedEOF, http.StatusInternalServerError},
+			{"policy", store.ErrMetadataPageBudget, http.StatusServiceUnavailable},
+			{"anchors", context.Canceled, http.StatusInternalServerError},
+			{"loops", store.ErrMetadataWorkBudget, http.StatusServiceUnavailable},
+		} {
+			r := httptest.NewRequest(http.MethodGet, route.path, nil)
+			if strings.HasPrefix(route.path, "/api/files/signed/") {
+				r = httptest.NewRequest(http.MethodGet, link, nil)
+				r.SetPathValue("name", name)
+			}
+			r.Header.Set("X-Workspace-Key", workspace)
+			r.SetPathValue("id", route.id)
+			r.SetPathValue("artifactId", "file")
+			ctx := context.WithValue(r.Context(), authUserContextKey{}, user)
+			var restore func()
+			if tc.stage == "policy" {
+				ctx = context.WithValue(ctx, issueRequestAccessKey{}, issueRequestAccess{workspace: workspace, userID: user.ID, err: tc.failure})
+			} else {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+					if restore == nil && strings.Contains(query, "FROM coding_sessions c JOIN application_agent_tasks") {
+						if tc.stage == "anchors" {
+							cancel()
+							restore = cancel
+						} else {
+							// Refuse the scoped loop read after the bindings are found.
+							restore = f.s.store.SetMetadataWorkLimitForTesting(1 << 20)
+						}
+					}
+				})
+				defer cancel()
+			}
+			w := httptest.NewRecorder()
+			scaleCallWithOutputOwner(f.s, w, r.WithContext(ctx), route.handler)
+			if restore != nil {
+				restore()
+			} else if tc.stage != "policy" {
+				t.Errorf("%s did not read loop bindings", route.path)
+			}
+			if w.Code != tc.status || (w.Header().Get("Retry-After") != "") != (tc.status == http.StatusServiceUnavailable) || strings.Contains(w.Body.String(), session.ID) || strings.Contains(w.Body.String(), io.ErrUnexpectedEOF.Error()) {
+				t.Errorf("%s failure=%v returned %d Retry-After=%q, want %d without session or error details", route.path, tc.failure, w.Code, w.Header().Get("Retry-After"), tc.status)
+			}
+		}
 	}
 }

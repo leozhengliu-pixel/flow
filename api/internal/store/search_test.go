@@ -82,8 +82,13 @@ func TestNativeSearchRepairOutcomes(t *testing.T) {
 		if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM metadata_search_documents WHERE workspace_key=? AND field='projects'`, workspace).Scan(&total); err != nil || total != 270 {
 			t.Fatalf("search repair rows=%d err=%v", total, err)
 		}
-		if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM metadata_search_documents WHERE workspace_key=? AND field='projects' AND content LIKE '%NeedleAtEnd%'`, workspace).Scan(&retainedNeedle); err != nil || retainedNeedle != 1 {
-			t.Fatal("repair omitted the end of a legal large body", err)
+		// PostgreSQL stores lowercase search copies and LIKE is case-sensitive.
+		needle := "%NeedleAtEnd%"
+		if source.dialect == "postgres" {
+			needle = strings.ToLower(needle)
+		}
+		if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM metadata_search_documents WHERE workspace_key=? AND field='projects' AND content LIKE ?`, workspace, needle).Scan(&retainedNeedle); err != nil || retainedNeedle != 1 {
+			t.Fatalf("search repair retained the large body tail in %d rows, want 1: %v", retainedNeedle, err)
 		}
 		if hash() != before {
 			t.Fatal("search repair rewrote canonical metadata")

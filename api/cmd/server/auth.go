@@ -1752,10 +1752,22 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		})
 	}
 	pipelineAllowed := func(pipelineID string) bool {
-		return slices.ContainsFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool { return item.ID == pipelineID })
+		return slices.ContainsFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool {
+			return item.ID == pipelineID && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, keyTeamOK))
+		})
+	}
+	// The key of a change has to name every team of the pipeline. The bounded
+	// reader (boundedPipelineChangeAllowed) also sees the teams that this
+	// projection hides from the viewer.
+	pipelineChangeAllowed := func(pipelineID string) bool {
+		return !slices.ContainsFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool {
+			return item.ID == pipelineID && slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return !keyTeamOK(teamID) })
+		})
 	}
 	releaseAllowed := func(releaseID string) bool {
-		return slices.ContainsFunc(data.Releases, func(item domain.Release) bool { return item.ID == releaseID })
+		return slices.ContainsFunc(data.Releases, func(item domain.Release) bool {
+			return item.ID == releaseID && (item.PipelineID == "" || pipelineAllowed(item.PipelineID))
+		})
 	}
 	releaseMutationAllowed := func(input releaseInput) bool {
 		if input.PipelineID != nil && strings.TrimSpace(*input.PipelineID) != "" && !pipelineAllowed(strings.TrimSpace(*input.PipelineID)) {
@@ -2306,7 +2318,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 			var input reorderInput
 			return peekRequestJSON(r, &input) && !slices.ContainsFunc(input.IDs, func(id string) bool { return !pipelineAllowed(id) })
 		}
-		if !pipelineAllowed(parts[2]) {
+		if !pipelineAllowed(parts[2]) || r.Method != http.MethodGet && r.Method != http.MethodHead && !pipelineChangeAllowed(parts[2]) {
 			return false
 		}
 		if r.Method == http.MethodPatch {

@@ -1,20 +1,7 @@
 {
   "source": "server/mcp_tools_write.go",
-  "unmigrated": 6,
+  "unmigrated": 5,
   "consumers": {
-    "createMCPLabel": {
-      "owner": "P18",
-      "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "server/server.callFlowWriteTool"
-      ]
-    },
     "deleteMCPComment": {
       "owner": "P18",
       "status": "unmigrated",
