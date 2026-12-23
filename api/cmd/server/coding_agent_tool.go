@@ -161,6 +161,10 @@ func (s *server) startCodingSessionFromTool(ctx context.Context, actor mcpActor,
 		}
 		return nil, err
 	}
+	if trigger.AnchorTaskID != "" && !result.Created && result.Session != nil && result.Session.Phase == domain.CodingPhaseDone {
+		result.Outcome = coding.OutcomeNotStarted
+		result.Message = "This delegation's coding session has finished. Send a prompt to the session to resume it."
+	}
 	return codingToolResult(result), nil
 }
 

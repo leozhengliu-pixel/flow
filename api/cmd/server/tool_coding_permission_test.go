@@ -109,6 +109,19 @@ func TestCodingToolRequester(t *testing.T) {
 			t.Errorf("delegation should contain the original request and both editors' own turns, got %d turns", len(turns))
 		}
 	}
+	for id, session := range fake.sessions {
+		if session.AgentSessionID != issue.AgentSessionID {
+			continue
+		}
+		session.Phase = domain.CodingPhaseDone
+		fake.sessions[id] = session
+		actor := mcpActor{WorkspaceKey: f.key, User: app.User(), AuthorizationUserID: f.people["author"].ID}
+		result, err := f.service.callFlowTool(mcpRouteContext(ctx, actor), actor, startCodingSessionTool, map[string]any{"issueId": issue.ID, "prompt": "Fix another bug", "environmentId": "web"})
+		answer, ok := result.(map[string]any)
+		if err != nil || !ok || answer["started"] != false || answer["message"] == nil || len(fake.turns(id)) != 3 {
+			t.Errorf("completed delegation: %v %v", result, err)
+		}
+	}
 	call(issue.ID, app.User(), "outsider", false, false)
 	call(issue.ID, app.User(), "author", true, false)
 	call(issue.ID, app.User(), "guest", true, true)
