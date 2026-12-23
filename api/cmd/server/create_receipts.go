@@ -334,7 +334,8 @@ func (s *server) withHTTPCreateReceipts(mux *http.ServeMux, next http.Handler) h
 			return
 		}
 		if !capture.success() {
-			if capture.refused || createClientRefusal(r, capture.status) {
+			restart := writeRestartFrom(r)
+			if capture.refused || createClientRefusal(r, capture.status) || restart != nil && restart.rolledBack {
 				s.finishCreateReceipt(r.Context(), key, claim, nil)
 			}
 			return

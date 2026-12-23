@@ -138,7 +138,7 @@ func documentSaveGrant(s *server, r *http.Request, admitted *writeAdmission) (bo
 		}
 		admitted.documentID = strings.Clone(data.Documents[0].ID)
 	}
-	if restart, _ := r.Context().Value(writeRestartKey{}).(*writeRestart); restart != nil && restart.admitted != nil && restart.admitted.documentID != admitted.documentID {
+	if restart := writeRestartFrom(r); restart != nil && restart.admitted != nil && restart.admitted.documentID != admitted.documentID {
 		return false, nil
 	}
 	return true, nil

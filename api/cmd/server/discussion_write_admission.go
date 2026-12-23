@@ -133,7 +133,10 @@ func (s *server) settleDiscussion(r *http.Request, err error) (error, bool) {
 			return nil, true
 		}
 		return store.ErrDatabaseWriteBusy, false
-	case errors.Is(err, store.ErrConcurrentWrite):
+	case errors.Is(err, store.ErrConcurrentWrite), errors.Is(err, store.ErrDatabaseWriteBusy):
+		if restart := writeRestartFrom(r); restart != nil {
+			restart.rolledBack = true
+		}
 		return store.ErrDatabaseWriteBusy, false
 	}
 	return err, false

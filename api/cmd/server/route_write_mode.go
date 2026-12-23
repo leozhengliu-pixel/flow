@@ -144,7 +144,7 @@ func (a *writeAdmission) bindCredential(r *http.Request) bool {
 func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *writeAdmission, data domain.Bootstrap) bool {
 	workspaceID := data.Workspace.ID
 	admitted.workspaceID = workspaceID
-	restart, _ := r.Context().Value(writeRestartKey{}).(*writeRestart)
+	restart := writeRestartFrom(r)
 	if restart != nil && restart.admitted != nil && !restart.admitted.sameWrite(admitted) {
 		writeError(w, http.StatusForbidden, "This resource is outside your teams")
 		return false
@@ -218,9 +218,15 @@ type writeRestartKey struct{}
 // writeRestart outlives the attempts of one request. It keeps the identity of
 // the first admission and none of its reads.
 type writeRestart struct {
-	admitted  *writeAdmission
-	count     int
-	requested bool
+	admitted   *writeAdmission
+	count      int
+	requested  bool
+	rolledBack bool // The last attempt's writer rolled back: it stored nothing.
+}
+
+func writeRestartFrom(r *http.Request) *writeRestart {
+	restart, _ := r.Context().Value(writeRestartKey{}).(*writeRestart)
+	return restart
 }
 
 func (a *writeAdmission) sameWrite(b *writeAdmission) bool {
@@ -231,9 +237,12 @@ func (a *writeAdmission) sameWrite(b *writeAdmission) bool {
 // restartWrite asks for a new admission after the policy moved. A handler may
 // call it only when its writer has rolled back; it then returns at once.
 func (s *server) restartWrite(r *http.Request, err error) bool {
-	restart, _ := r.Context().Value(writeRestartKey{}).(*writeRestart)
-	admitted := writeAdmissionFrom(r.Context())
-	if restart == nil || admitted == nil || !errors.Is(err, store.ErrResourceAccessChanged) || restart.count >= admitted.rule.restarts {
+	restart, admitted := writeRestartFrom(r), writeAdmissionFrom(r.Context())
+	if restart == nil || admitted == nil || !errors.Is(err, store.ErrResourceAccessChanged) {
+		return false
+	}
+	restart.rolledBack = true
+	if restart.count >= admitted.rule.restarts {
 		return false
 	}
 	restart.count++
@@ -247,7 +256,7 @@ func retryWriteAdmission(w http.ResponseWriter, r *http.Request, next http.Handl
 	restart := &writeRestart{}
 	ctx := context.WithValue(r.Context(), writeRestartKey{}, restart)
 	for {
-		restart.requested = false
+		restart.requested, restart.rolledBack = false, false
 		next.ServeHTTP(w, r.WithContext(ctx))
 		if !restart.requested {
 			return

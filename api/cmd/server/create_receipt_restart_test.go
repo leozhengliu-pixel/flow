@@ -1,0 +1,102 @@
+package main
+
+import (
+	"context"
+	"database/sql/driver"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"flow/api/internal/store"
+)
+
+// A create that another change of the policy sends back stores nothing, so its
+// key must not stay taken: neither for the attempt that follows at once nor for
+// the caller's own.
+func TestCreateReceiptAfterARestart(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	move := f.policyMoves(t)
+	db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	t.Cleanup(func() { _ = db.Close() })
+	issue := f.issueOf(t, f.public)
+	for _, create := range []struct{ name, path, body, stored string }{
+		{"comment", "/api/issue-records/" + issue + "/comments", `{"body":"Once"}`, `SELECT COUNT(*) FROM workspace_content_records WHERE kind='comment' AND workspace_key='` + f.key + `'`},
+		{"document", "/api/documents", `{"title":"Once"}`, `SELECT COUNT(*) FROM workspace_metadata_records WHERE field='documents' AND workspace_key='` + f.key + `'`},
+	} {
+		count := func(t *testing.T) (n int) {
+			t.Helper()
+			if err := db.QueryRowContext(t.Context(), create.stored).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		post := func(ctx context.Context, key string) *httptest.ResponseRecorder {
+			return f.serve(ctx, f.admin, key, http.MethodPost, create.path, create.body)
+		}
+		id := func(t *testing.T, w *httptest.ResponseRecorder) string {
+			t.Helper()
+			var created struct{ ID string }
+			if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &created) != nil || created.ID == "" {
+				t.Fatalf("not created: %d %s", w.Code, w.Body)
+			}
+			return created.ID
+		}
+		t.Run(create.name+"/policy moves once", func(t *testing.T) {
+			before, moved := count(t), false
+			first := id(t, post(afterAdmission(t.Context(), func() {
+				if !moved {
+					moved = true
+					move()
+				}
+			}), create.name+"-once"))
+			if again := id(t, post(t.Context(), create.name+"-once")); !moved || again != first || count(t) != before+1 {
+				t.Errorf("moved %t, created %s and then %s, stored %d", moved, first, again, count(t)-before)
+			}
+		})
+		t.Run(create.name+"/policy keeps moving", func(t *testing.T) {
+			before := count(t)
+			if w := post(afterAdmission(t.Context(), move), create.name+"-moving"); w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || count(t) != before {
+				t.Fatalf("while the policy moves: %d %s, stored %d", w.Code, w.Body, count(t)-before)
+			}
+			first := id(t, post(t.Context(), create.name+"-moving"))
+			if again := id(t, post(t.Context(), create.name+"-moving")); again != first || count(t) != before+1 {
+				t.Errorf("created %s and then %s, stored %d", first, again, count(t)-before)
+			}
+		})
+		t.Run(create.name+"/caller gone after the commit", func(t *testing.T) {
+			before := count(t)
+			ctx := receiptCancelAfterCommit(t, f.peers.stores[0], create.name+".created")
+			_ = post(ctx, create.name+"-gone")
+			f.peers.stores[0].SetRealtimeSink(nil)
+			if ctx.Err() == nil || count(t) != before+1 {
+				t.Fatalf("cancelled %v, stored %d", ctx.Err(), count(t)-before)
+			}
+			if id(t, post(t.Context(), create.name+"-gone")); count(t) != before+1 {
+				t.Errorf("the repeated create stored %d", count(t)-before)
+			}
+		})
+	}
+}
+
+// Only a write that was rolled back frees the key. A commit without an answer
+// may have stored the comment.
+func TestLostCommitAnswerKeepsTheCreateKey(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		free bool
+	}{
+		{store.ErrConcurrentWrite, true}, {store.ErrDatabaseWriteBusy, true}, {store.ErrResourceAccessChanged, true},
+		{driver.ErrBadConn, false}, {store.ErrDatabaseUnavailable, false}, {errors.New("commit: connection reset"), false}, {context.Canceled, false},
+	} {
+		restart := &writeRestart{}
+		ctx := context.WithValue(t.Context(), writeRestartKey{}, restart)
+		ctx = context.WithValue(ctx, writeAdmissionKey{}, &writeAdmission{rule: discussionWriteRule})
+		ctx = context.WithValue(ctx, discussionAttemptKey{}, &discussionAttempt{})
+		(&server{}).settleDiscussion(httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), test.err)
+		if restart.rolledBack != test.free {
+			t.Errorf("%v: rolled back %t, want %t", test.err, restart.rolledBack, test.free)
+		}
+	}
+}

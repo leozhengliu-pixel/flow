@@ -232,6 +232,7 @@ dialect	./cmd/server	TestConsentWireTimestampErrors
 dialect	./cmd/server	TestContentFeedFollowsItsSource
 dialect	./cmd/server	TestContentStatePermissions
 dialect	./cmd/server	TestContentStateRouteDifferential
+dialect	./cmd/server	TestCreateReceiptAfterARestart
 dialect	./cmd/server	TestCreatedNotificationFollowsAccess
 dialect	./cmd/server	TestCreatedWorkspaceSurvivesRestart
 dialect	./cmd/server	TestCreatedWorkspacesHoldOneSourceCharge
@@ -344,6 +345,7 @@ dialect	./cmd/server	TestIssueUpdateReadsByKey
 dialect	./cmd/server	TestIssueUpdateRestartsUsedUp
 dialect	./cmd/server	TestKeptAccessAnswersForItsCaller
 dialect	./cmd/server	TestKeptAccessOfForeignApplication
+dialect	./cmd/server	TestLostCommitAnswerKeepsTheCreateKey
 dialect	./cmd/server	TestMeetingListFollowsLinkedIssues
 dialect	./cmd/server	TestMemberChangesReconcileApplicationWebhooks
 dialect	./cmd/server	TestNewCommentsNeedCommentAccess
@@ -1481,6 +1483,7 @@ dialect	./internal/store	TestDiscussionWriteMatchesOrdinaryWriter
 dialect	./internal/store	TestDiscussionWriteOnReplicaBehind
 dialect	./internal/store	TestDiscussionWriteRevokedBeforeCommit
 dialect	./internal/store	TestDiscussionWriteWaitsForRemoval
+dialect	./internal/store	TestDiscussionWriteWithLostCommitAnswer
 dialect	./internal/store	TestDiscussionWriterGolden
 dialect	./internal/store	TestDiscussionWriterRollbackAndOwnership
 dialect	./internal/store	TestDocumentAliasHeaderAdmissionAndRelease

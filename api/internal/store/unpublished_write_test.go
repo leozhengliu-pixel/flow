@@ -349,3 +349,31 @@ func TestScopedWriteWithLostCommitAnswer(t *testing.T) {
 		})
 	}
 }
+
+// A comment whose COMMIT got no answer may be stored: the writer says so
+// instead of calling it rolled back, and does not write it a second time.
+func TestDiscussionWriteWithLostCommitAnswer(t *testing.T) {
+	f := newDiscussionWriteFixture(t)
+	issue := f.issues[0]
+	var lost *lostCommitAnswer
+	f.view.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+		if lost == nil {
+			lost = &lostCommitAnswer{tx.context(), tx}
+			tx.ctx = lost
+		}
+	}})
+	defer f.view.db.commitHooks.Store(nil)
+	err := f.run(t, scaleResourceOutputContext(t), issue, f.operations(issue)[0], true)
+	if lost == nil || lost.tx != nil || err == nil {
+		t.Fatalf("the write did not lose its answer: %v", err)
+	}
+	for _, rolledBack := range []error{ErrConcurrentWrite, ErrDatabaseWriteBusy, ErrResourceAccessChanged, ErrDiscussionWriteUnsupported} {
+		if errors.Is(err, rolledBack) {
+			t.Errorf("reported as rolled back: %v", err)
+		}
+	}
+	var stored int
+	if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND resource_id=?`, f.ws, issue.ID).Scan(&stored); err != nil || stored != 3 {
+		t.Errorf("stored comments=%d: %v", stored, err)
+	}
+}
