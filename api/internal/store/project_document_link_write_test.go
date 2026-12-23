@@ -377,6 +377,7 @@ func TestScaleProjectLinkedDocumentCreateBudget(t *testing.T) {
 	// one. It reads the frame headers of the projects collection (under 10%
 	// of its bytes); the complete plan read about twice its bytes.
 	link := func(c costs) int64 { return c.linked.read - c.unlinked.read }
+	t.Logf("additional link reads: %d bytes, budget %d", link(large)-link(small), growth/8)
 	if link(large)-link(small) > growth/8 {
 		t.Errorf("linking a document read %d more spool bytes for %d more bytes of unrelated projects (%d -> %d)", link(large)-link(small), growth, link(small), link(large))
 	}

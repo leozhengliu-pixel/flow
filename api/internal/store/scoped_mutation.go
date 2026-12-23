@@ -424,6 +424,9 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		} else {
 			realtimePayload = enrichRealtimePayload(payloadRaw, aggregateJSONValue(next, aggregateID), eventType)
 		}
+		if err := checkExpectedAuthzEpoch(ctx, tx, next.Workspace.ID); err != nil {
+			return err
+		}
 		written, err := s.persistScopedRecords(ctx, tx, workspaceKey, next, loaded, payloads, scope.CreateIssues, keys, loadedDeliveries)
 		if err != nil {
 			return err

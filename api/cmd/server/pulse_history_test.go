@@ -224,3 +224,97 @@ func TestScalePulseHistoryDifferential(t *testing.T) {
 		}
 	}
 }
+
+func TestPulseInitiativeComparisonVisibility(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := setupPolicyDifferential(t, repo)
+		workspace := f.data.Workspace.URLKey
+		id := idgen.New("pulse-comparison-")
+		writer, reader := f.principals[1].user, f.principals[2].user
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.pulse", "", nil, func(data *domain.Bootstrap) error {
+			data.WorkspaceSettings.FeatureFlags["pulse"] = true
+			private, err := fullProjectByID(data, "m2-unrelated")
+			if err != nil {
+				return err
+			}
+			data.Projects = append(data.Projects,
+				domain.Project{ID: id + "public", Name: "Visible project", TeamIDs: []string{f.public}},
+				domain.Project{ID: id + "private", Name: "Hidden project", TeamIDs: private.TeamIDs, Initiatives: []string{id}})
+			root := domain.Initiative{ID: id, Name: "Weekly", LeadTeamID: f.public, ProjectIDs: []string{id + "public"}}
+			data.Initiatives = append(data.Initiatives, root, domain.Initiative{ID: id + "child", Name: "Hidden child", LeadTeamID: private.TeamIDs[0], ParentInitiativeIDs: []string{id}})
+			at := time.Now().UTC().Add(-time.Minute)
+			before := &domain.PulseSnapshot{Projects: []domain.PulseRef{{ID: private.ID, Name: "Former project"}}, Initiatives: &[]domain.PulseRef{}}
+			diff := pulseDiffBetween(before, initiativePulseSnapshot(data, root, at))
+			data.InitiativeUpdates[id] = []domain.InitiativeUpdate{{ID: id + "update", InitiativeID: id, Body: "Progress", User: writer, CreatedAt: at, Diff: diff, Snapshot: before}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+			t.Fatal(err)
+		}
+		for _, source := range []*store.SQLiteStore{repo, f.probe} {
+			s := &server{store: source, realtime: newRealtimeHub()}
+			selected := &domain.APIKey{TeamRestriction: "selected", TeamIDs: []string{f.public}}
+			for _, tc := range []struct {
+				user domain.User
+				key  *domain.APIKey
+				full bool
+			}{{writer, nil, true}, {reader, nil, false}, {writer, selected, false}, {writer, nil, true}} {
+				user := tc.user
+				check := func(route, body string, count int) {
+					t.Helper()
+					t.Logf("%s: %d statements", route, count)
+					if !strings.Contains(body, "Visible project") {
+						t.Errorf("%s missing visible project", route)
+					}
+					for _, name := range []string{"Hidden project", "Former project", "Hidden child"} {
+						if strings.Contains(body, name) != tc.full {
+							t.Errorf("%s visibility of %s, want visible=%v", route, name, tc.full)
+						}
+					}
+				}
+				for _, route := range []struct {
+					path    string
+					handler func(*server, http.ResponseWriter, *http.Request)
+				}{
+					{"/api/pulse/feed", (*server).getPulseFeed},
+					{"/api/initiatives/" + id + "/updates", (*server).listInitiativeUpdates},
+					{"/api/initiatives/" + id + "/updates/diff-preview", (*server).initiativeUpdateDiffPreview},
+				} {
+					r := f.literalRequest(user, tc.key, nil)
+					r.Method, r.URL.Path = http.MethodGet, route.path
+					r.SetPathValue("id", id)
+					if tc.key != nil && route.path != "/api/pulse/feed" {
+						access, err := source.ResolveAccess(r.Context(), workspace, user.ID, tc.key)
+						if err != nil {
+							t.Fatal(err)
+						}
+						handOffPointResourceAuthority(r, &pointResourceAuthority{workspace: workspace, userID: user.ID, kind: "initiatives", ref: id, access: access})
+					}
+					count := 0
+					r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) { count++ }))
+					w := httptest.NewRecorder()
+					scaleCallWithOutputOwner(s, w, r, route.handler)
+					if w.Code != http.StatusOK {
+						t.Fatalf("%s = %d", route.path, w.Code)
+					}
+					check(route.path, w.Body.String(), count)
+				}
+				r := f.literalRequest(user, tc.key, nil)
+				r.Method, r.URL.Path = http.MethodGet, "/api/realtime/events"
+				data, _, err := s.requestIssueQueryAccess(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				count := 0
+				r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) { count++ }))
+				event, visible, _, err := s.pagedPulseSourceEvent(r, data, domain.RealtimeEvent{ID: id + "event", Type: "initiative.update_created", AggregateID: id})
+				if err != nil || !visible {
+					t.Fatalf("event visible=%v err=%v", visible, err)
+				}
+				check("event", string(event.Payload), count)
+			}
+		}
+	}
+}

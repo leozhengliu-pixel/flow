@@ -1,10 +1,11 @@
 import { addDays, format, startOfDay } from 'date-fns'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { buildProgressData, shouldShowProgressGraph } from './project-progress-data'
 import { ProjectDetailsSidebar } from './project-details-sidebar'
+import { setViewerCanEditInitiatives } from '@/lib/initiative-permission'
 import type { Initiative, Issue } from '@/types/flow'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, project } from '@/test/fixtures'
@@ -350,6 +351,18 @@ describe('project sidebar parity', () => {
     renderSidebar({ initiatives: ['initiative-1'] }, { initiatives: [initiative] })
     expect(screen.getByText('Initiatives')).toBeInTheDocument()
     expect(screen.getByText('Launch')).toBeInTheDocument()
+  })
+
+  it('shows the initiatives without a menu when the viewer may not edit them', async () => {
+    setViewerCanEditInitiatives(false)
+    onTestFinished(() => setViewerCanEditInitiatives(true))
+    const initiative = { id: 'initiative-1', name: 'Launch', status: 'active' } as Initiative
+    renderSidebar({ initiatives: ['initiative-1'] }, { initiatives: [initiative] })
+    const value = screen.getByRole('button', { name: 'Launch' })
+    expect(value).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.setup().click(value)
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 
   it('disables Add dependency when there is no other active project', async () => {

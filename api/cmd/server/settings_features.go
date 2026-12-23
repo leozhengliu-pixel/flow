@@ -229,6 +229,7 @@ func (s *server) revokeOtherSessions(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// changeAccountPassword sets a new password and ends the person's other sessions.
 func (s *server) changeAccountPassword(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		CurrentPassword string `json:"currentPassword"`
@@ -241,7 +242,11 @@ func (s *server) changeAccountPassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"changed": true})
 		return
 	}
-	err := s.store.ChangePassword(r.Context(), authUser(r).ID, input.CurrentPassword, input.NewPassword)
+	currentToken := ""
+	if cookie, err := r.Cookie(sessionCookieName); err == nil {
+		currentToken = cookie.Value
+	}
+	err := s.store.ChangePassword(r.Context(), authUser(r).ID, currentToken, input.CurrentPassword, input.NewPassword)
 	s.recordAccountResult(r, authUser(r), "password_changed", err)
 	// A wrong current password is a validation error of the request (not a 401, which would sign the viewer out).
 	if errors.Is(err, store.ErrAuthInvalid) {
