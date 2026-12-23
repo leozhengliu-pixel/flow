@@ -26,15 +26,10 @@ type applicationDeliveryFixture struct {
 	other     domain.Team
 }
 
-// newApplicationDeliveryFixture installs an application on one team, in a fresh
-// database of the selected kind. Attempts run only when a test starts them.
-func newApplicationDeliveryFixture(t *testing.T) *applicationDeliveryFixture {
+// selectedFixtureStore opens a fresh database of the selected kind with the
+// test fixture.
+func selectedFixtureStore(t *testing.T) *store.SQLiteStore {
 	t.Helper()
-	enableConnectorSecrets(t)
-	oldSlots := webhookDeliverySlots
-	webhookDeliverySlots = make(chan struct{})
-	t.Cleanup(func() { webhookDeliverySlots = oldSlots })
-	f := &applicationDeliveryFixture{workspace: "test-workspace", receiver: newWebhookReceiver(t, http.StatusOK)}
 	config := metadataPrepareDatabase(t)
 	config.FixtureProfile, config.FixturePassword = "test", "test-password"
 	if config.Driver == "sqlite" {
@@ -45,6 +40,19 @@ func newApplicationDeliveryFixture(t *testing.T) *applicationDeliveryFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { repo.Close() })
+	return repo
+}
+
+// newApplicationDeliveryFixture installs an application on one team, in a fresh
+// database of the selected kind. Attempts run only when a test starts them.
+func newApplicationDeliveryFixture(t *testing.T) *applicationDeliveryFixture {
+	t.Helper()
+	enableConnectorSecrets(t)
+	oldSlots := webhookDeliverySlots
+	webhookDeliverySlots = make(chan struct{})
+	t.Cleanup(func() { webhookDeliverySlots = oldSlots })
+	f := &applicationDeliveryFixture{workspace: "test-workspace", receiver: newWebhookReceiver(t, http.StatusOK)}
+	repo := selectedFixtureStore(t)
 	f.s = &server{store: repo, uploadPath: t.TempDir(), authDisabled: true, allowedOrigin: "https://flow.example"}
 	f.handler = newTestHandler(t, f.s)
 	seed, _ := repo.BootstrapFor(f.workspace)

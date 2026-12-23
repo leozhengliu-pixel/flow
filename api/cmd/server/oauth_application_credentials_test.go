@@ -32,6 +32,11 @@ func applicationHTTPFixture(t *testing.T) (*server, *httptest.Server, *http.Clie
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { repo.Close() })
+	return applicationHTTPFixtureOn(t, repo)
+}
+
+func applicationHTTPFixtureOn(t *testing.T, repo *store.SQLiteStore) (*server, *httptest.Server, *http.Client, domain.Bootstrap) {
+	t.Helper()
 	s := &server{store: repo, uploadPath: t.TempDir()}
 	host := httptest.NewServer(newHandler(s))
 	t.Cleanup(host.Close)

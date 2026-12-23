@@ -24,7 +24,7 @@ func (w disconnectingWriter) Write(body []byte) (int, error) {
 // The last use of a credential is recorded after the answer, also when the
 // client is gone by then.
 func TestCredentialUseIsRecordedAfterADisconnect(t *testing.T) {
-	f := newMCPApplicationFixture(t)
+	f := mcpApplicationFixtureOf(applicationHTTPFixtureOn(t, selectedFixtureStore(t))).authorize(t)
 	created := authRequest[struct {
 		Secret string `json:"secret"`
 	}](t, f.admin, http.MethodPost, f.host.URL+"/api/api-keys", map[string]any{"name": "Reader", "scopes": []string{"read"}}, f.workspace, http.StatusCreated)

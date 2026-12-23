@@ -208,6 +208,7 @@ dialect	./cmd/server	TestCreatedWorkspaceSurvivesRestart
 dialect	./cmd/server	TestCreatedWorkspacesHoldOneSourceCharge
 dialect	./cmd/server	TestCreationProjectionScope
 dialect	./cmd/server	TestCreatorDifferential
+dialect	./cmd/server	TestCredentialUseIsRecordedAfterADisconnect
 dialect	./cmd/server	TestCustomerTaxonomyAtomicScopeHold
 dialect	./cmd/server	TestCustomerTaxonomySourceHold
 dialect	./cmd/server	TestCycleAuthorizationOutcomes
