@@ -1,5 +1,7 @@
 /** OAuth consent (/oauth/authorize) wording shared by the page and its tests. */
 
+import type { Team, TeamSettings } from '@/types/flow'
+
 type Translate = (source: string) => string
 
 /**
@@ -34,6 +36,29 @@ export function teamAccessInput(mode: TeamMode, teamIds: string[]) {
 export function installedTeamMode(allPublicTeams: boolean, teamIds: string[]): TeamMode {
   if (allPublicTeams) return teamIds.length ? 'mixed' : 'public'
   return teamIds.length ? 'selected' : 'none'
+}
+
+/**
+ * The teams that "All public teams" leaves out, as the server decides it: people cannot read them without being members. The
+ * restriction on who can join closes the team itself, not its sub-teams.
+ */
+export function closedTeamIds(teams: Team[], settings: Record<string, Pick<TeamSettings, 'access' | 'membershipRestriction' | 'parentTeamId'>> = {}) {
+  const byId = new Map(teams.map(team => [team.id, team]))
+  return teams.filter(team => {
+    if (['members', 'owners'].includes(settings[team.id]?.membershipRestriction)) return true
+    const seen = new Set<string>()
+    for (let id: string | undefined = team.id; id; id = settings[id]?.parentTeamId) {
+      const current = byId.get(id)
+      if (!current || seen.has(id) || current.private || current.retiredAt || current.archivedAt || ['private', 'restricted'].includes(settings[id]?.access)) return true
+      seen.add(id)
+    }
+    return false
+  }).map(team => team.id)
+}
+
+/** Closed teams are offered, and marked, like private ones: an application reads them only when they are picked. */
+export function withClosedTeams(teams: Team[], closed: string[]) {
+  return teams.map(team => closed.includes(team.id) ? { ...team, private: true } : team)
 }
 
 /** The picked teams kept when the team access option changes: none for public teams, the private ones for "and select other teams". */

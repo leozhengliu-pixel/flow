@@ -7,7 +7,7 @@ import { applyAccountTheme } from '@/lib/theme'
 import { request as apiRequest } from '@/lib/api-client'
 import { settingsPath, workspaceOnboardingPath } from '@/lib/app-routes'
 import { useOptionalTranslate } from '@/i18n/i18n'
-import { consentPermissions, nextTeamSelection, oauthErrorMessage, OAUTH_SCOPE_LABELS, reconsentPermissions, REALTIME_PERMISSION, TEAM_MODE_OPTIONS, teamAccessInput, type InstalledConsent, type TeamMode } from '@/lib/oauth-consent'
+import { consentPermissions, nextTeamSelection, oauthErrorMessage, OAUTH_SCOPE_LABELS, reconsentPermissions, REALTIME_PERMISSION, TEAM_MODE_OPTIONS, teamAccessInput, withClosedTeams, type InstalledConsent, type TeamMode } from '@/lib/oauth-consent'
 import type { AccountBootstrap, Team, WorkspaceMembership } from '@/types/flow'
 import { FlowLogo } from '@/components/ui/flow-logo'
 import { GridLoader } from '@/components/ui/grid-loader'
@@ -49,6 +49,7 @@ function OAuthConsentPage({ account }: Props) {
   const [error, setError] = useState('')
   const [autoApproving, setAutoApproving] = useState(false)
   const [teams, setTeams] = useState<Team[]>([])
+  const [closedTeams, setClosedTeams] = useState<string[]>([])
   const [teamIds, setTeamIds] = useState<string[]>([])
   const [teamMode, setTeamMode] = useState<TeamMode>('public')
   // actor=app: the workspace's installation of this application (null when not installed, undefined while loading).
@@ -93,15 +94,15 @@ function OAuthConsentPage({ account }: Props) {
 
   const clientId = query.get('client_id') ?? ''
   useEffect(() => {
-    setTeams([]); setTeamIds([]); setTeamMode('public'); setInstalled(undefined)
+    setTeams([]); setClosedTeams([]); setTeamIds([]); setTeamMode('public'); setInstalled(undefined)
     if (!isApplication || !workspaceKey) return
     const abort = new AbortController()
     const workspace = encodeURIComponent(workspaceKey)
     void apiRequest<Team[]>(`/api/oauth/installation-teams?workspace=${workspace}`, { signal: abort.signal })
       .then(value => { if (!abort.signal.aborted) setTeams(value) })
       .catch(value => { if (!abort.signal.aborted) setError(oauthErrorMessage(value, t)) })
-    void apiRequest<{ installation?: InstalledConsent | null }>(`/api/oauth/installation?workspace=${workspace}&client_id=${encodeURIComponent(clientId)}`, { signal: abort.signal })
-      .then(value => { if (!abort.signal.aborted) setInstalled(value?.installation ?? null) })
+    void apiRequest<{ installation?: InstalledConsent | null; closedTeamIds?: string[] }>(`/api/oauth/installation?workspace=${workspace}&client_id=${encodeURIComponent(clientId)}`, { signal: abort.signal })
+      .then(value => { if (!abort.signal.aborted) { setInstalled(value?.installation ?? null); setClosedTeams(value?.closedTeamIds ?? []) } })
       // Members cannot install: the install request itself reports the error.
       .catch(() => { if (!abort.signal.aborted) setInstalled(null) })
     return () => abort.abort()
@@ -198,7 +199,7 @@ function OAuthConsentPage({ account }: Props) {
         <h2>{t('Permissions')}</h2>
         {permissionList(permissions)}
       </div>}
-      {isApplication && !installed && <ConsentTeamAccess teams={teams.filter(team => !team.retiredAt && !team.archivedAt)} mode={teamMode} teamIds={teamIds} t={t} onChange={(nextMode, nextIds) => { setTeamMode(nextMode); setTeamIds(nextIds) }}/>}
+      {isApplication && !installed && <ConsentTeamAccess teams={withClosedTeams(teams, closedTeams).filter(team => !team.retiredAt && !team.archivedAt)} mode={teamMode} teamIds={teamIds} t={t} onChange={(nextMode, nextIds) => { setTeamMode(nextMode); setTeamIds(nextIds) }}/>}
       {error && <p className="oauth-card-error" role="alert">{error}</p>}
       <footer className="oauth-card-actions">
         <button type="button" className="oauth-button" disabled={pending} onClick={() => void submit(false)}>{t('Cancel')}</button>

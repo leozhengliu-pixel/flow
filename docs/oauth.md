@@ -67,9 +67,10 @@ the requested permissions (`write` hides the narrower `issues:create`,
 about your workspace" when the application has a webhook (see
 [Realtime updates](#realtime-updates)), team access for `actor=app` installs,
 and Cancel / Authorize. Team access offers "All public teams", "All public
-teams and select other teams…" (only when the workspace has a private team; its
-picker lists the private teams, including ones the administrator is not a
-member of), "Only select teams…" (every team) and "No team access"; a picker
+teams and select other teams…" (only when the workspace has a team that "all
+public teams" leaves out; its picker lists the private teams, including ones the
+administrator is not a member of, and the teams that take members only by
+invitation), "Only select teams…" (every team) and "No team access"; a picker
 needs at least one team before Authorize is enabled. The consent request sends
 "No team access" as `noTeamAccess: true`.
 
@@ -94,7 +95,8 @@ affected). An `actor=user` request never shows this card: a person who already
 granted the scopes is sent straight back, and one asked for more sees the
 regular consent screen; their earlier tokens stay valid. The consent page
 reads the installation from `GET /api/oauth/installation?workspace=&client_id=`
-(administrators only).
+(administrators only). For an application that is not installed yet the answer
+also has `closedTeamIds`: the teams that "all public teams" leaves out.
 
 An invalid request shows Flow's mark and the error description instead, with
 these messages:
