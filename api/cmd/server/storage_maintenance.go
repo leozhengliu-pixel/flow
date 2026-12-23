@@ -49,16 +49,7 @@ func trashRetentionDays() int {
 // expired trash in every workspace, moves offloadable bodies out of metadata
 // rows written by earlier versions and, less often, deletes offloaded bodies
 // nothing refers to any more. All of it runs in small batches.
-//
-// Initiative links that only the project holds do not count for who may open
-// the initiative, so they are completed at once and not with the first pass.
 func (s *server) runStorageMaintenance(ctx context.Context, eventRetention time.Duration) {
-	repair := func() error { s.repairInitiativeLinks(ctx); return nil }
-	if s.coordinator == nil {
-		_ = repair()
-	} else if _, err := s.coordinator.WithLeaderLock(ctx, "storage-maintenance", repair); err != nil && ctx.Err() == nil {
-		log.Printf("Initiative link repair: %v", err)
-	}
 	timer := time.NewTimer(time.Minute)
 	defer timer.Stop()
 	var lastSweep time.Time
@@ -89,12 +80,6 @@ func (s *server) runStorageMaintenance(ctx context.Context, eventRetention time.
 	}
 }
 
-func (s *server) repairInitiativeLinks(ctx context.Context) {
-	if err := s.store.RepairInitiativeLinks(ctx); err != nil && ctx.Err() == nil {
-		log.Printf("Initiative link repair: %v", err)
-	}
-}
-
 func (s *server) maintainStorage(ctx context.Context, now time.Time, eventRetention time.Duration, sweep bool) {
 	for {
 		pruned, err := s.store.PruneCreateReceipts(ctx, now)
@@ -120,7 +105,6 @@ func (s *server) maintainStorage(ctx context.Context, now time.Time, eventRetent
 	if err := s.store.MigrateLegacyAuditLog(ctx); err != nil && ctx.Err() == nil {
 		log.Printf("Audit log migration: %v", err)
 	}
-	s.repairInitiativeLinks(ctx)
 	for _, key := range s.store.WorkspaceKeys() {
 		if _, err := s.purgeExpiredTrash(ctx, key, now); err != nil && ctx.Err() == nil {
 			log.Printf("Trash purge workspace=%s: %v", key, err)

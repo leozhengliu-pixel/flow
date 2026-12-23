@@ -13,9 +13,8 @@ import (
 // projectEditCallback is PATCH /api/projects/{id}'s workspace callback. Both
 // writers run this one callback: the literal MutateWorkspace dispatch and,
 // with bounded metadata on, the scoped metadata writer for the edits
-// boundedProjectEditScope admits. removable names the initiative links the
-// edit may take away (linkRemovals).
-func projectEditCallback(id string, input domain.ProjectMutationInput, removable func(string) bool, updated *domain.Project) func(*domain.Bootstrap) error {
+// boundedProjectEditScope admits.
+func projectEditCallback(id string, input domain.ProjectMutationInput, updated *domain.Project) func(*domain.Bootstrap) error {
 	return func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, id)
 		if err != nil {
@@ -28,14 +27,11 @@ func projectEditCallback(id string, input domain.ProjectMutationInput, removable
 			relationsBefore = projectRelationsOf(data, id)
 		}
 		if input.Description != nil && *input.Description != project.Description {
-			project.DescriptionRevisions = append([]domain.ProjectDescriptionRevision{{ID: idgen.New("project_description_revision_"), ProjectID: id, Description: project.Description, Author: data.Viewer, CreatedAt: time.Now().UTC()}}, project.DescriptionRevisions...)
+			store.ChildrenOf(project).AddRevision(domain.ProjectDescriptionRevision{ID: idgen.New("project_description_revision_"), ProjectID: id, Description: project.Description, Author: data.Viewer, CreatedAt: time.Now().UTC()})
 		}
 		previous := projectTrackedProperties(*project)
 		if err := applyProjectUpdate(data, project, input); err != nil {
 			return err
-		}
-		if input.Initiatives != nil {
-			linkProjectInitiatives(data, project, before.Initiatives, removable)
 		}
 		if unchangedEdit(before, *project) && (!editsRelations || unchangedEdit(relationsBefore, projectRelationsOf(data, id))) {
 			*updated = before
@@ -57,13 +53,11 @@ func projectEditCallback(id string, input domain.ProjectMutationInput, removable
 //     reminder notifications and clears its updates' due state;
 //   - teamIds: re-derives the scope of every document attached to the
 //     project (refreshProjectDocuments reads all documents);
-//   - initiatives: also edits the project list of each initiative the project
-//     joins or leaves, which only the stored project names;
 //   - an ID the record key cannot hold (empty, over 191 bytes, NUL), which
 //     the image resolves by native project ID.
 func boundedProjectEditScope(id string, input domain.ProjectMutationInput) (store.MetadataRecordScope, bool) {
 	if id == "" || len(id) > 191 || strings.ContainsRune(id, '\x00') ||
-		input.UpdateSchedule != nil || input.TeamIDs != nil || input.Initiatives != nil ||
+		input.UpdateSchedule != nil || input.TeamIDs != nil ||
 		input.Archived != nil && *input.Archived {
 		return store.MetadataRecordScope{}, false
 	}

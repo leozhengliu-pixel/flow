@@ -202,6 +202,16 @@ func (s *server) sessionPolicyChecker(r *http.Request) sessionPolicyChecker {
 		if !ok {
 			return false
 		}
+		if s.store.BoundedMetadataEnabled() {
+			// No request reaches this check through the freshness gate of one
+			// workspace, so the installed settings can miss a tightened policy.
+			settings, err := s.store.AuthenticationPolicySettings(ctx, workspace)
+			if err != nil {
+				recordUploadVisibilityRefusal(ctx, err)
+				return false
+			}
+			data.WorkspaceSettings = settings
+		}
 		failure := s.workspaceAuthenticationFailure(ctx, workspace, data, role, principal, false)
 		if failure != nil {
 			recordUploadVisibilityRefusal(ctx, failure.cause)

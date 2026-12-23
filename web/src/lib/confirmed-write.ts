@@ -1,5 +1,5 @@
 import { documentPath } from '@/lib/app-routes'
-import type { BootstrapData, FlowDocument, Project, ProjectResource } from '@/types/flow'
+import type { BootstrapData, FlowDocument, ProjectResource } from '@/types/flow'
 
 /**
  * A write the server has confirmed (2xx) is done: a follow-up refresh of the workspace (a full metadata bootstrap on
@@ -47,17 +47,6 @@ export function projectDocumentResource(projectId: string, document: Pick<FlowDo
     pinnedTeamIds: [],
     creatorId: document.creator?.id,
     createdAt: document.createdAt,
-  }
-}
-
-/** Adds the created project to the loaded workspace, and to the initiatives it was created with. */
-export function withCreatedProject(data: BootstrapData, project: Project): BootstrapData {
-  const held = data.projects.find(item => item.id === project.id)
-  const linked = new Set((held ?? project).initiatives)
-  return {
-    ...data,
-    projects: held ? data.projects : [project, ...data.projects],
-    initiatives: data.initiatives.map(initiative => linked.has(initiative.id) && !initiative.projectIds.includes(project.id) ? { ...initiative, projectIds: [...initiative.projectIds, project.id] } : initiative),
   }
 }
 

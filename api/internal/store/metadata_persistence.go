@@ -12,7 +12,8 @@ import (
 // even a timestamp-only update copies the entire JSON before/after image.
 func writeWorkspaceMetadata(ctx context.Context, tx *sqlTx, key, id string, raw []byte) error {
 	var err error
-	raw, err = writeWorkspaceMetadataRecords(ctx, tx, key, raw)
+	records := context.WithValue(ctx, projectSplitRootKey{}, projectSplitRoot{key, id})
+	raw, err = writeWorkspaceMetadataRecords(records, tx, key, raw)
 	if err != nil {
 		return err
 	}

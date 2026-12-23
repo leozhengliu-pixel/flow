@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // Deleting a resource detaches it from other records (issues leave a deleted
@@ -292,7 +293,7 @@ func restoreIssueReferences(data *domain.Bootstrap, issue *domain.Issue) {
 			issue.Project, issue.ProjectMilestoneID = nil, nil
 		} else {
 			issue.Project = &domain.ProjectSummary{ID: project.ID, Name: project.Name, Icon: project.Icon, Color: project.Color}
-			if issue.ProjectMilestoneID != nil && !slices.ContainsFunc(project.Milestones, func(item domain.ProjectMilestone) bool { return item.ID == *issue.ProjectMilestoneID }) {
+			if issue.ProjectMilestoneID != nil && store.ChildrenOf(project).Milestone(*issue.ProjectMilestoneID) == nil {
 				issue.ProjectMilestoneID = nil
 			}
 		}
@@ -494,7 +495,7 @@ func restoreProjectLinks(data *domain.Bootstrap, project domain.Project, links *
 		issue := &data.Issues[index]
 		issue.Project = &value
 		issue.ProjectMilestoneID = nil
-		if item.MilestoneID != "" && slices.ContainsFunc(project.Milestones, func(milestone domain.ProjectMilestone) bool { return milestone.ID == item.MilestoneID }) {
+		if item.MilestoneID != "" && store.ChildrenOf(&project).Milestone(item.MilestoneID) != nil {
 			milestone := item.MilestoneID
 			issue.ProjectMilestoneID = &milestone
 		}
@@ -558,18 +559,14 @@ func restoreInitiativeLinks(data *domain.Bootstrap, id string, links *domain.Tra
 		return err == nil
 	}
 	initiative.ParentInitiativeIDs = slices.DeleteFunc(initiative.ParentInitiativeIDs, func(parent string) bool { return !exists(parent) })
-	if links != nil {
-		projects := slices.Clone(initiative.ProjectIDs)
-		for i := range data.Projects {
-			if slices.Contains(links.ProjectIDs, data.Projects[i].ID) {
-				projects = appendUnique(projects, data.Projects[i].ID)
-			}
-		}
-		initiative.ProjectIDs = projects
-	}
 	syncInitiativeProjects(data, id, nil, initiative.ProjectIDs)
 	if links == nil {
 		return
+	}
+	for i := range data.Projects {
+		if slices.Contains(links.ProjectIDs, data.Projects[i].ID) {
+			data.Projects[i].Initiatives = appendUnique(data.Projects[i].Initiatives, id)
+		}
 	}
 	for i := range data.Initiatives {
 		if slices.Contains(links.ChildInitiativeIDs, data.Initiatives[i].ID) {

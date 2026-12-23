@@ -118,7 +118,7 @@ func TestScaleHotWebhookDeliveryRoutingAndActors(t *testing.T) {
 			}
 			s := &server{store: source, allowedOrigin: "https://flow.example.test"}
 			for _, event := range cases {
-				s.dispatchWebhookEvent(workspace, event)
+				s.dispatchWebhookEvent(context.Background(), &routedEvent{workspace: workspace, event: event})
 			}
 			var got []queued
 			for _, hook := range hooks {

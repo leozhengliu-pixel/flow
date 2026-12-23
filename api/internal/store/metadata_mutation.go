@@ -106,9 +106,6 @@ func metadataOnlyMutation(event string, payload any) bool {
 		return true
 	case "settings.project_archive":
 		return true
-	// The repair only completes the project lists of initiatives.
-	case "workspace.initiative_links_repaired":
-		return true
 	case "loop.created", "loop.updated", "loop.deleted", "loop.duplicated", "loop.described",
 		"loop.run_started", "loop.run_progress", "loop.run_finished", "loop.scheduled",
 		"loop.version_restored", "loop.run_feedback", "loop.attachment_uploaded",

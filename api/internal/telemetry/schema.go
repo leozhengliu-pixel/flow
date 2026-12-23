@@ -247,7 +247,7 @@ func (s Stage) authorizationTable() string {
 }
 
 // writeRefusalCauses are the causes a write.refused stage may name.
-var writeRefusalCauses = []string{"work_budget", "write_lock_busy", "projection_gate_busy", "cold_slot_busy", "workspace_lock_busy", "scratch_busy", "database_busy", "deadline", "other"}
+var writeRefusalCauses = []string{"work_budget", "write_lock_busy", "projection_gate_busy", "cold_slot_busy", "workspace_lock_busy", "scratch_busy", "database_busy", "access_changed", "deadline", "other"}
 
 // String is the stage's exported name.
 func (s Stage) String() string {

@@ -1,0 +1,15 @@
+{
+  "source": "server/project_frame_access.go",
+  "unmigrated": 0,
+  "consumers": {
+    "cachedProjectFrame": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The peer delivery probe uses MatchesEventMetadata on a retained Pulse source and closes the read before building a project image. It retains no installed record. The bounded SQL proof and the final authorization check still validate the delivery.",
+      "accessors": ["BeginPulseSourceRead"],
+      "temperature": "hot",
+      "temperatureReason": "Ordinary live project deliveries on a lagging peer.",
+      "callers": ["server/server.sharedEventFrameOnce"]
+    }
+  }
+}

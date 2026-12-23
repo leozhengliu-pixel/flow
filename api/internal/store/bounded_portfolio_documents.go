@@ -40,19 +40,12 @@ type portfolioProjectImage struct {
 	input                        domain.ProjectMutationInput
 	projectIndex, projectOrdinal int
 	documentOrdinals             []int
-	initiativeOrdinals           []int
 }
 
 func (*portfolioProjectImage) kind() scopedImageWriteKind { return scopedImagePortfolioProject }
 
-// The project edit replaces its project's row at its ordinal, and the project
-// lists of the initiatives it joins or leaves at theirs.
-func (p *portfolioProjectImage) pointFields() []string {
-	if p.input.Initiatives != nil {
-		return []string{"projects", "initiatives"}
-	}
-	return []string{"projects"}
-}
+// The project edit replaces its project's row at its ordinal.
+func (*portfolioProjectImage) pointFields() []string { return []string{"projects"} }
 func (*portfolioProjectImage) extraFields() []string {
 	return []string{"documents", "projectRelations"}
 }
@@ -104,7 +97,7 @@ func (p *portfolioProjectImage) inputFields() []string {
 
 func (p *portfolioProjectImage) inputs(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource) (domain.Bootstrap, error) {
 	data := domain.Bootstrap{}
-	p.projectIndex, p.projectOrdinal, p.documentOrdinals, p.initiativeOrdinals = -1, -1, nil, nil
+	p.projectIndex, p.projectOrdinal, p.documentOrdinals = -1, -1, nil
 	if err := portfolioReadFields(ctx, owner, source, &data, "workspace", "viewer", "viewerRole"); err != nil {
 		return data, err
 	}
@@ -187,9 +180,6 @@ func (p *portfolioProjectImage) inputs(ctx context.Context, owner *ResourceRead,
 	if err != nil {
 		return data, err
 	}
-	if err := p.readInitiatives(ctx, owner, source, &data); err != nil {
-		return data, err
-	}
 	if p.input.UpdateSchedule != nil && p.input.UpdateSchedule.Mode == "never" {
 		index, _, _ := metadataLogicalField("projectUpdates")
 		updates := source.fields[index]
@@ -216,40 +206,6 @@ func (p *portfolioProjectImage) inputs(ctx context.Context, owner *ResourceRead,
 		}
 	}
 	return data, nil
-}
-
-// readInitiatives selects the initiatives an edit of the project's links can
-// name: the ones it sends and the ones the project has.
-func (p *portfolioProjectImage) readInitiatives(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, data *domain.Bootstrap) error {
-	if p.input.Initiatives == nil {
-		return nil
-	}
-	wanted := map[string]bool{}
-	for _, id := range p.input.Initiatives {
-		wanted[strings.TrimSpace(id)] = true
-	}
-	if p.projectIndex >= 0 {
-		for _, id := range data.Projects[p.projectIndex].Initiatives {
-			wanted[id] = true
-		}
-	}
-	if len(wanted) == 0 {
-		return nil
-	}
-	return scopedImageVisit(ctx, source, "initiatives", func(ordinal int, node metadataLogicalNode) error {
-		return owner.withHeader(ctx, node, []string{"ID"}, func(value reflect.Value) error {
-			if !wanted[value.Interface().(domain.Initiative).ID] {
-				return nil
-			}
-			selected, err := cycleScheduleProjectNode(ctx, owner, node, "ID", "ProjectIDs")
-			if err != nil {
-				return err
-			}
-			data.Initiatives = append(data.Initiatives, selected.Interface().(domain.Initiative))
-			p.initiativeOrdinals = append(p.initiativeOrdinals, ordinal)
-			return nil
-		})
-	})
 }
 
 func (p *portfolioProjectImage) readUsers(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, data *domain.Bootstrap) error {
@@ -293,14 +249,8 @@ func (p *portfolioProjectImage) readUsers(ctx context.Context, owner *ResourceRe
 }
 
 func (p *portfolioProjectImage) validate(before, after domain.Bootstrap) error {
-	if len(before.Projects) != len(after.Projects) || len(before.Documents) != len(after.Documents) || len(before.Initiatives) != len(after.Initiatives) {
+	if len(before.Projects) != len(after.Projects) || len(before.Documents) != len(after.Documents) {
 		return ErrBoundedMetadataCoverage
-	}
-	for i, initiative := range after.Initiatives {
-		initiative.ProjectIDs = before.Initiatives[i].ProjectIDs
-		if !reflect.DeepEqual(initiative, before.Initiatives[i]) {
-			return ErrBoundedMetadataCoverage
-		}
 	}
 	for i, project := range before.Projects {
 		if project.ID != after.Projects[i].ID || i != p.projectIndex && !reflect.DeepEqual(project, after.Projects[i]) {
@@ -344,16 +294,6 @@ func (p *portfolioProjectImage) image(ctx context.Context, _ *ResourceRead, sour
 						"InheritedTeamIDs": reflect.ValueOf(doc.InheritedTeamIDs),
 						"IssueTeamID":      reflect.ValueOf(doc.IssueTeamID),
 					}
-				}
-			}
-			if len(patches) > 0 {
-				return portfolioCollection{base: original, fields: patches}, true, nil
-			}
-		case "initiatives":
-			patches := map[int]map[string]reflect.Value{}
-			for i, initiative := range after.Initiatives {
-				if !slices.Equal(before.Initiatives[i].ProjectIDs, initiative.ProjectIDs) {
-					patches[p.initiativeOrdinals[i]] = map[string]reflect.Value{"ProjectIDs": reflect.ValueOf(initiative.ProjectIDs)}
 				}
 			}
 			if len(patches) > 0 {
@@ -440,6 +380,11 @@ func (s *SQLiteStore) CreatePortfolioDocument(ctx context.Context, workspace str
 	if !s.BoundedMetadataEnabled() {
 		ctx = WithMutationScope(context.WithValue(ctx, portfolioDocumentCreateKey{}, selection), MutationScope{IssueIDs: selection.IssueIDs})
 		return s.MutateWorkspaceWithAggregate(ctx, workspace, "document.created", payload, mutate)
+	}
+	if request, ok := documentUpdateWriteFromContext(ctx); ok && request.EditorSave && s.DocumentPointSaveEnabled() &&
+		selection.TemplateID == "" && !validatesDocumentSubscribers(ctx) && len(selection.SubscriberIDs) == 0 {
+		profile := &documentUpdateImageProfile{request: request, scope: MutationScope{IssueIDs: selection.IssueIDs}}
+		return s.writePortfolioImage(ctx, workspace, "document.created", "", payload, profile, mutate)
 	}
 	profile := &portfolioDocumentImage{create: &selection}
 	return s.writePortfolioImage(ctx, workspace, "document.created", "", payload, profile, mutate)
