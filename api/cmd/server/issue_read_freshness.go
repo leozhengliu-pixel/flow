@@ -149,6 +149,10 @@ func (s *server) writePolicyMoved(w http.ResponseWriter, r *http.Request, err *e
 // and discards its response. A check that could not decide (a busy or
 // unavailable store) is no refusal.
 func (s *server) accessRefusedNow(r *http.Request) bool {
+	// Workspace authorization expects an already authenticated API key.
+	if _, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && errors.Is(s.validateReadCredential(r), store.ErrAuthForbidden) {
+		return true
+	}
 	// The check must not ask the middleware to run the whole request again.
 	check := r.WithContext(context.WithValue(r.Context(), authorizationRetryKey{}, nil))
 	answer := &scimBulkRecorder{header: http.Header{}}

@@ -416,6 +416,7 @@ dialect	./cmd/server	TestResourceReadDeliveryRechecksAdmittedAPIKey
 dialect	./cmd/server	TestBearerAuthorizationAfterMetadataWrite
 dialect	./cmd/server	TestMCPProjectReadReauthorizesAfterMetadataWrite
 dialect	./cmd/server	TestResourceReadWhenEpochMoves
+dialect	./cmd/server	TestResourceRevocationDuringRead
 dialect	./cmd/server	TestResourceWindowCyclesFollowTeamAccess
 dialect	./cmd/server	TestProjectListSlowLogAccountsForItsTime
 dialect	./cmd/server	TestResourceWindowDeliveryRechecksCredential
