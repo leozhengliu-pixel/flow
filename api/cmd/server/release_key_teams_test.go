@@ -95,7 +95,7 @@ func TestReleasesFollowTheTeamsOfAKey(t *testing.T) {
 			t.Errorf("%s: %s, pipeline of %s: %d, want allowed=%t", caller, when, pipeline, status, allowed)
 		}
 	}
-	for _, subject := range []struct {
+	subjects := []struct {
 		name  string
 		teams []string
 		// one and every: a key of the public team names one or every team.
@@ -105,8 +105,68 @@ func TestReleasesFollowTheTeamsOfAKey(t *testing.T) {
 		{"both teams", []string{public, private}, true, false},
 		{"the private team", []string{private}, false, false},
 		{"no team", []string{}, true, true},
+	}
+	callers := []string{"admin", "limited admin", "limited manager", "colleague", "limited app"}
+
+	// Every list names the same pipelines and releases as the single reads.
+	pipelineNames, releaseNames := []string{}, []string{}
+	for _, subject := range subjects {
+		pipeline, release := idgen.New("Pipeline "), idgen.New("Listed ")
+		id := add("/api/release-pipelines", object{"name": pipeline, "teamIds": subject.teams})
+		add("/api/releases", object{"name": release, "pipelineId": id})
+		pipelineNames, releaseNames = append(pipelineNames, pipeline), append(releaseNames, release)
+	}
+	for _, list := range []struct {
+		name string
+		// pipelines and releases are what the list has of what the caller sees.
+		pipelines, releases bool
+		path, tool          string
+	}{
+		{"releases", false, true, "/api/releases", ""},
+		{"releases in pages", false, true, "/api/releases?first=50", ""},
+		{"pipelines", true, false, "/api/release-pipelines", ""},
+		{"bootstrap", true, true, "/api/bootstrap", ""},
+		{"search", false, true, "/api/search?types=release&limit=100&q=Listed", ""},
+		{"release tool", false, true, "", "list_releases"},
+		{"pipeline tool", true, false, "", "list_release_pipelines"},
+		{"notes tool", false, true, "", "list_release_notes"},
 	} {
-		for _, caller := range []string{"admin", "limited admin", "limited manager", "colleague", "limited app"} {
+		for _, caller := range callers {
+			body := ""
+			if list.tool != "" {
+				answer, refused := f.tool(t, caller, list.tool, object{"includeArchived": true})
+				if refused != "" {
+					t.Errorf("%s: %s: %s", caller, list.name, refused)
+				}
+				body = answer
+			} else {
+				status, answer := f.send(t, caller, http.MethodGet, list.path, nil)
+				if status != http.StatusOK {
+					t.Errorf("%s: %s: %d", caller, list.name, status)
+				}
+				body = answer
+			}
+			for i, subject := range subjects {
+				visible := caller == "admin" || subject.one
+				// Search leaves out what has no team for a key limited to teams.
+				complete := list.name != "search" || len(subject.teams) > 0 || !strings.HasPrefix(caller, "limited")
+				for _, named := range []struct {
+					kind, name string
+					has        bool
+				}{{"pipeline", pipelineNames[i], list.pipelines}, {"release", releaseNames[i], list.releases}} {
+					if found := strings.Contains(body, named.name); found && !visible || !found && visible && named.has && complete {
+						t.Errorf("%s: %s: the %s of %s: found=%t, want visible=%t", caller, list.name, named.kind, subject.name, found, visible)
+					}
+				}
+			}
+			if list.pipelines && list.name != "bootstrap" && caller != "admin" && strings.Contains(body, private) {
+				t.Errorf("%s: %s names the private team", caller, list.name)
+			}
+		}
+	}
+
+	for _, subject := range subjects {
+		for _, caller := range callers {
 			for _, c := range calls(subject.teams) {
 				allowed := subject.one
 				switch {
