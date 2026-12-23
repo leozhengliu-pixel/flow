@@ -34,11 +34,13 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 	issueID := r.PathValue("id")
 	var updated []domain.Release
 	ctx := r.Context()
-	editable, _ := ctx.Value(issueReleaseToolKey{}).(func(*domain.Bootstrap, domain.Release) bool)
+	change, _ := ctx.Value(issueReleaseToolKey{}).(issueReleaseToolChange)
+	editable := change.editable
 	if s.store.BoundedMetadataEnabled() {
 		ctx = store.ContextWithIssueReleasesMutation(ctx, issueID, input.ReleaseIDs)
 	}
-	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.releases_updated", issueID, input, func(data *domain.Bootstrap) error {
+	event := input
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.releases_updated", issueID, &event, func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, issueID)
 		if err != nil {
 			return err
@@ -50,6 +52,20 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 		if len(ids) != len(input.ReleaseIDs) {
 			return errInvalid
 		}
+		previous := []string{}
+		for _, release := range data.Releases {
+			if slices.Contains(release.IssueIDs, issueID) && (editable == nil || editable(data, release)) {
+				previous = append(previous, release.ID)
+			}
+		}
+		if change.apply != nil {
+			// A retry must also start from this attempt's stored links.
+			ids, err = change.apply(previous)
+			if err != nil {
+				return err
+			}
+			event.ReleaseIDs = ids
+		}
 		for _, id := range ids {
 			index := slices.IndexFunc(data.Releases, func(item domain.Release) bool { return item.ID == id && item.ArchivedAt == nil })
 			if index < 0 {
@@ -60,12 +76,6 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 			}
 			if releaseStageFrozen(data, data.Releases[index]) && !slices.Contains(data.Releases[index].IssueIDs, issueID) {
 				return errConflict
-			}
-		}
-		previous := []string{}
-		for _, release := range data.Releases {
-			if slices.Contains(release.IssueIDs, issueID) && (editable == nil || editable(data, release)) {
-				previous = append(previous, release.ID)
 			}
 		}
 		now := time.Now().UTC()

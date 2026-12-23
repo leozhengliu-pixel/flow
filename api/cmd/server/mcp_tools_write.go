@@ -1805,13 +1805,12 @@ func (s *server) updateMCPIssueRelations(ctx context.Context, data domain.Bootst
 
 type issueReleaseToolKey struct{}
 
+type issueReleaseToolChange struct {
+	editable func(*domain.Bootstrap, domain.Release) bool
+	apply    func([]string) ([]string, error)
+}
+
 func (s *server) updateMCPIssueReleases(ctx context.Context, actor mcpActor, data domain.Bootstrap, issueID string, args map[string]any) error {
-	ids := []string{}
-	for _, release := range data.Releases {
-		if slices.Contains(release.IssueIDs, issueID) {
-			ids = append(ids, release.ID)
-		}
-	}
 	resolve := func(query string) (string, error) {
 		for _, item := range data.Releases {
 			if equalFoldAny(query, item.ID, item.SlugID, item.Name, item.Version) {
@@ -1820,8 +1819,12 @@ func (s *server) updateMCPIssueReleases(ctx context.Context, actor mcpActor, dat
 		}
 		return "", fmt.Errorf("release %q not found", query)
 	}
-	var err error
-	ids, err = mergeResolvedIDs(ids, args, "addReleases", "removeReleases", "setReleases", resolve)
+	apply := func(current []string) ([]string, error) {
+		return mergeResolvedIDs(current, args, "addReleases", "removeReleases", "setReleases", resolve)
+	}
+	// Authorize the requested additions. The writer already selects every
+	// release linked to the issue, including those being removed.
+	ids, err := apply(nil)
 	if err != nil {
 		return err
 	}
@@ -1845,7 +1848,7 @@ func (s *server) updateMCPIssueReleases(ctx context.Context, actor mcpActor, dat
 		pipeline := releasePipelineByID(stored, release.PipelineID)
 		return pipeline != nil && (len(pipeline.TeamIDs) == 0 || slices.ContainsFunc(pipeline.TeamIDs, func(id string) bool { return teams[id] }))
 	}
-	ctx = context.WithValue(store.WithIssueRecordMutations(ctx, issueID), issueReleaseToolKey{}, editable)
+	ctx = context.WithValue(store.WithIssueRecordMutations(ctx, issueID), issueReleaseToolKey{}, issueReleaseToolChange{editable: editable, apply: apply})
 	_, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPut, "/api/issue-records/"+pathID(issueID)+"/releases", map[string]string{"id": issueID}, issueReleasesInput{ReleaseIDs: ids}, s.setIssueReleases)
 	return err
 }
