@@ -523,6 +523,7 @@ func (f scaleIssueUpdateFixture) runFieldGoldens(t *testing.T, cases []scaleIssu
 						wantJobs[i].ID = fmt.Sprintf("%s_%04d", committed.Event.ID, i)
 					}
 					var newJobs []store.PostCommitJob
+					progressJobs := map[string]bool{}
 					for _, raw := range jobs(t) {
 						if slices.ContainsFunc(priorJobs, func(prior []any) bool { return prior[0] == raw[0] }) {
 							continue
@@ -532,6 +533,17 @@ func (f scaleIssueUpdateFixture) runFieldGoldens(t *testing.T, cases []scaleIssu
 							t.Fatal(err)
 						}
 						job.ID, job.Kind = raw[0].(string), raw[1].(string)
+						if job.Kind == store.PostCommitProjectProgress {
+							if len(job.IDs) != 1 || job.Subject != committed.Event.ID {
+								t.Fatal("invalid project progress job source")
+							}
+							id := job.IDs[0]
+							if progressJobs[id] || id == "" || ((before.Project == nil || before.Project.ID != id) && (row.Project == nil || row.Project.ID != id)) {
+								t.Fatal("duplicate or unrelated project progress job")
+							}
+							progressJobs[id] = true
+							continue
+						}
 						newJobs = append(newJobs, job)
 					}
 					if !reflect.DeepEqual(newJobs, wantJobs) {

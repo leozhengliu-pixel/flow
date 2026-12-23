@@ -20,8 +20,8 @@ import (
 // copying it: the range takes its place in the storage's offsets (the file
 // leaves a hole there) and reads of it are served by the lender. Borrowed
 // ranges are always resolved to the storage that holds the bytes itself, so
-// a read is redirected once, and every lender is retained until the borrower
-// is discarded. Settled bytes never change (a patch of a borrowed range is
+// a read is redirected once, and every lender is retained until the last direct
+// reader of the borrower exits. Settled bytes never change (a patch of a borrowed range is
 // refused), so the borrower reads exactly what a copy would hold. A storage
 // that would borrow from more than metadataLogicalLenderLimit storages copies
 // instead (it then holds the bytes and later generations borrow from it), so
@@ -46,7 +46,9 @@ var metadataLogicalBorrowedBytes, metadataLogicalBorrowRefusals atomic.Int64
 
 // lent resolves [from, from+size) of s to the storages that hold the bytes:
 // pieces of s's own bytes and of the ranges s borrowed itself. ok is false
-// when s is not settled (its bytes may still be patched).
+// when s is not settled (its bytes may still be patched). The caller
+// keeps a direct reference through retention of all the returned pieces.
+// A lender-only storage has already dropped its own borrowed ranges.
 func (s *metadataLogicalStorage) lent(from, size int64) (pieces []metadataLogicalBorrow, ok bool) {
 	s.pendingMu.Lock()
 	settled, closed := s.settled, s.closed
@@ -195,11 +197,12 @@ func (s *metadataLogicalStorage) readBorrowedAt(p []byte, offset int64, borrows 
 	return count, nil
 }
 
-// releaseBorrowed releases s's lenders (s is discarded).
+// releaseBorrowed drops the loans once no direct reader can use them.
 func (s *metadataLogicalStorage) releaseBorrowed() {
 	s.pendingMu.Lock()
 	lenders := s.lenders
 	s.lenders = nil
+	s.borrows.Store(nil)
 	s.pendingMu.Unlock()
 	for _, lender := range lenders {
 		lender.release(true)

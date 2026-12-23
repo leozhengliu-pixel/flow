@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -114,6 +115,17 @@ func (f agentAttributionFixture) project(raw json.RawMessage) domain.Project {
 	return domain.Project{}
 }
 
+func (f agentAttributionFixture) projectByID(id string) domain.Project {
+	f.t.Helper()
+	for _, project := range f.s.store.Bootstrap().Projects {
+		if project.ID == id {
+			return project
+		}
+	}
+	f.t.Fatalf("project %s is missing", id)
+	return domain.Project{}
+}
+
 func (f agentAttributionFixture) initiative(raw json.RawMessage) domain.Initiative {
 	f.t.Helper()
 	id := receiptID(f.t, raw)
@@ -186,6 +198,10 @@ func TestAgentChatToolCallsAttributeHistoryToFlowOnBehalfOfTheUser(t *testing.T)
 	project := f.project(f.chat("save_project", map[string]any{"name": "QA fix – attribution project", "setTeams": []string{team}}))
 	f.assertAgent("project creation", project.BotActor, viewer, *project.Creator)
 	f.chat("save_project", map[string]any{"id": project.ID, "priority": 2})
+	f.chat("save_project", map[string]any{"id": project.ID, "links": []map[string]any{{"title": "Plan", "url": "https://example.test/plan"}}})
+	if linked := f.projectByID(project.ID); len(linked.Resources) != 1 || linked.Resources[0].URL != "https://example.test/plan" {
+		t.Fatalf("the agent's project link was not saved: %+v", linked.Resources)
+	}
 	f.chat("save_milestone", map[string]any{"project": project.ID, "name": "QA fix – beta"})
 	actions := map[string]bool{}
 	for _, entry := range auditHistory(f, "/api/projects/"+project.ID+"/history") {
@@ -256,4 +272,46 @@ func TestAgentThreadToolCallsAttributeHistoryToFlowOnBehalfOfTheInvoker(t *testi
 	}
 	project := f.project(f.thread(issue.ID, "save_project", map[string]any{"name": "QA fix – thread project", "setTeams": []string{f.data.Teams[0].ID}}))
 	f.assertAgent("thread project creation", project.BotActor, f.app.UserID, *project.Creator)
+	f.thread(issue.ID, "save_project", map[string]any{"id": project.ID, "links": []map[string]any{{"title": "Thread", "url": "https://example.test/thread"}}})
+	if linked := f.projectByID(project.ID); len(linked.Resources) != 1 || linked.Resources[0].URL != "https://example.test/thread" {
+		t.Fatalf("the thread agent's project link was not saved: %+v", linked.Resources)
+	}
+}
+
+// An agent run holds no stored key to recheck. Its actor must still be a live
+// member, its team limit must hold, and an incomplete stored key is refused.
+func TestAgentProjectWritesRequireLiveMembership(t *testing.T) {
+	f := newAgentAttributionFixture(t)
+	outsider, _, err := f.s.store.Register(t.Context(), "Outside person", "agent-outsider@example.test", "outsider-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	application := f.data.Viewer
+	application.App = true
+	name, team := "Refused project", f.data.Teams[0].ID
+	input := domain.ProjectMutationInput{Name: &name, TeamIDs: []string{team}}
+	scopes := []string{"read", "write"}
+	for _, item := range []struct {
+		name  string
+		actor domain.User
+		key   domain.APIKey
+	}{
+		{"outsider", outsider, domain.APIKey{Scopes: scopes}},
+		{"outside the run's teams", f.data.Viewer, domain.APIKey{Scopes: scopes, TeamRestriction: "selected", TeamIDs: []string{"another-team"}}},
+		{"no team left", f.data.Viewer, domain.APIKey{Scopes: scopes, TeamRestriction: "selected"}},
+		{"application without its person", application, domain.APIKey{Scopes: scopes}},
+		{"stored key without an ID", f.data.Viewer, domain.APIKey{Scopes: scopes, SecretHash: "hash"}},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			item.actor.Via = &domain.ActorBot{Type: domain.ActorBotTypeAgent, Name: "Flow"}
+			ctx := projectRecordScope(context.WithValue(t.Context(), apiKeyContextKey{}, item.key), "project", "create", "", input)
+			err := f.s.store.CreateProjectRecord(store.ContextWithActor(ctx, item.actor), f.data.Workspace.URLKey, input, func(*domain.Bootstrap, *float64) (string, error) {
+				t.Error("ran the create")
+				return "", store.ErrInvalidValue
+			})
+			if !errors.Is(err, store.ErrAuthForbidden) {
+				t.Fatalf("create: %v", err)
+			}
+		})
+	}
 }

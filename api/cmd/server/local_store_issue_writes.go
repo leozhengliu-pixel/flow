@@ -31,12 +31,18 @@ func (s *server) localStoreIssueWriteContext(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusForbidden, "Sync viewer changed")
 		return ctx, false
 	}
-	access, err := s.resolveSyncAccess(r)
-	if err != nil {
-		writeSyncError(w, err)
-		return ctx, false
+	var epoch string
+	if admitted := writeAdmissionFrom(ctx); admitted != nil && !admitted.installed {
+		epoch = admitted.epoch // The transaction holds this one.
+	} else {
+		access, err := s.resolveSyncAccess(r)
+		if err != nil {
+			writeSyncError(w, err)
+			return ctx, false
+		}
+		epoch = access.AuthzEpoch
 	}
-	if access.AuthzEpoch != r.Header.Get("X-Flow-Local-Authz-Epoch") {
+	if epoch != r.Header.Get("X-Flow-Local-Authz-Epoch") {
 		writeError(w, http.StatusForbidden, "Sync authorization changed")
 		return ctx, false
 	}

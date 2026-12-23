@@ -49,6 +49,7 @@ type metadataWorkDemandKey struct{}
 type metadataWorkDemand struct {
 	mu           sync.Mutex
 	active, need int
+	readNeed     int // peak before a final critical snapshot check
 	disk         *atomic.Int64
 }
 
@@ -98,11 +99,23 @@ func (d *metadataWorkDemand) charge(bytes int) {
 }
 
 func (d *metadataWorkDemand) refuse(bytes int) {
+	d.refuseSnapshot(bytes, workRead)
+}
+
+// Only the last, refused allocation can be discounted from the read
+// share. Keep all live work in the prefix and account for every refusal,
+// including an earlier ordinary one that needed less total room.
+func (d *metadataWorkDemand) refuseSnapshot(bytes int, class metadataWorkClass) {
 	if d == nil {
 		return
 	}
 	d.mu.Lock()
 	d.need = max(d.need, d.active+bytes)
+	if class == workHolder {
+		d.readNeed = max(d.readNeed, d.active)
+	} else {
+		d.readNeed = max(d.readNeed, d.active+bytes)
+	}
 	d.mu.Unlock()
 }
 
@@ -116,7 +129,7 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 		return false
 	}
 	demand.mu.Lock()
-	need := demand.need
+	need, readNeed := demand.need, demand.readNeed
 	demand.mu.Unlock()
 	budget := s.metadataResidency.work
 	priority := metadataWorkWrite(ctx)
@@ -171,7 +184,13 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	}()
 	for {
 		budget.mu.Lock()
-		if fit, _ := budget.admits(need, class); fit {
+		// A read must fit its ordinary prefix and the complete peak at
+		// the same time. The retry still obtains each lease normally.
+		share := need
+		if class == workRead {
+			share = readNeed
+		}
+		if fit, _ := budget.admits(share, class); fit && need <= budget.limit-budget.used {
 			budget.mu.Unlock()
 			outcome = "admitted"
 			return true

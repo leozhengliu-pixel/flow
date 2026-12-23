@@ -247,6 +247,17 @@ func writeWorkspaceMetadataRecords(ctx context.Context, tx *sqlTx, workspace str
 	if err != nil {
 		return nil, err
 	}
+	// A duplicate or unrepresentable ID would silently move the whole
+	// collection inline and remove every record-backed project.
+	if rawProjects := bytes.TrimSpace(root["projects"]); shapes["projects"] != "array" && len(rawProjects) != 0 && !bytes.Equal(rawProjects, []byte("null")) {
+		dual, err := tx.projectSplitDualWrite(ctx, workspace)
+		if err != nil {
+			return nil, err
+		}
+		if dual {
+			return nil, tx.failProjectSplit(errProjectChildRows)
+		}
+	}
 	if err := syncMetadataRecordSet(ctx, tx, workspace, refs, shapes, wanted, nil); err != nil {
 		return nil, err
 	}
@@ -279,7 +290,12 @@ func syncMetadataRecords(ctx context.Context, tx *sqlTx, workspace string, refs 
 		columns = `field,record_key,collection_order`
 	}
 	query, args := `SELECT `+columns+` FROM workspace_metadata_records WHERE workspace_key=?`, []any{workspace}
-	if fields != nil {
+	if fields == nil {
+		// Project-owned rows are absent from the root's collection manifest.
+		// Only the parent project delta may remove them.
+		query += " AND field<>?"
+		args = append(args, projectMilestoneField)
+	} else {
 		if len(fields) == 0 {
 			return nil
 		}
@@ -542,6 +558,12 @@ func reserveLegacyDisplayComparison(ctx context.Context, owner *ResourceRead, fi
 // (API key lookup, application mentions, customer filters, search index).
 // previous is the stored payload, when the record existed.
 func writeMetadataRecordRow(ctx context.Context, tx *sqlTx, workspace string, key metadataRecordKey, value metadataRecord, previous []byte) error {
+	return writeMetadataRecordRowObserved(ctx, tx, workspace, key, value, previous, false)
+}
+
+// A missing row cannot be locked. Keep that first observation across the
+// ordinal lookup and the final parent probe, even if a peer inserted it.
+func writeMetadataRecordRowObserved(ctx context.Context, tx *sqlTx, workspace string, key metadataRecordKey, value metadataRecord, previous []byte, missingAtRebase bool) error {
 	if key.field == "documents" {
 		if err := checkDocumentBodyReplacement(ctx, tx, workspace, key.key); err != nil {
 			return err
@@ -555,8 +577,44 @@ func writeMetadataRecordRow(ctx context.Context, tx *sqlTx, workspace string, ke
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,?,?) ON CONFLICT(workspace_key,field,record_key) DO UPDATE SET collection_order=excluded.collection_order,data=excluded.data`, workspace, key.field, key.key, value.order, stored); err != nil {
+	dual := false
+	if key.field == "projects" {
+		var serial uint64
+		before, active, release, err := tx.prepareParentRows(ctx, workspace, key.key, true, &serial)
+		defer release()
+		if err != nil {
+			return err
+		}
+		if active {
+			if missingAtRebase && before != nil {
+				return tx.failProjectSplit(ErrConcurrentWrite)
+			}
+			dual, previous = true, before
+			if tx.projectSplit.phase >= projectSplitCompact {
+				physical, release, err := tx.compactReplacement(ctx, key.key, serial, value.data)
+				defer release()
+				if err != nil {
+					return tx.failProjectSplit(err)
+				}
+				stored = physical
+			}
+		}
+	}
+	const insert = `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,?,?)`
+	query := insert + ` ON CONFLICT(workspace_key,field,record_key) DO UPDATE SET collection_order=excluded.collection_order,data=excluded.data`
+	if dual && previous == nil {
+		query = insert
+	}
+	if _, err := tx.ExecContext(ctx, query, workspace, key.field, key.key, value.order, stored); err != nil {
+		if dual && previous == nil {
+			return tx.projectSplitInsertError(err)
+		}
 		return err
+	}
+	if dual {
+		if err := tx.syncProjectSplitRows(ctx, workspace, key.key, previous, value.data); err != nil {
+			return err
+		}
 	}
 	if key.field == "labels" {
 		// Check under the directory row lock. An older replica cannot
@@ -697,9 +755,40 @@ func syncNewCommentMentions(ctx context.Context, tx *sqlTx, workspace, resource 
 	return nil
 }
 
-func deleteMetadataRecordRow(ctx context.Context, tx *sqlTx, workspace string, key metadataRecordKey) error {
+// Both the full writer and the import writer must capture the actual
+// milestone IDs before deleting their parent. Each keeps its own hooks.
+// A skipped parent deletion must not remove a concurrent insert's projections.
+func (tx *sqlTx) deleteMetadataParentRow(ctx context.Context, workspace string, key metadataRecordKey) (cleanup bool, err error) {
+	var before []byte
+	if key.field == "projects" {
+		raw, dual, release, err := tx.prepareParentRows(ctx, workspace, key.key, true, nil)
+		defer release()
+		if err != nil {
+			return false, err
+		}
+		if dual && raw == nil {
+			// Do not delete a concurrent insert after observing absence.
+			return false, nil
+		}
+		before = raw
+	}
 	tx.metadataWritten = true
-	if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, key.field, key.key); err != nil {
+	result, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, key.field, key.key)
+	if err != nil || before == nil {
+		return err == nil, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, tx.failProjectSplit(err)
+	}
+	if affected != 1 {
+		return false, tx.failProjectSplit(ErrConcurrentWrite)
+	}
+	return true, tx.syncProjectSplitRows(ctx, workspace, key.key, before, nil)
+}
+
+func deleteMetadataRecordRow(ctx context.Context, tx *sqlTx, workspace string, key metadataRecordKey) error {
+	if cleanup, err := tx.deleteMetadataParentRow(ctx, workspace, key); err != nil || !cleanup {
 		return err
 	}
 	if key.field == "apiKeys" {

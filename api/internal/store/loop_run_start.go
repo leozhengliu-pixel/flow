@@ -538,8 +538,10 @@ func (s *SQLiteStore) mutateLoopStamp(ctx context.Context, workspace, eventType,
 			return fmt.Errorf("workspace %q: not found", workspace)
 		}
 		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(context.WithValue(ctx, metadataWorkLeaseKey{}, nil), workspace); err != nil {
-				return fmt.Errorf("reload workspace before mutation: %w", err)
+			// A peer may have committed after preflight. Release both
+			// locks and refresh before handing any inputs to the callback.
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
+				return err
 			}
 		}
 		unbind, err := s.bindMetadataTimestampInputs(ctx)
@@ -573,7 +575,7 @@ func (s *SQLiteStore) mutateLoopStamp(ctx context.Context, workspace, eventType,
 			return err
 		}
 		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: stored},
-			metadataAggregateImage{Source: target}, loopID, webhook, payloadRaw, eventType)
+			metadataAggregateImage{Source: target}, eventAggregateRef(eventType, loopID), webhook, payloadRaw, eventType)
 		if err != nil {
 			return err
 		}
@@ -662,7 +664,7 @@ func (s *SQLiteStore) mutateLoopStamp(ctx context.Context, workspace, eventType,
 		event, realtime = nextEvent, eventPublication.RealtimePayload
 		return nil
 	}
-	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+	err = s.scopedWriterAttempts(ctx, workspace, true, fullMutationAttempts, func(ctx context.Context) error {
 		if s.coordinator != nil {
 			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
 		}

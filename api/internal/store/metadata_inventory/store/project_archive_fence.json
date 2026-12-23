@@ -1,0 +1,15 @@
+{
+  "source": "store/project_archive_fence.go",
+  "unmigrated": 0,
+  "consumers": {
+    "archiveProjectSource": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The archive event's literal aggregate ID can also name an imported nested entity. Resolve it and the normalized archive inputs from the same read-only SQL snapshot. Reuse an exact installation or privately derive the snapshot from a known publication. Only when that base cannot be used, recover a validated canonical image with separate admission for parsing and retained policy. Release the snapshot before locking any project. TestPointProjectArchiveImportedAggregate checks the event against a fresh reload.",
+      "accessors": ["readMetadataLogicalWorkspaceAdmitted"],
+      "temperature": "hot",
+      "temperatureReason": "Team maintenance checks a batch of overdue projects on the periodic automation sweep.",
+      "callers": ["store/project_archive_fence.go:archiveProjectBatch"]
+    }
+  }
+}

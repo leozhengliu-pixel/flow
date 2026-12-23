@@ -458,6 +458,11 @@ func (s *server) limitAuthenticatedAPI(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		state := commentRetryFrom(r)
+		if state != nil && state.retry != nil && !state.sameSession(r) {
+			respondMutation(w, store.ErrAuthForbidden, http.StatusCreated, nil)
+			return
+		}
 		limiter := s.apiRateLimits()
 		subject, ok := subjectForAuthenticatedRequest(r)
 		if !ok {
@@ -467,7 +472,15 @@ func (s *server) limitAuthenticatedAPI(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if !limiter.check(r.Context(), r, subject).write(w) {
+		if state != nil && subject.Category == apiRateSession {
+			if state.retry == nil || state.rate == nil {
+				decision := limiter.check(r.Context(), r, subject)
+				state.rate = &decision
+			}
+			if !state.rate.write(w) {
+				return
+			}
+		} else if !limiter.check(r.Context(), r, subject).write(w) {
 			return
 		}
 		next.ServeHTTP(w, r)

@@ -447,7 +447,7 @@ func TestScaleAppCredentialLivePolicy(t *testing.T) {
 			closes = append(closes, close)
 			return true
 		})
-		got, err := view.checkLiveKeyRecord(ctx, APIKeyAuthentication{Key: key}, workspace, key.SecretHash, nil)
+		got, err := view.checkLiveKeyRecord(ctx, APIKeyAuthentication{Key: key}, workspace, key.SecretHash, nil, nil)
 		for _, close := range closes {
 			close()
 		}

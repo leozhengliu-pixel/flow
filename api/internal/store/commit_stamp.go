@@ -12,6 +12,13 @@ type metadataCommitStamp struct {
 	ready      bool
 	base       *copyStamp
 	ownAdvance int64
+	// For a write fenced independently by record and policy, only the
+	// publication (not the transaction) depends on a contiguous revision.
+	recordFenced bool
+	missedPeer   bool
+	// The MySQL full workflow writer also uses this transaction-local
+	// workspace entry to remember its earlier history range lock.
+	mysqlWorkflowHistoryLocked bool
 }
 
 func (capture *metadataCommitStamp) result() (copyStamp, bool) {
@@ -51,7 +58,10 @@ func (tx *sqlTx) readMetadataCommitStamps() error {
 			return err
 		}
 		capture := tx.metadataCommitStamps[workspace]
-		if capture.base != nil && (stamp.workspaceID != capture.base.workspaceID || stamp.revision != capture.base.revision+capture.ownAdvance) {
+		if capture.base != nil && capture.recordFenced && stamp.workspaceID == capture.base.workspaceID &&
+			stamp.revision >= capture.base.revision+capture.ownAdvance {
+			capture.missedPeer = stamp.revision != capture.base.revision+capture.ownAdvance
+		} else if capture.base != nil && (stamp.workspaceID != capture.base.workspaceID || stamp.revision != capture.base.revision+capture.ownAdvance) {
 			return fmt.Errorf("%w: logical base %d, final queued advance %d, observed %d", ErrConcurrentWrite, capture.base.revision, capture.ownAdvance, stamp.revision)
 		}
 		capture.value = stamp

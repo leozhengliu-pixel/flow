@@ -245,6 +245,9 @@ func writeDirectoryConnection[T any](w http.ResponseWriter, r *http.Request, ite
 }
 
 func (s *server) validateDirectoryRead(w http.ResponseWriter, r *http.Request, read *store.PublicDirectoryRead) bool {
+	if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+		return s.validateIssueRead(w, r, read.Close)
+	}
 	if err := s.validateReadCredential(r); err != nil {
 		publicDirectoryError(w, r, err)
 		return false
