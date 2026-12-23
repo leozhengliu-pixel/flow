@@ -965,7 +965,10 @@ func (s *server) describeWebhookEvent(ctx context.Context, workspace string, eve
 	if deleted && result.action == "update" {
 		result.action = "remove"
 	}
-	result.publicTeamIDs = s.webhookEventTeamScope(ctx, workspace, event, result.teamIDs, input, entity)
+	var err error
+	if result.publicTeamIDs, err = s.webhookEventTeamScope(ctx, workspace, event, result.teamIDs, input, entity); err != nil {
+		log.Printf("Flow webhook team scope workspace=%s event=%s: %v", workspace, event.ID, err)
+	}
 	return result
 }
 

@@ -140,6 +140,7 @@ func TestAuthorizedApplicationDeliveriesFollowTheirPeople(t *testing.T) {
 	_, member := resourceAccessScaleJoin(t, f.scalePlatformFixture, "follow-member", idgen.New("follow-")+"@example.test", "member", f.public)
 	_, guest := resourceAccessScaleJoin(t, f.scalePlatformFixture, "follow-guest", idgen.New("follow-")+"@example.test", "guest", f.public, other)
 	const people, memberships = "field='oauthAuthorizations'", "FROM workspace_memberships m JOIN auth_users u"
+	const installation = "FROM application_installations WHERE user_id=?"
 	for _, source := range []string{"legacy", "warm"} {
 		t.Run(source, func(t *testing.T) {
 			if err := errors.Join(f.repository.UpdateMemberRole(t.Context(), workspaceID, member.ID, "member"), f.repository.SetTeamMembership(t.Context(), workspaceID, other, guest.ID, "member", true)); err != nil {
@@ -230,7 +231,7 @@ func TestAuthorizedApplicationDeliveriesFollowTheirPeople(t *testing.T) {
 			}
 
 			// The statements this check adds.
-			for client, want := range map[string]int{"follow-installed": 0, "follow-member": 1, "": 0} {
+			for client, want := range map[string]int{"follow-installed": 1, "follow-member": 1, "": 0} {
 				webhook := domain.Webhook{ID: "plain", URL: "https://example.com/plain", Enabled: true}
 				if client != "" {
 					webhook = hook(client)
@@ -238,7 +239,7 @@ func TestAuthorizedApplicationDeliveriesFollowTheirPeople(t *testing.T) {
 				all, added := 0, 0
 				ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 					all++
-					if strings.Contains(query, people) || strings.Contains(query, memberships) {
+					if strings.Contains(query, people) || strings.Contains(query, memberships) || strings.Contains(query, installation) {
 						added++
 					}
 				})

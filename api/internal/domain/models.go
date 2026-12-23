@@ -2302,9 +2302,9 @@ type Webhook struct {
 	ManagedBy           string     `json:"managedBy,omitempty"`
 	ApplicationClientID string     `json:"applicationClientId,omitempty"`
 	DisabledAt          *time.Time `json:"disabledAt,omitempty"`
-	// Installed is set by WebhookForDelivery only, never stored: the
-	// application has an active installation, not just personal authorizations.
-	Installed bool `json:"-"`
+	// AppUserID is set by WebhookForDelivery only, never stored: the user of
+	// the application's active installation, empty when it has none.
+	AppUserID string `json:"-"`
 }
 
 // TeamScoped reports whether the webhook follows an explicit team set.

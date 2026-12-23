@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -398,5 +400,232 @@ func TestAgentSessionDeliveriesFollowAMovedIssue(t *testing.T) {
 				t.Errorf("repeat status=%d, sent %d times, want %d and %d: %.200s", w.Code, sent, spec.status, want, w.Body.String())
 			}
 		})
+	}
+}
+
+// present changes the installation's teams while the managed webhook still has
+// those of the last reconcile.
+func (f *applicationDeliveryFixture) present(t *testing.T, check func(), teams ...string) {
+	t.Helper()
+	applicationWebhookReconcile.Lock()
+	defer applicationWebhookReconcile.Unlock()
+	next := f.installed
+	next.AllPublicTeams, next.TeamIDs = false, append([]string{}, teams...)
+	requestJSON[any](t, f.handler, http.MethodPatch, "/api/application-installations/"+f.installed.ID+"?workspace=test-workspace", next, http.StatusOK)
+	check()
+}
+
+// An attempt asks the installation for its teams, not the managed webhook,
+// which learns of a change later.
+func TestApplicationDeliveriesDoNotWaitForTheReconcile(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	viewer := f.s.store.Bootstrap().Viewer
+	hook := f.grant(t, false, f.team.ID)
+	for name, spec := range map[string]struct {
+		teams []string
+		sent  bool
+	}{"kept": {[]string{f.team.ID, f.other.ID}, true}, "taken": {[]string{f.other.ID}, false}} {
+		f.present(t, func() {
+			current, err := f.s.store.WebhookForDelivery(t.Context(), f.workspace, hook.ID)
+			if err != nil || !slices.Equal(current.TeamIDs, []string{f.team.ID}) {
+				t.Fatalf("webhook teams = %v (%v)", current.TeamIDs, err)
+			}
+			reason, err := f.s.webhookDeliveryRejection(t.Context(), current, domain.WebhookDelivery{WorkspaceKey: f.workspace, Kind: domain.WebhookDeliveryKindEvent, EventType: "Issue", PublicTeamIDs: []string{f.team.ID}})
+			if err != nil || (reason == "") != spec.sent {
+				t.Errorf("%s: rejection %q (%v), want sent=%t", name, reason, err, spec.sent)
+			}
+			for _, team := range []domain.Team{f.team, f.other} {
+				event := name + "-" + team.Key
+				issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Title of " + event, "teamId": team.ID}, http.StatusCreated)
+				f.s.dispatchAppAssignmentNotifications(f.workspace, domain.DomainEvent{
+					ID: event, Type: "issue.updated", AggregateID: issue.ID, ActorID: viewer.ID, CreatedAt: time.Now().UTC(), PreviousValues: json.RawMessage(`{"assignee":null}`),
+				}, map[string]any{"assignee": map[string]any{"id": f.installed.UserID}})
+				if _, queued := f.delivery(t, hook, "notification:"+event); queued != slices.Contains(spec.teams, team.ID) {
+					t.Errorf("%s: queued=%t with teams %v", event, queued, spec.teams)
+				}
+			}
+		}, spec.teams...)
+	}
+}
+
+// Another workspace that is not loaded on this server holds up no delivery. The
+// application's own workspace and its registration are still needed.
+func TestApplicationDeliveriesDoNotNeedEveryWorkspace(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	if !f.s.store.BoundedMetadataEnabled() {
+		t.Skip("workspaces are always complete")
+	}
+	hook := f.grant(t, false, f.team.ID)
+	const foreign = "not-loaded"
+	requestJSON[any](t, f.handler, http.MethodPost, "/api/workspaces", map[string]any{"name": "Not loaded", "urlKey": foreign}, http.StatusCreated)
+	attempt := func(name string, team domain.Team) (string, domain.WebhookDelivery, error) {
+		t.Helper()
+		current, err := f.s.store.WebhookForDelivery(t.Context(), f.workspace, hook.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delivery := domain.WebhookDelivery{ID: "whd-" + name, WorkspaceKey: f.workspace, WebhookID: hook.ID, URL: hook.URL, SecretRef: webhookSecretRef(hook), Kind: domain.WebhookDeliveryKindEvent, EventID: name, EventType: "Issue", Action: "update", Payload: json.RawMessage(`{"name":"` + name + `"}`), MaxAttempts: 3, PublicTeamIDs: []string{team.ID}}
+		if _, err := f.s.store.EnqueueWebhookDelivery(t.Context(), delivery); err != nil {
+			t.Fatal(err)
+		}
+		reason, checkErr := f.s.webhookDeliveryRejection(t.Context(), current, delivery)
+		f.s.runWebhookDelivery(t.Context(), delivery.ID, time.Now().UTC().Add(time.Second))
+		if delivery, err = f.s.store.WebhookDelivery(t.Context(), f.workspace, delivery.ID); err != nil {
+			t.Fatal(err)
+		}
+		return reason, delivery, checkErr
+	}
+	if err := f.s.store.WithdrawInstalledWorkspaceForTesting(foreign); err != nil {
+		t.Fatal(err)
+	}
+	if reason, delivery, err := attempt("foreign-withdrawn", f.team); err != nil || reason != "" || delivery.Status != domain.WebhookDeliverySucceeded || f.received("foreign-withdrawn") != 1 {
+		t.Errorf("another workspace is not loaded: rejection %q (%v), status %s", reason, err, delivery.Status)
+	}
+	if reason, delivery, err := attempt("foreign-team", f.other); err != nil || reason == "" || delivery.Status != domain.WebhookDeliveryCanceled {
+		t.Errorf("a team without access: rejection %q (%v), status %s", reason, err, delivery.Status)
+	}
+	// Its name, picture and scopes can depend on every workspace.
+	if _, close, err := f.s.applicationAccessRead(t.Context(), f.installed.UserID, "user"); !errors.Is(err, store.ErrBoundedMetadataCoverage) {
+		t.Errorf("the application's identity was read without a workspace: %v", err)
+		close()
+	}
+	retried := func(name string) {
+		t.Helper()
+		reason, delivery, err := attempt(name, f.team)
+		if !errors.Is(err, store.ErrBoundedMetadataCoverage) || reason != "" || delivery.Status == domain.WebhookDeliveryCanceled || delivery.CompletedAt != nil || f.received(name) != 0 {
+			t.Errorf("%s: rejection %q (%v), status %s", name, reason, err, delivery.Status)
+		}
+	}
+	if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "content.fixture", "registration", nil, func(data *domain.Bootstrap) error {
+		data.OAuthApplications = slices.DeleteFunc(data.OAuthApplications, func(app domain.OAuthApplication) bool { return app.ClientID == f.app.ClientID })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	retried("registration-not-found")
+	if err := f.s.store.WithdrawInstalledWorkspaceForTesting(f.workspace); err != nil {
+		t.Fatal(err)
+	}
+	retried("home-withdrawn")
+}
+
+// A notification whose issue could not be read is queued without its content.
+// Each attempt looks for the issue's team then.
+func TestApplicationNotificationsOfAnUnreadIssue(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	hook := f.grant(t, false, f.team.ID)
+	issues := map[string]string{"removed": "no-such-issue"}
+	for name, team := range map[string]string{"own": f.team.ID, "foreign": f.other.ID} {
+		issues[name] = requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Title of " + name, "teamId": team}, http.StatusCreated).ID
+	}
+	f.s.queueAppUserNotification(t.Context(), f.workspace, "organization", hook, f.installed, "issueUnassignedFromYou", "removed", map[string]any{"issueId": issues["removed"]}, issues["removed"], "")
+	delivery, found := f.delivery(t, hook, "notification:removed")
+	if !found || delivery.PublicTeamIDs != nil {
+		t.Fatalf("queued=%t teams=%v, want unrecorded teams", found, delivery.PublicTeamIDs)
+	}
+	current, err := f.s.store.WebhookForDelivery(t.Context(), f.workspace, hook.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, id := range issues {
+		delivery.Payload = json.RawMessage(`{"appUserId":"` + f.installed.UserID + `","notification":{"issueId":"` + id + `"}}`)
+		reason, err := f.s.webhookDeliveryRejection(t.Context(), current, delivery)
+		if err != nil || (reason == "") != (name == "own") {
+			t.Errorf("%s: rejection %q (%v)", name, reason, err)
+		}
+	}
+}
+
+// A session event needs the session's team and access to its resource, which
+// for a project or a document is one of the resource's teams.
+func TestAgentSessionDeliveriesJudgeTheirResource(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	team := func(name, key string, private bool) string {
+		return requestJSON[domain.Team](t, f.handler, http.MethodPost, "/api/workspaces/test-workspace/teams", map[string]any{"name": name, "key": key, "private": private}, http.StatusCreated).ID
+	}
+	own, other, third, closed := f.team.ID, f.other.ID, team("Third team", "THI", false), team("Closed team", "CLO", true)
+	for _, spec := range []struct {
+		name     string
+		granted  []string
+		resource map[string]any
+		sent     bool
+	}{
+		{"issue of a granted team", []string{own, other}, map[string]any{"issue": domain.Issue{ID: "i", Team: domain.Team{ID: other}}}, true},
+		{"issue of another team", []string{own}, map[string]any{"issue": domain.Issue{ID: "i", Team: domain.Team{ID: other}}}, false},
+		{"project with one granted team", []string{own, other}, map[string]any{"project": domain.Project{ID: "p", TeamIDs: []string{other, third}}}, true},
+		{"project without a granted team", []string{own}, map[string]any{"project": domain.Project{ID: "p", TeamIDs: []string{other, third}}}, false},
+		{"project without the session's team", []string{other}, map[string]any{"project": domain.Project{ID: "p", TeamIDs: []string{own, other}}}, false},
+		{"document with one granted team", []string{own, other}, map[string]any{"document": domain.Document{ID: "d", TeamIDs: []string{other, third}}}, true},
+		{"document of another team's issue", []string{own}, map[string]any{"document": domain.Document{ID: "d", IssueTeamID: third, InheritedTeamIDs: []string{third}}}, false},
+		{"document of granted teams' projects", []string{own, other}, map[string]any{"document": domain.Document{ID: "d", InheritedTeamIDs: []string{own, other}}}, true},
+		{"document closed by another team", []string{own, other}, map[string]any{"document": domain.Document{ID: "d", InheritedTeamIDs: []string{other, closed}}}, false},
+		{"document closed by a granted team", []string{own, closed}, map[string]any{"document": domain.Document{ID: "d", InheritedTeamIDs: []string{other, closed}}}, true},
+	} {
+		t.Run(spec.name, func(t *testing.T) {
+			hook := f.grant(t, false, spec.granted...)
+			current, err := f.s.store.WebhookForDelivery(t.Context(), f.workspace, hook.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec.resource["teamId"] = own
+			body, err := json.Marshal(map[string]any{"appUserId": f.installed.UserID, "agentSession": spec.resource})
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorded := domain.WebhookDelivery{WorkspaceKey: f.workspace, Kind: domain.WebhookDeliveryKindEvent, EventType: "AgentSessionEvent", Payload: body, PublicTeamIDs: []string{own}}
+			earlier := recorded
+			earlier.PublicTeamIDs = nil
+			for name, delivery := range map[string]domain.WebhookDelivery{"recorded": recorded, "earlier": earlier} {
+				reason, err := f.s.webhookDeliveryRejection(t.Context(), current, delivery)
+				if err != nil || (reason == "") != spec.sent {
+					t.Errorf("%s: rejection %q (%v), want sent=%t", name, reason, err, spec.sent)
+				}
+			}
+		})
+	}
+}
+
+// A read that fails while a delivery's teams are looked up is tried again. It
+// never decides about the delivery.
+func TestDeliveryTeamsAreNotDecidedByAFailedRead(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Looked up", "teamId": f.team.ID}, http.StatusCreated)
+	hook := f.grant(t, false, f.team.ID)
+	current, err := f.s.store.WebhookForDelivery(t.Context(), f.workspace, hook.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := domain.Webhook{ID: "plain", URL: "https://example.com/plain", Enabled: true}
+	for kind, body := range map[string]string{
+		"IssueRelation":       `{"eventType":"issue.relation_added","data":{"issueId":"` + issue.ID + `","relatedIssueId":"` + issue.ID + `"}}`,
+		"CustomerNeed":        `{"eventType":"customer_request.created","data":{"id":"request","issueId":"` + issue.ID + `"}}`,
+		"AppUserNotification": `{"notification":{"issueId":"` + issue.ID + `"}}`,
+	} {
+		for name, webhook := range map[string]domain.Webhook{"application": current, "workspace": plain} {
+			if kind == "AppUserNotification" && name == "workspace" {
+				continue
+			}
+			check := func(failAt int) (string, error, int) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				count := 0
+				ctx = store.WithSQLStatementObserver(ctx, func(string) {
+					if count++; count == failAt {
+						cancel()
+					}
+				})
+				reason, err := f.s.webhookDeliveryRejection(ctx, webhook, domain.WebhookDelivery{WorkspaceKey: f.workspace, Kind: domain.WebhookDeliveryKindEvent, EventType: kind, Payload: json.RawMessage(body)})
+				return reason, err, count
+			}
+			reason, err, statements := check(0)
+			if err != nil || reason != "" || statements == 0 {
+				t.Fatalf("%s to %s: rejection %q (%v) after %d statements", kind, name, reason, err, statements)
+			}
+			for failAt := 1; failAt <= statements; failAt++ {
+				if reason, err, _ := check(failAt); err == nil && reason != "" {
+					t.Errorf("%s to %s: statement %d of %d failed and the delivery was refused: %s", kind, name, failAt, statements, reason)
+				}
+			}
+		}
 	}
 }

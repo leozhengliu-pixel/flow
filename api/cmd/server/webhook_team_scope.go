@@ -37,40 +37,21 @@ func (s *server) webhookDeliveryRejection(ctx context.Context, webhook domain.We
 }
 
 // applicationDeliveryRejection checks a delivery against the teams the
-// application may read now. Its managed webhook lists them all, as of the last
-// reconcile; the people who authorized it may have lost some since.
+// application may read now: an installed application's own, otherwise those of
+// the people who authorized it.
 func (s *server) applicationDeliveryRejection(ctx context.Context, webhook domain.Webhook, delivery domain.WebhookDelivery) (string, error) {
 	const denied = "The application no longer has access to the event's team"
-	granted := webhook.TeamIDs
-	if delivery.EventType == "AgentSessionEvent" || delivery.EventType == "AppUserNotification" && len(granted) == 0 {
-		// Queued from the installation's own teams, which may be newer than the
-		// managed webhook's list.
-		var body struct {
-			AppUserID string `json:"appUserId"`
-		}
-		_ = json.Unmarshal(delivery.Payload, &body)
-		app, close, err := s.applicationAccessRead(ctx, body.AppUserID, "user")
-		defer close()
-		if errors.Is(err, sql.ErrNoRows) || err == nil && !app.Active {
-			return denied, nil
-		}
-		if err != nil {
-			return "", err
-		}
-		granted = app.AccessTeamIDs()
+	if webhook.AppUserID == "" && (delivery.EventType == "AgentSessionEvent" || delivery.EventType == "AppUserNotification") {
+		return denied, nil
 	}
-	session := delivery.EventType == "AgentSessionEvent"
 	ids := delivery.PublicTeamIDs
 	enough := 1
-	if ids == nil || session {
-		// A session event needs its session's team and its resource's. Queued
-		// before the teams were recorded: the recovered set may be wider than the
-		// event's own teams. The application must read all of them.
-		if ids == nil {
-			var err error
-			if ids, err = s.recoverApplicationDeliveryTeams(ctx, delivery); err != nil {
-				return "", err
-			}
+	if ids == nil {
+		// Queued before the teams were recorded: the recovered set may be wider
+		// than the event's own teams. The application must read all of them.
+		var err error
+		if ids, err = s.recoverApplicationDeliveryTeams(ctx, delivery); err != nil {
+			return "", err
 		}
 		if ids == nil {
 			return "Could not determine the event's team scope", nil
@@ -81,8 +62,21 @@ func (s *server) applicationDeliveryRejection(ctx context.Context, webhook domai
 	if len(ids) == 0 {
 		return "", nil
 	}
+	granted := webhook.TeamIDs
+	if webhook.AppUserID != "" {
+		// The managed webhook lists the teams as of the last reconcile.
+		app, close, err := s.applicationAccessRead(ctx, webhook.AppUserID, store.ApplicationAccessTeams)
+		defer close()
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !app.Active {
+			return denied, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		granted = app.AccessTeamIDs()
+	}
 	teams := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !slices.Contains(granted, id) })
-	if len(teams) >= enough && !session && !webhook.Installed && !s.authDisabled {
+	if len(teams) >= enough && webhook.AppUserID == "" && !s.authDisabled {
 		// People authorized it for themselves: only teams one of them reads now.
 		var err error
 		if teams, err = s.personalApplicationTeams(ctx, delivery.WorkspaceKey, webhook.ApplicationClientID, teams, enough); err != nil {
@@ -92,28 +86,60 @@ func (s *server) applicationDeliveryRejection(ctx context.Context, webhook domai
 	if len(teams) < enough {
 		return denied, nil
 	}
+	if delivery.EventType == "AgentSessionEvent" {
+		readable, err := s.agentSessionResourceReadable(ctx, delivery, granted)
+		if err != nil {
+			return "", err
+		}
+		if !readable {
+			return denied, nil
+		}
+	}
 	return "", nil
 }
 
-// agentSessionDeliveryTeams names the teams of a session event: the session's
-// own, and those of its resource when that has moved away from it.
-func agentSessionDeliveryTeams(raw json.RawMessage) []string {
+// agentSessionResourceReadable judges the issue, document or project a session
+// event carries as the API does for a credential of the application: it can
+// have moved away from the session's own team.
+func (s *server) agentSessionResourceReadable(ctx context.Context, delivery domain.WebhookDelivery, granted []string) (bool, error) {
 	var body struct {
-		AgentSession map[string]any `json:"agentSession"`
+		AgentSession struct {
+			Issue    *domain.Issue    `json:"issue"`
+			Project  *domain.Project  `json:"project"`
+			Document *domain.Document `json:"document"`
+		} `json:"agentSession"`
 	}
-	_ = json.Unmarshal(raw, &body)
-	team := webhookScopeText(body.AgentSession, "teamId")
-	if team == "" {
-		return nil
+	if err := json.Unmarshal(delivery.Payload, &body); err != nil {
+		return false, nil
 	}
-	for _, kind := range []string{"issue", "document", "project"} {
-		if resource, ok := body.AgentSession[kind].(map[string]any); ok {
-			if teams := webhookEntityTeams(resource); !slices.Contains(teams, team) {
-				return append(teams, team)
-			}
+	allowed := map[string]bool{}
+	for _, id := range granted {
+		allowed[id] = true
+	}
+	outside := func(id string) bool { return !allowed[id] }
+	if issue := body.AgentSession.Issue; issue != nil && outside(issue.Team.ID) {
+		return false, nil
+	}
+	if project := body.AgentSession.Project; project != nil && len(project.TeamIDs) > 0 && !slices.ContainsFunc(project.TeamIDs, func(id string) bool { return allowed[id] }) {
+		return false, nil
+	}
+	document := body.AgentSession.Document
+	if document == nil {
+		return true, nil
+	}
+	var data domain.Bootstrap
+	if len(document.TeamIDs) == 0 && slices.ContainsFunc(document.InheritedTeamIDs, outside) {
+		// Which of its teams close the document depends on the team graph.
+		scope := store.MetadataRecordScope{}
+		for _, id := range granted {
+			scope.Read = append(scope.Read, store.RecordKey{Kind: "teams", ID: id}, store.RecordKey{Kind: "teamSettings", ID: id})
+		}
+		var err error
+		if data, _, err = s.store.WorkspaceMetadataFieldsScoped(ctx, delivery.WorkspaceKey, scope, "teams", "teamSettings"); err != nil {
+			return false, err
 		}
 	}
-	return []string{team}
+	return !apiKeyDocumentOutOfTeams(domain.APIKey{Actor: "app"}, allowed, apiKeyDocumentLinkScope(data, allowed), *document), nil
 }
 
 // recoverApplicationDeliveryTeams reads the deliveries only applications get
@@ -126,6 +152,9 @@ func (s *server) recoverApplicationDeliveryTeams(ctx context.Context, delivery d
 				TeamID string `json:"teamId"`
 			} `json:"issue"`
 		} `json:"notification"`
+		AgentSession struct {
+			TeamID string `json:"teamId"`
+		} `json:"agentSession"`
 	}
 	_ = json.Unmarshal(delivery.Payload, &body)
 	team := ""
@@ -136,9 +165,15 @@ func (s *server) recoverApplicationDeliveryTeams(ctx context.Context, delivery d
 		if body.Notification.IssueID == "" {
 			return []string{}, nil
 		}
-		team = body.Notification.Issue.TeamID
+		if team = body.Notification.Issue.TeamID; team == "" {
+			// The issue could not be read for the notification.
+			var err error
+			if team, err = s.store.WebhookDeliveryIssueTeam(ctx, delivery.WorkspaceKey, body.Notification.IssueID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+		}
 	case "AgentSessionEvent":
-		return agentSessionDeliveryTeams(delivery.Payload), nil
+		team = body.AgentSession.TeamID
 	default:
 		return s.recoverWebhookDeliveryTeams(ctx, delivery)
 	}
@@ -243,7 +278,7 @@ func (s *server) recoverWebhookDeliveryTeams(ctx context.Context, delivery domai
 		}
 	}
 	event := domain.DomainEvent{Type: eventType, PreviousValues: previous}
-	return s.webhookEventTeamScope(ctx, workspace, event, teams, input, entity), nil
+	return s.webhookEventTeamScope(ctx, workspace, event, teams, input, entity)
 }
 
 func webhookScopeText(fields map[string]any, key string) string {
@@ -299,24 +334,29 @@ func webhookDeliveryEventFamily(eventType string, field func(string) string) str
 
 // webhookEventTeamScope collects the teams named by the subject and the
 // mutation. Moves must account for the previous team as well as the new one.
-// An empty set is workspace-wide. Nil means the scope could not be established.
-func (s *server) webhookEventTeamScope(ctx context.Context, workspace string, event domain.DomainEvent, teams []string, input, entity map[string]any) []string {
+// An empty set is workspace-wide. Nil means the scope could not be established;
+// with an error the caller can try again.
+func (s *server) webhookEventTeamScope(ctx context.Context, workspace string, event domain.DomainEvent, teams []string, input, entity map[string]any) ([]string, error) {
 	prefix, _, _ := strings.Cut(event.Type, ".")
 	ids := append([]string{}, teams...)
 	var previous map[string]any
 	_ = json.Unmarshal(event.PreviousValues, &previous)
 	known := len(ids) > 0 || prefix == "user" || prefix == "member" || prefix == "workspace_member" || prefix == "customer"
-	addIssue := func(id string) bool {
+	addIssue := func(id string) (bool, error) {
 		team, err := s.store.WebhookDeliveryIssueTeam(ctx, workspace, id)
-		if err != nil || team == "" {
-			return false
+		if errors.Is(err, sql.ErrNoRows) || err == nil && team == "" {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
 		}
 		ids = append(ids, team)
-		return true
+		return true, nil
 	}
 	if prefix == "relation" || event.Type == "issue.relation_added" || event.Type == "issue.relation_removed" {
-		if target, _ := input["relatedIssueId"].(string); !addIssue(target) {
-			return nil
+		target, _ := input["relatedIssueId"].(string)
+		if found, err := addIssue(target); err != nil || !found {
+			return nil, err
 		}
 	}
 	for _, fields := range []map[string]any{entity, previous, input} {
@@ -351,19 +391,21 @@ func (s *server) webhookEventTeamScope(ctx context.Context, workspace string, ev
 				data, _, err := s.store.WorkspaceMetadataFieldsScoped(ctx, workspace, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "releasePipelines", ID: id}}}, "releasePipelines")
 				index := slices.IndexFunc(data.ReleasePipelines, func(pipeline domain.ReleasePipeline) bool { return pipeline.ID == id })
 				if err != nil || index < 0 {
-					return nil
+					return nil, err
 				}
 				ids = append(ids, data.ReleasePipelines[index].TeamIDs...)
 			}
 		case "customer_request":
-			if id, _ := fields["issueId"].(string); id != "" && !addIssue(id) {
-				return nil
+			if id, _ := fields["issueId"].(string); id != "" {
+				if found, err := addIssue(id); err != nil || !found {
+					return nil, err
+				}
 			}
 			if id, _ := fields["projectId"].(string); id != "" {
 				data, _, err := s.store.WorkspaceMetadataFieldsScoped(ctx, workspace, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "projects", ID: id}}}, "projects")
 				index := slices.IndexFunc(data.Projects, func(project domain.Project) bool { return project.ID == id })
 				if err != nil || index < 0 {
-					return nil
+					return nil, err
 				}
 				ids = append(ids, data.Projects[index].TeamIDs...)
 			}
@@ -392,8 +434,8 @@ func (s *server) webhookEventTeamScope(ctx context.Context, workspace string, ev
 		}
 	}
 	if !known && len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
 	slices.Sort(ids)
-	return slices.Compact(ids)
+	return slices.Compact(ids), nil
 }

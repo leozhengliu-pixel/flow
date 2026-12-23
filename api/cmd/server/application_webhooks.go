@@ -679,15 +679,15 @@ func (s *server) sweepAppUserNotifications(ctx context.Context, workspace string
 }
 
 func (s *server) queueAppUserNotification(ctx context.Context, workspace, organizationID string, hook domain.Webhook, installation domain.ApplicationInstallation, action, eventKey string, notification map[string]any, issueID, commentID string) {
-	teams, granted := []string{}, hook.TeamIDs
-	if len(granted) == 0 {
-		// No team access, or the first team is newer than the last reconcile.
-		granted = installation.AccessTeamIDs()
-	}
+	teams := []string{}
 	if issueID != "" {
-		// Both lists name every team the application may read, the public ones too.
-		if issue, err := s.store.IssueRecord(ctx, workspace, issueID); err == nil {
-			if !slices.Contains(granted, issue.Team.ID) {
+		// The installation's list also names the public teams it may read. The
+		// managed webhook has the teams of the last reconcile.
+		if issue, err := s.store.IssueRecord(ctx, workspace, issueID); err != nil {
+			// Without the issue's content; each attempt looks for its team.
+			teams = nil
+		} else {
+			if !slices.Contains(installation.AccessTeamIDs(), issue.Team.ID) {
 				return
 			}
 			teams = append(teams, issue.Team.ID)
