@@ -225,6 +225,11 @@ func (s *server) authorizeCommentTool(ctx context.Context, actor mcpActor, data 
 	if write.person == nil {
 		return write, s.authorizeMCPRequest(request, actor)
 	}
+	// The application keeps the scopes of its key. Its teams already decided
+	// what the tool found.
+	if !apiKeyAllowsRequest(request, actor.APIKey) {
+		return write, fmt.Errorf("this API key's scopes do not allow this action")
+	}
 	err = s.internalAuthorizeRequester(request, actor)
 	if err != nil && method != http.MethodPost && comment.User.ID == actor.User.ID {
 		// An application may change what it wrote, whoever asks it to.

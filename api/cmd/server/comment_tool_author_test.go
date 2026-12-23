@@ -524,3 +524,96 @@ func TestNewCommentsNeedCommentAccess(t *testing.T) {
 		}
 	}
 }
+
+// An application that acts for a person keeps its own limits: the teams it is
+// installed in, the teams of its key and the key's scopes.
+func TestCommentToolsKeepTheLimitsOfAnApplication(t *testing.T) {
+	f := newCommentToolFixture(t)
+	first := f.data.Teams[0].ID
+	second := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+f.key+"/teams", map[string]any{"name": "Second", "key": "SEC"}, "", http.StatusCreated).ID
+	add := func(path string, input map[string]any) string {
+		t.Helper()
+		return authRequest[struct{ ID string }](t, f.admin, http.MethodPost, f.host.URL+path, input, f.key, http.StatusCreated).ID
+	}
+	// The administrator is in both teams.
+	other := f
+	other.issue = add("/api/issue-records", map[string]any{"title": "Second issue", "teamId": second})
+	other.project = add("/api/projects", map[string]any{"name": "Second project", "teamIds": []string{second}})
+	other.document = add("/api/documents", map[string]any{"title": "Second document", "teamIds": []string{second}})
+
+	all, both := f.appKey.Scopes, []string{first, second}
+	cases := []struct {
+		name  string
+		in    commentToolFixture
+		teams []string
+		// joins puts the application in the second team, for this case and
+		// the following.
+		joins  bool
+		scopes []string
+		// may lists what the application does, everything when nil.
+		may []string
+	}{
+		{name: "first team", in: f, teams: []string{first}, scopes: all},
+		{name: "not in the team", in: other, teams: []string{first}, scopes: all, may: []string{}},
+		{name: "team of the key only", in: other, teams: both, scopes: all, may: []string{}},
+		{name: "team of the installation only", in: other, joins: true, teams: []string{first}, scopes: all, may: []string{}},
+		{name: "both teams", in: other, teams: both, scopes: all},
+		{name: "read", in: f, teams: both, scopes: []string{"read"}, may: []string{}},
+		{name: "read and comment", in: f, teams: both, scopes: []string{"read", "create_comments"}, may: []string{"issue create"}},
+		{name: "no initiatives", in: f, teams: both, scopes: []string{"read", "write"}, may: []string{"issue create", "issue edit", "issue delete", "project create", "project edit", "project delete", "document delete"}},
+	}
+	for _, c := range cases {
+		if c.joins {
+			f.addApplication(t, second)
+		}
+		// The key of an agent of the server is not stored.
+		c.in.appKey.ID, c.in.appKey.SecretHash = "", ""
+		c.in.appKey.TeamIDs, c.in.appKey.Scopes = c.teams, c.scopes
+		for _, writer := range []domain.User{f.people["admin"], f.app} {
+			id := c.in.write(t, writer, []string{"edit", "delete"})
+			mark := idgen.New("mark_")
+			may := func(kind, operation string) bool { return c.may == nil || slices.Contains(c.may, kind+" "+operation) }
+			kinds := []string{"issue", "project", "document", "initiative"}
+			if c.in.issue == other.issue {
+				// The initiative belongs to no team.
+				kinds = kinds[:3]
+			}
+			for _, kind := range kinds {
+				for _, operation := range []string{"create", "edit", "delete"} {
+					tool, args := "save_comment", map[string]any{"body": mark + kind}
+					switch {
+					case operation != "create" && !commentNotPossible(kind, operation):
+						tool, args = commentToolCall(operation, id(kind, operation))
+					case operation == "create" && kind == "issue":
+						args["issueId"] = c.in.issue
+					case operation == "create" && kind == "project":
+						args["projectId"] = c.in.project
+					default:
+						continue
+					}
+					if err := c.in.toolFor(t, "admin", tool, args); (err == nil) != may(kind, operation) {
+						t.Errorf("%s: %s a comment of %s on the %s: %v", c.name, operation, writer.Name, kind, err)
+					}
+				}
+			}
+			text := c.in.stored(t)
+			for _, kind := range kinds {
+				when := c.name + ": a comment of " + writer.Name + " on the " + kind
+				for _, operation := range []string{"edit", "delete"} {
+					if !commentNotPossible(kind, operation) {
+						checkCommentTool(t, when, operation, text, id(kind, operation), may(kind, operation))
+					}
+				}
+				added := 0
+				for _, body := range text {
+					if body == mark+kind {
+						added++
+					}
+				}
+				if creates := kind == "issue" || kind == "project"; creates && (added == 1) != may(kind, "create") || !creates && added > 0 {
+					t.Errorf("%s: %d new comments", when, added)
+				}
+			}
+		}
+	}
+}
