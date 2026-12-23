@@ -188,6 +188,9 @@ func (s *server) updateReview(w http.ResponseWriter, r *http.Request) {
 			return errNotFound
 		}
 		review := data.Reviews[index]
+		if err := checkStoredReview(r.Context(), review); err != nil {
+			return err
+		}
 		before, favoritesBefore := jsonSnapshot(review), jsonSnapshot(data.Favorites)
 		previousIssueIDs := slices.Clone(review.IssueIDs)
 		mergedNow, mergedWorkspace = input.Status != nil && *input.Status == "merged" && review.Status != "merged", data.Workspace.URLKey
@@ -339,6 +342,9 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 			return errNotFound
 		}
 		review := data.Reviews[index]
+		if err := checkStoredReview(r.Context(), review); err != nil {
+			return err
+		}
 		if review.Status == "merged" || review.Status == "closed" {
 			return errConflict
 		}

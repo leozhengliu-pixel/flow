@@ -1322,42 +1322,91 @@ func newMCPComment(user domain.User, body string, bodyData map[string]any, paren
 	return domain.Comment{ID: idgen.New("comment_"), Version: 1, Body: body, BodyData: bodyData, ParentID: parentID, Reactions: map[string][]string{}, CreatedAt: time.Now().UTC(), User: user, BotActor: revisionBotActor(user)}
 }
 
-func (s *server) updateMCPReview(ctx context.Context, _ mcpActor, data domain.Bootstrap, args map[string]any, action string) (any, error) {
+type reviewToolAccessKey struct{}
+
+// Review writes can run with metadata alone. Check the stored review's
+// links against the issue IDs visible to this caller at admission.
+type reviewToolAccess struct {
+	id       string
+	unlinked bool
+	visible  map[string]bool
+}
+
+func checkStoredReview(ctx context.Context, review domain.CodeReview) error {
+	access, tool := ctx.Value(reviewToolAccessKey{}).(reviewToolAccess)
+	if !tool {
+		return nil
+	}
+	if review.ID == access.id && (len(review.IssueIDs) == 0 && access.unlinked || slices.ContainsFunc(review.IssueIDs, func(id string) bool { return access.visible[id] })) {
+		return nil
+	}
+	return store.ErrAuthForbidden
+}
+
+func (s *server) reviewToolContext(ctx context.Context, actor mcpActor, data domain.Bootstrap, review domain.CodeReview, memberOnly bool) (context.Context, error) {
+	if memberOnly && (data.ViewerRole == "guest" || actor.requester != nil && actor.requester.ViewerRole == "guest") {
+		return nil, fmt.Errorf("Guests cannot change reviews")
+	}
+	access := reviewToolAccess{id: review.ID, unlinked: !apiKeyTeamRestrictionSelected(actor.APIKey)}
+	if len(review.IssueIDs) > 0 {
+		query, err := s.mcpIssueQuery(ctx, actor)
+		if err != nil {
+			return nil, err
+		}
+		access.visible, err = s.store.VisibleIssueRecordIDs(ctx, query, review.IssueIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+	ctx = context.WithValue(ctx, reviewToolAccessKey{}, access)
+	return ctx, checkStoredReview(ctx, review)
+}
+
+func (s *server) updateMCPReview(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any, action string) (any, error) {
 	review, err := mcpFindReview(data, stringArg(args, "urlOrId"))
 	if err != nil {
 		return nil, err
 	}
+	ctx, err = s.reviewToolContext(ctx, actor, data, review, action == "merge" || stringArg(args, "decision") != "commented")
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/reviews/" + pathID(review.ID)
 	if action == "merge" {
 		status := "merged"
 		input := reviewInput{Status: &status}
 		if method := lowerArg(args, "mergeMethod"); method != "" {
 			input.MergeMethod = &method
 		}
-		return invokeJSONHandler(ctx, http.MethodPatch, map[string]string{"id": review.ID}, input, s.updateReview)
+		return s.invokeMCPRoute(ctx, actor, http.MethodPatch, path, map[string]string{"id": review.ID}, input, s.updateReview)
 	}
 	decision := stringArg(args, "decision")
 	mapped := map[string]string{"approved": "approve", "changesRequested": "requestChanges", "commented": "comment"}[decision]
 	if mapped == "" {
 		return nil, fmt.Errorf("invalid review decision")
 	}
-	return invokeJSONHandler(ctx, http.MethodPost, map[string]string{"id": review.ID}, map[string]string{"decision": mapped, "body": stringArg(args, "body")}, s.submitReview)
+	return s.invokeMCPRoute(ctx, actor, http.MethodPost, path+"/submit", map[string]string{"id": review.ID}, map[string]string{"decision": mapped, "body": stringArg(args, "body")}, s.submitReview)
 }
 
 func (s *server) resolveMCPDiffThread(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
-	if data.ViewerRole == "guest" {
-		return nil, fmt.Errorf("Guests cannot change reviews")
-	}
 	threadID := stringArg(args, "threadId")
-	reviewID, _, err := mcpReviewEvent(data, threadID)
+	review, _, err := mcpReviewEvent(data, threadID)
 	if err != nil {
 		return nil, err
 	}
 	resolved := !hasBoolArg(args, "resolved") || boolArg(args, "resolved")
+	ctx, err = s.reviewCommentToolContext(ctx, actor, data, review, threadID, http.MethodPatch, map[string]bool{"resolved": resolved})
+	if err != nil {
+		return nil, err
+	}
 	var updated domain.ReviewEvent
 	err = s.store.MutateWorkspace(ctx, actor.WorkspaceKey, "review.thread_resolved", threadID, args, func(next *domain.Bootstrap) error {
 		for reviewIndex := range next.Reviews {
-			if next.Reviews[reviewIndex].ID != reviewID {
+			if next.Reviews[reviewIndex].ID != review.ID {
 				continue
+			}
+			if err := checkStoredReview(ctx, next.Reviews[reviewIndex]); err != nil {
+				return err
 			}
 			for eventIndex := range next.Reviews[reviewIndex].Events {
 				if next.Reviews[reviewIndex].Events[eventIndex].ID == threadID {
@@ -1380,20 +1429,29 @@ func (s *server) deleteMCPDiffComment(ctx context.Context, actor mcpActor, data 
 	if id == "" {
 		return nil, fmt.Errorf("commentId or draftId is required")
 	}
-	reviewID, event, err := mcpReviewEvent(data, id)
+	review, event, err := mcpReviewEvent(data, id)
 	if err != nil {
 		return nil, err
 	}
 	if event.Actor.ID != actor.User.ID {
 		return nil, fmt.Errorf("only the comment author can delete it")
 	}
+	ctx, err = s.reviewCommentToolContext(ctx, actor, data, review, id, http.MethodDelete, nil)
+	if err != nil {
+		return nil, err
+	}
 	err = s.store.MutateWorkspace(ctx, actor.WorkspaceKey, "review.comment_deleted", id, nil, func(next *domain.Bootstrap) error {
 		for index := range next.Reviews {
-			if next.Reviews[index].ID != reviewID {
+			if next.Reviews[index].ID != review.ID {
 				continue
 			}
+			if err := checkStoredReview(ctx, next.Reviews[index]); err != nil {
+				return err
+			}
 			before := len(next.Reviews[index].Events)
-			next.Reviews[index].Events = slices.DeleteFunc(next.Reviews[index].Events, func(item domain.ReviewEvent) bool { return item.ID == id })
+			next.Reviews[index].Events = slices.DeleteFunc(next.Reviews[index].Events, func(item domain.ReviewEvent) bool {
+				return item.ID == id && item.Actor.ID == actor.User.ID && item.Type == event.Type
+			})
 			if len(next.Reviews[index].Events) != before {
 				return nil
 			}
@@ -1403,15 +1461,30 @@ func (s *server) deleteMCPDiffComment(ctx context.Context, actor mcpActor, data 
 	return map[string]any{"deleted": err == nil, "id": id}, err
 }
 
-func mcpReviewEvent(data domain.Bootstrap, id string) (string, domain.ReviewEvent, error) {
+// Comment deletion has no REST handler. Both local event edits use
+// the review route's visibility and member checks.
+func (s *server) reviewCommentToolContext(ctx context.Context, actor mcpActor, data domain.Bootstrap, review domain.CodeReview, id, method string, input any) (context.Context, error) {
+	ctx, err := s.reviewToolContext(ctx, actor, data, review, true)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/reviews/" + pathID(review.ID) + "/comments/" + pathID(id)
+	request, err := internalJSONRequest(mcpRouteContext(ctx, actor), method, path, map[string]string{"id": review.ID, "commentId": id}, input)
+	if err != nil {
+		return nil, err
+	}
+	return ctx, s.authorizeMCPRequest(request, actor)
+}
+
+func mcpReviewEvent(data domain.Bootstrap, id string) (domain.CodeReview, domain.ReviewEvent, error) {
 	for _, review := range data.Reviews {
 		for _, event := range review.Events {
 			if event.ID == id && slices.Contains([]string{"comment", "commented"}, event.Type) {
-				return review.ID, event, nil
+				return review, event, nil
 			}
 		}
 	}
-	return "", domain.ReviewEvent{}, errNotFound
+	return domain.CodeReview{}, domain.ReviewEvent{}, errNotFound
 }
 
 func invokeJSONHandler(ctx context.Context, method string, pathValues map[string]string, input any, handler http.HandlerFunc) (any, error) {
