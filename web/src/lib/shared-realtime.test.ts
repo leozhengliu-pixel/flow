@@ -163,11 +163,18 @@ describe('shared realtime stream', () => {
     })
     afterEach(() => vi.unstubAllGlobals())
 
+    async function reloadWorkspace() {
+      let cursor: string | undefined
+      await fetchBootstrap('workspace', undefined, undefined, undefined, value => { cursor = value })
+      return cursor
+    }
+
     it.each([
       { syncV2: false, start: '100', head: 150 },
       { syncV2: false, start: '200', head: 150 },
+      { syncV2: false, start: '200', head: 140 },
       { syncV2: true, start: 'opaque', head: '150' },
-    ])('recovers once per tab across three reconnects from $start (syncV2=$syncV2)', async ({ syncV2, start, head }) => {
+    ])('recovers once per tab across three reconnects from $start to $head (syncV2=$syncV2)', async ({ syncV2, start, head }) => {
       const tab = () => {
         const core = makeBootstrap()
         const client = new SyncClient({
@@ -177,15 +184,10 @@ describe('shared realtime stream', () => {
           batch: vi.fn(), page: vi.fn(),
           changes: async () => ({ next: '150', head: '150', authzEpoch: 'epoch', transactions: [], hasMore: false, resyncRequired: false }),
         })
-        const reload = vi.fn(async () => {
-          if (syncV2) {
-            await client.catchUp()
-            return client.head
-          }
-          let cursor: string | undefined
-          await fetchBootstrap('workspace', undefined, undefined, undefined, value => { cursor = value })
-          return cursor
-        })
+        const reload = vi.fn(syncV2 ? async () => {
+          await client.catchUp()
+          return client.head
+        } : reloadWorkspace)
         const { unmount } = renderHook(() => useWorkspaceRealtime({
           workspaceKey: 'workspace', viewerId: core.viewer.id, route: '/', syncV2,
           syncCursor: syncV2 ? start : undefined, baselineCursor: syncV2 ? undefined : start, onRemoteSync: reload,
@@ -200,7 +202,7 @@ describe('shared realtime stream', () => {
         await act(async () => {
           stream.open()
           stream.emit('connected_1', { type: 'connected', payload: { cursor: head, ...(syncV2 && { schema: 2 }) } })
-          if (since(stream) !== '150') {
+          if (since(stream) !== String(head)) {
             stream.emit('resync_1', { type: 'workspace.resync_required' })
             if (syncV2) stream.fail()
           }
@@ -214,11 +216,27 @@ describe('shared realtime stream', () => {
       const promoted = since(FakeStream.live()[0])
       follower.unmount()
       expect({ connections, promoted, leader: leader.reload.mock.calls.length, follower: follower.reload.mock.calls.length })
-        .toEqual({ connections: [start, '150', '150', '150'], promoted: '150', leader: 1, follower: 1 })
+        .toEqual({ connections: [start, String(head), String(head), String(head)], promoted: String(head), leader: 1, follower: 1 })
+    })
+
+    it('keeps the old position when the bootstrap has no cursor', async () => {
+      vi.stubGlobal('fetch', async () => Response.json(makeBootstrap()))
+      const view = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'workspace', route: '/', baselineCursor: '100', onRemoteSync: reloadWorkspace }))
+      await act(async () => {
+        const first = FakeStream.live()[0]
+        first.open()
+        first.emit('connected_1', { type: 'connected', payload: { cursor: 150 } })
+        first.emit('resync_1', { type: 'workspace.resync_required' })
+        await settle(200)
+        first.fail()
+        await settle(1000)
+      })
+      view.unmount()
+      expect(FakeStream.all.map(since)).toEqual(['100', '100'])
     })
 
     it('replays a change between the loaded snapshot and reconnect even with a newer greeting', async () => {
-      const apply = vi.fn(async (event: { type: string }) => event.type === 'workspace.resync_required' ? '150' : undefined)
+      const apply = vi.fn(async (event: { type: string }) => event.type === 'workspace.resync_required' ? reloadWorkspace() : undefined)
       const view = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'workspace', route: '/', baselineCursor: '100', onRemoteSync: apply }))
       await act(async () => {
         const first = FakeStream.live()[0]

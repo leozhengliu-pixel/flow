@@ -19,6 +19,7 @@
  */
 
 import { APPLIED_CURSOR_SCHEMA } from '@/lib/realtime-cache-limits'
+import { SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
 import { activeBrowserTelemetry } from './browser-telemetry'
 import { holdRealtimeLease, storageChannel } from './realtime-storage'
 
@@ -29,7 +30,7 @@ export interface RealtimeMessage {
   followerBaseline?: true
 }
 
-export type RealtimeAcknowledge = (() => void) & { pending?: () => boolean }
+export type RealtimeAcknowledge = ((recoveredCursor?: string) => void) & { pending?: () => boolean }
 
 export interface StreamLike {
   onopen: ((event: unknown) => void) | null
@@ -128,18 +129,26 @@ export function realtimeChannelName(workspaceKey: string, userId?: string, schem
   return `flow:realtime:${encodeURIComponent(workspaceKey)}:${encodeURIComponent(userId || 'anonymous')}${schema === undefined ? '' : `:applied:${schema}`}`
 }
 
-function appliedMessagePosition(message: RealtimeMessage): { cursor?: string; type?: string } {
+function appliedMessagePosition(message: RealtimeMessage, schema?: number): { cursor?: string; type?: string; head?: string } {
   const fallback = message.lastEventId && !message.lastEventId.startsWith('connected_') ? message.lastEventId : undefined
   try {
     const event = JSON.parse(message.data)
     if (!event || typeof event !== 'object') return { cursor: fallback }
     const type = typeof event.type === 'string' ? event.type : undefined
-    if (/^(connected$|presence\.updated$|resync$|workspace\.resync_required$|coding_session\.|loop_run\.|notification\.created$)/.test(type ?? '') || type?.startsWith('agent_task.') && type !== 'agent_task.replied') return { type }
+    if (type === 'connected') {
+      const head = event.payload?.cursor
+      if ((schema === SYNC_V2_STREAM_SCHEMA) !== (event.payload?.schema === 2)) return { type }
+      if (typeof head === 'string' && /^\d+$/.test(head) || Number.isSafeInteger(head) && head >= 0) return { type, head: String(head) }
+      return { type }
+    }
+    if (/^(presence\.updated$|resync$|workspace\.resync_required$|coding_session\.|loop_run\.|notification\.created$)/.test(type ?? '') || type?.startsWith('agent_task.') && type !== 'agent_task.replied') return { type }
     if (typeof event.seq === 'string' && /^[1-9]\d*$/.test(event.seq)) return { type, cursor: event.seq }
     if (typeof event.seq === 'number' && Number.isSafeInteger(event.seq) && event.seq > 0) return { type, cursor: String(event.seq) }
     return { type, cursor: fallback }
   } catch { return { cursor: fallback } }
 }
+
+type PendingDelivery = { cursor?: string; recoveredCursor?: string; done: boolean }
 
 class SharedRealtime {
   private readonly env: SharedRealtimeEnv
@@ -161,7 +170,8 @@ class SharedRealtime {
   private initialSince?: string
   private generation = 0
   private baselineStarted = false
-  private pending: Array<{ cursor?: string; done: boolean }> = []
+  private pending: PendingDelivery[] = []
+  private laggingHead?: string
   private connectedNow = false
   private presence?: RealtimeMessage
   private replay: Array<{ at: number; bytes: number; message: RealtimeMessage }> = []
@@ -335,7 +345,6 @@ class SharedRealtime {
     stream.onopen = () => {
       if (this.stream !== stream) return
       lastSeen = Date.now()
-      this.retry = 0
       this.options.onStatus(true)
       this.post({ k: 'status', from: this.tabId, connected: true })
       // Subscribe first, then recover the baseline. A disk cursor alone is
@@ -362,6 +371,8 @@ class SharedRealtime {
       this.accept({ data: event.data, lastEventId: event.lastEventId }, true)
     }
     stream.addEventListener?.('keepalive', () => {
+      if (this.stream !== stream) return
+      this.retry = 0
       this.keepalives = true
       lastSeen = Date.now()
     })
@@ -384,14 +395,17 @@ class SharedRealtime {
   // ---- delivery --------------------------------------------------------
 
   private accept(message: RealtimeMessage, broadcast: boolean) {
-    const position = appliedMessagePosition(message)
+    const position = appliedMessagePosition(message, this.options.schema)
+    const resync = position.type === 'resync' || position.type === 'workspace.resync_required'
+    // Opening and receiving a greeting can still end in an immediate resync.
+    if (broadcast && position.type !== 'connected' && !resync) this.retry = 0
     if (!this.baselineStarted) {
       this.baselineStarted = true
       // A live broadcast can precede the leader's hello replay. Recover once
       // before acknowledging either, so that a late replay cannot fall behind
       // an already acknowledged live cursor during a subsequent failover.
       const ownedLeaderBaseline = this.role === 'leader' && (this.cursor || this.initialSince)
-      if (!ownedLeaderBaseline && position?.type !== 'resync' && position?.type !== 'workspace.resync_required') this.accept(this.resyncMessage(this.role === 'follower'), false)
+      if (!ownedLeaderBaseline && !resync) this.accept(this.resyncMessage(this.role === 'follower'), false)
     }
     if (presenceMessage.test(message.data)) this.presence = message
     else if (position?.type !== 'resync') this.remember(message)
@@ -400,6 +414,10 @@ class SharedRealtime {
     // Sparse numeric sequences are valid: continuity refers to deliveries,
     // including ignored messages, rather than every integer in the journal.
     const held = this.cursor ?? this.initialSince
+    // An immediate resync from a lagging server can lower the resume point.
+    // Capture it here so a later greeting cannot advance an in-flight reload.
+    const limit = resync ? this.laggingHead : undefined
+    this.laggingHead = position.head && held && /^\d+$/.test(held) && BigInt(held) > BigInt(position.head) ? position.head : undefined
     if (cursor && held && /^\d+$/.test(cursor) && /^\d+$/.test(held) && BigInt(cursor) <= BigInt(held)) return
     let delivery = message
     if (this.pending.length >= replayMaxEvents) {
@@ -408,15 +426,22 @@ class SharedRealtime {
       delivery = this.resyncMessage()
     }
     const generation = this.generation
-    const item = { cursor, done: false }
+    const item: PendingDelivery = { cursor, done: false }
     this.pending.push(item)
-    const acknowledge: RealtimeAcknowledge = () => {
+    const acknowledge: RealtimeAcknowledge = recoveredCursor => {
       if (this.disposed || generation !== this.generation || item.done) return
+      if (recoveredCursor && /^\d+$/.test(recoveredCursor)) {
+        item.recoveredCursor = limit && BigInt(limit) < BigInt(recoveredCursor) ? limit : recoveredCursor
+      }
       item.done = true
       let advanced = false
       while (this.pending[0]?.done) {
         const completed = this.pending.shift()!
-        if (completed.cursor && (!this.cursor || !/^\d+$/.test(this.cursor) || !/^\d+$/.test(completed.cursor) || BigInt(completed.cursor) > BigInt(this.cursor))) {
+        // A replacement snapshot can be behind a previous server's position.
+        if (completed.recoveredCursor) {
+          this.cursor = completed.recoveredCursor
+          advanced = true
+        } else if (completed.cursor && (!this.cursor || !/^\d+$/.test(this.cursor) || !/^\d+$/.test(completed.cursor) || BigInt(completed.cursor) > BigInt(this.cursor))) {
           this.cursor = completed.cursor
           advanced = true
         }
