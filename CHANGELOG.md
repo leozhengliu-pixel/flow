@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Keep an initiative's contributing teams and parent initiatives that the editor cannot see when they change its teams or parents. The answer to an initiative edit names only the teams, projects and parent initiatives its caller can see, as reading the initiative does; an application that sends the answer's projects back with its next edit is no longer refused because of a project it cannot see. An edit that an agent makes for a person also keeps, and does not name, what that person cannot see.
+- Keep an initiative's contributing teams and parent initiatives that the editor cannot see when they change its teams or parents. The answer to an initiative edit names only the teams, projects and parent initiatives its caller can see, as reading the initiative does; an application that sends the answer's projects back with its next edit is no longer refused because of a project it cannot see. An edit that an agent makes for a person also keeps, and does not name, what that person cannot see. The answer to a project or initiative edit leaves its team and link lists out when they cannot be read again after the change was stored.
 - Milestone, issue, review and comment tools recheck access during writes. Sub-issue comments honor inherited access.
 - Applications can save the requester's drafts and edit status updates for authors and workspace admins. Only recipients can set reminders.
 - Stored application keys need `initiative:write` to post or edit initiative updates for someone else.
