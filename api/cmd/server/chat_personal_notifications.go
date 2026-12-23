@@ -125,6 +125,9 @@ func (s *server) recoverChatPersonalDelivery(ctx context.Context, key string, d 
 		if current.Status != "delivering" || !current.UpdatedAt.Equal(d.UpdatedAt) {
 			return store.ErrNoMutation
 		}
+		if status == "failed" {
+			return endPersonalNotice(current, "failed", chatPersonalDeliveryFailure)
+		}
 		if status == "pending" || status == "processing" || now.Before(d.UpdatedAt.Add(time.Minute)) {
 			// Move live claims behind the rest of the recovery page. Keep the
 			// claim timestamp unchanged for the worker.

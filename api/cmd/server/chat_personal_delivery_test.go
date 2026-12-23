@@ -107,7 +107,7 @@ func TestChatPersonalFinalLease(t *testing.T) {
 	}
 	chatPersonalRun(t, f)
 	d, ok := chatPersonalDelivery(t, f, "last-attempt")
-	if !ok || d.Status != "failed" || d.Error == "" || len(f.sent) != 0 {
+	if !ok || d.Status != "failed" || d.Error != chatPersonalDeliveryFailure || len(f.sent) != 0 {
 		t.Fatalf("after eight claims job=%s delivery=%s error=%q sends=%d", status, d.Status, d.Error, len(f.sent))
 	}
 }
