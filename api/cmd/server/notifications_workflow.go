@@ -224,7 +224,17 @@ func (s *server) batchNotifications(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "select no more than 1000 notifications per batch")
 		return
 	}
-	updated, err := s.store.BatchNotificationRecords(r.Context(), data.Workspace.URLKey, requestActor(s, r).ID, input, snoozedUntil)
+	reader, hidden := store.NotificationQuery{Workspace: data.Workspace.URLKey, UserID: requestActor(s, r).ID, IncludeArchived: true, IncludeDeleted: true, IncludeSnoozed: true}, []string{}
+	err := s.readNotifications(r.Context(), reader, func(query store.NotificationQuery) (err error) {
+		reader = query
+		_, hidden, err = s.store.HiddenNotifications(r.Context(), query, input.IDs...)
+		return err
+	})
+	if err != nil {
+		issueRecordsError(w, err)
+		return
+	}
+	updated, err := s.store.BatchReadableNotificationRecords(r.Context(), reader, hidden, input, snoozedUntil)
 	respondMutation(w, err, http.StatusOK, map[string]int{"updated": updated})
 }
 

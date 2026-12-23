@@ -185,23 +185,29 @@ func (s *server) readNotificationSources(ctx context.Context, workspace string, 
 	return records, nil
 }
 
+func (records notificationSourceRecords) projectVisible(access store.AccessContext, id string) bool {
+	project, found := records.projects[id]
+	return found && access.ProjectVisible(project)
+}
+
+func (records notificationSourceRecords) initiativeVisible(access store.AccessContext, id string) bool {
+	initiative, found := records.initiatives[id]
+	if !found {
+		return false
+	}
+	visible, err := initiativeVisible(access, initiative, func(id string) (bool, error) { return records.projectVisible(access, id), nil })
+	return err == nil && visible
+}
+
 // readable reports whether every named source is open to the person.
 func (records notificationSourceRecords) readable(access store.AccessContext, sources notificationSources, issues map[string]bool) bool {
-	projectVisible := func(id string) bool {
-		project, found := records.projects[id]
-		return found && access.ProjectVisible(project)
-	}
 	for _, id := range sources.projects {
-		if !projectVisible(id) {
+		if !records.projectVisible(access, id) {
 			return false
 		}
 	}
 	for _, id := range sources.initiatives {
-		initiative, found := records.initiatives[id]
-		if !found {
-			return false
-		}
-		if visible, err := initiativeVisible(access, initiative, func(id string) (bool, error) { return projectVisible(id), nil }); err != nil || !visible {
+		if !records.initiativeVisible(access, id) {
 			return false
 		}
 	}

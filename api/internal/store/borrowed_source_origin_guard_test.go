@@ -143,16 +143,16 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go":  "12f6cb51c9bbade466db0b4815c5850cfff296e4e7a8449cc2f43c16ec3e273f",
+		"../../cmd/server/advanced_features.go":  "a916414706671260fad7394052c25451d3247fa42ade3ec62709d342eaa2f914",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "3b26bec834428e734198db552c294fa6a5ed5be78b5d3d003f46f9dddc14ac3a",
-		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
+		"../../cmd/server/main.go":               "2badab4f9c018e6093f1daef535919911d59bcbe8e9f3693de54e0799df9446b",
+		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "d8c7e1b578dd52051e2138eedb9cf6a4356899b687b069bbf2899b893c3e61db",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
 		// Background comment-action generator: borrows the issue bootstrap
 		// projection for its own run; never reaches request authorization.
 		"../../cmd/server/comment_action_writes.go": "5e91ec4b24eadba1376c93e62ee3e0bfd7ffaef9b146f5528987b6af07c5b0b6",
-		"../../cmd/server/general_bootstrap.go":     "bcd3c5b20e3fbd86cc3ea738c988decfb153cfe47c436526f0e8485b9222936f",
+		"../../cmd/server/general_bootstrap.go":     "66e11178fd59da25a719369681091ed836e4980b009d765fc8fdacd9aab04508",
 		// The bootstrap batch publishes only the encoded body and delivery
 		// stamps, after the owned read and its SQL snapshot have closed.
 		// Leaving bodies out (#309) clones the read's project and document

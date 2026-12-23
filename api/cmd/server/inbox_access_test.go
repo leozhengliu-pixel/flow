@@ -1,0 +1,221 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+)
+
+// inboxStream collects the frames of an open realtime stream.
+type inboxStream struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (s *inboxStream) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.text.String()
+}
+
+func openInboxStream(t *testing.T, client *http.Client, host, workspace, mode string) *inboxStream {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, host+"/api/realtime/events"+mode, nil)
+	request.Header.Set("X-Workspace-Key", workspace)
+	response, err := client.Do(request)
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("realtime stream: %v %v", response, err)
+	}
+	stream := &inboxStream{}
+	go func() {
+		defer response.Body.Close()
+		lines := bufio.NewScanner(response.Body)
+		lines.Buffer(make([]byte, 1<<20), 1<<22)
+		for lines.Scan() {
+			stream.mu.Lock()
+			stream.text.WriteString(lines.Text() + "\n")
+			stream.mu.Unlock()
+		}
+	}()
+	return stream
+}
+
+// inboxNotices are a private team's sources, each with one notification that
+// the recipient has not read, and one about nothing in particular.
+func (p *noticePeers) inboxNotices(t *testing.T, recipient domain.User) (team string, sources map[string]string, other string) {
+	t.Helper()
+	team, notices := p.sourceNotices(t)
+	delete(notices, "comment on an update without source") // the app always names it
+	document, archived := domain.Document{ID: idgen.New("notice_document_")}, domain.Document{ID: idgen.New("notice_document_")}
+	issue := ""
+	now := time.Now().UTC()
+	p.seed(t, func(data *domain.Bootstrap) {
+		data.Documents = append(data.Documents,
+			domain.Document{ID: document.ID, SlugID: document.ID, Title: noticeMarker + " document", Creator: data.Viewer, TeamIDs: []string{team}, CreatedAt: now, UpdatedAt: now},
+			domain.Document{ID: archived.ID, SlugID: archived.ID, Title: noticeMarker + " archived document", Creator: data.Viewer, TeamIDs: []string{team}, CreatedAt: now, UpdatedAt: now, ArchivedAt: &now})
+		for _, item := range data.Issues {
+			if item.Team.ID == team {
+				issue = item.ID
+			}
+		}
+	})
+	if issue == "" {
+		page := authRequest[struct{ Items []domain.Issue }](t, p.admin, http.MethodGet, p.peers.first.URL+"/api/issue-records?teamId="+team, nil, p.workspace, http.StatusOK)
+		issue = page.Items[0].ID
+	}
+	notices["document mention"] = domain.Notification{Type: "documentMention", Category: "mentions", SourceType: "document", SourceID: document.ID, Title: noticeMarker + " document", Text: "Ada mentioned you"}
+	notices["archived document"] = domain.Notification{Type: "documentMention", Category: "mentions", SourceType: "document", SourceID: archived.ID, Title: noticeMarker + " archived document"}
+	notices["agent reply on an issue"] = domain.Notification{Type: agentReplyNotificationType, Category: "comments", SourceType: "agentSession", SourceID: "task", IssueID: issue, Title: noticeMarker + " issue", Text: "Flow replied: " + noticeMarker}
+	notices["issue"] = domain.Notification{Type: "comment", Category: "comments", SourceType: "issue", SourceID: issue, IssueID: issue}
+	sources = map[string]string{}
+	other = idgen.New("notice_")
+	p.seed(t, func(data *domain.Bootstrap) {
+		clear(sources)
+		add := func(id string, notice domain.Notification) {
+			notice.ID, notice.RecipientID, notice.Actor, notice.CreatedAt, notice.UpdatedAt = id, recipient.ID, data.Viewer, now, now
+			data.Notifications = append(data.Notifications, notice)
+		}
+		for name, notice := range notices {
+			id := idgen.New("notice_")
+			sources[id] = name
+			add(id, notice)
+		}
+		// About an issue that is gone: nobody can open it, with access or without.
+		add(idgen.New("notice_"), domain.Notification{Type: "comment", Category: "comments", SourceType: "issue", SourceID: "gone_" + team, IssueID: "gone_" + team})
+		add(other, domain.Notification{Type: "integration", Category: "integrations", SourceType: "webhook", SourceID: "hook", Title: "Webhook disabled"})
+	})
+	return team, sources, other
+}
+
+// A person sees the notifications about what they can open now: in the list,
+// its number, bootstrap, the open stream, the tools and the chat command. The
+// others can neither be changed nor counted, and come back with the access.
+func TestInboxFollowsCurrentAccess(t *testing.T) {
+	p := newNoticePeers(t)
+	client, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Inbox reader", idgen.New("inbox-reader")+"@example.com", "member")
+	team, sources, other := p.inboxNotices(t, user)
+	member := func(on bool) {
+		t.Helper()
+		authRequest[any](t, p.admin, http.MethodPut, p.peers.first.URL+"/api/workspaces/"+p.workspace+"/teams/"+team+"/members/"+user.ID, map[string]any{"member": on}, "", http.StatusNoContent)
+	}
+	member(true)
+	everything := append(slices.Collect(maps.Keys(sources)), other)
+	slices.Sort(everything)
+	named := func(ids []string) (names []string) {
+		for _, id := range ids {
+			names = append(names, sources[id])
+		}
+		return names
+	}
+	missing := func(want, got []string) (ids []string) {
+		for _, id := range want {
+			if !slices.Contains(got, id) {
+				ids = append(ids, id)
+			}
+		}
+		return ids
+	}
+	check := func(stage string, want []string) {
+		t.Helper()
+		for index, host := range []string{p.peers.first.URL, p.peers.second.URL} {
+			page := store.NotificationPage{}
+			ids := func(items []domain.Notification) (ids []string) {
+				for _, item := range items {
+					ids = append(ids, item.ID)
+				}
+				slices.Sort(ids)
+				return ids
+			}
+			// The second server has the change a moment later.
+			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+				page = authRequest[store.NotificationPage](t, client, http.MethodGet, host+"/api/notifications?limit=100", nil, p.workspace, http.StatusOK)
+				if index == 0 || slices.Equal(ids(page.Notifications), want) {
+					break
+				}
+			}
+			if got := ids(page.Notifications); !slices.Equal(got, want) || page.UnreadCount != len(want) {
+				t.Errorf("%s, server %d: list misses %q and adds %q; %d unread, want %d", stage, index, named(missing(want, got)), named(missing(got, want)), page.UnreadCount, len(want))
+			}
+			state := authRequest[store.NotificationState](t, client, http.MethodGet, host+"/api/notifications/state", nil, p.workspace, http.StatusOK)
+			if state.UnreadCount != len(want) {
+				t.Errorf("%s, server %d: unread number %d, want %d", stage, index, state.UnreadCount, len(want))
+			}
+			data := authRequest[struct{ Notifications []domain.Notification }](t, client, http.MethodGet, host+"/api/bootstrap", nil, p.workspace, http.StatusOK)
+			if got := ids(data.Notifications); !slices.Equal(got, want) {
+				t.Errorf("%s, server %d: bootstrap misses %q and adds %q", stage, index, named(missing(want, got)), named(missing(got, want)))
+			}
+			service := p.peers.servers[index]
+			actor := mcpActor{WorkspaceKey: p.workspace, User: user}
+			view, err := service.store.PagedWorkspaceMetadata(store.WithColdWork(t.Context(), "delivery-scheduler"), p.workspace, user.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed, err := service.listMCPNotifications(t.Context(), actor, view, map[string]any{"limit": 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := json.Marshal(listed)
+			for id, name := range sources {
+				if strings.Contains(string(raw), id) && !slices.Contains(want, id) {
+					t.Errorf("%s, server %d: the tools list %q", stage, index, name)
+				}
+			}
+		}
+	}
+	check("with access", everything)
+	member(false)
+	check("without access", []string{other})
+
+	streams := map[string]*inboxStream{}
+	for _, mode := range []string{"", "?sync=2"} {
+		streams[mode] = openInboxStream(t, client, p.peers.first.URL, p.workspace, mode)
+	}
+	host := p.peers.first.URL + "/api/notifications"
+	for id, name := range sources {
+		if status := authRequestStatus(t, client, http.MethodPatch, host+"/"+id, map[string]any{"read": true}, p.workspace); status != http.StatusNotFound {
+			t.Errorf("a change of the hidden %q answers %d", name, status)
+		}
+	}
+	// The app changes the rows itself, for instance to add up reactions.
+	for id := range sources {
+		if _, err := p.peers.stores[0].UpdateNotificationRecord(t.Context(), p.workspace, user.ID, id, "notification.updated", nil, func(item *domain.Notification) { item.OccurrenceCount += 5 }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := p.peers.stores[0].UpdateNotificationRecord(t.Context(), p.workspace, user.ID, other, "notification.updated", nil, func(item *domain.Notification) { item.OccurrenceCount += 5 }); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(streams[""].String(), other); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the open row is not on the stream")
+		}
+	}
+	for mode, stream := range streams {
+		for id, name := range sources {
+			if strings.Contains(stream.String(), id) {
+				t.Errorf("stream %q names the hidden %q", mode, name)
+			}
+		}
+	}
+	if result := authRequest[map[string]int](t, client, http.MethodPost, host+"/batch", map[string]any{"action": "markAllRead"}, p.workspace, http.StatusOK); result["updated"] != 1 {
+		t.Errorf("mark all read changed %d rows, want 1", result["updated"])
+	}
+	if result := authRequest[map[string]int](t, client, http.MethodPost, host+"/batch", map[string]any{"action": "markUnread", "ids": everything}, p.workspace, http.StatusOK); result["updated"] != 1 {
+		t.Errorf("a selection with hidden rows changed %d rows, want 1", result["updated"])
+	}
+	member(true)
+	check("with access again", everything)
+}
