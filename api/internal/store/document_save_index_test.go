@@ -141,6 +141,44 @@ func TestDocumentSaveProjectIndex(t *testing.T) {
 	}
 }
 
+// An index with fewer projects than SQL has at the same revision must not
+// answer: here it lacks the only project that links the document.
+func TestDocumentSaveProjectIndexPartial(t *testing.T) {
+	f := newKeptIndexFixture(t)
+	doc := domain.Document{ID: "ci-doc-1"}
+	want := []string{"ci-project-04"}
+	if got := checkSaveProjectIndex(t, f.view, f.ws, doc, "hit"); !slices.Equal(got, want) {
+		t.Fatalf("linked project %q", got)
+	}
+	source, err := f.view.retainMetadataLogicalSource(t.Context(), f.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Release()
+	field, _, _ := metadataLogicalField("projects")
+	storage := source.fields[field].source
+	whole := storage.documentProjects
+	partial := &documentProjectIndex{frame: whole.frame, present: whole.present, recordIDs: whole.recordIDs, projects: map[string][]int{}, slugs: map[string][]int{}, resources: map[string][]int{}, nextPosition: whole.nextPosition}
+	for _, row := range whole.rows {
+		if row.id == want[0] {
+			continue
+		}
+		partial.projects[row.id] = []int{len(partial.rows)}
+		for _, resource := range row.resources {
+			partial.resources[resource] = append(partial.resources[resource], len(partial.rows))
+		}
+		partial.rows = append(partial.rows, row)
+	}
+	if len(partial.rows) != len(whole.rows)-1 {
+		t.Fatal("the index still has the project")
+	}
+	storage.documentProjects = partial
+	defer func() { storage.documentProjects = whole }()
+	if got := checkSaveProjectIndex(t, f.view, f.ws, doc, "incomplete"); !slices.Equal(got, want) {
+		t.Fatalf("a partial index answered: %q", got)
+	}
+}
+
 func TestDocumentSaveProjectIndexOrderBudget(t *testing.T) {
 	if journalScaleDatabaseConfig(t).Driver != "postgres" {
 		t.Skip("PostgreSQL collation")

@@ -1436,6 +1436,7 @@ dialect	./internal/store	TestDocumentSaveMySQLCommitAllowsJournalLatency
 dialect	./internal/store	TestDocumentSaveProjectIndex
 dialect	./internal/store	TestDocumentSaveProjectIndexConfirmation
 dialect	./internal/store	TestDocumentSaveProjectIndexOrderBudget
+dialect	./internal/store	TestDocumentSaveProjectIndexPartial
 dialect	./internal/store	TestDocumentSaveProjectIndexRandom
 dialect	./internal/store	TestDocumentSaveProjectIndexRepair
 dialect	./internal/store	TestDocumentSaveProjectIndexSQLiteKeys
