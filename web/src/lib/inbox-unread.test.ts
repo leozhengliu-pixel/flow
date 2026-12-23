@@ -32,4 +32,28 @@ describe('inbox unread (paged workspaces)', () => {
     await vi.advanceTimersByTimeAsync(2000)
     expect(inboxUnread.state).toEqual({ count: 4, workspaceKey: 'acme' })
   })
+
+  it('the last number is read after the last event', async () => {
+    vi.useFakeTimers()
+    const answers: ((unreadCount: number) => void)[] = []
+    vi.mocked(fetchInboxNotifications).mockImplementation(() => new Promise(resolve => { answers.push(unreadCount => { resolve({ notifications: [], unreadCount }) }) }))
+    inboxUnread.schedule('acme', 0)
+    await vi.advanceTimersByTimeAsync(0)
+    // Access changes while that read waits: the next one starts after it.
+    inboxUnread.schedule('acme', 2000)
+    await vi.advanceTimersByTimeAsync(2000)
+    answers[0](9)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(answers).toHaveLength(2)
+    answers[1](1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inboxUnread.state.count).toBe(1)
+    // A number that a list has read meanwhile is newer than the one on its way.
+    inboxUnread.schedule('acme', 0)
+    await vi.advanceTimersByTimeAsync(0)
+    inboxUnread.set(3, 'acme')
+    answers[2](9)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inboxUnread.state.count).toBe(3)
+  })
 })

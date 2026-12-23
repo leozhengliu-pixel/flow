@@ -133,14 +133,27 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     setPage(current => current.scope === targetScope ? { ...current, items: upsertAll(current.items, [notification]) } : current)
   }, [scopeKey])
 
+  /** Applies the answer to an action on a row that is still listed. */
+  const replace = useCallback((notification: Notification | undefined) => {
+    if (!notification || typeof notification !== 'object' || !('id' in notification)) return
+    setPage(current => current.scope === scopeKey ? { ...current, items: current.items.map(item => item.id === notification.id ? notification : item) } : current)
+  }, [scopeKey])
+
   const selectedLoaded = Boolean(selectedId && activePage.items.some(item => item.id === selectedId))
   useEffect(() => {
     if (!enabled || !selectedId || selectedLoaded || !activePage.settled) return
     const abort = new AbortController()
     const params = new URLSearchParams({ id: selectedId, includeSnoozed: 'true', limit: '1' })
-    void fetchInboxNotifications(`?${params}`, abort.signal, workspaceKey).then(page => {
-      if (!abort.signal.aborted) upsert(page.notifications[0])
-    }).catch(() => undefined)
+    const read = () => {
+      const run = generation.current
+      void fetchInboxNotifications(`?${params}`, abort.signal, workspaceKey).then(page => {
+        if (abort.signal.aborted) return
+        // A reload that started meanwhile may have taken the row away.
+        if (run !== generation.current) read()
+        else upsert(page.notifications[0])
+      }).catch(() => undefined)
+    }
+    read()
     return () => abort.abort()
   }, [activePage.settled, enabled, selectedLoaded, selectedId, upsert, workspaceKey])
 
@@ -241,6 +254,6 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     error: activePage.error,
     reload,
     loadMore,
-    upsert,
+    replace,
   }
 }
