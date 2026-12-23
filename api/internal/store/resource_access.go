@@ -92,6 +92,10 @@ func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal st
 	if shared, ok := eventPolicySourceFor(ctx, s, workspace, stamp); ok {
 		data, current = shared, true
 	}
+	round := roundPolicyFor(ctx, s, workspace)
+	if !current {
+		data, current = round.lookup(stamp, epoch)
+	}
 	if !current {
 		memo := resourcePolicyMemoFor(ctx, s, workspace)
 		var reused bool
@@ -103,7 +107,7 @@ func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal st
 					return AccessContext{}, err
 				}
 			}
-		} else if installedPolicy && s.BoundedMetadataEnabled() && s.RecordJournalReady() {
+		} else if (installedPolicy || round != nil) && s.BoundedMetadataEnabled() && s.RecordJournalReady() {
 			work, err := s.retainInstalledResourcePolicy(ctx, workspace, stamp)
 			if err != nil {
 				return AccessContext{}, err
@@ -128,6 +132,7 @@ func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal st
 				}
 			}
 		}
+		round.remember(ctx, stamp, epoch, data)
 	}
 	user, role, members, err := s.resourceAccessPrincipal(ctx, data.Workspace.ID, principal)
 	if err != nil {

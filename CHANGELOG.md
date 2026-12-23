@@ -7,6 +7,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Check access again when a notification email, email digest or personal chat message is sent. One about an issue, document, review, project, initiative or update thread goes only to active members who can open it at that moment, a Pulse summary only to those who can open everything it names, a notice about a disabled webhook only to administrators who can open the webhook, a request to approve a coding session only to people who can open the session, and a digest lists and counts only what its recipient can open. If access cannot be checked, nothing is sent and the check is retried up to 8 times. A digest entry that cannot be read waits for the next digest. An agent's reply creates a notification only for people who can open the issue or project of its thread. Invitations, sign-in links and password mail are unchanged.
+- Send reminders about project updates by email, email digest and personal chat message with the project's name, a link to the project and the line the Inbox shows. A reminder that was archived or deleted meanwhile, or is older than three days, is not sent. Desktop notifications show the same line.
+- Send a team-restricted API key only the realtime notification events that its Inbox lists.
+- Apply the workspace's session duration to open document and issue editing connections. A connection closes when its session is older than the workspace allows; the session stays valid for other workspaces.
+- A realtime issue event holds only the projected issue and the ids of issues its viewer can read. Someone who loses an issue is still told to drop it.
+- Send progress of a workflow run only to people and API keys that can open the workflow.
 - Send missed changes without a delay of several seconds when many tabs open again at the same moment, for example after a restart. A change too large to send at that moment asks the client to load everything again instead of ending the stream without a word.
 - Open realtime event streams reliably when many tabs connect at the same moment. Each stream pays its queue and its first frame from the memory it reserved for opening, so it does not depend on what other openings hold. A stream that still cannot send its first frame is answered with 503 and `Retry-After`.
 - Spread the reconnects of open tabs after the server closed their realtime event streams at the same moment. A tab waits a random time between half and all of its retry delay; the first retry still comes within one second.
