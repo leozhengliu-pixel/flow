@@ -357,14 +357,16 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Search reuses only the same policy, transaction and workspace binding.
 		// Membership entries use the epoch read by the owner of that transaction.
 		"search_metadata_cache.go": "6c4c17f334ecd7b78fab28dfa52b42c5aaf7fb24d6567c9f2579ec2d3ee72447",
-		// Both logical and resident-policy installs check the sum on the live pool.
-		// The helper masks inherited snapshots and retains only the decision, never the reader.
+		// The live check masks inherited snapshots. Locked writers defer it
+		// until release. Only the same installed source can become exact.
 		// Session creation uses the same expected-source swap as summary writes after commit.
-		"logical_publication.go": "acdc6bbe10b3bb8e08e5b272f5392dc0f99e092b63e2eaff2f51d87740f8b4ad",
+		"logical_publication.go": "2d7744fd0fb956cfe57bb303bb797122cda91ce791d97e5c9fe543ef47a8a4fd",
 		// The editor binds the membership query to its own SQL snapshot.
-		// The reader closes before the callback, and only the committed
-		// overlay can acquire a retained logical source.
-		"document_save_record_fence.go": "d4a48b7bc7fa5a78c0793ec479f1028a2b0c1a78b7112e4ea4d9cf90dd8a787a",
+		// The save copies only project IDs from a retained frame and releases
+		// it before the callback. The transaction stays with the attempt.
+		// The committed overlay derives its lookup indexes from the source it
+		// retains, and that source is released with the installation.
+		"document_save_record_fence.go": "3c3b363e1fa80d19c3d526098f82ef9d18af22af9654b6626518d99bb20c32e4",
 		// Authority exports only workspace ID and epoch for the session handoff.
 		// Bind the scalar epoch to the existing reader, workspace and stamp without retaining another source.
 		// Stage accounting retains only durations and a fixed source label, never the reader or policy.

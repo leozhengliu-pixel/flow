@@ -3,15 +3,17 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 
 	"flow/api/internal/domain"
 )
 
-// The snapshot stamp is only an installation hint. The write depends on
-// these record versions and the authority epoch, never on the workspace sum.
+// The stamp can certify a prepared lookup. The write still depends on
+// record versions and the authority epoch.
 type documentSaveFence struct {
 	stamp    copyStamp
 	versions map[RecordKey]int64
@@ -356,17 +358,152 @@ func (e *residentDocumentEdit) reverseProjects(ctx context.Context, tx *sqlTx) (
 	return ids, rows.Err()
 }
 
+// indexedSaveProjects copies IDs from one retained frame without building an index.
+// On MySQL with application capture, SQL outside Flow may go unseen until resync is scheduled.
+func (e *residentDocumentEdit) indexedSaveProjects(ctx context.Context) ([]string, int, string, error) {
+	source, err := e.store.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), e.workspace)
+	if err != nil {
+		return nil, 0, "project-index.no-source", nil
+	}
+	defer source.Release()
+	if source.behind.Load() {
+		return nil, 0, "project-index.behind", nil
+	}
+	stamp := source.Stamp()
+	if stamp.workspaceID == "" || stamp.revision < 0 || stamp != e.saveFence.stamp {
+		return nil, 0, "project-index.other-revision", nil
+	}
+	field, _, _ := metadataLogicalField("projects")
+	frame := source.fields[field]
+	index := frame.documentProjectIndex()
+	if index == nil {
+		return nil, 0, "project-index.no-index", nil
+	}
+	if frame.blocked || frame.unavailable || frame.generic || index.frame.source != frame.source ||
+		!index.present || !index.recordIDs || len(index.rows) != len(index.projects) {
+		return nil, 0, "project-index.incomplete", nil
+	}
+	// SQLite orders TEXT before BLOB. The commit check compares that order.
+	ordinals := index.resources[e.base.selectedID]
+	var records map[string]coldPublishRecord
+	if len(ordinals) > 1 && e.store.dialect == "sqlite" {
+		state := source.fenceState.Load()
+		if state == nil || state.stamp != stamp || !state.fenceableCollection("projects") || len(state.records["projects"]) != len(index.rows) {
+			return nil, 0, "project-index.incomplete", nil
+		}
+		records = state.records["projects"]
+	}
+	// Ordinals are appended in collection order, including adjacent duplicates.
+	var ids []string
+	for i, ordinal := range ordinals {
+		if i > 0 && ordinal == ordinals[i-1] {
+			continue
+		}
+		id := index.rows[ordinal].id
+		if _, ok := records[id]; records != nil && !ok {
+			return nil, 0, "project-index.incomplete", nil
+		}
+		if err := e.owner.reserve(ctx, uint64(len(id))+32); err != nil {
+			return nil, 0, "", err
+		}
+		ids = append(ids, strings.Clone(id))
+	}
+	slices.SortFunc(ids, func(a, b string) int {
+		if records == nil || records[a].physical == records[b].physical {
+			return strings.Compare(a, b)
+		}
+		if records[a].physical {
+			return 1
+		}
+		return -1
+	})
+	return ids, len(index.rows), "project-index.hit", nil
+}
+
+// Bind the index to the version sum's snapshot, including a pending workspace
+// repair. Compare the live row count to reject inline or partial collections.
+func (e *residentDocumentEdit) prepareReverseProjects(ctx context.Context, tx *sqlTx) ([]string, error) {
+	mark := len(e.owner.release)
+	ids, n, reason, err := e.indexedSaveProjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	scan := func(reason string, haveSum bool) ([]string, error) {
+		// The scan owns its result. Return the index copy's budget first.
+		for _, release := range e.owner.release[mark:] {
+			release()
+		}
+		e.owner.release = e.owner.release[:mark]
+		countSaveLookup(reason)
+		if !haveSum {
+			sum, err := e.projectVersionSum(ctx, tx)
+			if err != nil {
+				return nil, err
+			}
+			e.saveFence.projects = sum
+		}
+		return e.reverseProjects(ctx, tx)
+	}
+	if reason != "project-index.hit" {
+		return scan(reason, false)
+	}
+	coverage, args := recordJournalCoverageSQL(tx, e.workspace)
+	id := e.saveFence.stamp.workspaceID
+	pending, journal := "p.workspace_id=?", "j.workspace_id=?"
+	args = append(args, id, id)
+	if tx.dialect == "mysql" {
+		// Seek by the indexed column and still require byte equality.
+		pending += " AND p.workspace_id=CAST(? AS BINARY)"
+		journal += " AND j.workspace_id=CAST(? AS BINARY)"
+		args = append(args, id, id)
+	}
+	query := "SELECT COALESCE(SUM(version),0),COUNT(CASE WHEN deleted=0 THEN 1 END),(" + coverage +
+		")+CASE WHEN " + e.store.recordJournalMarkersSQL(pending, journal) + " THEN 1 ELSE 0 END"
+	var live, gaps int
+	dest := []any{&e.saveFence.projects, &live, &gaps}
+	// PostgreSQL project keys use the database's default collation.
+	var ordered []byte
+	if len(ids) > 1 && tx.dialect == "postgres" {
+		var work uint64
+		for _, id := range ids {
+			work += uint64(32*len(id) + 128)
+		}
+		_, release, err := e.store.tryMetadataWork(ctx, int(work), true)
+		if errors.Is(err, ErrMetadataWorkBudget) {
+			return scan("project-index.incomplete", false)
+		}
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		raw, err := json.Marshal(ids)
+		if err != nil {
+			return nil, err
+		}
+		query += ", (SELECT json_agg(id ORDER BY id) FROM json_array_elements_text(CAST(? AS json)) p(id))"
+		args = append(args, string(raw))
+		dest = append(dest, &ordered)
+	}
+	query += " FROM record_versions WHERE workspace_key=? AND field='projects'"
+	if err := tx.QueryRowContext(ctx, query, append(args, e.workspace)...).Scan(dest...); err != nil {
+		return nil, err
+	}
+	if gaps != 0 || !e.store.RecordJournalReady() || live != n {
+		return scan("project-index.incomplete", true)
+	}
+	countSaveLookup(reason)
+	if ordered != nil {
+		err = json.Unmarshal(ordered, &ids)
+	}
+	return ids, err
+}
+
 func (e *residentDocumentEdit) readSaveLinks(ctx context.Context, tx *sqlTx) error {
 	b := e.base
 	ids := slices.Clone(e.profile.request.ProjectIDs)
 	issues := slices.Clone(e.profile.scope.IssueIDs)
 	if doc, ok := b.selectedDocument(); ok {
-		sum, err := e.projectVersionSum(ctx, tx)
-		if err != nil {
-			return err
-		}
-		e.saveFence.projects = sum
-		reverse, err := e.reverseProjects(ctx, tx)
+		reverse, err := e.prepareReverseProjects(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -620,6 +757,7 @@ func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadat
 	if err != nil || candidate == nil {
 		return
 	}
+	e.keepSaveIndexes(ctx, source, candidate)
 	if candidate.setPublicationStamp(final, final) != nil || !s.writeMu.TryLock() {
 		candidate.Release()
 		return
@@ -629,6 +767,38 @@ func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadat
 	if retired != nil {
 		retired.Release()
 	}
+}
+
+// The candidate's changed collections start without lookup indexes. Derive
+// them from the ones of the source it was built from, or the next save has to
+// read every header again. A failure only leaves that work to the next save.
+func (e *residentDocumentEdit) keepSaveIndexes(ctx context.Context, source, candidate *metadataLogicalSource) {
+	field, _, _ := metadataLogicalField("projects")
+	if prior := source.fields[field].documentProjectIndex(); prior != nil {
+		// Copied rows are recognized by the origin of their frame. The
+		// changed ones are read from the candidate itself.
+		_, _ = buildDocumentProjectIndex(ctx, candidate, prior, nil, false)
+	}
+	field, _, _ = metadataLogicalField("documents")
+	prior := source.fields[field].documentPointIndex()
+	if prior == nil || e.saveFence.create != nil {
+		// A new document moves the ordinals of all others.
+		return
+	}
+	var changes []residentRecordChange
+	for _, change := range e.changes {
+		if change.field != "documents" {
+			continue
+		}
+		// Saves name their rows by record key only.
+		ordinals := prior.byID[change.id]
+		if len(ordinals) != 1 {
+			return
+		}
+		change.ordinal = ordinals[0]
+		changes = append(changes, change)
+	}
+	_, _ = buildDocumentPointIndex(ctx, candidate.fields[field], prior, changes)
 }
 
 func (e *residentDocumentEdit) saveCandidate(ctx context.Context, source *metadataLogicalSource) (*metadataLogicalSource, error) {

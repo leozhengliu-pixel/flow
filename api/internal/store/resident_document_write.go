@@ -30,14 +30,25 @@ var (
 	residentWritesFellBack atomic.Int64
 	residentOrdinalWalks   atomic.Int64
 	residentWriteReasons   sync.Map // reason -> *atomic.Int64
+	residentSaveLookups    sync.Map // outcome -> *atomic.Int64
 )
 
+func countSaveLookup(outcome string) {
+	count, _ := residentSaveLookups.LoadOrStore(outcome, new(atomic.Int64))
+	count.(*atomic.Int64).Add(1)
+}
+
 // ResidentWriteStatsForTesting reports the resident write counters, with the
-// fallback reasons as "fallback:<reason>".
+// fallback reasons as "fallback:<reason>" and how document saves found their
+// projects as "project-index.<outcome>".
 func ResidentWriteStatsForTesting() map[string]int64 {
 	stats := map[string]int64{"made": residentWritesMade.Load(), "fellBack": residentWritesFellBack.Load(), "ordinalWalks": residentOrdinalWalks.Load()}
 	residentWriteReasons.Range(func(key, value any) bool {
 		stats["fallback:"+key.(string)] = value.(*atomic.Int64).Load()
+		return true
+	})
+	residentSaveLookups.Range(func(key, value any) bool {
+		stats[key.(string)] = value.(*atomic.Int64).Load()
 		return true
 	})
 	return stats

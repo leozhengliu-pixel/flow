@@ -1020,6 +1020,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 		if err := candidate.setStamp(sourceStamp); err != nil {
 			return err
 		}
+		s.confirmPublicationOnUnlock(ctx, workspace, candidate, finalStamp, policyWrite)
 		if policyWrite {
 			// The writeMu serializes policy cost changes in this store. The
 			// precommit check guarantees installation fits after commit too.

@@ -374,6 +374,7 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 		candidate.mu.Lock()
 		candidate.stamp = finalStamp
 		candidate.mu.Unlock()
+		s.confirmPublicationOnUnlock(ctx, workspace, candidate, finalStamp, false)
 		s.installMetadataLogicalSourceTimed(ctx, workspace, candidate, true)
 		candidate = nil
 		s.mu.Lock()

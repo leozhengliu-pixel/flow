@@ -28,6 +28,7 @@ type coldWriteMutex struct {
 	// the lock, so no other writer runs between its base, its commit and
 	// the parent's image.
 	onLock, onUnlock func()
+	confirm          func() // Set by the holder, run synchronously after release.
 	// stale reports a facade base older than the parent's installed
 	// generation, and refresh brings it up to date. Lock refreshes it
 	// outside the shared lock and takes the lock again (a bounded number of
@@ -217,6 +218,10 @@ func (m *coldWriteMutex) locked() {
 }
 
 func (m *coldWriteMutex) Unlock() {
+	if confirm := m.confirm; confirm != nil {
+		m.confirm = nil
+		defer confirm()
+	}
 	if admission := m.holderAdmission; admission != nil {
 		m.holderAdmission = nil
 		admission.locked.Store(false)
@@ -263,6 +268,7 @@ type coldFullWrite struct {
 }
 
 type coldFullPublication struct {
+	ctx       context.Context
 	workspace string
 	source    *metadataLogicalSource
 	policy    domain.Bootstrap
@@ -552,6 +558,7 @@ func (s *SQLiteStore) prepareColdFullWrite(ctx context.Context, tx *sqlTx, works
 	}
 	costs[workspace] = cost
 	state.prepared = &coldFullPublication{
+		ctx:       ctx,
 		workspace: workspace, source: source, policy: policy, costs: costs,
 		total: total, capture: tx.captureMetadataCommitStamp(workspace),
 	}
@@ -588,6 +595,10 @@ func (s *SQLiteStore) installColdFullWriteLocked(workspace string, write *metada
 		prepared.source.rememberProjectProgressChecks(write.progressChecks)
 	}
 	parent := state.parent
+	parent.confirmPublicationOnUnlock(prepared.ctx, workspace, prepared.source, stamp, true)
+	if prepared.source.behind.Load() {
+		stamp.revision = -1
+	}
 	parent.mu.Lock()
 	r := parent.metadataResidency
 	r.mu.Lock()

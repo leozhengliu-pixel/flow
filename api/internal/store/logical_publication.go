@@ -145,14 +145,41 @@ func (p *metadataLogicalPublication) certifyCommittedStamp(ctx context.Context, 
 	if !p.exact || p.capture.missedPeer || p.store.dialect == "sqlite" {
 		return
 	}
-	// A request snapshot can predate our commit. Keep the request's
-	// cancellation and admission accounting when reading the live pool.
+	if !p.store.committedStampMatches(ctx, p.workspace, final) {
+		p.exact = false
+		p.candidate.behind.Store(true)
+	}
+}
+
+func (s *SQLiteStore) committedStampMatches(ctx context.Context, workspace string, final copyStamp) bool {
+	// A request snapshot can predate our commit. Read the live pool.
 	if _, pinned := ctx.Value(workspaceReadKey{}).(workspaceRead); pinned {
 		ctx = context.WithValue(ctx, workspaceReadKey{}, nil)
 	}
-	if observed, err := readMetadataStamp(ctx, p.store.db, p.workspace); err != nil || observed != final {
-		p.exact = false
-		p.candidate.behind.Store(true)
+	observed, err := readMetadataStamp(ctx, s.db, workspace)
+	return err == nil && observed == final
+}
+
+// Writers that install under writeMu keep commit order but withhold the
+// exact source and policy stamps until the live read after unlock.
+func (s *SQLiteStore) confirmPublicationOnUnlock(ctx context.Context, workspace string, candidate *metadataLogicalSource, final copyStamp, policy bool) {
+	if s.dialect == "sqlite" || final.revision < 0 || !policy && candidate.Stamp().revision < 0 {
+		return
+	}
+	candidate.behind.unconfirmed.Store(true)
+	s.writeMu.confirm = func() {
+		if !s.committedStampMatches(ctx, workspace, final) {
+			return
+		}
+		r := s.metadataResidency
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.logical[workspace] == candidate && !candidate.behind.Bool.Load() {
+			if policy {
+				r.stamps[workspace] = final
+			}
+			candidate.behind.unconfirmed.Store(false)
+		}
 	}
 }
 
