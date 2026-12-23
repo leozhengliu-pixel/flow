@@ -117,6 +117,22 @@ func writeStoreRefusal(w http.ResponseWriter, err error) bool {
 	return false
 }
 
+// Delivery clients can retry a temporary failure but treat a 409 as final.
+func writeReceiverConflict(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, store.ErrConcurrentWrite) {
+		return false
+	}
+	status, detail := protocolStoreFailure(w, err)
+	writeError(w, status, detail)
+	return true
+}
+
+func writeReceiverFailure(w http.ResponseWriter, err error, fallback string) {
+	if !writeReceiverConflict(w, err) {
+		writeStoreFailure(w, err, fallback)
+	}
+}
+
 func writeStoreFailure(w http.ResponseWriter, err error, fallback string) {
 	if !writeStoreRefusal(w, err) {
 		writeError(w, http.StatusInternalServerError, fallback)

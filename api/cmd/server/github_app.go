@@ -578,7 +578,7 @@ func (s *server) gitHubAppWebhook(w http.ResponseWriter, r *http.Request) {
 	case codehost.EventInstallation:
 		if err := s.applyGitHubAppInstallationEvent(r.Context(), host, event); err != nil {
 			log.Printf("github app webhook %s: installation: %v", event.DeliveryID, err)
-			writeStoreFailure(w, err, "could not persist webhook")
+			writeReceiverFailure(w, err, "could not persist webhook")
 			return
 		}
 		writeJSON(w, http.StatusAccepted, map[string]any{"deliveryId": event.DeliveryID})
@@ -590,14 +590,15 @@ func (s *server) gitHubAppWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	workspaces, err := s.store.WorkspacesForInstallation(r.Context(), domain.CodeHostGitHub, host.HostName(), event.InstallationID)
 	if err != nil {
-		writeStoreFailure(w, err, "could not route webhook")
+		writeReceiverFailure(w, err, "could not route webhook")
 		return
 	}
-	applied, failed := 0, 0
+	applied := 0
+	var failures []error
 	for _, workspace := range workspaces {
 		claimed, err := s.store.ClaimCodeHostWebhookDelivery(r.Context(), domain.CodeHostGitHub, event.DeliveryID, workspace)
 		if err != nil {
-			failed++
+			failures = append(failures, err)
 			continue
 		}
 		if !claimed {
@@ -607,13 +608,13 @@ func (s *server) gitHubAppWebhook(w http.ResponseWriter, r *http.Request) {
 			log.Printf("github app webhook %s: workspace %s: %v", event.DeliveryID, workspace, err)
 			// Forget the claim so GitHub's redelivery is applied.
 			_ = s.store.ReleaseCodeHostWebhookDelivery(context.WithoutCancel(r.Context()), domain.CodeHostGitHub, event.DeliveryID, workspace)
-			failed++
+			failures = append(failures, err)
 			continue
 		}
 		applied++
 	}
-	if failed > 0 {
-		writeError(w, http.StatusInternalServerError, "could not persist webhook")
+	if len(failures) > 0 {
+		writeReceiverFailure(w, errors.Join(failures...), "could not persist webhook")
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"deliveryId": event.DeliveryID, "workspaces": applied})
