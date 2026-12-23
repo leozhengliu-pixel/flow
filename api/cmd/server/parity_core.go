@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -1037,6 +1038,13 @@ func (s *server) createAgentActivity(w http.ResponseWriter, r *http.Request) {
 		if input.SessionID == "" || input.Type == "" {
 			return errInvalid
 		}
+		if !s.authDisabled {
+			session, err := ownedAgentSession(data, input.SessionID)
+			if err != nil {
+				return err
+			}
+			input.SessionID = session.ID
+		}
 		now := time.Now().UTC()
 		input.ID = parityID("agent_activity")
 		input.Status = "running"
@@ -1048,6 +1056,34 @@ func (s *server) createAgentActivity(w http.ResponseWriter, r *http.Request) {
 	})
 	respondMutation(w, err, http.StatusCreated, item)
 }
+
+// agentActivityOwned refuses an activity of another person's chat like a
+// missing one. An activity never changes its chat and a chat never changes its
+// owner, so the check may precede the write.
+func (s *server) agentActivityOwned(r *http.Request, id string) error {
+	if s.authDisabled {
+		return nil
+	}
+	workspace := workspaceKey(r)
+	data, _, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), workspace, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "agentActivities", ID: id}}}, "agentActivities")
+	if err != nil {
+		return err
+	}
+	index := slices.IndexFunc(data.AgentActivities, func(item domain.AgentActivity) bool { return item.ID == id })
+	if index < 0 {
+		return errNotFound
+	}
+	read, err := s.store.ReadAgentConversation(r.Context(), workspace, authUser(r).ID, data.AgentActivities[index].SessionID, false)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errNotFound
+	}
+	if err != nil {
+		return err
+	}
+	read.Close()
+	return nil
+}
+
 func (s *server) updateAgentActivity(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Status   *string        `json:"status"`
@@ -1055,6 +1091,10 @@ func (s *server) updateAgentActivity(w http.ResponseWriter, r *http.Request) {
 		Metadata map[string]any `json:"metadata"`
 	}
 	if !decodeJSON(w, r, &input) {
+		return
+	}
+	if err := s.agentActivityOwned(r, r.PathValue("id")); err != nil {
+		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
 	var item domain.AgentActivity
