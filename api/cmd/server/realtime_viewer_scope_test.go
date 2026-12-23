@@ -2,14 +2,19 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -368,6 +373,92 @@ func TestRealtimeNotificationFollowsKeyTeams(t *testing.T) {
 	}
 }
 
+// An event names no issue that the viewer cannot read, wherever it is in the
+// frame.
+func TestRealtimeEventsNameOnlyReadableIssues(t *testing.T) {
+	for _, delivery := range []struct {
+		name, query string
+		alone       bool
+	}{{"one stream", "", true}, {"several streams", "", false}, {"summary", "?sync=2", false}} {
+		for _, viewer := range []string{"guest", "key"} {
+			t.Run(delivery.name+"/"+viewer, func(t *testing.T) {
+				p := newScopeFixture(t)
+				client := (*http.Client)(nil)
+				if viewer == "key" {
+					client = p.keyClient(t, p.home)
+				} else {
+					client, _ = resourceAccessScaleJoin(t, p.scalePlatformFixture, "Guest", idgen.New("guest")+"@example.com", "guest", p.home)
+				}
+				_, grantee := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Grantee", idgen.New("grantee")+"@example.com", "member", p.home)
+				open := p.newIssue(t, p.admin, p.home, "Open", nil)
+				secret := p.newIssue(t, p.admin, p.closing, "Secret batch", nil)
+				shared := p.newIssue(t, p.admin, p.closing, "Secret shared", nil)
+				parent := p.newIssue(t, p.admin, p.closing, "Secret parent", nil)
+				child := p.newIssue(t, p.admin, p.home, "Child", map[string]any{"parentId": parent.ID})
+				hidden := map[string]string{"batch issue": secret.ID, "shared issue": shared.ID, "parent issue": parent.ID, "hidden title": "Secret "}
+				for _, id := range []string{secret.ID, shared.ID, parent.ID} {
+					if status := p.status(t, client, "/api/issue-records/"+id); status == http.StatusOK {
+						t.Fatal("the viewer can read a hidden issue")
+					}
+				}
+				if status := p.status(t, client, "/api/issue-records/"+open.ID); status != http.StatusOK {
+					t.Fatalf("the viewer cannot read the open issue: %d", status)
+				}
+				// A summary stream ends when access moves while it is being resolved,
+				// and its client goes on from the last change on a new one.
+				stream := p.follow(t, client, delivery.query)
+				beside := stream
+				if !delivery.alone {
+					beside = p.follow(t, p.admin, delivery.query)
+				}
+				failures := []string{}
+				seen := len(stream.all())
+				step := func(name, method, path string, body any, want int) {
+					t.Helper()
+					if status := authRequestStatus(t, p.admin, method, p.url(0)+path, body, p.workspace); status != want {
+						t.Fatalf("%s: %d", name, status)
+					}
+					before, err := p.peers.stores[0].RecordJournalHead(t.Context(), p.data.Workspace.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					seq, _ := strconv.ParseInt(before, 10, 64)
+					marker := p.newIssue(t, p.admin, p.home, "Marker", nil)
+					scopeWait(t, name+": the marker", func() bool {
+						if delivery.query == "" {
+							return stream.names(marker.ID)
+						}
+						stream.renew(t)
+						beside.renew(t)
+						return slices.ContainsFunc(stream.changeSeqs(), func(change int64) bool { return change > seq })
+					})
+					frames := stream.all()
+					for _, leak := range scopeLeaks(frames[seen:], hidden) {
+						failures = append(failures, name+" | "+leak)
+					}
+					seen = len(frames)
+				}
+				step("batch of an open and a hidden issue", http.MethodPost, "/api/issues/batch", map[string]any{"issueIds": []string{open.ID, secret.ID}, "update": map[string]any{"priority": 2}}, http.StatusOK)
+				step("batch of a hidden issue", http.MethodPost, "/api/issues/batch", map[string]any{"issueIds": []string{secret.ID}, "update": map[string]any{"priority": 3}}, http.StatusOK)
+				step("hidden issue shared with someone else", http.MethodPut, "/api/issues/"+shared.ID+"/permissions", map[string]any{"permissions": []map[string]string{{"subjectType": "user", "subjectId": grantee.ID, "role": "viewer"}}}, http.StatusOK)
+				step("open issue put under a hidden parent", http.MethodPatch, "/api/issues/"+open.ID, map[string]any{"parentId": parent.ID}, http.StatusOK)
+				step("child of a hidden parent edited", http.MethodPatch, "/api/issues/"+child.ID, map[string]any{"priority": 1}, http.StatusOK)
+				step("hidden parent deleted", http.MethodDelete, "/api/issues/"+parent.ID, nil, http.StatusNoContent)
+				if delivery.query != "" {
+					// A summary says that something changed, not which step it was.
+					time.Sleep(time.Second)
+					failures = scopeLeaks(stream.all(), hidden)
+					t.Logf("viewer: %d changes; administrator: %d changes, hidden values %q", len(stream.changeSeqs()), len(beside.changeSeqs()), scopeLeaks(beside.all(), hidden))
+				}
+				if delivery.query == "" && stream.streams[0].ended() {
+					t.Error("the viewer's stream ended before the last step was checked")
+				}
+				reportEach(t, "sent to a viewer without access", failures)
+			})
+		}
+	}
+}
+
 // Progress of a loop of a private team reaches only those who can open it.
 func TestRealtimeLoopRunFollowsLoopAccess(t *testing.T) {
 	p := newScopeFixture(t)
@@ -399,5 +490,300 @@ func TestRealtimeLoopRunFollowsLoopAccess(t *testing.T) {
 	}
 	if !followers["owner"].names(run) {
 		t.Fatal("no event about the last run was sent at all")
+	}
+}
+
+// A viewer who loses an issue is told its id and nothing else about it, in the
+// two lists that clients read, on whichever server the viewer is connected.
+// One who never saw it gets no event, or an event that does not name it.
+func TestRealtimeWithdrawnIssueReachesItsReaders(t *testing.T) {
+	p := newScopeFixture(t)
+	other, otherUser := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Granted", idgen.New("granted")+"@example.com", "guest", p.home)
+	outsider, _ := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Outsider", idgen.New("outsider")+"@example.com", "guest", p.data.Teams[0].ID)
+	permissions := func(id string, users ...string) {
+		t.Helper()
+		grants := []map[string]string{}
+		for _, user := range users {
+			grants = append(grants, map[string]string{"subjectType": "user", "subjectId": user, "role": "viewer"})
+		}
+		if status := authRequestStatus(t, p.admin, http.MethodPut, p.url(0)+"/api/issues/"+id+"/permissions", map[string]any{"permissions": grants}, p.workspace); status != http.StatusOK {
+			t.Fatalf("permissions: %d", status)
+		}
+	}
+	batch := func(update map[string]any, ids ...string) {
+		t.Helper()
+		if status := authRequestStatus(t, p.admin, http.MethodPost, p.url(0)+"/api/issues/batch", map[string]any{"issueIds": ids, "update": update}, p.workspace); status != http.StatusOK {
+			t.Fatalf("batch: %d", status)
+		}
+	}
+	root := p.newIssue(t, p.admin, p.closing, "Shared root", nil)
+	middle := p.newIssue(t, p.admin, p.closing, "Middle", map[string]any{"parentId": root.ID})
+	leaf := p.newIssue(t, p.admin, p.closing, "Leaf", map[string]any{"parentId": middle.ID})
+	elsewhere := p.newIssue(t, p.admin, p.closing, "Elsewhere", nil)
+	shared := p.newIssue(t, p.admin, p.closing, "Shared", nil)
+	moved := p.newIssue(t, p.admin, p.home, "Moved", nil)
+	far := authRequest[domain.Team](t, p.admin, http.MethodPost, p.url(0)+"/api/workspaces/"+p.workspace+"/teams", map[string]any{"name": "Far", "key": "FAR", "private": true}, "", http.StatusCreated)
+	kept := p.newIssue(t, p.admin, p.home, "Kept", nil)
+	lost := p.newIssue(t, p.admin, p.home, "Lost", nil)
+	never := p.newIssue(t, p.admin, far.ID, "Never seen", nil)
+	permissions(kept.ID, p.member.ID)
+	permissions(root.ID, otherUser.ID)
+	permissions(shared.ID, otherUser.ID)
+
+	type viewer struct {
+		client *http.Client
+		loses  bool
+	}
+	for _, change := range []struct {
+		name        string
+		issue       domain.Issue
+		undo, apply func()
+		viewers     map[string]viewer
+		// Issues of the same batch that a loser still reads, and never could.
+		kept, never string
+	}{
+		{"moved to a private team", moved, func() { batch(map[string]any{"teamId": p.home}, moved.ID) }, func() { batch(map[string]any{"teamId": p.closing}, moved.ID) }, map[string]viewer{"member of the old team": {p.client, true}, "guest without the team": {outsider, false}}, "", ""},
+		{"taken from under a shared root", leaf, func() { batch(map[string]any{"parentId": middle.ID}, leaf.ID) }, func() { batch(map[string]any{"parentId": elsewhere.ID}, leaf.ID) }, map[string]viewer{"grantee of the root": {other, true}, "guest without a grant": {outsider, false}}, "", ""},
+		{"grant removed", shared, func() { permissions(shared.ID, otherUser.ID) }, func() { permissions(shared.ID) }, map[string]viewer{"former grantee": {other, true}, "guest without a grant": {outsider, false}}, "", ""},
+		{"three issues moved", lost, func() {
+			batch(map[string]any{"teamId": p.home}, kept.ID, lost.ID)
+			batch(map[string]any{"teamId": far.ID}, never.ID)
+		}, func() { batch(map[string]any{"teamId": p.closing}, kept.ID, lost.ID, never.ID) }, map[string]viewer{"member of the old team": {p.client, true}, "guest without the team": {outsider, false}}, kept.ID, never.ID},
+	} {
+		fiscalMonth := func(month string) {
+			t.Helper()
+			authRequest[domain.WorkspaceSettings](t, p.admin, http.MethodPatch, p.url(0)+"/api/workspace/preferences", map[string]any{"fiscalMonth": month}, p.workspace, http.StatusOK)
+		}
+		check := func(server int, names ...string) {
+			t.Helper()
+			change.undo()
+			streams := map[string]*scopeStream{}
+			for _, name := range names {
+				viewer := change.viewers[name]
+				if reads := p.status(t, viewer.client, "/api/issue-records/"+change.issue.ID) == http.StatusOK; reads != viewer.loses {
+					t.Fatalf("%s: %s reads the issue before: %v", change.name, name, reads)
+				}
+				if change.kept != "" && viewer.loses && p.status(t, viewer.client, "/api/issue-records/"+change.never) == http.StatusOK {
+					t.Fatalf("%s: %s reads the issue of the other team", change.name, name)
+				}
+				streams[name] = openScopeStream(t, viewer.client, p.url(server), p.workspace, "", "")
+			}
+			// Everyone hears of the settings: the first event ends what the other
+			// server still sends of the undo, the second ends the wait.
+			const settled = `"workspace_preferences.updated"`
+			fiscalMonth("February")
+			from := map[string]int{}
+			for name, stream := range streams {
+				stream.waitFor(t, settled)
+				from[name] = len(stream.all())
+			}
+			change.apply()
+			fiscalMonth("January")
+			for name, stream := range streams {
+				scopeWait(t, change.name+": the settings after the change", func() bool {
+					return slices.ContainsFunc(stream.all()[from[name]:], func(frame string) bool { return strings.Contains(frame, settled) })
+				})
+				found := slices.DeleteFunc(stream.all()[from[name]:], func(frame string) bool { return !strings.Contains(frame, `"type":"issue.`) })
+				stream.close()
+				loses := change.viewers[name].loses
+				name = fmt.Sprintf("%s on server %d", name, server+1)
+				if !loses {
+					reportEach(t, change.name+": sent to a "+name, found)
+					continue
+				}
+				var event struct{ Payload map[string]any }
+				if len(found) != 1 || json.Unmarshal([]byte(found[0]), &event) != nil {
+					t.Errorf("%s: %s received %d issue events: %.900s", change.name, name, len(found), strings.Join(found, "\n"))
+					continue
+				}
+				shown := change.issue.ID
+				if change.kept != "" {
+					shown = change.kept
+					rows, _ := event.Payload["issues"].([]any)
+					if len(rows) != 1 || rows[0].(map[string]any)["id"] != change.kept || strings.Contains(found[0], change.never) {
+						t.Errorf("%s: %s received %.900s", change.name, name, found[0])
+					}
+					delete(event.Payload, "issues")
+				}
+				if got, _ := json.Marshal(event.Payload); string(got) != fmt.Sprintf(`{"issueIds":[%q],"removedIssueIds":[%q]}`, shown, change.issue.ID) {
+					t.Errorf("%s: %s received %.600s", change.name, name, found[0])
+				}
+			}
+		}
+		// A single stream projects its events itself; several share them.
+		names := slices.Sorted(maps.Keys(change.viewers))
+		for server := range 2 {
+			for _, name := range names {
+				check(server, name)
+			}
+			check(server, names...)
+		}
+	}
+}
+
+// inheritedGrantsRead begins the read of an issue's ancestors that a batch
+// makes before it locks them.
+const inheritedGrantsRead = `SELECT DISTINCT i.id,COALESCE(i.parent_id`
+
+// Another server changes who can open an issue after the batch that takes the
+// issue away has read its ancestors and before it locks them. The new reader
+// is told to drop the issue too; ancestors that changed repeat the write, and
+// only a write that never finds them at rest is refused.
+func TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile(t *testing.T) {
+	p := newScopeFixture(t)
+	client, reader := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Late", idgen.New("late")+"@example.com", "guest", p.home)
+	elsewhere := p.newIssue(t, p.admin, p.closing, "Elsewhere", nil)
+	grant := map[string]any{"permissions": []map[string]string{{"subjectType": "user", "subjectId": reader.ID, "role": "viewer"}}}
+	shared := p.newIssue(t, p.admin, p.closing, "Shared", nil)
+	if status := authRequestStatus(t, p.admin, http.MethodPut, p.url(1)+"/api/issues/"+shared.ID+"/permissions", grant, p.workspace); status != http.StatusOK {
+		t.Fatalf("permissions: %d", status)
+	}
+	// The hook runs between two statements of the batch, on its goroutine.
+	var meanwhile func()
+	var reads atomic.Int64
+	var between atomic.Bool
+	batches := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.peers.first.Config.Handler.ServeHTTP(w, r.WithContext(store.WithSQLStatementObserver(r.Context(), func(query string) {
+			if between.CompareAndSwap(true, false) {
+				meanwhile()
+			}
+			if strings.Contains(query, inheritedGrantsRead) {
+				reads.Add(1)
+				between.Store(true)
+			}
+		})))
+	}))
+	t.Cleanup(batches.Close)
+	f := &scopeFollower{open: func(t *testing.T, since string) *scopeStream {
+		return openScopeStream(t, client, p.url(1), p.workspace, "", since)
+	}}
+	f.streams = append(f.streams, f.open(t, ""))
+	for _, test := range []struct {
+		name string
+		// change runs on the other server at the numbered read of the ancestors.
+		change func(read int64, root, middle string) (method, path string, input any)
+		reads  int64
+		status int
+	}{
+		{"a grant above the issue", func(read int64, root, _ string) (string, string, any) {
+			if read > 1 {
+				return "", "", nil
+			}
+			return http.MethodPut, "/api/issues/" + root + "/permissions", grant
+		}, 0, http.StatusOK},
+		{"another ancestor", func(read int64, _, middle string) (string, string, any) {
+			if read > 1 {
+				return "", "", nil
+			}
+			return http.MethodPatch, "/api/issues/" + middle, map[string]any{"parentId": shared.ID}
+		}, 2, http.StatusOK},
+		{"another ancestor every time", func(read int64, root, middle string) (string, string, any) {
+			return http.MethodPatch, "/api/issues/" + middle, map[string]any{"parentId": []string{root, shared.ID}[read%2]}
+		}, 5, http.StatusConflict},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := p.newIssue(t, p.admin, p.closing, "Root", nil)
+			middle := p.newIssue(t, p.admin, p.closing, "Middle", map[string]any{"parentId": root.ID})
+			leaf := p.newIssue(t, p.admin, p.closing, "Leaf", map[string]any{"parentId": middle.ID})
+			read := func() int {
+				return authRequestStatus(t, client, http.MethodGet, p.url(1)+"/api/issue-records/"+leaf.ID, nil, p.workspace)
+			}
+			if status := read(); status == http.StatusOK {
+				t.Fatal("the reader opens the issue before the change")
+			}
+			reads.Store(0)
+			between.Store(false)
+			meanwhile = func() {
+				method, path, input := test.change(reads.Load(), root.ID, middle.ID)
+				if method == "" {
+					return
+				}
+				if status := authRequestStatus(t, p.admin, method, p.url(1)+path, input, p.workspace); status != http.StatusOK {
+					t.Errorf("%s %s: %d", method, path, status)
+				}
+				if status := read(); reads.Load() == 1 && status != http.StatusOK {
+					t.Errorf("the new reader cannot open the issue: %d", status)
+				}
+			}
+			body, _ := json.Marshal(map[string]any{"issueIds": []string{leaf.ID}, "update": map[string]any{"parentId": elsewhere.ID}})
+			request, _ := http.NewRequest(http.MethodPost, batches.URL+"/api/issues/batch", bytes.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("X-Workspace-Key", p.workspace)
+			response, err := p.admin.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer, _ := io.ReadAll(response.Body)
+			response.Body.Close()
+			if response.StatusCode != test.status || test.status == http.StatusConflict && !strings.Contains(string(answer), store.ErrConcurrentWrite.Error()) {
+				t.Fatalf("batch: %d %.300s", response.StatusCode, answer)
+			}
+			if got := reads.Load(); got == 0 || test.reads != 0 && got != test.reads {
+				t.Errorf("the batch read the ancestors %d times, want %d", got, test.reads)
+			}
+			if test.status != http.StatusOK {
+				return
+			}
+			if status := read(); status == http.StatusOK {
+				t.Fatal("the reader still opens the issue")
+			}
+			marker := p.newIssue(t, p.admin, p.home, "Marker", nil)
+			scopeWait(t, "the marker", func() bool { f.renew(t); return f.names(marker.ID) })
+			if want := fmt.Sprintf(`"removedIssueIds":[%q]`, leaf.ID); !f.names(want) {
+				t.Errorf("the reader was not told to drop the issue: %.900s", strings.Join(f.all(), "\n"))
+			}
+		})
+	}
+}
+
+// The payload of an issue event says nothing beside the projected issue.
+func TestProjectedIssuePayloadKeepsKnownFields(t *testing.T) {
+	event := domain.RealtimeEvent{Type: "issue.updated", AggregateID: "issue", Payload: json.RawMessage(`{"parentId":"hidden","title":"Title","issueIds":["hidden"],"issueAccess":[{"id":"hidden"}],"issue":{"id":"stored"},"commentActionsChanged":true}`)}
+	raw, _ := json.Marshal(projectedIssuePayload(event, map[string]string{"id": "issue"}))
+	if want := `{"commentActionsChanged":true,"entity":{"id":"issue"},"issue":{"id":"issue"}}`; string(raw) != want {
+		t.Errorf("payload = %s, want %s", raw, want)
+	}
+	event.Payload = nil
+	raw, _ = json.Marshal(projectedIssuePayload(event, map[string]string{"id": "issue"}))
+	if want := `{"entity":{"id":"issue"}}`; string(raw) != want {
+		t.Errorf("payload = %s, want %s", raw, want)
+	}
+}
+
+// The record that an event carries stays small, and past its limit every
+// viewer who cannot read the issue is told to drop it.
+func TestIssueEventAccessIsBounded(t *testing.T) {
+	size := func(access issueEventAccess) int {
+		raw, err := json.Marshal(access)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(raw)
+	}
+	grants := func(count int) []deletedIssueSubject {
+		subjects := []deletedIssueSubject{}
+		for range count {
+			subjects = append(subjects, deletedIssueSubject{Type: "user", ID: idgen.New("user_")})
+		}
+		return subjects
+	}
+	var none, one, most, over, moved issueEventAccess
+	none.reset()
+	one.add(idgen.New("issue_"), idgen.New("team_"), grants(1))
+	most.add(idgen.New("issue_"), idgen.New("team_"), grants(issueEventGrantLimit))
+	over.add("issue", "team", grants(issueEventGrantLimit+1))
+	for range 1000 {
+		moved.add(idgen.New("issue_"), idgen.New("team_"), nil)
+	}
+	t.Logf("recorded access: none %d bytes; one issue with 1 grant %d, with %d grants %d; 1000 moved issues %d", size(none), size(one), issueEventGrantLimit, size(most), size(moved))
+	query := store.IssueRecordQuery{Access: &store.IssueRecordAccess{UserID: "stranger", WorkspaceID: "workspace"}}
+	if got := withdrawnIssueIDs(over.IssueAccess, true, query, []string{"issue"}); len(got) != 1 {
+		t.Errorf("past the limit: %v", got)
+	}
+	if got := withdrawnIssueIDs(none.IssueAccess, true, query, []string{"issue"}); len(got) != 0 {
+		t.Errorf("nobody lost the issue: %v", got)
+	}
+	if got := withdrawnIssueIDs(nil, false, query, []string{"issue"}); len(got) != 1 {
+		t.Errorf("an older server's event: %v", got)
 	}
 }

@@ -128,12 +128,19 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		// Load the named records (and, for family-aware events, their parents
 		// and related issues) in batched id lookups rather than one round trip
 		// per record.
+		inherited, err := s.lockInheritedIssueGrants(ctx, tx, workspace, ids)
+		if err != nil {
+			return err
+		}
 		records, err := s.loadIssueRecordsByID(ctx, tx, workspace, ids, true)
 		if err != nil {
 			return err
 		}
 		for id, record := range records {
 			loaded[id], stored[id] = record.issue, record.raw
+		}
+		if err := inherited.check(ids, loaded); err != nil {
+			return err
 		}
 		if relationOnly {
 			var input struct {

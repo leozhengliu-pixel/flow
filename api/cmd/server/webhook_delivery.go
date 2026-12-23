@@ -1566,6 +1566,8 @@ func withoutRealtimeOnlyFields(eventType string, payload json.RawMessage) json.R
 	switch eventType {
 	case "issue.deleted":
 		names = []string{"issueAccess", "issueIds"}
+	case "issue.batch_updated", "issue.permissions_updated", "issue.permission_updated", "issue.permission_deleted", "issue.shared", "issue.unshared":
+		names = []string{"issueAccess"}
 	case "label.deleted", "issue_label.deleted", "label_group.deleted":
 		names = []string{"deletedScope", "deletedLabelScopes"}
 	default:
@@ -1584,6 +1586,10 @@ func withoutRealtimeOnlyFields(eventType string, payload json.RawMessage) json.R
 	}
 	if !changed {
 		return payload
+	}
+	if len(fields) == 0 && (eventType == "issue.shared" || eventType == "issue.unshared") {
+		// These events have no input of their own.
+		return json.RawMessage(`null`)
 	}
 	stripped, err := json.Marshal(fields)
 	if err != nil {
