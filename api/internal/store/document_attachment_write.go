@@ -55,12 +55,6 @@ func (s *SQLiteStore) AppendDocumentAttachment(ctx context.Context, workspace, r
 		if err := portfolioReadFields(ctx, a.owner, a.source, &data, "workspace", "viewer", "viewerRole"); err != nil {
 			return err
 		}
-		settings, _, _ := metadataLogicalField("workspaceSettings")
-		flags, err := a.owner.projectNode(ctx, a.source.fields[settings], "FeatureFlags")
-		if err != nil {
-			return err
-		}
-		data.WorkspaceSettings = flags.Interface().(domain.WorkspaceSettings)
 		if err := a.loadActor(ctx, &data); err != nil {
 			return err
 		}

@@ -84,10 +84,11 @@ func stageSuggestionPrune(plan *store.PostCommitPlan, workspace, kind string, id
 	}
 }
 
-func projectEditWithSuggestionPrune(ctx context.Context, plan *store.PostCommitPlan, id string, input domain.ProjectMutationInput, removable func(string) bool, updated *domain.Project) func(*domain.Bootstrap) error {
+func projectEditWithSuggestionPrune(plan *store.PostCommitPlan, id string, input domain.ProjectMutationInput, updated *domain.Project) func(*domain.Bootstrap) error {
+	mutate := projectEditCallback(id, input, updated)
 	return func(data *domain.Bootstrap) error {
 		plan.Reset()
-		err := projectEditCallback(id, keepUnseenProjectTeams(ctx, data, id, input), removable, updated)(data)
+		err := mutate(data)
 		if err == nil && input.Archived != nil && *input.Archived && updated.ArchivedAt != nil {
 			plan.Add(store.PostCommitJob{Kind: store.PostCommitPrune, Workspace: data.Workspace.URLKey, Subject: "project", IDs: []string{id}, Before: *updated.ArchivedAt})
 		}

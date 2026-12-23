@@ -139,6 +139,9 @@ func (cache *eventAuthorityReads) load(ctx context.Context, workspace string, re
 			close(pending.ready)
 		}
 		cache.mu.Unlock()
+		if streamCounting {
+			defer func(start time.Time) { streams.joinWait.add(time.Since(start)) }(time.Now())
+		}
 		select {
 		case <-ctx.Done():
 			return eventAuthority{}, ctx.Err()
@@ -163,12 +166,19 @@ func (cache *eventAuthorityReads) load(ctx context.Context, workspace string, re
 	cache.pending[workspace] = pending
 	cache.mu.Unlock()
 	if pending.expected > 1 {
+		cohort := time.Now()
 		timer := time.NewTimer(200 * time.Millisecond)
 		select {
 		case <-pending.ready:
 		case <-timer.C:
+			if streamCounting {
+				streams.cohortTimeouts.Add(1)
+			}
 		}
 		timer.Stop()
+		if streamCounting {
+			streams.cohortWait.add(time.Since(cohort))
+		}
 	} else {
 		runtime.Gosched()
 	}
@@ -181,7 +191,12 @@ func (cache *eventAuthorityReads) load(ctx context.Context, workspace string, re
 		readCtx = context.WithoutCancel(ctx)
 	}
 	readCtx, cancel := context.WithTimeout(readCtx, 2*time.Second)
+	reading := time.Now()
 	pending.value, pending.err = read(readCtx)
+	if streamCounting {
+		streams.cohortReads.Add(1)
+		streams.cohortRead.add(time.Since(reading))
+	}
 	cancel()
 	close(pending.done)
 	if err := ctx.Err(); err != nil {

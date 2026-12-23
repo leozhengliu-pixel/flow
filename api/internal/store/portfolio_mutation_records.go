@@ -60,22 +60,6 @@ func legacyPortfolioRecords(ctx context.Context, data domain.Bootstrap, event st
 		for _, relation := range input.DependencyRelations {
 			read("projects", strings.TrimSpace(relation.ProjectID))
 		}
-		if input.Initiatives != nil {
-			linked := make([]string, 0, len(input.Initiatives))
-			for _, id := range input.Initiatives {
-				linked = append(linked, strings.TrimSpace(id))
-			}
-			for _, project := range data.Projects {
-				if project.ID == profile.ref {
-					linked = append(linked, project.Initiatives...)
-				}
-			}
-			for _, initiative := range data.Initiatives {
-				if slices.Contains(linked, initiative.ID) {
-					write("initiatives", initiative.ID)
-				}
-			}
-		}
 		if input.TeamIDs != nil {
 			for _, document := range data.Documents {
 				if slices.Contains(document.ProjectIDs, profile.ref) {

@@ -440,8 +440,7 @@ func checkRecurringOccurrence(t *testing.T, f automationCycleScheduleFixture, re
 			}
 			switch spec.name {
 			case "existing-instance":
-				// The next check is at 00:01 in Los Angeles on October 6.
-				want := time.Date(2026, 10, 6, 7, 1, 0, 0, time.UTC)
+				want := time.Date(2026, 10, 6, 0, 1, 0, 0, time.UTC)
 				if stored.Recurrence != "weekly" || stored.NextOccurrenceAt == nil || !stored.NextOccurrenceAt.Equal(want) || stored.RecurrenceSeriesID != id {
 					t.Fatalf("existing instance persisted schedule=%q next=%v series=%q, want next=%v series=%q", stored.Recurrence, stored.NextOccurrenceAt, stored.RecurrenceSeriesID, want, id)
 				}

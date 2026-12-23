@@ -25,12 +25,14 @@ application_agents.go:writeApplicationInstallationTx
 application_identity.go:syncInstallationIdentity
 application_uninstall.go:UninstallApplication
 auth.go:AcceptInvitationWithChanges
+auth.go:ChangePassword
 auth.go:DeleteTeamMemberships
 auth.go:EnsureWorkspaceMembership
 auth.go:LoginExternal
 auth.go:LoginExternalIdentityWithPolicy
 auth.go:LoginWithAuthToken
 auth.go:Register
+auth.go:ResetPassword
 auth.go:UpdateMemberIdentity
 auth.go:UpdateMemberRole
 auth.go:UpdateProfile
@@ -39,7 +41,6 @@ auth.go:changeMemberStatus
 auth.go:ensureAuthTestFixture
 auth.go:ensureSeedWorkspaceOwners
 auth.go:provisionExternalMemberships
-auth.go:setPassword
 content_offload.go:migrateOffloadedRecord
 document_budget_fixture.go:seedDocumentBudgetSQLiteProjects
 document_unpack.go:unpackDocumentRow
@@ -53,7 +54,6 @@ issue_scope_mutation.go:mutateIssueScope
 label_deletion.go:labelDeletionWrite
 label_issue_cascade.go:writeIssueLabelPatches
 metadata_catalog_pass.go:normalizeMetadataRecordStorage
-metadata_record_merge.go:materializeMetadataDefault
 oauth_application_credentials.go:IssueApplicationCredential
 oauth_authorization_records.go:CreateOAuthAuthorizationGrant
 oauth_authorization_records.go:RequestOAuthApplicationApproval

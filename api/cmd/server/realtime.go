@@ -178,6 +178,7 @@ func (h *realtimeHub) subscribeLockedMode(workspace, sinceID string, managed boo
 		h.subscribers[workspace] = map[uint64]*realtimeSubscriber{}
 	}
 	h.subscribers[workspace][id] = subscriber
+	countStreamOnline(1)
 	if sinceID != "" && index < 0 {
 		marker := domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}
 		if !subscriber.push(marker) {
@@ -195,6 +196,9 @@ func (h *realtimeHub) subscribeLockedMode(workspace, sinceID string, managed boo
 	return subscriber, func() {
 		h.mu.Lock()
 		if subscribers := h.subscribers[workspace]; subscribers != nil {
+			if subscribers[id] != nil {
+				countStreamOnline(-1)
+			}
 			delete(subscribers, id)
 			if len(subscribers) == 0 {
 				delete(h.subscribers, workspace)
@@ -229,6 +233,7 @@ func (h *realtimeHub) publish(workspace string, event domain.RealtimeEvent) {
 		h.publishInOrderLocked(workspace, event)
 		return
 	}
+	countStreamArrival(event)
 	h.deliverLocked(workspace, event)
 }
 
@@ -246,13 +251,17 @@ func (h *realtimeHub) publishInOrderLocked(workspace string, event domain.Realti
 		order = &realtimeSeqOrder{pending: map[int64]domain.RealtimeEvent{}}
 		h.order[workspace] = order
 	}
+	countStreamArrival(event)
 	switch {
 	case order.last == 0 && !order.peerReplay || event.Seq == order.last+1:
+		countStreamPassed(order.last, event.Seq)
+		countStream(streamInOrder, event)
 		order.last = event.Seq
 		h.deliverLocked(workspace, event)
 		h.releaseInOrderLocked(workspace, order, false)
 	case event.Seq <= order.last:
 		diagnoseRealtimeResync("late-sequence")
+		countStreamLate(event)
 		h.deliverLocked(workspace, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: event.CreatedAt})
 	default:
 		if previous, exists := order.pending[event.Seq]; exists {
@@ -264,10 +273,12 @@ func (h *realtimeHub) publishInOrderLocked(workspace string, event domain.Realti
 		if !h.budget.acquire(size) {
 			delete(order.pending, event.Seq)
 			diagnoseRealtimeResync("reorder-budget")
+			countStream(streamReorderBudget, event)
 			h.deliverLocked(workspace, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: event.CreatedAt})
 			return
 		}
 		order.pending[event.Seq] = event
+		countStream(streamHeld, event)
 		order.pendingBytes += size
 		if order.timer == nil && !order.peerReplay {
 			h.awaitGapLocked(workspace, order)
@@ -316,6 +327,8 @@ func (h *realtimeHub) releaseInOrderLocked(workspace string, order *realtimeSeqO
 		size := int64(realtimeEventBytes(next))
 		order.pendingBytes -= size
 		h.budget.release(size)
+		countStreamPassed(order.last, next.Seq)
+		countStream(streamReleased, next)
 		order.last = next.Seq
 		h.deliverLocked(workspace, next)
 		progressed = true
@@ -448,8 +461,11 @@ func (h *realtimeHub) resyncAll() {
 func (h *realtimeHub) deliverLocked(workspace string, event domain.RealtimeEvent) {
 	if len(event.Payload) > domain.MaxRealtimeLivePayloadBytes {
 		diagnoseRealtimeResync("oversized-live")
+		countStream(streamOversized, event)
 		event = domain.RealtimeEvent{ID: event.ID, Type: "workspace.resync_required", ClientID: event.ClientID, ActorID: event.ActorID, CreatedAt: event.CreatedAt}
 	}
+	countStream(streamDelivered, event)
+	countStreams(streamFanout, event, len(h.subscribers[workspace]))
 	history := append(h.history[workspace], event)
 	if h.historyBytes == nil {
 		h.historyBytes = map[string]int{}
@@ -782,7 +798,10 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 					break take
 				}
 			}
-			if !s.writeRealtimeBatch(w, r, subscriber, batch, durable, replaySeq) {
+			rested := countStreamBusy()
+			written := s.writeRealtimeBatch(w, r, subscriber, batch, durable, replaySeq)
+			rested()
+			if !written {
 				return
 			}
 		case <-ticker.C:
@@ -1049,6 +1068,9 @@ func writeSSEParts(w http.ResponseWriter, id string, noCursor bool, transport, k
 			written += len(part)
 		}
 		bounded.recordFrame(transport, kind, written)
+	}
+	if bounded, ok := w.(*realtimeBudgetWriter); ok {
+		bounded.streamFrame = kind
 	}
 	return true
 }

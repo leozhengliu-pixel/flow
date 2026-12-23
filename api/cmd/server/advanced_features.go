@@ -1231,6 +1231,12 @@ func (s *server) createDocumentComment(w http.ResponseWriter, r *http.Request) {
 	respondMutation(w, err, http.StatusCreated, created)
 }
 
+// canManageDocumentComment: a comment's text is edited and deleted by its
+// author; workspace admins may moderate any comment.
+func canManageDocumentComment(data *domain.Bootstrap, comment domain.Comment) bool {
+	return comment.User.ID == data.Viewer.ID || workspaceAdminRole(data.ViewerRole)
+}
+
 func (s *server) updateDocumentComment(w http.ResponseWriter, r *http.Request) {
 	var input domain.CommentUpdateInput
 	if !decodeJSON(w, r, &input) {
@@ -1264,7 +1270,7 @@ func (s *server) updateDocumentComment(w http.ResponseWriter, r *http.Request) {
 		if index < 0 {
 			return errNotFound
 		}
-		if commentUpdateHasBody(input) && !canModerateComment(data, comments[index]) {
+		if commentUpdateHasBody(input) && !canManageDocumentComment(data, comments[index]) {
 			return store.ErrAuthForbidden
 		}
 		if input.ExpectedVersion != nil && comments[index].Version != *input.ExpectedVersion {
@@ -1316,7 +1322,7 @@ func (s *server) deleteDocumentComment(w http.ResponseWriter, r *http.Request) {
 		if index < 0 {
 			return errNotFound
 		}
-		if !canModerateComment(data, comments[index]) {
+		if !canManageDocumentComment(data, comments[index]) {
 			return store.ErrAuthForbidden
 		}
 		data.Comments[document.ID] = slices.DeleteFunc(comments, func(item domain.Comment) bool {
@@ -3565,10 +3571,6 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			data.Projects = append([]domain.Project{value.Project}, data.Projects...)
 			data.ProjectUpdates[value.Project.ID] = value.Updates
 			restoreProjectLinks(data, value.Project, entry.Links)
-			// The restored project's list decides: an initiative can have lost
-			// its half since the delete. The initiatives' lists give nothing
-			// back to the project.
-			store.CompleteInitiativeLinks(data, 0, func(projectID, _ string) bool { return projectID == value.Project.ID })
 			restored = value.Project
 		case "initiative":
 			var value deletedInitiativePayload
@@ -4314,7 +4316,6 @@ func (s *server) downloadExport(w http.ResponseWriter, r *http.Request) {
 		exportedDocuments[index] = s.withDocumentVersions(r, document)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	s.filterCycleResources(r, &data)
 	packageData := map[string]any{"workspace": data.Workspace, "teams": data.Teams, "users": data.Users, "issues": nil, "projects": data.Projects, "documents": exportedDocuments, "customers": data.Customers, "customerRequests": data.CustomerRequests, "releases": data.Releases, "asks": data.Asks, "comments": nil, "activities": nil, "labels": data.Labels, "workflowStates": data.States, "cycles": data.Cycles, "templates": map[string]any{"issues": data.IssueTemplates, "projects": data.ProjectTemplates}, "exportedAt": time.Now().UTC()}
 	raw, err := json.Marshal(packageData)
 	if err != nil {

@@ -170,7 +170,6 @@ func (s *server) openIssueRecordsBootstrapRead(w http.ResponseWriter, r *http.Re
 	}
 	data.IssueCollectionPaged = true
 	data.CommentActions = nil
-	s.filterCycleResources(r, &data)
 	if err := s.filterPreferenceIssueTeams(r, &data); err != nil {
 		return nil, err
 	}

@@ -47,7 +47,7 @@ type codingToolError struct {
 
 func (s *server) startCodingSessionFromTool(ctx context.Context, actor mcpActor, args map[string]any) (any, error) {
 	workspace := actor.WorkspaceKey
-	metadata, ok := s.store.WorkspaceMetadataFields(workspace, "workspaceSettings", "asks", "emailIntakeMessages", "reviews")
+	metadata, ok := s.store.WorkspaceMetadataFields(workspace, "workspaceSettings", "asks", "emailIntakeMessages", "reviews", "members")
 	if !ok {
 		return nil, errNotFound
 	}
@@ -70,7 +70,6 @@ func (s *server) startCodingSessionFromTool(ctx context.Context, actor mcpActor,
 		AnchorAppUserID: s.builtinAgentUserID(ctx, workspace), EnvironmentID: strings.TrimSpace(stringArg(args, "environmentId")),
 		CheckIntent: true, Request: request, ContextText: stringArg(args, "repository"),
 	}
-	var target *domain.Issue
 	if issueID := strings.TrimSpace(stringArg(args, "issueId")); issueID != "" {
 		// The requesting person's read of the issue, not the server's.
 		issue, err := s.codingIssueReadable(ctx, workspace, firstNonEmpty(actor.AuthorizationUserID, actor.User.ID), issueID)
@@ -80,54 +79,32 @@ func (s *server) startCodingSessionFromTool(ctx context.Context, actor mcpActor,
 		if key := actor.APIKey; key.TeamRestriction == "selected" && !slices.Contains(key.TeamIDs, issue.Team.ID) {
 			return nil, errNotFound
 		}
-		target = &issue
 		withIssue := s.issueCodingTrigger(ctx, workspace, metadata, issue, actor.User)
 		trigger.Issue, trigger.SourceID, trigger.RecentEnvironmentIDs = withIssue.Issue, issue.ID, withIssue.RecentEnvironmentIDs
 		trigger.Prompt = coding.IssuePrompt(*withIssue.Issue, prompt)
 		trigger.Source = domain.CodingSourceComment
-		if !actor.User.App {
-			trigger.Source = domain.CodingSourceAgentChat
-		}
-		if !inLoop && withIssue.AnchorTaskID != "" {
-			// Editors share the delegation's session. The requester remains
-			// the author of the turn, including when the agent posts it.
-			trigger.AnchorTaskID, trigger.IdempotencyKey = withIssue.AnchorTaskID, withIssue.IdempotencyKey
-			task, err := s.store.AgentTask(ctx, workspace, withIssue.AnchorTaskID)
-			if err != nil {
-				return nil, err
-			}
-			ownAgent := actor.User.App && actor.User.BuiltinAgent && task.AppUserID == actor.User.ID && task.IssueID == issue.ID
-			if ownAgent && actor.AuthorizationUserID == "" && task.CreatorID != "" {
+		if actor.User.App && actor.User.BuiltinAgent && withIssue.AnchorTaskID != "" {
+			// The Flow agent working on its delegation: the delegation task is
+			// the anchor and the decision to code is the agent's own.
+			trigger.Source, trigger.AnchorTaskID, trigger.IdempotencyKey = domain.CodingSourceIssue, withIssue.AnchorTaskID, withIssue.IdempotencyKey
+			trigger.CheckIntent = false
+			if task, err := s.store.AgentTask(ctx, workspace, withIssue.AnchorTaskID); err == nil && task.CreatorID != "" {
 				trigger.CreatorID = task.CreatorID
 			}
-			if ownAgent && task.CreatorID == trigger.CreatorID {
-				trigger.Source = domain.CodingSourceIssue
-				trigger.CheckIntent = false
-			}
+		} else if !actor.User.App {
+			trigger.Source = domain.CodingSourceAgentChat
 		}
-	}
-	if !inLoop {
-		view := domain.Bootstrap{Viewer: actor.User, ViewerRole: "admin"}
-		if !s.authDisabled {
-			var err error
-			view, _, err = s.store.IssueQueryAccess(ctx, workspace, trigger.CreatorID)
-			if err != nil {
-				return nil, errNotFound
-			}
+		if withIssue.AnchorTaskID != "" {
+			// A delegated issue has one session per delegation, whoever starts
+			// it (see issueCodingIdempotencyKey).
+			trigger.AnchorTaskID, trigger.IdempotencyKey = withIssue.AnchorTaskID, withIssue.IdempotencyKey
 		}
-		guestRequest := view.ViewerRole == "guest" && actor.User.App && actor.AuthorizationUserID != "" && target != nil
-		if agentWorkspacePolicy(metadata.WorkspaceSettings, view.ViewerRole) != nil || view.ViewerRole == "guest" && !guestRequest {
-			return codingToolError{Code: domain.CodingErrPermissionDenied, Error: "You cannot start coding sessions in this workspace."}, nil
-		}
-		if target != nil && issuePermissionRank(issueRole(s, view, *target)) < issuePermissionRank("editor") {
-			return codingToolError{Code: domain.CodingErrPermissionDenied, Error: "You cannot change this issue."}, nil
-		}
-		if guestRequest {
-			trigger.AnchorTaskID, trigger.IdempotencyKey = "", ""
-			trigger.OwnSessionOnly = true
-			trigger.Settings.TrustedExternalSources = nil
-			if !trigger.Issue.Origin.External {
-				trigger.Issue.Origin = coding.ExternalOrigin{External: true, Source: "guest:" + view.Viewer.ID, Label: firstNonEmpty(view.Viewer.DisplayName, view.Viewer.Name)}
+		if !trigger.Issue.Origin.External && trigger.Source == domain.CodingSourceComment {
+			// A comment by someone who is not a member is an external source.
+			for _, member := range metadata.Members {
+				if member.User.ID == trigger.CreatorID && !codingMemberRole(member.Role) {
+					trigger.Issue.Origin = coding.ExternalOrigin{External: true, Source: "guest:" + member.User.ID, Label: firstNonEmpty(member.User.DisplayName, member.User.Name)}
+				}
 			}
 		}
 	}
@@ -160,10 +137,6 @@ func (s *server) startCodingSessionFromTool(ctx context.Context, actor mcpActor,
 			return codingToolError{Code: code, Error: strings.TrimPrefix(err.Error(), "coding trigger: "+string(code)+": ")}, nil
 		}
 		return nil, err
-	}
-	if trigger.AnchorTaskID != "" && !result.Created && result.Session != nil && result.Session.Phase == domain.CodingPhaseDone {
-		result.Outcome = coding.OutcomeNotStarted
-		result.Message = "This delegation's coding session has finished. Send a prompt to the session to resume it."
 	}
 	return codingToolResult(result), nil
 }

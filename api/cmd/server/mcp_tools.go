@@ -57,21 +57,6 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 	return result, publicToolError(ctx, name, err)
 }
 
-// requesterView is the workspace as the person sees it for whom an application
-// acts, and data itself for another actor.
-func (s *server) requesterView(ctx context.Context, actor mcpActor, data domain.Bootstrap) (domain.Bootstrap, error) {
-	if actor.AuthorizationUserID == "" {
-		return data, nil
-	}
-	viewer, err := s.store.UserByID(ctx, actor.AuthorizationUserID)
-	if err != nil || !viewer.Active {
-		return data, fmt.Errorf("requester access was revoked")
-	}
-	data.Viewer = viewer
-	data.ViewerRole, _, err = s.store.WorkspaceRole(ctx, data.Workspace.ID, viewer.ID)
-	return data, err
-}
-
 func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, args map[string]any) (any, error) {
 	// Tools also run outside HTTP routing, including in background agent
 	// work. Compatibility tools must be allowed to borrow a COLD view.
@@ -144,16 +129,19 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		}
 	}
 	if actor.AuthorizationUserID != "" && (name == "save_issue" || strings.Contains(name, "attachment") || name == "save_comment") {
-		authorized, err := s.requesterView(ctx, actor, data)
+		viewer, err := s.store.UserByID(ctx, actor.AuthorizationUserID)
+		if err != nil || !viewer.Active {
+			return nil, fmt.Errorf("requester access was revoked")
+		}
+		authorized := data
+		authorized.Viewer = viewer
+		authorized.ViewerRole, _, err = s.store.WorkspaceRole(ctx, data.Workspace.ID, viewer.ID)
 		if err != nil {
 			return nil, err
 		}
-		allowed := func(view domain.Bootstrap, issue domain.Issue) bool {
-			rank := issuePermissionRank(issueRole(s, view, issue))
-			if name == "save_comment" {
-				return canCommentIssue(view, issue, rank)
-			}
-			return rank >= issuePermissionRank("editor")
+		rank := issuePermissionRank("editor")
+		if name == "save_comment" {
+			rank = issuePermissionRank("commenter")
 		}
 		for _, field := range []string{"id", "issue", "issueId"} {
 			query := stringArg(args, field)
@@ -161,31 +149,11 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 				continue
 			}
 			for _, issue := range data.Issues {
-				if issueAnswersTo(issue, query) && !allowed(authorized, issue) {
-					if name == "save_comment" && issue.ParentID != nil {
-						// Resolve inherited roles with the same parent headers as the
-						// comment route, without adding ancestors to the tool's results.
-						person := actor
-						person.User = authorized.Viewer
-						r, err := internalJSONRequest(mcpRouteContext(ctx, person), http.MethodPost, "/api/issue-records/"+pathID(issue.ID)+"/comments", map[string]string{"id": issue.ID}, args)
-						if err != nil {
-							return nil, err
-						}
-						view, err := s.issueRecordAuthorizationData(r)
-						if err != nil {
-							return nil, err
-						}
-						if stored, err := issueByID(&view, issue.ID); err == nil && allowed(view, *stored) {
-							continue
-						}
-					}
+				if issueAnswersTo(issue, query) && issuePermissionRank(issueRole(s, authorized, issue)) < rank {
 					return nil, fmt.Errorf("requester cannot modify this issue")
 				}
 			}
 		}
-	}
-	if known && tool.Access == "write" && !s.authDisabled {
-		ctx = withToolWriteAccess(ctx, actor, data)
 	}
 	switch name {
 	case "get_workspace":
@@ -560,13 +528,6 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 	if mcpAgentSessionTool(name) {
 		fields = nil
 	}
-	issueReleases := name == "save_issue" && mcpIssueChangesReleases(args)
-	if issueReleases {
-		if !workspaceFeatureEnabled(data.WorkspaceSettings, "releases") {
-			return domain.Bootstrap{}, fmt.Errorf("This workspace feature is disabled")
-		}
-		fields = append(fields, "releasePipelines")
-	}
 	fields = internalIssueToolFields(name, args, fields)
 	if len(fields) > 0 {
 		catalog, ok := s.store.WorkspaceMetadataFields(actor.WorkspaceKey, fields...)
@@ -577,7 +538,6 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		data.Labels = catalog.Labels
 		data.Cycles, data.CycleSettings = catalog.Cycles, catalog.CycleSettings
 		data.Projects, data.Releases = catalog.Projects, catalog.Releases
-		data.ReleasePipelines = catalog.ReleasePipelines
 		data.Initiatives = catalog.Initiatives
 		data.IssueSuggestions = catalog.IssueSuggestions
 	}
@@ -644,15 +604,6 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		data.Labels = slices.DeleteFunc(data.Labels, func(item domain.IssueLabel) bool {
 			return !labelScopeIsWorkspace(item.Scope) && !keyAllowed(item.Scope)
 		})
-	}
-	if issueReleases {
-		visible := map[string]bool{"": true}
-		for _, pipeline := range data.ReleasePipelines {
-			visible[pipeline.ID] = len(pipeline.TeamIDs) == 0 || slices.ContainsFunc(pipeline.TeamIDs, func(id string) bool {
-				return allowed[id] && (!apiKeyTeamRestrictionSelected(actor.APIKey) || slices.Contains(actor.APIKey.TeamIDs, id))
-			})
-		}
-		data.Releases = slices.DeleteFunc(data.Releases, func(r domain.Release) bool { return !visible[r.PipelineID] })
 	}
 	request := (&http.Request{}).WithContext(context.WithValue(ctx, apiKeyContextKey{}, actor.APIKey))
 	filterBootstrapForAPIKey(&data, request)
@@ -1412,47 +1363,38 @@ func mcpCommentParentVisible(data domain.Bootstrap, id string) bool {
 }
 
 func mcpCommentVisible(data domain.Bootstrap, id string) bool {
-	_, visible := mcpVisibleComment(data, id)
-	return visible
-}
-
-func mcpVisibleComment(data domain.Bootstrap, id string) (found domain.Comment, visible bool) {
 	if id == "" {
-		return found, false
-	}
-	in := func(comments []domain.Comment) bool {
-		index := slices.IndexFunc(comments, func(comment domain.Comment) bool { return comment.ID == id })
-		if index >= 0 {
-			found = comments[index]
-		}
-		return index >= 0
+		return false
 	}
 	for parentID, comments := range data.Comments {
-		if mcpCommentParentVisible(data, parentID) && in(comments) {
-			return found, true
+		if !mcpCommentParentVisible(data, parentID) {
+			continue
+		}
+		if slices.ContainsFunc(comments, func(comment domain.Comment) bool { return comment.ID == id }) {
+			return true
 		}
 	}
 	for _, project := range data.Projects {
-		if in(project.Comments) {
-			return found, true
+		if slices.ContainsFunc(project.Comments, func(comment domain.Comment) bool { return comment.ID == id }) {
+			return true
 		}
 		for _, update := range data.ProjectUpdates[project.ID] {
-			if in(update.Comments) {
-				return found, true
+			if slices.ContainsFunc(update.Comments, func(comment domain.Comment) bool { return comment.ID == id }) {
+				return true
 			}
 		}
 	}
 	for _, initiative := range data.Initiatives {
-		if in(initiative.Comments) {
-			return found, true
+		if slices.ContainsFunc(initiative.Comments, func(comment domain.Comment) bool { return comment.ID == id }) {
+			return true
 		}
 		for _, update := range data.InitiativeUpdates[initiative.ID] {
-			if in(update.Comments) {
-				return found, true
+			if slices.ContainsFunc(update.Comments, func(comment domain.Comment) bool { return comment.ID == id }) {
+				return true
 			}
 		}
 	}
-	return found, false
+	return false
 }
 
 type mcpStatusUpdate struct {

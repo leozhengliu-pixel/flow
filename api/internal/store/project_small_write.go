@@ -174,8 +174,7 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 			return mutate(data, nil)
 		})
 	}
-	// Links to initiatives also edit the initiatives' project lists.
-	if !s.SmallRecordWritesEnabled() || input.TemplateID != "" || len(input.Initiatives) != 0 {
+	if !s.SmallRecordWritesEnabled() || input.TemplateID != "" {
 		return legacy()
 	}
 	err := s.smallRecordWrite(ctx, workspace, true, func(ctx context.Context, a *smallRecordAttempt) error {

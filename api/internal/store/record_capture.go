@@ -496,12 +496,7 @@ func (tx *sqlTx) captureDeleteKeys(ctx context.Context, plan *capturePlan) (sql.
 		if err != nil {
 			return nil, err
 		}
-		n, countErr := result.RowsAffected()
-		if countErr != nil || n < 0 {
-			// Preserve an unknown count for captureAfter, even mid-batch.
-			return result, nil
-		}
-		deleted += n
+		deleted += rowsAffected(result)
 	}
 	return captureResult(deleted), nil
 }
@@ -524,11 +519,6 @@ func (tx *sqlTx) captureAfter(ctx context.Context, plan *capturePlan, result sql
 	table := plan.table
 	switch plan.st.verb {
 	case captureDelete:
-		// Under READ COMMITTED only the rows found by the locking read
-		// are locked. Retry the transaction if they cannot cover the delete.
-		if countErr != nil || affected < 0 || affected > int64(len(plan.preOrder)) {
-			return ErrConcurrentWrite
-		}
 		if table.name == "auth_users" {
 			// The BEFORE DELETE trigger: every membership's epoch, and keys
 			// only for the workspaces that exist.

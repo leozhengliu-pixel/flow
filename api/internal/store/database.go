@@ -894,7 +894,10 @@ func (d *sqlDatabase) QueryContext(ctx context.Context, query string, args ...an
 	}
 	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
-	return d.queryPool(ctx, query).QueryContext(ctx, mysqlAuthorizationSQL(ctx, d.dialect, rewriteSQL(query, d.dialect)), textArgs(d.dialect, args)...)
+	pool := d.queryPool(ctx, query)
+	args, counted := countStreamStatement(ctx, pool == d.critical, textArgs(d.dialect, args))
+	defer counted()
+	return pool.QueryContext(ctx, mysqlAuthorizationSQL(ctx, d.dialect, rewriteSQL(query, d.dialect)), args...)
 }
 
 func (d *sqlDatabase) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
@@ -903,7 +906,10 @@ func (d *sqlDatabase) QueryRowContext(ctx context.Context, query string, args ..
 	}
 	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
-	return d.queryPool(ctx, query).QueryRowContext(ctx, mysqlAuthorizationSQL(ctx, d.dialect, rewriteSQL(query, d.dialect)), textArgs(d.dialect, args)...)
+	pool := d.queryPool(ctx, query)
+	args, counted := countStreamStatement(ctx, pool == d.critical, textArgs(d.dialect, args))
+	defer counted()
+	return pool.QueryRowContext(ctx, mysqlAuthorizationSQL(ctx, d.dialect, rewriteSQL(query, d.dialect)), args...)
 }
 
 func (d *sqlDatabase) queryPool(ctx context.Context, query string) *sql.DB {
@@ -948,7 +954,9 @@ func (d *sqlDatabase) BeginTx(ctx context.Context, options *sql.TxOptions) (*sql
 		pool = d.snapshots
 	}
 	timing := telemetry.Begin(ctx, telemetry.SQLBegin)
+	counted := countStreamBegin(ctx)
 	tx, err := pool.BeginTx(ctx, options)
+	counted()
 	timing.End()
 	if err != nil {
 		recordTransactionConflict(ctx, d.dialect, err, false)
@@ -1077,6 +1085,7 @@ func (tx *sqlTx) QueryContext(ctx context.Context, query string, args ...any) (*
 	tx.countMetadataWrite(query)
 	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
+	defer countStreamTx(ctx)()
 	rows, err := tx.Tx.QueryContext(ctx, tx.mysqlReadSQL(ctx, mysqlAuthorizationSQL(ctx, tx.dialect, rewriteSQL(query, tx.dialect))), textArgs(tx.dialect, args)...)
 	if err != nil {
 		recordTransactionConflict(ctx, tx.dialect, err, false)
@@ -1091,6 +1100,7 @@ func (tx *sqlTx) QueryRowContext(ctx context.Context, query string, args ...any)
 	tx.countMetadataWrite(query)
 	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
+	defer countStreamTx(ctx)()
 	row := tx.Tx.QueryRowContext(ctx, tx.mysqlReadSQL(ctx, mysqlAuthorizationSQL(ctx, tx.dialect, rewriteSQL(query, tx.dialect))), textArgs(tx.dialect, args)...)
 	if telemetry.Enabled() {
 		recordTransactionConflict(ctx, tx.dialect, row.Err(), false)

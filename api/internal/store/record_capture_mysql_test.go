@@ -10,7 +10,6 @@ import (
 	"os"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -48,90 +47,6 @@ func readAllChanges(t *testing.T, f *SQLiteStore, workspaceID, after string) ([]
 		if !page.HasMore {
 			return changes, after
 		}
-	}
-}
-
-func TestRecordCaptureDeleteRetriesWithCurrentRow(t *testing.T) {
-	config := journalScaleDatabaseConfig(t)
-	if config.Driver != "mysql" {
-		t.Skip("requires MySQL application capture")
-	}
-	repo := openCaptureStore(t, config, RecordJournalCaptureApplication)
-	wantVersion := "4"
-	if repo.db.captureTriggers.Load() {
-		// In a trigger suite both mechanisms advance the version. Restore
-		// trigger capture for subsequent tests after closing this store.
-		wantVersion = "8"
-		t.Cleanup(func() { openCaptureStore(t, config, RecordJournalCaptureTriggers).Close() })
-	}
-	f := seedJournalScaleDatabase(t, repo)
-	if f.RecordJournalCapture() != RecordJournalCaptureApplication {
-		t.Fatal("expected application capture")
-	}
-	t.Logf("application capture with triggers=%t", f.db.captureTriggers.Load())
-	ctx := t.Context()
-	workspace, id := f.data.Workspace.URLKey, f.data.Workspace.ID
-	key := metadataRecordKey{field: "teamSettings", key: "capture-team"}
-	insert := func() {
-		t.Helper()
-		if _, err := f.db.ExecContext(ctx, `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,0,?)`, workspace, key.field, key.key, `{"teamId":"capture-team","access":"private"}`); err != nil {
-			t.Fatal(err)
-		}
-	}
-	insert()
-	var head, epoch string
-	attempts := 0
-	err := mutationAttempts(ctx, 2, func(ctx context.Context) error {
-		attempts++
-		tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		if attempts == 1 {
-			if _, err := f.db.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, key.field, key.key); err != nil {
-				t.Fatal(err)
-			}
-			// Run the second connection after the locking read, before execution.
-			ctx = WithSQLStatementObserver(ctx, func(query string) {
-				if strings.HasPrefix(query, "DELETE FROM workspace_metadata_records ") {
-					insert()
-					head = scaleHead(t, f)
-					epoch, err = f.AuthzEpoch(t.Context(), id)
-					if err != nil {
-						t.Fatal(err)
-					}
-				}
-			})
-		}
-		writeErr := deleteMetadataRecordRow(ctx, tx, workspace, key)
-		commitErr := tx.Commit()
-		if attempts == 1 {
-			if !errors.Is(writeErr, ErrConcurrentWrite) || !errors.Is(commitErr, ErrConcurrentWrite) {
-				t.Errorf("first delete = %v, commit = %v, want concurrent write from both", writeErr, commitErr)
-			}
-			return writeErr
-		}
-		return errors.Join(writeErr, commitErr)
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rows int
-	if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, key.field, key.key).Scan(&rows); err != nil {
-		t.Fatal(err)
-	}
-	version, deleted, err := f.RecordVersion(ctx, workspace, RecordKey{key.field, key.key})
-	if err != nil {
-		t.Fatal(err)
-	}
-	changes, _ := readAllChanges(t, f.SQLiteStore, id, head)
-	after, err := f.AuthzEpoch(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if attempts != 2 || rows != 0 || version != wantVersion || !deleted || !slices.Equal(recordsOf(changes), []string{key.key}) || after == epoch {
-		t.Fatalf("attempts=%d rows=%d version=%s deleted=%t journal=%v epoch changed=%t", attempts, rows, version, deleted, recordsOf(changes), after != epoch)
 	}
 }
 

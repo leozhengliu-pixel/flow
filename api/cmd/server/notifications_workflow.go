@@ -1358,7 +1358,7 @@ func (s *server) createTeamLabel(w http.ResponseWriter, r *http.Request) {
 		if !teamExists(data, teamID) {
 			return "", errNotFound
 		}
-		created = domain.IssueLabel{ID: idgen.New("label_"), Name: strings.TrimSpace(*input.Name), Color: "#5E6AD2", Scope: teamID, ResourceType: "issue", CreatorID: data.Viewer.ID, CreatedAt: time.Now().UTC()}
+		created = domain.IssueLabel{ID: idgen.New("label_"), Name: strings.TrimSpace(*input.Name), Color: "#5E6AD2", Scope: teamID, ResourceType: "issue", CreatedAt: time.Now().UTC()}
 		if input.ResourceType != nil && *input.ResourceType != "" {
 			resource := strings.TrimSpace(*input.ResourceType)
 			if resource != "issue" && resource != "project" {

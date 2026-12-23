@@ -764,9 +764,6 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 		}
-		if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
-			return err
-		}
 		var changed []string
 		if pointDocument && portfolioDocument.documentContentChangesOnly(attempt.before, attempt.data) {
 			if err := persistPortfolioDocumentNotices(writeContext, tx, workspace, attempt.before, attempt.data); err != nil {
@@ -1267,9 +1264,6 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		}
 		if baseStamp.workspaceID == "" || baseStamp.workspaceID != stored.Stamp().workspaceID {
 			return ErrResourceAccessChanged
-		}
-		if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
-			return err
 		}
 		if err := base.LockForPersistence(ctx, tx, workspace, counted); err != nil {
 			return err

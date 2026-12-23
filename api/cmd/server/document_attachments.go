@@ -60,26 +60,6 @@ func (s *server) createDocumentAttachment(w http.ResponseWriter, r *http.Request
 	respondMutation(w, err, http.StatusCreated, attachment)
 }
 
-// canAttachDocument checks the current document for each principal. The
-// application and the person can have different team and user grants.
-func (s *server) canAttachDocument(ctx context.Context, data domain.Bootstrap, document domain.Document) bool {
-	if !workspaceFeatureEnabled(data.WorkspaceSettings, "documents") || !canEditDocument(documentRole(s, data, document)) {
-		return false
-	}
-	auth, tool := ctx.Value(internalRequesterAuthorizationKey{}).(internalRequesterAuthorization)
-	if !tool {
-		return true
-	}
-	if apiKeyDocumentOutsideScope((&http.Request{}).WithContext(ctx), data, document) {
-		return false
-	}
-	if auth.actor.AuthorizationUserID == "" {
-		return true
-	}
-	person := auth.actor.requester
-	return person != nil && canEditDocument(documentRole(s, *person, document))
-}
-
 // recordDocumentAttachment records a stored upload on a document the actor
 // can edit (store.ErrAuthForbidden otherwise). The REST upload above and the
 // MCP attachment tools share it, so both apply the same document roles,
@@ -93,7 +73,7 @@ func (s *server) recordDocumentAttachment(ctx context.Context, workspace, docume
 			return err
 		}
 		policy := telemetry.Begin(ctx, telemetry.DocumentWritePolicy)
-		editable := s.canAttachDocument(ctx, *data, *document)
+		editable := canEditDocument(documentRole(s, *data, *document))
 		policy.End()
 		if !editable {
 			return store.ErrAuthForbidden
@@ -118,7 +98,7 @@ func (s *server) saveDocumentLinkAttachment(ctx context.Context, workspace, docu
 		if err != nil {
 			return err
 		}
-		if !s.canAttachDocument(ctx, *data, *document) {
+		if !canEditDocument(documentRole(s, *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		now := time.Now().UTC()
@@ -157,7 +137,7 @@ func (s *server) deleteDocumentAttachment(ctx context.Context, workspace, docume
 		if err != nil {
 			return err
 		}
-		if !s.canAttachDocument(ctx, *data, *document) {
+		if !canEditDocument(documentRole(s, *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		index := slices.IndexFunc(document.Attachments, func(item domain.Attachment) bool { return item.ID == attachmentID })

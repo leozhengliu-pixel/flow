@@ -41,7 +41,6 @@ func (s *server) generalBootstrapBounded(w http.ResponseWriter, r *http.Request)
 		store.OmitAdminPrivateTeamsFromDirectory(&data)
 	}
 	filterBootstrapForAPIKey(&data, r)
-	s.filterCycleResources(r, &data)
 	if err := s.filterPreferenceIssueTeams(r, &data); err != nil {
 		issueRecordsError(w, err)
 		return

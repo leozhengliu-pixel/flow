@@ -326,6 +326,7 @@ func (s *server) BuildEventSource(ctx context.Context, workspace string, event d
 		return nil, err
 	}
 	if current != version {
+		store.NoteStreamMoved(ctx)
 		return nil, store.ErrAuthForbidden
 	}
 	if source.bytes > eventSourceCacheBytes {
@@ -340,6 +341,9 @@ func (s *server) BuildEventSource(ctx context.Context, workspace string, event d
 // delivery batch and validated again before the frame is written.
 func ProjectEvent(ctx context.Context, source *EventSource, access store.EventAccess) (EventFrame, error) {
 	if source == nil || source.version != access.SourceVersion() || source.version.WorkspaceID != access.WorkspaceID || source.authzEpoch != "" && source.authzEpoch != access.AuthzEpoch {
+		if source != nil && source.version != access.SourceVersion() && source.version.WorkspaceID == access.WorkspaceID {
+			store.NoteStreamMoved(ctx)
+		}
 		return EventFrame{}, store.ErrAuthForbidden
 	}
 	if source.budget == nil {
@@ -745,6 +749,7 @@ func (s *server) sharedEventFrame(r *http.Request, event domain.RealtimeEvent) (
 	if s.store.RealtimeEpochsReady() {
 		ctx, err := s.store.LiveEventContext(r.Context())
 		if err != nil {
+			streamProjectionOf(r.Context()).failed(err)
 			return EventFrame{}, true, err
 		}
 		r = r.WithContext(ctx)
@@ -754,7 +759,10 @@ func (s *server) sharedEventFrame(r *http.Request, event domain.RealtimeEvent) (
 		}
 	}
 	for range 8 {
+		p := streamProjectionOf(r.Context())
+		p.begin()
 		frame, handled, err := s.sharedEventFrameOnce(r, event)
+		p.ended(err)
 		if handled && (errors.Is(err, errRealtimeProjectionStale) || errors.Is(err, store.ErrAuthForbidden)) && r.Context().Err() == nil {
 			frame.Close()
 			r = r.WithContext(context.WithValue(r.Context(), eventDeliveryKey{}, eventDelivery{}))
@@ -781,14 +789,17 @@ func (s *server) sharedEventFrameOnce(r *http.Request, event domain.RealtimeEven
 	if credential, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
 		key = &credential
 	}
+	p := streamProjectionOf(r.Context())
 	readAuthority := s.readEventSourceVersion
 	if refresh, _ := r.Context().Value(eventAccessRefreshKey{}).(bool); refresh {
 		readAuthority = s.readEventProjectionAuthority
 	}
+	p.to(stepAuthority)
 	authority, err := readAuthority(r.Context(), workspaceKey(r))
 	if err != nil {
 		return EventFrame{}, true, err
 	}
+	p.to(stepPolicy)
 	policy, err := s.sharedEventPolicy(r.Context(), workspaceKey(r), authority.version)
 	if err != nil {
 		if errors.Is(err, store.ErrEventSourceBudget) && !s.negotiatedSummaryRequest(r) {
@@ -798,6 +809,7 @@ func (s *server) sharedEventFrameOnce(r *http.Request, event domain.RealtimeEven
 	}
 	// Resolve principal policy before reading source records. The final epoch
 	// check then covers both this policy and every cached source built under it.
+	p.to(stepAccess)
 	access, err := s.cachedEventAccess(r.Context(), policy, authority, authUser(r).ID, key)
 	if err != nil {
 		return EventFrame{}, true, err
@@ -806,8 +818,10 @@ func (s *server) sharedEventFrameOnce(r *http.Request, event domain.RealtimeEven
 		authority.epoch = access.AuthzEpoch
 	}
 	var frame EventFrame
+	p.to(stepSource)
 	source, err := s.eventSourceForAuthority(r.Context(), workspaceKey(r), event, authority)
 	if err == nil {
+		p.to(stepProject)
 		frame, err = ProjectEvent(r.Context(), source, access)
 	}
 	summaryRequest := s.negotiatedSummaryRequest(r)
@@ -853,6 +867,7 @@ func (s *server) sharedEventFrameOnce(r *http.Request, event domain.RealtimeEven
 		frame = summary
 	}
 	if err == nil {
+		p.to(stepValidate)
 		err = frame.Validate(r.Context())
 	}
 	if err != nil {
@@ -897,10 +912,13 @@ func (s *server) validateEventProjection(ctx context.Context, source *EventSourc
 }
 
 func (s *server) writeSharedEventFrame(w http.ResponseWriter, r *http.Request, event domain.RealtimeEvent) (bool, bool) {
+	p := streamProjectionOf(r.Context())
 	frame, handled, err := s.sharedEventFrame(r, event)
 	if !handled {
+		p.to(stepFallback)
 		return false, false
 	}
+	p.to(stepWrite)
 	if err != nil {
 		frame.Close()
 		if writeRealtimeRetry(w, err) {
@@ -931,7 +949,10 @@ func (s *server) eventSourceForAuthority(ctx context.Context, workspace string, 
 	identity := &EventSource{event: event, version: authority.version, authzEpoch: authority.epoch}
 	build := func() (*EventSource, error) {
 		input := eventSourceBuildInput{epoch: authority.epoch, expected: &authority.version}
-		return s.BuildEventSource(context.WithValue(ctx, eventSourceBuildKey{}, input), workspace, event)
+		start := time.Now()
+		source, err := s.BuildEventSource(countStreamBuildSQL(context.WithValue(ctx, eventSourceBuildKey{}, input)), workspace, event)
+		countStreamBuild(ctx, start, err)
+		return source, err
 	}
 	if s.realtime != nil {
 		return s.realtime.rules.sources.load(ctx, identity.cacheKey(), build)

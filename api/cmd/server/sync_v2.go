@@ -246,6 +246,7 @@ func (s *server) syncChanges(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) syncChangesWithJournal(w http.ResponseWriter, r *http.Request, journal committedChangeReader) {
+	r = r.WithContext(countSyncSQL(r.Context()))
 	after := r.URL.Query().Get("after")
 	if _, err := strconv.ParseUint(after, 10, 64); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid change cursor")
@@ -320,6 +321,7 @@ func (s *server) syncChangesWithJournal(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Flow-Sync", "delta")
 	_, _ = w.Write(raw)
+	countSyncPage(result, len(raw))
 }
 
 // syncChangesResyncAfterRace converts a verified source race on the final
@@ -508,6 +510,7 @@ func (s *server) syncPageEncoding(ctx context.Context) realtimeJSONEncoding {
 }
 
 func (s *server) collectSyncChanges(r *http.Request, access store.EventAccess, journal committedChangeReader, after string, limit int, encoding *realtimeJSONEncoding) (syncV2ChangesResponse, error) {
+	streams.syncAttempts.Add(1)
 	ctx, err := s.store.LiveEventContext(r.Context())
 	if err != nil {
 		return syncV2ChangesResponse{}, err

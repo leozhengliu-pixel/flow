@@ -87,17 +87,11 @@ func (s *SQLiteStore) beginResourceWindowRead(ctx context.Context, workspace, us
 	}
 	if current {
 		r.owner.source = source
-		err = r.installed(trackMetadataWorkDemand(ctx), kind, userID)
+		err = r.installed(ctx, kind, userID)
 	} else {
-		stamp, epoch, err = r.canonical(trackMetadataWorkDemand(ctx), workspace, kind, userID)
+		stamp, epoch, err = r.canonical(ctx, workspace, kind, userID)
 	}
 	if err != nil {
-		if errors.Is(err, ErrMetadataWorkBudget) && !MetadataWorkContended(err) {
-			// The window does not fit, however idle the server is: a page
-			// budget refusal sends the client to the compatibility reads, a
-			// work budget one would ask it to try again.
-			err = errors.Join(ErrMetadataPageBudget, err)
-		}
 		return nil, err
 	}
 	output := r.owner.metadataOutputContext(ctx)
@@ -126,26 +120,18 @@ func resourceWindowCollections(kind string) ([]string, error) {
 	return nil, ErrMetadataRecordQuery
 }
 
-// resourceWindowCycleFields are what a cycle needs besides the summary fields:
-// its team decides who may read it, its number is its address, and its dates
-// are shown and sorted by.
-var resourceWindowCycleFields = [...]string{"teamId", "number", "startsAt", "endsAt"}
-
-func resourceWindowHeaderField(collection, field string) bool {
-	if collection == "cycles" && slices.Contains(resourceWindowCycleFields[:], field) {
-		return true
-	}
+func resourceWindowHeaderField(field string) bool {
 	return (metadataSummaryFields[field] || field == "resources") && field != "milestones"
 }
 
 var resourceWindowProjectPolicyFields = [...]string{"id", "teamIds", "labelIds", "archivedAt"}
 
-func resourceWindowNativeFields(collection string, typ reflect.Type, policyOnly bool) []string {
+func resourceWindowNativeFields(typ reflect.Type, policyOnly bool) []string {
 	fields := []string{}
 	for i := 0; i < typ.NumField(); i++ {
 		field := typ.Field(i)
 		name := strings.Split(field.Tag.Get("json"), ",")[0]
-		if policyOnly && slices.Contains(resourceWindowProjectPolicyFields[:], name) || !policyOnly && resourceWindowHeaderField(collection, name) {
+		if policyOnly && slices.Contains(resourceWindowProjectPolicyFields[:], name) || !policyOnly && resourceWindowHeaderField(name) {
 			fields = append(fields, field.Name)
 		}
 	}
@@ -210,7 +196,7 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
 			return err
 		}
 		value.Set(reflect.MakeSlice(value.Type(), count, count))
-		selected := resourceWindowNativeFields(name, node.typ.Elem(), name == "projects" && r.projectPolicyOnly)
+		selected := resourceWindowNativeFields(node.typ.Elem(), name == "projects" && r.projectPolicyOnly)
 		if name == "trash" {
 			selected = directoryOutputFields(node.typ.Elem(), "Payload", "Links")
 		}
@@ -863,7 +849,7 @@ func (r *ResourceWindowRead) canonicalSummary(ctx context.Context, tx *sqlTx, wo
 			if field == "payload" && !payload {
 				raw, _ := json.Marshal(project(true))
 				result[field] = raw
-			} else if resourceWindowHeaderField(key.Kind, field) {
+			} else if resourceWindowHeaderField(field) {
 				reader.boundedCapture, reader.captureLeft = true, metadataSummaryMaxBytes-used
 				raw := iter.SkipAndReturnBytes()
 				reader.boundedCapture = false

@@ -182,6 +182,11 @@ func (e *residentDocumentEdit) release() {
 // (nothing was written); otherwise err is the edit's outcome.
 func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, eventType string, payload any, request *documentUpdateImageProfile, mutate func(*domain.Bootstrap) (string, error), webhookEnabled bool, outcome *residentWriteOutcome) (handled bool, err error) {
 	optimistic := request.request.EditorSave && s.DocumentPointSaveEnabled()
+	kind := "other"
+	if optimistic {
+		kind = "editor"
+	}
+	countSave("requests."+kind, 1)
 	finish := func(reason string) (bool, error) {
 		// A chunked body this database cannot rewrite as a point write never
 		// becomes writable by retrying; the scoped writer saves it.
@@ -233,6 +238,7 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 		}
 	}
 	for attempt := 1; ; attempt++ {
+		countSave("attempts."+kind, 1)
 		handled, reason, err := s.writeResidentDocumentOnce(ctx, workspace, eventType, payload, request, mutate, webhookEnabled, outcome, optimistic)
 		if handled {
 			return handled, err
@@ -338,7 +344,9 @@ func (s *SQLiteStore) writeResidentDocumentOnce(ctx context.Context, workspace, 
 	} else {
 		traceStart(ctx, "resident")
 	}
+	stage := time.Now()
 	err = edit.prepare(ctx, payload, mutate, webhookEnabled)
+	countSaveStage("prepare", stage, err)
 	if errors.Is(err, ErrMetadataWorkBudget) && !optimistic {
 		// The scoped writer can stream records the in-memory edit cannot
 		// admit. Nothing has reached the write transaction yet.
@@ -349,7 +357,9 @@ func (s *SQLiteStore) writeResidentDocumentOnce(ctx context.Context, workspace, 
 		if hook := residentWriteBeforeCommit.Load(); hook != nil {
 			(*hook)()
 		}
+		stage = time.Now()
 		err = edit.commit(ctx, outcome)
+		countSaveStage("commit", stage, err)
 	}
 	if reason, fallback := residentFallbackReason(err); fallback {
 		// The scoped writer admits its own work and runs the callback

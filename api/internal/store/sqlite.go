@@ -1548,10 +1548,7 @@ func (s *SQLiteStore) CycleForCalendar(id, token string) (domain.Cycle, bool) {
 	for _, data := range s.workspaces {
 		for _, cycle := range data.Cycles {
 			if cycle.ID == id && cycle.CalendarToken != "" && cycle.CalendarToken == token {
-				scope := NewDocumentLinkScope(data.Teams, data.TeamSettings)
-				if scope.PublicLinkTeam(cycle.TeamID) {
-					return cycle, true
-				}
+				return cycle, true
 			}
 		}
 	}
@@ -1568,7 +1565,7 @@ func (s *SQLiteStore) installedCycleForCalendar(id, token string) (domain.Cycle,
 		return domain.Cycle{}, false, false
 	}
 	for _, key := range s.WorkspaceKeys() {
-		view, release, handled := s.coldAccessorView(context.Background(), "CycleForCalendar", key, []string{"cycles", "teams", "teamSettings"})
+		view, release, handled := s.coldAccessorView(context.Background(), "CycleForCalendar", key, []string{"cycles"})
 		if !handled {
 			return domain.Cycle{}, false, false
 		}
@@ -2247,9 +2244,6 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 		return err
 	}
 	defer tx.Rollback()
-	if err := checkExpectedAuthzEpoch(ctx, tx, data.Workspace.ID); err != nil {
-		return err
-	}
 	if err := s.persistWorkspaceTx(ctx, tx, workspaceKey, before, data, raw, event, base); err != nil {
 		return err
 	}

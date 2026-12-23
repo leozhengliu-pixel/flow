@@ -2338,29 +2338,6 @@ export function routeBelongsToWorkspace(
   );
 }
 
-type RouteAddress = Pick<URL, "pathname" | "search" | "hash">;
-
-export function canCanonicalizeRoute(
-  route: AppRoute,
-  workspaceSlug: string,
-  rendered: RouteAddress,
-  browser: RouteAddress,
-) {
-  // A workspace switch can render the new route before its bootstrap replaces the old snapshot.
-  if (!routeBelongsToWorkspace(route, workspaceSlug)) return false;
-  // History can advance before React commits the new location.
-  const matches = (address: RouteAddress) =>
-    address.pathname === browser.pathname && address.search === browser.search && address.hash === browser.hash;
-  if (matches(rendered)) return true;
-
-  // Use browser encoding without decoding existing escapes or literal percent signs.
-  const url = new URL("https://flow.invalid");
-  url.pathname = rendered.pathname;
-  url.search = rendered.search;
-  url.hash = rendered.hash;
-  return matches(url);
-}
-
 function encode(value: string) {
   return encodeURIComponent(value);
 }

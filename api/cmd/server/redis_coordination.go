@@ -22,6 +22,7 @@ func (s *server) publishRealtime(workspace string, event domain.RealtimeEvent) {
 		return
 	}
 	s.stampChangeCursor(&event)
+	countStream(streamPublished, event)
 	mode := s.recordPeerSyncMode()
 	if mode == "off" {
 		s.realtime.publish(workspace, event)
@@ -142,6 +143,7 @@ func (s *server) receiveRemoteEvent(envelope coordination.EventEnvelope) {
 	if s.receiveCollaborationEvent(envelope.Workspace, envelope.Event) {
 		return
 	}
+	countStreamReceived(envelope.Event)
 	s.remoteEvents.push(envelope.Workspace, envelope.Event, s.recordPeerSyncMode() != "off", s.scheduleRemoteEvents)
 }
 
@@ -354,6 +356,7 @@ func (s *server) applyLegacyRemoteEvents(workspace string) {
 		if len(batch) == 0 {
 			return
 		}
+		taken := countStreamRemoteBatch(batch)
 		all, one := false, false
 		for _, event := range batch {
 			switch {
@@ -392,6 +395,7 @@ func (s *server) applyLegacyRemoteEvents(workspace string) {
 		if lifetime.Err() != nil {
 			return
 		}
+		countStreamReload(taken, all || one, err, batch)
 		if err == nil && versionErr == nil && version > 0 {
 			s.workspaceVersions.record(workspace, version)
 		}

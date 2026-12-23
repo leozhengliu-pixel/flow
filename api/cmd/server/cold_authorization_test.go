@@ -655,8 +655,6 @@ func authMatrixSeed(t *testing.T, repo *store.SQLiteStore) authMatrixFixture {
 		data.Documents = append(data.Documents, domain.Document{
 			ID: prefix + "document", Title: "Visible document", TeamIDs: []string{f.public},
 			ProjectIDs: []string{result.publicProject, result.hiddenProject}, Creator: owner,
-			// Without a stored date every reload gives the owner's share the present time.
-			CreatedAt: at, UpdatedAt: at,
 		})
 		for _, issue := range []struct {
 			id, team, project string

@@ -406,6 +406,7 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 		if _, seen := source.issues[id]; seen {
 			continue
 		}
+		countIssueRead(ctx, len(ids))
 		var raw []byte
 		var size int
 		if err := s.db.QueryRowContext(ctx, `SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM issue_records WHERE workspace_key=? AND id=?`, (1<<20)-source.bytes, workspace, id).Scan(&size, &raw); errors.Is(err, sql.ErrNoRows) {
@@ -588,6 +589,7 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 		return nil, err
 	}
 	if current != version {
+		NoteStreamMoved(ctx)
 		return nil, ErrAuthForbidden
 	}
 	return source, nil

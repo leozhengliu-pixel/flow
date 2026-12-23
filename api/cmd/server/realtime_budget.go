@@ -168,6 +168,9 @@ func (b *realtimeBudget) wait(ctx context.Context, size int64) error {
 	}
 	b.waiters.Add(1)
 	defer b.waiters.Add(-1)
+	if streamCounting {
+		defer func(start time.Time) { streams.budgetWait.add(time.Since(start)) }(time.Now())
+	}
 	ctx, cancel := context.WithTimeout(ctx, realtimeWriteTimeout)
 	defer cancel()
 	for {
@@ -205,6 +208,7 @@ type realtimeSubscriber struct {
 	held     map[realtimeEventKey]int
 	maxBytes int64
 	syncV2   bool
+	queuedAt map[realtimeEventKey]time.Time // only while counting
 }
 
 func realtimeEventBytes(event domain.RealtimeEvent) int {
@@ -243,11 +247,27 @@ func (s *realtimeSubscriber) push(event domain.RealtimeEvent) bool {
 	if s.maxBytes > 0 {
 		limit = s.maxBytes
 	}
-	if s.closed || s.retained+size > limit || !s.budget.retainEvent(event) {
+	switch {
+	case s.closed:
+		countStream(streamRefusedClosed, event)
 		return false
+	case s.retained+size > limit:
+		countStream(streamRefusedBytes, event)
+		return false
+	case !s.budget.retainEvent(event):
+		countStream(streamRefusedShared, event)
+		return false
+	}
+	if streamCounting {
+		// Before the send: the stream may take the event at once.
+		if s.queuedAt == nil {
+			s.queuedAt = map[realtimeEventKey]time.Time{}
+		}
+		s.queuedAt[eventKey(event)] = time.Now()
 	}
 	select {
 	case s.channel <- event:
+		countStream(streamPushed, event)
 		s.retained += size
 		key := eventKey(event)
 		if s.held == nil {
@@ -259,6 +279,7 @@ func (s *realtimeSubscriber) push(event domain.RealtimeEvent) bool {
 		}
 		return true
 	default:
+		countStream(streamRefusedFull, event)
 		s.budget.releaseEvent(eventKey(event))
 		return false
 	}
@@ -277,16 +298,19 @@ func (s *realtimeSubscriber) collapse(event domain.RealtimeEvent) {
 		return
 	}
 	s.reconcileLocked()
+	countStream(streamCollapses, event)
 drain:
 	for {
 		select {
 		case queued := <-s.channel:
+			countStream(streamCollapsed, queued)
 			s.releaseLocked(eventKey(queued), realtimeEventBytes(queued))
 		default:
 			break drain
 		}
 	}
 	s.pending = nil
+	clear(s.queuedAt)
 	s.mu.Unlock()
 	if !s.push(domain.RealtimeEvent{ID: event.ID, Type: "workspace.resync_required", CreatedAt: event.CreatedAt}) {
 		s.mu.Lock()
@@ -305,7 +329,8 @@ func (s *realtimeSubscriber) close() {
 		s.closed = true
 		close(s.channel)
 	}
-	for range s.channel {
+	for queued := range s.channel {
+		countStream(streamClosedQueue, queued)
 	}
 	for key, count := range s.held {
 		for range count {
@@ -331,6 +356,8 @@ type realtimeBudgetWriter struct {
 	telemetry  *telemetry.Recorder
 	frames     []realtimeEventKey
 	frameBytes int64
+	// The type of the last frame written, only read while counting.
+	streamFrame string
 }
 
 func (w *realtimeBudgetWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -385,8 +412,10 @@ func (s *server) writeRealtimeBatch(w http.ResponseWriter, r *http.Request, subs
 	if state, ok := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream); ok {
 		return s.writeSyncV2Batch(w, r, state, batch)
 	}
+	queued := countStreamTaken(subscriber, batch)
 	for index, event := range batch {
 		if durable && event.Seq > 0 && event.Seq <= replaySeq {
+			countStream(streamSkipped, event)
 			continue
 		}
 		if event.Type == "presence.updated" {
@@ -395,10 +424,12 @@ func (s *server) writeRealtimeBatch(w http.ResponseWriter, r *http.Request, subs
 				superseded = superseded || later.Type == event.Type
 			}
 			if superseded {
+				countStream(streamSkipped, event)
 				continue
 			}
 		}
-		if !s.writeProjectedRealtime(w, r, event) {
+		if !s.countProjectedRealtime(w, r, event, queued, index) {
+			countStreamBatch(streamAbandoned, batch[index+1:])
 			return false
 		}
 	}
@@ -417,6 +448,7 @@ func (s *server) writeProjectedRealtime(w http.ResponseWriter, r *http.Request, 
 	defer release()
 	projected, visible, err := s.pagedRealtimeEvent(r, event)
 	if err != nil {
+		streamProjectionOf(r.Context()).failed(err)
 		writeRealtimeRetry(w, err)
 		return false
 	}

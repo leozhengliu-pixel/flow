@@ -14,7 +14,7 @@ import (
 // callback can read or edit: every occurrence whose ID is requested (trimmed
 // as normalizedStrings does) or whose IssueIDs contain the issue, in their
 // original order with their native ordinals, plus every pipeline occurrence
-// those releases name (ID, teams and frozen stages). First-match lookups by ID
+// those releases name (ID and FrozenStages only). First-match lookups by ID
 // over this subset equal the same lookups over the whole collection.
 type issueReleaseInputs struct {
 	read       *issueHotInputs
@@ -131,7 +131,7 @@ func (s *SQLiteStore) loadIssueReleaseInputs(ctx context.Context, source *metada
 	}
 	if err := read.selectSlice(ctx, "releasePipelines", func(record metadataLogicalNode) (bool, error) {
 		return issueHotMatches(ctx, record, "ID", pipelines)
-	}, "ID", "TeamIDs", "FrozenStages"); err != nil {
+	}, "ID", "FrozenStages"); err != nil {
 		return nil, err
 	}
 	// The callback and the validation snapshot each hold the selected

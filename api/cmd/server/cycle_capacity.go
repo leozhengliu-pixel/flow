@@ -238,21 +238,6 @@ func (s *server) decorateCycleCapacity(ctx context.Context, data *domain.Bootstr
 	}
 	data.Cycles = slices.Clone(data.Cycles)
 	applyCycleCapacities(data, completed)
-	// The tool catalog carries cycles without the document directory. Check
-	// each linked header once for the requester and any acting application.
-	if principal, _ := ctx.Value(credentialReadPrincipalKey{}).(string); principal != "" && data.Viewer.ID != "" {
-		key, _ := ctx.Value(apiKeyContextKey{}).(domain.APIKey)
-		allowed := make(map[string]bool)
-		for i, cycle := range data.Cycles {
-			data.Cycles[i] = filterCycleDocuments(cycle, func(id string) bool {
-				if _, checked := allowed[id]; !checked {
-					allowed[id] = id != "" && s.canReplayDocument(ctx, workspace, principal, id, &key) &&
-						(data.Viewer.ID == principal || s.canReplayDocument(ctx, workspace, data.Viewer.ID, id, &key))
-				}
-				return allowed[id]
-			})
-		}
-	}
 	return nil
 }
 

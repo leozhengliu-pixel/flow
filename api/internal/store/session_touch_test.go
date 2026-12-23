@@ -356,13 +356,13 @@ func TestScaleSessionAuthenticationStaysLive(t *testing.T) {
 					want := ErrAuthInvalid
 					switch action {
 					case "password-change":
-						current := scaleSessionFor(t, repo, user)
-						if err := repo.ChangePassword(ctx, user.ID, current, "test-password", "updated-password"); err != nil {
+						if err := repo.ChangePassword(ctx, user.ID, "test-password", "updated-password"); err != nil {
 							t.Fatal(err)
 						}
-						if _, err := repo.AuthenticateSession(ctx, current); err != nil {
-							t.Fatal("password change ended the current session")
+						if _, err := repo.AuthenticateSession(ctx, token); err != nil {
+							t.Fatal("password change invalidated an existing session")
 						}
+						return
 					case "logout":
 						if err := repo.Logout(ctx, token); err != nil {
 							t.Fatal(err)

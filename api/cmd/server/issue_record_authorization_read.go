@@ -270,12 +270,6 @@ func (s *server) boundedIssueRecordAuthorizationMetadata(r *http.Request) (domai
 			if err != nil {
 				return domain.Bootstrap{}, err
 			}
-			if ok && allows != nil {
-				// Apply the key's release projection, including project links
-				// on releases that do not have a pipeline.
-				predicate := s.boundedReferencePredicate(r, query.Workspace, userID, "release", id)
-				ok = s.boundedRecordDecision(r, query.Workspace, userID, "", "", predicate)
-			}
 			if ok {
 				data.Releases = append(data.Releases, domain.Release{ID: id})
 			}

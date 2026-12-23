@@ -99,6 +99,9 @@ func serveLoadRigMetrics() (string, func()) {
 		switch {
 		case r.Method != http.MethodGet:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		case r.URL.Path == "/stream-counts":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(streamCountSnapshot())
 		case r.URL.Path == "/metrics":
 			if r.URL.Query().Get("gc") == "1" {
 				runtime.GC()

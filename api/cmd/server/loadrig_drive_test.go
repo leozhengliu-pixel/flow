@@ -440,6 +440,7 @@ type loadRigDriver struct {
 	fixture     loadRigFixture
 	bases       []string
 	rotateReads bool
+	planned     bool // -loadrig.planned: a user keeps its replica
 	admin       *http.Client
 	keyClient   *http.Client
 	recording   atomic.Bool
@@ -491,7 +492,7 @@ func (d *loadRigDriver) requestWith(ctx context.Context, vu *loadRigVU, client *
 		body = bytes.NewReader(raw)
 	}
 	base := vu.base
-	if client == d.admin || d.rotateReads && method == http.MethodGet {
+	if !d.planned && (client == d.admin || d.rotateReads && method == http.MethodGet) {
 		base = d.bases[d.nextBase.Add(1)%uint64(len(d.bases))]
 	}
 	request, err := http.NewRequestWithContext(ctx, method, base+path, body)
@@ -751,6 +752,7 @@ func TestLoadRigDrive(t *testing.T) {
 		return &loadRigVU{index: index, identity: identity, client: loadRigClient(identity, bases, transport, timeout), base: bases[index%len(bases)],
 			issues: visible(identity), projects: loadRigVisibleRefs(identity, fixture.Projects), documents: loadRigVisibleRefs(identity, fixture.Documents), random: rand.New(rand.NewPCG(uint64(index)+1, uint64(time.Now().UnixNano()))), member: member}
 	}
+	epochs := newLoadRigEpochs(t, loadRigDatabaseConfig(t), fixture.WorkspaceID)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	runCtx, stopRun := context.WithTimeout(ctx, warmup+duration)
@@ -829,6 +831,17 @@ func TestLoadRigDrive(t *testing.T) {
 	// Virtual users. FLOW_LOADRIG_SESSIONS (optional) shares that many member
 	// sessions among all virtual users.
 	sessions := loadRigEnvInt(t, "FLOW_LOADRIG_SESSIONS", 0)
+	var plan *loadRigPlan
+	if *loadRigPlannedRate != "" {
+		writers := make([]bool, vus)
+		for i := range writers {
+			writers[i] = i%4 != 3 || len(members) == len(readers)
+		}
+		if plan, err = newLoadRigPlan(*loadRigPlannedRate, ops, writers, warmup+duration+10*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		d.planned, plan.begin = true, time.Now()
+	}
 	for index := range vus {
 		member := index%4 != 3 || len(members) == len(readers)
 		identity := members[index%len(members)]
@@ -855,6 +868,10 @@ func TestLoadRigDrive(t *testing.T) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
+			if plan != nil {
+				plan.run(ctx, runCtx, d, vu)
+				return
+			}
 			// Spread the start over the first second.
 			if !scalePause(runCtx, time.Duration(vu.random.IntN(1000))*time.Millisecond) {
 				return
@@ -947,12 +964,20 @@ func TestLoadRigDrive(t *testing.T) {
 		t.Fatal("run canceled during warmup")
 	}
 	sample(true)
+	streamsBefore := loadRigStreamCounts(t.Context(), metricsClient, metricURLs, metricsOn)
+	if epochs != nil {
+		epochs.report.Start = epochs.epoch(t.Context())
+	}
 	d.startAt.Store(time.Now().UnixNano())
 	d.recording.Store(true)
 	measuredStart := time.Now()
 	<-runCtx.Done()
 	measured := time.Since(measuredStart)
+	streamsAfter := loadRigStreamCounts(t.Context(), metricsClient, metricURLs, metricsOn)
 	d.endAt.Store(time.Now().UnixNano())
+	if epochs != nil {
+		epochs.report.End = epochs.epoch(t.Context())
+	}
 	sample(true)
 	d.recording.Store(false)
 	// Requests in flight finish (or time out) and are counted.
@@ -967,6 +992,14 @@ func TestLoadRigDrive(t *testing.T) {
 	<-done
 
 	report := d.report(label, measured, vus, streams, bases, first, last, samples)
+	loadRigStreamReport(report, streamsBefore, streamsAfter)
+	if epochs != nil {
+		epochs.finish(t.Context(), measuredStart)
+		report["policyEpochs"] = &epochs.report
+	}
+	if plan != nil {
+		plan.report(report, time.Unix(0, d.startAt.Load()), time.Unix(0, d.endAt.Load()))
+	}
 	report["settings"] = map[string]any{"vus": vus, "rate": loadRigEnv("FLOW_LOADRIG_RATE", ""), "durationSeconds": duration.Seconds(), "warmupSeconds": warmup.Seconds(), "thinkMs": think.Milliseconds(),
 		"streams": streams, "agentEverySeconds": agentEvery.Seconds(), "agentMax": agentMax, "agentStarted": agentStarted.Load(), "mix": os.Getenv("FLOW_LOADRIG_MIX"),
 		"topology": os.Getenv("FLOW_LOADRIG_TOPOLOGY"), "flag": "on", "model": os.Getenv("FLOW_LOADRIG_MODEL"),

@@ -747,9 +747,7 @@ func (s *SQLiteStore) UpdateMemberIdentity(ctx context.Context, userID, displayN
 	return current, nil
 }
 
-// ChangePassword sets a new password for whoever knows the current one, and ends
-// the person's other sessions. The session of currentToken stays.
-func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, currentPassword, nextPassword string) error {
+func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentPassword, nextPassword string) error {
 	if len(nextPassword) < 8 {
 		return invalidValue("password must be at least 8 characters")
 	}
@@ -760,32 +758,12 @@ func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, 
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(currentPassword)) != nil {
 		return ErrAuthInvalid
 	}
-	return s.setPassword(ctx, userID, currentToken, nextPassword)
-}
-
-// setPassword stores the password and ends the person's sessions except the one
-// of keptToken, both or neither. API keys and linked chat accounts stay.
-func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, password string) error {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	nextHash, err := bcrypt.GenerateFromPassword([]byte(nextPassword), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(hash), formatStoredTime(time.Now()), userID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=? AND token_hash<>?`, userID, tokenHash(keptToken)); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.accountAccessChanged(userID)
-	return nil
+	_, err = s.db.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(nextHash), formatStoredTime(time.Now()), userID)
+	return err
 }
 
 func (s *SQLiteStore) ListSessions(ctx context.Context, userID, currentToken string) ([]domain.AccountSession, error) {
@@ -933,9 +911,15 @@ func (s *SQLiteStore) ResetPassword(ctx context.Context, token, password string)
 	if err != nil {
 		return err
 	}
-	err = s.setPassword(ctx, userID, "", password)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(hash), formatStoredTime(time.Now()), userID)
 	if err == nil {
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, userID)
 		err = s.revokeChatIdentities(ctx, userID)
+		s.accountAccessChanged(userID)
 		if auditErr := s.RecordAccountAudit(ctx, userID, "", domain.AuditLogEntry{Action: "password_reset", ResourceType: "account"}); auditErr != nil {
 			slog.Error("password reset not audited", "error", auditErr)
 		}
@@ -1231,7 +1215,6 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 	}
 	scope := viewerTeamScope(data, allowed, userID, role)
 	filterBootstrapTeams(&data, scope, role == "guest")
-	filterAgentActivities(&data, userID)
 	hasSpecificStates := map[string]bool{}
 	for _, state := range data.States {
 		if state.TeamID != "" {
@@ -2611,24 +2594,6 @@ func filterBootstrapTeams(data *domain.Bootstrap, scope bootstrapTeamScope, gues
 	}
 	data.Notifications = slices.DeleteFunc(data.Notifications, func(item domain.Notification) bool {
 		return item.RecipientID != data.Viewer.ID || !visibleIssues[item.IssueID]
-	})
-}
-
-// filterAgentActivities keeps the activities of the person's own chats, which
-// name their chat by ID or by slug. A chat is private to its owner, for a
-// workspace admin too.
-func filterAgentActivities(data *domain.Bootstrap, userID string) {
-	if len(data.AgentActivities) == 0 {
-		return
-	}
-	own := map[string]bool{}
-	for _, session := range data.AgentSessions {
-		if session.UserID == userID && session.DeletedAt == nil {
-			own[session.ID], own[session.SlugID] = true, true
-		}
-	}
-	data.AgentActivities = slices.DeleteFunc(slices.Clone(data.AgentActivities), func(item domain.AgentActivity) bool {
-		return item.SessionID == "" || !own[item.SessionID]
 	})
 }
 

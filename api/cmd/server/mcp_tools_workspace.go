@@ -24,7 +24,11 @@ import (
 // and team-restricted resource visibility. Agent writes therefore cannot do
 // anything the equivalent REST request from the same actor could not.
 func (s *server) invokeMCPRoute(ctx context.Context, actor mcpActor, method, path string, pathValues map[string]string, input any, handler http.HandlerFunc) (any, error) {
-	request, err := internalJSONRequest(mcpRouteContext(ctx, actor), method, path, pathValues, input)
+	ctx = context.WithValue(ctx, authUserContextKey{}, actor.User)
+	ctx = context.WithValue(ctx, apiKeyContextKey{}, actor.APIKey)
+	ctx = context.WithValue(ctx, workspaceKeyContextKey{}, actor.WorkspaceKey)
+	ctx = store.ContextWithActor(ctx, actor.User)
+	request, err := internalJSONRequest(ctx, method, path, pathValues, input)
 	if err != nil {
 		return nil, err
 	}
@@ -33,61 +37,23 @@ func (s *server) invokeMCPRoute(ctx context.Context, actor mcpActor, method, pat
 		// as for an HTTP request (document_request_body.go).
 		request = withDocumentRequestBody(s, nil, request)
 	}
-	if err := s.authorizeMCPRequest(request, actor); err != nil {
-		return nil, err
-	}
-	response := httptest.NewRecorder()
-	handler(response, request)
-	return mcpHandlerResult(response)
-}
-
-// invokeMCPRouteFor is invokeMCPRoute for a tool that an application may call
-// for a person. The person is then authorized, and not the application: it
-// counts as a member and could not do for an administrator what the workspace
-// keeps for administrators.
-func (s *server) invokeMCPRouteFor(ctx context.Context, actor mcpActor, method, path string, pathValues map[string]string, input any, handler http.HandlerFunc) (any, error) {
-	if actor.AuthorizationUserID != "" {
-		return invokeJSONHandler(ctx, method, pathValues, input, handler)
-	}
-	return s.invokeMCPRoute(ctx, actor, method, path, pathValues, input, handler)
-}
-
-// mcpForbidden is a write's store.ErrAuthForbidden in the words of the API.
-func mcpForbidden() error {
-	response := httptest.NewRecorder()
-	respondMutation(response, store.ErrAuthForbidden, http.StatusOK, nil)
-	_, err := mcpHandlerResult(response)
-	return err
-}
-
-func mcpRouteContext(ctx context.Context, actor mcpActor) context.Context {
-	ctx = context.WithValue(ctx, authUserContextKey{}, actor.User)
-	ctx = context.WithValue(ctx, apiKeyContextKey{}, actor.APIKey)
-	ctx = context.WithValue(ctx, workspaceKeyContextKey{}, actor.WorkspaceKey)
-	return store.ContextWithActor(ctx, actor.User)
-}
-
-// authorizeMCPRequest makes the checks that stand before a REST handler, for
-// the actor and for the person it acts for.
-func (s *server) authorizeMCPRequest(request *http.Request, actor mcpActor) error {
 	if err := s.internalAuthorizeRequester(request, actor); err != nil {
-		return err
+		return nil, err
 	}
 	response := httptest.NewRecorder()
 	// Keys minted by users carry an ID; the in-app agent's session actor uses
 	// a synthetic read/write key whose scopes were already checked upstream.
 	if actor.APIKey.ID != "" && !apiKeyAllowsRequest(request, actor.APIKey) {
-		if !writeAuthorizationBodyError(response, request) {
-			return fmt.Errorf("this API key's scopes do not allow this action")
+		if writeAuthorizationBodyError(response, request) {
+			return mcpHandlerResult(response)
 		}
-	} else if s.authorizeWorkspaceRequest(response, request, actor.User) {
-		return nil
+		return nil, fmt.Errorf("this API key's scopes do not allow this action")
 	}
-	_, err := mcpHandlerResult(response)
-	if err == nil {
-		return store.ErrAuthForbidden
+	if !s.authorizeWorkspaceRequest(response, request, actor.User) {
+		return mcpHandlerResult(response)
 	}
-	return err
+	handler(response, request)
+	return mcpHandlerResult(response)
 }
 
 // internalHandlerError marks a 500 from a REST handler run in process.

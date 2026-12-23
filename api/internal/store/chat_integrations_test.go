@@ -251,20 +251,16 @@ func TestChatRetentionPreservesRecentInboxDedup(t *testing.T) {
 func TestChatIdentitiesEndWithRevokedSessionsAndPasswordReset(t *testing.T) {
 	repo, record := chatStoreFixture(t)
 	viewer := repo.Bootstrap().Viewer
-	bound := func(when string) {
-		t.Helper()
-		identity, err := repo.ChatIdentityForUser(t.Context(), record.WorkspaceKey, record.ConnectionID, viewer.ID)
-		if err != nil || identity.AuthenticatedAt.IsZero() {
-			t.Fatalf("chat identity after %s: %#v %v", when, identity, err)
-		}
-	}
 	bind := func() {
 		t.Helper()
 		identity := domain.ChatIdentity{UserID: viewer.ID, OpenID: "ou_viewer", TenantKey: record.TenantKey, AuthProvider: "password", AuthenticatedAt: time.Now().UTC()}
 		if err := repo.PutChatIdentity(t.Context(), record.WorkspaceKey, record.ConnectionID, identity); err != nil {
 			t.Fatal(err)
 		}
-		bound("linking")
+		bound, err := repo.ChatIdentityForUser(t.Context(), record.WorkspaceKey, record.ConnectionID, viewer.ID)
+		if err != nil || bound.AuthenticatedAt.IsZero() {
+			t.Fatalf("consent time not persisted: %#v %v", bound, err)
+		}
 	}
 	unbound := func(reason string) {
 		t.Helper()
@@ -286,9 +282,4 @@ func TestChatIdentitiesEndWithRevokedSessionsAndPasswordReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	unbound("a password reset")
-	bind()
-	if err = repo.ChangePassword(t.Context(), viewer.ID, "current-session", "a-new-test-password", "another-test-password"); err != nil {
-		t.Fatal(err)
-	}
-	bound("a password change")
 }

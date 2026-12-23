@@ -1604,8 +1604,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		// Writes rebuild it, since they read the state around their change.
 		handOffPagedMetadata(r, workspace, userID, data)
 	}
-	legacyReleaseEdit := r.Method == http.MethodPut && len(parts) == 4 && parts[1] == "issues" && parts[3] == "releases"
-	if resourcePreferenceRequest(r) || legacyReleaseEdit {
+	if resourcePreferenceRequest(r) {
 		filterBootstrapForAPIKey(&data, r)
 	}
 	if authorizationBodyError(r) != nil {
@@ -1753,22 +1752,10 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		})
 	}
 	pipelineAllowed := func(pipelineID string) bool {
-		return slices.ContainsFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool {
-			return item.ID == pipelineID && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, keyTeamOK))
-		})
-	}
-	// The key of a change has to name every team of the pipeline. The bounded
-	// reader (boundedPipelineChangeAllowed) also sees the teams that this
-	// projection hides from the viewer.
-	pipelineChangeAllowed := func(pipelineID string) bool {
-		return !slices.ContainsFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool {
-			return item.ID == pipelineID && slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return !keyTeamOK(teamID) })
-		})
+		return slices.ContainsFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool { return item.ID == pipelineID })
 	}
 	releaseAllowed := func(releaseID string) bool {
-		return slices.ContainsFunc(data.Releases, func(item domain.Release) bool {
-			return item.ID == releaseID && (item.PipelineID == "" || pipelineAllowed(item.PipelineID))
-		})
+		return slices.ContainsFunc(data.Releases, func(item domain.Release) bool { return item.ID == releaseID })
 	}
 	releaseMutationAllowed := func(input releaseInput) bool {
 		if input.PipelineID != nil && strings.TrimSpace(*input.PipelineID) != "" && !pipelineAllowed(strings.TrimSpace(*input.PipelineID)) {
@@ -1922,7 +1909,15 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		if len(parts) >= 4 && parts[3] == "comment-actions" {
 			return roleRank >= issuePermissionRank("editor")
 		}
-		canComment := canCommentIssue(data, issue, roleRank)
+		canComment := roleRank >= issuePermissionRank("commenter")
+		if !canComment && roleRank >= issuePermissionRank("viewer") && data.ViewerRole != "guest" {
+			// Public teams are readable by every workspace member, and those
+			// members can participate in the discussion even when they are not
+			// explicitly listed as team members. Explicitly shared private issues
+			// remain read-only unless granted commenter access.
+			settings := data.TeamSettings[issue.Team.ID]
+			canComment = !issue.Team.Private && !strings.EqualFold(settings.Access, "private") && !strings.EqualFold(settings.Access, "restricted")
+		}
 		// Issue collaborators need at least commenter access to mutate a
 		// discussion. Viewers may still read the issue and its comments, but
 		// cannot create, edit, or delete comments or reactions.
@@ -2311,7 +2306,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 			var input reorderInput
 			return peekRequestJSON(r, &input) && !slices.ContainsFunc(input.IDs, func(id string) bool { return !pipelineAllowed(id) })
 		}
-		if !pipelineAllowed(parts[2]) || r.Method != http.MethodGet && r.Method != http.MethodHead && !pipelineChangeAllowed(parts[2]) {
+		if !pipelineAllowed(parts[2]) {
 			return false
 		}
 		if r.Method == http.MethodPatch {
@@ -3448,17 +3443,4 @@ func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 
 func devAuthTokens() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("FLOW_DEV_AUTH_TOKENS")), "true")
-}
-
-func canCommentIssue(data domain.Bootstrap, issue domain.Issue, roleRank int) bool {
-	canComment := roleRank >= issuePermissionRank("commenter")
-	if !canComment && roleRank >= issuePermissionRank("viewer") && data.ViewerRole != "guest" {
-		// Public teams are readable by every workspace member, and those
-		// members can participate in the discussion even when they are not
-		// explicitly listed as team members. Explicitly shared private issues
-		// remain read-only unless granted commenter access.
-		settings := data.TeamSettings[issue.Team.ID]
-		canComment = !issue.Team.Private && !strings.EqualFold(settings.Access, "private") && !strings.EqualFold(settings.Access, "restricted")
-	}
-	return canComment
 }
