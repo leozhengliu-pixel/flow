@@ -172,16 +172,17 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// one SQL read of team default favorites. No new carrier or origin.
 		"query_window_metadata.go":              "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
 		"record_selection.go":                   "8a06f3d5698699c38f9256fad19b92d3ec13bfca59b84be51bfdf43571c79b69",
-		"resource_reads.go":                     "3bc43483bac3c932330382b4fed6da3bdff3a36a7efed4b0e5f606c054e03663",
+		"resource_reads.go":                     "d1c30a1195d2b48d9eb039c96c7c3c24801e1c2910cf80cd4bb2f7614d61da1f",
 		"issue_authorization_read.go":           "84757706e36bbdedcaee67e5744c7fd79b24707d27b5eb0e5c2e6b09f60b65cc",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
 		"issue_update_targets.go":               "6f8158f72b939dadc5a948dbc759a5c59e6243977ec7457ef2b0a21c37e13814",
 		"account_read.go":                       "a3778caaf862c41e4211c7e0685d0a2797219e96227dfc828b769ae110699512",
 		"application_access.go":                 "41f9df8c80b32564829347ad2615760de20e0719e5dc16dfeff30b51d0072803",
-		"application_task_context_read.go":      "48e5a90eb65d9a47bfb2483098101ef66232d522895ba34136989814635b98b4",
-		"bootstrap_content_walk.go":             "de42066b3c23d0054ef7230bf72a965d0d4e5c8fbc02082b3513a0821069a043",
-		"bootstrap_issue_walk.go":               "9c8f1ce6ae3e68c1a5226744227ed655e2794da70bda1f86502ab8b81a84251b",
+		// The record check moved to record_json_check.go. Origins and selections are unchanged.
+		"application_task_context_read.go": "5177378558481698a20b10785c7b61712596945073f5ff88d591b7ed8613bccf",
+		"bootstrap_content_walk.go":        "de42066b3c23d0054ef7230bf72a965d0d4e5c8fbc02082b3513a0821069a043",
+		"bootstrap_issue_walk.go":          "9c8f1ce6ae3e68c1a5226744227ed655e2794da70bda1f86502ab8b81a84251b",
 		// The paged bootstrap's body omission is a projection option of the
 		// same source (#309): no new origin, scope filter or carrier.
 		// Re-audited: the resident image found before the snapshot is used
@@ -215,8 +216,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_visibility.go":  "cd02426d3149ae65b941e135d754f5630a91a5d899aab77c2f0f9094b00e1929",
 		// Re-audited for #334: referenced project headers decode from the
 		// read's own retained source under the same owner and budget.
-		"snapshot_read.go":           "93bc0a664a4edc48fd6c0085c32c3c6bd403b96feeec948ea1b8fc3acb86e05b",
-		"project_directory_query.go": "105306b80790cdb2aecc745037a880021b2632a04f55a6b5947f7d9d00929996",
+		"snapshot_read.go": "93bc0a664a4edc48fd6c0085c32c3c6bd403b96feeec948ea1b8fc3acb86e05b",
+		// One check of a raw row also locates its fields; projection reads those ranges from the same page-owned row. Issue counts are timed.
+		"project_directory_query.go": "97d4eec505c17bb85632e051b12322864020639bbf4417ac71c2ab27b46ff15c",
 		// The MCP project reader binds its own SQL transaction for the page
 		// and linked-document ACLs. It closes SQL before validating access.
 		"project_reads.go": "0849b049c0aa356db6ab94b4294a00b1a96ac7491316653ed0cfb4076185b805",

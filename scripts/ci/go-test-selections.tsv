@@ -422,8 +422,11 @@ dialect	./cmd/server	TestResourceAuthorizationSQL
 dialect	./cmd/server	TestResourceReadDeliveryRechecksAdmittedAPIKey
 dialect	./cmd/server	TestBearerAuthorizationAfterMetadataWrite
 dialect	./cmd/server	TestMCPProjectReadReauthorizesAfterMetadataWrite
+dialect	./cmd/server	TestResourceWindowCyclesFollowTeamAccess
+dialect	./cmd/server	TestProjectListSlowLogAccountsForItsTime
 dialect	./cmd/server	TestResourceWindowDeliveryRechecksCredential
 dialect	./cmd/server	TestResourceWindowRoutesOutcomes
+dialect	./cmd/server	TestResourceWindowTooLargeUsesCompatibilityReads
 dialect	./cmd/server	TestRestoreTeamDifferential
 dialect	./cmd/server	TestRestoreTeamTypedPrefixes
 dialect	./cmd/server	TestResultAdmissionFailureBeforeRetryCommit
@@ -1575,6 +1578,7 @@ dialect	./internal/store	TestProgressHistoriesAreShared
 dialect	./internal/store	TestProjectBodyWireEquality
 dialect	./internal/store	TestProjectCanonicalDescriptionProperties
 dialect	./internal/store	TestProjectCanonicalTypedOracle
+dialect	./internal/store	TestProjectDirectoryAdmissionsIgnoreHistoryLength
 dialect	./internal/store	TestProjectDirectoryBoundaryRejectsNewEdges
 dialect	./internal/store	TestProjectDirectoryCanonicalAndCatalog
 dialect	./internal/store	TestProjectDirectoryCanonicalBodyBound
