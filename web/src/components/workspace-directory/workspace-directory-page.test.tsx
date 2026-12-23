@@ -232,13 +232,13 @@ describe('workspace teams directory', () => {
     expect(join('Operations')).toHaveAttribute('title', 'This team requires an invitation')
   })
 
-  it('does not offer joining below a parent team that the server does not show', () => {
+  it('leaves the answer to the server where a parent team is not shown', () => {
     const base = teamsData()
     renderTeams({
       ...base, viewerRole: 'member', teamMembers: [],
       teamSettings: { 'team-2': { teamId: 'team-2', membershipRestriction: 'open', parentTeamId: 'team-hidden' } },
     } as unknown as BootstrapData)
-    expect(within(screen.getByText('Design', { selector: 'strong' }).closest('.workspace-team-row') as HTMLElement).getByRole('button', { name: 'Join' })).toBeDisabled()
+    expect(within(screen.getByText('Design', { selector: 'strong' }).closest('.workspace-team-row') as HTMLElement).getByRole('button', { name: 'Join' })).toBeEnabled()
   })
 
   it('shows the server’s answer when joining is refused', async () => {

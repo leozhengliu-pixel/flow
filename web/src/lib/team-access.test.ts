@@ -68,14 +68,25 @@ describe('teamJoinRefused', () => {
     expect(refused(joinData(parent, [], 'admin'))).toBe(false)
   })
 
-  it('refuses a team whose parent team the server does not show', () => {
-    // A member who is not in a team that requires an invitation gets neither the team nor its settings.
-    const hidden = (viewerRole: WorkspaceRole) => {
-      const bootstrap = joinData({}, [], viewerRole)
-      delete bootstrap.teamSettings.parent
-      return { ...bootstrap, teams: bootstrap.teams.slice(0, 1) }
-    }
-    expect(refused(hidden('member'))).toBe(true)
-    expect(refused(hidden('admin'))).toBe(false)
+  // The server leaves out the teams that the person may not see, and the ones that are retired, archived or
+  // come from the directory; which of these a missing parent is, only its answer to the request tells.
+  const invitation = { membershipRestriction: 'owners' }
+  const top = { teamMembers: [{ teamId: 'top', userId: viewer.id, role: 'owner', joinedAt: '2026-01-01' }] } as Partial<BootstrapData>
+  it.each([
+    ['a parent team is missing', { child: { parentTeamId: 'parent' } }, ['child'], {}, false],
+    ['a team above one that requires an invitation is missing', { child: { parentTeamId: 'parent' }, parent: { ...invitation, parentTeamId: 'top' } }, ['child', 'parent'], {}, false],
+    ['a team above the missing one has the person as its owner', { child: { parentTeamId: 'parent' }, top: {} }, ['child', 'top'], top, false],
+    ['the teams are not loaded yet', { child: {} }, [], {}, false],
+    ['the settings are not loaded yet', {}, ['child'], {}, false],
+    ['the team itself requires an invitation', { child: invitation }, [], {}, true],
+    ['the highest team requires an invitation', { child: { parentTeamId: 'parent' }, parent: { parentTeamId: 'top' }, top: invitation }, ['child', 'parent', 'top'], {}, true],
+  ] as [string, Record<string, Partial<TeamSettings>>, string[], Partial<BootstrapData>, boolean][])('is sure of a refusal only when every parent team is loaded: %s', (_, settings, loaded, more, expected) => {
+    const team = (id: string) => ({ id, key: id.toUpperCase(), name: id, color: '#111' })
+    const bootstrap = makeBootstrap({
+      teams: loaded.map(team),
+      teamSettings: Object.fromEntries(Object.entries(settings).map(([teamId, value]) => [teamId, { teamId, access: 'public', membershipRestriction: 'open', ...value } as never])),
+      teamMembers: [], viewer, viewerRole: 'member', ...more,
+    })
+    expect(teamJoinRefused(bootstrap, team('child'))).toBe(expected)
   })
 })

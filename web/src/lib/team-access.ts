@@ -33,23 +33,29 @@ export function teamLeaveDisabledReason(data: BootstrapData, team: Team) {
 }
 
 /**
- * Whether the server refuses the viewer when they join the team on their own:
- * the team or a parent team, which they would join with it, requires an
- * invitation. The server does not send a member the teams that require one, so
- * a parent team missing from the data counts as such.
+ * Whether it is certain that the server refuses the viewer when they join the
+ * team on their own: the team or a parent team, which they would join with it,
+ * requires an invitation. Where a parent team is missing from the data (it may
+ * be hidden, retired or not loaded yet), only the server can tell, also because
+ * the viewer may own a team above it.
  */
 export function teamJoinRefused(data: TeamAccessData, team: Team) {
   if (data.viewerRole === "guest") return true;
   if (isWorkspaceAdmin(data)) return false;
-  const chain: string[] = [];
-  for (let id: string | undefined = team.id; id && !chain.includes(id); id = data.teamSettings?.[id]?.parentTeamId) chain.push(id);
+  const chain: Team[] = [];
+  for (let next: Team | undefined = team; !chain.some(({ id }) => id === next?.id);) {
+    if (!next) return false;
+    chain.push(next);
+    const parentId: string | undefined = data.teamSettings?.[next.id]?.parentTeamId;
+    if (!parentId) break;
+    next = data.teams.find(({ id }) => id === parentId);
+  }
   const role = (teamId: string) => data.teamMembers?.find((member) => member.teamId === teamId && member.userId === data.viewer.id)?.role;
-  return chain.some((id, index) => {
+  return chain.some(({ id, private: hidden }, index) => {
     // Nothing changes in a team they are in, and an owner adds people to the teams below.
-    if (role(id) || (index > 0 && chain.slice(index).some((parentId) => role(parentId) === "owner"))) return false;
+    if (role(id) || (index > 0 && chain.slice(index).some((parent) => role(parent.id) === "owner"))) return false;
     const settings = data.teamSettings?.[id];
-    const loaded = data.teams.find((item) => item.id === id);
-    return !loaded || Boolean(loaded.private) || settings?.access === "private" || settings?.access === "restricted"
+    return Boolean(hidden) || settings?.access === "private" || settings?.access === "restricted"
       || settings?.membershipRestriction === "members" || settings?.membershipRestriction === "owners";
   });
 }

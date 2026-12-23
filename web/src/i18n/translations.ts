@@ -343,6 +343,8 @@ export const zhCN: Record<string, string> = {
   "You will need an invitation to rejoin this private team.": "重新加入这个私有团队需要邀请。",
   "Could not join team": "无法加入团队",
   "This team requires an invitation": "加入此团队需要邀请",
+  "Team owner access required": "需要团队负责人权限",
+  "Team membership required": "需要是团队成员",
   "You can rejoin from the Teams page.": "你可以从团队页面重新加入。",
   "Application members": "应用成员",
   "Application type": "应用类型",
