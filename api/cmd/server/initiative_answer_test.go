@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 )
 
 // editInitiative sends an edit of an initiative that must succeed and returns the answer.
@@ -243,5 +246,45 @@ func TestInitiativeEditChecksAddedParents(t *testing.T) {
 	}
 	if err := edit("stored", "below"); err == nil {
 		t.Error("adds a sub-initiative as a parent")
+	}
+}
+
+// An internal call may name no person. An edit that sends neither teams, nor
+// projects, nor parents does not need one, and its answer names none of them.
+func TestInitiativeEditWithoutAccess(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	project := f.project(t, "Linked", f.public)
+	id := f.initiative(t, map[string]any{"name": "Shared", "projectIds": []string{project}, "contributingTeamIds": []string{f.public}})
+	edit := func(input map[string]any) (int, domain.Initiative) {
+		t.Helper()
+		raw, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := store.WithColdWork(store.ContextWithActor(t.Context(), f.data.Viewer), "flow tool")
+		r := httptest.NewRequest(http.MethodPatch, "/api/initiatives/"+id, bytes.NewReader(raw)).WithContext(ctx)
+		r.Header.Set("X-Workspace-Key", f.key)
+		r.SetPathValue("id", id)
+		w := httptest.NewRecorder()
+		f.peers.servers[0].updateInitiative(w, r)
+		var answer domain.Initiative
+		if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil {
+			t.Fatal(w.Code, err)
+		}
+		return w.Code, answer
+	}
+	for _, field := range []string{"projectIds", "contributingTeamIds", "parentInitiativeIds"} {
+		if status, _ := edit(map[string]any{field: []string{}}); status != http.StatusForbidden {
+			t.Errorf("nobody sends %s: %d", field, status)
+		}
+	}
+	status, answer := edit(map[string]any{"summary": "Again"})
+	if status != http.StatusOK || answer.Summary != "Again" || len(answer.ProjectIDs)+len(answer.ContributingTeamIDs) != 0 {
+		t.Errorf("a new summary: %d, answered %q, the projects %v and the teams %v", status, answer.Summary, answer.ProjectIDs, answer.ContributingTeamIDs)
+	}
+	data := f.bootstrap(t)
+	stored, err := initiativeByID(&data, id)
+	if err != nil || !slices.Equal(stored.ProjectIDs, []string{project}) || !slices.Equal(stored.ContributingTeamIDs, []string{f.public}) {
+		t.Errorf("stored %+v (%v)", stored, err)
 	}
 }

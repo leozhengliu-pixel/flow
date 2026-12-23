@@ -73,44 +73,92 @@ const (
 	linkRefusedByAccess linkRefusal = "You don't have permission to perform this action"
 )
 
-// answerLinkEdit runs the write of an edit of a project or an initiative (kind,
-// id) and answers the request with updated. sent is the edit's list of linked
-// records of the other kind, nil when it leaves the links alone.
-func (s *server) answerLinkEdit(w http.ResponseWriter, r *http.Request, kind, id string, sent []string, updated func() any, write func(removable func(string) bool, epoch string) error) {
-	s.answerLinkWrite(w, r, http.StatusOK, updated, func() (func(string) bool, string, error) {
-		return s.linkRemovals(r, kind, id, sent)
-	}, write)
+// recordEdit is what the caller's access decides about an edit of a project or an
+// initiative (kind, id): links are the linked records of the other kind that it
+// sends, nil when it leaves them alone, and teams and parents tell whether it
+// sends the record's teams and an initiative's parents.
+type recordEdit struct {
+	kind, id       string
+	links          []string
+	teams, parents bool
 }
 
-// answerProjectEdit is answerLinkEdit for an edit of a project, which can also
-// change the project's teams. The answer names the teams that the caller is
-// shown on the project: a client that keeps the answer sends them with its next
-// edit.
-func (s *server) answerProjectEdit(w http.ResponseWriter, r *http.Request, id string, input domain.ProjectMutationInput, updated *domain.Project, write func(removable func(string) bool, epoch string) error) {
-	shown := func(string) bool { return true }
-	s.answerLinkWrite(w, r, http.StatusOK, func() any {
-		project := *updated
-		project.TeamIDs = slices.DeleteFunc(slices.Clone(project.TeamIDs), func(id string) bool { return !shown(id) })
-		return project
-	}, func() (func(string) bool, string, error) {
-		removable, epoch, err := s.linkRemovals(r, "projects", id, input.Initiatives)
-		if err != nil || s.authDisabled {
-			return removable, epoch, err
+// answerRecordEdit runs the write of an edit and answers the request with
+// answer. The caller cannot know that a shortened list leaves out a team, a
+// link or a parent that it is not shown, so only the ones it is shown may go
+// away. answer is given what the caller is shown and leaves out the rest: a
+// client that keeps the answer sends it with its next edit.
+func (s *server) answerRecordEdit(w http.ResponseWriter, r *http.Request, edit recordEdit, answer func(links linkChanges) any, write func(may func(string) bool, epoch string) error) {
+	var links linkChanges
+	s.answerLinkWrite(w, r, http.StatusOK, func() any { return answer(links) }, func() (func(string) bool, string, error) {
+		if s.authDisabled {
+			return func(string) bool { return true }, "", nil
 		}
-		access, err := s.store.ResolveAccess(r.Context(), workspaceKey(r), authUser(r).ID, documentRecordCredential(r))
+		var err error
+		links, err = s.changedLinks(r, edit.kind, edit.id, edit.links)
+		if edit.links == nil && !edit.teams && !edit.parents && errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrResourceAccessChanged) {
+			// Nothing in this edit depends on the access: an internal call may
+			// name no person or workspace. The answer then names no team or link.
+			return func(string) bool { return false }, "", nil
+		}
 		if err != nil {
 			return nil, "", err
 		}
-		shown = access.TeamContentAllowed
-		if input.TeamIDs == nil {
-			return removable, epoch, nil
+		epoch := links.epoch
+		// The links that a project edit sends back count as unchanged only while
+		// they are stored.
+		sendsLinks := edit.kind == "projects" && len(edit.links) != 0
+		if !edit.teams && !edit.parents && !sendsLinks && len(links.removed) == 0 {
+			epoch = "" // Nothing depends on the caller's access.
 		}
-		if epoch != "" && epoch != access.AuthzEpoch {
-			return nil, "", store.ErrResourceAccessChanged
+		return func(id string) bool {
+			return slices.Contains(links.removed, id) || slices.Contains(links.added, id) ||
+				edit.teams && links.access.TeamContentAllowed(id) ||
+				edit.parents && slices.Contains(links.parents, id)
+		}, epoch, nil
+	}, write)
+}
+
+// answerProjectEdit is answerRecordEdit for an edit of a project. Its answer
+// names the teams that reading the project shows the caller.
+func (s *server) answerProjectEdit(w http.ResponseWriter, r *http.Request, id string, input domain.ProjectMutationInput, updated *domain.Project, write func(may func(string) bool, epoch string) error) {
+	edit := recordEdit{kind: "projects", id: id, teams: input.TeamIDs != nil}
+	if input.Initiatives != nil {
+		edit.links = normalizedStrings(input.Initiatives)
+	}
+	s.answerRecordEdit(w, r, edit, func(links linkChanges) any {
+		project := *updated
+		if !s.authDisabled {
+			project.TeamIDs = slices.DeleteFunc(slices.Clone(project.TeamIDs), func(id string) bool { return !links.access.TeamContentAllowed(id) })
 		}
-		// The caller cannot know that a shortened list leaves out a team that
-		// it is not shown.
-		return func(id string) bool { return shown(id) || removable(id) }, access.AuthzEpoch, nil
+		return project
+	}, write)
+}
+
+// answerInitiativeEdit is answerRecordEdit for an edit of an initiative. Its
+// answer names the teams, projects and parents that reading the initiative shows
+// the caller, and the ones the caller has just linked.
+func (s *server) answerInitiativeEdit(w http.ResponseWriter, r *http.Request, id string, input domain.InitiativeMutationInput, updated *domain.Initiative, write func(may func(string) bool, epoch string) error) {
+	edit := recordEdit{kind: "initiatives", id: id, teams: input.ContributingTeamIDs != nil, parents: input.ParentInitiativeIDs != nil}
+	if input.ProjectIDs != nil {
+		edit.links = normalizedStrings(*input.ProjectIDs)
+	}
+	var parents []string
+	if edit.parents {
+		parents = normalizedStrings(*input.ParentInitiativeIDs)
+	}
+	s.answerRecordEdit(w, r, edit, func(links linkChanges) any {
+		initiative := *updated
+		if !s.authDisabled {
+			initiative.ContributingTeamIDs = keepStrings(initiative.ContributingTeamIDs, links.access.TeamContentAllowed)
+			initiative.ProjectIDs = keepStrings(initiative.ProjectIDs, func(id string) bool {
+				return slices.Contains(links.shown, id) || slices.Contains(edit.links, id)
+			})
+			initiative.ParentInitiativeIDs = keepStrings(initiative.ParentInitiativeIDs, func(id string) bool {
+				return slices.Contains(links.parents, id) || slices.Contains(parents, id)
+			})
+		}
+		return initiative
 	}, write)
 }
 
@@ -134,6 +182,10 @@ func (s *server) answerLinkWrite(w http.ResponseWriter, r *http.Request, success
 			writeError(w, http.StatusForbidden, refused.Error())
 			return
 		}
+		if errors.Is(err, store.ErrDatabaseUnavailable) || store.IsDatabaseConnectionError(err) {
+			respondMutation(w, err, success, nil) // The answer of the write.
+			return
+		}
 		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 3 {
 			issueRecordsErrorFor(w, r, err)
 			return
@@ -141,53 +193,32 @@ func (s *server) answerLinkWrite(w http.ResponseWriter, r *http.Request, success
 	}
 }
 
-// linkRemovals decides about the links an edit of a project or an initiative
-// changes. It returns the ones the edit may change: the ones it may take away,
-// which the caller is shown on the record and whose other record the caller may
-// open, and the ones a project edit adds. The policy epoch of the decision is
-// empty when nothing depends on it.
-//
-// A project edit that adds or takes away a link also edits the initiative, and
-// is refused when the caller may not do that.
-func (s *server) linkRemovals(r *http.Request, kind, id string, sent []string) (func(string) bool, string, error) {
+// newProjectLinks decides which initiatives a new project may join. Creating a
+// project with a link also edits the initiative, and is refused when the caller
+// may not do that. The initiatives that only its template names are left out
+// instead. The policy epoch of the decision is empty when nothing depends on it.
+func (s *server) newProjectLinks(r *http.Request, input domain.ProjectMutationInput) (func(string) bool, string, error) {
 	if s.authDisabled {
 		return func(string) bool { return true }, "", nil
 	}
-	if sent == nil || id == "" && len(sent) == 0 {
+	named, templated := input.Initiatives, input.TemplateID != "" && len(input.Initiatives) == 0
+	if templated {
+		ctx, release := beginIndependentMetadataOutputReads(r.Context())
+		defer release()
+		access, err := s.store.ResolveAccess(ctx, workspaceKey(r), authUser(r).ID, documentRecordCredential(r))
+		if err != nil {
+			return nil, "", err
+		}
+		if named, err = s.store.ProjectTemplateInitiatives(ctx, access, input.TemplateID); err != nil {
+			return nil, "", err
+		}
+	}
+	if len(named) == 0 {
 		return func(string) bool { return false }, "", nil
-	}
-	links, err := s.changedLinks(r, kind, id, normalizedStrings(sent))
-	if err == nil && len(links.denied) != 0 {
-		err = linkRefusedByAccess
-	}
-	// The links that a project edit sends back count as unchanged only while
-	// they are stored.
-	if len(links.removed) == 0 && (kind == "initiatives" || len(sent) == 0) {
-		links.epoch = ""
-	}
-	return func(id string) bool { return slices.Contains(links.removed, id) || slices.Contains(links.added, id) }, links.epoch, err
-}
-
-// newProjectLinks decides which initiatives a new project may join, as
-// linkRemovals does for an edit. The ones that only its template names are left
-// out when the caller may not edit them.
-func (s *server) newProjectLinks(r *http.Request, input domain.ProjectMutationInput) (func(string) bool, string, error) {
-	if s.authDisabled || input.TemplateID == "" || len(input.Initiatives) != 0 {
-		return s.linkRemovals(r, "projects", "", input.Initiatives)
-	}
-	ctx, release := beginIndependentMetadataOutputReads(r.Context())
-	defer release()
-	access, err := s.store.ResolveAccess(ctx, workspaceKey(r), authUser(r).ID, documentRecordCredential(r))
-	if err != nil {
-		return nil, "", err
-	}
-	named, err := s.store.ProjectTemplateInitiatives(ctx, access, input.TemplateID)
-	if err != nil {
-		return nil, "", err
 	}
 	links, err := s.changedLinks(r, "projects", "", normalizedStrings(named))
 	var refused linkRefusal
-	if errors.As(err, &refused) {
+	if templated && errors.As(err, &refused) {
 		err = nil
 	}
 	if len(links.added) == 0 {
@@ -197,21 +228,23 @@ func (s *server) newProjectLinks(r *http.Request, input domain.ProjectMutationIn
 }
 
 // linkChanges are the links that a list sent for a record changes, at a policy
-// epoch: the ones it adds, the ones it adds to a record the caller may not
-// open, and the ones it may take away. shown are the stored links that reading
-// the record shows the caller, whose access is access, and parents an
-// initiative's parents that it shows.
+// epoch: the ones it adds and the ones it may take away. shown are the stored
+// links that reading the record shows the caller, whose access is access, and
+// parents an initiative's parents that it shows.
 type linkChanges struct {
-	added, denied, removed, shown, parents []string
-	epoch                                  string
-	access                                 store.AccessContext
+	added, removed, shown, parents []string
+	epoch                          string
+	access                         store.AccessContext
 }
 
 // changedLinks compares the sent list with the links the caller is shown on the
 // project or initiative; a new project has no id and no links. A nil list
-// changes no link. It fails with linkRefusedByRole or linkRefusedByAccess when a
-// project's links change and the caller may not edit initiatives. What an
-// initiative edit adds is decided with the request's authorization.
+// changes no link, and a project is not read for it. changedLinks fails with
+// linkRefusedByRole or linkRefusedByAccess when a project's links change and the
+// caller may not edit initiatives, and with linkRefusedByAccess when the caller
+// may not open an initiative that the list adds; the links that it may add are
+// returned with this refusal. What an initiative edit adds is decided with the
+// request's authorization.
 func (s *server) changedLinks(r *http.Request, kind, id string, sent []string) (linkChanges, error) {
 	ctx, release := beginIndependentMetadataOutputReads(r.Context())
 	defer release()
@@ -220,6 +253,9 @@ func (s *server) changedLinks(r *http.Request, kind, id string, sent []string) (
 		return linkChanges{}, err
 	}
 	changes := linkChanges{epoch: access.AuthzEpoch, access: access}
+	if kind == "projects" && sent == nil {
+		return changes, nil
+	}
 	var linked []string
 	if id != "" {
 		data, allowed, err := s.store.ResourceReadMetadata(ctx, access, kind, id)
@@ -265,13 +301,17 @@ func (s *server) changedLinks(r *http.Request, kind, id string, sent []string) (
 	if kind == "initiatives" {
 		return changes, nil
 	}
-	if changes.added, changes.denied, err = open(sent, linked); err != nil {
+	var denied []string
+	if changes.added, denied, err = open(sent, linked); err != nil {
 		return linkChanges{}, err
 	}
-	if len(changes.added)+len(changes.denied)+len(changes.removed) != 0 {
+	if len(changes.added)+len(denied)+len(changes.removed) != 0 {
 		if err := s.checkInitiativeEdit(ctx, r, access); err != nil {
 			return linkChanges{}, err
 		}
+	}
+	if len(denied) != 0 {
+		return changes, linkRefusedByAccess
 	}
 	return changes, nil
 }

@@ -287,6 +287,7 @@ dialect	./cmd/server	TestInitiativeEditFromAnswerKeepsUnseenProjects
 dialect	./cmd/server	TestInitiativeEditKeepsUnseenParents
 dialect	./cmd/server	TestInitiativeEditKeepsUnseenTeams
 dialect	./cmd/server	TestInitiativeEditTeamAccessChange
+dialect	./cmd/server	TestInitiativeEditWithoutAccess
 dialect	./cmd/server	TestInitiativeLinkKeepsUnseenLinks
 dialect	./cmd/server	TestInitiativeLinkKeepsUnseenProjects
 dialect	./cmd/server	TestInitiativeLinkPermission
