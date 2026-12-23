@@ -22,6 +22,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Pause a cycle’s calendar link while its team is closed. The same link works again when the team reopens.
 - Limit public dashboards and shared views to open, active teams. Dashboard cycle progress, projects and issue counts follow the same team rules.
 - Save the first edit to team settings, an account profile or a project status when the workspace still uses the built-in defaults. Teams imported from a Flow bundle start with the usual team settings.
+- Keep coding session history readable after loop deletion for the session creator and workspace administrators and owners with unrestricted access.
+- Report when Flow cannot check access to a loop's coding sessions, including their tasks, messages and artifacts.
+- Check project and initiative names in update comparisons when showing the Pulse feed, previews, update history and live events.
+- Check the source updates before reusing a Pulse summary or its audio. Rebuild the summary when an update is no longer visible.
+- Show coding sessions started by a team loop without an issue, including their messages and artifacts, to readers who can see the loop.
 - Require the permission to edit initiatives for changing a project's initiative links from the project, as for an edit of the initiative. Adding or removing a link on a project, or creating a project with one, now follows Settings › Security (and the `initiative:write` scope of an application's key) and answers 403 otherwise; such an edit stores nothing. Sending the unchanged list back needs no permission, and a project created from a template leaves out the template's initiatives instead.
 - Show a project's initiatives read-only on the project page to a member who may not edit initiatives, and leave a template's initiatives out of that member's new project.
 - Check the workspace permission for initiatives in the `save_initiative` tool when it is called with a member's own key, as the same request over the API does.
