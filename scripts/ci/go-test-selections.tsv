@@ -1236,6 +1236,7 @@ dialect	./internal/store	TestDocumentSaveMySQLCommitAllowsJournalLatency
 dialect	./internal/store	TestDocumentSaveRechecksCollaborationLookupsBeforeCommit
 dialect	./internal/store	TestDocumentSaveRetriesSlowRevisionRaces
 dialect	./internal/store	TestDocumentSaveStaleInstalledSourceRefusesScopedWriter
+dialect	./internal/store	TestDocumentSavesKeepProjectIndex
 dialect	./internal/store	TestEditorWorkBudget
 dialect	./internal/store	TestEditorWorkLifetime
 dialect	./internal/store	TestEventPolicySourceOutcomes
