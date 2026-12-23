@@ -798,7 +798,15 @@ func (s *server) saveMCPStatusUpdate(ctx context.Context, actor mcpActor, data d
 		if authorID == "" {
 			return nil, fmt.Errorf("status update %q not found", id)
 		}
-		if authorID != actor.User.ID && !workspaceAdminRole(data.ViewerRole) {
+		// The application still edits its own updates. For another
+		// author's update the handler checks the requesting person.
+		if actor.requester != nil && authorID != actor.User.ID {
+			person := actor.requester.Viewer
+			person.Via = actor.User.Via
+			data.Viewer, data.ViewerRole = person, actor.requester.ViewerRole
+			ctx = store.ContextWithActor(ctx, person)
+		}
+		if authorID != data.Viewer.ID && !workspaceAdminRole(data.ViewerRole) {
 			return nil, fmt.Errorf("only the author or a workspace admin can edit this status update")
 		}
 		input := domain.ProjectUpdateMutationInput{}
@@ -834,6 +842,13 @@ func (s *server) saveMCPStatusUpdate(ctx context.Context, actor mcpActor, data d
 
 func (s *server) saveMCPDraft(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
 	id := stringArg(args, "id")
+	if actor.requester != nil {
+		// Lookup, reference validation and storage use the same draft owner.
+		data.Viewer, data.ViewerRole = actor.requester.Viewer, actor.requester.ViewerRole
+		data.Viewer.Via = actor.User.Via
+		actor.User = data.Viewer
+		ctx = mcpRouteContext(ctx, actor)
+	}
 	kind := normalizeDraftType(stringArg(args, "type"))
 	var current domain.Draft
 	if id != "" {
@@ -986,6 +1001,9 @@ func mcpComposerDescription(markdown string, mentions *mentionResolver) map[stri
 }
 
 func (s *server) createMCPReminder(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
+	if actor.AuthorizationUserID != "" {
+		return nil, fmt.Errorf("an application cannot set a reminder for another person")
+	}
 	remindAt, err := mcpFutureDate(stringArg(args, "remindAt"))
 	if err != nil {
 		return nil, err
