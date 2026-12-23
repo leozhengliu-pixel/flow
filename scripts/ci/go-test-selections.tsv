@@ -2975,6 +2975,7 @@ dialect	./internal/store	TestScaleProjectReplacementKeepsCurrentStatusReference
 dialect	./internal/store	TestScalePulseCursorKeepsAuthorization
 dialect	./internal/store	TestScalePulseLegacyFeedBoundary
 dialect	./internal/store	TestScalePulseLegacySourcesBoundary
+dialect	./internal/store	TestScalePulseSummaryCommitStamp
 dialect	./internal/store	TestScalePulseSummaryWriterDifferential
 dialect	./internal/store	TestScalePulseSummaryWriterInputAndCancellationBounds
 dialect	./internal/store	TestScalePulseSummaryWriterLargeCursorAndPeerNoop

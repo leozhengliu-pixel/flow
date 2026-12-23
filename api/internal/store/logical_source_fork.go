@@ -527,6 +527,20 @@ func (s *metadataLogicalSource) setPublicationStamp(stamp, committed copyStamp) 
 	return nil
 }
 
+// stampCommitted finishes a private candidate whose ownership was checked
+// before commit. Every commit orders installs, even for a partial image.
+func (s *metadataLogicalSource) stampCommitted(final copyStamp, exact, behind bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stamp, s.committed = final, final
+	if !exact || behind {
+		s.stamp.revision = -1
+	}
+	if behind {
+		s.behind.Store(true)
+	}
+}
+
 // StreamBytes borrows the complete bytes of a typed string or byte slice. The
 // reader remains valid only until visit returns and honors cancellation.
 func (n metadataLogicalNode) StreamBytes(ctx context.Context, visit func(io.Reader) error) error {
