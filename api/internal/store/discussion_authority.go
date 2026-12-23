@@ -4,9 +4,23 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
+	"slices"
 
 	"flow/api/internal/domain"
 )
+
+// ProjectIssuePolicy is data, the policy IssueQueryAccess returns, without the
+// teams its viewer cannot see. The issue rules take every team they find for
+// one the viewer sees, as after IssueWriteAuthorizationRead's own projection.
+func ProjectIssuePolicy(data domain.Bootstrap) domain.Bootstrap {
+	data.Teams, data.TeamSettings = slices.Clone(data.Teams), maps.Clone(data.TeamSettings)
+	visible := visibleTeamSet(&data, data.Viewer.ID, data.ViewerRole)
+	filterBootstrapTeams(&data, viewerTeamScope(data, visible, data.Viewer.ID, data.ViewerRole), data.ViewerRole == "guest")
+	maps.DeleteFunc(data.TeamSettings, func(id string, _ domain.TeamSettings) bool { return !visible[id] })
+	data.TeamMembers = slices.DeleteFunc(slices.Clone(data.TeamMembers), func(member domain.TeamMember) bool { return !visible[member.TeamID] })
+	return data
+}
 
 // DiscussionAuthority reads, in ctx's snapshot, the records that decide whether
 // a viewer may write to an issue's discussion: the issue followed by its

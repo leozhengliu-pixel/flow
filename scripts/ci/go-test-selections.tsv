@@ -265,6 +265,7 @@ dialect	./cmd/server	TestDirectoriesDuringPeerLag
 dialect	./cmd/server	TestDirectoryAppMemberDuringPeerLag
 dialect	./cmd/server	TestDiscussionHTTPOnReplicaBehind
 dialect	./cmd/server	TestDiscussionHTTPPolicyRace
+dialect	./cmd/server	TestDiscussionOutsideAClosedTeam
 dialect	./cmd/server	TestDiscussionRoutesGolden
 dialect	./cmd/server	TestDocumentAttachmentAppInheritedScope
 dialect	./cmd/server	TestDocumentAttachmentToolEditors
@@ -327,6 +328,7 @@ dialect	./cmd/server	TestInboxPagesKeepTheOrderOfTheDatabase
 dialect	./cmd/server	TestIncompleteEventRoutingIsReported
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
 dialect	./cmd/server	TestIssueMoveMarksDocumentsUnpublished
+dialect	./cmd/server	TestIssuePolicyProjectionLeavesItsSource
 dialect	./cmd/server	TestIssueReleaseProjection
 dialect	./cmd/server	TestIssueReleaseRouteVisibility
 dialect	./cmd/server	TestIssueToolConcurrentReleaseAdds

@@ -51,14 +51,15 @@ func discussionWriteGrant(s *server, r *http.Request, admitted *writeAdmission) 
 	if err != nil || len(issues) == 0 {
 		return false, err
 	}
+	data = store.ProjectIssuePolicy(data)
 	data.Issues = issues
 	admitted.granted = data
 	return s.discussionWriteAllowed(data, r.Method, parts[3:], author), nil
 }
 
 // discussionWriteAllowed applies the issue rules of resourceAllowedLegacy to
-// data.Issues[0] for the route after /{id}/. author is empty when the comment
-// does not exist.
+// data.Issues[0] for the route after /{id}/. data has no team its viewer cannot
+// see. author is empty when the comment does not exist.
 func (s *server) discussionWriteAllowed(data domain.Bootstrap, method string, route []string, author string) bool {
 	issue := data.Issues[0]
 	rank := issuePermissionRank(issueRole(s, data, issue))
