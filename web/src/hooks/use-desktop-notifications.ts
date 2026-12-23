@@ -110,8 +110,8 @@ export function desktopNotificationContent(data: BootstrapData, source: FlowNoti
   }
   // Server-written copy (update comments/reactions and other non-issue notifications).
   if (!issue && (source.title || source.text)) return { title: source.title || data.workspace.name, body: markdownPlainText(source.text) }
-  // An agent's reply in a thread carries its own line ("Flow replied: …").
-  const body = source.type === 'agentReply' && source.text ? markdownPlainText(source.text) : source.type === 'assignment' ? `${source.actor.displayName} assigned this issue to you` : source.type === 'mention' ? `${source.actor.displayName} mentioned you` : source.type === 'comment' ? `${source.actor.displayName} commented on this issue` : `${source.actor.displayName} updated this issue`
+  // An agent's reply in a thread carries its own line ("Flow replied: …"); the app's project update reminders read as in the Inbox.
+  const body = source.type === 'projectUpdateReminder' ? 'A project update is overdue' : source.type === 'projectUpdateDueReminder' ? 'A project update is due soon' : source.type === 'agentReply' && source.text ? markdownPlainText(source.text) : source.type === 'assignment' ? `${source.actor.displayName} assigned this issue to you` : source.type === 'mention' ? `${source.actor.displayName} mentioned you` : source.type === 'comment' ? `${source.actor.displayName} commented on this issue` : `${source.actor.displayName} updated this issue`
   const project = data.projects.find(item=>item.id===source.projectId)
   return { title: issue ? `${issue.identifier} ${issue.title}` : project?.name ?? data.workspace.name, body }
 }

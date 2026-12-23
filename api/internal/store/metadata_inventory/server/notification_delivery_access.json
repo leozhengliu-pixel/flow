@@ -1,0 +1,19 @@
+{
+  "source": "server/notification_delivery_access.go",
+  "unmigrated": 0,
+  "consumers": {
+    "recipientDocumentRoles": {
+      "owner": "P17",
+      "status": "reviewed",
+      "reason": "The delivery-time access check of document notifications. Bounded metadata reads the recipient's owned document directory (BeginDocumentDirectoryRead) once per message and closes it before the message is rendered; PagedWorkspaceMetadata serves only the flag-off branch, as the document API's own projection for the same person. TestDocumentNotificationDeliveryRechecksAccess and TestNotificationDeliveryFollowsIssueAccess.",
+      "accessors": [
+        "PagedWorkspaceMetadata"
+      ],
+      "temperature": "hot",
+      "temperatureReason": "Every email or personal chat message about a document runs it.",
+      "callers": [
+        "server/notification_delivery_access.go:deliverableNotifications"
+      ]
+    }
+  }
+}
