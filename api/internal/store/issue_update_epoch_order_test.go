@@ -13,16 +13,14 @@ import (
 	"flow/api/internal/domain"
 )
 
-// issueFamilyFixture stores a parent with one sub-issue and a second team.
-func issueFamilyFixture(t *testing.T) (f scaleFixture, parent, child domain.Issue, team string) {
+// issueFamilyFixture stores a parent with one sub-issue.
+func issueFamilyFixture(t *testing.T) (f scaleFixture, parent, child domain.Issue) {
 	t.Helper()
 	f, child = scaleIssuePersistenceFixture(t, nil, nil)
-	parent, team = child, "epoch-team"
+	parent = child
 	parent.ID, parent.Identifier, parent.Number, parent.Project = "epoch-parent", "P21-2", 2, nil
 	child.ParentID, child.Project = &parent.ID, nil
 	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), f.data.Workspace.URLKey, "epoch.family", "", nil, func(data *domain.Bootstrap) error {
-		data.Teams = append(data.Teams, domain.Team{ID: team, Name: "Second team", Key: "EPT"})
-		data.States = append(data.States, domain.WorkflowState{ID: "epoch-state", Name: "Started", Type: "started", TeamID: team})
 		stored := &data.Issues[slices.IndexFunc(data.Issues, func(issue domain.Issue) bool { return issue.ID == child.ID })]
 		stored.ParentID, stored.Project = child.ParentID, nil
 		data.Issues = append(data.Issues, parent)
@@ -30,7 +28,7 @@ func issueFamilyFixture(t *testing.T) (f scaleFixture, parent, child domain.Issu
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return f, parent, child, team
+	return f, parent, child
 }
 
 func issueEditTestPolicy(t *testing.T, s *SQLiteStore, w string) context.Context {
@@ -47,7 +45,6 @@ func issueEditTestPolicy(t *testing.T, s *SQLiteStore, w string) context.Context
 // lock, or when done closes first. The database itself is the barrier.
 func awaitRowLockWait(t *testing.T, repo *SQLiteStore, done <-chan struct{}) bool {
 	t.Helper()
-
 	query := "SELECT COUNT(DISTINCT REQUESTING_ENGINE_TRANSACTION_ID) FROM performance_schema.data_lock_waits"
 	if repo.dialect == "postgres" {
 		query = "SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'"
@@ -74,7 +71,7 @@ func awaitRowLockWait(t *testing.T, repo *SQLiteStore, done <-chan struct{}) boo
 // An edit that waits for its parent does not hold its issue: the edit that
 // holds the parent may want it next.
 func TestIssueUpdateLocksParentFirst(t *testing.T) {
-	f, parent, child, _ := issueFamilyFixture(t)
+	f, parent, child := issueFamilyFixture(t)
 	if f.dialect == "sqlite" {
 		t.Skip("SQLite has one writer")
 	}
@@ -119,12 +116,47 @@ func TestIssueUpdateLocksParentFirst(t *testing.T) {
 	}
 }
 
+// Count the edit and the separate post-commit numbering transaction
+// independently. A typical edit locks one batch, regardless of family size.
+type issueEditSQL struct {
+	edit, numbering, locks, children int
+}
+
+func (c *issueEditSQL) observe(q string) {
+	if c.numbering > 0 || strings.HasPrefix(q, "SELECT COUNT(*) FROM domain_events WHERE seq IS NULL") || strings.HasPrefix(q, "SELECT pg_advisory_xact_lock(") {
+		c.numbering++
+		return
+	}
+	c.edit++
+	if strings.Contains(q, "data FROM issue_records") && strings.Contains(q, "ORDER BY id") {
+		c.locks++
+	}
+	if strings.HasPrefix(q, "SELECT id FROM issue_records") && strings.Contains(q, "parent_id") {
+		c.children++
+	}
+}
+
+func (c issueEditSQL) check(t *testing.T, dialect string, family bool) {
+	t.Helper()
+	children := 0
+	if family {
+		children = 2
+	}
+	t.Logf("edit %d statements, post-commit numbering %d, lock passes %d, family scans %d", c.edit, c.numbering, c.locks, c.children)
+	if c.locks != 1 || c.children != children {
+		t.Errorf("want one ordered issue lock pass and %d family scans", children)
+	}
+	if c.numbering > map[string]int{"sqlite": 0, "mysql": 14, "postgres": 2}[dialect] {
+		t.Errorf("unexpected numbering cost: %d", c.numbering)
+	}
+}
+
 // An edit that loads the family locks it in one pass, in ID order: while it
 // waits for a sub-issue that sorts before the parent, it holds neither the
 // parent nor its own issue. An issue that joins the family meanwhile is
 // locked by the next attempt.
 func TestIssueFamilyEditLocksInOnePass(t *testing.T) {
-	f, parent, child, _ := issueFamilyFixture(t)
+	f, parent, child := issueFamilyFixture(t)
 	w := f.data.Workspace.URLKey
 	first, joining := child, child
 	first.ID, first.Identifier, first.Number = "a-first", "P21-3", 3
@@ -139,8 +171,8 @@ func TestIssueFamilyEditLocksInOnePass(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := scaleIssuePersistenceView(t, f, true, false)
-	edit := func(ctx context.Context, id, title string) (seen []string, err error) {
-		_, err = s.UpdateIssueRecord(ctx, w, id, nil, IssueMutationScope{IncludeFamily: true, Payload: domain.IssueUpdateInput{Title: &title}}, func(data *domain.Bootstrap, issue *domain.Issue) error {
+	edit := func(ctx context.Context, target domain.Issue, title string) (seen []string, err error) {
+		_, err = s.UpdateIssueRecord(ctx, w, target.ID, nil, IssueMutationScope{KnownParentID: new(optionalValue(target.ParentID)), IncludeFamily: true, Payload: domain.IssueUpdateInput{Title: &title}}, func(data *domain.Bootstrap, issue *domain.Issue) error {
 			seen = nil
 			for _, item := range data.Issues {
 				seen = append(seen, item.ID)
@@ -152,19 +184,19 @@ func TestIssueFamilyEditLocksInOnePass(t *testing.T) {
 		return seen, err
 	}
 	for _, target := range []domain.Issue{parent, child} {
-		statements := 0
-		seen, err := edit(WithSQLStatementObserver(t.Context(), func(string) { statements++ }), target.ID, "Alone")
+		var sql issueEditSQL
+		seen, err := edit(WithSQLStatementObserver(t.Context(), sql.observe), target, "Alone")
 		if want := []string{first.ID, parent.ID, child.ID}; err != nil || !slices.Equal(seen, want) {
 			t.Fatalf("%s: the callback saw %v, want %v: %v", target.ID, seen, want, err)
 		}
-		t.Logf("%s: %d statements", target.ID, statements)
+		sql.check(t, f.dialect, true)
 		// One more than while the family had a lock statement of its own.
 		limit := map[string]int{"sqlite": 21, "mysql": 43, "postgres": 34}[f.dialect]
 		if target.ParentID != nil {
 			limit++ // The walk to the parent.
 		}
-		if statements > limit {
-			t.Errorf("%s: %d statements, want at most %d", target.ID, statements, limit)
+		if sql.edit > limit {
+			t.Errorf("%s: %d statements, want at most %d", target.ID, sql.edit, limit)
 		}
 	}
 	if f.dialect == "sqlite" {
@@ -190,7 +222,7 @@ func TestIssueFamilyEditLocksInOnePass(t *testing.T) {
 			var editErr error
 			go func() {
 				defer close(done)
-				seen, editErr = edit(t.Context(), target.ID, "Waited")
+				seen, editErr = edit(t.Context(), target, "Waited")
 			}()
 			if !awaitRowLockWait(t, f.SQLiteStore, done) {
 				t.Fatalf("the edit did not wait for %s: %v", first.ID, editErr)
@@ -226,7 +258,7 @@ func TestIssueFamilyEditLocksInOnePass(t *testing.T) {
 // The policy is checked after the reads that can refuse an edit. A revoked
 // request must still learn nothing from them, and its callback must not run.
 func TestIssueUpdateRevokedPolicyAnswersFirst(t *testing.T) {
-	f, _, child, _ := issueFamilyFixture(t)
+	f, _, child := issueFamilyFixture(t)
 	w := f.data.Workspace.URLKey
 	s := scaleIssuePersistenceView(t, f, true, false)
 	stale, title, state := child.Version+7, "Changed", "missing-state"
@@ -261,30 +293,33 @@ func TestIssueUpdateRevokedPolicyAnswersFirst(t *testing.T) {
 // Every issue row is locked before the first read of the policy epoch, and
 // the edit needs no more statements for it.
 func TestIssueUpdateChecksPolicyAfterLocks(t *testing.T) {
-	f, _, child, _ := issueFamilyFixture(t)
+	f, _, child := issueFamilyFixture(t)
 	w := f.data.Workspace.URLKey
 	s := scaleIssuePersistenceView(t, f, true, false)
-	count, epochs, last, passes := 0, 0, 0, 0
+	editing := false
+	var sql issueEditSQL
+	epochs, last, passes := 0, 0, 0
 	ctx := WithSQLStatementObserver(issueEditTestPolicy(t, s, w), func(query string) {
-		count++
+		sql.observe(query)
 		if strings.Contains(query, "FROM workspace_authz_epochs") {
 			epochs++
 		}
-		if strings.Contains(query, "data FROM issue_records") && (f.dialect == "sqlite" || strings.Contains(query, "FOR UPDATE")) {
+		if !editing && strings.Contains(query, "data FROM issue_records") && (f.dialect == "sqlite" || strings.Contains(query, "FOR UPDATE")) {
 			passes++
 			last = epochs
 		}
 	})
-	if _, err := s.UpdateIssueRecord(ctx, w, child.ID, nil, IssueMutationScope{Payload: domain.IssueUpdateInput{Priority: new(2)}}, func(_ *domain.Bootstrap, issue *domain.Issue) error {
+	if _, err := s.UpdateIssueRecord(ctx, w, child.ID, nil, IssueMutationScope{KnownParentID: child.ParentID, Payload: domain.IssueUpdateInput{Priority: new(2)}}, func(_ *domain.Bootstrap, issue *domain.Issue) error {
+		editing = true
 		issue.Priority = 2
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("%d statements, %d of the epoch, %d of them before the last issue lock", count, epochs, last)
+	sql.check(t, f.dialect, false)
 	// One less than with a lock of its own for the parents.
-	if limit := map[string]int{"sqlite": 22, "mysql": 44, "postgres": 35}[f.dialect]; count > limit {
-		t.Errorf("%d statements, want at most %d", count, limit)
+	if limit := map[string]int{"sqlite": 22, "mysql": 44, "postgres": 35}[f.dialect]; sql.edit > limit {
+		t.Errorf("%d statements, want at most %d", sql.edit, limit)
 	}
 	if passes != 1 {
 		t.Errorf("issue body lock passes = %d, want one", passes)
@@ -297,7 +332,7 @@ func TestIssueUpdateChecksPolicyAfterLocks(t *testing.T) {
 // Two independent writers repeatedly edit opposite ends of the same family.
 // One has a request policy and the other uses the tool path.
 func TestConcurrentIssueFamilyEdits(t *testing.T) {
-	f, parent, child, _ := issueFamilyFixture(t)
+	f, parent, child := issueFamilyFixture(t)
 	if f.dialect == "sqlite" {
 		t.Skip("SQLite has one writer")
 	}
@@ -310,6 +345,7 @@ func TestConcurrentIssueFamilyEdits(t *testing.T) {
 		if i == 0 {
 			ctx = issueEditTestPolicy(t, s, w)
 		}
+		ctx, trace := newMutationTrace(ctx, time.Now())
 		go func() {
 			<-start
 			failures := 0
@@ -322,6 +358,15 @@ func TestConcurrentIssueFamilyEdits(t *testing.T) {
 					}
 					failures++
 				}
+			}
+			deadlocks := 0
+			for _, stage := range trace.stages {
+				if stage.name == "deadlock-retry" {
+					deadlocks++
+				}
+			}
+			if deadlocks != 0 {
+				t.Errorf("%s: %d deadlock retries", target.ID, deadlocks)
 			}
 			done <- failures
 		}()
