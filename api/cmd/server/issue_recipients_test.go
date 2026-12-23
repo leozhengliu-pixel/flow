@@ -222,19 +222,25 @@ func TestIssueNotificationsReachOnlyItsReaders(t *testing.T) {
 	})
 }
 
-// An import into a workspace without teams stores issues without one: only
-// the people it is shared with can open such an issue and are told about it.
+// An import into a workspace without teams stores issues without one: the
+// people it is shared with can open such an issue and are told about it, and
+// so are admins who can open every team. A share that grants nothing does not
+// count.
 func TestIssueWithoutTeamNotifiesThePeopleItIsSharedWith(t *testing.T) {
 	issueWriterModes(t, func(t *testing.T, f *issueRecipientsFixture) func(*testing.T, *store.SQLiteStore) {
 		writer, writerUser := f.join(t, f.url, f.admin, "Writer", "member", f.open.ID)
-		_, reader := f.join(t, f.url, f.admin, "Reader", "member", f.open.ID)
-		_, follower := f.join(t, f.url, f.admin, "Follower", "member", f.open.ID)
+		readerClient, reader := f.join(t, f.url, f.admin, "Reader", "member", f.open.ID)
+		followerClient, follower := f.join(t, f.url, f.admin, "Follower", "member", f.open.ID)
+		insideClient, inside := f.join(t, f.url, f.admin, "Admin of every team", "admin", f.open.ID, f.closed.ID)
+		outsideClient, outside := f.join(t, f.url, f.admin, "Admin outside a private team", "admin", f.open.ID)
 		issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.url+"/api/issues", map[string]any{"title": "Imported", "teamId": f.open.ID}, "", http.StatusCreated)
-		authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.url+"/api/issue-records/"+issue.ID, map[string]any{"subscriberIds": []string{reader.ID, follower.ID}}, "", http.StatusOK)
+		authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.url+"/api/issue-records/"+issue.ID, map[string]any{"subscriberIds": []string{reader.ID, follower.ID, inside.ID, outside.ID}}, "", http.StatusOK)
 		authRequest[[]domain.IssuePermission](t, f.admin, http.MethodPut, f.url+"/api/issues/"+issue.ID+"/permissions", map[string]any{"permissions": []map[string]string{
 			{"subjectType": "user", "subjectId": writerUser.ID, "role": "editor"}, {"subjectType": "user", "subjectId": reader.ID, "role": "viewer"}}}, "", http.StatusOK)
 		if err := f.repo.MutateWorkspace(store.WithIssueRecordMutations(workspaceFixtureContext(t.Context()), issue.ID), f.key, "test.imported", issue.ID, nil, func(data *domain.Bootstrap) error {
-			data.Issues[slices.IndexFunc(data.Issues, func(item domain.Issue) bool { return item.ID == issue.ID })].Team = domain.Team{}
+			imported := &data.Issues[slices.IndexFunc(data.Issues, func(item domain.Issue) bool { return item.ID == issue.ID })]
+			imported.Team = domain.Team{}
+			imported.Permissions = append(imported.Permissions, domain.IssuePermission{ID: "nothing-" + issue.ID, SubjectType: "user", SubjectID: follower.ID, Role: "none"})
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -243,13 +249,26 @@ func TestIssueWithoutTeamNotifiesThePeopleItIsSharedWith(t *testing.T) {
 			if stored, err := view.IssueRecord(t.Context(), f.key, issue.ID); err != nil || stored.Team.ID != "" {
 				t.Fatalf("the issue is stored with team %q: %v", stored.Team.ID, err)
 			}
-			before := issueNotices(t, view, f.key, issue.ID, reader.ID)
-			authRequest[domain.Comment](t, writer, http.MethodPost, f.url+"/api/issue-records/"+issue.ID+"/comments", map[string]any{"body": "For readers"}, "", http.StatusCreated)
-			if issueNotices(t, view, f.key, issue.ID, reader.ID) == before {
-				t.Error("a person the issue is shared with was not told")
+			people := []struct {
+				name   string
+				client *http.Client
+				user   domain.User
+				want   bool
+			}{
+				{"reader", readerClient, reader, true}, {"follower without a share", followerClient, follower, false},
+				{"admin of every team", insideClient, inside, true}, {"admin outside a private team", outsideClient, outside, false},
 			}
-			if got := issueNotices(t, view, f.key, issue.ID, follower.ID); got != 0 {
-				t.Errorf("%d notifications for a follower who cannot open the issue", got)
+			before := map[string]int{}
+			for _, person := range people {
+				before[person.name] = issueNotices(t, view, f.key, issue.ID, person.user.ID)
+			}
+			authRequest[domain.Comment](t, writer, http.MethodPost, f.url+"/api/issue-records/"+issue.ID+"/comments", map[string]any{"body": "For readers"}, "", http.StatusCreated)
+			for _, person := range people {
+				told := issueNotices(t, view, f.key, issue.ID, person.user.ID) > before[person.name]
+				opens := authRequestStatus(t, person.client, http.MethodGet, f.url+"/api/issue-records/"+issue.ID, nil, "") == http.StatusOK
+				if told != person.want || opens != person.want {
+					t.Errorf("%s: told=%t, opens it=%t, want %t", person.name, told, opens, person.want)
+				}
 			}
 		}
 	})
@@ -302,8 +321,46 @@ func TestApplicationsWithAccessStayRecipients(t *testing.T) {
 			return app
 		}
 		named, public := install("named", false, f.closed.ID), install("public", true, f.closed.ID)
+		// Not assigned by triage, so a comment's writer holds only its name.
+		follower := install("follower", false, f.closed.ID)
 		outside, publicOnly := install("outside", false, f.open.ID), install("public-only", true)
-		later := authRequest[domain.Team](t, f.admin, http.MethodPost, f.url+"/api/workspaces/test-workspace/teams", map[string]any{"name": "Later", "key": "LAT"}, "", http.StatusCreated)
+		teams := f.url + "/api/workspaces/test-workspace/teams"
+		later := authRequest[domain.Team](t, f.admin, http.MethodPost, teams, map[string]any{"name": "Later", "key": "LAT"}, "", http.StatusCreated)
+		// The stored user of an application names the teams it had when it was
+		// installed: one of these was retired since, the other came back.
+		retired := authRequest[domain.Team](t, f.admin, http.MethodPost, teams, map[string]any{"name": "Retired", "key": "RET"}, "", http.StatusCreated)
+		restored := authRequest[domain.Team](t, f.admin, http.MethodPost, teams, map[string]any{"name": "Restored", "key": "RES"}, "", http.StatusCreated)
+		both := install("both", false, retired.ID, restored.ID)
+		followed := map[string]string{}
+		for _, team := range []domain.Team{retired, restored} {
+			followed[team.ID] = authRequest[domain.Issue](t, f.admin, http.MethodPost, f.url+"/api/issues", map[string]any{"title": "Stays", "teamId": team.ID}, "", http.StatusCreated).ID
+		}
+		retire := func(team domain.Team, retired bool) {
+			t.Helper()
+			authRequest[any](t, f.admin, http.MethodPatch, teams+"/"+team.ID, map[string]any{"retired": retired}, "", http.StatusOK)
+		}
+		builtin := func() string { // As when a server starts.
+			t.Helper()
+			if _, err := f.repo.EnsureBuiltinApplication(store.WithColdWork(t.Context(), "fixture"), f.key, true); err != nil {
+				t.Fatal(err)
+			}
+			read, closeRead := applicationOutputContext(t.Context())
+			defer closeRead()
+			apps, err := f.repo.ListApplications(read, f.key)
+			index := slices.IndexFunc(apps, func(app domain.ApplicationInstallation) bool { return app.Builtin })
+			if err != nil || index < 0 {
+				t.Fatalf("no built-in application: %v", err)
+			}
+			return apps[index].UserID
+		}
+		agent := builtin()
+		for _, issue := range followed {
+			authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.url+"/api/issue-records/"+issue, map[string]any{"subscriberIds": []string{both.UserID, agent}}, "", http.StatusOK)
+		}
+		retire(restored, true)
+		builtin()
+		retire(restored, false)
+		retire(retired, true)
 		assigns := []struct {
 			team domain.Team
 			app  domain.ApplicationInstallation
@@ -327,14 +384,38 @@ func TestApplicationsWithAccessStayRecipients(t *testing.T) {
 				}
 			}
 			issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.url+"/api/issues", map[string]any{"title": "Followed", "teamId": f.closed.ID}, "", http.StatusCreated)
-			authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.url+"/api/issue-records/"+issue.ID, map[string]any{"subscriberIds": []string{named.UserID, public.UserID, outside.UserID, publicOnly.UserID}}, "", http.StatusOK)
+			authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.url+"/api/issue-records/"+issue.ID, map[string]any{"subscriberIds": []string{named.UserID, public.UserID, follower.UserID, outside.UserID, publicOnly.UserID}}, "", http.StatusOK)
 			authRequest[domain.Comment](t, f.admin, http.MethodPost, f.url+"/api/issue-records/"+issue.ID+"/comments", map[string]any{"body": "For everybody"}, "", http.StatusCreated)
 			for _, app := range []struct {
 				domain.ApplicationInstallation
 				want bool
-			}{{named, true}, {public, true}, {outside, false}, {publicOnly, false}} {
+			}{{named, true}, {public, true}, {follower, true}, {outside, false}, {publicOnly, false}} {
 				if told := issueNotices(t, view, f.key, issue.ID, app.UserID) > 0; told != app.want {
 					t.Errorf("%s: told=%t, want %t", app.Name, told, app.want)
+				}
+			}
+			told := func(name, issue, app string, want bool, write func()) {
+				t.Helper()
+				before := issueNotices(t, view, f.key, issue, app)
+				write()
+				if told := issueNotices(t, view, f.key, issue, app) > before; told != want {
+					t.Errorf("%s: told=%t, want %t", name, told, want)
+				}
+			}
+			comment := authRequest[domain.Comment](t, f.admin, http.MethodPost, f.url+"/api/issues/"+issue.ID+"/comments", map[string]any{"body": "First"}, "", http.StatusCreated)
+			told("follower, comment on the other route", issue.ID, follower.UserID, true, func() {
+				authRequest[domain.Comment](t, f.admin, http.MethodPost, f.url+"/api/issues/"+issue.ID+"/comments", map[string]any{"body": "Second"}, "", http.StatusCreated)
+			})
+			for _, route := range []string{"/api/issue-records/", "/api/issues/"} {
+				told("mentioned in an edited comment, "+route, issue.ID, follower.UserID, true, func() {
+					authRequest[domain.Comment](t, f.admin, http.MethodPatch, f.url+route+issue.ID+"/comments/"+comment.ID, map[string]any{"body": "Look here " + route, "bodyData": mentioningDocument("Look here "+route, follower.UserID)}, "", http.StatusOK)
+				})
+			}
+			for _, app := range []struct{ name, id string }{{"named", both.UserID}, {"built in", agent}} {
+				for _, team := range []domain.Team{retired, restored} {
+					told(app.name+" in team "+team.Name, followed[team.ID], app.id, team.ID == restored.ID, func() {
+						authRequest[domain.Comment](t, f.admin, http.MethodPost, f.url+"/api/issue-records/"+followed[team.ID]+"/comments", map[string]any{"body": "Still here"}, "", http.StatusCreated)
+					})
 				}
 			}
 		}
@@ -429,6 +510,7 @@ func TestIssueRecipientsAreReadOncePerWrite(t *testing.T) {
 				authRequest[any](t, f.admin, http.MethodPost, f.url+"/api/issues/batch", map[string]any{"issueIds": selected, "update": map[string]any{"priority": 1}}, "", http.StatusOK)
 			})
 			t.Logf("batch of %d issues: %d statements, %d for access", batch, statements, lookups)
+			// Each issue here has a follower of its own, whom only it asks for.
 			if lookups < 1 || lookups > batch+1 {
 				t.Errorf("batch of %d issues: %d access statements", batch, lookups)
 			}

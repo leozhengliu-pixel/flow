@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -17,7 +19,9 @@ import (
 // It reads the recipients' memberships, and the shares of the issue's
 // ancestors when it has a parent, in one statement without row locks, through
 // the write's reader and never through the store lock, which some writers
-// hold. The rows are kept for the whole write.
+// hold. Applications among them take a second one. The rows are kept for the
+// whole write, so a further issue costs a statement only for people or a
+// parent not seen before.
 //
 // Team settings come from the copy the writer works on. That copy can be
 // behind another server that has just closed a team, so the checks when a
@@ -30,7 +34,8 @@ type issueReadersLookup struct {
 	ctx                    context.Context
 	q                      metadataReader
 	workspace, workspaceID string
-	// policy returns the named teams and their ancestors with their settings.
+	// policy returns the named teams and their ancestors with their settings,
+	// or every team when ids is nil.
 	policy func(ids []string) (domain.Bootstrap, error)
 	// snapshot returns the members of a workspace without memberships
 	// (development without sign-in).
@@ -48,6 +53,10 @@ type issueReadersLookup struct {
 type issueReader struct {
 	role  string
 	teams []domain.TeamMember
+	// app is an application's installation. Its teams are resolved for each
+	// issue, as IssueQueryAccess does: the user a callback holds may lack
+	// them, or name teams that were retired or restored since.
+	app *domain.ApplicationInstallation
 }
 
 // newIssueReadersLookup reads the team settings from the writer's own copy.
@@ -55,6 +64,9 @@ func newIssueReadersLookup(ctx context.Context, q metadataReader, workspace stri
 	return &issueReadersLookup{
 		ctx: ctx, q: q, workspace: workspace, workspaceID: stored.Workspace.ID,
 		policy: func(ids []string) (domain.Bootstrap, error) {
+			if ids == nil {
+				return domain.Bootstrap{Teams: stored.Teams, TeamSettings: stored.TeamSettings}, nil
+			}
 			teams, settings := authorizationTeamPolicy(stored, ids)
 			return domain.Bootstrap{Teams: teams, TeamSettings: settings}, nil
 		},
@@ -87,7 +99,12 @@ func (r *issueReadersLookup) find(issue domain.Issue, people []domain.User, read
 	}
 	// The issue's own shares and its parent are the callback's, so a change
 	// made by this write counts.
-	grants := slices.Concat(issue.Permissions, r.grants[parent])
+	grants := slices.Clone(r.grants[parent])
+	for _, grant := range issue.Permissions {
+		if grant.Role != "" && !strings.EqualFold(grant.Role, "none") {
+			grants = append(grants, grant)
+		}
+	}
 	teams := []string{issue.Team.ID}
 	for _, grant := range grants {
 		if grant.SubjectType == "team" && !slices.Contains(teams, grant.SubjectID) {
@@ -98,7 +115,8 @@ func (r *issueReadersLookup) find(issue domain.Issue, people []domain.User, read
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(policy.Teams, func(team domain.Team) bool { return team.ID == issue.Team.ID && team.ArchivedAt != nil }) {
+	index := slices.IndexFunc(policy.Teams, func(team domain.Team) bool { return team.ID == issue.Team.ID })
+	if index >= 0 && policy.Teams[index].ArchivedAt != nil {
 		return nil
 	}
 	for _, person := range people {
@@ -106,16 +124,13 @@ func (r *issueReadersLookup) find(issue domain.Issue, people []domain.User, read
 		if member == nil {
 			continue
 		}
-		if person.AppAllPublicTeams {
-			// Its stored record does not follow teams added or closed later.
-			app := domain.ApplicationInstallation{AllPublicTeams: true}
-			for _, team := range member.teams {
-				app.TeamIDs = append(app.TeamIDs, team.TeamID)
-			}
+		viewer := domain.User{ID: person.ID}
+		if member.app != nil {
+			app := *member.app
 			app.ResolveTeamAccess(policy.Teams, policy.TeamSettings)
-			person.AppTeamIDs = app.GrantedTeamIDs
+			viewer = app.User()
 		}
-		policy.Viewer, policy.TeamMembers = person, member.teams
+		policy.Viewer, policy.TeamMembers = viewer, member.teams
 		visible := visibleIssueTeams(policy, person.ID, member.role)
 		if slices.Contains(visible, issue.Team.ID) || slices.ContainsFunc(grants, func(grant domain.IssuePermission) bool {
 			switch grant.SubjectType {
@@ -127,6 +142,15 @@ func (r *issueReadersLookup) find(issue domain.Issue, people []domain.User, read
 			return grant.SubjectType == "team" && slices.Contains(visible, grant.SubjectID)
 		}) {
 			readers[person.ID] = true
+		} else if index < 0 && isWorkspaceAdminRole(member.role) {
+			// Without a team nothing closes the issue to somebody who can
+			// open every team.
+			every, err := r.teamPolicy(nil)
+			if err != nil {
+				return err
+			}
+			every.TeamMembers = member.teams
+			readers[person.ID] = issueAccessFromPolicy(every, person.ID, member.role).Admin
 		}
 	}
 	return nil
@@ -134,6 +158,9 @@ func (r *issueReadersLookup) find(issue domain.Issue, people []domain.User, read
 
 func (r *issueReadersLookup) teamPolicy(ids []string) (domain.Bootstrap, error) {
 	key := strings.Join(ids, "\x00")
+	if ids == nil {
+		key = "\x00"
+	}
 	if policy, found := r.policies[key]; found {
 		return policy, nil
 	}
@@ -230,10 +257,55 @@ func (r *issueReadersLookup) load(parent string, people []domain.User) error {
 			}
 		}
 	}
+	if err := r.loadApplications(members); err != nil {
+		return err
+	}
 	for _, id := range ids {
 		r.members[id] = members[id]
 	}
 	return nil
+}
+
+// loadApplications reads the installations of the applications among members.
+// Without one an application can open nothing.
+func (r *issueReadersLookup) loadApplications(members map[string]*issueReader) error {
+	ids := []string{}
+	for id, member := range members {
+		if member.role == "app" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	slices.Sort(ids)
+	clause, values := bindList("user_id", ids)
+	rows, err := r.q.QueryContext(r.ctx, `SELECT data FROM application_installations WHERE workspace_key=? AND `+clause, append([]any{r.workspace}, values...)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	apps := map[string]*domain.ApplicationInstallation{}
+	for rows.Next() {
+		var raw sql.RawBytes
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		if err := r.admit(uint64(len(raw))*8 + 4096); err != nil {
+			return err
+		}
+		app := &domain.ApplicationInstallation{}
+		if err := json.Unmarshal(raw, app); err != nil {
+			return err
+		}
+		apps[app.UserID] = app
+	}
+	for _, id := range ids {
+		if members[id].app = apps[id]; apps[id] == nil {
+			delete(members, id)
+		}
+	}
+	return errors.Join(rows.Err(), rows.Close())
 }
 
 // withoutSignIn returns the snapshot's members, for a workspace that has no
@@ -296,6 +368,17 @@ func (r *issueEditorLookups) issueReaders(issue domain.Issue, people []domain.Us
 func (r *issueEditorLookups) readerPolicy(ids []string) (domain.Bootstrap, error) {
 	inputs := &issueHotInputs{store: r.store, source: r.source}
 	defer func() { r.releases = append(r.releases, inputs.release...) }()
+	fields := []string{"ID", "Private", "ArchivedAt", "RetiredAt"}
+	if ids == nil {
+		every := func(metadataLogicalNode) (bool, error) { return true, nil }
+		if err := inputs.selectSlice(r.ctx, "teams", every, fields...); err != nil {
+			return domain.Bootstrap{}, err
+		}
+		for _, team := range inputs.data.Teams {
+			ids = append(ids, team.ID)
+		}
+		inputs.data.Teams = nil
+	}
 	seen, level := map[string]bool{}, map[string]bool{}
 	for _, id := range ids {
 		level[id] = true
@@ -315,7 +398,7 @@ func (r *issueEditorLookups) readerPolicy(ids []string) (domain.Bootstrap, error
 		}
 		level = parents
 	}
-	if err := inputs.selectSliceByID(r.ctx, "teams", seen, "ID", "Private", "ArchivedAt", "RetiredAt"); err != nil {
+	if err := inputs.selectSliceByID(r.ctx, "teams", seen, fields...); err != nil {
 		return domain.Bootstrap{}, err
 	}
 	return domain.Bootstrap{Teams: inputs.data.Teams, TeamSettings: inputs.data.TeamSettings}, nil
