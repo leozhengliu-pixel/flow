@@ -211,7 +211,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"legacy_event_policy_read.go": "109909ff2174f6cb3aa2b639a41eb003b2547e5c0028294bddaefa9e9c3ad4d5",
 		"legacy_import_inputs.go":     "0448187a80aeeb2866c106f8a1cb80dc24def6e660e5a7af4bb2006fc0fbb3d6",
 		"native_reads.go":             "49cf50ee1b6ffa13c8be9f8257dba853b3a073ca48efa3f217d8f5de1b54fbda",
-		"notification_visibility.go":  "cd02426d3149ae65b941e135d754f5630a91a5d899aab77c2f0f9094b00e1929",
+		// Notification lists one row through the read's own snapshot and
+		// scope filters, and finishes it like Query.
+		"notification_visibility.go": "1682d1ffb5b2f8a2bc8cd85d9370c5a1b33a1036a597bc49836faad16c9a223d",
 		// Re-audited for #334: referenced project headers decode from the
 		// read's own retained source under the same owner and budget.
 		"snapshot_read.go": "93bc0a664a4edc48fd6c0085c32c3c6bd403b96feeec948ea1b8fc3acb86e05b",

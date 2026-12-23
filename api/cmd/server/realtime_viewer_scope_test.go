@@ -331,6 +331,43 @@ func (p *scopeFixture) newIssue(t *testing.T, client *http.Client, team, title s
 	return authRequest[domain.Issue](t, client, http.MethodPost, p.url(0)+"/api/issues", input, p.workspace, http.StatusCreated)
 }
 
+// A key limited to one team receives nothing about a notification from
+// another team, as in the same key's Inbox.
+func TestRealtimeNotificationFollowsKeyTeams(t *testing.T) {
+	p := newScopeFixture(t)
+	author, _ := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Assigner", idgen.New("assigner")+"@example.com", "member", p.home, p.closing)
+	limited := p.keyClient(t, p.home)
+	key, control := p.follow(t, limited, ""), p.follow(t, p.admin, "")
+	hidden, notices := map[string]string{"hidden issue title": "Hidden assignment"}, []string{}
+	quiet := p.undisturbed(t, map[string]*scopeFollower{"key": key, "administrator": control}, func() {
+		issue := p.newIssue(t, author, p.closing, "Hidden assignment", nil)
+		authRequest[domain.Issue](t, author, http.MethodPatch, p.url(0)+"/api/issues/"+issue.ID, map[string]any{"assigneeId": p.data.Viewer.ID}, p.workspace, http.StatusOK)
+		notice := ""
+		scopeWait(t, "the notification", func() bool {
+			page := authRequest[store.NotificationPage](t, p.admin, http.MethodGet, p.url(0)+"/api/notifications", nil, p.workspace, http.StatusOK)
+			index := slices.IndexFunc(page.Notifications, func(item domain.Notification) bool { return item.IssueID == issue.ID })
+			if index >= 0 {
+				notice = page.Notifications[index].ID
+			}
+			return index >= 0
+		})
+		inbox := authRequest[store.NotificationPage](t, limited, http.MethodGet, p.url(0)+"/api/notifications", nil, p.workspace, http.StatusOK)
+		if slices.ContainsFunc(inbox.Notifications, func(item domain.Notification) bool { return item.ID == notice }) {
+			t.Fatal("the key's Inbox lists the hidden notification")
+		}
+		authRequestStatus(t, p.admin, http.MethodPatch, p.url(0)+"/api/notifications/"+notice, map[string]any{"read": true}, p.workspace)
+		notices = append(notices, notice)
+		hidden["notification id "+notice], hidden["hidden issue id "+issue.ID], hidden["hidden issue number "+issue.Identifier] = notice, issue.ID, issue.Identifier
+	})
+	reportEach(t, "sent to a key without the team", scopeLeaks(key.all(), hidden))
+	if !quiet {
+		t.Fatal("a stream ended in every attempt")
+	}
+	if !control.names(notices[len(notices)-1]) {
+		t.Fatal("no event about the notification was sent at all")
+	}
+}
+
 // Progress of a loop of a private team reaches only those who can open it.
 func TestRealtimeLoopRunFollowsLoopAccess(t *testing.T) {
 	p := newScopeFixture(t)

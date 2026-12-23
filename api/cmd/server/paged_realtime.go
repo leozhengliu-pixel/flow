@@ -200,6 +200,11 @@ func (s *server) legacyPagedRealtimeEvent(r *http.Request, event domain.Realtime
 		return event, event.ActorID == data.Viewer.ID || s.authDisabled && event.ActorID == "", nil
 	}
 	if strings.HasPrefix(event.Type, "notification.") && event.Type != "notification.desktop_acknowledged" && event.Type != "notification.delivery_retried" {
+		if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {
+			payload, err := s.keyNotificationEventPayload(r, key, query.Workspace, data.Viewer.ID, event)
+			event.Payload = payload
+			return event, payload != nil, err
+		}
 		notification, err := s.store.NotificationRecord(r.Context(), query.Workspace, data.Viewer.ID, event.AggregateID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return event, false, nil
@@ -357,6 +362,45 @@ func (s *server) writePresenceResponse(w http.ResponseWriter, r *http.Request, p
 		}
 	}
 	writeJSON(w, http.StatusOK, presence)
+}
+
+// keyNotificationEventPayload is the payload for a key limited to selected
+// teams: the notification as the same key's Inbox lists it, or nil.
+func (s *server) keyNotificationEventPayload(r *http.Request, key domain.APIKey, workspace, userID string, event domain.RealtimeEvent) (json.RawMessage, error) {
+	if s.store.BoundedMetadataEnabled() {
+		access, err := s.store.ResolveAccess(r.Context(), workspace, userID, &key)
+		if err != nil {
+			return nil, err
+		}
+		read, err := s.store.BeginNotificationVisibilityRead(r.Context(), access)
+		if err != nil {
+			return nil, err
+		}
+		defer read.Close()
+		notification, visible, err := read.Notification(event.AggregateID)
+		if err != nil || !visible {
+			return nil, err
+		}
+		return enrichNotificationEvent(event.Payload, notification), nil
+	}
+	notification, err := s.store.NotificationRecord(r.Context(), workspace, userID, event.AggregateID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	view, err := s.store.PagedWorkspaceMetadata(r.Context(), workspace, userID)
+	if err != nil {
+		return nil, err
+	}
+	filterBootstrapForAPIKey(&view, r)
+	view.Notifications = []domain.Notification{notification}
+	if err := s.filterPreferenceIssueTeams(r, &view); err != nil || len(view.Notifications) == 0 {
+		return nil, err
+	}
+	store.RedactUserTeams(&notification.Actor, func(id string) bool { return slices.Contains(key.TeamIDs, id) })
+	return enrichNotificationEvent(event.Payload, notification), nil
 }
 
 // loopRunRealtimeVisible reports whether the viewer may open the loop that a
