@@ -11,12 +11,14 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"flow/api/internal/domain"
@@ -31,16 +33,20 @@ type chatCredentials struct {
 }
 
 type chatPlatformError struct {
-	Code         int
-	Status       int
-	RetryAfter   time.Duration
-	Retryable    bool
-	SendTimedOut bool
+	Code          int
+	Status        int
+	RetryAfter    time.Duration
+	Retryable     bool
+	SendTimedOut  bool
+	WindowExpired bool
 }
 
 func (e *chatPlatformError) Error() string {
+	if e.WindowExpired {
+		return "Chat delivery is unconfirmed. Another attempt would exceed the one-hour retry window."
+	}
 	if e.SendTimedOut {
-		return "Chat message timed out. Delivery could not be confirmed."
+		return "Chat message timed out. Delivery is unconfirmed."
 	}
 	return fmt.Sprintf("Chat platform request failed (HTTP %d, code %d)", e.Status, e.Code)
 }
@@ -82,6 +88,17 @@ func chatHTTPClient() *http.Client {
 	return &http.Client{Timeout: 15 * time.Second, Transport: operatorCATransport(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
+func chatMessageHasUUID(body any) bool {
+	var uuid string
+	switch fields := body.(type) {
+	case map[string]any:
+		uuid, _ = fields["uuid"].(string)
+	case map[string]string:
+		uuid = fields["uuid"]
+	}
+	return strings.TrimSpace(uuid) != ""
+}
+
 // Only fixed provider hosts are reachable; neither connection metadata nor
 // callback payloads can choose an OAuth issuer or API origin.
 func chatRequest(ctx context.Context, endpoint, method, token string, body any, result any) error {
@@ -113,11 +130,20 @@ func chatRequestStatus(ctx context.Context, endpoint, method, token string, body
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	// A timeout while posting a message leaves its receipt unknown. Token
-	// requests and reads can still be retried before sending the message.
+	message := (method == http.MethodPost || method == http.MethodPatch) && strings.Contains(u.Path, "/im/v1/messages")
+	unsafePost := message && method == http.MethodPost && !chatMessageHasUUID(body)
+	// A timeout acquiring a connection precedes the send. A transport
+	// without trace hooks leaves receipt unknown.
+	var connecting atomic.Bool
+	if unsafePost {
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			GetConn: func(string) { connecting.Store(true) },
+			GotConn: func(httptrace.GotConnInfo) { connecting.Store(false) },
+		}))
+	}
 	requestFailure := func(status int, err error) error {
-		unknown := (method == http.MethodPost || method == http.MethodPatch) && strings.Contains(u.Path, "/im/v1/messages") && errors.Is(err, context.DeadlineExceeded)
-		return &chatPlatformError{Status: status, SendTimedOut: unknown, Retryable: !unknown}
+		timedOut := message && errors.Is(err, context.DeadlineExceeded)
+		return &chatPlatformError{Status: status, SendTimedOut: timedOut, Retryable: !timedOut || !unsafePost || connecting.Load()}
 	}
 	response, err := chatHTTPClient().Do(req)
 	if err != nil {
@@ -236,6 +262,21 @@ func (s *server) chatPlatformRequest(ctx context.Context, record domain.ChatInte
 				return ctx.Err()
 			case <-timer.C:
 			}
+		}
+		if progress, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress); progress != nil && progress.jobID != "" && method == http.MethodPost && chatMessageHasUUID(body) {
+			if progress.retryUntil.IsZero() {
+				until, err := s.store.ChatMessageRetryDeadline(ctx, progress.jobID, time.Now())
+				if err != nil {
+					return err
+				}
+				progress.retryUntil = until
+			}
+			if !time.Now().Before(progress.retryUntil) {
+				return &chatPlatformError{WindowExpired: true}
+			}
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, progress.retryUntil)
+			defer cancel()
 		}
 	}
 	err = chatRequest(ctx, chatBaseURL(record.Provider)+path, method, token, body, result)

@@ -134,6 +134,7 @@ dialect	./cmd/server	TestChatDeliveryDeadline
 dialect	./cmd/server	TestChatGroupBindingsDifferential
 dialect	./cmd/server	TestChatHealthMutationOutcomes
 dialect	./cmd/server	TestChatInboundWorkflowHeaderOutcomes
+dialect	./cmd/server	TestChatIssueCardRetryKeepsUUID
 dialect	./cmd/server	TestChatMutationGolden
 dialect	./cmd/server	TestChatPolicyBaseline
 dialect	./cmd/server	TestChatPolicyHTTPAdmission

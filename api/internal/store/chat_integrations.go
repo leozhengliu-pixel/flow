@@ -657,7 +657,7 @@ func (s *SQLiteStore) PurgeChatHistory(ctx context.Context, now time.Time) error
 		{"chat_reply_leases", "thread_key", "lease_until<=? AND NOT EXISTS(SELECT 1 FROM chat_jobs WHERE id=chat_reply_leases.job_id AND status IN ('pending','processing'))", now.UnixMilli()},
 		{"chat_jobs", "id", "status IN ('completed','failed') AND run_at<?", now.Add(-30 * 24 * time.Hour).UnixMilli()},
 		{"chat_messages", "id", "created_at<?", now.Add(-30 * 24 * time.Hour).UnixMilli()},
-		{"chat_request_limits", "scope_key", "next_at<?", now.Add(-24 * time.Hour).UnixMilli()},
+		{"chat_request_limits", "scope_key", "next_at<? AND NOT EXISTS(SELECT 1 FROM chat_jobs WHERE id=chat_request_limits.scope_key AND status IN ('pending','processing'))", now.Add(-24 * time.Hour).UnixMilli()},
 	}
 	for _, item := range classes {
 		rows, err := s.db.QueryContext(ctx, `SELECT `+item.key+` FROM `+item.table+` WHERE `+item.predicate+` LIMIT 500`, item.before)
@@ -700,6 +700,24 @@ func (s *SQLiteStore) PurgeChatHistory(ctx context.Context, now time.Time) error
 
 func ChatRecordID(parts ...string) string {
 	return fmt.Sprintf("chat_%x", sha256.Sum256([]byte(strings.Join(parts, "\x00"))))
+}
+
+// ChatMessageRetryDeadline fixes the job's one-hour window before its
+// first message POST. The job ID is a separate scope from the application
+// rate and tap cooldown keys. Keep it across retries and lease takeovers.
+func (s *SQLiteStore) ChatMessageRetryDeadline(ctx context.Context, jobID string, now time.Time) (time.Time, error) {
+	if !validChatKey(jobID) {
+		return time.Time{}, ErrIssueQuery
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO chat_request_limits(scope_key,next_at) VALUES(?,?) ON CONFLICT(scope_key) DO NOTHING`, jobID, now.Add(time.Hour).UnixMilli())
+	if err != nil {
+		return time.Time{}, err
+	}
+	var until int64
+	if err := s.db.QueryRowContext(ctx, `SELECT next_at FROM chat_request_limits WHERE scope_key=?`, jobID).Scan(&until); err != nil {
+		return time.Time{}, err
+	}
+	return time.UnixMilli(until), nil
 }
 
 // ReserveChatRequest serializes an application's outbound message requests

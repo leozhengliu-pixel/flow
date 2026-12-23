@@ -85,12 +85,15 @@ func chatReplyPath(messageID string) string {
 // that starts the thread. A root that is gone starts a new thread. message is
 // the platform body without its addressing (msg_type, content).
 func (s *server) chatSendInIssueThread(ctx context.Context, record domain.ChatIntegrationRecord, binding domain.ChatBinding, issueID, key, sourceMessage string, message map[string]any, syncFrom time.Time) (string, error) {
+	// Saving a root changes the route of the next attempt, but the
+	// message still belongs to the same job.
+	uuid := chatKey(key, "send")[:32]
 	thread, err := s.store.ChatThread(ctx, record.WorkspaceKey, record.ConnectionID, binding.ChatID, domain.ChatThreadResourceIssue, issueID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
 	if err == nil {
-		body := chatMergeBody(message, map[string]any{"reply_in_thread": true, "uuid": chatKey(key, "thread", thread.RootMessageID)[:32]})
+		body := chatMergeBody(message, map[string]any{"reply_in_thread": true, "uuid": uuid})
 		result, sendErr := s.chatPostMessage(ctx, record, chatReplyPath(thread.RootMessageID), body)
 		if sendErr == nil {
 			return result.Data.MessageID, nil
@@ -104,12 +107,11 @@ func (s *server) chatSendInIssueThread(ctx context.Context, record domain.ChatIn
 			return "", err
 		}
 		sourceMessage = ""
-		key = chatKey(key, "restart", thread.RootMessageID)
 	}
 	var result chatThreadMessageResult
 	root := ""
 	if sourceMessage != "" {
-		body := chatMergeBody(message, map[string]any{"reply_in_thread": true, "uuid": chatKey(key, "send")[:32]})
+		body := chatMergeBody(message, map[string]any{"reply_in_thread": true, "uuid": uuid})
 		result, err = s.chatPostMessage(ctx, record, chatReplyPath(sourceMessage), body)
 		if err != nil && !chatMessageGone(err) {
 			return "", err
@@ -119,10 +121,7 @@ func (s *server) chatSendInIssueThread(ctx context.Context, record domain.ChatIn
 		}
 	}
 	if root == "" {
-		body := chatMergeBody(message, map[string]any{"receive_id": binding.ChatID, "uuid": chatKey(key, "send")[:32]})
-		if sourceMessage != "" {
-			body["uuid"] = chatKey(key, "send", "root")[:32]
-		}
+		body := chatMergeBody(message, map[string]any{"receive_id": binding.ChatID, "uuid": uuid})
 		result, err = s.chatPostMessage(ctx, record, "/open-apis/im/v1/messages?receive_id_type=chat_id", body)
 		if err != nil {
 			return "", err
@@ -228,6 +227,8 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 		users, _ = s.store.WorkspaceMetadataFields(record.WorkspaceKey, "users")
 	}
 	sent, present := 0, map[string]bool{}
+	// A replacement root still mirrors the same comments for this binding.
+	scope := chatKey(binding.ID, issue.ID)
 	for _, comment := range comments {
 		present[comment.ID] = true
 		item, known := mirrored[comment.ID]
@@ -239,7 +240,7 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 		}
 		switch {
 		case !known:
-			messageID, err := s.chatReplyToThread(ctx, record, &thread, binding, issue, chatInteractive(chatCommentCard(language, comment, "", users.Users)), chatKey(thread.ID, "comment", comment.ID))
+			messageID, err := s.chatReplyToThread(ctx, record, &thread, binding, issue, job.DedupKey, chatInteractive(chatCommentCard(language, comment, "", users.Users)), chatKey(scope, "comment", comment.ID))
 			if err != nil {
 				return err
 			}
@@ -249,13 +250,17 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 			}
 		case !item.Deleted && item.Version != comment.Version:
 			card := chatCommentCard(language, comment, chatT(language, "edited_in_flow"), users.Users)
-			if item.Origin == domain.ChatThreadOriginFlow && s.chatUpdateCard(ctx, record, item.MessageID, card) == nil {
+			updated, err := s.chatUpdateMirroredCard(ctx, record, item, card)
+			if err != nil {
+				return err
+			}
+			if updated {
 				item.Version = comment.Version
 			} else {
 				// A member's own message (or one past its update window)
 				// cannot be edited by the bot: the edit is posted as a
 				// new message, which later edits update.
-				messageID, err := s.chatReplyToThread(ctx, record, &thread, binding, issue, chatInteractive(card), chatKey(thread.ID, "comment", comment.ID, fmt.Sprint(comment.Version)))
+				messageID, err := s.chatReplyToThread(ctx, record, &thread, binding, issue, job.DedupKey, chatInteractive(card), chatKey(scope, "comment", comment.ID, fmt.Sprint(comment.Version)))
 				if err != nil {
 					return err
 				}
@@ -279,8 +284,12 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 			continue
 		}
 		note := chatT(language, "comment_deleted")
-		if item.Origin != domain.ChatThreadOriginFlow || s.chatUpdateCard(ctx, record, item.MessageID, chatNoticeCard(note)) != nil {
-			if _, err := s.chatReplyToThread(ctx, record, &thread, binding, issue, chatInteractive(chatNoticeCard(chatT(language, "thread_comment_deleted"))), chatKey(thread.ID, "deleted", item.ItemID)); err != nil {
+		updated, err := s.chatUpdateMirroredCard(ctx, record, item, chatNoticeCard(note))
+		if err != nil {
+			return err
+		}
+		if !updated {
+			if _, err := s.chatReplyToThread(ctx, record, &thread, binding, issue, job.DedupKey, chatInteractive(chatNoticeCard(chatT(language, "thread_comment_deleted"))), chatKey(scope, "deleted", item.ItemID)); err != nil {
 				return err
 			}
 			sent++
@@ -293,10 +302,24 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 	return nil
 }
 
+// Retry a timed-out edit in place. Keep the existing fallback for a
+// platform rejection or a member's own message.
+func (s *server) chatUpdateMirroredCard(ctx context.Context, record domain.ChatIntegrationRecord, item domain.ChatThreadItem, card map[string]any) (bool, error) {
+	if item.Origin != domain.ChatThreadOriginFlow {
+		return false, nil
+	}
+	err := s.chatUpdateCard(ctx, record, item.MessageID, card)
+	var platform *chatPlatformError
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &platform) && platform.SendTimedOut {
+		return false, err
+	}
+	return err == nil, nil
+}
+
 // chatReplyToThread replies in the thread; when its root is gone, a new
 // thread starts with the issue's card and the reply goes there.
-func (s *server) chatReplyToThread(ctx context.Context, record domain.ChatIntegrationRecord, thread *domain.ChatThread, binding domain.ChatBinding, issue domain.Issue, message map[string]any, key string) (string, error) {
-	body := chatMergeBody(message, map[string]any{"reply_in_thread": true, "uuid": chatKey(key, thread.RootMessageID)[:32]})
+func (s *server) chatReplyToThread(ctx context.Context, record domain.ChatIntegrationRecord, thread *domain.ChatThread, binding domain.ChatBinding, issue domain.Issue, rootKey string, message map[string]any, key string) (string, error) {
+	body := chatMergeBody(message, map[string]any{"reply_in_thread": true, "uuid": chatKey(key, "reply")[:32]})
 	result, err := s.chatPostMessage(ctx, record, chatReplyPath(thread.RootMessageID), body)
 	if err == nil {
 		return result.Data.MessageID, nil
@@ -307,7 +330,7 @@ func (s *server) chatReplyToThread(ctx context.Context, record domain.ChatIntegr
 	if err := s.store.DeleteChatThread(ctx, record.WorkspaceKey, record.ConnectionID, thread.ID); err != nil {
 		return "", err
 	}
-	if err := s.chatSendIssueCardFrom(ctx, record, binding, issue, chatKey(key, "restart", thread.RootMessageID), "", "comment.created", time.Now().UTC()); err != nil {
+	if err := s.chatSendIssueCardFrom(ctx, record, binding, issue, rootKey, "", "comment.created", time.Now().UTC()); err != nil {
 		return "", err
 	}
 	next, err := s.store.ChatThread(ctx, record.WorkspaceKey, record.ConnectionID, binding.ChatID, domain.ChatThreadResourceIssue, issue.ID)
@@ -315,7 +338,6 @@ func (s *server) chatReplyToThread(ctx context.Context, record domain.ChatIntegr
 		return "", err
 	}
 	*thread = next
-	body["uuid"] = chatKey(key, next.RootMessageID)[:32]
 	result, err = s.chatPostMessage(ctx, record, chatReplyPath(next.RootMessageID), body)
 	return result.Data.MessageID, err
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"reflect"
 	"strings"
 	"testing"
@@ -64,10 +65,15 @@ func chatFixture(t *testing.T) (*chatWorkflowFixture, *scaleDatabase, domain.Iss
 
 func chatJobScopeClaim(t *testing.T, f *chatWorkflowFixture, issue domain.Issue, attempts int) domain.ChatJob {
 	t.Helper()
-	payload, _ := json.Marshal(chatNotificationJob{
+	return claimChatNotification(t, f, attempts, chatNotificationJob{
 		BindingID: f.binding.ID, BindingScope: chatBindingFingerprint(f.binding),
 		IssueID: issue.ID, Kind: "result", PersonalOpenID: f.identity.OpenID, Operation: "create",
 	})
+}
+
+func claimChatNotification(t *testing.T, f *chatWorkflowFixture, attempts int, item chatNotificationJob) domain.ChatJob {
+	t.Helper()
+	payload, _ := json.Marshal(item)
 	job := domain.ChatJob{ID: idgen.New("sw44-job-"), WorkspaceKey: f.record.WorkspaceKey,
 		ConnectionID: f.record.ConnectionID, Kind: "notification", DedupKey: idgen.New("sw44-dedup-"), Payload: payload}
 	if added, err := f.s.store.EnqueueChatJob(t.Context(), job); err != nil || !added {
@@ -283,39 +289,148 @@ func TestChatClaimedJobScopeLifecycle(t *testing.T) {
 }
 
 func TestChatDeliveryDeadline(t *testing.T) {
-	f, db, issue := chatFixture(t)
-	job := chatJobScopeClaim(t, f, issue, 1)
-	ctx, cancel := context.WithTimeout(t.Context(), chatWorkspaceTimeout/2)
-	defer cancel()
-	outer, _ := ctx.Deadline()
+	for _, mode := range []string{"uuid", "patch", "retry-after", "later-message", "expired"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue := chatFixture(t)
+			item := chatNotificationJob{
+				BindingID: f.binding.ID, BindingScope: chatBindingFingerprint(f.binding),
+				IssueID: issue.ID, Kind: "result", PersonalOpenID: f.identity.OpenID, Operation: "create",
+			}
+			if mode == "patch" {
+				item.Kind = "refresh"
+				if err := f.s.store.PutChatMessage(t.Context(), domain.ChatMessage{
+					ID: idgen.New("card_"), WorkspaceKey: db.key, ConnectionID: f.record.ConnectionID, ChatID: f.binding.ChatID,
+					MessageID: "card", IssueID: issue.ID, Version: "-1",
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			job := claimChatNotification(t, f, 1, item)
+			ctx, cancel := context.WithTimeout(t.Context(), chatWorkspaceTimeout/2)
+			defer cancel()
+			outer, _ := ctx.Deadline()
+			transport := http.DefaultTransport
+			defer func() { http.DefaultTransport = transport }()
+			calls := 0
+			http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
+				if (r.Method != http.MethodPost && r.Method != http.MethodPatch) || !strings.Contains(r.URL.Path, "/im/v1/messages") {
+					return transport.RoundTrip(r)
+				}
+				calls++
+				deadline, ok := r.Context().Deadline()
+				if !ok || outer.Sub(deadline) < 3*time.Second {
+					t.Error("no time left to record a result after the send deadline")
+				}
+				if mode == "retry-after" && calls == 2 {
+					response := chatTestResponse(http.StatusTooManyRequests, `{"code":99991400}`)
+					response.Header.Set("Retry-After", "3600")
+					return response, nil
+				}
+				// The receiver accepts the message, but its response is lost.
+				resp, err := transport.RoundTrip(r)
+				if mode != "later-message" && calls == 1 || mode == "later-message" && calls == 2 {
+					resp.Body.Close()
+					return nil, context.DeadlineExceeded
+				}
+				return resp, err
+			})
+			run := func(want string) {
+				t.Helper()
+				if err := f.s.processChatClaimedJob(ctx, job); err != nil {
+					t.Fatal(err)
+				}
+				rows := db.query(t, "SELECT status,lease_until,last_error FROM chat_jobs WHERE id=?", job.ID)
+				defer rows.Close()
+				var status, message string
+				var lease int64
+				if !rows.Next() {
+					t.Fatal("missing job")
+				}
+				if err := rows.Scan(&status, &lease, &message); err != nil {
+					t.Fatal(err)
+				}
+				if status != want || lease != 0 || want == "pending" && !strings.Contains(message, "timed out") || want == "failed" && !strings.Contains(message, "unconfirmed") {
+					t.Fatalf("calls=%d status=%s lease=%d error=%q, want %s", calls, status, lease, message, want)
+				}
+			}
+			if mode == "expired" {
+				// A later tick still uses the original deadline, even after retention.
+				first := time.Now().Add(-26 * time.Hour)
+				until, err := f.s.store.ChatMessageRetryDeadline(ctx, job.ID, first)
+				if err != nil || until.UnixMilli() != first.Add(time.Hour).UnixMilli() {
+					t.Fatal("first send deadline", until, err)
+				}
+				if err := f.s.store.PurgeChatHistory(ctx, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				run("failed")
+				if calls != 0 {
+					t.Fatal("sent outside the original window")
+				}
+				return
+			}
+			run("pending")
+			jobs, err := f.s.store.ClaimChatJobs(ctx, db.key, job.Kind, 1, time.Now().Add(time.Minute))
+			if err != nil || len(jobs) != 1 || jobs[0].Attempts != 2 {
+				t.Fatal("retry", len(jobs), err)
+			}
+			job = jobs[0]
+			if mode == "retry-after" {
+				run("failed")
+				return
+			}
+			run("completed")
+			if mode == "patch" {
+				if calls != 2 || len(f.patched) != 2 || !reflect.DeepEqual(f.patched[0], f.patched[1]) {
+					t.Fatal("expected two identical card updates")
+				}
+				return
+			}
+			repeated := 1
+			if mode == "later-message" {
+				repeated = 2
+			}
+			if len(f.responseIDs) != 2 || len(f.sent) != repeated+2 {
+				t.Fatalf("sent %d messages for %d IDs", len(f.sent), len(f.responseIDs))
+			}
+			for i := range repeated {
+				if uuid, ok := f.sent[i]["uuid"].(string); !ok || uuid == "" || f.sent[i+repeated]["uuid"] != uuid {
+					t.Fatalf("message %d changed its uuid on retry", i)
+				}
+			}
+		})
+	}
+}
+
+func TestChatPostWithoutUUIDTimeout(t *testing.T) {
 	transport := http.DefaultTransport
 	defer func() { http.DefaultTransport = transport }()
-	posts := 0
+	http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) { return nil, context.DeadlineExceeded })
+	err := chatRequest(t.Context(), chatBaseURL("feishu")+"/open-apis/im/v1/messages", http.MethodPost, "", map[string]any{"content": "test"}, nil)
+	if !chatJobFinal(err, domain.ChatJob{Attempts: 1}) || !strings.Contains(err.Error(), "unconfirmed") {
+		t.Fatalf("want final unconfirmed send, got %v", err)
+	}
 	http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
-		if r.Method != http.MethodPost || !strings.Contains(r.URL.Path, "/im/v1/messages") {
-			return transport.RoundTrip(r)
-		}
-		posts++
-		deadline, ok := r.Context().Deadline()
-		if !ok || outer.Sub(deadline) < 3*time.Second {
-			t.Error("no time left to record a result after the send deadline")
+		if trace := httptrace.ContextClientTrace(r.Context()); trace != nil && trace.GetConn != nil {
+			trace.GetConn(r.URL.Host)
 		}
 		return nil, context.DeadlineExceeded
 	})
-	if err := f.s.processChatClaimedJob(ctx, job); err != nil {
-		t.Fatal(err)
+	for _, path := range []string{"/open-apis/im/v1/messages", "/open-apis/auth/v3/tenant_access_token/internal"} {
+		err := chatRequest(t.Context(), chatBaseURL("feishu")+path, http.MethodPost, "", map[string]any{}, nil)
+		if err == nil || chatJobFinal(err, domain.ChatJob{Attempts: 1}) {
+			t.Errorf("before send %s: %v", path, err)
+		}
 	}
-	rows := db.query(t, "SELECT status,lease_until,last_error FROM chat_jobs WHERE id=?", job.ID)
-	defer rows.Close()
-	var status, message string
-	var lease int64
-	if !rows.Next() {
-		t.Fatal("missing job")
+}
+
+func TestChatIssueCardRetryKeepsUUID(t *testing.T) {
+	f, _, issue := chatFixture(t)
+	// The first attempt saved the thread before a later step failed.
+	for range 2 {
+		f.notify(t, "issue.status_changed", issue.ID, "same-job")
 	}
-	if err := rows.Scan(&status, &lease, &message); err != nil {
-		t.Fatal(err)
-	}
-	if posts != 1 || status != "failed" || lease != 0 || !strings.Contains(message, "timed out") {
-		t.Errorf("posts=%d status=%s lease=%d error=%q", posts, status, lease, message)
+	if len(f.sent) != 2 || f.sent[0]["uuid"] != f.sent[1]["uuid"] || len(f.responseIDs) != 1 {
+		t.Fatalf("two attempts produced %d messages", len(f.responseIDs))
 	}
 }

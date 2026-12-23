@@ -106,7 +106,7 @@ func (s *server) startChatDMReplyJobs(ctx context.Context, workspace string) err
 		chatDMReplies.Add(1)
 		if !s.goBackground(func(context.Context) {
 			defer chatDMReplies.Done()
-			progress := &chatDeliveryProgress{}
+			progress := &chatDeliveryProgress{jobID: job.ID}
 			lifetime, stop := s.detachedContext(ctx)
 			defer stop()
 			parent := context.WithValue(lifetime, chatDeliveryProgressKey{}, progress)
@@ -148,22 +148,34 @@ func (s *server) startChatDMReplyJobs(ctx context.Context, workspace string) err
 			lease.mu.Lock()
 			if runCtx.Err() == nil {
 				status, runAt, message := "completed", time.Time{}, ""
+				var platform *chatPlatformError
 				if err != nil {
-					status, runAt, message = "pending", time.Now().Add(15*time.Second), "DM reply delivery failed"
-					if lease.payload.CardID == "" && chatJobFinal(err, lease.job) {
+					errors.As(err, &platform)
+					status, message = "pending", "DM reply delivery failed"
+					var withinWindow bool
+					runAt, withinWindow = progress.nextAttempt(15*time.Second, platform)
+					// Once the reply has a card ID, retries update it in place.
+					if lease.payload.CardID == "" && !withinWindow {
+						platform = &chatPlatformError{WindowExpired: true}
+					}
+					if lease.payload.CardID == "" && chatJobFinal(err, lease.job) || platform != nil && platform.WindowExpired {
 						status = "failed"
 					}
-				}
-				var platform *chatPlatformError
-				if errors.As(err, &platform) && !platform.Retryable || err == nil && progress.sent {
-					healthCtx, healthCancel := context.WithTimeout(runCtx, 5*time.Second)
-					_ = s.chatDeliveryHealth(healthCtx, lease.job, platform, err == nil)
-					healthCancel()
+					if platform != nil && (platform.WindowExpired || platform.SendTimedOut) {
+						message = platform.Error()
+					}
 				}
 				if finishErr := s.store.FinishChatJob(runCtx, lease.job, status, runAt, message); finishErr != nil {
 					log.Printf("Chat DM reply completion: %v", finishErr)
-				} else if status == "completed" || lease.payload.Final != nil || !lease.payload.Started {
-					_ = s.store.ReleaseChatReplyLeases(runCtx, lease.job)
+				} else {
+					if status == "completed" || lease.payload.Final != nil || !lease.payload.Started {
+						_ = s.store.ReleaseChatReplyLeases(runCtx, lease.job)
+					}
+					if platform != nil && !platform.Retryable || err == nil && progress.sent {
+						healthCtx, healthCancel := context.WithTimeout(runCtx, 5*time.Second)
+						_ = s.chatDeliveryHealth(healthCtx, lease.job, platform, err == nil)
+						healthCancel()
+					}
 				}
 			}
 			lease.mu.Unlock()
