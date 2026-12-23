@@ -148,13 +148,20 @@ dialect	./cmd/server	TestChatBindablePolicyDifferential
 dialect	./cmd/server	TestChatBootstrapHeadersGolden
 dialect	./cmd/server	TestChatClaimedJobScopeLifecycle
 dialect	./cmd/server	TestChatDMReplyIndependentOutputLifetime
+dialect	./cmd/server	TestChatDeliveryDeadline
 dialect	./cmd/server	TestChatGroupBindingsDifferential
 dialect	./cmd/server	TestChatHealthMutationOutcomes
 dialect	./cmd/server	TestChatInboundWorkflowHeaderOutcomes
+dialect	./cmd/server	TestChatIssueCardRetryKeepsUUID
+dialect	./cmd/server	TestChatMessageRetryWindows
 dialect	./cmd/server	TestChatMutationGolden
+dialect	./cmd/server	TestChatNotificationReadRetry
 dialect	./cmd/server	TestChatPolicyBaseline
 dialect	./cmd/server	TestChatPolicyHTTPAdmission
 dialect	./cmd/server	TestChatPolicyTimestampDecisionDifferential
+dialect	./cmd/server	TestChatReplacedThreadMessages
+dialect	./cmd/server	TestChatShortTickLeavesJobsPending
+dialect	./cmd/server	TestChatSyncCommentsContinuesAfterEditFailure
 dialect	./cmd/server	TestChatSyncCommentsDifferential
 dialect	./cmd/server	TestChatThreadReplyDifferential
 dialect	./cmd/server	TestChatUpdateFormPointDifferential
@@ -325,6 +332,7 @@ dialect	./cmd/server	TestInitiativeLinkRemovalAccessChange
 dialect	./cmd/server	TestInstalledDefaultTaskSourceDifferential
 dialect	./cmd/server	TestInstalledExportIdentityLifetime
 dialect	./cmd/server	TestInstalledExportNamespaceDifferential
+dialect	./cmd/server	TestIntegrationDeliveryRecovery
 dialect	./cmd/server	TestIntegrationEnvelopeDifferential
 dialect	./cmd/server	TestIntegrationEnvelopeFallbacksAndOwnership
 dialect	./cmd/server	TestIntegrationHTTPRawUTF8
@@ -1059,6 +1067,7 @@ dialect	./internal/store	TestAppendingDifferential
 dialect	./internal/store	TestAppendingFirstShapeAndConcurrent
 dialect	./internal/store	TestAppendingInvalidScopeOutcomes
 dialect	./internal/store	TestAppendingRejectsAndRollsBack
+dialect	./internal/store	TestApplicationDeliveryLeaseTakeover
 dialect	./internal/store	TestApplicationIdentityIDsAllocations
 dialect	./internal/store	TestApplicationIdentityIDsBounds
 dialect	./internal/store	TestApplicationIdentityIDsOwnership
@@ -2353,6 +2362,7 @@ dialect	./internal/store	TestViewerDefaultSwitchCostRetryAndLifetime
 dialect	./internal/store	TestVisibilityKeysBoundsAndRecovery
 dialect	./internal/store	TestVisibilityKeysDifferential
 dialect	./internal/store	TestWebhookCredentials
+dialect	./internal/store	TestWebhookDeliveryLeaseTakeover
 dialect	./internal/store	TestWebhookNeededLegacyBoundary
 dialect	./internal/store	TestWindowBodyBoundAndCanonical
 dialect	./internal/store	TestWindowCancellationBudgetAndRevision

@@ -387,3 +387,15 @@ it("keeps sharing controls unavailable when workspace policy blocks external pro
   expect(await screen.findByRole("button", { name: "Add group" })).toBeDisabled();
   expect(screen.getByText("Workspace policy prevents sharing updates with chat applications.")).toBeInTheDocument();
 });
+
+it.each([
+  ["en-US", "Message delivery is unconfirmed. Check whether the message arrived."],
+  ["zh-CN", "无法确认消息是否送达。请检查消息是否已收到。"],
+])("shows unconfirmed delivery in %s", async (locale, message) => {
+  localStorage.setItem("flow:locale", locale);
+  const failing = settings({ lastErrorCode: "chat_delivery_unconfirmed" });
+  failing.connection!.lastError = "Chat delivery: Chat message timed out. Delivery is unconfirmed.";
+  vi.mocked(api.fetchChatIntegration).mockResolvedValue(failing);
+  show();
+  expect(await screen.findByText(message)).toBeInTheDocument();
+});

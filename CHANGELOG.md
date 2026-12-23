@@ -13,6 +13,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Application webhooks use the application's present teams for every delivery attempt, as other webhooks do. Notifications carry issue and comment content only for a team the application was given, and a queued, retried or repeated delivery stops when that team was taken away. An agent session event needs the session's team and access to its issue, document or project, as the API grants it: one of the teams is enough for a project or a document that names several. A failed read is tried again and never cancels a delivery.
 - The content feed shows posts, meetings and dashboards as they are now, to the people who may read them. An entry whose source was removed is left out, and an entry names only the teams its reader can see. When a read fails, the feed and the meeting list answer with an error instead of a list with gaps.
 - List a meeting without teams for everyone who can read all the issues it names. The meeting list left such meetings out for all people, because it looked for their issues in a list that is not loaded there. An API key limited to teams lists a meeting when it can read all its issues, and a meeting that names a removed issue stays hidden, both as before in the complete workspace data.
+- Keep the error from a failed manual retry of an integration delivery older than two days.
+- Expire queued integration messages older than two days without sending them.
+- Mark interrupted integration deliveries as failed after a minute. Check whether the message arrived before retrying it manually.
+- Show interrupted and expired integration deliveries and their status in the selected language.
+- Start a new chat thread with a fresh card and comment replies when the previous root was deleted.
+- Retry chat notifications when a read fails or times out.
+- Retry timed-out chat messages and sends still in progress with the same message ID for up to 55 minutes per message.
+- Continue sending newer chat comments while an earlier card edit waits for a retry.
+- Retry temporary failures when updating a chat card in place.
+- Show unconfirmed chat deliveries in integration settings.
+- Use the current worker’s acknowledgement time and retry schedule for application deliveries after a change of worker.
+- Keep the current worker’s result in webhook delivery history when another server takes over an expired delivery.
 - Send missed changes without a delay of several seconds when many tabs open again at the same moment, for example after a restart. A change too large to send at that moment asks the client to load everything again instead of ending the stream without a word.
 - Open realtime event streams reliably when many tabs connect at the same moment. Each stream pays its queue and its first frame from the memory it reserved for opening, so it does not depend on what other openings hold. A stream that still cannot send its first frame is answered with 503 and `Retry-After`.
 - Spread the reconnects of open tabs after the server closed their realtime event streams at the same moment. A tab waits a random time between half and all of its retry delay; the first retry still comes within one second.

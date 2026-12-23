@@ -92,6 +92,9 @@ func chatErrorCode(message string) string {
 		return code
 	}
 	if strings.HasPrefix(message, "Chat delivery: ") {
+		if strings.Contains(message, "is unconfirmed.") {
+			return "chat_delivery_unconfirmed"
+		}
 		return "chat_delivery_failed"
 	}
 	if strings.HasPrefix(message, chatProcessingErrorPrefix) {

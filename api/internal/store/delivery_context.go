@@ -220,12 +220,39 @@ func (s *SQLiteStore) deliveryDisplayColumns(ctx context.Context, owner *Resourc
 	return result, err
 }
 
+// IntegrationDeliveryDue includes interrupted claims. Like webhook claims,
+// they expire after a minute, beyond the send and result write deadlines.
+func IntegrationDeliveryDue(item domain.IntegrationDelivery, now time.Time) bool {
+	if item.Status == "delivering" {
+		return !item.UpdatedAt.Add(time.Minute).After(now)
+	}
+	return item.Attempts < 8 && (item.Status == "pending" || item.Status == "failed" && item.NextAttemptAt != nil && !item.NextAttemptAt.After(now))
+}
+
+// IntegrationDeliveryTooOld checks the age at the time of the claim.
+// An explicit retry after this cutoff does not resume automatic attempts.
+func IntegrationDeliveryTooOld(createdAt, claimedAt time.Time) bool {
+	return createdAt.Before(claimedAt.Add(-48 * time.Hour))
+}
+
+// IntegrationDeliveryExpiry returns the terminal result for a scheduler
+// visit that must close the row without making another network request.
+func IntegrationDeliveryExpiry(item domain.IntegrationDelivery, now time.Time) string {
+	if !IntegrationDeliveryDue(item, now) {
+		return ""
+	}
+	if item.Status == "delivering" {
+		return "Delivery was interrupted. Check whether the message arrived before retrying."
+	}
+	if IntegrationDeliveryTooOld(item.CreatedAt, now) {
+		return "Delivery expired after two days."
+	}
+	return ""
+}
+
 // DueIntegrationDeliveryIDs preserves installed collection order while
 // transferring only the scalar headers consumed by the scheduler tick.
 func (s *SQLiteStore) DueIntegrationDeliveryIDs(ctx context.Context, workspace string, now time.Time, visit func(string) error) error {
-	due := func(item domain.IntegrationDelivery) bool {
-		return item.Attempts < 8 && (item.Status == "pending" || item.Status == "failed" && item.NextAttemptAt != nil && !item.NextAttemptAt.After(now))
-	}
 	if !s.BoundedMetadataEnabled() {
 		s.mu.RLock()
 		if workspace == "" {
@@ -233,7 +260,7 @@ func (s *SQLiteStore) DueIntegrationDeliveryIDs(ctx context.Context, workspace s
 		}
 		var ids []string
 		for _, item := range s.workspaces[workspace].IntegrationDeliveries {
-			if due(item) {
+			if IntegrationDeliveryDue(item, now) {
 				ids = append(ids, item.ID)
 			}
 		}
@@ -257,12 +284,12 @@ func (s *SQLiteStore) DueIntegrationDeliveryIDs(ctx context.Context, workspace s
 		return collection.Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
 			scratch := &ResourceRead{store: s}
 			defer scratch.Close()
-			value, err := scratch.projectNode(ctx, node, "ID", "Status", "Attempts", "NextAttemptAt")
+			value, err := scratch.projectNode(ctx, node, "ID", "Status", "Attempts", "NextAttemptAt", "UpdatedAt")
 			if err != nil {
 				return err
 			}
 			item := value.Interface().(domain.IntegrationDelivery)
-			if !due(item) {
+			if !IntegrationDeliveryDue(item, now) {
 				return nil
 			}
 			return visit(item.ID)
