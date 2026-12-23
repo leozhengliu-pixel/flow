@@ -124,6 +124,7 @@ dialect	./cmd/server	TestApplicationPublicTeamsAreOpenTeams
 dialect	./cmd/server	TestApplicationStreamGetsChanges
 dialect	./cmd/server	TestApplicationStreamReadsItsInstallationOnce
 dialect	./cmd/server	TestApplicationStreamReturnsWhenRefused
+dialect	./cmd/server	TestApplicationTaskCountsOnlyFailedSends
 dialect	./cmd/server	TestApplicationTaskIdentityDifferential
 dialect	./cmd/server	TestApplicationTaskOutlivesAFailedAccessRead
 dialect	./cmd/server	TestApplicationWebhookClients
@@ -1118,6 +1119,8 @@ dialect	./internal/store	TestAppendingDifferential
 dialect	./internal/store	TestAppendingFirstShapeAndConcurrent
 dialect	./internal/store	TestAppendingInvalidScopeOutcomes
 dialect	./internal/store	TestAppendingRejectsAndRollsBack
+dialect	./internal/store	TestApplicationDeliveryDueOrder
+dialect	./internal/store	TestApplicationDeliveryFailedSends
 dialect	./internal/store	TestApplicationDeliveryLeaseTakeover
 dialect	./internal/store	TestApplicationIdentityIDsAllocations
 dialect	./internal/store	TestApplicationIdentityIDsBounds

@@ -880,3 +880,60 @@ func TestApplicationTaskOutlivesAFailedAccessRead(t *testing.T) {
 		})
 	}
 }
+
+func TestApplicationTaskCountsOnlyFailedSends(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	ctx, repo := t.Context(), f.s.store
+	issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Delivery check", "teamId": f.team.ID}, http.StatusCreated)
+	viewer := repo.Bootstrap().Viewer
+	for _, route := range []string{"managed", "direct"} {
+		t.Run(route, func(t *testing.T) {
+			app := f.installed
+			if route == "direct" {
+				var err error
+				app, err = repo.InstallApplication(ctx, f.workspace, domain.ApplicationInstallation{
+					ClientID: "direct-delivery", Name: "Direct delivery", Active: true, InstalledBy: viewer.ID, WebhookURL: f.receiver.server.URL,
+					Scopes: []string{"read", "write", "app:assignable"}, TeamIDs: []string{f.team.ID},
+				}, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			task, err := repo.CreateAgentInitiatedTask(ctx, domain.AgentTask{ID: "session-" + route, WorkspaceKey: f.workspace, IssueID: issue.ID, TeamID: f.team.ID, AppUserID: app.UserID, CreatorID: viewer.ID, Prompt: "Delivery check"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			deliver := func(failRead bool, wantSends int, wantStatus string) {
+				t.Helper()
+				if claimed, err := repo.ClaimApplicationTask(ctx, &task); err != nil || !claimed {
+					t.Fatalf("claim: %t (%v)", claimed, err)
+				}
+				restore := func() {}
+				if failRead {
+					restore = repo.SetMetadataWorkLimitForTesting(1)
+				}
+				f.s.deliverApplicationTask(ctx, task)
+				restore()
+				task, err = repo.AgentTask(ctx, f.workspace, task.ID)
+				if err != nil || task.Status != wantStatus || f.received(task.ID) != wantSends {
+					t.Fatalf("got %s after %d sends, want %s after %d (%v)", task.Status, f.received(task.ID), wantStatus, wantSends, err)
+				}
+			}
+			f.receiver.setStatus(http.StatusBadGateway)
+			deliver(false, 1, "pending")
+			deliver(false, 2, "pending")
+			f.receiver.setStatus(http.StatusOK)
+			deliver(false, 3, "pending")
+			f.receiver.setStatus(http.StatusBadGateway)
+			deliver(false, 4, "pending")
+			deliver(true, 4, "pending")
+			deliver(false, 5, "pending")
+			deliver(false, 6, "pending")
+			deliver(false, 7, "error")
+			items, err := repo.AgentActivities(ctx, f.workspace, task.ID, "")
+			if err != nil || len(items) != 1 || items[0].Type != "error" || !strings.Contains(strings.ToLower(items[0].Body), "retry") {
+				t.Fatalf("expected one error explaining how to retry: %+v (%v)", items, err)
+			}
+		})
+	}
+}
