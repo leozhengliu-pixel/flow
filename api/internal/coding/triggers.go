@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -234,6 +235,9 @@ type IssueTrigger struct {
 	Prompt string
 	// CheckIntent applies the reference rule (chat and comment triggers).
 	CheckIntent bool
+	// OwnSessionOnly limits follow-ups and repository choices to sessions
+	// that run as the requester.
+	OwnSessionOnly bool
 	// RecentEnvironmentIDs are the team's recently used environments.
 	RecentEnvironmentIDs []string
 	EnvironmentID        string
@@ -415,6 +419,9 @@ func (t *Triggers) continueIssueSession(ctx context.Context, trigger IssueTrigge
 	sessions, err := t.Sessions.ListCodingSessions(ctx, trigger.WorkspaceKey, SessionFilter{IssueID: trigger.Issue.ID, States: activeSessionStates, Limit: 20})
 	if err != nil {
 		return TriggerResult{}, false, fmt.Errorf("coding trigger: sessions: %w", err)
+	}
+	if trigger.OwnSessionOnly {
+		sessions = slices.DeleteFunc(slices.Clone(sessions), func(session domain.CodingSession) bool { return session.CreatorID != trigger.CreatorID })
 	}
 	session, ok := latestOpenSession(sessions)
 	if !ok {

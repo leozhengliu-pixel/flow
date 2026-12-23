@@ -145,6 +145,7 @@ dialect	./cmd/server	TestChildRouteDispatch
 dialect	./cmd/server	TestClassicHTTPConfiguration
 dialect	./cmd/server	TestCodingArtifactWorkspaceDifferential
 dialect	./cmd/server	TestCodingSettingsDifferential
+dialect	./cmd/server	TestCodingToolRequester
 dialect	./cmd/server	TestColdAuthenticationPermissionMatrix
 dialect	./cmd/server	TestColdAuthorizationEarlyRefusalIsLazy
 dialect	./cmd/server	TestColdAuthorizationFullHTTPHandoff
