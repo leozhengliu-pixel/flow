@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 
@@ -19,13 +20,9 @@ func (s *server) readNotifications(ctx context.Context, query store.Notification
 	if s.authDisabled {
 		return read(query)
 	}
-	limited := s.readNotificationsFromPoint
-	if !s.store.BoundedMetadataEnabled() {
-		limited = s.readNotificationsFromSnapshot
-	}
-	err := limited(ctx, query, read)
+	err := s.readNotificationsOnce(ctx, query, read)
 	for attempt := 0; attempt < 2 && errors.Is(err, store.ErrResourceAccessChanged); attempt++ {
-		err = limited(ctx, query, read)
+		err = s.readNotificationsOnce(ctx, query, read)
 	}
 	return err
 }
@@ -38,8 +35,8 @@ func (s *server) queryReadableNotifications(ctx context.Context, query store.Not
 	return page, err
 }
 
-func (s *server) readNotificationsFromPoint(ctx context.Context, query store.NotificationQuery, read func(store.NotificationQuery) error) error {
-	point, err := s.store.BeginPointAuthorization(ctx, query.Workspace, query.UserID, nil, "projects", "initiatives", "documents", "reviews")
+func (s *server) readNotificationsOnce(ctx context.Context, query store.NotificationQuery, read func(store.NotificationQuery) error) error {
+	point, err := s.store.BeginPointAuthorization(ctx, query.Workspace, query.UserID, nil, "projects", "initiatives", "documents", "reviews", "webhooks")
 	if err != nil {
 		return err
 	}
@@ -47,7 +44,12 @@ func (s *server) readNotificationsFromPoint(ctx context.Context, query store.Not
 	issues := point.IssueAccess()
 	query.Workspace, query.Issues, query.AccessEpoch = point.Workspace.URLKey, &issues, point.AccessEpoch()
 	reviews, decided := map[string]bool{}, map[store.RecordKey]bool{}
+	sessions := map[string]notificationSession{}
 	query.Judge = func(ctx context.Context, rows []domain.Notification) (map[string]bool, error) {
+		rows, closed, err := s.judgeCodingSessions(ctx, query, point.Role, sessions, rows)
+		if err != nil {
+			return nil, err
+		}
 		linked := map[string][]string{}
 		for _, row := range rows {
 			if _, known := reviews[row.ReviewID]; known || row.ReviewID == "" {
@@ -62,7 +64,7 @@ func (s *server) readNotificationsFromPoint(ctx context.Context, query store.Not
 		if err := s.judgeLinkedReviews(ctx, query, linked, reviews); err != nil {
 			return nil, err
 		}
-		return closedNotifications(rows, point.Role, func(kind, id string) (bool, error) {
+		others, err := closedNotifications(rows, point.Role, func(kind, id string) (bool, error) {
 			if kind == "review" {
 				return reviews[id], nil
 			}
@@ -75,24 +77,83 @@ func (s *server) readNotificationsFromPoint(ctx context.Context, query store.Not
 			decided[key] = visible
 			return visible, err
 		})
+		maps.Copy(closed, others)
+		return closed, err
 	}
 	return read(query)
 }
 
 func (s *server) notificationSourceOpen(ctx context.Context, point *store.PointAuthorization, kind, id string) (bool, error) {
 	if kind == "document" || kind == "deleted document" {
-		document, policy, found, err := point.NotificationDocument(ctx, id)
+		document, policy, visible, found, err := point.NotificationDocument(ctx, id)
 		if err != nil {
 			return false, err
 		}
 		if found {
-			return documentRole(s, policy, document) != "none", nil
+			return visible && documentRole(s, policy, document) != "none", nil
 		}
 		if kind == "deleted document" {
 			return true, nil
 		}
 	}
+	if kind == "webhook" {
+		webhook, found, err := point.NotificationWebhook(ctx, id)
+		return found && webhookOpen(webhook, point.Role, point.TeamVisible), err
+	}
 	return point.NotificationSourceVisible(ctx, kind, id)
+}
+
+// notificationSession is what a coding session's thread belongs to, and whether
+// the person may open a session that belongs to nothing.
+type notificationSession struct {
+	source domain.Notification
+	open   bool
+}
+
+// judgeCodingSessions decides the rows about a coding session without an issue
+// of its own. rest are the other rows, and those whose session belongs to a
+// document or a project, as rows about these.
+func (s *server) judgeCodingSessions(ctx context.Context, query store.NotificationQuery, role string, sessions map[string]notificationSession, rows []domain.Notification) (rest []domain.Notification, closed map[string]bool, err error) {
+	closed = map[string]bool{}
+	issues := map[string]string{}
+	for _, row := range rows {
+		if row.SourceType != "agentSession" || row.IssueID != "" {
+			rest = append(rest, row)
+			continue
+		}
+		// Every member may be asked to approve a coding session, and no guest.
+		if row.Type == notificationCodingApproval && role == "guest" {
+			closed[row.ID] = true
+			continue
+		}
+		session, known := sessions[row.SourceID]
+		if !known {
+			session.source, session.open, err = s.codingSessionSource(ctx, query.Workspace, query.UserID, role, domain.Notification{SourceType: row.SourceType, SourceID: row.SourceID})
+			if err != nil {
+				return nil, nil, err
+			}
+			sessions[row.SourceID] = session
+		}
+		switch {
+		case !session.open:
+			closed[row.ID] = true
+		case session.source.IssueID != "":
+			issues[row.ID] = session.source.IssueID
+		default:
+			row.SourceType, row.SourceID = session.source.SourceType, session.source.SourceID
+			rest = append(rest, row)
+		}
+	}
+	if len(issues) == 0 {
+		return rest, closed, nil
+	}
+	visible, err := s.store.VisibleIssueRecordIDs(ctx, store.IssueRecordQuery{Workspace: query.Workspace, Access: query.Issues}, slices.Collect(maps.Values(issues)))
+	for id, issue := range issues {
+		if !visible[issue] {
+			closed[id] = true
+		}
+	}
+	return rest, closed, err
 }
 
 // judgeLinkedReviews closes the reviews whose linked issues are all closed to
@@ -117,59 +178,6 @@ func (s *server) judgeLinkedReviews(ctx context.Context, query store.Notificatio
 		reviews[id] = reviews[id] && open
 	}
 	return nil
-}
-
-func (s *server) readNotificationsFromSnapshot(ctx context.Context, query store.NotificationQuery, read func(store.NotificationQuery) error) error {
-	access, err := s.store.ResolveAccess(ctx, query.Workspace, query.UserID, nil)
-	if err != nil {
-		return err
-	}
-	issues, role, err := s.store.ProjectDirectoryScope(access)
-	if err != nil {
-		return err
-	}
-	query.Issues = &issues
-	query.Judge = func(ctx context.Context, rows []domain.Notification) (map[string]bool, error) {
-		var documents []string
-		named := notificationSources{}
-		for _, row := range rows {
-			if documentNotification(row) {
-				documents = append(documents, row.SourceID)
-				continue
-			}
-			sources, _ := sourcesOf(row)
-			named.add(sources)
-		}
-		records, err := s.readNotificationSources(ctx, query.Workspace, access, named)
-		if err != nil {
-			return nil, err
-		}
-		linked, reviews := map[string][]string{}, map[string]bool{}
-		for id, review := range records.reviews {
-			linked[id], reviews[id] = review.IssueIDs, true
-		}
-		if err := s.judgeLinkedReviews(ctx, query, linked, reviews); err != nil {
-			return nil, err
-		}
-		roles, err := s.recipientDocumentRoles(ctx, query.Workspace, query.UserID, documents)
-		if err != nil {
-			return nil, err
-		}
-		return closedNotifications(rows, role, func(kind, id string) (bool, error) {
-			switch kind {
-			case "review":
-				return reviews[id], nil
-			case "document", "deleted document":
-				role, found := roles[id]
-				return found && role != "none" || !found && kind == "deleted document", nil
-			case "project":
-				return records.projectVisible(access, id), nil
-			default:
-				return records.initiativeVisible(access, id), nil
-			}
-		})
-	}
-	return read(query)
 }
 
 // closedNotifications are the rows with a source that is not open.
@@ -209,7 +217,7 @@ func notificationOpen(row domain.Notification, role string, open func(kind, id s
 	for _, named := range []struct {
 		kind string
 		ids  []string
-	}{{"review", sources.reviews}, {"project", sources.projects}, {"initiative", sources.initiatives}} {
+	}{{"review", sources.reviews}, {"project", sources.projects}, {"initiative", sources.initiatives}, {"webhook", sources.webhooks}} {
 		for _, id := range named.ids {
 			if visible, err := open(named.kind, id); err != nil || !visible {
 				return false, err

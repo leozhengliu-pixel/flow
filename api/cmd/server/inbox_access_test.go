@@ -95,7 +95,7 @@ func (p *noticePeers) inboxNotices(t *testing.T, recipient domain.User) (team st
 		}
 		// About an issue that is gone: nobody can open it, with access or without.
 		add(idgen.New("notice_"), domain.Notification{Type: "comment", Category: "comments", SourceType: "issue", SourceID: "gone_" + team, IssueID: "gone_" + team})
-		add(other, domain.Notification{Type: "integration", Category: "integrations", SourceType: "webhook", SourceID: "hook", Title: "Webhook disabled"})
+		add(other, domain.Notification{Type: "integration", Category: "integrations", SourceType: "integration", SourceID: "connection", Title: "Connected"})
 	})
 	return team, sources, other
 }
@@ -218,4 +218,94 @@ func TestInboxFollowsCurrentAccess(t *testing.T) {
 	}
 	member(true)
 	check("with access again", everything)
+}
+
+// A notification about a document is listed for those who can open its page.
+func TestInboxFollowsTheDocumentPage(t *testing.T) {
+	p := newNoticePeers(t)
+	issue, now := p.issue(t, noticeMarker, "private", p.data.Viewer), time.Now().UTC()
+	open := p.issue(t, noticeMarker, "public", p.data.Viewer)
+	archived := idgen.New("notice_team_")
+	grant := func(kind, id string) []domain.DocumentPermission {
+		return []domain.DocumentPermission{{SubjectType: kind, SubjectID: id, Role: "viewer"}}
+	}
+	documents := map[string]domain.Document{
+		"of no team":                       {},
+		"of a private team":                {TeamIDs: []string{issue.Team.ID}},
+		"of an archived private team":      {TeamIDs: []string{archived}},
+		"of a public team":                 {TeamIDs: []string{open.Team.ID}},
+		"granted to a private team":        {TeamIDs: []string{archived}, Permissions: grant("team", issue.Team.ID)},
+		"granted to an archived team":      {TeamIDs: []string{issue.Team.ID}, Permissions: grant("team", archived)},
+		"granted to the workspace":         {TeamIDs: []string{issue.Team.ID}, Permissions: grant("workspace", "")},
+		"restricted to a private team":     {Restricted: true, Permissions: grant("team", issue.Team.ID)},
+		"linked to a private team":         {InheritedTeamIDs: []string{issue.Team.ID}},
+		"linked to an archived team":       {InheritedTeamIDs: []string{archived}},
+		"linked, granted to a team":        {InheritedTeamIDs: []string{issue.Team.ID}, Permissions: grant("team", open.Team.ID)},
+		"linked, granted to an archived":   {InheritedTeamIDs: []string{issue.Team.ID}, Permissions: grant("team", archived)},
+		"linked, granted to all":           {InheritedTeamIDs: []string{issue.Team.ID}, Permissions: grant("workspace", "")},
+		"of two teams, one of them closed": {TeamIDs: []string{issue.Team.ID, open.Team.ID}},
+	}
+	p.seed(t, func(data *domain.Bootstrap) {
+		data.Teams = append(data.Teams, domain.Team{ID: archived, Key: "ARC", Name: "Archived", Private: true, ArchivedAt: &now})
+		data.TeamSettings[archived] = domain.TeamSettings{TeamID: archived, Access: "private"}
+		for name, document := range documents {
+			document.ID, document.Title, document.Creator = idgen.New("notice_document_"), noticeMarker, data.Viewer
+			document.SlugID, document.CreatedAt, document.UpdatedAt = document.ID, now, now
+			documents[name] = document
+			data.Documents = append(data.Documents, document)
+		}
+	})
+	people, clients := map[string]domain.User{}, map[string]*http.Client{}
+	for person, role := range map[string]string{"admin of the teams": "admin", "admin outside the teams": "admin", "member of the teams": "member", "member outside the teams": "member"} {
+		clients[person], people[person] = resourceAccessScaleJoin(t, p.scalePlatformFixture, person, idgen.New("document-reader")+"@example.com", "member")
+		if strings.HasSuffix(person, "of the teams") {
+			for _, team := range []string{issue.Team.ID, archived} {
+				if err := p.peers.stores[0].SetTeamMembership(t.Context(), p.data.Workspace.ID, team, people[person].ID, "member", true); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if role != "member" {
+			authRequest[any](t, p.admin, http.MethodPatch, p.peers.first.URL+"/api/workspaces/"+p.workspace+"/members/"+people[person].ID, map[string]any{"role": role}, "", http.StatusOK)
+		}
+	}
+	notices := map[string]string{}
+	p.seed(t, func(data *domain.Bootstrap) {
+		clear(notices)
+		for _, user := range people {
+			for name, document := range documents {
+				id := idgen.New("notice_")
+				notices[id] = name
+				data.Notifications = append(data.Notifications, domain.Notification{ID: id, RecipientID: user.ID, Actor: data.Viewer, Type: "documentMention", Category: "mentions", SourceType: "document", SourceID: document.ID, Title: noticeMarker, CreatedAt: now, UpdatedAt: now})
+			}
+		}
+	})
+	opened := map[bool]int{}
+	for person, user := range people {
+		page, err := p.peers.servers[0].queryReadableNotifications(t.Context(), store.NotificationQuery{Workspace: p.workspace, UserID: user.ID, Limit: 100})
+		if err != nil {
+			t.Fatal(person, err)
+		}
+		listed := map[string]bool{}
+		for _, notice := range page.Notifications {
+			listed[notices[notice.ID]] = true
+		}
+		for name, document := range documents {
+			want := authRequestStatus(t, clients[person], http.MethodGet, p.peers.first.URL+"/api/documents/"+document.ID, nil, p.workspace) == http.StatusOK
+			opened[want]++
+			// Only its members read a public team's document that is not shared.
+			if person == "member outside the teams" && name == "of a public team" && want {
+				t.Errorf("%s opens the document %s", person, name)
+			}
+			if listed[name] != want {
+				t.Errorf("%s: document %s listed: %v, its page opens: %v", person, name, listed[name], want)
+			}
+		}
+		if page.UnreadCount != len(page.Notifications) {
+			t.Errorf("%s: %d unread, %d listed", person, page.UnreadCount, len(page.Notifications))
+		}
+	}
+	if opened[true] == 0 || opened[false] == 0 {
+		t.Errorf("the pages do not tell the people apart: %v", opened)
+	}
 }

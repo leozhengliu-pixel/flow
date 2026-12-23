@@ -47,8 +47,7 @@ func (n *notificationSources) add(other notificationSources) {
 // and reports whether the person may open a session without such a resource.
 // It is the rule of the session's page (codingSessionAnchorAccess), without its
 // part for loops: a loop's session never asks for approval.
-func (s *server) codingSessionSource(ctx context.Context, workspace string, access store.AccessContext, notification domain.Notification) (domain.Notification, bool, error) {
-	viewer, role := domain.User{ID: access.ViewerID()}, access.ViewerRole()
+func (s *server) codingSessionSource(ctx context.Context, workspace, viewerID, role string, notification domain.Notification) (domain.Notification, bool, error) {
 	if notification.SourceID == "" {
 		return notification, workspaceAdminRole(role), nil
 	}
@@ -72,7 +71,7 @@ func (s *server) codingSessionSource(ctx context.Context, workspace string, acce
 	case codingEnvironmentAnchorResource:
 		return notification, workspaceAdminRole(role), nil
 	}
-	return notification, codingAnchorAccess(viewer, role, task) == nil, nil
+	return notification, codingAnchorAccess(domain.User{ID: viewerID}, role, task) == nil, nil
 }
 
 // sourcesOf is what a notification without an issue or a document is about.
@@ -217,13 +216,21 @@ func (records notificationSourceRecords) readable(access store.AccessContext, so
 			return false
 		}
 	}
-	// The webhook settings are for administrators, who see a webhook of
-	// chosen teams while one of these is there.
 	for _, id := range sources.webhooks {
-		webhook, found := records.webhooks[id]
-		if !found || !workspaceAdminRole(access.ViewerRole()) || webhookNeedsVisibleTeam(webhook) && !slices.ContainsFunc(webhook.TeamIDs, access.TeamRowVisible) {
+		if !records.webhookVisible(access, id) {
 			return false
 		}
 	}
 	return true
+}
+
+func (records notificationSourceRecords) webhookVisible(access store.AccessContext, id string) bool {
+	webhook, found := records.webhooks[id]
+	return found && webhookOpen(webhook, access.ViewerRole(), access.TeamRowVisible)
+}
+
+// webhookOpen is the rule of the webhook settings. They are for administrators,
+// who see a webhook of chosen teams while one of these is there.
+func webhookOpen(webhook domain.Webhook, role string, teamVisible func(string) bool) bool {
+	return workspaceAdminRole(role) && (!webhookNeedsVisibleTeam(webhook) || slices.ContainsFunc(webhook.TeamIDs, teamVisible))
 }

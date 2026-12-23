@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -294,17 +295,36 @@ func (r *PointAuthorization) NotificationSourceVisible(ctx context.Context, kind
 }
 
 // NotificationDocument is what a document's own role rule reads, with the
-// principal's DocumentPolicy.
-func (r *PointAuthorization) NotificationDocument(ctx context.Context, id string) (document domain.Document, policy domain.Bootstrap, found bool, err error) {
+// principal's policy as the document page projects it, and whether that page
+// shows the document.
+func (r *PointAuthorization) NotificationDocument(ctx context.Context, id string) (document domain.Document, policy domain.Bootstrap, visible, found bool, err error) {
 	err = r.withRecord(func(r *PointAuthorization) error {
 		value, err := r.record(ctx, "documents", id, "ID", "Creator", "Permissions", "TeamIDs", "InheritedTeamIDs", "Restricted")
 		if err == nil && value.IsValid() {
 			document, found = value.Interface().(domain.Document), true
-			policy = r.DocumentPolicy(document)
+			var scope bootstrapTeamScope
+			policy, scope = r.teamPolicy(documentPolicyTeamIDs(document)...)
+			policy.Teams = slices.DeleteFunc(slices.Clone(policy.Teams), func(team domain.Team) bool { return !scope.Teams[team.ID] })
+			policy.TeamMembers = slices.DeleteFunc(slices.Clone(policy.TeamMembers), func(member domain.TeamMember) bool { return !scope.Teams[member.TeamID] })
+			links := NewDocumentLinkScope(policy.Teams, policy.TeamSettings)
+			maps.DeleteFunc(policy.TeamSettings, func(id string, _ domain.TeamSettings) bool { return !scope.Teams[id] })
+			visible = bootstrapDocumentVisible(&policy, document, scope, links)
 		}
 		return err
 	})
-	return document, policy, found, err
+	return document, policy, visible, found, err
+}
+
+// NotificationWebhook is what says which teams a webhook is for.
+func (r *PointAuthorization) NotificationWebhook(ctx context.Context, id string) (webhook domain.Webhook, found bool, err error) {
+	err = r.withRecord(func(r *PointAuthorization) error {
+		value, err := r.record(ctx, "webhooks", id, "TeamIDs", "TeamRestriction")
+		if err == nil && value.IsValid() {
+			webhook, found = value.Interface().(domain.Webhook), true
+		}
+		return err
+	})
+	return webhook, found, err
 }
 
 // ReviewIssues are the issues that a review is linked to.
