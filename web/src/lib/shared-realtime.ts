@@ -335,6 +335,7 @@ class SharedRealtime {
 
   private connect() {
     if (this.disposed || this.role !== 'leader') return
+    this.greetingHead = undefined
     const stream = this.env.createStream(this.options.url(this.cursor ?? this.initialSince))
     this.stream = stream
     // Stale-stream watchdog, armed by the first keepalive any stream of this
@@ -500,6 +501,7 @@ class SharedRealtime {
         return
       case 'status':
         if (this.role !== 'leader') {
+          this.greetingHead = undefined
           this.options.onStatus(wire.connected)
           if (wire.connected && !this.baselineStarted) this.accept(this.resyncMessage(true), false)
         }

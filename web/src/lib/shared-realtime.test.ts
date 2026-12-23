@@ -241,6 +241,24 @@ describe('shared realtime stream', () => {
       expect(FakeStream.all.map(since)).toEqual(['100', '149'])
     })
 
+    it('never borrows the greeting of a closed stream for a resync', async () => {
+      const view = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'workspace', route: '/', baselineCursor: '100', onRemoteSync: reloadWorkspace }))
+      await act(async () => {
+        const first = FakeStream.live()[0]
+        first.open()
+        first.emit('connected_1', { type: 'connected', payload: { cursor: 149 } })
+        first.fail()
+        await settle(1000)
+        const next = FakeStream.live()[0]
+        next.open()
+        next.emit('resync_1', { type: 'workspace.resync_required' })
+        next.fail()
+        await settle(2000)
+      })
+      view.unmount()
+      expect(FakeStream.all.map(since)).toEqual(['100', '100', '100'])
+    })
+
     it('holds the workspace cursor through a failed list read until the next successful refresh', async () => {
       const data = makeBootstrap({ issueCollectionPaged: true })
       let fail = false
