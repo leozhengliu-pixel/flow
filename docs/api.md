@@ -523,7 +523,9 @@ to join, it must be open to joining; to add someone else, the caller must be
 allowed to add people to it; and an API key limited to teams must include it.
 Otherwise the request answers 403 and changes nothing. Changing the role of
 someone who is in the team already is not refused for that; they stay outside
-such a parent team. Workspace admins may add people to every team.
+such a parent team. Workspace admins may add people to every team. When an
+agent acts for a person, that person's rights decide, and the agent must work in
+each parent team that gains a member.
 
 Setting `parentTeamId` needs an owner of the new parent team or of a team above
 it, or a workspace admin, as creating a sub-team does. The members of the moved
