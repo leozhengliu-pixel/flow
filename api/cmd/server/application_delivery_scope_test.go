@@ -195,6 +195,19 @@ func TestApplicationDeliveriesUseCurrentTeams(t *testing.T) {
 		}
 		return result
 	}
+	repeat := func(t *testing.T, hook domain.Webhook, delivery domain.WebhookDelivery, name string, allowed bool, before int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/api/webhooks/"+hook.ID+"/deliveries/"+delivery.ID+"/redeliver?workspace=test-workspace", nil)
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		sent, want := f.received("Text of "+name)-before, 0
+		if allowed {
+			want = 1
+		}
+		if sent != want || (w.Code == http.StatusOK) != allowed {
+			t.Errorf("repeat status=%d, sent %d times, want %d: %.200s", w.Code, sent, want, w.Body.String())
+		}
+	}
 	for _, spec := range []struct {
 		name  string
 		teams []string
@@ -238,16 +251,54 @@ func TestApplicationDeliveriesUseCurrentTeams(t *testing.T) {
 				t.Fatalf("first attempt: %+v", first)
 			}
 			f.grant(t, false, spec.teams...)
-			r := httptest.NewRequest(http.MethodPost, "/api/webhooks/"+hook.ID+"/deliveries/"+delivery.ID+"/redeliver?workspace=test-workspace", nil)
-			w := httptest.NewRecorder()
-			f.handler.ServeHTTP(w, r)
-			sent, want := f.received("Text of "+name)-1, 0
-			if spec.sent {
-				want = 1
+			repeat(t, hook, delivery, name, spec.sent, 1)
+		})
+		// The worker stops after its claim. Another one takes over when the
+		// lease ends, and checks again under its own.
+		interrupted := func(t *testing.T, name string) (domain.Webhook, domain.WebhookDelivery, time.Time) {
+			t.Helper()
+			hook := f.grant(t, false, f.team.ID)
+			delivery, now := enqueue(t, hook, name), time.Now().UTC()
+			first, claimed, err := f.s.store.ClaimWebhookDelivery(t.Context(), delivery.ID, now, webhookDeliveryLease)
+			if err != nil || !claimed {
+				t.Fatalf("claimed=%t (%v)", claimed, err)
 			}
-			if sent != want || (w.Code == http.StatusOK) != spec.sent {
-				t.Errorf("repeat status=%d, sent %d times, want %d: %.200s", w.Code, sent, want, w.Body.String())
+			f.grant(t, false, spec.teams...)
+			return hook, first, now
+		}
+		t.Run(spec.name+"/interrupted", func(t *testing.T) {
+			name := "interrupted-" + spec.name
+			hook, first, now := interrupted(t, name)
+			now = now.Add(webhookDeliveryLease)
+			second, claimed, err := f.s.store.ClaimWebhookDelivery(t.Context(), first.ID, now, webhookDeliveryLease)
+			if err != nil || !claimed {
+				t.Fatalf("not taken over: claimed=%t (%v)", claimed, err)
 			}
+			if !spec.sent {
+				// The first worker goes on: its refusal is not the current worker's.
+				_, err := f.s.attemptWebhookDelivery(t.Context(), first, now)
+				if stored, _ := f.delivery(t, hook, name); !errors.Is(err, store.ErrIssueVersion) || stored.Status != domain.WebhookDeliveryDelivering {
+					t.Errorf("refusal under an ended lease: %v, status=%s", err, stored.Status)
+				}
+			}
+			got, err := f.s.attemptWebhookDelivery(t.Context(), second, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, name, got, 0)
+			if _, err := f.s.store.CompleteWebhookDeliveryAttempt(t.Context(), first, store.WebhookDeliveryOutcome{Error: "late", At: now}); !errors.Is(err, store.ErrIssueVersion) {
+				t.Errorf("late result of the first worker: %v", err)
+			}
+			stored, _ := f.delivery(t, hook, name)
+			check(t, name, stored, 0)
+			if !spec.sent && (stored.Error != "The application no longer has access to the event's team" || stored.Attempt != 0 || stored.NextAttemptAt != nil) {
+				t.Errorf("refused delivery shows error=%q attempt=%d next=%v", stored.Error, stored.Attempt, stored.NextAttemptAt)
+			}
+		})
+		t.Run(spec.name+"/interrupted and repeated by an admin", func(t *testing.T) {
+			name := "interrupted-again-" + spec.name
+			hook, first, _ := interrupted(t, name)
+			repeat(t, hook, first, name, spec.sent, 0)
 		})
 	}
 }
@@ -439,11 +490,12 @@ func (f *applicationDeliveryFixture) present(t *testing.T, check func(), teams .
 func TestApplicationDeliveriesDoNotWaitForTheReconcile(t *testing.T) {
 	f := newApplicationDeliveryFixture(t)
 	viewer := f.s.store.Bootstrap().Viewer
-	hook := f.grant(t, false, f.team.ID)
 	for name, spec := range map[string]struct {
 		teams []string
 		sent  bool
 	}{"kept": {[]string{f.team.ID, f.other.ID}, true}, "taken": {[]string{f.other.ID}, false}} {
+		// The reconcile of the case before can have run since.
+		hook := f.grant(t, false, f.team.ID)
 		f.present(t, func() {
 			current, err := f.s.store.WebhookForDelivery(t.Context(), f.workspace, hook.ID)
 			if err != nil || !slices.Equal(current.TeamIDs, []string{f.team.ID}) {
