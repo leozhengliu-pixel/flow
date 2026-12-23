@@ -834,11 +834,15 @@ func (s *server) saveMCPInitiative(ctx context.Context, actor mcpActor, data dom
 	if id == "" && (input.Name == nil || strings.TrimSpace(*input.Name) == "") {
 		return nil, fmt.Errorf("name is required when creating an initiative")
 	}
+	method, path, values, handler := http.MethodPost, "/api/initiatives", map[string]string(nil), s.createInitiative
+	if id != "" {
+		method, path, values, handler = http.MethodPatch, "/api/initiatives/"+pathID(current.ID), map[string]string{"id": current.ID}, s.updateInitiative
+	}
 	var result any
-	if id == "" {
-		result, err = invokeJSONHandler(ctx, http.MethodPost, nil, input, s.createInitiative)
-	} else {
-		result, err = invokeJSONHandler(ctx, http.MethodPatch, map[string]string{"id": current.ID}, input, s.updateInitiative)
+	if actor.AuthorizationUserID == "" {
+		result, err = s.invokeMCPRoute(ctx, actor, method, path, values, input, handler)
+	} else { // The person the application acts for is authorized.
+		result, err = invokeJSONHandler(ctx, method, values, input, handler)
 	}
 	if err != nil {
 		return nil, err

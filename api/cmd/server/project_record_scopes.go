@@ -46,6 +46,10 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 		fields(field, "teams", "teamSettings", "teamParents", "labels", "labelGroups", "projectStatuses", "workspaceSettings", "settings")
 		if kind == "project" {
 			fields("projectTemplates", "projectRelations", "documents", "states", "cycles", "cycleSettings", "members", "teamMembers", "userSettings", "notificationPreferences", "pushSubscriptions")
+			if value, ok := input.(domain.ProjectMutationInput); ok && (len(value.Initiatives) != 0 || value.TemplateID != "") {
+				// The new project is added to its initiatives' project lists.
+				fields("initiatives")
+			}
 		} else {
 			fields("projects", "initiativeRelations", "initiativeUpdates", "favorites")
 		}
@@ -188,7 +192,16 @@ func projectRecordScope(ctx context.Context, kind, operation, id string, input a
 					if len(*value.ProjectIDs)+len(scope.Read)+len(scope.Write) > store.MetadataRecordBatchMaxKeys {
 						return scope, false
 					}
-					for _, projectID := range *value.ProjectIDs {
+					projects := slices.Clone(*value.ProjectIDs)
+					if initiative, err := initiativeByID(&data, id); err == nil {
+						// The edit keeps the stored projects its caller cannot see.
+						for _, projectID := range initiative.ProjectIDs {
+							if _, err := fullProjectByID(&data, projectID); err == nil {
+								projects = appendUnique(projects, projectID)
+							}
+						}
+					}
+					for _, projectID := range projects {
 						scope.Read = append(scope.Read, store.RecordKey{Kind: "projects", ID: projectID})
 					}
 				}
