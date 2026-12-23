@@ -373,22 +373,47 @@ func (n *codingTriggerNotifier) ApprovalRequested(ctx context.Context, session d
 }
 
 // notifyApprovers adds an Inbox notification for every member of the
-// issue's team (every workspace member when there is no team). The id is
+// issue's team (every workspace member when there is no team) who can open
+// the issue, or the team's content when the session has no issue. The id is
 // deterministic, so a retry does not notify twice.
 func (n *codingTriggerNotifier) notifyApprovers(ctx context.Context, session domain.CodingSession, request coding.TriggerStartRequest, source string) error {
 	ctx = store.WithColdWork(ctx, "coding approval notifications")
 	now := time.Now()
 	title := firstNonEmpty(session.DisplayTitle, request.Title, "Coding session")
+	workspaceID, err := n.s.store.WorkspaceIDForKey(ctx, session.WorkspaceKey)
+	if err != nil {
+		return err
+	}
+	read, closeRead := applicationOutputContext(ctx)
+	members, err := n.s.store.ListMembers(read, workspaceID)
+	closeRead()
+	if err != nil {
+		return err
+	}
+	members = slices.DeleteFunc(members, func(member domain.WorkspaceMember) bool { return member.User.App })
+	teamMembers, err := n.s.store.ListTeamMembers(ctx, workspaceID)
+	if err != nil {
+		return err
+	}
 	return n.s.store.MutateWorkspace(ctx, session.WorkspaceKey, "coding.approval_requested", session.ID, map[string]any{"sessionId": session.ID}, func(data *domain.Bootstrap) error {
+		// The workspace's own copies are kept up to date only without sign-in.
+		members, teamMembers := members, teamMembers
+		if len(members) == 0 {
+			members, teamMembers = data.Members, data.TeamMembers
+		}
 		recipients := map[string]bool{}
 		teamID := request.TeamID
-		for _, member := range data.TeamMembers {
+		for _, member := range teamMembers {
 			if teamID != "" && member.TeamID == teamID {
 				recipients[member.UserID] = true
 			}
 		}
 		roles := map[string]string{}
-		for _, member := range data.Members {
+		for _, member := range members {
+			if member.Status != "" && member.Status != "active" {
+				delete(recipients, member.User.ID)
+				continue
+			}
 			roles[member.User.ID] = member.Role
 			if teamID == "" && codingMemberRole(member.Role) && !member.User.App {
 				recipients[member.User.ID] = true
@@ -401,6 +426,18 @@ func (n *codingTriggerNotifier) notifyApprovers(ctx context.Context, session dom
 			}
 		}
 		slices.Sort(ids)
+		if issueID := firstNonEmpty(session.IssueID, request.IssueID); issueID != "" || teamID != "" {
+			subject := domain.Issue{Team: domain.Team{ID: teamID}}
+			if issueID != "" {
+				issue, err := issueByID(data, issueID)
+				if err != nil {
+					return nil // The issue is gone: nobody can open it.
+				}
+				subject = *issue
+			}
+			readers := issueReaders(data, subject, ids)
+			ids = slices.DeleteFunc(ids, func(id string) bool { return !readers[id] })
+		}
 		for _, recipientID := range ids {
 			notificationID := "notification_coding_approval_" + session.ID + "_" + recipientID
 			if slices.ContainsFunc(data.Notifications, func(item domain.Notification) bool { return item.ID == notificationID }) {
