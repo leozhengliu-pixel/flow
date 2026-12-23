@@ -148,9 +148,12 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		if err != nil {
 			return nil, err
 		}
-		rank := issuePermissionRank("editor")
-		if name == "save_comment" {
-			rank = issuePermissionRank("commenter")
+		allowed := func(view domain.Bootstrap, issue domain.Issue) bool {
+			rank := issuePermissionRank(issueRole(s, view, issue))
+			if name == "save_comment" {
+				return canCommentIssue(view, issue, rank)
+			}
+			return rank >= issuePermissionRank("editor")
 		}
 		for _, field := range []string{"id", "issue", "issueId"} {
 			query := stringArg(args, field)
@@ -158,7 +161,7 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 				continue
 			}
 			for _, issue := range data.Issues {
-				if issueAnswersTo(issue, query) && issuePermissionRank(issueRole(s, authorized, issue)) < rank {
+				if issueAnswersTo(issue, query) && !allowed(authorized, issue) {
 					if name == "save_comment" && issue.ParentID != nil {
 						// Resolve inherited roles with the same parent headers as the
 						// comment route, without adding ancestors to the tool's results.
@@ -172,7 +175,7 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 						if err != nil {
 							return nil, err
 						}
-						if stored, err := issueByID(&view, issue.ID); err == nil && issuePermissionRank(issueRole(s, view, *stored)) >= rank {
+						if stored, err := issueByID(&view, issue.ID); err == nil && allowed(view, *stored) {
 							continue
 						}
 					}
