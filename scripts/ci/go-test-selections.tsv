@@ -466,6 +466,8 @@ dialect	./cmd/server	TestResourceAuthorizationSQL
 dialect	./cmd/server	TestResourceReadDeliveryRechecksAdmittedAPIKey
 dialect	./cmd/server	TestBearerAuthorizationAfterMetadataWrite
 dialect	./cmd/server	TestMCPProjectReadReauthorizesAfterMetadataWrite
+dialect	./cmd/server	TestResourceReadWhenEpochMoves
+dialect	./cmd/server	TestResourceRevocationDuringRead
 dialect	./cmd/server	TestResourceWindowCyclesFollowTeamAccess
 dialect	./cmd/server	TestProjectListSlowLogAccountsForItsTime
 dialect	./cmd/server	TestResourceWindowDeliveryRechecksCredential
@@ -874,6 +876,7 @@ dialect	./cmd/server	TestSettingsPointSurvivesReload
 dialect	./cmd/server	TestSettingsPointFailures
 dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
 dialect	./cmd/server	TestSharedDashboardAndViewTeamAccess
+dialect	./cmd/server	TestSnapshotReadWhenEpochMovesTwice
 dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStoreWrapperHotBoundaries
@@ -1178,6 +1181,7 @@ dialect	./internal/store	TestCommentActionsOutputOwner
 dialect	./internal/store	TestCommentActionsPinnedLifetimeAndConcurrent
 dialect	./internal/store	TestCommentActionsShapesAndDuplicates
 dialect	./internal/store	TestCommentActionsWarmReload
+dialect	./internal/store	TestCommitRolledBack
 dialect	./internal/store	TestComparisonCloneReleasedAfterMerge
 dialect	./internal/store	TestConflictRefreshDifferential
 dialect	./internal/store	TestContentRowOwnership
@@ -1804,6 +1808,7 @@ dialect	./internal/store	TestSQLStageOpenCommitRefused
 dialect	./internal/store	TestSQLStageRejectsAccountingForgery
 dialect	./internal/store	TestSQLStageRootBudgetBoundaries
 dialect	./internal/store	TestSQLStageScopedWritesAndCommit
+dialect	./internal/store	TestSQLiteRefusedCommitEndsTransaction
 dialect	./internal/store	TestSQLiteSnapshotPoolOwnership
 dialect	./internal/store	TestScaleAPIKeyTelemetryDifferential
 dialect	./internal/store	TestScaleAccessContextRevocationAndOwnership

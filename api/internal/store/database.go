@@ -195,7 +195,7 @@ type sqlTx struct {
 	journalCatalogInputs   map[recordJournalDirty]recordJournalCatalogInput
 	metadataCommitStamps   map[string]*metadataCommitStamp
 	writeLockAcquired      time.Time
-	commitStarted          bool
+	commitStarted          bool // COMMIT was sent and a rollback has not been confirmed.
 	// Staged input must be consumed and deleted before its write commits.
 	metadataSQLStages      int
 	metadataSQLStageOwners map[string]*metadataSQLWriteStage
@@ -372,8 +372,8 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		tx.releaseCheckpointConn()
 	}
 	if err != nil {
+		tx.commitStarted = !commitRolledBack(err)
 		if write != nil {
-			// It may have committed all the same.
 			write.fail()
 		}
 		return err

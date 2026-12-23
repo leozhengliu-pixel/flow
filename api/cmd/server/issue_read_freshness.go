@@ -88,7 +88,11 @@ func (s *server) writeIssueRead(w http.ResponseWriter, r *http.Request, data any
 				if s.retryIssueRead(w, live, read) {
 					return
 				}
-				err = store.ErrAuthForbidden
+				// Only a fresh refusal establishes that the reader lost access.
+				read.Close()
+				if live.Err() == nil && s.accessRefusedNow(read.request.WithContext(live)) {
+					err = store.ErrAuthForbidden
+				}
 			}
 			issueRecordsErrorFor(w, r, err)
 			return
@@ -111,6 +115,52 @@ func (s *server) retryIssueRead(w http.ResponseWriter, live context.Context, rea
 		mux.ServeHTTP(w, req)
 	}
 	return true
+}
+
+// writePolicyMoved answers 503 when a read failed only because the workspace's
+// access policy moved while it ran. It does not repeat the read. False leaves
+// the caller's own answer in place. A live refusal replaces err with that denial.
+func (s *server) writePolicyMoved(w http.ResponseWriter, r *http.Request, err *error) bool {
+	if !errors.Is(*err, store.ErrResourceAccessChanged) && !errors.Is(*err, store.ErrAccessPolicyMoved) {
+		return false
+	}
+	if !s.authDisabled {
+		check := r
+		if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok {
+			read.Close()
+			check = &read.request
+		}
+		if s.accessRefusedNow(check) {
+			*err = store.ErrAuthForbidden
+			return false
+		}
+	}
+	if isPublicDirectoryRequest(r) {
+		logDirectoryRefusal(r, "handler", "resource_access_changed")
+	} else {
+		logResourceReadFailure(r, "handler", "access_changed")
+	}
+	setRetryAfter(w, busyDeadlineRetryAfter)
+	writeAPIError(w, http.StatusServiceUnavailable, apiErrorUnavailable, "Workspace snapshot is busy; retry later")
+	return true
+}
+
+// accessRefusedNow repeats the request's access check against the live policy
+// and discards its response. A check that could not decide (a busy or
+// unavailable store) is no refusal.
+func (s *server) accessRefusedNow(r *http.Request) bool {
+	// Workspace authorization expects an already authenticated API key.
+	if _, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && errors.Is(s.validateReadCredential(r), store.ErrAuthForbidden) {
+		return true
+	}
+	// The check must not ask the middleware to run the whole request again.
+	check := r.WithContext(context.WithValue(r.Context(), authorizationRetryKey{}, nil))
+	answer := &scimBulkRecorder{header: http.Header{}}
+	allowed := s.authorizeWorkspaceRequest(answer, check, authUser(check))
+	if read, ok := check.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok {
+		read.Close()
+	}
+	return !allowed && slices.Contains([]int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}, answer.status)
 }
 
 // Authentication preceded the SQL snapshot. Recheck the credential as well
