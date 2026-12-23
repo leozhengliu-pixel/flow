@@ -653,7 +653,18 @@ func (s *SQLiteStore) authenticatedSession(ctx context.Context, token string, ac
 	return user, expires, nil
 }
 
+// EnforceSessionDuration ends a session that is older than days.
 func (s *SQLiteStore) EnforceSessionDuration(ctx context.Context, token string, days int) error {
+	err := s.CheckSessionDuration(ctx, token, days)
+	if errors.Is(err, ErrAuthExpired) {
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash=?`, tokenHash(token))
+	}
+	return err
+}
+
+// CheckSessionDuration returns ErrAuthExpired for a session that is older than
+// days, and leaves it as it is.
+func (s *SQLiteStore) CheckSessionDuration(ctx context.Context, token string, days int) error {
 	if token == "" || days < 1 {
 		return ErrAuthInvalid
 	}
@@ -666,7 +677,6 @@ func (s *SQLiteStore) EnforceSessionDuration(ctx context.Context, token string, 
 	}
 	created, err := time.Parse(time.RFC3339Nano, createdRaw)
 	if err != nil || time.Now().UTC().After(created.Add(time.Duration(days)*24*time.Hour)) {
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash=?`, tokenHash(token))
 		return ErrAuthExpired
 	}
 	return nil

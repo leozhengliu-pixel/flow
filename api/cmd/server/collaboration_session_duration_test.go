@@ -10,7 +10,8 @@ import (
 )
 
 // An open description ends when its session is older than the workspace
-// allows, as the same session's requests are refused from then on.
+// allows, as the same session's requests are refused from then on. Only a
+// request ends the session itself.
 func TestCollaborationSocketFollowsSessionDuration(t *testing.T) {
 	const age = 10 * 24 * time.Hour
 	for _, test := range []struct {
@@ -45,6 +46,10 @@ func TestCollaborationSocketFollowsSessionDuration(t *testing.T) {
 			}, func() { peers.servers[0].queueAllSocketAccessChecks() })
 			expectDocumentRevoked(t, fixture.socket, fixture.documentID)
 			expectNoEditsAccepted(t, fixture)
+			// The session is the account's: other workspaces go on with it.
+			if valid, err := peers.stores[0].SessionValid(t.Context(), token, fixture.memberUser.ID); err != nil || !valid {
+				t.Errorf("the check of this workspace's sockets ended the session: valid=%v err=%v", valid, err)
+			}
 			if status := authRequestStatus(t, fixture.member, http.MethodGet, peers.first.URL+"/api/issue-records", nil, "test-workspace"); status != http.StatusForbidden && status != http.StatusUnauthorized {
 				t.Errorf("the session's own request: %d", status)
 			}

@@ -669,7 +669,9 @@ func (s *server) socketCredentialValid(r *http.Request) (bool, error) {
 		return false, failure.cause
 	}
 	days := int(workspaceSessionDuration(data.WorkspaceSettings) / (24 * time.Hour))
-	if err := s.store.EnforceSessionDuration(ctx, cookie.Value, days); errors.Is(err, store.ErrAuthExpired) || errors.Is(err, store.ErrAuthInvalid) {
+	// The session belongs to the account, and other workspaces may allow it for
+	// longer: only this socket ends.
+	if err := s.store.CheckSessionDuration(ctx, cookie.Value, days); errors.Is(err, store.ErrAuthExpired) || errors.Is(err, store.ErrAuthInvalid) {
 		return false, nil
 	} else if err != nil {
 		return false, err
