@@ -146,14 +146,22 @@ type agentReplyThread struct {
 	codingSessionID, reviewID                string
 	watchers                                 []string
 	muted                                    map[string]bool
-	// user resolves a recipient; canOpen reports whether they can open the
+	// user resolves a recipient; readers reports which of them can open the
 	// resource (documents carry their own access list).
 	user    func(id string) *domain.User
-	canOpen func(id string) bool
+	readers func(ids []string) map[string]bool
 }
 
 func agentReplyThreadFor(s *server, data *domain.Bootstrap, directory memberDirectory, resourceType, resourceID, commentID string) (agentReplyThread, error) {
-	thread := agentReplyThread{muted: map[string]bool{}, user: func(id string) *domain.User { return directory.user(data, id) }, canOpen: func(string) bool { return true }}
+	thread := agentReplyThread{muted: map[string]bool{}, user: func(id string) *domain.User { return directory.user(data, id) }}
+	canOpen := func(string) bool { return true }
+	thread.readers = func(ids []string) map[string]bool {
+		readers := map[string]bool{}
+		for _, id := range ids {
+			readers[id] = canOpen(id)
+		}
+		return readers
+	}
 	switch resourceType {
 	case "document":
 		document, err := documentByID(data, resourceID)
@@ -166,7 +174,7 @@ func agentReplyThreadFor(s *server, data *domain.Bootstrap, directory memberDire
 		if rootID, ok := threadRootID(comments, commentID); ok && commentID != "" {
 			thread.watchers, thread.muted = documentThreadAudience(data, document.ID, comments, rootID)
 		}
-		thread.canOpen = func(id string) bool { return documentRoleFor(s, data, directory, *document, id) != "none" }
+		canOpen = func(id string) bool { return documentRoleFor(s, data, directory, *document, id) != "none" }
 	case "project":
 		project, err := fullProjectByID(data, resourceID)
 		if err != nil {
@@ -187,6 +195,7 @@ func agentReplyThreadFor(s *server, data *domain.Bootstrap, directory memberDire
 			thread.watchers, thread.muted = threadAudience(data, issue.ID, rootID)
 		}
 		thread.user = func(id string) *domain.User { return userByID(data, id) }
+		thread.readers = func(ids []string) map[string]bool { return issueReaders(data, *issue, ids) }
 	}
 	return thread, nil
 }
@@ -216,17 +225,20 @@ func projectThreadAudience(data *domain.Bootstrap, project domain.Project, rootI
 // appendAgentReplyNotifications writes or refreshes each recipient's
 // notification for the session's thread.
 func appendAgentReplyNotifications(data *domain.Bootstrap, thread agentReplyThread, task domain.AgentTask, activity domain.AgentActivity, agent domain.User, prompters []string, now time.Time) {
-	recipients := append(append([]string{task.CreatorID}, prompters...), thread.watchers...)
-	excerpt := agentReplyExcerpt(activity.Body)
-	agentName := firstNonEmpty(agent.DisplayName, agent.Name, "Agent")
-	seen := map[string]bool{}
-	for _, recipientID := range recipients {
-		if recipientID == "" || seen[recipientID] || thread.muted[recipientID] || recipientID == agent.ID || formerMember(data, recipientID) {
+	recipients := []string{}
+	for _, id := range append(append([]string{task.CreatorID}, prompters...), thread.watchers...) {
+		if id == "" || slices.Contains(recipients, id) || thread.muted[id] || id == agent.ID || formerMember(data, id) {
 			continue
 		}
-		seen[recipientID] = true
-		recipient := thread.user(recipientID)
-		if recipient == nil || recipient.App || !thread.canOpen(recipientID) {
+		if user := thread.user(id); user != nil && !user.App {
+			recipients = append(recipients, id)
+		}
+	}
+	readers := thread.readers(recipients)
+	excerpt := agentReplyExcerpt(activity.Body)
+	agentName := firstNonEmpty(agent.DisplayName, agent.Name, "Agent")
+	for _, recipientID := range recipients {
+		if !readers[recipientID] {
 			continue
 		}
 		preferences, ok := data.NotificationPreferences[recipientID]

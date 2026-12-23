@@ -40,7 +40,7 @@ func TestAgentReplyNotificationsShareOneRowPerIssue(t *testing.T) {
 				return &user
 			}
 			return nil
-		}, canOpen: func(string) bool { return true }}
+		}, readers: func(ids []string) map[string]bool { return map[string]bool{"u1": true} }}
 	withCodingSessionAudience(&thread, &domain.CodingSession{ID: "cs_1", LatestPullRequest: &domain.SessionPullRequest{ReviewID: "review1"}})
 	now := time.Now().UTC()
 	finished := domain.AgentTask{ID: "task1", CreatorID: "u1", CodingSessionID: "cs_1"}
@@ -72,7 +72,7 @@ func TestAgentReplyNotificationsFinishedWithoutPullRequestAndSeparateIssues(t *t
 					return &user
 				}
 				return nil
-			}, canOpen: func(string) bool { return true }}
+			}, readers: func(ids []string) map[string]bool { return map[string]bool{"u1": true} }}
 		withCodingSessionAudience(&th, &domain.CodingSession{ID: "cs_" + issueID})
 		return th
 	}

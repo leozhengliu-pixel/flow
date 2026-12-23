@@ -422,6 +422,40 @@ func TestApplicationsWithAccessStayRecipients(t *testing.T) {
 	})
 }
 
+// An agent's answer on an issue reaches the person who started it and those
+// who take part, while they can open the issue.
+func TestAgentRepliesReachOnlyTheIssuesReaders(t *testing.T) {
+	issueWriterModes(t, func(t *testing.T, f *issueRecipientsFixture) func(*testing.T, *store.SQLiteStore) {
+		_, member := f.join(t, f.url, f.admin, "Member", "member", f.open.ID, f.closed.ID)
+		_, left := f.join(t, f.url, f.admin, "Left", "member", f.open.ID, f.closed.ID)
+		app, err := f.repo.InstallApplication(store.WithColdWork(t.Context(), "fixture"), f.key, domain.ApplicationInstallation{ClientID: "replies-" + f.key, Name: "Replies", InstalledBy: f.users[0].ID, Active: true, TeamIDs: []string{f.closed.ID}, Scopes: []string{"read", "write"}}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.url+"/api/issues", map[string]any{"title": "Asked", "teamId": f.closed.ID}, "", http.StatusCreated)
+		tasks := map[string]domain.AgentTask{}
+		for _, person := range []domain.User{member, left} {
+			task := domain.AgentTask{ID: "mention_reply_" + person.ID, WorkspaceKey: f.key, AppUserID: app.UserID, CreatorID: person.ID, ResourceType: "issue", IssueID: issue.ID}
+			if err := f.repo.CreateMentionTask(t.Context(), task); err != nil {
+				t.Fatal(err)
+			}
+			if tasks[person.ID], err = f.repo.AgentTask(t.Context(), f.key, task.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		authRequest[any](t, f.admin, http.MethodPut, f.url+"/api/workspaces/test-workspace/teams/"+f.closed.ID+"/members/"+left.ID, map[string]any{"member": false}, "", http.StatusNoContent)
+		return func(t *testing.T, view *store.SQLiteStore) {
+			service := &server{store: view, uploadPath: t.TempDir()}
+			for _, person := range []domain.User{member, left} {
+				service.notifyAgentReply(t.Context(), tasks[person.ID], domain.AgentActivity{ID: "answer-" + person.ID, ActorID: app.UserID, Type: "response", Body: "Done"})
+				if told, want := issueNotices(t, view, f.key, issue.ID, person.ID) > 0, person.ID == member.ID; told != want {
+					t.Errorf("%s: told=%t, want %t", person.Name, told, want)
+				}
+			}
+		}
+	})
+}
+
 // A write asks once who can open an issue, however many follow it, and is
 // refused when that cannot be read: nothing is stored and nobody is left out
 // silently.
