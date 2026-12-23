@@ -770,7 +770,9 @@ func (e *residentDocumentEdit) commitEditorSave(ctx context.Context, tx *sqlTx, 
 	capture.recordFenced = true
 	err := tx.commitChecked(func() error {
 		outcome.written = true
-		e.installSave(ctx, capture)
+		if !e.installSave(ctx, capture) {
+			e.store.markUnpublished(e.workspace)
+		}
 		return nil
 	}, func() error {
 		if err := checkDocumentDeadline(e.deadline); err != nil {
@@ -787,39 +789,40 @@ func (e *residentDocumentEdit) commitEditorSave(ctx context.Context, tx *sqlTx, 
 
 // Build the overlay after commit, outside all locks. Losing the race to a
 // peer or running out of framing work cannot undo an acknowledged edit.
-func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadataCommitStamp) {
+func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadataCommitStamp) bool {
 	s := e.store
 	final, ready := capture.result()
 	if !ready || capture.missedPeer || capture.ownAdvance != 1 || ctx.Err() != nil {
-		return
+		return false
 	}
 	source, err := s.retainMetadataLogicalSource(ctx, e.workspace)
 	if err != nil {
-		return
+		return false
 	}
 	defer source.Release()
 	if source.behind.Load() || source.Stamp() != *capture.base {
-		return
+		return false
 	}
 	if s.dialect != "sqlite" {
 		if stamp, err := readMetadataStamp(ctx, s.db, e.workspace); err != nil || stamp != final {
-			return
+			return false
 		}
 	}
 	candidate, err := e.saveCandidate(ctx, source)
 	if err != nil || candidate == nil {
-		return
+		return false
 	}
 	e.keepSaveIndexes(ctx, source, candidate)
 	if candidate.setPublicationStamp(final, final) != nil || !s.writeMu.TryLock() {
 		candidate.Release()
-		return
+		return false
 	}
 	retired := s.swapLogicalCandidate(e.workspace, candidate, source, nil, true, true)
 	s.writeMu.Unlock()
 	if retired != nil {
 		retired.Release()
 	}
+	return retired != candidate
 }
 
 // The candidate's changed collections start without lookup indexes. Derive

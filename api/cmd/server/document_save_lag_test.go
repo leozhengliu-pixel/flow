@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -93,4 +94,53 @@ func TestDocumentSaveHTTPDuringPeerLag(t *testing.T) {
 		}
 	})()
 	send(id, `{"title":"revoked"}`, http.StatusUnauthorized)
+}
+
+// A standalone server has no peer refresh worker. A committed edit that
+// could not replace a stale copy must be visible on the very next read.
+func TestDocumentSaveStandaloneReadback(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	owner := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, owner)
+	ws := f.data.Workspace.URLKey
+	service := &server{store: openScaleServerTestStore(t, config), uploadPath: t.TempDir(), realtime: newRealtimeHub()}
+	cleanupTestServer(t, service)
+	const id = "document_standalone_readback"
+	err := owner.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer)), ws, "document.test.seed", "", nil, func(data *domain.Bootstrap) error {
+		data.Documents = append(data.Documents, domain.Document{ID: id, Title: "Earlier", Creator: f.data.Viewer, Version: 1})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("PATCH /api/documents/{id}", service.updateDocument)
+	handler := service.documentRequestBodies(service.withColdMetadataRouteMux(mux, service.authenticate(mux)))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, f.host.URL+"/api/documents/"+id, strings.NewReader(`{"title":"Saved"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Workspace-Key", ws)
+	for _, cookie := range f.admin.Jar.Cookies(req.URL) {
+		req.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !service.store.WorkspaceUnpublished(ws) {
+		t.Fatalf("save status=%d unpublished=%t", w.Code, service.store.WorkspaceUnpublished(ws))
+	}
+	if err := service.ensureCurrentWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	var title string
+	err = service.store.WithColdMetadataRead(t.Context(), "server/oauth_authorized_applications.go:listAuthorizedApplications", func(_ context.Context, facade *store.SQLiteStore) error {
+		data, _ := facade.WorkspaceMetadata(ws)
+		for _, doc := range data.Documents {
+			if doc.ID == id {
+				title = doc.Title
+			}
+		}
+		return nil
+	})
+	if err != nil || title != "Saved" || service.store.WorkspaceUnpublished(ws) {
+		t.Fatalf("standalone read title=%q unpublished=%t err=%v", title, service.store.WorkspaceUnpublished(ws), err)
+	}
 }
