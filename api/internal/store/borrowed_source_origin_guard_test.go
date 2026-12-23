@@ -138,9 +138,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "12f6cb51c9bbade466db0b4815c5850cfff296e4e7a8449cc2f43c16ec3e273f",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "18c01b9f4fcaabc04b8570816ef89674090a6195060888a660bdf88eb9e290d2",
+		"../../cmd/server/main.go":               "dd4a5ce442e715bfd536fe309885aeefa4b32a72d22788bedd5812a2452b70f0",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
-		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
+		"../../cmd/server/personal_data.go":      "d8c7e1b578dd52051e2138eedb9cf6a4356899b687b069bbf2899b893c3e61db",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
 		// Background comment-action generator: borrows the issue bootstrap
 		// projection for its own run; never reaches request authorization.
@@ -160,7 +160,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_record_authorization_read.go": "cdfc03b06f8523999e33a3aa86261b776785d3b66ad87d6c03a73b43bc758b2d",
 		"../../cmd/server/issue_update_targets.go":            "9fcac2945c623d8824262201006ba806f9cbcb28c117c8bd020c45bfca7ab673",
 		"../../cmd/server/triage_suggestions.go":              "48b2e811a8f6ef5f5133493fce1d56fa77c95fc98307cac52ef3e03dd24ddbcb",
-		"../../cmd/server/settings_features.go":               "0b881edd3bd06e53036f77615e355b2a7e2d2cf97e92ea277ab4ec5ad562766a",
+		"../../cmd/server/settings_features.go":               "6c1b6e952635aa79c2502e94dd5487a3a4f12d9a62ba3d4ffc735967106a1f50",
 		"authz_epoch.go":                                      "773419b1b3789c03a7f211362417a2155b3344aadb637001336a1034f184bc77",
 		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
 		"database.go":                                         "28a0ff83118f2099fe81d7a00e3d19113af323915c2528bc79d7962e477ef51c",
