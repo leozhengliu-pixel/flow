@@ -56,7 +56,7 @@ func TestDocumentSaveProjectIndexTitle(t *testing.T) {
 	mux.HandleFunc("PATCH /api/documents/{id}", peer.updateDocument)
 	editor := httptest.NewServer(peer.documentRequestBodies(peer.withColdMetadataRouteMux(mux, peer.authenticate(mux))))
 	defer editor.Close()
-	before := store.ResidentWriteStatsForTesting()["project-index.hit"]
+	before := store.ResidentWriteStatsForTesting()["installed-copy.used"]
 	edited := authRequest[domain.Document](t, f.admin, http.MethodPatch, editor.URL+"/api/documents/"+doc.ID, map[string]string{"title": "Renamed"}, ws, http.StatusOK)
 	if edited.Title != "Renamed" || len(edited.ProjectIDs) != 0 {
 		t.Fatal("unexpected document after rename")
@@ -65,7 +65,7 @@ func TestDocumentSaveProjectIndexTitle(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(false)
-	if store.ResidentWriteStatsForTesting()["project-index.hit"] != before+1 {
-		t.Fatalf("expected an indexed save, counters %v", store.ResidentWriteStatsForTesting())
+	if store.ResidentWriteStatsForTesting()["installed-copy.used"] != before+1 {
+		t.Fatalf("expected a save from the installed copy, counters %v", store.ResidentWriteStatsForTesting())
 	}
 }

@@ -26,6 +26,8 @@ type documentSaveFence struct {
 	projects int64
 	settings map[string]int64
 	grants   []domain.DocumentPermission
+	// The save was prepared from the installed copy at this stamp.
+	installed bool
 }
 
 func (e *residentDocumentEdit) saveStamp() copyStamp {
@@ -42,11 +44,21 @@ func (e *residentDocumentEdit) saveAccessStamp(ctx context.Context) (copyStamp, 
 }
 
 func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, mutate func(*domain.Bootstrap) (string, error), webhook bool) error {
+	if e.profile.request.InstalledCopy && e.store.RecordJournalReady() {
+		if source, err := e.takeSaveCopy(ctx); err == nil {
+			e.owner.source = source
+		}
+	}
 	// The short authorization pool bounds admission before taking a
 	// business connection. Do not carry a revision check across the reads.
-	initial, _, err := e.saveAccessStamp(ctx)
+	initial, epoch, err := e.saveAccessStamp(ctx)
 	if err != nil {
 		return err
+	}
+	if e.owner.source != nil {
+		if prepared, err := e.prepareInstalled(ctx, initial, epoch, payload, mutate); prepared || err != nil {
+			return err
+		}
 	}
 	tx, err := e.store.db.BeginTx(ctx, metadataReadOptions(e.store.dialect))
 	if err != nil {
@@ -106,20 +118,81 @@ func (e *residentDocumentEdit) checkSaveAuthority(ctx context.Context) error {
 	return nil
 }
 
+// prepareInstalled takes everything but the document's row and the actor's
+// access from the installed copy, which holds the stored records while its
+// stamp is the stored one. The transaction compares that stamp again. False:
+// nothing is decided, and the records are read with SQL.
+func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyStamp, epoch string, payload any, mutate func(*domain.Bootstrap) (string, error)) (prepared bool, err error) {
+	s, source, mark := e.store, e.owner.source, len(e.owner.release)
+	defer func() {
+		if !prepared {
+			e.releaseFrom(mark)
+			e.owner.source = nil
+			source.Release()
+		}
+	}()
+	// The base is read with this index and builds none.
+	if index, _ := savedProjectIndex(source, nil, stamp); index == nil {
+		return false, nil
+	}
+	base, err := readDocumentPointBase(ctx, e.owner, source, e.profile.request, false)
+	if errors.Is(err, ErrMetadataWorkBudget) || errors.Is(err, ErrBoundedMetadataCoverage) {
+		return false, nil // SQL reads less of the workspace.
+	}
+	if err != nil {
+		return false, err
+	}
+	if len(base.documents) != 1 || base.data.Workspace.ID != stamp.workspaceID {
+		return false, nil
+	}
+	e.base, e.authzEpoch = base, epoch
+	e.saveFence = &documentSaveFence{stamp: stamp, versions: make(map[RecordKey]int64), installed: true}
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return false, PreWriteDatabaseError(err)
+	}
+	defer tx.Rollback()
+	// Memberships change without moving the stamp.
+	base.data.Members, base.data.TeamMembers = nil, nil
+	if err := e.readSavePrincipal(ctx, tx); err != nil {
+		return false, err
+	}
+	if err := e.readSaveDocument(ctx, tx, base.selectedID); errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	webhook := false
+	if s.webhookConfigured() {
+		webhook, err = newSmallRecordAttempt(s, tx, e.owner, e.workspace, stamp, source).receiverDecision(ctx, false)
+		if err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Rollback(); err != nil {
+		return false, err
+	}
+	if err := e.checkSaveAuthority(ctx); err != nil {
+		return false, err
+	}
+	if err := e.profile.request.PrepareEditorSave(ctx, base.data); err != nil {
+		return false, err
+	}
+	countSaveLookup("installed-copy.used")
+	traceMark(ctx, "point_read")
+	return true, e.runCallback(ctx, payload, mutate, webhook, base.data.ViewerRole, base.data.ViewerTeamIDs, e.actor.ID != "")
+}
+
 func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) error {
 	s, b, f := e.store, e.base, e.saveFence
 	reserve := func(size uint64) error { return e.owner.reserve(ctx, size) }
 	if err := reserve(128 << 10); err != nil {
 		return err
 	}
-	// Take the installed copy before the first read opens the SQL snapshot.
-	// Every commit in the copy is then visible to the snapshot. Only the
-	// same commits add up to the same revision, even if two servers both
-	// computed it. A copy taken later could hold a commit the snapshot lacks.
 	var source *metadataLogicalSource
 	var sourceErr error
 	if e.eventType != "document.created" {
-		source, sourceErr = s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), e.workspace)
+		source, sourceErr = e.takeSaveCopy(ctx)
 		if sourceErr == nil {
 			defer source.Release()
 		}
@@ -397,32 +470,51 @@ func (e *residentDocumentEdit) reverseProjects(ctx context.Context, tx *sqlTx) (
 	return ids, rows.Err()
 }
 
-// indexedSaveProjects copies IDs from the frame of the copy that was taken
-// before the transaction's first read. It never builds an index.
-// On MySQL with application capture, SQL outside Flow may go unseen until resync is scheduled.
-func (e *residentDocumentEdit) indexedSaveProjects(ctx context.Context, source *metadataLogicalSource, sourceErr error) ([]string, int, string, error) {
+// takeSaveCopy must run right before the read of the stamp that the copy is
+// compared with. Every commit in the copy is then visible to that read. Only
+// the same commits add up to the same revision, even if two servers both
+// computed it. A copy taken later could hold a commit that the read lacks.
+func (e *residentDocumentEdit) takeSaveCopy(ctx context.Context) (*metadataLogicalSource, error) {
+	return e.store.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), e.workspace)
+}
+
+// savedProjectIndex returns the copy's index of the projects if the copy holds
+// exactly the commits that the stamp counts, and otherwise the reason. The copy
+// must have been taken before the stamp was read. It never builds an index.
+func savedProjectIndex(source *metadataLogicalSource, sourceErr error, stored copyStamp) (*documentProjectIndex, string) {
 	if errors.Is(sourceErr, errMetadataLogicalClosed) {
-		return nil, 0, "project-index.refused", nil
+		return nil, "project-index.refused"
 	}
 	if source == nil {
-		return nil, 0, "project-index.no-source", nil
+		return nil, "project-index.no-source"
 	}
 	if source.behind.Load() {
-		return nil, 0, "project-index.behind", nil
+		return nil, "project-index.behind"
 	}
-	stamp := source.Stamp()
-	if stamp.workspaceID == "" || stamp.revision < 0 || stamp != e.saveFence.stamp {
-		return nil, 0, "project-index.other-revision", nil
+	if stamp := source.Stamp(); stamp.workspaceID == "" || stamp.revision < 0 || stamp != stored {
+		return nil, "project-index.other-revision"
 	}
 	field, _, _ := metadataLogicalField("projects")
 	frame := source.fields[field]
 	index := frame.documentProjectIndex()
 	if index == nil {
-		return nil, 0, "project-index.no-index", nil
+		return nil, "project-index.no-index"
 	}
 	if frame.blocked || frame.unavailable || frame.generic || index.frame.source != frame.source ||
 		!index.present || !index.recordIDs || len(index.rows) != len(index.projects) {
-		return nil, 0, "project-index.incomplete", nil
+		return nil, "project-index.incomplete"
+	}
+	return index, ""
+}
+
+// indexedSaveProjects copies IDs from the frame of the copy that was taken
+// before the transaction's first read.
+// On MySQL with application capture, SQL outside Flow may go unseen until resync is scheduled.
+func (e *residentDocumentEdit) indexedSaveProjects(ctx context.Context, source *metadataLogicalSource, sourceErr error) ([]string, int, string, error) {
+	stamp := e.saveFence.stamp
+	index, reason := savedProjectIndex(source, sourceErr, stamp)
+	if index == nil {
+		return nil, 0, reason, nil
 	}
 	// SQLite orders TEXT before BLOB. The commit check compares that order.
 	ordinals := index.resources[e.base.selectedID]
@@ -655,6 +747,13 @@ func (e *residentDocumentEdit) encodeSQLChanges(ctx context.Context) error {
 				}
 				defer tx.Rollback()
 			}
+			if f.installed {
+				if _, err := e.readSaveRecord(ctx, tx, c.field, c.id); errors.Is(err, sql.ErrNoRows) {
+					return residentFallback(residentStampMoved)
+				} else if err != nil {
+					return err
+				}
+			}
 			if err := e.rebaseRecord(ctx, tx, newIssueReferences(domain.Bootstrap{Users: e.users}), c); err != nil {
 				return err
 			}
@@ -686,6 +785,9 @@ func (e *residentDocumentEdit) encodeSQLChanges(ctx context.Context) error {
 
 func (e *residentDocumentEdit) checkSaveFence(ctx context.Context, tx *sqlTx, base copyStamp) error {
 	f := e.saveFence
+	if f.installed && base != f.stamp {
+		return residentFallback(residentStampMoved)
+	}
 	if f.create == nil && base != f.stamp {
 		id, err := e.store.documentSaveTarget(ctx, tx, e.workspace, e.profile.request.Ref)
 		if err != nil {
@@ -721,6 +823,9 @@ func (e *residentDocumentEdit) checkSaveFence(ctx context.Context, tx *sqlTx, ba
 		if !locked[key] {
 			return ErrConcurrentWrite
 		}
+	}
+	if f.installed {
+		return nil
 	}
 	var refs []RecordKey
 	doc := e.data.Documents[0]
@@ -787,6 +892,9 @@ func (e *residentDocumentEdit) lockSaveVersions(ctx context.Context, tx *sqlTx) 
 		if err := fenceFieldVersions(tx, e.workspace, []string{"teams"}, f.create.teams); err != nil {
 			return err
 		}
+	}
+	if f.installed {
+		return nil
 	}
 	return fenceFieldVersions(tx, e.workspace, []string{"workspaceSettings"}, f.settings)
 }

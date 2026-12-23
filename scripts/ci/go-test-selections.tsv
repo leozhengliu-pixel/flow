@@ -290,6 +290,7 @@ dialect	./cmd/server	TestDocumentSaveHTTPDuringPeerLag
 dialect	./cmd/server	TestDocumentSaveOnASingleServer
 dialect	./cmd/server	TestDocumentSaveProjectIndexTitle
 dialect	./cmd/server	TestDocumentSaveStandaloneReadback
+dialect	./cmd/server	TestDocumentSaveStatements
 dialect	./cmd/server	TestDocumentSaveWithAKey
 dialect	./cmd/server	TestDocumentSocketRoleOutsideItsTeam
 dialect	./cmd/server	TestDocumentSubscriberMembershipDifferential
@@ -1514,6 +1515,7 @@ dialect	./internal/store	TestDocumentSaveCommittedStamp
 dialect	./internal/store	TestDocumentSaveCompactIndependent
 dialect	./internal/store	TestDocumentSaveCompactLinked
 dialect	./internal/store	TestDocumentSaveConcurrentRecords
+dialect	./internal/store	TestDocumentSaveFromTheInstalledCopy
 dialect	./internal/store	TestDocumentSaveIgnoresOtherDocumentRevision
 dialect	./internal/store	TestDocumentSaveIndexesAfterPeerWrite
 dialect	./internal/store	TestDocumentSaveIndexesAfterUnknownCommitOutcome

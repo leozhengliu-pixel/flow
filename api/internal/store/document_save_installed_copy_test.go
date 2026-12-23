@@ -1,0 +1,73 @@
+package store
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"flow/api/internal/domain"
+)
+
+// A title save prepared from the installed copy stores what one prepared from
+// the records stores, also when a peer commits before the save's transaction.
+func TestDocumentSaveFromTheInstalledCopy(t *testing.T) {
+	f := newKeptIndexFixture(t)
+	peer := coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
+	const linkedLater = "ci-project-10"
+	save := func(view *SQLiteStore, title string, projects []string, used, moved int64, between func()) {
+		t.Helper()
+		before, attempts := ResidentWriteStatsForTesting(), 0
+		request := DocumentUpdateWriteRequest{Ref: "ci-doc-3", EditorSave: true, InstalledCopy: true}
+		request.PrepareEditorSave = func(context.Context, domain.Bootstrap) error {
+			if attempts++; attempts == 1 && between != nil {
+				between()
+			}
+			return nil
+		}
+		ctx := WithMetadataOutputOwner(withMutationAggregateID(ContextWithActor(t.Context(), f.data.Viewer), "ci-doc-3"), func(close func()) bool { t.Cleanup(close); return true })
+		out := &residentWriteOutcome{}
+		handled, err := view.writeResidentDocument(ctx, f.ws, "document.updated", nil, &documentUpdateImageProfile{request: request}, func(data *domain.Bootstrap) (string, error) {
+			data.Documents[0].Title = title
+			for _, project := range data.Projects {
+				for i := range project.Resources {
+					if project.Resources[i].ID == "ci-doc-3" {
+						project.Resources[i].Title = title
+					}
+				}
+			}
+			return "ci-doc-3", nil
+		}, false, out)
+		if err != nil || !handled || !out.written {
+			t.Fatalf("%s: handled %t written %t: %v", title, handled, out.written, err)
+		}
+		after := ResidentWriteStatsForTesting()
+		if a, b := after["installed-copy.used"]-before["installed-copy.used"], after["installed-copy.moved"]-before["installed-copy.moved"]; a != used || b != moved || attempts != 1+int(moved) {
+			t.Errorf("%s: %d attempts, %d prepared from the copy, %d moved", title, attempts, a, b)
+		}
+		for _, id := range projects {
+			project := documentPointStoredProject(t, f.scaleFixture, id)
+			if !slices.ContainsFunc(project.Resources, func(r domain.ProjectResource) bool { return r.ID == "ci-doc-3" && r.Title == title }) {
+				t.Errorf("%s: not stored in %s", title, id)
+			}
+		}
+	}
+	projects := []string{"ci-project-04", summaryProjectID}
+	save(f.view, "one", projects, 1, 0, nil)
+	f.check(t, "save from the copy", true, true)
+	save(f.view, "two", projects, 1, 0, nil)
+	save(peer, "from a server that is behind", projects, 0, 0, nil)
+	if err := f.view.RefreshInstalledMetadataSource(t.Context(), f.ws); err != nil {
+		t.Fatal(err)
+	}
+	projects = append(projects, linkedLater)
+	save(f.view, "three", projects, 1, 1, func() {
+		tx := projectSplitTx(t, f.scaleFixture)
+		defer tx.Rollback()
+		p := documentPointStoredProject(t, f.scaleFixture, linkedLater)
+		p.Resources = append(p.Resources, domain.ProjectResource{ID: "ci-doc-3", ProjectID: p.ID, Type: "document", Title: "Doc 3", PinnedTeamIDs: []string{}})
+		journalScalePut(t, tx, f.ws, "projects", p.ID, p)
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

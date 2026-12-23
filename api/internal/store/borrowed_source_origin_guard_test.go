@@ -377,11 +377,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"logical_publication.go": "acdc6bbe10b3bb8e08e5b272f5392dc0f99e092b63e2eaff2f51d87740f8b4ad",
 		// The editor binds the membership query to its own SQL snapshot.
 		// It takes the installed copy before the snapshot's first read, copies
-		// only project IDs from it and releases it before the callback. The
+		// only project IDs from it and releases it before the callback. A title
+		// or text save prepared from a copy taken before the read of its stamp
+		// keeps that copy until the request's output is closed. The
 		// transaction stays with the attempt. The committed overlay derives its
 		// lookup indexes from the source it retains, and that source is
 		// released with the installation.
-		"document_save_record_fence.go": "428029e637c267bdb5d8d20b9b4f24110817839249dec9ad060c8b6caaa70776",
+		"document_save_record_fence.go": "e8bf80074b821403b44e6579c132b195b27b8273aaff0d98dbd53b057782f07b",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.

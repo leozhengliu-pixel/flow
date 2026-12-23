@@ -146,7 +146,7 @@ func documentSaveGrant(s *server, r *http.Request, admitted *writeAdmission) (bo
 
 func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref string, directory *memberDirectory) store.DocumentUpdateWriteRequest {
 	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
-	request := store.DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, EditorSessionToken: credential.sessionToken,
+	request := store.DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, InstalledCopy: ref != "" && documentTextSave(input), EditorSessionToken: credential.sessionToken,
 		ProjectIDs: documentSaveProjects(input), ReadExistingIssue: input.ProjectIDs != nil && input.IssueID == nil}
 	request.PrepareEditorSave = func(ctx context.Context, data domain.Bootstrap) error {
 		if admitted := writeAdmissionFrom(ctx); admitted != nil {
@@ -168,7 +168,14 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 		if !workspaceFeatureEnabled(data.WorkspaceSettings, "documents") {
 			return store.ErrAuthForbidden
 		}
-		if directory != nil {
+		if directory != nil && data.Members == nil && !s.authDisabled {
+			// Prepared from the installed copy, which does not vouch for members.
+			*directory = s.documentMemberDirectory(r.WithContext(ctx))
+			if !directory.loaded {
+				return store.ErrDatabaseWriteBusy
+			}
+			directory.activeOnly = true
+		} else if directory != nil {
 			*directory = s.documentSaveDirectory(data)
 		}
 		return nil

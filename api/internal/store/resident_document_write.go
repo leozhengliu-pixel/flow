@@ -40,7 +40,8 @@ func countSaveLookup(outcome string) {
 
 // ResidentWriteStatsForTesting reports the resident write counters, with the
 // fallback reasons as "fallback:<reason>" and how document saves found their
-// projects as "project-index.<outcome>".
+// projects as "project-index.<outcome>". "installed-copy.used" and ".moved"
+// count those prepared from the copy, and those that then had to read again.
 func ResidentWriteStatsForTesting() map[string]int64 {
 	stats := map[string]int64{"made": residentWritesMade.Load(), "fellBack": residentWritesFellBack.Load(), "ordinalWalks": residentOrdinalWalks.Load()}
 	residentWriteReasons.Range(func(key, value any) bool {
@@ -211,6 +212,15 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 		} else if !residentRaceReason(reason) {
 			return finish(reason)
 		}
+		if reason == residentStampMoved && optimistic {
+			// Any write moves the workspace's stamp. The next attempt
+			// compares the records of this save instead.
+			request = &documentUpdateImageProfile{request: request.request, scope: request.scope}
+			request.request.InstalledCopy = false
+			countSaveLookup("installed-copy.moved")
+			traceDocumentFallback(ctx, reason, "retry")
+			continue
+		}
 		if optimistic {
 			if retryUntil.IsZero() {
 				retryUntil = time.Now().Add(retryWindow)
@@ -254,6 +264,7 @@ const (
 
 const (
 	residentBehind                   = "generation behind the stored stamp"
+	residentStampMoved               = "stored stamp moved"
 	residentSaveBeforeCommitDeadline = "document transaction deadline"
 	residentChunkedBody              = "document body stored in chunks"
 )
@@ -263,7 +274,7 @@ const (
 func residentRaceReason(reason string) bool {
 	switch reason {
 	case residentBehind, "generation stamp unknown", "authorization changed", "generation changed during the callback", "stored stamp moved before the rebase",
-		"generation replaced before the lock", "stored stamp moved", "concurrent commit", "content rows changed", "callback lookups changed",
+		"generation replaced before the lock", residentStampMoved, "concurrent commit", "content rows changed", "callback lookups changed",
 		"record conflicts with its stored row":
 		return true
 	}
@@ -512,6 +523,9 @@ func (e *residentDocumentEdit) runCallback(ctx context.Context, payload any, mut
 			}
 			if epoch != e.authzEpoch || stamp.workspaceID != e.saveFence.stamp.workspaceID {
 				return residentFallback("authorization changed")
+			}
+			if e.saveFence.installed && stamp != e.saveFence.stamp {
+				return residentFallback(residentStampMoved)
 			}
 		} else if current, err := s.residentStampCurrent(ctx, nil, e.workspace, e.stored); err != nil {
 			return err
@@ -899,10 +913,13 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 			return err
 		}
 	} else if baseStamp != e.stored.Stamp() {
-		return residentFallback("stored stamp moved")
+		return residentFallback(residentStampMoved)
 	}
-	if err := e.checkContent(ctx, tx); err != nil {
-		return err
+	// A save writes content rows only for its notices, which compares them.
+	if !e.optimistic {
+		if err := e.checkContent(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if err := e.checkLookups(ctx, tx); err != nil {
 		return err

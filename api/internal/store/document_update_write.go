@@ -17,6 +17,9 @@ type DocumentUpdateWriteRequest struct {
 	ReadExistingIssue bool
 	// EditorSave selects the canonical SQL writer for the editor and create routes.
 	EditorSave bool
+	// InstalledCopy lets a save of nothing but the title or the text be
+	// prepared from the installed copy while that is the stored state.
+	InstalledCopy bool
 	// PrepareEditorSave refreshes request-side authorization inputs at each
 	// attempt. The commit checks the same authorization epoch.
 	PrepareEditorSave  func(context.Context, domain.Bootstrap) error
