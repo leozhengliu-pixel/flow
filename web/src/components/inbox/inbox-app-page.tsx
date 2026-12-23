@@ -204,12 +204,12 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     if (!listPending) setSelectedId(current => source.some(notification => notification.id === current) ? current : null)
   }
 
-  const { upsert: upsertPaged, reload: reloadPaged } = pagedInbox
+  const { replace: replacePaged, reload: reloadPaged } = pagedInbox
   const adapter = useMemo<InboxPageAdapter>(() => {
     // Paged rows live in the inbox's own list: apply the server's answer there and refresh the badge.
     const applied = (updated: Notification | undefined) => {
       if (!paged) return
-      upsertPaged(updated)
+      replacePaged(updated)
       inboxUnread.schedule(data.workspace.urlKey, 0)
     }
     const batch = async (action: Parameters<typeof batchNotifications>[0]) => {
@@ -256,7 +256,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
       try { await batch('deleteReadCompleted') } catch (error) { setNotifications(snapshot); throw error }
     },
   }
-  }, [data.workspace.urlKey, inboxData.issues, notificationsRef, paged, reloadPaged, sourceByIdRef, upsertPaged])
+  }, [data.workspace.urlKey, inboxData.issues, notificationsRef, paged, reloadPaged, sourceByIdRef, replacePaged])
 
   const tabNotifications = useMemo(() => {
     const scope = activeTab === 'all' && displayOptions.priorityInbox ? 'priority' : activeTab

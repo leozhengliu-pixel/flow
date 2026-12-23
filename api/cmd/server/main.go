@@ -1373,6 +1373,11 @@ func (s *server) bootstrap(w http.ResponseWriter, r *http.Request) {
 		s.generalBootstrapBounded(w, r)
 		return
 	}
+	hidden, err := s.hiddenNotifications(r)
+	if err != nil {
+		issueRecordsError(w, err)
+		return
+	}
 	ctx, release, err := s.store.BeginWorkspaceRead(r.Context(), workspaceKey(r))
 	if err != nil {
 		issueRecordsError(w, err)
@@ -1437,7 +1442,7 @@ func (s *server) bootstrap(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set("Server-Timing", fmt.Sprintf("bootstrap;dur=%.2f", float64(time.Since(started).Microseconds())/1000))
 	}
-	scope := bootstrapStreamScope{projectList: projectList}
+	scope := bootstrapStreamScope{projectList: projectList, hidden: hidden.ids}
 	if !projectList {
 		scope.issueDetails = planningIssueDetails(r, data)
 	}
@@ -2934,7 +2939,7 @@ func (s *server) listNotifications(w http.ResponseWriter, r *http.Request) {
 			result, err = s.queryAPIKeyNotifications(r.Context(), key, projected, query)
 		}
 	} else {
-		result, err = s.store.QueryNotifications(r.Context(), query)
+		result, err = s.queryReadableNotifications(r.Context(), query)
 	}
 	if err != nil {
 		issueRecordsError(w, err)
@@ -2964,7 +2969,17 @@ func (s *server) updateNotification(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
-	updated, err := s.store.UpdateNotificationRecord(r.Context(), metadata.Workspace.URLKey, requestActor(s, r).ID, id, notificationEventType(input), input, func(notification *domain.Notification) {
+	viewer := requestActor(s, r).ID
+	readable, err := s.notificationReadable(r.Context(), metadata.Workspace.URLKey, viewer, id)
+	if err != nil {
+		issueRecordsError(w, err)
+		return
+	}
+	if !readable {
+		respondMutation(w, errNotFound, http.StatusOK, nil)
+		return
+	}
+	updated, err := s.store.UpdateNotificationRecord(r.Context(), metadata.Workspace.URLKey, viewer, id, notificationEventType(input), input, func(notification *domain.Notification) {
 		applyNotificationUpdate(notification, input, snoozeProvided, snoozedUntil)
 	})
 	if errors.Is(err, sql.ErrNoRows) {

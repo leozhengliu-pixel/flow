@@ -109,6 +109,9 @@ dialect	./cmd/server	TestAllRouteOutcomes
 dialect	./cmd/server	TestApplicationConsentSourceDifferential
 dialect	./cmd/server	TestApplicationDefaultTaskOutcomes
 dialect	./cmd/server	TestApplicationIdentityDifferential
+dialect	./cmd/server	TestApplicationStreamGetsChanges
+dialect	./cmd/server	TestApplicationStreamReadsItsInstallationOnce
+dialect	./cmd/server	TestApplicationStreamReturnsWhenRefused
 dialect	./cmd/server	TestApplicationTaskIdentityDifferential
 dialect	./cmd/server	TestApplicationWebhookClients
 dialect	./cmd/server	TestApplicationWebhookDifferential
@@ -142,6 +145,7 @@ dialect	./cmd/server	TestChatDMReplyIndependentOutputLifetime
 dialect	./cmd/server	TestChatGroupBindingsDifferential
 dialect	./cmd/server	TestChatHealthMutationOutcomes
 dialect	./cmd/server	TestChatInboundWorkflowHeaderOutcomes
+dialect	./cmd/server	TestChatInboxReadsChangedAccessAgain
 dialect	./cmd/server	TestChatMutationGolden
 dialect	./cmd/server	TestChatPolicyBaseline
 dialect	./cmd/server	TestChatPolicyHTTPAdmission
@@ -267,6 +271,8 @@ dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
 dialect	./cmd/server	TestFirstStoredSettings
+dialect	./cmd/server	TestInboxFollowsTheDocumentPage
+dialect	./cmd/server	TestInboxPagesKeepTheOrderOfTheDatabase
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
 dialect	./cmd/server	TestIssueReleaseProjection
 dialect	./cmd/server	TestIssueReleaseRouteVisibility
@@ -276,6 +282,7 @@ dialect	./cmd/server	TestIssueToolReleaseAccess
 dialect	./cmd/server	TestKeptAccessAnswersForItsCaller
 dialect	./cmd/server	TestKeptAccessOfForeignApplication
 dialect	./cmd/server	TestNewCommentsNeedCommentAccess
+dialect	./cmd/server	TestNotificationDeliveriesFollowCurrentAccess
 dialect	./cmd/server	TestPasswordChangeEndsOtherSessions
 dialect	./cmd/server	TestPersonalToolWrites
 dialect	./cmd/server	TestProjectEditAnswersWithShownLinks
@@ -312,6 +319,7 @@ dialect	./cmd/server	TestIconUploadDifferential
 dialect	./cmd/server	TestImportHandoffSource
 dialect	./cmd/server	TestImportMultipartSourceHold
 dialect	./cmd/server	TestImportedTeamAggregateCollision
+dialect	./cmd/server	TestInboxFollowsCurrentAccess
 dialect	./cmd/server	TestInitiativeEditAnswersWithParentAddedMeanwhile
 dialect	./cmd/server	TestInitiativeEditByKeyKeepsUnreadParent
 dialect	./cmd/server	TestInitiativeEditFromAnswerKeepsUnseenProjects
@@ -1316,6 +1324,7 @@ dialect	./internal/store	TestHistoryPayloadDifferential
 dialect	./internal/store	TestHybridBatchBytesAndThreshold
 dialect	./internal/store	TestImplicitActorDifferential
 dialect	./internal/store	TestImportIssuesIdentityDifferential
+dialect	./internal/store	TestInboxReadsLeaveOutHiddenRows
 dialect	./internal/store	TestInitiativeLinkRepair
 dialect	./internal/store	TestInlineCancellationAndRelease
 dialect	./internal/store	TestInlineEligibilityAndTransitions
