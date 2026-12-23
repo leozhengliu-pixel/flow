@@ -947,7 +947,9 @@
         "server/server.updateReview",
         "server/server.submitReview",
         "server/server.commentOnReview",
-        "server/server.resolveReviewThread"
+        "server/server.resolveReviewThread",
+        "server/server.listMeetings",
+        "server/server.listFeedItems"
       ]
     },
     "workspaceData": {
@@ -1009,11 +1011,9 @@
         "server/server.createPost",
         "server/server.updatePost",
         "server/server.deletePost",
-        "server/server.listMeetings",
         "server/server.createMeeting",
         "server/server.updateMeeting",
         "server/server.deleteMeeting",
-        "server/server.listFeedItems",
         "server/server.filterSuggestions",
         "server/server.readDocumentWorkspaceData",
         "server/server.listEmailIntakeAddresses",

@@ -435,7 +435,7 @@ func TestScaleLegacyIssueWritesReachRecordRoutes(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(events) != 2 || events[0].Type != "issue.updated" || string(events[0].Payload) != `{"title":"Route pin edited"}` ||
-		events[1].Type != "issue.batch_updated" || string(events[1].Payload) != fmt.Sprintf(`{"issueIds":[%q],"update":{"priority":2}}`, issue.ID) {
+		events[1].Type != "issue.batch_updated" || string(events[1].Payload) != fmt.Sprintf(`{"issueIds":[%q],"update":{"priority":2},"issueAccess":[]}`, issue.ID) {
 		for _, event := range events {
 			t.Log(event.Type, string(event.Payload))
 		}

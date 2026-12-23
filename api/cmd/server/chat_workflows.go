@@ -554,11 +554,8 @@ func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) 
 	if status == "failed" && processing != "" {
 		message = processing
 	}
-	if status == "failed" && platform != nil && platform.WindowExpired && job.Kind == chatPersonalJobKind {
-		var personal chatPersonalJob
-		if json.Unmarshal(job.Payload, &personal) == nil && personal.DeliveryID != "" {
-			s.finishChatPersonalDelivery(ctx, job, personal.DeliveryID, "failed", chatPersonalDeliveryFailure)
-		}
+	if status == "failed" && job.Kind == chatPersonalJobKind {
+		s.endChatPersonalDelivery(ctx, job)
 	}
 	// Record the job before updating connection health, which can take
 	// the remaining time in the tick.

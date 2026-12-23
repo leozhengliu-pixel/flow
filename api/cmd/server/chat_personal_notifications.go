@@ -204,6 +204,14 @@ func endPersonalNotice(item *domain.NotificationDelivery, status, code string) e
 	return nil
 }
 
+// endChatPersonalDelivery fails the delivery of a job that is not tried again.
+func (s *server) endChatPersonalDelivery(ctx context.Context, job domain.ChatJob) {
+	var payload chatPersonalJob
+	if json.Unmarshal(job.Payload, &payload) == nil && payload.DeliveryID != "" {
+		s.finishChatPersonalDelivery(ctx, job, payload.DeliveryID, "failed", chatPersonalDeliveryFailure)
+	}
+}
+
 func (s *server) finishChatPersonalDelivery(ctx context.Context, job domain.ChatJob, id, status, code string) {
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -232,7 +240,7 @@ func chatJobFinal(err error, job domain.ChatJob) bool {
 	// answer, and a Flow refusal (4xx), fail the same way every time.
 	var operation *chatOperationError
 	var refusal *chatMutationError
-	return errors.As(err, &permanent) || errors.Is(err, store.ErrAuthForbidden) || errors.As(err, &platform) && !platform.Retryable || errors.As(err, &operation) || errors.As(err, &refusal) && refusal.Status >= 400 && refusal.Status < 500 || job.Attempts >= 8
+	return errors.As(err, &permanent) || accessRefused(err) || errors.As(err, &platform) && !platform.Retryable || errors.As(err, &operation) || errors.As(err, &refusal) && refusal.Status >= 400 && refusal.Status < 500 || job.Attempts >= 8
 }
 
 // chatUnavailableToUser: the platform refuses to message this account because
@@ -298,9 +306,6 @@ func (s *server) processChatPersonalNotification(ctx context.Context, record dom
 		return fail(chatPersonalUnavailable)
 	}
 	if err != nil {
-		if chatJobFinal(err, job) {
-			s.finishChatPersonalDelivery(ctx, job, payload.DeliveryID, "failed", chatPersonalDeliveryFailure)
-		}
 		return err
 	}
 	if err := s.chatAttachPersonalActions(ctx, actions, result); err != nil {
@@ -353,14 +358,9 @@ func (s *server) chatPersonalNotificationItem(ctx context.Context, record domain
 	if data.WorkspaceSettings.HIPAACompliance {
 		return notificationEmailItem{}, chatPersonalSharingBlocked, nil
 	}
-	// Leaving the workspace, or a deactivated account, stops delivery. The
-	// access is the member's own issue access, as the issue API reads it.
+	// Leaving the workspace, or a deactivated account, stops delivery.
 	user, err := s.store.UserByID(ctx, payload.UserID)
-	if err != nil || !user.Active {
-		return notificationEmailItem{}, chatPersonalNoAccess, nil
-	}
-	_, access, err := s.store.IssueQueryAccess(ctx, record.WorkspaceKey, payload.UserID)
-	if errors.Is(err, store.ErrAuthForbidden) {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !user.Active {
 		return notificationEmailItem{}, chatPersonalNoAccess, nil
 	}
 	if err != nil {
@@ -373,15 +373,15 @@ func (s *server) chatPersonalNotificationItem(ctx context.Context, record domain
 	if err != nil {
 		return notificationEmailItem{}, "", err
 	}
-	if documentNotification(notification) {
-		deliverable, err := s.documentNotificationDeliverable(ctx, record.WorkspaceKey, notification)
-		if err != nil {
-			return notificationEmailItem{}, "", err
-		}
-		if !deliverable {
-			return notificationEmailItem{}, chatPersonalNoAccess, nil
-		}
+	judged := []domain.Notification{notification}
+	deliverable, err := s.deliverableNotifications(ctx, record.WorkspaceKey, payload.UserID, judged)
+	if err != nil {
+		return notificationEmailItem{}, "", err
 	}
+	if !deliverable[notification.ID] {
+		return notificationEmailItem{}, chatPersonalNoAccess, nil
+	}
+	notification = judged[0]
 	if display != nil && notification.ReviewID != "" {
 		if err := display.LoadReview(ctx, notification.ReviewID); err != nil {
 			return notificationEmailItem{}, "", err
@@ -395,13 +395,6 @@ func (s *server) chatPersonalNotificationItem(ctx context.Context, record domain
 		}
 		if err != nil {
 			return notificationEmailItem{}, "", err
-		}
-		visible, err := s.store.VisibleIssueRecordIDs(ctx, store.IssueRecordQuery{Workspace: record.WorkspaceKey, Access: &access}, []string{issue.ID})
-		if err != nil {
-			return notificationEmailItem{}, "", err
-		}
-		if !visible[issue.ID] {
-			return notificationEmailItem{}, chatPersonalNoAccess, nil
 		}
 		data.Issues = append(data.Issues, issue)
 	}

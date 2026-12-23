@@ -1,6 +1,8 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { fetchInboxNotifications } from '@/lib/api'
 import { request } from '@/lib/api-client'
+import { cosmeticTeamChange } from '@/lib/realtime-dispatch'
+import type { RealtimeEvent } from '@/types/flow'
 
 /**
  * Inbox unread count for paged workspaces. The paged bootstrap ships no
@@ -38,7 +40,31 @@ function validState(value: unknown): value is InboxNotificationState {
       && item.changedIds.every(id => typeof id === 'string' && id.length > 0 && id.length <= 191))
 }
 
+/**
+ * Reads after changes of access: the first change reads at once, and those
+ * that follow within `span` share one read at its end.
+ */
+export function accessReadWindow(span = 5000) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let waiting: (() => void) | undefined
+  const start = (read: () => void) => {
+    timer = setTimeout(() => {
+      timer = undefined
+      const next = waiting
+      waiting = undefined
+      if (next) start(next)
+    }, span)
+    read()
+  }
+  return {
+    changed(read: () => void) { if (timer) waiting = read; else start(read) },
+    cancel() { clearTimeout(timer); timer = waiting = undefined },
+  }
+}
+const countWindow = accessReadWindow()
+
 function resetRequests(workspaceKey?: string) {
+  countWindow.cancel()
   generation++
   countVersion++
   activeWorkspace = workspaceKey
@@ -94,6 +120,22 @@ export function inboxRealtimeRelevant(event: { type: string; actorId?: string },
   // Loop run progress signals never create notifications.
   if (event.type.startsWith('loop_run.')) return false
   return event.actorId !== viewerId
+}
+
+/**
+ * What the viewer can open may have changed, so loaded rows can go or come
+ * back. Unlike other events this counts when the viewer is the actor too.
+ */
+export function inboxAccessChanged(event: { type: string; payload?: unknown }, viewerId: string) {
+  if (cosmeticTeamChange(event as RealtimeEvent)) return false
+  if (event.type.startsWith('workspace_member.')) {
+    const userId = (event.payload as { userId?: unknown } | undefined)?.userId
+    return typeof userId !== 'string' || !userId || userId === viewerId
+  }
+  return /^(team_member|membership)\./.test(event.type)
+    || /^team\.(updated|settings_updated|archived|unarchived|deleted)$/.test(event.type)
+    || /\.permissions?_(updated|deleted)$/.test(event.type)
+    || event.type === 'resync' || event.type === 'workspace.resync_required' || event.type === 'sync.resource_baseline'
 }
 
 export const inboxUnread = {
@@ -173,6 +215,12 @@ export const inboxUnread = {
     if (timer) clearTimeout(timer)
     due = at
     timer = setTimeout(() => { timer = undefined; void inboxUnread.refresh(workspaceKey) }, delay)
+  },
+  /** What the viewer can open may have changed. */
+  accessChanged(workspaceKey: string) {
+    if (configured && configured.workspaceKey !== workspaceKey) return
+    if (activeWorkspace !== workspaceKey) resetRequests(workspaceKey)
+    countWindow.changed(() => inboxUnread.schedule(workspaceKey, 0))
   },
   set(count: number, workspaceKey: string) {
     // Legacy notification pages carry no revision and can finish after a push.
