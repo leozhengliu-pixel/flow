@@ -371,6 +371,7 @@ dialect	./cmd/server	TestMySQLIssuePatchConcurrentWorkspaceWrite
 dialect	./cmd/server	TestMentionDifferential
 dialect	./cmd/server	TestMentionFailureIsNotInvalidOldState
 dialect	./cmd/server	TestMessagePointDifferential
+dialect	./cmd/server	TestMetadataSearchHTTPDifferential
 dialect	./cmd/server	TestNativeDiscussionWriteGolden
 dialect	./cmd/server	TestNotificationPointOutcomes
 dialect	./cmd/server	TestNotificationReadCallerEffects
@@ -712,6 +713,7 @@ dialect	./cmd/server	TestScaleProjectDetailStalePolicyChanges
 dialect	./cmd/server	TestScaleProjectLinkedDocumentHTTPBudget
 dialect	./cmd/server	TestScaleProjectPointReadBudget
 dialect	./cmd/server	TestScaleProjectPointReadsDifferential
+dialect	./cmd/server	TestScaleProjectReads329
 dialect	./cmd/server	TestScaleProjectUpdateOutcomes
 dialect	./cmd/server	TestScaleProjectsManifestBudget
 dialect	./cmd/server	TestScalePublicDirectoriesIgnoreLegacyViewLane
@@ -1328,6 +1330,7 @@ dialect	./internal/store	TestIssueReactionWriterGolden
 dialect	./internal/store	TestIssueRecurrenceTimingOutcomes
 dialect	./internal/store	TestIssueRecurrenceTimingQuotaAndProfile
 dialect	./internal/store	TestIssueRowOwnership
+dialect	./internal/store	TestIssueSearchCandidateProjectionDifferential
 dialect	./internal/store	TestIssueSearchMigrationDifferential
 dialect	./internal/store	TestIssueSequenceMigrationDifferential
 dialect	./internal/store	TestIssueUpdateConflictRetry
@@ -1519,6 +1522,7 @@ dialect	./internal/store	TestMetadataCommitStampPublication
 dialect	./internal/store	TestMetadataHeaderByteOrder
 dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes
+dialect	./internal/store	TestMetadataSearchProjectionDifferential
 dialect	./internal/store	TestMetadataSearchRepairKeepsApplicationText
 dialect	./internal/store	TestMetadataWorkOversizeReadRunsAlone
 dialect	./internal/store	TestMetadataWorkReadsCannotExhaustWriteReserve
@@ -1582,6 +1586,9 @@ dialect	./internal/store	TestPortfolioDocumentCreateLocksAuthorizationAfterCallb
 dialect	./internal/store	TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces
 dialect	./internal/store	TestPortfolioDocumentCreateSkipsUnrelatedSnapshotFrames
 dialect	./internal/store	TestPortfolioDocumentPublishesBeforeEventNumbering
+dialect	./internal/store	TestPostgresSearchFoldMatchesILIKE
+dialect	./internal/store	TestPostgresSearchFoldReindexesExistingCopies
+dialect	./internal/store	TestPostgresSearchFoldWritersStoreLowercase
 dialect	./internal/store	TestPresenceDocumentCurrentGeneration
 dialect	./internal/store	TestPresenceDocumentFailuresAndRelease
 dialect	./internal/store	TestPresenceDocumentNative

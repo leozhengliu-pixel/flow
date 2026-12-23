@@ -444,11 +444,17 @@ func TestTeamCreateAllocsDoNotScaleWithTeamCount(t *testing.T) {
 	}
 	measure := func(teams int) float64 {
 		t.Helper()
-		repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
+		fixture, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer repo.Close()
+		defer fixture.Close()
+		// Install the collection once, outside the allocation sample. The
+		// bounded store routes team creation through CreateTeamRecords.
+		repo := &SQLiteStore{db: fixture.db, dialect: fixture.dialect, maxStateBytes: fixture.maxStateBytes}
+		if err := repo.loadMigrationWorkspaceImages(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		previousStateBytes, previousTransactionBytes := repo.maxStateBytes, repo.db.maxTransactionBytes
 		repo.maxStateBytes, repo.db.maxTransactionBytes = 1<<30, 0
 		key := seedBulkTeams(t, repo, teams)
@@ -469,6 +475,7 @@ func TestTeamCreateAllocsDoNotScaleWithTeamCount(t *testing.T) {
 	}
 	small := measure(1000)
 	large := measure(4000)
+	t.Logf("team.created allocations: 1k=%.0f 4k=%.0f", small, large)
 	if small <= 0 || large/small >= 3 {
 		t.Fatalf("team.created allocs scaled with directory size: 1k=%.0f 4k=%.0f", small, large)
 	}
