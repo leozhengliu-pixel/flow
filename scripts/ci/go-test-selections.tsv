@@ -464,6 +464,7 @@ dialect	./cmd/server	TestScaleAtomicPageAndStaleVersionFallback
 dialect	./cmd/server	TestScaleAuditSurvivesReload
 dialect	./cmd/server	TestScaleAuthDisabledRealtimeRetainsViewer
 dialect	./cmd/server	TestScaleAuthorizationEpochRevocations
+dialect	./cmd/server	TestSharedIssueFollowsTeamSetting
 dialect	./cmd/server	TestSharedSavedViewRechecksAccessAfterLoading
 dialect	./cmd/server	TestScaleAuthorizationStopsOnFreshnessError
 dialect	./cmd/server	TestScaleBConcurrentLargeResponsesShareStoreBudget

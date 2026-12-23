@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Public issue links follow the sharing setting of the issue's present team. When issue sharing is switched off for that team, or the issue moves to a team without it, its link stops at once and answers 404 like an unknown link; when sharing is switched on again, the same link works again.
 - Application webhooks use the application's present teams for every delivery attempt, as other webhooks do. Notifications carry issue and comment content only for a team the application was given, and a queued, retried or repeated delivery stops when that team was taken away.
 - The content feed shows posts, meetings and dashboards as they are now, to the people who may read them. An entry whose source was removed is left out.
 - List a meeting without teams for everyone who can read all the issues it names. The meeting list left such meetings out for all people, because it looked for their issues in a list that is not loaded there. An API key limited to teams lists a meeting when it can read all its issues, and a meeting that names a removed issue stays hidden, both as before in the complete workspace data.

@@ -143,6 +143,11 @@ func TestReadLeafRoutesDifferential(t *testing.T) {
 				private = team
 			}
 		}
+		for _, id := range []string{public.ID, private.ID} {
+			settings := data.TeamSettings[id]
+			settings.TeamID, settings.IssueSharingEnabled = id, true
+			data.TeamSettings[id] = settings
+		}
 		data.Teams = append(data.Teams, domain.Team{ID: archivedTeam, Key: "SWARCH", Name: "Archived team", ArchivedAt: &at})
 		for index := range 73 {
 			data.Labels = append(data.Labels, domain.IssueLabel{ID: fmt.Sprintf("%slabel-%02d", prefix, index), Name: fmt.Sprintf("Facet %02d", index), Color: "#123456", IssueCount: 999})

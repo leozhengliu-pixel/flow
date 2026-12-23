@@ -9,8 +9,9 @@ import (
 	"flow/api/internal/domain"
 )
 
-// SharedIssueRead authenticates by the first matching public token, without
-// session/team authority. It owns the complete selected detail and comments.
+// SharedIssueRead authenticates by the first matching public token while the
+// issue's present team allows sharing, without session/membership authority. It
+// owns the complete selected detail and comments.
 type SharedIssueRead struct {
 	Workspace domain.Workspace
 	Issue     domain.Issue
@@ -118,6 +119,14 @@ func (s *SQLiteStore) BeginSharedIssueRead(ctx context.Context, workspace, token
 		}
 		return read, nil
 	}
+	shared, err := read.teamShares(ctx, read.Issue.Team.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !shared {
+		read.Issue, read.Found = domain.Issue{}, false
+		return read, nil
+	}
 	ids := []string{}
 	if err := issueLabelIDs(read.Issue, func(id string) error {
 		if err := owner.reserve(ctx, 32); err != nil {
@@ -198,6 +207,28 @@ func (s *SQLiteStore) BeginSharedIssueRead(ctx context.Context, workspace, token
 		return nil, err
 	}
 	return read, nil
+}
+
+// teamShares reports whether the issue's present team allows public links. The
+// token stays on the issue when it moves or its team stops sharing.
+func (r *SharedIssueRead) teamShares(ctx context.Context, teamID string) (bool, error) {
+	shares := false
+	index, _, _ := metadataLogicalField("teamSettings")
+	err := r.owner.source.fields[index].MapEntries(ctx, func(key, node metadataLogicalNode) error {
+		equal, err := key.StringEqual(ctx, teamID)
+		if err != nil || !equal {
+			return err
+		}
+		if err := r.owner.withHeader(ctx, node, []string{"TeamID", "IssueSharingEnabled"}, func(value reflect.Value) error {
+			settings := value.Interface().(domain.TeamSettings)
+			shares = settings.TeamID != "" && settings.IssueSharingEnabled
+			return nil
+		}); err != nil {
+			return err
+		}
+		return ErrMetadataIterationDone
+	})
+	return shares, readLeafIteration(err)
 }
 
 // labelCounts replays refreshResourceCounts for the selected issue's labels:
