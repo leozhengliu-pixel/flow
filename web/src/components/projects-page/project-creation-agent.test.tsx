@@ -1,9 +1,10 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type { AgentSession } from '@/types/flow'
 import { I18nProvider } from '@/i18n/i18n'
+import { setViewerCanEditInitiatives } from '@/lib/initiative-permission'
 import { stubEditorEnvironment } from '@/test/mention-host-harness'
 import { NewProjectDialog } from './new-project-dialog'
 import { ProjectCreationAgent } from './project-creation-agent'
@@ -113,6 +114,26 @@ describe('ProjectCreationAgent', () => {
     await user.type(input, 'Create a launch project')
     await user.click(screen.getByRole('button', { name: 'Submit comment' }))
     await waitFor(() => expect(onApplyDraft).toHaveBeenCalledWith({ name: 'Launch', targetDate: '2027-06-30', milestones: ['Beta'] }))
+  })
+
+  it.each([[true, ['initiative-1']], [false, []]])('takes the initiatives of an assistant draft when the viewer may edit initiatives: %s', async (allowed, initiativeIds) => {
+    setViewerCanEditInitiatives(allowed)
+    onTestFinished(() => setViewerCanEditInitiatives(true))
+    api.fetchAgentStatus.mockResolvedValue({ enabled: true, model: 'test-model' })
+    streams.streamNewAgentSession.mockImplementation(async (_input, onEvent) => {
+      const completed = { ...session, messages: [{ id: 'assistant-1', role: 'assistant', content: '{"name":"Launch","initiatives":["Growth"]}', createdAt: session.createdAt }] }
+      onEvent({ type: 'session.completed', session: completed })
+      return completed
+    })
+    const user = userEvent.setup()
+    const onCreate = vi.fn().mockResolvedValue(undefined)
+    render(<I18nProvider><NewProjectDialog initiatives={[{ id: 'initiative-1', label: 'Growth' }]} open onClose={vi.fn()} onCreate={onCreate} teams={[{ id: 'team-1', label: 'Team' }]}/></I18nProvider>)
+    await user.click(screen.getByRole('button', { name: 'Create with Agent' }))
+    await user.type(await screen.findByRole('textbox', { name: 'Send a message to Flow Agent' }), 'Create a launch project')
+    await user.click(screen.getByRole('button', { name: 'Submit comment' }))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Project name' })).toHaveValue('Launch'))
+    await user.click(screen.getByRole('button', { name: 'Create project' }))
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ name: 'Launch', initiativeIds })))
   })
 
   it('keeps structured manual milestones when the assistant adds milestones', async () => {

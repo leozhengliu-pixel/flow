@@ -266,6 +266,13 @@ dialect	./cmd/server	TestIconUploadDifferential
 dialect	./cmd/server	TestImportHandoffSource
 dialect	./cmd/server	TestImportMultipartSourceHold
 dialect	./cmd/server	TestImportedTeamAggregateCollision
+dialect	./cmd/server	TestInitiativeLinkKeepsUnseenLinks
+dialect	./cmd/server	TestInitiativeLinkKeepsUnseenProjects
+dialect	./cmd/server	TestInitiativeLinkPermission
+dialect	./cmd/server	TestInitiativeLinkPermissionChange
+dialect	./cmd/server	TestInitiativeLinkPermissionOfApplications
+dialect	./cmd/server	TestInitiativeLinkReaders
+dialect	./cmd/server	TestInitiativeLinkRemovalAccessChange
 dialect	./cmd/server	TestInstalledDefaultTaskSourceDifferential
 dialect	./cmd/server	TestInstalledExportIdentityLifetime
 dialect	./cmd/server	TestInstalledExportNamespaceDifferential
@@ -420,6 +427,7 @@ dialect	./cmd/server	TestResourceWindowCyclesFollowTeamAccess
 dialect	./cmd/server	TestProjectListSlowLogAccountsForItsTime
 dialect	./cmd/server	TestResourceWindowDeliveryRechecksCredential
 dialect	./cmd/server	TestResourceWindowRoutesOutcomes
+dialect	./cmd/server	TestResourceWindowTooLargeUsesCompatibilityReads
 dialect	./cmd/server	TestRestoreTeamDifferential
 dialect	./cmd/server	TestRestoreTeamTypedPrefixes
 dialect	./cmd/server	TestResultAdmissionFailureBeforeRetryCommit
@@ -1198,6 +1206,7 @@ dialect	./internal/store	TestHistoryPayloadDifferential
 dialect	./internal/store	TestHybridBatchBytesAndThreshold
 dialect	./internal/store	TestImplicitActorDifferential
 dialect	./internal/store	TestImportIssuesIdentityDifferential
+dialect	./internal/store	TestInitiativeLinkRepair
 dialect	./internal/store	TestInlineCancellationAndRelease
 dialect	./internal/store	TestInlineEligibilityAndTransitions
 dialect	./internal/store	TestInlineFieldMaterializationOwnership
