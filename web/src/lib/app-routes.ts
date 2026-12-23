@@ -2338,6 +2338,16 @@ export function routeBelongsToWorkspace(
   );
 }
 
+export function canCanonicalizeRoute(
+  route: AppRoute,
+  workspaceSlug: string,
+  rendered: Pick<URL, "pathname" | "search" | "hash">,
+  browser: Pick<URL, "pathname" | "search" | "hash">,
+) {
+  // A workspace switch can render the new route before its bootstrap replaces the old snapshot.
+  return routeBelongsToWorkspace(route, workspaceSlug);
+}
+
 function encode(value: string) {
   return encodeURIComponent(value);
 }
