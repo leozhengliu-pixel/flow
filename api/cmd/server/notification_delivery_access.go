@@ -44,7 +44,8 @@ func documentNotification(notification domain.Notification) bool {
 // document as the document API projects it for them, a review through one of
 // its issues, and every project and initiative the notification names. One
 // call serves one message, so access is resolved once however many entries
-// the message has.
+// the message has. A project update reminder that may be sent gets its title
+// and text here, in notifications only: a stored name would outlive access.
 func (s *server) deliverableNotifications(ctx context.Context, workspace, recipientID string, notifications []domain.Notification) (map[string]bool, error) {
 	result := make(map[string]bool, len(notifications))
 	if s.authDisabled {
@@ -101,7 +102,7 @@ func (s *server) deliverableNotifications(ctx context.Context, workspace, recipi
 			return nil, &notificationAccessError{err}
 		}
 	}
-	for _, notification := range notifications {
+	for index, notification := range notifications {
 		switch {
 		case documentNotification(notification):
 			role, found := documents[notification.SourceID]
@@ -113,7 +114,13 @@ func (s *server) deliverableNotifications(ctx context.Context, workspace, recipi
 			sources, known := sourcesOf(notification)
 			// Pulse is closed to guests as a whole.
 			closed := notification.SourceType == "pulse" && access.ViewerRole() == "guest"
-			result[notification.ID] = known && !closed && records.readable(access, sources, issues)
+			result[notification.ID] = known && !closed && !outdatedProjectUpdateReminder(notification) && records.readable(access, sources, issues)
+			if result[notification.ID] && projectUpdateReminder(notification) {
+				notifications[index].Title, notifications[index].Text = records.projects[notification.ProjectID].Name, "A project update is overdue"
+				if notification.Type == notificationProjectUpdateDue {
+					notifications[index].Text = "A project update is due soon"
+				}
+			}
 		}
 	}
 	return result, nil

@@ -9,7 +9,7 @@
         "workspaces"
       ],
       "temperature": "hot",
-      "temperatureReason": "Per-record authorization headers for the authorization middleware's bounded fallback (cycles, saved views, exact-ID projects/initiatives, reviews, releases, pipelines, customers, customer requests, asks, labels), and for the sources of one notification mail or chat message.",
+      "temperatureReason": "Per-record authorization headers for the authorization middleware's bounded fallback (cycles, saved views, exact-ID projects/initiatives, reviews, releases, pipelines, customers, customer requests, asks, labels), and for the sources of one notification mail or chat message, whose project reminders take the project's name from the header.",
       "callers": [
         "store/record_authorization_read.go:BeginRecordAuthorizationRead (one reference, for access_record_authorization.go:boundedRecordDecision, view_dashboard_authorization.go:boundedProjectVisibleByID, record_kind_authorization.go:boundedRecordHeaders, reference_authorization.go:boundedReferencePredicate, reference_authorization.go:boundedSelectedInitiative, reference_authorization.go:boundedSelectedPipeline, reference_authorization.go:boundedSelectedRelease)",
         "server/notification_sources.go:readNotificationSources"

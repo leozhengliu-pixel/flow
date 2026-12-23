@@ -274,13 +274,15 @@ func (s *server) chatPersonalNotificationItem(ctx context.Context, record domain
 	if err != nil {
 		return notificationEmailItem{}, "", err
 	}
-	deliverable, err := s.deliverableNotifications(ctx, record.WorkspaceKey, payload.UserID, []domain.Notification{notification})
+	judged := []domain.Notification{notification}
+	deliverable, err := s.deliverableNotifications(ctx, record.WorkspaceKey, payload.UserID, judged)
 	if err != nil {
 		return notificationEmailItem{}, "", err
 	}
 	if !deliverable[notification.ID] {
 		return notificationEmailItem{}, chatPersonalNoAccess, nil
 	}
+	notification = judged[0]
 	if display != nil && notification.ReviewID != "" {
 		if err := display.LoadReview(ctx, notification.ReviewID); err != nil {
 			return notificationEmailItem{}, "", err

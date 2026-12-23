@@ -115,7 +115,7 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 				r.Data.Users = append(r.Data.Users, header.Interface().(domain.User))
 			}
 		}
-		fields := []string{"id", "type", "issueId", "reviewId", "title", "text", "actor.id", "actor.name", "actor.displayName", "actor.email", "actor.avatarUrl", "actor.app", "actor.builtinAgent", "sourceType", "sourceId", "projectId", "payload.updates"}
+		fields := []string{"id", "type", "issueId", "reviewId", "title", "text", "actor.id", "actor.name", "actor.displayName", "actor.email", "actor.avatarUrl", "actor.app", "actor.builtinAgent", "sourceType", "sourceId", "projectId", "payload.updates", "createdAt", "archivedAt", "deletedAt"}
 		values, queryErr := s.deliveryDisplayColumns(ctx, r.owner, "workspace_content_records", "workspace_key=? AND kind='notification' AND id=?", []any{workspace, delivery.NotificationID}, fields)
 		// The original full snapshot ignores missing/query-failed notification
 		// lookups and lets the email dispatcher report unavailable sources.
@@ -128,6 +128,12 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 		notification := domain.Notification{ID: values[0], RecipientID: delivery.RecipientID, SourceType: values[13], SourceID: values[14], Type: values[1], IssueID: values[2], ReviewID: values[3], Title: values[4], Text: values[5],
 			Actor: domain.User{ID: values[6], Name: values[7], DisplayName: values[8], Email: values[9], AvatarURL: values[10], App: values[11] == "true" || values[11] == "1", BuiltinAgent: values[12] == "true" || values[12] == "1"}}
 		notification.ProjectID = values[15]
+		notification.CreatedAt, _ = time.Parse(time.RFC3339Nano, values[17])
+		for index, at := range []**time.Time{&notification.ArchivedAt, &notification.DeletedAt} {
+			if value, err := time.Parse(time.RFC3339Nano, values[18+index]); err == nil {
+				*at = &value
+			}
+		}
 		// The updates name the projects and initiatives a notification is
 		// about; a list that cannot be read names none of them.
 		if values[16] != "" {

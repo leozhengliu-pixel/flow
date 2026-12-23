@@ -4,10 +4,32 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
+
+// The app's own reminders about project updates. They are stored without a title
+// or a text; the inbox writes both itself.
+const (
+	notificationProjectUpdateOverdue = "projectUpdateReminder"
+	notificationProjectUpdateDue     = "projectUpdateDueReminder"
+)
+
+// projectUpdateReminderAge is how long such a reminder may wait to be sent: a
+// digest of Friday evening leaves on Monday morning.
+const projectUpdateReminderAge = 3 * 24 * time.Hour
+
+func projectUpdateReminder(notification domain.Notification) bool {
+	return notification.Type == notificationProjectUpdateOverdue || notification.Type == notificationProjectUpdateDue
+}
+
+// outdatedProjectUpdateReminder reports a reminder that is no longer worth
+// sending: an update answered it, it was removed, or it waited too long.
+func outdatedProjectUpdateReminder(notification domain.Notification) bool {
+	return projectUpdateReminder(notification) && (notification.ArchivedAt != nil || notification.DeletedAt != nil || time.Since(notification.CreatedAt) > projectUpdateReminderAge)
+}
 
 // notificationSources are the projects, initiatives and reviews that
 // notifications are about.

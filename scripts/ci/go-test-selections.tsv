@@ -391,6 +391,8 @@ dialect	./cmd/server	TestPortfolioWriteAuthorizationGolden
 dialect	./cmd/server	TestProjectTemplateLargeReadOutcomes
 dialect	./cmd/server	TestProjectTemplateListDifferential
 dialect	./cmd/server	TestProjectTemplateWriteAggregateHold
+dialect	./cmd/server	TestProjectUpdateReminderIsMailed
+dialect	./cmd/server	TestProjectUpdateReminderIsSentToChat
 dialect	./cmd/server	TestProjectVisibilityBoundary
 dialect	./cmd/server	TestProjectVisibilityDifferential
 dialect	./cmd/server	TestProviderVerificationDifferential

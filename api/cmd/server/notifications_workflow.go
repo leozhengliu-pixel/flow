@@ -371,10 +371,12 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 		} else {
 			notificationIndex := slices.IndexFunc(data.Notifications, func(item domain.Notification) bool { return item.ID == delivery.NotificationID })
 			recipient := userByID(&data, delivery.RecipientID)
+			var notification []domain.Notification
 			if notificationIndex >= 0 && recipient != nil {
+				notification = []domain.Notification{data.Notifications[notificationIndex]}
 				// The recipient may have lost the source since it was queued.
 				var deliverable map[string]bool
-				deliverable, accessErr = s.deliverableNotifications(ctx, key, delivery.RecipientID, data.Notifications[notificationIndex:notificationIndex+1])
+				deliverable, accessErr = s.deliverableNotifications(ctx, key, delivery.RecipientID, notification)
 				if accessErr == nil && !deliverable[delivery.NotificationID] {
 					s.dropNotificationDelivery(ctx, key, delivery.ID)
 					continue
@@ -384,7 +386,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				status, message = "failed", accessErr.Error()
 			} else if notificationIndex < 0 || recipient == nil {
 				status, message = "failed", "notification source is unavailable"
-			} else if item, err := s.notificationEmailItem(&data, key, data.Notifications[notificationIndex]); err != nil {
+			} else if item, err := s.notificationEmailItem(&data, key, notification[0]); err != nil {
 				status, message = "failed", err.Error()
 			} else if err := s.mailer.sendNotificationEmail(recipient.Email, key, item.Title, []notificationEmailItem{item}, data.WorkspaceSettings.HIPAACompliance); err != nil {
 				status, message = "failed", err.Error()

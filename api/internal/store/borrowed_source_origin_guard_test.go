@@ -189,9 +189,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
 		"cycle_schedule_write.go":        "0f6d334505ed570a6c9ec9b0a2bd8a2e4ebbecba0bf225d3b68d12fc03f86d64",
 		// Re-audited: a notification also carries its projectId and the updates
-		// it names, read by the same two column reads. No new origin, scope
-		// filter or carrier.
-		"delivery_context.go":              "854195f8677fb4e6c1ca2cd1e875da75fb5996fbe126610d09b5f3a7aef5f599",
+		// it names and its creation, archive and deletion times, read by the same
+		// two column reads. No new origin, scope filter or carrier.
+		"delivery_context.go":              "9061042468050a11e765b06adf59908682eb97398e718c1d0e956e4ed6dc1bef",
 		"desktop_ack_write.go":             "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "943ec82afbed8c4e6900d16b76beb22aa765a3e0c9029f5abe4dd5c0b115af26",

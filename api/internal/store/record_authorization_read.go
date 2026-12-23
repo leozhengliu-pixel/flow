@@ -40,7 +40,7 @@ var recordAuthorizationKinds = map[string]recordAuthorizationKind{
 	},
 	// Exact-ID project headers: the literal projection's visibleProjects.
 	"projects": {
-		typ: reflect.TypeFor[domain.Project](), fields: []string{"ID", "TeamIDs"}, match: []string{"id"},
+		typ: reflect.TypeFor[domain.Project](), fields: []string{"ID", "Name", "TeamIDs"}, match: []string{"id"},
 		assign: func(data *domain.Bootstrap, value reflect.Value) {
 			data.Projects = append(data.Projects, value.Interface().(domain.Project))
 		},
