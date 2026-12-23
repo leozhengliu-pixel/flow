@@ -915,6 +915,7 @@ dialect	./cmd/server	TestTriageTeamMoveMembershipRemovedConcurrently
 dialect	./cmd/server	TestTriageThousandGenerationGolden
 dialect	./cmd/server	TestTriageUntouchedPeerWriteSurvivesReload
 dialect	./cmd/server	TestUncoveredWorkspaceDoesNotStopBackgroundPasses
+dialect	./cmd/server	TestUneditedUserSettingsStayUnstored
 dialect	./cmd/server	TestUnregisteredColdPagedAuthorizationReusesRequestView
 dialect	./cmd/server	TestUnregisteredColdPagedAuthorizationViewRace
 dialect	./cmd/server	TestUploadSettingsBudgetDifferential

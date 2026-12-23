@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -76,5 +77,38 @@ func TestFirstStoredSettings(t *testing.T) {
 	}
 	if len(data.ProjectStatuses) != 5 || data.ProjectStatuses[0].Name != "Ideas" {
 		t.Errorf("reopened project statuses = %+v", data.ProjectStatuses)
+	}
+}
+
+func TestUneditedUserSettingsStayUnstored(t *testing.T) {
+	db := newScaleDatabase(t)
+	member := db.register(t, "New member")
+	if err := db.repo.EnsureWorkspaceMembership(t.Context(), db.workspaceID, member.ID); err != nil {
+		t.Fatal(err)
+	}
+	db.reopen(t)
+	image, ok := db.repo.WorkspaceMetadataFields(db.key, "userSettings")
+	prior, found := image.UserSettings[member.ID]
+	if !ok || !found {
+		t.Fatal("missing default settings")
+	}
+	db.reopen(t)
+	// Restore the same preferences from an earlier load and edit only the owner.
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.settings", "", nil, func(data *domain.Bootstrap) error {
+		if prior.UpdatedAt.Equal(data.UserSettings[member.ID].UpdatedAt) {
+			return errors.New("expected a new load timestamp")
+		}
+		data.UserSettings[member.ID] = prior
+		owner := data.UserSettings[db.users[0].ID]
+		owner.JobTitle = "Editor"
+		data.UserSettings[owner.UserID] = owner
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reader := scaleDB{db.sqlDB(t), db.config.Driver}
+	var count int
+	if err := reader.QueryRow(`SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='userSettings' AND record_key=?`, db.key, member.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("unedited member settings rows = %d, %v", count, err)
 	}
 }
