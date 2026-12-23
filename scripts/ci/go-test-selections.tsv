@@ -1651,6 +1651,8 @@ dialect	./internal/store	TestRealtimeRecordFullEncoding
 dialect	./internal/store	TestRealtimeRecordLiteralTable
 dialect	./internal/store	TestRealtimeRecordOwnershipAndCurrentGeneration
 dialect	./internal/store	TestRealtimeRecordWarmReloadBoundedBodies
+dialect	./internal/store	TestRecordCaptureDeleteCounts
+dialect	./internal/store	TestRecordCaptureDeleteRetriesWithCurrentRow
 dialect	./internal/store	TestRecordJournalMySQLCheckpointUsesCurrentOmissions
 dialect	./internal/store	TestRecordJournalSeedResumesPrimaryKeyPage
 dialect	./internal/store	TestRecordMutationPreservesInputsAndPublication
@@ -2299,6 +2301,8 @@ mysql-capture	./internal/store	TestMySQLAuthorizationEpochTriggerUpgrade
 mysql-capture	./internal/store	TestProjectProgressCompactionMaintenance
 mysql-capture	./internal/store	TestRecordCaptureAnalysesEveryWriterLiteral
 mysql-capture	./internal/store	TestRecordCaptureConcurrentWritersInCursorOrder
+mysql-capture	./internal/store	TestRecordCaptureDeleteCounts
+mysql-capture	./internal/store	TestRecordCaptureDeleteRetriesWithCurrentRow
 mysql-capture	./internal/store	TestRecordCaptureDynamicStatements
 mysql-capture	./internal/store	TestRecordCaptureRestrictedStartup
 mysql-capture	./internal/store	TestRecordCaptureRollbackLeavesNoJournal
