@@ -93,7 +93,7 @@ func privateTeamSettingsPatch(input domain.TeamSettingsMutationInput) bool {
 	return input.Access != nil && *input.Access == "private"
 }
 
-func (s *SQLiteStore) authorizeTeamSettingsWrite(ctx context.Context, tx *sqlTx, data *domain.Bootstrap, teamID string, actor domain.User, authorization *TeamSettingsPatchAuthorization) (issueQueryMembership, error) {
+func (s *SQLiteStore) authorizeTeamSettingsWrite(ctx context.Context, tx *sqlTx, data *domain.Bootstrap, teamID string, input domain.TeamSettingsMutationInput, actor domain.User, authorization *TeamSettingsPatchAuthorization) (issueQueryMembership, error) {
 	if actor.ID == "" || data.Workspace.ID != authorization.WorkspaceID {
 		return issueQueryMembership{}, ErrAuthForbidden
 	}
@@ -101,9 +101,14 @@ func (s *SQLiteStore) authorizeTeamSettingsWrite(ctx context.Context, tx *sqlTx,
 	if teamID == "" {
 		return issueQueryMembership{}, ErrAuthForbidden
 	}
-	teamIDs := []string{}
-	for id := teamID; id != "" && !slices.Contains(teamIDs, id); id = data.TeamSettings[id].ParentTeamID {
-		teamIDs = append(teamIDs, id)
+	teamIDs := teamChain(data.TeamSettings, teamID)
+	if input.ParentTeamID != nil {
+		// The callback decides with these grants who may move a team there.
+		for _, id := range teamChain(data.TeamSettings, *input.ParentTeamID) {
+			if !slices.Contains(teamIDs, id) {
+				teamIDs = append(teamIDs, id)
+			}
+		}
 	}
 	membership, err := s.readTeamSettingsMemberships(ctx, tx, data.Workspace.ID, actor.ID, teamIDs)
 	if err != nil {

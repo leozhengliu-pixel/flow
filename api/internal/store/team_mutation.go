@@ -168,7 +168,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		if tx != nil {
 			tx.ctx = ctx
 			var err error
-			settingsMembership, err = s.authorizeTeamSettingsWrite(ctx, tx, &current, mutationAggregateID(ctx), actor, patch.authorization)
+			settingsMembership, err = s.authorizeTeamSettingsWrite(ctx, tx, &current, mutationAggregateID(ctx), settingsInput, actor, patch.authorization)
 			if err != nil {
 				return err
 			}
@@ -294,6 +294,14 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			}
 		}
 		if len(upserts) > 0 || membersChanged || teamMembersChanged || cascade != nil {
+			payload := payload
+			if tx != nil && settingsInput.ParentTeamID != nil && *settingsInput.ParentTeamID == snap.oldSettings.ParentTeamID {
+				// The same parent team again moves nobody: its members stay as
+				// they are.
+				unmoved := settingsInput
+				unmoved.ParentTeamID = nil
+				payload = unmoved
+			}
 			payloadRaw, err := json.Marshal(payload)
 			if err != nil {
 				rollbackTeamMutation(&next, &snap, aggregateID)
@@ -1131,6 +1139,11 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 		if json.Unmarshal(event.Payload, &change) == nil && change["parentTeamId"] != nil {
 			if err := syncTeamAncestorMembers(ctx, tx, next, event.AggregateID); err != nil {
 				return 0, err
+			}
+			if parentID := next.TeamSettings[event.AggregateID].ParentTeamID; parentID != "" {
+				if err := s.checkTeamParentsUnchanged(ctx, tx, workspaceKey, &next, parentID); err != nil {
+					return 0, err
+				}
 			}
 		}
 	}

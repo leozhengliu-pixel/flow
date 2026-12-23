@@ -301,6 +301,7 @@ func developmentTeamMemberAudit(data *domain.Bootstrap, r *http.Request, reason 
 // origin to an origin mismatch.
 func writeTeamMemberError(w http.ResponseWriter, err error, kept *domain.TeamMemberKept) {
 	var mismatch store.TeamMemberOriginMismatchError
+	var refusal teamMembershipRefusal
 	switch {
 	case errors.As(err, &mismatch):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "TEAM_MEMBER_ORIGIN_MISMATCH", "origin": mismatch.Origin})
@@ -310,6 +311,8 @@ func writeTeamMemberError(w http.ResponseWriter, err error, kept *domain.TeamMem
 			body["origin"] = kept.Origin
 		}
 		writeJSON(w, http.StatusConflict, body)
+	case errors.As(err, &refusal):
+		writeError(w, http.StatusForbidden, refusal.Error())
 	case errors.Is(err, store.ErrInvalidTeamMemberOrigin):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, errLastActiveTeam):
@@ -367,6 +370,9 @@ func (s *server) changeTeamMember(r *http.Request, workspace, workspaceID string
 				return store.TeamMembershipChangeResult{}, errLastActiveTeam
 			}
 		}
+	}
+	if request.Member {
+		checkTeamMembershipGains(r, &request)
 	}
 	result, err := s.store.ChangeTeamMembership(r.Context(), request)
 	if err == nil && !request.DryRun {
@@ -757,7 +763,14 @@ func (s *server) syncTeamMemberships(w http.ResponseWriter, r *http.Request) {
 	}
 	slices.Sort(addIDs)
 	for _, userID := range addIDs {
-		changed, err := s.store.ChangeTeamMembership(r.Context(), store.TeamMembershipChangeRequest{WorkspaceID: data.Workspace.ID, TeamID: team.ID, UserID: userID, Member: true, Role: "member", Origin: origin, DryRun: input.DryRun})
+		request := store.TeamMembershipChangeRequest{WorkspaceID: data.Workspace.ID, TeamID: team.ID, UserID: userID, Member: true, Role: "member", Origin: origin, DryRun: input.DryRun}
+		checkTeamMembershipGains(r, &request)
+		changed, err := s.store.ChangeTeamMembership(r.Context(), request)
+		var refusal teamMembershipRefusal
+		if errors.As(err, &refusal) {
+			result.Skipped = append(result.Skipped, domain.TeamMemberKept{TeamID: team.ID, UserID: userID, Reason: domain.TeamMemberSkippedNotAllowed})
+			continue
+		}
 		if err != nil {
 			audit(append(slices.Clone(result.Added), result.Removed...))
 			writeTeamMemberError(w, err, nil)

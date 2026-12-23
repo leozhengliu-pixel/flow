@@ -959,8 +959,8 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if selfService && joining && !workspaceAdminRole(role) {
 		teamID := s.store.ResolveTeamID(key, teamIDFromWorkspacePath(r.URL.Path))
 		settings := data.TeamSettings[teamID]
-		if role == "guest" || strings.EqualFold(settings.Access, "private") || strings.EqualFold(settings.Access, "restricted") || strings.EqualFold(settings.MembershipRestriction, "members") || strings.EqualFold(settings.MembershipRestriction, "owners") {
-			writeError(w, http.StatusForbidden, "This team requires an invitation")
+		if teamNeedsInvitation(settings, role) {
+			writeError(w, http.StatusForbidden, teamInvitationRequired.Error())
 			return false
 		}
 	}
@@ -2655,7 +2655,7 @@ func (s *server) createInvitation(w http.ResponseWriter, r *http.Request) {
 	}
 	input.TeamIDs = uniqueStrings(input.TeamIDs)
 	if !s.authDisabled {
-		team, denied, err := s.inviteTeamDenied(r, data, input.TeamIDs)
+		team, denied, err := s.inviteTeamDenied(r, data, input.TeamIDs, input.Role)
 		if err != nil {
 			respondMutation(w, store.PreWriteDatabaseError(err), http.StatusCreated, nil)
 			return
@@ -2728,9 +2728,10 @@ func (s *server) createInvitation(w http.ResponseWriter, r *http.Request) {
 // inviteTeamDenied reports the first team an invitation names that the inviter may not add people to. Invitations
 // of any role can name teams (the invitee joins them when they accept), under the rule for adding a member to a
 // team directly: workspace admins may use any team, private ones included; anyone else needs the team's member
-// management permission, which also requires being on a private team. A team that does not exist is left to the
-// store, which refuses it as an invalid team.
-func (s *server) inviteTeamDenied(r *http.Request, data domain.Bootstrap, teamIDs []string) (domain.Team, bool, error) {
+// management permission, which also requires being on a private team. Everyone but a guest also joins the parent
+// teams, so these need it too; the answer names the team of the invitation. A team that does not exist is left to
+// the store, which refuses it as an invalid team.
+func (s *server) inviteTeamDenied(r *http.Request, data domain.Bootstrap, teamIDs []string, invitedRole string) (domain.Team, bool, error) {
 	if len(teamIDs) == 0 {
 		return domain.Team{}, false, nil
 	}
@@ -2742,22 +2743,41 @@ func (s *server) inviteTeamDenied(r *http.Request, data domain.Bootstrap, teamID
 	if status != "active" {
 		return domain.Team{}, false, store.ErrAuthForbidden
 	}
-	if workspaceAdminRole(role) {
+	key, keyed := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+	limited := keyed && apiKeyTeamRestrictionSelected(key)
+	if workspaceAdminRole(role) && !limited {
 		return domain.Team{}, false, nil
 	}
+	allowed := map[string]bool{}
 	for _, teamID := range teamIDs {
 		index := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID })
 		if index < 0 {
 			continue
 		}
-		team := data.Teams[index]
-		settings := data.TeamSettings[teamID]
-		teamRole, err := s.store.TeamRole(r.Context(), data.Workspace.ID, teamID, actorID)
-		if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
-			return domain.Team{}, false, err
-		}
-		if team.Private && teamRole == "" || !teamOperationAllowed(settings, settings.MemberPermission, teamRole, role) {
-			return team, true, nil
+		named := data.Teams[index]
+		seen := map[string]bool{}
+		for id := teamID; id != "" && !seen[id]; id = data.TeamSettings[id].ParentTeamID {
+			seen[id] = true
+			if invitedRole == "guest" && id != teamID {
+				break
+			}
+			if allowed[id] {
+				continue
+			}
+			if limited && !slices.Contains(key.TeamIDs, id) {
+				return named, true, nil
+			}
+			if !workspaceAdminRole(role) {
+				settings := data.TeamSettings[id]
+				teamRole, err := s.store.TeamRole(r.Context(), data.Workspace.ID, id, actorID)
+				if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
+					return domain.Team{}, false, err
+				}
+				if named.Private && id == teamID && teamRole == "" || !teamOperationAllowed(settings, settings.MemberPermission, teamRole, role) {
+					return named, true, nil
+				}
+			}
+			allowed[id] = true
 		}
 	}
 	return domain.Team{}, false, nil

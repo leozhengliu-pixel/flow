@@ -1657,7 +1657,7 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 			}
 			changes = append(changes, change)
 		}
-		inherited, err := addTeamAncestorMemberships(ctx, tx, metadata, teamID, userID, role, domain.TeamMemberOriginInvitation, false)
+		inherited, err := addTeamAncestorMemberships(ctx, tx, metadata, teamChain(metadata.TeamSettings, teamID), userID, role, domain.TeamMemberOriginInvitation, false)
 		if err != nil {
 			return InvitationAcceptance{}, err
 		}

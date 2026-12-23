@@ -2268,6 +2268,9 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		if input.ParentTeamID != "" && !s.authDisabled && !canManageTeamHierarchy(data, input.ParentTeamID, data.Viewer.ID) {
 			return store.ErrAuthForbidden
 		}
+		if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && input.ParentTeamID != "" && apiKeyTeamRestrictionSelected(key) && !slices.Contains(key.TeamIDs, input.ParentTeamID) {
+			return store.ErrAuthForbidden
+		}
 		if len(data.TeamMembers) == 0 && len(persistedTeamMembers) > 0 {
 			data.TeamMembers = slices.Clone(persistedTeamMembers)
 		}
