@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +23,15 @@ func checkSaveProjectIndex(t *testing.T, view *SQLiteStore, ws string, doc domai
 }
 
 // As in a save, the copy is taken before the snapshot's first read.
+func saveLinksEdit(view *SQLiteStore, ws string, doc domain.Document, stamp copyStamp) *residentDocumentEdit {
+	return &residentDocumentEdit{
+		store: view, workspace: ws, owner: &ResourceRead{store: view},
+		profile:   &documentUpdateImageProfile{},
+		base:      &documentPointBase{selectedID: doc.ID, documents: []documentPointRecord[domain.Document]{{value: doc}}},
+		saveFence: &documentSaveFence{stamp: stamp, versions: make(map[RecordKey]int64)},
+	}
+}
+
 func checkSaveProjectSnapshot(t *testing.T, view *SQLiteStore, ws string, doc domain.Document, reason string, opened func(*metadataLogicalSource)) []string {
 	t.Helper()
 	ctx := t.Context()
@@ -39,12 +49,7 @@ func checkSaveProjectSnapshot(t *testing.T, view *SQLiteStore, ws string, doc do
 		t.Fatal(err)
 	}
 	opened(source)
-	edit := residentDocumentEdit{
-		store: view, workspace: ws, owner: &ResourceRead{store: view},
-		profile:   &documentUpdateImageProfile{},
-		base:      &documentPointBase{selectedID: doc.ID, documents: []documentPointRecord[domain.Document]{{value: doc}}},
-		saveFence: &documentSaveFence{stamp: stamp, versions: make(map[RecordKey]int64)},
-	}
+	edit := saveLinksEdit(view, ws, doc, stamp)
 	defer edit.owner.Close()
 	want, err := edit.reverseProjects(ctx, tx)
 	if err != nil {
@@ -228,11 +233,7 @@ func TestDocumentSaveProjectIndexRecordKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	edit := residentDocumentEdit{
-		store: view, workspace: ws, owner: &ResourceRead{store: view}, profile: &documentUpdateImageProfile{},
-		base:      &documentPointBase{selectedID: doc, documents: []documentPointRecord[domain.Document]{{value: domain.Document{ID: doc}}}},
-		saveFence: &documentSaveFence{stamp: stamp, versions: make(map[RecordKey]int64)},
-	}
+	edit := saveLinksEdit(view, ws, domain.Document{ID: doc}, stamp)
 	defer edit.owner.Close()
 	if ids, _, reason, err := edit.indexedSaveProjects(ctx, source, nil); err != nil || reason != "project-index.hit" || !slices.Equal(ids, []string{"ci-project-own"}) {
 		t.Fatalf("the index must name the project by its ID: %q %s %v", ids, reason, err)
@@ -245,6 +246,112 @@ func TestDocumentSaveProjectIndexRecordKey(t *testing.T) {
 	}
 	if after["project-index.incomplete"] != before["project-index.incomplete"]+1 || after["project-index.hit"] != before["project-index.hit"] {
 		t.Fatalf("lookups before %v after %v", before, after)
+	}
+}
+
+// An index that names a project without a record leads to the search. Nothing
+// that the index led to may stay: no reserved work, no version to lock.
+func TestDocumentSaveProjectIndexForgotten(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	ctx := t.Context()
+	doc := domain.Document{ID: "ci-doc-0"}
+	const linked, other, renamed = "ci-project-00", "ci-project-01", "ci-project-02"
+	tx := projectSplitTx(t, f)
+	for id, resources := range map[string][]domain.ProjectResource{linked: {{ID: doc.ID}}, other: nil, renamed: nil} {
+		journalScalePut(t, tx, ws, "projects", id, domain.Project{ID: id, Name: id, Resources: resources})
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	source, err := view.retainMetadataLogicalSource(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Release()
+	field, _, _ := metadataLogicalField("projects")
+	index := source.fields[field].documentProjectIndex()
+	if index == nil {
+		t.Fatal("no index after the reload")
+	}
+	index.resources[doc.ID] = []int{index.projects[linked][0], index.projects[other][0], index.projects[renamed][0]}
+	index.rows[index.projects[renamed][0]].id = "ci-project-none"
+	if view.dialect == "sqlite" {
+		// SQLite names several projects only with the records of the reload.
+		records := source.fenceState.Load().records["projects"]
+		records["ci-project-none"] = records[renamed]
+		delete(records, renamed)
+	}
+	read, err := view.db.BeginTx(ctx, metadataReadOptions(view.dialect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Rollback()
+	stamp, err := readMetadataStamp(ctx, read, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := func(source *metadataLogicalSource, reason string) (*residentDocumentEdit, int) {
+		t.Helper()
+		edit := saveLinksEdit(view, ws, doc, stamp)
+		t.Cleanup(edit.owner.Close)
+		used, before := view.MetadataWorkUsedForTesting(), ResidentWriteStatsForTesting()
+		if err := edit.readSaveLinks(ctx, read, source, nil); err != nil {
+			t.Fatal(err)
+		}
+		after := ResidentWriteStatsForTesting()
+		if after[reason] != before[reason]+1 || after["project-index.hit"] != before["project-index.hit"] {
+			t.Fatalf("lookups before %v after %v", before, after)
+		}
+		return edit, view.MetadataWorkUsedForTesting() - used
+	}
+	want, searched := links(nil, "project-index.no-source")
+	got, held := links(source, "project-index.incomplete")
+	if !slices.Equal(got.saveFence.reverse, []string{linked}) || !reflect.DeepEqual(got.saveFence, want.saveFence) {
+		t.Fatalf("after the search %+v, want %+v", got.saveFence, want.saveFence)
+	}
+	if !reflect.DeepEqual(got.base.projects, want.base.projects) || !reflect.DeepEqual(got.base.data.Projects, want.base.data.Projects) {
+		t.Fatalf("projects %+v, want %+v", got.base.projects, want.base.projects)
+	}
+	if searched == 0 || held != searched {
+		t.Fatalf("the save holds %d bytes of work, a plain search %d", held, searched)
+	}
+}
+
+// A save takes its copy after BeginTx and before the first read. That is only
+// right if the first read opens the snapshot, not BeginTx.
+func TestDocumentSaveProjectIndexSnapshotStart(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	if view.dialect == "sqlite" && (view.db.snapshots == nil || !view.db.useSQLiteSnapshots) {
+		t.Skip("one connection")
+	}
+	ctx := t.Context()
+	read, err := view.db.BeginTx(ctx, metadataReadOptions(view.dialect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Rollback()
+	commit := func(name string) copyStamp {
+		t.Helper()
+		tx := projectSplitTx(t, f)
+		journalScalePut(t, tx, ws, "projects", "ci-project-00", domain.Project{ID: "ci-project-00", Name: name})
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		stamp, err := readMetadataStamp(ctx, f.db, ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stamp
+	}
+	first := commit("before the first read")
+	for _, step := range []string{"first read", "read after another commit"} {
+		if got, err := readMetadataStamp(ctx, read, ws); err != nil || got != first {
+			t.Fatalf("%s: %+v, want %+v: %v", step, got, first, err)
+		}
+		if second := commit(step); second == first {
+			t.Fatal("the commit did not count")
+		}
 	}
 }
 

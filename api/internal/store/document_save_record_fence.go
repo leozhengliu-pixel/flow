@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -445,10 +446,7 @@ func (e *residentDocumentEdit) prepareReverseProjects(ctx context.Context, tx *s
 	}
 	scan := func(reason string, haveSum bool) ([]string, bool, error) {
 		// The scan owns its result. Return the index copy's budget first.
-		for _, release := range e.owner.release[mark:] {
-			release()
-		}
-		e.owner.release = e.owner.release[:mark]
+		e.releaseFrom(mark)
 		countSaveLookup(reason)
 		if !haveSum {
 			sum, err := e.projectVersionSum(ctx, tx)
@@ -513,11 +511,19 @@ func (e *residentDocumentEdit) prepareReverseProjects(ctx context.Context, tx *s
 	return ids, true, err
 }
 
+// releaseFrom returns what was reserved after mark.
+func (e *residentDocumentEdit) releaseFrom(mark int) {
+	for _, release := range e.owner.release[mark:] {
+		release()
+	}
+	e.owner.release = e.owner.release[:mark]
+}
+
 func (e *residentDocumentEdit) readSaveLinks(ctx context.Context, tx *sqlTx, source *metadataLogicalSource, sourceErr error) error {
 	b := e.base
 	ids := slices.Clone(e.profile.request.ProjectIDs)
 	issues := slices.Clone(e.profile.scope.IssueIDs)
-	indexed := false
+	mark, indexed := len(e.owner.release), false
 	if doc, ok := b.selectedDocument(); ok {
 		var err error
 		e.saveFence.reverse, indexed, err = e.prepareReverseProjects(ctx, tx, source, sourceErr)
@@ -528,6 +534,27 @@ func (e *residentDocumentEdit) readSaveLinks(ctx context.Context, tx *sqlTx, sou
 		if e.profile.request.ReadExistingIssue && doc.IssueID != "" {
 			issues = append(issues, doc.IssueID)
 		}
+	}
+	missing, err := e.readSaveProjects(ctx, tx, ids, indexed)
+	if err != nil {
+		return err
+	}
+	if missing {
+		// The index names a project by its own ID and SQL by its record key.
+		// The same snapshot has no such record, so the index does not fit.
+		// Forget all that it led to and search as if there was none.
+		countSaveLookup("project-index.incomplete")
+		e.releaseFrom(mark)
+		b.projects, b.data.Projects = nil, nil
+		maps.DeleteFunc(e.saveFence.versions, func(key RecordKey, _ int64) bool { return key.Kind == "projects" })
+		if e.saveFence.reverse, err = e.reverseProjects(ctx, tx); err != nil {
+			return err
+		}
+		if _, err = e.readSaveProjects(ctx, tx, ids, false); err != nil {
+			return err
+		}
+	} else if indexed {
+		countSaveLookup("project-index.hit")
 	}
 	if len(issues) != 0 {
 		rows := e.store.newIssueMutationRows(tx, e.workspace)
@@ -540,24 +567,6 @@ func (e *residentDocumentEdit) readSaveLinks(ctx context.Context, tx *sqlTx, sou
 		for _, record := range records {
 			b.data.Issues = append(b.data.Issues, record.issue)
 		}
-	}
-	missing, err := e.readSaveProjects(ctx, tx, ids, indexed)
-	if err != nil {
-		return err
-	}
-	if missing {
-		// The index names a project by its own ID and SQL by its record key.
-		// The same snapshot has no such record, so the index does not fit.
-		countSaveLookup("project-index.incomplete")
-		b.projects, b.data.Projects = nil, nil
-		if e.saveFence.reverse, err = e.reverseProjects(ctx, tx); err != nil {
-			return err
-		}
-		_, err = e.readSaveProjects(ctx, tx, ids, false)
-		return err
-	}
-	if indexed {
-		countSaveLookup("project-index.hit")
 	}
 	return nil
 }

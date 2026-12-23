@@ -1437,6 +1437,7 @@ dialect	./internal/store	TestDocumentSaveKeepsIndexesWhenSavesRace
 dialect	./internal/store	TestDocumentSaveSeveralProjectsAfterSave
 dialect	./internal/store	TestDocumentSaveMySQLCommitAllowsJournalLatency
 dialect	./internal/store	TestDocumentSaveProjectIndex
+dialect	./internal/store	TestDocumentSaveProjectIndexForgotten
 dialect	./internal/store	TestDocumentSaveProjectIndexOrderBudget
 dialect	./internal/store	TestDocumentSaveProjectIndexPartial
 dialect	./internal/store	TestDocumentSaveProjectIndexRandom
@@ -1444,6 +1445,7 @@ dialect	./internal/store	TestDocumentSaveProjectIndexRecordKey
 dialect	./internal/store	TestDocumentSaveProjectIndexRepair
 dialect	./internal/store	TestDocumentSaveProjectIndexSQLiteKeys
 dialect	./internal/store	TestDocumentSaveProjectIndexShardOrder
+dialect	./internal/store	TestDocumentSaveProjectIndexSnapshotStart
 dialect	./internal/store	TestDocumentSaveRechecksCollaborationLookupsBeforeCommit
 dialect	./internal/store	TestDocumentSaveStaleInstalledSourceRefusesScopedWriter
 dialect	./internal/store	TestDocumentSaveWithoutRoomForIndexes
