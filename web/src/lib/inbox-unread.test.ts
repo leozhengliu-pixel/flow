@@ -21,6 +21,9 @@ describe('inbox unread (paged workspaces)', () => {
     expect(inboxAccessChanged({ type: 'workspace_member.updated', payload: { userId: 'me' } }, 'me')).toBe(true)
     expect(inboxAccessChanged({ type: 'workspace_member.updated', payload: { userId: 'other' } }, 'me')).toBe(false)
     for (const type of ['comment.created', 'team.resource_pinned', 'presence.updated']) expect(inboxAccessChanged({ type }, 'me')).toBe(false)
+    // A new name or icon opens and closes nothing.
+    expect(inboxAccessChanged({ type: 'team.updated', payload: { name: 'Design', icon: 'Pen' } }, 'me')).toBe(false)
+    expect(inboxAccessChanged({ type: 'team.updated', payload: { name: 'Design', private: true } }, 'me')).toBe(true)
   })
 
   it('a steady event stream costs one count request per window', async () => {
@@ -31,6 +34,23 @@ describe('inbox unread (paged workspaces)', () => {
     expect(fetchInboxNotifications).toHaveBeenCalledWith('?limit=1')
     await vi.advanceTimersByTimeAsync(2000)
     expect(inboxUnread.state).toEqual({ count: 4, workspaceKey: 'acme' })
+  })
+
+  it('a thousand access changes in a second cost two count requests', async () => {
+    vi.useFakeTimers()
+    let unreadCount = 7
+    vi.mocked(fetchInboxNotifications).mockClear()
+    vi.mocked(fetchInboxNotifications).mockImplementation(async () => ({ notifications: [], unreadCount }))
+    inboxUnread.accessChanged('storm')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inboxUnread.state).toEqual({ count: 7, workspaceKey: 'storm' })
+    for (let index = 1; index < 1000; index++) { inboxUnread.accessChanged('storm'); await vi.advanceTimersByTimeAsync(1) }
+    unreadCount = 2
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(4010)
+    expect(inboxUnread.state.count).toBe(2)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
   })
 
   it('the last number is read after the last event', async () => {

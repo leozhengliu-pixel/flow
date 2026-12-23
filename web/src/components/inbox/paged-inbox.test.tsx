@@ -206,6 +206,30 @@ describe('usePagedInbox', () => {
     await waitFor(() => expect(result.current.notifications.find(item => item.id === 'pulse-1')?.readAt).toBe('2026-10-02T00:00:00.000Z'))
   })
 
+  it('reads twice for a thousand access changes and shows the last state', async () => {
+    const { result } = renderHook(() => usePagedInbox({ enabled: true, workspaceKey: 'workspace', live: [], loadedIssues: [] }))
+    await waitFor(() => expect(result.current.notifications).toHaveLength(2))
+    vi.mocked(fetchInboxNotifications).mockClear()
+    vi.useFakeTimers()
+    try {
+      let current = list([assignment])
+      vi.mocked(fetchInboxNotifications).mockImplementation(async () => current)
+      const changed = () => window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: { id: 'e', type: 'team_member.updated', actorId: teammate.id } }))
+      // The first change counts at once.
+      await act(async () => { changed(); await vi.advanceTimersByTimeAsync(0) })
+      expect(result.current.notifications.map(item => item.id)).toEqual(['n-issue'])
+      await act(async () => {
+        for (let index = 1; index < 1000; index++) { changed(); await vi.advanceTimersByTimeAsync(1) }
+      })
+      current = list([dailyPulse])
+      expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(4001) })
+      expect(result.current.notifications.map(item => item.id)).toEqual(['pulse-1'])
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+      expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
+  })
+
   it('drops the answers to reads from before an access change', async () => {
     const closed = notification({ id: 'n-closed', title: 'Closed' })
     const answers = new Map<string, (value: NotificationList) => void>()

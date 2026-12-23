@@ -2258,7 +2258,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       }
       if (data.issueCollectionPaged && (inboxRealtimeRelevant(event, viewerId) || inboxAccessChanged(event, viewerId))) {
         // Paged inbox rows and the sidebar badge read /api/notifications, not the bootstrap.
-        inboxUnread.schedule(workspace, /^notifications?\./.test(event.type) ? 300 : 2000);
+        if (inboxAccessChanged(event, viewerId)) inboxUnread.accessChanged(workspace);
+        else inboxUnread.schedule(workspace, /^notifications?\./.test(event.type) ? 300 : 2000);
         window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: event }));
       }
       if (isPulseRealtimeEvent(event.type)) {

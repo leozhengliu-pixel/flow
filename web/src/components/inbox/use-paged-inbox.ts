@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { fetchInboxNotifications, listIssueRecords } from '@/lib/api'
-import { INBOX_ACTIVITY_EVENT, INBOX_STATE_EVENT, inboxAccessChanged, inboxUnread, type InboxStateActivity } from '@/lib/inbox-unread'
+import { INBOX_ACTIVITY_EVENT, INBOX_STATE_EVENT, accessReadWindow, inboxAccessChanged, inboxUnread, type InboxStateActivity } from '@/lib/inbox-unread'
 import type { Issue, Notification, RealtimeEvent } from '@/types/flow'
 
 /** Notifications per page (the server caps a page at 500). */
@@ -166,19 +166,21 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     if (changed.length) setPage(current => current.scope === scopeKey ? { ...current, items: upsertAll(current.items, changed) } : current)
   }, [enabled, live, scopeKey])
 
-  // Other realtime activity: batch updates and access changes re-read what is loaded, so rows can go;
+  // Other realtime activity: access changes and batch updates re-read what is loaded, so rows can go;
   // anything else re-reads the first page.
   useEffect(() => {
     if (!enabled) return
     let timer: ReturnType<typeof setTimeout> | undefined
     let full = false
+    const access = accessReadWindow()
     const onActivity = (event: Event) => {
       if (inboxUnread.overlayEnabled(workspaceKey)) return
       const detail = (event as CustomEvent<RealtimeEvent>).detail
       const entity = detail?.payload?.entity as Notification | undefined
       if (detail?.type?.startsWith('notification.') && entity && 'recipientId' in entity) { upsert(entity); return }
+      if (detail?.type && inboxAccessChanged(detail, viewerId)) { access.changed(() => void reload()); return }
       const removed = detail?.payload?.removedIssueIds
-      if (detail?.type?.startsWith('notifications.') || detail?.type && inboxAccessChanged(detail, viewerId)
+      if (detail?.type?.startsWith('notifications.')
         || removed?.length && pageRef.current.items.some(item => item.issueId && removed.includes(item.issueId))) full = true
       // One re-read per window while events keep coming (never postponed indefinitely).
       if (timer) return
@@ -209,6 +211,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     window.addEventListener(INBOX_STATE_EVENT, onState)
     return () => {
       if (timer) clearTimeout(timer)
+      access.cancel()
       window.removeEventListener(INBOX_ACTIVITY_EVENT, onActivity)
       window.removeEventListener(INBOX_STATE_EVENT, onState)
     }
