@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1009,8 +1010,8 @@ func TestCreatingTeamWhileItsParentMoves(t *testing.T) {
 	}
 }
 
-// An addition and a team settings write of the same person take that person's
-// workspace membership before the rows of the team, so neither has to run again.
+// An addition waits for the workspace membership of whoever asks before it takes
+// the rows of the team, as a team settings write of the same person does.
 func TestAddingLocksWhoeverAsksFirst(t *testing.T) {
 	f := newTeamRulesFixture(t)
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
@@ -1022,48 +1023,40 @@ func TestAddingLocksWhoeverAsksFirst(t *testing.T) {
 	owner, asking := f.person(t)
 	_, added := f.person(t)
 	team := f.team(t, owner, "", nil)
-	workspace := f.data.Workspace.ID
-	lock := func(entered chan<- struct{}) error {
-		tx, err := db.BeginTx(t.Context(), nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		if _, err := tx.ExecContext(t.Context(), fmt.Sprintf(`SELECT role FROM workspace_memberships WHERE workspace_id='%s' AND user_id='%s' FOR UPDATE`, workspace, asking.ID)); err != nil {
-			return err
-		}
-		close(entered)
-		_, err = tx.ExecContext(t.Context(), fmt.Sprintf(`SELECT role FROM team_memberships WHERE workspace_id='%s' AND team_id='%s' AND user_id='%s' FOR UPDATE`, workspace, team, asking.ID))
-		return err
-	}
-	runs, first := 0, false
-	locked := make(chan error, 1)
-	hook := func() {
-		if runs++; runs > 1 {
-			return
-		}
-		entered := make(chan struct{})
-		go func() { locked <- lock(entered) }()
-		select {
-		case <-entered:
-			first = true
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
+	var runs atomic.Int32
 	handler := newTestHandler(t, f.peers.servers[0])
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(store.WithTeamMembershipWriteHookForTesting(r.Context(), hook)))
+		handler.ServeHTTP(w, r.WithContext(store.WithTeamMembershipWriteHookForTesting(r.Context(), func() { runs.Add(1) })))
 	}))
 	defer host.Close()
-	status, answer := f.request(t, owner, "", http.MethodPut, host.URL+"/api/workspaces/"+f.key+"/teams/"+team+"/members/"+added.ID, `{"member":true,"role":"member"}`)
-	if status != http.StatusNoContent {
-		t.Errorf("adding: status %d: %.200s", status, answer)
+
+	tx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := <-locked; err != nil {
-		t.Errorf("the other transaction failed: %v", err)
+	defer tx.Rollback()
+	workspace := f.data.Workspace.ID
+	if _, err := tx.ExecContext(t.Context(), fmt.Sprintf(`SELECT role FROM workspace_memberships WHERE workspace_id='%s' AND user_id='%s' FOR UPDATE`, workspace, asking.ID)); err != nil {
+		t.Fatal(err)
 	}
-	if first || runs != 1 {
-		t.Errorf("the other transaction locked the asking person first: %t; the addition ran %d times", first, runs)
+	answered := make(chan string, 1)
+	go func() {
+		status, answer := f.request(t, owner, "", http.MethodPut, host.URL+"/api/workspaces/"+f.key+"/teams/"+team+"/members/"+added.ID, `{"member":true,"role":"member"}`)
+		answered <- fmt.Sprintf("%d %.200s", status, answer)
+	}()
+	select {
+	case answer := <-answered:
+		t.Fatalf("the addition did not wait for the asking person: %s", answer)
+	case <-time.After(time.Second):
+	}
+	if _, err := tx.ExecContext(t.Context(), fmt.Sprintf(`SELECT role FROM team_memberships WHERE workspace_id='%s' AND team_id='%s' FOR UPDATE NOWAIT`, workspace, team)); err != nil {
+		t.Errorf("the addition holds the rows of the team while it waits: %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if answer := <-answered; !strings.HasPrefix(answer, "204 ") || runs.Load() != 1 {
+		t.Errorf("adding answers %s after %d runs", answer, runs.Load())
 	}
 }
 
