@@ -1564,6 +1564,7 @@ dialect	./internal/store	TestPortfolioDocumentCreateSkipsUnrelatedSnapshotFrames
 dialect	./internal/store	TestPortfolioDocumentPublishesBeforeEventNumbering
 dialect	./internal/store	TestPostgresSearchFoldMatchesILIKE
 dialect	./internal/store	TestPostgresSearchFoldReindexesExistingCopies
+dialect	./internal/store	TestPostgresSearchFoldWritersStoreLowercase
 dialect	./internal/store	TestPresenceDocumentCurrentGeneration
 dialect	./internal/store	TestPresenceDocumentFailuresAndRelease
 dialect	./internal/store	TestPresenceDocumentNative
