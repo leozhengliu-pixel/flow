@@ -98,6 +98,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// comment_events.go. They read the mutation's data and keep nothing.
 	// internal_record_requirements.go names the route of a team's label, so that
 	// the person an application acts for is authorized for it.
+	// internalToolActor keeps the requester's IssueQueryAccess result for the
+	// call. The handlers in main.go check the stored target without retaining it.
 	// Shared views check team policy in the same read as the view and project.
 	// Cycle resources use the owning read or mutation and filter response copies only.
 	// Edits of project and initiative links, and a project's creation with
@@ -138,7 +140,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "12f6cb51c9bbade466db0b4815c5850cfff296e4e7a8449cc2f43c16ec3e273f",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "18c01b9f4fcaabc04b8570816ef89674090a6195060888a660bdf88eb9e290d2",
+		"../../cmd/server/main.go":               "d21ecd8f747c08980b889a047983c8023382d517c6aaeeb85a30c68b137c8f93",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -157,7 +159,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Create policy keeps its installed generation and projection under the returned release.
 		"issue_create_policy.go": "116fb1896a77fd4867edebbb7e66eaf1ca65f42c9d4800dab910db0651ecacb4",
 		// A point PATCH refreshes from the outer context after the failed read closes.
-		"../../cmd/server/issue_record_authorization_read.go": "cdfc03b06f8523999e33a3aa86261b776785d3b66ad87d6c03a73b43bc758b2d",
+		"../../cmd/server/issue_record_authorization_read.go": "b37c7ebc6913a6050d36bb06dd8ff551859ee877c8ea780f837ccbbcd9726079",
 		"../../cmd/server/issue_update_targets.go":            "9fcac2945c623d8824262201006ba806f9cbcb28c117c8bd020c45bfca7ab673",
 		"../../cmd/server/triage_suggestions.go":              "48b2e811a8f6ef5f5133493fce1d56fa77c95fc98307cac52ef3e03dd24ddbcb",
 		"../../cmd/server/settings_features.go":               "0b881edd3bd06e53036f77615e355b2a7e2d2cf97e92ea277ab4ec5ad562766a",
@@ -231,7 +233,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_reads.go": "0849b049c0aa356db6ab94b4294a00b1a96ac7491316653ed0cfb4076185b805",
 		// The compatibility projection borrows only a same-workspace snapshot.
 		"directory_reads.go": "52b8034c947e394339cd6309d488b363ba1976490d5da93441875c533faafc02",
-		"../../cmd/server/internal_record_requirements.go": "f637c1751e0fee2f87defe6a2eb81c5c2af81c14053f1d7d8ebe5b9c94c0adab",
+		"../../cmd/server/internal_record_requirements.go": "a209824ff407a0bef8a9d4da70fd2a5b774776d305da9e6caf932ae3228d7315",
 		"read_leaf_rows.go":              "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		"resource_authorization_read.go": "497c488e0a52c65662f60aef9c7972481af69368fd30f62eff54f36ed5466339",
 		// A resource directory can replace its installed source with owned

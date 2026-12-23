@@ -362,16 +362,16 @@ func (s *server) saveMCPLinkAttachment(ctx context.Context, actor mcpActor, data
 	if err := validateLinkAttachmentInput(&input, true); err != nil {
 		return nil, err
 	}
+	editable, err := target.authorizeWrite(ctx, s, actor, data, "link-attachments", input)
+	if err != nil {
+		return nil, err
+	}
 	if target.onDocument() {
 		attachment, err := s.saveDocumentLinkAttachment(ctx, actor.WorkspaceKey, target.document.ID, input, actor.User)
 		if err != nil {
 			return nil, target.writeError(err)
 		}
 		return mcpAttachmentResult(args, attachment, target, false), nil
-	}
-	editable, err := target.authorizeWrite(ctx, s, actor, data, "link-attachments", input)
-	if err != nil {
-		return nil, err
 	}
 	issue := target.issue
 	if current, err := s.store.IssueRecord(ctx, actor.WorkspaceKey, issue.ID); err == nil {

@@ -21,28 +21,27 @@ var toolRouteChecks = map[string]bool{"invokeMCPRoute": true, "invokeMCPRouteFor
 // a person who may only read the issue, and an administrator outside a private
 // team.
 var reviewedToolWrites = map[string]string{
-	"addMCPIssueRelation":         "only saveMCPIssue calls it, after updateIssueRecord or createIssueRecord accepted the issue",
-	"attachStoredObject":          "authorizeWrite made the route's checks; the write repeats the role on the stored issue",
+	"addMCPIssueRelation":         "saveMCPIssue resolves the related issue in the caller's view. createRelation checks both stored issues",
+	"attachStoredObject":          "authorizeWrite checks issue access. The write repeats the edit check when the projected issue establishes that role",
 	"auditCodingMCPToolCall":      "records a call of a sandbox's tool in the audit log and changes nothing else",
-	"createMCPAttachment":         "mcpAttachmentTarget.authorizeWrite makes the checks of the attachment route before the file is stored",
-	"deleteMCPComment":            "mutateAnyComment",
-	"deleteMCPDiffComment":        "the review must be visible, and only the author of a comment deletes it",
-	"deleteMCPResource":           "mcpResolveDeletion builds the deletion, which calls the route with its checks",
-	"finalizeMCPAttachmentUpload": "mcpAttachmentTarget.authorizeWrite makes the checks of the attachment route before the file is attached",
-	"mutateAnyComment":            "authorizeCommentTool makes the checks of the comment route; the write repeats those on the comment",
-	"prepareMCPAttachmentUpload":  "mcpAttachmentTarget.authorizeWrite makes the checks of the attachment route before the upload is prepared",
-	"resolveMCPDiffThread":        "the review must be visible, and guests are refused",
-	"runTriageIntelligenceWith":   "stores suggestions only; its callers check the access to the issue in triage",
-	"saveMCPComment":              "mutateAnyComment",
-	"saveMCPDraft":                "drafts belong to one person: only the viewer's own are found, and the team or project must be visible",
-	"saveMCPIssue":                "createIssueRecord and updateIssueRecord check the role, team, project and parent; the rest follows only after them",
-	"saveMCPLinkAttachment":       "mcpAttachmentTarget.authorizeWrite makes the checks of the link route",
-	"saveMCPMilestone":            "the project must be visible, which is all that its route asks",
-	"saveMCPRelease":              "the release, its pipeline, projects and issues must be visible, also for a key with selected teams",
-	"startCodingSessionFromTool":  "the person must be able to read the issue; the coding service checks who may start a session",
-	"updateMCPIssueRelations":     "only saveMCPIssue calls it, after updateIssueRecord or createIssueRecord accepted the issue; related issues must be visible",
-	"updateMCPIssueReleases":      "only saveMCPIssue calls it, after updateIssueRecord or createIssueRecord accepted the issue; the releases must be visible",
-	"updateMCPReview":             "the review must be visible; updateReview and submitReview refuse guests what only members may do",
+	"createMCPAttachment":         "authorizeWrite checks the issue or document before storing the file",
+	"deleteMCPAttachment":         "issue deletion calls its route. Document deletion checks both editors and the documents feature before and during the write",
+	"deleteMCPComment":            "mutateAnyComment checks the route and the stored comment",
+	"deleteMCPDiffComment":        "reviewCommentToolContext checks visibility and refuses guests. The write checks the review links and the comment author",
+	"deleteMCPResource":           "mcpResolveDeletion supplies the route and its handler",
+	"finalizeMCPAttachmentUpload": "authorizeWrite checks the issue or document again at finalization",
+	"mutateAnyComment":            "authorizeCommentTool checks the route. The write checks the parent for new comments and authorship or moderation for edits and deletions",
+	"prepareMCPAttachmentUpload":  "authorizeWrite checks the issue or document before preparing the upload",
+	"resolveMCPDiffThread":        "reviewCommentToolContext checks visibility and refuses guests. The write checks the stored review links",
+	"runTriageIntelligenceWith":   "refresh and issue writers check issue access. Outside recovery the write can also apply configured automatic actions to issues and relations",
+	"saveMCPComment":              "mutateAnyComment checks the route and the stored target",
+	"saveMCPDraft":                "the owner is the requester. The tool looks up that owner's drafts and resolves named teams and projects in the caller's view",
+	"saveMCPIssue":                "createIssueRecord or updateIssueRecord must accept the issue before link, relation and release writes check their own targets",
+	"saveMCPLinkAttachment":       "authorizeWrite checks issue or document access. The document write checks both editors again",
+	"saveMCPMilestone":            "the project must be visible at lookup and in the write",
+	"saveMCPRelease":              "existing releases and named pipelines are resolved in the caller's projection before the handler and optional timestamp write",
+	"startCodingSessionFromTool":  "outside loops the requester needs workspace AI permission and edit access to any named issue. External requests use the approval policy. Loops require code write access",
+	"updateMCPIssueRelations":     "saveMCPIssue resolves each named issue in the caller's view. Relation writes check the source and any loaded target",
 }
 
 // toolWrites parses the package's non-test sources. handlers are the functions
@@ -85,6 +84,10 @@ func toolWrites(t *testing.T) (handlers map[string][]string, writers, routed map
 					writers[fn.Name.Name] = writers[fn.Name.Name] || called.Name == "invokeJSONHandler"
 				case *ast.SelectorExpr:
 					routed[fn.Name.Name] = routed[fn.Name.Name] || toolRouteChecks[called.Sel.Name]
+					// The issue branch uses a route, the document branch calls the writer directly.
+					if ofTool && called.Sel.Name == "deleteDocumentAttachment" {
+						writers[fn.Name.Name] = true
+					}
 					if inner, ok := called.X.(*ast.SelectorExpr); ok && ofTool && inner.Sel.Name == "store" && strings.HasPrefix(called.Sel.Name, "Mutate") {
 						writers[fn.Name.Name] = true
 					}
