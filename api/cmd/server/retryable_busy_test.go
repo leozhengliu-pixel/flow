@@ -141,15 +141,15 @@ func TestSCIMMemberRemovalConflict(t *testing.T) {
 		}
 	})
 	w := (outageRequest{http.MethodDelete, users + "/" + user["id"].(string), "", outageBearer(f.token)}).serve(ctx, handler)
-	if race.writes != 1 || w.Code != http.StatusConflict || w.Header().Get("Content-Type") != scimContentType {
-		t.Fatalf("membership reads %d, status %d, type %q", race.writes, w.Code, w.Header().Get("Content-Type"))
+	if race.writes != 1 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" || w.Header().Get("Content-Type") != scimContentType {
+		t.Fatalf("membership reads %d, status %d, type %q, Retry-After %q", race.writes, w.Code, w.Header().Get("Content-Type"), w.Header().Get("Retry-After"))
 	}
 	var body map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	requireSCIMError(t, body, "409", "")
-	if body["scimType"] != nil || body["detail"] != store.ErrConcurrentWrite.Error() {
+	requireSCIMError(t, body, "503", "")
+	if _, present := body["scimType"]; present || body["detail"] != store.ErrConcurrentWrite.Error() {
 		t.Fatal("expected a retryable SCIM conflict")
 	}
 }
@@ -185,8 +185,8 @@ func TestOAuthTokenWriteConflict(t *testing.T) {
 		}
 	})
 	w := request.serve(ctx, handler)
-	if attempts < 2 || w.Code != http.StatusConflict {
-		t.Fatalf("exchange attempts %d, status %d, want conflict after retry", attempts, w.Code)
+	if attempts < 2 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
+		t.Fatalf("exchange attempts %d, status %d, Retry-After %q", attempts, w.Code, w.Header().Get("Retry-After"))
 	}
 	var body map[string]string
 	if json.Unmarshal(w.Body.Bytes(), &body) != nil || body["error"] != "temporarily_unavailable" || body["error_description"] != store.ErrConcurrentWrite.Error() {
@@ -202,6 +202,7 @@ func TestProtocolWriteErrors(t *testing.T) {
 		err   error
 		retry string
 	}{
+		{store.ErrConcurrentWrite, "2"},
 		{store.ErrColdMetadataBusy, "5"},
 		{coordination.ErrWorkspaceLockBusy, "1"},
 		{store.ErrWriteLockBusy, "2"},

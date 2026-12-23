@@ -178,7 +178,8 @@ func protocolStoreFailure(w http.ResponseWriter, err error) (int, string) {
 		return http.StatusServiceUnavailable, "The workspace is temporarily unavailable"
 	}
 	if errors.Is(err, store.ErrConcurrentWrite) {
-		return http.StatusConflict, store.ErrConcurrentWrite.Error()
+		setRetryAfter(w, busyDeadlineRetryAfter)
+		return http.StatusServiceUnavailable, store.ErrConcurrentWrite.Error()
 	}
 	return 0, ""
 }
