@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"reflect"
@@ -12,6 +13,11 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
+
+func pinnedDocumentList(r *http.Request) bool {
+	_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	return pinned && r.URL.Path == "/api/documents"
+}
 
 func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *http.Request) {
 	_, _ = takePagedMetadata(r, workspaceKey(r), authUser(r).ID)
@@ -69,9 +75,17 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 	file, _ := newLegacySpool()
 	defer removeLegacySpool(file)
 	spool := &legacyResponseSpool{ResponseWriter: w, ctx: r.Context(), file: file}
-	spool.Header().Set("Content-Type", "application/json; charset=utf-8")
-	spool.WriteHeader(http.StatusOK)
-	buffer := bufio.NewWriterSize(spool, 32<<10)
+	var dst io.Writer = spool
+	var pending *resourceConnectionSpool
+	if pinnedDocumentList(r) {
+		// Disk exhaustion must not publish even a prefix before reauthorization.
+		pending = &resourceConnectionSpool{file: file, reserve: func(size uint64) error { return read.Reserve(r.Context(), size) }}
+		dst = pending
+	} else {
+		spool.Header().Set("Content-Type", "application/json; charset=utf-8")
+		spool.WriteHeader(http.StatusOK)
+	}
+	buffer := bufio.NewWriterSize(dst, 32<<10)
 	ctx := hydratedSigningContext(r.Context(), spool)
 	err = func() error {
 		if err := buffer.WriteByte('['); err != nil {
@@ -126,8 +140,10 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 				return err
 			}
 		}
-		if err := s.validateReadCredential(r); err != nil {
-			return err
+		if pending == nil {
+			if err := s.validateReadCredential(r); err != nil {
+				return err
+			}
 		}
 		if err := read.Validate(r.Context()); err != nil {
 			return err
@@ -137,6 +153,14 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 		}
 		return buffer.Flush()
 	}()
+	if pending != nil {
+		if err != nil {
+			documentDirectoryError(w, r, err)
+			return
+		}
+		s.writePinnedDocumentSpool(w, r, pending, read.Close, release)
+		return
+	}
 	read.Close()
 	releaseHydratedProducer(r.Context())
 	if err != nil || spool.err != nil || r.Context().Err() != nil {
@@ -151,6 +175,24 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 			panic(http.ErrAbortHandler)
 		}
 	}
+}
+
+// The plain array and connection both finish encoding before the live
+// credential and epoch check. An epoch retry must be able to spend the
+// first attempt's transport, spool and metadata allowances.
+func (s *server) writePinnedDocumentSpool(w http.ResponseWriter, r *http.Request, spool *resourceConnectionSpool, closeRead, release func()) {
+	if len(spool.overflow) == 0 {
+		closeRead()
+	}
+	if !s.validateIssueRead(w, r, func() {
+		spool.overflow = nil
+		removeLegacySpool(spool.file)
+		closeRead()
+		release()
+	}) {
+		return
+	}
+	spool.send(w, r)
 }
 
 func documentDirectoryError(w http.ResponseWriter, r *http.Request, err error) {

@@ -54,6 +54,7 @@ func (s *SQLiteStore) CreateTeamRecords(ctx context.Context, workspace string, p
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	var event domain.DomainEvent
 	var realtime json.RawMessage
+	var callbackStarted bool
 	apply := func(ctx context.Context) error {
 		event, realtime = domain.DomainEvent{}, nil
 		if err := s.writeMu.LockContext(ctx); err != nil {
@@ -63,24 +64,51 @@ func (s *SQLiteStore) CreateTeamRecords(ctx context.Context, workspace string, p
 		if _, found := s.storedWorkspace(workspace); !found {
 			return fmt.Errorf("workspace %q: %w", workspace, errors.New("not found"))
 		}
-		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
-				return fmt.Errorf("reload workspace before mutation: %w", err)
-			}
-		}
 		stored, err := s.retainMetadataLogicalSource(ctx, workspace)
 		if err != nil {
 			return err
 		}
 		defer stored.Release()
-		// The original callback sees the installed snapshot, whose members
-		// carry their users' current display values (the load's display
-		// pass); complete member lists are written back as handed.
-		display, err := s.refreshLegacyDisplayImage(ctx, stored)
-		if err != nil {
-			return err
+		if s.coordinator != nil {
+			// A peer may have committed while we waited for either lock.
+			// Validate the exact source retained for the callback.
+			readStamp := readMetadataStamp
+			if s.metadataResidency.requireCoverage {
+				readStamp = readMetadataStampWithCoverage
+			}
+			stamp, err := readStamp(ctx, s.db, workspace)
+			if err != nil {
+				return PreWriteDatabaseError(err)
+			}
+			if stored.Stamp() != stamp || stored.behind.Load() {
+				return errMutationCopyStale
+			}
 		}
-		defer display.Release()
+		// The legacy display pass changes just one of the selected fields,
+		// workspace members. Only development reads that list.
+		// Always derive the installation from stored, never from display.
+		display := stored
+		if request.Development {
+			scratch := metadataLogicalSourceScratchContext(ctx, stored)
+			display, err = stored.Transform(scratch, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+				base := metadataAggregateStoredNode{value: node}
+				if name != "members" {
+					return base, false, nil
+				}
+				members := metadataAggregateRefreshField(stored, name, base)
+				if collection, ok := members.(metadataAggregateRefreshCollection); ok && metadataDisplayRefreshKeep.Load() {
+					unchanged, err := collection.unchanged(scratch)
+					if err != nil || unchanged {
+						return base, false, err
+					}
+				}
+				return members, true, nil
+			})
+			if err != nil {
+				return err
+			}
+			defer display.Release()
+		}
 		inputs, complete, err := s.loadTeamCreateInputs(ctx, display, workspace, request)
 		if err != nil {
 			return err
@@ -104,6 +132,7 @@ func (s *SQLiteStore) CreateTeamRecords(ctx context.Context, workspace string, p
 				data.Users = append(data.Users, actor)
 			}
 		}
+		callbackStarted = true
 		aggregateID, err := callback(&data)
 		data.Viewer, data.ViewerRole = storedViewer, storedRole
 		if aggregateID == "" {
@@ -190,12 +219,27 @@ func (s *SQLiteStore) CreateTeamRecords(ctx context.Context, workspace string, p
 		}
 		return publication.Install()
 	}
+	refresh := s.refreshConflictedLogicalMetadata(ctx, workspace)
 	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		callbackStarted = false
 		if s.coordinator != nil {
+			if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
+				return fmt.Errorf("reload workspace before mutation: %w", PreWriteDatabaseError(err))
+			}
 			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
 		}
 		return apply(ctx)
-	}, s.refreshConflictedLogicalMetadata(ctx, workspace))
+	}, func(conflict error) error {
+		if s.coordinator != nil && errors.Is(conflict, errMutationCopyStale) {
+			// Only a pre-callback race may use the next preflight to
+			// recover even when the comparison base is no longer present.
+			if callbackStarted {
+				return conflict
+			}
+			return nil
+		}
+		return refresh(conflict)
+	})
 	if errors.Is(err, ErrNoMutation) {
 		err = nil
 	}

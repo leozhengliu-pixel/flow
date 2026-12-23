@@ -244,7 +244,7 @@ func (r *ResourceRead) canonicalAuthorizationHeader(ctx context.Context, tx *sql
 	}
 	part := metadataCollectionRange{size: size}
 	parser := taskIssueJSON{ctx: ctx, input: input, owner: scratch, fields: map[reflect.Type][]string{typ: fields}}
-	if typ == reflect.TypeFor[domain.Document]() {
+	if typ == reflect.TypeFor[domain.Document]() || typ == reflect.TypeFor[documentSaveHeader]() {
 		parser.fields[reflect.TypeFor[domain.User]()] = []string{"ID"}
 		parser.fields[reflect.TypeFor[domain.DocumentPermission]()] = []string{"SubjectType", "SubjectID", "Role"}
 	}

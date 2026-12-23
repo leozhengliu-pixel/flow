@@ -307,7 +307,7 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		if err != nil {
 			return nil, err
 		}
-		return project.Milestones, nil
+		return store.ChildrenOf(&project).Milestones(), nil
 	case "list_initiatives":
 		items := slices.Clone(data.Initiatives)
 		query := lowerArg(args, "query")
@@ -1307,7 +1307,7 @@ func (s *server) listMCPComments(ctx context.Context, data domain.Bootstrap, arg
 		return page(issue.ID)
 	}
 	if project, err := mcpFindProject(data, id); err == nil {
-		return paginate(project.Comments, args), nil
+		return paginate(store.ChildrenOf(&project).Comments(), args), nil
 	}
 	if initiative, err := mcpFindInitiative(data, id); err == nil {
 		return paginate(initiative.Comments, args), nil
@@ -1320,7 +1320,7 @@ func (s *server) listMCPComments(ctx context.Context, data domain.Bootstrap, arg
 		return map[string]any{"items": mcpDocumentCommentViews(items), "nextCursor": cursor}, nil
 	}
 	for _, project := range data.Projects {
-		for _, milestone := range project.Milestones {
+		for _, milestone := range store.ChildrenOf(&project).Milestones() {
 			if milestone.ID == id {
 				return page(id)
 			}
@@ -1348,7 +1348,7 @@ func mcpCommentParentVisible(data domain.Bootstrap, id string) bool {
 		return true
 	}
 	for _, project := range data.Projects {
-		for _, milestone := range project.Milestones {
+		for _, milestone := range store.ChildrenOf(&project).Milestones() {
 			if milestone.ID == id {
 				return true
 			}
@@ -1375,7 +1375,7 @@ func mcpCommentVisible(data domain.Bootstrap, id string) bool {
 		}
 	}
 	for _, project := range data.Projects {
-		if slices.ContainsFunc(project.Comments, func(comment domain.Comment) bool { return comment.ID == id }) {
+		if store.ChildrenOf(&project).Comment(id) != nil {
 			return true
 		}
 		for _, update := range data.ProjectUpdates[project.ID] {

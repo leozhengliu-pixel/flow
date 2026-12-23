@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
@@ -150,5 +151,110 @@ cat >/dev/null || true
     const analyze = commands.findIndex(line => line.includes(`-d ${name}`) && line.endsWith('-c ANALYZE'))
     const loaded = commands.findIndex(line => line.startsWith('psql') && line.endsWith(`-d ${name}`))
     assert.ok(created >= 0 && analyze > created && analyze > loaded, commands.join('\n'))
+  })
+}
+
+for (const command of ['seed', 'drive']) {
+  for (const outcome of ['ok', 'failed', 'skipped', 'missing-json']) {
+    test(`${command} checks the test result and fresh reports (${outcome})`, t => {
+      const root = mkdtempSync(join(tmpdir(), 'flow-loadrig-result-'))
+      t.after(() => rmSync(root, { recursive: true, force: true }))
+      const bin = join(root, 'bin')
+      const run = join(root, 'run')
+      const reports = join(root, 'reports')
+      const seed = join(root, 'data', 'sqlite-out')
+      for (const path of [bin, run, reports, seed]) mkdirSync(path, { recursive: true })
+      writeFileSync(join(root, 'secrets.env'), '')
+      writeFileSync(join(run, 'current.env'), 'TOPOLOGY=sqlite\nBASES=\nMETRICS=\nPIDS=\n')
+      writeFileSync(join(run, 'replica-0.log'), 'replica diagnostics\n')
+      writeFileSync(join(bin, 'uptime'), '#!/bin/bash\necho "load average: 0.01, 0.01, 0.01"\n', { mode: 0o700 })
+      writeFileSync(join(bin, 'flow-server'), '#!/bin/bash\nexit 99\n', { mode: 0o700 })
+      const testName = command === 'seed' ? 'TestLoadRigSeed' : 'TestLoadRigDrive'
+      const report = command === 'seed' ? 'data/sqlite-out/seed.json' : 'reports/check.json'
+      const primary = command === 'seed' ? 'data/sqlite-out/fixture.json' : 'reports/check.md'
+      writeFileSync(join(root, report), 'stale')
+      writeFileSync(join(bin, 'loadrig.test'), `#!/bin/bash
+set -eu
+echo '{}' > "${primary}"
+${outcome === 'missing-json' ? '' : `echo '{}' > "${report}"`}
+echo '--- ${outcome === 'skipped' ? 'SKIP' : 'PASS'}: ${testName} (0.01s)'
+exit ${outcome === 'failed' ? 7 : 0}
+`, { mode: 0o700 })
+      const result = spawnSync(loadrig, [command, command === 'seed' ? 'sqlite' : 'check'], {
+        env: { HOME: root, PATH: `${bin}${delimiter}${process.env.PATH}`, LOADRIG_HOME: root },
+        encoding: 'utf8',
+        timeout: 10_000,
+      })
+      assert.ifError(result.error)
+      assert.ok(existsSync(join(root, primary)), 'expected the stub to reach report creation')
+      assert.ok(existsSync(join(reports, command === 'seed' ? 'seed-sqlite.log' : 'check.log')))
+      if (command === 'drive') assert.ok(existsSync(join(reports, 'check.replica-0.log.gz')))
+      if (outcome === 'ok') assert.equal(result.status, 0, result.stderr)
+      else assert.ok(result.status > 0, result.stderr)
+    })
+  }
+}
+
+for (const [state, reply, ready] of [
+  ['new', '+PONG\r\n', true],
+  ['stopped', '+PONG\r\n', true],
+  ['running', '+PONG\r\n', true],
+  ['running', '-ERR\r\n', false],
+  ['running', '+PONG\r', false],
+]) {
+  test(`Redis readiness checks the application port (${state}, ${JSON.stringify(reply)})`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'flow-loadrig-redis-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const requests = []
+    const server = createServer(socket => {
+      let command = ''
+      socket.setEncoding('utf8')
+      socket.on('data', chunk => {
+        command += chunk
+        if (command.endsWith('PING\r\n')) {
+          requests.push(command)
+          socket.end(reply)
+        }
+      })
+    })
+    await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+    t.after(() => server.close())
+    const bin = join(root, 'bin')
+    mkdirSync(bin)
+    mkdirSync(join(root, 'data/mysql2-out'), { recursive: true })
+    writeFileSync(join(root, 'data/mysql2-out/fixture.json'), '{}')
+    // Stop at the first database command after readiness. No real containers or binaries.
+    const scripts = {
+      'flow-server': 'exit 99',
+      'loadrig.test': 'exit 99',
+      uptime: 'echo "load average: 0.01, 0.01, 0.01"',
+      lsof: 'exit 1',
+      seq: 'echo 1',
+      sleep: 'exit 0',
+      docker: `case "$1 $2" in
+  "container inspect")
+    if [ "\${!#}" = fixture-test-mysql ]; then echo true; exit 0; fi
+    [ "${state}" != new ] || exit 1
+    echo "${state === 'running'}" ;;
+  "image inspect"|"start fixture-test-redis"|"run -d") exit 0 ;;
+  "exec -e") exit 73 ;;
+  *) exit 98 ;;
+esac`,
+    }
+    for (const [name, script] of Object.entries(scripts)) {
+      writeFileSync(join(bin, name), `#!/bin/bash\nset -eu\n${script}\n`, { mode: 0o700 })
+    }
+    const result = await new Promise(resolve => {
+      execFile(loadrig, ['start', 'mysql2'], {
+        env: {
+          HOME: root, PATH: `${bin}${delimiter}${process.env.PATH}`, MODEL: 'off', LOADRIG_HOME: root,
+          LOADRIG_CONTAINER_PREFIX: 'fixture-test', LOADRIG_REDIS_PORT: String(server.address().port),
+        },
+        timeout: 10_000,
+      }, (error, stdout, stderr) => resolve({ code: error?.code, stderr }))
+    })
+    assert.equal(result.code, ready ? 73 : 1, result.stderr)
+    if (!ready) assert.match(result.stderr, /Redis did not reply to PING/)
+    assert.deepEqual(requests, ['*1\r\n$4\r\nPING\r\n'])
   })
 }

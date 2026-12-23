@@ -121,6 +121,7 @@ func traceStart(ctx context.Context, path string) {
 
 func traceDocumentFallback(ctx context.Context, reason, disposition string) {
 	label := strings.ReplaceAll(reason, " ", "-")
+	countSave(disposition+"."+label, 1)
 	if trace := mutationTraceFrom(ctx); trace != nil {
 		trace.mark("fallback:" + label)
 		trace.mu.Lock()

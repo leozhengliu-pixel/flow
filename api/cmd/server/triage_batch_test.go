@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -235,16 +236,23 @@ func triageBatchRun(t *testing.T, name string, sources ...string) {
 						w := f.batch(service, owner, nil, ids, test.update, false)
 						receipt = checkBatchReceipt(t, f, w, ids, test.update)
 						ctx := service.coldWorkerContext(t.Context())
-						job, err := service.store.ClaimPostCommitJob(ctx, time.Now(), postCommitLease)
+						job, err := claimBesideProjectProgress(t, ctx, service.store)
 						if err != nil || job.Kind != store.PostCommitTriage || job.Workspace != f.data.Workspace.URLKey ||
 							job.UserID != owner.ID || job.Attempts != 1 || job.UseModel || !slices.Equal(job.IDs, ids) {
-							t.Fatal("batch did not commit its ordered triage job", err)
+							// The claim takes the next due job of the whole database.
+							t.Fatalf("batch did not commit its ordered triage job: %v; claimed kind=%q id=%q workspace=%q attempts=%d ids=%d of %d, same order %v, same user %v, model %v; test workspace %q, now %d; queue (id, workspace, kind, due, attempts) %v",
+								err, job.Kind, job.ID, job.Workspace, job.Attempts, len(job.IDs), len(ids), slices.Equal(job.IDs, ids), job.UserID == owner.ID, job.UseModel,
+								f.data.Workspace.URLKey, time.Now().UnixMilli(),
+								f.rows(t, `SELECT id,workspace_key,kind,due_at,attempts FROM post_commit_jobs WHERE due_at>=? ORDER BY due_at,id LIMIT 20`, 0))
 						}
 						if err := service.runPostCommitJob(ctx, job); err != nil {
 							t.Fatal(err)
 						}
 						if err := service.store.FinishPostCommitJob(ctx, job); !errors.Is(err, store.ErrPostCommitLeaseLost) {
 							t.Fatal("generation did not consume the claimed job", err)
+						}
+						if job, err := claimBesideProjectProgress(t, ctx, service.store); err != nil || job.ID != "" {
+							t.Fatal("batch committed another job", job.Kind, err)
 						}
 						return w
 					})
@@ -256,6 +264,21 @@ func triageBatchRun(t *testing.T, name string, sources ...string) {
 		return
 	}
 	t.Fatal("unknown SW400 case", name)
+}
+
+// The batch also queues the progress of its projects, in the same commit and
+// often due first. It postpones those jobs and claims the next other one.
+func claimBesideProjectProgress(t *testing.T, ctx context.Context, repo *store.SQLiteStore) (store.PostCommitJob, error) {
+	t.Helper()
+	for {
+		job, err := repo.ClaimPostCommitJob(ctx, time.Now(), postCommitLease)
+		if err != nil || job.Kind != store.PostCommitProjectProgress {
+			return job, err
+		}
+		if err := repo.RetryPostCommitJob(ctx, job, time.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func checkBatchReceipt(t *testing.T, f scaleIssueUpdateFixture, w *httptest.ResponseRecorder, ids []string, update map[string]any) []domain.Issue {

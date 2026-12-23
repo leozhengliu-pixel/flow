@@ -211,8 +211,7 @@ func documentScope(ctx context.Context, id string, linkedIssue bool, issueIDs ..
 // document in "Recently deleted" is returned with deletedAt set (to the
 // people who could open it), so links show the deleted state instead of 404.
 func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
-	if err := s.documentCheckpointReadBarrier(r); err != nil {
-		writeSyncError(w, err)
+	if !s.documentCheckpointReadBarrier(w, r) {
 		return
 	}
 	if s.scaleDocumentRead(w, r) {
@@ -220,6 +219,9 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	read, readErr := s.documentDetailRead(r, false, false)
 	if readErr != nil {
+		if s.writePolicyMoved(w, r, &readErr) {
+			return
+		}
 		if errors.Is(readErr, store.ErrAuthForbidden) {
 			writeError(w, http.StatusNotFound, "document not found")
 		} else if !writeStoreReadUnavailable(w, readErr) {
@@ -246,6 +248,9 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
+	if !s.finishDocumentSnapshot(w, r, read) {
+		return
+	}
 	if lookupErr == nil && s.streamDocumentDetail(r) {
 		s.writeDocumentDetail(w, r, data.Workspace.URLKey, *document, func() error {
 			return s.validateDocumentDetailDelivery(r, read)
@@ -254,10 +259,29 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	result := s.withDocumentVersions(r, *document)
 	if err := s.validateDocumentDetailDelivery(r, read); err != nil {
-		writeSyncError(w, err)
+		if !s.writePolicyMoved(w, r, &err) {
+			writeSyncError(w, err)
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+// Release the policy transaction before a fold, loading a versioned wire
+// body or streaming revisions. Preserve ServeMux's path parameters when
+// switching back to the original, live context. A failed validation may
+// already have dispatched the request again with a fresh policy.
+func (s *server) finishDocumentSnapshot(w http.ResponseWriter, r *http.Request, read *store.DocumentRead) bool {
+	attempt, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	if !pinned {
+		return true
+	}
+	if !s.validateIssueRead(w, r, read.Close) {
+		return false
+	}
+	attempt.Close()
+	*r = *r.WithContext(attempt.request.Context())
+	return true
 }
 
 func (s *server) validateDocumentDetailDelivery(r *http.Request, read *store.DocumentRead) error {

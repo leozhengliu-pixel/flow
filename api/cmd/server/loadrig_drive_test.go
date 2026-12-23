@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // loadRigOp is one kind of request of the mix. Composite operations (create
@@ -53,6 +54,15 @@ type loadRigOp struct {
 // The class and route pattern of every recorded request name; the pattern
 // names the route in the server's HOT/COLD table (route_temperature.go).
 var loadRigRequests = map[string][2]string{
+	"integration.status":    {"hot-write", loadRigDeliveryRoute},
+	"probe.title":           {"hot-write", "PATCH /api/issue-records/{id}"},
+	"probe.state":           {"hot-write", "PATCH /api/issue-records/{id}"},
+	"probe.search":          {"search", "GET /api/search"},
+	"probe.progress":        {"hot-read", "GET /api/projects/{id}/progress-history"},
+	"probe.membership":      {"cold-write", "PUT /api/workspaces/{workspaceKey}/teams/{teamId}/members/{userId}"},
+	"probe.revoked":         {"hot-read", "GET /api/issue-records/{id}"},
+	"probe.granted":         {"hot-read", "GET /api/issue-records/{id}"},
+	"probe.pair":            {"hot-read", "GET /api/issue-records/{id}"},
 	"issue.list":            {"hot-read", "GET /api/issue-records"},
 	"issue.detail":          {"hot-read", "GET /api/issue-records/{id}"},
 	"issue.history":         {"hot-read", "GET /api/issue-records/{id}/history"},
@@ -63,6 +73,7 @@ var loadRigRequests = map[string][2]string{
 	"project.detail":        {"hot-read", "GET /api/projects/{id}"},
 	"project.updates":       {"hot-read", "GET /api/projects/{id}/updates"},
 	"project.history":       {"hot-read", "GET /api/projects/{id}/history"},
+	"project.progress":      {"hot-read", "GET /api/projects/{id}/progress-history"},
 	"document.list":         {"hot-read", "GET /api/documents"},
 	"document.detail":       {"hot-read", "GET /api/documents/{id}"},
 	"viewer":                {"hot-read", "GET /api/viewer"},
@@ -70,6 +81,11 @@ var loadRigRequests = map[string][2]string{
 	"document.first":        {"hot-read", "GET /api/documents"},
 	"release.first":         {"hot-read", "GET /api/releases"},
 	"team.list":             {"hot-read", "GET /api/teams"},
+	"user.list":             {"hot-read", "GET /api/users"},
+	"state.list":            {"hot-read", "GET /api/workflow-states"},
+	"issue-label.list":      {"hot-read", "GET /api/issue-labels"},
+	"label.list":            {"hot-read", "GET /api/labels"},
+	"initiative.list":       {"hot-read", "GET /api/initiatives"},
 	"review.list":           {"hot-read", "GET /api/reviews"},
 	"account.bootstrap":     {"hot-read", "GET /api/account/bootstrap"},
 	"account.settings":      {"hot-read", "GET /api/account/settings"},
@@ -107,6 +123,17 @@ var loadRigRequests = map[string][2]string{
 	"agent.chat":            {"agent", "POST /api/agent/chat"},
 }
 
+// Share exactly the same target selection and payloads with the replay planner.
+func loadRigIssuePatch(vu *loadRigVU) (string, map[string]any) {
+	id := vu.issues[vu.random.IntN(len(vu.issues))].ID
+	return id, map[string]any{"priority": 1 + vu.random.IntN(4)}
+}
+
+func loadRigDocumentPatch(vu *loadRigVU) (string, map[string]any) {
+	id := loadRigPickRef(vu, vu.documents)
+	return id, map[string]any{"title": fmt.Sprintf("Load runbook (edit %d)", vu.random.IntN(1e6))}
+}
+
 func loadRigOps() []loadRigOp {
 	issue := func(vu *loadRigVU) loadRigIssueRef { return vu.issues[vu.random.IntN(len(vu.issues))] }
 	return []loadRigOp{
@@ -141,6 +168,9 @@ func loadRigOps() []loadRigOp {
 		{name: "project.history", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
 			d.request(ctx, vu, vu.client, "project.history", http.MethodGet, "/api/projects/"+loadRigPickRef(vu, vu.projects)+"/history", nil, nil)
 		}},
+		{name: "project.progress", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "project.progress", http.MethodGet, "/api/projects/"+loadRigPickRef(vu, vu.projects)+"/progress-history?limit=1", nil, nil)
+		}},
 		{name: "document.list", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
 			d.request(ctx, vu, vu.client, "document.list", http.MethodGet, "/api/documents", nil, nil)
 		}},
@@ -163,6 +193,22 @@ func loadRigOps() []loadRigOp {
 		{name: "team.list", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
 			d.request(ctx, vu, vu.client, "team.list", http.MethodGet, "/api/teams?first=50", nil, nil)
 		}},
+		// Directory reads (weight 0 by default; the gate's directories mix selects them).
+		{name: "user.list", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "user.list", http.MethodGet, "/api/users?first=50", nil, nil)
+		}},
+		{name: "state.list", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "state.list", http.MethodGet, "/api/workflow-states?first=50", nil, nil)
+		}},
+		{name: "issue-label.list", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "issue-label.list", http.MethodGet, "/api/issue-labels?first=50", nil, nil)
+		}},
+		{name: "label.list", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "label.list", http.MethodGet, "/api/labels", nil, nil)
+		}},
+		{name: "initiative.list", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
+			d.request(ctx, vu, vu.client, "initiative.list", http.MethodGet, "/api/initiatives?first=50", nil, nil)
+		}},
 		{name: "review.list", run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
 			d.request(ctx, vu, vu.client, "review.list", http.MethodGet, "/api/reviews", nil, nil)
 		}},
@@ -173,9 +219,9 @@ func loadRigOps() []loadRigOp {
 			d.request(ctx, vu, vu.client, "account.settings", http.MethodGet, "/api/account/settings", nil, nil)
 		}},
 		{name: "issue.update", weight: 8, write: true, run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
-			ref := issue(vu)
-			d.sent.Store(ref.ID, time.Now().UnixNano())
-			d.request(ctx, vu, vu.client, "issue.update", http.MethodPatch, "/api/issue-records/"+ref.ID, map[string]any{"priority": 1 + vu.random.IntN(4)}, nil)
+			id, input := loadRigIssuePatch(vu)
+			d.sent.Store(id, time.Now().UnixNano())
+			d.request(ctx, vu, vu.client, "issue.update", http.MethodPatch, "/api/issue-records/"+id, input, nil)
 		}},
 		{name: "issue.comment", weight: 3, write: true, run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
 			d.request(ctx, vu, vu.client, "issue.comment", http.MethodPost, "/api/issue-records/"+issue(vu).ID+"/comments", map[string]any{"body": fmt.Sprintf("Load rig note %d", vu.random.IntN(1e6))}, nil)
@@ -192,7 +238,8 @@ func loadRigOps() []loadRigOp {
 			if !workspaceAdminRole(vu.identity.Role) {
 				client = d.admin
 			}
-			d.request(ctx, vu, client, "document.update", http.MethodPatch, "/api/documents/"+loadRigPickRef(vu, vu.documents), map[string]any{"title": fmt.Sprintf("Load runbook (edit %d)", vu.random.IntN(1e6))}, nil)
+			id, input := loadRigDocumentPatch(vu)
+			d.request(ctx, vu, client, "document.update", http.MethodPatch, "/api/documents/"+id, input, nil)
 		}},
 		{name: "search", weight: 4, run: func(ctx context.Context, d *loadRigDriver, vu *loadRigVU) {
 			query := os.Getenv("FLOW_LOADRIG_SEARCH_QUERY")
@@ -382,6 +429,7 @@ type loadRigVU struct {
 	syncFailures int
 	member       bool
 	searchBearer string
+	replaySlot   *loadRigR4Slot
 }
 
 // loadRigSyncRetry is the sync changes route's Retry-After.
@@ -395,6 +443,7 @@ type loadRigOpStats struct {
 	network   int64
 	timeouts  int64
 	samples   []float64
+	outcomes  []int16 // Same reservoir slots as samples. HTTP status or a transport outcome.
 	seen      int64
 	examples  []string
 	totalMs   float64
@@ -402,7 +451,11 @@ type loadRigOpStats struct {
 	firstSeen time.Time
 }
 
-const loadRigReservoir = 100000
+const (
+	loadRigReservoir              = 100000
+	loadRigTransportError   int16 = -1
+	loadRigTransportTimeout int16 = -2
+)
 
 func (s *loadRigOpStats) add(code int, elapsed time.Duration, cause string, network, timeout bool, example string, random *rand.Rand) {
 	ms := float64(elapsed) / float64(time.Millisecond)
@@ -412,10 +465,13 @@ func (s *loadRigOpStats) add(code int, elapsed time.Duration, cause string, netw
 	if s.codes == nil {
 		s.codes, s.busy = map[int]int64{}, map[string]int64{}
 	}
+	outcome := int16(code)
 	switch {
 	case timeout:
+		outcome = loadRigTransportTimeout
 		s.timeouts++
 	case network:
+		outcome = loadRigTransportError
 		s.network++
 	default:
 		s.codes[code]++
@@ -431,33 +487,40 @@ func (s *loadRigOpStats) add(code int, elapsed time.Duration, cause string, netw
 	s.seen++
 	if len(s.samples) < loadRigReservoir {
 		s.samples = append(s.samples, ms)
+		s.outcomes = append(s.outcomes, outcome)
 	} else if j := random.Int64N(s.seen); j < loadRigReservoir {
 		s.samples[j] = ms
+		s.outcomes[j] = outcome
 	}
 }
 
 type loadRigDriver struct {
-	fixture     loadRigFixture
-	bases       []string
-	rotateReads bool
-	admin       *http.Client
-	keyClient   *http.Client
-	recording   atomic.Bool
-	startAt     atomic.Int64 // UnixNano of the measured window's start and end
-	endAt       atomic.Int64
-	statsMu     sync.Mutex
-	stats       map[string]*loadRigOpStats
-	sent        sync.Map // issue id -> UnixNano of the last write sent
-	lagMu       sync.Mutex
-	lags        []float64
-	events      atomic.Int64
-	eventTypes  sync.Map
-	streamsUp   atomic.Int64
-	streamFail  atomic.Int64
-	streamConn  atomic.Int64
-	agentRuns   sync.Map // final status -> *atomic.Int64
-	nextBase    atomic.Uint64
-	errors500   atomic.Uint64
+	warmupOverlap sync.Map // operation -> *loadRigOverlap
+	fixture       loadRigFixture
+	bases         []string
+	rotateReads   bool
+	planned       bool // -loadrig.planned: a user keeps its replica
+	admin         *http.Client
+	keyClient     *http.Client
+	recording     atomic.Bool
+	startAt       atomic.Int64 // UnixNano of the measured window's start and end
+	endAt         atomic.Int64
+	statsMu       sync.Mutex
+	stats         map[string]*loadRigOpStats
+	sent          sync.Map // issue id -> UnixNano of the last write sent
+	projectLag    *loadRigProjectLag
+	lagMu         sync.Mutex
+	lags          []float64
+	events        atomic.Int64
+	eventTypes    sync.Map
+	streams       loadRigStreamCoverage
+	assignments   loadRigVUCounts
+	answers       sync.Map // loadRigAnswer -> *atomic.Int64
+	streamFail    atomic.Int64
+	streamConn    atomic.Int64
+	agentRuns     sync.Map // final status -> *atomic.Int64
+	nextBase      atomic.Uint64
+	errors500     atomic.Uint64
 }
 
 func (d *loadRigDriver) pick(vu *loadRigVU, values []string) string {
@@ -486,12 +549,13 @@ func (d *loadRigDriver) request(ctx context.Context, vu *loadRigVU, client *http
 // exercise both replicas with the same credential. bearer is an API key secret.
 func (d *loadRigDriver) requestWith(ctx context.Context, vu *loadRigVU, client *http.Client, name, method, path string, input, out any, bearer string) bool {
 	var body io.Reader
+	var payload []byte
 	if input != nil {
-		raw, _ := json.Marshal(input)
-		body = bytes.NewReader(raw)
+		payload, _ = json.Marshal(input)
+		body = bytes.NewReader(payload)
 	}
 	base := vu.base
-	if client == d.admin || d.rotateReads && method == http.MethodGet {
+	if vu.replaySlot == nil && !d.planned && (client == d.admin || d.rotateReads && method == http.MethodGet) {
 		base = d.bases[d.nextBase.Add(1)%uint64(len(d.bases))]
 	}
 	request, err := http.NewRequestWithContext(ctx, method, base+path, body)
@@ -505,7 +569,21 @@ func (d *loadRigDriver) requestWith(ctx context.Context, vu *loadRigVU, client *
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
+	var clientID string
+	if d.projectLag != nil && name == "project.update" {
+		clientID = d.projectLag.nextID()
+		request.Header.Set("X-Client-ID", clientID)
+	}
 	began := time.Now()
+	if end := d.endAt.Load(); vu.replaySlot == nil && end != 0 && began.UnixNano() >= end {
+		return false
+	}
+	if vu.replaySlot != nil && !vu.replaySlot.start(began) {
+		return false
+	}
+	if clientID != "" && d.inProjectWindow(began) {
+		d.projectLag.begin(clientID, strings.TrimPrefix(path, "/api/projects/"), began)
+	}
 	response, err := client.Do(request)
 	firstByte := time.Since(began)
 	code, cause, example := 0, "", ""
@@ -515,14 +593,23 @@ func (d *loadRigDriver) requestWith(ctx context.Context, vu *loadRigVU, client *
 		if code >= 200 && code < 300 && out != nil {
 			raw, err = io.ReadAll(io.LimitReader(response.Body, 256<<20))
 		} else if code >= 300 {
-			raw, _ = io.ReadAll(io.LimitReader(response.Body, 4<<10))
-			_, _ = io.Copy(io.Discard, response.Body)
+			raw, err = io.ReadAll(io.LimitReader(response.Body, 4<<10))
+			if err == nil {
+				_, err = io.Copy(io.Discard, response.Body)
+			}
 		} else {
 			_, err = io.Copy(io.Discard, response.Body)
 		}
 		response.Body.Close()
 	}
 	elapsed := time.Since(began)
+	if slot := vu.replaySlot; slot != nil && slot.trace != nil {
+		actor := vu.identity.ID
+		if client == d.admin {
+			actor = d.fixture.Admin.ID
+		}
+		slot.trace.record(slot.tick, slices.Index(d.bases, base), actor, method, path, payload)
+	}
 	var netErr net.Error
 	timeout := err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout())
 	if code >= 300 {
@@ -532,33 +619,24 @@ func (d *loadRigDriver) requestWith(ctx context.Context, vu *loadRigVU, client *
 		}
 		example = fmt.Sprintf("%d %s", code, message)
 		if code == http.StatusServiceUnavailable {
-			switch {
-			case strings.Contains(message, "busy with other requests"):
-				cause = "cold-queue"
-			case strings.Contains(message, "busy loading for other people"):
-				cause = "projection-gate"
-			case strings.Contains(message, "busy saving other changes"):
-				cause = "write-lock"
-			case strings.Contains(message, "Workspace is temporarily unavailable"):
-				cause = "workspace-freshness"
-			case strings.Contains(message, "Changes are temporarily unavailable"):
-				cause = "sync-changes"
-			default:
-				cause = "other-503"
-			}
+			cause = loadRigRefusal(response.Header, message)
 		}
 	} else if err != nil && ctx.Err() == nil {
 		example = "transport: " + strings.SplitN(err.Error(), ": ", 2)[0]
 	}
-	if ctx.Err() != nil && err != nil {
-		// The driver was stopped while the request was in flight: not a measurement.
-		return false
-	}
+	// Forced cancellation after the drain deadline also counts as a
+	// failure for requests that started inside the measurement window.
 	// A request counts when it started inside the measured window; one still
 	// in flight at the end is waited for (up to its timeout) and counted.
-	if start, end := d.startAt.Load(), d.endAt.Load(); start != 0 && began.UnixNano() >= start && (end == 0 || began.UnixNano() < end) {
+	if start, end := d.startAt.Load(), d.endAt.Load(); start != 0 && began.UnixNano() < start {
+		d.recordWarmupOverlap(name, start, began, elapsed, timeout, code)
+	} else if start != 0 && (end == 0 || began.UnixNano() < end) {
+		if clientID != "" {
+			d.projectLag.finish(clientID, err == nil && code >= 200 && code < 300, elapsed, end)
+		}
 		d.opStats(name).add(code, elapsed, cause, err != nil, timeout, example, vu.random)
-		if os.Getenv("FLOW_LOADRIG_FIRST_BYTE") == "on" && method == http.MethodGet {
+		d.countAnswer(slices.Index(d.bases, base), name, code, cause)
+		if method == http.MethodGet && (name == "page.bootstrap" || os.Getenv("FLOW_LOADRIG_FIRST_BYTE") == "on") {
 			// The response headers' arrival, reported as "<op>@ttfb".
 			d.opStats(name+"@ttfb").add(code, firstByte, cause, err != nil, timeout, example, vu.random)
 		}
@@ -653,6 +731,23 @@ func loadRigMetrics(ctx context.Context, client *http.Client, endpoint string) (
 	return value, err
 }
 
+// With no warm-up, even the first request must start after the initial
+// counter sample. Otherwise SQL includes writes absent from the HTTP report.
+func loadRigTrafficStart(ctx context.Context, warmup time.Duration) (wait func() bool, start func()) {
+	if warmup > 0 {
+		return func() bool { return ctx.Err() == nil }, func() {}
+	}
+	ready := make(chan struct{})
+	return func() bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ready:
+			return ctx.Err() == nil
+		}
+	}, func() { close(ready) }
+}
+
 func TestLoadRigDrive(t *testing.T) {
 	out := os.Getenv("FLOW_LOADRIG_OUT")
 	if os.Getenv("FLOW_LOADRIG_DRIVE") != "1" || out == "" {
@@ -692,12 +787,29 @@ func TestLoadRigDrive(t *testing.T) {
 	d.admin = loadRigClient(fixture.Admin, bases, transport, timeout)
 	d.keyClient = &http.Client{Transport: transport, Timeout: timeout}
 	ops := loadRigMix(t, loadRigOps())
+	mixedReplay := *loadRigMixedInterval != 0
+	replay := *loadRigR4Interval != 0 || mixedReplay
+	if replay {
+		if mixedReplay && *loadRigR4Interval != 0 {
+			t.Fatal("select only one replay schedule")
+		}
+		if *loadRigEnableProbes || d.rotateReads || streams != 0 || agentEvery != 0 || os.Getenv("FLOW_LOADRIG_RATE") != "" ||
+			os.Getenv("FLOW_LOADRIG_SEARCH_PRINCIPALS") == "mixed" || !mixedReplay && loadRigEnvInt(t, "FLOW_LOADRIG_SESSIONS", 0) != 0 {
+			t.Fatal("replay requires fixed routing, no probes, rate override, mixed search, streams or agents. R4 also forbids session overrides")
+		}
+		think = 0 // Only the absolute slot schedule controls request starts.
+	}
 	totalWeight := 0.0
 	for _, op := range ops {
 		totalWeight += op.weight
 	}
 	if totalWeight <= 0 {
 		t.Fatal("FLOW_LOADRIG_MIX leaves no operation with a positive weight")
+	}
+	var probes *loadRigProbes
+	if *loadRigEnableProbes {
+		probes = loadRigPrepareProbes(t, d, metricURLs, vus)
+		fixture = d.fixture
 	}
 	members, readers, guests := []loadRigIdentity{}, []loadRigIdentity{}, []loadRigIdentity{}
 	for _, identity := range fixture.Identities {
@@ -751,9 +863,15 @@ func TestLoadRigDrive(t *testing.T) {
 		return &loadRigVU{index: index, identity: identity, client: loadRigClient(identity, bases, transport, timeout), base: bases[index%len(bases)],
 			issues: visible(identity), projects: loadRigVisibleRefs(identity, fixture.Projects), documents: loadRigVisibleRefs(identity, fixture.Documents), random: rand.New(rand.NewPCG(uint64(index)+1, uint64(time.Now().UnixNano()))), member: member}
 	}
+	var backlog *loadRigBacklogDriver
+	if *loadRigEnableBacklog {
+		backlog = newLoadRigBacklog(fixture.Workspace, metricURLs)
+		backlog.report.Before = backlog.checkpoint(t.Context())
+	}
+	epochs := newLoadRigEpochs(t, loadRigDatabaseConfig(t), fixture.WorkspaceID)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	runCtx, stopRun := context.WithTimeout(ctx, warmup+duration)
+	runCtx, stopRun := context.WithCancel(ctx)
 	defer stopRun()
 	// FLOW_LOADRIG_RATE (operations per second, optional) paces the virtual
 	// users to a fixed operation rate, for comparisons at equal throughput.
@@ -787,20 +905,17 @@ func TestLoadRigDrive(t *testing.T) {
 	last := make([]loadRigProcessMetrics, len(bases))
 	var sampleMu sync.Mutex
 	metricsOn := len(metricURLs) == len(bases) && metricURLs[0] != ""
-	sample := func(record bool) {
+	sample := func(record bool, boundary []loadRigProcessMetrics) {
 		for index := range bases {
 			entry := loadRigSample{At: time.Now().UTC(), Replica: index}
 			if index < len(pids) {
 				entry.RSSBytes, entry.CPUPercent = loadRigPS(pids[index])
 			}
 			if metricsOn {
-				if value, err := loadRigMetrics(ctx, metricsClient, metricURLs[index]); err == nil {
-					sampleMu.Lock()
-					if record && first[index].PID == 0 {
-						first[index] = value
+				if value, err := loadRigMetrics(t.Context(), metricsClient, metricURLs[index]); err == nil {
+					if boundary != nil {
+						boundary[index] = value
 					}
-					last[index] = value
-					sampleMu.Unlock()
 					entry.HeapInuseBytes, entry.Goroutines = value.HeapInuseBytes, value.Goroutines
 					entry.ColdSlotWaiting, entry.ColdSlotsHeld = value.Counters["coldSlotWaiting"], value.Counters["coldSlotsHeld"]
 					entry.CPUSecondsElapsed = value.CPUUserSeconds + value.CPUSystemSeconds
@@ -816,6 +931,9 @@ func TestLoadRigDrive(t *testing.T) {
 
 	var wait sync.WaitGroup
 	// Realtime streams.
+	if streams > 0 {
+		d.projectLag = &loadRigProjectLag{prefix: strconv.FormatUint(rand.Uint64(), 36) + "-", limit: loadRigReservoir}
+	}
 	for index := range streams {
 		identity := readers[index%len(readers)]
 		client := loadRigClient(identity, bases, transport, 0)
@@ -823,13 +941,54 @@ func TestLoadRigDrive(t *testing.T) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			d.stream(runCtx, client, base)
+			d.stream(runCtx, client, base, index)
 		}()
 	}
 	// Virtual users. FLOW_LOADRIG_SESSIONS (optional) shares that many member
 	// sessions among all virtual users.
 	sessions := loadRigEnvInt(t, "FLOW_LOADRIG_SESSIONS", 0)
-	for index := range vus {
+	seenUsers := make(map[string]bool)
+	newOrdinaryVU := func(index int, identity loadRigIdentity, member bool) *loadRigVU {
+		d.assignments.ordinary(seenUsers, identity.ID, identity.Role)
+		return newVU(index, identity, member)
+	}
+	randomVUs := vus
+	var schedule *loadRigR4Replay
+	if replay {
+		randomVUs = 0
+		if mixedReplay {
+			schedule = newLoadRigMixedReplay(t, d, ops, members, newOrdinaryVU, vus, sessions, warmup, duration, *loadRigMixedInterval, *loadRigMixedSeed)
+		} else {
+			schedule = newLoadRigR4Replay(t, d, ops, members, newOrdinaryVU, vus, duration, *loadRigR4Interval, *loadRigR4Seed)
+		}
+	}
+	awaitTraffic, startTraffic := loadRigTrafficStart(runCtx, warmup)
+	var plan *loadRigPlan
+	if *loadRigPlannedRate != "" {
+		writers := make([]bool, vus)
+		for i := range writers {
+			writers[i] = i%4 != 3 || len(members) == len(readers)
+		}
+		if plan, err = newLoadRigPlan(*loadRigPlannedRate, ops, writers, warmup+duration+10*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		d.planned, plan.begin = true, time.Now()
+	}
+	for index := range randomVUs {
+		if probes != nil && index < loadRigProbeVUs {
+			d.assignments.ProbeVUs++
+			vu := newVU(index, fixture.Admin, true)
+			vu.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			wait.Add(1)
+			go func() {
+				defer wait.Done()
+				if !awaitTraffic() {
+					return
+				}
+				probes.run(ctx, runCtx, d, vu, think)
+			}()
+			continue
+		}
 		member := index%4 != 3 || len(members) == len(readers)
 		identity := members[index%len(members)]
 		if sessions > 0 {
@@ -848,13 +1007,20 @@ func TestLoadRigDrive(t *testing.T) {
 				identity, member = guests[(index/4)%len(guests)], false
 			}
 		}
-		vu := newVU(index, identity, member)
+		vu := newOrdinaryVU(index, identity, member)
 		if mixedSearch && index%4 == 3 {
 			vu.searchBearer = searchKeys[(index/4)%len(searchKeys)].Secret
 		}
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
+			if !awaitTraffic() {
+				return
+			}
+			if plan != nil {
+				plan.run(ctx, runCtx, d, vu)
+				return
+			}
 			// Spread the start over the first second.
 			if !scalePause(runCtx, time.Duration(vu.random.IntN(1000))*time.Millisecond) {
 				return
@@ -890,12 +1056,16 @@ func TestLoadRigDrive(t *testing.T) {
 			}
 		}()
 	}
+	clear(seenUsers)
 	// Agent traffic: loop runs and agent chat, behind the COLD per-replica limit.
 	agentStarted := atomic.Int64{}
 	if agentEvery > 0 && len(fixture.LoopIDs) > 0 {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
+			if !awaitTraffic() {
+				return
+			}
 			var runs sync.WaitGroup
 			defer runs.Wait()
 			ticker := time.NewTicker(agentEvery)
@@ -939,22 +1109,43 @@ func TestLoadRigDrive(t *testing.T) {
 			case <-runCtx.Done():
 				return
 			case <-ticker.C:
-				sample(d.recording.Load())
+				sample(d.recording.Load(), nil)
 			}
 		}
 	}()
-	if !scalePause(runCtx, warmup) {
+	if replay {
+		// Drain the fixed warm-up before sampling counters. A busy user
+		// must not suppress the first measured tick on only one side.
+		var warming sync.WaitGroup
+		schedule.start(ctx, runCtx, &warming, d, time.Now(), warmup, true)
+		warming.Wait()
+	} else if !scalePause(runCtx, warmup) {
 		t.Fatal("run canceled during warmup")
 	}
-	sample(true)
-	d.startAt.Store(time.Now().UnixNano())
-	d.recording.Store(true)
-	measuredStart := time.Now()
+	sample(true, first)
+	if epochs != nil {
+		epochs.report.Start = epochs.epoch(t.Context())
+	}
+	streamsBefore := loadRigStreamCounts(t.Context(), metricsClient, metricURLs, metricsOn)
+	// Taking the initial samples must not shorten the measured window.
+	measuredStart := d.startMeasurement()
+	timer := time.AfterFunc(duration, stopRun)
+	startTraffic()
+	defer timer.Stop()
+	if backlog != nil {
+		backlog.startMidpoint(runCtx, measuredStart, duration)
+	}
+	if replay {
+		schedule.start(ctx, runCtx, &wait, d, measuredStart, duration, false)
+	}
 	<-runCtx.Done()
 	measured := time.Since(measuredStart)
+	streamsAfter := loadRigStreamCounts(t.Context(), metricsClient, metricURLs, metricsOn)
 	d.endAt.Store(time.Now().UnixNano())
-	sample(true)
 	d.recording.Store(false)
+	if epochs != nil {
+		epochs.report.End = epochs.epoch(t.Context())
+	}
 	// Requests in flight finish (or time out) and are counted.
 	done := make(chan struct{})
 	go func() { wait.Wait(); close(done) }()
@@ -965,16 +1156,68 @@ func TestLoadRigDrive(t *testing.T) {
 	}
 	cancel()
 	<-done
+	if backlog != nil {
+		backlog.drained(t.Context())
+	}
+	// Include the work of requests that finished during drain. Missing
+	// boundary samples must not be replaced by a stale periodic sample.
+	sample(true, last)
 
 	report := d.report(label, measured, vus, streams, bases, first, last, samples)
+	loadRigStreamReport(report, streamsBefore, streamsAfter)
+	if plan != nil {
+		plan.report(report, time.Unix(0, d.startAt.Load()), time.Unix(0, d.endAt.Load()))
+	}
+	d.reportAnswers(report)
+	if backlog != nil {
+		backlog.finish(first[0].PID, last[0].PID)
+		backlog.verifyReplicas(t.Context(), pids, metricURLs, first, last)
+		report["postCommitBacklog"] = &backlog.report
+	}
+	if probes != nil {
+		g := report["gate"].(loadRigGateReport)
+		counts := probes.counts()
+		g.Probes = &counts
+		probes.measure(&g)
+		report["gate"] = g
+	}
 	report["settings"] = map[string]any{"vus": vus, "rate": loadRigEnv("FLOW_LOADRIG_RATE", ""), "durationSeconds": duration.Seconds(), "warmupSeconds": warmup.Seconds(), "thinkMs": think.Milliseconds(),
 		"streams": streams, "agentEverySeconds": agentEvery.Seconds(), "agentMax": agentMax, "agentStarted": agentStarted.Load(), "mix": os.Getenv("FLOW_LOADRIG_MIX"),
 		"topology": os.Getenv("FLOW_LOADRIG_TOPOLOGY"), "flag": "on", "model": os.Getenv("FLOW_LOADRIG_MODEL"),
 		"scale": fixture.Scale, "issues": fixture.IssueCount}
+	if mixedReplay {
+		report["mixedReplay"] = schedule
+	} else if replay {
+		report["r4Replay"] = schedule
+	}
+	// Read traces only after the final resource samples. A missing or
+	// restarted replica must remain visible as incomplete evidence.
+	var buildMarkdown string
+	if metricsOn {
+		traces := make([]store.LoadRigBuildTrace, len(metricURLs))
+		for i, endpoint := range metricURLs {
+			var snapshot store.LoadRigBuildTrace
+			if _, err := loadRigCall(t.Context(), metricsClient, http.MethodGet, endpoint+"/build-slots", "", nil, &snapshot); err == nil {
+				traces[i] = snapshot
+			}
+		}
+		report["buildContention"], buildMarkdown = loadRigBuildReport(traces, first, last, d.startAt.Load(), d.endAt.Load())
+	}
+	if epochs != nil {
+		epochs.finish(t.Context(), measuredStart)
+		report["policyEpochs"] = &epochs.report
+		buildMarkdown += epochs.report.markdown()
+	}
 	if err := loadRigWriteJSON(filepath.Join(out, label+".json"), report, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	markdown := loadRigMarkdown(report)
+	markdown := loadRigMarkdown(report) + buildMarkdown
+	if backlog != nil {
+		markdown += backlog.report.markdown()
+	}
+	if replay {
+		markdown += schedule.markdown()
+	}
 	if err := os.WriteFile(filepath.Join(out, label+".md"), []byte(markdown), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -983,14 +1226,16 @@ func TestLoadRigDrive(t *testing.T) {
 
 // stream holds one realtime connection and measures how long a write the
 // driver sent takes to arrive as an event.
-func (d *loadRigDriver) stream(ctx context.Context, client *http.Client, base string) {
+func (d *loadRigDriver) stream(ctx context.Context, client *http.Client, base string, stream int) {
+	first := true
 	for ctx.Err() == nil {
 		request, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/realtime/events", nil)
 		request.Header.Set("X-Workspace-Key", d.fixture.Workspace)
 		d.streamConn.Add(1)
 		response, err := client.Do(request)
 		if err == nil && response.StatusCode == http.StatusOK {
-			d.streamsUp.Add(1)
+			d.streamOpened(first)
+			first = false
 			scanner := bufio.NewScanner(response.Body)
 			scanner.Buffer(make([]byte, 64<<10), 32<<20)
 			for scanner.Scan() {
@@ -1004,6 +1249,11 @@ func (d *loadRigDriver) stream(ctx context.Context, client *http.Client, base st
 				}
 				if !d.recording.Load() {
 					continue
+				}
+				if d.projectLag != nil && event.Type == "project.updated" {
+					if at := time.Now(); d.inProjectWindow(at) {
+						d.projectLag.observe(event, stream, at)
+					}
 				}
 				d.events.Add(1)
 				counter, _ := d.eventTypes.LoadOrStore(event.Type, &atomic.Int64{})
@@ -1019,12 +1269,13 @@ func (d *loadRigDriver) stream(ctx context.Context, client *http.Client, base st
 					}
 				}
 			}
-			d.streamsUp.Add(-1)
+			d.streamClosed(ctx, scanner.Err())
 			response.Body.Close()
 			if ctx.Err() == nil {
 				d.streamFail.Add(1)
 			}
 		} else {
+			d.streamHandshakeFailed(ctx, first)
 			if err == nil {
 				response.Body.Close()
 			}
@@ -1078,6 +1329,43 @@ func loadRigPercentile(sorted []float64, p float64) float64 {
 	return sorted[max(0, min(len(sorted)-1, index))]
 }
 
+type loadRigOutcomeLatency struct {
+	Count   int64    `json:"count"`
+	Samples int      `json:"samples"`
+	P95Ms   *float64 `json:"p95Ms"`
+}
+
+// Per-operation diagnostics use the original reservoir, including its
+// replacements. A rare outcome can lose every sample and still have a count.
+func (s *loadRigOpStats) latencyByOutcome() map[string]loadRigOutcomeLatency {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	groups := make(map[int16][]float64)
+	for i, outcome := range s.outcomes {
+		groups[outcome] = append(groups[outcome], s.samples[i])
+	}
+	result := make(map[string]loadRigOutcomeLatency)
+	add := func(label string, outcome int16, count int64) {
+		if count == 0 {
+			return
+		}
+		values := groups[outcome]
+		entry := loadRigOutcomeLatency{Count: count, Samples: len(values)}
+		if len(values) > 0 {
+			sort.Float64s(values)
+			p95 := loadRigPercentile(values, 95)
+			entry.P95Ms = &p95
+		}
+		result[label] = entry
+	}
+	for code, count := range s.codes {
+		add(strconv.Itoa(code), int16(code), count)
+	}
+	add("transport", loadRigTransportError, s.network)
+	add("timeout", loadRigTransportTimeout, s.timeouts)
+	return result
+}
+
 type loadRigSummary struct {
 	Count       int64            `json:"count"`
 	RPS         float64          `json:"rps"`
@@ -1098,6 +1386,9 @@ type loadRigSummary struct {
 	Temperature string           `json:"temperature,omitempty"`
 	Codes       map[string]int64 `json:"codes,omitempty"`
 	Examples    []string         `json:"examples,omitempty"`
+
+	// Only populated for individual operations.
+	LatencyByOutcome map[string]loadRigOutcomeLatency `json:"latencyByOutcome,omitempty"`
 }
 
 func loadRigSummarize(parts []*loadRigOpStats, seconds float64) loadRigSummary {
@@ -1112,7 +1403,7 @@ func loadRigSummarize(parts []*loadRigOpStats, seconds float64) loadRigSummary {
 		for code, n := range part.codes {
 			summary.Codes[strconv.Itoa(code)] += n
 			switch {
-			case code >= 200 && code < 400:
+			case code >= 200 && code < 300:
 				summary.OK += n
 			case code >= 400 && code < 500:
 				summary.Status4xx += n
@@ -1167,6 +1458,7 @@ func (d *loadRigDriver) report(label string, measured time.Duration, vus, stream
 		}
 		summary := loadRigSummarize([]*loadRigOpStats{stats}, seconds)
 		summary.Class, summary.Pattern = meta[0], meta[1]
+		summary.LatencyByOutcome = stats.latencyByOutcome()
 		summary.Temperature = scaleRouteTemperature[meta[1]]
 		if summary.Temperature == "" && strings.Contains(meta[1], " /") {
 			summary.Temperature = "cold (not in the route table)"
@@ -1186,6 +1478,7 @@ func (d *loadRigDriver) report(label string, measured time.Duration, vus, stream
 	overall := loadRigSummarize(all, seconds)
 	overall.Codes, overall.Examples = nil, nil
 	replicas := []map[string]any{}
+	deltas := []map[string]int64{}
 	for index := range bases {
 		peakRSS, peakHeap, peakWaiting, peakHeld, peakGoroutines := int64(0), uint64(0), int64(0), int64(0), 0
 		cpuSum, cpuSamples := 0.0, 0
@@ -1205,25 +1498,28 @@ func (d *loadRigDriver) report(label string, measured time.Duration, vus, stream
 		if cpuSamples > 0 {
 			replica["psCPUPercentAvg"] = cpuSum / float64(cpuSamples)
 		}
-		if first[index].PID != 0 {
+		if first[index].PID != 0 && first[index].PID == last[index].PID && last[index].At.After(first[index].At) {
 			a, b := first[index], last[index]
 			cpu := (b.CPUUserSeconds + b.CPUSystemSeconds) - (a.CPUUserSeconds + a.CPUSystemSeconds)
 			replica["pid"] = b.PID
 			replica["boundedMetadata"] = b.BoundedMetadata
 			replica["cpuSeconds"] = cpu
-			replica["cpuPercentOfOneCore"] = cpu / max(seconds, 1e-9) * 100
+			replica["cpuPercentOfOneCore"] = cpu / b.At.Sub(a.At).Seconds() * 100
 			replica["maxRSSMiB"] = float64(b.MaxRSSBytes) / (1 << 20)
 			replica["endHeapInuseMiB"] = float64(b.HeapInuseBytes) / (1 << 20)
 			replica["gcRuns"] = b.NumGC - a.NumGC
 			delta := map[string]int64{}
 			for key, value := range b.Counters {
-				if strings.HasSuffix(key, "Max") || strings.HasSuffix(key, "MaxNanos") || key == "coldSlotWaiting" || key == "coldSlotsHeld" || key == "coldSlotQueues" {
+				if strings.HasSuffix(key, "Max") || strings.HasSuffix(key, "MaxNanos") || key == "dbPoolInUse" || key == "coldSlotWaiting" || key == "coldSlotsHeld" || key == "coldSlotQueues" {
 					delta[key] = value // a gauge or a running maximum
 					continue
 				}
 				delta[key] = value - a.Counters[key]
 			}
 			replica["counters"] = delta
+			if loadRigGateCountersPresent(a.Counters) && loadRigGateCountersPresent(b.Counters) {
+				deltas = append(deltas, delta)
+			}
 			replica["bounded"] = loadRigBoundedDerived(delta)
 			replica["lockHolds"] = loadRigLockHolds(delta)
 		}
@@ -1243,12 +1539,32 @@ func (d *loadRigDriver) report(label string, measured time.Duration, vus, stream
 		agentRuns[key.(string)] = value.(*atomic.Int64).Load()
 		return true
 	})
+	gate := loadRigGate(ops, deltas)
+	gate.RunCost = loadRigCost(first, last, overall.OK)
+	d.warmupOverlap.Range(func(key, value any) bool {
+		if gate.WarmupOverlap == nil {
+			gate.WarmupOverlap = map[string]loadRigWarmupStats{}
+		}
+		entry := value.(*loadRigOverlap)
+		entry.mu.Lock()
+		gate.WarmupOverlap[key.(string)] = entry.stats
+		entry.mu.Unlock()
+		return true
+	})
 	return map[string]any{
 		"label": label, "measuredSeconds": seconds, "vus": vus, "replicas": replicas, "overall": overall, "classes": classSummaries, "ops": ops,
+		// Use the request boundaries, excluding setup and in-flight drain.
+		"measurementStartUnixNano": d.startAt.Load(),
+		"measurementEndUnixNano":   d.endAt.Load(),
+		"vuAssignments":            d.assignments,
 		"realtime": map[string]any{"streams": streams, "connects": d.streamConn.Load(), "dropsOrFailures": d.streamFail.Load(), "events": d.events.Load(),
+			"everOnlineAtStart": d.streams.openedAtStart, "firstHandshakeFailures": d.streams.firstFailures, "reconnectFailures": d.streams.retryFailures,
+			"measurementEOF": d.streams.endedEOF, "measurementScanErrors": d.streams.endedError,
+			"onlineAtStart": d.streams.atStart, "disconnectsDuringMeasurement": d.streams.disconnects,
 			"eventsPerSecond": float64(d.events.Load()) / max(seconds, 1e-9), "lagSamples": len(lags), "lagP50Ms": loadRigPercentile(lags, 50),
-			"lagP95Ms": loadRigPercentile(lags, 95), "lagP99Ms": loadRigPercentile(lags, 99), "eventTypes": eventTypes},
-		"agentRuns": agentRuns, "samples": samples,
+			"lagP95Ms": loadRigPercentile(lags, 95), "lagP99Ms": loadRigPercentile(lags, 99), "eventTypes": eventTypes,
+			"projectUpdate": d.projectLag.report()},
+		"agentRuns": agentRuns, "samples": samples, "gate": gate,
 	}
 }
 
@@ -1324,17 +1640,21 @@ func loadRigMarkdown(report map[string]any) string {
 		Label    string                    `json:"label"`
 		Seconds  float64                   `json:"measuredSeconds"`
 		Settings map[string]any            `json:"settings"`
+		Assigned loadRigVUCounts           `json:"vuAssignments"`
 		Overall  loadRigSummary            `json:"overall"`
 		Classes  map[string]loadRigSummary `json:"classes"`
 		Ops      map[string]loadRigSummary `json:"ops"`
 		Replicas []map[string]any          `json:"replicas"`
 		Realtime map[string]any            `json:"realtime"`
 		Agent    map[string]int64          `json:"agentRuns"`
+		Gate     loadRigGateReport         `json:"gate"`
 	}
 	_ = json.Unmarshal(raw, &r)
 	fmt.Fprintf(&b, "# Load rig run %s\n\n", r.Label)
 	settings, _ := json.Marshal(r.Settings)
 	fmt.Fprintf(&b, "Measured %.0fs. Settings: `%s`\n\n", r.Seconds, settings)
+	fmt.Fprintf(&b, "Assigned %d ordinary VUs to %d distinct users, including %d guest VUs with %d distinct guests. Probe VUs %d.\n\n",
+		r.Assigned.OrdinaryVUs, r.Assigned.OrdinaryIdentities, r.Assigned.GuestVUs, r.Assigned.GuestIdentities, r.Assigned.ProbeVUs)
 	fmt.Fprintf(&b, "Overall: %d requests, %.1f req/s, p50 %.0f ms, p95 %.0f ms, p99 %.0f ms, error rate %.2f%% (5xx/transport), 4xx %d.\n\n",
 		r.Overall.Count, r.Overall.RPS, r.Overall.P50Ms, r.Overall.P95Ms, r.Overall.P99Ms, r.Overall.ErrorRate*100, r.Overall.Status4xx)
 	b.WriteString("## Route classes\n\n| class | requests | req/s | p50 ms | p95 ms | p99 ms | max ms | 4xx | 5xx | 503 causes | transport |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|\n")
@@ -1376,6 +1696,7 @@ func loadRigMarkdown(report map[string]any) string {
 	realtime, _ := json.Marshal(r.Realtime)
 	agent, _ := json.Marshal(r.Agent)
 	fmt.Fprintf(&b, "\n## Realtime\n\n`%s`\n\n## Agent runs (final status)\n\n`%s`\n", realtime, agent)
+	b.WriteString(loadRigGateMarkdown(r.Gate))
 	return b.String()
 }
 

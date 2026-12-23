@@ -64,6 +64,23 @@ func TestIssueBootstrapGateLeavesTimeForRead(t *testing.T) {
 	}
 }
 
+func TestIssueBootstrapDeadlineDropsCursors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		handler := boundIssueBootstrapFirstByte(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set(changeCursorHeader, "47")
+			w.Header().Set(localStoreHeader, "journal-stamp")
+			<-r.Context().Done()
+			w.WriteHeader(http.StatusOK)
+		}))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/issue-records/bootstrap", nil))
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "3" ||
+			w.Header().Get(changeCursorHeader) != "" || w.Header().Get(localStoreHeader) != "" {
+			t.Fatalf("deadline must return a retryable refusal without either cursor, status=%d", w.Code)
+		}
+	})
+}
+
 func TestIssueBootstrapReadDeadlineIncludesPreviousQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gate := newMetadataReadGate(1, 64, 20*time.Second, 0)

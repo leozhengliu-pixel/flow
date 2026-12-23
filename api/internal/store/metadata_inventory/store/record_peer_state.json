@@ -1,0 +1,14 @@
+{
+  "source": "store/record_peer_state.go",
+  "unmigrated": 0,
+  "consumers": {
+    "storedWorkspaceForReadLocked": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Rejects pinned reads before consulting the installed workspace under the store read lock. IssueAccessMetadata copies settings and the team policy graph before releasing the lock.",
+      "accessors": [
+        "Bootstrap"
+      ]
+    }
+  }
+}

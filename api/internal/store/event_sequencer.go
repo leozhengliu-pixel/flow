@@ -136,6 +136,7 @@ func (tx *sqlTx) sequenceCommittedEvents() {
 	if len(tx.sequencing) == 0 {
 		return
 	}
+	defer sequencing.postCommit.since(time.Now())
 	pending := tx.sequencing
 	tx.sequencing = nil
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(tx.context()), 10*time.Second)
@@ -149,7 +150,8 @@ func (tx *sqlTx) sequenceCommittedEvents() {
 		byWorkspace[event.workspaceID] = append(byWorkspace[event.workspaceID], event.eventID)
 	}
 	for _, workspace := range workspaces {
-		if err := tx.database.sequenceWorkspaceEvents(ctx, workspace, byWorkspace[workspace]); err != nil {
+		if err := tx.database.committedNumbers.run(ctx, workspace, byWorkspace[workspace], tx.database.sequenceWorkspaceEvents); err != nil {
+			sequencing.deferred.Add(1)
 			slog.Warn("change log numbering deferred", "workspace", workspace, "error", err)
 		}
 	}
@@ -173,7 +175,14 @@ func (tx *sqlTx) sequenceCommittedEvents() {
 // more than simply checking the queue after the exclusive lock is held.
 func (d *sqlDatabase) sequenceWorkspaceEvents(ctx context.Context, workspaceID string, ids []string) error {
 	if len(ids) > 0 && d.dialect != "postgres" {
-		if numbered, err := eventsNumbered(ctx, d, ids); err != nil || numbered {
+		// One event and its journal marker need only a standalone primary
+		// lookup. Release the short-read connection before the numbering
+		// transaction. Larger cohorts stay on the ordinary pool.
+		probe := ctx
+		if d.dialect == "mysql" && len(ids) <= 2 {
+			probe = d.withCriticalReads(ctx)
+		}
+		if numbered, err := eventsNumbered(probe, d, ids); err != nil || numbered {
 			return err
 		}
 	}
@@ -196,17 +205,25 @@ func (d *sqlDatabase) sequenceWorkspaceEvents(ctx context.Context, workspaceID s
 	}
 }
 
-// eventsNumbered reports whether every event in ids has its seq.
+// eventsNumbered checks a writer's committed IDs. Either table can have a
+// pending row without a matching row in the other. Read both counts in one
+// statement so the preflight needs only one pool checkout per batch.
 func eventsNumbered(ctx context.Context, db domainEventExecer, ids []string) (bool, error) {
-	clause, args := bindList("id", ids)
-	var unnumbered int
-	err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM domain_events WHERE seq IS NULL AND `+clause, args...).Scan(&unnumbered)
-	if err == nil && journalDatabaseReady(db) {
-		var journals int
-		err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM record_journal WHERE seq IS NULL AND `+clause, args...).Scan(&journals)
-		unnumbered += journals
+	// Bound the doubled parameter list. Once numbered or retired, these
+	// IDs cannot become pending again while a later batch is checked.
+	for batch := range slices.Chunk(ids, sequencingBatch) {
+		clause, args := bindList("id", batch)
+		query := `SELECT COUNT(*) FROM domain_events WHERE seq IS NULL AND ` + clause
+		if journalDatabaseReady(db) {
+			query = `SELECT (` + query + `)+(SELECT COUNT(*) FROM record_journal WHERE seq IS NULL AND ` + clause + `)`
+			args = append(args, args...)
+		}
+		var pending int
+		if err := db.QueryRowContext(ctx, query, args...).Scan(&pending); err != nil || pending != 0 {
+			return false, err
+		}
 	}
-	return unnumbered == 0, err
+	return true, nil
 }
 
 type numberingMode int
@@ -222,21 +239,53 @@ const (
 // sequenceWorkspaceBatch runs one numbering transaction. It reports how many
 // sequencing rows it consumed, and whether the events in ids turned out to
 // be numbered by another numbering, in which case it numbered nothing.
-func (d *sqlDatabase) sequenceWorkspaceBatch(ctx context.Context, workspaceID string, ids []string, mode numberingMode) (int, bool, error) {
+func (d *sqlDatabase) sequenceWorkspaceBatch(ctx context.Context, workspaceID string, ids []string, mode numberingMode) (consumed int, covered bool, err error) {
+	// Record a batch once, even when the caller retries or another writer
+	// covered its events. On a failed transaction the deferred rollback runs
+	// before ending the exclusive interval. No failed rows count as retired.
+	var exclusiveAt time.Time
+	defer func() {
+		if err != nil {
+			sequencing.batchErrors.Add(1)
+		}
+		if !exclusiveAt.IsZero() {
+			sequencing.exclusive.since(exclusiveAt)
+			if err == nil {
+				recordSequencingBatch(consumed)
+			}
+		}
+	}()
 	// READ COMMITTED: each statement sees what committed before it, so the
 	// sequencing rows read once the lock is held include every event
 	// committed before the previous numbering released it.
-	tx, err := d.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	// The preflight has released its connection. Let one small MySQL
+	// batch make progress even when snapshots occupy the main pool.
+	// Never wait for this privilege, and release it after rollback or
+	// commit. Rescues, a second lock attempt and batch drains stay on DB.
+	pool := d.DB
+	if d.dialect == "mysql" && mode == numberingTry && len(ids) > 0 && len(ids) <= 2 &&
+		d.critical != nil && d.committedNumbers.short.TryLock() {
+		defer d.committedNumbers.short.Unlock()
+		pool = d.critical
+	}
+	tx, err := d.beginTxOn(withoutWriteSlot(ctx, "numbering"), &sql.TxOptions{Isolation: sql.LevelReadCommitted}, pool)
 	if err != nil {
 		return 0, false, err
 	}
 	defer tx.Rollback()
 	tx.numbering = true
-	acquired, err := tx.lockNumbering(ctx, workspaceID, mode)
+	// This is the whole lock call (including SQL and possibly a shared
+	// wait on a peer), not a measure of database lock wait alone.
+	started := time.Now()
+	acquired, head, err := tx.lockNumbering(ctx, workspaceID, mode)
+	finished := time.Now()
+	sequencing.lockCall.observe(finished.Sub(started))
 	if err != nil {
+		sequencing.lockErrors.Add(1)
 		return 0, false, err
 	}
 	if !acquired {
+		sequencing.lockMisses.Add(1)
 		// Another numbering held the lock; it has committed now.
 		covered, err := eventsNumbered(ctx, tx, ids)
 		if err != nil {
@@ -244,6 +293,7 @@ func (d *sqlDatabase) sequenceWorkspaceBatch(ctx context.Context, workspaceID st
 		}
 		return 0, covered, tx.Commit()
 	}
+	exclusiveAt = finished
 	if d.dialect == "postgres" {
 		return tx.sequencePostgresBatch(ctx, workspaceID)
 	}
@@ -303,9 +353,13 @@ func (d *sqlDatabase) sequenceWorkspaceBatch(ctx context.Context, workspaceID st
 		return 0, false, tx.Commit()
 	}
 	if len(assign) > 0 {
-		head, err := tx.lockEventHead(ctx, workspaceID)
-		if err != nil {
-			return 0, false, err
+		// MySQL already read this head under the same exclusive row lock.
+		// Only reads separate acquisition from assignment in this transaction.
+		if d.dialect != "mysql" {
+			head, err = tx.lockEventHead(ctx, workspaceID)
+			if err != nil {
+				return 0, false, err
+			}
 		}
 		// The cast types the bound seqs for PostgreSQL, which cannot infer a
 		// CASE result's type from its parameters.
@@ -380,6 +434,9 @@ func (tx *sqlTx) sequencePostgresBatch(ctx context.Context, workspaceID string) 
 	if tx.database.journalReady.Load() {
 		args = append(args, workspaceID, workspaceID)
 	}
+	// One CTE advances the event and journal heads and retires the queue.
+	// Its runtime cannot be attributed to either counter row in isolation.
+	started := time.Now()
 	err := tx.QueryRowContext(ctx, `WITH queued AS MATERIALIZED (
 		SELECT order_id,event_id FROM domain_event_sequencing WHERE workspace_id=? ORDER BY order_id LIMIT ?
 	), pending AS MATERIALIZED (
@@ -396,6 +453,7 @@ func (tx *sqlTx) sequencePostgresBatch(ctx context.Context, workspaceID string) 
 		DELETE FROM domain_event_sequencing WHERE order_id IN (SELECT order_id FROM queued) RETURNING order_id
 	)
 	SELECT (SELECT COUNT(*) FROM retired),(SELECT COUNT(*) FROM numbered)`+journalCount+`,(SELECT COUNT(*) FROM pending)`+journalExpected, args...).Scan(&consumed, &assigned, &expected)
+	sequencing.postgresBatchSQL.since(started)
 	if err != nil {
 		return 0, false, err
 	}
@@ -408,49 +466,49 @@ func (tx *sqlTx) sequencePostgresBatch(ctx context.Context, workspaceID string) 
 // lockNumbering takes the workspace's numbering lock, which serialises the
 // numbering transactions of one workspace. With numberingTry and the lock
 // held elsewhere it waits for the holder to commit, in shared mode, and
-// reports false.
+// reports false. Only a successful exclusive MySQL lock returns a head.
 //
 // MySQL locks the workspace_event_seq row; InnoDB keeps row locks in memory.
 // PostgreSQL writes a row lock to the WAL, so a numbering that finds nothing
 // to do would wait for a log flush before letting the next one in; there the
 // lock is a transaction-scoped advisory lock (held in memory), and the row is
 // locked only to assign seqs (lockEventHead).
-func (tx *sqlTx) lockNumbering(ctx context.Context, workspaceID string, mode numberingMode) (bool, error) {
+func (tx *sqlTx) lockNumbering(ctx context.Context, workspaceID string, mode numberingMode) (bool, int64, error) {
 	switch tx.dialect {
 	case "postgres":
 		class, key := sequencingLockClass, sequencingLockKey(workspaceID)
 		if mode == numberingWait {
 			_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(?,?)`, class, key)
-			return err == nil, err
+			return err == nil, 0, err
 		}
 		var acquired bool
 		if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(?,?)`, class, key).Scan(&acquired); err != nil || acquired {
-			return acquired, err
+			return acquired, 0, err
 		}
 		_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(?,?)`, class, key)
-		return false, err
+		return false, 0, err
 	case "mysql":
 		if mode == numberingWait {
-			_, err := tx.lockEventHead(ctx, workspaceID)
-			return err == nil, err
+			head, err := tx.lockEventHead(ctx, workspaceID)
+			return err == nil, head, err
 		}
 		var head int64
 		err := tx.QueryRowContext(ctx, `SELECT head FROM workspace_event_seq WHERE workspace_id=? FOR UPDATE SKIP LOCKED`, workspaceID).Scan(&head)
 		if err == nil {
-			return true, nil
+			return true, head, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
-			return false, err
+			return false, 0, err
 		}
 		// Locked elsewhere, or not created yet.
 		err = tx.QueryRowContext(ctx, `SELECT head FROM workspace_event_seq WHERE workspace_id=? FOR SHARE`, workspaceID).Scan(&head)
 		if errors.Is(err, sql.ErrNoRows) {
-			_, err = tx.lockEventHead(ctx, workspaceID)
-			return err == nil, err
+			head, err = tx.lockEventHead(ctx, workspaceID)
+			return err == nil, head, err
 		}
-		return false, err
+		return false, 0, err
 	default:
-		return true, nil
+		return true, 0, nil
 	}
 }
 
@@ -486,7 +544,7 @@ func (s *SQLiteStore) rescueStaleSequencing(ctx context.Context, workspaceID str
 	if !oldest.Valid || time.Since(time.UnixMilli(oldest.Int64)) < staleSequencingAge {
 		return nil
 	}
-	return s.db.sequenceWorkspaceEvents(ctx, workspaceID, nil)
+	return s.db.rescueSequencing(ctx, workspaceID)
 }
 
 // rescueAllStaleSequencing numbers every workspace's stale events; the
@@ -515,9 +573,18 @@ func (s *SQLiteStore) rescueAllStaleSequencing(ctx context.Context) error {
 	}
 	slices.Sort(workspaces)
 	for _, id := range workspaces {
-		if err := s.db.sequenceWorkspaceEvents(ctx, id, nil); err != nil {
+		if err := s.db.rescueSequencing(ctx, id); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (d *sqlDatabase) rescueSequencing(ctx context.Context, workspaceID string) error {
+	sequencing.rescues.Add(1)
+	err := d.sequenceWorkspaceEvents(ctx, workspaceID, nil)
+	if err != nil {
+		sequencing.rescueErrors.Add(1)
+	}
+	return err
 }

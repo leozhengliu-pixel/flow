@@ -826,16 +826,18 @@ func TestMetadataSearchRollbackAndSameContentAvoidIndexWrites(t *testing.T) {
 }
 
 func TestMetadataSearchPagesKeepSortAndTieOrder(t *testing.T) {
-	repo := openSearchOrderRepo(t)
-	defer repo.Close()
-	data := repo.Bootstrap()
-	ctx := context.Background()
-	t.Cleanup(func() {
-		_, _ = repo.db.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key LIKE 'tie-doc-%'`, data.Workspace.URLKey)
-	})
+	// An external database can retain anonymized accounts from earlier
+	// tests. Give this test its own workspace and active membership.
+	f := journalScaleDatabase(t)
+	repo, data := f.SQLiteStore, f.data
+	ctx := t.Context()
 	policy, access, err := repo.IssueQueryAccess(ctx, data.Workspace.URLKey, data.Viewer.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if policy.Viewer.ID != data.Viewer.ID || policy.ViewerRole != "owner" || access.UserID != data.Viewer.ID ||
+		access.WorkspaceID != data.Workspace.ID || !slices.Contains(access.VisibleTeamIDs, data.Teams[0].ID) {
+		t.Fatal("expected the isolated workspace owner with access to the document team")
 	}
 	type doc struct{ id, title, updated string }
 	docs := []doc{}
@@ -845,7 +847,7 @@ func TestMetadataSearchPagesKeepSortAndTieOrder(t *testing.T) {
 		updated := fmt.Sprintf("2026-01-0%dT00:00:00Z", i%3+1)
 		d := doc{fmt.Sprintf("tie-doc-%03d", (i*37)%150), title, updated}
 		docs = append(docs, d)
-		insertSearchMetadata(t, repo, data.Workspace.URLKey, "documents", d.id, map[string]any{"id": d.id, "title": d.title, "content": "tiebreakneedle", "updatedAt": d.updated, "createdAt": d.updated, "teamIds": []string{data.Teams[0].ID}})
+		putSearchFixture(t, f, "documents", d.id, map[string]any{"id": d.id, "title": d.title, "content": "tiebreakneedle", "updatedAt": d.updated, "createdAt": d.updated, "teamIds": []string{data.Teams[0].ID}})
 	}
 	for _, tc := range []struct{ sort, dir string }{{"title", ""}, {"title", "asc"}, {"", ""}, {"", "asc"}, {"createdAt", ""}} {
 		want := slices.Clone(docs)

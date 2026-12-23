@@ -71,7 +71,7 @@ func (s *SQLiteStore) mutateFeatureFlags(ctx context.Context, workspace string, 
 		// mu holds the copy (and its revision) until the install.
 		base, baseKnown := s.copyRevisionLocked(workspace)
 		ctx, copyWrite := s.watchMetadataWriteFrom(ctx, workspace, base, baseKnown)
-		tx, err := s.db.BeginTx(ctx, nil)
+		tx, err := s.db.BeginTx(withoutWriteSlot(ctx, "store-lock"), nil)
 		if err != nil {
 			return err
 		}
