@@ -225,27 +225,24 @@ func TestOAuthTokenWriteConflict(t *testing.T) {
 	}
 	handler := uncached((&server{store: view}).exchangeMCPToken)
 	// Force a reload, then move the revision while each reload still holds
-	// its snapshot. The token transaction must check it again before exchange.
+	// its snapshot. The exchange must give up without issuing a token.
 	advance := func() {
 		metadataReloadSourceExec(t, db, `UPDATE workspace_cache_revisions SET revision=revision+1 WHERE workspace_key=? AND kind='metadata'`, db.key)
 	}
 	advance()
-	attempts := 0
-	view.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
-		attempts++
-		return apply()
-	}))
+	races := 0
 	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 		if strings.Contains(query, "MAX(head),0) FROM workspace_record_journal_heads") {
+			races++
 			advance()
 		}
 	})
 	w := request.serve(ctx, handler)
-	if attempts < 2 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
-		t.Fatalf("exchange attempts %d, status %d, Retry-After %q", attempts, w.Code, w.Header().Get("Retry-After"))
+	if races < 2 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
+		t.Fatalf("lost races %d, status %d, Retry-After %q", races, w.Code, w.Header().Get("Retry-After"))
 	}
 	var body map[string]string
-	if json.Unmarshal(w.Body.Bytes(), &body) != nil || body["error"] != "temporarily_unavailable" || body["error_description"] != store.ErrConcurrentWrite.Error() {
+	if json.Unmarshal(w.Body.Bytes(), &body) != nil || body["error"] != "temporarily_unavailable" || body["error_description"] != databaseUnavailableMessage {
 		t.Fatal("expected a retryable OAuth conflict")
 	}
 	if pair := outageResponse[oauthTokenPair](t, handler, request, http.StatusOK); pair.AccessToken == "" {
