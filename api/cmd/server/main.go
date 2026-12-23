@@ -5413,9 +5413,20 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		releaseResults = closeKept
 		return nil
 	}
+	var inherited *store.InheritedIssueGrants
+	if input.Update.ParentID != nil {
+		// A new parent takes the grants of the old one away.
+		ctx, inherited = store.ContextWithInheritedIssueGrants(ctx, *input.Update.ParentID)
+	}
+	payload := &issueBatchPayload{BatchIssueUpdateInput: input}
 	ctx, postCommit := store.WithPostCommitPlan(ctx, "issue.batch_updated")
-	err = s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.batch_updated", idgen.New("issue_batch_"), input, func(data *domain.Bootstrap) error {
+	err = s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.batch_updated", idgen.New("issue_batch_"), payload, func(data *domain.Bootstrap) error {
 		postCommit.Reset()
+		payload.reset()
+		var grantsBefore map[string][]domain.IssuePermission
+		if inherited != nil {
+			grantsBefore = inherited.Of(data, input.IssueIDs)
+		}
 		changed := false
 		updated, affected = nil, nil
 		if bounded {
@@ -5433,12 +5444,16 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			before, _ := store.MarshalIssueComparisonJSON(issue)
+			teamBefore, parentBefore := issue.Team.ID, issue.ParentID
 			if err := refuseNewFormerMemberDescriptionMentions(data, issue, input.Update); err != nil {
 				return err
 			}
 			changes, err := applyUpdate(data, issue, input.Update)
 			if err != nil {
 				return err
+			}
+			if issue.Team.ID != teamBefore || !sameOptionalID(issue.ParentID, parentBefore) {
+				payload.add(id, teamBefore, issueGrantSubjects(grantsBefore[id]))
 			}
 			after, _ := store.MarshalIssueComparisonJSON(issue)
 			if bytes.Equal(before, after) {

@@ -111,7 +111,7 @@ func TestDocumentNotificationDeliveryRechecksAccess(t *testing.T) {
 			if notification.ID != delivery.NotificationID || delivery.Channel != "email" {
 				continue
 			}
-			if notification.SourceID == secret.ID && (delivery.Status != "failed" || delivery.Error != errDocumentDeliveryNoAccess || delivery.NextAttemptAt != nil) {
+			if notification.SourceID == secret.ID && (delivery.Status != "failed" || delivery.Error != errNotificationNoAccess || delivery.NextAttemptAt != nil) {
 				t.Errorf("secret delivery %s = %q (%s), retry %v", delivery.ID, delivery.Status, delivery.Error, delivery.NextAttemptAt)
 			}
 			if notification.SourceID == open.ID && delivery.Status != "delivered" {

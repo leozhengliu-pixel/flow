@@ -347,6 +347,8 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 	if snapshotErr != nil {
 		return
 	}
+	ctx, endRound := s.store.WithRoundPolicy(ctx, key)
+	defer endRound()
 	for _, delivery := range data.NotificationDeliveries {
 		if delivery.Channel != "email" || delivery.Status != "pending" {
 			continue
@@ -365,51 +367,60 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 			continue
 		}
 		status, message := "delivered", ""
+		var accessErr error
 		if s.mailer == nil {
 			status = "pending-disabled"
 		} else {
 			notificationIndex := slices.IndexFunc(data.Notifications, func(item domain.Notification) bool { return item.ID == delivery.NotificationID })
 			recipient := userByID(&data, delivery.RecipientID)
-			dropped := false
+			var notification []domain.Notification
 			if notificationIndex >= 0 && recipient != nil {
-				deliverable, accessErr := s.documentNotificationDeliverable(ctx, key, data.Notifications[notificationIndex])
-				if accessErr != nil {
-					notificationIndex = -1
-					status, message = "failed", documentDeliveryError(accessErr).Error()
-					dropped = true
-				} else if !deliverable {
-					s.dropDocumentDelivery(ctx, key, delivery.ID)
+				notification = []domain.Notification{data.Notifications[notificationIndex]}
+				// The recipient may have lost the source since it was queued.
+				var deliverable map[string]bool
+				deliverable, accessErr = s.deliverableNotifications(ctx, key, delivery.RecipientID, notification, data.Issues...)
+				if accessErr == nil && !deliverable[delivery.NotificationID] {
+					s.dropNotificationDelivery(ctx, key, delivery.ID)
 					continue
 				}
 			}
-			if dropped {
-				// Transient: the normal retry applies.
+			if accessErr != nil {
+				status, message = "failed", accessErr.Error()
 			} else if notificationIndex < 0 || recipient == nil {
 				status, message = "failed", "notification source is unavailable"
-			} else if item, err := s.notificationEmailItem(&data, key, data.Notifications[notificationIndex]); err != nil {
+			} else if item, err := s.notificationEmailItem(&data, key, notification[0]); err != nil {
 				status, message = "failed", err.Error()
 			} else if err := s.mailer.sendNotificationEmail(recipient.Email, key, item.Title, []notificationEmailItem{item}, data.WorkspaceSettings.HIPAACompliance); err != nil {
 				status, message = "failed", err.Error()
 			}
 		}
-		persistCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = s.store.MutateNotificationDelivery(persistCtx, key, delivery.ID, func(item *domain.NotificationDelivery) error {
-			if item.Status != "delivering" {
-				return nil
-			}
-			now := time.Now().UTC()
-			item.Attempts++
-			item.Status, item.Error, item.UpdatedAt = status, message, now
-			if status == "delivered" {
-				item.DeliveredAt = &now
-			} else if status == "failed" {
+		s.finishNotificationEmail(key, delivery.ID, status, message, accessErr)
+	}
+}
+
+// finishNotificationEmail stores the outcome of one email. A failed one is
+// retried later, unless its access check failed for the last time.
+func (s *server) finishNotificationEmail(key, id, status, message string, accessErr error) {
+	persistCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = s.store.MutateNotificationDelivery(persistCtx, key, id, func(item *domain.NotificationDelivery) error {
+		if item.Status != "delivering" {
+			return nil
+		}
+		now := time.Now().UTC()
+		item.Attempts++
+		item.Status, item.Error, item.UpdatedAt = status, message, now
+		if status == "delivered" {
+			item.DeliveredAt = &now
+		} else if status == "failed" {
+			item.NextAttemptAt = nil
+			if !notificationAccessExhausted(accessErr, item.Attempts) {
 				retry := now.Add(time.Duration(1<<min(item.Attempts, 6)) * time.Minute)
 				item.NextAttemptAt = &retry
 			}
-			return nil
-		})
-		cancel()
-	}
+		}
+		return nil
+	})
 }
 
 func (s *server) listWorkflowStates(w http.ResponseWriter, r *http.Request) {

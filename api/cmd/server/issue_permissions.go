@@ -198,11 +198,16 @@ func (s *server) replaceIssuePermissions(w http.ResponseWriter, r *http.Request)
 	}
 	var updated []domain.IssuePermission
 	changed := false
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "issue.permissions_updated", issue.ID, input, func(next *domain.Bootstrap) error {
+	payload := &struct {
+		Permissions []domain.IssuePermission `json:"permissions"`
+		issueEventAccess
+	}{Permissions: input.Permissions}
+	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "issue.permissions_updated", issue.ID, payload, func(next *domain.Bootstrap) error {
 		index := slices.IndexFunc(next.Issues, func(item domain.Issue) bool { return item.ID == issue.ID })
 		if index < 0 {
 			return errNotFound
 		}
+		payload.reset()
 		now := time.Now().UTC()
 		seen := map[string]bool{}
 		permissions := make([]domain.IssuePermission, 0, len(input.Permissions))
@@ -233,6 +238,9 @@ func (s *server) replaceIssuePermissions(w http.ResponseWriter, r *http.Request)
 		if unchangedEdit(next.Issues[index].Permissions, permissions) {
 			return store.ErrNoMutation
 		}
+		if removed := slices.DeleteFunc(slices.Clone(next.Issues[index].Permissions), func(item domain.IssuePermission) bool { return seen[item.SubjectType+":"+item.SubjectID] }); len(removed) > 0 {
+			payload.add(issue.ID, next.Issues[index].Team.ID, issueGrantSubjects(removed))
+		}
 		next.Issues[index].Permissions = permissions
 		changed = true
 		return nil
@@ -261,7 +269,12 @@ func (s *server) updateIssuePermission(w http.ResponseWriter, r *http.Request) {
 	}
 	var updated domain.IssuePermission
 	changed := false
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "issue.permission_updated", issue.ID, input, func(next *domain.Bootstrap) error {
+	// Every role can read, so nobody loses the issue.
+	payload := struct {
+		Role string `json:"role"`
+		issueEventAccess
+	}{Role: input.Role, issueEventAccess: issueEventAccess{IssueAccess: []deletedIssueAccess{}}}
+	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "issue.permission_updated", issue.ID, payload, func(next *domain.Bootstrap) error {
 		index := slices.IndexFunc(next.Issues, func(item domain.Issue) bool { return item.ID == issue.ID })
 		if index < 0 {
 			return errNotFound
@@ -296,7 +309,12 @@ func (s *server) deleteIssuePermission(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "issue owner access required")
 		return
 	}
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "issue.permission_deleted", issue.ID, map[string]string{"permissionId": r.PathValue("permissionId")}, func(next *domain.Bootstrap) error {
+	payload := &struct {
+		PermissionID string `json:"permissionId"`
+		issueEventAccess
+	}{PermissionID: r.PathValue("permissionId")}
+	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "issue.permission_deleted", issue.ID, payload, func(next *domain.Bootstrap) error {
+		payload.reset()
 		index := slices.IndexFunc(next.Issues, func(item domain.Issue) bool { return item.ID == issue.ID })
 		if index < 0 {
 			return errNotFound
@@ -305,6 +323,7 @@ func (s *server) deleteIssuePermission(w http.ResponseWriter, r *http.Request) {
 		if permissionIndex < 0 {
 			return errNotFound
 		}
+		payload.add(issue.ID, next.Issues[index].Team.ID, issueGrantSubjects(next.Issues[index].Permissions[permissionIndex:permissionIndex+1]))
 		next.Issues[index].Permissions = slices.Delete(next.Issues[index].Permissions, permissionIndex, permissionIndex+1)
 		return nil
 	})

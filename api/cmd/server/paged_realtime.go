@@ -183,12 +183,8 @@ func (s *server) legacyPagedRealtimeEvent(r *http.Request, event domain.Realtime
 		if s.authDisabled {
 			return event, true, nil
 		}
-		metadata, ok := s.store.WorkspaceSettingsMetadata(workspaceKey(r))
-		if !ok {
-			return event, false, nil
-		}
-		_, status, err := s.store.WorkspaceRole(r.Context(), metadata.Workspace.ID, authUser(r).ID)
-		return event, err == nil && status == "active", err
+		visible, err := s.loopRunRealtimeVisible(r, event)
+		return event, visible, err
 	}
 	data, query, err := s.pagedRealtimeMetadata(r)
 	if err != nil {
@@ -204,6 +200,11 @@ func (s *server) legacyPagedRealtimeEvent(r *http.Request, event domain.Realtime
 		return event, event.ActorID == data.Viewer.ID || s.authDisabled && event.ActorID == "", nil
 	}
 	if strings.HasPrefix(event.Type, "notification.") && event.Type != "notification.desktop_acknowledged" && event.Type != "notification.delivery_retried" {
+		if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {
+			payload, err := s.keyNotificationEventPayload(r, key, query.Workspace, data.Viewer.ID, event)
+			event.Payload = payload
+			return event, payload != nil, err
+		}
 		notification, err := s.store.NotificationRecord(r.Context(), query.Workspace, data.Viewer.ID, event.AggregateID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return event, false, nil
@@ -244,6 +245,7 @@ func (s *server) legacyPagedRealtimeEvent(r *http.Request, event domain.Realtime
 		if len(ids) == 0 {
 			return event, false, nil
 		}
+		event.AggregateID = readableAggregate(event.AggregateID, ids)
 		return pagedIssueIDsEvent(event, ids, nil, map[string]any{"deleted": true}), true, nil
 	}
 	if event.Type == "issue.batch_updated" {
@@ -255,8 +257,16 @@ func (s *server) legacyPagedRealtimeEvent(r *http.Request, event domain.Realtime
 			return event, false, err
 		}
 		if !visible[event.AggregateID] {
-			// The viewer lost (or never had) access: tell the client to drop the row.
-			return pagedIssueIDsEvent(event, nil, []string{event.AggregateID}, nil), true, nil
+			// The viewer lost access: tell the client to drop the row.
+			access, recorded := recordedIssueAccess(event.Payload)
+			withdrawn, unknown := withdrawnIssueIDs(access, recorded, query, []string{event.AggregateID})
+			if unknown {
+				return unnamedWithdrawalEvent(event), true, nil
+			}
+			if len(withdrawn) == 0 {
+				return event, false, nil
+			}
+			return pagedIssueIDsEvent(event, nil, withdrawn, nil), true, nil
 		}
 	} else if strings.Contains(event.Type, "permission") && !strings.HasPrefix(event.Type, "issue.") {
 		// Document and other permission changes carry subject lists the viewer may
@@ -299,20 +309,7 @@ func (s *server) legacyPagedRealtimeEvent(r *http.Request, event domain.Realtime
 		if err != nil {
 			return event, false, err
 		}
-		var payload map[string]any
-		_ = json.Unmarshal(event.Payload, &payload)
-		if payload == nil {
-			payload = map[string]any{}
-		}
-		payload["entity"] = projected[0]
-		if pagedIssuePermissionEvent(event.Type) {
-			// Permission inputs list subjects; the viewer only needs the issue it can still see.
-			payload = map[string]any{"entity": projected[0], "issueIds": []string{event.AggregateID}}
-		}
-		if _, ok := payload["issue"]; ok {
-			payload["issue"] = projected[0]
-		}
-		event.Payload, _ = json.Marshal(payload)
+		event.Payload, _ = json.Marshal(projectedIssuePayload(event, projected[0]))
 		return event, true, nil
 	}
 	if projected, visible, decided, err := s.pagedPulseSourceEvent(r, data, event); decided {
@@ -361,6 +358,66 @@ func (s *server) writePresenceResponse(w http.ResponseWriter, r *http.Request, p
 		}
 	}
 	writeJSON(w, http.StatusOK, presence)
+}
+
+// keyNotificationEventPayload is the payload for a key limited to selected
+// teams: the notification as the same key's Inbox lists it, or nil.
+func (s *server) keyNotificationEventPayload(r *http.Request, key domain.APIKey, workspace, userID string, event domain.RealtimeEvent) (json.RawMessage, error) {
+	if s.store.BoundedMetadataEnabled() {
+		access, err := s.store.ResolveAccess(r.Context(), workspace, userID, &key)
+		if err != nil {
+			return nil, err
+		}
+		read, err := s.store.BeginNotificationVisibilityRead(r.Context(), access)
+		if err != nil {
+			return nil, err
+		}
+		defer read.Close()
+		notification, visible, err := read.Notification(event.AggregateID)
+		if err != nil || !visible {
+			return nil, err
+		}
+		return enrichNotificationEvent(event.Payload, notification), nil
+	}
+	notification, err := s.store.NotificationRecord(r.Context(), workspace, userID, event.AggregateID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	view, err := s.store.PagedWorkspaceMetadata(r.Context(), workspace, userID)
+	if err != nil {
+		return nil, err
+	}
+	filterBootstrapForAPIKey(&view, r)
+	view.Notifications = []domain.Notification{notification}
+	if err := s.filterPreferenceIssueTeams(r, &view); err != nil || len(view.Notifications) == 0 {
+		return nil, err
+	}
+	store.RedactUserTeams(&notification.Actor, func(id string) bool { return slices.Contains(key.TeamIDs, id) })
+	return enrichNotificationEvent(event.Payload, notification), nil
+}
+
+// loopRunRealtimeVisible reports whether the viewer may open the loop that a
+// run event names. The streams share the read of the loop.
+func (s *server) loopRunRealtimeVisible(r *http.Request, event domain.RealtimeEvent) (bool, error) {
+	data, err := s.loopAccessData(r)
+	if err != nil {
+		return false, err
+	}
+	rule := realtimeRule{fields: []string{"loops"}}
+	var loop realtimeRecord
+	found := false
+	if s.store.BoundedMetadataEnabled() {
+		loop, found, err = s.boundedRealtimeRecordFor(r, data, rule, event)
+	} else {
+		loop, found = s.realtimeRecordFor(r, data, rule, event)
+	}
+	if err != nil || !found {
+		return false, err
+	}
+	return s.loopReadable(&data, domain.Loop{ID: event.AggregateID, TeamID: loop.TeamID}), nil
 }
 
 func enrichNotificationEvent(raw json.RawMessage, notification domain.Notification) json.RawMessage {
@@ -452,6 +509,8 @@ type deletedIssueAccess struct {
 	ID     string                `json:"id"`
 	TeamID string                `json:"teamId"`
 	Grants []deletedIssueSubject `json:"grants,omitempty"`
+	// Unlisted says that there were more grants than an event records.
+	Unlisted bool `json:"unlisted,omitempty"`
 }
 
 type deletedIssueSubject struct {
@@ -491,13 +550,25 @@ func deletedIssueAccessEntries(data *domain.Bootstrap, ids []string) []deletedIs
 // visibleDeletedIssueIDs keeps the deleted ids this viewer could read, applying
 // the same team/grant rules as the issue record queries.
 func visibleDeletedIssueIDs(event domain.RealtimeEvent, query store.IssueRecordQuery) []string {
-	var payload struct {
-		IssueAccess []deletedIssueAccess `json:"issueAccess"`
+	entries, _ := recordedIssueAccess(event.Payload)
+	return issueIDsReadableUnder(entries, query)
+}
+
+// readableAggregate names an event after its issue, or after the first
+// readable one when the viewer may not know that issue.
+func readableAggregate(aggregateID string, readable []string) string {
+	if slices.Contains(readable, aggregateID) {
+		return aggregateID
 	}
-	_ = json.Unmarshal(event.Payload, &payload)
+	return readable[0]
+}
+
+// issueIDsReadableUnder keeps the issues that the viewer can read under the
+// team and grants of their entries.
+func issueIDsReadableUnder(entries []deletedIssueAccess, query store.IssueRecordQuery) []string {
 	access := query.Access
 	ids := []string{}
-	for _, entry := range payload.IssueAccess {
+	for _, entry := range entries {
 		if access != nil {
 			if slices.Contains(access.ArchivedTeamIDs, entry.TeamID) {
 				continue
@@ -570,7 +641,12 @@ func (s *server) pagedBatchEvent(r *http.Request, data domain.Bootstrap, query s
 			hidden = append(hidden, id)
 		}
 	}
-	if input.LabelCascade && len(shown) == 0 {
+	access, recorded := recordedIssueAccess(event.Payload)
+	hidden, unknown := withdrawnIssueIDs(access, recorded, query, hidden)
+	if unknown {
+		return unnamedWithdrawalEvent(event), true, nil
+	}
+	if (recorded || input.LabelCascade) && len(shown)+len(hidden) == 0 {
 		return event, false, nil
 	}
 	extra := map[string]any{}

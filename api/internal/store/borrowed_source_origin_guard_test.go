@@ -79,6 +79,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// Bootstrap, collaboration and notification visibility share the saved
 	// document restriction. Search projects the flag in its existing shell.
 	// Parent detail and directory reads check only their linked document ACLs.
+	// main.go's batch update takes the grants its issues inherit from the
+	// rows its writer has locked, and keeps only owned subjects.
 	// triage_suggestion_read.go's TrustedWorkspace reads whole installed
 	// fields for a principal-free directory, with no SQL snapshot.
 	// metadata_decode.go and metadata_record_scope.go retain packed-body work
@@ -137,13 +139,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
 		"project_detail_read.go":                 "a03706a760b419a0e3a3777c2ecfe328d1f4a4708f84c0872b78d6367d7831a0",
-		"auth.go":                                "9c6e9d7ad3d7a7841bb8e19a2cb1ab7058cab1d36466a6f91cc9af9c5b3e1f7c",
+		"auth.go":                                "d74b54a386f7d9a6d2005c598a32bb3f7a95fb44d38fd70dfc87f30a31282b0f",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "12f6cb51c9bbade466db0b4815c5850cfff296e4e7a8449cc2f43c16ec3e273f",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "f67d2bdc6466d414e0f5ac8c3206419794e30dde3763730145a9b25c94102bdb",
+		"../../cmd/server/main.go":               "3b26bec834428e734198db552c294fa6a5ed5be78b5d3d003f46f9dddc14ac3a",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "d8c7e1b578dd52051e2138eedb9cf6a4356899b687b069bbf2899b893c3e61db",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -176,7 +178,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_mutation.go":                                "905159711c2de3b893acda444fe8e95f8ca19e8651b6600fd8c2311b3d441f4d",
 		"metadata_record_scope.go":                            "9abfe30bcaa4776eba4716c066c64f7d279b695a1e8837133955a2bd95bc63c2",
 		"read_snapshot.go":                                    "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
-		"resource_access.go":                                  "e8746fd867fa368b87c629479d5ac4a01b9c03f20c48d76417089ba3440c40d3",
+		"resource_access.go":                                  "e9d6f374a20681a6d50c638adbd5e37a13b116e28a2e906698855e6ca81988cb",
 		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		// Re-audited for #334: a projects manifest past its header budget
@@ -201,11 +203,16 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// only when its frames match the snapshot's generation, or after
 		// residentImageFrom decodes the changed fields of that generation.
 		// No new origin, scope filter or carrier.
-		"bootstrap_projection_read.go":     "fbe23f1c6a3c028e6009ce7f4748d4f0781e26e216773863918fd8d44dd000dd",
-		"collaboration_document_read.go":   "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
-		"collection_snapshot.go":           "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":          "268599130e8b5e5ea8a3742b03477d1d5831c7dab8f4762caefb3397ba504d3c",
-		"delivery_context.go":              "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
+		"bootstrap_projection_read.go":   "fbe23f1c6a3c028e6009ce7f4748d4f0781e26e216773863918fd8d44dd000dd",
+		"collaboration_document_read.go": "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
+		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
+		"cycle_schedule_write.go":        "268599130e8b5e5ea8a3742b03477d1d5831c7dab8f4762caefb3397ba504d3c",
+		// Re-audited: a notification also carries its projectId and the updates
+		// it names and its creation, archive and deletion times, read by the same
+		// two column reads. An issue also carries its team's id, one more column
+		// of its display read. A notification or issue that could not be read is
+		// named by its id. No new origin, scope filter or carrier.
+		"delivery_context.go":              "594fd7f6cfd44b29b5c17b6fc08e7536208bcac7a822ea60e2478799d95ac166",
 		"desktop_ack_write.go":             "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "943ec82afbed8c4e6900d16b76beb22aa765a3e0c9029f5abe4dd5c0b115af26",
@@ -225,7 +232,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"legacy_event_policy_read.go": "109909ff2174f6cb3aa2b639a41eb003b2547e5c0028294bddaefa9e9c3ad4d5",
 		"legacy_import_inputs.go":     "0448187a80aeeb2866c106f8a1cb80dc24def6e660e5a7af4bb2006fc0fbb3d6",
 		"native_reads.go":             "49cf50ee1b6ffa13c8be9f8257dba853b3a073ca48efa3f217d8f5de1b54fbda",
-		"notification_visibility.go":  "cd02426d3149ae65b941e135d754f5630a91a5d899aab77c2f0f9094b00e1929",
+		// Notification lists one row through the read's own snapshot and
+		// scope filters, and finishes it like Query.
+		"notification_visibility.go": "1682d1ffb5b2f8a2bc8cd85d9370c5a1b33a1036a597bc49836faad16c9a223d",
 		// Re-audited for #334: referenced project headers decode from the
 		// read's own retained source under the same owner and budget.
 		"snapshot_read.go": "93bc0a664a4edc48fd6c0085c32c3c6bd403b96feeec948ea1b8fc3acb86e05b",

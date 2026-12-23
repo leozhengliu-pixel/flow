@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"regexp"
 	"slices"
@@ -70,35 +71,108 @@ func (s *server) notifyAgentReply(ctx context.Context, task domain.AgentTask, ac
 		write = store.WithMutationScope(write, store.MutationScope{Resources: []string{resourceID}})
 	}
 	write = store.ContextWithActor(write, agent)
+	audience := append([]string{task.CreatorID}, prompters...)
+	if coding != nil {
+		audience = append(audience, coding.SubscriberIDs...)
+	}
 	if s.store.BoundedMetadataEnabled() {
 		// The closed writer selects the anchor's thread inputs and the
 		// audience the callback can reach; its audience starts with the
 		// recipients resolved here, before the transaction.
-		audience := append([]string{task.CreatorID}, prompters...)
-		if coding != nil {
-			audience = append(audience, coding.SubscriberIDs...)
-		}
 		write = store.ContextWithAgentReplyNotification(write, store.AgentReplyNotification{Kind: resourceType, Resource: resourceID, UserIDs: audience})
 	}
 	directory := memberDirectory{}
 	if resourceType != "issue" {
 		directory = s.workspaceMemberDirectory(write, task.WorkspaceKey)
 	}
+	// An issue or a project says nothing about its readers inside the write, so
+	// they are judged before it. Only the write sees the thread's other
+	// participants: it stops for the ones nobody has judged yet. The last round
+	// writes for the people judged so far; the others count as without access.
+	readers := agentReplyReaders{}
+	if resourceType != "document" {
+		s.judgeAgentReplyReaders(write, task, resourceType, resourceID, audience, readers)
+	}
 	now := time.Now().UTC()
-	err = s.store.MutateWorkspace(write, task.WorkspaceKey, "agent_task.replied", resourceID, map[string]string{"taskId": task.ID, "activityId": activity.ID}, func(data *domain.Bootstrap) error {
-		thread, err := agentReplyThreadFor(s, data, directory, resourceType, resourceID, task.CommentID)
-		if err != nil {
-			return err
+	for round := range agentReplyRounds {
+		var unjudged []string
+		err = s.store.MutateWorkspace(write, task.WorkspaceKey, "agent_task.replied", resourceID, map[string]string{"taskId": task.ID, "activityId": activity.ID}, func(data *domain.Bootstrap) error {
+			thread, err := agentReplyThreadFor(s, data, directory, resourceType, resourceID, task.CommentID)
+			if err != nil {
+				return err
+			}
+			withCodingSessionAudience(&thread, coding)
+			if resourceType != "document" {
+				thread.canOpen = readers.canOpen
+				if unjudged = readers.unjudged(agentReplyRecipients(data, thread, task, agent, prompters)); len(unjudged) > 0 && round < agentReplyRounds-1 {
+					return errAgentReplyReaders
+				}
+			}
+			appendAgentReplyNotifications(data, thread, task, activity, agent, prompters, now)
+			return nil
+		})
+		if !errors.Is(err, errAgentReplyReaders) {
+			break
 		}
-		withCodingSessionAudience(&thread, coding)
-		appendAgentReplyNotifications(data, thread, task, activity, agent, prompters, now)
-		return nil
-	})
+		s.judgeAgentReplyReaders(write, task, resourceType, resourceID, unjudged, readers)
+	}
 	if err != nil {
 		log.Printf("agent reply notification task=%s: %v", task.ID, err)
 		return
 	}
 	s.queueNotificationEmails(task.WorkspaceKey)
+}
+
+// agentReplyRounds is how often a reply's write starts while its thread keeps
+// gaining participants.
+const agentReplyRounds = 3
+
+// errAgentReplyReaders stops a write whose thread has recipients whose access
+// was not judged before it.
+var errAgentReplyReaders = errors.New("agent reply recipients changed")
+
+// agentReplyReaders is, per judged person, whether they can open the resource
+// of the thread.
+type agentReplyReaders map[string]bool
+
+func (readers agentReplyReaders) canOpen(id string) bool { return readers[id] }
+
+func (readers agentReplyReaders) unjudged(recipients []domain.User) []string {
+	var ids []string
+	for _, recipient := range recipients {
+		if _, judged := readers[recipient.ID]; !judged {
+			ids = append(ids, recipient.ID)
+		}
+	}
+	return ids
+}
+
+// judgeAgentReplyReaders applies the rule of notification delivery before the
+// notification exists. A person whose access cannot be read gets none.
+func (s *server) judgeAgentReplyReaders(ctx context.Context, task domain.AgentTask, resourceType, resourceID string, ids []string, readers agentReplyReaders) {
+	notice := domain.Notification{ID: task.ID, SourceType: resourceType, SourceID: resourceID}
+	if resourceType == "issue" {
+		notice.IssueID = resourceID
+	}
+	ctx, endRound := s.store.WithRoundPolicy(ctx, task.WorkspaceKey)
+	defer endRound()
+	for _, id := range ids {
+		if _, judged := readers[id]; judged || id == "" {
+			continue
+		}
+		var deliverable map[string]bool
+		var err error
+		for range agentReplyRounds {
+			deliverable, err = s.deliverableNotifications(ctx, task.WorkspaceKey, id, []domain.Notification{notice})
+			if !errors.Is(err, store.ErrResourceAccessChanged) {
+				break
+			}
+		}
+		if err != nil {
+			log.Printf("agent reply notification task=%s recipient=%s: %v", task.ID, id, err)
+		}
+		readers[id] = err == nil && deliverable[notice.ID]
+	}
 }
 
 // codingSessionForAnchor is the coding session a task anchors, if any.
@@ -147,13 +221,14 @@ type agentReplyThread struct {
 	watchers                                 []string
 	muted                                    map[string]bool
 	// user resolves a recipient; canOpen reports whether they can open the
-	// resource (documents carry their own access list).
+	// resource (documents carry their own access list, the readers of issues
+	// and projects are judged before the write).
 	user    func(id string) *domain.User
 	canOpen func(id string) bool
 }
 
 func agentReplyThreadFor(s *server, data *domain.Bootstrap, directory memberDirectory, resourceType, resourceID, commentID string) (agentReplyThread, error) {
-	thread := agentReplyThread{muted: map[string]bool{}, user: func(id string) *domain.User { return directory.user(data, id) }, canOpen: func(string) bool { return true }}
+	thread := agentReplyThread{muted: map[string]bool{}, user: func(id string) *domain.User { return directory.user(data, id) }, canOpen: func(string) bool { return false }}
 	switch resourceType {
 	case "document":
 		document, err := documentByID(data, resourceID)
@@ -213,20 +288,31 @@ func projectThreadAudience(data *domain.Bootstrap, project domain.Project, rootI
 	return watchers, muted
 }
 
+// agentReplyRecipients are the people a reply is for, whether or not they can
+// open the thread's resource.
+func agentReplyRecipients(data *domain.Bootstrap, thread agentReplyThread, task domain.AgentTask, agent domain.User, prompters []string) []domain.User {
+	result := []domain.User{}
+	seen := map[string]bool{}
+	for _, id := range append(append([]string{task.CreatorID}, prompters...), thread.watchers...) {
+		if id == "" || seen[id] || thread.muted[id] || id == agent.ID || formerMember(data, id) {
+			continue
+		}
+		seen[id] = true
+		if user := thread.user(id); user != nil && !user.App {
+			result = append(result, *user)
+		}
+	}
+	return result
+}
+
 // appendAgentReplyNotifications writes or refreshes each recipient's
 // notification for the session's thread.
 func appendAgentReplyNotifications(data *domain.Bootstrap, thread agentReplyThread, task domain.AgentTask, activity domain.AgentActivity, agent domain.User, prompters []string, now time.Time) {
-	recipients := append(append([]string{task.CreatorID}, prompters...), thread.watchers...)
 	excerpt := agentReplyExcerpt(activity.Body)
 	agentName := firstNonEmpty(agent.DisplayName, agent.Name, "Agent")
-	seen := map[string]bool{}
-	for _, recipientID := range recipients {
-		if recipientID == "" || seen[recipientID] || thread.muted[recipientID] || recipientID == agent.ID || formerMember(data, recipientID) {
-			continue
-		}
-		seen[recipientID] = true
-		recipient := thread.user(recipientID)
-		if recipient == nil || recipient.App || !thread.canOpen(recipientID) {
+	for _, recipient := range agentReplyRecipients(data, thread, task, agent, prompters) {
+		recipientID := recipient.ID
+		if !thread.canOpen(recipientID) {
 			continue
 		}
 		preferences, ok := data.NotificationPreferences[recipientID]

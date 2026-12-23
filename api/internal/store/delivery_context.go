@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -15,7 +17,10 @@ import (
 // immediate and digest email delivery. Data is a rendering projection, not a
 // complete workspace snapshot, and stays charged until Close.
 type NotificationDeliveryContextRead struct {
-	Data   domain.Bootstrap
+	Data domain.Bootstrap
+	// Unread holds the notifications of due deliveries that exist, or may
+	// exist, and could not be read with their issue.
+	Unread map[string]bool
 	due    *DueNotificationDeliveryRead
 	id     *InstalledWorkspaceIdentityRead
 	source *InstalledMetadataRead
@@ -43,6 +48,13 @@ func (r *NotificationDeliveryContextRead) Close() {
 		r.owner.Close()
 		r.owner = nil
 	}
+}
+
+func (r *NotificationDeliveryContextRead) unread(id string) {
+	if r.Unread == nil {
+		r.Unread = map[string]bool{}
+	}
+	r.Unread[id] = true
 }
 
 // BeginNotificationDeliveryContextRead keeps the legacy due-row query and its
@@ -102,7 +114,7 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	users, reviews, issues := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	users, reviews, issues, unreadIssues := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, delivery := range r.due.Deliveries {
 		if !users[delivery.RecipientID] && delivery.RecipientID != "" {
 			users[delivery.RecipientID] = true
@@ -114,18 +126,36 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 				r.Data.Users = append(r.Data.Users, header.Interface().(domain.User))
 			}
 		}
-		fields := []string{"id", "type", "issueId", "reviewId", "title", "text", "actor.id", "actor.name", "actor.displayName", "actor.email", "actor.avatarUrl", "actor.app", "actor.builtinAgent", "sourceType", "sourceId"}
+		fields := []string{"id", "type", "issueId", "reviewId", "title", "text", "actor.id", "actor.name", "actor.displayName", "actor.email", "actor.avatarUrl", "actor.app", "actor.builtinAgent", "sourceType", "sourceId", "projectId", "payload.updates", "createdAt", "archivedAt", "deletedAt"}
 		values, queryErr := s.deliveryDisplayColumns(ctx, r.owner, "workspace_content_records", "workspace_key=? AND kind='notification' AND id=?", []any{workspace, delivery.NotificationID}, fields)
-		// The original full snapshot ignores missing/query-failed notification
-		// lookups and lets the email dispatcher report unavailable sources.
+		// A missing notification is left out. One that could not be read is
+		// named, so that its delivery waits.
 		if queryErr != nil {
 			if errors.Is(queryErr, ErrMetadataWorkBudget) || ctx.Err() != nil {
 				return nil, queryErr
+			}
+			if !errors.Is(queryErr, sql.ErrNoRows) {
+				r.unread(delivery.NotificationID)
 			}
 			continue
 		}
 		notification := domain.Notification{ID: values[0], RecipientID: delivery.RecipientID, SourceType: values[13], SourceID: values[14], Type: values[1], IssueID: values[2], ReviewID: values[3], Title: values[4], Text: values[5],
 			Actor: domain.User{ID: values[6], Name: values[7], DisplayName: values[8], Email: values[9], AvatarURL: values[10], App: values[11] == "true" || values[11] == "1", BuiltinAgent: values[12] == "true" || values[12] == "1"}}
+		notification.ProjectID = values[15]
+		notification.CreatedAt, _ = time.Parse(time.RFC3339Nano, values[17])
+		for index, at := range []**time.Time{&notification.ArchivedAt, &notification.DeletedAt} {
+			if value, err := time.Parse(time.RFC3339Nano, values[18+index]); err == nil {
+				*at = &value
+			}
+		}
+		// The updates name the projects and initiatives a notification is
+		// about; a list that cannot be read names none of them.
+		if values[16] != "" {
+			var updates []domain.PulseUpdateRef
+			if json.Unmarshal([]byte(values[16]), &updates) == nil && len(updates) > 0 {
+				notification.Payload = &domain.NotificationPayload{Updates: updates}
+			}
+		}
 		r.Data.Notifications = append(r.Data.Notifications, notification)
 		if notification.ReviewID != "" && !reviews[notification.ReviewID] {
 			reviews[notification.ReviewID] = true
@@ -139,13 +169,18 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 		}
 		if notification.IssueID != "" && !issues[notification.IssueID] {
 			issues[notification.IssueID] = true
-			fields := []string{"id", "identifier", "title"}
+			fields := []string{"id", "identifier", "title", "team.id"}
 			values, queryErr := s.deliveryDisplayColumns(ctx, r.owner, "issue_records", "workspace_key=? AND id=?", []any{workspace, notification.IssueID}, fields)
 			if queryErr == nil {
-				r.Data.Issues = append(r.Data.Issues, domain.Issue{ID: values[0], Identifier: values[1], Title: values[2]})
+				r.Data.Issues = append(r.Data.Issues, domain.Issue{ID: values[0], Identifier: values[1], Title: values[2], Team: domain.Team{ID: values[3]}})
 			} else if errors.Is(queryErr, ErrMetadataWorkBudget) || ctx.Err() != nil {
 				return nil, queryErr
+			} else if !errors.Is(queryErr, sql.ErrNoRows) {
+				unreadIssues[notification.IssueID] = true
 			}
+		}
+		if unreadIssues[notification.IssueID] {
+			r.unread(notification.ID)
 		}
 	}
 	if err := ctx.Err(); err != nil {

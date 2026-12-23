@@ -44,17 +44,34 @@ func (s *server) boundedInitiativeVisibleByID(r *http.Request, access store.Acce
 		return false, err
 	}
 	for _, item := range data.Initiatives {
-		if item.ID != id || item.LeadTeamID != "" && !access.TeamContentVisible(item.LeadTeamID) {
+		if item.ID != id {
 			continue
 		}
-		if item.LeadTeamID != "" || len(item.ContributingTeamIDs) == 0 && len(item.ProjectIDs) == 0 || slices.ContainsFunc(item.ContributingTeamIDs, access.TeamContentVisible) {
-			return true, nil
+		visible, err := initiativeVisible(access, item, func(project string) (bool, error) {
+			return s.boundedProjectVisibleByID(r, access, project)
+		})
+		if err != nil || visible {
+			return visible, err
 		}
-		for _, project := range item.ProjectIDs {
-			visible, err := s.boundedProjectVisibleByID(r, access, project)
-			if err != nil || visible {
-				return visible, err
-			}
+	}
+	return false, nil
+}
+
+// initiativeVisible is the literal projection's initiative filter.
+// projectVisible is asked only when the initiative's teams do not decide.
+func initiativeVisible(access store.AccessContext, item domain.Initiative, projectVisible func(id string) (bool, error)) (bool, error) {
+	if access.ViewerRole() == "guest" {
+		return false, nil
+	}
+	if item.LeadTeamID != "" {
+		return access.TeamContentVisible(item.LeadTeamID), nil
+	}
+	if len(item.ContributingTeamIDs) == 0 && len(item.ProjectIDs) == 0 || slices.ContainsFunc(item.ContributingTeamIDs, access.TeamContentVisible) {
+		return true, nil
+	}
+	for _, project := range item.ProjectIDs {
+		if visible, err := projectVisible(project); err != nil || visible {
+			return visible, err
 		}
 	}
 	return false, nil

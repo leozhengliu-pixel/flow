@@ -527,9 +527,16 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		if data.Workspace.ID != baseStamp.workspaceID {
 			return ErrResourceAccessChanged
 		}
+		inherited, err := s.lockInheritedIssueGrants(ctx, tx, workspace, ids)
+		if err != nil {
+			return err
+		}
 		attempt.rows = s.newIssueMutationRows(tx, workspace)
 		loaded, rawBefore, order, err := s.loadIssueBatchRows(ctx, tx, workspace, attempt.rows, ids, update, needsFamily)
 		if err != nil {
+			return err
+		}
+		if err := inherited.check(ids, loaded); err != nil {
 			return err
 		}
 		if err := attempt.owner.reserve(ctx, uint64(len(loaded))*4096+64<<10); err != nil {
