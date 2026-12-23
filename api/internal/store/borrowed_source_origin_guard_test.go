@@ -256,6 +256,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/oauth_authorized_applications.go": "8a0e9bec2c8ea317de40e3e4872b8587a6930369391d9e70fa7b895c38c94e9a",
 		// The issue read owns a SQL transaction and the policy it uses.
 		"issue_read_snapshot.go": "13cae7fbe50f86fd6f36302adfeb909a0277ea3af6a0b03c3330b974d27c3414",
+		// The viewer join checks the issue snapshot, database and workspace. It returns owned profile and membership values.
+		"issue_query_viewer.go": "393249ce8c051ad2052dc75483c549127b1843f239ab2a6491ab2512343b840f",
 		// The review list binds its own SQL reader and owns the policy memo.
 		// Only decoded reviews outlive the request.
 		"review_list.go": "4a085540dabb337cfc7f121c81628ff2b27feecf58ca4837bf733e913f99a395",

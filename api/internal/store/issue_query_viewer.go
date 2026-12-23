@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -40,6 +41,22 @@ func (s *SQLiteStore) issueQueryViewer(ctx context.Context, workspace, workspace
 			return user, membership, err
 		}
 	}
+	// Join the profile to its membership only in the request's own SQL
+	// snapshot. Keep the potentially long team list separate.
+	if held, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && issueRecordSQLSnapshot(ctx) &&
+		held.database == s.db && held.workspace == workspace && held.metadata.Workspace.ID == workspaceID &&
+		userID != "" && !strings.HasPrefix(userID, "app_") {
+		user, role, _, err := s.readResourcePrincipal(ctx, workspaceID, userID, false)
+		if err == nil {
+			membership, err := s.readIssueMemberships(ctx, workspaceID, userID, role)
+			return user, membership, err
+		}
+		if !errors.Is(err, ErrAuthForbidden) {
+			return domain.User{}, issueQueryMembership{}, err
+		}
+		// An absent user and a missing membership have different errors.
+	}
+
 	role, status, err := s.WorkspaceRole(ctx, workspaceID, userID)
 	if err != nil {
 		return domain.User{}, issueQueryMembership{}, err
