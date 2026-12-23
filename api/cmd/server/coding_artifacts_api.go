@@ -135,6 +135,9 @@ func (s *server) codingRuntimeUploadArtifact(w http.ResponseWriter, r *http.Requ
 	workspace := grant.WorkspaceKey
 	if sessions := codingArtifacts.sessions(s); sessions != nil {
 		session, err := sessions.CodingSession(r.Context(), workspace, grant.SessionID)
+		if writeReceiverConflict(w, err) {
+			return
+		}
 		if err != nil {
 			writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "Coding session not found")
 			return
@@ -146,7 +149,9 @@ func (s *server) codingRuntimeUploadArtifact(w http.ResponseWriter, r *http.Requ
 	}
 	existing, err := s.store.CodingArtifacts(r.Context(), workspace, grant.SessionID)
 	if err != nil {
-		writeAPIStoreFailure(w, err, "Could not read session artifacts")
+		if !writeReceiverConflict(w, err) {
+			writeAPIStoreFailure(w, err, "Could not read session artifacts")
+		}
 		return
 	}
 	artifactID := codingArtifactID(grant.SessionID, upload.clientID)
@@ -194,7 +199,9 @@ func (s *server) codingRuntimeUploadArtifact(w http.ResponseWriter, r *http.Requ
 	}
 	if err := s.store.AddCodingArtifact(context.WithoutCancel(r.Context()), workspace, artifact, objectKey); err != nil {
 		_ = storage.Delete(context.WithoutCancel(r.Context()), objectKey)
-		writeAPIStoreFailure(w, err, "Could not record the artifact")
+		if !writeReceiverConflict(w, err) {
+			writeAPIStoreFailure(w, err, "Could not record the artifact")
+		}
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
@@ -229,6 +236,9 @@ func (s *server) codingArtifactSandboxGrant(w http.ResponseWriter, r *http.Reque
 		return coding.SandboxGrant{}, false
 	}
 	grant, err := authenticator.AuthenticateSandboxToken(r.Context(), token)
+	if writeReceiverConflict(w, err) {
+		return coding.SandboxGrant{}, false
+	}
 	if err != nil {
 		if !errors.Is(err, coding.ErrTokenInvalid) {
 			slog.WarnContext(r.Context(), "coding artifact: authenticate sandbox token", "error", err)

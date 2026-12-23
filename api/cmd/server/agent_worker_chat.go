@@ -1191,7 +1191,9 @@ func (s *server) postWorkerChatActivity(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusConflict, "the run's reply cannot be written")
+		if !writeReceiverConflict(w, err) {
+			writeError(w, http.StatusConflict, "the run's reply cannot be written")
+		}
 		return
 	}
 	stored, err := reply.resolve(ctx, input)
@@ -1209,7 +1211,7 @@ func (s *server) postWorkerChatActivity(w http.ResponseWriter, r *http.Request, 
 	}
 	if err != nil {
 		log.Printf("worker chat run %s: activity not stored: %v", run.ID, err)
-		writeStoreFailure(w, err, "the activity could not be stored")
+		writeReceiverFailure(w, err, "the activity could not be stored")
 		return
 	}
 	settled := false

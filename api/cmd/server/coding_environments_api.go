@@ -1044,6 +1044,12 @@ func (s *server) applyCodingEnvironmentProposal(w http.ResponseWriter, r *http.R
 // ---------------------------------------------------------------------------
 // Runner-facing routes (sandbox token)
 
+func writeCodingRuntimeEnvironmentError(w http.ResponseWriter, err error) {
+	if !writeReceiverConflict(w, err) {
+		writeCodingEnvironmentError(w, err)
+	}
+}
+
 func (s *server) codingRuntimeGrant(w http.ResponseWriter, r *http.Request) (coding.SandboxGrant, bool) {
 	header := strings.Fields(r.Header.Get("Authorization"))
 	if len(header) != 2 || !strings.EqualFold(header[0], "Bearer") || !strings.HasPrefix(header[1], coding.SandboxTokenPrefix) {
@@ -1064,7 +1070,9 @@ func (s *server) codingRuntimeGrant(w http.ResponseWriter, r *http.Request) (cod
 	}
 	grant, err := authenticate(r.Context(), header[1])
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "invalid sandbox token")
+		if !writeReceiverConflict(w, err) {
+			writeError(w, http.StatusUnauthorized, "invalid sandbox token")
+		}
 		return coding.SandboxGrant{}, false
 	}
 	return grant, true
@@ -1082,7 +1090,7 @@ func (s *server) codingRuntimeSnapshotGrant(w http.ResponseWriter, r *http.Reque
 	}
 	snapshot, err := s.store.CodingSnapshot(r.Context(), grant.WorkspaceKey, grant.SnapshotID)
 	if err != nil {
-		writeCodingEnvironmentError(w, err)
+		writeCodingRuntimeEnvironmentError(w, err)
 		return grant, snapshot, false
 	}
 	return grant, snapshot, true
@@ -1134,7 +1142,7 @@ func (s *server) codingRuntimeGetSnapshotArchive(w http.ResponseWriter, r *http.
 	}
 	snapshot, err := s.store.CodingSnapshot(r.Context(), grant.WorkspaceKey, grant.SnapshotID)
 	if err != nil {
-		writeCodingEnvironmentError(w, err)
+		writeCodingRuntimeEnvironmentError(w, err)
 		return
 	}
 	archives, ok := s.codingSnapshotStrategy().(coding.ArchiveStore)
@@ -1183,7 +1191,7 @@ func (s *server) codingRuntimeAppendSnapshotLogs(w http.ResponseWriter, r *http.
 		chunk := text[:min(len(text), 256<<10)]
 		text = text[len(chunk):]
 		if err := s.store.AppendCodingSnapshotLog(r.Context(), grant.WorkspaceKey, snapshot.ID, chunk); err != nil {
-			writeCodingEnvironmentError(w, err)
+			writeCodingRuntimeEnvironmentError(w, err)
 			return
 		}
 	}
@@ -1209,7 +1217,7 @@ func (s *server) codingRuntimeCompleteSnapshot(w http.ResponseWriter, r *http.Re
 			writeError(w, http.StatusConflict, "the snapshot is not being built by this sandbox")
 			return
 		}
-		writeCodingEnvironmentError(w, err)
+		writeCodingRuntimeEnvironmentError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1240,7 +1248,7 @@ func (s *server) codingRuntimeEnvironmentProposal(w http.ResponseWriter, r *http
 	}
 	session, err := lookup(r.Context(), grant.WorkspaceKey, grant.SessionID)
 	if err != nil {
-		writeCodingEnvironmentError(w, err)
+		writeCodingRuntimeEnvironmentError(w, err)
 		return
 	}
 	if session.Source != domain.CodingSourceEnvironmentSetup || session.EnvironmentID == "" {
@@ -1253,12 +1261,12 @@ func (s *server) codingRuntimeEnvironmentProposal(w http.ResponseWriter, r *http
 	}
 	proposal.SessionID, proposal.CreatedAt = session.ID, time.Time{}
 	if err := coding.NormalizeProposal(&proposal, time.Now()); err != nil {
-		writeCodingEnvironmentError(w, err)
+		writeCodingRuntimeEnvironmentError(w, err)
 		return
 	}
 	environment, err := s.store.SetCodingEnvironmentProposal(r.Context(), grant.WorkspaceKey, session.EnvironmentID, &proposal)
 	if err != nil {
-		writeCodingEnvironmentError(w, err)
+		writeCodingRuntimeEnvironmentError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"environmentId": environment.ID, "missingSecrets": proposal.MissingSecrets})
