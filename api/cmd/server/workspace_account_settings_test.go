@@ -245,6 +245,66 @@ func TestAccountSettingsWriteWithSaturatedReads(t *testing.T) {
 	}
 }
 
+func TestAccountSettingsThemeSync(t *testing.T) {
+	f := scaleTriageWriterSetup(t)
+	for _, source := range []string{"legacy", "warm"} {
+		t.Run(source, func(t *testing.T) {
+			s := f.reset(t, source)
+			s.authDisabled = true
+			call := func(method, body string, status int) domain.UserSettings {
+				t.Helper()
+				w := workspaceAccountSettingsDo(s, method, body, f.data.Workspace.URLKey, f.data.Viewer)
+				if w.Code != status {
+					t.Fatalf("%s %s returned %d, want %d", method, body, w.Code, status)
+				}
+				if strings.Contains(w.Body.String(), "expectedInterfaceTheme") {
+					t.Fatal("theme condition appeared in settings")
+				}
+				return decodeSettingsRead[domain.UserSettings](t, w)
+			}
+			call("PATCH", `{"interfaceTheme":"System preference"}`, 200)
+			read := call("GET", "", 200)
+			if read.InterfaceTheme != "System preference" {
+				t.Fatal(read.InterfaceTheme)
+			}
+			dark := call("PATCH", `{"interfaceTheme":"Dark","language":"zh-CN"}`, 200)
+			var events []domain.RealtimeEvent
+			s.store.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { events = append(events, event) })
+			defer s.store.SetRealtimeSink(nil)
+			before := len(f.events(t))
+			light := fmt.Sprintf(`{"expectedInterfaceTheme":%q,"interfaceTheme":"Light","darkTheme":"Midnight"}`, read.InterfaceTheme)
+			answer := call("PATCH", light, 200)
+			stored := call("GET", "", 200)
+			for _, got := range []domain.UserSettings{answer, stored} {
+				if got.InterfaceTheme != "Dark" || got.DarkTheme != dark.DarkTheme || got.Language != "zh-CN" || !got.UpdatedAt.Equal(dark.UpdatedAt) {
+					t.Errorf("late sync returned or stored %q, want unchanged Dark settings", got.InterfaceTheme)
+				}
+			}
+			for _, invalid := range []string{`"unknown"`, `null`, `false`} {
+				call("PATCH", `{"expectedInterfaceTheme":`+invalid+`,"interfaceTheme":"Light"}`, 400)
+			}
+			if len(events) != 0 || len(f.events(t)) != before {
+				t.Fatal("unexpected theme event")
+			}
+			call("PATCH", `{"interfaceTheme":"System preference"}`, 200)
+			if saved := call("PATCH", light, 200); saved.InterfaceTheme != "Light" || saved.Language != "zh-CN" {
+				t.Fatal("matching sync did not save Light and preserve language")
+			}
+			if got := call("GET", "", 200); got.InterfaceTheme != "Light" {
+				t.Fatal("Light was not stored")
+			}
+			rows := f.events(t)
+			if len(events) != 2 || len(rows) != before+2 || strings.Contains(string(events[1].Payload), "expectedInterfaceTheme") || strings.Contains(fmt.Sprint(rows), "expectedInterfaceTheme") {
+				t.Fatal("expected two settings events without the condition")
+			}
+			call("PATCH", `{"interfaceTheme":"system"}`, 200)
+			if saved := call("PATCH", `{"expectedInterfaceTheme":"system","interfaceTheme":"Dark"}`, 200); saved.InterfaceTheme != "Dark" {
+				t.Fatal("matching sync did not save Dark")
+			}
+		})
+	}
+}
+
 func TestAccountSettings(t *testing.T) {
 	f := scaleTeamCreateSetup(t)
 	oldSlots := webhookDeliverySlots

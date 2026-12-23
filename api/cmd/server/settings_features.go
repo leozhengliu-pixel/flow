@@ -49,14 +49,27 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &patch) {
 		return
 	}
+	var expectedTheme string
+	if raw, ok := patch["expectedInterfaceTheme"]; ok {
+		if json.Unmarshal(raw, &expectedTheme) != nil || !slices.Contains([]string{"system preference", "system", "light", "dark"}, strings.ToLower(expectedTheme)) {
+			writeError(w, http.StatusBadRequest, errInvalid.Error())
+			return
+		}
+		delete(patch, "expectedInterfaceTheme")
+	}
 	actor := requestActor(s, r)
 	var updated domain.UserSettings
 	err := s.store.MutateUserSettings(r.Context(), workspaceKey(r), actor.ID, patch, func(data *domain.Bootstrap) error {
-		input, err := mergeSettingsPatch(data.UserSettings[actor.ID], patch, "userId", "updatedAt", "commitSigningKey", "personalSettingsVersion")
+		stored, exists := data.UserSettings[actor.ID]
+		if expectedTheme != "" && stored.InterfaceTheme != expectedTheme {
+			updated = stored
+			return store.ErrNoMutation
+		}
+		input, err := mergeSettingsPatch(stored, patch, "userId", "updatedAt", "commitSigningKey", "personalSettingsVersion")
 		if err != nil {
 			return err
 		}
-		if _, ok := patch["username"]; ok && input.Username != data.UserSettings[actor.ID].Username {
+		if _, ok := patch["username"]; ok && input.Username != stored.Username {
 			input.Username = normalizeUsernameInput(input.Username)
 			if input.Username != "" && !validUsername(input.Username) {
 				return errInvalid
@@ -80,7 +93,7 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 		if err := validateCodingToolSettings(&input); err != nil {
 			return err
 		}
-		if stored, ok := data.UserSettings[actor.ID]; ok && unchangedEdit(stored, input) {
+		if exists && unchangedEdit(stored, input) {
 			updated = stored
 			return store.ErrNoMutation
 		}
