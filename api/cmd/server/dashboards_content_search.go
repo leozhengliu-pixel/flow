@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -516,6 +517,17 @@ func (s *server) getSharedDashboard(w http.ResponseWriter, r *http.Request) {
 			publicTeams[team.ID] = true
 		}
 	}
+	hidden := func(id string) bool { return !publicTeams[id] }
+	// Views inherit every team of the original project, including teams
+	// omitted from the public copy of a mixed-team project.
+	viewProjects := map[string]bool{}
+	for _, project := range data.Projects {
+		viewProjects[project.ID] = !slices.ContainsFunc(project.TeamIDs, hidden)
+	}
+	views := map[string]bool{}
+	for _, view := range data.SavedViews {
+		views[view.ID] = (view.Scope != "team" || publicTeams[view.TeamID]) && (view.ProjectID == "" || viewProjects[view.ProjectID])
+	}
 	data.ViewerRole = "guest"
 	data.Cycles = slices.DeleteFunc(data.Cycles, func(cycle domain.Cycle) bool { return !publicTeams[cycle.TeamID] })
 	data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return !publicTeams[team.ID] })
@@ -532,21 +544,69 @@ func (s *server) getSharedDashboard(w http.ResponseWriter, r *http.Request) {
 	shared := items[index]
 	// Evaluate the original filters first. An empty team filter matches all issues.
 	results := calculateDashboard(data, shared)
-	hidden := func(id string) bool { return !publicTeams[id] }
 	shared.TeamIDs = slices.DeleteFunc(shared.TeamIDs, hidden)
-	if ids, ok := shared.Filters["teamIds"]; ok {
-		shared.Filters["teamIds"] = slices.DeleteFunc(ids, hidden)
+	projects, cycles := map[string]bool{}, map[string]bool{}
+	for _, project := range data.Projects {
+		projects[project.ID] = true
+	}
+	for _, cycle := range data.Cycles {
+		cycles[cycle.ID] = true
+	}
+	visible := map[string]map[string]bool{"teamid": publicTeams, "projectid": projects, "cycleid": cycles, "viewid": views, "savedviewid": views}
+	for key, ids := range shared.Filters {
+		if allowed := visible[strings.TrimSuffix(strings.ToLower(key), "s")]; allowed != nil {
+			shared.Filters[key] = slices.DeleteFunc(ids, func(id string) bool { return !allowed[id] })
+		}
 	}
 	for i, widget := range shared.Widgets {
-		var config map[string]json.RawMessage
-		var ids []string
-		if json.Unmarshal(widget.Config, &config) == nil && json.Unmarshal(config["teamIds"], &ids) == nil && slices.ContainsFunc(ids, hidden) {
-			config["teamIds"], _ = json.Marshal(slices.DeleteFunc(ids, hidden))
+		var config map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(widget.Config))
+		decoder.UseNumber()
+		if decoder.Decode(&config) == nil && filterSharedDashboardConfig(config, visible) {
 			shared.Widgets[i].Config, _ = json.Marshal(config)
 			results[i].Widget = shared.Widgets[i]
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"dashboard": shared, "results": results})
+}
+
+// Widget options can hold a single ID or a list, including nested filters.
+func filterSharedDashboardConfig(value any, visible map[string]map[string]bool) bool {
+	changed := false
+	switch object := value.(type) {
+	case map[string]any:
+		for key, field := range object {
+			allowed := visible[strings.TrimSuffix(strings.ToLower(key), "s")]
+			if allowed == nil {
+				changed = filterSharedDashboardConfig(field, visible) || changed
+				continue
+			}
+			switch ids := field.(type) {
+			case string:
+				if !allowed[ids] {
+					delete(object, key)
+					changed = true
+				}
+			case []any:
+				kept := slices.DeleteFunc(ids, func(item any) bool {
+					id, ok := item.(string)
+					return !ok || !allowed[id]
+				})
+				if len(kept) != len(ids) {
+					object[key] = kept
+					changed = true
+				}
+			case map[string]any:
+				delete(object, key)
+				changed = true
+			}
+		}
+	case []any:
+		for _, child := range object {
+			changed = filterSharedDashboardConfig(child, visible) || changed
+		}
+	}
+	return changed
 }
 
 func (s *server) dashboardResults(w http.ResponseWriter, r *http.Request) {

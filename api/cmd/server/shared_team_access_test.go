@@ -23,7 +23,7 @@ func TestSharedDashboardAndViewTeamAccess(t *testing.T) {
 			data.TeamSettings["closed-child"] = domain.TeamSettings{TeamID: "closed-child", ParentTeamID: "closed-private"}
 			data.TeamSettings["closed-restricted"] = domain.TeamSettings{TeamID: "closed-restricted", Access: "restricted"}
 			dashboard := domain.Dashboard{ID: "shared", ShareToken: "shared", Widgets: []domain.DashboardWidget{
-				{Type: "cycle_progress"}, {Type: "project_progress"}, {Type: "issue_count"},
+				{Type: "cycle_progress", Config: json.RawMessage(`{"projectIds":["open-project","closed-restricted-project"],"cycleId":"closed-child-cycle","viewId":"closed-retired","filters":{"cycleIds":["open-cycle","closed-private-cycle"]},"display":"table"}`)}, {Type: "project_progress"}, {Type: "issue_count"},
 				{Type: "issue_count", Config: json.RawMessage(`{"teamIds":["closed-restricted"]}`)},
 			}}
 			for _, team := range teams {
@@ -39,7 +39,7 @@ func TestSharedDashboardAndViewTeamAccess(t *testing.T) {
 					domain.SavedView{ID: id, ShareToken: id, Scope: "team", TeamID: id},
 					domain.SavedView{ID: id + "-project", ShareToken: id + "-project", Scope: "workspace", ProjectID: id + "-project"})
 			}
-			dashboard.Filters = map[string][]string{"teamIds": dashboard.TeamIDs}
+			dashboard.Filters = map[string][]string{"teamIds": dashboard.TeamIDs, "projectIds": {"open-project", "closed-private-project"}, "cycleIds": {"open-cycle", "closed-retired-cycle"}, "viewIds": {"open", "closed-child"}}
 			saveSettingCollection(data, dashboardsSettingsKey, []domain.Dashboard{dashboard})
 			return nil
 		})
@@ -56,6 +56,16 @@ func TestSharedDashboardAndViewTeamAccess(t *testing.T) {
 		}
 		if !slices.Equal(result.Dashboard.TeamIDs, []string{"open"}) || strings.Contains(w.Body.String(), "closed-") {
 			t.Error("shared dashboard should contain only open team references")
+		}
+		for _, ids := range [][]string{result.Dashboard.Filters["cycleIds"], result.Dashboard.Filters["projectIds"], result.Dashboard.Filters["viewIds"]} {
+			if len(ids) != 1 || !strings.HasPrefix(ids[0], "open") {
+				t.Errorf("unexpected shared filters %v", ids)
+			}
+		}
+		for _, want := range []string{"open-project", "open-cycle", "table"} {
+			if !strings.Contains(string(result.Results[0].Widget.Config), want) {
+				t.Errorf("widget config lost %s", want)
+			}
 		}
 		for i, want := range []string{"open-cycle", "open-project"} {
 			rows := result.Results[i].Value.([]any)
