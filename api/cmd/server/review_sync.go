@@ -486,7 +486,7 @@ func (s *server) syncReviewFromCodeHost(w http.ResponseWriter, r *http.Request) 
 	case errors.Is(err, errNotFound):
 		respondMutation(w, err, http.StatusOK, nil)
 	case updated.ID == "":
-		writeError(w, http.StatusInternalServerError, "could not sync the review")
+		writeStoreFailure(w, err, "could not sync the review")
 	default:
 		// A code host failure is recorded on the review (syncError).
 		writeJSON(w, http.StatusOK, updated)

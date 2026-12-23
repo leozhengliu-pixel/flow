@@ -293,3 +293,60 @@ func TestChatSyncCommentsDifferential(t *testing.T) {
 		})
 	}
 }
+
+func TestChatSyncCommentsContinuesAfterEditFailure(t *testing.T) {
+	f, db, issue := chatFixture(t)
+	ctx := t.Context()
+	at := time.Now().UTC().Add(-time.Hour)
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "test.comments", "", nil, func(data *domain.Bootstrap) error {
+		data.Comments[issue.ID] = []domain.Comment{
+			{ID: "edited", Version: 2, Body: "Edited", CreatedAt: at, User: data.Viewer},
+			{ID: "newer", Version: 1, Body: "Newer", CreatedAt: at.Add(time.Minute), User: data.Viewer},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	thread, err := db.repo.PutChatThread(ctx, db.key, domain.ChatThread{ConnectionID: f.record.ConnectionID, ChatID: f.binding.ChatID, ResourceType: domain.ChatThreadResourceIssue, ResourceID: issue.ID, RootMessageID: "root", BindingID: f.binding.ID, SyncFrom: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"edited", "deleted", "removed"} {
+		ok, err := db.repo.InsertChatThreadItem(ctx, db.key, f.record.ConnectionID, domain.ChatThreadItem{ThreadID: thread.ID, ItemType: chatThreadItemComment, ItemID: id, MessageID: id, Origin: domain.ChatThreadOriginFlow, Version: 1, CreatedAt: at.Add(time.Duration(i) * time.Minute)})
+		if !ok || err != nil {
+			t.Fatal(id, err)
+		}
+	}
+	transport := http.DefaultTransport
+	defer func() { http.DefaultTransport = transport }()
+	http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPatch {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/edited"):
+				return chatTestResponse(500, `{"code":500}`), nil
+			case strings.HasSuffix(r.URL.Path, "/deleted"):
+				return chatTestResponse(503, `{"code":503}`), nil
+			}
+		}
+		return transport.RoundTrip(r)
+	})
+	for attempt := 1; attempt <= 2; attempt++ {
+		err := f.s.chatSyncIssueComments(ctx, f.record, f.binding, issue, domain.ChatJob{DedupKey: "comment-sync"}, chatNotificationJob{})
+		var failure *chatPlatformError
+		if !errors.As(err, &failure) || failure.Status != 500 || !failure.Retryable {
+			t.Fatalf("first edit error: %v", err)
+		}
+		if len(f.sent) != 1 || !strings.Contains(fmt.Sprint(f.sent[0]["content"]), "Newer") || len(f.patched) != 1 {
+			t.Fatalf("attempt %d: newer posts=%d successful edits=%d, want one each", attempt, len(f.sent), len(f.patched))
+		}
+		items, err := db.repo.ChatThreadItems(ctx, db.key, f.record.ConnectionID, thread.ID)
+		if err != nil || len(items) != 4 {
+			t.Fatal(len(items), err)
+		}
+		for _, item := range items {
+			if item.Version != 1 || item.Deleted != (item.ItemID == "removed") {
+				t.Fatalf("unexpected mirror %s version=%d deleted=%v", item.ItemID, item.Version, item.Deleted)
+			}
+		}
+	}
+}

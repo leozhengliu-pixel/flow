@@ -171,7 +171,9 @@ func (s *server) applyDeploymentWebhook(w http.ResponseWriter, r *http.Request, 
 		return nil
 	})
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		if !writeReceiverConflict(w, err) {
+			writeError(w, http.StatusBadRequest, err.Error())
+		}
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"eventId": eventID, "previews": matched})

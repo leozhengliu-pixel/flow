@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -139,7 +140,10 @@ func (s *server) createMCPLabel(ctx context.Context, actor mcpActor, data domain
 		if multiSelect, ok := args["multiSelect"].(bool); ok {
 			groupInput.MultiSelect = &multiSelect
 		}
-		return invokeJSONHandler(ctx, http.MethodPost, nil, groupInput, s.createLabelGroup)
+		if scope != "" {
+			groupInput.Scope = &scope
+		}
+		return s.invokeMCPRouteFor(ctx, actor, http.MethodPost, "/api/label-groups", nil, groupInput, s.createLabelGroup)
 	}
 	groupID := ""
 	if parent := stringArg(args, "parent"); parent != "" {
@@ -153,22 +157,13 @@ func (s *server) createMCPLabel(ctx context.Context, actor mcpActor, data domain
 			return nil, fmt.Errorf("parent label group not found")
 		}
 	}
-	input := labelInput{Name: &name, Color: &color, ResourceType: &resourceType, GroupID: &groupID}
 	description := stringArg(args, "description")
-	input.Description = &description
-	if scope == "" {
-		return invokeJSONHandler(ctx, http.MethodPost, nil, input, s.createWorkspaceLabel)
+	if scope != "" {
+		input := domain.IssueLabelMutationInput{Name: &name, Color: &color, Description: &description, ResourceType: &resourceType, GroupID: &groupID}
+		return s.invokeMCPRouteFor(ctx, actor, http.MethodPost, "/api/teams/"+pathID(scope)+"/labels", map[string]string{"id": scope}, input, s.createTeamLabel)
 	}
-	var label domain.IssueLabel
-	err := s.store.MutateWorkspace(ctx, actor.WorkspaceKey, "label.created", name, args, func(next *domain.Bootstrap) error {
-		var err error
-		label, err = newLabel(next, actor.User.ID, scope, input)
-		if err == nil {
-			next.Labels = append(next.Labels, label)
-		}
-		return err
-	})
-	return label, err
+	input := labelInput{Name: &name, Color: &color, Description: &description, ResourceType: &resourceType, GroupID: &groupID}
+	return s.invokeMCPRouteFor(ctx, actor, http.MethodPost, "/api/labels", nil, input, s.createWorkspaceLabel)
 }
 
 func (s *server) saveMCPIssue(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
@@ -439,8 +434,8 @@ func (s *server) saveMCPIssue(ctx context.Context, actor mcpActor, data domain.B
 			return nil, err
 		}
 	}
-	if hasAnyArg(args, "addReleases", "removeReleases", "setReleases") {
-		if err := s.updateMCPIssueReleases(ctx, data, saved.ID, args); err != nil {
+	if mcpIssueChangesReleases(args) {
+		if err := s.updateMCPIssueReleases(ctx, actor, data, saved.ID, args); err != nil {
 			return nil, err
 		}
 	}
@@ -527,7 +522,15 @@ func (s *server) saveMCPProject(ctx context.Context, actor mcpActor, data domain
 	if err != nil {
 		return nil, err
 	}
-	input := domain.ProjectMutationInput{TeamIDs: teamIDs, Initiatives: initiativeIDs}
+	// Teams and initiatives that the call does not name are not sent: the caller
+	// may edit the project without access to each of them.
+	input := domain.ProjectMutationInput{}
+	if hasAnyArg(args, "addTeams", "removeTeams", "setTeams") {
+		input.TeamIDs = teamIDs
+	}
+	if hasAnyArg(args, "addInitiatives", "removeInitiatives", "setInitiatives") {
+		input.Initiatives = initiativeIDs
+	}
 	if value, ok := args["name"].(string); ok {
 		input.Name = &value
 	}
@@ -632,9 +635,10 @@ func (s *server) saveMCPProject(ctx context.Context, actor mcpActor, data domain
 	}
 	var result any
 	if id == "" {
-		result, err = invokeJSONHandler(ctx, http.MethodPost, nil, payload, s.createProject)
+		result, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPost, "/api/projects", nil, payload, s.createProject)
 	} else {
-		result, err = invokeJSONHandler(ctx, http.MethodPatch, map[string]string{"id": current.ID}, payload, s.updateProject)
+		ctx := context.WithValue(ctx, projectTeamsSeenKey{}, slices.Clone(current.TeamIDs))
+		result, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPatch, "/api/projects/"+pathID(current.ID), map[string]string{"id": current.ID}, payload, s.updateProject)
 	}
 	if err != nil {
 		return nil, err
@@ -643,8 +647,12 @@ func (s *server) saveMCPProject(ctx context.Context, actor mcpActor, data domain
 	if err := jsonClone(result, &saved); err != nil {
 		return nil, err
 	}
+	if id != "" {
+		// Teams of the project that the caller does not see stay out of the answer.
+		saved.TeamIDs = slices.DeleteFunc(saved.TeamIDs, func(teamID string) bool { return !slices.Contains(teamIDs, teamID) })
+	}
 	for _, link := range links {
-		result, err := invokeJSONHandler(ctx, http.MethodPost, map[string]string{"id": saved.ID}, link, s.createProjectResource)
+		result, err := s.invokeMCPRouteFor(ctx, actor, http.MethodPost, "/api/projects/"+pathID(saved.ID)+"/resources", map[string]string{"id": saved.ID}, link, s.createProjectResource)
 		if err != nil {
 			return nil, err
 		}
@@ -838,12 +846,7 @@ func (s *server) saveMCPInitiative(ctx context.Context, actor mcpActor, data dom
 	if id != "" {
 		method, path, values, handler = http.MethodPatch, "/api/initiatives/"+pathID(current.ID), map[string]string{"id": current.ID}, s.updateInitiative
 	}
-	var result any
-	if actor.AuthorizationUserID == "" {
-		result, err = s.invokeMCPRoute(ctx, actor, method, path, values, input, handler)
-	} else { // The person the application acts for is authorized.
-		result, err = invokeJSONHandler(ctx, method, values, input, handler)
-	}
+	result, err := s.invokeMCPRouteFor(ctx, actor, method, path, values, input, handler)
 	if err != nil {
 		return nil, err
 	}
@@ -1133,11 +1136,12 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 	// authorization middleware is not run. Validate the parent or comment
 	// against the already projected workspace before mutating the persisted
 	// aggregate; otherwise a team-restricted token could target a guessed ID.
+	comment, visible := mcpVisibleComment(data, targetID)
 	if operation == "create" {
 		if !mcpCommentParentVisible(data, targetID) {
 			return nil, fmt.Errorf("comment parent not found")
 		}
-	} else if !mcpCommentVisible(data, targetID) {
+	} else if !visible {
 		return nil, fmt.Errorf("comment not found")
 	}
 	if operation == "create" {
@@ -1163,16 +1167,39 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 	if operation != "create" {
 		payload.CommentID = targetID
 	}
-	err := s.store.MutateWorkspace(ctx, actor.WorkspaceKey, eventType, aggregateID, payload, func(next *domain.Bootstrap) error {
+	// The tool needs what the REST route for the write needs.
+	var write commentToolWrite
+	var err error
+	switch operation {
+	case "update":
+		write, err = s.authorizeCommentTool(ctx, actor, data, comment, eventType, aggregateID, "", http.MethodPatch, domain.CommentUpdateInput{Body: body, BodyData: bodyData})
+	case "delete":
+		write, err = s.authorizeCommentTool(ctx, actor, data, comment, eventType, aggregateID, "", http.MethodDelete, nil)
+	default:
+		write, err = s.authorizeCommentTool(ctx, actor, data, comment, eventType, aggregateID, updateID, http.MethodPost, map[string]any{"body": body})
+	}
+	if err != nil {
+		return nil, err
+	}
+	if (operation == "create" || operation == "reply") && store.IsIssueDiscussionMutation(ctx) {
+		ctx = store.WithIssueAncestorInputs(ctx)
+	}
+	err = s.store.MutateWorkspace(ctx, actor.WorkspaceKey, eventType, aggregateID, payload, func(next *domain.Bootstrap) error {
+		if (operation == "create" || operation == "reply") && !toolAccess(ctx).comment(s, next, eventType, aggregateID) {
+			return store.ErrAuthForbidden
+		}
 		defer func() {
 			if operation == "create" || operation == "reply" {
 				payload.CommentID, payload.ParentID = result.ID, result.ParentID
 			}
 		}()
-		findIn := func(items *[]domain.Comment) (bool, error) {
+		findIn := func(resource string, items *[]domain.Comment) (bool, error) {
 			index := slices.IndexFunc(*items, func(item domain.Comment) bool { return item.ID == targetID })
 			if index < 0 {
 				return false, nil
+			}
+			if !write.allows(s, next, resource, (*items)[index], operation) {
+				return false, store.ErrAuthForbidden
 			}
 			switch operation {
 			case "update":
@@ -1195,34 +1222,34 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 		}
 		for key, items := range next.Comments {
 			copy := items
-			if found, _ := findIn(&copy); found {
+			if found, err := findIn(key, &copy); found || err != nil {
 				next.Comments[key] = copy
-				return nil
+				return err
 			}
 		}
 		for index := range next.Projects {
-			if found, _ := findIn(&next.Projects[index].Comments); found {
-				return nil
+			if found, err := findIn("", &next.Projects[index].Comments); found || err != nil {
+				return err
 			}
 		}
 		for index := range next.Initiatives {
-			if found, _ := findIn(&next.Initiatives[index].Comments); found {
-				return nil
+			if found, err := findIn("", &next.Initiatives[index].Comments); found || err != nil {
+				return err
 			}
 		}
 		for key, updates := range next.ProjectUpdates {
 			for index := range updates {
-				if found, _ := findIn(&updates[index].Comments); found {
+				if found, err := findIn("", &updates[index].Comments); found || err != nil {
 					next.ProjectUpdates[key] = updates
-					return nil
+					return err
 				}
 			}
 		}
 		for key, updates := range next.InitiativeUpdates {
 			for index := range updates {
-				if found, _ := findIn(&updates[index].Comments); found {
+				if found, err := findIn("", &updates[index].Comments); found || err != nil {
 					next.InitiativeUpdates[key] = updates
-					return nil
+					return err
 				}
 			}
 		}
@@ -1244,6 +1271,9 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 			}
 			for _, document := range next.Documents {
 				if equalFoldAny(targetID, document.ID, document.SlugID) {
+					if !write.allows(s, next, document.ID, domain.Comment{}, operation) {
+						return store.ErrAuthForbidden
+					}
 					result = newMCPComment(next.Viewer, body, bodyData, nil)
 					next.Comments[document.ID] = append(next.Comments[document.ID], result)
 					return nil
@@ -1281,6 +1311,9 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 		}
 		return errNotFound
 	})
+	if errors.Is(err, store.ErrAuthForbidden) {
+		return nil, mcpForbidden()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1294,42 +1327,102 @@ func newMCPComment(user domain.User, body string, bodyData map[string]any, paren
 	return domain.Comment{ID: idgen.New("comment_"), Version: 1, Body: body, BodyData: bodyData, ParentID: parentID, Reactions: map[string][]string{}, CreatedAt: time.Now().UTC(), User: user, BotActor: revisionBotActor(user)}
 }
 
-func (s *server) updateMCPReview(ctx context.Context, _ mcpActor, data domain.Bootstrap, args map[string]any, action string) (any, error) {
+type reviewToolAccessKey struct{}
+
+// Review writes can run with metadata alone. Check the stored review's
+// links against the issue IDs visible to this caller at admission.
+type reviewToolAccess struct {
+	id       string
+	unlinked bool
+	visible  map[string]bool
+}
+
+func (s *server) checkStoredReview(ctx context.Context, stored *domain.Bootstrap, review domain.CodeReview) error {
+	access, tool := ctx.Value(reviewToolAccessKey{}).(reviewToolAccess)
+	if !tool {
+		return nil
+	}
+	if review.ID != access.id {
+		return store.ErrAuthForbidden
+	}
+	if len(review.IssueIDs) == 0 && access.unlinked {
+		return nil
+	}
+	for _, id := range review.IssueIDs {
+		if access.visible[id] {
+			issue, err := issueByID(stored, id)
+			if err != nil || toolAccess(ctx).issue(s, *issue, "viewer") {
+				return nil
+			}
+		}
+	}
+	return store.ErrAuthForbidden
+}
+
+func (s *server) reviewToolContext(ctx context.Context, actor mcpActor, data domain.Bootstrap, review domain.CodeReview, memberOnly bool) (context.Context, error) {
+	if memberOnly && (data.ViewerRole == "guest" || actor.requester != nil && actor.requester.ViewerRole == "guest") {
+		return nil, fmt.Errorf("Guests cannot change reviews")
+	}
+	access := reviewToolAccess{id: review.ID, unlinked: !apiKeyTeamRestrictionSelected(actor.APIKey)}
+	if len(review.IssueIDs) > 0 {
+		query, err := s.mcpIssueQuery(ctx, actor)
+		if err != nil {
+			return nil, err
+		}
+		access.visible, err = s.store.VisibleIssueRecordIDs(ctx, query, review.IssueIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+	ctx = context.WithValue(ctx, reviewToolAccessKey{}, access)
+	return ctx, s.checkStoredReview(ctx, &data, review)
+}
+
+func (s *server) updateMCPReview(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any, action string) (any, error) {
 	review, err := mcpFindReview(data, stringArg(args, "urlOrId"))
 	if err != nil {
 		return nil, err
 	}
+	ctx, err = s.reviewToolContext(ctx, actor, data, review, action == "merge" || stringArg(args, "decision") != "commented")
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/reviews/" + pathID(review.ID)
 	if action == "merge" {
 		status := "merged"
 		input := reviewInput{Status: &status}
 		if method := lowerArg(args, "mergeMethod"); method != "" {
 			input.MergeMethod = &method
 		}
-		return invokeJSONHandler(ctx, http.MethodPatch, map[string]string{"id": review.ID}, input, s.updateReview)
+		return s.invokeMCPRoute(ctx, actor, http.MethodPatch, path, map[string]string{"id": review.ID}, input, s.updateReview)
 	}
 	decision := stringArg(args, "decision")
 	mapped := map[string]string{"approved": "approve", "changesRequested": "requestChanges", "commented": "comment"}[decision]
 	if mapped == "" {
 		return nil, fmt.Errorf("invalid review decision")
 	}
-	return invokeJSONHandler(ctx, http.MethodPost, map[string]string{"id": review.ID}, map[string]string{"decision": mapped, "body": stringArg(args, "body")}, s.submitReview)
+	return s.invokeMCPRoute(ctx, actor, http.MethodPost, path+"/submit", map[string]string{"id": review.ID}, map[string]string{"decision": mapped, "body": stringArg(args, "body")}, s.submitReview)
 }
 
 func (s *server) resolveMCPDiffThread(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
-	if data.ViewerRole == "guest" {
-		return nil, fmt.Errorf("Guests cannot change reviews")
-	}
 	threadID := stringArg(args, "threadId")
-	reviewID, _, err := mcpReviewEvent(data, threadID)
+	review, _, err := mcpReviewEvent(data, threadID)
 	if err != nil {
 		return nil, err
 	}
 	resolved := !hasBoolArg(args, "resolved") || boolArg(args, "resolved")
+	ctx, err = s.reviewCommentToolContext(ctx, actor, data, review, threadID, http.MethodPatch, map[string]bool{"resolved": resolved})
+	if err != nil {
+		return nil, err
+	}
 	var updated domain.ReviewEvent
 	err = s.store.MutateWorkspace(ctx, actor.WorkspaceKey, "review.thread_resolved", threadID, args, func(next *domain.Bootstrap) error {
 		for reviewIndex := range next.Reviews {
-			if next.Reviews[reviewIndex].ID != reviewID {
+			if next.Reviews[reviewIndex].ID != review.ID {
 				continue
+			}
+			if err := s.checkStoredReview(ctx, next, next.Reviews[reviewIndex]); err != nil {
+				return err
 			}
 			for eventIndex := range next.Reviews[reviewIndex].Events {
 				if next.Reviews[reviewIndex].Events[eventIndex].ID == threadID {
@@ -1352,20 +1445,29 @@ func (s *server) deleteMCPDiffComment(ctx context.Context, actor mcpActor, data 
 	if id == "" {
 		return nil, fmt.Errorf("commentId or draftId is required")
 	}
-	reviewID, event, err := mcpReviewEvent(data, id)
+	review, event, err := mcpReviewEvent(data, id)
 	if err != nil {
 		return nil, err
 	}
 	if event.Actor.ID != actor.User.ID {
 		return nil, fmt.Errorf("only the comment author can delete it")
 	}
+	ctx, err = s.reviewCommentToolContext(ctx, actor, data, review, id, http.MethodDelete, nil)
+	if err != nil {
+		return nil, err
+	}
 	err = s.store.MutateWorkspace(ctx, actor.WorkspaceKey, "review.comment_deleted", id, nil, func(next *domain.Bootstrap) error {
 		for index := range next.Reviews {
-			if next.Reviews[index].ID != reviewID {
+			if next.Reviews[index].ID != review.ID {
 				continue
 			}
+			if err := s.checkStoredReview(ctx, next, next.Reviews[index]); err != nil {
+				return err
+			}
 			before := len(next.Reviews[index].Events)
-			next.Reviews[index].Events = slices.DeleteFunc(next.Reviews[index].Events, func(item domain.ReviewEvent) bool { return item.ID == id })
+			next.Reviews[index].Events = slices.DeleteFunc(next.Reviews[index].Events, func(item domain.ReviewEvent) bool {
+				return item.ID == id && item.Actor.ID == actor.User.ID && item.Type == event.Type
+			})
 			if len(next.Reviews[index].Events) != before {
 				return nil
 			}
@@ -1375,15 +1477,30 @@ func (s *server) deleteMCPDiffComment(ctx context.Context, actor mcpActor, data 
 	return map[string]any{"deleted": err == nil, "id": id}, err
 }
 
-func mcpReviewEvent(data domain.Bootstrap, id string) (string, domain.ReviewEvent, error) {
+// Comment deletion has no REST handler. Both local event edits use
+// the review route's visibility and member checks.
+func (s *server) reviewCommentToolContext(ctx context.Context, actor mcpActor, data domain.Bootstrap, review domain.CodeReview, id, method string, input any) (context.Context, error) {
+	ctx, err := s.reviewToolContext(ctx, actor, data, review, true)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/reviews/" + pathID(review.ID) + "/comments/" + pathID(id)
+	request, err := internalJSONRequest(mcpRouteContext(ctx, actor), method, path, map[string]string{"id": review.ID, "commentId": id}, input)
+	if err != nil {
+		return nil, err
+	}
+	return ctx, s.authorizeMCPRequest(request, actor)
+}
+
+func mcpReviewEvent(data domain.Bootstrap, id string) (domain.CodeReview, domain.ReviewEvent, error) {
 	for _, review := range data.Reviews {
 		for _, event := range review.Events {
 			if event.ID == id && slices.Contains([]string{"comment", "commented"}, event.Type) {
-				return review.ID, event, nil
+				return review, event, nil
 			}
 		}
 	}
-	return "", domain.ReviewEvent{}, errNotFound
+	return domain.CodeReview{}, domain.ReviewEvent{}, errNotFound
 }
 
 func invokeJSONHandler(ctx context.Context, method string, pathValues map[string]string, input any, handler http.HandlerFunc) (any, error) {
@@ -1686,13 +1803,9 @@ func (s *server) updateMCPIssueRelations(ctx context.Context, data domain.Bootst
 	return nil
 }
 
-func (s *server) updateMCPIssueReleases(ctx context.Context, data domain.Bootstrap, issueID string, args map[string]any) error {
-	ids := []string{}
-	for _, release := range data.Releases {
-		if slices.Contains(release.IssueIDs, issueID) {
-			ids = append(ids, release.ID)
-		}
-	}
+type issueReleaseToolKey struct{}
+
+func (s *server) updateMCPIssueReleases(ctx context.Context, actor mcpActor, data domain.Bootstrap, issueID string, args map[string]any) error {
 	resolve := func(query string) (string, error) {
 		for _, item := range data.Releases {
 			if equalFoldAny(query, item.ID, item.SlugID, item.Name, item.Version) {
@@ -1701,11 +1814,26 @@ func (s *server) updateMCPIssueReleases(ctx context.Context, data domain.Bootstr
 		}
 		return "", fmt.Errorf("release %q not found", query)
 	}
-	var err error
-	ids, err = mergeResolvedIDs(ids, args, "addReleases", "removeReleases", "setReleases", resolve)
+	apply := func(current []string) ([]string, error) {
+		return mergeResolvedIDs(current, args, "addReleases", "removeReleases", "setReleases", resolve)
+	}
+	// Authorize the requested additions. The writer already selects every
+	// release linked to the issue, including those being removed.
+	ids, err := apply(nil)
 	if err != nil {
 		return err
 	}
-	_, err = invokeJSONHandler(ctx, http.MethodPut, map[string]string{"id": issueID}, issueReleasesInput{ReleaseIDs: ids}, s.setIssueReleases)
+	// Only the associations in the tool's view are being replaced.
+	// Check the current pipeline as well, including on a transaction retry.
+	teams := map[string]bool{}
+	for _, team := range data.Teams {
+		teams[team.ID] = true
+	}
+	visible := map[string]bool{}
+	for _, release := range data.Releases {
+		visible[release.ID] = true
+	}
+	ctx = context.WithValue(store.WithIssueRecordMutations(ctx, issueID), issueReleaseToolKey{}, issueReleaseChange{teams: teams, visible: visible, apply: apply})
+	_, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPut, "/api/issue-records/"+pathID(issueID)+"/releases", map[string]string{"id": issueID}, issueReleasesInput{ReleaseIDs: ids}, s.setIssueReleases)
 	return err
 }

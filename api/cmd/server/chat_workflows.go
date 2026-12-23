@@ -206,6 +206,9 @@ func (s *server) handleChatWebhook(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	diagnostic := chatCallbackLog{RequestID: requestIDFrom(r.Context()), Provider: r.PathValue("provider"), ConnectionID: r.PathValue("id"), Format: chatCallbackFormatUnknown}
 	record, err := s.store.ChatIntegrationByID(ctx, r.PathValue("provider"), r.PathValue("id"))
+	if writeReceiverConflict(w, err) {
+		return
+	}
 	if err != nil {
 		diagnostic.rejected(ctx, "unknown_connection")
 		writeError(w, http.StatusNotFound, "chat integration not found")
@@ -213,6 +216,9 @@ func (s *server) handleChatWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	diagnostic.AppID = record.AppID
 	credentials, err := s.chatCredentials(ctx, record)
+	if writeReceiverConflict(w, err) {
+		return
+	}
 	if err != nil || credentials.EncryptKey == "" || credentials.VerificationToken == "" {
 		diagnostic.rejected(ctx, "credentials_unavailable")
 		writeError(w, http.StatusServiceUnavailable, "chat callback credentials unavailable")
@@ -259,6 +265,9 @@ func (s *server) handleChatWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	command, dedup, ignored, err := s.chatCommandForEnvelopeReason(ctx, record, envelope)
+	if writeReceiverConflict(w, err) {
+		return
+	}
 	var toast chatToastError
 	if errors.As(err, &toast) {
 		// Another member's card in a group thread (chat_group_agent.go).
@@ -278,7 +287,9 @@ func (s *server) handleChatWebhook(w http.ResponseWriter, r *http.Request) {
 		_, err = s.store.EnqueueChatJob(ctx, domain.ChatJob{ID: "chat_job_" + dedup, WorkspaceKey: record.WorkspaceKey, ConnectionID: record.ConnectionID, Kind: "inbound", DedupKey: dedup, Payload: payload, RunAt: time.Now().UTC()})
 		if err != nil {
 			diagnostic.rejected(ctx, "queue_unavailable")
-			writeError(w, http.StatusServiceUnavailable, "chat callback could not be saved")
+			if !writeReceiverConflict(w, err) {
+				writeError(w, http.StatusServiceUnavailable, "chat callback could not be saved")
+			}
 			return
 		}
 		diagnostic.handled(ctx, "queued", command.Kind, append(chatEnvelopeLogAttrs(envelope), "job_id", "chat_job_"+dedup)...)

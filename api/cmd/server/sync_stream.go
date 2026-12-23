@@ -109,6 +109,10 @@ func (s *server) writeSyncJournalPage(w http.ResponseWriter, r *http.Request, jo
 			return cursor, false, false
 		}
 		frame.validate = access.Validate
+		if !s.streamWritable(w, r) {
+			frame.Close()
+			return cursor, false, false
+		}
 		ok := frame.WriteSSE(w, s.realtime.node) && flushRealtime(w)
 		frame.Close()
 		if !ok {

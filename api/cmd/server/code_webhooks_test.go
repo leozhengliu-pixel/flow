@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -40,6 +41,16 @@ func TestGitHubPullRequestWebhookCreatesReviewAndInboxNotification(t *testing.T)
 		req.Header.Set("X-GitHub-Delivery", "delivery-9915")
 		return req
 	}
+	repository.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(context.Context, string, func() error) error {
+		return fmt.Errorf("delivery: %w", store.ErrConcurrentWrite)
+	}))
+	refused := httptest.NewRecorder()
+	handler.ServeHTTP(refused, request())
+	repository.SetWorkspaceCoordinator(nil)
+	if refused.Code != http.StatusServiceUnavailable || refused.Header().Get("Retry-After") != "2" {
+		t.Fatalf("webhook status=%d Retry-After=%q", refused.Code, refused.Header().Get("Retry-After"))
+	}
+
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, request())
 	if rec.Code != http.StatusAccepted {

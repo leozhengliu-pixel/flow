@@ -37,7 +37,7 @@ func TestScaleSlowConnectionsLoad(t *testing.T) {
 	}
 	stops := make([]func(), 0, 2000)
 	for i := range 1000 {
-		_, stop := s.realtime.subscribeTransport("test-workspace", "", false)
+		_, stop := s.realtime.subscribeTransport("test-workspace", "", false, s.realtime.budget.acquire)
 		stops = append(stops, stop)
 		client := s.realtime.addSocket("test-workspace", fmt.Sprint(i), func() {})
 		if client == nil {

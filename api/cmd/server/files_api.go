@@ -143,7 +143,7 @@ func (s *server) createFileUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not prepare the upload")
+		writeAPIStoreFailure(w, err, "Could not prepare the upload")
 		return
 	}
 	writeJSON(w, http.StatusOK, payload)
@@ -203,7 +203,7 @@ func (s *server) receiveFileUpload(w http.ResponseWriter, r *http.Request, token
 		return
 	}
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "upload unavailable")
+		writeAPIStoreFailure(w, err, "upload unavailable")
 		return
 	}
 	completed := false
@@ -507,8 +507,12 @@ func (s *server) serveSignedFile(w http.ResponseWriter, r *http.Request) {
 		s.serveOwnedImage(w, r, image)
 		return
 	}
-	readable := s.signedFileSignerReadable(r, name, signer)
+	readable, err := s.signedFileSignerReadable(r, name, signer)
 	if writeStoreReadUnavailable(w, visibilityErr()) {
+		return
+	}
+	if err != nil && !codingArtifactNotFound(err) {
+		writeCodingReadFailure(w, err)
 		return
 	}
 	if !readable {
@@ -637,27 +641,27 @@ func ctxAuthUser(ctx context.Context) domain.User {
 // signedFileSignerReadable asks, at download time, whether the principal a
 // link was signed for may still read the file. The request is the anonymous
 // download; the principal is rebuilt from the live records.
-func (s *server) signedFileSignerReadable(r *http.Request, name string, signer fileSigner) bool {
+func (s *server) signedFileSignerReadable(r *http.Request, name string, signer fileSigner) (bool, error) {
 	if s.authDisabled {
-		return true
+		return true, nil
 	}
 	ctx := r.Context()
 	if session, ok := strings.CutPrefix(signer.Subject, "cs:"); ok {
-		return s.codingArtifactLinkLive(ctx, name, signer.Workspace, session)
+		return s.codingArtifactLinkLive(ctx, name, signer.Workspace, session), nil
 	}
 	user, apiKey := domain.User{}, (*domain.APIKey)(nil)
 	if signer.KeyID != "" {
 		auth, err := s.store.APIKeyAuthenticationByID(ctx, signer.Workspace, signer.KeyID, applicationApproved)
 		recordUploadVisibilityRefusal(ctx, err)
 		if err != nil || auth.User.ID != signer.Subject || !apiKeyAllowsRequest(&http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/api/files"}}, auth.Key) {
-			return false
+			return false, nil
 		}
 		user, apiKey = auth.User, &auth.Key
 	} else {
 		var err error
 		if user, err = s.store.UserByID(ctx, signer.Subject); err != nil || !user.Active || user.Deleted {
 			recordUploadVisibilityRefusal(ctx, err)
-			return false
+			return false, nil
 		}
 	}
 	ctx = context.WithValue(ctx, authUserContextKey{}, user)
@@ -673,7 +677,7 @@ func (s *server) signedFileSignerReadable(r *http.Request, name string, signer f
 		defer release()
 	}
 	if s.fileReadableContext(principal.Context(), name) {
-		return true
+		return true, nil
 	}
 	return s.codingArtifactReadableBy(principal, name)
 }

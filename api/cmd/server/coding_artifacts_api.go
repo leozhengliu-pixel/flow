@@ -135,6 +135,9 @@ func (s *server) codingRuntimeUploadArtifact(w http.ResponseWriter, r *http.Requ
 	workspace := grant.WorkspaceKey
 	if sessions := codingArtifacts.sessions(s); sessions != nil {
 		session, err := sessions.CodingSession(r.Context(), workspace, grant.SessionID)
+		if writeReceiverConflict(w, err) {
+			return
+		}
 		if err != nil {
 			writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "Coding session not found")
 			return
@@ -146,7 +149,9 @@ func (s *server) codingRuntimeUploadArtifact(w http.ResponseWriter, r *http.Requ
 	}
 	existing, err := s.store.CodingArtifacts(r.Context(), workspace, grant.SessionID)
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not read session artifacts")
+		if !writeReceiverConflict(w, err) {
+			writeAPIStoreFailure(w, err, "Could not read session artifacts")
+		}
 		return
 	}
 	artifactID := codingArtifactID(grant.SessionID, upload.clientID)
@@ -194,7 +199,9 @@ func (s *server) codingRuntimeUploadArtifact(w http.ResponseWriter, r *http.Requ
 	}
 	if err := s.store.AddCodingArtifact(context.WithoutCancel(r.Context()), workspace, artifact, objectKey); err != nil {
 		_ = storage.Delete(context.WithoutCancel(r.Context()), objectKey)
-		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not record the artifact")
+		if !writeReceiverConflict(w, err) {
+			writeAPIStoreFailure(w, err, "Could not record the artifact")
+		}
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
@@ -229,6 +236,9 @@ func (s *server) codingArtifactSandboxGrant(w http.ResponseWriter, r *http.Reque
 		return coding.SandboxGrant{}, false
 	}
 	grant, err := authenticator.AuthenticateSandboxToken(r.Context(), token)
+	if writeReceiverConflict(w, err) {
+		return coding.SandboxGrant{}, false
+	}
 	if err != nil {
 		if !errors.Is(err, coding.ErrTokenInvalid) {
 			slog.WarnContext(r.Context(), "coding artifact: authenticate sandbox token", "error", err)
@@ -556,6 +566,10 @@ func markdownAlt(value string) string {
 	return strings.NewReplacer("[", "(", "]", ")", "\n", " ", "\r", " ").Replace(value)
 }
 
+func codingArtifactNotFound(err error) bool {
+	return errors.Is(err, store.ErrCodingArtifactNotFound) || errors.Is(err, coding.ErrNotFound) || errors.Is(err, errNotFound) || authorizationDenied(err)
+}
+
 // codingArtifactSession resolves and authorizes the session of a web request.
 func (s *server) codingArtifactSession(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 	if !s.codingEnabled() {
@@ -565,7 +579,7 @@ func (s *server) codingArtifactSession(w http.ResponseWriter, r *http.Request) (
 	workspace := workspaceKey(r)
 	metadata, ok, readErr := s.store.WorkspaceMetadataScoped(r.Context(), workspace, store.MetadataRecordScope{})
 	if readErr != nil {
-		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not read workspace")
+		writeCodingReadFailure(w, readErr)
 		return "", "", false
 	}
 	if !ok {
@@ -580,12 +594,15 @@ func (s *server) codingArtifactSession(w http.ResponseWriter, r *http.Request) (
 		return "", "", false
 	}
 	session, err := sessions.CodingSession(r.Context(), workspace, sessionID)
-	if err != nil {
-		writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "Coding session not found")
-		return "", "", false
+	if err == nil {
+		err = codingArtifacts.authorize(s, r, session)
 	}
-	if err := codingArtifacts.authorize(s, r, session); err != nil {
-		writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "Coding session not found")
+	if err != nil {
+		if codingArtifactNotFound(err) {
+			writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "Coding session not found")
+		} else {
+			writeCodingReadFailure(w, err)
+		}
 		return "", "", false
 	}
 	return workspace, session.ID, true
@@ -602,7 +619,7 @@ func (s *server) listCodingSessionArtifacts(w http.ResponseWriter, r *http.Reque
 	}
 	artifacts, err := s.store.CodingArtifacts(r.Context(), workspace, sessionID)
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not read session artifacts")
+		writeCodingReadFailure(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.signCodingArtifacts(r.Context(), workspace, sessionID, artifacts, s.codingArtifactBaseURL(r), coding.ArtifactListURLLifetime, requestFileSigner(r)))
@@ -620,7 +637,11 @@ func (s *server) getCodingSessionArtifactContent(w http.ResponseWriter, r *http.
 	}
 	artifact, objectKey, err := s.store.CodingArtifact(r.Context(), workspace, sessionID, r.PathValue("artifactId"))
 	if err != nil {
-		writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "Artifact not found")
+		if errors.Is(err, store.ErrCodingArtifactNotFound) {
+			writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "Artifact not found")
+		} else {
+			writeCodingReadFailure(w, err)
+		}
 		return
 	}
 	storage, err := s.storage()

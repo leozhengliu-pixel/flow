@@ -51,6 +51,7 @@ func TestAgentActivityDifferential(t *testing.T) {
 			Body: strings.Repeat("oversized unrelated activity ", 15000), CreatedAt: now, UpdatedAt: now,
 		}
 		activities := []domain.AgentActivity{target, unrelated}
+		acting := f.data.Viewer
 		for range 51 {
 			activities = append(activities, domain.AgentActivity{ID: idgen.New("sw6-retained-"), SessionID: "retained", Type: "thought", Status: "completed", CreatedAt: now, UpdatedAt: now})
 		}
@@ -65,6 +66,7 @@ func TestAgentActivityDifferential(t *testing.T) {
 			}
 			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "agent.activity_updated", targetID, nil, func(data *domain.Bootstrap) error {
 				data.AgentActivities = activities
+				data.AgentSessions = []domain.AgentSession{{ID: target.SessionID, SlugID: target.SessionID + "-slug", UserID: acting.ID, CreatedAt: now, UpdatedAt: now}}
 				return nil
 			}); err != nil {
 				t.Fatal(err)
@@ -88,6 +90,7 @@ func TestAgentActivityDifferential(t *testing.T) {
 		foreignHash := recordHash(t, repo, foreign.Workspace.URLKey, "agentActivities", foreignID)
 
 		f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
+			acting = user
 			for _, spec := range []struct {
 				name, id string
 				body     any
@@ -162,6 +165,7 @@ func TestAgentActivityDifferential(t *testing.T) {
 			}
 		})
 
+		acting = f.data.Viewer
 		reset()
 		before := policyCanonicalRecords(t, repo, workspace, store.RecordKey{Kind: "agentActivities", ID: targetID})
 		var events, realtime int

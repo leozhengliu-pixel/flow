@@ -91,6 +91,8 @@ type authenticatedCredential struct {
 	userID       string
 	sessionToken string
 	apiKey       *domain.APIKey
+	// checkedAt is a time before the credential was read.
+	checkedAt time.Time
 }
 
 func (s *server) authenticate(next http.Handler) http.Handler {
@@ -130,6 +132,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 		// header was supplied. Otherwise a bearer token that lacks a required
 		// scope could be accidentally upgraded by an ambient cookie session.
 		authorizationHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+		checkedAt := time.Now()
 		var user domain.User
 		var apiKey *domain.APIKey
 		var apiWorkspace string
@@ -186,7 +189,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			user.Via = via
 		}
 		ctx := context.WithValue(s.withAuditRequest(r, user, apiKey), authUserContextKey{}, user)
-		ctx = context.WithValue(ctx, authenticatedCredentialKey{}, authenticatedCredential{userID: user.ID, sessionToken: sessionToken, apiKey: apiKey})
+		ctx = context.WithValue(ctx, authenticatedCredentialKey{}, authenticatedCredential{userID: user.ID, sessionToken: sessionToken, apiKey: apiKey, checkedAt: checkedAt})
 		if apiKey != nil {
 			ctx = context.WithValue(ctx, apiKeyContextKey{}, *apiKey)
 			ctx = context.WithValue(ctx, workspaceKeyContextKey{}, apiWorkspace)
@@ -258,7 +261,7 @@ func writeAuthCheckFailure(w http.ResponseWriter, err error) bool {
 	case writeRequestCanceled(w, err), writeStoreReadUnavailable(w, err):
 		return true
 	default:
-		writeError(w, http.StatusInternalServerError, internalErrorMessage)
+		writeStoreFailure(w, err, internalErrorMessage)
 		return true
 	}
 }
@@ -1604,7 +1607,8 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		// Writes rebuild it, since they read the state around their change.
 		handOffPagedMetadata(r, workspace, userID, data)
 	}
-	if resourcePreferenceRequest(r) {
+	legacyReleaseEdit := r.Method == http.MethodPut && len(parts) == 4 && parts[1] == "issues" && parts[3] == "releases"
+	if resourcePreferenceRequest(r) || legacyReleaseEdit {
 		filterBootstrapForAPIKey(&data, r)
 	}
 	if authorizationBodyError(r) != nil {
@@ -1752,10 +1756,22 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		})
 	}
 	pipelineAllowed := func(pipelineID string) bool {
-		return slices.ContainsFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool { return item.ID == pipelineID })
+		return slices.ContainsFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool {
+			return item.ID == pipelineID && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, keyTeamOK))
+		})
+	}
+	// The key of a change has to name every team of the pipeline. The bounded
+	// reader (boundedPipelineChangeAllowed) also sees the teams that this
+	// projection hides from the viewer.
+	pipelineChangeAllowed := func(pipelineID string) bool {
+		return !slices.ContainsFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool {
+			return item.ID == pipelineID && slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return !keyTeamOK(teamID) })
+		})
 	}
 	releaseAllowed := func(releaseID string) bool {
-		return slices.ContainsFunc(data.Releases, func(item domain.Release) bool { return item.ID == releaseID })
+		return slices.ContainsFunc(data.Releases, func(item domain.Release) bool {
+			return item.ID == releaseID && (item.PipelineID == "" || pipelineAllowed(item.PipelineID))
+		})
 	}
 	releaseMutationAllowed := func(input releaseInput) bool {
 		if input.PipelineID != nil && strings.TrimSpace(*input.PipelineID) != "" && !pipelineAllowed(strings.TrimSpace(*input.PipelineID)) {
@@ -1909,15 +1925,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		if len(parts) >= 4 && parts[3] == "comment-actions" {
 			return roleRank >= issuePermissionRank("editor")
 		}
-		canComment := roleRank >= issuePermissionRank("commenter")
-		if !canComment && roleRank >= issuePermissionRank("viewer") && data.ViewerRole != "guest" {
-			// Public teams are readable by every workspace member, and those
-			// members can participate in the discussion even when they are not
-			// explicitly listed as team members. Explicitly shared private issues
-			// remain read-only unless granted commenter access.
-			settings := data.TeamSettings[issue.Team.ID]
-			canComment = !issue.Team.Private && !strings.EqualFold(settings.Access, "private") && !strings.EqualFold(settings.Access, "restricted")
-		}
+		canComment := canCommentIssue(data, issue, roleRank)
 		// Issue collaborators need at least commenter access to mutate a
 		// discussion. Viewers may still read the issue and its comments, but
 		// cannot create, edit, or delete comments or reactions.
@@ -2306,7 +2314,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 			var input reorderInput
 			return peekRequestJSON(r, &input) && !slices.ContainsFunc(input.IDs, func(id string) bool { return !pipelineAllowed(id) })
 		}
-		if !pipelineAllowed(parts[2]) {
+		if !pipelineAllowed(parts[2]) || r.Method != http.MethodGet && r.Method != http.MethodHead && !pipelineChangeAllowed(parts[2]) {
 			return false
 		}
 		if r.Method == http.MethodPatch {
@@ -2401,7 +2409,7 @@ func (s *server) resendVerification(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.store.RequestEmailVerification(r.Context(), input.Email)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not create verification request")
+		writeStoreFailure(w, err, "Could not create verification request")
 		return
 	}
 	if token != "" && s.mailer != nil {
@@ -2526,7 +2534,7 @@ func (s *server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.store.RequestPasswordReset(r.Context(), input.Email)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not create reset request")
+		writeStoreFailure(w, err, "Could not create reset request")
 		return
 	}
 	response := map[string]any{"sent": true}
@@ -2591,7 +2599,7 @@ func (s *server) magicLink(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.store.RequestLoginToken(r.Context(), input.Email)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not create login link")
+		writeStoreFailure(w, err, "Could not create login link")
 		return
 	}
 	if token != "" && s.mailer != nil {
@@ -3443,4 +3451,17 @@ func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 
 func devAuthTokens() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("FLOW_DEV_AUTH_TOKENS")), "true")
+}
+
+func canCommentIssue(data domain.Bootstrap, issue domain.Issue, roleRank int) bool {
+	canComment := roleRank >= issuePermissionRank("commenter")
+	if !canComment && roleRank >= issuePermissionRank("viewer") && data.ViewerRole != "guest" {
+		// Public teams are readable by every workspace member, and those
+		// members can participate in the discussion even when they are not
+		// explicitly listed as team members. Explicitly shared private issues
+		// remain read-only unless granted commenter access.
+		settings := data.TeamSettings[issue.Team.ID]
+		canComment = !issue.Team.Private && !strings.EqualFold(settings.Access, "private") && !strings.EqualFold(settings.Access, "restricted")
+	}
+	return canComment
 }

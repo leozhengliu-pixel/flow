@@ -62,14 +62,28 @@ func (s *server) boundedReviewPredicate(r *http.Request, workspace, userID, ref 
 	}
 }
 
-// pipelineAllowed: a projected pipeline has no teams or a content team.
+// pipelineAllowed: a projected pipeline has no teams or a content team that a
+// selected credential names.
 func (s *server) boundedPipelineAllowed(r *http.Request, access store.AccessContext, id string) (bool, error) {
 	data, err := s.boundedRecordHeaders(r, access, "releasePipelines", id)
 	if err != nil {
 		return false, err
 	}
 	return slices.ContainsFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool {
-		return item.ID == id && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, access.TeamContentVisible))
+		return item.ID == id && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, access.TeamContentAllowed))
+	}), nil
+}
+
+// pipelineChangeAllowed: a change of the pipeline itself concerns all of its
+// teams, so a selected credential has to name every one. The handler decides
+// what the person may change.
+func (s *server) boundedPipelineChangeAllowed(r *http.Request, access store.AccessContext, id string) (bool, error) {
+	data, err := s.boundedRecordHeaders(r, access, "releasePipelines", id)
+	if err != nil {
+		return false, err
+	}
+	return !slices.ContainsFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool {
+		return item.ID == id && slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return !access.TeamInCredential(teamID) })
 	}), nil
 }
 
@@ -191,6 +205,11 @@ func (s *server) boundedPipelinePredicate(r *http.Request, ref string, create bo
 		}
 		if allowed, err := s.boundedPipelineAllowed(r, access, ref); err != nil || !allowed {
 			return false, err
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if allowed, err := s.boundedPipelineChangeAllowed(r, access, ref); err != nil || !allowed {
+				return false, err
+			}
 		}
 		if r.Method == http.MethodPatch {
 			var input releasePipelineInput

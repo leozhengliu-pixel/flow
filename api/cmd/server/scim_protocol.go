@@ -76,8 +76,8 @@ func scimBadRequest(scimType, detail string) error {
 }
 
 func writeSCIMRequestError(w http.ResponseWriter, err error) {
-	if setRetryAfter(w, storeReadRetryAfter(err)) {
-		writeSCIMError(w, http.StatusServiceUnavailable, "", databaseUnavailableMessage)
+	if status, detail := protocolStoreFailure(w, err); status != 0 {
+		writeSCIMError(w, status, "", detail)
 		return
 	}
 	var requestErr *scimRequestError

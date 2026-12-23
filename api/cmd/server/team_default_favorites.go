@@ -13,7 +13,7 @@ var defaultFavoriteTypes = []string{"issue", "project", "team", "document", "vie
 func (s *server) listTeamDefaultFavorites(w http.ResponseWriter, r *http.Request) {
 	items, err := s.store.ListTeamDefaultFavorites(r.Context(), workspaceKey(r), r.PathValue("id"))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not load team defaults")
+		writeStoreFailure(w, err, "could not load team defaults")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
