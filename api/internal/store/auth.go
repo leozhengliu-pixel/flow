@@ -747,7 +747,9 @@ func (s *SQLiteStore) UpdateMemberIdentity(ctx context.Context, userID, displayN
 	return current, nil
 }
 
-func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentPassword, nextPassword string) error {
+// ChangePassword sets a new password for whoever knows the current one, and ends
+// the person's other sessions. The session of currentToken stays.
+func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, currentPassword, nextPassword string) error {
 	if len(nextPassword) < 8 {
 		return invalidValue("password must be at least 8 characters")
 	}
@@ -758,12 +760,32 @@ func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentPasswor
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(currentPassword)) != nil {
 		return ErrAuthInvalid
 	}
-	nextHash, err := bcrypt.GenerateFromPassword([]byte(nextPassword), bcrypt.DefaultCost)
+	return s.setPassword(ctx, userID, currentToken, nextPassword)
+}
+
+// setPassword stores the password and ends the person's sessions except the one
+// of keptToken, both or neither. API keys and linked chat accounts stay.
+func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, password string) error {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(nextHash), formatStoredTime(time.Now()), userID)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(hash), formatStoredTime(time.Now()), userID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=? AND token_hash<>?`, userID, tokenHash(keptToken)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.accountAccessChanged(userID)
+	return nil
 }
 
 func (s *SQLiteStore) ListSessions(ctx context.Context, userID, currentToken string) ([]domain.AccountSession, error) {
@@ -911,15 +933,9 @@ func (s *SQLiteStore) ResetPassword(ctx context.Context, token, password string)
 	if err != nil {
 		return err
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-	if err != nil {
-		return err
-	}
-	_, err = s.db.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(hash), formatStoredTime(time.Now()), userID)
+	err = s.setPassword(ctx, userID, "", password)
 	if err == nil {
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, userID)
 		err = s.revokeChatIdentities(ctx, userID)
-		s.accountAccessChanged(userID)
 		if auditErr := s.RecordAccountAudit(ctx, userID, "", domain.AuditLogEntry{Action: "password_reset", ResourceType: "account"}); auditErr != nil {
 			slog.Error("password reset not audited", "error", auditErr)
 		}
