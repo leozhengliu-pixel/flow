@@ -390,11 +390,58 @@ func TestAPIKeyAndMCPSettingsRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	credentialKinds := func(t *testing.T) {
+		f.mutate(t, "fixture.credential_kinds", func(data *domain.Bootstrap) {
+			for _, marker := range []domain.APIKey{
+				{ID: "client-only", OAuthClientID: mcpA},
+				{ID: "authorization-only", AuthorizationID: "grant"},
+				{ID: "grant-only", GrantType: "developer_token"},
+			} {
+				item := key(marker.ID, marker.ID, member.ID, marker.ID, nil)
+				item.OAuthClientID, item.AuthorizationID, item.GrantType = marker.OAuthClientID, marker.AuthorizationID, marker.GrantType
+				item.ExpiresAt = &live
+				data.APIKeys = append(data.APIKeys, item)
+			}
+		})
+	}
+	personalOnly := func(t *testing.T, s *server, out *trace) {
+		const path = "/api/api-keys"
+		for _, user := range []domain.User{member, admin} {
+			w := apiKeysColdDo(s, http.MethodGet, path, "", workspace, user, "")
+			var listed []domain.APIKey
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &listed) != nil {
+				t.Fatalf("key list status %d", w.Code)
+			}
+			found := false
+			for _, item := range listed {
+				found = found || item.ID == "sw450-key-member"
+				if item.OAuthClientID != "" || item.AuthorizationID != "" || item.GrantType != "" {
+					t.Errorf("unexpected credential in personal keys: %s", item.ID)
+				}
+			}
+			if !found {
+				t.Error("missing personal key")
+			}
+			record(out, "personal keys", w)
+		}
+		for _, id := range []string{"sw450-key-mcp-member", "client-only", "authorization-only", "grant-only"} {
+			target := path + "/" + id
+			for _, body := range []string{`{"expiresAt":null}`, `{"name":"Member key"}`, `{"scopes":["read"]}`, fmt.Sprintf(`{"teamIds":[%q]}`, f.public)} {
+				if status := apiKeysColdDo(s, http.MethodPatch, target, body, workspace, member, "").Code; status != http.StatusNotFound {
+					t.Errorf("edit %s with %s: status %d, want 404", id, body, status)
+				}
+			}
+			if status := apiKeysColdDo(s, http.MethodPost, target+"/rotate-secret", "", workspace, admin, "").Code; status != http.StatusNotFound {
+				t.Errorf("rotate %s: status %d, want 404", id, status)
+			}
+		}
+	}
 	cases := []struct {
 		name  string
 		setup func(*testing.T)
 		call  func(*server) string
 	}{
+		{"personal-only", steps(keys, credentialKinds), run(personalOnly)},
 		{"list-owner", keys, run(list(owner))},
 		{"list-admin", keys, run(list(admin))},
 		{"list-member", keys, run(list(member))},
@@ -421,6 +468,19 @@ func TestAPIKeyAndMCPSettingsRoutes(t *testing.T) {
 		{"update-scopes-teams", keys, run(update(member, "sw450-key-member", map[string]any{"scopes": []string{"read"}, "teamIds": []string{f.public}}), update(member, "sw450-key-member-selected", map[string]any{"teamRestriction": nil}), list(member))},
 		{"update-other-member", keys, run(update(member, "sw450-key-admin", map[string]any{"name": "Taken over"}), update(guest, "sw450-key-member", map[string]any{"name": "Guest edit"}))},
 		{"update-admin-other", keys, run(update(admin, "sw450-key-member", map[string]any{"name": "Admin renamed", "expiresAt": nil}), list(member))},
+		{"admin-rename-owner", keys, run(func(t *testing.T, s *server, out *trace) {
+			for _, test := range []struct {
+				name string
+				want int
+			}{{"MEMBER SELECTED", http.StatusBadRequest}, {"Admin key", http.StatusOK}} {
+				body := fmt.Sprintf(`{"name":%q}`, test.name)
+				w := apiKeysColdDo(s, http.MethodPatch, "/api/api-keys/sw450-key-member", body, workspace, admin, "")
+				if w.Code != test.want {
+					t.Errorf("admin rename to %q: status %d, want %d", test.name, w.Code, test.want)
+				}
+				record(out, "rename", w)
+			}
+		}, list(member))},
 		{"update-revoked-missing", keys, run(update(owner, "sw450-key-owner-revoked", map[string]any{"name": "Revived"}), update(owner, "sw450-missing", map[string]any{"name": "Missing"}))},
 		{"rotate", keys, run(append([]step{rotate(member, "sw450-key-member"), rotate(member, "sw450-key-admin"), rotate(owner, "sw450-key-owner-revoked"), list(member)}, probeTokens()...)...)},
 		{"revoke-own", keys, run(with(probeTokens(), revoke(owner, "sw450-key-owner"), list(owner))...)},

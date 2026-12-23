@@ -89,7 +89,7 @@ func writeCodingReadFailure(w http.ResponseWriter, err error) {
 		writeProjectionBusy(w, retry)
 		return
 	}
-	writeError(w, http.StatusInternalServerError, internalErrorMessage)
+	writeStoreFailure(w, err, internalErrorMessage)
 }
 
 // codingViewer is the signed-in member and their workspace role.

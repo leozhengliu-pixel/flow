@@ -63,7 +63,7 @@ func (s *server) getAIUsageCredits(w http.ResponseWriter, r *http.Request) {
 	}
 	spent, err := s.store.CodingSpendMicros(r.Context(), data.Workspace.URLKey, "", "", time.Time{})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not read usage")
+		writeStoreFailure(w, err, "Could not read usage")
 		return
 	}
 	writeJSON(w, http.StatusOK, aiCreditsView(includedAICreditsMicros(), spent))
