@@ -1043,6 +1043,10 @@ func writeSSEParts(w http.ResponseWriter, id string, noCursor bool, transport, k
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	bounded, _ := w.(*realtimeBudgetWriter)
+	if bounded != nil {
+		bounded.wrote = true
+	}
 	if _, err := w.Write([]byte(prefix)); err != nil {
 		return false
 	}
@@ -1054,7 +1058,7 @@ func writeSSEParts(w http.ResponseWriter, id string, noCursor bool, transport, k
 	if _, err := w.Write([]byte("\n\n")); err != nil {
 		return false
 	}
-	if bounded, ok := w.(*realtimeBudgetWriter); ok && bounded.telemetry != nil {
+	if bounded != nil && bounded.telemetry != nil {
 		written := len(prefix) + 2
 		for _, part := range data {
 			written += len(part)

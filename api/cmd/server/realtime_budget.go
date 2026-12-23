@@ -333,7 +333,7 @@ type realtimeBudgetWriter struct {
 	frames     []realtimeEventKey
 	frameBytes int64
 	share      int64 // held for the opening and not spent yet
-	wrote      bool
+	wrote      bool  // an event was started, so the status is sent
 }
 
 // acquire pays from the share first. Openings that hold the whole budget
@@ -362,11 +362,6 @@ func (w *realtimeBudgetWriter) takeFrame(event domain.RealtimeEvent, copies int)
 func (w *realtimeBudgetWriter) releaseShare() {
 	w.budget.release(w.share)
 	w.share = 0
-}
-
-func (w *realtimeBudgetWriter) Write(data []byte) (int, error) {
-	w.wrote = true
-	return w.ResponseWriter.Write(data)
 }
 
 func (w *realtimeBudgetWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
