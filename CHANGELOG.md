@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Expire queued integration messages older than two days without sending them.
+- Mark interrupted integration deliveries as failed after a minute. Check whether the message arrived before retrying it manually.
 - Report a timed-out chat message as unconfirmed and leave it out of automatic retries.
 - Use the current worker’s acknowledgement time and retry schedule for application deliveries after a change of worker.
 - Keep the current worker’s result in webhook delivery history when another server takes over an expired delivery.

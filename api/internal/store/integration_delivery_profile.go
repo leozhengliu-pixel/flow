@@ -117,7 +117,7 @@ func (p *integrationDeliveryProfile) Merge(ctx context.Context) (*metadataLogica
 	before.IntegrationDeliveries, next.IntegrationDeliveries = nil, nil
 	before.IntegrationConnections, next.IntegrationConnections = nil, nil
 	if !reflect.DeepEqual(before, next) || len(p.original.IntegrationDeliveries) != 1 || len(p.data.IntegrationDeliveries) != 1 ||
-		len(p.original.IntegrationConnections) != 1 || len(p.data.IntegrationConnections) != 1 || p.deliveryOrdinal < 0 || p.connectionOrdinal < 0 {
+		p.deliveryOrdinal < 0 {
 		return nil, ErrBoundedMetadataCoverage
 	}
 	left, right := p.original.IntegrationDeliveries[0], p.data.IntegrationDeliveries[0]
@@ -145,14 +145,24 @@ func (p *integrationDeliveryProfile) Merge(ctx context.Context) (*metadataLogica
 	right.Payload, right.PreviousValues = nil, nil
 	deliveryFields := []string{"Status", "UpdatedAt"}
 	connectionFields := []string(nil)
-	if p.event == "integration_delivery.claimed" {
-		if left.Attempts >= 8 || left.Status == "delivering" || right.Status != "delivering" ||
+	if p.event == "integration_delivery.retry" && right.Attempts == left.Attempts {
+		// Closing a row never counts a send or needs a live connection.
+		reason := IntegrationDeliveryExpiry(left, right.UpdatedAt)
+		if reason == "" || right.Status != "failed" || right.LastError != reason || right.NextAttemptAt != nil ||
+			!reflect.DeepEqual(p.original.IntegrationConnections, p.data.IntegrationConnections) {
+			return nil, ErrBoundedMetadataCoverage
+		}
+		deliveryFields = append(deliveryFields, "LastError", "NextAttemptAt")
+	} else if len(p.original.IntegrationConnections) != 1 || len(p.data.IntegrationConnections) != 1 || p.connectionOrdinal < 0 {
+		return nil, ErrBoundedMetadataCoverage
+	} else if p.event == "integration_delivery.claimed" {
+		if left.Attempts >= 8 || left.Status != "pending" && left.Status != "failed" || right.Status != "delivering" ||
 			!reflect.DeepEqual(p.original.IntegrationConnections, p.data.IntegrationConnections) {
 			return nil, ErrBoundedMetadataCoverage
 		}
 	} else {
 		if left.Status != "delivering" || right.Attempts != left.Attempts+1 ||
-			right.Status != "delivered" && right.Status != "failed" || len(p.data.IntegrationConnections) != 1 || p.connectionOrdinal < 0 {
+			right.Status != "delivered" && right.Status != "failed" {
 			return nil, ErrBoundedMetadataCoverage
 		}
 		deliveryFields = append(deliveryFields, "Attempts", "LastError", "NextAttemptAt")

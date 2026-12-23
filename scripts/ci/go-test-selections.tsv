@@ -276,6 +276,7 @@ dialect	./cmd/server	TestInitiativeLinkRemovalAccessChange
 dialect	./cmd/server	TestInstalledDefaultTaskSourceDifferential
 dialect	./cmd/server	TestInstalledExportIdentityLifetime
 dialect	./cmd/server	TestInstalledExportNamespaceDifferential
+dialect	./cmd/server	TestIntegrationDeliveryRecovery
 dialect	./cmd/server	TestIntegrationEnvelopeDifferential
 dialect	./cmd/server	TestIntegrationEnvelopeFallbacksAndOwnership
 dialect	./cmd/server	TestIntegrationHTTPRawUTF8

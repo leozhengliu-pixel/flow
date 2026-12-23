@@ -29,6 +29,11 @@ func integrationDeliveryPersistTimeout() time.Duration {
 }
 
 func (s *server) processIntegrationDelivery(ctx context.Context, workspace, id string) (domain.IntegrationDelivery, error) {
+	return s.processIntegrationDeliveryAt(ctx, workspace, id, time.Time{})
+}
+
+// A zero tick is an explicit retry. Automatic sends also check age and backoff.
+func (s *server) processIntegrationDeliveryAt(ctx context.Context, workspace, id string, tick time.Time) (domain.IntegrationDelivery, error) {
 	ctx, closeOutput := beginMetadataOutputReads(ctx)
 	defer closeOutput()
 	read, found, err := s.store.BeginIntegrationDeliveryRead(ctx, workspace, id)
@@ -39,13 +44,37 @@ func (s *server) processIntegrationDelivery(ctx context.Context, workspace, id s
 		return domain.IntegrationDelivery{}, errNotFound
 	}
 	defer read.Close()
+	snapshot := read.Delivery
+	if !tick.IsZero() && read.DeliveryFound {
+		if now := time.Now().UTC(); tick.Before(now) {
+			tick = now
+		}
+		if reason := store.IntegrationDeliveryExpiry(snapshot, tick); reason != "" {
+			// A receiver may have accepted the request before the worker
+			// stopped. Only an explicit retry may send it again.
+			err := s.store.MutateIntegrationDelivery(ctx, workspace, id, "integration_delivery.retry", func(data *domain.Bootstrap) error {
+				if len(data.IntegrationDeliveries) == 0 {
+					return errNotFound
+				}
+				d := &data.IntegrationDeliveries[0]
+				if d.ID != id || !d.UpdatedAt.Equal(snapshot.UpdatedAt) || store.IntegrationDeliveryExpiry(*d, tick) != reason {
+					return errConflict
+				}
+				d.Status, d.LastError, d.NextAttemptAt, d.UpdatedAt = "failed", reason, nil, tick
+				return nil
+			})
+			return domain.IntegrationDelivery{}, err
+		}
+		if !store.IntegrationDeliveryDue(snapshot, tick) {
+			return domain.IntegrationDelivery{}, errConflict
+		}
+	}
 	if read.HIPAA {
 		return domain.IntegrationDelivery{}, fmt.Errorf("%w: external processing is disabled by workspace policy", errConflict)
 	}
 	if !read.DeliveryFound {
 		return domain.IntegrationDelivery{}, errNotFound
 	}
-	snapshot := read.Delivery
 	if snapshot.Status != "pending" && snapshot.Status != "failed" {
 		return domain.IntegrationDelivery{}, fmt.Errorf("%w: delivery is not retryable", errConflict)
 	}
@@ -75,13 +104,14 @@ func (s *server) processIntegrationDelivery(ctx context.Context, workspace, id s
 		if i < 0 {
 			return errNotFound
 		}
-		if current.IntegrationDeliveries[i].Attempts >= 8 {
+		d := current.IntegrationDeliveries[i]
+		if d.Attempts >= 8 || d.Status != "pending" && d.Status != "failed" {
 			return errConflict
 		}
-		if current.IntegrationDeliveries[i].Status == "delivering" {
+		if !tick.IsZero() && (!store.IntegrationDeliveryDue(d, tick) || store.IntegrationDeliveryExpiry(d, tick) != "") {
 			return errConflict
 		}
-		snapshot = current.IntegrationDeliveries[i]
+		snapshot = d
 		connectionIndex := slices.IndexFunc(current.IntegrationConnections, func(v domain.IntegrationConnection) bool { return v.ID == snapshot.ConnectionID })
 		if connectionIndex < 0 {
 			return errNotFound
@@ -90,7 +120,6 @@ func (s *server) processIntegrationDelivery(ctx context.Context, workspace, id s
 			closeEnvelope()
 			closeEnvelope, payload = nil, nil
 		}
-		claimedAt := time.Now().UTC()
 		startedEnvelope := time.Now()
 		var err error
 		payload, closeEnvelope, err = s.prepareBoundedIntegrationEnvelope(context.WithoutCancel(ctx), snapshot)
@@ -98,8 +127,13 @@ func (s *server) processIntegrationDelivery(ctx context.Context, workspace, id s
 		if err != nil {
 			return err
 		}
+		claimedAt := time.Now().UTC()
+		if !tick.IsZero() && store.IntegrationDeliveryExpiry(snapshot, claimedAt) != "" {
+			return errConflict
+		}
 		current.IntegrationDeliveries[i].Status = "delivering"
 		current.IntegrationDeliveries[i].UpdatedAt = claimedAt
+		snapshot.UpdatedAt = claimedAt
 		return nil
 	})
 	if err != nil {
@@ -156,7 +190,7 @@ func (s *server) processIntegrationDelivery(ctx context.Context, workspace, id s
 			status, lastError = "failed", fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
 	}
-	snapshot = domain.IntegrationDelivery{Attempts: snapshot.Attempts}
+	snapshot = domain.IntegrationDelivery{Attempts: snapshot.Attempts, UpdatedAt: snapshot.UpdatedAt}
 	connectionSnapshot = domain.IntegrationConnection{}
 	payload, req, resp, endpoint, deliverySecret = nil, nil, nil, "", ""
 	read.Close()
@@ -177,7 +211,7 @@ func (s *server) processIntegrationDelivery(ctx context.Context, workspace, id s
 			return errNotFound
 		}
 		d := &data.IntegrationDeliveries[i]
-		if d.Attempts != snapshot.Attempts || d.Status != "delivering" {
+		if d.Attempts != snapshot.Attempts || d.Status != "delivering" || !d.UpdatedAt.Equal(snapshot.UpdatedAt) {
 			return errors.New("delivery changed while retrying")
 		}
 		connectionIndex := slices.IndexFunc(data.IntegrationConnections, func(v domain.IntegrationConnection) bool { return v.ID == d.ConnectionID })
