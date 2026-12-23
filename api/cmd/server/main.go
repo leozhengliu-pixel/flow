@@ -3861,11 +3861,7 @@ func (s *server) updateInitiative(w http.ResponseWriter, r *http.Request) {
 	if event == "initiative.updated" && !s.store.BoundedMetadataEnabled() {
 		ctx = projectRecordScope(ctx, "initiative", "edit", id, input)
 	}
-	var sent []string
-	if input.ProjectIDs != nil {
-		sent = append([]string{}, *input.ProjectIDs...)
-	}
-	s.answerLinkEdit(w, r, "initiatives", id, sent, func() any { return updated }, func(removable func(string) bool, epoch string) error {
+	s.answerInitiativeEdit(w, r, id, input, &updated, func(removable func(string) bool, epoch string) error {
 		return s.store.MutateWorkspace(store.WithExpectedAuthzEpoch(ctx, epoch), workspaceKey(r), event, id, input, func(data *domain.Bootstrap) error {
 			initiative, err := initiativeByID(data, id)
 			if err != nil {
@@ -3874,8 +3870,21 @@ func (s *server) updateInitiative(w http.ResponseWriter, r *http.Request) {
 			before := slices.Clone(initiative.ProjectIDs)
 			original, favoritesBefore := *initiative, len(data.Favorites)
 			previous := initiativeTrackedProperties(*initiative)
+			input := input // The callback can run again.
+			if input.ParentInitiativeIDs != nil {
+				parents := keepUnseenLinks(domain.InitiativeParents(data)[initiative.ID], normalizedStrings(*input.ParentInitiativeIDs), removable, func(id string) bool {
+					_, err := initiativeByID(data, id)
+					return err == nil
+				})
+				input.ParentInitiativeIDs = &parents
+			}
 			if err := applyInitiativeUpdate(data, initiative, input); err != nil {
 				return err
+			}
+			if input.ContributingTeamIDs != nil {
+				initiative.ContributingTeamIDs = keepUnseenLinks(original.ContributingTeamIDs, initiative.ContributingTeamIDs, removable, func(id string) bool {
+					return slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
+				})
 			}
 			if input.ProjectIDs != nil {
 				initiative.ProjectIDs = keepUnseenLinks(before, initiative.ProjectIDs, removable, func(id string) bool {
@@ -7400,10 +7409,11 @@ func applyInitiativeUpdate(data *domain.Bootstrap, initiative *domain.Initiative
 	}
 	if input.ParentInitiativeIDs != nil {
 		parents := domain.InitiativeParents(data)
-		if domain.InitiativeParentCycle(parents, initiative.ID, *input.ParentInitiativeIDs) {
+		added := slices.DeleteFunc(slices.Clone(*input.ParentInitiativeIDs), func(id string) bool { return slices.Contains(parents[initiative.ID], id) })
+		// A new cycle needs an added parent, so the stored ones are not checked.
+		if domain.InitiativeParentCycle(parents, initiative.ID, added) {
 			return fmt.Errorf("%w: initiative hierarchy cannot contain a cycle", errInvalid)
 		}
-		added := slices.DeleteFunc(slices.Clone(*input.ParentInitiativeIDs), func(id string) bool { return slices.Contains(parents[initiative.ID], id) })
 		if domain.InitiativeNestingTooDeep(parents, initiative.ID, added) {
 			return errInitiativeNesting
 		}
