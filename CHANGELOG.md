@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep loop task history readable by the creator and workspace administrators and owners with unrestricted access when workspace rename cleanup combines duplicate coding sessions.
 - Security: the MCP and agent tools that edit or delete a comment now need the same permission as the API: to be the author or, where the API allows it, a workspace administrator. `save_comment` needs comment access to the issue. An agent acting for a person has that person's rights and can still change its own comments.
 - Security: only its author can now change the text of an issue comment, and only its author or a workspace administrator can delete it, through the API as through the tools. Resolving and reopening a thread needs what it needed before. **Integrations that edit or delete comments of other people on issues are refused with 403**; an app can still change and delete the comments it wrote.
 - Workspace administrators can delete other people's comments and replies on an issue from the comment's menu, as they can on projects and documents.

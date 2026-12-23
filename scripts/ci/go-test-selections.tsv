@@ -149,6 +149,7 @@ dialect	./cmd/server	TestClassicHTTPConfiguration
 dialect	./cmd/server	TestCodingArtifactWorkspaceDifferential
 dialect	./cmd/server	TestCodingLoopAnchorBatch
 dialect	./cmd/server	TestCodingLoopReadFailures
+dialect	./cmd/server	TestCodingLoopTaskHistoryAfterRename
 dialect	./cmd/server	TestCodingSettingsDifferential
 dialect	./cmd/server	TestCodingTeamLoopSessionAccess
 dialect	./cmd/server	TestColdAuthenticationPermissionMatrix

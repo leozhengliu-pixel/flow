@@ -255,7 +255,7 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 		if err != nil {
 			return metadata, errNotFound
 		}
-		if err := s.codingTaskAccess(r, metadata, task); err != nil {
+		if err := s.codingTaskAccess(r, metadata, task, editing); err != nil {
 			return metadata, err
 		}
 		metadata.Issues = nil
@@ -374,7 +374,7 @@ func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request)
 	}
 	viewer, allowed := agentTaskListViewer(policy), false
 	if codingAnchorResource(task) {
-		err = s.codingTaskAccess(r, policy, task)
+		err = s.codingTaskAccess(r, policy, task, false)
 		if err != nil && !authorizationDenied(err) {
 			writeCodingReadFailure(w, err)
 			return
