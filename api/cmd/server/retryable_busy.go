@@ -138,6 +138,22 @@ func storeReadRetryAfter(err error) time.Duration {
 	return storeBusyRetryAfter(err)
 }
 
+// SCIM and OAuth keep their own error bodies. An exchange that exhausted
+// its database retries can carry both a busy error and a write conflict.
+func protocolStoreFailure(w http.ResponseWriter, err error) (int, string) {
+	if setRetryAfter(w, storeReadRetryAfter(err)) {
+		return http.StatusServiceUnavailable, databaseUnavailableMessage
+	}
+	if errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrMetadataWorkBudget) {
+		setRetryAfter(w, busyDeadlineRetryAfter)
+		return http.StatusServiceUnavailable, "The workspace is temporarily unavailable"
+	}
+	if errors.Is(err, store.ErrConcurrentWrite) {
+		return http.StatusConflict, store.ErrConcurrentWrite.Error()
+	}
+	return 0, ""
+}
+
 func databaseReadUnavailable(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrDatabaseUnavailable) || store.IsDatabaseConnectionError(err)
 }
