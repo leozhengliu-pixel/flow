@@ -31,13 +31,17 @@ type chatCredentials struct {
 }
 
 type chatPlatformError struct {
-	Code       int
-	Status     int
-	RetryAfter time.Duration
-	Retryable  bool
+	Code         int
+	Status       int
+	RetryAfter   time.Duration
+	Retryable    bool
+	SendTimedOut bool
 }
 
 func (e *chatPlatformError) Error() string {
+	if e.SendTimedOut {
+		return "Chat message timed out. Delivery could not be confirmed."
+	}
 	return fmt.Sprintf("Chat platform request failed (HTTP %d, code %d)", e.Status, e.Code)
 }
 
@@ -109,14 +113,20 @@ func chatRequestStatus(ctx context.Context, endpoint, method, token string, body
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	// A timeout while posting a message leaves its receipt unknown. Token
+	// requests and reads can still be retried before sending the message.
+	requestFailure := func(status int, err error) error {
+		unknown := (method == http.MethodPost || method == http.MethodPatch) && strings.Contains(u.Path, "/im/v1/messages") && errors.Is(err, context.DeadlineExceeded)
+		return &chatPlatformError{Status: status, SendTimedOut: unknown, Retryable: !unknown}
+	}
 	response, err := chatHTTPClient().Do(req)
 	if err != nil {
-		return 0, &chatPlatformError{Retryable: true}
+		return 0, requestFailure(0, err)
 	}
 	defer response.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
 	if err != nil || len(raw) > 1<<20 {
-		return response.StatusCode, &chatPlatformError{Status: response.StatusCode, Retryable: true}
+		return response.StatusCode, requestFailure(response.StatusCode, err)
 	}
 	var envelope struct {
 		Code  int             `json:"code"`
@@ -603,6 +613,8 @@ func chatProcessingErrorMessage(err error) string {
 		return chatProcessingErrorPrefix + "an internal operation failed (" + operation.Path + ": " + operation.Reason + "). Members' chat requests stop at this step; see the server log entries \"chat operation\"."
 	case err == nil || errors.As(err, &platform) || errors.As(err, &permanent):
 		return ""
+	case errors.Is(err, context.DeadlineExceeded):
+		return chatProcessingErrorPrefix + "a chat operation timed out."
 	}
 	return chatProcessingErrorPrefix + "a chat request kept failing inside Flow and was given up. See the server log for \"chat direct message\" or \"chat callback\" entries."
 }

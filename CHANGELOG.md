@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Report a timed-out chat message as unconfirmed and leave it out of automatic retries.
 - Use the current worker’s acknowledgement time and retry schedule for application deliveries after a change of worker.
 - Keep the current worker’s result in webhook delivery history when another server takes over an expired delivery.
 - Require the permission to edit initiatives for changing a project's initiative links from the project, as for an edit of the initiative. Adding or removing a link on a project, or creating a project with one, now follows Settings › Security (and the `initiative:write` scope of an application's key) and answers 403 otherwise; such an edit stores nothing. Sending the unchanged list back needs no permission, and a project created from a template leaves out the template's initiatives instead.

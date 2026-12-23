@@ -281,3 +281,41 @@ func TestChatClaimedJobScopeLifecycle(t *testing.T) {
 		})
 	}
 }
+
+func TestChatDeliveryDeadline(t *testing.T) {
+	f, db, issue := chatFixture(t)
+	job := chatJobScopeClaim(t, f, issue, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), chatWorkspaceTimeout/2)
+	defer cancel()
+	outer, _ := ctx.Deadline()
+	transport := http.DefaultTransport
+	defer func() { http.DefaultTransport = transport }()
+	posts := 0
+	http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodPost || !strings.Contains(r.URL.Path, "/im/v1/messages") {
+			return transport.RoundTrip(r)
+		}
+		posts++
+		deadline, ok := r.Context().Deadline()
+		if !ok || outer.Sub(deadline) < 3*time.Second {
+			t.Error("no time left to record a result after the send deadline")
+		}
+		return nil, context.DeadlineExceeded
+	})
+	if err := f.s.processChatClaimedJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	rows := db.query(t, "SELECT status,lease_until,last_error FROM chat_jobs WHERE id=?", job.ID)
+	defer rows.Close()
+	var status, message string
+	var lease int64
+	if !rows.Next() {
+		t.Fatal("missing job")
+	}
+	if err := rows.Scan(&status, &lease, &message); err != nil {
+		t.Fatal(err)
+	}
+	if posts != 1 || status != "failed" || lease != 0 || !strings.Contains(message, "timed out") {
+		t.Errorf("posts=%d status=%s lease=%d error=%q", posts, status, lease, message)
+	}
+}

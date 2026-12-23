@@ -130,6 +130,7 @@ dialect	./cmd/server	TestChatBindablePolicyDifferential
 dialect	./cmd/server	TestChatBootstrapHeadersGolden
 dialect	./cmd/server	TestChatClaimedJobScopeLifecycle
 dialect	./cmd/server	TestChatDMReplyIndependentOutputLifetime
+dialect	./cmd/server	TestChatDeliveryDeadline
 dialect	./cmd/server	TestChatGroupBindingsDifferential
 dialect	./cmd/server	TestChatHealthMutationOutcomes
 dialect	./cmd/server	TestChatInboundWorkflowHeaderOutcomes

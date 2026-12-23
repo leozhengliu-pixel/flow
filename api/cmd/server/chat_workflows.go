@@ -448,11 +448,17 @@ func chatCreateTitle(text string) (string, bool) {
 	return title, len(title) <= 2048
 }
 
+// Keep time in the workspace tick to persist the result of the last job.
+const chatJobFinishReserve = 3 * time.Second
+
 func (s *server) processChatJobs(ctx context.Context, workspace string) error {
 	for _, kind := range []string{"inbound", "card", "notification", chatPersonalJobKind} {
 		for range 4 {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= chatJobFinishReserve {
+				return nil
 			}
 			jobs, err := s.store.ClaimChatJobs(ctx, workspace, kind, 1, time.Now().UTC())
 			if err != nil {
@@ -475,16 +481,28 @@ func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) 
 		ctx, close = beginIndependentMetadataOutputReads(ctx)
 		defer close()
 	}
-	jobCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	deadline := time.Now().Add(chatWorkspaceTimeout)
+	if outer, ok := ctx.Deadline(); ok && outer.Before(deadline) {
+		deadline = outer
+	}
+	jobCtx, cancel := context.WithDeadline(ctx, deadline.Add(-chatJobFinishReserve))
 	progress := &chatDeliveryProgress{}
 	jobCtx = context.WithValue(jobCtx, chatDeliveryProgressKey{}, progress)
 	err := s.processChatJob(jobCtx, job)
+	if err != nil && progress.sent && errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
+		err = &chatPlatformError{SendTimedOut: true}
+	}
 	cancel()
 	status, message, runAt := "completed", "", time.Time{}
+	var platform *chatPlatformError
 	if err != nil {
 		message = "Chat operation failed; check application permissions and connection health."
-		var platform *chatPlatformError
 		errors.As(err, &platform)
+		if platform != nil && platform.SendTimedOut {
+			message = platform.Error()
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			message = "Chat operation timed out."
+		}
 		if chatJobFinal(err, job) {
 			status = "failed"
 		} else {
@@ -496,15 +514,22 @@ func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) 
 			runAt = time.Now().UTC().Add(delay)
 		}
 	}
-	var platformFailure *chatPlatformError
-	if status == "failed" && errors.As(err, &platformFailure) {
-		if healthErr := s.chatDeliveryHealth(ctx, job, platformFailure, false); healthErr != nil && !errors.Is(healthErr, store.ErrNoMutation) {
+	processing := chatProcessingErrorMessage(err)
+	if status == "failed" && processing != "" {
+		message = processing
+	}
+	// Record the job before updating connection health, which can take
+	// the remaining time in the tick.
+	if err := s.store.FinishChatJob(ctx, job, status, runAt, message); err != nil {
+		return err
+	}
+	if status == "failed" && platform != nil {
+		if healthErr := s.chatDeliveryHealth(ctx, job, platform, false); healthErr != nil && !errors.Is(healthErr, store.ErrNoMutation) {
 			return healthErr
 		}
-	} else if processing := chatProcessingErrorMessage(err); status == "failed" && processing != "" {
+	} else if status == "failed" && processing != "" {
 		// Failed inside Flow: the integration page shows it, the job
 		// keeps the reason, the log names the job and the step.
-		message = processing
 		slog.WarnContext(ctx, "chat job failed", "job_id", job.ID, "kind", job.Kind, "connection_id", job.ConnectionID, "attempts", job.Attempts, "error_kind", chatFailureKind(err))
 		if record, recordErr := s.chatJobIntegration(ctx, job); recordErr == nil {
 			if healthErr := s.recordChatDeliveryResultLocked(ctx, record, err); healthErr != nil && !errors.Is(healthErr, store.ErrNoMutation) {
@@ -516,7 +541,7 @@ func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) 
 			return healthErr
 		}
 	}
-	return s.store.FinishChatJob(ctx, job, status, runAt, message)
+	return nil
 }
 
 func (s *server) processChatJob(ctx context.Context, job domain.ChatJob) error {
