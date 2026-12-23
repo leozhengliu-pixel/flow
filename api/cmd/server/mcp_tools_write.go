@@ -528,7 +528,15 @@ func (s *server) saveMCPProject(ctx context.Context, actor mcpActor, data domain
 	if err != nil {
 		return nil, err
 	}
-	input := domain.ProjectMutationInput{TeamIDs: teamIDs, Initiatives: initiativeIDs}
+	// Teams and initiatives that the call does not name are not sent: the caller
+	// may edit the project without access to each of them.
+	input := domain.ProjectMutationInput{}
+	if hasAnyArg(args, "addTeams", "removeTeams", "setTeams") {
+		input.TeamIDs = teamIDs
+	}
+	if hasAnyArg(args, "addInitiatives", "removeInitiatives", "setInitiatives") {
+		input.Initiatives = initiativeIDs
+	}
 	if value, ok := args["name"].(string); ok {
 		input.Name = &value
 	}
@@ -633,9 +641,10 @@ func (s *server) saveMCPProject(ctx context.Context, actor mcpActor, data domain
 	}
 	var result any
 	if id == "" {
-		result, err = invokeJSONHandler(ctx, http.MethodPost, nil, payload, s.createProject)
+		result, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPost, "/api/projects", nil, payload, s.createProject)
 	} else {
-		result, err = invokeJSONHandler(ctx, http.MethodPatch, map[string]string{"id": current.ID}, payload, s.updateProject)
+		ctx := context.WithValue(ctx, projectTeamsSeenKey{}, slices.Clone(current.TeamIDs))
+		result, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPatch, "/api/projects/"+pathID(current.ID), map[string]string{"id": current.ID}, payload, s.updateProject)
 	}
 	if err != nil {
 		return nil, err
@@ -644,8 +653,12 @@ func (s *server) saveMCPProject(ctx context.Context, actor mcpActor, data domain
 	if err := jsonClone(result, &saved); err != nil {
 		return nil, err
 	}
+	if id != "" {
+		// Teams of the project that the caller does not see stay out of the answer.
+		saved.TeamIDs = slices.DeleteFunc(saved.TeamIDs, func(teamID string) bool { return !slices.Contains(teamIDs, teamID) })
+	}
 	for _, link := range links {
-		result, err := invokeJSONHandler(ctx, http.MethodPost, map[string]string{"id": saved.ID}, link, s.createProjectResource)
+		result, err := s.invokeMCPRouteFor(ctx, actor, http.MethodPost, "/api/projects/"+pathID(saved.ID)+"/resources", map[string]string{"id": saved.ID}, link, s.createProjectResource)
 		if err != nil {
 			return nil, err
 		}
@@ -837,9 +850,9 @@ func (s *server) saveMCPInitiative(ctx context.Context, actor mcpActor, data dom
 	}
 	var result any
 	if id == "" {
-		result, err = invokeJSONHandler(ctx, http.MethodPost, nil, input, s.createInitiative)
+		result, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPost, "/api/initiatives", nil, input, s.createInitiative)
 	} else {
-		result, err = invokeJSONHandler(ctx, http.MethodPatch, map[string]string{"id": current.ID}, input, s.updateInitiative)
+		result, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPatch, "/api/initiatives/"+pathID(current.ID), map[string]string{"id": current.ID}, input, s.updateInitiative)
 	}
 	if err != nil {
 		return nil, err

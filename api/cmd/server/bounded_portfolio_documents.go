@@ -24,7 +24,7 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 	id, workspace := r.PathValue("id"), workspaceKey(r)
 	var updated domain.Project
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "project.updated")
-	mutate := projectEditWithSuggestionPrune(postCommit, id, input, &updated)
+	mutate := projectEditWithSuggestionPrune(ctx, postCommit, id, input, &updated)
 	scopeInput := input
 	scopeInput.Archived = nil // Suggestion cleanup runs after the project commit.
 	scope, simple := boundedProjectEditScope(id, scopeInput)

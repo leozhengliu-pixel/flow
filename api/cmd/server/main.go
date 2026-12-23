@@ -3759,7 +3759,7 @@ func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var updated domain.Project
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "project.updated")
-	mutate := projectEditWithSuggestionPrune(postCommit, id, input, &updated)
+	mutate := projectEditWithSuggestionPrune(ctx, postCommit, id, input, &updated)
 	err := s.store.UpdatePortfolioProject(ctx, workspaceKey(r), id, input, mutate)
 	respondMutation(w, err, http.StatusOK, updated)
 }

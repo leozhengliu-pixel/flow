@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"time"
@@ -42,6 +43,32 @@ func projectEditCallback(id string, input domain.ProjectMutationInput, updated *
 		*updated = *project
 		return nil
 	}
+}
+
+// projectTeamsSeenKey carries the teams of the project that a tool's caller saw
+// when it named the new ones.
+type projectTeamsSeenKey struct{}
+
+// keepUnseenProjectTeams adds the project's teams that the caller did not see,
+// each at its place: the caller could not know that it takes the project out of
+// them. A PATCH over the API replaces the list as it stands.
+func keepUnseenProjectTeams(ctx context.Context, data *domain.Bootstrap, id string, input domain.ProjectMutationInput) domain.ProjectMutationInput {
+	seen, ok := ctx.Value(projectTeamsSeenKey{}).([]string)
+	if !ok || input.TeamIDs == nil {
+		return input
+	}
+	project, err := fullProjectByID(data, id)
+	if err != nil {
+		return input // The edit reports it.
+	}
+	teams := slices.Clone(input.TeamIDs)
+	for index, teamID := range project.TeamIDs {
+		if !slices.Contains(seen, teamID) && !slices.Contains(teams, teamID) {
+			teams = slices.Insert(teams, min(index, len(teams)), teamID)
+		}
+	}
+	input.TeamIDs = teams
+	return input
 }
 
 // boundedProjectEditScope routes a project edit with bounded metadata on. It
