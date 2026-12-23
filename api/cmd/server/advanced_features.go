@@ -3457,7 +3457,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(entry.Payload, &value) != nil {
 				return errInvalid
 			}
-			if !adminMayRestoreDocument(s, *data, value) && (entry.DeletedBy.ID != data.Viewer.ID || value.Creator.ID != data.Viewer.ID) {
+			if !adminMayRestoreDocument(s, *data, value) && value.Creator.ID != data.Viewer.ID {
 				return store.ErrAuthForbidden
 			}
 			restored = restoreTrashedDocument(data, entry, value)

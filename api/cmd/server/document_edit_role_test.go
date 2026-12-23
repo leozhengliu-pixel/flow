@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -317,6 +318,23 @@ func TestDocumentRestoreAsksForPresentTeam(t *testing.T) {
 			})
 		}
 	}
+	// Whoever created a document gets it back also when somebody else deleted
+	// it. The trash gives a member only the entries of their own deletions.
+	t.Run("a member who created the document", func(t *testing.T) {
+		member, _ := join("Member", "member", f.public)
+		id := document(t, member.client, map[string]any{"teamIds": []string{f.public}})
+		authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNoContent)
+		index := slices.IndexFunc(f.bootstrap(t).Trash, func(item domain.TrashEntry) bool { return item.ResourceID == id })
+		if index < 0 {
+			t.Fatal("no trash entry is stored")
+		}
+		if status, body := member.send(t, http.MethodPost, "/api/trash/"+f.bootstrap(t).Trash[index].ID+"/restore", nil); status != http.StatusForbidden {
+			t.Errorf("trash: %d, want 403: %.200s", status, body)
+		}
+		if status, body := member.send(t, http.MethodPost, "/api/documents/"+id+"/restore", nil); status != http.StatusOK || !strings.Contains(body, text) {
+			t.Errorf("document: %d, want 200: %.200s", status, body)
+		}
+	})
 }
 
 // An admin who may not restore a document of an archived team restores the team,
