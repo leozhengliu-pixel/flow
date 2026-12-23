@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"slices"
 
 	"flow/api/internal/coding"
 	"flow/api/internal/domain"
@@ -41,8 +42,9 @@ func codingAnchorResource(task domain.AgentTask) bool {
 //     owners may read and act on it too, as they may on every other anchor
 //     (they own issues and documents and are the only ones on environment
 //     sessions). Other members and guests are refused.
-//   - pullRequest and loop: reviews and loops are workspace-wide, so every
-//     member reads them; guests only their own sessions.
+//   - pullRequest and workspace loops: members read them, guests only
+//     their own sessions.
+//   - team loops also require visibility of the loop (visibleCodingLoopAnchors).
 //   - anything else: the creator and admins.
 //
 // The anchor's own application (the Flow agent) may always read it;
@@ -65,12 +67,76 @@ func codingAnchorAccess(viewer domain.User, role string, task domain.AgentTask) 
 	return store.ErrAuthForbidden
 }
 
+// visibleCodingLoopAnchors returns the task ID for each readable session.
+// Resolve the whole page together, including when several runs share a loop.
+func (s *server) visibleCodingLoopAnchors(r *http.Request, workspace string, ids []string) map[string]string {
+	if len(ids) == 0 {
+		return nil
+	}
+	data, _, err := s.requestIssueQueryAccess(r)
+	if err != nil {
+		return nil
+	}
+	anchors, err := s.store.CodingLoopAnchors(r.Context(), workspace, ids)
+	if err != nil {
+		return nil
+	}
+	byLoop := map[string][]domain.AgentTask{}
+	var keys []store.RecordKey
+	for _, anchor := range anchors {
+		task := anchor.Task
+		if task.ResourceType != codingAnchorLoop || codingAnchorAccess(data.Viewer, data.ViewerRole, task) != nil || !agentTaskVisibleToViewer(task, data.Viewer, data.ViewerRole) {
+			continue
+		}
+		if byLoop[anchor.LoopID] == nil {
+			keys = append(keys, store.RecordKey{Kind: "loops", ID: anchor.LoopID})
+		}
+		byLoop[anchor.LoopID] = append(byLoop[anchor.LoopID], task)
+	}
+	visible := map[string]string{}
+	for batch := range slices.Chunk(keys, store.MetadataRecordBatchMaxKeys) {
+		loops, ok, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), workspace, store.MetadataRecordScope{Read: batch}, "loops")
+		if err != nil || !ok {
+			return nil
+		}
+		for _, loop := range loops.Loops {
+			tasks := byLoop[loop.ID]
+			if len(tasks) > 0 && s.loopVisibleToRequest(r, loop) {
+				for _, task := range tasks {
+					visible[task.CodingSessionID] = task.ID
+				}
+			}
+		}
+	}
+	return visible
+}
+
+func (s *server) codingTaskAccess(r *http.Request, data domain.Bootstrap, task domain.AgentTask) error {
+	if !s.authDisabled && task.ResourceType == codingAnchorLoop {
+		if s.visibleCodingLoopAnchors(r, data.Workspace.URLKey, []string{task.CodingSessionID})[task.CodingSessionID] != task.ID {
+			return store.ErrAuthForbidden
+		}
+		return nil
+	}
+	return codingAnchorAccess(data.Viewer, data.ViewerRole, task)
+}
+
+func codingLoopSession(session domain.CodingSession) bool {
+	return session.IssueID == "" && session.Source == domain.CodingSourceLoop
+}
+
 // codingSessionAnchorAccess applies the anchor's rule to a coding session
 // for a web caller: ErrNotFound when they may not read it (the session is not
 // revealed), ErrForbidden when they may read but not act. A session's creator
 // may always act on a session they can still read.
 func (s *server) codingSessionAnchorAccess(r *http.Request, session domain.CodingSession, editing bool) error {
 	if s.authDisabled {
+		return nil
+	}
+	if codingLoopSession(session) {
+		if session.AgentSessionID == "" || s.visibleCodingLoopAnchors(r, session.WorkspaceKey, []string{session.ID})[session.ID] != session.AgentSessionID {
+			return coding.ErrNotFound
+		}
 		return nil
 	}
 	viewer := authUser(r)

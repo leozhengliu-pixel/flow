@@ -420,7 +420,17 @@ func (s *server) listCodingSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// List only what the viewer could open (the anchor's rule).
+	var ids []string
+	for _, session := range sessions {
+		if !s.authDisabled && codingLoopSession(session) {
+			ids = append(ids, session.ID)
+		}
+	}
+	loops := s.visibleCodingLoopAnchors(r, viewer.workspace, ids)
 	sessions = coding.FilterSessions(sessions, func(session domain.CodingSession) bool {
+		if !s.authDisabled && codingLoopSession(session) {
+			return session.AgentSessionID != "" && loops[session.ID] == session.AgentSessionID
+		}
 		return s.codingSessionAnchorAccess(r, session, false) == nil
 	})
 	writeJSON(w, http.StatusOK, sessions)

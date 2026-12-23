@@ -95,8 +95,14 @@ func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Reques
 	}
 	visible := []domain.AgentTask{}
 	now := time.Now()
-	// Coding-session checks need only the viewer and role. Read the workspace
-	// view once per request and keep just those, not the copy itself.
+	var loopSessions []string
+	for _, task := range tasks {
+		if !s.authDisabled && task.ResourceType == codingAnchorLoop && codingAnchorResource(task) {
+			loopSessions = append(loopSessions, task.CodingSessionID)
+		}
+	}
+	loops := s.visibleCodingLoopAnchors(r, workspace, loopSessions)
+	// Read the viewer and role once for the other coding anchors.
 	var codingViewer *struct {
 		user domain.User
 		role string
@@ -105,6 +111,9 @@ func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Reques
 	for _, task := range tasks {
 		var result decision
 		if codingAnchorResource(task) {
+			if !s.authDisabled && task.ResourceType == codingAnchorLoop && loops[task.CodingSessionID] != task.ID {
+				continue
+			}
 			// Standalone coding sessions also depend on the individual creator.
 			if codingViewer == nil {
 				data, _, err := s.agentConversationPolicy(r)

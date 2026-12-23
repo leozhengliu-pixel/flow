@@ -249,13 +249,12 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 	}
 	if codingAnchorResource(task) {
 		// A coding session without an issue (agent chat, pull request, loop,
-		// external): the workspace role is all the rule needs, so it skips
-		// the full bootstrap the document and project branches load.
+		// external) uses the viewer policy and, for loops, the loop's team.
 		metadata, _, err := s.pagedRealtimeMetadata(r)
 		if err != nil {
 			return metadata, errNotFound
 		}
-		if err := codingAnchorAccess(metadata.Viewer, metadata.ViewerRole, task); err != nil {
+		if err := s.codingTaskAccess(r, metadata, task); err != nil {
 			return metadata, err
 		}
 		metadata.Issues = nil
@@ -366,7 +365,7 @@ func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request)
 	}
 	viewer, allowed := agentTaskListViewer(policy), false
 	if codingAnchorResource(task) {
-		allowed = codingAnchorAccess(policy.Viewer, policy.ViewerRole, task) == nil
+		allowed = s.codingTaskAccess(r, policy, task) == nil
 	} else {
 		kind, ref := firstNonEmpty(task.ResourceType, "issue"), task.ResourceID
 		if kind == "issue" {
