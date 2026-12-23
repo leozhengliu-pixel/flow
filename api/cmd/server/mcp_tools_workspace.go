@@ -41,6 +41,17 @@ func (s *server) invokeMCPRoute(ctx context.Context, actor mcpActor, method, pat
 	return mcpHandlerResult(response)
 }
 
+// invokeMCPRouteFor is invokeMCPRoute for a tool that an application may call
+// for a person. The person is then authorized, and not the application: it
+// counts as a member and could not do for an administrator what the workspace
+// keeps for administrators.
+func (s *server) invokeMCPRouteFor(ctx context.Context, actor mcpActor, method, path string, pathValues map[string]string, input any, handler http.HandlerFunc) (any, error) {
+	if actor.AuthorizationUserID != "" {
+		return invokeJSONHandler(ctx, method, pathValues, input, handler)
+	}
+	return s.invokeMCPRoute(ctx, actor, method, path, pathValues, input, handler)
+}
+
 // mcpForbidden is a write's store.ErrAuthForbidden in the words of the API.
 func mcpForbidden() error {
 	response := httptest.NewRecorder()
