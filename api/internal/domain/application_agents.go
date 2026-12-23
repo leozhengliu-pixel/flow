@@ -52,14 +52,19 @@ func (a ApplicationInstallation) AccessTeamIDs() []string {
 	return a.TeamIDs
 }
 
-func (a *ApplicationInstallation) ResolveTeamAccess(teams []Team, settings map[string]TeamSettings) {
-	a.GrantedTeamIDs = []string{}
+// PublicTeams returns the rule for "all public teams": people can read the
+// team without being its members. A team that takes members only by invitation
+// is closed itself; its sub-teams have settings of their own.
+func PublicTeams(teams []Team, settings map[string]TeamSettings) func(id string) bool {
 	byID := make(map[string]Team, len(teams))
 	for _, team := range teams {
 		byID[team.ID] = team
 	}
-	public := func(id string) bool {
-		seen := map[string]bool{}
+	return func(team string) bool {
+		if restriction := settings[team].MembershipRestriction; strings.EqualFold(restriction, "members") || strings.EqualFold(restriction, "owners") {
+			return false
+		}
+		id, seen := team, map[string]bool{}
 		for id != "" {
 			team, ok := byID[id]
 			policy := settings[id]
@@ -71,6 +76,11 @@ func (a *ApplicationInstallation) ResolveTeamAccess(teams []Team, settings map[s
 		}
 		return true
 	}
+}
+
+func (a *ApplicationInstallation) ResolveTeamAccess(teams []Team, settings map[string]TeamSettings) {
+	a.GrantedTeamIDs = []string{}
+	public := PublicTeams(teams, settings)
 	for _, team := range teams {
 		if team.RetiredAt == nil && team.ArchivedAt == nil && (a.AllTeams || slices.Contains(a.TeamIDs, team.ID) || a.AllPublicTeams && public(team.ID)) {
 			a.GrantedTeamIDs = append(a.GrantedTeamIDs, team.ID)

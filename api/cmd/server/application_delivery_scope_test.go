@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -716,5 +717,44 @@ func TestDeliveryTeamsAreNotDecidedByAFailedRead(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// An event of a team that is closed to people without membership reaches an
+// application with all public teams only when the team is selected for it, also
+// when the team is closed after the event was queued.
+func TestApplicationDeliveriesOfAClosedTeam(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	restrict := func(t *testing.T, value string) {
+		t.Helper()
+		requestJSON[any](t, f.handler, http.MethodPatch, "/api/teams/"+f.other.ID+"/settings?workspace=test-workspace", map[string]any{"membershipRestriction": value}, http.StatusOK)
+	}
+	for _, spec := range []struct {
+		restriction string
+		teams       []string
+		sent        bool
+	}{{"open", nil, true}, {"members", nil, false}, {"owners", nil, false}, {"members", []string{f.other.ID}, true}} {
+		name := fmt.Sprintf("%s-%d", spec.restriction, len(spec.teams))
+		t.Run(name, func(t *testing.T) {
+			restrict(t, "open")
+			hook := f.grant(t, true, spec.teams...)
+			f.s.enqueueWebhookEvent(t.Context(), f.workspace, []domain.Webhook{hook}, webhookEvent{
+				eventID: name, eventType: "issue.updated", resource: "issues", legacy: "issues", action: "update", createdAt: time.Now().UTC(),
+				data: json.RawMessage(`{"id":"issue","teamId":"` + f.other.ID + `","title":"Text of ` + name + `"}`), payload: json.RawMessage(`{"teamId":"` + f.other.ID + `"}`),
+				teamIDs: []string{f.other.ID}, publicTeamIDs: []string{f.other.ID},
+			})
+			delivery, found := f.delivery(t, hook, name)
+			if !found {
+				t.Fatal("the event was not queued")
+			}
+			restrict(t, spec.restriction)
+			got, claimed := f.s.runWebhookDelivery(t.Context(), delivery.ID, time.Now().UTC())
+			if !claimed || (got.Status == domain.WebhookDeliverySucceeded) != spec.sent || (f.received("Text of "+name) == 1) != spec.sent {
+				t.Errorf("claimed=%t status=%s error=%q, want sent=%t", claimed, got.Status, got.Error, spec.sent)
+			}
+			if hook := f.grant(t, true, spec.teams...); slices.Contains(hook.TeamIDs, f.other.ID) != spec.sent {
+				t.Errorf("webhook teams = %v, want the team listed=%t", hook.TeamIDs, spec.sent)
+			}
+		})
 	}
 }

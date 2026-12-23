@@ -275,10 +275,13 @@ reach customers and initiatives through `read` and `write`.
 
 Team access is stored as `allPublicTeams` plus `teamIds`: "All public teams"
 is `allPublicTeams` alone, "All public teams and select other teams…" adds the
-chosen private teams to it, "Only select teams…" is `teamIds` alone, and "No
+chosen teams to it, "Only select teams…" is `teamIds` alone, and "No
 team access" is neither. The app user is a member of the chosen teams, so it
 reads and writes their issues (private ones included) and can be delegated work
-there; other private teams stay hidden from it. A private team created after
+there; other private teams stay hidden from it. A team that takes members only
+by invitation (its membership restriction is not `open`) is no public team
+either: like people who are not its members, the app user reads it only when it
+was chosen. A private team created after
 the install is not added, even when the installer is one of its members, and
 the installer leaving a chosen team does not change the app user's access. With
 "No team access" the app user reads no team and its webhook delivers no team's

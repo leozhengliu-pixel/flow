@@ -332,7 +332,7 @@ func applicationTeamHeader(ctx context.Context, record metadataLogicalNode, valu
 func applicationTeamPolicy(ctx context.Context, record metadataLogicalNode, valueOf func(metadataLogicalNode) (reflect.Value, error)) (domain.TeamSettings, error) {
 	var policy domain.TeamSettings
 	err := record.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
-		if key.String() != "ParentTeamID" && key.String() != "Access" {
+		if key.String() != "ParentTeamID" && key.String() != "Access" && key.String() != "MembershipRestriction" {
 			return nil
 		}
 		value, err := valueOf(node)

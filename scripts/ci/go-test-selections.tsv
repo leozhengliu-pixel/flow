@@ -112,6 +112,7 @@ dialect	./cmd/server	TestApplicationConsentSourceDifferential
 dialect	./cmd/server	TestApplicationDefaultTaskOutcomes
 dialect	./cmd/server	TestApplicationDeliveriesDoNotNeedEveryWorkspace
 dialect	./cmd/server	TestApplicationDeliveriesDoNotWaitForTheReconcile
+dialect	./cmd/server	TestApplicationDeliveriesOfAClosedTeam
 dialect	./cmd/server	TestApplicationDeliveriesOfANewPublicTeam
 dialect	./cmd/server	TestApplicationDeliveriesUseCurrentTeams
 dialect	./cmd/server	TestApplicationDeliveriesWithoutRecordedTeams
@@ -119,6 +120,7 @@ dialect	./cmd/server	TestApplicationDeliveryRetriesReadPresentAccess
 dialect	./cmd/server	TestApplicationIdentityDifferential
 dialect	./cmd/server	TestApplicationNotificationDeliveriesFollowTeams
 dialect	./cmd/server	TestApplicationNotificationsOfAnUnreadIssue
+dialect	./cmd/server	TestApplicationPublicTeamsAreOpenTeams
 dialect	./cmd/server	TestApplicationStreamGetsChanges
 dialect	./cmd/server	TestApplicationStreamReadsItsInstallationOnce
 dialect	./cmd/server	TestApplicationStreamReturnsWhenRefused

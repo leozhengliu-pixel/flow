@@ -266,8 +266,8 @@ func TestScaleApplicationAccessSnapshotBudgetAndIgnoredBodies(t *testing.T) {
 
 func TestScaleApplicationAccessNativeGrantMatrix(t *testing.T) {
 	now := time.Now()
-	teams := []domain.Team{{ID: ""}, {ID: "public"}, {ID: "private", Private: true}, {ID: "child"}, {ID: "archived", ArchivedAt: &now}, {ID: "retired", RetiredAt: &now}, {ID: "duplicate", Private: true}, {ID: "duplicate"}, {ID: "cycle"}, {ID: "orphan"}}
-	settings := map[string]domain.TeamSettings{"child": {ParentTeamID: "private"}, "cycle": {ParentTeamID: "cycle"}, "orphan": {ParentTeamID: "missing"}}
+	teams := []domain.Team{{ID: ""}, {ID: "public"}, {ID: "private", Private: true}, {ID: "child"}, {ID: "archived", ArchivedAt: &now}, {ID: "retired", RetiredAt: &now}, {ID: "duplicate", Private: true}, {ID: "duplicate"}, {ID: "cycle"}, {ID: "orphan"}, {ID: "members"}, {ID: "owners"}, {ID: "below"}}
+	settings := map[string]domain.TeamSettings{"child": {ParentTeamID: "private"}, "cycle": {ParentTeamID: "cycle"}, "orphan": {ParentTeamID: "missing"}, "public": {MembershipRestriction: "open"}, "members": {MembershipRestriction: "members"}, "owners": {MembershipRestriction: "owners"}, "below": {ParentTeamID: "members"}}
 	sourceData := domain.Bootstrap{Teams: teams, TeamSettings: settings}
 	repo := scaleHotLogoStore(t, map[string]domain.Bootstrap{"physical": sourceData})
 	for _, flags := range []domain.ApplicationInstallation{
@@ -278,6 +278,11 @@ func TestScaleApplicationAccessNativeGrantMatrix(t *testing.T) {
 		read := &ApplicationAccessRead{store: repo, Installation: flags}
 		if err := read.teams(t.Context(), repo.metadataResidency.logical["physical"]); err != nil || !reflect.DeepEqual(read.Installation, want) {
 			t.Fatalf("native team grants changed: got=%v want=%v error=%v", read.Installation.GrantedTeamIDs, want.GrantedTeamIDs, err)
+		}
+		if flags.AllPublicTeams && !flags.AllTeams {
+			if got := read.Installation.AccessTeamIDs(); slices.Contains(got, "members") || slices.Contains(got, "owners") || !slices.Contains(got, "public") || !slices.Contains(got, "below") {
+				t.Errorf("teams of an application with all public teams: %v", got)
+			}
 		}
 		read.Close()
 	}
@@ -507,8 +512,8 @@ func TestScaleApplicationAccessLegacyResolverBoundary(t *testing.T) {
 func TestScaleApplicationAccessIndexAndFallback(t *testing.T) {
 	now := time.Now()
 	data := domain.Bootstrap{
-		Teams:        []domain.Team{{ID: "first"}, {ID: "hidden", Private: true}, {ID: "child"}, {ID: "last"}, {ID: "first"}, {ID: "gone", ArchivedAt: &now}},
-		TeamSettings: map[string]domain.TeamSettings{"child": {ParentTeamID: "hidden"}},
+		Teams:        []domain.Team{{ID: "first"}, {ID: "hidden", Private: true}, {ID: "child"}, {ID: "last"}, {ID: "first"}, {ID: "gone", ArchivedAt: &now}, {ID: "closed"}},
+		TeamSettings: map[string]domain.TeamSettings{"child": {ParentTeamID: "hidden"}, "closed": {MembershipRestriction: "members"}},
 		OAuthApplications: []domain.OAuthApplication{
 			{ClientID: "client", Scopes: []string{"read", "write"}},
 			{ClientID: "unrelated", Scopes: []string{"write"}},
@@ -527,6 +532,7 @@ func TestScaleApplicationAccessIndexAndFallback(t *testing.T) {
 		for _, app := range []domain.ApplicationInstallation{
 			{TeamIDs: []string{"last", "first", "last", "gone", "unknown"}},
 			{AllPublicTeams: true},
+			{AllPublicTeams: true, TeamIDs: []string{"closed"}},
 		} {
 			app.ClientID, app.Scopes = "client", []string{"read", "write"}
 			want := app
@@ -539,6 +545,9 @@ func TestScaleApplicationAccessIndexAndFallback(t *testing.T) {
 			if err != nil || !found || read.Installation.Name != "last" || !slices.Equal(read.Installation.Scopes, []string{"read"}) ||
 				!slices.Equal(read.Installation.AccessTeamIDs(), want.AccessTeamIDs()) {
 				t.Fatalf("full=%t grants=%v want=%v err=%v", full, read.Installation.AccessTeamIDs(), want.AccessTeamIDs(), err)
+			}
+			if closed := slices.Contains(read.Installation.AccessTeamIDs(), "closed"); closed != slices.Contains(app.TeamIDs, "closed") {
+				t.Errorf("full=%t selected=%v: closed team granted=%t", full, app.TeamIDs, closed)
 			}
 			read.Close()
 		}
