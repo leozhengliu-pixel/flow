@@ -171,7 +171,7 @@ class SharedRealtime {
   private generation = 0
   private baselineStarted = false
   private pending: PendingDelivery[] = []
-  private laggingHead?: string
+  private greetingHead?: string
   private connectedNow = false
   private presence?: RealtimeMessage
   private replay: Array<{ at: number; bytes: number; message: RealtimeMessage }> = []
@@ -414,10 +414,10 @@ class SharedRealtime {
     // Sparse numeric sequences are valid: continuity refers to deliveries,
     // including ignored messages, rather than every integer in the journal.
     const held = this.cursor ?? this.initialSince
-    // An immediate resync from a lagging server can lower the resume point.
-    // Capture it here so a later greeting cannot advance an in-flight reload.
-    const limit = resync ? this.laggingHead : undefined
-    this.laggingHead = position.head && held && /^\d+$/.test(held) && BigInt(held) > BigInt(position.head) ? position.head : undefined
+    // The greeting precedes the first list read. A mid-stream resync has no
+    // position of its own, so keep the last applied delivery in that case.
+    const limit = resync ? this.greetingHead : undefined
+    this.greetingHead = position.head
     if (cursor && held && /^\d+$/.test(cursor) && /^\d+$/.test(held) && BigInt(cursor) <= BigInt(held)) return
     let delivery = message
     if (this.pending.length >= replayMaxEvents) {
@@ -430,8 +430,8 @@ class SharedRealtime {
     this.pending.push(item)
     const acknowledge: RealtimeAcknowledge = recoveredCursor => {
       if (this.disposed || generation !== this.generation || item.done) return
-      if (recoveredCursor && /^\d+$/.test(recoveredCursor)) {
-        item.recoveredCursor = limit && BigInt(limit) < BigInt(recoveredCursor) ? limit : recoveredCursor
+      if (limit && recoveredCursor && /^\d+$/.test(recoveredCursor)) {
+        item.recoveredCursor = BigInt(limit) < BigInt(recoveredCursor) ? limit : recoveredCursor
       }
       item.done = true
       let advanced = false
