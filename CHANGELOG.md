@@ -35,6 +35,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Show unconfirmed chat deliveries in integration settings.
 - Use the current worker’s acknowledgement time and retry schedule for application deliveries after a change of worker.
 - Keep the current worker’s result in webhook delivery history when another server takes over an expired delivery.
+- Keep looking up a document's linked projects quickly after many edits. Older copies of the project list no longer hold the memory set aside for this lookup, so later saves do not have to search all projects again.
 - Send missed changes without a delay of several seconds when many tabs open again at the same moment, for example after a restart. A change too large to send at that moment asks the client to load everything again instead of ending the stream without a word.
 - Open realtime event streams reliably when many tabs connect at the same moment. Each stream pays its queue and its first frame from the memory it reserved for opening, so it does not depend on what other openings hold. A stream that still cannot send its first frame is answered with 503 and `Retry-After`.
 - Spread the reconnects of open tabs after the server closed their realtime event streams at the same moment. A tab waits a random time between half and all of its retry delay; the first retry still comes within one second.
