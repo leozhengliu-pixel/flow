@@ -158,11 +158,12 @@ func (s *server) newProjectLinks(r *http.Request, input domain.ProjectMutationIn
 // linkChanges are the links that a list sent for a record changes, at a policy
 // epoch: the ones it adds, the ones it adds to a record the caller may not
 // open, and the ones it may take away. shown are the stored links that reading
-// the record shows the caller, whose access is access.
+// the record shows the caller, whose access is access, and parents an
+// initiative's parents that it shows.
 type linkChanges struct {
-	added, denied, removed, shown []string
-	epoch                         string
-	access                        store.AccessContext
+	added, denied, removed, shown, parents []string
+	epoch                                  string
+	access                                 store.AccessContext
 }
 
 // changedLinks compares the sent list with the links the caller is shown on the
@@ -185,7 +186,7 @@ func (s *server) changedLinks(r *http.Request, kind, id string, sent []string) (
 			return linkChanges{}, err
 		}
 		if initiative, err := initiativeByID(&data, id); allowed && kind == "initiatives" && err == nil {
-			linked = initiative.ProjectIDs
+			linked, changes.parents = initiative.ProjectIDs, initiative.ParentInitiativeIDs
 		}
 		if project, err := fullProjectByID(&data, id); allowed && kind == "projects" && err == nil {
 			linked = project.Initiatives

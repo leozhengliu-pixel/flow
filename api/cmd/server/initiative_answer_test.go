@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -83,5 +84,164 @@ func TestInitiativeEditFromAnswerKeepsUnseenProjects(t *testing.T) {
 				t.Errorf("names the hidden project: %d %s", status, body)
 			}
 		})
+	}
+}
+
+// An edit of an initiative's parents changes the parents its caller is shown.
+// The others stay with their relation, whichever way the edit is made, and
+// neither an answer nor a refusal names them.
+func TestInitiativeEditKeepsUnseenParents(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	project := f.project(t, "Shown project", f.public)
+	initiative := func(name string, parents ...string) string {
+		t.Helper()
+		return f.initiative(t, map[string]any{"name": name, "projectIds": []string{project}, "parentInitiativeIds": parents})
+	}
+	// Below the hidden parent there is room for two levels, which the edited
+	// initiative and its sub-initiative take.
+	hidden, above := "", []string{}
+	for range 3 {
+		hidden = f.initiative(t, map[string]any{"name": "Hidden initiative", "leadTeamId": f.private, "parentInitiativeIds": above})
+		above = []string{hidden}
+	}
+	shown, second := initiative("Shown parent"), initiative("Second parent")
+	deep := initiative("Four", initiative("Three", initiative("Two", initiative("One"))))
+	relations := func(id string) map[string]string {
+		t.Helper()
+		ids := map[string]string{}
+		for _, relation := range f.bootstrap(t).InitiativeRelations {
+			if relation.InitiativeID == id && relation.Type == "parent" {
+				ids[relation.RelatedInitiativeID] = relation.ID
+			}
+		}
+		return ids
+	}
+	member, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Member", idgen.New("parents-member-")+"@example.test", "member", f.public)
+	key := scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public})
+	for _, caller := range []struct {
+		who string
+		linkEditor
+	}{{"a member", linkEditor{f, member, ""}}, {"a limited key", linkEditor{f, http.DefaultClient, key}}} {
+		t.Run(caller.who, func(t *testing.T) {
+			id := initiative("Child")
+			f.patch(t, "/api/initiatives/"+id, map[string]any{"parentInitiativeIds": []string{hidden, shown}})
+			relation := relations(id)[hidden]
+			if relation == "" {
+				t.Fatal("the hidden parent has no relation")
+			}
+			stored := func(when string, want ...string) {
+				t.Helper()
+				if parents := f.storedInitiative(t, id).ParentInitiativeIDs; !slices.Equal(parents, want) {
+					t.Errorf("%s: stored %v, want %v", when, parents, want)
+				}
+				if kept := relations(id); kept[hidden] != relation || len(kept) != len(want) {
+					t.Errorf("%s: stored the relations %v, want %v with %s", when, kept, want, relation)
+				}
+			}
+			edit := func(when string, input map[string]any, want ...string) domain.Initiative {
+				t.Helper()
+				answer := caller.editInitiative(t, id, input)
+				if !slices.Equal(answer.ParentInitiativeIDs, want) {
+					t.Errorf("%s: answered %v, want %v", when, answer.ParentInitiativeIDs, want)
+				}
+				if read := caller.readInitiative(t, id); !slices.Equal(read.ParentInitiativeIDs, want) {
+					t.Errorf("%s: read %v, want %v", when, read.ParentInitiativeIDs, want)
+				}
+				return answer
+			}
+			refused := func(when string, parents []string, statuses ...int) {
+				t.Helper()
+				status, body := caller.send(t, http.MethodPatch, "/api/initiatives/"+id, map[string]any{"parentInitiativeIds": parents})
+				if !slices.Contains(statuses, status) || strings.Contains(body, hidden) || strings.Contains(body, "Hidden initiative") {
+					t.Errorf("%s: %d %s", when, status, body)
+				}
+			}
+
+			answer := edit("changes the summary", map[string]any{"summary": "Changed"}, shown)
+			stored("changes the summary", hidden, shown)
+			edit("sends the answer back", map[string]any{"parentInitiativeIds": answer.ParentInitiativeIDs, "summary": "Again"}, shown)
+			stored("sends the answer back", hidden, shown)
+			answer = edit("adds a parent", map[string]any{"parentInitiativeIds": append(slices.Clone(answer.ParentInitiativeIDs), second)}, shown, second)
+			stored("adds a parent", hidden, shown, second)
+			answer = edit("removes every parent it is shown", map[string]any{"parentInitiativeIds": []string{}})
+			stored("removes every parent it is shown", hidden)
+			edit("sends no parents back", map[string]any{"parentInitiativeIds": answer.ParentInitiativeIDs, "summary": "Without parents"})
+			stored("sends no parents back", hidden)
+			child := initiative("Sub-initiative", id)
+			edit("sets a parent", map[string]any{"parentInitiativeIds": []string{shown}}, shown)
+			stored("sets a parent", hidden, shown)
+
+			// The rules for a hierarchy hold for the parents that the caller adds.
+			refused("makes a cycle", []string{shown, child}, http.StatusBadRequest)
+			refused("nests too deep", []string{shown, deep}, http.StatusBadRequest)
+			refused("names the hidden parent", []string{hidden, shown}, http.StatusForbidden, http.StatusNotFound)
+			stored("is refused", hidden, shown)
+			f.patch(t, "/api/initiatives/"+child, map[string]any{"parentInitiativeIds": []string{}})
+
+			// A single relation can be removed when its other end is shown.
+			if status, body := caller.send(t, http.MethodDelete, "/api/initiatives/"+id+"/relations/"+relation, nil); status != http.StatusForbidden && status != http.StatusNotFound {
+				t.Errorf("removes the hidden relation: %d %s", status, body)
+			}
+			if status, body := caller.send(t, http.MethodDelete, "/api/initiatives/"+id+"/relations/"+relations(id)[shown], nil); status != http.StatusNoContent {
+				t.Errorf("removes the shown relation: %d %s", status, body)
+			}
+			stored("removes the shown relation", hidden)
+
+			// A kept parent in a cycle that is stored already does not refuse
+			// another parent.
+			looped := f.initiative(t, map[string]any{"name": "Hidden initiative", "leadTeamId": f.private})
+			inLoop := initiative("In a cycle", looped)
+			if err := f.peers.stores[0].MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.initiative_cycle", looped, nil, func(data *domain.Bootstrap) error {
+				above, err := initiativeByID(data, looped)
+				if err == nil {
+					above.ParentInitiativeIDs = []string{inLoop}
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if answer := caller.editInitiative(t, inLoop, map[string]any{"parentInitiativeIds": []string{shown}}); !slices.Equal(answer.ParentInitiativeIDs, []string{shown}) {
+				t.Errorf("adds a parent beside a cycle: answered %v", answer.ParentInitiativeIDs)
+			}
+			if parents := f.storedInitiative(t, inLoop).ParentInitiativeIDs; !slices.Equal(parents, []string{looped, shown}) {
+				t.Errorf("adds a parent beside a cycle: stored %v", parents)
+			}
+
+			if caller.token != "" {
+				_, response := mcpWithToken(t, f.host.Config.Handler, caller.token, "tools/call", map[string]any{"name": "save_initiative", "arguments": map[string]any{"id": id, "parentInitiatives": []string{second}}}, nil)
+				raw, err := json.Marshal(response)
+				if result, _ := response["result"].(map[string]any); err != nil || result == nil || result["isError"] == true || strings.Contains(string(raw), hidden) {
+					t.Errorf("save_initiative: %s (%v)", raw, err)
+				}
+				stored("save_initiative", hidden, second)
+			}
+		})
+	}
+
+	// Who is shown every parent can take each away.
+	id := initiative("Child", hidden, shown)
+	f.patch(t, "/api/initiatives/"+id, map[string]any{"parentInitiativeIds": []string{shown}})
+	if parents := f.storedInitiative(t, id).ParentInitiativeIDs; !slices.Equal(parents, []string{shown}) {
+		t.Errorf("the administrator removes the hidden parent: stored %v", parents)
+	}
+}
+
+// A parent that is stored already is not checked again, so a hierarchy that is
+// wrong in the store does not refuse the change of another parent.
+func TestInitiativeEditChecksAddedParents(t *testing.T) {
+	edit := func(parents ...string) error {
+		data := domain.Bootstrap{Initiatives: []domain.Initiative{
+			{ID: "edited", ParentInitiativeIDs: []string{"stored"}},
+			{ID: "stored", ParentInitiativeIDs: []string{"edited"}},
+			{ID: "below", ParentInitiativeIDs: []string{"edited"}},
+			{ID: "other"},
+		}}
+		return applyInitiativeUpdate(&data, &data.Initiatives[0], domain.InitiativeMutationInput{ParentInitiativeIDs: &parents})
+	}
+	if err := edit("stored", "other"); err != nil {
+		t.Errorf("adds a parent beside a stored one: %v", err)
+	}
+	if err := edit("stored", "below"); err == nil {
+		t.Error("adds a sub-initiative as a parent")
 	}
 }

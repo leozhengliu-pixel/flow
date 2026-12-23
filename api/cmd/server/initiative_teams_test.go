@@ -109,7 +109,8 @@ func TestInitiativeEditKeepsUnseenTeams(t *testing.T) {
 	}
 }
 
-// Access that changes between the decision about a team and the write counts.
+// Access that changes between the decision about a team or a parent and the write
+// counts.
 func TestInitiativeEditTeamAccessChange(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	member, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("teams-editor-")+"@example.test", "member", f.public, f.private)
@@ -121,30 +122,46 @@ func TestInitiativeEditTeamAccessChange(t *testing.T) {
 	hook := &changesBeforeWrite{Redis: f.peers.servers[0].coordinator}
 	f.peers.stores[0].SetWorkspaceCoordinator(hook)
 	joins := false
-	for _, test := range []struct {
-		when   string
-		writes int
-		change func() error
-		want   []string
+	for _, list := range []struct {
+		name          string
+		public, other string
+		stored        func(id string) []string
 	}{
-		{"unrelated changes", 2, func() error {
-			err := setMember(f.public, colleague.ID, joins)
-			joins = !joins
-			return err
-		}, []string{f.public}},
-		{"access lost", 1, func() error { return setMember(f.private, user.ID, false) }, []string{f.private, f.public}},
+		{"contributingTeamIds", f.public, f.private, func(id string) []string { return f.contributingTeams(t, id) }},
+		{"parentInitiativeIds",
+			f.initiative(t, map[string]any{"name": "Shown parent", "leadTeamId": f.public}),
+			f.initiative(t, map[string]any{"name": "Private parent", "leadTeamId": f.private}),
+			func(id string) []string { return f.storedInitiative(t, id).ParentInitiativeIDs }},
 	} {
-		id := f.initiative(t, map[string]any{"name": "Shared initiative", "contributingTeamIds": []string{f.private, f.public}})
-		hook.writes, hook.change, hook.err = test.writes, test.change, nil
-		status, body := f.request(t, member, "", http.MethodPatch, f.host.URL+"/api/initiatives/"+id, `{"contributingTeamIds":["`+f.public+`"]}`)
-		if hook.err != nil || hook.writes != 0 {
-			t.Fatalf("%s: %d changes left, %v", test.when, hook.writes, hook.err)
+		if err := setMember(f.private, user.ID, true); err != nil {
+			t.Fatal(err)
 		}
-		if status != http.StatusOK {
-			t.Errorf("%s: answered %d %s", test.when, status, body)
-		}
-		if stored := f.contributingTeams(t, id); !slices.Equal(stored, test.want) {
-			t.Errorf("%s: stored %v, want %v", test.when, stored, test.want)
+		for _, test := range []struct {
+			when   string
+			writes int
+			change func() error
+			want   []string
+		}{
+			{"unrelated changes", 2, func() error {
+				err := setMember(f.public, colleague.ID, joins)
+				joins = !joins
+				return err
+			}, []string{list.public}},
+			{"access lost", 1, func() error { return setMember(f.private, user.ID, false) }, []string{list.other, list.public}},
+		} {
+			when := list.name + ", " + test.when
+			id := f.initiative(t, map[string]any{"name": "Shared initiative", list.name: []string{list.other, list.public}})
+			hook.writes, hook.change, hook.err = test.writes, test.change, nil
+			status, body := f.request(t, member, "", http.MethodPatch, f.host.URL+"/api/initiatives/"+id, `{"`+list.name+`":["`+list.public+`"]}`)
+			if hook.err != nil || hook.writes != 0 {
+				t.Fatalf("%s: %d changes left, %v", when, hook.writes, hook.err)
+			}
+			if status != http.StatusOK {
+				t.Errorf("%s: answered %d %s", when, status, body)
+			}
+			if stored := list.stored(id); !slices.Equal(stored, test.want) {
+				t.Errorf("%s: stored %v, want %v", when, stored, test.want)
+			}
 		}
 	}
 }

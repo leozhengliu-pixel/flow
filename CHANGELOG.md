@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Keep an initiative's contributing teams that the editor cannot see when they change its teams. The answer to an initiative edit names only the teams and projects its caller can see, as reading the initiative does; an application that sends the answer's projects back with its next edit is no longer refused because of a project it cannot see.
+- Keep an initiative's contributing teams and parent initiatives that the editor cannot see when they change its teams or parents. The answer to an initiative edit names only the teams, projects and parent initiatives its caller can see, as reading the initiative does; an application that sends the answer's projects back with its next edit is no longer refused because of a project it cannot see.
 - Open a newly created document or follow a link even while the previous page's address is being corrected.
 - Require the permission to edit initiatives for changing a project's initiative links from the project, as for an edit of the initiative. Adding or removing a link on a project, or creating a project with one, now follows Settings › Security (and the `initiative:write` scope of an application's key) and answers 403 otherwise; such an edit stores nothing. Sending the unchanged list back needs no permission, and a project created from a template leaves out the template's initiatives instead.
 - Show a project's initiatives read-only on the project page to a member who may not edit initiatives, and leave a template's initiatives out of that member's new project.
