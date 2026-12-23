@@ -90,6 +90,7 @@ dialect	./cmd/server	TestAdvancedScheduleTickerLargeMapGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerSLAGolden
 dialect	./cmd/server	TestAgentActivitiesFollowTheirSession
 dialect	./cmd/server	TestAgentActivityDifferential
+dialect	./cmd/server	TestAgentRepliesReachOnlyTheIssuesReaders
 dialect	./cmd/server	TestAgentRunOwnerDifferential
 dialect	./cmd/server	TestAgentSessionLifecycleGoldenMarker
 dialect	./cmd/server	TestAgentSessionLifecycleGoldenSweep
@@ -108,6 +109,7 @@ dialect	./cmd/server	TestApplicationTaskIdentityDifferential
 dialect	./cmd/server	TestApplicationWebhookClients
 dialect	./cmd/server	TestApplicationWebhookDifferential
 dialect	./cmd/server	TestApplicationWebhookReconcileOutcomes
+dialect	./cmd/server	TestApplicationsWithAccessStayRecipients
 dialect	./cmd/server	TestAttachmentCreationDifferential
 dialect	./cmd/server	TestAttachmentToolsNeedEditAccess
 dialect	./cmd/server	TestAttachmentToolsOfAnApplicationNeedThePersonsAccess
@@ -147,6 +149,7 @@ dialect	./cmd/server	TestChatUpdateFormPointDifferential
 dialect	./cmd/server	TestChatWorkflowCardOutcomes
 dialect	./cmd/server	TestChildRouteDispatch
 dialect	./cmd/server	TestClassicHTTPConfiguration
+dialect	./cmd/server	TestCodingApprovalReachesOnlyPeopleWithAccess
 dialect	./cmd/server	TestCodingArtifactWorkspaceDifferential
 dialect	./cmd/server	TestCodingLoopAnchorBatch
 dialect	./cmd/server	TestCodingLoopReadFailures
@@ -217,6 +220,7 @@ dialect	./cmd/server	TestDeliveryWorkerNetworkAndCAS
 dialect	./cmd/server	TestDesktopAcknowledgementRoutesOutcomes
 dialect	./cmd/server	TestDetachedBootstrapSendsStatusBeforeBody
 dialect	./cmd/server	TestDirectCommentBaseline
+dialect	./cmd/server	TestDirectoryRemovalClearsTheTeamsIssues
 dialect	./cmd/server	TestDiscussionRoutesGolden
 dialect	./cmd/server	TestDocumentAttachmentToolEditors
 dialect	./cmd/server	TestDocumentAuthorizationWrapperBoundaries
@@ -240,6 +244,7 @@ dialect	./cmd/server	TestDocumentUpdatePermissionDifferential
 dialect	./cmd/server	TestDynamicGETResultRejectsBootstrap
 dialect	./cmd/server	TestEmailIntakeLegacyAggregateClosure
 dialect	./cmd/server	TestEmailIntakeLegacySourceMatrix
+dialect	./cmd/server	TestEmailIssueTriageStaysInItsTeam
 dialect	./cmd/server	TestEmptyLegacyIssueAuthorizationGolden
 dialect	./cmd/server	TestEnterpriseOIDCClientDifferential
 dialect	./cmd/server	TestErasureIdentityBaseline
@@ -258,11 +263,14 @@ dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
 dialect	./cmd/server	TestFirstStoredSettings
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
+dialect	./cmd/server	TestIssueNotificationsReachOnlyItsReaders
+dialect	./cmd/server	TestIssueRecipientsAreReadOncePerWrite
 dialect	./cmd/server	TestIssueReleaseProjection
 dialect	./cmd/server	TestIssueReleaseRouteVisibility
 dialect	./cmd/server	TestIssueToolConcurrentReleaseAdds
 dialect	./cmd/server	TestIssueToolEmptyOptions
 dialect	./cmd/server	TestIssueToolReleaseAccess
+dialect	./cmd/server	TestIssueWithoutTeamNotifiesThePeopleItIsSharedWith
 dialect	./cmd/server	TestNewCommentsNeedCommentAccess
 dialect	./cmd/server	TestPasswordChangeEndsOtherSessions
 dialect	./cmd/server	TestPersonalToolWrites
@@ -919,6 +927,7 @@ dialect	./cmd/server	TestTriageAccumulatedCandidateOrder
 dialect	./cmd/server	TestTriageCandidateIndexMatchesScan
 dialect	./cmd/server	TestTriageInstalledViewerFullWrite
 dialect	./cmd/server	TestTriageLargeGenerationGolden
+dialect	./cmd/server	TestTriagePassesOverPeopleWithoutAccess
 dialect	./cmd/server	TestTriageRefreshIdentityDifferential
 dialect	./cmd/server	TestTriageRerunReturnsOneResultPerIssue
 dialect	./cmd/server	TestTriageScoringProjection
@@ -1187,6 +1196,7 @@ dialect	./internal/store	TestDeliveryRawFrameReadCancellation
 dialect	./internal/store	TestDesktopAcknowledgementOutcomes
 dialect	./internal/store	TestDesktopAcknowledgementRequiresOptIn
 dialect	./internal/store	TestDirectoryReadsRecoverSQLSnapshot
+dialect	./internal/store	TestDirectorySyncNeedsItsWorkspace
 dialect	./internal/store	TestDiscussionInlinePostimage
 dialect	./internal/store	TestDiscussionInputsDirectoryBound
 dialect	./internal/store	TestDiscussionInputsLiteralReferences
@@ -1849,6 +1859,7 @@ dialect	./internal/store	TestScaleColdFullWriteNativePublication
 dialect	./internal/store	TestColdFullWritePreservesCallbackErrorAndSharesMutex
 dialect	./internal/store	TestScaleColdFullWriteRefreshAndStamps
 dialect	./internal/store	TestScaleColdFullWriteRollbackAndRejectedDispatch
+dialect	./internal/store	TestTeamRemovalGoesOnAfterAFailedCleanup
 dialect	./internal/store	TestWorkspaceReloadCanceledAtCommit
 dialect	./internal/store	TestScaleColdLegacyWriteRetriesBusyWorkspaceLock
 dialect	./internal/store	TestScaleColdLoopContractDecodesOnlyUsedFields
