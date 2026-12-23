@@ -61,20 +61,25 @@ export function withCreatedProject(data: BootstrapData, project: Project): Boots
   }
 }
 
+type SentProjectLinks = Partial<Pick<Project, 'teamIds' | 'initiatives' | 'dependencyIds'>>
+
 /**
- * Replaces an edited project. The server leaves its teams and links out of the
- * answer when it could not read them again; the sent or the loaded ones then stay.
+ * An edited project as the answer names it. The server leaves its teams and
+ * links out of the answer when it could not read them again; the sent or the
+ * held ones then stay.
  */
-export function withUpdatedProject(data: BootstrapData, project: Project, sent: Partial<Pick<Project, 'teamIds' | 'initiatives' | 'dependencyIds'>>): BootstrapData {
+export function updatedProject(held: Project, project: Project, sent: SentProjectLinks): Project {
   return {
-    ...data,
-    projects: data.projects.map(item => item.id !== project.id ? item : {
-      ...project,
-      teamIds: project.teamIds ?? sent.teamIds ?? item.teamIds,
-      initiatives: project.initiatives ?? sent.initiatives ?? item.initiatives,
-      dependencyIds: project.dependencyIds ?? sent.dependencyIds ?? item.dependencyIds,
-    }),
+    ...project,
+    teamIds: project.teamIds ?? sent.teamIds ?? held.teamIds,
+    initiatives: project.initiatives ?? sent.initiatives ?? held.initiatives,
+    dependencyIds: project.dependencyIds ?? sent.dependencyIds ?? held.dependencyIds,
   }
+}
+
+/** Replaces an edited project in the workspace. */
+export function withUpdatedProject(data: BootstrapData, project: Project, sent: SentProjectLinks): BootstrapData {
+  return { ...data, projects: data.projects.map(item => item.id === project.id ? updatedProject(item, project, sent) : item) }
 }
 
 /** withUpdatedProject for an initiative, whose projects name it too. */
