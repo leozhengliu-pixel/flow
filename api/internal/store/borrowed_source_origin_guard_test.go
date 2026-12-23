@@ -160,7 +160,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_record_scope.go":                            "9abfe30bcaa4776eba4716c066c64f7d279b695a1e8837133955a2bd95bc63c2",
 		"read_snapshot.go":                                    "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
 		"resource_access.go":                                  "c68fbcea3f29f7797774e75a3c27391372f14e208e4f42deaf53126ed2e3cb8f",
-		"record_peer_state.go":                                "dfb98ef996ec11b09a891b6840d87142f93e2119d95df3d84300d2a7b3dd9c80",
+		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		// Re-audited for #334: a projects manifest past its header budget
 		// selects referenced projects from the same locked source copy, after

@@ -106,12 +106,6 @@ func (s *server) sharedWorkspaceVersion(ctx context.Context, workspace string) (
 // ensureCurrentWorkspace makes this server's copy of the workspace include
 // every change committed by any server before the call (see above).
 func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) error {
-	return s.waitForWorkspace(ctx, workspace, false)
-}
-
-// Only reads may finish at the revision of their first probe. Writes and
-// background work still require the installed copy to match SQL.
-func (s *server) waitForWorkspace(ctx context.Context, workspace string, readOnly bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -121,19 +115,13 @@ func (s *server) waitForWorkspace(ctx context.Context, workspace string, readOnl
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if s.recordPeerSyncMode() != "off" {
-		var first store.PeerWorkspaceState
 		for {
 			state, err := s.store.WorkspacePeerState(ctx, workspace)
 			if err != nil {
 				return err
 			}
-			if state.Current || readOnly && state.Covers(first) {
+			if state.Current {
 				return nil
-			}
-			// A shared refresh may have started before this request. Require
-			// its first revision and start over if access changed meanwhile.
-			if readOnly && !first.SameAccess(state) {
-				first = state
 			}
 			current, err := s.waitForPeerRefresh(ctx, workspace)
 			if err != nil {
@@ -255,7 +243,7 @@ func (s *server) reloadWorkspaceDeadlineResult(workspace string, target int64, e
 func (s *server) requireCurrentWorkspace(w http.ResponseWriter, r *http.Request, workspace string) bool {
 	started := time.Now()
 	timing := telemetry.Begin(r.Context(), telemetry.WorkspaceFreshness)
-	err := s.waitForWorkspace(r.Context(), workspace, r.Method == http.MethodGet || r.Method == http.MethodHead)
+	err := s.ensureCurrentWorkspace(r.Context(), workspace)
 	timing.End()
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

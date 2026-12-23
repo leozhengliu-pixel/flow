@@ -410,7 +410,6 @@ dialect	./cmd/server	TestReleaseKeyDifferential
 dialect	./cmd/server	TestReleaseKeySourceCompatibilityHold
 dialect	./cmd/server	TestReleaseSlugNormalization
 dialect	./cmd/server	TestRequestActorDifferential
-dialect	./cmd/server	TestRequestDuringSteadyPeerWrites
 dialect	./cmd/server	TestResidualProducerUploadAuthorization
 dialect	./cmd/server	TestResourceAuthorizationSQL
 dialect	./cmd/server	TestResourceReadDeliveryRechecksAdmittedAPIKey

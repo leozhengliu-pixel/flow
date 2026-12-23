@@ -17,8 +17,6 @@ type PeerWorkspaceState struct {
 	Current             bool
 	AuthzEpoch          string
 	Pending             bool
-	generation          string
-	logical             copyStamp
 }
 
 func (s *SQLiteStore) WorkspacePeerState(ctx context.Context, workspace string) (PeerWorkspaceState, error) {
@@ -30,7 +28,7 @@ func (s *SQLiteStore) WorkspacePeerState(ctx context.Context, workspace string) 
 	}
 	var stamp copyStamp
 	var epoch int64
-	err := s.db.QueryRowContext(ctx, `SELECT w.workspace_id,(SELECT COALESCE(SUM(r.revision),0) FROM workspace_cache_revisions r WHERE r.workspace_key=w.workspace_key AND r.kind=?),COALESCE(j.head,0),COALESCE(e.head,0),COALESCE(a.epoch,0),EXISTS(SELECT 1 FROM domain_event_sequencing q WHERE q.workspace_id=w.workspace_id),COALESCE((SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1),'') FROM workspace_states w LEFT JOIN workspace_record_journal_heads j ON j.workspace_id=w.workspace_id LEFT JOIN workspace_event_seq e ON e.workspace_id=w.workspace_id LEFT JOIN workspace_authz_epochs a ON a.workspace_id=w.workspace_id WHERE w.workspace_key=?`, cacheKindMetadata, workspace).Scan(&stamp.workspaceID, &stamp.revision, &result.Head, &result.EventHead, &epoch, &result.Pending, &result.generation)
+	err := s.db.QueryRowContext(ctx, `SELECT w.workspace_id,(SELECT COALESCE(SUM(r.revision),0) FROM workspace_cache_revisions r WHERE r.workspace_key=w.workspace_key AND r.kind=?),COALESCE(j.head,0),COALESCE(e.head,0),COALESCE(a.epoch,0),EXISTS(SELECT 1 FROM domain_event_sequencing q WHERE q.workspace_id=w.workspace_id) FROM workspace_states w LEFT JOIN workspace_record_journal_heads j ON j.workspace_id=w.workspace_id LEFT JOIN workspace_event_seq e ON e.workspace_id=w.workspace_id LEFT JOIN workspace_authz_epochs a ON a.workspace_id=w.workspace_id WHERE w.workspace_key=?`, cacheKindMetadata, workspace).Scan(&stamp.workspaceID, &stamp.revision, &result.Head, &result.EventHead, &epoch, &result.Pending)
 	if err != nil {
 		return result, err
 	}
@@ -58,7 +56,6 @@ func (s *SQLiteStore) WorkspacePeerState(ctx context.Context, workspace string) 
 			if source != nil && !source.behind.Load() {
 				logical := source.Stamp()
 				if logical.workspaceID == stamp.workspaceID {
-					result.logical = logical
 					result.InstalledRevision = max(result.InstalledRevision, logical.revision)
 				}
 				result.Current = logical == stamp
@@ -67,18 +64,4 @@ func (s *SQLiteStore) WorkspacePeerState(ctx context.Context, workspace string) 
 		}
 	}
 	return result, nil
-}
-
-// SameAccess reports whether the request can still use its original target.
-func (first PeerWorkspaceState) SameAccess(now PeerWorkspaceState) bool {
-	return first.WorkspaceID != "" && first.WorkspaceID == now.WorkspaceID &&
-		first.generation != "" && first.generation == now.generation &&
-		first.AuthzEpoch == now.AuthzEpoch && first.MetadataRevision <= now.MetadataRevision
-}
-
-// Covers requires an exact logical copy that includes the request's first
-// revision. InstalledRevision alone can describe just the policy projection.
-func (now PeerWorkspaceState) Covers(first PeerWorkspaceState) bool {
-	return first.SameAccess(now) && now.logical.workspaceID == first.WorkspaceID &&
-		now.logical.revision >= first.MetadataRevision && now.logical.revision <= now.MetadataRevision
 }
