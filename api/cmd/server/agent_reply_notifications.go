@@ -154,6 +154,8 @@ func (s *server) judgeAgentReplyReaders(ctx context.Context, task domain.AgentTa
 	if resourceType == "issue" {
 		notice.IssueID = resourceID
 	}
+	ctx, endRound := s.store.WithRoundPolicy(ctx, task.WorkspaceKey)
+	defer endRound()
 	for _, id := range ids {
 		if _, judged := readers[id]; judged || id == "" {
 			continue

@@ -161,7 +161,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_mutation.go":                                "1ad0c44c002d390d150e9d80f67b6da109f544887376f984534f14d5d768501e",
 		"metadata_record_scope.go":                            "9abfe30bcaa4776eba4716c066c64f7d279b695a1e8837133955a2bd95bc63c2",
 		"read_snapshot.go":                                    "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
-		"resource_access.go":                                  "e8746fd867fa368b87c629479d5ac4a01b9c03f20c48d76417089ba3440c40d3",
+		"resource_access.go":                                  "e9d6f374a20681a6d50c638adbd5e37a13b116e28a2e906698855e6ca81988cb",
 		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		// Re-audited for #334: a projects manifest past its header budget
@@ -192,8 +192,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"cycle_schedule_write.go":        "0f6d334505ed570a6c9ec9b0a2bd8a2e4ebbecba0bf225d3b68d12fc03f86d64",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
-		// two column reads. No new origin, scope filter or carrier.
-		"delivery_context.go":              "9061042468050a11e765b06adf59908682eb97398e718c1d0e956e4ed6dc1bef",
+		// two column reads. An issue also carries its team's id, one more column
+		// of its display read. No new origin, scope filter or carrier.
+		"delivery_context.go":              "3edc59cbcd4fc53d3018e7d1055624fca149830a4728f280214aa67807829761",
 		"desktop_ack_write.go":             "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "943ec82afbed8c4e6900d16b76beb22aa765a3e0c9029f5abe4dd5c0b115af26",

@@ -78,6 +78,8 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 			byUser[delivery.RecipientID] = append(byUser[delivery.RecipientID], delivery)
 		}
 	}
+	ctx, endRound := s.store.WithRoundPolicy(ctx, workspace)
+	defer endRound()
 	for userID, deliveries := range byUser {
 		recipient := userByID(&data, userID)
 		claimed := []domain.NotificationDelivery{}
@@ -109,7 +111,7 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 				notifications = append(notifications, data.Notifications[index])
 			}
 		}
-		deliverable, accessErr := s.deliverableNotifications(ctx, workspace, userID, notifications)
+		deliverable, accessErr := s.deliverableNotifications(ctx, workspace, userID, notifications, data.Issues...)
 		if accessErr != nil {
 			s.finishNotificationDigest(ctx, workspace, claimed, now, accessErr)
 			continue

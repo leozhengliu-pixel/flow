@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -46,7 +47,8 @@ func documentNotification(notification domain.Notification) bool {
 // call serves one message, so access is resolved once however many entries
 // the message has. A project update reminder that may be sent gets its title
 // and text here, in notifications only: a stored name would outlive access.
-func (s *server) deliverableNotifications(ctx context.Context, workspace, recipientID string, notifications []domain.Notification) (map[string]bool, error) {
+// The issues as they were loaded with the message only make the check cheaper.
+func (s *server) deliverableNotifications(ctx context.Context, workspace, recipientID string, notifications []domain.Notification, loaded ...domain.Issue) (map[string]bool, error) {
 	result := make(map[string]bool, len(notifications))
 	if s.authDisabled {
 		for _, notification := range notifications {
@@ -90,7 +92,7 @@ func (s *server) deliverableNotifications(ctx context.Context, workspace, recipi
 	if len(issueIDs) > 0 {
 		scope, _, err := s.store.ProjectDirectoryScope(access)
 		if err == nil {
-			issues, err = s.store.VisibleIssueRecordIDs(ctx, store.IssueRecordQuery{Workspace: workspace, Access: &scope}, issueIDs)
+			issues, err = s.visibleLoadedIssues(ctx, workspace, scope, issueIDs, loaded)
 		}
 		if err != nil {
 			return nil, &notificationAccessError{err}
@@ -124,6 +126,29 @@ func (s *server) deliverableNotifications(ctx context.Context, workspace, recipi
 		}
 	}
 	return result, nil
+}
+
+// visibleLoadedIssues is VisibleIssueRecordIDs with a cheaper first question.
+// A person's whole team list costs far more than one issue does, so it asks
+// with only those of their current teams that the loaded issues were in. Fewer
+// teams can only give fewer issues: what this confirms is visible, and all
+// other issues are asked about with the whole list.
+func (s *server) visibleLoadedIssues(ctx context.Context, workspace string, scope store.IssueRecordAccess, ids []string, loaded []domain.Issue) (map[string]bool, error) {
+	visible := map[string]bool{}
+	first := scope
+	first.VisibleTeamIDs = slices.DeleteFunc(slices.Clone(scope.VisibleTeamIDs), func(team string) bool {
+		return !slices.ContainsFunc(loaded, func(issue domain.Issue) bool { return issue.Team.ID == team && slices.Contains(ids, issue.ID) })
+	})
+	if teams := len(first.VisibleTeamIDs); !scope.Admin && teams > 0 && teams < len(scope.VisibleTeamIDs) {
+		var err error
+		if visible, err = s.store.VisibleIssueRecordIDs(ctx, store.IssueRecordQuery{Workspace: workspace, Access: &first}, ids); err != nil {
+			return nil, err
+		}
+		ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return visible[id] })
+	}
+	rest, err := s.store.VisibleIssueRecordIDs(ctx, store.IssueRecordQuery{Workspace: workspace, Access: &scope}, ids)
+	maps.Copy(visible, rest)
+	return visible, err
 }
 
 // notificationRecipientRefused tells a recipient who is not an active member

@@ -347,6 +347,8 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 	if snapshotErr != nil {
 		return
 	}
+	ctx, endRound := s.store.WithRoundPolicy(ctx, key)
+	defer endRound()
 	for _, delivery := range data.NotificationDeliveries {
 		if delivery.Channel != "email" || delivery.Status != "pending" {
 			continue
@@ -376,7 +378,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				notification = []domain.Notification{data.Notifications[notificationIndex]}
 				// The recipient may have lost the source since it was queued.
 				var deliverable map[string]bool
-				deliverable, accessErr = s.deliverableNotifications(ctx, key, delivery.RecipientID, notification)
+				deliverable, accessErr = s.deliverableNotifications(ctx, key, delivery.RecipientID, notification, data.Issues...)
 				if accessErr == nil && !deliverable[delivery.NotificationID] {
 					s.dropNotificationDelivery(ctx, key, delivery.ID)
 					continue

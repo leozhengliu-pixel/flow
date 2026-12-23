@@ -155,10 +155,10 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 		}
 		if notification.IssueID != "" && !issues[notification.IssueID] {
 			issues[notification.IssueID] = true
-			fields := []string{"id", "identifier", "title"}
+			fields := []string{"id", "identifier", "title", "team.id"}
 			values, queryErr := s.deliveryDisplayColumns(ctx, r.owner, "issue_records", "workspace_key=? AND id=?", []any{workspace, notification.IssueID}, fields)
 			if queryErr == nil {
-				r.Data.Issues = append(r.Data.Issues, domain.Issue{ID: values[0], Identifier: values[1], Title: values[2]})
+				r.Data.Issues = append(r.Data.Issues, domain.Issue{ID: values[0], Identifier: values[1], Title: values[2], Team: domain.Team{ID: values[3]}})
 			} else if errors.Is(queryErr, ErrMetadataWorkBudget) || ctx.Err() != nil {
 				return nil, queryErr
 			}
