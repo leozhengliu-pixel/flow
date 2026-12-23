@@ -386,6 +386,9 @@ dialect	./cmd/server	TestPresentLoopDifferential
 dialect	./cmd/server	TestProducerUploadBasenameAuthorization
 dialect	./cmd/server	TestProjectDirectoryConnectionsAndTokens
 dialect	./cmd/server	TestProjectDirectoryRecoversPeerWrites
+dialect	./cmd/server	TestProjectEditFromAnswerKeepsUnseenTeams
+dialect	./cmd/server	TestProjectEditKeepsUnseenTeams
+dialect	./cmd/server	TestProjectEditTeamAccessChange
 dialect	./cmd/server	TestProjectListDifferential
 dialect	./cmd/server	TestProjectProgressHistoryAuthorization
 dialect	./cmd/server	TestPortfolioWriteAuthorizationGolden

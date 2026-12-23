@@ -82,6 +82,38 @@ func (s *server) answerLinkEdit(w http.ResponseWriter, r *http.Request, kind, id
 	}, write)
 }
 
+// answerProjectEdit is answerLinkEdit for an edit of a project, which can also
+// change the project's teams. The answer names the teams that the caller is
+// shown on the project: a client that keeps the answer sends them with its next
+// edit.
+func (s *server) answerProjectEdit(w http.ResponseWriter, r *http.Request, id string, input domain.ProjectMutationInput, updated *domain.Project, write func(removable func(string) bool, epoch string) error) {
+	shown := func(string) bool { return true }
+	s.answerLinkWrite(w, r, http.StatusOK, func() any {
+		project := *updated
+		project.TeamIDs = slices.DeleteFunc(slices.Clone(project.TeamIDs), func(id string) bool { return !shown(id) })
+		return project
+	}, func() (func(string) bool, string, error) {
+		removable, epoch, err := s.linkRemovals(r, "projects", id, input.Initiatives)
+		if err != nil || s.authDisabled {
+			return removable, epoch, err
+		}
+		access, err := s.store.ResolveAccess(r.Context(), workspaceKey(r), authUser(r).ID, documentRecordCredential(r))
+		if err != nil {
+			return nil, "", err
+		}
+		shown = access.TeamContentAllowed
+		if input.TeamIDs == nil {
+			return removable, epoch, nil
+		}
+		if epoch != "" && epoch != access.AuthzEpoch {
+			return nil, "", store.ErrResourceAccessChanged
+		}
+		// The caller cannot know that a shortened list leaves out a team that
+		// it is not shown.
+		return func(id string) bool { return shown(id) || removable(id) }, access.AuthzEpoch, nil
+	}, write)
+}
+
 // answerLinkWrite runs a write that can change links and answers the request
 // with written. decide names the links the write may change and the policy epoch
 // of that decision. The write commits only at this epoch
