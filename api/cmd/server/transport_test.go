@@ -29,7 +29,7 @@ func TestScaleReplayAndDequeuedBatchStayBudgeted(t *testing.T) {
 	for i := range 10 {
 		h.publish("w", domain.RealtimeEvent{ID: fmt.Sprint(i), Type: "document.updated", Payload: payload})
 	}
-	subscriber, stop := h.subscribeTransport("w", "cursor", false)
+	subscriber, stop := h.subscribeTransport("w", "cursor", false, h.budget.acquire)
 	if len(subscriber.channel) != 1 || (<-subscriber.channel).Type != "workspace.resync_required" {
 		t.Fatal("oversized replay must collapse atomically to a resync")
 	}
@@ -38,7 +38,7 @@ func TestScaleReplayAndDequeuedBatchStayBudgeted(t *testing.T) {
 		t.Fatalf("replay leaked %d bytes", got)
 	}
 
-	subscriber, stop = h.subscribeTransport("w", "", false)
+	subscriber, stop = h.subscribeTransport("w", "", false, h.budget.acquire)
 	h.publish("w", domain.RealtimeEvent{ID: "live", Payload: payload})
 	before := h.budget.used.Load()
 	event := <-subscriber.channel
@@ -89,7 +89,7 @@ func TestScaleTwoThousandSlowConnectionsBounded(t *testing.T) {
 	h := newRealtimeHub()
 	stops := make([]func(), 0, 2000)
 	for i := range 1000 {
-		subscriber, stop := h.subscribeTransport("w", "", false)
+		subscriber, stop := h.subscribeTransport("w", "", false, h.budget.acquire)
 		if subscriber.closed {
 			t.Fatal("idle SSE connection rejected")
 		}

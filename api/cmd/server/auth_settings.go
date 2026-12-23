@@ -145,6 +145,12 @@ func (s *server) workspaceAuthenticationFailure(ctx context.Context, workspace s
 	} else {
 		allowed = allowedAuthenticationMethod(data, role, auth)
 	}
+	return signInPolicyFailure(data, auth, allowed, mfaExempt)
+}
+
+// signInPolicyFailure refuses a sign-in whose method is not allowed or that
+// lacks the second factor the workspace asks for.
+func signInPolicyFailure(data domain.Bootstrap, auth store.SessionAuthentication, allowed, mfaExempt bool) *authPolicyFailure {
 	if !allowed {
 		return &authPolicyFailure{status: http.StatusForbidden, body: map[string]string{"error": "Sign in using an authentication method allowed by this workspace", "code": "authentication_method_required"}}
 	}

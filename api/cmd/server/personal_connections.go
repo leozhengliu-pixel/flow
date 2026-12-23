@@ -143,7 +143,7 @@ func (s *server) listPersonalConnections(w http.ResponseWriter, r *http.Request)
 	}
 	connections, err := s.store.ListPersonalConnections(r.Context(), userID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not read connected accounts")
+		writeStoreFailure(w, err, "could not read connected accounts")
 		return
 	}
 	_, googleConfigured := googleOAuth()
@@ -332,7 +332,7 @@ func (s *server) startGoogleCalendarLink(w http.ResponseWriter, r *http.Request)
 	}
 	state, challenge, err := s.newCodeHostLinkState(r.Context(), codeHostLinkState{UserID: userID, Workspace: workspaceKey(r), CodeHost: domain.PersonalConnectionGoogleCalendar, Method: domain.CodeHostAuthOAuth})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not start Google authorization")
+		writeStoreFailure(w, err, "could not start authorization")
 		return
 	}
 	values := url.Values{"client_id": {config.ClientID}, "redirect_uri": {googleCalendarCallbackURL()}, "response_type": {"code"}, "scope": {strings.Join(googleCalendarScopes, " ")},
@@ -512,14 +512,14 @@ func (s *server) disconnectPersonalConnection(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not read the connection")
+		writeStoreFailure(w, err, "could not read the connection")
 		return
 	}
 	if beforeDelete != nil {
 		beforeDelete(connection)
 	}
 	if _, err := s.store.DeletePersonalConnection(r.Context(), userID, connection.ID); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not disconnect the account")
+		writeStoreFailure(w, err, "could not disconnect the account")
 		return
 	}
 	s.auditPersonalConnection(r.Context(), r, workspaceKey(r), "personal_connection.unlinked", connection)
@@ -788,7 +788,7 @@ func (s *server) connectNotion(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, err := s.store.UpsertPersonalConnection(r.Context(), domain.PersonalConnection{ID: newPersonalConnectionID(), UserID: userID, Provider: domain.PersonalConnectionNotion, Status: domain.PersonalConnectionActive})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not start the Notion connection")
+		writeStoreFailure(w, err, "could not start the connection")
 		return
 	}
 	s.auditPersonalConnection(r.Context(), r, workspaceKey(r), "personal_connection.linked", saved)

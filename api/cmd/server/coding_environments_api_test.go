@@ -448,6 +448,13 @@ func TestCodingEnvironmentRuntimeRoutes(t *testing.T) {
 	if session.ID != "setup-session" || started.TurnKind != coding.TurnConfigureEnvironment || !strings.Contains(started.Prompt, "use pnpm") || started.EnvironmentID != created.ID {
 		t.Fatalf("configure: %+v %+v", session, started)
 	}
+	codingSessionLookup = func(context.Context, string, string) (domain.CodingSession, error) {
+		return domain.CodingSession{}, store.ErrConcurrentWrite
+	}
+	refused := h.do(http.MethodPost, "/internal/coding-runtime/environment-proposal", map[string]any{"prepareScript": "x"}, "fcs_setup")
+	if refused.Code != http.StatusServiceUnavailable || refused.Header().Get("Retry-After") != "2" {
+		t.Fatalf("proposal status=%d Retry-After=%q", refused.Code, refused.Header().Get("Retry-After"))
+	}
 	codingSessionLookup = func(_ context.Context, _, id string) (domain.CodingSession, error) {
 		if id == "setup-session" {
 			return domain.CodingSession{ID: id, Source: domain.CodingSourceEnvironmentSetup, EnvironmentID: created.ID}, nil
