@@ -61,13 +61,8 @@ func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, muta
 	if initial.workspaceID != e.saveFence.stamp.workspaceID {
 		return ErrAuthForbidden
 	}
-	if authority := writeAuthorityFrom(ctx); authority != nil {
-		if authority.workspace != e.workspace || authority.workspaceID != initial.workspaceID || authority.actor != e.actor.ID || e.profile.request.EditorSessionToken == "" {
-			return ErrAuthForbidden
-		}
-		if authority.epoch != e.authzEpoch {
-			return ErrResourceAccessChanged
-		}
+	if err := e.checkSaveAuthority(ctx); err != nil {
+		return err
 	}
 	if e.store.webhookConfigured() {
 		a := newSmallRecordAttempt(e.store, tx, e.owner, e.workspace, e.saveFence.stamp, nil)
@@ -95,6 +90,20 @@ func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, muta
 	}
 	traceMark(ctx, "point_read")
 	return e.runCallback(ctx, payload, mutate, webhook, data.ViewerRole, data.ViewerTeamIDs, e.actor.ID != "")
+}
+
+func (e *residentDocumentEdit) checkSaveAuthority(ctx context.Context) error {
+	authority := writeAuthorityFrom(ctx)
+	if authority == nil {
+		return nil
+	}
+	if authority.workspace != e.workspace || authority.workspaceID != e.saveFence.stamp.workspaceID || authority.actor != e.actor.ID || e.profile.request.EditorSessionToken == "" {
+		return ErrAuthForbidden
+	}
+	if authority.epoch != e.authzEpoch {
+		return ErrResourceAccessChanged
+	}
+	return nil
 }
 
 func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) error {
@@ -134,18 +143,8 @@ func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) 
 		return err
 	}
 	a := newSmallRecordAttempt(s, tx, e.owner, e.workspace, f.stamp, nil)
-	if actor, ok := actorFromContext(ctx); ok {
-		e.actor = mutationInputActor(actor)
-		b.data.Viewer = e.actor
-		pinned := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: e.workspace, reader: tx})
-		_, role, teams, err := s.resourceAccessPrincipal(pinned, f.stamp.workspaceID, actor.ID, reserve)
-		if err != nil {
-			return err
-		}
-		b.data.ViewerRole, b.data.TeamMembers = role, teams
-		for _, membership := range teams {
-			b.data.ViewerTeamIDs = append(b.data.ViewerTeamIDs, membership.TeamID)
-		}
+	if err := e.readSavePrincipal(ctx, tx); err != nil {
+		return err
 	}
 	if e.eventType == "document.created" {
 		f.create, err = a.beginDocumentCreateFence(ctx)
@@ -161,27 +160,9 @@ func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) 
 			return err
 		}
 		if id != "" {
-			row, err := e.readSaveRecord(ctx, tx, "documents", id)
-			if err != nil {
+			if err := e.readSaveDocument(ctx, tx, id); err != nil {
 				return err
 			}
-			f.raw, f.order = row.Data, row.Order
-			raw, err := s.resolveStoredDocument(ctx, tx, e.workspace, "documents", f.raw, e.owner)
-			if err != nil {
-				return err
-			}
-			var doc domain.Document
-			if err := unmarshalMetadataRecord(raw, &doc); err != nil {
-				return err
-			}
-			if doc.ID != id {
-				return ErrRecordJournalCoverage
-			}
-			f.grants = slices.Clip(doc.Permissions)
-			normalizeDocumentPermissions(&doc)
-			b.selectedID, b.best = id, 0
-			b.documents = []documentPointRecord[domain.Document]{{0, doc}}
-			b.data.Documents = []domain.Document{doc}
 		}
 		if err := e.readSaveRecipients(ctx, tx); err != nil {
 			return err
@@ -191,6 +172,51 @@ func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) 
 		return err
 	}
 	normalizeStoredMetadata(&b.data)
+	return nil
+}
+
+func (e *residentDocumentEdit) readSavePrincipal(ctx context.Context, tx *sqlTx) error {
+	actor, ok := actorFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	data := &e.base.data
+	e.actor = mutationInputActor(actor)
+	pinned := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: e.store.db, workspace: e.workspace, reader: tx})
+	_, role, teams, err := e.store.resourceAccessPrincipal(pinned, e.saveFence.stamp.workspaceID, actor.ID, func(size uint64) error { return e.owner.reserve(ctx, size) })
+	if err != nil {
+		return err
+	}
+	data.Viewer, data.ViewerRole, data.TeamMembers, data.ViewerTeamIDs = e.actor, role, teams, nil
+	for _, membership := range teams {
+		data.ViewerTeamIDs = append(data.ViewerTeamIDs, membership.TeamID)
+	}
+	return nil
+}
+
+func (e *residentDocumentEdit) readSaveDocument(ctx context.Context, tx *sqlTx, id string) error {
+	b, f := e.base, e.saveFence
+	row, err := e.readSaveRecord(ctx, tx, "documents", id)
+	if err != nil {
+		return err
+	}
+	f.raw, f.order = row.Data, row.Order
+	raw, err := e.store.resolveStoredDocument(ctx, tx, e.workspace, "documents", f.raw, e.owner)
+	if err != nil {
+		return err
+	}
+	var doc domain.Document
+	if err := unmarshalMetadataRecord(raw, &doc); err != nil {
+		return err
+	}
+	if doc.ID != id {
+		return ErrRecordJournalCoverage
+	}
+	f.grants = slices.Clip(doc.Permissions)
+	normalizeDocumentPermissions(&doc)
+	b.selectedID, b.best = id, 0
+	b.documents = []documentPointRecord[domain.Document]{{0, doc}}
+	b.data.Documents = []domain.Document{doc}
 	return nil
 }
 
