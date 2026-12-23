@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -343,5 +344,32 @@ func TestInboxPagesKeepTheOrderOfTheDatabase(t *testing.T) {
 		if slices.Sort(got); !slices.Equal(got, want) {
 			t.Errorf("pages of %d: %d notifications, want %d: %q", limit, len(got), len(want), got)
 		}
+	}
+}
+
+// Access that changes while the chat command reads the Inbox is no refusal: the
+// command is tried again and says nothing.
+func TestChatInboxReadsChangedAccessAgain(t *testing.T) {
+	f, p := newChatWorkflowFixture(t), newNoticePeers(t)
+	_, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Chat reader", idgen.New("chat-reader")+"@example.com", "member")
+	join := p.joinTeam(t, p.issue(t, "Open issue", "public", p.data.Viewer).Team.ID)
+	f.identity.UserID = user.ID
+	// The second server's own copy is behind the workspace, so it reads the
+	// access twice. Each time it has moved on.
+	p.peers.deafen[1]()
+	reads := 0
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		if strings.Contains(query, "FROM workspace_states") && strings.Contains(query, "workspace_authz_epochs") {
+			reads++
+			p.seed(t, func(data *domain.Bootstrap) {
+				data.Projects = append(data.Projects, domain.Project{ID: idgen.New("notice_project_"), Name: "Another project"})
+			})
+			join()
+		}
+	})
+	err := p.peers.servers[1].chatDMInbox(ctx, chatDMRequest{record: f.record, identity: f.identity, target: chatDMTarget{Workspace: p.workspace},
+		command: chatInboundCommand{OpenID: f.identity.OpenID, MessageID: "message"}, job: domain.ChatJob{DedupKey: "command"}})
+	if reads < 2 || !errors.Is(err, store.ErrResourceAccessChanged) {
+		t.Errorf("%d reads of the access, error %v", reads, err)
 	}
 }

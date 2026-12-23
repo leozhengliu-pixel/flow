@@ -187,7 +187,7 @@ func (s *server) chatDMInbox(ctx context.Context, dm chatDMRequest) error {
 		return chatInvalid("workspace unavailable")
 	}
 	page, err := s.queryReadableNotifications(ctx, store.NotificationQuery{Workspace: dm.target.Workspace, UserID: dm.identity.UserID, Limit: 10})
-	if errors.Is(err, store.ErrAuthForbidden) {
+	if accessRefused(err) {
 		return s.chatDMFailure(ctx, dm, &chatMutationError{Status: http.StatusForbidden})
 	}
 	if err != nil {
