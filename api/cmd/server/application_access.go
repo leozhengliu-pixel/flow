@@ -89,5 +89,10 @@ func (s *server) applicationTaskAccess(ctx context.Context, task domain.AgentTas
 
 func (s *server) applicationTaskAccessActive(ctx context.Context, task domain.AgentTask) bool {
 	active, err := s.applicationTaskAccess(ctx, task)
+	// The in-process run cannot resend its activity. Ask once more if the
+	// read failed, and stop immediately on a refusal.
+	if err != nil && ctx.Err() == nil {
+		active, err = s.applicationTaskAccess(ctx, task)
+	}
 	return err == nil && active
 }
