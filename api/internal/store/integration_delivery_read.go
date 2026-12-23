@@ -63,17 +63,14 @@ func (s *SQLiteStore) BeginIntegrationDeliveryRead(ctx context.Context, workspac
 			return nil, false, nil
 		}
 		read := &IntegrationDeliveryRead{HIPAA: data.WorkspaceSettings.HIPAACompliance}
-		if read.HIPAA {
-			return read, true, nil
-		}
 		for _, item := range data.IntegrationDeliveries {
 			if item.ID == id {
-				read.Delivery = domain.IntegrationDelivery{ID: item.ID, ConnectionID: item.ConnectionID, Status: item.Status, Attempts: item.Attempts}
+				read.Delivery = domain.IntegrationDelivery{ID: item.ID, ConnectionID: item.ConnectionID, Status: item.Status, Attempts: item.Attempts, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, NextAttemptAt: item.NextAttemptAt}
 				read.DeliveryFound = true
 				break
 			}
 		}
-		if !read.DeliveryFound || read.Delivery.Status != "pending" && read.Delivery.Status != "failed" || read.Delivery.Attempts >= 8 {
+		if read.HIPAA || !read.DeliveryFound || read.Delivery.Status != "pending" && read.Delivery.Status != "failed" || read.Delivery.Attempts >= 8 {
 			return read, true, nil
 		}
 		for _, item := range data.IntegrationConnections {
@@ -110,9 +107,7 @@ func (s *SQLiteStore) BeginIntegrationDeliveryRead(ctx context.Context, workspac
 		return nil, true, err
 	}
 	read.HIPAA = settings.Interface().(domain.WorkspaceSettings).HIPAACompliance
-	if read.HIPAA {
-		return read, true, nil
-	}
+	// Expired claims can still be closed when external processing is off.
 	node, ordinal, err := integrationDeliveryFirst(ctx, owner, "integrationDeliveries", id)
 	if err != nil {
 		return nil, true, err
@@ -120,14 +115,14 @@ func (s *SQLiteStore) BeginIntegrationDeliveryRead(ctx context.Context, workspac
 	if ordinal < 0 {
 		return read, true, nil
 	}
-	value, err := owner.projectNode(ctx, node, "ID", "ConnectionID", "Status", "Attempts")
+	value, err := owner.projectNode(ctx, node, "ID", "ConnectionID", "Status", "Attempts", "CreatedAt", "UpdatedAt", "NextAttemptAt")
 	if err != nil {
 		return nil, true, err
 	}
 	read.Delivery, read.DeliveryFound = value.Interface().(domain.IntegrationDelivery), true
 	// The original status/attempt checks precede connection lookup. An
 	// oversized irrelevant connection cannot replace either refusal.
-	if read.Delivery.Status != "pending" && read.Delivery.Status != "failed" || read.Delivery.Attempts >= 8 {
+	if read.HIPAA || read.Delivery.Status != "pending" && read.Delivery.Status != "failed" || read.Delivery.Attempts >= 8 {
 		return read, true, nil
 	}
 	node, ordinal, err = integrationDeliveryFirst(ctx, owner, "integrationConnections", read.Delivery.ConnectionID)

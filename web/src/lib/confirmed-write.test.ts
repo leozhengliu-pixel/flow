@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api-client'
-import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource } from './confirmed-write'
+import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource, withUpdatedInitiative, withUpdatedProject } from './confirmed-write'
 import { upsertDocument, upsertProject } from './realtime-entity-sync'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import type { FlowDocument, Initiative, Project, ProjectResource } from '@/types/flow'
@@ -121,5 +121,59 @@ describe('withCreatedProject', () => {
     const data = withCreatedProject(makeBootstrap({ projects: [held], initiatives }), project)
     expect(data.projects).toEqual([held])
     expect(data.initiatives.map(item => item.projectIds)).toEqual([['project-1'], ['project-new']])
+  })
+})
+
+describe('withUpdatedProject', () => {
+  const held = { id: 'project-1', name: 'Before', teamIds: ['team-1'], initiatives: ['initiative-1'], dependencyIds: ['project-2'] } as unknown as Project
+  const other = { id: 'project-2', name: 'Other', teamIds: [], initiatives: [], dependencyIds: [] } as unknown as Project
+  const data = makeBootstrap({ projects: [held, other] })
+
+  it('takes the links that the answer names', () => {
+    const answer = { ...held, name: 'After', initiatives: [], dependencyIds: [] }
+    expect(withUpdatedProject(data, answer, {}).projects).toEqual([answer, other])
+  })
+
+  it('keeps the teams and links when the answer leaves them out', () => {
+    const answer = { id: 'project-1', name: 'After' } as unknown as Project
+    expect(withUpdatedProject(data, answer, {}).projects).toEqual([{ ...held, name: 'After' }, other])
+    expect(withUpdatedProject(data, answer, { teamIds: ['team-2'], initiatives: ['initiative-2'], dependencyIds: [] }).projects[0])
+      .toEqual({ ...held, name: 'After', teamIds: ['team-2'], initiatives: ['initiative-2'], dependencyIds: [] })
+  })
+
+  it('takes the dependencies from the relations that were sent when the answer leaves them out', () => {
+    const answer = { id: 'project-1', name: 'After' } as unknown as Project
+    const relations = [{ projectId: 'project-2', type: 'blocked_by' as const }, { projectId: 'project-3', type: 'blocked_by' as const }, { projectId: 'project-4', type: 'blocks' as const }]
+    expect(withUpdatedProject(data, answer, { dependencyRelations: relations }).projects[0].dependencyIds).toEqual(['project-2', 'project-3'])
+    expect(withUpdatedProject(data, answer, { dependencyIds: ['project-5', 'project-2'], dependencyRelations: relations }).projects[0].dependencyIds).toEqual(['project-5', 'project-2', 'project-3'])
+    expect(withUpdatedProject(data, answer, { dependencyRelations: [] }).projects[0].dependencyIds).toEqual([])
+    expect(withUpdatedProject(data, { ...answer, dependencyIds: ['project-6'] }, { dependencyRelations: relations }).projects[0].dependencyIds).toEqual(['project-6'])
+  })
+})
+
+describe('withUpdatedInitiative', () => {
+  const held = { id: 'initiative-1', name: 'Before', contributingTeamIds: ['team-1'], projectIds: ['project-1'], parentInitiativeIds: ['initiative-2'] } as unknown as Initiative
+  const other = { id: 'initiative-2', name: 'Other', contributingTeamIds: [], projectIds: [], parentInitiativeIds: [] } as unknown as Initiative
+  const projects = [{ id: 'project-1', initiatives: ['initiative-1'] }, { id: 'project-2', initiatives: [] }] as unknown as Project[]
+  const data = makeBootstrap({ projects, initiatives: [held, other] })
+
+  it('takes the links that the answer names, on both sides', () => {
+    const answer = { ...held, name: 'After', projectIds: ['project-2'], parentInitiativeIds: [] }
+    const next = withUpdatedInitiative(data, answer, {})
+    expect(next.initiatives).toEqual([answer, other])
+    expect(next.projects.map(item => item.initiatives)).toEqual([[], ['initiative-1']])
+  })
+
+  it('keeps the teams and links when the answer leaves them out', () => {
+    const answer = { id: 'initiative-1', name: 'After' } as unknown as Initiative
+    const next = withUpdatedInitiative(data, answer, {})
+    expect(next.initiatives).toEqual([{ ...held, name: 'After' }, other])
+    expect(next.projects.map(item => item.initiatives)).toEqual([['initiative-1'], []])
+    expect(withUpdatedInitiative(data, answer, { projectIds: ['project-2'] }).projects.map(item => item.initiatives)).toEqual([[], ['initiative-1']])
+  })
+
+  it('keeps the links of the projects when an initiative that is not held is answered without them', () => {
+    const answer = { id: 'initiative-1', name: 'After' } as unknown as Initiative
+    expect(withUpdatedInitiative({ ...data, initiatives: [other] }, answer, {}).projects.map(item => item.initiatives)).toEqual([['initiative-1'], []])
   })
 })

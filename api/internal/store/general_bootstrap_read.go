@@ -69,6 +69,9 @@ func (r *GeneralBootstrapRead) TransferOutput(ctx context.Context) error {
 	return nil
 }
 
+// AccessEpoch is the workspace's access epoch in the read's snapshot.
+func (r *GeneralBootstrapRead) AccessEpoch() string { return r.epoch }
+
 // Context binds SQL and raw reference inputs without replacing the caller's
 // cancellation, principal, output ownership or signing context.
 func (r *GeneralBootstrapRead) Context(ctx context.Context) context.Context {

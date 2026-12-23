@@ -47,8 +47,7 @@ func (n *notificationSources) add(other notificationSources) {
 // and reports whether the person may open a session without such a resource.
 // It is the rule of the session's page (codingSessionAnchorAccess), without its
 // part for loops: a loop's session never asks for approval.
-func (s *server) codingSessionSource(ctx context.Context, workspace string, access store.AccessContext, notification domain.Notification) (domain.Notification, bool, error) {
-	viewer, role := domain.User{ID: access.ViewerID()}, access.ViewerRole()
+func (s *server) codingSessionSource(ctx context.Context, workspace, viewerID, role string, notification domain.Notification) (domain.Notification, bool, error) {
 	if notification.SourceID == "" {
 		return notification, workspaceAdminRole(role), nil
 	}
@@ -72,7 +71,7 @@ func (s *server) codingSessionSource(ctx context.Context, workspace string, acce
 	case codingEnvironmentAnchorResource:
 		return notification, workspaceAdminRole(role), nil
 	}
-	return notification, codingAnchorAccess(viewer, role, task) == nil, nil
+	return notification, codingAnchorAccess(domain.User{ID: viewerID}, role, task) == nil, nil
 }
 
 // sourcesOf is what a notification without an issue or a document is about.
@@ -185,23 +184,29 @@ func (s *server) readNotificationSources(ctx context.Context, workspace string, 
 	return records, nil
 }
 
+func (records notificationSourceRecords) projectVisible(access store.AccessContext, id string) bool {
+	project, found := records.projects[id]
+	return found && access.ProjectVisible(project)
+}
+
+func (records notificationSourceRecords) initiativeVisible(access store.AccessContext, id string) bool {
+	initiative, found := records.initiatives[id]
+	if !found {
+		return false
+	}
+	visible, err := initiativeVisible(access, initiative, func(id string) (bool, error) { return records.projectVisible(access, id), nil })
+	return err == nil && visible
+}
+
 // readable reports whether every named source is open to the person.
 func (records notificationSourceRecords) readable(access store.AccessContext, sources notificationSources, issues map[string]bool) bool {
-	projectVisible := func(id string) bool {
-		project, found := records.projects[id]
-		return found && access.ProjectVisible(project)
-	}
 	for _, id := range sources.projects {
-		if !projectVisible(id) {
+		if !records.projectVisible(access, id) {
 			return false
 		}
 	}
 	for _, id := range sources.initiatives {
-		initiative, found := records.initiatives[id]
-		if !found {
-			return false
-		}
-		if visible, err := initiativeVisible(access, initiative, func(id string) (bool, error) { return projectVisible(id), nil }); err != nil || !visible {
+		if !records.initiativeVisible(access, id) {
 			return false
 		}
 	}
@@ -211,13 +216,21 @@ func (records notificationSourceRecords) readable(access store.AccessContext, so
 			return false
 		}
 	}
-	// The webhook settings are for administrators, who see a webhook of
-	// chosen teams while one of these is there.
 	for _, id := range sources.webhooks {
-		webhook, found := records.webhooks[id]
-		if !found || !workspaceAdminRole(access.ViewerRole()) || webhookNeedsVisibleTeam(webhook) && !slices.ContainsFunc(webhook.TeamIDs, access.TeamRowVisible) {
+		if !records.webhookVisible(access, id) {
 			return false
 		}
 	}
 	return true
+}
+
+func (records notificationSourceRecords) webhookVisible(access store.AccessContext, id string) bool {
+	webhook, found := records.webhooks[id]
+	return found && webhookOpen(webhook, access.ViewerRole(), access.TeamRowVisible)
+}
+
+// webhookOpen is the rule of the webhook settings. They are for administrators,
+// who see a webhook of chosen teams while one of these is there.
+func webhookOpen(webhook domain.Webhook, role string, teamVisible func(string) bool) bool {
+	return workspaceAdminRole(role) && (!webhookNeedsVisibleTeam(webhook) || slices.ContainsFunc(webhook.TeamIDs, teamVisible))
 }
