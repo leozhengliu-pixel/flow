@@ -256,6 +256,7 @@ dialect	./cmd/server	TestFirstStoredSettings
 dialect	./cmd/server	TestNewCommentsNeedCommentAccess
 dialect	./cmd/server	TestPasswordChangeEndsOtherSessions
 dialect	./cmd/server	TestProjectToolsNeedAccessToEveryTeam
+dialect	./cmd/server	TestRecordEditAfterMembershipEnds
 dialect	./cmd/server	TestRecordEditForPersonKeepsUnseen
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
 dialect	./cmd/server	TestResolvingAThreadLeavesItsText

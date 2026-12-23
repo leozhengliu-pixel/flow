@@ -94,14 +94,13 @@ func (s *server) answerRecordEdit(w http.ResponseWriter, r *http.Request, edit r
 		if s.authDisabled {
 			return func(string) bool { return true }, "", nil
 		}
-		var err error
-		links, err = s.changedLinks(r, edit.kind, edit.id, edit.links)
-		if edit.links == nil && !edit.teams && !edit.parents && errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrResourceAccessChanged) {
-			// Nothing in this edit depends on the access: an internal call may
+		if edit.links == nil && !edit.teams && !edit.parents && (authUser(r).ID == "" || workspaceKey(r) == "") {
+			// Nothing in this edit depends on the access, and an internal call may
 			// name no person or workspace. The answer then names no team or link.
 			return func(string) bool { return false }, "", nil
 		}
-		if err != nil {
+		var err error
+		if links, err = s.changedLinks(r, edit.kind, edit.id, edit.links); err != nil {
 			return nil, "", err
 		}
 		epoch := links.epoch

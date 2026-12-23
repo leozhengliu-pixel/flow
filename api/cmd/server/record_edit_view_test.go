@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -134,4 +136,60 @@ func TestRecordEditForPersonKeepsUnseen(t *testing.T) {
 		t.Fatal(err)
 	}
 	stored("for the administrator: initiatives", projectLinks(project), shown)
+}
+
+// A person who loses the membership after the request was authorized does not
+// edit the record any more, whatever the edit changes.
+func TestRecordEditAfterMembershipEnds(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	project, initiative := f.project(t, "Shared project", f.public), f.initiative(t, map[string]any{"name": "Shared initiative"})
+	service := f.peers.servers[0]
+	for _, end := range []struct {
+		when   string
+		change func(user domain.User) error
+	}{
+		{"suspended", func(user domain.User) error {
+			return f.repository.SuspendMember(t.Context(), f.data.Workspace.ID, user.ID)
+		}},
+		{"removed", func(user domain.User) error {
+			return f.repository.RemoveMember(t.Context(), f.data.Workspace.ID, user.ID)
+		}},
+	} {
+		_, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Member", idgen.New("ended-")+"@example.test", "member", f.public)
+		edit := func(path, id, summary string, handler http.HandlerFunc) int {
+			t.Helper()
+			raw, _ := json.Marshal(map[string]any{"summary": summary})
+			ctx := context.WithValue(store.ContextWithActor(t.Context(), user), authUserContextKey{}, user)
+			ctx = context.WithValue(ctx, workspaceKeyContextKey{}, f.key)
+			r := httptest.NewRequest(http.MethodPatch, path+id, bytes.NewReader(raw)).WithContext(store.WithColdWork(ctx, "flow tool"))
+			r.SetPathValue("id", id)
+			w := httptest.NewRecorder()
+			handler(w, r)
+			return w.Code
+		}
+		for _, record := range []struct {
+			path, id string
+			handler  http.HandlerFunc
+		}{{"/api/projects/", project, service.updateProject}, {"/api/initiatives/", initiative, service.updateInitiative}} {
+			if status := edit(record.path, record.id, "By a member", record.handler); status != http.StatusOK {
+				t.Fatalf("%s before: %d", record.path, status)
+			}
+		}
+		if err := end.change(user); err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range []struct {
+			path, id string
+			handler  http.HandlerFunc
+		}{{"/api/projects/", project, service.updateProject}, {"/api/initiatives/", initiative, service.updateInitiative}} {
+			if status := edit(record.path, record.id, "Afterwards", record.handler); status != http.StatusForbidden {
+				t.Errorf("%s %s: %d", record.path, end.when, status)
+			}
+		}
+	}
+	data := f.bootstrap(t)
+	stored, err := fullProjectByID(&data, project)
+	if err != nil || stored.Summary != "By a member" || f.storedInitiative(t, initiative).Summary != "By a member" {
+		t.Errorf("stored %q and %q (%v)", stored.Summary, f.storedInitiative(t, initiative).Summary, err)
+	}
 }
