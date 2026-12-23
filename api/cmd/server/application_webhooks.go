@@ -555,7 +555,7 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		})
 		s.queueWebhookDelivery(ctx, workspace, change.hook, domain.WebhookDelivery{
 			ID: webhookDeliveryID(change.hook.ID, eventKey), Kind: domain.WebhookDeliveryKindEvent, EventID: eventKey,
-			EventType: "PermissionChange", Action: "teamAccessChanged", Payload: body,
+			EventType: "PermissionChange", Action: "teamAccessChanged", Payload: body, PublicTeamIDs: []string{},
 		})
 	}
 }
@@ -653,7 +653,7 @@ func (s *server) sweepAppUserNotifications(ctx context.Context, workspace string
 			if action == "" {
 				continue
 			}
-			s.queueAppUserNotification(ctx, workspace, hooks.Workspace.ID, hook, appUserID, action, notification.ID+":"+notification.UpdatedAt.UTC().Format(time.RFC3339Nano), map[string]any{
+			s.queueAppUserNotification(ctx, workspace, hooks.Workspace.ID, hook, installations[index], action, notification.ID+":"+notification.UpdatedAt.UTC().Format(time.RFC3339Nano), map[string]any{
 				"id": notification.ID, "type": action, "issueId": notification.IssueID, "commentId": notification.CommentID,
 				"actorId": notification.Actor.ID, "createdAt": notification.CreatedAt, "updatedAt": notification.UpdatedAt,
 			}, notification.IssueID, notification.CommentID)
@@ -661,28 +661,35 @@ func (s *server) sweepAppUserNotifications(ctx context.Context, workspace string
 	}
 }
 
-func (s *server) queueAppUserNotification(ctx context.Context, workspace, organizationID string, hook domain.Webhook, appUserID, action, eventKey string, notification map[string]any, issueID, commentID string) {
+func (s *server) queueAppUserNotification(ctx context.Context, workspace, organizationID string, hook domain.Webhook, installation domain.ApplicationInstallation, action, eventKey string, notification map[string]any, issueID, commentID string) {
+	teams, granted := []string{}, hook.TeamIDs
+	if len(granted) == 0 {
+		// No team access, or the first team is newer than the last reconcile.
+		granted = installation.AccessTeamIDs()
+	}
 	if issueID != "" {
+		// Both lists name every team the application may read, the public ones too.
 		if issue, err := s.store.IssueRecord(ctx, workspace, issueID); err == nil {
-			if len(hook.TeamIDs) > 0 && !slices.Contains(hook.TeamIDs, issue.Team.ID) {
+			if !slices.Contains(granted, issue.Team.ID) {
 				return
 			}
+			teams = append(teams, issue.Team.ID)
 			notification["issue"] = map[string]any{"id": issue.ID, "identifier": issue.Identifier, "title": issue.Title, "teamId": issue.Team.ID, "url": s.appBaseURL() + "/" + url.PathEscape(workspace) + "/issue/" + url.PathEscape(issue.Identifier)}
 		}
 	}
-	if commentID != "" && issueID != "" {
+	if commentID != "" && len(teams) > 0 {
 		if comment, err := s.store.ResourceComment(ctx, workspace, issueID, commentID); err == nil {
 			notification["comment"] = map[string]any{"id": comment.ID, "body": comment.Body, "userId": comment.User.ID, "parentId": comment.ParentID}
 		}
 	}
 	body, _ := json.Marshal(map[string]any{
 		"action": action, "type": "AppUserNotification", "createdAt": time.Now().UTC().Format("2006-01-02T15:04:05.000Z07:00"),
-		"oauthClientId": hook.ApplicationClientID, "appUserId": appUserID, "organizationId": organizationID, "webhookId": hook.ID,
+		"oauthClientId": hook.ApplicationClientID, "appUserId": installation.UserID, "organizationId": organizationID, "webhookId": hook.ID,
 		"notification": notification,
 	})
 	s.queueWebhookDelivery(ctx, workspace, hook, domain.WebhookDelivery{
 		ID: webhookDeliveryID(hook.ID, "notification:"+eventKey), Kind: domain.WebhookDeliveryKindEvent, EventID: "notification:" + eventKey,
-		EventType: "AppUserNotification", Action: action, Payload: body,
+		EventType: "AppUserNotification", Action: action, Payload: body, PublicTeamIDs: teams,
 	})
 }
 
@@ -751,7 +758,7 @@ func (s *server) dispatchAppAssignmentNotifications(workspace string, event doma
 				if hook.ApplicationClientID != installations[index].ClientID {
 					continue
 				}
-				s.queueAppUserNotification(ctx, workspace, hooks.Workspace.ID, hook, change.user, change.action, event.ID+":"+field+":"+change.action, map[string]any{
+				s.queueAppUserNotification(ctx, workspace, hooks.Workspace.ID, hook, installations[index], change.action, event.ID+":"+field+":"+change.action, map[string]any{
 					"id": event.ID + ":" + field, "type": change.action, "issueId": event.AggregateID, "actorId": event.ActorID, "createdAt": event.CreatedAt, "field": field,
 				}, event.AggregateID, "")
 			}

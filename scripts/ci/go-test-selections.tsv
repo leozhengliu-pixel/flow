@@ -103,7 +103,11 @@ dialect	./cmd/server	TestAggregateCollisionEvidence
 dialect	./cmd/server	TestAllRouteOutcomes
 dialect	./cmd/server	TestApplicationConsentSourceDifferential
 dialect	./cmd/server	TestApplicationDefaultTaskOutcomes
+dialect	./cmd/server	TestApplicationDeliveriesOfANewPublicTeam
+dialect	./cmd/server	TestApplicationDeliveriesUseCurrentTeams
+dialect	./cmd/server	TestApplicationDeliveriesWithoutRecordedTeams
 dialect	./cmd/server	TestApplicationIdentityDifferential
+dialect	./cmd/server	TestApplicationNotificationDeliveriesFollowTeams
 dialect	./cmd/server	TestApplicationTaskIdentityDifferential
 dialect	./cmd/server	TestApplicationWebhookClients
 dialect	./cmd/server	TestApplicationWebhookDifferential

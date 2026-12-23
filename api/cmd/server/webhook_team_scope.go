@@ -15,8 +15,11 @@ import (
 // webhookDeliveryRejection applies the current subscription before a queued
 // send or a redelivery from history.
 func (s *server) webhookDeliveryRejection(ctx context.Context, webhook domain.Webhook, delivery domain.WebhookDelivery) (string, error) {
-	if delivery.Kind != domain.WebhookDeliveryKindEvent || webhook.AuditLog || webhook.ManagedBy == "application" {
+	if delivery.Kind != domain.WebhookDeliveryKindEvent || webhook.AuditLog {
 		return "", nil
+	}
+	if webhook.ManagedBy == "application" {
+		return s.applicationDeliveryRejection(ctx, webhook, delivery)
 	}
 	ids := delivery.PublicTeamIDs
 	if ids == nil {
@@ -31,6 +34,85 @@ func (s *server) webhookDeliveryRejection(ctx context.Context, webhook domain.We
 		selected = webhook.TeamIDs
 	}
 	return s.store.WebhookTeamScopeRejection(ctx, delivery.WorkspaceKey, ids, selected)
+}
+
+// applicationDeliveryRejection checks a delivery against the teams the
+// application may read now. Its managed webhook lists them all, as of the last
+// reconcile.
+func (s *server) applicationDeliveryRejection(ctx context.Context, webhook domain.Webhook, delivery domain.WebhookDelivery) (string, error) {
+	const denied = "The application no longer has access to the event's team"
+	granted := webhook.TeamIDs
+	if delivery.EventType == "AgentSessionEvent" || delivery.EventType == "AppUserNotification" && len(granted) == 0 {
+		// Queued from the installation's own teams, which may be newer than the
+		// managed webhook's list.
+		var body struct {
+			AppUserID string `json:"appUserId"`
+		}
+		_ = json.Unmarshal(delivery.Payload, &body)
+		app, close, err := s.applicationAccessRead(ctx, body.AppUserID, "user")
+		defer close()
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !app.Active {
+			return denied, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		granted = app.AccessTeamIDs()
+	}
+	if ids := delivery.PublicTeamIDs; ids != nil {
+		if len(ids) > 0 && !slices.ContainsFunc(ids, func(id string) bool { return slices.Contains(granted, id) }) {
+			return denied, nil
+		}
+		return "", nil
+	}
+	// Queued before the teams were recorded: the recovered set may be wider
+	// than the event's own teams, so the application must read all of them.
+	ids, err := s.recoverApplicationDeliveryTeams(ctx, delivery)
+	if err != nil {
+		return "", err
+	}
+	if ids == nil {
+		return "Could not determine the event's team scope", nil
+	}
+	if slices.ContainsFunc(ids, func(id string) bool { return !slices.Contains(granted, id) }) {
+		return denied, nil
+	}
+	return "", nil
+}
+
+// recoverApplicationDeliveryTeams reads the deliveries only applications get
+// from their own bodies, the others like recoverWebhookDeliveryTeams.
+func (s *server) recoverApplicationDeliveryTeams(ctx context.Context, delivery domain.WebhookDelivery) ([]string, error) {
+	var body struct {
+		Notification struct {
+			IssueID string `json:"issueId"`
+			Issue   struct {
+				TeamID string `json:"teamId"`
+			} `json:"issue"`
+		} `json:"notification"`
+		AgentSession struct {
+			TeamID string `json:"teamId"`
+		} `json:"agentSession"`
+	}
+	_ = json.Unmarshal(delivery.Payload, &body)
+	team := ""
+	switch delivery.EventType {
+	case "PermissionChange":
+		return []string{}, nil
+	case "AppUserNotification":
+		if body.Notification.IssueID == "" {
+			return []string{}, nil
+		}
+		team = body.Notification.Issue.TeamID
+	case "AgentSessionEvent":
+		team = body.AgentSession.TeamID
+	default:
+		return s.recoverWebhookDeliveryTeams(ctx, delivery)
+	}
+	if team == "" {
+		return nil, nil
+	}
+	return []string{team}, nil
 }
 
 // recoverWebhookDeliveryTeams resolves an old delivery on each attempt. A

@@ -574,9 +574,14 @@ func (s *server) enqueueWebhookEvent(ctx context.Context, workspace string, hook
 			log.Printf("Flow webhook envelope id=%s event=%s: %v", webhook.ID, event.eventType, err)
 			continue
 		}
+		teams := event.publicTeamIDs
+		if webhook.ManagedBy == "application" && len(event.teamIDs) > 0 {
+			// The teams that admitted the event above, for the check of each attempt.
+			teams = event.teamIDs
+		}
 		s.queueWebhookDelivery(ctx, workspace, webhook, domain.WebhookDelivery{
 			ID: webhookDeliveryID(webhook.ID, event.eventID), Kind: domain.WebhookDeliveryKindEvent, EventID: event.eventID,
-			EventType: webhookTypeName(event.resource), Action: event.action, Payload: body, PublicTeamIDs: event.publicTeamIDs,
+			EventType: webhookTypeName(event.resource), Action: event.action, Payload: body, PublicTeamIDs: teams,
 		})
 	}
 }
@@ -620,7 +625,7 @@ func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, web
 			if !public {
 				return false
 			}
-		} else if webhook.AuditLog || webhook.ManagedBy == "application" {
+		} else if webhook.AuditLog {
 			delivery.PublicTeamIDs = nil
 		}
 	}
