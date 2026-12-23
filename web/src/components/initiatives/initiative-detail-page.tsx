@@ -306,7 +306,7 @@ export function InitiativeDetailPage(props: Props) {
       statuses={props.projectStatuses.map(status => ({ id: status.name, label: status.name, color: status.color, icon: <ProjectStatusGlyph color={status.color} name={status.name} type={status.type}/> }))}
       templates={projectTemplateChoices(props.projectTemplates, { projectStatuses: props.projectStatuses, projectLabels, projects: props.projects })}
       onClose={() => setProjectCreateOpen(false)}
-      onCreate={async draft => { const project = await props.onCreateProject(projectDraftMutation(draft, props.projects, props.projectStatuses)); await update({ projectIds: [...new Set([...initiative.projectIds, project.id])] }); setProjectCreateOpen(false) }}
+      onCreate={async draft => { await props.onCreateProject({ ...projectDraftMutation(draft, props.projects, props.projectStatuses), initiatives: newProjectInitiatives(draft, initiative, props.initiatives) }); setProjectCreateOpen(false) }}
       open={projectCreateOpen}
       teamLabel={props.teams[0]?.name ?? 'Team'}
       teams={props.teams.map(team => ({ id: team.id, label: team.name, color: team.color, icon: <ViewGlyph color={team.color} icon={team.icon || 'Team'} /> }))}
@@ -701,6 +701,8 @@ function roadmapPosition(project: Project, origin: Date, monthWidth: number) {
   return { left: 315 + Math.max(0, pixels(start)), width: Math.max(90, pixels(target) - pixels(start)) }
 }
 function isoRoadmapDate(date: Date) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}` }
+/** The new project is stored with its link to this initiative, and with those of its template. */
+function newProjectInitiatives(draft: NewProjectDraft, initiative: Initiative, initiatives: Initiative[]) { return [...new Set([initiative.id, ...draft.initiativeIds.filter(id => initiatives.some(item => item.id === id))])] }
 function projectDraftMutation(draft: NewProjectDraft, projects: Project[], statuses: ProjectStatus[]): ProjectCreateInput { return { templateId: draft.templateId, color: draft.color, description: draft.description, icon: draft.icon, leadId: draft.leadId, memberIds: draft.memberIds, labelIds: draft.labelIds, dependencyIds: draft.dependencyIds, dependencyRelations: draft.dependencyRelations, milestones: draft.milestones, milestoneDetails: draft.milestoneDetails, name: draft.name, priority: Math.max(0, ['No priority', 'Urgent', 'High', 'Medium', 'Low'].indexOf(draft.priority)), startDate: draft.startDate, startDateResolution: draft.startDateResolution, statusId: statuses.find(status => status.name === draft.status)?.id ?? projects.find(project => project.status.name === draft.status)?.status.id, summary: draft.summary, targetDate: draft.targetDate, targetDateResolution: draft.targetDateResolution, teamIds: draft.teamIds } }
 function useStoredBoolean(key: string, fallback: boolean) { const [value, setValue] = useState(() => localStorage.getItem(key) === null ? fallback : localStorage.getItem(key) === 'true'); const update = (next: boolean | ((current: boolean) => boolean)) => setValue(current => { const resolved = typeof next === 'function' ? next(current) : next; localStorage.setItem(key, String(resolved)); return resolved }); return [value, update] as const }
 function slugifyView(value: string) { return value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'view' }
