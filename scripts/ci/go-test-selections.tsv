@@ -138,6 +138,10 @@ dialect	./cmd/server	TestChatIssueCardRetryKeepsUUID
 dialect	./cmd/server	TestChatMessageRetryWindows
 dialect	./cmd/server	TestChatMutationGolden
 dialect	./cmd/server	TestChatNotificationReadRetry
+dialect	./cmd/server	TestChatPersonalAggregatedDelivery
+dialect	./cmd/server	TestChatPersonalFinalLease
+dialect	./cmd/server	TestChatPersonalIdentityReadRetry
+dialect	./cmd/server	TestChatPersonalRestartBeforeEnqueue
 dialect	./cmd/server	TestChatPolicyBaseline
 dialect	./cmd/server	TestChatPolicyHTTPAdmission
 dialect	./cmd/server	TestChatPolicyTimestampDecisionDifferential
