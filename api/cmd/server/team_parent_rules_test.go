@@ -1149,6 +1149,17 @@ func TestEndingMembershipLocksItsRowsFirst(t *testing.T) {
 		{"removal waits for a team membership", member, teamRows, nil, remove},
 		{"erasure waits for the workspace membership", member, workspaceRow, teamRows, erase},
 		{"erasure waits for a team membership", member, teamRows, nil, erase},
+		{"directory deletion waits for the workspace membership", func(t *testing.T) string {
+			name := idgen.New("directory-")
+			user, err := repo.CreateSCIMUser(t.Context(), workspace, store.SCIMUserInput{ExternalID: name, UserName: name + "@example.test", Role: "member", Active: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return user.User.ID
+		}, workspaceRow, nil, func(user string) error {
+			_, err := repo.DeprovisionSCIMUser(context.Background(), workspace, user)
+			return err
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			user := test.member(t)

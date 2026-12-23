@@ -823,8 +823,12 @@ func (s *SQLiteStore) DeprovisionSCIMUser(ctx context.Context, workspaceID, id s
 		query string
 		args  []any
 	}{
-		{`UPDATE auth_users SET active=0,updated_at=? WHERE id=?`, []any{stamp, item.User.ID}},
+		// The account's row, then the membership, and only then the changes of
+		// access: the holder of the membership may be waiting for the epoch
+		// that they move.
+		{`UPDATE auth_users SET updated_at=? WHERE id=?`, []any{stamp, item.User.ID}},
 		{`UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?`, []any{workspaceID, item.User.ID}},
+		{`UPDATE auth_users SET active=0 WHERE id=?`, []any{item.User.ID}},
 		{`DELETE FROM scim_group_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, item.User.ID}},
 		{`UPDATE auth_identities SET provider=? WHERE provider='scim' AND issuer=? AND ` + s.scimExactEquals("subject"), []any{scimDeletedProvider, workspaceID, item.ExternalID}},
 	}
