@@ -1498,6 +1498,7 @@ dialect	./internal/store	TestMetadataCommitStampPublication
 dialect	./internal/store	TestMetadataHeaderByteOrder
 dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes
+dialect	./internal/store	TestMetadataSearchProjectionDifferential
 dialect	./internal/store	TestMetadataSearchRepairKeepsApplicationText
 dialect	./internal/store	TestMetadataWorkOversizeReadRunsAlone
 dialect	./internal/store	TestMetadataWorkReadsCannotExhaustWriteReserve
