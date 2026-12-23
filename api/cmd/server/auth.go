@@ -2655,14 +2655,18 @@ func (s *server) createInvitation(w http.ResponseWriter, r *http.Request) {
 	}
 	input.TeamIDs = uniqueStrings(input.TeamIDs)
 	if !s.authDisabled {
-		team, denied, err := s.inviteTeamDenied(r, data, input.TeamIDs, input.Role)
+		denied, unknown, err := s.inviteTeamDenied(r, data, input.TeamIDs, input.Role)
 		if err != nil {
 			respondMutation(w, store.PreWriteDatabaseError(err), http.StatusCreated, nil)
 			return
 		}
-		if denied {
-			writeError(w, http.StatusForbidden, fmt.Sprintf("You can't add people to %s", team.Name))
+		if denied != nil {
+			writeError(w, http.StatusForbidden, fmt.Sprintf("You can't add people to %s", denied.Name))
 			return
+		}
+		if unknown {
+			// The store refuses the id of no team.
+			input.TeamIDs = []string{""}
 		}
 	}
 	if s.authDisabled {
@@ -2730,31 +2734,27 @@ func (s *server) createInvitation(w http.ResponseWriter, r *http.Request) {
 // team directly: workspace admins may use any team, private ones included; anyone else needs the team's member
 // management permission, which also requires being on a private team. Everyone but a guest also joins the parent
 // teams, so these need it too; the answer names the team of the invitation. A team that does not exist is left to
-// the store, which refuses it as an invalid team.
-func (s *server) inviteTeamDenied(r *http.Request, data domain.Bootstrap, teamIDs []string, invitedRole string) (domain.Team, bool, error) {
+// the store, which refuses it as an invalid team. unknown reports a refused team that the inviter or their key is
+// not shown: it has to be answered like one that does not exist.
+func (s *server) inviteTeamDenied(r *http.Request, data domain.Bootstrap, teamIDs []string, invitedRole string) (denied *domain.Team, unknown bool, err error) {
 	if len(teamIDs) == 0 {
-		return domain.Team{}, false, nil
+		return nil, false, nil
 	}
 	actorID := authUser(r).ID
 	role, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, actorID)
 	if err != nil {
-		return domain.Team{}, false, err
+		return nil, false, err
 	}
 	if status != "active" {
-		return domain.Team{}, false, store.ErrAuthForbidden
+		return nil, false, store.ErrAuthForbidden
 	}
-	key, keyed := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
-	limited := keyed && apiKeyTeamRestrictionSelected(key)
+	key := documentRecordCredential(r)
+	limited := key != nil && apiKeyTeamRestrictionSelected(*key)
 	if workspaceAdminRole(role) && !limited {
-		return domain.Team{}, false, nil
+		return nil, false, nil
 	}
 	allowed := map[string]bool{}
-	for _, teamID := range teamIDs {
-		index := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID })
-		if index < 0 {
-			continue
-		}
-		named := data.Teams[index]
+	refused := func(teamID string) (bool, error) {
 		seen := map[string]bool{}
 		for id := teamID; id != "" && !seen[id]; id = data.TeamSettings[id].ParentTeamID {
 			seen[id] = true
@@ -2765,22 +2765,47 @@ func (s *server) inviteTeamDenied(r *http.Request, data domain.Bootstrap, teamID
 				continue
 			}
 			if limited && !slices.Contains(key.TeamIDs, id) {
-				return named, true, nil
+				return true, nil
 			}
 			if !workspaceAdminRole(role) {
 				settings := data.TeamSettings[id]
 				teamRole, err := s.store.TeamRole(r.Context(), data.Workspace.ID, id, actorID)
 				if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
-					return domain.Team{}, false, err
+					return false, err
 				}
-				if named.Private && id == teamID && teamRole == "" || !teamOperationAllowed(settings, settings.MemberPermission, teamRole, role) {
-					return named, true, nil
+				private := slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == id && team.Private })
+				if private && id == teamID && teamRole == "" || !teamOperationAllowed(settings, settings.MemberPermission, teamRole, role) {
+					return true, nil
 				}
 			}
 			allowed[id] = true
 		}
+		return false, nil
 	}
-	return domain.Team{}, false, nil
+	var access *store.AccessContext
+	for _, teamID := range teamIDs {
+		index := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID })
+		if index < 0 {
+			continue
+		}
+		if no, err := refused(teamID); err != nil {
+			return nil, false, err
+		} else if !no {
+			continue
+		}
+		if access == nil {
+			resolved, err := s.store.ResolveAccess(r.Context(), data.Workspace.URLKey, actorID, key)
+			if err != nil {
+				return nil, false, err
+			}
+			access = &resolved
+		}
+		if access.TeamRowAllowed(teamID) {
+			return &data.Teams[index], false, nil
+		}
+		unknown = true
+	}
+	return nil, unknown, nil
 }
 
 func (s *server) invitationPreview(w http.ResponseWriter, r *http.Request) {

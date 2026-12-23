@@ -13,7 +13,7 @@ import (
 // TeamMembershipGain is a team in which a change makes the user a new member:
 // the team of the change or one of its parent teams. The team's settings and
 // the roles of the person who asks are read in the transaction that writes,
-// and stay as they are until it ends. Roles do not count what the change adds.
+// and stay as they are until it ends. The roles are those before the change.
 type TeamMembershipGain struct {
 	TeamID   string
 	UserID   string
@@ -110,9 +110,21 @@ func (s *SQLiteStore) readTeamChain(ctx context.Context, tx *sqlTx, workspace st
 	return settings, nil
 }
 
+// readAskingRoles reads the roles of request.ActorID in the workspace and the
+// planned teams. Unless request.DryRun, the rows are locked.
+func (s *SQLiteStore) readAskingRoles(ctx context.Context, tx *sqlTx, request TeamMembershipChangeRequest, planned []string) (issueQueryMembership, error) {
+	var reader metadataReader = tx
+	if request.DryRun {
+		// Only a transaction itself locks what it reads.
+		reader = struct{ metadataReader }{tx}
+	}
+	return s.readTeamSettingsMemberships(ctx, reader, request.WorkspaceID, request.ActorID, planned)
+}
+
 // refusedTeamMembershipGains asks request.Allow about every team that gains the
-// user, on what is stored now, and returns the refusals by team.
-func (s *SQLiteStore) refusedTeamMembershipGains(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, request TeamMembershipChangeRequest, planned []string, changes []domain.TeamMemberChange) (map[string]error, error) {
+// user, on the stored settings and the roles that whoever asks had before, and
+// returns the refusals by team.
+func (s *SQLiteStore) refusedTeamMembershipGains(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, request TeamMembershipChangeRequest, asking issueQueryMembership, planned []string, changes []domain.TeamMemberChange) (map[string]error, error) {
 	gained := []string{}
 	for _, change := range changes {
 		if change.Action == domain.TeamMemberAdded {
@@ -122,17 +134,6 @@ func (s *SQLiteStore) refusedTeamMembershipGains(ctx context.Context, tx *sqlTx,
 	if request.Allow == nil || len(gained) == 0 {
 		return nil, nil
 	}
-	actors := make([]issueQueryMembership, len(request.ActorIDs))
-	for index, actorID := range request.ActorIDs {
-		membership, err := s.readTeamSettingsMemberships(ctx, tx, request.WorkspaceID, actorID, planned)
-		if err != nil {
-			return nil, err
-		}
-		if actorID == request.UserID {
-			membership.Teams = slices.DeleteFunc(membership.Teams, func(member domain.TeamMember) bool { return slices.Contains(gained, member.TeamID) })
-		}
-		actors[index] = membership
-	}
 	settings, err := s.readTeamChain(ctx, tx, workspace, data, planned, request.DryRun)
 	if err != nil {
 		return nil, err
@@ -141,18 +142,17 @@ func (s *SQLiteStore) refusedTeamMembershipGains(ctx context.Context, tx *sqlTx,
 		return nil, teamParentsChangedError{stored}
 	}
 	refused := map[string]error{}
-	for index, actorID := range request.ActorIDs {
-		policy := domain.Bootstrap{TeamSettings: settings, TeamMembers: actors[index].Teams}
-		for _, teamID := range gained {
-			if refused[teamID] != nil {
-				continue
-			}
-			if err := request.Allow(TeamMembershipGain{TeamID: teamID, UserID: request.UserID, ActorID: actorID, Settings: settings[teamID], WorkspaceRole: actors[index].Role, TeamRole: teamSettingsActorRole(policy, teamID)}); err != nil {
-				refused[teamID] = err
-			}
+	for _, teamID := range gained {
+		if err := request.Allow(membershipGain(settings, asking, teamID, request.UserID, request.ActorID)); err != nil {
+			refused[teamID] = err
 		}
 	}
 	return refused, nil
+}
+
+func membershipGain(settings map[string]domain.TeamSettings, asking issueQueryMembership, teamID, userID, actorID string) TeamMembershipGain {
+	policy := domain.Bootstrap{TeamSettings: settings, TeamMembers: asking.Teams}
+	return TeamMembershipGain{TeamID: teamID, UserID: userID, ActorID: actorID, Settings: settings[teamID], WorkspaceRole: asking.Role, TeamRole: teamSettingsActorRole(policy, teamID)}
 }
 
 // movedTeamMembers decides about the parent teams that gained a member with a
@@ -165,11 +165,10 @@ func (a *TeamSettingsPatchAuthorization) movedMembers(actorID string, grants iss
 	if a == nil || a.AllowMember == nil {
 		return nil
 	}
-	roles := slices.Clone(grants.Teams)
+	grants.Teams = slices.Clone(grants.Teams)
 	return func(settings map[string]domain.TeamSettings, gained []string) error {
-		policy := domain.Bootstrap{TeamSettings: settings, TeamMembers: roles}
 		for _, teamID := range gained {
-			if err := a.AllowMember(TeamMembershipGain{TeamID: teamID, ActorID: actorID, Settings: settings[teamID], WorkspaceRole: grants.Role, TeamRole: teamSettingsActorRole(policy, teamID)}); err != nil {
+			if err := a.AllowMember(membershipGain(settings, grants, teamID, "", actorID)); err != nil {
 				return err
 			}
 		}
@@ -181,8 +180,8 @@ type teamCreatorKey struct{}
 
 // WithTeamCreator has the creation of a sub-team check that creator.UserID owns
 // the parent team or one above it, or administers the workspace, and ask
-// creator.Allow about every parent team that gains this user. Both refuse the
-// team.
+// creator.Allow about every parent team in which they would be a new member.
+// Both refuse the team.
 func WithTeamCreator(ctx context.Context, creator TeamMembershipChangeRequest) context.Context {
 	return context.WithValue(ctx, teamCreatorKey{}, creator)
 }
@@ -193,32 +192,30 @@ func (s *SQLiteStore) checkTeamCreator(ctx context.Context, tx *sqlTx, workspace
 	if !ok || parentID == "" {
 		return nil
 	}
+	creator.WorkspaceID = data.Workspace.ID
 	parents := teamChain(data.TeamSettings, parentID)
-	membership, err := s.readTeamSettingsMemberships(ctx, tx, data.Workspace.ID, creator.UserID, parents)
+	roles, err := s.readTeamSettingsMemberships(ctx, tx, creator.WorkspaceID, creator.UserID, parents)
 	if err != nil {
 		return err
+	}
+	gained := slices.DeleteFunc(slices.Clone(parents), func(id string) bool {
+		return slices.ContainsFunc(roles.Teams, func(member domain.TeamMember) bool { return member.TeamID == id })
+	})
+	asking := roles
+	if len(gained) > 0 && creator.ActorID != creator.UserID {
+		if asking, err = s.readAskingRoles(ctx, tx, creator, parents); err != nil {
+			return err
+		}
 	}
 	settings, err := s.unchangedTeamParents(ctx, tx, workspace, data, parentID)
 	if err != nil {
 		return err
 	}
-	policy := domain.Bootstrap{TeamSettings: settings, TeamMembers: membership.Teams}
-	if !(TeamSettingsAccess{WorkspaceRole: membership.Role, TeamRole: teamSettingsActorRole(policy, parentID)}).AllowsPatch(true) {
+	if !(TeamSettingsAccess{WorkspaceRole: roles.Role, TeamRole: membershipGain(settings, roles, parentID, "", "").TeamRole}).AllowsPatch(true) {
 		return ErrAuthForbidden
 	}
-	gained := []domain.TeamMemberChange{}
-	for _, id := range parents {
-		if !slices.ContainsFunc(membership.Teams, func(member domain.TeamMember) bool { return member.TeamID == id }) {
-			gained = append(gained, domain.TeamMemberChange{TeamID: id, Action: domain.TeamMemberAdded})
-		}
-	}
-	creator.WorkspaceID, creator.TeamID = data.Workspace.ID, parentID
-	refused, err := s.refusedTeamMembershipGains(ctx, tx, workspace, data, creator, parents, gained)
-	if err != nil {
-		return err
-	}
-	for _, change := range gained {
-		if err := refused[change.TeamID]; err != nil {
+	for _, id := range gained {
+		if err := creator.Allow(membershipGain(settings, asking, id, creator.UserID, creator.ActorID)); err != nil {
 			return err
 		}
 	}

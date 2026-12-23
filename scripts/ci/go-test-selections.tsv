@@ -85,7 +85,6 @@ dialect	./cmd/server	TestAccountSettings
 dialect	./cmd/server	TestAccountSettingsAdapter
 dialect	./cmd/server	TestAccountSettingsThemeSync
 dialect	./cmd/server	TestAddingToTeamNeedsItsParents
-dialect	./cmd/server	TestChangingTeamRoleBelowClosedParent
 dialect	./cmd/server	TestAdvancedScheduleTickerDueGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerLargeInlineReloadedGolden
@@ -108,6 +107,7 @@ dialect	./cmd/server	TestAgentSessionLifecycleMatrixTerminal
 dialect	./cmd/server	TestAgentSessionLifecycleMatrixWorker
 dialect	./cmd/server	TestAggregateCollisionEvidence
 dialect	./cmd/server	TestAllRouteOutcomes
+dialect	./cmd/server	TestApplicationAddsToTeamForPerson
 dialect	./cmd/server	TestApplicationConsentSourceDifferential
 dialect	./cmd/server	TestApplicationDefaultTaskOutcomes
 dialect	./cmd/server	TestApplicationIdentityDifferential
@@ -137,6 +137,7 @@ dialect	./cmd/server	TestBootstrapLoopFailures
 dialect	./cmd/server	TestBootstrapLoopTextScratchBound
 dialect	./cmd/server	TestBootstrapTypeDoesNotHideLegacyReferences
 dialect	./cmd/server	TestBorrowedQueryServerFields
+dialect	./cmd/server	TestChangingTeamRoleBelowClosedParent
 dialect	./cmd/server	TestChatBindablePolicyDifferential
 dialect	./cmd/server	TestChatBootstrapHeadersGolden
 dialect	./cmd/server	TestChatClaimedJobScopeLifecycle
@@ -268,6 +269,7 @@ dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
 dialect	./cmd/server	TestFirstStoredSettings
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
+dialect	./cmd/server	TestInvitationToTeamNotShown
 dialect	./cmd/server	TestIssueReleaseProjection
 dialect	./cmd/server	TestIssueReleaseRouteVisibility
 dialect	./cmd/server	TestIssueToolConcurrentReleaseAdds
@@ -933,6 +935,7 @@ dialect	./cmd/server	TestTeamLabelProjectReferences
 dialect	./cmd/server	TestTeamLargeBodyAndCurrentKey
 dialect	./cmd/server	TestTeamMembershipAuthorizationGolden
 dialect	./cmd/server	TestTeamMembershipKeyCoversParents
+dialect	./cmd/server	TestTeamMembershipsWhileTeamsChange
 dialect	./cmd/server	TestTeamParentAdministratorOutsideParent
 dialect	./cmd/server	TestTeamParentNeedsOwnerOfParent
 dialect	./cmd/server	TestTeamResourceRouteDifferential

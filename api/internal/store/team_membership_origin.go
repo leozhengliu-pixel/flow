@@ -80,13 +80,12 @@ type TeamMembershipChangeRequest struct {
 	// ignore it.
 	RetryConcurrentWrites bool
 	// Allow decides about every team in which an addition makes the user a new
-	// member, for each of ActorIDs (the person who asks, and an application
-	// acting for them). Its error refuses to add the user to the request's
-	// team. A user who is in that team already keeps outside the parent teams
-	// it refuses, and the rest of the change is stored. Nil is for writers that
-	// no person asks, such as a directory.
-	ActorIDs []string
-	Allow    func(TeamMembershipGain) error
+	// member; ActorID is who asks. Its error refuses to add the user to the
+	// request's team. A user who is in that team already keeps outside the
+	// parent teams it refuses, and the rest of the change is stored. Nil is for
+	// writers that no person asks, such as a directory.
+	ActorID string
+	Allow   func(TeamMembershipGain) error
 	// Creator: the user has just created the team and becomes its member in any
 	// case. Allow decides only about the parent teams, as for a user who is in
 	// the team already.
@@ -284,6 +283,31 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		return result, ErrManagedTeamMembership
 	}
 	nextOrigin := origin
+	// The roles of whoever asks are read before the first membership row is
+	// written: other writers take them in this order, and what the change adds
+	// does not count.
+	inTeam := exists || request.Creator
+	var asking issueQueryMembership
+	var missing []domain.TeamMemberChange
+	var refused map[string]error
+	if inTeam {
+		// Re-adding an existing member also restores parent-team memberships
+		// it is missing (as the former upsert did), where the caller may add
+		// people.
+		if missing, err = addTeamAncestorMemberships(ctx, tx, data, chain, userID, workspaceRole, "", true); err != nil {
+			return result, err
+		}
+	}
+	if request.Allow != nil && (!inTeam || len(missing) > 0) {
+		if asking, err = s.readAskingRoles(ctx, tx, request, chain); err != nil {
+			return result, err
+		}
+		if inTeam {
+			if refused, err = s.refusedTeamMembershipGains(ctx, tx, workspaceKey, &data, request, asking, chain, missing); err != nil {
+				return result, err
+			}
+		}
+	}
 	if exists {
 		if currentRole == "owner" && role != "owner" {
 			if err := ensureAnotherTeamOwner(ctx, tx, workspaceID, teamID, userID); err != nil {
@@ -311,18 +335,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 			}
 		}
 	}
-	if exists || request.Creator {
-		// Re-adding an existing member also restores parent-team memberships
-		// it is missing (as the former upsert did), where the caller may add
-		// people.
-		missing, err := addTeamAncestorMemberships(ctx, tx, data, chain, userID, workspaceRole, nextOrigin, true)
-		if err != nil {
-			return result, err
-		}
-		refused, err := s.refusedTeamMembershipGains(ctx, tx, workspaceKey, &data, request, chain, missing)
-		if err != nil {
-			return TeamMembershipChangeResult{}, err
-		}
+	if inTeam {
 		if len(missing) > 0 {
 			restored := slices.DeleteFunc(slices.Clone(chain), func(id string) bool { return refused[id] != nil })
 			inherited, err := addTeamAncestorMemberships(ctx, tx, data, restored, userID, workspaceRole, nextOrigin, request.DryRun)
@@ -342,8 +355,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	}
 	result.Changes = append(result.Changes, inherited...)
 	// A refusal rolls back what was added.
-	refused, err := s.refusedTeamMembershipGains(ctx, tx, workspaceKey, &data, request, chain, result.Changes)
-	if err != nil {
+	if refused, err = s.refusedTeamMembershipGains(ctx, tx, workspaceKey, &data, request, asking, chain, result.Changes); err != nil {
 		return TeamMembershipChangeResult{}, err
 	}
 	for _, change := range result.Changes {
