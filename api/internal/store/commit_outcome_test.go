@@ -1,0 +1,231 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"testing"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+var errCommitOutcomeOpen = errors.New("commit outcome unknown")
+
+// commitAttempts writes the way the writers do: an open outcome ends the
+// attempts, and every known failure goes to the shared retry.
+func commitAttempts(ctx context.Context, begin func(context.Context) (*sqlTx, error), write func(context.Context, *sqlTx) error) (int, error) {
+	calls := 0
+	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		calls++
+		tx, err := begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := write(ctx, tx); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			if tx.commitStarted {
+				return fmt.Errorf("%w: %v", errCommitOutcomeOpen, err)
+			}
+			return err
+		}
+		return nil
+	}, nil)
+	return calls, err
+}
+
+func commitOutcomeStore(t *testing.T) (scaleFixture, func(context.Context) (*sqlTx, error)) {
+	t.Helper()
+	f, _, _ := coldIncrementalFixture(t)
+	return f, func(ctx context.Context) (*sqlTx, error) { return f.db.BeginTx(ctx, f.recordTxOptions()) }
+}
+
+// PostgreSQL refuses the first COMMIT as a serialization conflict or a
+// deadlock. The write runs again and is stored once.
+func TestCommitConflictRetried(t *testing.T) {
+	f, begin := commitOutcomeStore(t)
+	if f.db.dialect != "postgres" {
+		t.Skip("needs a trigger that runs at COMMIT")
+	}
+	for _, code := range []string{"40001", "40P01"} {
+		t.Run(code, func(t *testing.T) {
+			name := "commit_conflict_" + code
+			for _, statement := range []string{
+				`CREATE TABLE ` + name + `(id INTEGER)`,
+				`CREATE SEQUENCE ` + name + `_runs`, // Not rolled back.
+				`CREATE FUNCTION ` + name + `_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+					IF nextval('` + name + `_runs')=1 THEN RAISE EXCEPTION 'refused' USING ERRCODE='` + code + `'; END IF;
+					RETURN NULL; END $$`,
+				`CREATE CONSTRAINT TRIGGER ` + name + ` AFTER INSERT ON ` + name + ` DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ` + name + `_refuse()`,
+			} {
+				if _, err := f.db.ExecContext(t.Context(), statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			calls, err := commitAttempts(t.Context(), begin, func(ctx context.Context, tx *sqlTx) error {
+				_, err := tx.ExecContext(ctx, `INSERT INTO `+name+`(id) VALUES(1)`)
+				return err
+			})
+			var rows int
+			if scanErr := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+name).Scan(&rows); scanErr != nil {
+				t.Fatal(scanErr)
+			}
+			if err != nil || calls != 2 || rows != 1 {
+				t.Fatalf("attempts=%d rows=%d: %v", calls, rows, err)
+			}
+		})
+	}
+}
+
+// A deferred constraint fails at COMMIT. Nothing was written, and that is
+// known.
+func TestCommitConstraintIsKnownFailure(t *testing.T) {
+	f, begin := commitOutcomeStore(t)
+	if f.db.dialect == "mysql" {
+		t.Skip("needs a constraint that is checked at COMMIT")
+	}
+	for _, statement := range []string{`CREATE TABLE commit_parent(id INTEGER PRIMARY KEY)`,
+		`CREATE TABLE commit_child(id INTEGER REFERENCES commit_parent(id) DEFERRABLE INITIALLY DEFERRED)`} {
+		if _, err := f.db.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls, err := commitAttempts(t.Context(), begin, func(ctx context.Context, tx *sqlTx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO commit_child(id) VALUES(1)`)
+		return err
+	})
+	if err == nil || errors.Is(err, errCommitOutcomeOpen) || calls != 1 {
+		t.Fatalf("attempts=%d: %v", calls, err)
+	}
+	var rows int
+	if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM commit_child`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("rows=%d: %v", rows, err)
+	}
+}
+
+// The connection is lost at COMMIT, which may have written: no second run.
+func TestCommitOnLostConnectionNotRetried(t *testing.T) {
+	f, begin := commitOutcomeStore(t)
+	backend, kill := `SELECT CONNECTION_ID()`, `KILL CONNECTION %d`
+	switch f.db.dialect {
+	case "sqlite":
+		t.Skip("needs a database server")
+	case "postgres":
+		backend, kill = `SELECT pg_backend_pid()`, `SELECT pg_terminate_backend(%d, 5000)`
+	}
+	calls, err := commitAttempts(t.Context(), begin, func(ctx context.Context, tx *sqlTx) error {
+		var id int64
+		if err := tx.QueryRowContext(ctx, backend).Scan(&id); err != nil {
+			return err
+		}
+		_, err := f.db.ExecContext(ctx, fmt.Sprintf(kill, id))
+		return err
+	})
+	if !errors.Is(err, errCommitOutcomeOpen) || calls != 1 {
+		t.Fatalf("attempts=%d: %v", calls, err)
+	}
+}
+
+// SQLite keeps a transaction open when it refuses COMMIT. The connection goes
+// back to the pool without it: its lock is free, and what it wrote is not
+// committed by the connection's next user.
+func TestSQLiteRefusedCommitEndsTransaction(t *testing.T) {
+	path := "file:" + filepath.Join(t.TempDir(), "commit.db") + "?_pragma=busy_timeout(0)&_pragma=journal_mode(DELETE)&_pragma=foreign_keys(1)"
+	open := func() *sql.DB {
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		db.SetMaxOpenConns(1)
+		return db
+	}
+	writer, other := open(), open()
+	for _, statement := range []string{`CREATE TABLE entry(id INTEGER PRIMARY KEY, parent INTEGER REFERENCES entry(id) DEFERRABLE INITIALLY DEFERRED)`,
+		`INSERT INTO entry(id) VALUES(1)`} {
+		if _, err := writer.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := func(insert string, code int) {
+		t.Helper()
+		raw, err := writer.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx := &sqlTx{Tx: &Tx{Tx: raw}, dialect: "sqlite", ctx: t.Context()}
+		if _, err := tx.Tx.ExecContext(t.Context(), insert); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); DatabaseErrorCode(err) != fmt.Sprintf("sqlite_%d", code) || tx.commitStarted {
+			t.Fatalf("COMMIT: started=%t: %v", tx.commitStarted, err)
+		}
+	}
+	// A reader's shared lock blocks COMMIT, but not the statement before it.
+	reader, err := other.QueryContext(t.Context(), `SELECT id FROM entry`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if !reader.Next() {
+		t.Fatal(reader.Err())
+	}
+	refused(`INSERT INTO entry(id) VALUES(2)`, 5)
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	refused(`INSERT INTO entry(id,parent) VALUES(3,99)`, 787)
+	// Another connection can write at once, and so can the same one.
+	for id, db := range map[int]*sql.DB{4: other, 5: writer} {
+		tx, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(t.Context(), `INSERT INTO entry(id) VALUES(?)`, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ids string
+	if err := other.QueryRowContext(t.Context(), `SELECT group_concat(id) FROM (SELECT id FROM entry ORDER BY id)`).Scan(&ids); err != nil || ids != "1,4,5" {
+		t.Fatalf("rows %s: %v", ids, err)
+	}
+}
+
+func TestCommitRolledBack(t *testing.T) {
+	rolledBack := []error{
+		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40001"}, &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40P01"},
+		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "23503"}, &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "P0001"},
+		pgx.ErrTxCommitRollback,
+		&mysql.MySQLError{Number: 1213, SQLState: [5]byte{'4', '0', '0', '0', '1'}},
+		&mysql.MySQLError{Number: 1205, SQLState: [5]byte{'H', 'Y', '0', '0', '0'}},
+	}
+	open := []error{
+		&pgconn.PgError{SeverityUnlocalized: "FATAL", Code: "57P01"}, &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "08006"},
+		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40003"},
+		&mysql.MySQLError{Number: 1180, SQLState: [5]byte{'H', 'Y', '0', '0', '0'}},
+		&mysql.MySQLError{Number: 1053, SQLState: [5]byte{'0', '8', 'S', '0', '1'}}, mysql.ErrInvalidConn, driver.ErrBadConn, io.ErrUnexpectedEOF,
+		context.Canceled, context.DeadlineExceeded,
+	}
+	for _, err := range rolledBack {
+		if !commitRolledBack(fmt.Errorf("commit: %w", err)) {
+			t.Errorf("rolled back: %v", err)
+		}
+	}
+	for _, err := range open {
+		if commitRolledBack(fmt.Errorf("commit: %w", err)) {
+			t.Errorf("outcome open: %v", err)
+		}
+	}
+}

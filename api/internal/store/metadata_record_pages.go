@@ -113,6 +113,12 @@ func validMetadataKey(key RecordKey) bool {
 	return key.Kind != "" && len(key.Kind) <= 191 && len(key.ID) <= 191 && !strings.ContainsRune(key.Kind+key.ID, '\x00')
 }
 
+// overlongMetadataKey reports a key that is invalid only because no row can
+// hold an ID of its length.
+func overlongMetadataKey(key RecordKey) bool {
+	return len(key.ID) > 191 && !strings.ContainsRune(key.ID, '\x00') && validMetadataKey(RecordKey{Kind: key.Kind})
+}
+
 func metadataFingerprint(raw []byte) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])

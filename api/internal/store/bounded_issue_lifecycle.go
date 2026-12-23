@@ -23,6 +23,14 @@ func (s *SQLiteStore) DeleteIssueScoped(ctx context.Context, workspace string, s
 	profile := &issueDeleteImage{
 		selection: selection, authorize: authorize, recordIDs: recordIDs,
 	}
+	if binding, ok := ctx.Value(issueDeleteSessionKey{}).(issueDeleteSession); ok {
+		if !binding.matches(ctx, s, workspace, profile) {
+			return ErrAuthForbidden
+		}
+		if len(recordIDs) == 1 && recordIDs[0] == selection.ID {
+			profile.session = &binding
+		}
+	}
 	ctx = WithoutIssueRecordMutations(ctx)
 	ctx = withMutationAggregateID(ctx, selection.ID)
 	ctx, _, callback := collectMutationAudit(ctx, workspace, func(data *domain.Bootstrap) (string, error) {
@@ -38,6 +46,7 @@ var (
 )
 
 type issueDeleteImage struct {
+	session   *issueDeleteSession
 	selection IssueDeleteSelection
 	authorize func(domain.Bootstrap, domain.Issue) bool
 	recordIDs []string
@@ -297,29 +306,40 @@ func (p *issueDeleteImage) inputs(ctx context.Context, owner *ResourceRead, sour
 		index, _, _ := metadataLogicalField(selected.field)
 		outField := out.Field(index)
 		err := scopedImageVisit(ctx, source, selected.field, func(ordinal int, node metadataLogicalNode) error {
-			matched := false
-			names := []string{selected.key}
-			if selected.link {
-				names = append(names, "ID")
-			}
-			err := owner.withHeader(ctx, node, names, func(value reflect.Value) error {
-				key := value.FieldByName(selected.key)
-				if key.Kind() == reflect.String {
-					matched = p.deleting[key.String()]
-				} else {
-					matched = slices.ContainsFunc(key.Interface().([]string), func(id string) bool { return p.deleting[id] })
-				}
-				if matched && selected.link {
-					value, err := cycleScheduleProjectNode(ctx, owner, node, names...)
-					if err != nil {
-						return err
-					}
-					outField.Set(reflect.Append(outField, value))
-				}
-				return nil
-			})
-			if err != nil || !matched {
+			// Most records are unrelated. Read the link once, without a
+			// projection of every other field or the record ID.
+			key, err := legacyMetadataRecordField(ctx, node, selected.key)
+			if err != nil || key.typ == nil {
 				return err
+			}
+			if key.typ.Kind() == reflect.String && len(p.deleting) == 1 {
+				matched, err := key.StringEqual(ctx, p.selection.ID)
+				if err != nil || !matched {
+					return err
+				}
+			} else {
+				// Decode a family link once for the set lookup, even when many
+				// descendants are being removed.
+				scratch := &ResourceRead{store: owner.store, allowance: owner.allowance}
+				defer scratch.Close()
+				value, err := scratch.node(ctx, key, false)
+				if err != nil {
+					return err
+				}
+				if value.Kind() == reflect.String {
+					if !p.deleting[value.String()] {
+						return nil
+					}
+				} else if !slices.ContainsFunc(value.Interface().([]string), func(id string) bool { return p.deleting[id] }) {
+					return nil
+				}
+			}
+			if selected.link {
+				header, err := cycleScheduleProjectNode(ctx, owner, node, selected.key, "ID")
+				if err != nil {
+					return err
+				}
+				outField.Set(reflect.Append(outField, header))
 			}
 			if err := owner.reserve(ctx, uint64(node.typ.Size())*2+128); err != nil {
 				return err

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -54,19 +55,29 @@ var (
 	loadRigGates           atomic.Pointer[[2]*metadataReadGate]
 	loadRigBoundedMetadata atomic.Bool
 	loadRigListening       atomic.Bool
+	// Workspace freshness refusals (503) by route.
+	loadRigFreshnessRefusals sync.Map // route -> *atomic.Int64
 )
+
+// loadRigFreshnessRefusalPrefix starts the freshness refusal counters:
+// "freshnessRefusal <route>".
+const loadRigFreshnessRefusalPrefix = "freshnessRefusal "
 
 func init() {
 	recordLoadRigMetadataMode = loadRigBoundedMetadata.Store
 	startLoadRigMetrics = serveLoadRigMetrics
-	observeLoadRigGates = func(bootstrap, resource *metadataReadGate) {
-		loadRigGates.Store(&[2]*metadataReadGate{bootstrap, resource})
+	observeLoadRigGates = func(s *server) {
+		loadRigGates.Store(&[2]*metadataReadGate{s.metadataGate, s.projectionGate})
+		if loadRigListening.Load() {
+			loadRigReplica.Store(s)
+		}
 	}
 	diagnoseWorkspaceRefusal = loadRigWorkspaceRefusal
 	diagnoseWorkspaceReload = func(start time.Time, versionWait time.Duration, trace store.WorkspaceReloadTrace, err error) {
 		if loadRigListening.Load() {
-			log.Printf("freshness reload=%d elapsed_ms=%d version_ms=%d delta_attempts=%d delta_races=%d delta_ms=%d full_attempts=%d full_ms=%d install_wait_ms=%d locked_reload_ms=%d ok=%t",
-				start.UnixNano(), time.Since(start).Milliseconds(), versionWait.Milliseconds(), trace.DeltaAttempts, trace.DeltaRaces, trace.DeltaBuild.Milliseconds(), trace.FullAttempts, trace.FullBuild.Milliseconds(), trace.InstallWait.Milliseconds(), trace.LockedReload.Milliseconds(), err == nil)
+			log.Printf("freshness reload=%d elapsed_ms=%d version_ms=%d build_wait_ms=%d delta_attempts=%d delta_races=%d delta_ms=%d full_attempts=%d full_ms=%d install_wait_ms=%d locked_reload_ms=%d project_recoveries=%d project_reasons=%d fallback=%s race_numbering=%d race_scan=%d race_install=%d race_revision=%d race_pending=%d race_head=%d race_boundary=%d ok=%t build_id=%d",
+				start.UnixNano(), time.Since(start).Milliseconds(), versionWait.Milliseconds(), trace.BuildWait.Milliseconds(), trace.DeltaAttempts, trace.DeltaRaces, trace.DeltaBuild.Milliseconds(), trace.FullAttempts, trace.FullBuild.Milliseconds(), trace.InstallWait.Milliseconds(), trace.LockedReload.Milliseconds(), trace.ProjectRecoveries, trace.ProjectReasons, trace.Fallback,
+				trace.RaceNumbering, trace.RaceScan, trace.RaceInstall, trace.RaceRevision, trace.RacePending, trace.RaceHead, trace.RaceBoundary, err == nil, trace.BuildID)
 		}
 	}
 }
@@ -93,12 +104,26 @@ func serveLoadRigMetrics() (string, func()) {
 	if rate, _ := strconv.Atoi(os.Getenv("FLOW_LOADRIG_BLOCK_PROFILE_RATE")); rate > 0 {
 		runtime.SetBlockProfileRate(rate)
 	}
+	stopBuilds := store.EnableLoadRigBuilds()
 	loadRigListening.Store(true)
 	// One function handler, so the listener adds no API route binding.
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.URL.Path == loadRigDeliveryPath:
+			loadRigDelivery(w, r)
 		case r.Method != http.MethodGet:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		case r.URL.Path == loadRigBacklogPath:
+			loadRigBacklog(w, r)
+		case r.URL.Path == "/build-slots":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(store.LoadRigBuildSnapshot())
+		case r.URL.Path == "/stream-counts":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(streamCountSnapshot())
+		case r.URL.Path == "/open-transactions":
+			since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+			store.WriteOpenLog(w, since)
 		case r.URL.Path == "/metrics":
 			if r.URL.Query().Get("gc") == "1" {
 				runtime.GC()
@@ -123,7 +148,9 @@ func serveLoadRigMetrics() (string, func()) {
 		_ = httpServer.Serve(listener)
 	}()
 	return listener.Addr().String(), func() {
+		stopBuilds()
 		loadRigListening.Store(false)
+		loadRigReplica.Store(nil)
 		_ = httpServer.Close()
 		<-done
 	}
@@ -139,6 +166,8 @@ func loadRigWorkspaceRefusal(s *server, r *http.Request, workspace string, err e
 			pattern = matched
 		}
 	}
+	counter, _ := loadRigFreshnessRefusals.LoadOrStore(pattern, new(atomic.Int64))
+	counter.(*atomic.Int64).Add(1)
 	s.workspaceVersions.mu.Lock()
 	load := s.workspaceVersions.loading[workspace]
 	applied := s.workspaceVersions.applied[workspace]
@@ -149,10 +178,40 @@ func loadRigWorkspaceRefusal(s *server, r *http.Request, workspace string, err e
 	}
 	ctx, cancel := context.WithTimeout(s.store.WorkerContext(), workspaceFreshnessProbeTimeout)
 	defer cancel()
+	deadline, _ := ctx.Deadline()
+	sqlStart := time.Now()
 	state, stateErr := s.store.WorkspacePeerState(ctx, workspace)
-	shared, sharedErr := s.sharedWorkspaceVersion(ctx, workspace)
-	log.Printf("freshness refusal route=%q deadline=%t wait_ms=%d reload=%d reload_elapsed_ms=%d sql=%t journal_head=%d policy_head=%d revision=%d installed_revision=%d redis=%t redis_version=%d applied_version=%d",
-		pattern, errors.Is(err, context.DeadlineExceeded), waited.Milliseconds(), reload, elapsed, stateErr == nil, state.Head, state.InstalledPolicyHead, state.MetadataRevision, state.InstalledRevision, sharedErr == nil, shared, applied)
+	sqlElapsed := time.Since(sqlStart)
+	lookup := s.sharedWorkspaceVersion
+	if s.coordinator == nil {
+		lookup = nil
+	}
+	redis := loadRigProbeRedis(ctx, workspace, lookup)
+	log.Printf("freshness refusal route=%q deadline=%t wait_ms=%d reload=%d reload_elapsed_ms=%d sql=%t journal_head=%d policy_head=%d revision=%d installed_revision=%d redis=%t redis_version=%d applied_version=%d sql_remaining_ms=%.3f sql_elapsed_ms=%.3f redis_remaining_ms=%.3f redis_skipped=%t redis_elapsed_ms=%.3f",
+		pattern, errors.Is(err, context.DeadlineExceeded), waited.Milliseconds(), reload, elapsed, stateErr == nil, state.Head, state.InstalledPolicyHead, state.MetadataRevision, state.InstalledRevision, redis.ok, redis.version, applied,
+		max(0, deadline.Sub(sqlStart)).Seconds()*1000, sqlElapsed.Seconds()*1000, redis.remaining.Seconds()*1000, redis.skipped, redis.elapsed.Seconds()*1000)
+}
+
+type loadRigRedisProbe struct {
+	version            int64
+	remaining, elapsed time.Duration
+	skipped, ok        bool
+}
+
+// SQL can exhaust the shared deadline before Redis gets a turn. A non-skipped
+// probe means we called the client. It cannot establish delivery on the wire.
+func loadRigProbeRedis(ctx context.Context, workspace string, lookup func(context.Context, string) (int64, error)) loadRigRedisProbe {
+	deadline, limited := ctx.Deadline()
+	start := time.Now()
+	probe := loadRigRedisProbe{remaining: max(0, deadline.Sub(start))}
+	if lookup == nil || ctx.Err() != nil || (limited && probe.remaining == 0) {
+		probe.skipped = true
+		return probe
+	}
+	version, err := lookup(ctx, workspace)
+	probe.elapsed = time.Since(start)
+	probe.version, probe.ok = version, err == nil
+	return probe
 }
 
 func loadRigSnapshot() loadRigProcessMetrics {
@@ -168,6 +227,7 @@ func loadRigSnapshot() loadRigProcessMetrics {
 	if counters == nil {
 		counters = map[string]int64{}
 	}
+	loadRigIssueDetailCounters(counters)
 	counters["bootstrapEncodingHits"] = bootstrapEncodingHits.Load()
 	counters["bootstrapEncodingStores"] = bootstrapEncodingStores.Load()
 	if gates := loadRigGates.Load(); gates != nil {
@@ -185,6 +245,14 @@ func loadRigSnapshot() loadRigProcessMetrics {
 	for name, value := range coordination.SharedCacheCounters() {
 		counters[name] = value
 	}
+	// The Redis workspace lock by route.
+	for name, value := range coordination.WorkspaceLockCounters() {
+		counters[name] = value
+	}
+	loadRigFreshnessRefusals.Range(func(key, value any) bool {
+		counters[loadRigFreshnessRefusalPrefix+key.(string)] = value.(*atomic.Int64).Load()
+		return true
+	})
 	return loadRigProcessMetrics{
 		PID: os.Getpid(), At: time.Now().UTC(),
 		HeapAllocBytes: memory.HeapAlloc, HeapInuseBytes: memory.HeapInuse, HeapSysBytes: memory.HeapSys, SysBytes: memory.Sys,

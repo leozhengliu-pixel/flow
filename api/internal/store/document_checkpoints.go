@@ -60,6 +60,16 @@ func (b *DocumentCheckpointBase) Close() {
 // BeginDocumentCheckpointBase loads the three snapshot fields without decoding
 // revision bodies or materializing the rich-text tree.
 func (s *SQLiteStore) BeginDocumentCheckpointBase(ctx context.Context, workspace, id string, version, contentVersion int64, stateOnly bool) (*DocumentCheckpointBase, error) {
+	return s.beginDocumentCheckpointBase(ctx, workspace, id, version, contentVersion, stateOnly, true)
+}
+
+// BeginDocumentBodyBase keeps a joined PATCH independent of installation,
+// including when the current document is large enough for streaming.
+func (s *SQLiteStore) BeginDocumentBodyBase(ctx context.Context, workspace, id string, version, contentVersion int64) (*DocumentCheckpointBase, error) {
+	return s.beginDocumentCheckpointBase(ctx, workspace, id, version, contentVersion, true, false)
+}
+
+func (s *SQLiteStore) beginDocumentCheckpointBase(ctx context.Context, workspace, id string, version, contentVersion int64, stateOnly, installed bool) (*DocumentCheckpointBase, error) {
 	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
 		return nil, err
@@ -73,7 +83,7 @@ func (s *SQLiteStore) BeginDocumentCheckpointBase(ctx context.Context, workspace
 	if size < 1 || size > int64(metadataWorkBytes())/5 {
 		return nil, ErrMetadataWorkBudget
 	}
-	if stateOnly && size >= checkpointDocumentStreamBytes {
+	if installed && stateOnly && size >= checkpointDocumentStreamBytes {
 		stamp, err := readMetadataStamp(ctx, tx, workspace)
 		if err != nil {
 			return nil, err
@@ -313,7 +323,7 @@ func (d *sqlDatabase) beginDurableCheckpointTx(ctx context.Context, options *sql
 		reset()
 		return nil, nil, err
 	}
-	return &sqlTx{Tx: tx, dialect: d.dialect, database: d, maxTransactionBytes: d.maxTransactionBytes, ctx: ctx}, reset, nil
+	return &sqlTx{Tx: countTx(ctx, tx, options, nil, 0), dialect: d.dialect, database: d, maxTransactionBytes: d.maxTransactionBytes, ctx: ctx}, reset, nil
 }
 
 func (s *SQLiteStore) beginDocumentCheckpointWrite(ctx context.Context) (*sqlTx, func(), error) {
@@ -388,11 +398,15 @@ func (s *SQLiteStore) StageDocumentCheckpoint(ctx context.Context, read *Documen
 	}
 	// Lock the authorization epoch through commit. Policy or membership
 	// mutations that entered before this request cannot escape the check.
+	// A checkpoint writes only its own tables, never a policy row, so it
+	// holds the epoch shared: checkpoints of other documents run together.
+	// (On MySQL the seeding INSERT IGNORE already share-locks an existing
+	// row; an exclusive read after it was a lock upgrade.)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING`, read.stamp.workspaceID); err != nil {
 		return checkpoint, err
 	}
 	var locked int64
-	if err := tx.QueryRowContext(ctx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+lock, read.stamp.workspaceID).Scan(&locked); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+authzEpochLockClause(s.dialect, authzEpochShared), read.stamp.workspaceID).Scan(&locked); err != nil {
 		return checkpoint, err
 	}
 	epoch, err := readAuthzEpoch(ctx, tx, read.stamp.workspaceID)

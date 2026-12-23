@@ -17,6 +17,7 @@ func WithSQLStatementArgsObserverForTesting(ctx context.Context, observe func(st
 }
 
 func observeSQLStatement(ctx context.Context, query string, args ...any) {
+	countRefreshStatement(ctx, query)
 	switch observe := ctx.Value(sqlStatementObserverKey{}).(type) {
 	case func(string):
 		if observe != nil {

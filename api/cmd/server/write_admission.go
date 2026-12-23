@@ -53,7 +53,7 @@ func markInteractiveWrites(next http.Handler) http.Handler {
 		}
 		ctx, admission := store.WithInteractiveWrite(r.Context(), requestArrival(r).Add(store.InteractiveWriteAdmissionBudget()))
 		writer := &writeAdmissionWriter{ResponseWriter: w, ctx: ctx, admission: admission}
-		next.ServeHTTP(writer, r.WithContext(ctx))
+		next.ServeHTTP(writer, r.WithContext(store.WithWriteSlotKind(ctx, r.Method, r.URL.Path)))
 	})
 }
 
@@ -160,6 +160,9 @@ func noteWriteRefusal(w http.ResponseWriter, err error) {
 // store refusal.
 func writeRefusalStage(err error) (telemetry.Stage, string) {
 	switch {
+	case errors.Is(err, store.ErrResourceAccessChanged):
+		// The access policy moved during every attempt.
+		return telemetry.Authorization, "access_changed"
 	case errors.Is(err, store.ErrWriteLockBusy):
 		return telemetry.WriteLockWait, "write_lock_busy"
 	case errors.Is(err, store.ErrMetadataWorkBudget):

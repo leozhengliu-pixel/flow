@@ -22,6 +22,12 @@ func TestSmallProjectWritesPrepareBeforeMembershipLock(t *testing.T) {
 			name = "create"
 		}
 		t.Run(name, func(t *testing.T) {
+			if create && journalScaleDatabaseConfig(t).Driver == "mysql" {
+				for _, mode := range []string{"suspend", "success", "role-change"} {
+					t.Run(mode, func(t *testing.T) { checkMySQLProjectCreateMembership(t, mode) })
+				}
+				return
+			}
 			f := journalScaleDatabase(t)
 			workspace, actor := f.data.Workspace.URLKey, f.data.Viewer
 			const id = "prepared-project"
@@ -38,17 +44,12 @@ func TestSmallProjectWritesPrepareBeforeMembershipLock(t *testing.T) {
 			}
 			view := coldIncrementalReloadedView(t, f, workspace)
 			membershipReads, callbacks, events := 0, 0, 0
-			journalPrepared := false
 			view.SetRealtimeSink(func(_ string, _ domain.RealtimeEvent) { events++ })
 			ctx := WithSQLStatementObserver(ContextWithActor(t.Context(), actor), func(q string) {
-				journalPrepared = journalPrepared || strings.HasPrefix(q, "INSERT INTO record_journal(")
 				if strings.HasPrefix(q, "SELECT ") && strings.Contains(q, "FROM workspace_memberships") && strings.Contains(q, "status") {
 					membershipReads++
 					if view.dialect != "sqlite" && strings.Contains(q, " FOR SHARE") != (callbacks != 0) {
 						t.Errorf("unexpected membership lock at callback count %d: %s", callbacks, q)
-					}
-					if create && view.dialect == "mysql" && strings.Contains(q, " FOR SHARE") && !journalPrepared {
-						t.Error("project create took its membership lock before the journal was prepared")
 					}
 				}
 			})
@@ -87,20 +88,121 @@ func TestSmallProjectWritesPrepareBeforeMembershipLock(t *testing.T) {
 			} else if !errors.Is(err, ErrAuthForbidden) || events != 0 {
 				t.Fatalf("suspended actor's write published %d events: %v", events, err)
 			}
-			if create && view.dialect == "mysql" {
-				var writes int
-				if err := f.db.QueryRowContext(t.Context(), `SELECT
-					(SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?)+
-					(SELECT COUNT(*) FROM metadata_catalog WHERE workspace_key=? AND field='projects' AND record_key=?)+
-					(SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND aggregate_id=?)`,
-					workspace, id, workspace, id, f.data.Workspace.ID, id).Scan(&writes); err != nil || writes != 0 {
-					t.Fatalf("rejected create left %d writes: %v", writes, err)
-				}
-			}
 			if membershipReads != 2 || callbacks != 1 {
 				t.Fatalf("write made %d membership reads and %d callbacks", membershipReads, callbacks)
 			}
 		})
+	}
+}
+
+// MySQL takes the membership lock after preparing the journal. An epoch
+// conflict ends an attempt before persistence, so the next membership read
+// belongs to a new, unlocked preparation even if a callback already ran.
+func checkMySQLProjectCreateMembership(t *testing.T, mode string) {
+	t.Helper()
+	f := journalScaleDatabase(t)
+	workspace, actor := f.data.Workspace.URLKey, f.data.Viewer
+	workspaceID := f.data.Workspace.ID
+	const id = "prepared-project"
+	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+		t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
+	}
+	view := coldIncrementalReloadedView(t, f, workspace)
+	var steps []string
+	var events, hooks []string
+	view.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) { events = append(events, e.ID) })
+	view.SetWebhookSink(func(_ string, e domain.DomainEvent) { hooks = append(hooks, e.ID) })
+	ctx := WithSQLStatementObserver(ContextWithActor(t.Context(), actor), func(q string) {
+		switch {
+		case strings.HasPrefix(q, "SELECT m.generation,v.version,e.epoch,"):
+			steps = append(steps, "snapshot")
+		case strings.HasPrefix(q, "SELECT ") && strings.Contains(q, "FROM workspace_memberships") && strings.Contains(q, "status"):
+			switch {
+			case q == "SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?":
+				steps = append(steps, "member")
+			case strings.Contains(q, "LEFT JOIN team_memberships") && strings.HasSuffix(q, " FOR SHARE NOWAIT"):
+				steps = append(steps, "lock-member")
+			default:
+				t.Errorf("unexpected membership statement: %s", q)
+			}
+		case q == "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR UPDATE":
+			steps = append(steps, "lock-epoch")
+		case strings.HasPrefix(q, "INSERT INTO workspace_metadata_records("):
+			steps = append(steps, "project")
+		case strings.HasPrefix(q, "INSERT INTO domain_events("):
+			steps = append(steps, "event")
+		case strings.HasPrefix(q, "INSERT INTO record_journal("):
+			steps = append(steps, "journal")
+		}
+	})
+	before, err := readAuthzEpoch(t.Context(), f.db, workspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := false
+	err = view.CreateProjectRecord(ctx, workspace, domain.ProjectMutationInput{}, func(data *domain.Bootstrap, position *float64) (string, error) {
+		steps = append(steps, "callback-"+data.ViewerRole)
+		if position == nil {
+			t.Fatal("missing project position")
+		}
+		data.Projects = []domain.Project{{ID: id, Name: "Prepared by " + data.ViewerRole, Position: *position}}
+		if mode != "success" && !changed {
+			// A second writer must be able to change the grants before the
+			// callback returns. Do not include its SQL in the create trace.
+			change, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			q := "UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?"
+			if mode == "role-change" {
+				q = "UPDATE workspace_memberships SET role='admin' WHERE workspace_id=? AND user_id=?"
+			}
+			if _, err := f.db.ExecContext(change, q, workspaceID, actor.ID); err != nil {
+				return "", err
+			}
+			after, err := readAuthzEpoch(change, f.db, workspaceID)
+			if err != nil || before == after {
+				t.Fatalf("membership change did not advance the authorization epoch: %v", err)
+			}
+			changed = true
+		}
+		return id, nil
+	})
+
+	want := []string{"snapshot", "member", "callback-owner", "lock-epoch"}
+	if mode != "success" {
+		want = append(want, "snapshot", "member")
+	}
+	if mode == "role-change" {
+		want = append(want, "callback-admin", "lock-epoch")
+	}
+	if mode != "suspend" {
+		want = append(want, "project", "event", "journal", "lock-member")
+	}
+	if !slices.Equal(steps, want) {
+		t.Fatalf("create steps %v, want %v, err=%v", steps, want, err)
+	}
+	var records, catalog, persisted int
+	if readErr := f.db.QueryRowContext(t.Context(), `SELECT
+		(SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?),
+		(SELECT COUNT(*) FROM metadata_catalog WHERE workspace_key=? AND field='projects' AND record_key=?),
+		(SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND aggregate_id=?)`,
+		workspace, id, workspace, id, workspaceID, id).Scan(&records, &catalog, &persisted); readErr != nil {
+		t.Fatal(readErr)
+	}
+	if mode == "suspend" {
+		if !errors.Is(err, ErrAuthForbidden) || records+catalog+persisted+len(events)+len(hooks) != 0 {
+			t.Fatalf("suspended create records=%d catalog=%d persisted=%d events=%v hooks=%v err=%v", records, catalog, persisted, events, hooks, err)
+		}
+		return
+	}
+	if err != nil || records != 1 || catalog != 1 || persisted != 1 || len(events) != 1 || !slices.Equal(events, hooks) {
+		t.Fatalf("create records=%d catalog=%d persisted=%d events=%v hooks=%v err=%v", records, catalog, persisted, events, hooks, err)
+	}
+	wantName := "Prepared by owner"
+	if mode == "role-change" {
+		wantName = "Prepared by admin"
+	}
+	if got := documentPointStoredProject(t, f, id); got.Name != wantName {
+		t.Fatalf("stored project name %q, want %q", got.Name, wantName)
 	}
 }
 

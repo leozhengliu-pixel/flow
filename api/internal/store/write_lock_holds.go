@@ -1,8 +1,10 @@
 package store
 
 import (
+	"math"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,7 +37,43 @@ func noteWriteLockHold(holder *writeLockHolder, started time.Time) {
 	stats.holds.Add(1)
 	stats.nanos.Add(held)
 	storeMaxInt64(&stats.longest, held)
+	writeLockHoldBuckets[writeLockHoldBucket(held)].Add(1)
 }
+
+// Write-lock hold distribution (load measurement): every hold of a live
+// store's write lock counts in one bucket. Bucket i counts holds up to
+// writeLockHoldBucketBound(i), bounds growing by 2^(1/4) with exact
+// boundaries at the gate's 250 ms and 1 s thresholds.
+const writeLockHoldBucketCount = 96
+const writeLockFirstBound = 1e9 / (1 << 14)
+
+var writeLockHoldBuckets [writeLockHoldBucketCount]atomic.Int64
+
+// writeLockHoldBucketBound is bucket i's upper bound in nanoseconds.
+func writeLockHoldBucketBound(i int) int64 {
+	return int64(writeLockFirstBound * math.Exp2(float64(i)/4))
+}
+
+func writeLockHoldBucket(nanos int64) int {
+	if nanos <= writeLockHoldBucketBound(0) {
+		return 0
+	}
+	i := int(math.Ceil(4 * math.Log2(float64(nanos)/writeLockFirstBound)))
+	for i > 0 && writeLockHoldBucketBound(i-1) >= nanos {
+		i-- // float rounding at a bound
+	}
+	return min(i, writeLockHoldBucketCount-1)
+}
+
+// WriteLockHoldBucketKey names bucket i in ColdMetricsSnapshot; its value
+// counts holds up to WriteLockHoldBucketBoundNanos(i).
+func WriteLockHoldBucketKey(i int) string { return "writeLockHoldBucket " + strconv.Itoa(i) }
+
+// WriteLockHoldBucketBoundNanos is the upper bound of hold bucket i.
+func WriteLockHoldBucketBoundNanos(i int) int64 { return writeLockHoldBucketBound(i) }
+
+// WriteLockHoldBuckets is the number of hold buckets.
+const WriteLockHoldBuckets = writeLockHoldBucketCount
 
 // writeLockHoldSkipped are frames of the lock and of the shared mutation
 // plumbing, which name no writer.

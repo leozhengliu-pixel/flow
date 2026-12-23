@@ -335,6 +335,9 @@ func writeAuthorizationReadFailure(w http.ResponseWriter, r *http.Request, err e
 	} else {
 		logResourceReadFailure(r, telemetry.Authorization.String(), authorizationErrorCode(err), workBudgetLogAttrs(err)...)
 	}
+	if errors.Is(err, store.ErrResourceAccessChanged) {
+		noteWriteRefusal(w, err)
+	}
 	if retryAfter > 0 {
 		writeProjectionBusy(w, retryAfter)
 	} else if !writeRequestCanceled(w, err) {

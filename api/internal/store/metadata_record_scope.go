@@ -52,6 +52,15 @@ func metadataRecordScopeFromContext(ctx context.Context) (MetadataRecordScope, b
 	return scope, ok
 }
 
+// wholeWorkspaceContext drops the record scope of a write. A refresh installs
+// the whole workspace, whatever the write that needs it selected.
+func wholeWorkspaceContext(ctx context.Context) context.Context {
+	if _, scoped := metadataRecordScopeFromContext(ctx); scoped {
+		ctx = context.WithValue(ctx, metadataRecordScopeKey{}, nil)
+	}
+	return ctx
+}
+
 func metadataRecordFields(scope MetadataRecordScope) []string {
 	fields := []string{}
 	for _, field := range scope.Fields {
