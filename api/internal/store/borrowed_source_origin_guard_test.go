@@ -376,9 +376,12 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Session creation uses the same expected-source swap as summary writes after commit.
 		"logical_publication.go": "acdc6bbe10b3bb8e08e5b272f5392dc0f99e092b63e2eaff2f51d87740f8b4ad",
 		// The editor binds the membership query to its own SQL snapshot.
-		// The reader closes before the callback, and only the committed
-		// overlay can acquire a retained logical source.
-		"document_save_record_fence.go": "d4a48b7bc7fa5a78c0793ec479f1028a2b0c1a78b7112e4ea4d9cf90dd8a787a",
+		// It takes the installed copy before the snapshot's first read, copies
+		// only project IDs from it and releases it before the callback. The
+		// transaction stays with the attempt. The committed overlay derives its
+		// lookup indexes from the source it retains, and that source is
+		// released with the installation.
+		"document_save_record_fence.go": "207560da8f9fdb1e27f2bcab1fa9601647d2206deb5160c19fe801bb8b6a009b",
 		// Authority exports only workspace ID and epoch for the session handoff.
 		// Bind the scalar epoch to the existing reader, workspace and stamp without retaining another source.
 		// Stage accounting retains only durations and a fixed source label, never the reader or policy.

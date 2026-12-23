@@ -113,8 +113,13 @@ func (s *SQLiteStore) recordJournalUncoveredSQL(keyRestriction string) string {
 }
 
 func (s *SQLiteStore) recordJournalWorkspaceMarkersSQL() string {
-	return `EXISTS(SELECT 1 FROM record_journal_event_pending p WHERE p.workspace_id=` + recordJournalIdentitySQL(s.dialect, "w.workspace_id") + `)
-		OR EXISTS(SELECT 1 FROM record_journal j WHERE j.workspace_id=` + recordJournalIdentitySQL(s.dialect, "w.workspace_id") + ` AND j.seq IS NULL AND ` + recordJournalMissingSequenceSQL(s.dialect) + `)`
+	id := recordJournalIdentitySQL(s.dialect, "w.workspace_id")
+	return s.recordJournalMarkersSQL("p.workspace_id="+id, "j.workspace_id="+id)
+}
+
+func (s *SQLiteStore) recordJournalMarkersSQL(pending, journal string) string {
+	return `EXISTS(SELECT 1 FROM record_journal_event_pending p WHERE ` + pending + `)
+		OR EXISTS(SELECT 1 FROM record_journal j WHERE ` + journal + ` AND j.seq IS NULL AND ` + recordJournalMissingSequenceSQL(s.dialect) + `)`
 }
 
 func queryStrings(ctx context.Context, db *sqlDatabase, query string, args ...any) ([]string, error) {
