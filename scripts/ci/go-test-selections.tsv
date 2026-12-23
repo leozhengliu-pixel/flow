@@ -232,6 +232,7 @@ dialect	./cmd/server	TestConsentWireTimestampErrors
 dialect	./cmd/server	TestContentFeedFollowsItsSource
 dialect	./cmd/server	TestContentStatePermissions
 dialect	./cmd/server	TestContentStateRouteDifferential
+dialect	./cmd/server	TestCreatedNotificationFollowsAccess
 dialect	./cmd/server	TestCreatedWorkspaceSurvivesRestart
 dialect	./cmd/server	TestCreatedWorkspacesHoldOneSourceCharge
 dialect	./cmd/server	TestCreationProjectionScope

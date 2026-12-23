@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,5 +49,44 @@ func TestInboxListWhileAWriteHoldsTheWorkspace(t *testing.T) {
 	close(release)
 	if err := <-written; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A stream names a new notification only when its recipient can open what it is
+// about, as the Inbox does.
+func TestCreatedNotificationFollowsAccess(t *testing.T) {
+	p := newNoticePeers(t)
+	client, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Inbox reader", idgen.New("inbox-created-")+"@example.com", "member")
+	issue, now := p.issue(t, noticeMarker, "private", p.data.Viewer), time.Now().UTC()
+	document := domain.Document{ID: idgen.New("notice_document_"), Title: noticeMarker, Creator: p.data.Viewer, TeamIDs: []string{issue.Team.ID}, CreatedAt: now, UpdatedAt: now}
+	document.SlugID = document.ID
+	p.seed(t, func(data *domain.Bootstrap) { data.Documents = append(data.Documents, document) })
+	streams := map[string]*inboxStream{}
+	for _, mode := range []string{"", "?sync=2"} {
+		streams[mode] = openInboxStream(t, client, p.peers.first.URL, p.workspace, mode)
+	}
+	// Signals of one write go out in the order of their IDs.
+	hiddenIssue, hiddenDocument, open := idgen.New("created_a_"), idgen.New("created_b_"), idgen.New("created_c_")
+	p.seed(t, func(data *domain.Bootstrap) {
+		for _, notice := range []domain.Notification{
+			{ID: hiddenIssue, Type: "comment", Category: "comments", SourceType: "issue", SourceID: issue.ID, IssueID: issue.ID},
+			{ID: hiddenDocument, Type: "documentMention", Category: "mentions", SourceType: "document", SourceID: document.ID, Title: noticeMarker},
+			{ID: open, Type: "integration", Category: "integrations", SourceType: "integration", SourceID: "connection", Title: "Connected"},
+		} {
+			notice.RecipientID, notice.Actor, notice.CreatedAt, notice.UpdatedAt = user.ID, data.Viewer, now, now
+			data.Notifications = append(data.Notifications, notice)
+		}
+	})
+	for mode, stream := range streams {
+		for deadline := time.Now().Add(10 * time.Second); !strings.Contains(stream.String(), open); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("stream %q does not name the open notification", mode)
+			}
+		}
+		for name, id := range map[string]string{"issue": hiddenIssue, "document": hiddenDocument} {
+			if strings.Contains(stream.String(), id) {
+				t.Errorf("stream %q names the notification about a hidden %s", mode, name)
+			}
+		}
 	}
 }

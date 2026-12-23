@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -89,7 +90,17 @@ func (s *server) admitRealtimePresence(w http.ResponseWriter, r *http.Request, s
 		if session == nil {
 			return visible, true
 		}
-		if !s.authorizeAuthenticationPolicy(w, r, session.metadata, session.metadata.ViewerRole) {
+		// A session that ended meanwhile fails the sign-in rules too, but its
+		// answer asks for a new sign-in.
+		refused := &scimBulkRecorder{header: http.Header{}}
+		if !s.authorizeAuthenticationPolicy(refused, r, session.metadata, session.metadata.ViewerRole) {
+			if s.streamCredentialEnded(r.Context()) {
+				writeStreamCredentialError(w, errStreamCredentialEnded)
+				return nil, false
+			}
+			maps.Copy(w.Header(), refused.header)
+			w.WriteHeader(refused.status)
+			_, _ = w.Write(refused.body.Bytes())
 			return nil, false
 		}
 		err = s.checkRealtimeCredential(r, session)
@@ -117,7 +128,12 @@ func (s *server) admitRealtimePresence(w http.ResponseWriter, r *http.Request, s
 			}
 		}
 		if !writeAuthorizationReadFailure(w, r, err) {
-			writeError(w, http.StatusForbidden, "You don't have access to this workspace")
+			if s.streamCredentialEnded(r.Context()) {
+				err = errStreamCredentialEnded
+			} else {
+				err = errStreamAccessRefused
+			}
+			writeStreamCredentialError(w, err)
 		}
 		return nil, false
 	}

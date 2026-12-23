@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,8 +25,9 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 }
 
 // openingStatus is the answer to a stream that waited for room until its
-// credential had to be read again. before runs when that read begins.
-func (f *streamCredentialFixture) openingStatus(t *testing.T, service *server, host *httptest.Server, client *http.Client, before func()) (int, http.Header) {
+// credential had to be read again. waits runs while it waits, and before when
+// that read begins.
+func (f *streamCredentialFixture) openingStatus(t *testing.T, service *server, host *httptest.Server, client *http.Client, waits, before func()) (int, http.Header) {
 	t.Helper()
 	var armed atomic.Bool
 	service.realtime.credentials.mu.Lock()
@@ -53,6 +55,7 @@ func (f *streamCredentialFixture) openingStatus(t *testing.T, service *server, h
 	}()
 	streamWait(t, "the opening that waits for room", func() bool { return budget.waiters.Load() > waiting })
 	time.Sleep(streamCredentialAge + 100*time.Millisecond)
+	waits()
 	armed.Store(true)
 	budget.release(held)
 	select {
@@ -89,16 +92,22 @@ func TestStreamOpeningIsRefusedLikeARequest(t *testing.T) {
 		}
 	}})
 	statuses := map[int]int{}
-	for _, ending := range endings {
-		t.Run(ending.name, func(t *testing.T) {
-			client, end := ending.start(f, t)
-			got, _ := f.openingStatus(t, f.peers.servers[0], f.peers.first, client, func() { end(0) })
-			want := authRequestStatus(t, client, http.MethodGet, f.peers.first.URL+"/api/issue-records", nil, f.workspace)
-			statuses[want]++
-			if got != want {
-				t.Errorf("the opening answered %d, a request %d", got, want)
-			}
-		})
+	for _, waiting := range []bool{true, false} {
+		for _, ending := range endings {
+			t.Run(fmt.Sprintf("%s/waiting=%t", ending.name, waiting), func(t *testing.T) {
+				client, end := ending.start(f, t)
+				waits, before := func() { end(0) }, func() {}
+				if !waiting {
+					waits, before = before, waits
+				}
+				got, _ := f.openingStatus(t, f.peers.servers[0], f.peers.first, client, waits, before)
+				want := authRequestStatus(t, client, http.MethodGet, f.peers.first.URL+"/api/issue-records", nil, f.workspace)
+				statuses[want]++
+				if got != want {
+					t.Errorf("the opening answered %d, a request %d", got, want)
+				}
+			})
+		}
 	}
 	if statuses[http.StatusUnauthorized] < 2 || statuses[http.StatusForbidden] < 2 {
 		t.Errorf("the requests' answers do not tell the cases apart: %v", statuses)
@@ -222,7 +231,7 @@ func TestStreamCredentialReadOnABusyServer(t *testing.T) {
 	}
 
 	var held func()
-	status, header := f.openingStatus(t, service, host, application, func() { held = busy() })
+	status, header := f.openingStatus(t, service, host, application, func() {}, func() { held = busy() })
 	held()
 	if status != http.StatusServiceUnavailable || header.Get("Retry-After") == "" {
 		t.Errorf("the opening on the busy server answered %d with Retry-After %q", status, header.Get("Retry-After"))

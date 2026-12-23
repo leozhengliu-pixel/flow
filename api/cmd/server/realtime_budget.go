@@ -508,7 +508,11 @@ func (s *server) writeProjectedRealtime(w http.ResponseWriter, r *http.Request, 
 		if releasePayload != nil {
 			defer releasePayload()
 		}
-		visible = len(projected.Payload) != 0
+		// Most streams are not the recipient's. Only the recipient's asks
+		// whether it can still open what the notification is about.
+		if visible = err == nil && len(projected.Payload) != 0; visible {
+			visible, err = s.notificationReadable(r.Context(), workspaceKey(r), credential.userID, event.AggregateID)
+		}
 	} else {
 		projected, visible, err = s.sessionEventFallback(r, session, event)
 	}
