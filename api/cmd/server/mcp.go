@@ -62,6 +62,8 @@ type mcpActor struct {
 	User                domain.User
 	APIKey              domain.APIKey
 	AuthorizationUserID string
+	// requester holds the person's role and teams for checks on stored records.
+	requester *domain.Bootstrap
 	// Run is set for an agent run token (agent_run_tokens.go): tool calls then act as the run's principal.
 	Run *agentRunGrant
 }

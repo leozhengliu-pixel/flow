@@ -91,13 +91,24 @@ func (s *server) mcpAttachmentTarget(data domain.Bootstrap, tool string, args ma
 }
 
 // authorizeWrite makes the checks in front of the REST route that adds a file or
-// a link (route) to an issue; a document's own check is in mcpAttachmentTarget.
+// a link to an issue or a file to a document.
 // Run it before a file is stored. The result repeats the check of the edit
 // access on the stored issue, for the write: the issue can move to another team
 // or lose a grant in between. A grant inherited from a parent issue is not read
 // again.
 func (t mcpAttachmentTarget) authorizeWrite(ctx context.Context, s *server, actor mcpActor, data domain.Bootstrap, route string, input any) (func(domain.Issue) bool, error) {
 	if t.onDocument() {
+		path := "/api/documents/" + pathID(t.document.ID) + "/attachments"
+		request, err := internalJSONRequest(mcpRouteContext(ctx, actor), http.MethodPost, path, map[string]string{"id": t.document.ID}, nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.authorizeMCPRequest(request, actor); err != nil {
+			return nil, err
+		}
+		if !s.canAttachDocument(ctx, data, t.document) {
+			return nil, mcpDocumentNotEditable(t.document)
+		}
 		return nil, nil
 	}
 	path := "/api/issue-records/" + pathID(t.issue.ID) + "/" + route
@@ -462,6 +473,9 @@ func (s *server) deleteMCPAttachment(ctx context.Context, actor mcpActor, data d
 		return nil, fmt.Errorf("attachment not found")
 	}
 	target := mcpAttachmentTarget{document: data.Documents[index]}
+	if _, err := target.authorizeWrite(ctx, s, actor, data, "attachments", nil); err != nil {
+		return nil, err
+	}
 	if err := s.deleteDocumentAttachment(ctx, actor.WorkspaceKey, target.document.ID, id); err != nil {
 		return nil, target.writeError(err)
 	}
