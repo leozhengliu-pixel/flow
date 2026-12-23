@@ -244,6 +244,7 @@ dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
 dialect	./cmd/server	TestIssueToolReleaseAccess
+dialect	./cmd/server	TestPersonalToolWrites
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
 dialect	./cmd/server	TestServingResidentImageAccessorCallers

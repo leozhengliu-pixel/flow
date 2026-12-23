@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Applications acting for a person can edit status updates as the author or a workspace administrator and save the person’s drafts. Reminders require a direct request from the recipient.
 - Stored application keys need `initiative:write` to post or edit initiative updates on someone’s behalf.
 - Starting a coding session from a tool checks issue edit access and workspace AI settings. Requests on a delegated issue keep the requester’s identity.
 - Issue tools keep links to releases outside the caller’s view. Changing release links requires write access and the releases feature, including when clearing a list.
