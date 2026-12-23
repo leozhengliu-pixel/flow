@@ -194,17 +194,6 @@ type apiKeyUpdate struct {
 func (s *server) updateAPIKeyWithStore(w http.ResponseWriter, r *http.Request, repo *store.SQLiteStore, input apiKeyUpdate, actor domain.User) {
 	id, name, scopes, teamIDs, restrictionValue, expiresAt := input.id, input.name, input.scopes, input.teamIDs, input.restrictionValue, input.expiresAt
 	var updated domain.APIKey
-	if repo.BoundedMetadataEnabled() && input.nameSet {
-		exists, err := repo.APIKeyNameExists(r.Context(), workspaceKey(r), actor.ID, name, id)
-		if err != nil {
-			respondMutation(w, err, http.StatusOK, nil)
-			return
-		}
-		if exists {
-			respondMutation(w, fmt.Errorf("%w: API key name already exists", errInvalid), http.StatusOK, nil)
-			return
-		}
-	}
 	err := repo.MutateWorkspaceScopedWithAggregate(r.Context(), workspaceKey(r), "api_key.updated", map[string]any{
 		"id": id, "name": name, "scopes": scopes, "teamIds": teamIDs, "teamRestriction": restrictionValue, "expiresAt": expiresAt,
 	}, store.MetadataRecordScope{
@@ -223,7 +212,15 @@ func (s *server) updateAPIKeyWithStore(w http.ResponseWriter, r *http.Request, r
 		current := &data.APIKeys[index]
 		before := *current
 		if input.nameSet {
-			if !repo.BoundedMetadataEnabled() {
+			if repo.BoundedMetadataEnabled() {
+				exists, err := repo.APIKeyNameExists(r.Context(), workspaceKey(r), current.CreatorID, name, id)
+				if err != nil {
+					return "", err
+				}
+				if exists {
+					return "", fmt.Errorf("%w: API key name already exists", errInvalid)
+				}
+			} else {
 				for _, existing := range data.APIKeys {
 					if existing.ID != id && existing.RevokedAt == nil && existing.CreatorID == current.CreatorID && strings.EqualFold(strings.TrimSpace(existing.Name), name) {
 						return "", fmt.Errorf("%w: API key name already exists", errInvalid)

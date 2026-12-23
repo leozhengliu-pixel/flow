@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Check a new API key name against the owner's other keys when an administrator renames it.
 - Apply the team list sent when editing an API key and check that the person making the edit can use each newly added team.
 - Require the permission to edit initiatives for changing a project's initiative links from the project, as for an edit of the initiative. Adding or removing a link on a project, or creating a project with one, now follows Settings › Security (and the `initiative:write` scope of an application's key) and answers 403 otherwise; such an edit stores nothing. Sending the unchanged list back needs no permission, and a project created from a template leaves out the template's initiatives instead.
 - Show a project's initiatives read-only on the project page to a member who may not edit initiatives, and leave a template's initiatives out of that member's new project.

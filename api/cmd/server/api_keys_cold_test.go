@@ -421,6 +421,19 @@ func TestAPIKeyAndMCPSettingsRoutes(t *testing.T) {
 		{"update-scopes-teams", keys, run(update(member, "sw450-key-member", map[string]any{"scopes": []string{"read"}, "teamIds": []string{f.public}}), update(member, "sw450-key-member-selected", map[string]any{"teamRestriction": nil}), list(member))},
 		{"update-other-member", keys, run(update(member, "sw450-key-admin", map[string]any{"name": "Taken over"}), update(guest, "sw450-key-member", map[string]any{"name": "Guest edit"}))},
 		{"update-admin-other", keys, run(update(admin, "sw450-key-member", map[string]any{"name": "Admin renamed", "expiresAt": nil}), list(member))},
+		{"admin-rename-owner", keys, run(func(t *testing.T, s *server, out *trace) {
+			for _, test := range []struct {
+				name string
+				want int
+			}{{"MEMBER SELECTED", http.StatusBadRequest}, {"Admin key", http.StatusOK}} {
+				body := fmt.Sprintf(`{"name":%q}`, test.name)
+				w := apiKeysColdDo(s, http.MethodPatch, "/api/api-keys/sw450-key-member", body, workspace, admin, "")
+				if w.Code != test.want {
+					t.Errorf("admin rename to %q: status %d, want %d", test.name, w.Code, test.want)
+				}
+				record(out, "rename", w)
+			}
+		}, list(member))},
 		{"update-revoked-missing", keys, run(update(owner, "sw450-key-owner-revoked", map[string]any{"name": "Revived"}), update(owner, "sw450-missing", map[string]any{"name": "Missing"}))},
 		{"rotate", keys, run(append([]step{rotate(member, "sw450-key-member"), rotate(member, "sw450-key-admin"), rotate(owner, "sw450-key-owner-revoked"), list(member)}, probeTokens()...)...)},
 		{"revoke-own", keys, run(with(probeTokens(), revoke(owner, "sw450-key-owner"), list(owner))...)},
