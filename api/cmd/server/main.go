@@ -1394,6 +1394,7 @@ func (s *server) bootstrap(w http.ResponseWriter, r *http.Request) {
 		store.OmitAdminPrivateTeamsFromDirectory(&data)
 	}
 	filterBootstrapForAPIKey(&data, r)
+	s.filterCycleResources(r, &data)
 	if err := s.filterPreferenceIssueTeams(r, &data); err != nil {
 		issueRecordsError(w, err)
 		return
@@ -2188,6 +2189,15 @@ func (s *server) deleteWorkspaceLogo(w http.ResponseWriter, r *http.Request) {
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
+func newTeamSettings(data *domain.Bootstrap, team domain.Team, defaults domain.TeamCreationDefaults) domain.TeamSettings {
+	settings := domain.TeamSettings{TeamID: team.ID, Timezone: "Etc/UTC", EstimateType: "notUsed", DefaultStateID: sharedDefaultStateID(data), Access: "public", MembershipRestriction: "open", SettingsPermission: "allMembers", LabelPermission: "allMembers", TemplatePermission: "allMembers", AgentSkillPermission: "allMembers", LoopPermission: "allMembers", MemberPermission: "allMembers", PinnedViewPermission: "allMembers", SlackNotifications: map[string]bool{}, PRAutomations: map[string]string{}, StaleMonths: 6, AutoArchiveMonths: 6, ProgressOrder: "first", TriageEnabled: true, TriageAction: "none", ReleaseAutomations: []domain.TeamAutomationRule{}, TriageRules: []domain.TeamAutomationRule{}, AgentSkills: []domain.TeamAgentSkill{}, ResolvedSummaries: true}
+	defaults.Apply(&settings)
+	if team.Private {
+		settings.Access = "private"
+	}
+	return settings
+}
+
 func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 	workspaceKey := r.PathValue("workspaceKey")
 	var input struct {
@@ -2265,16 +2275,14 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		if data.TeamSettings == nil {
 			data.TeamSettings = map[string]domain.TeamSettings{}
 		}
-		settings := domain.TeamSettings{TeamID: team.ID, Timezone: "Etc/UTC", EstimateType: "notUsed", DefaultStateID: sharedDefaultStateID(data), Access: "public", MembershipRestriction: "open", SettingsPermission: "allMembers", LabelPermission: "allMembers", TemplatePermission: "allMembers", AgentSkillPermission: "allMembers", LoopPermission: "allMembers", MemberPermission: "allMembers", PinnedViewPermission: "allMembers", SlackNotifications: map[string]bool{}, PRAutomations: map[string]string{}, StaleMonths: 6, AutoArchiveMonths: 6, ProgressOrder: "first", TriageEnabled: true, TriageAction: "none", ReleaseAutomations: []domain.TeamAutomationRule{}, TriageRules: []domain.TeamAutomationRule{}, AgentSkills: []domain.TeamAgentSkill{}, ResolvedSummaries: true}
-		// The operator's team defaults (defaults.team in the config file); a
-		// team that copies another team's settings takes that team's instead.
-		teamDefaults.Apply(&settings)
+		settings := newTeamSettings(data, team, teamDefaults)
 		sourceTeamID := input.CopyFromTeamID
 		if input.ParentTeamID != "" {
 			sourceTeamID = input.ParentTeamID
 		}
 		if sourceTeamID != "" {
 			if source, exists := data.TeamSettings[sourceTeamID]; exists {
+				source.Access = settings.Access
 				settings = source
 				settings.TeamID = team.ID
 				settings.SlackNotifications = map[string]bool{}
@@ -2284,11 +2292,6 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 			settings.Timezone = input.Timezone
 		} else if creatorTimezone != "" {
 			settings.Timezone = creatorTimezone
-		}
-		if input.Private {
-			settings.Access = "private"
-		} else {
-			settings.Access = "public"
 		}
 		settings.ParentTeamID = input.ParentTeamID
 		settings.InheritIssueEstimation = input.ParentTeamID != ""
@@ -3097,17 +3100,9 @@ func (s *server) getSharedView(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
 	for _, item := range data.SavedViews {
 		if item.ShareToken == token {
-			// A public view link must not disclose a private team or project
-			// identifier to an unauthenticated visitor.
-			if item.Scope == "team" && slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == item.TeamID && team.Private }) {
+			// The shared view read returns only teams that prevent sharing.
+			if len(data.Teams) != 0 {
 				break
-			}
-			if item.ProjectID != "" {
-				if project, err := fullProjectByID(&data, item.ProjectID); err == nil && slices.ContainsFunc(project.TeamIDs, func(teamID string) bool {
-					return slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID && team.Private })
-				}) {
-					break
-				}
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"view": item, "workspace": data.Workspace})
 			return
@@ -3318,11 +3313,11 @@ func (s *server) updateCycle(w http.ResponseWriter, r *http.Request) {
 			cycle.Insight = map[string]string{"measure": measure, "slice": slice, "segment": segment}
 		}
 		if unchangedEdit(before, *cycle) && len(data.Favorites) == favoritesBefore {
-			updated = before
+			updated = s.cycleForViewer(r, data, before)
 			return store.ErrNoMutation
 		}
 		cycle.UpdatedAt = time.Now().UTC()
-		updated = *cycle
+		updated = s.cycleForViewer(r, data, *cycle)
 		return nil
 	})
 	s.respondCycle(w, r, err, updated)
@@ -3347,7 +3342,7 @@ func (s *server) startCycle(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		startCycleOn(cycle, clock)
-		started = *cycle
+		started = s.cycleForViewer(r, data, *cycle)
 		return nil
 	})
 	s.respondCycle(w, r, err, started)
@@ -3772,8 +3767,8 @@ func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var updated domain.Project
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "project.updated")
-	s.answerLinkEdit(w, r, "projects", id, input.Initiatives, func() any { return updated }, func(removable func(string) bool, epoch string) error {
-		mutate := projectEditWithSuggestionPrune(postCommit, id, input, removable, &updated)
+	s.answerProjectEdit(w, r, id, input, &updated, func(removable func(string) bool, epoch string) error {
+		mutate := projectEditWithSuggestionPrune(ctx, postCommit, id, input, removable, &updated)
 		return s.store.UpdatePortfolioProject(store.WithExpectedAuthzEpoch(ctx, epoch), workspaceKey(r), id, input, mutate)
 	})
 }
@@ -4187,7 +4182,7 @@ func (s *server) updateInitiativeComment(w http.ResponseWriter, r *http.Request)
 			return errNotFound
 		}
 		comment := &initiative.Comments[index]
-		if comment.User.ID != data.Viewer.ID && !s.authDisabled {
+		if !ownComment(data, *comment) && !s.authDisabled {
 			return store.ErrAuthForbidden
 		}
 		if input.ExpectedVersion != nil && comment.Version != *input.ExpectedVersion {
@@ -4226,7 +4221,7 @@ func (s *server) deleteInitiativeComment(w http.ResponseWriter, r *http.Request)
 		if index < 0 {
 			return errNotFound
 		}
-		if initiative.Comments[index].User.ID != data.Viewer.ID && !s.authDisabled && !workspaceAdminRole(data.ViewerRole) {
+		if !canModerateComment(data, initiative.Comments[index]) && !s.authDisabled {
 			return store.ErrAuthForbidden
 		}
 		deleteCommentThread(&initiative.Comments, commentID)
@@ -4856,7 +4851,7 @@ func (s *server) updateProjectComment(w http.ResponseWriter, r *http.Request) {
 			return errNotFound
 		}
 		comment := &project.Comments[index]
-		if comment.User.ID != data.Viewer.ID {
+		if !ownComment(data, *comment) {
 			return store.ErrAuthForbidden
 		}
 		if input.ExpectedVersion != nil && comment.Version != *input.ExpectedVersion {
@@ -4894,7 +4889,7 @@ func (s *server) deleteProjectComment(w http.ResponseWriter, r *http.Request) {
 		if index < 0 {
 			return errNotFound
 		}
-		if project.Comments[index].User.ID != data.Viewer.ID && !s.authDisabled && !workspaceAdminRole(data.ViewerRole) {
+		if !canModerateComment(data, project.Comments[index]) && !s.authDisabled {
 			return store.ErrAuthForbidden
 		}
 		project.Comments = slices.DeleteFunc(project.Comments, func(comment domain.Comment) bool {
@@ -5569,6 +5564,10 @@ func (s *server) updateComment(w http.ResponseWriter, r *http.Request) {
 		if index < 0 {
 			return errNotFound
 		}
+		// Whoever may edit the issue resolves a thread; the text is its author's.
+		if commentUpdateHasBody(input) && !ownComment(data, data.Comments[issueID][index]) && !s.authDisabled {
+			return store.ErrAuthForbidden
+		}
 		if input.ExpectedVersion != nil && data.Comments[issueID][index].Version != *input.ExpectedVersion {
 			current = data.Comments[issueID][index]
 			return errConflict
@@ -5599,16 +5598,21 @@ func (s *server) updateComment(w http.ResponseWriter, r *http.Request) {
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
+// deleteComment removes a comment and its replies. The author or a workspace
+// admin may delete it.
 func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	issueID, commentID := r.PathValue("id"), r.PathValue("commentId")
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "comment.deleted", issueID, map[string]string{"commentId": commentID}, func(data *domain.Bootstrap) error {
-		before := len(data.Comments[issueID])
+		index := slices.IndexFunc(data.Comments[issueID], func(comment domain.Comment) bool { return comment.ID == commentID })
+		if index < 0 {
+			return errNotFound
+		}
+		if !canModerateComment(data, data.Comments[issueID][index]) && !s.authDisabled {
+			return store.ErrAuthForbidden
+		}
 		data.Comments[issueID] = slices.DeleteFunc(data.Comments[issueID], func(comment domain.Comment) bool {
 			return comment.ID == commentID || (comment.ParentID != nil && *comment.ParentID == commentID)
 		})
-		if len(data.Comments[issueID]) == before {
-			return errNotFound
-		}
 		data.ThreadSubscriptions = slices.DeleteFunc(data.ThreadSubscriptions, func(item domain.ThreadSubscription) bool {
 			return item.IssueID == issueID && item.CommentID == commentID
 		})
