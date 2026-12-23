@@ -362,6 +362,8 @@ dialect	./cmd/server	TestMessagePointDifferential
 dialect	./cmd/server	TestNativeDiscussionWriteGolden
 dialect	./cmd/server	TestNotificationAccessFailureEndsAfterItsAttempts
 dialect	./cmd/server	TestNotificationDeliveryFollowsIssueAccess
+dialect	./cmd/server	TestNotificationDeliveryFollowsSettingsAndSessions
+dialect	./cmd/server	TestNotificationDeliveryFollowsTheDocumentPage
 dialect	./cmd/server	TestNotificationDeliveryFollowsSourceAccess
 dialect	./cmd/server	TestNotificationDigestLeavesOutUnreadableIssues
 dialect	./cmd/server	TestNotificationPointOutcomes

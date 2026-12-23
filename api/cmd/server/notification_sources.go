@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"time"
@@ -31,20 +32,53 @@ func outdatedProjectUpdateReminder(notification domain.Notification) bool {
 	return projectUpdateReminder(notification) && (notification.ArchivedAt != nil || notification.DeletedAt != nil || time.Since(notification.CreatedAt) > projectUpdateReminderAge)
 }
 
-// notificationSources are the projects, initiatives and reviews that
+// notificationSources are the projects, initiatives, reviews and webhooks that
 // notifications are about.
-type notificationSources struct{ projects, initiatives, reviews []string }
+type notificationSources struct{ projects, initiatives, reviews, webhooks []string }
 
 func (n *notificationSources) add(other notificationSources) {
 	n.projects = append(n.projects, other.projects...)
 	n.initiatives = append(n.initiatives, other.initiatives...)
 	n.reviews = append(n.reviews, other.reviews...)
+	n.webhooks = append(n.webhooks, other.webhooks...)
+}
+
+// codingSessionSource replaces a coding session by what its thread belongs to,
+// and reports whether the person may open a session without such a resource.
+// It is the rule of the session's page (codingSessionAnchorAccess).
+func (s *server) codingSessionSource(ctx context.Context, workspace string, access store.AccessContext, notification domain.Notification) (domain.Notification, bool, error) {
+	viewer, role := domain.User{ID: access.ViewerID()}, access.ViewerRole()
+	if notification.SourceID == "" {
+		return notification, workspaceAdminRole(role), nil
+	}
+	task, err := s.store.AgentTask(ctx, workspace, notification.SourceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return notification, false, nil
+	}
+	if err != nil {
+		return notification, false, err
+	}
+	switch task.ResourceType {
+	case "", "issue":
+		notification.IssueID = task.IssueID
+		return notification, task.IssueID != "", nil
+	case "document":
+		notification.SourceType, notification.SourceID = "document", task.ResourceID
+		return notification, task.ResourceID != "", nil
+	case "project":
+		notification.SourceType, notification.SourceID = "project", task.ResourceID
+		return notification, task.ResourceID != "", nil
+	case codingEnvironmentAnchorResource:
+		return notification, workspaceAdminRole(role), nil
+	}
+	return notification, codingAnchorAccess(viewer, role, task) == nil, nil
 }
 
 // sourcesOf is what a notification without an issue or a document is about.
 // known is false when it is about updates but does not say of which projects or
 // initiatives. A Pulse summary is about every update it lists, because its text
-// names their sources together. Workspace notices name no source.
+// names their sources together. The greetings of the workspace name no source.
+// TestEveryNotificationSourceHasADeliveryRule lists every kind of source.
 func sourcesOf(notification domain.Notification) (sources notificationSources, known bool) {
 	if notification.ReviewID != "" {
 		sources.reviews = []string{notification.ReviewID}
@@ -57,6 +91,8 @@ func sourcesOf(notification domain.Notification) (sources notificationSources, k
 		sources.projects = appendUnique(sources.projects, notification.SourceID)
 	case "initiative":
 		sources.initiatives = []string{notification.SourceID}
+	case "webhook":
+		sources.webhooks = []string{notification.SourceID}
 	case "projectUpdate", "initiativeUpdate", "pulse":
 		if notification.Payload != nil {
 			for _, update := range notification.Payload.Updates {
@@ -78,12 +114,13 @@ type notificationSourceRecords struct {
 	projects    map[string]domain.Project
 	initiatives map[string]domain.Initiative
 	reviews     map[string]domain.CodeReview
+	webhooks    map[string]domain.Webhook
 }
 
 // readNotificationSources reads each collection at most once.
 func (s *server) readNotificationSources(ctx context.Context, workspace string, access store.AccessContext, wanted notificationSources) (notificationSourceRecords, error) {
-	records := notificationSourceRecords{projects: map[string]domain.Project{}, initiatives: map[string]domain.Initiative{}, reviews: map[string]domain.CodeReview{}}
-	if len(wanted.projects)+len(wanted.initiatives)+len(wanted.reviews) == 0 {
+	records := notificationSourceRecords{projects: map[string]domain.Project{}, initiatives: map[string]domain.Initiative{}, reviews: map[string]domain.CodeReview{}, webhooks: map[string]domain.Webhook{}}
+	if len(wanted.projects)+len(wanted.initiatives)+len(wanted.reviews)+len(wanted.webhooks) == 0 {
 		return records, nil
 	}
 	read := func(kind string, ids []string) (domain.Bootstrap, error) {
@@ -111,6 +148,15 @@ func (s *server) readNotificationSources(ctx context.Context, workspace string, 
 	for _, item := range reviews.Reviews {
 		if slices.Contains(wanted.reviews, item.ID) {
 			records.reviews[item.ID] = item
+		}
+	}
+	webhooks, err := read("webhooks", wanted.webhooks)
+	if err != nil {
+		return records, err
+	}
+	for _, item := range webhooks.Webhooks {
+		if slices.Contains(wanted.webhooks, item.ID) {
+			records.webhooks[item.ID] = item
 		}
 	}
 	initiatives, err := read("initiatives", wanted.initiatives)
@@ -161,6 +207,14 @@ func (records notificationSourceRecords) readable(access store.AccessContext, so
 	for _, id := range sources.reviews {
 		review, found := records.reviews[id]
 		if !found || len(review.IssueIDs) > 0 && !slices.ContainsFunc(review.IssueIDs, func(id string) bool { return issues[id] }) {
+			return false
+		}
+	}
+	// The webhook settings are for administrators, who see a webhook of
+	// chosen teams while one of these is there.
+	for _, id := range sources.webhooks {
+		webhook, found := records.webhooks[id]
+		if !found || !workspaceAdminRole(access.ViewerRole()) || webhookNeedsVisibleTeam(webhook) && !slices.ContainsFunc(webhook.TeamIDs, access.TeamRowVisible) {
 			return false
 		}
 	}

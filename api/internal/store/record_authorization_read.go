@@ -75,6 +75,12 @@ var recordAuthorizationKinds = map[string]recordAuthorizationKind{
 			data.CustomerRequests = append(data.CustomerRequests, value.Interface().(domain.CustomerRequest))
 		},
 	},
+	"webhooks": {
+		typ: reflect.TypeFor[domain.Webhook](), fields: []string{"ID", "TeamIDs", "TeamRestriction"}, match: []string{"id"},
+		assign: func(data *domain.Bootstrap, value reflect.Value) {
+			data.Webhooks = append(data.Webhooks, value.Interface().(domain.Webhook))
+		},
+	},
 	"labels": {
 		typ: reflect.TypeFor[domain.IssueLabel](), fields: []string{"ID", "Scope", "ArchivedAt"}, match: []string{"id"},
 		assign: func(data *domain.Bootstrap, value reflect.Value) {

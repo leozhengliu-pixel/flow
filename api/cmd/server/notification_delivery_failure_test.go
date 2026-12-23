@@ -6,8 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"maps"
+	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -252,5 +258,232 @@ func TestNotificationDigestKeepsUnreadEntries(t *testing.T) {
 	mails = p.sent(0)
 	if text := fmt.Sprint(mails); len(mails) != 1 || mails[0].header.Get("Subject") != "Flow: 2 notifications" || !strings.Contains(text, "Unread issue") || !strings.Contains(text, "Later issue") {
 		t.Errorf("the next digest: %+v", mails)
+	}
+}
+
+// Notices without an issue, a project or an initiative follow the page that
+// shows what they name.
+func TestNotificationDeliveryFollowsSettingsAndSessions(t *testing.T) {
+	p := newNoticePeers(t)
+	host, repo := p.peers.first.URL, p.peers.stores[0]
+	issue := p.issue(t, noticeMarker, "private", p.data.Viewer)
+	project, now := idgen.New("notice_project_"), time.Now().UTC()
+	hooks := map[string]domain.Webhook{
+		"every team":       {TeamRestriction: "all"},
+		"an archived team": {TeamRestriction: "selected", TeamIDs: []string{idgen.New("notice_team_")}},
+	}
+	p.seed(t, func(data *domain.Bootstrap) {
+		data.Projects = append(data.Projects, domain.Project{ID: project, SlugID: project, Name: noticeMarker, TeamIDs: []string{issue.Team.ID}})
+		archived := hooks["an archived team"].TeamIDs[0]
+		data.Teams = append(data.Teams, domain.Team{ID: archived, Key: "ARC", Name: "Archived", ArchivedAt: &now})
+		data.TeamSettings[archived] = domain.TeamSettings{TeamID: archived, Access: "public"}
+		for name, hook := range hooks {
+			hook.ID, hook.Name, hook.URL, hook.CreatedAt, hook.UpdatedAt = idgen.New("webhook_"), noticeMarker, "https://hooks.example.test/"+noticeMarker, now, now
+			hooks[name] = hook
+			data.Webhooks = append(data.Webhooks, hook)
+		}
+	})
+	notices := map[string]domain.Notification{}
+	hook := func(id string) domain.Notification {
+		return domain.Notification{Type: "integration", Category: "integrations", SourceType: "webhook", SourceID: id, Title: "Webhook disabled: " + noticeMarker, Text: "Deliveries to https://hooks.example.test/" + noticeMarker + " kept failing"}
+	}
+	for name, item := range hooks {
+		notices["webhook of "+name] = hook(item.ID)
+	}
+	notices["webhook that is gone"] = hook("webhook_gone")
+	approval := func(id, issue string) domain.Notification {
+		return domain.Notification{Type: "codingApproval", Category: "mentions", SourceType: "agentSession", SourceID: id, IssueID: issue, Title: noticeMarker, Text: "Approve a coding session requested from " + noticeMarker}
+	}
+	for name, task := range map[string]domain.AgentTask{
+		"loop":        {ResourceType: codingAnchorLoop, ResourceID: "loop"},
+		"agent chat":  {ResourceType: codingAnchorAgentChat, ResourceID: "chat"},
+		"project":     {ResourceType: "project", ResourceID: project},
+		"environment": {ResourceType: codingEnvironmentAnchorResource, ResourceID: "environment"},
+		"issue":       {ResourceType: "issue", IssueID: issue.ID},
+	} {
+		task.ID, task.WorkspaceKey, task.AppUserID, task.CreatorID, task.CodingSessionID = idgen.New("mention_"), p.workspace, "agent", p.data.Viewer.ID, idgen.New("session_")
+		if err := repo.CreateMentionTask(t.Context(), task); err != nil {
+			t.Fatal(err)
+		}
+		notices["session of a "+name] = approval(task.ID, task.IssueID)
+	}
+	notices["session that is gone"] = approval("mention_gone", "")
+	notices["session without a thread"] = approval("", "")
+
+	readable := map[string][]string{
+		"admin":                {"webhook of every team", "session of a loop", "session of a agent chat", "session of a project", "session of a environment", "session of a issue", "session without a thread"},
+		"member of the team":   {"session of a loop", "session of a project", "session of a issue"},
+		"member":               {"session of a loop"},
+		"guest of the project": {},
+	}
+	for person, role := range map[string]string{"admin": "admin", "member of the team": "member", "member": "member", "guest of the project": "guest"} {
+		_, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, person, idgen.New("page-reader")+"@example.com", "member")
+		if person != "member" {
+			if err := repo.SetTeamMembership(t.Context(), p.data.Workspace.ID, issue.Team.ID, user.ID, "member", true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if role != "member" {
+			authRequest[any](t, p.admin, http.MethodPatch, host+"/api/workspaces/"+p.workspace+"/members/"+user.ID, map[string]any{"role": role}, "", http.StatusOK)
+		}
+		for name, notice := range notices {
+			for sender, mode := range []string{"single", "digest"} {
+				want := 0
+				if slices.Contains(readable[person], name) {
+					want = 1
+				}
+				if mails := p.sendQueued(t, sender, mode, p.queueNotice(t, user, mode, notice)); len(mails) != want {
+					t.Errorf("%s, %s, %s: %d mails, want %d", person, name, mode, len(mails), want)
+				}
+			}
+		}
+	}
+}
+
+// A notice about a document is mailed to those who can open its page, which is
+// closed to administrators outside a private team.
+func TestNotificationDeliveryFollowsTheDocumentPage(t *testing.T) {
+	p := newNoticePeers(t)
+	issue, now := p.issue(t, noticeMarker, "private", p.data.Viewer), time.Now().UTC()
+	archived := idgen.New("notice_team_")
+	documents := map[string]string{"of a private team": issue.Team.ID, "of an archived private team": archived, "of no team": ""}
+	p.seed(t, func(data *domain.Bootstrap) {
+		data.Teams = append(data.Teams, domain.Team{ID: archived, Key: "ARC", Name: "Archived", Private: true, ArchivedAt: &now})
+		data.TeamSettings[archived] = domain.TeamSettings{TeamID: archived, Access: "private"}
+		for name, team := range documents {
+			document := domain.Document{ID: idgen.New("notice_document_"), Title: noticeMarker, Creator: p.data.Viewer, CreatedAt: now, UpdatedAt: now}
+			if team != "" {
+				document.TeamIDs = []string{team}
+			}
+			document.SlugID, documents[name] = document.ID, document.ID
+			data.Documents = append(data.Documents, document)
+		}
+	})
+	opened := map[bool]int{}
+	for person, role := range map[string]string{"admin of the team": "admin", "admin outside the team": "admin", "member of the team": "member", "member outside the team": "member"} {
+		client, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, person, idgen.New("document-reader")+"@example.com", "member")
+		if strings.HasSuffix(person, "of the team") {
+			if err := p.peers.stores[0].SetTeamMembership(t.Context(), p.data.Workspace.ID, issue.Team.ID, user.ID, "member", true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if role != "member" {
+			authRequest[any](t, p.admin, http.MethodPatch, p.peers.first.URL+"/api/workspaces/"+p.workspace+"/members/"+user.ID, map[string]any{"role": role}, "", http.StatusOK)
+		}
+		for name, id := range documents {
+			want := 0
+			if authRequestStatus(t, client, http.MethodGet, p.peers.first.URL+"/api/documents/"+id, nil, p.workspace) == http.StatusOK {
+				want = 1
+			}
+			opened[want == 1]++
+			for sender, mode := range []string{"single", "digest"} {
+				notice := p.queueNotice(t, user, mode, domain.Notification{Type: "documentMention", Category: "mentions", SourceType: "document", SourceID: id, Title: noticeMarker})
+				if mails := p.sendQueued(t, sender, mode, notice); len(mails) != want {
+					t.Errorf("%s, document %s, %s: %d mails, the page opens %d times", person, name, mode, len(mails), want)
+				}
+			}
+		}
+	}
+	if opened[true] == 0 || opened[false] == 0 {
+		t.Errorf("the pages do not tell the people apart: %v", opened)
+	}
+}
+
+// Every kind of source that a notification is created with is listed here with
+// what decides about its mail. A new one needs its rule in sourcesOf: without
+// one it is sent to every active member that it is addressed to.
+func TestEveryNotificationSourceHasADeliveryRule(t *testing.T) {
+	rules := map[string]string{
+		`"issue"`:         "the issue it names",
+		`"project"`:       "the project",
+		`"initiative"`:    "the initiative",
+		`"document"`:      "the document",
+		`"codeReview"`:    "the review it names",
+		`"pulse"`:         "every update it lists",
+		`kind + "Update"`: "the project or initiative of the update",
+		`"agentSession"`:  "the issue it names, or the coding session",
+		`"webhook"`:       "the webhook settings",
+		`"workflow"`:      "the issue it names; no mail is queued for it",
+		`"integration"`:   "nothing: it has no text and no mail is queued for it",
+		`"workspace"`:     "nothing: the workspace's own greeting",
+		// Taken over from one of the above.
+		"sourceType":        "an activity or a comment of the issue it names",
+		"thread.sourceType": "an agent's answer: an issue, a document or a project",
+		"resourceType":      "the question whether that answer may be told",
+		"values[13]":        "a stored notification",
+		"":                  "set after the notification was made",
+	}
+	found := map[string][]string{}
+	for _, pattern := range []string{"*.go", "../../internal/*/*.go"} {
+		files, err := filepath.Glob(pattern)
+		if err != nil || len(files) == 0 {
+			t.Fatal(pattern, err)
+		}
+		for _, path := range files {
+			if strings.HasSuffix(path, "_test.go") {
+				continue
+			}
+			set := token.NewFileSet()
+			file, err := parser.ParseFile(set, path, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			add := func(at token.Pos, source ast.Expr) {
+				text := ""
+				if source != nil {
+					text = types.ExprString(source)
+				}
+				found[text] = append(found[text], set.Position(at).String())
+			}
+			// An element of a list of notifications does not repeat its type.
+			literal := func(node *ast.CompositeLit) {
+				if len(node.Elts) == 0 {
+					return
+				}
+				var source ast.Expr
+				for _, element := range node.Elts {
+					if field, ok := element.(*ast.KeyValueExpr); ok && types.ExprString(field.Key) == "SourceType" {
+						source = field.Value
+					}
+				}
+				add(node.Pos(), source)
+			}
+			ast.Inspect(file, func(node ast.Node) bool {
+				switch node := node.(type) {
+				case *ast.CompositeLit:
+					switch kind := node.Type.(type) {
+					case *ast.SelectorExpr:
+						if types.ExprString(kind) == "domain.Notification" {
+							literal(node)
+						}
+					case *ast.ArrayType:
+						if types.ExprString(kind.Elt) == "domain.Notification" {
+							for _, element := range node.Elts {
+								if item, ok := element.(*ast.CompositeLit); ok && item.Type == nil {
+									literal(item)
+								}
+							}
+						}
+					}
+				case *ast.AssignStmt:
+					for index, target := range node.Lhs {
+						if types.ExprString(target) == "notification.SourceType" || types.ExprString(target) == "existing.SourceType" {
+							add(target.Pos(), node.Rhs[index])
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	for source, places := range found {
+		if rules[source] == "" {
+			t.Errorf("no rule for a notification whose source is %s, made at %v", source, places)
+		}
+	}
+	for source := range rules {
+		if len(found[source]) == 0 {
+			t.Errorf("no notification is made with the source %s any more", source)
+		}
 	}
 }
