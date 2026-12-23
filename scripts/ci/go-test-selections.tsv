@@ -1602,6 +1602,7 @@ dialect	./internal/store	TestNotificationReadDueLimitAndOffConnections
 dialect	./internal/store	TestNotificationReadDueOwnershipErrorsAndBounds
 dialect	./internal/store	TestOAuthApplicationByClientIDDifferential
 dialect	./internal/store	TestOAuthClientSkipsUnloadedWorkspace
+dialect	./internal/store	TestOAuthCredentialCommitStamp
 dialect	./internal/store	TestOAuthExchangeSweepDifferential
 dialect	./internal/store	TestOAuthRecordWriterInlineSettings
 dialect	./internal/store	TestOrdinalKernelCapturesErrorsAndRestoresServices
