@@ -3,10 +3,14 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,14 +72,22 @@ func newKeptIndexFixture(t *testing.T) *keptIndexFixture {
 func (f *keptIndexFixture) save(t *testing.T, ctx context.Context, store *SQLiteStore, ref string, slug bool) {
 	t.Helper()
 	f.saves++
-	title := "a longer title number " + strconv.Itoa(f.saves*f.saves*1000)
+	if err := f.trySave(t, ctx, store, ref, f.saves, slug, nil, nil); err != nil {
+		t.Fatalf("save %d of %s: %v", f.saves, ref, err)
+	}
+}
+
+// trySave also runs outside the test's goroutine. edit can change more than
+// the title, in the projects the save names.
+func (f *keptIndexFixture) trySave(t *testing.T, ctx context.Context, store *SQLiteStore, ref string, number int, slug bool, projects []string, edit func(*domain.Bootstrap)) error {
+	title := "a longer title number " + strconv.Itoa(number*number*1000)
 	write := WithMetadataOutputOwner(withMutationAggregateID(ContextWithActor(ctx, f.data.Viewer), ref), func(close func()) bool { t.Cleanup(close); return true })
 	out := &residentWriteOutcome{}
-	handled, err := store.writeResidentDocument(write, f.ws, "document.updated", nil, &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref, EditorSave: true}}, func(data *domain.Bootstrap) (string, error) {
+	handled, err := store.writeResidentDocument(write, f.ws, "document.updated", nil, &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, ProjectIDs: projects}}, func(data *domain.Bootstrap) (string, error) {
 		doc := &data.Documents[0]
 		doc.Title = title
 		if slug {
-			doc.PreviousSlugIDs, doc.SlugID = append(doc.PreviousSlugIDs, doc.SlugID), "slug-"+strconv.Itoa(f.saves)
+			doc.PreviousSlugIDs, doc.SlugID = append(doc.PreviousSlugIDs, doc.SlugID), "slug-"+strconv.Itoa(number)
 		}
 		for i := range data.Projects {
 			for j := range data.Projects[i].Resources {
@@ -84,11 +96,15 @@ func (f *keptIndexFixture) save(t *testing.T, ctx context.Context, store *SQLite
 				}
 			}
 		}
+		if edit != nil {
+			edit(data)
+		}
 		return ref, nil
 	}, false, out)
-	if err != nil || !handled || !out.written {
-		t.Fatalf("save %d of %s: handled %t written %t: %v", f.saves, ref, handled, out.written, err)
+	if err == nil && (!handled || !out.written) {
+		err = fmt.Errorf("handled %t written %t", handled, out.written)
 	}
+	return err
 }
 
 // check compares the installed indexes, row by row and lookup by lookup,
@@ -286,6 +302,164 @@ func TestDocumentSaveIndexesWhenRequestEndsAfterCommit(t *testing.T) {
 	f.save(t, t.Context(), f.view, "ci-doc-3", false)
 	f.check(t, "save after the refresh", true, true)
 	checkSaveProjectIndex(t, f.view, f.ws, domain.Document{ID: "ci-doc-3"}, f.severalLinks())
+}
+
+// Saves that add and remove a project link one after the other: every kept
+// index has the new link at once and loses the old one.
+func TestDocumentSaveKeepsIndexesAcrossLinkChanges(t *testing.T) {
+	f := newKeptIndexFixture(t)
+	const doc, first, second = "ci-doc-2", "ci-project-04", "ci-project-10"
+	link := func(ids ...string) {
+		t.Helper()
+		f.saves++
+		err := f.trySave(t, t.Context(), f.view, doc, f.saves, false, []string{first, second}, func(data *domain.Bootstrap) {
+			data.Documents[0].ProjectIDs = ids
+			for i := range data.Projects {
+				p := &data.Projects[i]
+				p.Resources = slices.DeleteFunc(slices.Clone(p.Resources), func(r domain.ProjectResource) bool { return r.ID == doc })
+				if slices.Contains(ids, p.ID) {
+					p.Resources = append(p.Resources, domain.ProjectResource{ID: doc, ProjectID: p.ID, Type: "document", Title: data.Documents[0].Title, PinnedTeamIDs: []string{}, CreatedAt: data.Documents[0].CreatedAt})
+				}
+			}
+		})
+		if err != nil {
+			t.Fatalf("link %q: %v", ids, err)
+		}
+	}
+	for i, ids := range [][]string{{first}, {first, second}, {second}, nil, {second}, {first}} {
+		link(ids...)
+		step := fmt.Sprintf("change %d, links %q", i+1, ids)
+		f.check(t, step, true, true)
+		reason := "hit"
+		if len(ids) > 1 {
+			reason = f.severalLinks()
+		}
+		if got := checkSaveProjectIndex(t, f.view, f.ws, domain.Document{ID: doc}, reason); !slices.Equal(got, ids) {
+			t.Fatalf("%s: the save finds %q", step, got)
+		}
+		// A title edit of another document hands the same links on.
+		f.save(t, t.Context(), f.view, "ci-doc-1", false)
+		f.check(t, step+", then another document", true, true)
+		if got := checkSaveProjectIndex(t, f.view, f.ws, domain.Document{ID: doc}, reason); !slices.Equal(got, ids) {
+			t.Fatalf("%s, then another document: the save finds %q", step, got)
+		}
+	}
+}
+
+// Two saves race for the installation. Whichever copy is installed, its kept
+// indexes are the ones of a fresh build, and it only answers for its revision.
+func TestDocumentSaveKeepsIndexesWhenSavesRace(t *testing.T) {
+	f := newKeptIndexFixture(t)
+	refs := []string{"ci-doc-1", "ci-doc-2"}
+	for round := range 12 {
+		var hooks *commitHooks
+		if round%2 == 1 {
+			// Both commits are stored before either copy is installed.
+			var arrived atomic.Int32
+			both := make(chan struct{})
+			hooks = &commitHooks{afterCommit: func(tx *sqlTx) {
+				if tx.metadataCommitStamps[f.ws] == nil {
+					return
+				}
+				if arrived.Add(1) == 2 {
+					close(both)
+				}
+				select {
+				case <-both:
+				case <-time.After(5 * time.Second):
+				}
+			}}
+		}
+		old := f.db.commitHooks.Swap(hooks)
+		errs := make([]error, len(refs))
+		var saves sync.WaitGroup
+		for i, ref := range refs {
+			f.saves++
+			number := f.saves
+			saves.Go(func() { errs[i] = f.trySave(t, t.Context(), f.view, ref, number, false, nil, nil) })
+		}
+		saves.Wait()
+		f.db.commitHooks.Store(old)
+		if err := errors.Join(errs...); err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		live, err := readMetadataStamp(t.Context(), f.db, f.ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source, err := f.view.retainMetadataLogicalSource(t.Context(), f.ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stamp, behind := source.Stamp(), source.behind.Load()
+		source.Release()
+		reason := "hit"
+		if behind {
+			reason = "behind"
+		} else if stamp != live {
+			reason = "other-revision"
+		}
+		t.Logf("round %d: %s", round, reason)
+		f.check(t, "race "+strconv.Itoa(round), true, true)
+		for ref, want := range map[string][]string{"ci-doc-1": {"ci-project-04"}, "ci-doc-2": {}} {
+			if got := checkSaveProjectIndex(t, f.view, f.ws, domain.Document{ID: ref}, reason); !slices.Equal(got, want) {
+				t.Fatalf("round %d %s: %q", round, ref, got)
+			}
+		}
+		if err := f.view.RefreshInstalledMetadataSource(t.Context(), f.ws); err != nil {
+			t.Fatal(err)
+		}
+		f.save(t, t.Context(), f.view, "ci-doc-3", false)
+		f.check(t, "save after the race "+strconv.Itoa(round), true, true)
+	}
+}
+
+// The database stores the save, but its answer to COMMIT is lost. The client
+// gets an error and the old copy stays. It must not answer for the next save.
+func TestDocumentSaveIndexesAfterUnknownCommitOutcome(t *testing.T) {
+	f := newKeptIndexFixture(t)
+	const doc, linked = "ci-doc-2", "ci-project-10"
+	hooks := &commitHooks{beforeCommit: func(tx *sqlTx) {
+		capture := tx.metadataCommitStamps[f.ws]
+		if capture == nil {
+			return
+		}
+		f.db.commitHooks.Store(nil)
+		tx.ctx = &saveCommitWindow{Context: tx.ctx, capture: capture, run: func() {
+			if err := tx.Tx.Commit(); err != nil {
+				t.Errorf("the row was not stored: %v", err)
+			}
+		}}
+	}}
+	old := f.db.commitHooks.Swap(hooks)
+	f.saves++
+	err := f.trySave(t, t.Context(), f.view, doc, f.saves, false, []string{linked}, func(data *domain.Bootstrap) {
+		data.Documents[0].ProjectIDs = []string{linked}
+		p := &data.Projects[0]
+		p.Resources = append(slices.Clone(p.Resources), domain.ProjectResource{ID: doc, ProjectID: p.ID, Type: "document", Title: data.Documents[0].Title, PinnedTeamIDs: []string{}, CreatedAt: data.Documents[0].CreatedAt})
+	})
+	f.db.commitHooks.Store(old)
+	if err == nil {
+		t.Fatal("the lost answer was reported as a success")
+	}
+	if got := checkSaveProjectIndex(t, f.view, f.ws, domain.Document{ID: doc}, "other-revision"); !slices.Equal(got, []string{linked}) {
+		t.Fatalf("the next save finds %q", got)
+	}
+	f.save(t, t.Context(), f.view, doc, false)
+	f.check(t, "save after the unknown outcome", true, true)
+	if got := documentPointStoredProject(t, f.scaleFixture, linked).Resources; !slices.ContainsFunc(got, func(r domain.ProjectResource) bool {
+		return r.ID == doc && r.Title == "a longer title number "+strconv.Itoa(f.saves*f.saves*1000)
+	}) {
+		t.Fatalf("the next save missed the stored link: %+v", got)
+	}
+	if err := f.view.RefreshInstalledMetadataSource(t.Context(), f.ws); err != nil {
+		t.Fatal(err)
+	}
+	f.save(t, t.Context(), f.view, doc, false)
+	f.check(t, "save after the refresh", true, true)
+	if got := checkSaveProjectIndex(t, f.view, f.ws, domain.Document{ID: doc}, "hit"); !slices.Equal(got, []string{linked}) {
+		t.Fatalf("after the refresh: %q", got)
+	}
 }
 
 // No room for another index: the save is stored and installed all the same,

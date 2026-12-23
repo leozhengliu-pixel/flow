@@ -436,13 +436,14 @@ func (e *residentDocumentEdit) indexedSaveProjects(ctx context.Context, source *
 
 // Bind the index to the version sum's snapshot, including a pending workspace
 // repair. Compare the live row count to reject inline or partial collections.
-func (e *residentDocumentEdit) prepareReverseProjects(ctx context.Context, tx *sqlTx, source *metadataLogicalSource, sourceErr error) ([]string, error) {
+// The caller counts an indexed answer once it has read the projects it names.
+func (e *residentDocumentEdit) prepareReverseProjects(ctx context.Context, tx *sqlTx, source *metadataLogicalSource, sourceErr error) (_ []string, indexed bool, _ error) {
 	mark := len(e.owner.release)
 	ids, n, reason, err := e.indexedSaveProjects(ctx, source, sourceErr)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	scan := func(reason string, haveSum bool) ([]string, error) {
+	scan := func(reason string, haveSum bool) ([]string, bool, error) {
 		// The scan owns its result. Return the index copy's budget first.
 		for _, release := range e.owner.release[mark:] {
 			release()
@@ -452,11 +453,12 @@ func (e *residentDocumentEdit) prepareReverseProjects(ctx context.Context, tx *s
 		if !haveSum {
 			sum, err := e.projectVersionSum(ctx, tx)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			e.saveFence.projects = sum
 		}
-		return e.reverseProjects(ctx, tx)
+		ids, err := e.reverseProjects(ctx, tx)
+		return ids, false, err
 	}
 	if reason != "project-index.hit" {
 		return scan(reason, false)
@@ -487,12 +489,12 @@ func (e *residentDocumentEdit) prepareReverseProjects(ctx context.Context, tx *s
 			return scan("project-index.incomplete", false)
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		defer release()
 		raw, err := json.Marshal(ids)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		query += ", (SELECT json_agg(id ORDER BY id) FROM json_array_elements_text(CAST(? AS json)) p(id))"
 		args = append(args, string(raw))
@@ -500,29 +502,28 @@ func (e *residentDocumentEdit) prepareReverseProjects(ctx context.Context, tx *s
 	}
 	query += " FROM record_versions WHERE workspace_key=? AND field='projects'"
 	if err := tx.QueryRowContext(ctx, query, append(args, e.workspace)...).Scan(dest...); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if gaps != 0 || !e.store.RecordJournalReady() || live != n {
 		return scan("project-index.incomplete", true)
 	}
-	countSaveLookup(reason)
 	if ordered != nil {
 		err = json.Unmarshal(ordered, &ids)
 	}
-	return ids, err
+	return ids, true, err
 }
 
 func (e *residentDocumentEdit) readSaveLinks(ctx context.Context, tx *sqlTx, source *metadataLogicalSource, sourceErr error) error {
 	b := e.base
 	ids := slices.Clone(e.profile.request.ProjectIDs)
 	issues := slices.Clone(e.profile.scope.IssueIDs)
+	indexed := false
 	if doc, ok := b.selectedDocument(); ok {
-		reverse, err := e.prepareReverseProjects(ctx, tx, source, sourceErr)
+		var err error
+		e.saveFence.reverse, indexed, err = e.prepareReverseProjects(ctx, tx, source, sourceErr)
 		if err != nil {
 			return err
 		}
-		e.saveFence.reverse = reverse
-		ids = append(ids, reverse...)
 		ids = append(ids, doc.ProjectIDs...)
 		if e.profile.request.ReadExistingIssue && doc.IssueID != "" {
 			issues = append(issues, doc.IssueID)
@@ -540,21 +541,50 @@ func (e *residentDocumentEdit) readSaveLinks(ctx context.Context, tx *sqlTx, sou
 			b.data.Issues = append(b.data.Issues, record.issue)
 		}
 	}
+	missing, err := e.readSaveProjects(ctx, tx, ids, indexed)
+	if err != nil {
+		return err
+	}
+	if missing {
+		// The index names a project by its own ID and SQL by its record key.
+		// The same snapshot has no such record, so the index does not fit.
+		countSaveLookup("project-index.incomplete")
+		b.projects, b.data.Projects = nil, nil
+		if e.saveFence.reverse, err = e.reverseProjects(ctx, tx); err != nil {
+			return err
+		}
+		_, err = e.readSaveProjects(ctx, tx, ids, false)
+		return err
+	}
+	if indexed {
+		countSaveLookup("project-index.hit")
+	}
+	return nil
+}
+
+// readSaveProjects reads the named and the linked projects. With indexed it
+// stops at a linked project that has no record.
+func (e *residentDocumentEdit) readSaveProjects(ctx context.Context, tx *sqlTx, named []string, indexed bool) (missing bool, _ error) {
+	b := e.base
+	ids := slices.Concat(named, e.saveFence.reverse)
 	slices.Sort(ids)
 	for _, id := range slices.Compact(ids) {
 		row, err := e.readSaveRecord(ctx, tx, "projects", id)
 		if errors.Is(err, sql.ErrNoRows) {
+			if indexed && slices.Contains(e.saveFence.reverse, id) {
+				return true, nil
+			}
 			continue
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 		var project domain.Project
 		if err := unmarshalMetadataRecord(row.Data, &project); err != nil {
-			return err
+			return false, err
 		}
 		if project.ID != id {
-			return ErrRecordJournalCoverage
+			return false, ErrRecordJournalCoverage
 		}
 		for i := range project.Resources {
 			if project.Resources[i].PinnedTeamIDs == nil {
@@ -564,7 +594,7 @@ func (e *residentDocumentEdit) readSaveLinks(ctx context.Context, tx *sqlTx, sou
 		b.projects = append(b.projects, documentPointRecord[domain.Project]{row.Order, project})
 		b.data.Projects = append(b.data.Projects, project)
 	}
-	return nil
+	return false, nil
 }
 
 func (e *residentDocumentEdit) editorLookups(ctx context.Context, tx *sqlTx, workspaceID, doc string) (*issueEditorLookups, error) {

@@ -60,6 +60,11 @@ func checkSaveProjectSnapshot(t *testing.T, view *SQLiteStore, ws string, doc do
 			scans++
 		}
 	})
+	// The index can name a project that has no record under this key.
+	missing := 0
+	if reason == "missing record" {
+		reason, missing = "incomplete", 1
+	}
 	key := "project-index." + reason
 	before := ResidentWriteStatsForTesting()[key]
 	if err := edit.readSaveLinks(observed, tx, source, sourceErr); err != nil {
@@ -74,7 +79,7 @@ func checkSaveProjectSnapshot(t *testing.T, view *SQLiteStore, ws string, doc do
 	}
 	ids := append(slices.Clone(want), doc.ProjectIDs...)
 	slices.Sort(ids)
-	if scans != expected || statements != 1+expected+len(slices.Compact(ids)) || ResidentWriteStatsForTesting()[key] != before+1 {
+	if scans != expected || statements != 1+missing+expected+len(slices.Compact(ids)) || ResidentWriteStatsForTesting()[key] != before+1 {
 		t.Fatalf("%s %s: scans=%d statements=%d counter delta=%d, projects=%q", doc.ID, reason, scans, statements, ResidentWriteStatsForTesting()[key]-before, want)
 	}
 	return want
@@ -196,6 +201,53 @@ func TestDocumentSaveProjectIndexPartial(t *testing.T) {
 	}
 }
 
+// An imported project can have a record key that is not its ID. The index
+// knows the ID and SQL the key, so the save must search and fail as before,
+// not lose the link.
+func TestDocumentSaveProjectIndexRecordKey(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	ctx := t.Context()
+	const doc = "ci-doc-0"
+	tx := projectSplitTx(t, f)
+	journalScalePut(t, tx, ws, "projects", "ci-project-key", domain.Project{ID: "ci-project-own", Name: "Imported", Resources: []domain.ProjectResource{{ID: doc}}})
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	source, err := view.retainMetadataLogicalSource(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Release()
+	read, err := view.db.BeginTx(ctx, metadataReadOptions(view.dialect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Rollback()
+	stamp, err := readMetadataStamp(ctx, read, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := residentDocumentEdit{
+		store: view, workspace: ws, owner: &ResourceRead{store: view}, profile: &documentUpdateImageProfile{},
+		base:      &documentPointBase{selectedID: doc, documents: []documentPointRecord[domain.Document]{{value: domain.Document{ID: doc}}}},
+		saveFence: &documentSaveFence{stamp: stamp, versions: make(map[RecordKey]int64)},
+	}
+	defer edit.owner.Close()
+	if ids, _, reason, err := edit.indexedSaveProjects(ctx, source, nil); err != nil || reason != "project-index.hit" || !slices.Equal(ids, []string{"ci-project-own"}) {
+		t.Fatalf("the index must name the project by its ID: %q %s %v", ids, reason, err)
+	}
+	before := ResidentWriteStatsForTesting()
+	err = edit.readSaveLinks(ctx, read, source, nil)
+	after := ResidentWriteStatsForTesting()
+	if !errors.Is(err, ErrRecordJournalCoverage) || !slices.Equal(edit.saveFence.reverse, []string{"ci-project-key"}) {
+		t.Fatalf("linked records %q: %v", edit.saveFence.reverse, err)
+	}
+	if after["project-index.incomplete"] != before["project-index.incomplete"]+1 || after["project-index.hit"] != before["project-index.hit"] {
+		t.Fatalf("lookups before %v after %v", before, after)
+	}
+}
+
 func TestDocumentSaveProjectIndexOrderBudget(t *testing.T) {
 	if journalScaleDatabaseConfig(t).Driver != "postgres" {
 		t.Skip("PostgreSQL collation")
@@ -240,8 +292,8 @@ func TestDocumentSaveProjectIndexOrderBudget(t *testing.T) {
 			scans++
 		}
 	})
-	ids, err := edit.prepareReverseProjects(ctx, tx, source, nil)
-	if err != nil || scans != 1 || !slices.Equal(ids, keys) || edit.saveFence.projects == 0 {
+	ids, indexed, err := edit.prepareReverseProjects(ctx, tx, source, nil)
+	if err != nil || indexed || scans != 1 || !slices.Equal(ids, keys) || edit.saveFence.projects == 0 {
 		t.Fatalf("order fallback ids=%q scans=%d err=%v", ids, scans, err)
 	}
 }
@@ -403,7 +455,8 @@ func TestDocumentSaveProjectIndexSQLiteKeys(t *testing.T) {
 		}
 	}
 	view := coldIncrementalReloadedView(t, f, ws)
-	if got := checkSaveProjectIndex(t, view, ws, doc, "hit"); !slices.Equal(got, []string{"ci-project-01", "ci-project-00"}) {
+	// A lookup by the text key does not find the BLOB key.
+	if got := checkSaveProjectIndex(t, view, ws, doc, "missing record"); !slices.Equal(got, []string{"ci-project-01", "ci-project-00"}) {
 		t.Fatalf("SQLite order %q", got)
 	}
 }
