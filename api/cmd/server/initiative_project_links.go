@@ -140,6 +140,10 @@ func (s *server) answerLinkWrite(w http.ResponseWriter, r *http.Request, success
 			writeError(w, http.StatusForbidden, refused.Error())
 			return
 		}
+		if errors.Is(err, store.ErrDatabaseUnavailable) || store.IsDatabaseConnectionError(err) {
+			respondMutation(w, err, success, nil) // The answer of the write.
+			return
+		}
 		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 3 {
 			issueRecordsErrorFor(w, r, err)
 			return
