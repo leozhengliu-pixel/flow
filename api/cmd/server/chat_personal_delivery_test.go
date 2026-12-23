@@ -78,6 +78,44 @@ func TestChatPersonalAggregatedDelivery(t *testing.T) {
 	}
 }
 
+func unreadablePersonalIdentity(t *testing.T, f *chatWorkflowFixture, db *scaleDatabase) {
+	t.Helper()
+	query := "UPDATE chat_identities SET payload=? WHERE connection_id=? AND user_id=?"
+	if db.config.Driver == "postgres" || db.config.Driver == "postgresql" {
+		query = "UPDATE chat_identities SET payload=$1 WHERE connection_id=$2 AND user_id=$3"
+	}
+	if _, err := db.sqlDB(t).ExecContext(t.Context(), query, []byte("{"), f.record.ConnectionID, f.identity.UserID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestChatPersonalFinalFailure(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "final-read", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(t.Context(), db.key)
+	now := time.Now().Add(time.Second)
+	var job domain.ChatJob
+	for range 8 {
+		job = personalClaim(t, db, now)
+		now = job.LeaseUntil.Add(time.Second)
+	}
+	unreadablePersonalIdentity(t, f, db)
+	if err := f.s.processChatClaimedJob(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	rows := db.query(t, "SELECT status FROM chat_jobs WHERE id=?", job.ID)
+	var status string
+	if !rows.Next() || rows.Scan(&status) != nil {
+		rows.Close()
+		t.Fatal("missing personal job")
+	}
+	rows.Close()
+	d, _ := chatPersonalDelivery(t, f, "final-read")
+	if status != "failed" || d.Status != "failed" || d.Attempts != 1 || d.Error != chatPersonalDeliveryFailure || len(f.sent) != 0 {
+		t.Fatalf("job=%s delivery=%s attempts=%d reason=%q sends=%d", status, d.Status, d.Attempts, d.Error, len(f.sent))
+	}
+}
+
 func TestChatPersonalFinalLease(t *testing.T) {
 	f, db, issue := personalNoticeFixture(t)
 	chatPersonalNotify(t, f, f.identity.UserID, "last-attempt", "assignments", issue.ID)
@@ -365,13 +403,7 @@ func TestChatPersonalIdentityOutage(t *testing.T) {
 	chatPersonalNotify(t, f, f.identity.UserID, "a-waiting", "assignments", issue.ID)
 	chatPersonalNotify(t, f, other, "b-ready", "assignments", issue.ID)
 	// Keep the first identity row present but unreadable across two ticks.
-	query := "UPDATE chat_identities SET payload=? WHERE connection_id=? AND user_id=?"
-	if db.config.Driver == "postgres" || db.config.Driver == "postgresql" {
-		query = "UPDATE chat_identities SET payload=$1 WHERE connection_id=$2 AND user_id=$3"
-	}
-	if _, err := db.sqlDB(t).ExecContext(t.Context(), query, []byte("{"), f.record.ConnectionID, f.identity.UserID); err != nil {
-		t.Fatal(err)
-	}
+	unreadablePersonalIdentity(t, f, db)
 	for tick, want := range []int{2, 1} {
 		reads := 0
 		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
