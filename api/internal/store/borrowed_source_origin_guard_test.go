@@ -194,7 +194,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column
 		// of its display read. No new origin, scope filter or carrier.
-		"delivery_context.go":              "3edc59cbcd4fc53d3018e7d1055624fca149830a4728f280214aa67807829761",
+		"delivery_context.go":              "594fd7f6cfd44b29b5c17b6fc08e7536208bcac7a822ea60e2478799d95ac166",
 		"desktop_ack_write.go":             "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "943ec82afbed8c4e6900d16b76beb22aa765a3e0c9029f5abe4dd5c0b115af26",

@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -187,5 +191,66 @@ func TestAgentReplyReadsChangedAccessAgain(t *testing.T) {
 	}
 	if items := agentThreadNotifications(t, p.peers.servers[0], p.workspace, p.data.Viewer.ID); len(items) != 1 {
 		t.Errorf("the reader has %d notifications", len(items))
+	}
+}
+
+// A digest tells an entry that is gone from one that could not be read: the
+// first ends, the second waits. Its subject counts what the mail shows.
+func TestNotificationDigestKeepsUnreadEntries(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	if config.Driver != "sqlite" {
+		t.Skip("only SQLite stores a row that cannot be read")
+	}
+	path := filepath.Join(t.TempDir(), "digest.db")
+	t.Setenv("FLOW_TEST_DATABASE_DRIVER", "sqlite")
+	t.Setenv("FLOW_TEST_DATABASE_URL", path)
+	p := newNoticePeers(t)
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Digest reader", idgen.New("digest-reader")+"@example.com", "member")
+	shown, unread, missing := p.issue(t, "Shown issue", "public", p.data.Viewer), p.issue(t, "Unread issue", "public", p.data.Viewer), p.issue(t, "Later issue", "public", p.data.Viewer)
+	notices := p.queue(t, user, "digest", shown, shown, unread, missing)
+	if _, err := db.Exec(`DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND id=?`, p.workspace, notices[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	// breakRow makes one row unreadable and returns its repair.
+	breakRow := func(table, where string, args ...any) func() {
+		t.Helper()
+		var raw string
+		if err := db.QueryRow(`SELECT data FROM `+table+` WHERE `+where, args...).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`UPDATE `+table+` SET data='{' WHERE `+where, args...); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			t.Helper()
+			if _, err := db.Exec(`UPDATE `+table+` SET data=? WHERE `+where, append([]any{raw}, args...)...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	repairNotice := breakRow("workspace_content_records", "workspace_key=? AND kind='notification' AND id=?", p.workspace, notices[2].ID)
+	repairIssue := breakRow("issue_records", "workspace_key=? AND id=?", p.workspace, missing.ID)
+	mails := p.send(t, 0, "digest")
+	repairIssue()
+	repairNotice()
+	if len(mails) != 1 || mails[0].header.Get("Subject") != "Flow: 1 notifications" || !strings.Contains(fmt.Sprint(mails), "Shown issue") {
+		t.Errorf("the first digest: %+v", mails)
+	}
+	states := map[string]string{}
+	for index, name := range []string{"shown", "gone", "unread", "issue unread"} {
+		states[name] = p.delivery(t, notices[index].ID).Status
+	}
+	if want := map[string]string{"shown": "delivered", "gone": "failed", "unread": "digest", "issue unread": "digest"}; !maps.Equal(states, want) {
+		t.Errorf("the deliveries are %v, want %v", states, want)
+	}
+	p.peers.servers[0].dispatchNotificationDigests(t.Context(), p.workspace, time.Now().UTC().Add(time.Hour))
+	mails = p.sent(0)
+	if text := fmt.Sprint(mails); len(mails) != 1 || mails[0].header.Get("Subject") != "Flow: 2 notifications" || !strings.Contains(text, "Unread issue") || !strings.Contains(text, "Later issue") {
+		t.Errorf("the next digest: %+v", mails)
 	}
 }

@@ -58,6 +58,7 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 	}
 	selection := store.NotificationDeliverySelection{Channel: "email", Statuses: []string{"digest"}}
 	var data domain.Bootstrap
+	var unread map[string]bool
 	var err error
 	if s.store.BoundedMetadataEnabled() {
 		read, readErr := s.store.BeginNotificationDeliveryContextRead(ctx, workspace, selection, now)
@@ -65,7 +66,7 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 			return
 		}
 		defer read.Close()
-		data = read.Data
+		data, unread = read.Data, read.Unread
 	} else {
 		data, err = s.store.NotificationDeliverySnapshot(ctx, workspace, selection, now)
 		if err != nil {
@@ -106,6 +107,18 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 		}
 		// The recipient may have lost sources since their notices were queued.
 		notifications := make([]domain.Notification, 0, len(claimed))
+		waiting := []domain.NotificationDelivery{}
+		claimed = slices.DeleteFunc(claimed, func(delivery domain.NotificationDelivery) bool {
+			if unread[delivery.NotificationID] {
+				waiting = append(waiting, delivery)
+				return true
+			}
+			return false
+		})
+		s.finishNotificationDigest(ctx, workspace, waiting, now, errors.New("notification could not be read"))
+		if len(claimed) == 0 {
+			continue
+		}
 		for _, delivery := range claimed {
 			if index := slices.IndexFunc(data.Notifications, func(item domain.Notification) bool { return item.ID == delivery.NotificationID }); index >= 0 {
 				notifications = append(notifications, data.Notifications[index])
@@ -120,8 +133,9 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 		sendable := make([]domain.NotificationDelivery, 0, len(claimed))
 		for _, delivery := range claimed {
 			index := slices.IndexFunc(notifications, func(item domain.Notification) bool { return item.ID == delivery.NotificationID })
+			// Nothing is left to say about a notification that is gone.
 			if index < 0 {
-				sendable = append(sendable, delivery)
+				s.dropNotificationDelivery(ctx, workspace, delivery.ID)
 				continue
 			}
 			notification := notifications[index]
