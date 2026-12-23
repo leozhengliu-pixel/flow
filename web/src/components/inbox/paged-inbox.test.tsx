@@ -123,6 +123,22 @@ describe('paged inbox', () => {
     expect(screen.getByText('Daily Pulse')).toBeInTheDocument()
   })
 
+  it('an access change replaces the loaded rows once and keeps the selection', async () => {
+    window.history.replaceState(null, '', '/workspace/inbox?notification=pulse-1')
+    renderInbox(pagedData())
+    await screen.findByText('Paged issue')
+    vi.mocked(fetchInboxNotifications).mockClear()
+    vi.mocked(fetchInboxNotifications).mockResolvedValue(list([dailyPulse]))
+    act(() => {
+      for (const id of ['e1', 'e2']) window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: { id, type: 'team_member.updated', actorId: viewer.id } }))
+    })
+    await waitFor(() => expect(screen.queryByText('Paged issue')).not.toBeInTheDocument())
+    expect(screen.queryByRole('status', { name: 'Loading notifications' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Daily Pulse' })).toBeInTheDocument()
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+    expect(inboxUnread.state.count).toBe(1)
+  })
+
   it('keeps a ?notification= selection while the first page loads', async () => {
     window.history.replaceState(null, '', '/workspace/inbox?notification=pulse-1')
     renderInbox(pagedData())

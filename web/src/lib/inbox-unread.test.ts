@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fetchInboxNotifications } from '@/lib/api'
-import { inboxRealtimeRelevant, inboxUnread } from './inbox-unread'
+import { inboxAccessChanged, inboxRealtimeRelevant, inboxUnread } from './inbox-unread'
 
 vi.mock('@/lib/api', () => ({ fetchInboxNotifications: vi.fn(async () => ({ notifications: [], unreadCount: 4 })) }))
 
@@ -14,6 +14,13 @@ describe('inbox unread (paged workspaces)', () => {
     expect(inboxRealtimeRelevant({ type: 'pulse.summary_scheduled', actorId: '' }, 'me')).toBe(true)
     expect(inboxRealtimeRelevant({ type: 'comment.created', actorId: 'me' }, 'me')).toBe(false)
     expect(inboxRealtimeRelevant({ type: 'presence.updated', actorId: 'other' }, 'me')).toBe(false)
+  })
+
+  it('knows the events that can take rows away or bring them back', () => {
+    for (const type of ['team_member.updated', 'team.settings_updated', 'issue.permissions_updated', 'document.permission_deleted', 'resync']) expect(inboxAccessChanged({ type }, 'me')).toBe(true)
+    expect(inboxAccessChanged({ type: 'workspace_member.updated', payload: { userId: 'me' } }, 'me')).toBe(true)
+    expect(inboxAccessChanged({ type: 'workspace_member.updated', payload: { userId: 'other' } }, 'me')).toBe(false)
+    for (const type of ['comment.created', 'team.resource_pinned', 'presence.updated']) expect(inboxAccessChanged({ type }, 'me')).toBe(false)
   })
 
   it('a steady event stream costs one count request per window', async () => {

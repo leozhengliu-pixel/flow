@@ -378,7 +378,7 @@ import { fetchResourcePreferences, mergeResourcePreferences, RESOURCE_PREFERENCE
 import { useDesktopNotifications } from "@/hooks/use-desktop-notifications";
 import { useSaveBrowserTimeZone } from "@/hooks/use-browser-timezone";
 import { subscriptionAfterGenericDelete } from "@/lib/subscription-records";
-import { INBOX_ACTIVITY_EVENT, inboxRealtimeRelevant, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
+import { INBOX_ACTIVITY_EVENT, inboxAccessChanged, inboxRealtimeRelevant, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
 import { LOOP_RUN_ACTIVITY_EVENT, isLoopRunSignal, loopRunActivity } from "@/lib/loop-run-activity";
 import { AGENT_TASK_ACTIVITY_EVENT } from "@/lib/application-agents";
 import { labelsForResource, registerLabelGroups, setGroupedLabelSelected } from "@/lib/labels";
@@ -2256,7 +2256,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED, { detail: event.aggregateId }));
         if (event.type.startsWith('comment.actions_')) return;
       }
-      if (data.issueCollectionPaged && inboxRealtimeRelevant(event, viewerId)) {
+      if (data.issueCollectionPaged && (inboxRealtimeRelevant(event, viewerId) || inboxAccessChanged(event, viewerId))) {
         // Paged inbox rows and the sidebar badge read /api/notifications, not the bootstrap.
         inboxUnread.schedule(workspace, /^notifications?\./.test(event.type) ? 300 : 2000);
         window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: event }));

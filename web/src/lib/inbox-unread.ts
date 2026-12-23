@@ -96,6 +96,21 @@ export function inboxRealtimeRelevant(event: { type: string; actorId?: string },
   return event.actorId !== viewerId
 }
 
+/**
+ * What the viewer can open may have changed, so loaded rows can go or come
+ * back. Unlike other events this counts when the viewer is the actor too.
+ */
+export function inboxAccessChanged(event: { type: string; payload?: unknown }, viewerId: string) {
+  if (event.type.startsWith('workspace_member.')) {
+    const userId = (event.payload as { userId?: unknown } | undefined)?.userId
+    return typeof userId !== 'string' || !userId || userId === viewerId
+  }
+  return /^(team_member|membership)\./.test(event.type)
+    || /^team\.(updated|settings_updated|archived|unarchived|deleted)$/.test(event.type)
+    || /\.permissions?_(updated|deleted)$/.test(event.type)
+    || event.type === 'resync' || event.type === 'workspace.resync_required' || event.type === 'sync.resource_baseline'
+}
+
 export const inboxUnread = {
   get state() { return state },
   subscribe(listener: () => void) {
