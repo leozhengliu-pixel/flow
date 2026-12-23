@@ -3045,7 +3045,7 @@ func (s *server) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Role != "" {
-		if err := s.store.UpdateMemberRole(r.Context(), data.Workspace.ID, userID, input.Role); err != nil {
+		if err := s.setMemberRole(r.Context(), data.Workspace.ID, data.Workspace.URLKey, userID, input.Role); err != nil {
 			respondMutation(w, err, http.StatusOK, nil)
 			return
 		}

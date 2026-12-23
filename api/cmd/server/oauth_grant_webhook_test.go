@@ -5,11 +5,13 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -108,11 +110,6 @@ func TestAuthorizedApplicationWebhooksFollowTheirPeople(t *testing.T) {
 			}
 			check("removed", left)
 		})
-	}
-	for _, eventType := range []string{"workspace_member.suspended", "workspace_member.resumed", "workspace_member.removed"} {
-		if !applicationWebhookLifecycleEvent(eventType) {
-			t.Errorf("%s does not reconcile application webhooks", eventType)
-		}
 	}
 }
 
@@ -258,6 +255,156 @@ func TestAuthorizedApplicationDeliveriesFollowTheirPeople(t *testing.T) {
 					t.Errorf("%s queued before the change: sent=%t status=%s", id, got, delivery.Status)
 				}
 			}
+		})
+	}
+}
+
+// A change of a member's access reconciles the application webhooks once it is
+// committed. Many changes share few reconciles, and none of them is missed.
+func TestMemberChangesReconcileApplicationWebhooks(t *testing.T) {
+	f := scaleTeamCreateSetup(t)
+	oldSlots, oldPause := webhookDeliverySlots, applicationMemberPause
+	webhookDeliverySlots, applicationMemberPause = make(chan struct{}), 100*time.Millisecond
+	t.Cleanup(func() { webhookDeliverySlots, applicationMemberPause = oldSlots, oldPause })
+	workspace, workspaceID, guest := f.data.Workspace.URLKey, f.data.Workspace.ID, f.principals[3].user
+	at := time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)
+	const people = "LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id AND m.role IN ('guest','app')"
+	for _, source := range []string{"legacy", "warm"} {
+		t.Run(source, func(t *testing.T) {
+			_, member := resourceAccessScaleJoin(t, f.scalePlatformFixture, "changed-member", idgen.New("changed-")+"@example.test", "member", f.public)
+			f.scaleTriageWriterFixture.prepare = f.prepare(func(t *testing.T) {
+				f.mutate(t, "application_grants.seed", func(data *domain.Bootstrap) {
+					data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{ID: "app-changed", ClientID: "changed", Name: "changed", Scopes: []string{"read"}, WebhookEnabled: true, WebhookURL: "https://hooks.example.test/changed", WebhookResourceTypes: []string{"Issue"}, CreatorID: f.data.Viewer.ID, RedirectURIs: []string{}, CreatedAt: at, UpdatedAt: at})
+					// So many that a reconcile reads the last ones in a second statement.
+					persons := []string{member.ID, guest.ID}
+					for index := range 500 {
+						persons = append(persons, fmt.Sprintf("zz-left-%03d", index))
+					}
+					for _, person := range persons {
+						data.OAuthAuthorizations = append(data.OAuthAuthorizations, domain.OAuthAuthorization{ID: "changed-" + person, ClientID: "changed", UserID: person, Scopes: []string{"read"}, CreatedAt: at})
+					}
+				})
+			})
+			defer func() { f.scaleTriageWriterFixture.prepare = nil }()
+			s := f.service(t, source)
+			var statements atomic.Int64
+			var held atomic.Pointer[chan struct{}]
+			reading := make(chan struct{})
+			background := s.backgroundWork()
+			background.ctx = store.WithSQLStatementObserver(background.ctx, func(query string) {
+				if !strings.Contains(query, people) {
+					return
+				}
+				if statements.Add(1)%2 == 0 {
+					if release := held.Swap(nil); release != nil {
+						reading <- struct{}{}
+						<-*release
+					}
+				}
+			})
+			waiting := func() bool {
+				value, ok := s.webhookReconciles.Load(applicationReconcileKey{workspace, true})
+				return ok && value.(*applicationReconcile).waiting.Load()
+			}
+			reaches := func(step string, want bool) {
+				t.Helper()
+				var hook domain.Webhook
+				for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+					for _, row := range f.rows(t, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='webhooks'`, workspace) {
+						if err := json.Unmarshal([]byte(row[0].(string)), &hook); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if hook.ApplicationClientID == "changed" && slices.Contains(hook.TeamIDs, "tm-parent") == want {
+						return
+					}
+				}
+				t.Fatalf("%s: webhook teams=%v, want tm-parent=%t", step, hook.TeamIDs, want)
+			}
+			settle := func() int64 {
+				t.Helper()
+				for last := int64(-1); ; time.Sleep(3 * applicationMemberPause) {
+					now := statements.Load()
+					if now == last && !waiting() {
+						return now / 2
+					}
+					last = now
+				}
+			}
+			event := func(kind string) {
+				s.dispatchWebhookEvent(workspace, domain.DomainEvent{ID: "event-" + kind, Type: kind})
+			}
+			event("team_member.updated")
+			reaches("authorized", true)
+
+			// The role is committed first, and a refused role starts nothing.
+			queued := 0
+			ctx := store.WithSQLStatementObserver(t.Context(), func(string) {
+				if waiting() {
+					queued++
+				}
+			})
+			settle()
+			before := statements.Load()
+			if err := s.setMemberRole(ctx, workspaceID, workspace, member.ID, "nobody"); err == nil || waiting() || statements.Load() != before {
+				t.Errorf("a refused role: %v, waiting=%t", err, waiting())
+			}
+			if err := s.setMemberRole(ctx, workspaceID, workspace, member.ID, "guest"); err != nil || queued != 0 {
+				t.Fatalf("role: %v, %d statements after the reconcile was started", err, queued)
+			}
+			reaches("guest", false)
+
+			// The reconcile has read the member already when the role changes back.
+			hold := func() chan struct{} {
+				t.Helper()
+				settle()
+				release := make(chan struct{})
+				held.Store(&release)
+				event("team_member.updated")
+				<-reading
+				return release
+			}
+			release := hold()
+			err := s.setMemberRole(t.Context(), workspaceID, workspace, member.ID, "member")
+			close(release)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reaches("changed during a reconcile", true)
+
+			// A directory that changes a thousand people one by one.
+			release = hold()
+			start := statements.Load()/2 - 1 // the one held has not ended
+			for range 1000 {
+				event("scim.audited")
+			}
+			close(release)
+			if runs := settle() - start; runs != 2 {
+				t.Errorf("1000 changes during a reconcile led to %d, want that one and one more", runs)
+			}
+			start = settle()
+			began := time.Now()
+			for range 1000 {
+				event("scim.audited")
+				time.Sleep(time.Millisecond)
+			}
+			most := int64(time.Since(began)/applicationMemberPause) + 2
+			if runs := settle() - start; runs < 1 || runs > most {
+				t.Errorf("1000 changes in %s led to %d reconciles, want at most %d", time.Since(began), runs, most)
+			}
+
+			// Without a reconcile the role changes all the same.
+			settle()
+			background.stop()
+			if err := s.setMemberRole(t.Context(), workspaceID, workspace, member.ID, "guest"); err != nil || waiting() {
+				t.Errorf("role during a shutdown: %v, waiting=%t", err, waiting())
+			}
+			if role, _, err := s.store.WorkspaceRole(t.Context(), workspaceID, member.ID); err != nil || role != "guest" {
+				t.Errorf("role = %q (%v), want guest", role, err)
+			}
+			// The regular sweep of the next server start catches up.
+			(&server{store: s.store}).reconcileAllApplicationWebhooks(t.Context())
+			reaches("sweep", false)
 		})
 	}
 }

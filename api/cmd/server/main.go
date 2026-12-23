@@ -47,6 +47,9 @@ type server struct {
 	documentFolds     sync.Map
 	documentSnapshots documentSnapshotCache
 	applicationGrants applicationGrantMemory
+	// webhookReconciles has the last and the waiting reconcile of each
+	// workspace's application webhooks.
+	webhookReconciles sync.Map
 	documentValidator documentCheckpointValidator
 	store             *store.SQLiteStore
 	telemetry         *telemetry.Recorder

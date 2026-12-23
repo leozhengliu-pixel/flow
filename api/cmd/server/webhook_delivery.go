@@ -427,8 +427,8 @@ func (s *server) appBaseURL() string {
 }
 
 func (s *server) dispatchWebhookEvent(workspace string, event domain.DomainEvent) {
-	if applicationWebhookLifecycleEvent(event.Type) {
-		s.goBackground(func(ctx context.Context) { s.reconcileApplicationWebhooks(ctx, workspace) })
+	if changes, members := applicationWebhookLifecycleEvent(event.Type); changes {
+		s.queueApplicationWebhookReconcile(workspace, members)
 	}
 	if strings.HasPrefix(event.Type, "issue.") && len(event.PreviousValues) > 0 {
 		s.dispatchAppAssignmentNotifications(workspace, event, snapshotEntity(event))

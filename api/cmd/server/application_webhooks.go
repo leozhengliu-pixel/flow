@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"flow/api/internal/domain"
@@ -237,11 +238,77 @@ func (s *server) storeApplicationWebhookSecret(r *http.Request, app domain.OAuth
 }
 
 // applicationWebhookLifecycleEvent reports events that can change which
-// applications a workspace has installed or the teams they reach.
-func applicationWebhookLifecycleEvent(eventType string) bool {
+// applications a workspace has installed or the teams they reach. members marks
+// those that come in large numbers when a directory is synchronized.
+func applicationWebhookLifecycleEvent(eventType string) (changes, members bool) {
+	if slices.Contains([]string{"workspace_member.suspended", "workspace_member.resumed", "workspace_member.removed", "workspace_member.joined", "workspace_member.updated", "workspace_member.erased",
+		"team_member.updated", "scim.audited"}, eventType) {
+		return true, true
+	}
 	return strings.HasPrefix(eventType, "application.") || strings.HasPrefix(eventType, "oauth_authorization.") ||
-		slices.Contains([]string{"team.created", "team.updated", "team.archived", "team.unarchived", "team.deleted", "team.settings_updated", "oauth_application.deleted",
-			"workspace_member.suspended", "workspace_member.resumed", "workspace_member.removed"}, eventType)
+		slices.Contains([]string{"team.created", "team.updated", "team.archived", "team.unarchived", "team.deleted", "team.settings_updated", "oauth_application.deleted"}, eventType), false
+}
+
+// applicationMemberPause is the least time between two reconciles that member
+// changes of one workspace start.
+var applicationMemberPause = 5 * time.Second
+
+var applicationReconcileQueue sync.Mutex
+
+type applicationReconcileKey struct {
+	workspace string
+	members   bool
+}
+
+type applicationReconcile struct {
+	waiting atomic.Bool
+	// started is written and read by the holder of waiting only.
+	started time.Time
+}
+
+// queueApplicationWebhookReconcile reconciles after a committed change of
+// access. Changes that arrive before it starts share it; one that arrives
+// later, when it may have read already, starts another. A reconcile lost in a
+// restart is caught up by the delivery scheduler, which reconciles every
+// workspace at its first tick and each minute.
+func (s *server) queueApplicationWebhookReconcile(workspace string, members bool) {
+	value, _ := s.webhookReconciles.LoadOrStore(applicationReconcileKey{workspace, members}, &applicationReconcile{})
+	next := value.(*applicationReconcile)
+	if next.waiting.Swap(true) {
+		return
+	}
+	if !s.goBackground(func(ctx context.Context) {
+		if members {
+			timer := time.NewTimer(time.Until(next.started.Add(applicationMemberPause)))
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				next.waiting.Store(false)
+				return
+			}
+		}
+		applicationReconcileQueue.Lock()
+		defer applicationReconcileQueue.Unlock()
+		next.started = time.Now()
+		next.waiting.Store(false)
+		s.reconcileApplicationWebhooks(ctx, workspace)
+	}) {
+		next.waiting.Store(false)
+	}
+}
+
+// setMemberRole changes a member's role, and with it the teams that
+// applications authorized by the member read. A role is no metadata event.
+func (s *server) setMemberRole(ctx context.Context, workspaceID, workspace, userID, role string) error {
+	before, _, readErr := s.store.WorkspaceRole(ctx, workspaceID, userID)
+	if err := s.store.UpdateMemberRole(ctx, workspaceID, userID, role); err != nil {
+		return err
+	}
+	if readErr != nil || !strings.EqualFold(before, role) {
+		s.queueApplicationWebhookReconcile(workspace, true)
+	}
+	return nil
 }
 
 // oauthApplicationsByClient indexes every workspace's OAuth applications.
