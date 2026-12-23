@@ -333,6 +333,19 @@ func trashedDocument(data *domain.Bootstrap, id string) (domain.Document, domain
 	return domain.Document{}, domain.TrashEntry{}, false
 }
 
+// adminMayRestoreDocument reports whether a workspace admin may restore the
+// deleted document. Outside its private team they must have created it or have
+// a grant to edit it. A team that was removed for good asks for nothing.
+func adminMayRestoreDocument(s *server, data domain.Bootstrap, document domain.Document) bool {
+	if !workspaceAdminRole(data.ViewerRole) {
+		return false
+	}
+	document.InheritedTeamIDs = slices.DeleteFunc(slices.Clone(document.InheritedTeamIDs), func(id string) bool {
+		return !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
+	})
+	return canEditDocument(realtimeDocumentRole(s, data, document))
+}
+
 // restoreDeletedDocument backs "Restore document" on a deleted document and
 // in "Recently deleted": the document returns with its comments, history,
 // permissions and collaboration log intact.
@@ -348,7 +361,7 @@ func (s *server) restoreDeletedDocument(w http.ResponseWriter, r *http.Request) 
 		if !ok {
 			return errNotFound
 		}
-		if !workspaceAdminRole(data.ViewerRole) && entry.DeletedBy.ID != data.Viewer.ID && documentRole(s, *data, document) != "owner" || apiKeyDocumentOutsideScope(r, *data, document) {
+		if !adminMayRestoreDocument(s, *data, document) && entry.DeletedBy.ID != data.Viewer.ID && realtimeDocumentRole(s, *data, document) != "owner" || apiKeyDocumentOutsideScope(r, *data, document) {
 			return store.ErrAuthForbidden
 		}
 		document.DeletedAt = nil

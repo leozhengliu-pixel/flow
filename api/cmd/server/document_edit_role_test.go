@@ -1,0 +1,361 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+)
+
+// Who cannot read a document cannot edit it: reading, the settings of the
+// document, its title and text, and the editor's connection agree for every
+// caller, and a refused edit leaves nothing behind.
+func TestDocumentEditAsksForPresentTeam(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	const text = "Text of the team"
+	join := func(name, role string, teams ...string) (*http.Client, domain.User) {
+		return resourceAccessScaleJoin(t, f.scalePlatformFixture, name, idgen.New("edits-")+"@example.test", role, teams...)
+	}
+	outside, outsideUser := join("Admin outside", "admin", f.public)
+	inside, insideUser := join("Admin inside", "admin", f.public, f.private)
+	former, formerUser := join("Archived member", "member", f.public)
+	keyOf := func(client *http.Client) linkEditor {
+		return linkEditor{f, http.DefaultClient, authRequest[struct{ Secret string }](t, client, http.MethodPost, f.host.URL+"/api/api-keys", map[string]any{"name": "Key", "scopes": []string{"read", "write"}}, f.key, http.StatusCreated).Secret}
+	}
+	outsideCaller, outsideByKey := linkEditor{f, outside, ""}, keyOf(outside)
+	insideCaller, insideByKey := linkEditor{f, inside, ""}, keyOf(inside)
+	formerCaller, formerByKey := linkEditor{f, former, ""}, keyOf(former)
+	document := func(t *testing.T, client *http.Client, input map[string]any) string {
+		t.Helper()
+		input["title"], input["content"] = "Title of the team", text
+		return authRequest[domain.Document](t, client, http.MethodPost, f.host.URL+"/api/documents", input, f.key, http.StatusCreated).ID
+	}
+	grant := func(t *testing.T, id, subject, subjectID string) {
+		t.Helper()
+		authRequest[any](t, f.admin, http.MethodPut, f.host.URL+"/api/documents/"+id+"/permissions", map[string]any{"permissions": []map[string]string{{"subjectType": subject, "subjectId": subjectID, "role": "editor"}}}, f.key, http.StatusOK)
+	}
+	ofTeam := func(t *testing.T, team string) string {
+		t.Helper()
+		return document(t, f.admin, map[string]any{"teamIds": []string{team}})
+	}
+	ofProject := func(t *testing.T, team string) string {
+		t.Helper()
+		return document(t, f.admin, map[string]any{"projectIds": []string{f.project(t, "Project of the team", team)}})
+	}
+	ofIssue := func(t *testing.T, team string) string {
+		t.Helper()
+		issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records", map[string]any{"title": "Issue of the team", "teamId": team}, f.key, http.StatusCreated)
+		return document(t, f.admin, map[string]any{"issueId": issue.ID})
+	}
+	// ofArchived creates the document for a private team with the member, if
+	// one is given, and then archives the team.
+	ofArchived := func(t *testing.T, member string, create func(t *testing.T, team string) string) string {
+		t.Helper()
+		stamp := idgen.New("")
+		teams := f.host.URL + "/api/workspaces/" + f.key + "/teams"
+		team := authRequest[domain.Team](t, f.admin, http.MethodPost, teams, map[string]any{"name": "Archived " + stamp, "key": "A" + stamp[len(stamp)-4:], "private": true}, "", http.StatusCreated).ID
+		if member != "" {
+			if err := f.peers.stores[0].SetTeamMembership(t.Context(), f.data.Workspace.ID, team, member, "member", true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		id := create(t, team)
+		authRequest[any](t, f.admin, http.MethodDelete, teams+"/"+team, nil, "", http.StatusNoContent)
+		return id
+	}
+	granted := func(t *testing.T, team string) string {
+		t.Helper()
+		id := ofTeam(t, f.private)
+		grant(t, id, "team", team)
+		return id
+	}
+	private := func(create func(t *testing.T, team string) string) func(*testing.T) string {
+		return func(t *testing.T) string { return create(t, f.private) }
+	}
+	archived := func(member string, create func(t *testing.T, team string) string) func(*testing.T) string {
+		return func(t *testing.T) string { return ofArchived(t, member, create) }
+	}
+	for _, test := range []struct {
+		name   string
+		caller linkEditor
+		user   domain.User
+		edits  bool
+		create func(t *testing.T) string
+	}{
+		{"an admin outside the team", outsideCaller, outsideUser, false, private(ofTeam)},
+		{"the key of an admin outside the team", outsideByKey, outsideUser, false, private(ofTeam)},
+		{"an admin outside the team of the project", outsideCaller, outsideUser, false, private(ofProject)},
+		{"the key of an admin outside the team of the project", outsideByKey, outsideUser, false, private(ofProject)},
+		{"an admin outside the team of the issue", outsideCaller, outsideUser, false, private(ofIssue)},
+		{"a member of an archived team with a grant", formerCaller, formerUser, false, archived(formerUser.ID, granted)},
+		{"the key of a member of an archived team with a grant", formerByKey, formerUser, false, archived(formerUser.ID, granted)},
+		{"a member of the document's archived team", formerCaller, formerUser, false, archived(formerUser.ID, ofTeam)},
+		{"an admin in the archived team of the project", outsideCaller, outsideUser, false, archived(outsideUser.ID, ofProject)},
+		{"an admin in the team", insideCaller, insideUser, true, private(ofTeam)},
+		{"the key of an admin in the team", insideByKey, insideUser, true, private(ofTeam)},
+		{"an admin in the team of the project", insideCaller, insideUser, true, private(ofProject)},
+		{"an admin in the team of the issue", insideCaller, insideUser, true, private(ofIssue)},
+		{"an admin outside the team with a grant", outsideCaller, outsideUser, true, func(t *testing.T) string {
+			id := ofTeam(t, f.private)
+			grant(t, id, "user", outsideUser.ID)
+			return id
+		}},
+		{"an admin outside the team who created the document", outsideCaller, outsideUser, true, func(t *testing.T) string {
+			id := document(t, outside, map[string]any{"teamIds": []string{f.public}})
+			f.patch(t, "/api/documents/"+id, map[string]any{"teamIds": []string{f.private}})
+			return id
+		}},
+		{"an admin and a document of an open team", outsideCaller, outsideUser, true, func(t *testing.T) string { return ofTeam(t, f.public) }},
+		{"an admin and a document of an archived team", outsideCaller, outsideUser, true, archived("", ofTeam)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			id := test.create(t)
+			path := "/api/documents/" + id
+			type record struct {
+				document domain.Document
+				history  string
+				events   []domain.DomainEvent
+			}
+			stored := func() (value record) {
+				t.Helper()
+				value.document = authRequest[domain.Document](t, f.admin, http.MethodGet, f.host.URL+path, nil, f.key, http.StatusOK)
+				_, value.history = linkEditor{f, f.admin, ""}.send(t, http.MethodGet, path+"/history", nil)
+				events, err := f.peers.stores[0].Events(t.Context(), id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				value.events = events
+				return value
+			}
+			before := stored()
+			if len(before.events) == 0 {
+				t.Fatal("the document has no events to compare")
+			}
+			r := httptest.NewRequest(http.MethodGet, "/api/realtime/ws", nil)
+			ctx := context.WithValue(t.Context(), authUserContextKey{}, test.user)
+			role, _, socketErr := f.peers.servers[0].socketDocumentRole(r.WithContext(ctx), f.key, id)
+			reads, _ := test.caller.send(t, http.MethodGet, path, nil)
+			got := map[string]bool{"reads the document": reads == http.StatusOK, "the editor's connection edits": socketErr == nil && canEditDocument(role)}
+			for field, value := range map[string]string{"icon": "Document", "title": "Changed title", "content": "Changed text"} {
+				status, body := test.caller.send(t, http.MethodPatch, path, map[string]any{field: value})
+				got["changes the "+field] = status == http.StatusOK
+				if !test.edits && (status != http.StatusForbidden || strings.Contains(body, text) || strings.Contains(body, before.document.Title)) {
+					t.Errorf("the refused change of the %s answers %d %.200s", field, status, body)
+				}
+			}
+			// Who cannot read the document gets no change of it, but is told,
+			// without its name, that something left their reach.
+			for payload, signal := range map[string]bool{`{"title":"Later"}`: false, `{"teamIds":["later"]}`: true} {
+				r := httptest.NewRequest(http.MethodGet, "/api/realtime/events?workspace="+f.key, nil)
+				event := domain.RealtimeEvent{ID: idgen.New("event-"), Type: "document.updated", AggregateID: id, ActorID: f.data.Viewer.ID, Payload: json.RawMessage(payload)}
+				event, visible, err := f.peers.servers[0].pagedRealtimeEvent(r.WithContext(ctx), event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				named := visible && event.AggregateID != ""
+				got["gets the event of "+payload] = named
+				if !test.edits && !named && (visible != signal || event.ActorID != "" && visible || len(event.Payload) != 0 && visible) {
+					t.Errorf("the event of %s: visible %t, %+v", payload, visible, event)
+				}
+			}
+			for name, allowed := range got {
+				if allowed != test.edits {
+					t.Errorf("%s: %t, want %t", name, allowed, test.edits)
+				}
+			}
+			after := stored()
+			if test.edits {
+				if after.document.Icon != "Document" || after.document.Title != "Changed title" || !strings.Contains(after.document.Content, "Changed text") {
+					t.Errorf("the edits are not stored: %+v", after.document)
+				}
+			} else if !reflect.DeepEqual(before, after) {
+				t.Errorf("the refused edits were stored:\n%+v\nwas\n%+v", after, before)
+			}
+		})
+	}
+}
+
+// Restoring a deleted document asks for the same access, by both routes. A
+// document whose team was removed can still be restored by an admin.
+func TestDocumentRestoreAsksForPresentTeam(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	const text = "Text of the team"
+	join := func(name, role string, teams ...string) (linkEditor, domain.User) {
+		client, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, name, idgen.New("restores-")+"@example.test", role, teams...)
+		return linkEditor{f, client, ""}, user
+	}
+	outside, outsideUser := join("Admin outside", "admin", f.public)
+	inside, _ := join("Admin inside", "admin", f.public, f.private)
+	outsideKey := linkEditor{f, http.DefaultClient, authRequest[struct{ Secret string }](t, outside.client, http.MethodPost, f.host.URL+"/api/api-keys", map[string]any{"name": "Key", "scopes": []string{"read", "write"}}, f.key, http.StatusCreated).Secret}
+	document := func(t *testing.T, client *http.Client, input map[string]any) string {
+		t.Helper()
+		input["title"], input["content"] = "Deleted", text
+		return authRequest[domain.Document](t, client, http.MethodPost, f.host.URL+"/api/documents", input, f.key, http.StatusCreated).ID
+	}
+	grant := func(t *testing.T, id, role string) {
+		t.Helper()
+		authRequest[any](t, f.admin, http.MethodPut, f.host.URL+"/api/documents/"+id+"/permissions", map[string]any{"permissions": []map[string]string{{"subjectType": "user", "subjectId": outsideUser.ID, "role": role}}}, f.key, http.StatusOK)
+	}
+	ofTeam := func(t *testing.T) string {
+		return document(t, f.admin, map[string]any{"teamIds": []string{f.private}})
+	}
+	teams := f.host.URL + "/api/workspaces/" + f.key + "/teams"
+	newTeam := func(t *testing.T) string {
+		t.Helper()
+		stamp := idgen.New("")
+		return authRequest[domain.Team](t, f.admin, http.MethodPost, teams, map[string]any{"name": "Gone " + stamp, "key": "G" + stamp[len(stamp)-4:], "private": true}, "", http.StatusCreated).ID
+	}
+	// gone makes a document of a private team, or of its project, that is
+	// archived, and removed for good if purged, after the document was deleted.
+	gone := func(linked, purged bool) (func(t *testing.T) string, func(t *testing.T)) {
+		var team string
+		return func(t *testing.T) string {
+				team = newTeam(t)
+				if !linked {
+					return document(t, f.admin, map[string]any{"teamIds": []string{team}})
+				}
+				return document(t, f.admin, map[string]any{"projectIds": []string{f.project(t, "Project of the team", team)}})
+			}, func(t *testing.T) {
+				authRequest[any](t, f.admin, http.MethodDelete, teams+"/"+team, nil, "", http.StatusNoContent)
+				if purged {
+					if err := f.peers.servers[0].purgeTeam(t.Context(), f.key, team); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+	}
+	type restoreTest struct {
+		name     string
+		caller   linkEditor
+		restores bool
+		create   func(t *testing.T) string
+		after    func(t *testing.T)
+	}
+	tests := []restoreTest{
+		{"an admin outside the team", outside, false, ofTeam, nil},
+		{"the key of an admin outside the team", outsideKey, false, ofTeam, nil},
+		{"an admin outside the team of the document's project", outside, false, func(t *testing.T) string {
+			return document(t, f.admin, map[string]any{"projectIds": []string{f.project(t, "Private project", f.private)}})
+		}, nil},
+		{"an admin outside the team with a grant to read", outside, false, func(t *testing.T) string {
+			id := ofTeam(t)
+			grant(t, id, "viewer")
+			return id
+		}, nil},
+		{"an admin in the team", inside, true, ofTeam, nil},
+		{"an admin outside the team with a grant to edit", outside, true, func(t *testing.T) string {
+			id := ofTeam(t)
+			grant(t, id, "editor")
+			return id
+		}, nil},
+		{"an admin outside the team who created the document", outside, true, func(t *testing.T) string {
+			id := document(t, outside.client, map[string]any{"teamIds": []string{f.public}})
+			f.patch(t, "/api/documents/"+id, map[string]any{"teamIds": []string{f.private}})
+			return id
+		}, nil},
+	}
+	for _, linked := range []bool{false, true} {
+		for _, purged := range []bool{false, true} {
+			name := "an admin and a document of an archived team"
+			if purged {
+				name = "an admin and a document of a removed team"
+			}
+			if linked {
+				// It takes the way of TestDocumentOfArchivedTeamComesBack.
+				name += "'s project"
+			}
+			create, after := gone(linked, purged)
+			tests = append(tests, restoreTest{name, outside, !linked || purged, create, after})
+		}
+	}
+	for _, test := range tests {
+		for _, route := range []string{"document", "trash"} {
+			t.Run(test.name+"/"+route, func(t *testing.T) {
+				id := test.create(t)
+				authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNoContent)
+				if test.after != nil {
+					test.after(t)
+				}
+				trashed := func() (entry string, item any) {
+					for _, item := range f.bootstrap(t).Trash {
+						if item.ResourceID == id {
+							return item.ID, item
+						}
+					}
+					return "", nil
+				}
+				entry, before := trashed()
+				if entry == "" {
+					t.Fatal("no trash entry is stored")
+				}
+				path := "/api/documents/" + id + "/restore"
+				if route == "trash" {
+					path = "/api/trash/" + entry + "/restore"
+				}
+				status, body := test.caller.send(t, http.MethodPost, path, nil)
+				live, _ := f.request(t, f.admin, "", http.MethodGet, f.host.URL+"/api/documents/"+id, "")
+				read, _ := test.caller.send(t, http.MethodGet, "/api/documents/"+id, nil)
+				_, after := trashed()
+				t.Logf("MEASURED restores %d, then reads %d, creator reads %d, answer with the text %t", status, read, live, strings.Contains(body, text))
+				if test.restores && (status != http.StatusOK || after != nil) {
+					t.Errorf("does not restore: %d %.200s", status, body)
+				}
+				if !test.restores {
+					if status != http.StatusForbidden || strings.Contains(body, text) {
+						t.Errorf("restores a document that it may not edit: %d %.200s", status, body)
+					}
+					if !reflect.DeepEqual(before, after) {
+						t.Errorf("the entry in the trash changed: %+v, was %+v", after, before)
+					}
+				}
+			})
+		}
+	}
+}
+
+// An admin who may not restore a document of an archived team restores the team,
+// joins it, and then restores the document.
+func TestDocumentOfArchivedTeamComesBack(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	client, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Admin outside", idgen.New("comes-back-")+"@example.test", "admin", f.public)
+	admin := linkEditor{f, client, ""}
+	for index, route := range []string{"document", "trash"} {
+		t.Run(route, func(t *testing.T) {
+			workspace := "/api/workspaces/" + f.key
+			team := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+workspace+"/teams", map[string]any{"name": "Archived " + route, "key": "BCK" + string(rune('A'+index)), "private": true}, "", http.StatusCreated).ID
+			id := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Deleted", "projectIds": []string{f.project(t, "Project of the team", team)}}, f.key, http.StatusCreated).ID
+			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNoContent)
+			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+workspace+"/teams/"+team, nil, "", http.StatusNoContent)
+			path := "/api/documents/" + id + "/restore"
+			if route == "trash" {
+				for _, item := range f.bootstrap(t).Trash {
+					if item.ResourceID == id {
+						path = "/api/trash/" + item.ID + "/restore"
+					}
+				}
+			}
+			for _, step := range []struct {
+				name, method, path string
+				input              map[string]any
+				status             int
+			}{
+				{"restores the document of an archived team", http.MethodPost, path, nil, http.StatusForbidden},
+				{"restores the team", http.MethodPost, workspace + "/deleted-teams/" + team + "/restore", nil, http.StatusOK},
+				{"restores the document outside the team", http.MethodPost, path, nil, http.StatusForbidden},
+				{"joins the team", http.MethodPut, workspace + "/teams/" + team + "/members/" + user.ID, map[string]any{"member": true}, http.StatusNoContent},
+				{"restores the document", http.MethodPost, path, nil, http.StatusOK},
+				{"reads the document", http.MethodGet, "/api/documents/" + id, nil, http.StatusOK},
+			} {
+				if status, body := admin.send(t, step.method, step.path, step.input); status != step.status {
+					t.Fatalf("%s: %d, want %d: %.200s", step.name, status, step.status, body)
+				}
+			}
+		})
+	}
+}

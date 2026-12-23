@@ -273,7 +273,20 @@ func documentAdminClosed(view domain.Bootstrap, document domain.Document) bool {
 	return false
 }
 
+// realtimeDocumentRole is the viewer's role on a document as reading it
+// decides. The rows can be stored ones that no projection has passed: an admin
+// outside a private team is judged like a member, and being in an archived
+// team gives no access.
 func realtimeDocumentRole(s *server, data domain.Bootstrap, document domain.Document) string {
+	if archived := store.ArchivedTeamIDs(data); len(archived) > 0 {
+		gone := func(id string) bool { return slices.Contains(archived, id) }
+		data.ViewerTeamIDs = slices.DeleteFunc(slices.Clone(data.ViewerTeamIDs), gone)
+		data.Viewer.AppTeamIDs = slices.DeleteFunc(slices.Clone(data.Viewer.AppTeamIDs), gone)
+		left := func(member domain.TeamMember) bool { return member.UserID == data.Viewer.ID && gone(member.TeamID) }
+		if slices.ContainsFunc(data.TeamMembers, left) {
+			data.TeamMembers = slices.DeleteFunc(slices.Clone(data.TeamMembers), left)
+		}
+	}
 	if workspaceAdminRole(data.ViewerRole) && documentAdminClosed(data, document) {
 		data.ViewerRole = "member"
 	}

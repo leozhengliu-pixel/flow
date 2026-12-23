@@ -229,6 +229,9 @@ dialect	./cmd/server	TestDocumentAuthorizationWrapperBoundaries
 dialect	./cmd/server	TestDocumentAuxiliaryRoutesDifferential
 dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
+dialect	./cmd/server	TestDocumentEditAsksForPresentTeam
+dialect	./cmd/server	TestDocumentOfArchivedTeamComesBack
+dialect	./cmd/server	TestDocumentRestoreAsksForPresentTeam
 dialect	./cmd/server	TestDocumentRevisionDeliveryRechecksPolicy
 dialect	./cmd/server	TestDocumentDirectorySigningFallback
 dialect	./cmd/server	TestDocumentEventSourceDifferential

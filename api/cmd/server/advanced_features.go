@@ -774,7 +774,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		if err != nil {
 			return err
 		}
-		if checkpoint == nil && !foldingBody && !canEditDocument(documentRole(s, *data, *document)) {
+		if checkpoint == nil && !foldingBody && !canEditDocument(realtimeDocumentRole(s, *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		if request.EditorSave && apiKeyDocumentOutsideScope(r, *data, *document) {
@@ -3457,7 +3457,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(entry.Payload, &value) != nil {
 				return errInvalid
 			}
-			if !workspaceAdminRole(data.ViewerRole) && value.Creator.ID != data.Viewer.ID {
+			if !adminMayRestoreDocument(s, *data, value) && (entry.DeletedBy.ID != data.Viewer.ID || value.Creator.ID != data.Viewer.ID) {
 				return store.ErrAuthForbidden
 			}
 			restored = restoreTrashedDocument(data, entry, value)
