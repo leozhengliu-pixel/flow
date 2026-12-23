@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Spread the reconnects of open tabs after the server closed their realtime event streams at the same moment. A tab waits a random time between half and all of its retry delay; the first retry still comes within one second.
 - Apply the workspace's sign-in rules to open realtime event streams: single sign-on, allowed sign-in methods, second factor and session duration. A stream whose session does not satisfy them is closed within one second while events flow, and within 15 seconds when idle.
 - Check the session or API key of an open realtime event stream before anything is sent on it. The stream closes when the session ends, the key is revoked or expires, or the member is suspended or removed. Nothing is sent on an answer that is older than one second, and idle streams close within 15 seconds even when no other server announced the change.
 - Show a team's cycles again on pages that open from the paged workspace directories (a document opened by direct link, team documents, Recently deleted and Members). The server left the team out of each cycle there and then hid every cycle for having no readable team, so the sidebar lost its Current and Upcoming cycle links and cycle favorites, and documents grouped by cycle all landed under "No cycle". The cycles directory now carries each cycle's team, number and dates, and still leaves out cycles of teams the viewer or API key cannot read.

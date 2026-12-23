@@ -458,6 +458,194 @@ func TestStreamSendsNothingWithoutACredentialAnswer(t *testing.T) {
 	})
 }
 
+// viewers are clients of host, every other one with a key.
+func (f *streamCredentialFixture) viewers(t *testing.T, host *httptest.Server, count int) []*http.Client {
+	t.Helper()
+	clients := []*http.Client{}
+	for i := range count {
+		client := &http.Client{}
+		if i%2 == 0 {
+			client.Transport = bearerTransport{scaleKey(t, f.scalePlatformFixture, []string{"read"}, nil), http.DefaultTransport}
+		} else {
+			client = f.signIn(t, f.member(t))
+			from, _ := url.Parse(f.peers.first.URL)
+			to, _ := url.Parse(host.URL)
+			client.Jar.SetCookies(to, client.Jar.Cookies(from))
+		}
+		clients = append(clients, client)
+	}
+	return clients
+}
+
+// A sign-out during a read that has already seen the session marks its answer
+// as outdated: the frame that waits for that read is judged by the next one.
+func TestStreamWaiterTakesNoAnswerOlderThanASignOut(t *testing.T) {
+	f := newStreamCredentialFixture(t)
+	credentials := &f.peers.servers[0].realtime.credentials
+	var armed atomic.Bool
+	reached, release := make(chan struct{}), make(chan struct{})
+	credentials.readContext = func(ctx context.Context) context.Context {
+		return store.WithSQLStatementObserver(ctx, func(statement string) {
+			// The read asks for the sessions first and for the keys afterwards.
+			if strings.Contains(statement, "api_key_lookup") && armed.CompareAndSwap(true, false) {
+				close(reached)
+				<-release
+			}
+		})
+	}
+	client, signOut := credentialEndings[0].start(f, t)
+	stream := f.open(t, client, f.peers.first.URL, "", "")
+	f.open(t, &http.Client{Transport: bearerTransport{scaleKey(t, f.scalePlatformFixture, []string{"read"}, nil), http.DefaultTransport}}, f.peers.first.URL, "", "")
+	time.Sleep(streamCredentialAge + 100*time.Millisecond)
+	armed.Store(true)
+	title := f.edit(t)
+	select {
+	case <-reached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no read of the keys")
+	}
+	signOut(0)
+	streamWait(t, "the request for another read", func() bool {
+		credentials.mu.Lock()
+		defer credentials.mu.Unlock()
+		return credentials.again
+	})
+	close(release)
+	streamWait(t, "the end of the stream", func() bool { _, _, closed := stream.state(); return closed })
+	if text, _, _ := stream.state(); strings.Contains(text, title) {
+		t.Errorf("sent on the answer from before the sign-out: %.900s", text)
+	}
+}
+
+// The token of an application follows the application's own workspace, whose
+// epoch this stream does not watch, so each read looks at the token again.
+func TestStreamReadsApplicationTokensEachTime(t *testing.T) {
+	for _, kind := range []string{"key", "application token"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newStreamCredentialFixture(t)
+			credentials := &f.peers.servers[0].realtime.credentials
+			credentials.sweepEvery = 50 * time.Millisecond
+			var lookups atomic.Int64
+			credentials.readContext = func(ctx context.Context) context.Context {
+				return store.WithSQLStatementObserver(ctx, func(statement string) {
+					if strings.Contains(statement, "api_key_lookup") {
+						lookups.Add(1)
+					}
+				})
+			}
+			secret := ""
+			if kind == "key" {
+				secret = scaleKey(t, f.scalePlatformFixture, []string{"read"}, nil)
+			} else {
+				app := authRequest[domain.OAuthApplication](t, f.admin, http.MethodPost, f.peers.first.URL+"/api/oauth-applications", map[string]any{"name": "Reader", "scopes": domain.ApplicationScopes()}, f.workspace, http.StatusCreated)
+				secret = authRequest[struct {
+					Token string `json:"access_token"`
+				}](t, f.admin, http.MethodPost, f.peers.first.URL+"/api/oauth-applications/"+app.ID+"/developer-token", map[string]any{"actor": "app", "scopes": []string{"read"}}, f.workspace, http.StatusOK).Token
+			}
+			stream := f.open(t, &http.Client{Transport: bearerTransport{secret, http.DefaultTransport}}, f.peers.first.URL, "", "")
+			streamWait(t, "the first read", func() bool { return lookups.Load() > 0 })
+			time.Sleep(300 * time.Millisecond)
+			before := lookups.Load()
+			time.Sleep(500 * time.Millisecond)
+			if again := lookups.Load() > before; again != (kind != "key") {
+				t.Errorf("%d further reads of the %s under the same epoch", lookups.Load()-before, kind)
+			}
+			if _, _, closed := stream.state(); closed {
+				t.Error("the stream has ended")
+			}
+		})
+	}
+}
+
+// When no credential can be read for a while, the streams that have something
+// to send end together. The server takes all of them back at the same moment,
+// and nobody misses the change.
+func TestStreamsReturnTogetherAfterAnOutage(t *testing.T) {
+	const viewers, streamsEach = 10, 5
+	f := newStreamCredentialFixture(t)
+	var failing atomic.Bool
+	var statements atomic.Int64
+	f.peers.servers[0].realtime.credentials.readContext = func(ctx context.Context) context.Context {
+		if !failing.Load() {
+			return ctx
+		}
+		ctx, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+		cancel()
+		return ctx
+	}
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.peers.first.Config.Handler.ServeHTTP(w, r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) { statements.Add(1) })))
+	}))
+	t.Cleanup(host.Close)
+	clients, streams := []*http.Client{}, []*credentialStream{}
+	for _, client := range f.viewers(t, host, viewers) {
+		for range streamsEach {
+			clients = append(clients, client)
+			streams = append(streams, f.open(t, client, host.URL, "", ""))
+		}
+	}
+	head, err := f.peers.stores[0].WorkspaceChangeHead(t.Context(), f.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failing.Store(true)
+	time.Sleep(streamCredentialAge + 100*time.Millisecond)
+	title := f.edit(t)
+	for _, stream := range streams {
+		streamWait(t, "the end of every stream", func() bool { _, _, closed := stream.state(); return closed })
+		if text, _, _ := stream.state(); strings.Contains(text, title) {
+			t.Fatal("sent without an answer about the credential")
+		}
+	}
+	failing.Store(false)
+	statements.Store(0)
+	began := time.Now()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var refused, returned atomic.Int64
+	var slowest atomic.Int64
+	var waiting sync.WaitGroup
+	for _, client := range clients {
+		waiting.Go(func() {
+			for ctx.Err() == nil {
+				r, _ := http.NewRequestWithContext(ctx, http.MethodGet, host.URL+"/api/realtime/events", nil)
+				r.Header.Set("X-Workspace-Key", f.workspace)
+				r.Header.Set("Last-Event-ID", fmt.Sprint(head))
+				response, err := client.Do(r)
+				if err != nil {
+					return
+				}
+				if response.StatusCode != http.StatusOK {
+					response.Body.Close()
+					refused.Add(1)
+					time.Sleep(500 * time.Millisecond)
+					continue
+				}
+				lines := bufio.NewScanner(response.Body)
+				lines.Buffer(make([]byte, 1<<20), 1<<22)
+				for lines.Scan() {
+					if strings.Contains(lines.Text(), title) {
+						returned.Add(1)
+						for took := int64(time.Since(began)); ; {
+							if last := slowest.Load(); took <= last || slowest.CompareAndSwap(last, took) {
+								break
+							}
+						}
+						break
+					}
+				}
+				response.Body.Close()
+				return
+			}
+		})
+	}
+	waiting.Wait()
+	t.Logf("%d of %d streams returned with the change, the last after %v; %d refusals; %d statements", returned.Load(), len(clients), time.Duration(slowest.Load()), refused.Load(), statements.Load())
+	if returned.Load() != int64(len(clients)) || refused.Load() != 0 {
+		t.Errorf("%d of %d streams returned, %d refusals", returned.Load(), len(clients), refused.Load())
+	}
+}
+
 // The credential reads of a server follow the seconds in which it sends
 // something, whatever the number of streams and events.
 func TestStreamCredentialReadsAreShared(t *testing.T) {
@@ -472,16 +660,7 @@ func TestStreamCredentialReadsAreShared(t *testing.T) {
 	}))
 	t.Cleanup(host.Close)
 	streams := []*credentialStream{}
-	for i := range viewers {
-		client := &http.Client{}
-		if i%2 == 0 {
-			client.Transport = bearerTransport{scaleKey(t, f.scalePlatformFixture, []string{"read"}, nil), http.DefaultTransport}
-		} else {
-			client = f.signIn(t, f.member(t))
-			from, _ := url.Parse(f.peers.first.URL)
-			to, _ := url.Parse(host.URL)
-			client.Jar.SetCookies(to, client.Jar.Cookies(from))
-		}
+	for _, client := range f.viewers(t, host, viewers) {
 		for range streamsEach {
 			streams = append(streams, f.open(t, client, host.URL, "", ""))
 		}

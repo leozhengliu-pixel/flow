@@ -331,6 +331,30 @@ describe('shared realtime stream', () => {
     tabs.forEach(tab => tab.dispose())
   })
 
+  it('spreads the reconnects of clients that lost their streams together', async () => {
+    const waits: number[] = []
+    for (const random of [0, 0.5, 0.999]) {
+      const spy = vi.spyOn(Math, 'random').mockReturnValue(random)
+      const dispose = connectSharedRealtime({
+        workspaceKey: 'acme', userId: 'u',
+        url: () => '/api/realtime/events?workspace=acme',
+        onMessage: () => undefined, onStatus: () => undefined,
+        env: { locks: undefined, createChannel: () => undefined, createStream: url => new FakeStream(url) },
+      })
+      for (const longest of [1_000, 2_000, 4_000, 8_000, 15_000, 15_000]) {
+        FakeStream.live()[0].fail()
+        let waited = 0
+        for (; !FakeStream.live().length; waited += 50) await settle(50)
+        expect(waited).toBeGreaterThanOrEqual(longest / 2)
+        expect(waited).toBeLessThanOrEqual(longest)
+        if (longest === 1_000) waits.push(waited)
+      }
+      dispose()
+      spy.mockRestore()
+    }
+    expect(waits).toEqual([500, 750, 1_000])
+  })
+
   it('a leader reconnects itself with the latest cursor and backs off', async () => {
     const tab = openTab()
     await settle()

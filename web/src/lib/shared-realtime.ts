@@ -352,8 +352,10 @@ class SharedRealtime {
       this.options.onStatus(false)
       this.post({ k: 'status', from: this.tabId, connected: false })
       this.options.localStore?.onDisconnect()
-      const delay = Math.min(reconnectMaxMs, reconnectBaseMs * 2 ** this.retry++)
-      this.reconnectTimer = setTimeout(() => this.connect(), delay)
+      const longest = Math.min(reconnectMaxMs, reconnectBaseMs * 2 ** this.retry++)
+      // A server that closes its streams closes all of them at once. Clients
+      // spread over the second half of the wait instead of returning together.
+      this.reconnectTimer = setTimeout(() => this.connect(), longest * (1 + Math.random()) / 2)
     }
     stream.onerror = fail
     stream.onmessage = event => {
