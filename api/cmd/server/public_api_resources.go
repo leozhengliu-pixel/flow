@@ -63,7 +63,7 @@ func (s *server) publicMetadataFrom(w http.ResponseWriter, r *http.Request, read
 		data, err = read(r.Context(), key, authUser(r).ID)
 	}
 	if err != nil {
-		if writeStoreReadUnavailable(w, err) {
+		if writeStoreReadUnavailable(w, err) || s.writePolicyMoved(w, r, &err) {
 			return data, false
 		}
 		if errors.Is(err, store.ErrAuthForbidden) {
@@ -920,8 +920,8 @@ func (s *server) listBoundedResourceConnection(w http.ResponseWriter, r *http.Re
 				publicDirectoryError(w, r, err)
 				return
 			}
-			if errors.Is(err, store.ErrResourceAccessChanged) {
-				err = store.ErrMetadataWorkBudget
+			if s.writePolicyMoved(w, r, &err) {
+				return
 			}
 			publicResourceDirectoryError(w, err)
 			return
@@ -1724,6 +1724,9 @@ func (s *server) listCommentsConnection(w http.ResponseWriter, r *http.Request) 
 			read, err = s.store.BeginProjectedInstalledResourcePointRead(r.Context(), access, kind, ref)
 		}
 		if err != nil {
+			if s.writePolicyMoved(w, r, &err) {
+				return domain.Bootstrap{}, nil, false
+			}
 			if errors.Is(err, store.ErrAuthForbidden) || isNoRows(err) {
 				writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 			} else {
@@ -1840,6 +1843,9 @@ func (s *server) listCommentsConnection(w http.ResponseWriter, r *http.Request) 
 		}
 		read, err := s.store.BeginResourceDirectoryRead(ctx, workspaceKey(r), userID, credential, "documents", handed)
 		if err != nil {
+			if s.writePolicyMoved(w, r, &err) {
+				return
+			}
 			if s.authDisabled && errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrResourceAccessChanged) {
 				writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "workspace not found")
 			} else if errors.Is(err, store.ErrAuthForbidden) || isNoRows(err) {
@@ -1878,6 +1884,10 @@ func (s *server) listCommentsConnection(w http.ResponseWriter, r *http.Request) 
 			err = read.Validate(ctx)
 		}
 		if err != nil {
+			read.Close()
+			if s.writePolicyMoved(w, r, &err) {
+				return
+			}
 			if errors.Is(err, store.ErrAuthForbidden) || isNoRows(err) {
 				writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 			} else {

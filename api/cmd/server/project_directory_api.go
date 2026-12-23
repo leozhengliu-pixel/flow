@@ -126,6 +126,9 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 			}
 			boundedProjects, err = s.store.BeginResourceDirectoryRead(ctx, workspace, userID, credential, "projects", handed)
 			if err != nil {
+				if s.writePolicyMoved(w, r, &err) {
+					return
+				}
 				if s.authDisabled && errors.Is(err, store.ErrAuthForbidden) {
 					writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "workspace not found")
 				} else if errors.Is(err, store.ErrAuthForbidden) {
@@ -202,7 +205,9 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 		page = boundedPage.Page
 	}
 	if err != nil {
-		issueRecordsError(w, err)
+		if !s.writePolicyMoved(w, r, &err) {
+			issueRecordsError(w, err)
+		}
 		return
 	}
 	var response any = page
@@ -224,7 +229,9 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	enter(telemetry.ProjectListAccessCheck)
 	if err := s.validateProjectDirectoryAccess(r, recordAccess); err != nil {
-		issueRequestAccessError(w, r, err)
+		if !s.writePolicyMoved(w, r, &err) {
+			issueRequestAccessError(w, r, err)
+		}
 		return
 	}
 	enter(telemetry.ProjectListEncode)
