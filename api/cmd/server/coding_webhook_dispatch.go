@@ -391,6 +391,10 @@ func (n *codingTriggerNotifier) notifyApprovers(ctx context.Context, session dom
 		return err
 	}
 	members = slices.DeleteFunc(members, func(member domain.WorkspaceMember) bool { return member.User.App })
+	accounts := len(members) != 0
+	members = slices.DeleteFunc(members, func(member domain.WorkspaceMember) bool {
+		return !member.User.Active || member.User.Deleted
+	})
 	teamMembers, err := n.s.store.ListTeamMembers(ctx, workspaceID)
 	if err != nil {
 		return err
@@ -398,7 +402,7 @@ func (n *codingTriggerNotifier) notifyApprovers(ctx context.Context, session dom
 	return n.s.store.MutateWorkspace(ctx, session.WorkspaceKey, "coding.approval_requested", session.ID, map[string]any{"sessionId": session.ID}, func(data *domain.Bootstrap) error {
 		// The workspace's own copies are kept up to date only without sign-in.
 		members, teamMembers := members, teamMembers
-		if len(members) == 0 {
+		if !accounts {
 			members, teamMembers = data.Members, data.TeamMembers
 		}
 		teamID, onTeam := request.TeamID, map[string]bool{}
