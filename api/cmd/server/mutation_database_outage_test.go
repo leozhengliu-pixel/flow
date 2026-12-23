@@ -83,7 +83,10 @@ func TestDatabaseOutageMutationRoutes(t *testing.T) {
 			defer release()
 			mux := http.NewServeMux()
 			mux.HandleFunc(tc.method+" "+tc.pattern, tc.mutation)
-			assertDatabaseOutage(t, (outageRequest{tc.method, tc.path, tc.body, nil}).serve(ctx, apiErrorEnvelope(mux)))
+			// The router opens a COLD scope for the routes that need one; without
+			// it such a write is refused before it reaches the database.
+			routed := apiErrorEnvelope(s.withColdMetadataRouteMux(mux, mux))
+			assertDatabaseOutage(t, (outageRequest{tc.method, tc.path, tc.body, nil}).serve(ctx, routed))
 		})
 	}
 }
