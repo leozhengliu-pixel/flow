@@ -156,7 +156,7 @@ func TestEditAnswerOfToolWithoutUnreadLists(t *testing.T) {
 		recorded  []string
 	}{
 		{map[string]any{}, []string{"teamIds", "initiatives", "dependencyIds"}, []string{"name"}},
-		{map[string]any{"removeInitiatives": []string{initiative}}, []string{"initiatives", "dependencyIds"}, []string{"name", "setInitiatives"}},
+		{map[string]any{"removeInitiatives": []any{initiative}}, []string{"initiatives", "dependencyIds"}, []string{"name", "setInitiatives"}},
 	} {
 		_, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Member", idgen.New("unread-tool-")+"@example.test", "member", f.public)
 		name := idgen.New("Name ")
