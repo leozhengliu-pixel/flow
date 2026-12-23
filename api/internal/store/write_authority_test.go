@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,5 +122,52 @@ func TestLockSessionLifetime(t *testing.T) {
 		if _, err := lifetime(credential[0], credential[1]); !errors.Is(err, ErrAuthExpired) {
 			t.Fatal(name, err)
 		}
+	}
+}
+
+// The locked row carries the value that is compared: no second read of it.
+func TestWriteAuthorityStatements(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	if f.dialect == "sqlite" {
+		t.Skip("SQLite has no row locks")
+	}
+	member, token := rotationMember(t, f, true)
+	view := coldIncrementalReloadedView(t, f, ws)
+	authority := admittedAuthority(t, view, ws, member.ID, token, 30*24*time.Hour, nil)
+	held := func(authority *WriteAuthority, mode authzEpochLock) ([]string, error) {
+		t.Helper()
+		tx := beginFenceTx(t, view)
+		defer tx.Rollback()
+		var statements []string
+		ctx := WithSQLStatementObserver(t.Context(), func(q string) { statements = append(statements, q) })
+		err := view.lockWriteAuthority(ctx, tx, authority, mode)
+		return statements, err
+	}
+	for _, mode := range []authzEpochLock{authzEpochShared, authzEpochExclusive} {
+		statements, err := held(authority, mode)
+		if err != nil || len(statements) != 1 || !strings.HasSuffix(statements[0], authzEpochLockClause(f.dialect, mode)) {
+			t.Fatalf("mode %v: %v %q", mode, err, statements)
+		}
+	}
+	stale := *authority
+	stale.epoch += "0"
+	if statements, err := held(&stale, authzEpochShared); !errors.Is(err, ErrResourceAccessChanged) || len(statements) != 1 {
+		t.Fatalf("moved epoch: %v %q", err, statements)
+	}
+	missing := *authority
+	missing.workspaceID = "workspace_missing"
+	if _, err := held(&missing, authzEpochShared); !errors.Is(err, ErrAuthForbidden) {
+		t.Fatal("missing workspace", err)
+	}
+	// Without a row the epoch counts as 0, before and after it is created.
+	if _, err := f.db.ExecContext(t.Context(), "DELETE FROM workspace_authz_epochs WHERE workspace_id=?", authority.workspaceID); err != nil {
+		t.Fatal(err)
+	}
+	if statements, err := held(authority, authzEpochShared); !errors.Is(err, ErrResourceAccessChanged) || len(statements) != 3 {
+		t.Fatalf("lost epoch: %v %q", err, statements)
+	}
+	first := admittedAuthority(t, view, ws, member.ID, token, 30*24*time.Hour, nil)
+	if statements, err := held(first, authzEpochShared); err != nil || len(statements) != 3 {
+		t.Fatalf("no epoch row: %v %q", err, statements)
 	}
 }

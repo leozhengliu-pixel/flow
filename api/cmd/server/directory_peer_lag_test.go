@@ -133,6 +133,11 @@ func TestDirectoriesDuringPeerLag(t *testing.T) {
 	if page := get(t, "teams", nil, selected, 1, nil); page.Code != http.StatusOK || !strings.Contains(page.Body.String(), f.public) || strings.Contains(page.Body.String(), private) {
 		t.Fatalf("selected team scope status=%d", page.Code)
 	}
+	// The peer writes the key's last use in the background. A membership change
+	// that has only read so far cannot start to write meanwhile on SQLite.
+	if err := peer.store.DrainCredentialActivity(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if err := writer.SetTeamMembership(t.Context(), f.data.Workspace.ID, private, user.ID, "member", true); err != nil {
 		t.Fatal(err)
 	}

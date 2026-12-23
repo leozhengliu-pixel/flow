@@ -186,7 +186,7 @@ import {
   withoutSnapshotIssues,
 } from "@/lib/navigation-cache";
 import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-gate';
-import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProjectResource } from '@/lib/confirmed-write';
+import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource } from '@/lib/confirmed-write';
 import { DocumentPagePlaceholder } from '@/components/documents/document-page-placeholder';
 import { ReviewsLoading } from '@/components/reviews/reviews-topbar';
 import type { DocumentBreadcrumbRecord } from '@/components/documents/document-breadcrumb';
@@ -424,6 +424,7 @@ import { applyLabelUpdate, archiveProjectUpdateReminders, mergeRefreshedIssues, 
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { LabelGroupIcon } from '@/components/issue/issue-icons'
 import { canInviteMembers, setViewerCanInvite } from '@/lib/invite-navigation'
+import { canEditInitiatives, setViewerCanEditInitiatives } from '@/lib/initiative-permission'
 import { DOCUMENT_ACCESS_CHANGED_EVENT } from '@/lib/document-access-api'
 import { DOCUMENT_TEMPLATES_CHANGED_EVENT } from '@/lib/document-templates-api'
 
@@ -688,6 +689,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const reportedIssueErrors=useRef(new WeakSet<ApiError>());
   // Pickers deep in the tree hide "Invite and assign…" when the viewer cannot invite.
   if (data) setViewerCanInvite(canInviteMembers(data));
+  // The project page shows its initiatives read-only when the viewer cannot edit them.
+  if (data) setViewerCanEditInitiatives(canEditInitiatives(data));
   const acceptBootstrap = useCallback((next:BootstrapData, before:ReturnType<typeof projectUpdatesSnapshot>)=>{
     if(next.viewer.id!==sessionViewerRef.current || retiredProjectRead(next)) return;
     // Retry after a failed same-epoch refresh: the kept rows are replaced, never merged into the new baseline.
@@ -3563,8 +3566,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (data) toastProjectCreated(project, projectPath(data.workspace.urlKey, project), translateTitle);
     startTransition(() => setData((current) => {
       if (!current || current.workspace.id !== data?.workspace.id || current.viewer.id !== data?.viewer.id) return current;
-      if (current.projects.some(item => item.id === project.id)) return current;
-      return { ...current, projects: [project, ...current.projects] };
+      return withCreatedProject(current, project);
     }));
     if (input.templateId || input.dependencyIds?.length || input.dependencyRelations?.length) {
       refreshProjectRelations(project.id);

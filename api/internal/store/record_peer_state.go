@@ -38,6 +38,12 @@ type PeerWorkspaceState struct {
 	Current             bool
 	AuthzEpoch          string
 	Pending             bool
+
+	epoch      int64
+	split      bool // the fields below were read
+	phase      int
+	generation string
+	unproven   bool // the journal has a gap or records without a number
 }
 
 // Check only for a bound reader. The snapshot and its contents remain
@@ -111,6 +117,8 @@ func (s *SQLiteStore) workspacePeerState(ctx context.Context, workspace string, 
 	}
 	result.WorkspaceID = stamp.workspaceID
 	result.AuthzEpoch = strconv.FormatInt(epoch, 10)
+	result.epoch, result.split = epoch, armed || projectEvents
+	result.phase, result.generation, result.unproven = phase, generation, unsettled || gaps != 0
 	result.MetadataRevision, result.InstalledRevision, result.InstalledPolicyHead = stamp.revision, -1, -1
 	copy, ok := s.copyRevisionOf(workspace)
 	if ok && copy.workspaceID == stamp.workspaceID {

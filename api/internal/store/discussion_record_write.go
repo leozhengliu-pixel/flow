@@ -135,7 +135,7 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 	}
 	// Do no work for an authority that has already moved.
 	if epoch, err := readAuthzEpoch(ctx, tx, base.workspaceID); err != nil {
-		return nil, err
+		return nil, beforeCommitReadError(ctx, err)
 	} else if epoch != authority.epoch {
 		return nil, ErrResourceAccessChanged
 	}

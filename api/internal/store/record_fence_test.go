@@ -3,7 +3,6 @@ package store
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/url"
 	"slices"
 	"testing"
@@ -38,34 +37,10 @@ func beginFenceTx(t *testing.T, repo *SQLiteStore) *sqlTx {
 func TestRecordFenceSnapshot(t *testing.T) {
 	f, view, workspace, source := fenceFixture(t)
 	ctx := t.Context()
-	a, b := RecordKey{"projects", "ci-project-00"}, RecordKey{"projects", "ci-project-01"}
-	absent := RecordKey{"projects", "fence-never"}
+	a := RecordKey{"projects", "ci-project-00"}
 	version, ok, err := source.versionOf(a.Kind, a.ID)
 	if err != nil || !ok || version < 1 {
 		t.Fatalf("source version %d found %v: %v", version, ok, err)
-	}
-	check := func(read, write []RecordKey, want ...metadataRecordKey) {
-		t.Helper()
-		tx := beginFenceTx(t, f.SQLiteStore)
-		defer tx.Rollback()
-		err := fenceRecords(tx, workspace, read, write, source)
-		if len(want) == 0 {
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := tx.Commit(); err != nil {
-				t.Fatal(err)
-			}
-			return
-		}
-		keys, ok := conflictedMetadataKeys(err)
-		if !ok || !errors.Is(err, ErrConcurrentWrite) || !slices.Equal(keys, want) {
-			t.Fatalf("conflict %v keys %v, want %v", err, keys, want)
-		}
-	}
-	check([]RecordKey{b, a, absent}, []RecordKey{a, a})
-	if v, deleted, err := f.RecordVersion(ctx, workspace, absent); err != nil || deleted || v != "" {
-		t.Fatalf("absent read exposed %q deleted=%v: %v", v, deleted, err)
 	}
 	tx := beginFenceTx(t, f.SQLiteStore)
 	if err := fenceFields(tx, workspace, []string{"labels", "labels"}, source); err != nil {
@@ -81,11 +56,6 @@ func TestRecordFenceSnapshot(t *testing.T) {
 	if v, ok, err := source.versionOf(a.Kind, a.ID); !ok || v != version || err != nil {
 		t.Fatalf("old source drifted to %d: %v", v, err)
 	}
-	check(nil, []RecordKey{b})
-	want := metadataRecordKey{a.Kind, a.ID}
-	check([]RecordKey{a}, []RecordKey{b}, want)
-	check(nil, []RecordKey{a}, want)
-	check([]RecordKey{a}, []RecordKey{a, a}, want)
 	tx = beginFenceTx(t, f.SQLiteStore)
 	journalScalePut(t, tx, workspace, "labels", "fence-label", domain.IssueLabel{ID: "fence-label", Name: "New"})
 	if err := tx.Commit(); err != nil {
@@ -95,29 +65,40 @@ func TestRecordFenceSnapshot(t *testing.T) {
 	if err := fenceFields(tx, workspace, []string{"labels"}, source); !errors.Is(err, errFieldVersionConflict) || !errors.Is(err, ErrConcurrentWrite) {
 		t.Fatalf("collection conflict: %v", err)
 	}
-	if err := fenceRecords(tx, workspace, []RecordKey{b}, nil, nil); !errors.Is(err, ErrRecordJournalCoverage) {
+	if err := fenceFields(tx, workspace, []string{"teams"}, nil); !errors.Is(err, ErrRecordJournalCoverage) {
 		t.Fatalf("nil source: %v", err)
 	}
-	if err := fenceRecords(tx, workspace, []RecordKey{b}, nil, &metadataLogicalSource{}); !errors.Is(err, ErrRecordJournalCoverage) {
+	if err := fenceFields(tx, workspace, []string{"teams"}, &metadataLogicalSource{}); !errors.Is(err, ErrRecordJournalCoverage) {
 		t.Fatalf("unbound source: %v", err)
 	}
-	if err := fenceRecords(tx, "other", []RecordKey{b}, nil, source); !errors.Is(err, ErrRecordJournalCoverage) {
+	if err := fenceFields(tx, "other", []string{"teams"}, source); !errors.Is(err, ErrRecordJournalCoverage) {
 		t.Fatalf("workspace mismatch: %v", err)
 	}
 }
 
+// A reservation that no create used must not outlive its transaction, and a
+// real version, live or deleted, must not be reset by one.
 func TestRecordFenceMissingDeleteRecreate(t *testing.T) {
-	f, _, workspace, source := fenceFixture(t)
+	f, _, workspace, _ := fenceFixture(t)
 	ctx := t.Context()
 	key := RecordKey{"projects", "fence-create"}
-	tx := beginFenceTx(t, f.SQLiteStore)
 	keys := []RecordKey{key, {"projects", "fence-unused"}}
-	if err := fenceRecords(tx, workspace, nil, keys, source); err != nil {
-		t.Fatal(err)
-	}
-	journalScalePut(t, tx, workspace, key.Kind, key.ID, domain.Project{ID: key.ID, Name: "Created"})
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
+	reserve := func(want lockedRecordVersion, write func(*sqlTx)) {
+		t.Helper()
+		tx := beginFenceTx(t, f.SQLiteStore)
+		versions, err := tx.reserveAndLockVersions(workspace, keys, keys, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := versions[key]; got.version != want.version || got.version != 0 && got.deleted != want.deleted {
+			t.Fatalf("locked version %+v, want %+v", got, want)
+		}
+		if write != nil {
+			write(tx)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	assertVersion := func(k RecordKey, want string, tombstone bool) {
 		t.Helper()
@@ -125,64 +106,21 @@ func TestRecordFenceMissingDeleteRecreate(t *testing.T) {
 			t.Fatalf("version of %v: %q deleted=%v error %v, want %q deleted=%v", k, v, deleted, err, want, tombstone)
 		}
 	}
+	reserve(lockedRecordVersion{}, func(tx *sqlTx) {
+		journalScalePut(t, tx, workspace, key.Kind, key.ID, domain.Project{ID: key.ID, Name: "Created"})
+	})
 	assertVersion(key, "1", false)
 	assertVersion(keys[1], "", false)
-	reject := func() {
-		t.Helper()
-		tx := beginFenceTx(t, f.SQLiteStore)
-		defer tx.Rollback()
-		err := fenceRecords(tx, workspace, nil, keys, source)
-		got, ok := conflictedMetadataKeys(err)
-		if !ok || !slices.Equal(got, []metadataRecordKey{{key.Kind, key.ID}}) {
-			t.Fatalf("missing create conflict: %v (%v)", got, err)
-		}
-	}
-	reject()
+	reserve(lockedRecordVersion{version: 1}, nil)
 	if _, err := f.db.ExecContext(ctx, "DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?", workspace, key.Kind, key.ID); err != nil {
 		t.Fatal(err)
 	}
 	assertVersion(key, "2", true)
-	tx = beginFenceTx(t, f.SQLiteStore)
-	if err := fenceRecords(tx, workspace, keys, nil, source); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
+	reserve(lockedRecordVersion{version: 2, deleted: true}, nil)
 	assertVersion(key, "2", true)
 	putCaptureRecord(t, f.SQLiteStore, workspace, key.ID, "recreated")
 	assertVersion(key, "3", false)
-	reject()
-}
-
-func TestRecordFenceMixedBatch(t *testing.T) {
-	f, _, workspace, source := fenceFixture(t)
-	var read, write []RecordKey
-	for i := range recordFenceBatch + 1 {
-		read = append(read, RecordKey{"projects", fmt.Sprintf("fence-r-%04d", i)})
-		write = append(write, RecordKey{"projects", fmt.Sprintf("fence-w-%04d", i)})
-	}
-	read = append(read, write[0])
-	tx := beginFenceTx(t, f.SQLiteStore)
-	if err := fenceRecords(tx, workspace, read, write, source); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	var count int
-	if err := f.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM record_versions WHERE workspace_key=? AND version=0", workspace).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("reservations leaked %d: %v", count, err)
-	}
-	for _, key := range []RecordKey{read[recordFenceBatch], write[recordFenceBatch]} {
-		putCaptureRecord(t, f.SQLiteStore, workspace, key.ID, key.ID)
-	}
-	tx = beginFenceTx(t, f.SQLiteStore)
-	err := fenceRecords(tx, workspace, read, write, source)
-	keys, ok := conflictedMetadataKeys(err)
-	if !ok || !slices.Equal(keys, []metadataRecordKey{{"projects", read[recordFenceBatch].ID}, {"projects", write[recordFenceBatch].ID}}) {
-		t.Fatalf("mixed conflict keys %v: %v", keys, err)
-	}
+	reserve(lockedRecordVersion{version: 3}, nil)
 }
 
 func TestRecordFenceColdFieldGuard(t *testing.T) {
@@ -224,7 +162,7 @@ func TestRecordFenceLocks(t *testing.T) {
 	tombstone := []RecordKey{{"projects", "fence-gone"}}
 	t.Run("reservation-cleanup-failure", func(t *testing.T) {
 		tx := beginFenceTx(t, f.SQLiteStore)
-		if err := fenceRecords(tx, workspace, nil, missing, source); err != nil {
+		if _, err := tx.reserveAndLockVersions(workspace, missing, missing, true); err != nil {
 			t.Fatal(err)
 		}
 		// Leave no write budget for the cleanup statement.
@@ -252,27 +190,33 @@ func TestRecordFenceLocks(t *testing.T) {
 		}
 	})
 	for _, test := range []struct {
-		name                             string
-		read, write, peerRead, peerWrite []RecordKey
-		wait                             bool
+		name         string
+		held, wanted []RecordKey
+		absent       bool
+		write, wait  bool
 	}{
-		{"disjoint", nil, a, nil, b, false},
-		{"write-write", nil, a, nil, a, true},
-		{"read-read", a, nil, a, nil, false},
-		{"read-read-tombstone", tombstone, nil, tombstone, nil, false},
-		{"read-write", a, nil, nil, a, true},
-		{"strongest", a, a, a, nil, true},
-		{"missing-disjoint", nil, missing, nil, other, false},
-		{"missing-read-write", missing, nil, nil, missing, true},
-		{"missing-write-write", nil, missing, nil, missing, true},
+		{"disjoint", a, b, false, true, false},
+		{"write-write", a, a, false, true, true},
+		{"read-read", a, a, false, false, false},
+		{"missing-disjoint", missing, other, true, true, false},
+		{"missing-write-write", missing, missing, true, true, true},
+		{"tombstone", tombstone, tombstone, true, true, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			lock := func(tx *sqlTx, keys []RecordKey) error {
+				var absent []RecordKey
+				if test.absent {
+					absent = keys
+				}
+				_, err := tx.reserveAndLockVersions(workspace, keys, absent, test.write)
+				return err
+			}
 			holder := beginFenceTx(t, f.SQLiteStore)
-			if err := fenceRecords(holder, workspace, test.read, test.write, source); err != nil {
+			if err := lock(holder, test.held); err != nil {
 				t.Fatal(err)
 			}
 			peer := beginFenceTx(t, waiter)
-			err := fenceRecords(peer, workspace, test.peerRead, test.peerWrite, source)
+			err := lock(peer, test.wanted)
 			if test.wait && !databaseLockWait(err) || !test.wait && err != nil {
 				t.Fatalf("wait=%v: %v", test.wait, err)
 			}
@@ -375,9 +319,6 @@ func TestRecordFenceFieldStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := fenceFields(tx, workspace, []string{"teams"}, source); !errors.Is(err, ErrRecordJournalCoverage) {
-		t.Fatalf("generation drift: %v", err)
-	}
-	if err := fenceRecords(tx, workspace, nil, []RecordKey{{"projects", "ci-project-00"}}, source); !errors.Is(err, ErrRecordJournalCoverage) {
 		t.Fatalf("generation drift: %v", err)
 	}
 }

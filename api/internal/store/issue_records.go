@@ -743,6 +743,9 @@ func (s *SQLiteStore) importIssueRecordBatch(ctx context.Context, tx *sqlTx, wor
 			return err
 		}
 	}
+	if err := tx.holdExpectedAuthzEpochForIssues(ctx, workspace, issues); err != nil {
+		return err
+	}
 	insert, tuple, update := issueRecordInsert, issueRecordValuesSQL, issueRecordUpdate
 	if len(orders) > 0 {
 		insert = strings.TrimSuffix(insert, ") VALUES ") + ",collection_order) VALUES "

@@ -134,19 +134,22 @@ func (r *workflowNotifyRecipient) active(ctx context.Context, a *smallRecordAtte
 	return err
 }
 
-// Stage the callback's only notice before definition and history changes.
+// Stage the callback's only notice before definition and history changes. It
+// takes every lock of the write in the shared order: the journal mode, the
+// recipient, the metadata rows about to change, the notice, the versions and
+// the authorization epoch. It returns the versions of the rows.
 // A later conflict must roll back this same transaction. The notification
 // signal is queued on it and can be delivered only after successful commit.
-func (r *workflowNotifyRecipient) stage(ctx context.Context, a *smallRecordAttempt, notices []domain.Notification) error {
+func (r *workflowNotifyRecipient) stage(ctx context.Context, a *smallRecordAttempt, notices []domain.Notification, rows []RecordKey) (map[RecordKey]lockedRecordVersion, error) {
 	if r.workspace != a.workspace || r.workspaceID != a.base.workspaceID {
-		return ErrResourceAccessChanged
+		return nil, ErrResourceAccessChanged
 	}
 	if len(notices) != 1 {
-		return ErrBoundedMetadataCoverage
+		return nil, ErrBoundedMetadataCoverage
 	}
 	n := notices[0]
 	if n.ID == "" || !utf8.ValidString(n.ID) || !validMetadataKey(RecordKey{"notifications", n.ID}) || n.CreatedAt.IsZero() {
-		return ErrBoundedMetadataCoverage
+		return nil, ErrBoundedMetadataCoverage
 	}
 	want := domain.Notification{
 		ID: n.ID, RecipientID: r.id, Type: "workflow", SourceType: "workflow", SourceID: r.definition,
@@ -154,36 +157,84 @@ func (r *workflowNotifyRecipient) stage(ctx context.Context, a *smallRecordAttem
 		LatestActorIDs: []string{r.viewer.ID}, CreatedAt: n.CreatedAt, UpdatedAt: n.CreatedAt,
 	}
 	if !reflect.DeepEqual(want, n) {
-		return ErrBoundedMetadataCoverage
+		return nil, ErrBoundedMetadataCoverage
 	}
 	work := &ResourceRead{store: a.store}
 	defer work.Close()
 	raw, err := encodeOwnedMetadataValue(ctx, work, n)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cost, err := metadataOffloadAssemblyWork(ctx, raw, 4)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := work.reserve(ctx, cost); err != nil {
-		return err
+		return nil, err
 	}
 	row, err := buildContentRecordRow(a.workspace, "notification", r.definition, raw)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := a.tx.beginRecordJournal(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	if a.tx.journalToken == "" {
-		return ErrRecordJournalCoverage
+		return nil, ErrRecordJournalCoverage
 	}
+	var versions map[RecordKey]lockedRecordVersion
 	err = a.tx.measureWriteLock(ctx, func() error {
+		var generation string
+		err := a.tx.QueryRowContext(ctx, "SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1"+a.shareLock).Scan(&generation)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrRecordJournalCoverage
+		}
+		if err != nil {
+			return err
+		}
+		if generation != r.generation {
+			return ErrConcurrentWrite
+		}
+		// The join in active may reach the membership before the account.
+		if err := lockRows(ctx, a.tx, "SELECT id FROM auth_users WHERE id=?"+a.shareLock, r.id); err != nil {
+			return err
+		}
 		if err := r.active(ctx, a, a.shareLock); err != nil {
 			if errors.Is(err, ErrBoundedMetadataCoverage) {
 				return ErrConcurrentWrite
 			}
+			return err
+		}
+		for _, key := range rows {
+			if err := a.lockExactRecordRow(ctx, key); err != nil {
+				return err
+			}
+		}
+		if err := r.insertNotice(ctx, a, row); err != nil {
+			return err
+		}
+		var root int64
+		err = a.tx.QueryRowContext(ctx, `SELECT version FROM record_versions
+			WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0`+a.shareLock, a.workspace).Scan(&root)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrRecordJournalCoverage
+		}
+		if err != nil {
+			return err
+		}
+		if root != r.root {
+			return ErrConcurrentWrite
+		}
+		if len(rows) != 0 {
+			if versions, err = a.tx.lockRecordVersions(a.workspace, rows, true); err != nil {
+				return err
+			}
+		}
+		expected := map[string]int64{}
+		if r.users != 0 {
+			expected["users"] = r.users
+		}
+		if err := fenceFieldVersions(a.tx, a.workspace, []string{"users"}, expected); err != nil {
 			return err
 		}
 		epoch, err := a.authorizationEpoch(ctx, a.shareLock)
@@ -193,33 +244,20 @@ func (r *workflowNotifyRecipient) stage(ctx context.Context, a *smallRecordAttem
 		if !epoch.Valid || epoch != r.epoch {
 			return ErrConcurrentWrite
 		}
-		var generation string
-		var root int64
-		err = a.tx.QueryRowContext(ctx, `SELECT m.generation,v.version FROM record_journal_mode m CROSS JOIN record_versions v
-			WHERE m.id=1 AND m.enabled=1 AND m.capturing=1 AND v.workspace_key=?
-			AND v.field='@core' AND v.record_key='root' AND v.deleted=0`+a.shareLock, a.workspace).Scan(&generation, &root)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrRecordJournalCoverage
-		}
-		if err != nil {
-			return err
-		}
-		if generation != r.generation || root != r.root {
-			return ErrConcurrentWrite
-		}
-		expected := map[string]int64{}
-		if r.users != 0 {
-			expected["users"] = r.users
-		}
-		return fenceFieldVersions(a.tx, a.workspace, []string{"users"}, expected)
+		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
+	a.tx.noteNotificationRow(row, nil, false)
+	return versions, nil
+}
+
+func (r *workflowNotifyRecipient) insertNotice(ctx context.Context, a *smallRecordAttempt, row contentRecordRow) error {
 	if a.tx.dialect == "sqlite" {
 		// A legacy BLOB key can coexist with the TEXT key used below.
 		var count int
-		if err := a.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id IN (?,?) AND id IN (?,?)`, a.workspace, r.definition, []byte(r.definition), n.ID, []byte(n.ID)).Scan(&count); err != nil {
+		if err := a.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id IN (?,?) AND id IN (?,?)`, a.workspace, r.definition, []byte(r.definition), row.id, []byte(row.id)).Scan(&count); err != nil {
 			return err
 		}
 		if count != 0 {
@@ -235,6 +273,18 @@ func (r *workflowNotifyRecipient) stage(ctx context.Context, a *smallRecordAttem
 		}
 		return err
 	}
-	a.tx.noteNotificationRow(row, nil, false)
 	return nil
+}
+
+// lockExactRecordRow locks a metadata row that must still exist under exactly
+// this key. An UPDATE to a collation-equivalent field between snapshots can
+// leave the old byte-keyed version in place.
+func (a *smallRecordAttempt) lockExactRecordRow(ctx context.Context, key RecordKey) error {
+	var workspace, field, id string
+	err := a.tx.QueryRowContext(ctx, `SELECT workspace_key,field,record_key FROM workspace_metadata_records
+		WHERE workspace_key=? AND field=? AND record_key=?`+a.lock, a.workspace, key.Kind, key.ID).Scan(&workspace, &field, &id)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (workspace != a.workspace || field != key.Kind || id != key.ID) {
+		return ErrConcurrentWrite
+	}
+	return err
 }

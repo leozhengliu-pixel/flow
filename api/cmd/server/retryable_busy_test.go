@@ -150,3 +150,17 @@ func TestDocumentSaveReadDeadlineResponse(t *testing.T) {
 		})
 	}
 }
+
+// A reload that lost every race and a journal that could not be repaired need
+// different action, so the logs must tell them apart.
+func TestReloadFailureCodes(t *testing.T) {
+	for want, err := range map[string]error{
+		"reload_race":      errors.Join(store.ErrDatabaseWriteBusy, store.ErrConcurrentWrite, store.ErrWorkspaceReloadRace),
+		"journal_coverage": fmt.Errorf("reload: %w", store.ErrRecordJournalCoverage),
+		"work_budget":      errors.Join(store.ErrWorkspaceReloadRace, store.ErrMetadataWorkBudget),
+	} {
+		if got := requestErrorCode(err); got != want {
+			t.Errorf("code of %q is %q, want %q", err, got, want)
+		}
+	}
+}

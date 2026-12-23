@@ -74,7 +74,7 @@ func (b issueDeleteSession) verifySession(ctx context.Context, a *smallRecordAtt
 	}
 	epoch, err := readAuthzEpoch(ctx, a.tx, b.workspaceID)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, beforeCommitReadError(ctx, err)
 	}
 	if epoch != b.epoch {
 		return time.Time{}, ErrAuthForbidden
@@ -160,7 +160,7 @@ func (b issueDeleteSession) lockFamily(ctx context.Context, a *smallRecordAttemp
 	}
 	current, err := readAuthzEpoch(ctx, a.tx, b.workspaceID)
 	if err != nil {
-		return err
+		return beforeCommitReadError(ctx, err)
 	}
 	if current != b.epoch {
 		return ErrAuthForbidden

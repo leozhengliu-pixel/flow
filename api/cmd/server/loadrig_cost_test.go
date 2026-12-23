@@ -219,6 +219,8 @@ func loadRigRefusal(h http.Header, message string) string {
 				return "deadline"
 			case "scratch_busy":
 				return "scratch-busy"
+			case "access_changed":
+				return "access-changed"
 			default:
 				return "other-503"
 			}
@@ -242,7 +244,7 @@ func loadRigRefusal(h http.Header, message string) string {
 
 func TestLoadRigGateRefusalCause(t *testing.T) {
 	const msg = "The workspace is busy loading for other people"
-	for key, want := range map[string]string{"database_busy": "database-busy", "workspace_lock_busy": "workspace-lock", "work_budget": "work-budget", "cold_slot_busy": "cold-queue", "write_lock_busy": "write-lock", "deadline": "deadline", "scratch_busy": "scratch-busy", "unrecognized": "other-503"} {
+	for key, want := range map[string]string{"database_busy": "database-busy", "workspace_lock_busy": "workspace-lock", "work_budget": "work-budget", "cold_slot_busy": "cold-queue", "write_lock_busy": "write-lock", "deadline": "deadline", "scratch_busy": "scratch-busy", "access_changed": "access-changed", "unrecognized": "other-503"} {
 		h := http.Header{}
 		h.Add("Server-Timing", "write-lock;dur=13")
 		h.Add("Server-Timing", `write-work;dur=0, write-refused;desc="mutation.commit `+key+`"`)

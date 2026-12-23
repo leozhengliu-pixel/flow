@@ -3519,6 +3519,10 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			data.Projects = append([]domain.Project{value.Project}, data.Projects...)
 			data.ProjectUpdates[value.Project.ID] = value.Updates
 			restoreProjectLinks(data, value.Project, entry.Links)
+			// The restored project's list decides: an initiative can have lost
+			// its half since the delete. The initiatives' lists give nothing
+			// back to the project.
+			store.CompleteInitiativeLinks(data, 0, func(projectID, _ string) bool { return projectID == value.Project.ID })
 			restored = value.Project
 		case "initiative":
 			var value deletedInitiativePayload

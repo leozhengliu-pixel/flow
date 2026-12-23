@@ -83,6 +83,65 @@ func TestPointProjectCreateInsertionRace(t *testing.T) {
 	}
 }
 
+// Only a request without a credential may leave the team to the callback. With
+// one, the fence has authorized no team, so choosing one later is refused.
+func TestPointProjectCreateDefaultTeam(t *testing.T) {
+	f, _, workspace := coldIncrementalFixture(t)
+	team := f.data.Teams[0].ID
+	key := domain.APIKey{ID: "default-team-key", CreatorID: f.data.Viewer.ID, Actor: "user", SecretHash: "test-hash", Scopes: []string{"write"}}
+	tx := beginFenceTx(t, f.SQLiteStore)
+	journalScalePut(t, tx, workspace, "apiKeys", key.ID, key)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, workspace)
+	_, token, err := f.createSession(t.Context(), f.data.Viewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events int
+	view.SetRealtimeSink(func(_ string, _ domain.RealtimeEvent) { events++ })
+	bare := ContextWithActor(t.Context(), f.data.Viewer)
+	for _, test := range []struct {
+		name string
+		ctx  context.Context
+		want error
+	}{
+		{"none", bare, nil},
+		{"session", WithProjectResourceSession(bare, token, allowProjectFixtureMethod), ErrBoundedMetadataCoverage},
+		{"key", WithProjectResourceCredential(bare, key, func(*domain.Bootstrap, string, []string) bool { return true }), ErrBoundedMetadataCoverage},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			events = 0
+			id := "default-team-" + test.name
+			err := view.CreateProjectRecord(test.ctx, workspace, domain.ProjectMutationInput{}, func(data *domain.Bootstrap, position *float64) (string, error) {
+				if position == nil {
+					return "", ErrBoundedMetadataCoverage
+				}
+				now := time.Now().UTC()
+				data.Projects = []domain.Project{{ID: id, Name: id, TeamIDs: []string{team}, Position: *position, CreatedAt: now, UpdatedAt: now}}
+				return id, nil
+			})
+			if !errors.Is(err, test.want) {
+				t.Fatalf("create = %v, want %v", err, test.want)
+			}
+			var stored int
+			if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?`, workspace, id).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if test.want != nil {
+				if stored != 0 || events != 0 {
+					t.Fatalf("refused create stored %d rows and sent %d events", stored, events)
+				}
+				return
+			}
+			if got := documentPointStoredProject(t, f, id); stored != 1 || events != 1 || !slices.Equal(got.TeamIDs, []string{team}) {
+				t.Fatalf("rows=%d events=%d teams=%v", stored, events, got.TeamIDs)
+			}
+		})
+	}
+}
+
 func TestPointProjectCreateRejectsOccupiedKey(t *testing.T) {
 	f, view, workspace := coldIncrementalFixture(t)
 	peer := coldIncrementalReloadedView(t, f, workspace)

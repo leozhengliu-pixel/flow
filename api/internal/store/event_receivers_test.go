@@ -1,26 +1,33 @@
 package store
 
 import (
+	"context"
+	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
+
+func receiverWebhook(id string, enabled bool) domain.Webhook {
+	return domain.Webhook{ID: id, URL: "https://example.test/" + id, Enabled: enabled, ResourceTypes: []string{"Comment"}}
+}
+
+func receiverSlack(status string) []domain.IntegrationConnection {
+	return []domain.IntegrationConnection{{ID: "connection", Provider: "slack", Status: status, OAuthAuthorized: true}}
+}
+
+func receiverLoop(id string, enabled bool) domain.Loop {
+	return domain.Loop{ID: id, Enabled: enabled, Status: "published", TriggerType: "issue"}
+}
 
 // A replica that is behind, and stays behind, routes an event to the receivers
 // SQL has: one just added is reached, and a disabled or removed one is not.
 func TestEventReceiversOnReplicaBehind(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
-	hook := func(id string, enabled bool) domain.Webhook {
-		return domain.Webhook{ID: id, URL: "https://example.test/" + id, Enabled: enabled, ResourceTypes: []string{"Comment"}}
-	}
-	slack := func(status string) []domain.IntegrationConnection {
-		return []domain.IntegrationConnection{{ID: "connection", Provider: "slack", Status: status, OAuthAuthorized: true}}
-	}
-	loop := func(id string, enabled bool) domain.Loop {
-		return domain.Loop{ID: id, Enabled: enabled, Status: "published", TriggerType: "issue"}
-	}
+	hook, slack, loop := receiverWebhook, receiverSlack, receiverLoop
 	write := func(change func(*domain.Bootstrap)) {
 		t.Helper()
 		if err := f.MutateWorkspace(WithColdWork(t.Context(), "event receivers"), ws, "test.event_receivers", "", nil, func(data *domain.Bootstrap) error {
@@ -133,4 +140,195 @@ func TestEventReceiversOnReplicaBehind(t *testing.T) {
 		data.Webhooks, data.Loops, data.IntegrationConnections = nil, nil, slack("disconnected")
 	})
 	expect("all gone", receivers{Actor: "Joined elsewhere/", Channel: "new-channel"})
+}
+
+// eventReceiverFixture is a server whose installed copy stays behind.
+type eventReceiverFixture struct {
+	scaleFixture
+	view     *SQLiteStore
+	ws, team string
+}
+
+func newEventReceiverFixture(t *testing.T) *eventReceiverFixture {
+	t.Helper()
+	f := journalScaleDatabase(t)
+	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+		t.Fatalf("prepare: %+v %v", report, err)
+	}
+	ws := f.data.Workspace.URLKey
+	return &eventReceiverFixture{f, coldIncrementalReloadedView(t, f, ws), ws, f.data.Teams[0].ID}
+}
+
+func (f *eventReceiverFixture) write(t *testing.T, change func(*domain.Bootstrap)) {
+	t.Helper()
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "event receivers"), f.ws, "test.event_receivers", "", nil, func(data *domain.Bootstrap) error {
+		change(data)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type routedReceivers struct {
+	webhooks, loops, teams, states, statements int
+	channel, actor                             string
+}
+
+func (f *eventReceiverFixture) route(t *testing.T) routedReceivers {
+	t.Helper()
+	result, err := f.attempt(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+// attempt makes the reads one comment event causes, in dispatch order.
+func (f *eventReceiverFixture) attempt(ctx context.Context, last bool) (result routedReceivers, err error) {
+	ctx = WithSQLStatementObserver(ctx, func(string) { result.statements++ })
+	ctx, done := f.view.WithEventReceivers(ctx, EventReach{Webhooks: true, Slack: true, Loops: true}, last)
+	defer done()
+	webhooks, _, err := f.view.BeginWebhookDeliveryRead(ctx, f.ws, true)
+	if err != nil {
+		return result, err
+	}
+	defer webhooks.Close()
+	if result.webhooks = len(webhooks.Data.Webhooks); result.webhooks != 0 {
+		if err := webhooks.LoadUsers(ctx, "actor", "", false); err != nil {
+			return result, err
+		}
+		for _, user := range webhooks.Data.Users {
+			result.actor += user.Name
+		}
+	}
+	for range 2 {
+		chat, _, err := f.view.BeginSlackNotificationRead(ctx, f.ws)
+		if err != nil {
+			return result, err
+		}
+		defer chat.Close()
+		if len(chat.Data.IntegrationConnections) == 0 {
+			break
+		}
+		if err := chat.LoadTeams(ctx, []SlackNotificationTeam{{TeamID: f.team, Key: "commentCreated"}}); err != nil {
+			return result, err
+		}
+		result.channel = chat.Data.TeamSettings[f.team].SlackChannelID
+	}
+	for _, mode := range []string{"event-probe", "event"} {
+		loops, _, err := f.view.BeginLoopScheduleRead(ctx, f.ws, mode)
+		if err != nil {
+			return result, err
+		}
+		defer loops.Close()
+		if !loops.HasLoops {
+			break
+		}
+		if mode == "event" {
+			result.loops = len(loops.Data.Loops)
+			for name, count := range map[string]*int{"teams": &result.teams, "states": &result.states} {
+				if err := loops.field(name).Children(ctx, func(reflect.Value, metadataLogicalNode) error {
+					*count++
+					return nil
+				}); err != nil {
+					return result, err
+				}
+			}
+		}
+	}
+	return result, nil
+}
+
+// Routing an event on a copy that is behind takes the same number of
+// statements however many receivers, teams and states there are, and none for
+// settings that no receiver uses.
+func TestEventReceiversStatementsStayConstant(t *testing.T) {
+	f := newEventReceiverFixture(t)
+	if got := f.route(t); got.statements != 1 {
+		t.Fatalf("current copy: %+v", got)
+	}
+	teams, states := len(f.data.Teams), len(f.data.States)
+	f.write(t, func(data *domain.Bootstrap) { data.Workspace.Name += " renamed" })
+	if got := f.route(t); got != (routedReceivers{statements: 3}) {
+		t.Fatalf("no receivers: %+v", got)
+	}
+	added := 0
+	for _, count := range []int{1, 200} {
+		f.write(t, func(data *domain.Bootstrap) {
+			if data.TeamSettings == nil {
+				data.TeamSettings = map[string]domain.TeamSettings{}
+			}
+			settings := data.TeamSettings[f.team]
+			settings.TeamID, settings.SlackChannelID, settings.SlackNotifications = f.team, "channel", map[string]bool{"commentCreated": true}
+			data.TeamSettings[f.team] = settings
+			data.IntegrationConnections = receiverSlack("connected")
+			if added == 0 {
+				data.Users = append(data.Users, domain.User{ID: "actor", Name: "Joined elsewhere", Active: true})
+			}
+			for ; added < count; added++ {
+				id := fmt.Sprintf("receiver-%03d", added)
+				data.Webhooks = append(data.Webhooks, receiverWebhook(id, true))
+				data.Loops = append(data.Loops, receiverLoop(id, true))
+				data.Teams = append(data.Teams, domain.Team{ID: id, Name: id, Key: fmt.Sprintf("R%03d", added)})
+				data.TeamSettings[id] = domain.TeamSettings{TeamID: id}
+				data.States = append(data.States, domain.WorkflowState{ID: id, TeamID: id, Name: id, Type: "unstarted"})
+			}
+		})
+		want := routedReceivers{webhooks: count, loops: count, teams: teams + count, states: states + count, statements: 5, channel: "channel", actor: "Joined elsewhere"}
+		if got := f.route(t); got != want {
+			t.Fatalf("%d receivers: %+v, want %+v", count, got, want)
+		}
+	}
+}
+
+// Other work holding the budget refuses the routing of an event at once,
+// instead of hiding a receiver the installed copy does not have. The next
+// attempt, after the work ends, finds it.
+func TestEventReceiversRefusedWithoutWorkRoom(t *testing.T) {
+	f := newEventReceiverFixture(t)
+	f.write(t, func(data *domain.Bootstrap) {
+		data.Webhooks = []domain.Webhook{receiverWebhook("added", true)}
+		data.Loops = []domain.Loop{receiverLoop("added", true)}
+		data.IntegrationConnections = receiverSlack("connected")
+		data.Users = append(data.Users, domain.User{ID: "actor", Name: "Joined elsewhere", Active: true})
+		if data.TeamSettings == nil {
+			data.TeamSettings = map[string]domain.TeamSettings{}
+		}
+		settings := data.TeamSettings[f.team]
+		settings.TeamID, settings.SlackChannelID, settings.SlackNotifications = f.team, "added", map[string]bool{"commentCreated": true}
+		data.TeamSettings[f.team] = settings
+	})
+	// With no room the installed read is refused; with 1 MiB only the
+	// receiver read is.
+	for _, room := range []int{0, 1 << 20} {
+		release, err := f.view.HoldMetadataReadWorkForTesting(f.view.MetadataWorkReadRoomForTesting() - room)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := f.view.metadataResidency.work.used
+		ctx, demand := f.view.WithMetadataReadDemand(t.Context())
+		if got, err := f.attempt(ctx, false); !MetadataWorkContended(err) {
+			t.Fatalf("room %d: %+v err=%v", room, got, err)
+		}
+		if used := f.view.metadataResidency.work.used; used != held {
+			t.Fatalf("room %d: the refused attempt holds %d bytes", room, used-held)
+		}
+		if room != 0 {
+			// The last attempt settles for the copy, which has no receiver.
+			if got, err := f.attempt(ctx, true); err != nil || got.webhooks != 0 {
+				t.Fatalf("last attempt: %+v err=%v", got, err)
+			}
+		}
+		time.AfterFunc(20*time.Millisecond, release)
+		if !f.view.AwaitMetadataRead(t.Context(), demand, time.Now().Add(20*time.Second)) {
+			t.Fatalf("room %d: no room after the work ended", room)
+		}
+		got := f.route(t)
+		if got.webhooks != 1 || got.loops != 1 || got.channel != "added" || got.actor != "Joined elsewhere" {
+			t.Fatalf("room %d: %+v", room, got)
+		}
+		if used := f.view.metadataResidency.work.used; used != 0 {
+			t.Fatalf("room %d: %d bytes of work left", room, used)
+		}
+	}
 }

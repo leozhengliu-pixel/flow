@@ -219,7 +219,16 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 	before, after := compactImportInputs(collectionMetadata(before)), compactImportInputs(collectionMetadata(*target))
 	changed := changedMetadataFields(before, after)
 	if len(changed) > 0 {
-		replaced, touched, err := s.rebaseMetadata(ctx, tx, workspace, &before, &after, changed, nil)
+		// The repair of initiative links adds to an initiative what a project
+		// says. That project's row is locked and read again here too.
+		basis := initiativeLinkBasisFrom(ctx)
+		replaced, touched, err := s.rebaseMetadata(ctx, tx, workspace, &before, &after, changed, basis.records())
+		if err == nil {
+			err = basis.check(after.Projects)
+		}
+		if err == nil {
+			err = tx.holdExpectedAuthzEpoch(ctx)
+		}
 		if err != nil {
 			return false, err
 		}

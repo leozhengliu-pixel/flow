@@ -1628,11 +1628,14 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		return InvitationAcceptance{}, ErrAuthForbidden
 	}
 	now := time.Now().UTC()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return InvitationAcceptance{}, err
 	}
 	defer tx.Rollback()
+	if err := lockMemberRows(ctx, tx, workspaceID, false, userID); err != nil {
+		return InvitationAcceptance{}, err
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=excluded.role,status='active'`, workspaceID, userID, role, "active", formatStoredTime(now), formatStoredTime(now))
 	if err != nil {
 		return InvitationAcceptance{}, err

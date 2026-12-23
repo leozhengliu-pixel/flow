@@ -54,6 +54,7 @@ const (
 	slowLogsAccepted
 	slowLogsDropped
 	postCommitAttempts
+	eventRoutingIncomplete
 	progressQueueDuration
 )
 
@@ -114,6 +115,7 @@ var measurements = [...]metricSpec{
 	slowLogsAccepted:           {"flow.telemetry.slow_request.accepted", "{record}", counter},
 	slowLogsDropped:            {"flow.telemetry.slow_request.dropped", "{record}", counter},
 	postCommitAttempts:         {"flow.background.post_commit.attempts", "{attempt}", counter},
+	eventRoutingIncomplete:     {"flow.events.routing.incomplete", "{event}", counter},
 	progressQueueDuration:      {"flow.project.progress.enqueue_to_publish.duration", "s", timeHistogram},
 }
 
@@ -122,6 +124,14 @@ const bucketCount = 15
 func (r *Recorder) RecordPostCommit(kind, status string) {
 	if r != nil {
 		r.add(postCommitAttempts, labels{kind: kind, status: status}, 1)
+	}
+}
+
+// RecordIncompleteEventRouting counts a committed event that a receiver may
+// have missed: dropped for some receivers, or routed from the installed copy.
+func (r *Recorder) RecordIncompleteEventRouting(outcome string) {
+	if r != nil {
+		r.add(eventRoutingIncomplete, labels{status: outcome}, 1)
 	}
 }
 

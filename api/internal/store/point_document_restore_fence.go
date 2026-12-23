@@ -148,7 +148,7 @@ func standaloneRestoredDocument(doc domain.Document) bool {
 	return doc.IssueID == "" && doc.IssueTeamID == "" && len(doc.ProjectIDs) == 0 && len(doc.InheritedTeamIDs) == 0
 }
 
-func (f *documentRestoreFence) lock(ctx context.Context, a *smallRecordAttempt, doc domain.Document) error {
+func (f *documentRestoreFence) lock(ctx context.Context, a *smallRecordAttempt, doc domain.Document, lockEpoch func() error) error {
 	// Chat integration changes do not bump metadata revisions. Read the
 	// receiver decision again in the write transaction before persisting.
 	if a.store.webhookConfigured() {
@@ -160,7 +160,7 @@ func (f *documentRestoreFence) lock(ctx context.Context, a *smallRecordAttempt, 
 			return ErrConcurrentWrite
 		}
 	}
-	if err := f.insert.lock(ctx, a, doc); err != nil {
+	if err := f.insert.lock(ctx, a, doc, lockEpoch); err != nil {
 		return err
 	}
 	var version int64

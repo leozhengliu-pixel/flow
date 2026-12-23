@@ -702,6 +702,11 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 			return invalidateCommittedChange(change), nil
 		}
 		if record.Key.Kind != "issues" {
+			if record.Deleted || syncMetadataEvent(record.Key.Kind) == "" {
+				// Sync cannot deliver this record, so the client refetches the
+				// whole change. Do not read its issues first.
+				return invalidateCommittedChange(change), nil
+			}
 			continue
 		}
 		if record.Deleted {
@@ -777,9 +782,6 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 	}
 	for _, record := range change.Records {
 		if record.Key.Kind != "issues" {
-			if record.Deleted {
-				return invalidateCommittedChange(change), nil
-			}
 			upsert, visible, err := s.projectCommittedMetadata(r, access, change, record, encoding.marshal)
 			if errors.Is(err, store.ErrEventSourceBudget) || errors.Is(err, errEventSourceUnsupported) {
 				return invalidateCommittedChange(change), nil
@@ -827,16 +829,23 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 	return tx, nil
 }
 
-func (s *server) projectCommittedMetadata(r *http.Request, access store.EventAccess, change store.CommittedChange, record store.RecordDelta, encode func(any) ([]byte, error)) (syncV2Upsert, bool, error) {
-	kind := ""
-	switch record.Key.Kind {
+// syncMetadataEvent names the event prefix of a record kind that sync delivers
+// as a summary besides issues, and "" for every other kind.
+func syncMetadataEvent(kind string) string {
+	switch kind {
 	case "projects":
-		kind = "project"
+		return "project"
 	case "initiatives":
-		kind = "initiative"
+		return "initiative"
 	case "documents":
-		kind = "document"
-	default:
+		return "document"
+	}
+	return ""
+}
+
+func (s *server) projectCommittedMetadata(r *http.Request, access store.EventAccess, change store.CommittedChange, record store.RecordDelta, encode func(any) ([]byte, error)) (syncV2Upsert, bool, error) {
+	kind := syncMetadataEvent(record.Key.Kind)
+	if kind == "" {
 		return syncV2Upsert{}, false, errEventSourceUnsupported
 	}
 	seq, err := strconv.ParseInt(change.Seq, 10, 64)

@@ -74,6 +74,11 @@ type MutationScope struct {
 	// callback's order relative to the loaded ones: records placed before
 	// them are prepended to the workspace collection, others appended.
 	CreateIssues bool
+	// Retires names the metadata rows the callback may remove or re-point the
+	// loaded issues from. They are locked before the issues are looked up, so
+	// a write that references one either commits first and is loaded here, or
+	// waits and finds the row gone (see lockReferencedRecords).
+	Retires []RecordKey
 	// Resources own comments, activities and notifications the callback may
 	// read or change, in addition to the loaded issues.
 	Resources []string
@@ -100,6 +105,7 @@ func (scope MutationScope) merge(extra MutationScope) MutationScope {
 	scope.IssueColumns = append(slices.Clone(scope.IssueColumns), extra.IssueColumns...)
 	scope.IssueAttributes = append(slices.Clone(scope.IssueAttributes), extra.IssueAttributes...)
 	scope.LabelIssues = append(slices.Clone(scope.LabelIssues), extra.LabelIssues...)
+	scope.Retires = append(slices.Clone(scope.Retires), extra.Retires...)
 	if len(extra.IssueDataContains) > 0 {
 		// One bound covers every fragment: keep the earliest, and none at all
 		// when either side scans without one.
@@ -246,6 +252,9 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			return err
 		}
 		defer tx.Rollback()
+		if _, err := lockRecordRows(ctx, tx, workspaceKey, scope.Retires, true); err != nil {
+			return err
+		}
 		records, order, err := s.loadScopedIssues(ctx, tx, workspaceKey, scope, current)
 		if err != nil {
 			return err
@@ -418,6 +427,9 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			}
 		} else {
 			realtimePayload = enrichRealtimePayload(payloadRaw, aggregateJSONValueRef(next, eventAggregateRef(eventType, aggregateID)), eventType)
+		}
+		if err := checkExpectedAuthzEpoch(ctx, tx, next.Workspace.ID); err != nil {
+			return err
 		}
 		written, err := s.persistScopedRecords(ctx, tx, workspaceKey, next, loaded, payloads, scope.CreateIssues, keys, loadedDeliveries)
 		if err != nil {

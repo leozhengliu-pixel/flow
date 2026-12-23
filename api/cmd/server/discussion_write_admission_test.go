@@ -35,6 +35,7 @@ type discussionLagFixture struct {
 	writer, reader                *store.SQLiteStore
 	member                        *http.Client
 	actor, other                  domain.User
+	peer                          *server
 	handler                       http.Handler
 	reloads                       atomic.Int64
 	lock                          refusedWorkspaceLock
@@ -67,7 +68,7 @@ func newDiscussionLagFixture(t *testing.T) *discussionLagFixture {
 		},
 	}
 	peer.coordinationStarted.Store(true)
-	f.handler = newTestHandler(t, peer)
+	f.peer, f.handler = peer, newTestHandler(t, peer)
 	if err := peer.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +172,23 @@ func TestDiscussionHTTPOnReplicaBehind(t *testing.T) {
 	})
 }
 
+// Only a changed comment is a conflict for the client to resolve.
+func TestDiscussionWriteConflictStatus(t *testing.T) {
+	for _, test := range []struct {
+		err    error
+		status int
+	}{{errConflict, http.StatusConflict}, {store.ErrConcurrentWrite, http.StatusServiceUnavailable}, {store.ErrResourceAccessChanged, http.StatusServiceUnavailable}} {
+		r := httptest.NewRequest(http.MethodPut, "/", nil)
+		r = r.WithContext(context.WithValue(r.Context(), discussionAttemptKey{}, &discussionAttempt{}))
+		w := httptest.NewRecorder()
+		err, moved := (&server{}).settleDiscussion(r, test.err)
+		respondMutation(w, err, http.StatusOK, nil)
+		if moved || w.Code != test.status || (w.Header().Get("Retry-After") != "") != (test.status == http.StatusServiceUnavailable) {
+			t.Errorf("%v: moved=%t status=%d retry=%q", test.err, moved, w.Code, w.Header().Get("Retry-After"))
+		}
+	}
+}
+
 // A policy change elsewhere in the workspace never denies a comment, and a
 // revocation always does, whether it lands before the live check of the
 // admission or between that check and the write.
@@ -179,10 +197,7 @@ func TestDiscussionHTTPPolicyRace(t *testing.T) {
 		for _, test := range []struct {
 			name           string
 			status, events int
-		}{{"unrelated", http.StatusCreated, 1}, {"continuous", http.StatusConflict, 0}, {"removed", http.StatusForbidden, 0}, {"logout", 0, 0}} {
-			if test.name == "continuous" && stage == "admission" {
-				test.status = http.StatusServiceUnavailable
-			}
+		}{{"unrelated", http.StatusCreated, 1}, {"continuous", http.StatusServiceUnavailable, 0}, {"removed", http.StatusForbidden, 0}, {"logout", 0, 0}} {
 			t.Run(stage+"/"+test.name, func(t *testing.T) {
 				f := newDiscussionLagFixture(t)
 				if stage == "writer" && f.driver == "sqlite" {
@@ -236,6 +251,9 @@ func TestDiscussionHTTPPolicyRace(t *testing.T) {
 					}
 				})
 				w := f.send(ctx, http.MethodPost, "/api/issue-records/"+f.issue+"/comments", `{"body":"Raced"}`)
+				if test.name == "continuous" && w.Header().Get("Retry-After") == "" {
+					t.Error("the refusal does not say when to retry")
+				}
 				denied := test.status == 0 && (w.Code == http.StatusUnauthorized || w.Code == http.StatusForbidden)
 				if w.Code != test.status && !denied || events != test.events || changes == 0 || f.reloads.Load() != 0 || f.lock.calls.Load() != 0 {
 					t.Fatalf("status=%d want=%d events=%d changes=%d reloads=%d locks=%d body=%s", w.Code, test.status, events, changes, f.reloads.Load(), f.lock.calls.Load(), w.Body)

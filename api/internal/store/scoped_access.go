@@ -936,7 +936,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			}
 			candidate = nil
 			defer publication.Close()
-			if err := tx.Commit(); err != nil {
+			if err := s.commitOrMark(tx, workspace); err != nil {
 				return err
 			}
 			written = true
@@ -1001,7 +1001,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				return err
 			}
 		}
-		if err := tx.Commit(); err != nil {
+		if err := s.commitOrMark(tx, workspace); err != nil {
 			return err
 		}
 		written = true

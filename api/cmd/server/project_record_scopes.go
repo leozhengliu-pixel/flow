@@ -46,6 +46,10 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 		fields(field, "teams", "teamSettings", "teamParents", "labels", "labelGroups", "projectStatuses", "workspaceSettings", "settings")
 		if kind == "project" {
 			fields("projectTemplates", "projectRelations", "documents", "states", "cycles", "cycleSettings", "members", "teamMembers", "userSettings", "notificationPreferences", "pushSubscriptions")
+			if value, ok := input.(domain.ProjectMutationInput); ok && (len(value.Initiatives) != 0 || value.TemplateID != "") {
+				// The new project is added to its initiatives' project lists.
+				fields("initiatives")
+			}
 		} else {
 			fields("projects", "initiativeRelations", "initiativeUpdates", "favorites")
 		}
@@ -139,13 +143,26 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 
 func projectRecordScope(ctx context.Context, kind, operation, id string, input any) context.Context {
 	if kind == "project" && (operation == "resource" || operation == "create") {
+		key, hasKey := ctx.Value(apiKeyContextKey{}).(domain.APIKey)
+		// An agent run limits itself with a key it builds in memory. No stored
+		// key exists to recheck: the writer checks the live access of the run's
+		// actor and requester within the key's team limit. A stored key that
+		// lost its ID or its hash stays bound and is refused.
+		run := hasKey && key.ID == "" && key.SecretHash == ""
+		if run {
+			requester, _ := ctx.Value(credentialReadPrincipalKey{}).(string)
+			if invoker, ok := ctx.Value(builtinInvokerContextKey{}).(domain.User); ok {
+				requester = invoker.ID
+			}
+			ctx = store.WithProjectResourceRunScope(ctx, key, requester)
+		}
 		if admitted, ok := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential); ok {
 			if admitted.apiKey != nil {
 				ctx = store.WithProjectResourceCredential(ctx, *admitted.apiKey, applicationApproved)
 			} else {
 				ctx = store.WithProjectResourceSession(ctx, admitted.sessionToken, allowedAuthenticationMethodPolicy)
 			}
-		} else if key, ok := ctx.Value(apiKeyContextKey{}).(domain.APIKey); ok {
+		} else if hasKey && !run {
 			ctx = store.WithProjectResourceCredential(ctx, key, applicationApproved)
 		}
 	}
@@ -199,7 +216,16 @@ func projectRecordScope(ctx context.Context, kind, operation, id string, input a
 					if len(*value.ProjectIDs)+len(scope.Read)+len(scope.Write) > store.MetadataRecordBatchMaxKeys {
 						return scope, false
 					}
-					for _, projectID := range *value.ProjectIDs {
+					projects := slices.Clone(*value.ProjectIDs)
+					if initiative, err := initiativeByID(&data, id); err == nil {
+						// The edit keeps the stored projects its caller cannot see.
+						for _, projectID := range initiative.ProjectIDs {
+							if _, err := fullProjectByID(&data, projectID); err == nil {
+								projects = appendUnique(projects, projectID)
+							}
+						}
+					}
+					for _, projectID := range projects {
 						scope.Read = append(scope.Read, store.RecordKey{Kind: "projects", ID: projectID})
 					}
 				}

@@ -386,11 +386,14 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 	}
 	workspaceID := data.Workspace.ID
 	now := time.Now().UTC()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := lockMemberRows(ctx, tx, workspaceID, false, userID); err != nil {
+		return err
+	}
 	var member int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&member); err != nil {
 		return err
@@ -488,11 +491,14 @@ func (s *SQLiteStore) EraseAccount(ctx context.Context, userID string) error {
 	if err := s.ensureAccountEmailEvents(ctx); err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := lockAccountRows(ctx, tx, userID); err != nil {
+		return err
+	}
 	var memberships int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_memberships WHERE user_id=?`, userID).Scan(&memberships); err != nil {
 		return err

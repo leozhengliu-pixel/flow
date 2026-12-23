@@ -134,7 +134,7 @@ func (b issueCreateSession) lock(ctx context.Context, a *smallRecordAttempt, act
 	}
 	epoch, err := readAuthzEpoch(ctx, a.tx, b.workspaceID)
 	if err != nil {
-		return err
+		return beforeCommitReadError(ctx, err)
 	}
 	if epoch != b.epoch {
 		return ErrAuthForbidden

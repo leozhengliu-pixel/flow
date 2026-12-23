@@ -57,7 +57,7 @@ func IsDatabaseError(err error) bool {
 var ErrDatabaseWriteBusy = errors.New("database write is busy")
 
 // ErrDatabaseUnavailable marks a connection failure or deadline in a
-// pre-write read. Only callers that know the write has not started wrap it.
+// pre-write read. Only callers that know that nothing was committed wrap it.
 var ErrDatabaseUnavailable = errors.New("database temporarily unavailable")
 
 // PreWriteDatabaseError marks retryable SQL read errors before a write starts.
@@ -66,6 +66,16 @@ func PreWriteDatabaseError(err error) error {
 		return err
 	}
 	return errors.Join(ErrDatabaseUnavailable, err)
+}
+
+// beforeCommitReadError marks a read inside a write that exceeded only its own
+// limit. COMMIT was not sent and the caller rolls back, so the write can safely
+// be repeated. Every other error keeps its meaning.
+func beforeCommitReadError(ctx context.Context, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return PreWriteDatabaseError(err)
+	}
+	return err
 }
 
 // IsDatabaseConnectionError recognizes typed transport and connection-limit
@@ -113,22 +123,36 @@ func databaseConnectionCode(err error) string {
 	return ""
 }
 
+// databaseContextError reports the end of ctx for a database error that it
+// caused. database/sql rolls a transaction back as soon as its context ends,
+// so the next statement can fail with that rollback instead of the reason.
+func databaseContextError(ctx context.Context, err error) error {
+	if ended := ctx.Err(); ended != nil && !errors.Is(err, ended) && (IsDatabaseError(err) || databaseErrorText(err, "sql: statement is closed")) {
+		return errors.Join(ended, err)
+	}
+	return err
+}
+
 // database/sql does not export the sentinel it returns after DB.Close.
 func databasePoolClosed(err error) bool {
+	return databaseErrorText(err, "sql: database is closed")
+}
+
+func databaseErrorText(err error, text string) bool {
 	switch err := err.(type) {
 	case nil:
 		return false
 	case interface{ Unwrap() []error }:
 		for _, cause := range err.Unwrap() {
-			if databasePoolClosed(cause) {
+			if databaseErrorText(cause, text) {
 				return true
 			}
 		}
 		return false
 	case interface{ Unwrap() error }:
-		return databasePoolClosed(err.Unwrap())
+		return databaseErrorText(err.Unwrap(), text)
 	default:
-		return err.Error() == "sql: database is closed"
+		return err.Error() == text
 	}
 }
 
@@ -194,9 +218,10 @@ func commitRolledBack(err error) bool {
 	var sqliteErr *sqlite.Error
 	switch {
 	case errors.As(err, &mysqlErr):
-		// Class 40 is a transaction rollback. A lock wait timeout (1205) is
-		// not: the server may keep the transaction open.
-		return string(mysqlErr.SQLState[:2]) == "40"
+		// Class 40 is a transaction rollback. COMMIT answers 1205 when a
+		// global read lock outlasts its wait, after the server rolled back
+		// (TestMySQLCommitLockWaitEndsTransaction).
+		return string(mysqlErr.SQLState[:2]) == "40" || mysqlErr.Number == 1205
 	case errors.As(err, &pgErr):
 		// The server raises ERROR only before its commit record. FATAL can
 		// follow it.

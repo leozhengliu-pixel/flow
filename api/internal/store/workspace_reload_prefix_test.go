@@ -1,7 +1,6 @@
 package store
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -20,11 +19,11 @@ func TestWorkspaceReloadPrefixProgress(t *testing.T) {
 	edit(0)
 	var scans, locked, bodies, builds int
 	var last copyStamp
-	initialSource, err := view.retainMetadataLogicalSource(t.Context(), ws)
+	previous, err := view.retainMetadataLogicalSource(t.Context(), ws)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer initialSource.Release()
+	defer previous.Release()
 	hook := func() {
 		var err error
 		last, err = readMetadataStamp(t.Context(), view.db, ws)
@@ -53,7 +52,7 @@ func TestWorkspaceReloadPrefixProgress(t *testing.T) {
 		var trace WorkspaceReloadTrace
 		err := view.ReloadWorkspace(WithWorkspaceReloadTrace(ctx, &trace), ws)
 		t.Logf("round=%d builds=%d scans=%d locked=%d bodies=%d trace=%+v err=%v", round, builds, scans, locked, bodies, trace, err)
-		if !errors.Is(err, errResidentReloadRace) || trace.DeltaRaces != 3 || trace.DeltaAttempts != 3 || trace.FullAttempts != 0 || locked != 0 || builds != round*3 || scans != builds || bodies != builds {
+		if err != nil || trace.DeltaRaces != 2 || trace.DeltaAttempts != 3 || trace.FullAttempts != 0 || locked != 0 || builds != round*3 || scans != builds || bodies != builds {
 			t.Fatal("repeated work or unverified install")
 		}
 		known, ok := knownColdPublication(coldLabelCacheKey{view.metadataResidency, ws})
@@ -61,23 +60,25 @@ func TestWorkspaceReloadPrefixProgress(t *testing.T) {
 			t.Fatal("missing build base")
 		}
 		defer known.source.Release()
-		if !known.buildOnly || known.state.stamp != last || known.source.Stamp() != last {
-			t.Fatal("build base did not advance to the exact captured version")
+		if known.buildOnly || known.state.stamp != last || known.source.Stamp() != last {
+			t.Fatal("the last build was not kept at the version it read")
 		}
 		state, err := view.WorkspacePeerState(t.Context(), ws)
 		if err != nil || state.Current {
-			t.Fatalf("rejected install marked current: %+v err=%v", state, err)
+			t.Fatalf("an older build marked current: %+v err=%v", state, err)
 		}
 		source, err := view.retainMetadataLogicalSource(t.Context(), ws)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer source.Release()
-		if source != initialSource || source == known.source {
-			t.Fatal("uninstalled candidate became visible")
+		if source == previous || source != known.source {
+			t.Fatal("the last build is not installed")
 		}
-		if now, applied, ok := view.residentStamp(ws); !ok || now != initial || applied != head {
-			t.Fatal("unverified prefix advanced installed state")
+		if now, applied, ok := view.residentStamp(ws); !ok || now != last || !metadataStampPrecedes(initial, now) || applied <= head {
+			t.Fatalf("installed %+v at %d after %+v at %d", now, applied, initial, head)
+		} else {
+			previous, initial, head = source, now, applied
 		}
 	}
 	residentReloadBeforeInstall.Store(nil)

@@ -179,6 +179,9 @@ func (a *smallRecordAttempt) archiveProjectBatch(ctx context.Context, event stri
 		}
 		return next, nil
 	}, func() error {
+		if err := a.lockJournalMode(ctx, f.generation); err != nil {
+			return err
+		}
 		if err := a.tx.measureWriteLock(ctx, func() error { return f.lock(ctx, a, keys) }); err != nil {
 			return err
 		}
@@ -348,55 +351,8 @@ func (f *projectArchiveFence) readVersions(ctx context.Context, a *smallRecordAt
 }
 
 func (f *projectArchiveFence) lock(ctx context.Context, a *smallRecordAttempt, keys []RecordKey) error {
-	if !f.epoch.Valid {
-		if _, err := a.tx.ExecContext(ctx, "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING", a.base.workspaceID); err != nil {
-			return err
-		}
-		f.epoch.Valid = true
-	}
-	epoch, err := a.authorizationEpoch(ctx, a.shareLock)
-	if err != nil {
-		return err
-	}
-	if epoch != f.epoch {
-		return ErrConcurrentWrite
-	}
-	var generation string
-	var root int64
-	err = a.tx.QueryRowContext(ctx, `SELECT m.generation,v.version FROM record_journal_mode m CROSS JOIN record_versions v
-		WHERE m.id=1 AND m.enabled=1 AND m.capturing=1 AND v.workspace_key=? AND v.field='@core'
-		AND v.record_key='root' AND v.deleted=0`+a.shareLock, a.workspace).Scan(&generation, &root)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && generation != f.generation {
-		return ErrRecordJournalCoverage
-	}
-	if err != nil {
-		return err
-	}
-	if root != f.root {
-		return ErrConcurrentWrite
-	}
-	if err := fenceFieldVersions(a.tx, a.workspace, []string{"teams", "teamSettings", "projectStatuses"}, f.fields); err != nil {
-		return err
-	}
-	actual, err := a.tx.lockRecordVersions(a.workspace, keys, true)
-	if err != nil {
-		return err
-	}
-	for _, key := range keys {
-		v, exists := actual[key]
-		if !exists || v.version <= 0 {
-			return ErrRecordJournalCoverage
-		}
-		if v.deleted || v.version != f.versions[key] {
-			return &errRecordVersionConflict{keys: []metadataRecordKey{{key.Kind, key.ID}}}
-		}
-	}
-	// Other writers can lock the canonical row before its trigger takes
-	// the version. Never wait for that row while holding the version.
-	lock := a.lock
-	if lock != "" {
-		lock += " NOWAIT"
-	}
+	// Every canonical row comes before the first version: another writer's
+	// journal capture takes the version while it holds the row.
 	where, args := recordFencePredicate(a.workspace, keys, a.tx.dialect == "sqlite")
 	storage := "0"
 	if a.tx.dialect == "sqlite" {
@@ -408,9 +364,10 @@ func (f *projectArchiveFence) lock(ctx context.Context, a *smallRecordAttempt, k
 	if len(f.sizes) == len(keys) {
 		identity = "record_key"
 	}
-	rows, err := a.tx.QueryContext(ctx, "SELECT record_key,"+identity+","+storage+","+metadataByteLength(a.tx.dialect, "data")+" FROM workspace_metadata_records WHERE "+where+" ORDER BY field,record_key"+lock, args...)
+	table, order := metadataRowLockOrder(a.tx.dialect)
+	rows, err := a.tx.QueryContext(ctx, "SELECT record_key,"+identity+","+storage+","+metadataByteLength(a.tx.dialect, "data")+" FROM "+table+" WHERE "+where+" ORDER BY "+order+a.lock, args...)
 	if err != nil {
-		return archiveProjectLockError(err)
+		return err
 	}
 	defer rows.Close()
 	seen := make(map[string]bool, len(keys))
@@ -430,11 +387,47 @@ func (f *projectArchiveFence) lock(ctx context.Context, a *smallRecordAttempt, k
 		}
 		seen[id] = true
 	}
-	if err := rows.Err(); err != nil {
-		return archiveProjectLockError(err)
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	root, err := a.lockRootVersion(ctx, a.shareLock)
+	if err != nil {
+		return err
+	}
+	if root != f.root {
+		return ErrConcurrentWrite
+	}
+	actual, err := a.tx.lockRecordVersions(a.workspace, keys, true)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		v, exists := actual[key]
+		if !exists || v.version <= 0 {
+			return ErrRecordJournalCoverage
+		}
+		if v.deleted || v.version != f.versions[key] {
+			return &errRecordVersionConflict{keys: []metadataRecordKey{{key.Kind, key.ID}}}
+		}
 	}
 	if len(seen) != len(keys) {
 		return ErrRecordJournalCoverage
+	}
+	if err := fenceFieldVersions(a.tx, a.workspace, []string{"teams", "teamSettings", "projectStatuses"}, f.fields); err != nil {
+		return err
+	}
+	if !f.epoch.Valid {
+		if err := a.reserveAuthorizationEpoch(ctx, false); err != nil {
+			return err
+		}
+		f.epoch.Valid = true
+	}
+	epoch, err := a.authorizationEpoch(ctx, a.shareLock)
+	if err != nil {
+		return err
+	}
+	if epoch != f.epoch {
+		return ErrConcurrentWrite
 	}
 	current, err := a.tx.lockProjectSplitState(ctx, a.base.workspaceID)
 	if err != nil {
@@ -444,14 +437,6 @@ func (f *projectArchiveFence) lock(ctx context.Context, a *smallRecordAttempt, k
 		return ErrConcurrentWrite
 	}
 	return checkRecordJournalCoverage(ctx, a.tx, a.workspace)
-}
-
-func archiveProjectLockError(err error) error {
-	switch DatabaseErrorCode(err) {
-	case "mysql_3572", "postgres_55P03":
-		return ErrConcurrentWrite
-	}
-	return err
 }
 
 // The legacy lookup searches every nested ID. A single API key has no

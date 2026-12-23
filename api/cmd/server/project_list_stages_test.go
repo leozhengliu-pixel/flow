@@ -1,0 +1,110 @@
+package main
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
+
+	logs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+// The slow log of a project list names the step its time went to. Every
+// statement is slowed here, so an untimed step would leave a gap.
+func TestProjectListSlowLogAccountsForItsTime(t *testing.T) {
+	repo, err := store.OpenDatabaseContext(t.Context(), platformDatabaseFixtureScaleDatabaseConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+	f := resourceAccessScaleFixture(t, repo)
+	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	project, customer := idgen.New("list-stage-project-"), idgen.New("list-stage-customer-")
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "test.project_list_stages", project, nil, func(data *domain.Bootstrap) error {
+		data.Projects = append(data.Projects, domain.Project{ID: project, Name: "Timed project", TeamIDs: []string{f.data.Teams[0].ID}})
+		data.Customers = append(data.Customers, domain.Customer{ID: customer, Name: "Timed customer"})
+		data.CustomerRequests = append(data.CustomerRequests, domain.CustomerRequest{ID: idgen.New("list-stage-request-"), ProjectID: project, CustomerID: customer})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan map[string]int64, 4)
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		batch := &logs.ExportLogsServiceRequest{}
+		if raw, err := io.ReadAll(r.Body); err != nil || proto.Unmarshal(raw, batch) != nil {
+			t.Error("could not decode the slow request log")
+			return
+		}
+		for _, resource := range batch.ResourceLogs {
+			for _, scope := range resource.ScopeLogs {
+				for _, record := range scope.LogRecords {
+					if record.EventName != "flow.request.slow" {
+						continue
+					}
+					event := map[string]int64{}
+					for _, attr := range record.Attributes {
+						event[attr.Key] = attr.Value.GetIntValue()
+					}
+					events <- event
+				}
+			}
+		}
+	}))
+	defer collector.Close()
+	rec, err := telemetry.New(telemetry.Options{Enabled: true, SlowRequest: time.Millisecond, Routes: []string{"/api/projects"},
+		Targets: [3]telemetry.Target{{}, {}, {URL: collector.URL + "/v1/logs", Interval: 20 * time.Millisecond}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Start()
+	defer rec.Close(t.Context())
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/projects", f.service.listProjectRecords)
+	handler := telemetryHandler(rec, mux, f.service.withColdMetadataRouteMux(mux, f.service.authenticate(mux)), false)
+	filter := url.QueryEscape(`[{"field":"customers","operator":"is","values":["customer:` + customer + `"]}]`)
+	for _, path := range []string{"/api/projects?includeTotal=true", "/api/projects?filter=" + filter} {
+		r := scaleSmallReadRequest(f, path)
+		r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) { time.Sleep(20 * time.Millisecond) }))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Timed project") || !strings.Contains(w.Body.String(), "Timed customer") {
+			t.Fatalf("project list returned %d: %.300s", w.Code, w.Body)
+		}
+		var event map[string]int64
+		select {
+		case event = <-events:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the slow project list was not logged")
+		}
+		t.Logf("%s %v", path, event)
+		stage := func(name string) int64 {
+			t.Helper()
+			elapsed, ok := event["flow.stage."+name+"_us"]
+			if !ok {
+				t.Errorf("the slow log has no %s", name)
+			}
+			return elapsed
+		}
+		if counts, page := stage("project.list.issue_counts"), stage("project.list.page"); counts > page {
+			t.Errorf("issue counts took %d us of a page of %d us", counts, page)
+		}
+		accounted := stage("authentication") + stage("authorization")
+		for _, name := range []string{"access", "page", "customers", "access_check", "encode"} {
+			accounted += stage("project.list." + name)
+		}
+		if total := event["flow.duration_ms"] * 1000; accounted < total*9/10 {
+			t.Errorf("the stages account for %d of %d us", accounted, total)
+		}
+	}
+}

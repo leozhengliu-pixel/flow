@@ -255,6 +255,9 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 	if len(conflicts) > 0 {
 		return nil, &metadataConflictError{keys: conflicts}
 	}
+	if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+		return nil, err
+	}
 	// With no affected progress, a point plan only persists callback edits.
 	if progress != nil && (progressProjects || projects != nil && projects.point == nil) {
 		rebased, err := plan.postimage(ctx, target)

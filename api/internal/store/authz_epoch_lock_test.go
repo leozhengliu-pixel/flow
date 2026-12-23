@@ -57,7 +57,7 @@ func TestAuthzEpochLockSiteInventory(t *testing.T) {
 		// Attachments persist synthesized grants exclusively. Registering a
 		// member also changes policy. Neither path upgrades a shared holder.
 		"smallRecordAttempt.lockAttachmentEpoch": `exclusive := lock != "" && lock == a.lock`,
-		"projectResourceFence.lock":              "epochLock = a.lock",
+		"projectResourceFence.lockPolicy":        "epochLock = a.lock",
 		"projectResourceFence.lockRegistration":  "lock := a.shareLock",
 		"projectArchiveFence.lock":               "a.authorizationEpoch(ctx, a.shareLock)",
 		"projectCreateFence.lock":                "a.authorizationEpoch(ctx, a.lock)",

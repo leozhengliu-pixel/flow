@@ -183,7 +183,7 @@ func (r *scopedImageAttempt) persistenceInputs(ctx context.Context, source *meta
 
 func (s *SQLiteStore) scopedImageIssueIDs(ctx context.Context, tx *sqlTx, workspace string, scope MutationScope, owner *ResourceRead) ([]string, error) {
 	checked := scope
-	checked.IssueIDs, checked.Resources, checked.IssueColumns = nil, nil, nil
+	checked.IssueIDs, checked.Resources, checked.IssueColumns, checked.Retires = nil, nil, nil, nil
 	if !reflect.DeepEqual(checked, MutationScope{}) {
 		return nil, ErrBoundedMetadataCoverage
 	}
@@ -191,6 +191,9 @@ func (s *SQLiteStore) scopedImageIssueIDs(ctx context.Context, tx *sqlTx, worksp
 		return nil, errScopeTooLarge
 	}
 	if err := owner.reserve(ctx, uint64(len(scope.IssueIDs))*256+64<<10); err != nil {
+		return nil, err
+	}
+	if _, err := lockRecordRows(ctx, tx, workspace, scope.Retires, true); err != nil {
 		return nil, err
 	}
 	direct := slices.Clone(scope.IssueIDs)
@@ -949,39 +952,41 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 						return err
 					}
 				}
-				if err := deleteFence.lockDocument(ctx, point); err != nil {
-					return err
-				}
 			}
 			if (createFence != nil || deleteFence != nil) && hasActor {
 				if err := point.lockProjectActor(ctx, attempt.before, true, false); err != nil {
 					return err
 				}
 			}
-			if (createFence != nil || deleteFence != nil) && !authzEpoch.Valid {
-				if _, err := tx.ExecContext(ctx, "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING", baseStamp.workspaceID); err != nil {
-					return err
+			lockEpoch := func() error {
+				if (createFence != nil || deleteFence != nil) && !authzEpoch.Valid {
+					if err := point.reserveAuthorizationEpoch(ctx, true); err != nil {
+						return err
+					}
+					authzEpoch.Valid = true
 				}
-				authzEpoch.Valid = true
+				return point.lockAuthorizationEpoch(ctx, authzEpoch)
 			}
-			if err := point.lockAuthorizationEpoch(ctx, authzEpoch); err != nil {
+			switch {
+			case createFence != nil:
+				err = createFence.lock(ctx, point, attempt.data.Documents[0], lockEpoch)
+			case restoreFence != nil:
+				err = restoreFence.lock(ctx, point, attempt.data.Documents[0], lockEpoch)
+			case deleteFence != nil:
+				if err = deleteFence.lock(ctx, point); err == nil {
+					err = lockEpoch()
+				}
+			default:
+				if err = lockEpoch(); err == nil {
+					err = point.current(ctx)
+				}
+			}
+			if err != nil {
 				return err
 			}
-			if createFence != nil {
-				if err := createFence.lock(ctx, point, attempt.data.Documents[0]); err != nil {
-					return err
-				}
-			} else if restoreFence != nil {
-				if err := restoreFence.lock(ctx, point, attempt.data.Documents[0]); err != nil {
-					return err
-				}
-			} else if deleteFence != nil {
-				if err := deleteFence.lockRoot(ctx, point); err != nil {
-					return err
-				}
-			} else if err := point.current(ctx); err != nil {
-				return err
-			}
+		}
+		if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
+			return err
 		}
 		var changed []string
 		if pointDocument && portfolioDocument.documentContentChangesOnly(attempt.before, attempt.data) {
@@ -1589,6 +1594,9 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		}
 		if s.coordinator != nil && (stored.Stamp() != baseStamp || stored.behind.Load()) {
 			return errMutationCopyStale
+		}
+		if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
+			return err
 		}
 		if err := base.LockForPersistence(ctx, tx, workspace, counted); err != nil {
 			return err

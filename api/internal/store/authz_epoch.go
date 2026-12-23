@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/telemetry"
 )
 
@@ -78,6 +80,80 @@ func (s *SQLiteStore) AuthzEpoch(ctx context.Context, workspaceID string) (strin
 	}
 	ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{})
 	return readAuthzEpoch(ctx, s.db, workspaceID)
+}
+
+type expectedAuthzEpochKey struct{}
+
+// WithExpectedAuthzEpoch makes a project or initiative edit commit only while the
+// workspace's policy epoch is the one its caller's access was decided at. The
+// write otherwise fails with ErrResourceAccessChanged before it stores
+// anything, and the caller decides again. An empty epoch expects nothing.
+func WithExpectedAuthzEpoch(ctx context.Context, epoch string) context.Context {
+	return context.WithValue(ctx, expectedAuthzEpochKey{}, epoch)
+}
+
+// expectedAuthzEpoch is the policy epoch a transaction still has to hold.
+type expectedAuthzEpoch struct{ workspaceID, epoch string }
+
+// checkExpectedAuthzEpoch runs in the write transaction before its first
+// write and refuses an edit whose access has already changed. It takes no
+// lock, because the epoch row comes after the records in the order the writers
+// lock rows. Other writers move the epoch without the workspace lock, so the
+// transaction still owes holdExpectedAuthzEpoch.
+func checkExpectedAuthzEpoch(ctx context.Context, tx *sqlTx, workspaceID string) error {
+	expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string)
+	if expected == "" {
+		return nil
+	}
+	current, err := readAuthzEpoch(ctx, tx, workspaceID)
+	if err == nil && current != expected {
+		err = ErrResourceAccessChanged
+	}
+	if err == nil {
+		tx.expectedEpoch = &expectedAuthzEpoch{workspaceID, expected}
+	}
+	return err
+}
+
+// holdExpectedAuthzEpoch locks the epoch row until the transaction ends and
+// compares it with the expected epoch once more. It runs once, after the
+// record rows are locked and before the transaction's first statement that can
+// move the epoch itself; commit does it for a transaction without one. It does
+// nothing in a transaction that expects no epoch.
+func (tx *sqlTx) holdExpectedAuthzEpoch(ctx context.Context) error {
+	expected := tx.expectedEpoch
+	if expected == nil {
+		return nil
+	}
+	current, err := lockAuthzEpochRow(ctx, tx, expected.workspaceID, authzEpochExclusive)
+	if err != nil {
+		return err
+	}
+	if current != expected.epoch {
+		return ErrResourceAccessChanged
+	}
+	tx.expectedEpoch = nil
+	return nil
+}
+
+// holdExpectedAuthzEpochForIssues is holdExpectedAuthzEpoch before a write of
+// issue rows, which moves the epoch and comes before the metadata records. The
+// stored ones among the issues are locked first.
+func (tx *sqlTx) holdExpectedAuthzEpochForIssues(ctx context.Context, workspace string, issues []domain.Issue) error {
+	if tx.expectedEpoch == nil {
+		return nil
+	}
+	for batch := range slices.Chunk(issues, recordFenceBatch) {
+		ids := make([]string, len(batch))
+		for i, issue := range batch {
+			ids[i] = issue.ID
+		}
+		where, args := bindList("id", ids)
+		if err := lockMatchingIssues(ctx, tx, workspace, where, args...); err != nil {
+			return err
+		}
+	}
+	return tx.holdExpectedAuthzEpoch(ctx)
 }
 
 // ReadMemberJournalStamp returns the journal position alongside live workspace

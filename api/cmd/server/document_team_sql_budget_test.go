@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"flag"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -146,7 +147,14 @@ func TestDocumentDetailAndTeamSettingsSQLBudget(t *testing.T) {
 						}
 						versions[key] = strconv.FormatInt(version+1, 10)
 					}
+					counters := metadataFieldCounters(t, db)
 					observe(http.MethodPatch, teamPath, patch, http.StatusOK, false)
+					// The write counts one change in each of its two fields.
+					counters["teamSettings"]++
+					counters["teams"]++
+					if after := metadataFieldCounters(t, db); !maps.Equal(after, counters) {
+						t.Errorf("team PATCH moved field counters to %v, want %v", after, counters)
+					}
 					assertTeamPatchJournal(t, db, head, versions)
 					settings = decodeSettingsRead[domain.TeamSettings](t, read(teamPath, false, http.StatusOK))
 					if settings.Description != description {
@@ -177,6 +185,25 @@ func assertTeamPatchJournal(t *testing.T, db *scaleDatabase, head string, versio
 	if _, found, err := db.repo.RecordJournalEventSeqForType(t.Context(), db.workspaceID, change.TxID, "team.settings_updated"); err != nil || !found {
 		t.Errorf("team PATCH event missing for %s: %v", change.TxID, err)
 	}
+}
+
+func metadataFieldCounters(t *testing.T, db *scaleDatabase) map[string]int64 {
+	t.Helper()
+	rows := db.query(t, "SELECT field,version FROM metadata_field_versions WHERE workspace_key=?", db.key)
+	defer rows.Close()
+	counters := map[string]int64{}
+	for rows.Next() {
+		var field string
+		var version int64
+		if err := rows.Scan(&field, &version); err != nil {
+			t.Fatal(err)
+		}
+		counters[field] = version
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return counters
 }
 
 func assertTeamPatchCatalog(t *testing.T, db *scaleDatabase, teamID string) {
@@ -325,6 +352,8 @@ func applicationTeamSettingsPatchStatement(query string) bool {
 	case "INSERT INTO record_versions(workspace_key,field,record_key,version,deleted) VALUES (?,?,?,1,?),(?,?,?,1,?) ON DUPLICATE KEY UPDATE version=version+1,deleted=VALUES(deleted)",
 		"INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) VALUES (?,?,?,?,?),(?,?,?,?,?) ON DUPLICATE KEY UPDATE source=VALUES(source)",
 		"INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES (?,1) ON DUPLICATE KEY UPDATE epoch=epoch+1",
+		// The versions of the two written fields (metadataFieldCounters).
+		"INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES (?,?,?),(?,?,?) ON DUPLICATE KEY UPDATE version=version+VALUES(version)",
 		"INSERT INTO record_journal_event_pending(tx_id,event_id,workspace_id) VALUES (?,?,?) ON DUPLICATE KEY UPDATE tx_id=VALUES(tx_id)":
 		return true
 	}

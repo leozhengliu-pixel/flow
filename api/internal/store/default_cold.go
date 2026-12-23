@@ -889,6 +889,7 @@ func (s *SQLiteStore) publishColdLegacyWriteLocked(ctx context.Context, workspac
 	var present int
 	switch err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&present); {
 	case err != nil:
+		s.markUnpublished(workspace)
 		slog.Error("bounded metadata: COLD legacy write could not publish its workspace", "workspace", workspace, "error", err)
 		return false
 	case present == 0:
@@ -901,6 +902,7 @@ func (s *SQLiteStore) publishColdLegacyWriteLocked(ctx context.Context, workspac
 		ctx = context.WithValue(ctx, coldReloadFullKey{}, true)
 	}
 	if err := s.reloadResidentWorkspaceLogical(ctx, workspace, logical); err != nil {
+		s.markUnpublished(workspace)
 		slog.Error("bounded metadata: COLD legacy write could not publish its workspace", "workspace", workspace, "error", err)
 		return false
 	}

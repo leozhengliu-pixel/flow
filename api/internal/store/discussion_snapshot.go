@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -77,7 +78,7 @@ func (s *SQLiteStore) lockCommentIssue(ctx context.Context, tx *sqlTx, policy co
 	if actual != version {
 		return ErrConcurrentWrite
 	}
-	if err := s.checkCommentEpoch(ctx, tx, policy.workspace, policy.workspaceID, policy.epoch, true); err != nil {
+	if err := s.checkCommentEpoch(ctx, tx, policy.workspace, policy.workspaceID, policy.epoch, false); err != nil {
 		return err
 	}
 	live, err := readMetadataStampWithCoverage(ctx, tx, policy.workspace)
@@ -116,7 +117,7 @@ func (s *SQLiteStore) checkCommentEpoch(ctx context.Context, tx *sqlTx, workspac
 	}
 	epoch, err := readAuthzEpoch(ctx, tx, workspaceID)
 	if err != nil {
-		return err
+		return beforeCommitReadError(ctx, err)
 	}
 	if epoch != expected {
 		if lock {
@@ -129,17 +130,23 @@ func (s *SQLiteStore) checkCommentEpoch(ctx context.Context, tx *sqlTx, workspac
 	return nil
 }
 
-func (s *SQLiteStore) lockCommentSession(ctx context.Context, tx *sqlTx, session, viewer string) error {
+// lockCommentSession holds the author's account and session until the
+// transaction ends and returns when the session ends by itself. Call it before
+// any other row lock: a logout holds the session when it moves the epoch.
+func (s *SQLiteStore) lockCommentSession(ctx context.Context, tx *sqlTx, workspace, session, viewer string) (time.Time, error) {
 	var active int
 	err := tx.QueryRowContext(ctx, `SELECT active FROM auth_users WHERE id=?`+s.documentBodyReadLock(), viewer).Scan(&active)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && active != 1 {
-		return ErrAuthForbidden
+		countCommentRefusal("session")
+		return time.Time{}, ErrAuthForbidden
 	}
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
-	if err = lockDocumentEditorSession(ctx, tx, session, viewer); errors.Is(err, ErrAuthExpired) {
-		return ErrAuthForbidden
+	deadline, err := lockSessionLifetime(ctx, tx, workspace, session, viewer)
+	if errors.Is(err, ErrAuthExpired) {
+		countCommentRefusal("session")
+		return time.Time{}, ErrAuthForbidden
 	}
-	return err
+	return deadline, err
 }

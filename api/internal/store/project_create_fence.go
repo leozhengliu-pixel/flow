@@ -187,52 +187,23 @@ func (f *projectCreateFence) lock(ctx context.Context, a *smallRecordAttempt, id
 			return err
 		}
 	}
+	if err := a.lockJournalMode(ctx, f.auth.generation); err != nil {
+		return err
+	}
 	if a.tx.dialect != "mysql" {
 		if err := a.lockProjectActor(ctx, f.actor, true, false); err != nil {
 			return err
 		}
 	}
 	return a.tx.measureWriteLock(ctx, func() error {
-		if !f.auth.epoch.Valid {
-			if _, err := a.tx.ExecContext(ctx, "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING", a.base.workspaceID); err != nil {
-				return err
-			}
-			f.auth.epoch.Valid = true
-		}
-		// Inserting a project may advance this epoch. Avoid a shared lock
-		// upgrade when two creators race for the same first position.
-		epoch, err := a.authorizationEpoch(ctx, a.lock)
+		root, err := a.lockRootVersion(ctx, a.shareLock)
 		if err != nil {
 			return err
-		}
-		if epoch != f.auth.epoch {
-			return ErrConcurrentWrite
-		}
-		if err := f.auth.lockRegistration(ctx, a); err != nil {
-			return err
-		}
-		var generation string
-		var root int64
-		err = a.tx.QueryRowContext(ctx, `SELECT m.generation,v.version FROM record_journal_mode m CROSS JOIN record_versions v
-            WHERE m.id=1 AND m.enabled=1 AND m.capturing=1 AND v.workspace_key=? AND v.field='@core'
-            AND v.record_key='root' AND v.deleted=0`+a.shareLock, a.workspace).Scan(&generation, &root)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrRecordJournalCoverage
-		}
-		if err != nil {
-			return err
-		}
-		if generation != f.auth.generation {
-			return ErrRecordJournalCoverage
 		}
 		if root != f.auth.root {
 			return ErrConcurrentWrite
 		}
-		if f.point {
-			if err := fenceFieldVersions(a.tx, a.workspace, []string{"teams", "teamSettings", "projectStatuses"}, f.fields.fieldVersions); err != nil {
-				return err
-			}
-		}
+		// The new key has no canonical row to lock before its version.
 		key := RecordKey{Kind: "projects", ID: id}
 		keys := []RecordKey{key}
 		actual, err := a.tx.reserveAndLockVersions(a.workspace, keys, keys, true)
@@ -249,6 +220,29 @@ func (f *projectCreateFence) lock(ctx context.Context, a *smallRecordAttempt, id
 			return ErrRecordJournalCoverage
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if f.point {
+			if err := fenceFieldVersions(a.tx, a.workspace, []string{"teams", "teamSettings", "projectStatuses"}, f.fields.fieldVersions); err != nil {
+				return err
+			}
+		}
+		// Inserting a project may advance this epoch. Avoid a shared lock
+		// upgrade when two creators race for the same first position.
+		if !f.auth.epoch.Valid {
+			if err := a.reserveAuthorizationEpoch(ctx, true); err != nil {
+				return err
+			}
+			f.auth.epoch.Valid = true
+		}
+		epoch, err := a.authorizationEpoch(ctx, a.lock)
+		if err != nil {
+			return err
+		}
+		if epoch != f.auth.epoch {
+			return ErrConcurrentWrite
+		}
+		if err := f.auth.lockRegistration(ctx, a); err != nil {
 			return err
 		}
 		if f.auth.expires != nil && !time.Now().Before(*f.auth.expires) {

@@ -34,6 +34,9 @@ func (b *legacyIssueFrameWriteBatch) write(ctx context.Context, tx *sqlTx, works
 	insert := strings.TrimSuffix(issueRecordInsert, ") VALUES ") + ",collection_order) VALUES "
 	tuple := strings.TrimSuffix(issueRecordValuesSQL, ")") + ",?)"
 	update := issueRecordUpdate + ",collection_order=excluded.collection_order"
+	if err := tx.holdExpectedAuthzEpoch(ctx); err != nil { // The rows are locked.
+		return err
+	}
 	for start := 0; start < len(b.values); {
 		end, size := start, 0
 		var args []any

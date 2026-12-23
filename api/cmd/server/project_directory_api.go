@@ -11,6 +11,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 func projectListBootstrapRequested(r *http.Request) bool {
@@ -32,6 +33,14 @@ func (s *server) projectListIssueBootstrap(ctx context.Context, data *domain.Boo
 }
 
 func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
+	// The request is in one step at a time, so a slow log accounts for all of
+	// the handler's time.
+	timing := telemetry.Begin(r.Context(), telemetry.ProjectListAccess)
+	defer func() { timing.End() }()
+	enter := func(stage telemetry.Stage) {
+		timing.End()
+		timing = telemetry.Begin(r.Context(), stage)
+	}
 	var metadata domain.Bootstrap
 	pinned := pinnedProjectList(r)
 	if pinned {
@@ -92,6 +101,7 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	enter(telemetry.ProjectListPage)
 	query := store.ProjectRecordQuery{
 		Workspace:    metadata.Workspace.URLKey,
 		TeamIDs:      splitQueryValues(r.URL.Query().Get("teamId")),
@@ -130,6 +140,9 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 			}
 			boundedProjects, err = s.store.BeginResourceDirectoryRead(ctx, workspace, userID, credential, "projects", handed)
 			if err != nil {
+				if s.writePolicyMoved(w, r, &err) {
+					return
+				}
 				if s.authDisabled && errors.Is(err, store.ErrAuthForbidden) {
 					writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "workspace not found")
 				} else if errors.Is(err, store.ErrAuthForbidden) {
@@ -179,11 +192,13 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 			summaryQuery.AllowedTeamIDs = append([]string{}, key.TeamIDs...)
 		}
 		if customerFilters {
+			enter(telemetry.ProjectListCustomers)
 			query.CustomerSummaries, err = s.store.ScopedProjectCustomerSummaries(r.Context(), summaryQuery)
 			if err != nil {
 				issueRecordsError(w, err)
 				return
 			}
+			enter(telemetry.ProjectListPage)
 		}
 	} else if customerFilters {
 		writeError(w, http.StatusBadRequest, "invalid project filter")
@@ -209,11 +224,14 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 		page = boundedPage.Page
 	}
 	if err != nil {
-		issueRecordsError(w, err)
+		if !s.writePolicyMoved(w, r, &err) {
+			issueRecordsError(w, err)
+		}
 		return
 	}
 	var response any = page
 	if includeCustomers {
+		enter(telemetry.ProjectListCustomers)
 		summaries := query.CustomerSummaries
 		if !customerFilters {
 			summaryQuery.ProjectIDs = make([]string, 0, len(page.Items))
@@ -232,24 +250,31 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	enter(telemetry.ProjectListAccessCheck)
 	if pinned {
 		// Ends the snapshot, then checks the credential and the
 		// authorization epoch the access was resolved at, live.
 		// Redispatch is synchronous. Drop a rejected page before the
 		// next attempt requests memory, but keep a valid page through encoding.
 		if s.validateIssueRead(w, r, func() {
+			timing.End() // The next attempt times its own steps.
+			timing = telemetry.Timing{}
 			response = nil
 			page = store.ProjectRecordPage{}
 			boundedPage.Close()
 		}) {
+			enter(telemetry.ProjectListEncode)
 			writeJSON(w, http.StatusOK, response)
 		}
 		return
 	}
 	if err := s.validateProjectDirectoryAccess(r, recordAccess); err != nil {
-		issueRequestAccessError(w, r, err)
+		if !s.writePolicyMoved(w, r, &err) {
+			issueRequestAccessError(w, r, err)
+		}
 		return
 	}
+	enter(telemetry.ProjectListEncode)
 	writeJSON(w, http.StatusOK, response)
 }
 

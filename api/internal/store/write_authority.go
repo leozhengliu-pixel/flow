@@ -172,12 +172,14 @@ func (s *SQLiteStore) lockWriteAuthority(ctx context.Context, tx *sqlTx, authori
 		slices.SortFunc(policies, func(a, b policy) int { return cmp.Compare(a.id, b.id) })
 	}
 	for _, p := range policies {
-		if s.dialect != "sqlite" {
-			if err := lockAuthzEpochRow(ctx, tx, p.id, p.mode); err != nil {
-				return err
-			}
+		var current string
+		var err error
+		if s.dialect == "sqlite" {
+			current, err = readAuthzEpoch(ctx, tx, p.id)
+			err = beforeCommitReadError(ctx, err)
+		} else {
+			current, err = lockAuthzEpochRow(ctx, tx, p.id, p.mode)
 		}
-		current, err := readAuthzEpoch(ctx, tx, p.id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAuthForbidden
 		}
@@ -191,15 +193,33 @@ func (s *SQLiteStore) lockWriteAuthority(ctx context.Context, tx *sqlTx, authori
 	return authority.CheckDeadline()
 }
 
-func lockAuthzEpochRow(ctx context.Context, tx *sqlTx, workspaceID string, mode authzEpochLock) error {
-	query := `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?` + authzEpochLockClause(tx.dialect, mode)
-	var locked int64
-	err := tx.QueryRowContext(ctx, query, workspaceID).Scan(&locked)
+// lockAuthzEpochRow locks the epoch and returns what readAuthzEpoch would read
+// after it. The subqueries take no lock.
+func lockAuthzEpochRow(ctx context.Context, tx *sqlTx, workspaceID string, mode authzEpochLock) (string, error) {
+	query := `SELECT epoch,(SELECT generation FROM record_journal_mode WHERE id=1),(SELECT enabled FROM record_journal_mode WHERE id=1),
+		(SELECT COUNT(*) FROM workspace_states WHERE workspace_id=?) FROM workspace_authz_epochs WHERE workspace_id=?` + authzEpochLockClause(tx.dialect, mode)
+	var epoch int64
+	var generation sql.NullString
+	var enabled sql.NullInt64
+	var workspaces int
+	scan := func() error {
+		return tx.QueryRowContext(ctx, query, workspaceID, workspaceID).Scan(&epoch, &generation, &enabled, &workspaces)
+	}
+	err := scan()
 	if errors.Is(err, sql.ErrNoRows) {
 		// A missing row cannot be locked. Create it, then lock the winner's.
 		if _, err = tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING`, workspaceID); err == nil {
-			err = tx.QueryRowContext(ctx, query, workspaceID).Scan(&locked)
+			err = scan()
 		}
 	}
-	return err
+	if err != nil {
+		return "", err
+	}
+	if workspaces == 0 || !generation.Valid {
+		return "", sql.ErrNoRows
+	}
+	if enabled.Int64 == 0 {
+		return "", ErrRecordJournalUnavailable
+	}
+	return generation.String + ":" + strconv.FormatInt(epoch, 10), nil
 }

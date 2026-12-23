@@ -865,6 +865,7 @@ func TestLoadRigDrive(t *testing.T) {
 		backlog = newLoadRigBacklog(fixture.Workspace, metricURLs)
 		backlog.report.Before = backlog.checkpoint(t.Context())
 	}
+	epochs := newLoadRigEpochs(t, loadRigDatabaseConfig(t), fixture.WorkspaceID)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	runCtx, stopRun := context.WithCancel(ctx)
@@ -1104,6 +1105,9 @@ func TestLoadRigDrive(t *testing.T) {
 		t.Fatal("run canceled during warmup")
 	}
 	sample(true, first)
+	if epochs != nil {
+		epochs.report.Start = epochs.epoch(t.Context())
+	}
 	// Taking the initial samples must not shorten the measured window.
 	measuredStart := d.startMeasurement()
 	timer := time.AfterFunc(duration, stopRun)
@@ -1119,6 +1123,9 @@ func TestLoadRigDrive(t *testing.T) {
 	measured := time.Since(measuredStart)
 	d.endAt.Store(time.Now().UnixNano())
 	d.recording.Store(false)
+	if epochs != nil {
+		epochs.report.End = epochs.epoch(t.Context())
+	}
 	// Requests in flight finish (or time out) and are counted.
 	done := make(chan struct{})
 	go func() { wait.Wait(); close(done) }()
@@ -1170,6 +1177,11 @@ func TestLoadRigDrive(t *testing.T) {
 			}
 		}
 		report["buildContention"], buildMarkdown = loadRigBuildReport(traces, first, last, d.startAt.Load(), d.endAt.Load())
+	}
+	if epochs != nil {
+		epochs.finish(t.Context(), measuredStart)
+		report["policyEpochs"] = &epochs.report
+		buildMarkdown += epochs.report.markdown()
 	}
 	if err := loadRigWriteJSON(filepath.Join(out, label+".json"), report, 0o644); err != nil {
 		t.Fatal(err)

@@ -1,0 +1,429 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	appconfig "flow/api/internal/config"
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
+
+	metrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+type eventLoopFixture struct {
+	workspace      string
+	writer, reader *store.SQLiteStore
+	service        *server
+}
+
+// newEventLoopFixture adds loops for project updates before or after the
+// serving replica loads the workspace.
+func newEventLoopFixture(t *testing.T, behind bool, loops ...string) *eventLoopFixture {
+	t.Helper()
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	writer := openScaleServerTestStore(t, config)
+	workspace := apiKeyScopeFixture(t, writer).data.Workspace.URLKey
+	f := &eventLoopFixture{workspace: workspace, writer: writer}
+	if behind {
+		f.reader = openScaleServerTestStore(t, config)
+	}
+	at := time.Now().UTC()
+	if err := writer.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.loop_added", "", nil, func(data *domain.Bootstrap) error {
+		for _, id := range loops {
+			data.Loops = append(data.Loops, domain.Loop{ID: id, Name: id, Status: "published", Enabled: true, Level: "workspace",
+				OwnerID: data.Viewer.ID, Creator: data.Viewer, Instructions: "Summarize the project.", TriggerType: "project",
+				TriggerConfig: map[string]any{"event": "updated"}, CreatedAt: at, UpdatedAt: at, PublishedAt: &at})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !behind {
+		f.reader = openScaleServerTestStore(t, config)
+	}
+	if state, err := f.reader.WorkspacePeerState(t.Context(), workspace); err != nil || state.Current == behind {
+		t.Fatalf("replica: current=%t err=%v", state.Current, err)
+	}
+	f.service = &server{store: f.reader, agent: appconfig.AgentConfig{Enabled: true, Runtime: appconfig.AgentRuntimeWorker,
+		WorkerSecret: testWorkerSecret, Protocol: "openai-responses", BaseURL: "http://127.0.0.1:1", Model: "flow-test", MaxOutputTokens: 256}}
+	cleanupTestServer(t, f.service)
+	f.service.loopRunLimits.Store(testLoopLimits())
+	return f
+}
+
+func (f *eventLoopFixture) updateProject() {
+	f.service.dispatchDomainEvent(f.workspace, domain.DomainEvent{ID: idgen.New("evt_"), Type: "project.updated",
+		AggregateID: "scope-allowed-project", Payload: json.RawMessage(`{}`), CreatedAt: time.Now().UTC()})
+}
+
+func (f *eventLoopFixture) runs(t *testing.T, loop string) int {
+	t.Helper()
+	runs, err := f.writer.ListLoopRuns(t.Context(), f.workspace, loop, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(runs)
+}
+
+func (f *eventLoopFixture) awaitRun(t *testing.T, loop string) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); f.runs(t, loop) == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("loop %s never ran", loop)
+		}
+	}
+}
+
+// A loop another server just published runs for an event handled by a server
+// whose installed copy does not have it yet.
+func TestEventStartsLoopAddedOnAnotherServer(t *testing.T) {
+	added := idgen.New("loop-added-")
+	f := newEventLoopFixture(t, true, added)
+	f.updateProject()
+	f.awaitRun(t, added)
+}
+
+// The budget fills up between two loops of one event. The second starts when
+// there is room, and the first does not start again.
+func TestRefusedEventStartsNoLoopTwice(t *testing.T) {
+	first, second := idgen.New("loop-first-"), idgen.New("loop-second-")
+	f := newEventLoopFixture(t, false, first, second)
+	var release func()
+	f.reader.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+		if event.Type == "loop.run_started" && release == nil {
+			var err error
+			if release, err = f.reader.HoldMetadataReadWorkForTesting(f.reader.MetadataWorkReadRoomForTesting()); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	f.updateProject()
+	if release == nil {
+		t.Fatal("no loop started")
+	}
+	started, waiting := f.runs(t, first), f.runs(t, second)
+	release()
+	if started != 1 || waiting != 0 {
+		t.Fatalf("with the budget held: first=%d second=%d", started, waiting)
+	}
+	f.awaitRun(t, second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if err := f.service.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if started, waiting = f.runs(t, first), f.runs(t, second); started != 1 || waiting != 1 {
+		t.Fatalf("first=%d second=%d", started, waiting)
+	}
+}
+
+// The budget fills up after some webhooks have the event. The step runs again
+// from its start, and every webhook still gets the event once.
+func TestRefusedEventReachesNoWebhookTwice(t *testing.T) {
+	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	slots := webhookDeliverySlots
+	webhookDeliverySlots = make(chan struct{}) // The test sends the deliveries.
+	t.Cleanup(func() { webhookDeliverySlots = slots })
+	f := newDiscussionLagFixture(t)
+	delivery := &server{store: f.reader, authDisabled: true}
+	cleanupTestServer(t, delivery)
+	receivers, hooks := []*webhookReceiver{}, []domain.Webhook{}
+	for _, version := range []int{1, 1, 2} {
+		subscribed := map[int]string{1: "projects", 2: "milestones"}[version]
+		receiver := newWebhookReceiver(t, http.StatusOK)
+		hook := domain.Webhook{ID: idgen.New("webhook-once-"), URL: receiver.server.URL, Enabled: true, PayloadVersion: version,
+			ResourceTypes: []string{subscribed}, TeamRestriction: "selected", TeamIDs: []string{"scope-public"}}
+		if err := f.writer.SetWebhookSigningSecret(t.Context(), store.WebhookSecretRef(hook.ID), f.workspace, "once signing key"); err != nil {
+			t.Fatal(err)
+		}
+		receivers, hooks = append(receivers, receiver), append(hooks, hook)
+	}
+	if err := f.writer.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "test.webhook_added", "", nil, func(data *domain.Bootstrap) error {
+		data.Webhooks = append(data.Webhooks, hooks...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Version 1 webhooks get the reorder itself; version 2 webhooks get the
+	// moved milestone, which needs one more read.
+	routed := &routedEvent{workspace: f.workspace, event: domain.DomainEvent{ID: idgen.New("evt_"), Type: "project.milestones_reordered",
+		AggregateID: "scope-allowed-project", ActorID: f.actor.ID, CreatedAt: time.Now().UTC(), Payload: json.RawMessage(`{"teamId":"scope-public"}`),
+		PreviousValues: json.RawMessage(`{"milestones":[{"id":"other"},{"id":"moved"}]}`),
+		Snapshot:       json.RawMessage(`{"entity":{"id":"scope-allowed-project","teamIds":["scope-public"],"milestones":[{"id":"moved","name":"Moved"}]}}`)}}
+	inserts := 0
+	var release func()
+	observed := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		if strings.Contains(query, "INSERT INTO webhook_deliveries") {
+			if inserts++; inserts == 1 {
+				release = f.holdWorkRoom(t)
+			}
+		}
+	})
+	attempt, _ := f.reader.WithMetadataReadDemand(observed)
+	if err := delivery.routeEvent(attempt, routed, false); !store.MetadataWorkContended(err) || routed.step != 0 || inserts != 2 {
+		t.Fatalf("err=%v step=%d inserts=%d", err, routed.step, inserts)
+	}
+	release()
+	if err := delivery.routeEvent(observed, routed, false); err != nil || inserts != 5 {
+		t.Fatalf("second attempt: err=%v inserts=%d", err, inserts)
+	}
+	for i, hook := range hooks {
+		page, err := f.writer.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: f.workspace, WebhookID: hook.ID, Limit: 10})
+		if err != nil || len(page.Items) != 1 {
+			t.Fatalf("webhook %d has %d deliveries: %v", i, len(page.Items), err)
+		}
+		for range 2 {
+			delivery.runWebhookDelivery(t.Context(), page.Items[0].ID, time.Now().UTC())
+		}
+		receivers[i].mu.Lock()
+		if count := len(receivers[i].received); count != 1 {
+			t.Errorf("webhook %d got the event %d times", i, count)
+		}
+		receivers[i].mu.Unlock()
+	}
+}
+
+// addWebhook adds a webhook the replica's installed copy does not have.
+func (f *discussionLagFixture) addWebhook(t *testing.T) string {
+	t.Helper()
+	id := idgen.New("webhook-added-")
+	if err := f.writer.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "test.webhook_added", "", nil, func(data *domain.Bootstrap) error {
+		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: id, URL: "http://127.0.0.1:1/" + id, Enabled: true,
+			ResourceTypes: []string{"comments"}, TeamRestriction: "selected", TeamIDs: []string{"scope-public"}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.checkBehind(t)
+	return id
+}
+
+func (f *discussionLagFixture) holdWorkRoom(t *testing.T) func() {
+	t.Helper()
+	release, err := f.reader.HoldMetadataReadWorkForTesting(f.reader.MetadataWorkReadRoomForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	return release
+}
+
+func (f *discussionLagFixture) queued(t *testing.T, webhook, event string) bool {
+	t.Helper()
+	delivery, err := f.writer.WebhookDelivery(t.Context(), f.workspace, webhookDeliveryID(webhook, event))
+	return err == nil && delivery.EventID == event
+}
+
+func (f *discussionLagFixture) awaitQueued(t *testing.T, webhook, event string) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); !f.queued(t, webhook, event); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("webhook %s never got event %s", webhook, event)
+		}
+	}
+}
+
+func (f *discussionLagFixture) commentEvent(issue string) domain.DomainEvent {
+	return domain.DomainEvent{ID: idgen.New("evt_"), Type: "comment.created", AggregateID: issue, ActorID: f.actor.ID,
+		Payload: json.RawMessage(`{"body":"Hello","teamId":"scope-public"}`), CreatedAt: time.Now().UTC()}
+}
+
+// A full work budget delays only the receivers: the comment is answered and
+// other viewers see it at once, and a webhook the installed copy does not have
+// gets the event when there is room.
+func TestCommentDoesNotWaitForEventReceivers(t *testing.T) {
+	f := newDiscussionLagFixture(t)
+	webhook := f.addWebhook(t)
+	stream, stop := f.peer.realtime.subscribe(f.workspace)
+	defer stop()
+	var event domain.DomainEvent
+	var release func()
+	f.reader.SetWebhookSink(func(workspace string, committed domain.DomainEvent) {
+		if committed.Type == "comment.created" {
+			event, release = committed, f.holdWorkRoom(t)
+		}
+		f.peer.dispatchDomainEvent(workspace, committed)
+	})
+	started := time.Now()
+	w := f.send(t.Context(), http.MethodPost, "/api/issue-records/"+f.issue+"/comments", `{"body":"Answered at once"}`)
+	if waited := time.Since(started); w.Code != http.StatusCreated || release == nil || waited >= store.MetadataReadWait() {
+		t.Fatalf("status=%d after %v body=%s", w.Code, waited, w.Body)
+	}
+	if !slices.ContainsFunc(drainRealtime(stream), func(live domain.RealtimeEvent) bool { return live.ID == event.ID }) {
+		t.Fatal("the realtime event waits for the receivers")
+	}
+	if f.queued(t, webhook, event.ID) {
+		t.Fatal("the budget was not held")
+	}
+	release()
+	f.awaitQueued(t, webhook, event.ID)
+	f.checkBehind(t)
+}
+
+// While an event waits, later events of its entity stay behind it, others
+// pass, and the number and size of waiting events are bounded.
+func TestWaitingEventsKeepEntityOrderAndBounds(t *testing.T) {
+	f := newDiscussionLagFixture(t)
+	webhook := f.addWebhook(t)
+	q := &f.peer.waitingEvents
+	q.running = true // Hold the worker back.
+	first, second, other := f.commentEvent(f.issue), f.commentEvent(f.issue), f.commentEvent("another-issue")
+	release := f.holdWorkRoom(t)
+	f.peer.dispatchDomainEvent(f.workspace, first)
+	release()
+	f.peer.dispatchDomainEvent(f.workspace, second)
+	f.peer.dispatchDomainEvent(f.workspace, other)
+	if len(q.events) != 2 || q.events[0].event.ID != first.ID || q.events[1].event.ID != second.ID || f.queued(t, webhook, second.ID) {
+		t.Fatalf("%d events wait", len(q.events))
+	}
+	if !f.queued(t, webhook, other.ID) {
+		t.Fatal("an event of another entity waited")
+	}
+	large := f.commentEvent(f.issue)
+	large.Payload = make(json.RawMessage, maxWaitingEventBytes)
+	if f.peer.waitForRoom(&routedEvent{workspace: f.workspace, event: large}) {
+		t.Fatal("the waiting events exceed their size limit")
+	}
+	for len(q.events) < maxWaitingEvents {
+		if !f.peer.waitForRoom(&routedEvent{workspace: f.workspace, event: domain.DomainEvent{AggregateID: f.issue}}) {
+			t.Fatalf("refused with %d events waiting", len(q.events))
+		}
+	}
+	// The queue is full: this one is routed at once instead of being kept.
+	beyond := f.commentEvent(f.issue)
+	f.peer.dispatchDomainEvent(f.workspace, beyond)
+	if len(q.events) != maxWaitingEvents || !f.queued(t, webhook, beyond.ID) {
+		t.Fatalf("%d events wait", len(q.events))
+	}
+	f.peer.routeWaitingEvents(t.Context())
+	if !f.queued(t, webhook, first.ID) || !f.queued(t, webhook, second.ID) {
+		t.Fatal("a waiting event was lost")
+	}
+	if len(q.events) != 0 || q.bytes != 0 || len(q.entities) != 0 || q.running {
+		t.Fatalf("left behind: %d events, %d bytes, %d entities", len(q.events), q.bytes, len(q.entities))
+	}
+}
+
+// A shutdown gives a waiting event time to find room.
+func TestShutdownRoutesWaitingEvents(t *testing.T) {
+	f := newDiscussionLagFixture(t)
+	webhook, event := f.addWebhook(t), f.commentEvent(f.issue)
+	release := f.holdWorkRoom(t)
+	f.peer.dispatchDomainEvent(f.workspace, event)
+	time.AfterFunc(200*time.Millisecond, release)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if err := f.peer.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !f.queued(t, webhook, event.ID) {
+		t.Fatal("the shutdown lost the event")
+	}
+}
+
+// An event a receiver may have missed leaves one log line without its content,
+// and counts.
+func TestIncompleteEventRoutingIsReported(t *testing.T) {
+	f := newDiscussionLagFixture(t)
+	f.addWebhook(t)
+	counts := make(chan map[string]int64, 64)
+	collector := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		batch, found := &metrics.ExportMetricsServiceRequest{}, map[string]int64{}
+		if proto.Unmarshal(raw, batch) != nil {
+			return
+		}
+		for _, resource := range batch.ResourceMetrics {
+			for _, scope := range resource.ScopeMetrics {
+				for _, metric := range scope.Metrics {
+					if metric.Name != "flow.events.routing.incomplete" {
+						continue
+					}
+					for _, point := range metric.GetSum().GetDataPoints() {
+						for _, attribute := range point.Attributes {
+							found[attribute.Value.GetStringValue()] += point.GetAsInt()
+						}
+					}
+				}
+			}
+		}
+		select {
+		case counts <- found:
+		default:
+		}
+	}))
+	t.Cleanup(collector.Close)
+	recorder, err := telemetry.New(telemetry.Options{Enabled: true, Interval: 20 * time.Millisecond, Targets: [3]telemetry.Target{{URL: collector.URL + "/v1/metrics"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.peer.telemetry = recorder
+	recorder.Start()
+	t.Cleanup(func() { recorder.Close(context.Background()) })
+	logs := captureChatLogs(t)
+	q := &f.peer.waitingEvents
+	q.running, q.events = true, make([]*routedEvent, maxWaitingEvents) // Full, without a worker.
+	reported := func(event domain.DomainEvent) (lines []map[string]any) {
+		for line := range strings.Lines(logs.String()) {
+			var entry map[string]any
+			if strings.Contains(line, event.ID) && json.Unmarshal([]byte(line), &entry) == nil {
+				lines = append(lines, entry)
+			}
+		}
+		return lines
+	}
+	for _, test := range []struct {
+		outcome string
+		room    int
+	}{{"dropped", 0}, {"installed_copy", 1 << 20}} {
+		release, err := f.reader.HoldMetadataReadWorkForTesting(f.reader.MetadataWorkReadRoomForTesting() - test.room)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event := f.commentEvent(f.issue)
+		event.Payload = json.RawMessage(`{"body":"Private words","teamId":"scope-public"}`)
+		f.peer.dispatchDomainEvent(f.workspace, event)
+		release()
+		lines := reported(event)
+		if len(lines) != 1 || lines[0]["msg"] != "event routing incomplete" || lines[0]["outcome"] != test.outcome ||
+			lines[0]["workspace"] != f.workspace || lines[0]["type"] != event.Type || lines[0]["event"] != event.ID {
+			t.Fatalf("%s: %v", test.outcome, lines)
+		}
+	}
+	complete := f.commentEvent(f.issue)
+	f.peer.dispatchDomainEvent(f.workspace, complete)
+	if lines := reported(complete); len(lines) != 0 {
+		t.Fatalf("a complete event was reported: %v", lines)
+	}
+	if strings.Contains(logs.String(), "Private words") {
+		t.Fatal("the log holds event content")
+	}
+	total := map[string]int64{}
+	for deadline := time.After(10 * time.Second); total["dropped"] == 0 || total["installed_copy"] == 0; {
+		select {
+		case found := <-counts:
+			for outcome, count := range found {
+				total[outcome] = max(total[outcome], count)
+			}
+		case <-deadline:
+			t.Fatalf("counted %v", total)
+		}
+	}
+	if total["dropped"] != 1 || total["installed_copy"] != 1 {
+		t.Fatalf("counted %v", total)
+	}
+}

@@ -5,6 +5,8 @@ package main
 //   - target names the record from the request shape alone; "" keeps the old wait.
 //   - grant checks target in r.Context()'s snapshot, never in the installed copy.
 //     Role gates and key scopes have passed; admitted.key's team limit has not.
+//   - prepare, if set, does the handler's other reads in that snapshot. False:
+//     it has written the response.
 //   - The snapshot ends, then the live credential and epoch are checked; a moved
 //     epoch restarts the request up to restarts times.
 //   - The handler reads writeAdmissionFrom(r.Context()). Its writer must hold the
@@ -26,14 +28,16 @@ import (
 type routeWriteRule struct {
 	target   func(*server, *http.Request) string
 	grant    func(*server, *http.Request, *writeAdmission) (bool, error)
+	prepare  func(*server, http.ResponseWriter, *http.Request, *writeAdmission) bool
 	keys     bool // Also personal API keys and OAuth user tokens. Applications always wait.
 	restarts int
 }
 
 var routeWriteModes = map[string]*routeWriteRule{
-	"POST /api/documents":       {target: documentSaveTarget, grant: documentSaveGrant, restarts: 1},
-	"PATCH /api/documents/{id}": {target: documentSaveTarget, grant: documentSaveGrant, restarts: 1},
-	"PATCH /api/projects/{id}":  {target: projectSummaryTarget, grant: projectSummaryGrant, restarts: 1},
+	"POST /api/documents":           {target: documentSaveTarget, grant: documentSaveGrant, restarts: 1},
+	"PATCH /api/documents/{id}":     {target: documentSaveTarget, grant: documentSaveGrant, restarts: 1},
+	"PATCH /api/issue-records/{id}": {target: issueUpdateTarget, grant: issueUpdateGrant, prepare: prepareAdmittedIssueUpdate, keys: true, restarts: 5},
+	"PATCH /api/projects/{id}":      {target: projectSummaryTarget, grant: projectSummaryGrant, restarts: 1},
 
 	"POST /api/issue-records/{id}/reactions":                           discussionWriteRule,
 	"POST /api/issue-records/{id}/comments":                            discussionWriteRule,
@@ -62,6 +66,8 @@ type writeAdmission struct {
 	epoch                  string         // Policy epoch of the snapshot.
 	session                string         // Session token, empty for a key.
 	key                    *domain.APIKey // Nil for a browser session.
+	installed              bool           // The handler fell back to the installed workspace.
+	issueUpdate            *issueUpdatePlan
 
 	// The viewer's policy and records a grant read, for its handler.
 	granted domain.Bootstrap
@@ -153,12 +159,16 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 	if allowed && err == nil {
 		authority, err = read.WriteAuthority(admitted.actor, admitted.session, workspaceSessionDuration(data.WorkspaceSettings), admitted.key)
 	}
+	answered := allowed && err == nil && admitted.rule.prepare != nil && !admitted.rule.prepare(s, w, r, admitted)
 	live, endErr := read.End()
 	read.Close()
 	if authority != nil {
 		live = store.WithWriteAuthority(live, authority)
 	}
 	*r = *r.WithContext(context.WithValue(live, writeAdmissionKey{}, admitted))
+	if answered {
+		return false
+	}
 	if err == nil {
 		err = endErr
 	}
@@ -192,6 +202,9 @@ func writeAdmissionDenied(w http.ResponseWriter, r *http.Request, err error) {
 // authorizeInstalledWrite repeats authorization with the installed wait. The
 // admission stays on the request, so no second snapshot can be admitted.
 func (s *server) authorizeInstalledWrite(w http.ResponseWriter, r *http.Request) bool {
+	if admitted := writeAdmissionFrom(r.Context()); admitted != nil {
+		admitted.installed = true
+	}
 	if !s.authorizeWorkspaceRequest(w, r, authUser(r)) {
 		return false
 	}

@@ -625,7 +625,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		}
 		p.change.AuthzEpoch, err = readAuthzEpoch(ctx, tx, workspaceID)
 		if err != nil {
-			return err
+			return beforeCommitReadError(ctx, err)
 		}
 		slices.Sort(p.change.Invalidations)
 		p.change.Invalidations = slices.Compact(p.change.Invalidations)

@@ -171,6 +171,9 @@ type sqlTx struct {
 	// rebasedMetadata: the metadata records this transaction locked and
 	// compared with the writer's copy (metadata_record_merge.go).
 	rebasedMetadata map[metadataRecordKey]bool
+	// expectedEpoch: the policy epoch this transaction was decided at and
+	// does not hold yet (authz_epoch.go).
+	expectedEpoch *expectedAuthzEpoch
 	// Absent keys reserved by this transaction, cleaned before commit.
 	fenceReservations map[string][]RecordKey
 	// metadataWritten: a metadata record or the workspace document changed,
@@ -214,7 +217,7 @@ type sqlTx struct {
 	writeLockAcquired      time.Time
 	// commitStarted means that a failed Commit may have committed. It stays
 	// false if the database refused COMMIT and rolled the transaction back.
-	commitStarted          bool
+	commitStarted bool
 	// Staged input must be consumed and deleted before its write commits.
 	metadataSQLStages      int
 	metadataSQLStageOwners map[string]*metadataSQLWriteStage
@@ -261,6 +264,10 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	if tx.writeErr != nil {
 		_ = tx.Rollback()
 		return tx.writeErr
+	}
+	if err := tx.holdExpectedAuthzEpoch(tx.context()); err != nil {
+		_ = tx.Rollback()
+		return err
 	}
 	// A progress selection belongs to a single source event. Never commit
 	// issue changes if a writer forgot to persist that event and its jobs.

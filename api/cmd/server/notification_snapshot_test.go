@@ -150,13 +150,31 @@ func TestNotificationListDuringPeerLag(t *testing.T) {
 			t.Fatalf("revoked inbox returned %d or partial data", w.Code)
 		}
 	}
-	denied(get(member, "", 2, func(_ *http.Request, n int) {
+	// The access policy moves during both attempts, but the reader keeps access.
+	busy := get(member, "", 2, func(_ *http.Request, n int) {
 		if n == 1 {
 			setRole("member")
 		} else {
 			setRole("admin")
 		}
+	})
+	if busy.Code != http.StatusServiceUnavailable || busy.Header().Get("Retry-After") == "" || strings.Contains(busy.Body.String(), "notifications") {
+		t.Fatalf("inbox with moving access returned %d, Retry-After %q or partial data", busy.Code, busy.Header().Get("Retry-After"))
+	}
+	if again := decodeRecorder[store.NotificationPage](t, get(member, "", 1, nil), http.StatusOK); len(again.Notifications) != 2 {
+		t.Fatalf("inbox after the changes has %d notifications", len(again.Notifications))
+	}
+	// The access is gone when the second attempt ends.
+	denied(get(member, "", 2, func(_ *http.Request, n int) {
+		if n == 1 {
+			setRole("member")
+		} else if err := writer.SuspendMember(t.Context(), f.data.Workspace.ID, user.ID); err != nil {
+			t.Fatal(err)
+		}
 	}))
+	if err := writer.ResumeMember(t.Context(), f.data.Workspace.ID, user.ID); err != nil {
+		t.Fatal(err)
+	}
 	denied(get(member, "", 1, func(*http.Request, int) {
 		if err := writer.SuspendMember(t.Context(), f.data.Workspace.ID, user.ID); err != nil {
 			t.Fatal(err)

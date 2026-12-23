@@ -102,7 +102,7 @@ func TestProjectSplitArchiveChildOnly(t *testing.T) {
 				change()
 			}
 			ctx := WithSQLStatementObserver(t.Context(), func(q string) {
-				if !changed && strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs") {
+				if !changed && strings.HasPrefix(q, "SELECT generation FROM record_journal_mode") {
 					change()
 				}
 			})
@@ -140,7 +140,7 @@ func TestProjectSplitArchiveCheckpoint(t *testing.T) {
 		}
 	})
 	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
-		if advanced || !strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs") {
+		if advanced || !strings.HasPrefix(q, "SELECT generation FROM record_journal_mode") {
 			return
 		}
 		if _, err := f.db.ExecContext(t.Context(), "UPDATE project_split_state SET checkpoint=? WHERE workspace_id=?", snapshot.Projects[1].ID, w.ID); err != nil {
@@ -170,7 +170,7 @@ func TestProjectSplitArchivePhase(t *testing.T) {
 		}
 	})
 	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
-		if !strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs") {
+		if !strings.HasPrefix(q, "SELECT generation FROM record_journal_mode") {
 			return
 		}
 		attempts++

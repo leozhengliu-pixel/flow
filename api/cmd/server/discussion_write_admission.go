@@ -120,7 +120,8 @@ func discussionContext(r *http.Request, commentID, text string, body map[string]
 
 // settleDiscussion reports true when the request continues elsewhere and the
 // handler must return without a response: nothing was stored. A policy that
-// keeps moving is a conflict to retry, not a denial.
+// keeps moving and a lost race for a notification or subscription row are the
+// server's to retry later. Only a changed comment (errConflict) is a conflict.
 func (s *server) settleDiscussion(r *http.Request, err error) (error, bool) {
 	attempt, _ := r.Context().Value(discussionAttemptKey{}).(*discussionAttempt)
 	switch {
@@ -133,7 +134,9 @@ func (s *server) settleDiscussion(r *http.Request, err error) (error, bool) {
 		if s.restartWrite(r, err) {
 			return nil, true
 		}
-		return store.ErrConcurrentWrite, false
+		return store.ErrDatabaseWriteBusy, false
+	case errors.Is(err, store.ErrConcurrentWrite):
+		return store.ErrDatabaseWriteBusy, false
 	}
 	return err, false
 }

@@ -26,9 +26,25 @@ func (r *ApplicationAccessRead) snapshotPolicy(ctx context.Context, tx *sqlTx, w
 	s := r.store
 	home := r.Installation.WorkspaceKey
 	if !pinned {
+		installed, err := s.exactInstalledPolicy(ctx, tx, home)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, ErrAuthForbidden
+			}
+			return false, err
+		}
+		if installed != nil {
+			defer installed.Release()
+			if workspaceID != "" && installed.Stamp().workspaceID != workspaceID {
+				return false, ErrAuthForbidden
+			}
+			if err := r.teams(ctx, installed); err != nil {
+				return false, err
+			}
+			return r.snapshotRegistry(ctx, tx, pinned)
+		}
 		work := &ResourceRead{store: s}
 		defer work.Close()
-		var err error
 		policy, _, _, err = s.readResidentWorkspacePolicy(ctx, tx, home, func(n uint64) error { return work.reserve(ctx, n) }, true, "teams", "teamSettings")
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -48,7 +64,25 @@ func (r *ApplicationAccessRead) snapshotPolicy(ctx context.Context, tx *sqlTx, w
 		}
 	}
 	r.Installation.ResolveTeamAccess(policy.Teams, policy.TeamSettings)
+	return r.snapshotRegistry(ctx, tx, pinned)
+}
 
+// exactInstalledPolicy returns the installed directory only if this
+// transaction proves it exact, with complete journal coverage. A replica
+// that is behind gets nil and must read the policy rows from SQL.
+func (s *SQLiteStore) exactInstalledPolicy(ctx context.Context, tx *sqlTx, workspace string) (*metadataLogicalSource, error) {
+	stamp, err := readMetadataStampWithCoverage(ctx, tx, workspace)
+	if errors.Is(err, ErrRecordJournalCoverage) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.retainInstalledSourceAt(ctx, workspace, stamp)
+}
+
+func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx, pinned bool) (bool, error) {
+	home := r.Installation.WorkspaceKey
 	// Close the registry cursor before reading any matching collections on
 	// this same connection. Descending order puts the final display name
 	// first, so subsequent directories only contribute scope restrictions.

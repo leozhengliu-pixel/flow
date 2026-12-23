@@ -356,7 +356,7 @@ func (w *savedViewWrite) validateAccess(ctx context.Context, s *SQLiteStore, tx 
 	}
 	epoch, err := readAuthzEpoch(ctx, tx, workspaceID)
 	if err != nil || epoch == access.AuthzEpoch {
-		return err
+		return beforeCommitReadError(ctx, err)
 	}
 	// Check the policy on the same transaction that owns the view inputs.
 	if s.dialect == "sqlite" && access.policy.key == nil &&

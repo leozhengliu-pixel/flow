@@ -455,7 +455,10 @@ func (s *SQLiteStore) reloadPublicationInSlot(ctx context.Context, workspace str
 	if peer && attempts > 1 {
 		retry = &projectPeerRetry{}
 	}
-	for range attempts {
+	for attempt := range attempts {
+		if peer && attempt == attempts-1 {
+			ctx = withLastPeerBuild(ctx)
+		}
 		err := s.prepareAndInstallRetry(ctx, workspace, peer, writer, retry)
 		if writer && errors.Is(err, errColdJournalChanged) {
 			// A new journal generation invalidates every old record version.
@@ -615,7 +618,8 @@ func (s *SQLiteStore) installFromPublication(ctx context.Context, workspace stri
 		}
 		return errResidentReloadRace
 	}
-	if stamp != prepared.state.stamp {
+	older := stamp != prepared.state.stamp && s.canInstallOlderBuild(ctx, workspace, base, baseBehind, prepared.state, prepared.head, stamp)
+	if stamp != prepared.state.stamp && !older {
 		if trace != nil {
 			trace.RaceRevision++
 		}
@@ -636,7 +640,7 @@ func (s *SQLiteStore) installFromPublication(ctx context.Context, workspace stri
 		return err
 	}
 	if prior := prepared.previousBoundary; prior != nil {
-		if base.projectBoundary.Load() != prior || base.behind.Load() || base.Stamp() != stamp || head != prepared.head {
+		if older || base.projectBoundary.Load() != prior || base.behind.Load() || base.Stamp() != stamp || head != prepared.head {
 			if trace != nil {
 				trace.RaceInstall++
 			}
@@ -648,6 +652,9 @@ func (s *SQLiteStore) installFromPublication(ctx context.Context, workspace stri
 		base.projectBoundary.CompareAndSwap(prior, prepared.state)
 	} else if err := prepared.install(s, workspace); err != nil {
 		return err
+	}
+	if older {
+		s.keepMissedCommit(workspace, base)
 	}
 	residentReloadIncrementals.Add(1)
 	residentReloadIncrementalNanos.Add(int64(time.Since(prepared.started)))

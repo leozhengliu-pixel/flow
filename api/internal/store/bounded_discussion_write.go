@@ -155,7 +155,8 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 	policy, guarded := ctx.Value(commentCreationPolicyKey{}).(commentCreationPolicy)
 	session, _ := ctx.Value(nativeCommentSessionKey{}).(string)
 	merge, _ := ctx.Value(nativeCommentNotifyKey{}).(nativeCommentNotify)
-	snapshot := refreshCreation && guarded && session != ""
+	native := refreshCreation && guarded && session != ""
+	snapshot := native
 	metadataWritten := false
 	traceStart(ctx, "issue")
 	apply := func(ctx context.Context, stopWorkRetry func()) error {
@@ -286,10 +287,16 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 				} else if refreshEpoch == "" {
 					refreshEpoch, err = readAuthzEpoch(ctx, tx, baseStamp.workspaceID)
 					if err != nil {
-						return err
+						return beforeCommitReadError(ctx, err)
 					}
 				}
 				return errMutationCopyStale
+			}
+		}
+		var sessionDeadline time.Time
+		if native && !snapshot {
+			if sessionDeadline, err = s.lockCommentSession(ctx, tx, workspace, session, policy.viewer); err != nil {
+				return err
 			}
 		}
 		attempt.rows = s.newIssueMutationRows(tx, workspace)
@@ -302,7 +309,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			expectedEpoch = policy.epoch
 		}
 		if expectedEpoch != "" {
-			if err := s.checkCommentEpoch(ctx, tx, workspace, creationWorkspaceID, expectedEpoch, !snapshot); err != nil {
+			if err := s.checkCommentEpoch(ctx, tx, workspace, creationWorkspaceID, expectedEpoch, false); err != nil {
 				return err
 			}
 		}
@@ -522,6 +529,9 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 				return err
 			}
 			defer tx.Rollback()
+			if sessionDeadline, err = s.lockCommentSession(ctx, tx, workspace, session, policy.viewer); err != nil {
+				return err
+			}
 			if err := s.lockCommentIssue(ctx, tx, policy, baseStamp, version, stored[ids[0]]); err != nil {
 				if errors.Is(err, errMutationCopyStale) {
 					refreshEpoch = policy.epoch
@@ -622,17 +632,20 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		}
 		attempt.owner.release = append(attempt.owner.release, eventPublication.Close)
 		realtime = eventPublication.RealtimePayload
+		// The epoch is the last row lock, after the issue, its content and
+		// the metadata: other writers hold those when they lock or move it.
+		if expectedEpoch != "" {
+			if err := s.checkCommentEpoch(ctx, tx, workspace, creationWorkspaceID, expectedEpoch, true); err != nil {
+				return err
+			}
+		}
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: aggregate,
 			Payload: payloadRaw, CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: data.Workspace.ID, WorkspaceKey: workspace}); err != nil {
 			return err
 		}
-		if session != "" && refreshCreation && guarded {
-			if err := s.lockCommentSession(ctx, tx, session, policy.viewer); err != nil {
-				if errors.Is(err, ErrAuthForbidden) {
-					countCommentRefusal("session")
-				}
-				return err
-			}
+		if native && !time.Now().Before(sessionDeadline) {
+			countCommentRefusal("session")
+			return ErrAuthForbidden
 		}
 		if err := tx.commit(afterCommit); err != nil {
 			return err
@@ -658,17 +671,17 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 	err = mutationAttempts(ctx, remaining, func(ctx context.Context) error {
 		remaining--
 		err := s.retryMetadataWriteWork(ctx, apply)
-		// Only the two pre-write epoch checks return this exact error.
-		// Do not replay a fallback, ordinary denial or ambiguous commit.
-		if err == errCommentEpochChanged && snapshot && merge != nil && retry == nil && remaining > 0 {
-			return &NativeCommentRetry{remaining: remaining}
-		}
 		if snapshot && errors.Is(err, errCommentAudienceChanged) {
 			// A late overflow can follow the replayable callback. Its
 			// transaction is rolled back before the original writer runs.
 			// Only the successful attempt publishes or escapes the request.
 			snapshot = false
-			return s.retryMetadataWriteWork(ctx, apply)
+			err = s.retryMetadataWriteWork(ctx, apply)
+		}
+		// Only the epoch checks return this exact error, and each rolls its
+		// transaction back. Do not replay a denial or an ambiguous commit.
+		if err == errCommentEpochChanged && native && merge != nil && retry == nil && remaining > 0 {
+			return &NativeCommentRetry{remaining: remaining}
 		}
 		return err
 	}, func(conflict error) error {

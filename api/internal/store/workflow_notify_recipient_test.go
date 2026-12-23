@@ -86,7 +86,7 @@ func TestWorkflowScheduledNotifyRecipient(t *testing.T) {
 		a := begin(view.recordTxOptions())
 		defer a.tx.Rollback()
 		before := len(events)
-		err := r.stage(ctx, a, []domain.Notification{n})
+		_, err := r.stage(ctx, a, []domain.Notification{n}, nil)
 		if !errors.Is(err, want) {
 			t.Fatalf("stage: %v want %v", err, want)
 		}

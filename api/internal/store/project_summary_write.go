@@ -207,7 +207,7 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 		a.tx = tx
 		defer func() { _ = a.tx.Rollback() }()
 		lock := func() error {
-			if err := f.lock(ctx, a, actor); err != nil {
+			if err := f.lockRecords(ctx, a, actor); err != nil {
 				return err
 			}
 			writing := ""
@@ -217,12 +217,7 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 			if err := lockFieldVersions(a.tx, workspace, []string{"users", "projectStatuses"}, versions, writing); err != nil {
 				return err
 			}
-			if session, ok := ctx.Value(projectResourceSessionKey{}).(projectResourceSession); ok {
-				if err := lockDocumentEditorSession(ctx, a.tx, session.token, actor.Viewer.ID); err != nil {
-					return err
-				}
-			}
-			return nil
+			return f.lockPolicy(ctx, a, actor)
 		}
 		if unchanged {
 			if f.member != nil {

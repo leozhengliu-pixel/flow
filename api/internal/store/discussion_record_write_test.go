@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -329,7 +330,7 @@ func TestDiscussionWriteRevokedBeforeCommit(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				f := newDiscussionWriteFixture(t)
 				if during && (f.dialect == "sqlite" || scenario == "session") {
-					t.Skip("the write already holds the row this revocation changes")
+					t.Skip("the write already holds the row this revocation changes; see TestDiscussionWriteHoldsSession")
 				}
 				published := 0
 				f.view.SetRealtimeSink(func(string, domain.RealtimeEvent) { published++ })
@@ -369,6 +370,233 @@ func TestDiscussionWriteRevokedBeforeCommit(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A session that ends during the write: the logout waits for the commit, so
+// the write counts as made before it, and the next write is refused.
+func TestDiscussionWriteHoldsSession(t *testing.T) {
+	f := newDiscussionWriteFixture(t)
+	if f.dialect == "sqlite" {
+		t.Skip("SQLite admits one writer at a time")
+	}
+	issue, operations := f.issues[0], f.operations(f.issues[0])
+	seen := eventIDs(t, f.view, f.ws)
+	loggedOut, overtook := make(chan error, 1), errors.New("the logout did not wait for the write")
+	calls, edit := 0, operations[0].edit
+	operations[0].edit = func(data *domain.Bootstrap, issue domain.Issue) error {
+		if calls++; calls == 1 {
+			go func() { loggedOut <- f.Logout(t.Context(), f.session) }()
+		}
+		select {
+		case err := <-loggedOut:
+			return errors.Join(overtook, err)
+		case <-time.After(time.Second):
+		}
+		return edit(data, issue)
+	}
+	if err := f.run(t, scaleResourceOutputContext(t), issue, operations[0], true); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-loggedOut; err != nil {
+		t.Fatal(err)
+	}
+	if events := newEvents(t, f.view, f.ws, seen); len(events) != 1 {
+		t.Fatalf("the write stored %d events", len(events))
+	}
+	before, seen := businessRows(t, f.view, f.ws, issue.ID), eventIDs(t, f.view, f.ws)
+	if err := f.run(t, scaleResourceOutputContext(t), issue, operations[1], true); !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("a write after the logout returned %v", err)
+	}
+	if after := businessRows(t, f.view, f.ws, issue.ID); !reflect.DeepEqual(before, after) || len(newEvents(t, f.view, f.ws, seen)) != 0 {
+		t.Fatal("a refused write left something behind")
+	}
+}
+
+// native authorizes the comment for the older writer, as its HTTP route does.
+func (f *discussionWriteFixture) native(t *testing.T, ctx context.Context, issue string, input domain.CommentCreateInput, merge func(*domain.Bootstrap)) context.Context {
+	t.Helper()
+	_, access, err := f.view.IssueQueryAccess(t.Context(), f.ws, f.actor.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := f.view.BeginIssueWriteAuthorizationRead(ctx, f.actor.ID, nil, IssueWriteAuthorizationRequest{
+		Query: IssueRecordQuery{Workspace: f.ws, Access: &access}, IDs: []string{issue}, CommentCreationIssueID: issue,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(read.Close)
+	if ctx, err = read.Context(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if merge == nil {
+		ctx = read.NativeCommentContext(ctx, f.session, issue, input)
+	} else {
+		ctx, _ = read.WithNativeCommentNotifications(ctx, f.session, issue, input, merge)
+	}
+	if ctx.Value(nativeCommentSessionKey{}) == nil {
+		t.Fatal("the snapshot writer was not selected")
+	}
+	return ctx
+}
+
+// A policy change that leaves the author's access alone costs the older writer
+// one new authorization, not the comment. That holds for its snapshot path and
+// for a write it hands to its ordinary path.
+func TestDiscussionWriteAuthorizesAgainAfterPolicyChange(t *testing.T) {
+	for _, writer := range []string{"snapshot", "ordinary"} {
+		t.Run(writer, func(t *testing.T) {
+			f := newDiscussionWriteFixture(t)
+			if f.dialect == "sqlite" && writer == "ordinary" {
+				t.Skip("SQLite admits one writer at a time")
+			}
+			issue := f.issues[0]
+			issue.ID, issue.Number, issue.Identifier = idgen.New("issue_"), 3, "DISC-3"
+			if err := f.ImportIssues(t.Context(), f.ws, []domain.Issue{issue}); err != nil {
+				t.Fatal(err)
+			}
+			if writer == "ordinary" {
+				// More notifications than the snapshot path merges.
+				tx, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				for i := range commentHistoryLimit + 1 {
+					id := fmt.Sprintf("%s-old-%03d", issue.ID, i)
+					if err := writeContentRecord(t.Context(), tx, f.ws, "notification", issue.ID, domain.Notification{ID: id, RecipientID: f.watcher, Type: "comment", Category: "comments",
+						GroupKey: id, IssueID: issue.ID, ReadAt: &f.at, ArchivedAt: &f.at, CreatedAt: f.at, UpdatedAt: f.at}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, seen := businessRows(t, f.view, f.ws, issue.ID), eventIDs(t, f.view, f.ws)
+			input, id := domain.CommentCreateInput{Body: "Still allowed"}, issue.ID+"-new"
+			calls := 0
+			write := func(retry *NativeCommentRetry) error {
+				activity := ""
+				ctx := f.native(t, ContextWithActor(scaleResourceOutputContext(t), f.actor), issue.ID, input, func(data *domain.Bootstrap) {
+					f.notify(data, data.Issues[0], id, activity, f.at)
+				})
+				if retry != nil {
+					ctx = retry.Context(ctx)
+				}
+				return f.view.MutateIssueCommentCreation(ctx, f.ws, issue.ID, input, map[string]any{"body": input.Body, "commentId": id}, func(data *domain.Bootstrap) error {
+					if calls++; calls == 1 {
+						advanceCommentEpoch(t, t.Context(), f.scaleFixture)
+					}
+					data.Comments[issue.ID] = append(data.Comments[issue.ID], domain.Comment{ID: id, Version: 1, Body: input.Body, User: data.Viewer, CreatedAt: f.at, Reactions: map[string][]string{}})
+					activity = f.activity(data, data.Issues[0], "comment.created", id, f.at)
+					return nil
+				})
+			}
+			err := write(nil)
+			retry, ok := err.(*NativeCommentRetry)
+			if !ok || calls != 1 {
+				t.Fatalf("after %d callbacks: %T %v", calls, err, err)
+			}
+			if after := businessRows(t, f.view, f.ws, issue.ID); !reflect.DeepEqual(before, after) || len(newEvents(t, f.view, f.ws, seen)) != 0 {
+				t.Fatal("the interrupted write left something behind")
+			}
+			if err := write(retry); err != nil || calls != 2 {
+				t.Fatalf("after %d callbacks: %v", calls, err)
+			}
+			var stored int
+			if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND resource_id=?`, f.ws, issue.ID).Scan(&stored); err != nil || stored != 1 || len(newEvents(t, f.view, f.ws, seen)) != 1 {
+				t.Fatalf("stored %d comments: %v", stored, err)
+			}
+		})
+	}
+}
+
+// A logout or a member's removal holds the session and then moves the epoch.
+// Every comment writer waits for the session before it holds anything else, so
+// the two never wait for each other.
+func TestDiscussionWriteWaitsForRemoval(t *testing.T) {
+	// The callbacks that run before the write needs the session.
+	for writer, callbacks := range map[string]int{"record": 0, "snapshot": 1, "ordinary": 0} {
+		t.Run(writer, func(t *testing.T) {
+			f := newDiscussionWriteFixture(t)
+			if f.dialect == "sqlite" {
+				t.Skip("SQLite admits one writer at a time")
+			}
+			issue, op := f.issues[0], f.operations(f.issues[0])[0]
+			ctx := ContextWithActor(scaleResourceOutputContext(t), f.actor)
+			if writer == "record" {
+				ctx = f.admit(t, ctx, DiscussionWrite{IssueID: issue.ID})
+			} else {
+				issue.ID, issue.Number, issue.Identifier, issue.SubscriberIDs = idgen.New("issue_"), 3, "DISC-3", []string{f.actor.ID}
+				if err := f.ImportIssues(t.Context(), f.ws, []domain.Issue{issue}); err != nil {
+					t.Fatal(err)
+				}
+				op = f.operations(issue)[0]
+				ctx = f.native(t, ctx, issue.ID, *op.input, nil)
+				if writer == "ordinary" {
+					// A new subscriber sends the write to the ordinary writer.
+					issue.SubscriberIDs = append(issue.SubscriberIDs, f.watcher)
+					if err := f.ImportIssues(t.Context(), f.ws, []domain.Issue{issue}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			before, seen := businessRows(t, f.view, f.ws, issue.ID), eventIDs(t, f.view, f.ws)
+			removal, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer removal.Rollback()
+			var held string
+			if err := removal.QueryRowContext(t.Context(), `SELECT user_id FROM auth_sessions WHERE token_hash=? FOR UPDATE`, tokenHash(f.session)).Scan(&held); err != nil {
+				t.Fatal(err)
+			}
+			waiting, once := make(chan struct{}), sync.Once{}
+			ctx = WithSQLStatementObserver(ctx, func(query string) {
+				if strings.Contains(query, "FROM auth_sessions") {
+					once.Do(func() { close(waiting) })
+				}
+			})
+			calls, done := 0, make(chan error, 1)
+			go func() {
+				done <- f.view.MutateIssueCommentCreation(ctx, f.ws, issue.ID, *op.input, op.payload, func(data *domain.Bootstrap) error {
+					calls++
+					return op.edit(data, data.Issues[0])
+				})
+			}()
+			select {
+			case <-waiting:
+			case err := <-done:
+				t.Fatalf("the write did not ask for the session: %v", err)
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("the write did not wait for the session: %v", err)
+			case <-time.After(500 * time.Millisecond):
+			}
+			for _, statement := range []struct {
+				query string
+				args  []any
+			}{
+				{`DELETE FROM auth_sessions WHERE token_hash=?`, []any{tokenHash(f.session)}},
+				{`DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, []any{f.data.Workspace.ID, f.actor.ID}},
+			} {
+				if _, err := removal.ExecContext(t.Context(), statement.query, statement.args...); err != nil {
+					t.Fatalf("the removal failed: %v", err)
+				}
+			}
+			if err := removal.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; !errors.Is(err, ErrAuthForbidden) || calls != callbacks {
+				t.Fatalf("after %d callbacks: %v", calls, err)
+			}
+			if after := businessRows(t, f.view, f.ws, issue.ID); !reflect.DeepEqual(before, after) || len(newEvents(t, f.view, f.ws, seen)) != 0 {
+				t.Fatal("a refused write left something behind")
+			}
+		})
 	}
 }
 

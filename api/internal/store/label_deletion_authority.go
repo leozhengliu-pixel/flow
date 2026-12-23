@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -123,9 +124,7 @@ func (s *SQLiteStore) labelDeletionProof(ctx context.Context, workspace string) 
 					return nil, err
 				}
 				p.versions = append(p.versions, labelPolicyVersion{home, stamp.workspaceID, epoch})
-				if home < workspace {
-					p.versions[0], p.versions[1] = p.versions[1], p.versions[0]
-				}
+				slices.SortFunc(p.versions, func(a, b labelPolicyVersion) int { return cmp.Compare(a.id, b.id) })
 			}
 		}
 		if key.ExpiresAt != nil {
@@ -159,17 +158,41 @@ func (r *IssueReadSnapshot) checkLabelApplicationTeam(ctx context.Context, works
 	return nil
 }
 
+// lock holds the journal mode and the session until the deletion commits. It
+// comes before the member's row and the label's.
+func (p *labelDeletionProof) lock(ctx context.Context, a *smallRecordAttempt) error {
+	if p == nil {
+		return nil
+	}
+	if slices.ContainsFunc(p.versions, func(v labelPolicyVersion) bool { return !strings.Contains(v.epoch, ":revision:") }) {
+		if err := lockDocumentJournalMode(ctx, a.tx); err != nil {
+			return labelAuthorizationError(err)
+		}
+	}
+	return p.checkSession(ctx, a)
+}
+
+func (p *labelDeletionProof) checkSession(ctx context.Context, a *smallRecordAttempt) error {
+	if p.session == "" {
+		return nil
+	}
+	if err := lockDocumentEditorSession(ctx, a.tx, p.session, p.sessionUserID); err != nil {
+		return labelAuthorizationError(err)
+	}
+	return nil
+}
+
+// check runs before the commit and locks the policy epochs last. The session
+// is already held, but it may have expired since.
 func (p *labelDeletionProof) check(ctx context.Context, a *smallRecordAttempt) error {
 	if p == nil {
 		return nil
 	}
-	if p.session != "" {
-		if err := lockDocumentEditorSession(ctx, a.tx, p.session, p.sessionUserID); err != nil {
-			return labelAuthorizationError(err)
-		}
+	if err := p.checkSession(ctx, a); err != nil {
+		return err
 	}
 	for _, v := range p.versions {
-		if err := a.store.lockDocumentBodyEpoch(ctx, a.tx, v.workspace, v.epoch, a.shareLock); err != nil {
+		if err := a.store.lockBodyPolicy(ctx, a.tx, v.workspace, v.epoch, a.shareLock); err != nil {
 			return labelAuthorizationError(err)
 		}
 		stamp, epoch, err := a.store.accessStampAndEpochFrom(ctx, a.tx, v.workspace)

@@ -105,7 +105,7 @@ func TestProjectSummaryDisplayRetryNoop(t *testing.T) {
 	const id = "d3-retry"
 	_, plan := store.WithPostCommitPlan(context.Background(), "project.updated")
 	var output domain.Project
-	edit := projectEditWithSuggestionPrune(plan, id, domain.ProjectMutationInput{Summary: &summary}, &output)
+	edit := projectEditWithSuggestionPrune(plan, id, domain.ProjectMutationInput{Summary: &summary}, nil, &output)
 	attempt := func(name, text string) domain.Bootstrap {
 		actor := domain.User{ID: "d3-owner", Active: true, DisplayName: name}
 		return domain.Bootstrap{Viewer: actor, Users: []domain.User{actor}, Projects: []domain.Project{{ID: id, Name: "project", Summary: text, Lead: &actor, Creator: &actor, CreatorID: actor.ID}}}

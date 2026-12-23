@@ -28,6 +28,10 @@ func TestMain(m *testing.M) {
 	// Background review syncs never run in tests unless a test asks for them.
 	reviewSyncRunner = func(*server, func(context.Context)) bool { return false }
 	finishAggregateRefs := checkAggregateRefsDuringTests()
+	if err := seedSharedTestDatabase(); err != nil {
+		fmt.Fprintln(os.Stderr, "seed the shared test database:", err)
+		os.Exit(1)
+	}
 	code := m.Run()
 	code = max(code, finishAggregateRefs())
 	if workers := remainingWorkers(append(slices.Clone(serverWorkerFrames), storeWorkerFrames...)); len(workers) != 0 {

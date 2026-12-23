@@ -115,28 +115,32 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if s.coordinator == nil || workspace == "" {
+	// Without authentication a request can leave the workspace out and read
+	// the default one. Only this server's own writes are checked for it.
+	own := workspace
+	if own == "" && s.authDisabled && s.store != nil {
+		own = s.store.DefaultWorkspaceKey()
+	}
+	if own == "" {
+		return nil
+	}
+	peers := s.coordinator != nil && workspace != ""
+	unpublished := s.store != nil && s.store.WorkspaceUnpublished(own)
+	if !peers && !unpublished {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if s.recordPeerSyncMode() != "off" {
-		for {
-			state, err := s.store.WorkspacePeerState(ctx, workspace)
-			if err != nil {
-				return err
-			}
-			if state.Current {
-				return nil
-			}
-			current, err := s.waitForPeerRefresh(ctx, workspace)
-			if err != nil {
-				return err
-			}
-			if current {
-				return nil
-			}
+	if unpublished {
+		if err := s.refreshUnpublishedWorkspace(ctx, own); err != nil {
+			return err
 		}
+	}
+	if !peers {
+		return nil
+	}
+	if s.recordPeerSyncMode() != "off" {
+		return s.awaitCoveringCopy(ctx, workspace, store.PeerWorkspaceState{})
 	}
 	shared, err := s.sharedWorkspaceVersion(ctx, workspace)
 	if err != nil {
@@ -145,6 +149,7 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 	}
 	present := s.store.HasWorkspace(workspace)
 	applied := s.workspaceVersions.current(workspace)
+	var first store.PeerWorkspaceState
 	if present && shared > applied {
 		// A bounded writer can install the exact generation before the
 		// legacy Redis version counter is observed here. Confirm that
@@ -153,6 +158,9 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 		if stateErr == nil && state.Current {
 			s.workspaceVersions.record(workspace, shared)
 			return nil
+		}
+		if stateErr == nil {
+			first = state
 		}
 	}
 	if present && shared <= applied {
@@ -164,7 +172,56 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 		}
 		return nil
 	}
-	return s.reloadWorkspaceDeadlineResult(workspace, shared, s.reloadWorkspaceTo(ctx, workspace, shared))
+	err = s.reloadWorkspaceDeadlineResult(workspace, shared, s.reloadWorkspaceTo(ctx, workspace, shared))
+	if err != nil || ctx.Err() != nil || !s.store.BoundedMetadataEnabled() {
+		return err
+	}
+	return s.awaitCoveringCopy(ctx, workspace, first)
+}
+
+// awaitCoveringCopy waits until the installed copy is current, or includes
+// everything that was committed at this request's first probe while access is
+// still what it was then. Under steady commits of other servers a copy is
+// rarely current when a refresh ends. That a refresh ended proves nothing by
+// itself: it may have read SQL before this request began. If access changed
+// meanwhile, the copy has to include that change too.
+func (s *server) awaitCoveringCopy(ctx context.Context, workspace string, first store.PeerWorkspaceState) error {
+	for {
+		state, err := s.store.WorkspacePeerState(ctx, workspace)
+		if err != nil {
+			return err
+		}
+		if state.Current || s.store.WorkspaceCovers(workspace, first, state) {
+			return nil
+		}
+		if !first.SameAccess(state) {
+			first = state
+		}
+		current, err := s.waitForPeerRefresh(ctx, workspace)
+		if err != nil {
+			return err
+		}
+		if current {
+			return nil
+		}
+	}
+}
+
+// refreshUnpublishedWorkspace waits until the copy includes the writes this
+// server committed but could not install. Requests share one reload.
+func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace string) error {
+	for s.store.WorkspaceUnpublished(workspace) {
+		load := s.startPeerRefresh(workspace, s.store.RefreshUnpublishedWorkspace)
+		select {
+		case <-load.done:
+			if load.err != nil {
+				return load.err
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // A request's deadline stops its wait, not the shared install. Otherwise a

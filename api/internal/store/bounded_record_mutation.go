@@ -178,6 +178,7 @@ func (s *SQLiteStore) mutateResidentRecords(ctx context.Context, workspace, even
 		// Issue writers consult the installed project record for milestone
 		// validation. Publish the committed children before those writers run.
 		if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
+			s.markUnpublished(workspace)
 			slog.Warn("bounded metadata: committed record refresh deferred")
 		}
 		return nil

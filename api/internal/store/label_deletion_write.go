@@ -19,8 +19,11 @@ func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace,
 		return labelAuthorizationError(err)
 	}
 	return s.smallRecordWrite(ctx, workspace, false, func(ctx context.Context, a *smallRecordAttempt) error {
-		// Admission can outlive membership. Recheck after the queue and
-		// keep the membership stable until the deletion and outbox commit.
+		// Admission can outlive the session and the membership. Recheck both
+		// after the queue and keep them stable until the deletion commits.
+		if err := proof.lock(ctx, a); err != nil {
+			return err
+		}
 		if actor, ok := actorFromContext(ctx); ok {
 			if err := a.loadActorRole(ctx, &domain.Bootstrap{}, actor); err != nil {
 				return err

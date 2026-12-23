@@ -84,8 +84,8 @@ func stageSuggestionPrune(plan *store.PostCommitPlan, workspace, kind string, id
 	}
 }
 
-func projectEditWithSuggestionPrune(plan *store.PostCommitPlan, id string, input domain.ProjectMutationInput, updated *domain.Project) func(*domain.Bootstrap) error {
-	mutate := projectEditCallback(id, input, updated)
+func projectEditWithSuggestionPrune(plan *store.PostCommitPlan, id string, input domain.ProjectMutationInput, removable func(string) bool, updated *domain.Project) func(*domain.Bootstrap) error {
+	mutate := projectEditCallback(id, input, removable, updated)
 	return func(data *domain.Bootstrap) error {
 		plan.Reset()
 		err := mutate(data)

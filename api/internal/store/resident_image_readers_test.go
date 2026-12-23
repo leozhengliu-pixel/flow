@@ -805,6 +805,10 @@ const openStage = "OpenDatabase stage or versioned data migration on context.Bac
 	"so the catalog starts from split canonical rows; TestStartupRepairsCatalogAndApplicationIdentity " +
 	"checks the repaired rows and application identity across restart."
 
+// Their full replace also compares Cycles before and after (lockRetiredRecords).
+const openStageReplace = openStage + " Cycles are read from that same complete image, only to lock the rows the replace removes: " +
+	"a cycle missing on both sides retires nothing, and none is hidden, because residency drops the field only after this stage."
+
 // reviewed is every store function that, with bounded metadata
 // possibly on, reads a Bootstrap field the bounded image does not hold (or
 // hands the image whole to code the walk cannot follow, "whole"), with the
@@ -845,19 +849,19 @@ var residentImageReadersReviewed = map[string]struct{ fields, reason string }{
 		"RebuildTeamDirectory derives LabelIndex from Labels alongside the resident team directory the membership change reads; LabelIndex is unused."},
 	"store/SQLiteStore.installedOAuthApplications": {"whole",
 		"Bounded, the applications come from the legacy view (coldAccessorView); visit receives the image only for its workspace record (BackfillUploadOwners)."},
-	"store/SQLiteStore.loadMigrationWorkspaceImages":        {"Activities Comments ImportJobs Issues LabelIndex Labels MigrationJobs NotificationDeliveries Notifications Projects States Users WebhookFailureEvents Webhooks whole", openStage},
+	"store/SQLiteStore.loadMigrationWorkspaceImages":        {"Activities Comments Cycles ImportJobs Issues LabelIndex Labels MigrationJobs NotificationDeliveries Notifications Projects States Users WebhookFailureEvents Webhooks whole", openStageReplace},
 	"store/SQLiteStore.migrateDocumentAccessBatch":          {"Documents ImportJobs MigrationJobs Projects Trash Users whole", openStage},
 	"store/SQLiteStore.migrateDocumentEditMetadata":         {"Documents", openStage},
 	"store/SQLiteStore.migrateDocumentEditorBatch":          {"Documents ImportJobs MigrationJobs Projects Users whole", openStage},
 	"store/SQLiteStore.migrateDocumentScopeBatch":           {"Documents ImportJobs MigrationJobs Projects Trash Users whole", openStage},
-	"store/SQLiteStore.migrateIssueCollections":             {"Activities Comments ImportJobs Issues LabelIndex Labels MigrationJobs NotificationDeliveries Notifications Projects States Users WebhookFailureEvents Webhooks whole", openStage},
-	"store/SQLiteStore.migrateLoopRunRecords":               {"Activities Comments ImportJobs Issues LabelIndex Labels LoopRuns MigrationJobs NotificationDeliveries Notifications Projects States Users WebhookFailureEvents Webhooks whole", openStage},
+	"store/SQLiteStore.migrateIssueCollections":             {"Activities Comments Cycles ImportJobs Issues LabelIndex Labels MigrationJobs NotificationDeliveries Notifications Projects States Users WebhookFailureEvents Webhooks whole", openStageReplace},
+	"store/SQLiteStore.migrateLoopRunRecords":               {"Activities Comments Cycles ImportJobs Issues LabelIndex Labels LoopRuns MigrationJobs NotificationDeliveries Notifications Projects States Users WebhookFailureEvents Webhooks whole", openStageReplace},
 	"store/SQLiteStore.migrateWorkspaceCycleCapacity":       {"CycleSettings Cycles ImportJobs MigrationJobs Projects Users whole", openStage},
 	"store/SQLiteStore.migrateWorkspaceDocumentAccess":      {"Documents Trash", openStage},
 	"store/SQLiteStore.migrateWorkspaceDocumentOwnerGrants": {"Documents Trash", openStage},
 	"store/SQLiteStore.migrateDocumentOwnerGrantBatch":      {"Documents ImportJobs MigrationJobs Projects Trash Users whole", openStage},
 	"store/SQLiteStore.migrateWorkspaceDocumentScope":       {"Documents Issues Projects Trash", openStage},
-	"store/SQLiteStore.migrateWorkspaceMetadataRecords":     {"Activities Comments ImportJobs Issues LabelIndex Labels MigrationJobs NotificationDeliveries Notifications Projects States Users WebhookFailureEvents Webhooks whole", openStage},
+	"store/SQLiteStore.migrateWorkspaceMetadataRecords":     {"Activities Comments Cycles ImportJobs Issues LabelIndex Labels MigrationJobs NotificationDeliveries Notifications Projects States Users WebhookFailureEvents Webhooks whole", openStageReplace},
 	"store/SQLiteStore.migrateWorkspaceResourceSlugs":       {"ImportJobs Initiatives MigrationJobs Projects Users whole", openStage},
 	"store/SQLiteStore.snapshotAt": {"NextIssueNumber",
 		"NextIssueNumber is json:\"-\": the snapshot's wire output never carries it; the projection reads the installed logical source."},

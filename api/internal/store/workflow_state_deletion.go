@@ -132,6 +132,10 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 			return ErrAuthForbidden
 		}
 		if count > 0 {
+			// The pages follow the list order; the locks follow the ids.
+			if err := lockMatchingIssues(ctx, tx, workspace, "state_id=? AND "+teamClause, append([]any{state.ID}, teamArgs...)...); err != nil {
+				return err
+			}
 			lastOrder, lastID, started := float64(0), "", false
 			for {
 				query := `SELECT data,sort_order,id FROM issue_records WHERE workspace_key=? AND state_id=? AND ` + teamClause

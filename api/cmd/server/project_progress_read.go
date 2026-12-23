@@ -56,6 +56,9 @@ func (s *server) getProjectProgressHistory(w http.ResponseWriter, r *http.Reques
 	}
 	read, err := s.store.BeginProjectProgressRead(r.Context(), workspaceKey(r), principal, key, r.PathValue("id"), window)
 	if err != nil {
+		if s.writePolicyMoved(w, r, &err) {
+			return
+		}
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			writePublicRecordNotFound(w, "project")

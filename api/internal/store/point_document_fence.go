@@ -83,14 +83,18 @@ func (f *documentCreateFence) inputs(ctx context.Context, a *smallRecordAttempt,
 	return nil
 }
 
-// The caller holds the exclusive authorization epoch through commit, as
-// required by document creates. Read the current order boundary here, after
-// acquiring that lock, so concurrent prepends get distinct positions.
-func (f *documentCreateFence) lock(ctx context.Context, a *smallRecordAttempt, doc domain.Document) error {
+// Document creates hold the exclusive authorization epoch through commit.
+// lockEpoch takes it after the versions and the field counters, as journal
+// capture does. Read the current order boundary only then, so concurrent
+// prepends get distinct positions.
+func (f *documentCreateFence) lock(ctx context.Context, a *smallRecordAttempt, doc domain.Document, lockEpoch func() error) error {
 	if err := f.reserve(ctx, a, doc); err != nil {
 		return err
 	}
 	if err := fenceFieldVersions(a.tx, a.workspace, []string{"teams"}, f.teams); err != nil {
+		return err
+	}
+	if err := lockEpoch(); err != nil {
 		return err
 	}
 	return f.prependOrder(ctx, a)
@@ -103,11 +107,8 @@ func (f *documentCreateFence) reserve(ctx context.Context, a *smallRecordAttempt
 	if doc.ID == "" || !utf8.ValidString(doc.ID) || !validMetadataKey(scope.Write[0]) || a.source != nil && (len(doc.ProjectIDs) != 0 || doc.IssueID != "") {
 		return ErrBoundedMetadataCoverage
 	}
-	var root int64
-	if err := a.tx.QueryRowContext(ctx, "SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0"+a.shareLock, a.workspace).Scan(&root); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrRecordJournalCoverage
-		}
+	root, err := a.lockRootVersion(ctx, a.shareLock)
+	if err != nil {
 		return err
 	}
 	if root != f.root {

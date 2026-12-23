@@ -114,10 +114,12 @@ func (s *SQLiteStore) TryScheduledNotify(ctx context.Context, workspace string, 
 			return metadataAggregateNativeNode{value: reflect.ValueOf(next)}, nil
 		}
 		persist := func() error {
-			if err := r.stage(ctx, a, data.Notifications); err != nil {
+			keys := in.notifyRecordKeys(idx)
+			versions, err := r.stage(ctx, a, data.Notifications, keys)
+			if err != nil {
 				return err
 			}
-			if err := in.persistScheduledNotify(ctx, a, idx, next, run); err != nil {
+			if err := in.persistScheduledNotify(ctx, a, idx, next, run, keys, versions); err != nil {
 				return err
 			}
 			a.recordFenced = true
@@ -290,33 +292,18 @@ func (a *smallRecordAttempt) checkNotifySelection(ctx context.Context, viewer do
 	return err
 }
 
-func (in *workflowNotifyInputs) persistScheduledNotify(ctx context.Context, a *smallRecordAttempt, idx int, next domain.WorkflowDefinition, run domain.WorkflowRun) error {
-	// A postimage cannot reveal a change we just overwrote or evicted.
-	// Lock these canonical rows first, then their versions, in field order.
-	def := in.definitions[idx]
-	keys := []RecordKey{{"workflowDefinitions", def.id}}
-	rows := in.history.rows
-	if len(rows) == workflowHistoryLimit {
-		keys = append(keys, RecordKey{"workflowRuns", rows[0].id})
+// A postimage cannot reveal a change the write just overwrote or evicted.
+// These canonical rows and their versions stay locked, in field order.
+func (in *workflowNotifyInputs) notifyRecordKeys(idx int) []RecordKey {
+	keys := []RecordKey{{"workflowDefinitions", in.definitions[idx].id}}
+	if len(in.history.rows) == workflowHistoryLimit {
+		keys = append(keys, RecordKey{"workflowRuns", in.history.rows[0].id})
 	}
-	for _, key := range keys {
-		// An UPDATE to a collation-equivalent field between snapshots
-		// can leave the old byte-keyed version in place. Check the actual
-		// locked tuple before overwriting a definition or deleting a run.
-		var workspace, field, id string
-		err := a.tx.QueryRowContext(ctx, `SELECT workspace_key,field,record_key FROM workspace_metadata_records
-			WHERE workspace_key=? AND field=? AND record_key=?`+a.lock, a.workspace, key.Kind, key.ID).Scan(&workspace, &field, &id)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && (workspace != a.workspace || field != key.Kind || id != key.ID) {
-			return ErrConcurrentWrite
-		}
-		if err != nil {
-			return err
-		}
-	}
-	versions, err := a.tx.lockRecordVersions(a.workspace, keys, true)
-	if err != nil {
-		return err
-	}
+	return keys
+}
+
+func (in *workflowNotifyInputs) persistScheduledNotify(ctx context.Context, a *smallRecordAttempt, idx int, next domain.WorkflowDefinition, run domain.WorkflowRun, keys []RecordKey, versions map[RecordKey]lockedRecordVersion) error {
+	def, rows := in.definitions[idx], in.history.rows
 	if versions[keys[0]] != (lockedRecordVersion{version: def.version}) ||
 		len(keys) == 2 && versions[keys[1]] != (lockedRecordVersion{version: rows[0].version}) {
 		return ErrConcurrentWrite

@@ -241,17 +241,16 @@ func TestPointProjectResourceOverlappingLocalInstall(t *testing.T) {
 	}
 }
 
-// A writer that predates the record fence can hold the project while it
-// prepares a journal bump. The first resource attempt must release its
-// version lock without waiting for the entity. The second can then finish.
-func TestPointProjectResourcePhysicalLockRetry(t *testing.T) {
+// A writer can hold the project while its journal capture is about to take
+// the version. A resource write waits for the row before it takes anything
+// that capture needs, and then finishes in its first attempt.
+func TestPointProjectResourceWaitsForCanonicalRow(t *testing.T) {
 	if journalScaleDatabaseConfig(t).Driver == "sqlite" {
 		t.Skip("SQLite serializes writers")
 	}
 	f, view, workspace := coldIncrementalFixture(t)
 	const id = "ci-project-05"
-	ctx, cancel := context.WithTimeout(ContextWithActor(t.Context(), f.data.Viewer), 5*time.Second)
-	defer cancel()
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
 	peer := beginFenceTx(t, f.SQLiteStore)
 	var present int
 	if err := peer.QueryRowContext(ctx, "SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=? FOR UPDATE", workspace, id).Scan(&present); err != nil {
@@ -259,19 +258,24 @@ func TestPointProjectResourcePhysicalLockRetry(t *testing.T) {
 	}
 	var attempts, events int
 	view.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { events++ })
-	err := pointProjectAdd(ctx, view, workspace, id, "after-conflict", func() error {
-		attempts++
-		if attempts == 2 {
-			// Holding the version through the retry would block this lookup.
-			if err := peer.QueryRowContext(ctx, "SELECT 1 FROM record_versions WHERE workspace_key=? AND field='projects' AND record_key=? FOR UPDATE NOWAIT", workspace, id).Scan(&present); err != nil {
-				return err
-			}
-			return peer.Rollback()
-		}
-		return nil
-	})
-	if err != nil || attempts != 2 || events != 1 {
+	done, result := make(chan struct{}), make(chan error, 1)
+	go func() {
+		defer close(done)
+		result <- pointProjectAdd(ctx, view, workspace, id, "after-wait", func() error { attempts++; return nil })
+	}()
+	if !awaitRowLockWait(t, f.SQLiteStore, done) {
+		t.Fatalf("the write did not wait for the canonical row: %v", <-result)
+	}
+	// The peer's journal capture needs the version next. The waiting write
+	// must not hold it.
+	if err := peer.QueryRowContext(ctx, "SELECT 1 FROM record_versions WHERE workspace_key=? AND field='projects' AND record_key=? FOR UPDATE NOWAIT", workspace, id).Scan(&present); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil || attempts != 1 || events != 1 {
 		t.Fatalf("attempts=%d events=%d err=%v", attempts, events, err)
 	}
-	requirePointResources(t, documentPointStoredProject(t, f, id), "after-conflict")
+	requirePointResources(t, documentPointStoredProject(t, f, id), "after-wait")
 }

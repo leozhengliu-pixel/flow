@@ -247,10 +247,9 @@ func (m *summaryMemberWrite) persist(ctx context.Context, a *smallRecordAttempt,
 	return writeAccountMetadata(ctx, a.tx, a.workspace, raw)
 }
 
-// Both the authorization epoch and the users collection counter are locked
-// exclusively before reading the append boundary. Never turn a concurrent
-// directory sync into an upsert of our older account image.
-func (a *smallRecordAttempt) insertDirectoryMember(ctx context.Context, actor domain.User) error {
+// reserveDirectoryMember holds the joining member's absent directory record
+// before the collection counters and the authorization epoch are locked.
+func (a *smallRecordAttempt) reserveDirectoryMember(ctx context.Context, actor domain.User) error {
 	keys := []RecordKey{{"users", actor.ID}}
 	locked, err := a.tx.reserveAndLockVersions(a.workspace, keys, keys, true)
 	if err != nil {
@@ -272,6 +271,13 @@ func (a *smallRecordAttempt) insertDirectoryMember(ctx context.Context, actor do
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	return nil
+}
+
+// The member's record, the users collection counter and the authorization
+// epoch are locked exclusively before reading the append boundary. Never turn
+// a concurrent directory sync into an upsert of our older account image.
+func (a *smallRecordAttempt) insertDirectoryMember(ctx context.Context, actor domain.User) error {
 	var tail sql.NullInt64
 	if err := a.tx.QueryRowContext(ctx, "SELECT MAX(collection_order) FROM workspace_metadata_records WHERE workspace_key=? AND field='users'", a.workspace).Scan(&tail); err != nil {
 		return err

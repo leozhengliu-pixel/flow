@@ -25,6 +25,10 @@ type optimisticResidentReloadKey struct{}
 
 var errResidentReloadRace = errors.New("resident reload raced with a newer installed generation")
 
+// ErrWorkspaceReloadRace lets logs name a reload that gave up because the
+// workspace changed during each of its attempts.
+var ErrWorkspaceReloadRace = errResidentReloadRace
+
 // Canonical policy projections remain admitted through their final consumer.
 // This is separate from installed recovery, which must retain complete Teams.
 type teamPolicyRowsRead struct {
@@ -1275,6 +1279,7 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 		}
 		return tx.Commit()
 	}
+	var older bool
 	var finishRead func(*metadataLogicalSource) error
 	if optimistic {
 		finishRead = func(raw *metadataLogicalSource) error {
@@ -1348,7 +1353,10 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 		// Install the head this snapshot captured and leave the later records
 		// to the next refresh, unless a local commit missed its installation.
 		advanced := currentHead > head && behind == baseBehind
-		if !unchanged || current != stamp || currentHead != head && !advanced || currentGeneration != generation {
+		// The last attempt still brings the copy forward (canInstallOlderBuild).
+		older = unchanged && current != stamp && currentHead >= head && currentGeneration == generation && state != nil &&
+			s.canInstallOlderBuild(ctx, workspace, base, baseBehind, state, head, current)
+		if !older && (!unchanged || current != stamp || currentHead != head && !advanced || currentGeneration != generation) {
 			if retry != nil && (unchanged || replaced) && base != nil && metadataStampPrecedes(stamp, current) &&
 				currentHead > head && currentGeneration == generation && state != nil &&
 				state.projectPhase == projectSplitComplete && state.generation == generation &&
@@ -1368,6 +1376,9 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 	}
 	if err := s.installResidentPolicy(workspace, data, stamp, head, cost, source); err != nil {
 		return err
+	}
+	if older {
+		s.keepMissedCommit(workspace, base)
 	}
 	installed := source
 	source = nil

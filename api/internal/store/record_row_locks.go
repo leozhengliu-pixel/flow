@@ -3,8 +3,12 @@ package store
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"errors"
 	"slices"
 	"strings"
+
+	"flow/api/internal/domain"
 )
 
 func compareRecordKeys(a, b RecordKey) int {
@@ -39,8 +43,12 @@ func lockReferencedRecords(ctx context.Context, tx *sqlTx, workspace string, key
 // lockRecordRows locks the canonical metadata rows of keys in one global
 // order, by field and then by the bytes of the record key, whatever the
 // caller's order, the plan and the collation are. It reports the rows found.
+//
+// A record whose ID is too long for a row has none: its whole collection stays
+// in the workspace_states row, which a write of that collection locks FOR
+// UPDATE until it commits (writeWorkspaceMetadataDelta).
 func lockRecordRows(ctx context.Context, tx *sqlTx, workspace string, keys []RecordKey, update bool) (map[RecordKey]bool, error) {
-	keys = slices.Clone(keys)
+	keys = slices.DeleteFunc(slices.Clone(keys), overlongMetadataKey)
 	slices.SortFunc(keys, compareRecordKeys)
 	keys = slices.Compact(keys)
 	present := make(map[RecordKey]bool, len(keys))
@@ -60,15 +68,22 @@ func lockRecordRows(ctx context.Context, tx *sqlTx, workspace string, keys []Rec
 	return present, nil
 }
 
-func lockFieldRows(ctx context.Context, tx *sqlTx, workspace, field string, keys []RecordKey, update bool, present map[RecordKey]bool) error {
-	table, order := "workspace_metadata_records", "record_key"
-	switch tx.dialect {
+// metadataRowLockOrder names the canonical table and the order of one field's
+// rows for a locking read.
+func metadataRowLockOrder(dialect string) (table, order string) {
+	table, order = "workspace_metadata_records", "record_key"
+	switch dialect {
 	case "mysql":
 		// Row locks follow the index scan. The primary key compares bytes.
 		table += " FORCE INDEX (PRIMARY)"
 	case "postgres":
 		order += ` COLLATE "C"`
 	}
+	return table, order
+}
+
+func lockFieldRows(ctx context.Context, tx *sqlTx, workspace, field string, keys []RecordKey, update bool, present map[RecordKey]bool) error {
+	table, order := metadataRowLockOrder(tx.dialect)
 	args := []any{workspace, field}
 	for _, key := range keys {
 		args = append(args, key.ID)
@@ -90,4 +105,114 @@ func lockFieldRows(ctx context.Context, tx *sqlTx, workspace, field string, keys
 		present[RecordKey{field, id}] = true
 	}
 	return rows.Err()
+}
+
+// lockMatchingIssues locks the issue rows a cascade is about to rewrite in id
+// order, before it pages through them in another order. The caller already
+// holds the entity row they share, so no further issue can join them.
+func lockMatchingIssues(ctx context.Context, tx *sqlTx, workspace, where string, args ...any) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM issue_records WHERE workspace_key=? AND "+where, append([]any{workspace}, args...)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	slices.Sort(ids)
+	table := "issue_records"
+	if tx.dialect == "mysql" {
+		table += " FORCE INDEX (PRIMARY)"
+	}
+	for batch := range slices.Chunk(ids, issueRecordBatchSize) {
+		clause, args := bindList("id", batch)
+		if err := lockRows(ctx, tx, "SELECT id FROM "+table+" WHERE workspace_key=? AND "+clause+" ORDER BY id FOR UPDATE", append([]any{workspace}, args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lockRetiredRecords locks the projects, cycles, states and labels a full
+// replace removes, and reports a conflict when an issue came to reference one
+// after the replace loaded its issues: the callback never saw that issue.
+func lockRetiredRecords(ctx context.Context, tx *sqlTx, workspace string, before, after domain.Bootstrap, base *recordBase) error {
+	if base.issues == nil {
+		return nil
+	}
+	retired := map[string][]string{
+		"projects": removedRecordIDs(before.Projects, after.Projects, func(v *domain.Project) string { return v.ID }),
+		"cycles":   removedRecordIDs(before.Cycles, after.Cycles, func(v *domain.Cycle) string { return v.ID }),
+		"states":   removedRecordIDs(before.States, after.States, func(v *domain.WorkflowState) string { return v.ID }),
+		"labels":   removedRecordIDs(before.Labels, after.Labels, func(v *domain.IssueLabel) string { return v.ID }),
+	}
+	var keys []RecordKey
+	for field, ids := range retired {
+		for _, id := range ids {
+			keys = append(keys, RecordKey{Kind: field, ID: id})
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+		return err
+	}
+	const labeled = "SELECT i.id,i.data FROM issue_label_records l JOIN issue_records i ON i.workspace_key=l.workspace_key AND i.id=l.issue_id WHERE l.workspace_key=? AND "
+	const direct = "SELECT i.id,i.data FROM issue_records i WHERE i.workspace_key=? AND "
+	for _, reference := range []struct{ field, query, column string }{
+		{"cycles", direct, "i.cycle_id"}, {"labels", labeled, "l.label_id"}, {"projects", direct, "i.project_id"}, {"states", direct, "i.state_id"},
+	} {
+		for batch := range slices.Chunk(retired[reference.field], recordFenceBatch) {
+			clause, args := bindList(reference.column, batch)
+			if err := checkLoadedIssues(ctx, tx, base, reference.query+clause, append([]any{workspace}, args...)...); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func checkLoadedIssues(ctx context.Context, tx *sqlTx, base *recordBase, query string, args ...any) error {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			return err
+		}
+		if loaded, ok := base.issues[id]; !ok || loaded.stored != sha256.Sum256(raw) {
+			return ErrConcurrentWrite
+		}
+	}
+	return rows.Err()
+}
+
+func removedRecordIDs[T any](before, after []T, id func(*T) string) []string {
+	kept := make(map[string]bool, len(after))
+	for i := range after {
+		kept[id(&after[i])] = true
+	}
+	var removed []string
+	for i := range before {
+		if key := id(&before[i]); key != "" && !kept[key] {
+			removed = append(removed, key)
+		}
+	}
+	return removed
 }

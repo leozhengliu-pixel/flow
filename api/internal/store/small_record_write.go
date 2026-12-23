@@ -31,9 +31,20 @@ func (s *SQLiteStore) smallRecordAttempts(ctx context.Context, workspace string,
 		workspace = s.lastWorkspaceKey
 		s.mu.RUnlock()
 	}
-	attempt := func(ctx context.Context) error {
+	attempt := func(ctx context.Context) (err error) {
 		owner := &ResourceRead{store: s}
 		defer owner.Close()
+		var a *smallRecordAttempt
+		defer func() {
+			// Nothing is stored before COMMIT is sent, so a database that
+			// stopped answering until then is a known, retryable failure. A
+			// COMMIT without an answer may have stored the write.
+			if a == nil || !a.tx.commitStarted {
+				err = PreWriteDatabaseError(databaseContextError(ctx, err))
+			} else if err != nil {
+				s.markUnpublished(workspace)
+			}
+		}()
 		source, err := s.retainMetadataLogicalSource(ctx, workspace)
 		if err != nil {
 			return err
@@ -43,7 +54,7 @@ func (s *SQLiteStore) smallRecordAttempts(ctx context.Context, workspace string,
 		if err != nil {
 			return err
 		}
-		a := newSmallRecordAttempt(s, tx, owner, workspace, copyStamp{}, source)
+		a = newSmallRecordAttempt(s, tx, owner, workspace, copyStamp{}, source)
 		defer func() { _ = a.tx.Rollback() }()
 		stamp, err := tx.smallRecordBase(ctx, workspace, s.metadataResidency.requireCoverage)
 		if err != nil {
@@ -110,6 +121,7 @@ func (s *SQLiteStore) RefreshInstalledMetadataSource(ctx context.Context, worksp
 	// always queues as a writer, even if its caller was doing peer work.
 	ctx = context.WithValue(ctx, peerInstallKey{}, false)
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
+	ctx = wholeWorkspaceContext(ctx)
 	if errors.Is(err, ErrRecordJournalCoverage) {
 		if err := s.repairJournalBeforeReload(ctx, workspace); err != nil {
 			return err
@@ -421,6 +433,18 @@ func (a *smallRecordAttempt) authorizationEpoch(ctx context.Context, lock string
 		err = nil
 	}
 	return epoch, err
+}
+
+// reserveAuthorizationEpoch gives a workspace without an epoch its first row,
+// which a locking read cannot protect. An exclusive caller must not share a
+// competing insert first: MySQL does that for DO NOTHING.
+func (a *smallRecordAttempt) reserveAuthorizationEpoch(ctx context.Context, exclusive bool) error {
+	conflict := "NOTHING"
+	if exclusive {
+		conflict = "UPDATE SET epoch=workspace_authz_epochs.epoch"
+	}
+	_, err := a.tx.ExecContext(ctx, "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT(workspace_id) DO "+conflict, a.base.workspaceID)
+	return err
 }
 
 // lockAuthorizationEpoch holds the epoch exclusively: point document

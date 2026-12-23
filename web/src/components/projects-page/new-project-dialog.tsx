@@ -15,6 +15,7 @@ import { formatProjectPropertyDate } from '@/components/project-detail/project-d
 import { useI18n } from '@/i18n/i18n'
 import { MentionTextField } from '@/components/editor/mention-text-field'
 import { SyncedMentionField } from '@/components/ui/synced-mention-field'
+import { viewerCanEditInitiatives } from '@/lib/initiative-permission'
 import { markdownPlainText } from '@/lib/markdown-plain-text'
 import type { PersonalAgentSkill, ProjectDependencyRelationInput } from '@/types/flow'
 import { UserAvatar } from '@/components/ui/user-avatar'
@@ -264,7 +265,7 @@ export function NewProjectDialog({
           <PersonPicker ariaLabel="Change project members" closeOnSelect emptyTriggerLabel="Members" icon={<MembersIcon size={14}/>} label="Members" multiple onChange={id => setDraft(current => ({ ...current, memberIds: current.memberIds.includes(id) ? current.memberIds.filter(value => value !== id) : [...current.memberIds, id] }))} optionHoverClassName="lp-new-project-person-hover" optionHoverContent={person => <PersonHoverPreview person={person} workspaceName={teamLabel}/>} people={members.map(member => ({ id: member.id, label: member.label, name: member.name, email: member.email, avatarUrl: member.avatarUrl, color: member.color, active: member.active, online: member.online, disabled: member.disabled, end: member.end, groupId: member.groupId, groupLabel: member.groupLabel, hoverContent: member.hoverContent, hoverClassName: member.hoverClassName }))} searchPlaceholder="Change members…" searchShortcut="P, then M" selectedIds={draft.memberIds} surfaceClassName="lp-new-project-picker__surface lp-new-project-person-picker__surface lp-new-project-person-picker__members" trigger={<>{members.find(member => member.id === draft.memberIds[0]) ? <UserAvatar avatarUrl={members.find(member => member.id === draft.memberIds[0])?.avatarUrl} className="avatar core-person-picker-avatar" color={members.find(member => member.id === draft.memberIds[0])?.color} userId={draft.memberIds[0]} name={members.find(member => member.id === draft.memberIds[0])?.label ?? ''}/> : <MembersIcon size={14}/>}<span>{draft.memberIds.length ? t(`${draft.memberIds.length} member${draft.memberIds.length === 1 ? '' : 's'}`) : t('Members')}</span></>} triggerClassName={`lp-new-project-picker__trigger create-pill${draft.memberIds.length ? '' : ' is-placeholder'}`} unselectedGroupLabel="Users from the project team" />
           <DateChip kind="start" max={draft.targetDate} placeholder="Start" resolution={draft.startDateResolution} value={draft.startDate} onChange={(value, resolution) => setDraft(current => ({ ...current, startDate: value || undefined, startDateResolution: resolution }))} />
           <DateChip kind="target" min={draft.startDate} placeholder="Target" resolution={draft.targetDateResolution} value={draft.targetDate} onChange={(value, resolution) => setDraft(current => ({ ...current, targetDate: value || undefined, targetDateResolution: resolution }))} />
-          <ProjectDraftProperty icon={<Flag size={14}/>} label="Change project initiatives" multiple options={initiatives} placeholder="Initiatives" value={draft.initiativeIds} onChange={value => set('initiativeIds', value)} />
+          {viewerCanEditInitiatives() && <ProjectDraftProperty icon={<Flag size={14}/>} label="Change project initiatives" multiple options={initiatives} placeholder="Initiatives" value={draft.initiativeIds} onChange={value => set('initiativeIds', value)} />}
           <ProjectDraftProperty icon={<LabelIcon size={14}/>} label="Change labels" multiple options={labels.filter(label => projectLabelInTeams(label, draft.teamIds))} placeholder="Labels" value={draft.labelIds} onChange={value => set('labelIds', value)} />
           <ProjectDependencyPicker ariaLabel="Add dependencies" onChange={value => setDraft(current => ({ ...current, dependencyIds: value.filter(item => item.type === 'blocked_by').map(item => item.projectId), dependencyRelations: value }))} projects={dependencies.filter(project => !project.id.startsWith('__')).map(project => ({ id: project.id, label: project.label, icon: typeof project.icon === 'string' ? project.icon : undefined, color: project.color, group: project.group, keywords: [project.name, project.email].filter(Boolean).join(' '), disabled: project.disabled, previewData: project.previewData }))} triggerClassName={`lp-new-project-picker__trigger lp-new-project-dependency-trigger create-pill${draft.dependencyRelations.length ? '' : ' is-placeholder'}`} value={draft.dependencyRelations as ProjectDependencyValue[]} />
         </div>
@@ -461,7 +462,8 @@ function projectTemplateDraftValues(template: NewProjectTemplateChoice, choices:
   const memberIds = (template.memberIds ?? []).filter(id => known(choices.members, id))
   if (memberIds.length) values.memberIds = memberIds
   if (template.teamIds?.length) values.teamIds = [...template.teamIds]
-  if (template.initiativeIds?.length) values.initiativeIds = [...template.initiativeIds]
+  // The server leaves a template's initiatives out as well when the viewer may not edit them.
+  if (template.initiativeIds?.length && viewerCanEditInitiatives()) values.initiativeIds = [...template.initiativeIds]
   if (template.labelIds) values.labelIds = template.labelIds.filter(id => labelOptionIds.has(id))
   const dependencyOptions = choices.dependencies?.filter(option => !option.id.startsWith('__'))
   const relations = (template.dependencyRelations ?? (template.dependencyIds ?? []).map(projectId => ({ projectId, type: 'blocked_by' as const })))
@@ -556,7 +558,7 @@ function mergeAgentDraft(current: NewProjectDraft, patch: ProjectAgentDraft, sta
   }
   const memberIds = resolveChoices(patch.members, choices.members ?? [])
   if (memberIds.length) next.memberIds = memberIds
-  const initiativeIds = resolveChoices(patch.initiatives, choices.initiatives ?? [])
+  const initiativeIds = viewerCanEditInitiatives() ? resolveChoices(patch.initiatives, choices.initiatives ?? []) : []
   if (initiativeIds.length) next.initiativeIds = initiativeIds
   const labelIds = resolveChoices(patch.labels, choices.labels ?? [])
   if (labelIds.length) next.labelIds = labelIds

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"database/sql"
@@ -15,6 +16,7 @@ import (
 
 type projectResourceCredentialKey struct{}
 type projectResourceSessionKey struct{}
+type projectResourceRunScopeKey struct{}
 
 type projectResourceSession struct {
 	token         string
@@ -115,6 +117,33 @@ func WithProjectResourceCredential(ctx context.Context, key domain.APIKey, appro
 	key.TeamIDs = slices.Clone(key.TeamIDs)
 	key.Scopes = slices.Clone(key.Scopes)
 	return context.WithValue(ctx, projectResourceCredentialKey{}, projectResourceCredential{key, approved})
+}
+
+type projectResourceRunScope struct {
+	key       *domain.APIKey
+	requester string
+}
+
+// WithProjectResourceRunScope marks a write of an agent run, whose limits are
+// in no stored key. The writer reads the live access of the run's actor and of
+// the person it acts for, and applies the run's team limit to both. It does so
+// in addition to the check of a session or a stored key.
+func WithProjectResourceRunScope(ctx context.Context, key domain.APIKey, requester string) context.Context {
+	return context.WithValue(ctx, projectResourceRunScopeKey{}, projectResourceRunScope{resourceAccessCredential(&key), requester})
+}
+
+// An application or delegated actor needs a stored key, a session or a
+// declared agent run. Its identity alone proves no credential.
+func projectWriterCredentialed(ctx context.Context, actor domain.User) bool {
+	if !actor.App && actor.Via == nil && actor.OAuthClientID == "" {
+		return true
+	}
+	for _, key := range []any{projectResourceCredentialKey{}, projectResourceSessionKey{}, projectResourceRunScopeKey{}} {
+		if ctx.Value(key) != nil {
+			return true
+		}
+	}
+	return false
 }
 
 type projectRegistrationFence struct {
@@ -307,18 +336,78 @@ func (f *projectResourceFence) authorize(ctx context.Context, a *smallRecordAtte
 				return err
 			}
 		} else {
-			var active int
-			if err := a.tx.QueryRowContext(ctx, "SELECT active FROM auth_users WHERE id=? AND deleted_at IS NULL", actor.ID).Scan(&active); err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					return ErrAuthForbidden
-				}
+			if err := a.requireActiveAccount(ctx, actor.ID); err != nil {
 				return err
-			}
-			if active != 1 {
-				return ErrAuthForbidden
 			}
 		}
 	}
+	// A run can have a stored key as well, that of the request which started
+	// it. Then both must allow the team.
+	if run, ok := ctx.Value(projectResourceRunScopeKey{}).(projectResourceRunScope); ok {
+		access.key = narrowCredentialTeams(access.key, run.key)
+		if err := f.authorizeRunRequester(ctx, a, actor, run.requester, access); err != nil {
+			return err
+		}
+	}
+	return f.authorizeTeams(ctx, a, *data, access)
+}
+
+// authorizeRunRequester checks the live access of the person a run acts for.
+// An application runs only for a person: a comment, a delegation and a queued
+// session all name one, and a scheduled automation acts as its owner instead
+// of the application. An application whose person is unknown is refused.
+func (f *projectResourceFence) authorizeRunRequester(ctx context.Context, a *smallRecordAttempt, actor domain.User, requester string, access resourceAccessPolicy) error {
+	application := actor.App || strings.HasPrefix(actor.ID, "app_")
+	if requester == "" || requester == actor.ID {
+		if application {
+			return ErrAuthForbidden
+		}
+		return nil
+	}
+	if strings.HasPrefix(requester, "app_") {
+		return ErrAuthForbidden
+	}
+	person := domain.Bootstrap{}
+	if err := a.readActorRole(ctx, &person, domain.User{ID: requester}, ""); err != nil {
+		return PreWriteDatabaseError(err)
+	}
+	if err := a.requireActiveAccount(ctx, requester); err != nil {
+		return err
+	}
+	return f.authorizeTeams(ctx, a, person, access)
+}
+
+// narrowCredentialTeams limits a credential to the teams a second one allows
+// too. It never widens either.
+func narrowCredentialTeams(key, limit *domain.APIKey) *domain.APIKey {
+	if key == nil || limit == nil {
+		return cmp.Or(key, limit)
+	}
+	outer, inner := resourceAccessPolicy{key: key}, resourceAccessPolicy{key: limit}
+	if !inner.selected() {
+		return key
+	}
+	narrowed := resourceAccessCredential(key)
+	teams := slices.Clone(limit.TeamIDs)
+	if outer.selected() {
+		teams = slices.DeleteFunc(teams, func(id string) bool { return !slices.Contains(key.TeamIDs, id) })
+	}
+	narrowed.TeamRestriction, narrowed.TeamIDs = "selected", teams
+	return narrowed
+}
+
+func (a *smallRecordAttempt) requireActiveAccount(ctx context.Context, id string) error {
+	var active int
+	err := a.tx.QueryRowContext(ctx, "SELECT active FROM auth_users WHERE id=? AND deleted_at IS NULL", id).Scan(&active)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && active != 1 {
+		return ErrAuthForbidden
+	}
+	return err
+}
+
+// authorizeTeams checks the project's teams for one principal, whose identity
+// and role the caller has read in this attempt.
+func (f *projectResourceFence) authorizeTeams(ctx context.Context, a *smallRecordAttempt, principal domain.Bootstrap, access resourceAccessPolicy) error {
 	if len(f.project.TeamIDs) == 0 {
 		if access.selected() {
 			return ErrAuthForbidden
@@ -329,15 +418,14 @@ func (f *projectResourceFence) authorize(ctx context.Context, a *smallRecordAtte
 	if err != nil {
 		return err
 	}
-	principal := *data
 	principal.Workspace = domain.Workspace{ID: a.base.workspaceID, URLKey: a.workspace}
 	policy := projectDetailTeamPolicy{owner: a.owner, principal: principal, inline: inline, point: true, snapshot: a.tx, rows: map[string]projectDetailTeamRow{}}
 	teams, err := policy.load(ctx, f.project.TeamIDs...)
 	if err != nil {
 		return err
 	}
-	visible := visibleTeamSet(&teams, actor.ID, data.ViewerRole)
-	access.teams = viewerTeamScope(teams, visible, actor.ID, data.ViewerRole)
+	visible := visibleTeamSet(&teams, principal.Viewer.ID, principal.ViewerRole)
+	access.teams = viewerTeamScope(teams, visible, principal.Viewer.ID, principal.ViewerRole)
 	if !access.projectAllowed(f.project) {
 		return ErrAuthForbidden
 	}
@@ -396,38 +484,144 @@ func (f *projectResourceFence) lockRegistration(ctx context.Context, a *smallRec
 	return nil
 }
 
+// lockActor starts every lock sequence of the fence: the journal mode, then
+// the account, its session and its memberships. Each of their writers moves
+// the authorization epoch, so none of them may be locked after it.
 func (f *projectResourceFence) lockActor(ctx context.Context, a *smallRecordAttempt, actor domain.Bootstrap) error {
 	if a.tx.dialect == "sqlite" {
 		if _, err := a.startSQLiteProjectWrite(ctx); err != nil {
 			return err
 		}
 	}
-	if err := a.lockProjectActor(ctx, actor, f.checkActorTeams, false); err != nil {
+	if err := a.lockJournalMode(ctx, f.generation); err != nil {
 		return err
 	}
 	if f.checkSummaryProfile {
 		if err := a.checkSummaryAccount(ctx, actor.Viewer, a.shareLock); err != nil {
 			return err
 		}
+		if session, ok := ctx.Value(projectResourceSessionKey{}).(projectResourceSession); ok {
+			err := lockDocumentEditorSession(ctx, a.tx, session.token, actor.Viewer.ID)
+			if errors.Is(err, ErrAuthExpired) {
+				// A logout during the callback refuses the edit, as it does
+				// before the callback.
+				return ErrAuthForbidden
+			}
+			if err != nil {
+				return err
+			}
+		}
 	}
-	return nil
+	return a.lockProjectActor(ctx, actor, f.checkActorTeams, false)
+}
+
+// lockJournalMode shares the global mode row. Never lock it exclusively for
+// one workspace's write.
+func (a *smallRecordAttempt) lockJournalMode(ctx context.Context, expected string) error {
+	return a.tx.measureWriteLock(ctx, func() error {
+		var generation string
+		err := a.tx.QueryRowContext(ctx, `SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1`+a.shareLock).Scan(&generation)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && generation != expected {
+			return ErrRecordJournalCoverage
+		}
+		return err
+	})
+}
+
+// lockRootVersion locks the version of the workspace's root record.
+func (a *smallRecordAttempt) lockRootVersion(ctx context.Context, lock string) (int64, error) {
+	var root int64
+	err := a.tx.QueryRowContext(ctx, `SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0`+lock, a.workspace).Scan(&root)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrRecordJournalCoverage
+	}
+	return root, err
 }
 
 func (f *projectResourceFence) lock(ctx context.Context, a *smallRecordAttempt, actor domain.Bootstrap) error {
+	if err := f.lockRecords(ctx, a, actor); err != nil {
+		return err
+	}
+	return f.lockPolicy(ctx, a, actor)
+}
+
+// lockRecords locks the actor, the canonical rows and then their versions.
+// Journal capture takes a version while its writer holds the row, so waiting
+// for a row here with the version held would close a cycle.
+func (f *projectResourceFence) lockRecords(ctx context.Context, a *smallRecordAttempt, actor domain.Bootstrap) error {
 	if err := f.lockActor(ctx, a, actor); err != nil {
 		return err
 	}
 	return a.tx.measureWriteLock(ctx, func() error {
-		// A locking SELECT cannot protect a missing epoch. Reserve the
-		// initial value and then check the winner of a simultaneous insert.
+		key := RecordKey{Kind: "projects", ID: f.project.ID}
+		switching := f.member != nil && !f.member.directoryOnly
+		var actual string
+		if switching {
+			err := a.tx.QueryRowContext(ctx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+a.lock, a.workspace).Scan(&actual)
+			if err != nil {
+				return err
+			}
+			if actual != a.base.workspaceID {
+				return ErrResourceAccessChanged
+			}
+		}
+		err := a.tx.QueryRowContext(ctx, "SELECT "+a.store.jsonText("data", "id")+" FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?"+a.lock, a.workspace, f.physicalKey()).Scan(&actual)
+		// A missing row is judged by its version: its deletion may have won.
+		missing := errors.Is(err, sql.ErrNoRows)
+		if err != nil && !missing {
+			return err
+		}
+		rootLock := a.shareLock
+		if switching {
+			rootLock = a.lock
+		}
+		root, err := a.lockRootVersion(ctx, rootLock)
+		if err != nil {
+			return err
+		}
+		if root != f.root && (root < f.root || f.member == nil || len(f.member.root) == 0) {
+			return ErrConcurrentWrite
+		}
+		locked, err := a.tx.reserveAndLockVersions(a.workspace, []RecordKey{key}, nil, true)
+		if err != nil {
+			return err
+		}
+		row, ok := locked[key]
+		if !ok || row.version <= 0 {
+			return ErrRecordJournalCoverage
+		}
+		if row.deleted || row.version != f.version {
+			return &errRecordVersionConflict{keys: []metadataRecordKey{{key.Kind, key.ID}}}
+		}
+		if missing || actual != key.ID {
+			return ErrRecordJournalCoverage
+		}
+		if f.member != nil && f.member.insert {
+			if err := a.reserveDirectoryMember(ctx, actor.Viewer); err != nil {
+				return err
+			}
+		}
+		if switching && root != f.root {
+			return f.checkSummaryRoot(ctx, a, actor.Viewer)
+		}
+		return nil
+	})
+}
+
+// lockPolicy locks the authorization epochs last and checks what they cover.
+func (f *projectResourceFence) lockPolicy(ctx context.Context, a *smallRecordAttempt, actor domain.Bootstrap) error {
+	return a.tx.measureWriteLock(ctx, func() error {
+		inserting := f.member != nil && f.member.insert
 		if !f.epoch.Valid {
-			if _, err := a.tx.ExecContext(ctx, "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING", a.base.workspaceID); err != nil {
+			// A locking SELECT cannot protect a missing epoch. Reserve the
+			// initial value and then check the winner of a simultaneous insert.
+			if err := a.reserveAuthorizationEpoch(ctx, inserting); err != nil {
 				return err
 			}
 			f.epoch.Valid = true
 		}
 		epochLock := a.shareLock
-		if f.member != nil && f.member.insert {
+		if inserting {
 			epochLock = a.lock
 		}
 		epoch, err := a.authorizationEpoch(ctx, epochLock)
@@ -441,81 +635,6 @@ func (f *projectResourceFence) lock(ctx context.Context, a *smallRecordAttempt, 
 			return ErrConcurrentWrite
 		}
 		if err := f.lockRegistration(ctx, a); err != nil {
-			return err
-		}
-		var generation string
-		var root int64
-		if f.member != nil && !f.member.directoryOnly {
-			// Never exclusively lock the global mode row for a viewer change.
-			err = a.tx.QueryRowContext(ctx, `SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1`+a.shareLock).Scan(&generation)
-			if err == nil {
-				err = a.tx.QueryRowContext(ctx, `SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0`+a.lock, a.workspace).Scan(&root)
-			}
-		} else {
-			err = a.tx.QueryRowContext(ctx, `SELECT m.generation,v.version FROM record_journal_mode m CROSS JOIN record_versions v
-			WHERE m.id=1 AND m.enabled=1 AND m.capturing=1 AND v.workspace_key=? AND v.field='@core'
-			AND v.record_key='root' AND v.deleted=0`+a.shareLock, a.workspace).Scan(&generation, &root)
-		}
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrRecordJournalCoverage
-		}
-		if err != nil {
-			return err
-		}
-		if generation != f.generation {
-			return ErrRecordJournalCoverage
-		}
-		if root != f.root && (root < f.root || f.member == nil || len(f.member.root) == 0) {
-			return ErrConcurrentWrite
-		}
-		key := RecordKey{Kind: "projects", ID: f.project.ID}
-		locked, err := a.tx.reserveAndLockVersions(a.workspace, []RecordKey{key}, nil, true)
-		if err != nil {
-			return err
-		}
-		row, ok := locked[key]
-		if !ok || row.version <= 0 {
-			return ErrRecordJournalCoverage
-		}
-		if row.deleted || row.version != f.version {
-			return &errRecordVersionConflict{keys: []metadataRecordKey{{key.Kind, key.ID}}}
-		}
-		// Older writers can hold the physical row while a journal trigger
-		// waits on its version. Never wait on that row with our version held.
-		physicalLock := a.lock
-		if physicalLock != "" {
-			physicalLock += " NOWAIT"
-		}
-		var actual string
-		if f.member != nil && !f.member.directoryOnly {
-			// A legacy transaction may already own the root while its
-			// journal trigger waits for the version we hold.
-			err = a.tx.QueryRowContext(ctx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+physicalLock, a.workspace).Scan(&actual)
-			if code := DatabaseErrorCode(err); code == "mysql_3572" || code == "postgres_55P03" {
-				return ErrConcurrentWrite
-			}
-			if err != nil {
-				return err
-			}
-			if actual != a.base.workspaceID {
-				return ErrResourceAccessChanged
-			}
-			if root != f.root {
-				if err := f.checkSummaryRoot(ctx, a, actor.Viewer); err != nil {
-					return err
-				}
-			}
-		}
-		err = a.tx.QueryRowContext(ctx, "SELECT "+a.store.jsonText("data", "id")+" FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?"+physicalLock, a.workspace, f.physicalKey()).Scan(&actual)
-		if code := DatabaseErrorCode(err); code == "mysql_3572" || code == "postgres_55P03" {
-			// NOWAIT did not spend the database wait budget. In particular,
-			// do not classify PostgreSQL 55P03 as an elapsed lock timeout.
-			return ErrConcurrentWrite
-		}
-		if errors.Is(err, sql.ErrNoRows) || err == nil && actual != key.ID {
-			return ErrRecordJournalCoverage
-		}
-		if err != nil {
 			return err
 		}
 		// Time-based expiry need not advance the epoch while the callback

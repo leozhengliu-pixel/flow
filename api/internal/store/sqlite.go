@@ -143,7 +143,7 @@ func (s *SQLiteStore) lockWorkspaceWritesTx(ctx context.Context) (*sqlTx, error)
 	if err := s.writeMu.LockContext(ctx); err != nil {
 		return nil, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		s.writeMu.Unlock()
 		return nil, err
@@ -421,6 +421,9 @@ func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) 
 			defer retry.release()
 			for attempt := range 3 {
 				var err error
+				if attempt == 2 && peer {
+					ctx = withLastPeerBuild(ctx)
+				}
 				switch {
 				case attempt == 0 && inSlot && peer && canRetryFullReload(ctx):
 					full := context.WithValue(ctx, optimisticResidentReloadKey{}, true)
@@ -1645,20 +1648,72 @@ func (s *SQLiteStore) BootstrapForContext(ctx context.Context, workspaceKey stri
 	return clone, true
 }
 
-func (s *SQLiteStore) CycleForCalendar(id, token string) (domain.Cycle, bool) {
-	if cycle, found, handled := s.installedCycleForCalendar(id, token); handled {
-		return cycle, found
+func (s *SQLiteStore) CycleForCalendar(ctx context.Context, id, token string) (domain.Cycle, bool, error) {
+	if workspace, handled := s.installedCycleForCalendar(ctx, id, token); handled {
+		if workspace == "" {
+			return domain.Cycle{}, false, nil
+		}
+		return s.storedCycleForCalendar(ctx, workspace, id, token)
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, data := range s.workspaces {
 		for _, cycle := range data.Cycles {
 			if cycle.ID == id && cycle.CalendarToken != "" && cycle.CalendarToken == token {
-				return cycle, true
+				return cycle, true, nil
 			}
 		}
 	}
-	return domain.Cycle{}, false
+	return domain.Cycle{}, false, nil
+}
+
+// storedCycleForCalendar reads the feed's cycle from SQL. The feed has no
+// session and nothing compared the installed copy with SQL for it, so the
+// copy only tells which workspace the cycle is in.
+func (s *SQLiteStore) storedCycleForCalendar(ctx context.Context, workspace, id, token string) (domain.Cycle, bool, error) {
+	var raw []byte
+	err := s.db.QueryRowContext(ctx, `SELECT `+s.residentRecordBodyColumn()+` FROM workspace_metadata_records WHERE workspace_key=? AND field='cycles' AND `+s.metadataRecordKeyEquals("record_key", "?"), workspace, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s.unsplitCycleForCalendar(ctx, workspace, id, token)
+	}
+	if err != nil {
+		return domain.Cycle{}, false, err
+	}
+	if err := s.validateResidentRecordBody(raw); err != nil {
+		return domain.Cycle{}, false, err
+	}
+	var cycle domain.Cycle
+	if err := json.Unmarshal(raw, &cycle); err != nil {
+		return domain.Cycle{}, false, err
+	}
+	if cycle.ID != id || cycle.CalendarToken == "" || cycle.CalendarToken != token {
+		return domain.Cycle{}, false, nil
+	}
+	return cycle, true, nil
+}
+
+// unsplitCycleForCalendar finds the cycle where cycles have no rows of their
+// own: the workspace keeps the whole collection in its root document while an
+// ID is repeated or too long for a row. Otherwise the cycle is deleted.
+func (s *SQLiteStore) unsplitCycleForCalendar(ctx context.Context, workspace, id, token string) (cycle domain.Cycle, found bool, err error) {
+	err = s.withCurrentRecords(ctx, workspace, []string{"cycles"}, func(owner *ResourceRead) error {
+		return owner.visitNativeID(ctx, "cycles", id, func(_ int, node metadataLogicalNode) error {
+			value, err := owner.node(ctx, node, false)
+			if err != nil {
+				return err
+			}
+			candidate := value.Interface().(domain.Cycle)
+			if candidate.CalendarToken == "" || candidate.CalendarToken != token {
+				return nil
+			}
+			cycle, found = exactCopyValue(value).Interface().(domain.Cycle), true
+			return ErrMetadataIterationDone
+		})
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Cycle{}, false, nil
+	}
+	return cycle, found, err
 }
 
 // installedCycleForCalendar is CycleForCalendar on a bounded store, whose
@@ -1666,26 +1721,26 @@ func (s *SQLiteStore) CycleForCalendar(id, token string) (domain.Cycle, bool) {
 // workspace's cycles are read from its legacy view, in workspace key order.
 // handled is false flag off and on a store without installed sources (a test
 // view), which read the image as before.
-func (s *SQLiteStore) installedCycleForCalendar(id, token string) (domain.Cycle, bool, bool) {
+func (s *SQLiteStore) installedCycleForCalendar(ctx context.Context, id, token string) (workspace string, handled bool) {
 	if s.metadataResidency == nil || s.coldParent != nil {
-		return domain.Cycle{}, false, false
+		return "", false
 	}
 	for _, key := range s.WorkspaceKeys() {
 		view, release, handled := s.coldAccessorView(context.Background(), "CycleForCalendar", key, []string{"cycles"})
 		if !handled {
-			return domain.Cycle{}, false, false
+			return "", false
 		}
 		if view == nil {
 			release()
 			continue
 		}
-		cycle, found := view.CycleForCalendar(id, token)
+		_, found, err := view.CycleForCalendar(ctx, id, token)
 		release()
-		if found {
-			return cycle, true, true
+		if err == nil && found {
+			return key, true
 		}
 	}
-	return domain.Cycle{}, false, true
+	return "", true
 }
 
 func (s *SQLiteStore) Account() domain.AccountBootstrap {
@@ -2394,6 +2449,9 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 			return err
 		}
 	}
+	if err := checkExpectedAuthzEpoch(ctx, tx, data.Workspace.ID); err != nil {
+		return err
+	}
 	if err := s.persistWorkspaceTx(ctx, tx, workspaceKey, before, data, raw, event, base); err != nil {
 		return err
 	}
@@ -2449,6 +2507,11 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 	data.Notifications = nil
 	data.NotificationDeliveries = nil
 	if base != nil {
+		if before != nil && issues != nil {
+			if err := lockRetiredRecords(ctx, tx, workspaceKey, *before, data, base); err != nil {
+				return err
+			}
+		}
 		kinds := []string{}
 		for kind, present := range map[string]bool{"delivery": deliveries != nil, "notification": notifications != nil, "activity": activities != nil, "comment": comments != nil} {
 			if present {
@@ -2691,6 +2754,7 @@ func (s *SQLiteStore) UpdateWorkspace(ctx context.Context, workspaceKey string, 
 				// The rename has committed, so repair before serving the new
 				// key without turning a deferred install into a failed write.
 				if err := s.ReloadWorkspace(context.WithoutCancel(ctx), next); err != nil {
+					s.markUnpublished(next)
 					slog.Warn("bounded metadata: renamed workspace refresh deferred")
 				}
 			}

@@ -107,7 +107,7 @@ func TestProjectScopedSummaryParallelActors(t *testing.T) {
 				if strings.Contains(q, "FROM auth_users WHERE id=? FOR SHARE") {
 					profile++
 				}
-				if strings.Contains(q, "FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=? FOR UPDATE NOWAIT") {
+				if strings.Contains(q, "FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=? FOR UPDATE") {
 					physical++
 				}
 				if !strings.HasPrefix(q, "UPDATE workspace_metadata_records SET data=") {

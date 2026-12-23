@@ -103,6 +103,22 @@ func testLastBuildOffLock(t *testing.T, peerInstall bool) {
 				coldIncrementalAssertExact(t, peer, view, ws, "last optimistic attempt")
 				return
 			}
+			if peerInstall && strings.HasSuffix(mode, "conflict") {
+				// The last build keeps its progress at the revision it read,
+				// and is not taken for current.
+				if err != nil {
+					t.Fatal(err)
+				}
+				state, err := view.WorkspacePeerState(t.Context(), ws)
+				if now, _, _ := view.residentStamp(ws); err != nil || state.Current || !metadataStampPrecedes(start, now) || now.revision >= state.MetadataRevision {
+					t.Fatalf("installed %+v from %+v, SQL %+v: %v", now, start, state, err)
+				}
+				if err := view.ReloadWorkspace(WithPeerInstall(t.Context()), ws); err != nil {
+					t.Fatal(err)
+				}
+				coldIncrementalAssertExact(t, peer, view, ws, "refresh after the last build")
+				return
+			}
 			if (strings.HasSuffix(mode, "conflict") || mode == "generation") && !errors.Is(err, errResidentReloadRace) || strings.HasSuffix(mode, "cancel") && !errors.Is(err, context.Canceled) {
 				t.Fatalf("unexpected result: %v", err)
 			}

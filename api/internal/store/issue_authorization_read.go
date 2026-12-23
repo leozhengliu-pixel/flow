@@ -27,6 +27,9 @@ type IssueWriteAuthorizationRequest struct {
 	// PolicyNeutral marks a point write that cannot change authorization
 	// (IssueUpdatePolicyNeutral). Its commit holds the epoch shared.
 	PolicyNeutral bool
+	// Snapshot decides a point policy from the caller's pinned snapshot
+	// alone. The installed workspace is neither read nor compared.
+	Snapshot bool
 }
 
 func (r *IssueWriteAuthorizationRead) HasPointPolicy() bool {
@@ -51,6 +54,7 @@ type IssueWriteAuthorizationRead struct {
 	pointStamp              copyStamp
 	pointEpoch              string
 	pointCredential         bool
+	snapshot                bool
 	pointPathCandidate      string
 	once                    sync.Once
 }
@@ -68,6 +72,9 @@ func (r *IssueWriteAuthorizationRead) Close() {
 }
 
 func (r *IssueWriteAuthorizationRead) Context(ctx context.Context) (context.Context, error) {
+	if r.snapshot {
+		return ctx, ctx.Err() // The write carries its own WriteAuthority.
+	}
 	ctx, err := r.installed.Context(ctx)
 	if err == nil && r.HasPointPolicy() && r.pointEpoch != "" {
 		ctx = context.WithValue(ctx, issuePointWritePolicyKey{}, r)
@@ -137,7 +144,7 @@ func (s *SQLiteStore) validateIssuePointWrite(ctx context.Context, tx *sqlTx, wo
 		(s.dialect != "sqlite" || read.pointCredential || readSQLiteSessionPolicyEpoch(ctx, tx, workspaceID, read.pointEpoch) != epoch) {
 		return issuePointPolicyChanged(!read.pointCredential && s.dialect == "sqlite")
 	}
-	return err
+	return beforeCommitReadError(ctx, err)
 }
 
 func (r *IssueWriteAuthorizationRead) TransferOutput(ctx context.Context) error {
@@ -183,6 +190,9 @@ func (s *SQLiteStore) BeginIssueWriteAuthorizationRead(ctx context.Context, user
 		return nil, ErrIssueQuery
 	}
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
+	if request.Snapshot {
+		return s.beginIssueSnapshotAuthorization(ctx, userID, key, request)
+	}
 	installed, found, err := s.BeginInstalledMetadataRead(ctx, request.Query.Workspace)
 	if err != nil || !found {
 		if err == nil {

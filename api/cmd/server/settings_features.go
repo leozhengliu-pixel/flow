@@ -626,7 +626,7 @@ func (s *server) moveWorkspaceLabelToTeams(w http.ResponseWriter, r *http.Reques
 	id := r.PathValue("id")
 	moved := []domain.IssueLabel{}
 	// Only issues carrying the label change.
-	ctx := store.WithMutationScope(r.Context(), store.MutationScope{LabelIssues: []string{id}})
+	ctx := store.WithMutationScope(r.Context(), store.MutationScope{LabelIssues: []string{id}, Retires: retiredRecords("labels", id)})
 	ctx = store.WithLabelAutomationScope(ctx, func(domain.Bootstrap) []string { return []string{id} })
 	ctx, postCommit := store.WithPostCommitPlan(ctx, "label.moved_to_teams")
 	err := s.store.MutateWorkspaceWithAggregate(ctx, workspaceKey(r), "label.moved_to_teams", id, func(data *domain.Bootstrap) (string, error) {

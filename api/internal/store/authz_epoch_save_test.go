@@ -47,7 +47,7 @@ func TestAuthzEpochEditorSaveLegacyOwner(t *testing.T) {
 		ctx := WithMetadataOutputOwner(withMutationAggregateID(t.Context(), ref), func(close func()) bool { t.Cleanup(close); return true })
 		var shared, exclusive bool
 		ctx = WithSQLStatementObserver(ctx, func(q string) {
-			if strings.Contains(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=") {
+			if strings.Contains(q, " FROM workspace_authz_epochs WHERE workspace_id=") {
 				shared = shared || strings.Contains(q, "FOR SHARE")
 				exclusive = exclusive || strings.Contains(q, "FOR UPDATE")
 			}

@@ -646,7 +646,7 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 		}
 		state := &oauthMetadataBoundedTx{inputs: &issueHotInputs{store: s, source: stored}, handed: map[string][]int{}, before: map[metadataRecordKey][]byte{}}
 		defer state.close()
-		tx, err := s.db.BeginTx(ctx, nil)
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
 			return err
 		}

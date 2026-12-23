@@ -73,7 +73,7 @@ func TestPointProjectArchiveLateAggregate(t *testing.T) {
 		}
 	})
 	ctx := WithSQLStatementObserver(t.Context(), func(query string) {
-		if !strings.HasPrefix(query, "SELECT epoch FROM workspace_authz_epochs") {
+		if !strings.HasPrefix(query, "SELECT generation FROM record_journal_mode") {
 			return
 		}
 		attempts++

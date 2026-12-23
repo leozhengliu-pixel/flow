@@ -1,10 +1,8 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 )
@@ -159,8 +157,15 @@ func lockFieldVersions(tx *sqlTx, workspace string, fields []string, expected ma
 			return ErrMetadataRecordQuery
 		}
 		if _, ok := expected[field]; !ok {
-			_, err := tx.ExecContext(ctx, "INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES(?,?,0) ON CONFLICT(workspace_key,field) DO NOTHING", workspace, field)
-			if err != nil {
+			reserve := "INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES(?,?,0) ON CONFLICT(workspace_key,field) DO "
+			if field == writing {
+				// MySQL shares an existing row for DO NOTHING. Two writers
+				// could then never raise their locks.
+				reserve += "UPDATE SET version=metadata_field_versions.version"
+			} else {
+				reserve += "NOTHING"
+			}
+			if _, err := tx.ExecContext(ctx, reserve, workspace, field); err != nil {
 				return err
 			}
 		}
@@ -191,72 +196,9 @@ func fenceLock(tx *sqlTx, write bool) string {
 // per identity, even for both encodings, fit below 999 per statement.
 const recordFenceBatch = 200
 
-func fenceRecords(tx *sqlTx, workspace string, read, write []RecordKey, source *metadataLogicalSource) error {
-	if len(read)+len(write) == 0 {
-		return nil
-	}
-	if _, err := validateFenceSource(tx, workspace, source); err != nil {
-		return err
-	}
-	exclusive := make(map[RecordKey]bool, len(read)+len(write))
-	for _, key := range read {
-		exclusive[key] = false
-	}
-	for _, key := range write {
-		exclusive[key] = true
-	}
-	keys := slices.SortedFunc(maps.Keys(exclusive), func(a, b RecordKey) int {
-		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID))
-	})
-	var conflicts []metadataRecordKey
-	// Lock the union in key order, taking each key's strongest mode once.
-	for len(keys) != 0 {
-		update := exclusive[keys[0]]
-		n := 1
-		for n < min(len(keys), recordFenceBatch) && exclusive[keys[n]] == update {
-			n++
-		}
-		part := keys[:n]
-		keys = keys[n:]
-		var absent []RecordKey
-		for _, key := range part {
-			if !validMetadataKey(key) {
-				return ErrMetadataRecordQuery
-			}
-			_, present, err := source.versionOf(key.Kind, key.ID)
-			if err != nil {
-				return err
-			}
-			if !present {
-				absent = append(absent, key)
-			}
-		}
-		actual, err := tx.reserveAndLockVersions(workspace, part, absent, update)
-		if err != nil {
-			return err
-		}
-		for _, key := range part {
-			expected, present, err := source.versionOf(key.Kind, key.ID)
-			if err != nil {
-				return err
-			}
-			row, found := actual[key]
-			if !found && !present && tx.dialect != "sqlite" {
-				return ErrRecordJournalCoverage
-			}
-			if present != (found && !row.deleted) || present && expected != row.version {
-				conflicts = append(conflicts, metadataRecordKey{key.Kind, key.ID})
-			}
-		}
-	}
-	if len(conflicts) > 0 {
-		return &errRecordVersionConflict{keys: conflicts}
-	}
-	return nil
-}
-
-// reserveAndLockVersions also supports create-only operations. Their expected
-// state is always absence, independent of what the local replica has seen.
+// reserveAndLockVersions locks the versions of part, whose absent keys have
+// no row to lock yet. A create expects absence, independent of what the local
+// replica has seen.
 func (tx *sqlTx) reserveAndLockVersions(workspace string, part, absent []RecordKey, update bool) (map[RecordKey]lockedRecordVersion, error) {
 	if tx.dialect != "sqlite" && len(absent) > 0 {
 		if err := tx.reserveAbsentRecords(workspace, absent, update); err != nil {
@@ -293,11 +235,13 @@ func (tx *sqlTx) reserveAbsentRecords(workspace string, keys []RecordKey, update
 	}
 	q := "INSERT INTO record_versions(workspace_key,field,record_key,version,deleted) VALUES " +
 		strings.TrimSuffix(strings.Repeat("(?,?,?,0,1),", len(keys)), ",")
-	if tx.dialect == "mysql" && update {
-		// Avoid a shared-to-exclusive upgrade on a duplicate key.
-		q += " ON DUPLICATE KEY UPDATE version=version"
+	q += " ON CONFLICT(workspace_key,field,record_key) DO "
+	if update {
+		// Lock a duplicate exclusively and in key order. MySQL would share
+		// it for DO NOTHING and PostgreSQL would skip it.
+		q += "UPDATE SET version=record_versions.version"
 	} else {
-		q += " ON CONFLICT(workspace_key,field,record_key) DO NOTHING"
+		q += "NOTHING"
 	}
 	if _, err := tx.ExecContext(tx.context(), q, args...); err != nil {
 		return err
@@ -364,7 +308,9 @@ func (tx *sqlTx) lockedRecordAdvanced(before, after int64) bool {
 // Drop only unused reservations. No caller can observe a synthetic tombstone
 // after commit, and a real create (including create followed by delete) wins.
 func (tx *sqlTx) releaseRecordReservations() error {
-	for workspace, keys := range tx.fenceReservations {
+	for _, workspace := range sortedKeys(tx.fenceReservations) {
+		keys := tx.fenceReservations[workspace]
+		slices.SortFunc(keys, compareRecordKeys)
 		for part := range slices.Chunk(keys, recordFenceBatch) {
 			where, args := recordFencePredicate(workspace, part, false)
 			if _, err := tx.ExecContext(tx.context(), "DELETE FROM record_versions WHERE version=0 AND deleted=1 AND "+where, args...); err != nil {

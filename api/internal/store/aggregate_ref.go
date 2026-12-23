@@ -476,10 +476,14 @@ var aggregateRefCheck atomic.Pointer[func(string)]
 // Keep those extra reads visible separately, without changing the spool's
 // monotonic counters. Like CountMetadataReadsForTesting, these process-wide
 // measurements require an isolated workload.
-var aggregateCheckSpoolReads atomic.Int64
+var aggregateCheckSpoolReads, aggregateCheckSpoolBytes atomic.Int64
 
 func AggregateCheckSpoolReadsForTesting() int64 {
 	return aggregateCheckSpoolReads.Load()
+}
+
+func AggregateCheckSpoolBytesForTesting() int64 {
+	return aggregateCheckSpoolBytes.Load()
 }
 
 // CheckAggregateRefsForTesting compares typed aggregate resolutions with the
@@ -548,9 +552,10 @@ func CollectAggregateRefDiffsForTesting() (finish func(out io.Writer) int) {
 // record), which typing fixes. An external reference has no collection.
 func checkAggregateRef(ref RecordKey, values func() (any, any, any), report func(string)) {
 	reads, searches := aggregateRecordReads.Load(), aggregateImageSearches.Load()
-	before := metadataLogicalSpoolReadCalls.Load()
+	calls, bytes := metadataLogicalSpoolReadCalls.Load(), metadataLogicalSpoolReadBytes.Load()
 	typed, legacy, within := values()
-	aggregateCheckSpoolReads.Add(metadataLogicalSpoolReadCalls.Load() - before)
+	aggregateCheckSpoolReads.Add(metadataLogicalSpoolReadCalls.Load() - calls)
+	aggregateCheckSpoolBytes.Add(metadataLogicalSpoolReadBytes.Load() - bytes)
 	aggregateRecordReads.Store(reads)
 	aggregateImageSearches.Store(searches)
 	switch {

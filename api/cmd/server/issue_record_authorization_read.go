@@ -111,7 +111,8 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 				}
 			}
 		}
-		if !patch && !issueBootstrap {
+		// The policy moved in every attempt, and none of them refused the caller.
+		if !patch && !issueBootstrap && !directory {
 			writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "Workspace access changed during the read")
 			return
 		}
@@ -122,6 +123,9 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 }
 
 func deferAuthorizationRetry(r *http.Request, err error) bool {
+	if admitted := writeAdmissionFrom(r.Context()); admitted != nil && admitted.rule.prepare != nil && !admitted.installed {
+		return false // restartWrite repeats these, and never reloads the workspace.
+	}
 	retry, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry)
 	if retry == nil || !errors.Is(err, store.ErrResourceAccessChanged) && !errors.Is(err, store.ErrAccessChanged) {
 		return false
@@ -169,6 +173,8 @@ func (s *server) boundedIssueRecordAuthorizationMetadata(r *http.Request) (domai
 	if point && issueIdentifierPattern.MatchString(parts[2]) {
 		request.PathReference = parts[2]
 	}
+	_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	request.Snapshot = point && pinned
 	if len(parts) > 4 && parts[3] == "comments" {
 		request.CommentIssueID, request.CommentID = parts[2], parts[4]
 	}
@@ -203,7 +209,8 @@ func (s *server) boundedIssueRecordAuthorizationMetadata(r *http.Request) (domai
 	if err != nil {
 		return domain.Bootstrap{}, err
 	}
-	if read.HasPointPolicy() {
+	if read.HasPointPolicy() && !request.Snapshot {
+		// A pinned read is checked when its snapshot ends.
 		if err := s.validateReadCredential(r); err != nil {
 			read.Close()
 			return domain.Bootstrap{}, err

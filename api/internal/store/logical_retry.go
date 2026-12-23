@@ -353,12 +353,13 @@ func metadataLogicalPatchRecordsWith(ctx context.Context, source *metadataLogica
 	})
 }
 
-// Catch up before the first coordinated attempt. Each attempt still checks
+// Catch up before the first coordinated attempt, with a full reload if the
+// missing changes cannot be proven. Each attempt still checks
 // its own locked source. A race unwinds both locks before mutationAttempts
 // calls refresh, including on the over-limit path.
 func (s *SQLiteStore) scopedWriterAttempts(ctx context.Context, workspace string, coordinated bool, attempts int, attempt func(context.Context) error, refresh func(error) error) error {
 	if coordinated && s.coordinator != nil {
-		if err := s.RefreshInstalledMetadataSource(ctx, workspace); err != nil {
+		if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
 			return PreWriteDatabaseError(err)
 		}
 	}

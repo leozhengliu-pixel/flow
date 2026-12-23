@@ -485,28 +485,25 @@ func (f *documentDeleteFence) persist(ctx context.Context, a *smallRecordAttempt
 	return requested, nil
 }
 
-// Match attachment's order: physical document, document version, member,
-// exclusive epoch, root. Hold none of these locks across the callback.
-func (f *documentDeleteFence) lockDocument(ctx context.Context, a *smallRecordAttempt) error {
+// lock takes the document's row, the root version and then the document's
+// version. The caller already holds the actor's grants and locks the epoch
+// afterwards. None of these locks is held across the callback.
+func (f *documentDeleteFence) lock(ctx context.Context, a *smallRecordAttempt) error {
 	if err := a.lockArrayRecord(ctx, f.key.Kind, f.key.ID); err != nil {
 		return err
+	}
+	root, err := a.lockRootVersion(ctx, a.shareLock)
+	if err != nil {
+		return err
+	}
+	if root != f.root {
+		return ErrConcurrentWrite
 	}
 	versions, err := a.tx.lockRecordVersions(a.workspace, []RecordKey{f.key}, true)
 	if err != nil {
 		return err
 	}
 	if v, ok := versions[f.key]; !ok || v.deleted || v.version != f.version {
-		return ErrConcurrentWrite
-	}
-	return nil
-}
-
-func (f *documentDeleteFence) lockRoot(ctx context.Context, a *smallRecordAttempt) error {
-	var root int64
-	if err := a.tx.QueryRowContext(ctx, "SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0"+a.shareLock, a.workspace).Scan(&root); err != nil {
-		return err
-	}
-	if root != f.root {
 		return ErrConcurrentWrite
 	}
 	return checkRecordJournalCoverage(ctx, a.tx, a.workspace)

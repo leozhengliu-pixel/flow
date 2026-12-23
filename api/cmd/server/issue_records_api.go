@@ -587,23 +587,25 @@ func (s *server) issuePatchTarget(r *http.Request, query store.IssueRecordQuery,
 }
 
 func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
-	var input domain.IssueUpdateInput
-	if !decodeStrictJSON(w, r, &input) {
-		return
-	}
-	// The legacy route shares the field-level precondition, checked against
-	// change history under the issue lock in UpdateIssueRecord.
-	if len(input.DocumentUpdateIDs) > 10_000 || slices.ContainsFunc(input.DocumentUpdateIDs, func(id string) bool { return len(id) > 191 }) {
-		writeError(w, http.StatusBadRequest, "Too many document updates")
-		return
-	}
-	if input.Title != nil {
-		if err := checkIssueTitle(strings.TrimSpace(*input.Title)); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+	if admitted := writeAdmissionFrom(r.Context()); admitted != nil && admitted.issueUpdate != nil {
+		plan := admitted.issueUpdate
+		admitted.issueUpdate = nil
+		ctx, ok := s.localStoreIssueWriteContext(w, r, plan.query.Workspace)
+		if !ok || s.commitIssueUpdate(w, r, ctx, plan) {
+			return
+		}
+		// Collections stored in the workspace root need the installed copy,
+		// and the writer that has no admitted authority.
+		*r = *r.WithContext(store.WithWriteAuthority(r.Context(), nil))
+		if !s.authorizeInstalledWrite(w, r) {
 			return
 		}
 	}
-	metadata, query, err := s.issueRecordsQuery(r)
+	var input domain.IssueUpdateInput
+	if !decodeStrictJSON(w, r, &input) || !checkIssueUpdateInput(w, input) {
+		return
+	}
+	_, query, err := s.issueRecordsQuery(r)
 	if err != nil {
 		issueRequestAccessError(w, r, err)
 		return
@@ -612,71 +614,161 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id := r.PathValue("id")
+	plan := s.prepareIssueUpdate(w, r, input, r.PathValue("id"), store.ChatMutationKey(ctx) == "")
+	if plan == nil {
+		return
+	}
+	defer plan.release()
+	s.commitIssueUpdate(w, r, ctx, plan)
+}
+
+func checkIssueUpdateInput(w http.ResponseWriter, input domain.IssueUpdateInput) bool {
+	// The legacy route shares the field-level precondition, checked against
+	// change history under the issue lock in UpdateIssueRecord.
+	if len(input.DocumentUpdateIDs) > 10_000 || slices.ContainsFunc(input.DocumentUpdateIDs, func(id string) bool { return len(id) > 191 }) {
+		writeError(w, http.StatusBadRequest, "Too many document updates")
+		return false
+	}
+	if input.Title != nil {
+		if err := checkIssueTitle(strings.TrimSpace(*input.Title)); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return false
+		}
+	}
+	return true
+}
+
+// issueUpdatePlan is what an update reads before it writes. An admitted write
+// reads it in the snapshot that authorized it.
+type issueUpdatePlan struct {
+	id         string
+	input      domain.IssueUpdateInput
+	metadata   domain.Bootstrap
+	query      store.IssueRecordQuery
+	before     domain.Issue
+	related    []string
+	references *issueReferenceProjection
+	release    func()
+}
+
+func issueUpdateTarget(s *server, r *http.Request) string {
+	var input domain.IssueUpdateInput
+	if !boundedIssuePointPatchRequest(r) || !peekStrictRequestJSON(r, &input) {
+		return ""
+	}
+	_, id, _, _ := issuePathReference(r.URL.Path)
+	return id
+}
+
+// issueUpdateGrant runs the ordinary resource check on the snapshot's rows.
+func issueUpdateGrant(s *server, r *http.Request, admitted *writeAdmission) (bool, error) {
+	data, err := s.boundedIssueRecordAuthorizationMetadata(r)
+	if err != nil {
+		return false, err
+	}
+	if data.Workspace.ID != admitted.workspaceID {
+		return false, nil
+	}
+	*r = *r.WithContext(context.WithValue(r.Context(), issueRecordAuthorizationKey{}, &issueRecordAuthorization{path: r.URL.Path, workspace: admitted.workspace, userID: admitted.actor, data: data}))
+	return s.resourceAllowedLegacy(r, admitted.workspace, admitted.actor), nil
+}
+
+func prepareAdmittedIssueUpdate(s *server, w http.ResponseWriter, r *http.Request, admitted *writeAdmission) bool {
+	var input domain.IssueUpdateInput
+	if !peekStrictRequestJSON(r, &input) {
+		writeAuthorizationBodyError(w, r)
+		return false
+	}
+	if !checkIssueUpdateInput(w, input) {
+		return false
+	}
+	_, id, _, _ := issuePathReference(r.URL.Path)
+	// The writer decides a no-op, on the locked row.
+	admitted.issueUpdate = s.prepareIssueUpdate(w, r, input, id, false)
+	return admitted.issueUpdate != nil
+}
+
+// prepareIssueUpdate returns nil when it has written the response. The caller
+// releases the plan's metadata.
+func (s *server) prepareIssueUpdate(w http.ResponseWriter, r *http.Request, input domain.IssueUpdateInput, id string, answerNoop bool) (plan *issueUpdatePlan) {
+	metadata, query, err := s.issueRecordsQuery(r)
+	if err != nil {
+		issueRequestAccessError(w, r, err)
+		return nil
+	}
 	query.Filter = store.IssueFilter{Field: "id", Values: []string{id}}
 	query.Limit = 1
 	query.Archived = "all"
 	page, err := s.issuePatchTarget(r, query, id)
 	if err != nil {
 		issueRecordsErrorFor(w, r, err)
-		return
+		return nil
 	}
 	if len(page.Items) == 0 {
 		// The path may name the issue by its identifier, or by one it had
 		// before it moved to another team.
-		if resolved, resolveErr := s.store.AuthorizedIssueRecordID(r.Context(), query, id); resolveErr == nil && resolved != id {
+		resolved, resolveErr := s.store.AuthorizedIssueRecordID(r.Context(), query, id)
+		if authorizationRetryAfter(resolveErr) > 0 {
+			issueRecordsErrorFor(w, r, resolveErr)
+			return nil
+		}
+		if resolveErr == nil && resolved != id {
 			id = resolved
 			query.Filter = store.IssueFilter{Field: "id", Values: []string{id}}
 			if page, err = s.store.QueryIssueRecords(r.Context(), query); err != nil {
 				issueRecordsErrorFor(w, r, err)
-				return
+				return nil
 			}
 		}
 	}
 	if len(page.Items) == 0 {
 		writeError(w, 404, "issue not found")
-		return
+		return nil
 	}
 	if !s.authDisabled && issuePermissionRank(issueRole(s, metadata, page.Items[0])) < issuePermissionRank("editor") {
 		writeError(w, http.StatusForbidden, issueEditForbiddenMessage)
-		return
+		return nil
 	}
-	if input.ExpectedVersion == nil && issueUpdateIsNoop(page.Items[0], input) && store.ChatMutationKey(ctx) == "" {
+	if input.ExpectedVersion == nil && answerNoop && issueUpdateIsNoop(page.Items[0], input) {
 		if read, _ := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead); read.HasPointPolicy() {
 			if err := s.validateReadCredential(r); err != nil {
 				issueRecordsErrorFor(w, r, err)
-				return
+				return nil
 			}
 			if err := read.ValidatePointPolicy(r.Context()); err != nil {
 				if !deferAuthorizationRetry(r, err) {
 					issueRecordsErrorFor(w, r, err)
 				}
-				return
+				return nil
 			}
 		}
 		projected, projectionErr := s.projectIssueRecordReferences(r, metadata, query, []domain.Issue{page.Items[0]})
 		if projectionErr != nil {
 			issueRecordsErrorFor(w, r, projectionErr)
-			return
+			return nil
 		}
 		writeJSON(w, http.StatusOK, projected[0])
-		return
+		return nil
 	}
+	release := func() {}
 	if s.store.BoundedMetadataEnabled() {
 		// The same projection and destination checks over one installed
 		// generation, without the complete workspace.
 		if s.authDisabled {
 			filterBootstrapForAPIKey(&metadata, r)
 			if !s.boundedIssueUpdatePresence(w, r, query.Workspace, input) {
-				return
+				return nil
 			}
 		} else {
-			var release func()
 			var ok bool
 			if metadata, release, ok = s.boundedIssueUpdateTargets(w, r, query.Workspace, input); !ok {
-				return
+				return nil
 			}
-			defer release()
+			defer func() {
+				if plan == nil {
+					release()
+				}
+			}()
 		}
 	} else {
 		if !s.authDisabled {
@@ -705,20 +797,20 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 			}
 			if err != nil {
 				issueRecordsErrorFor(w, r, err)
-				return
+				return nil
 			}
 		}
 		filterBootstrapForAPIKey(&metadata, r)
 		if input.ProjectID != nil && *input.ProjectID != "" && !slices.ContainsFunc(metadata.Projects, func(project domain.Project) bool { return project.ID == *input.ProjectID }) {
 			writeError(w, 403, "Project is outside your teams")
-			return
+			return nil
 		}
 		if input.CycleID != nil && *input.CycleID != "" && !slices.ContainsFunc(metadata.Cycles, func(cycle domain.Cycle) bool { return cycle.ID == *input.CycleID }) {
 			writeError(w, 403, "Cycle is outside your teams")
-			return
+			return nil
 		}
 		if !s.authorizeIssueAssignee(w, r, query.Workspace, metadata.Users, input.AssigneeID) {
-			return
+			return nil
 		}
 	}
 	if input.TeamID != nil && *input.TeamID != page.Items[0].Team.ID {
@@ -726,18 +818,21 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 		// from the workspace sequence).
 		if message := issueTeamMoveForbidden(s, metadata, *input.TeamID); message != "" {
 			writeError(w, http.StatusForbidden, message)
-			return
+			return nil
 		}
-		ctx = store.WithIssueRenumbering(ctx)
 	}
 	extra := []string{}
 	if input.ParentID != nil && *input.ParentID != "" {
 		parentQuery := query
 		parentQuery.Filter = store.IssueFilter{Field: "id", Values: []string{*input.ParentID}}
 		parent, err := s.store.QueryIssueRecords(r.Context(), parentQuery)
+		if authorizationRetryAfter(err) > 0 {
+			issueRecordsErrorFor(w, r, err)
+			return nil
+		}
 		if err != nil || len(parent.Items) == 0 {
 			writeError(w, 403, "Parent issue is outside your teams")
-			return
+			return nil
 		}
 		extra = append(extra, *input.ParentID)
 	}
@@ -750,7 +845,7 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 			boundary, err := s.store.QueryIssueRecords(r.Context(), store.IssueRecordQuery{Workspace: query.Workspace, TeamIDs: []string{stateTeamID}, StateIDs: []string{*input.StateID}, Sort: "sortOrder", Direction: direction, Archived: "all", Limit: 1})
 			if err != nil {
 				issueRecordsErrorFor(w, r, err)
-				return
+				return nil
 			}
 			if len(boundary.Items) > 0 {
 				extra = append(extra, boundary.Items[0].ID)
@@ -764,13 +859,45 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 	references, err := s.loadIssueReferenceProjection(r.Context(), query, before, issueUpdateReferenceTargets(input))
 	if err != nil {
 		issueRecordsErrorFor(w, r, err)
-		return
+		return nil
 	}
 	if err := s.decorateAgentSessionStates(r.Context(), query.Workspace, page.Items[:1]); err != nil {
 		issueRecordsErrorFor(w, r, err)
-		return
+		return nil
 	}
-	mutationScope := store.IssueMutationScope{RelatedIDs: extra, IncludeFamily: input.StateID != nil || input.ParentID != nil, Payload: input}
+	return &issueUpdatePlan{id: id, input: input, metadata: metadata, query: query, before: page.Items[0], related: extra, references: references, release: release}
+}
+
+// answerIssueUpdateRefusal answers what respondMutation would call an internal
+// error: an update that was refused with nothing written.
+func answerIssueUpdateRefusal(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case storeBusyRetryAfter(err) > 0:
+		return false // An outage says nothing about the issue.
+	case errors.Is(err, store.ErrAuthForbidden), errors.Is(err, store.ErrResourceAccessChanged), errors.Is(err, store.ErrIssueQuery):
+		issueRecordsErrorFor(w, r, err)
+	case errors.Is(err, store.ErrRecordJournalUnavailable):
+		// The journal is being rebuilt or switched.
+		(&metadataReadGate{}).busy(w, busyDeadlineRetryAfter)
+	case errors.Is(err, sql.ErrNoRows):
+		writeError(w, http.StatusNotFound, "issue not found") // Deleted since it was read.
+	default:
+		return false
+	}
+	return true
+}
+
+// commitIssueUpdate returns false only when an admitted write needs the
+// installed workspace. Nothing is written then, nor answered.
+func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx context.Context, plan *issueUpdatePlan) bool {
+	id, input, metadata, query, before := plan.id, plan.input, plan.metadata, plan.query, plan.before
+	if input.TeamID != nil && *input.TeamID != before.Team.ID {
+		ctx = store.WithIssueRenumbering(ctx)
+	}
+	mutationScope := store.IssueMutationScope{RelatedIDs: plan.related, IncludeFamily: input.StateID != nil || input.ParentID != nil, Payload: input}
+	if before.ParentID != nil {
+		mutationScope.KnownParentID = *before.ParentID
+	}
 	var rebaseVersion int64
 	if r.Header.Get("X-Flow-Local-Mutation") != "" {
 		mutationScope.RebaseVersion = &rebaseVersion
@@ -820,29 +947,40 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 		stageIssueCollaborationWork(postCommit, query.Workspace, *issue, previousDocumentID, input.DocumentUpdateIDs)
 		return nil
 	})
-	if deferAuthorizationRetry(r, err) {
-		return
+	if errors.Is(err, store.ErrIssueWriteShape) {
+		return false
+	}
+	if s.restartWrite(r, err) || deferAuthorizationRetry(r, err) {
+		return true
 	}
 	if errors.Is(err, store.ErrIssueVersion) {
 		if updated.AgentSessionID == before.AgentSessionID {
-			updated.AgentSessionState = page.Items[0].AgentSessionState
+			updated.AgentSessionState = before.AgentSessionState
 		}
-		references.apply(&updated, query)
+		plan.references.apply(&updated, query)
 		writeVersionConflict(w, updated)
-		return
+		return true
 	}
-	if errors.Is(err, store.ErrAuthForbidden) {
-		issueRecordsErrorFor(w, r, err)
-		return
+	if answerIssueUpdateRefusal(w, r, err) {
+		return true
 	}
 	if err == nil && rebaseVersion > 0 {
 		w.Header().Set("X-Flow-Local-Rebase-Version", strconv.FormatInt(rebaseVersion, 10))
 	}
 	if updated.AgentSessionID == before.AgentSessionID {
-		updated.AgentSessionState = page.Items[0].AgentSessionState
+		updated.AgentSessionState = before.AgentSessionState
 	}
-	references.apply(&updated, query)
+	if err == nil && updated.Version == before.Version && input.ExpectedVersion == nil && issueUpdateIsNoop(before, input) {
+		// An edit that changes nothing answers like a read, with usage counts.
+		for i := range updated.Labels {
+			if j := slices.IndexFunc(before.Labels, func(label domain.IssueLabel) bool { return label.ID == updated.Labels[i].ID }); j >= 0 {
+				updated.Labels[i].IssueCount = before.Labels[j].IssueCount
+			}
+		}
+	}
+	plan.references.apply(&updated, query)
 	respondMutation(w, err, http.StatusOK, updated)
+	return true
 }
 
 func (s *server) getIssueRecordContext(w http.ResponseWriter, r *http.Request) {
@@ -1046,6 +1184,7 @@ func issueRecordsErrorFor(w http.ResponseWriter, r *http.Request, err error) {
 	// a denial, although it also matches ErrAuthForbidden.
 	retryAfter := storeBusyRetryAfter(err)
 	if errors.Is(err, store.ErrResourceAccessChanged) {
+		noteWriteRefusal(w, err)
 		retryAfter = authorizationRetryAfter(err)
 	} else if errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrEventAccessStale) {
 		writeError(w, http.StatusForbidden, "You don't have access to this workspace")

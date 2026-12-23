@@ -2106,7 +2106,6 @@
     "TestRecordFenceFieldStorage": 1.19,
     "TestRecordFenceLocks": 7.05,
     "TestRecordFenceMissingDeleteRecreate": 0.8,
-    "TestRecordFenceMixedBatch": 0.78,
     "TestRecordFenceSnapshot": 1.06,
     "TestRecurringNormalizationBodyIndependent": 0.54,
     "TestRecurringNormalizationCancellationAdmission": 0.69,

@@ -17,6 +17,11 @@ import (
 
 var ErrResourceAccessChanged = errors.New("resource access metadata changed during read")
 
+// ErrAccessPolicyMoved refuses a resolved policy because the workspace's epoch
+// moved since. The change can be another person's: a caller that resolves the
+// access again may find it unchanged.
+var ErrAccessPolicyMoved = fmt.Errorf("access policy moved: %w", ErrAuthForbidden)
+
 // AccessContext owns an immutable policy. Exported identity fields are also
 // checked against that policy, so copying or editing them cannot widen access.
 type AccessContext struct {
@@ -298,7 +303,7 @@ func (s *SQLiteStore) ValidateAccess(ctx context.Context, access AccessContext) 
 			return err
 		}
 		if epoch != access.AuthzEpoch {
-			return ErrAuthForbidden
+			return ErrAccessPolicyMoved
 		}
 		return nil
 	}
@@ -312,7 +317,7 @@ func (s *SQLiteStore) ValidateAccess(ctx context.Context, access AccessContext) 
 		return errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 	}
 	if current.AuthzEpoch != access.AuthzEpoch {
-		return ErrAuthForbidden
+		return ErrAccessPolicyMoved
 	}
 	return nil
 }

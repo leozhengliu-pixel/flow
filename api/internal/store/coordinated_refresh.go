@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 // The installed revision matched the snapshot, but its compact directory
@@ -21,9 +22,13 @@ func (s *SQLiteStore) refreshCoordinatedSource(ctx context.Context, workspace st
 
 func (s *SQLiteStore) refreshCoordinatedSourceWithRetry(ctx context.Context, workspace string, discussion bool) error {
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
-	ctx = context.WithValue(ctx, peerInstallKey{}, false)
+	ctx = wholeWorkspaceContext(context.WithValue(ctx, peerInstallKey{}, false))
 	if discussion {
 		ctx = withDiscussionBuild(ctx)
+	}
+	var refused *metadataLogicalSource
+	if s.metadataResidency != nil {
+		refused = s.publicationDirectory(workspace)
 	}
 	initial := s.RefreshInstalledMetadataSource(ctx, workspace)
 	if initial == nil || (!s.metadataResidency.requireCoverage && s.testViewOwner == nil) || ctx.Value(refreshWithoutWaitKey{}) != nil || errors.Is(initial, errResidentReloadRace) || !errors.Is(initial, errMutationCopyStale) {
@@ -32,6 +37,20 @@ func (s *SQLiteStore) refreshCoordinatedSourceWithRetry(ctx context.Context, wor
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	return s.recoverCoordinatedSource(ctx, workspace, discussion, refused, initial)
+}
+
+// publicationDirectory identifies the known directory, nil without one. Only
+// compare the result: it is not retained.
+func (s *SQLiteStore) publicationDirectory(workspace string) *metadataLogicalSource {
+	coldPublishKnownMu.Lock()
+	defer coldPublishKnownMu.Unlock()
+	return coldPublishKnownStates[coldLabelCacheKey{s.metadataResidency, workspace}].source
+}
+
+// recoverCoordinatedSource takes the build slot after a delta was refused
+// with initial, when the known directory was refused.
+func (s *SQLiteStore) recoverCoordinatedSource(ctx context.Context, workspace string, discussion bool, refused *metadataLogicalSource, initial error) error {
 	ctx, unlock, err := s.metadataResidency.reloadBuilds.acquireReload(ctx, workspace, reloadBuildRole(ctx, "coordinated"))
 	if err != nil {
 		return err
@@ -42,16 +61,33 @@ func (s *SQLiteStore) refreshCoordinatedSourceWithRetry(ctx context.Context, wor
 		return err
 	}
 	if s.metadataResidency.requireCoverage {
+		// Whoever held the slot may have rebuilt the directory, and another
+		// write may have landed since. Catch up from that shared build. A
+		// discussion reopens its authorization below instead.
+		if known := s.publicationDirectory(workspace); !discussion && known != nil && known != refused &&
+			!coldIncrementalDisabled.Load() && ctx.Value(coldReloadFullKey{}) == nil {
+			err := s.reloadPublicationInSlot(ctx, workspace, true, false)
+			if errors.Is(err, errResidentReloadRace) {
+				return errors.Join(ErrDatabaseWriteBusy, errMutationCopyStale, err)
+			}
+			if !errors.Is(err, errMutationCopyStale) && !errors.Is(err, errColdPublishInexact) {
+				return err
+			}
+			refused, initial = known, err
+		}
+		reason := refreshFallbackReason(refused != nil, initial)
 		if discussion && canRetryFullReload(ctx) && !coldIncrementalDisabled.Load() && ctx.Value(coldReloadFullKey{}) == nil {
 			// The recheck no longer matches. The first refusal was about
 			// a different observation, not a failed delta to this revision.
 			// Reopen authorization or the mutation in its existing retry loop.
-			var refused *currentProjectReuseError
-			if errors.As(initial, &refused) {
+			var reuse *currentProjectReuseError
+			if errors.As(initial, &reuse) {
 				return errors.Join(errMutationCopyStale, errResidentReloadRace)
 			}
+			noteColdPublishFallback(reason)
 			err = s.recoverDiscussionSource(ctx, workspace)
 		} else {
+			noteColdPublishFallback(reason)
 			_, err = s.reloadResidentWorkspaceOptimistic(ctx, workspace)
 		}
 	} else {
@@ -71,6 +107,19 @@ func (s *SQLiteStore) refreshCoordinatedSourceWithRetry(ctx context.Context, wor
 		return errors.Join(ErrDatabaseWriteBusy, errMutationCopyStale, err)
 	}
 	return err
+}
+
+// refreshFallbackReason names why a refresh rebuilds in full. The counter
+// keeps the part before the colon (coldPublishFallbacks).
+func refreshFallbackReason(directory bool, err error) string {
+	if !directory {
+		return "refresh without directory"
+	}
+	if _, reason, ok := strings.Cut(err.Error(), errColdPublishInexact.Error()+": "); ok {
+		reason, _, _ = strings.Cut(reason, "\n")
+		return "refresh " + reason
+	}
+	return "refresh unusable directory"
 }
 
 // A peer can advance SQL while we normalize the private image. Patch it

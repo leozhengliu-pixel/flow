@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -174,6 +175,53 @@ func TestRowWritesRecoverLostPublication(t *testing.T) {
 				t.Fatalf("refresh used %d full builds and %d deltas, want %d and %d", trace.FullAttempts, trace.DeltaAttempts, full, delta)
 			}
 		})
+	}
+}
+
+// Writers that queued behind a full rebuild share its directory. A write that
+// landed in between costs them a delta, not a rebuild each.
+func TestQueuedRefreshSharesRebuiltDirectory(t *testing.T) {
+	f, _, _, _ := statePointFixture(t, false)
+	w := f.data.Workspace.URLKey
+	s := coldIncrementalReloadedView(t, f, w)
+	rename := func(name string) {
+		t.Helper()
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), w, "state.peer", "", nil, func(data *domain.Bootstrap) error {
+			data.Projects[0].Name = name
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const reason = "refresh without directory"
+	count := func() int64 {
+		counter, ok := coldPublishFallbackReasons.Load(reason)
+		if !ok {
+			return 0
+		}
+		return counter.(*atomic.Int64).Load()
+	}
+	rename("First")
+	forgetColdPublications(s.metadataResidency, w)
+	before := count()
+	var first WorkspaceReloadTrace
+	if err := s.refreshCoordinatedSource(WithWorkspaceReloadTrace(t.Context(), &first), w); err != nil {
+		t.Fatal(err)
+	}
+	if first.FullAttempts != 1 || count() != before+1 {
+		t.Fatalf("first writer used %d full builds, %d counted", first.FullAttempts, count()-before)
+	}
+	rename("Second")
+	var queued WorkspaceReloadTrace
+	// Both writers found no directory. This one gets the slot second.
+	if err := s.recoverCoordinatedSource(WithWorkspaceReloadTrace(t.Context(), &queued), w, false, nil, errMutationCopyStale); err != nil {
+		t.Fatal(err)
+	}
+	if queued.FullAttempts != 0 || queued.DeltaAttempts != 1 || count() != before+1 {
+		t.Fatalf("queued writer used %d full builds and %d deltas, %d counted", queued.FullAttempts, queued.DeltaAttempts, count()-before)
+	}
+	if err := s.checkResidentMutationCopy(t.Context(), w); err != nil {
+		t.Fatal("queued writer left a stale source", err)
 	}
 }
 

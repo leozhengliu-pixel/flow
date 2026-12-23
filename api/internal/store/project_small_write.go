@@ -35,7 +35,7 @@ func (s *SQLiteStore) writeProjectResources(ctx context.Context, workspace, id, 
 	if hasAudit && audit.UserID != "" && (!hasActor || audit.UserID != actor.ID) {
 		return ErrAuthForbidden
 	}
-	if !keyed && (actor.App || actor.Via != nil || hasAudit && audit.ActorType != "" && audit.ActorType != AuditActorUser) {
+	if !projectWriterCredentialed(ctx, actor) || !keyed && hasAudit && audit.ActorType != "" && audit.ActorType != AuditActorUser {
 		return ErrAuthForbidden
 	}
 	err := s.smallRecordWrite(ctx, workspace, keyed, func(ctx context.Context, a *smallRecordAttempt) error {
@@ -198,19 +198,21 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 			return mutate(data, nil)
 		})
 	}
-	if !s.SmallRecordWritesEnabled() || input.TemplateID != "" {
+	// Links to initiatives also edit the initiatives' project lists.
+	if !s.SmallRecordWritesEnabled() || input.TemplateID != "" || len(input.Initiatives) != 0 {
 		return legacy()
 	}
 	simple := simpleProjectCreate(ctx, input)
 	_, keyed := ctx.Value(projectResourceCredentialKey{}).(projectResourceCredential)
 	_, session := ctx.Value(projectResourceSessionKey{}).(projectResourceSession)
+	_, run := ctx.Value(projectResourceRunScopeKey{}).(projectResourceRunScope)
 	// Only a server without authentication leaves the team to the callback. A
 	// request with a credential to recheck stays with the fence.
-	defaultTeam := simple && len(input.TeamIDs) == 0 && !keyed && !session
+	defaultTeam := simple && len(input.TeamIDs) == 0 && !keyed && !session && !run
 	if simple {
 		actor, _ := actorFromContext(ctx)
 		audit, hasAudit := AuditRequestFrom(ctx)
-		if hasAudit && audit.UserID != "" && audit.UserID != actor.ID || !keyed && (actor.App || actor.Via != nil || actor.OAuthClientID != "" || hasAudit && audit.ActorType != "" && audit.ActorType != AuditActorUser) {
+		if !projectWriterCredentialed(ctx, actor) || hasAudit && (audit.UserID != "" && audit.UserID != actor.ID || !keyed && audit.ActorType != "" && audit.ActorType != AuditActorUser) {
 			return ErrAuthForbidden
 		}
 	}

@@ -209,11 +209,12 @@ func TestCommitRolledBack(t *testing.T) {
 		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "23503"}, &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "P0001"},
 		pgx.ErrTxCommitRollback,
 		&mysql.MySQLError{Number: 1213, SQLState: [5]byte{'4', '0', '0', '0', '1'}},
+		&mysql.MySQLError{Number: 1205, SQLState: [5]byte{'H', 'Y', '0', '0', '0'}},
 	}
 	open := []error{
 		&pgconn.PgError{SeverityUnlocalized: "FATAL", Code: "57P01"}, &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "08006"},
 		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40003"},
-		&mysql.MySQLError{Number: 1205, SQLState: [5]byte{'H', 'Y', '0', '0', '0'}}, &mysql.MySQLError{Number: 1180, SQLState: [5]byte{'H', 'Y', '0', '0', '0'}},
+		&mysql.MySQLError{Number: 1180, SQLState: [5]byte{'H', 'Y', '0', '0', '0'}},
 		&mysql.MySQLError{Number: 1053, SQLState: [5]byte{'0', '8', 'S', '0', '1'}}, mysql.ErrInvalidConn, driver.ErrBadConn, io.ErrUnexpectedEOF,
 		context.Canceled, context.DeadlineExceeded,
 	}

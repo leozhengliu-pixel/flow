@@ -47,7 +47,7 @@ func TestPointProjectArchiveRechecksInputs(t *testing.T) {
 			ctx := WithSQLStatementObserver(WithWorkspaceReloadTrace(t.Context(), &trace), func(query string) {
 				// Interleave after the snapshot closes but before the first
 				// lock. No wall-clock sleeps or shared test hooks.
-				if !strings.HasPrefix(query, "SELECT epoch FROM workspace_authz_epochs") {
+				if !strings.HasPrefix(query, "SELECT generation FROM record_journal_mode") {
 					return
 				}
 				attempts++

@@ -20,6 +20,7 @@ type documentSaveFence struct {
 	create   *documentCreateFence
 	issues   map[string]storedIssueRecord
 	reverse  []string
+	projects int64
 	settings map[string]int64
 	grants   []domain.DocumentPermission
 }
@@ -303,22 +304,40 @@ func (e *residentDocumentEdit) readSaveRecipients(ctx context.Context, tx *sqlTx
 	return rows.Err()
 }
 
+// Project versions increase on every change, including deletion. Only
+// version-zero reservations disappear. An equal sum in the same journal
+// generation rules out a new reverse link without parsing project histories
+// again under the document lock. A changed sum only repeats the lookup.
+func (e *residentDocumentEdit) projectVersionSum(ctx context.Context, tx *sqlTx) (int64, error) {
+	var sum int64
+	err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(version),0) FROM record_versions WHERE workspace_key=? AND field='projects'", e.workspace).Scan(&sum)
+	return sum, err
+}
+
 // Imported resources can reference a document without a matching ProjectIDs
 // entry. Select only their keys. A peer adding a reverse link invalidates
 // this document's resource list, an unrelated project edit does not.
 func (e *residentDocumentEdit) reverseProjects(ctx context.Context, tx *sqlTx) ([]string, error) {
 	id := e.base.selectedID
 	resources := e.store.jsonText("p.data", "resources")
-	var match string
+	// History can dwarf the resource list. Only decode a project that
+	// contains the ID bytes or a JSON escape that could encode them.
+	// CASE keeps the expensive predicate behind the byte test even if
+	// the optimizer reorders the WHERE terms.
+	var candidate, match string
 	switch tx.dialect {
 	case "mysql":
+		candidate = "LOCATE(?,p.data)>0 OR LOCATE(CHAR(92),p.data)>0"
 		match = "JSON_CONTAINS(" + resources + ",JSON_OBJECT('id',?))"
 	case "postgres":
+		candidate = "POSITION(convert_to(CAST(? AS text),'UTF8') IN p.data)>0 OR POSITION(decode('5c','hex') IN p.data)>0"
 		match = "(" + resources + ")::jsonb @> jsonb_build_array(jsonb_build_object('id',CAST(? AS text)))"
 	default:
+		candidate = "instr(CAST(p.data AS BLOB),CAST(? AS BLOB))>0 OR instr(CAST(p.data AS BLOB),x'5c')>0"
 		match = "EXISTS (SELECT 1 FROM json_each(p.data,'$.resources') r WHERE json_extract(r.value,'$.id')=?)"
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT p.record_key FROM workspace_metadata_records p WHERE p.workspace_key=? AND p.field='projects' AND "+match+" ORDER BY p.record_key", e.workspace, id)
+	rows, err := tx.QueryContext(ctx, "SELECT p.record_key FROM workspace_metadata_records p WHERE p.workspace_key=? AND p.field='projects' AND CASE WHEN "+
+		candidate+" THEN "+match+" ELSE FALSE END ORDER BY p.record_key", e.workspace, id, id)
 	if err != nil {
 		return nil, err
 	}
@@ -342,6 +361,11 @@ func (e *residentDocumentEdit) readSaveLinks(ctx context.Context, tx *sqlTx) err
 	ids := slices.Clone(e.profile.request.ProjectIDs)
 	issues := slices.Clone(e.profile.scope.IssueIDs)
 	if doc, ok := b.selectedDocument(); ok {
+		sum, err := e.projectVersionSum(ctx, tx)
+		if err != nil {
+			return err
+		}
+		e.saveFence.projects = sum
 		reverse, err := e.reverseProjects(ctx, tx)
 		if err != nil {
 			return err
@@ -454,12 +478,18 @@ func (e *residentDocumentEdit) checkSaveFence(ctx context.Context, tx *sqlTx, ba
 		if id != e.base.selectedID {
 			return ErrConcurrentWrite
 		}
-		reverse, err := e.reverseProjects(ctx, tx)
+		sum, err := e.projectVersionSum(ctx, tx)
 		if err != nil {
 			return err
 		}
-		if !slices.Equal(reverse, f.reverse) {
-			return ErrConcurrentWrite
+		if sum != f.projects {
+			reverse, err := e.reverseProjects(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(reverse, f.reverse) {
+				return ErrConcurrentWrite
+			}
 		}
 	}
 	// The document is already locked. Take each linked project in key

@@ -95,7 +95,9 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 	previous := r.logical[workspace]
 	committed := candidate.committedStamp()
 	if metadataStampPrecedes(committed, r.stamps[workspace]) || previous != nil && metadataStampPrecedes(committed, previous.committedStamp()) {
-		markDroppedCommit(previous)
+		if markDroppedCommit(previous) {
+			s.markUnpublished(workspace)
+		}
 		r.mu.Unlock()
 		return candidate
 	}
@@ -106,6 +108,7 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 			// before an unknown generation can stand in for SQL.
 			if previous != nil && previous.Stamp().workspaceID == committed.workspaceID && previous.Stamp() != committed {
 				previous.behind.Store(true)
+				s.markUnpublished(workspace)
 			}
 			r.mu.Unlock()
 			return candidate
@@ -115,6 +118,7 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 				// Another workspace used the remaining capacity after our
 				// preflight. Keep the previous image and require catch-up.
 				previous.behind.Store(true)
+				s.markUnpublished(workspace)
 				r.mu.Unlock()
 				return candidate
 			}
@@ -124,6 +128,9 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 	if previous != nil && previous.behind.Load() && candidate.Stamp().revision < 0 {
 		// A patch of a generation that lacks a peer's commit still lacks it.
 		candidate.behind.Store(true)
+		if previous.lacksOwnCommit() {
+			s.markUnpublished(workspace)
+		}
 	}
 	if policy != nil {
 		// The new cost fits the current policy limit. Swap the policy
@@ -147,12 +154,14 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 // generation is dropped. A generation with an exact stamp was certified at
 // a later revision and contains that commit. One with an unknown stamp was
 // patched from a generation that may predate it, so it no longer vouches for
-// SQL: readers recover from SQL and the next writer reloads. The caller holds
-// the residency lock.
-func markDroppedCommit(installed *metadataLogicalSource) {
-	if installed != nil && installed.Stamp().revision < 0 {
-		installed.behind.Store(true)
+// SQL: readers recover from SQL and the next writer reloads. It reports that
+// second case. The caller holds the residency lock.
+func markDroppedCommit(installed *metadataLogicalSource) bool {
+	if installed == nil || installed.Stamp().revision >= 0 {
+		return false
 	}
+	installed.behind.Store(true)
+	return true
 }
 
 // A lock-free document commit and a workspace reload can finish installing
