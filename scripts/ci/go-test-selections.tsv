@@ -447,6 +447,7 @@ dialect	./cmd/server	TestRuntimeTypedSourceHold
 dialect	./cmd/server	TestSCIMGroupOrTeamDifferential
 dialect	./cmd/server	TestSCIMNativeDirectoryDifferential
 dialect	./cmd/server	TestSanitizeBootstrapDifferential
+dialect	./cmd/server	TestSavingAnInitiativeForAPersonFollowsTheSetting
 dialect	./cmd/server	TestScaleAPIDocumentProjectionMatchesLegacy
 dialect	./cmd/server	TestScaleAuthorizationRouteBudget
 dialect	./cmd/server	TestScaleAPIKeyCreateTeamBudget
@@ -877,6 +878,7 @@ dialect	./cmd/server	TestThreadSubscriptionRoutesDifferential
 dialect	./cmd/server	TestTimeInputTeamLabelHTTP
 dialect	./cmd/server	TestToolAnswersAndRepeatedCalls
 dialect	./cmd/server	TestToolsNeedWhatTheirRoutesNeed
+dialect	./cmd/server	TestToolsNeedWorkspacePermission
 dialect	./cmd/server	TestToolsOfAnApplicationNeedThePersonsPermission
 dialect	./cmd/server	TestTrashAuthorizationGolden
 dialect	./cmd/server	TestTrashRestoreAuthorizationGolden
