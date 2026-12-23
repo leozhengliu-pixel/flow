@@ -90,13 +90,23 @@ func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Reques
 	}
 	tasks, err := list(r.Context(), workspace, ref, appID)
 	if err != nil {
-		respondMutation(w, err, http.StatusOK, nil)
+		writeCodingReadFailure(w, err)
 		return
 	}
 	visible := []domain.AgentTask{}
 	now := time.Now()
-	// Coding-session checks need only the viewer and role. Read the workspace
-	// view once per request and keep just those, not the copy itself.
+	var loopSessions []string
+	for _, task := range tasks {
+		if !s.authDisabled && task.ResourceType == codingAnchorLoop && codingAnchorResource(task) {
+			loopSessions = append(loopSessions, task.CodingSessionID)
+		}
+	}
+	loops, err := s.visibleCodingLoopAnchors(r, workspace, loopSessions)
+	if err != nil {
+		writeCodingReadFailure(w, err)
+		return
+	}
+	// Read the viewer and role once for the other coding anchors.
 	var codingViewer *struct {
 		user domain.User
 		role string
@@ -113,6 +123,9 @@ func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Reques
 					role string
 					err  error
 				}{data.Viewer, data.ViewerRole, err}
+			}
+			if !s.authDisabled && task.ResourceType == codingAnchorLoop && !loops.allowsTask(task, codingViewer.user, codingViewer.role, false) {
+				continue
 			}
 			viewer := taskListViewer{domain.User{ID: codingViewer.user.ID, App: codingViewer.user.App}, codingViewer.role}
 			result = decision{viewer, codingViewer.err == nil && codingAnchorAccess(codingViewer.user, codingViewer.role, task) == nil}

@@ -155,11 +155,23 @@ func TestApplicationTaskIdentityDifferential(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		workspace := f.data.Workspace.URLKey
+		loop := domain.Loop{ID: idgen.New("sw20-loop-"), Level: "workspace", Name: "Weekly", OwnerID: f.principals[3].user.ID}
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "loop.created", loop.ID, nil, func(data *domain.Bootstrap) error {
+			data.Loops = append(data.Loops, loop)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		tasks := []domain.AgentTask{}
 		for _, anchor := range []string{codingAnchorAgentChat, codingAnchorPullRequest, codingAnchorLoop} {
-			task := domain.AgentTask{ID: idgen.New("mention_"), WorkspaceKey: workspace, AppUserID: f.data.Viewer.ID, CreatorID: f.principals[3].user.ID, ResourceType: anchor, CodingSessionID: "sw20-session"}
-			if err := repo.CreateMentionTask(t.Context(), task); err != nil {
-				t.Fatal(err)
+			id := idgen.New("sw20-session-")
+			task := domain.AgentTask{ID: "coding_" + id, WorkspaceKey: workspace, AppUserID: f.data.Viewer.ID, CreatorID: loop.OwnerID, ResourceType: anchor, ResourceID: idgen.New("sw20-source-"), CodingSessionID: id, Status: "pending"}
+			session := domain.CodingSession{ID: id, WorkspaceKey: workspace, AgentSessionID: task.ID, CreatorID: task.CreatorID, Source: anchor, SourceID: task.ResourceID, CreatedAt: time.Now().UTC()}
+			if anchor == codingAnchorLoop {
+				session.LoopID = loop.ID
+			}
+			if _, created, err := repo.CreateCodingSession(t.Context(), session, task, ""); err != nil || !created {
+				t.Fatalf("create %s session: created=%v err=%v", anchor, created, err)
 			}
 			tasks = append(tasks, task)
 		}

@@ -552,11 +552,32 @@ func (s *server) loadPulseSummary(r *http.Request) (domain.PulseSummary, error) 
 	}
 	aiAllowed := s.pulseAIAllowed(settings, role)
 	now := time.Now().UTC()
-	if cached := notification.PulseSummary; cached != nil && restrict == nil {
-		retry := aiAllowed && !cached.AI && cached.RetryAt != nil && !now.Before(*cached.RetryAt)
-		if !retry && (aiAllowed || !cached.AI) {
-			return *cached, nil
+	// The model sees all inputs together, so reuse the whole summary only
+	// while the reader can still see each of its source updates.
+	type source struct{ kind, id, update string }
+	visible := make(map[source]bool, len(updates))
+	for _, update := range updates {
+		ref := update.ref
+		visible[source{ref.Kind, ref.SourceID, ref.ID}] = true
+	}
+	reusable := func(cached *domain.PulseSummary) bool {
+		if cached == nil || restrict != nil || cached.AI && !aiAllowed {
+			return false
 		}
+		if aiAllowed && !cached.AI && cached.RetryAt != nil && !now.Before(*cached.RetryAt) {
+			return false
+		}
+		for _, section := range cached.Sections {
+			for _, item := range section.Items {
+				if !visible[source{section.Kind, item.SourceID, item.UpdateID}] {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if reusable(notification.PulseSummary) {
+		return *notification.PulseSummary, nil
 	}
 	summary := s.buildPulseSummary(r.Context(), notification, updates, aiAllowed, now)
 	if restrict != nil {
@@ -567,7 +588,7 @@ func (s *server) loadPulseSummary(r *http.Request) (domain.PulseSummary, error) 
 		// Keep a summary another request stored meanwhile.
 		if item.PulseSummary == nil || previous != nil && item.PulseSummary.GeneratedAt.Equal(previous.GeneratedAt) {
 			item.PulseSummary = &summary
-		} else {
+		} else if reusable(item.PulseSummary) {
 			summary = *item.PulseSummary
 		}
 	})
