@@ -217,7 +217,8 @@ func TestEditAnswerOfToolWithoutUnreadLists(t *testing.T) {
 
 // Naming what the caller is shown costs an edit few statements more than the
 // edit alone. The limits are the ones of the edit before the answer was
-// narrowed, plus three, or ten for an application that acts for a person.
+// narrowed, plus three, four for an initiative, or ten for an application that
+// acts for a person.
 func TestEditAnswerStatements(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	if driver := os.Getenv("FLOW_TEST_DATABASE_DRIVER"); driver != "sqlite" {
@@ -283,12 +284,13 @@ func TestEditAnswerStatements(t *testing.T) {
 		before, more int64
 		send         func() int64
 	}{
-		{"a member, a project", 76, 3, rename(member, "", "/api/projects/"+bare)},
-		{"a member, a project with five dependencies", 76, 3, rename(member, "", "/api/projects/"+dependent)},
-		{"a member, an initiative with five projects", 57, 3, rename(member, "", "/api/initiatives/"+initiative)},
-		{"a key, a project in two initiatives", 73, 3, rename(nil, open, "/api/projects/"+linked)},
+		{"a member, a project", 73, 3, rename(member, "", "/api/projects/"+bare)},
+		{"a member, a project with five dependencies", 73, 3, rename(member, "", "/api/projects/"+dependent)},
+		// The fourth statement is the check of the access before the write.
+		{"a member, an initiative with five projects", 52, 4, rename(member, "", "/api/initiatives/"+initiative)},
+		{"a key, a project in two initiatives", 70, 3, rename(nil, open, "/api/projects/"+linked)},
 		{"a key of the team, a project in two initiatives", 70, 3, rename(nil, limited, "/api/projects/"+linked)},
-		{"an application for a member, a project with five dependencies", 106, 10, agent},
+		{"an application for a member, a project with five dependencies", 103, 10, agent},
 	} {
 		edit.send() // The first edit of a caller also records its activity.
 		edit.send()
