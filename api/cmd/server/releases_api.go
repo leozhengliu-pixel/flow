@@ -26,6 +26,25 @@ type issueReleasesInput struct {
 	ReleaseIDs []string `json:"releaseIds"`
 }
 
+type issueReleaseChange struct {
+	teams   map[string]bool
+	visible map[string]bool
+	apply   func([]string) ([]string, error)
+}
+
+// Limit replacements to the caller's view and check the stored pipeline
+// again on each attempt. Other associations stay as they are.
+func (change issueReleaseChange) editable(data *domain.Bootstrap, release domain.Release) bool {
+	if change.visible != nil && !change.visible[release.ID] {
+		return false
+	}
+	if change.teams == nil || release.PipelineID == "" {
+		return true
+	}
+	pipeline := releasePipelineByID(data, release.PipelineID)
+	return pipeline != nil && (len(pipeline.TeamIDs) == 0 || slices.ContainsFunc(pipeline.TeamIDs, func(id string) bool { return change.teams[id] }))
+}
+
 func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 	var input issueReleasesInput
 	if !decodeJSON(w, r, &input) {
@@ -33,9 +52,25 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 	}
 	issueID := r.PathValue("id")
 	var updated []domain.Release
+	change, tool := r.Context().Value(issueReleaseToolKey{}).(issueReleaseChange)
+	if !tool && !s.authDisabled {
+		_, access, err := s.requestIssueQueryAccess(r)
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return
+		}
+		key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+		change.teams = map[string]bool{}
+		for _, team := range access.VisibleTeamIDs {
+			if !apiKeyTeamRestrictionSelected(key) || slices.Contains(key.TeamIDs, team) {
+				change.teams[team] = true
+			}
+		}
+		if key.Actor == "app" && !apiKeyHasScope(key, "release:read") {
+			change.visible = map[string]bool{}
+		}
+	}
 	ctx := r.Context()
-	change, _ := ctx.Value(issueReleaseToolKey{}).(issueReleaseToolChange)
-	editable := change.editable
 	if s.store.BoundedMetadataEnabled() {
 		ctx = store.ContextWithIssueReleasesMutation(ctx, issueID, input.ReleaseIDs)
 	}
@@ -54,7 +89,7 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 		}
 		previous := []string{}
 		for _, release := range data.Releases {
-			if slices.Contains(release.IssueIDs, issueID) && (editable == nil || editable(data, release)) {
+			if slices.Contains(release.IssueIDs, issueID) && change.editable(data, release) {
 				previous = append(previous, release.ID)
 			}
 		}
@@ -71,7 +106,7 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 			if index < 0 {
 				return errInvalid
 			}
-			if editable != nil && !editable(data, data.Releases[index]) {
+			if !change.editable(data, data.Releases[index]) {
 				return store.ErrAuthForbidden
 			}
 			if releaseStageFrozen(data, data.Releases[index]) && !slices.Contains(data.Releases[index].IssueIDs, issueID) {
@@ -82,7 +117,7 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 		for index := range data.Releases {
 			selected := slices.Contains(ids, data.Releases[index].ID)
 			linked := slices.Contains(data.Releases[index].IssueIDs, issueID)
-			if selected == linked || !selected && editable != nil && !editable(data, data.Releases[index]) {
+			if selected == linked || !change.editable(data, data.Releases[index]) {
 				continue
 			}
 			if selected {
@@ -94,12 +129,16 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 		}
 		// A transaction retry must replace the failed attempt's response.
 		updated = updated[:0]
+		visibleIndex := func(id string) int {
+			return slices.IndexFunc(data.Releases, func(item domain.Release) bool {
+				return item.ID == id && change.editable(data, item)
+			})
+		}
 		for _, id := range ids {
-			index := slices.IndexFunc(data.Releases, func(item domain.Release) bool { return item.ID == id })
-			updated = append(updated, data.Releases[index])
+			updated = append(updated, data.Releases[visibleIndex(id)])
 		}
 		nameFor := func(id string) string {
-			index := slices.IndexFunc(data.Releases, func(item domain.Release) bool { return item.ID == id })
+			index := visibleIndex(id)
 			if index < 0 {
 				return id
 			}

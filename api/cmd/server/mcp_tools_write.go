@@ -1805,11 +1805,6 @@ func (s *server) updateMCPIssueRelations(ctx context.Context, data domain.Bootst
 
 type issueReleaseToolKey struct{}
 
-type issueReleaseToolChange struct {
-	editable func(*domain.Bootstrap, domain.Release) bool
-	apply    func([]string) ([]string, error)
-}
-
 func (s *server) updateMCPIssueReleases(ctx context.Context, actor mcpActor, data domain.Bootstrap, issueID string, args map[string]any) error {
 	resolve := func(query string) (string, error) {
 		for _, item := range data.Releases {
@@ -1838,17 +1833,7 @@ func (s *server) updateMCPIssueReleases(ctx context.Context, actor mcpActor, dat
 	for _, release := range data.Releases {
 		visible[release.ID] = true
 	}
-	editable := func(stored *domain.Bootstrap, release domain.Release) bool {
-		if !visible[release.ID] {
-			return false
-		}
-		if release.PipelineID == "" {
-			return true
-		}
-		pipeline := releasePipelineByID(stored, release.PipelineID)
-		return pipeline != nil && (len(pipeline.TeamIDs) == 0 || slices.ContainsFunc(pipeline.TeamIDs, func(id string) bool { return teams[id] }))
-	}
-	ctx = context.WithValue(store.WithIssueRecordMutations(ctx, issueID), issueReleaseToolKey{}, issueReleaseToolChange{editable: editable, apply: apply})
+	ctx = context.WithValue(store.WithIssueRecordMutations(ctx, issueID), issueReleaseToolKey{}, issueReleaseChange{teams: teams, visible: visible, apply: apply})
 	_, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPut, "/api/issue-records/"+pathID(issueID)+"/releases", map[string]string{"id": issueID}, issueReleasesInput{ReleaseIDs: ids}, s.setIssueReleases)
 	return err
 }
