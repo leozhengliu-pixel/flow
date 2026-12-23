@@ -51,10 +51,12 @@ type SQLiteStore struct {
 	// documentCanonicalRefused (tests only) refuses BeginDocumentRead's
 	// canonical hydration, as an oversized or over-budget workspace row does.
 	documentCanonicalRefused atomic.Bool
-	metadataResidency        *metadataResidency
-	projectUpdateSources     projectUpdateSourceShares // project_update_source_share.go
-	logicalTestViews         []*metadataResidency
-	viewer                   domain.User
+	// signInOff: see SetSignInOff.
+	signInOff            atomic.Bool
+	metadataResidency    *metadataResidency
+	projectUpdateSources projectUpdateSourceShares // project_update_source_share.go
+	logicalTestViews     []*metadataResidency
+	viewer               domain.User
 	// The sinks are read after every committed write; atomics keep that
 	// read from queueing behind a writer holding mu.
 	realtimeSink atomic.Pointer[func(string, domain.RealtimeEvent)]
@@ -1902,7 +1904,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			}
 		}
 		next.FormerMembers = s.formerMemberLookup(ctx, s.db, &next)
-		readers := newIssueReadersLookup(ctx, s.db, workspaceKey, stored)
+		readers := s.newIssueReadersLookup(ctx, s.db, workspaceKey, stored)
 		next.IssueReaders = readers.readers
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, s.db, workspaceKey)
 		var progressInputs projectProgressInputs

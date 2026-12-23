@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -31,7 +32,10 @@ import (
 // callback is done: the transaction may be unusable, and the notifications
 // that were left out must not be lost silently.
 type issueReadersLookup struct {
-	ctx                    context.Context
+	ctx context.Context
+	// open admits everybody: a server without sign-in opens every issue
+	// except those of an archived team.
+	open                   bool
 	q                      metadataReader
 	workspace, workspaceID string
 	// policy returns the named teams and their ancestors with their settings,
@@ -59,10 +63,14 @@ type issueReader struct {
 	app *domain.ApplicationInstallation
 }
 
+// SetSignInOff says that this server runs without sign-in: whoever reaches it
+// can open every issue.
+func (s *SQLiteStore) SetSignInOff() { s.workerOwner().signInOff.Store(true) }
+
 // newIssueReadersLookup reads the team settings from the writer's own copy.
-func newIssueReadersLookup(ctx context.Context, q metadataReader, workspace string, stored domain.Bootstrap) *issueReadersLookup {
+func (s *SQLiteStore) newIssueReadersLookup(ctx context.Context, q metadataReader, workspace string, stored domain.Bootstrap) *issueReadersLookup {
 	return &issueReadersLookup{
-		ctx: ctx, q: q, workspace: workspace, workspaceID: stored.Workspace.ID,
+		ctx: ctx, q: q, workspace: workspace, workspaceID: stored.Workspace.ID, open: s.workerOwner().signInOff.Load(),
 		policy: func(ids []string) (domain.Bootstrap, error) {
 			if ids == nil {
 				return domain.Bootstrap{Teams: stored.Teams, TeamSettings: stored.TeamSettings}, nil
@@ -83,13 +91,30 @@ func (r *issueReadersLookup) readers(issue domain.Issue, people []domain.User) m
 		return readers
 	}
 	if err := r.find(issue, people, readers); err != nil {
-		r.err = err
+		// It ends the write before anything is committed, so a deadline or a
+		// busy database is answered as one the client can wait for.
+		if sqliteBusy(err) {
+			err = fmt.Errorf("%w: %w", ErrDatabaseWriteBusy, err)
+		}
+		r.err = PreWriteDatabaseError(err)
 		clear(readers)
 	}
 	return readers
 }
 
 func (r *issueReadersLookup) find(issue domain.Issue, people []domain.User, readers map[string]bool) error {
+	if r.open {
+		policy, err := r.teamPolicy([]string{issue.Team.ID})
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(ArchivedTeamIDs(policy), issue.Team.ID) {
+			for _, person := range people {
+				readers[person.ID] = true
+			}
+		}
+		return nil
+	}
 	parent := ""
 	if issue.ParentID != nil {
 		parent = *issue.ParentID
@@ -182,10 +207,24 @@ func (r *issueReadersLookup) load(parent string, people []domain.User) error {
 	}
 	ids := []string{}
 	for _, person := range people {
-		if _, read := r.members[person.ID]; !read && !slices.Contains(ids, person.ID) {
+		if _, read := r.members[person.ID]; !read {
 			ids = append(ids, person.ID)
 		}
 	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	// A database takes a limited number of values in one statement.
+	const chunk = 500
+	for len(ids) > chunk {
+		if err := r.loadChunk("", ids[:chunk]); err != nil {
+			return err
+		}
+		ids = ids[chunk:]
+	}
+	return r.loadChunk(parent, ids)
+}
+
+func (r *issueReadersLookup) loadChunk(parent string, ids []string) error {
 	_, shared := r.grants[parent]
 	shared = shared || parent == ""
 	if len(ids) == 0 && shared {
@@ -350,6 +389,7 @@ func (r *issueEditorLookups) issueReaders(issue domain.Issue, people []domain.Us
 		}
 		r.readers = &issueReadersLookup{
 			ctx: r.ctx, q: q, workspace: r.workspace, workspaceID: r.workspaceID, admit: r.reserve,
+			open:   r.store.workerOwner().signInOff.Load(),
 			policy: r.readerPolicy,
 			snapshot: func(ids []string) ([]domain.WorkspaceMember, []domain.TeamMember, error) {
 				inputs := &issueHotInputs{store: r.store, source: r.source}

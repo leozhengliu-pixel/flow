@@ -154,10 +154,10 @@ func (r *issueEditorLookups) check() error {
 		!r.legacy && (r.tx == nil || r.tx.database != r.store.db) {
 		return r.failure(ErrMetadataRecordQuery)
 	}
-	if err := r.ctx.Err(); err != nil {
+	if err := r.ctx.Err(); err != nil && r.err == nil {
 		return r.failure(err)
 	}
-	return r.err
+	return r.err // The first failure says more than the context it ended with.
 }
 
 func (r *issueEditorLookups) bytes(column string) string {

@@ -406,7 +406,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		} else {
 			metadata.FormerMembers = s.formerMemberLookup(ctx, tx, &metadata)
 			if !s.BoundedMetadataEnabled() {
-				readers = newIssueReadersLookup(ctx, tx, workspace, storedMetadata)
+				readers = s.newIssueReadersLookup(ctx, tx, workspace, storedMetadata)
 				metadata.IssueReaders = readers.readers
 			}
 			metadata.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspace)

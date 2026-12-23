@@ -306,6 +306,7 @@ func TestTriagePassesOverPeopleWithoutAccess(t *testing.T) {
 		}
 	})
 }
+
 // Triage gives an issue to its creator, a team owner or the person on duty,
 // and a workflow tells the person its action names, only while they can open it.
 func TestAutomationsPassOverPeopleWithoutAccess(t *testing.T) {
@@ -639,12 +640,10 @@ func TestIssueRecipientsAreReadOncePerWrite(t *testing.T) {
 			}
 
 			// The read runs into the request's deadline: nothing is stored, and the
-			// answer is the one a deadline in any other read of that write gets.
+			// client is told to try again.
 			before := issueNotices(t, view, f.key, few, followers[0])
-			access, other := f.commentPastDeadline(t, view, few, 0), f.commentPastDeadline(t, view, few, 1)
-			t.Logf("comment past its deadline: status %d in the access read, %d in the next statement", access, other)
-			if access != other || access < http.StatusInternalServerError {
-				t.Errorf("comment whose access read fails: status %d, want the write's own %d", access, other)
+			if status, retryAfter := f.commentPastDeadline(t, view, few); status != http.StatusServiceUnavailable || retryAfter == "" {
+				t.Errorf("comment whose access read fails: status %d, Retry-After %q", status, retryAfter)
 			}
 			if got := issueNotices(t, view, f.key, few, followers[0]); got != before {
 				t.Errorf("a refused comment left %d notifications", got-before)
@@ -654,32 +653,28 @@ func TestIssueRecipientsAreReadOncePerWrite(t *testing.T) {
 }
 
 // commentPastDeadline posts a comment whose deadline passes during the access
-// read, or the given number of statements later, and returns the answer.
-func (f *issueRecipientsFixture) commentPastDeadline(t *testing.T, view *store.SQLiteStore, issue string, later int) int {
+// read, and returns the answer with its Retry-After.
+func (f *issueRecipientsFixture) commentPastDeadline(t *testing.T, view *store.SQLiteStore, issue string) (status int, retryAfter string) {
 	t.Helper()
 	owner := f.repo
 	f.repo = view
 	handler := f.handler(t, false)
 	f.repo = owner
-	left := -1
+	reached := false
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		handler.ServeHTTP(w, r.WithContext(store.WithSQLStatementObserver(ctx, func(query string) {
-			if left > 0 {
-				left--
-			}
 			if strings.Contains(query, "'member' AS kind") {
-				left = later
-			}
-			if left == 0 {
+				reached = true
 				<-ctx.Done()
 			}
 		})))
+		retryAfter = w.Header().Get("Retry-After")
 	}))
-	defer host.Close()
-	status := authRequestStatus(t, f.admin, http.MethodPost, host.URL+"/api/issue-records/"+issue+"/comments", map[string]any{"body": "Not stored"}, "")
-	if left != 0 {
+	status = authRequestStatus(t, f.admin, http.MethodPost, host.URL+"/api/issue-records/"+issue+"/comments", map[string]any{"body": "Not stored"}, "")
+	host.Close()
+	if !reached {
 		t.Error("the comment did not reach the access read")
 	}
 	for _, comment := range authRequest[personalDataIssueContext](t, f.admin, http.MethodGet, f.url+"/api/issue-records/"+issue+"/context", nil, "", http.StatusOK).Comments {
@@ -687,5 +682,49 @@ func (f *issueRecipientsFixture) commentPastDeadline(t *testing.T, view *store.S
 			t.Error("the refused comment was stored")
 		}
 	}
-	return status
+	return status, retryAfter
+}
+
+// A server without sign-in opens every issue for whoever reaches it, so nobody
+// is left out of its notifications either.
+func TestWithoutSignInEverybodyIsTold(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	for name, repo := range favoriteTabTestStores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newIssueRecipientsFixture(t, repo)
+			outsiderClient, outsider := f.join(t, f.url, f.admin, "Outsider", "member", f.open.ID)
+			issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.url+"/api/issues", map[string]any{"title": "Followed", "teamId": f.closed.ID}, "", http.StatusCreated)
+			record := "/api/issue-records/" + issue.ID
+			authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.url+record, map[string]any{"subscriberIds": []string{outsider.ID}}, "", http.StatusOK)
+
+			service := &server{store: repo, uploadPath: t.TempDir(), authDisabled: true}
+			for _, server := range []struct {
+				name   string
+				url    func() string
+				client *http.Client
+				reads  bool
+			}{
+				{"with sign-in", func() string { return f.url }, outsiderClient, false},
+				{"without sign-in", func() string {
+					host := httptest.NewServer(newHandler(service))
+					t.Cleanup(host.Close)
+					return host.URL
+				}, http.DefaultClient, true},
+			} {
+				url, workspace := server.url(), ""
+				if server.reads {
+					workspace = f.key
+				}
+				if opens := authRequestStatus(t, server.client, http.MethodGet, url+record, nil, workspace) == http.StatusOK; opens != server.reads {
+					t.Fatalf("%s: opens=%t, the test expects %t", server.name, opens, server.reads)
+				}
+				before := issueNotices(t, repo, f.key, issue.ID, outsider.ID)
+				// Both servers write through this store.
+				authRequest[domain.Comment](t, f.admin, http.MethodPost, f.url+record+"/comments", map[string]any{"body": server.name}, "", http.StatusCreated)
+				if told := issueNotices(t, repo, f.key, issue.ID, outsider.ID) > before; told != server.reads {
+					t.Errorf("%s: told=%t, want %t", server.name, told, server.reads)
+				}
+			}
+		})
+	}
 }

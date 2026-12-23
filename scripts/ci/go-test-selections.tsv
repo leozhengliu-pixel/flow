@@ -954,6 +954,7 @@ dialect	./cmd/server	TestWebhookChildOutputFailure
 dialect	./cmd/server	TestWebhookPreUpgradeQueueTeamScope
 dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime
+dialect	./cmd/server	TestWithoutSignInEverybodyIsTold
 dialect	./cmd/server	TestWorkerContextPreconditions
 dialect	./cmd/server	TestWorkerDefinitionDifferential
 dialect	./cmd/server	TestWorkerDefinitionSourceHold
@@ -1372,6 +1373,7 @@ dialect	./internal/store	TestIssuePermissionBodyAndListBounds
 dialect	./internal/store	TestIssuePermissionOwnershipAndScope
 dialect	./internal/store	TestIssuePermissionValueMatrix
 dialect	./internal/store	TestIssueReactionWriterGolden
+dialect	./internal/store	TestIssueReadersOfManyPeople
 dialect	./internal/store	TestIssueRecurrenceTimingOutcomes
 dialect	./internal/store	TestIssueRecurrenceTimingQuotaAndProfile
 dialect	./internal/store	TestIssueRowOwnership

@@ -163,7 +163,7 @@ func (s *SQLiteStore) createIssueRecords(ctx context.Context, workspace string, 
 		}
 		traceMark(ctx, "load")
 		metadata.FormerMembers = s.formerMemberLookup(ctx, tx, &metadata)
-		readers := newIssueReadersLookup(ctx, tx, workspace, current)
+		readers := s.newIssueReadersLookup(ctx, tx, workspace, current)
 		metadata.IssueReaders = readers.readers
 		metadata.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspace)
 		id, err := mutate(&metadata)

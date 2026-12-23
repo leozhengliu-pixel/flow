@@ -500,6 +500,9 @@ func newHandler(s *server) http.Handler {
 		s.realtime.ordered, s.realtime.node = true, realtimeNodeTag(s.coordinator.InstanceID())
 		s.realtime.mu.Unlock()
 	}
+	if s.authDisabled {
+		s.store.SetSignInOff()
+	}
 	s.store.SetRealtimeSink(s.publishRealtime)
 	s.store.SetWebhookSink(s.dispatchDomainEvent)
 	s.store.SetAgentReplyListener(s.notifyAgentReply)

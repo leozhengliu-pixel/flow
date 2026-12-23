@@ -1,11 +1,17 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"flow/api/internal/domain"
 )
 
 // Every write that hands its callback the former members also hands it the
@@ -59,5 +65,69 @@ func TestIssueWritersOfferIssueReaders(t *testing.T) {
 	}
 	if len(found) != len(without) {
 		t.Errorf("exceptions %v, found %v", without, slices.Sorted(slices.Values(found)))
+	}
+}
+
+// More people than a database takes values in one statement are read in
+// portions, and only the workspace's own members are among the readers.
+func TestIssueReadersOfManyPeople(t *testing.T) {
+	for name, open := range loopAppendStoreOpeners(t) {
+		t.Run(name, func(t *testing.T) {
+			repo := open()
+			t.Cleanup(func() { repo.Close() })
+			data := repo.Bootstrap()
+			member, err := repo.WorkspaceMember(t.Context(), data.Workspace.ID, data.Viewer.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			people := []domain.User{member.User, member.User}
+			for index := range 70000 {
+				people = append(people, domain.User{ID: fmt.Sprintf("nobody-%d", index)})
+			}
+			issue := domain.Issue{ID: "asked", Team: data.Teams[0], Permissions: []domain.IssuePermission{{SubjectType: "workspace", Role: "viewer"}}}
+			lookup := repo.newIssueReadersLookup(t.Context(), repo.db, data.Workspace.URLKey, data)
+			if readers := lookup.readers(issue, people); lookup.err != nil || len(readers) != 1 || !readers[member.User.ID] {
+				t.Fatalf("%d readers, want the member alone: %v", len(readers), lookup.err)
+			}
+		})
+	}
+}
+
+// A server without sign-in opens every issue but those of an archived team.
+func TestIssueReadersWithoutSignIn(t *testing.T) {
+	archived := time.Now()
+	data := domain.Bootstrap{Teams: []domain.Team{{ID: "private", Private: true}, {ID: "archived", ArchivedAt: &archived}}}
+	repo := &SQLiteStore{}
+	repo.SetSignInOff()
+	lookup := repo.newIssueReadersLookup(t.Context(), nil, "workspace", data)
+	for team, want := range map[string]bool{"private": true, "archived": false, "": true} {
+		if got := lookup.readers(domain.Issue{Team: domain.Team{ID: team}}, []domain.User{{ID: "anybody"}})["anybody"]; got != want || lookup.err != nil {
+			t.Errorf("team %q: %t, want %t: %v", team, got, want, lookup.err)
+		}
+	}
+}
+
+// A database that another connection holds is reported as busy, which a
+// client may wait for.
+func TestIssueReadersReportABusyDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "busy.db")
+	open := func() *sql.DB {
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		db.SetMaxOpenConns(1)
+		return db
+	}
+	holder, reader := open(), open()
+	for _, statement := range []string{`CREATE TABLE held(id INTEGER)`, `BEGIN EXCLUSIVE`} {
+		if _, err := holder.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lookup := (&SQLiteStore{}).newIssueReadersLookup(t.Context(), reader, "workspace", domain.Bootstrap{})
+	if readers := lookup.readers(domain.Issue{}, []domain.User{{ID: "somebody"}}); len(readers) != 0 || !sqliteBusy(lookup.err) || !errors.Is(lookup.err, ErrDatabaseWriteBusy) {
+		t.Errorf("%d readers from a held database: %v", len(readers), lookup.err)
 	}
 }

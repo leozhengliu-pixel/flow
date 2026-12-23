@@ -356,7 +356,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		}
 		traceMark(ctx, "load")
 		next.FormerMembers = s.formerMemberLookup(ctx, tx, &next)
-		readers := newIssueReadersLookup(ctx, tx, workspaceKey, stored)
+		readers := s.newIssueReadersLookup(ctx, tx, workspaceKey, stored)
 		next.IssueReaders = readers.readers
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspaceKey)
 		aggregateID, err := s.documentSubscriberCallback(ctx, tx, mutate)(&next)

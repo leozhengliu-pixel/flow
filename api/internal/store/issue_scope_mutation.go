@@ -409,7 +409,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		if creation == nil {
 			data.FormerMembers = s.formerMemberLookup(ctx, tx, &data)
 		}
-		readers := newIssueReadersLookup(ctx, tx, workspace, current)
+		readers := s.newIssueReadersLookup(ctx, tx, workspace, current)
 		data.IssueReaders = readers.readers
 		data.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspace)
 		commentCount := len(data.Comments[ids[0]])
