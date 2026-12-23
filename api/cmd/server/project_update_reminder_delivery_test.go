@@ -164,11 +164,11 @@ func TestProjectUpdateReminderIsMailed(t *testing.T) {
 
 // The same reminders as personal chat messages, in the member's language.
 func TestProjectUpdateReminderIsSentToChat(t *testing.T) {
-	f := newChatWorkflowFixture(t)
-	data := f.s.store.Bootstrap()
-	chatPersonalPreferences(t, f, data.Viewer.ID, &domain.NotificationChannelPreferences{Enabled: true})
+	f, p, user := newNoticeChat(t)
+	team := p.issue(t, "Reminder issue", "public", p.data.Viewer).Team.ID
+	chatPersonalPreferences(t, f, user.ID, &domain.NotificationChannelPreferences{Enabled: true})
 	// The app writes these reminders for people whose inbox is on.
-	viewer := data.Viewer.ID
+	viewer := user.ID
 	scope := store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "notificationPreferences", ID: viewer}}}
 	if err := f.s.store.MutateWorkspaceScoped(t.Context(), f.record.WorkspaceKey, "notification_preferences.updated", viewer, nil, scope, func(next *domain.Bootstrap) error {
 		preferences := next.NotificationPreferences[viewer]
@@ -180,7 +180,7 @@ func TestProjectUpdateReminderIsSentToChat(t *testing.T) {
 	}
 	for line, overdue := range map[string]bool{"A project update is overdue": true, "A project update is due soon": false} {
 		before := len(f.sent)
-		project := remindProject(t, f.s, f.record.WorkspaceKey, data.Teams[0].ID, overdue, data.Viewer.ID)
+		project := remindProject(t, f.s, p.workspace, team, overdue, user.ID)
 		chatPersonalRun(t, f)
 		found := false
 		for _, message := range f.sent[before:] {

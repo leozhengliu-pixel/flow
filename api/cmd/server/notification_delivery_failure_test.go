@@ -52,17 +52,14 @@ func (p *noticePeers) joinTeam(t *testing.T, team string) func() {
 	}
 }
 
-// A chat message whose access cannot be decided now is sent later. When its
-// job ends without it, its delivery ends too.
-func TestPersonalChatMessageWaitsForItsAccessCheck(t *testing.T) {
+// newNoticeChat is a workspace with a member who gets personal chat messages.
+// They are sent by its first server and arrive in the fixture's list.
+func newNoticeChat(t *testing.T) (*chatWorkflowFixture, *noticePeers, domain.User) {
+	t.Helper()
 	f, p := newChatWorkflowFixture(t), newNoticePeers(t)
-	service, repo := p.peers.servers[0], p.peers.stores[0]
+	repo := p.peers.stores[0]
+	f.s = p.peers.servers[0]
 	_, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Chat reader", idgen.New("chat-reader")+"@example.com", "member")
-	issue := p.issue(t, "Open issue", "public", p.data.Viewer)
-	project := idgen.New("notice_project_")
-	p.seed(t, func(data *domain.Bootstrap) {
-		data.Projects = append(data.Projects, domain.Project{ID: project, SlugID: project, Name: "Open project", TeamIDs: []string{issue.Team.ID}})
-	})
 	if err := repo.EnsureChatIntegrationsSchema(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +73,19 @@ func TestPersonalChatMessageWaitsForItsAccessCheck(t *testing.T) {
 	t.Cleanup(func() {
 		_ = repo.DeleteConnectorSecret(context.Background(), chatCredentialID(f.record))
 		_ = repo.DeleteChatIntegration(context.Background(), p.workspace, f.record.ConnectionID)
+	})
+	return f, p, user
+}
+
+// A chat message whose access cannot be decided now is sent later. When its
+// job ends without it, its delivery ends too.
+func TestPersonalChatMessageWaitsForItsAccessCheck(t *testing.T) {
+	f, p, user := newNoticeChat(t)
+	service, repo := p.peers.servers[0], p.peers.stores[0]
+	issue := p.issue(t, "Open issue", "public", p.data.Viewer)
+	project := idgen.New("notice_project_")
+	p.seed(t, func(data *domain.Bootstrap) {
+		data.Projects = append(data.Projects, domain.Project{ID: project, SlugID: project, Name: "Open project", TeamIDs: []string{issue.Team.ID}})
 	})
 	queue := func(t *testing.T) (domain.ChatJob, string) {
 		t.Helper()
