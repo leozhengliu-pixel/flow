@@ -553,7 +553,7 @@ func (s *server) runApplicationAgentWorker(ctx context.Context) {
 				default:
 					continue
 				}
-				claimed, err := s.store.ClaimApplicationTask(ctx, &task)
+				claimed, err := s.store.ClaimDueApplicationTask(ctx, &task)
 				if err != nil || !claimed {
 					<-slots
 					continue
@@ -583,7 +583,7 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 	app, closeApp, err := s.applicationAccessRead(ctx, task.AppUserID, "delivery")
 	defer closeApp()
 	// A failed read does not end the task: the next attempt asks again.
-	later := func() { _ = s.store.FinishApplicationDelivery(ctx, task, false) }
+	later := func() { _ = s.store.DeferApplicationDelivery(ctx, task, time.Minute) }
 	if accessReadFailed(err) {
 		later()
 		return
@@ -694,11 +694,18 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 		_ = s.store.FinishApplicationDelivery(ctx, task, true)
 		return
 	}
-	success := s.sendAgentSessionEvent(ctx, app, task, data, target)
+	result := s.sendAgentSessionEvent(ctx, app, task, data, target)
+	if result == "" {
+		later()
+		return
+	}
+	success := result == domain.WebhookDeliverySucceeded
 	if success {
 		// The agent now has 10 seconds to acknowledge (an activity or an
 		// external URL) before the session shows as unresponsive.
-		_ = s.store.MarkAgentTaskDelivered(ctx, task, time.Now())
+		if err := s.store.MarkAgentTaskDelivered(ctx, task, time.Now()); err != nil {
+			return
+		}
 	}
 	_ = s.store.FinishApplicationDelivery(ctx, task, success)
 }

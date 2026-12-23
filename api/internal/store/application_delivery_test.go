@@ -87,6 +87,9 @@ func TestApplicationDeliveryFailedSends(t *testing.T) {
 		if status != "pending" || lease != "" || due < formatStoredTime(start.Add(delay)) || due > formatStoredTime(time.Now().Add(delay)) {
 			t.Errorf("want pending in %s, got %s due %q lease %q", delay, status, due, lease)
 		}
+		if claimed, err := repo.ClaimDueApplicationTask(ctx, &current); err != nil || claimed {
+			t.Fatalf("claim from a stale list during backoff: %t (%v)", claimed, err)
+		}
 	}
 
 	update("attempts=500")

@@ -47,11 +47,7 @@ const (
 	webhookUserAgent       = "Flow-Webhook"
 )
 
-// webhookRetrySchedule is the delay before each retry; a delivery makes
-// len(webhookRetrySchedule)+1 attempts.
-var webhookRetrySchedule = []time.Duration{time.Minute, time.Hour, 6 * time.Hour}
-
-func webhookMaxAttempts() int { return len(webhookRetrySchedule) + 1 }
+func webhookMaxAttempts() int { return len(domain.WebhookRetrySchedule) + 1 }
 
 // Immediate first attempts run on a bounded pool; deliveries that do not get
 // a slot are picked up by the delivery scheduler a few seconds later.
@@ -1330,13 +1326,13 @@ func (s *server) attemptWebhookDelivery(ctx context.Context, delivery domain.Web
 		return delivery, err
 	}
 	started := time.Now()
-	status, body, sendErr := s.sendWebhookRequest(ctx, delivery, now)
+	status, body, sendErr := s.sendWebhookRequest(ctx, &delivery, now)
 	outcome := store.WebhookDeliveryOutcome{Succeeded: sendErr == nil, ResponseStatus: status, ResponseBody: body, Duration: time.Since(started), At: now}
 	if sendErr != nil {
 		outcome.Error = sendErr.Error()
 		if delivery.Attempt+1 < delivery.MaxAttempts {
-			index := min(delivery.Attempt, len(webhookRetrySchedule)-1)
-			next := now.Add(webhookRetrySchedule[index])
+			index := min(delivery.Attempt, len(domain.WebhookRetrySchedule)-1)
+			next := now.Add(domain.WebhookRetrySchedule[index])
 			outcome.NextAttemptAt = &next
 		}
 	}
@@ -1351,7 +1347,7 @@ func (s *server) attemptWebhookDelivery(ctx context.Context, delivery domain.Web
 }
 
 // sendWebhookRequest posts the delivery with a fresh timestamp and signature.
-func (s *server) sendWebhookRequest(ctx context.Context, delivery domain.WebhookDelivery, now time.Time) (int, string, error) {
+func (s *server) sendWebhookRequest(ctx context.Context, delivery *domain.WebhookDelivery, now time.Time) (int, string, error) {
 	timestamp := now.UnixMilli()
 	body := webhookBodyWithTimestamp(delivery.Payload, timestamp)
 	if err := integrationEndpointError(ctx, delivery.URL, s.authDisabled, outboundTrustedPrivate); err != nil {
@@ -1367,7 +1363,7 @@ func (s *server) sendWebhookRequest(ctx context.Context, delivery domain.Webhook
 	if err != nil {
 		return 0, "", err
 	}
-	setWebhookHeaders(request.Header, delivery, timestamp, secret, body)
+	setWebhookHeaders(request.Header, *delivery, timestamp, secret, body)
 	client := secureOutboundClient(webhookDeliveryTimeout, outboundTrustedPrivate)
 	if s.authDisabled && safeLocalDevelopmentURL(delivery.URL) {
 		client = &http.Client{Timeout: webhookDeliveryTimeout}
@@ -1375,6 +1371,7 @@ func (s *server) sendWebhookRequest(ctx context.Context, delivery domain.Webhook
 	if telemetry.Enabled() {
 		defer telemetry.BeginExternal(ctx, "webhook", request.URL.Hostname()).End()
 	}
+	delivery.SendResult = domain.WebhookDeliveryFailed
 	response, err := client.Do(request)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "Client.Timeout") {
@@ -1388,6 +1385,7 @@ func (s *server) sendWebhookRequest(ctx context.Context, delivery domain.Webhook
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return response.StatusCode, text, fmt.Errorf("HTTP %d", response.StatusCode)
 	}
+	delivery.SendResult = domain.WebhookDeliverySucceeded
 	return response.StatusCode, text, nil
 }
 

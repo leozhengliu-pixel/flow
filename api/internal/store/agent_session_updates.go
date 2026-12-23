@@ -34,7 +34,8 @@ func (s *SQLiteStore) UpdateAgentTaskSession(ctx context.Context, workspace, id 
 
 func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id string, lease *string, mutate func(*domain.AgentTask) error) (domain.AgentTask, error) {
 	for attempt := 0; attempt < 5; attempt++ {
-		task, err := s.AgentTask(ctx, workspace, id)
+		stored, err := s.storedAgentTask(ctx, workspace, id)
+		task := stored.AgentTask
 		if err != nil {
 			return task, err
 		}
@@ -46,12 +47,16 @@ func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id 
 		if err := mutate(&task); err != nil {
 			return task, err
 		}
-		raw, err := json.Marshal(task)
+		stored.AgentTask = task
+		if lease != nil {
+			stored.FailedSends = 0
+		}
+		raw, err := json.Marshal(stored)
 		if err != nil {
 			return task, err
 		}
-		query := `UPDATE application_agent_tasks SET data=?,stale_at=? WHERE workspace_key=? AND id=? AND version=? AND archived_at=''`
-		args := []any{raw, agentTaskStaleAt(task), workspace, id, task.Version}
+		query := `UPDATE application_agent_tasks SET data=?,stale_at=? WHERE workspace_key=? AND id=? AND version=? AND archived_at='' AND data=?`
+		args := []any{raw, agentTaskStaleAt(task), workspace, id, task.Version, stored.raw}
 		if lease != nil {
 			query += " AND lease_until=?"
 			args = append(args, *lease)

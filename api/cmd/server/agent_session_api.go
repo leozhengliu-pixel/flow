@@ -281,11 +281,14 @@ func (s *server) agentSessionTarget(ctx context.Context, app domain.ApplicationI
 	return agentSessionTarget{}, nil
 }
 
-// sendAgentSessionEvent delivers a created or prompted event. It reports
-// whether the agent accepted it (2xx within 5 seconds).
-func (s *server) sendAgentSessionEvent(ctx context.Context, app domain.ApplicationInstallation, task domain.AgentTask, data domain.Bootstrap, target agentSessionTarget) bool {
+// sendAgentSessionEvent reports the HTTP outcome, or an empty result when
+// the event could not be prepared or claimed.
+func (s *server) sendAgentSessionEvent(ctx context.Context, app domain.ApplicationInstallation, task domain.AgentTask, data domain.Bootstrap, target agentSessionTarget) string {
 	now := time.Now().UTC()
 	body, eventID := s.agentSessionEventBody(ctx, app, task, data, target, now)
+	if len(body) == 0 {
+		return ""
+	}
 	if target.webhook != nil {
 		// Through the application's webhook: logged in its delivery log and
 		// signed with the application's webhook secret.
@@ -295,19 +298,19 @@ func (s *server) sendAgentSessionEvent(ctx context.Context, app domain.Applicati
 			Action: agentSessionAction(task), URL: target.url, Payload: body, PublicTeamIDs: []string{task.TeamID}, MaxAttempts: 1, CreatedAt: now, NextAttemptAt: &now,
 		}
 		if _, err := s.store.EnqueueWebhookDelivery(ctx, delivery); err != nil {
-			return false
+			return ""
 		}
-		completed, claimed := s.runWebhookDelivery(ctx, delivery.ID, now)
-		return claimed && completed.Status == domain.WebhookDeliverySucceeded
+		completed, _ := s.runWebhookDelivery(ctx, delivery.ID, now)
+		return completed.SendResult
 	}
 	if !integrationEndpointSafe(ctx, target.url, s.authDisabled, outboundTrustedPrivate) {
-		return false
+		return ""
 	}
 	timestamp := now.UnixMilli()
 	signed := webhookBodyWithTimestamp(body, timestamp)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.url, bytes.NewReader(signed))
 	if err != nil {
-		return false
+		return ""
 	}
 	setWebhookHeaders(request.Header, domain.WebhookDelivery{ID: eventID, EventType: "AgentSessionEvent"}, timestamp, target.secret, signed)
 	client := secureOutboundClient(webhookDeliveryTimeout, outboundTrustedPrivate)
@@ -316,10 +319,13 @@ func (s *server) sendAgentSessionEvent(ctx context.Context, app domain.Applicati
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return false
+		return domain.WebhookDeliveryFailed
 	}
 	response.Body.Close()
-	return response.StatusCode >= 200 && response.StatusCode < 300
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return domain.WebhookDeliveryFailed
+	}
+	return domain.WebhookDeliverySucceeded
 }
 
 func agentSessionAction(task domain.AgentTask) string {
@@ -354,7 +360,10 @@ func (s *server) agentSessionEventBody(ctx context.Context, app domain.Applicati
 		payload["issue"] = data.Issues[0]
 		session["issue"] = data.Issues[0]
 	} else if task.ResourceType == "document" && len(data.Documents) == 1 {
-		loaded := s.documentWithVersions(ctx, data.Workspace.URLKey, data.Documents[0])
+		loaded, err := s.readDocumentWithVersions(ctx, data.Workspace.URLKey, data.Documents[0])
+		if err != nil {
+			return nil, ""
+		}
 		document = &loaded
 		payload["document"] = loaded
 		session["document"] = loaded
@@ -370,13 +379,17 @@ func (s *server) agentSessionEventBody(ctx context.Context, app domain.Applicati
 	// content records keyed by the resource; a project's own comments live on
 	// the project record.
 	var comments []domain.Comment
+	var readErr error
 	switch {
 	case issue != nil:
-		comments, _, _ = s.store.IssueContent(ctx, task.WorkspaceKey, issue.ID)
+		comments, _, readErr = s.store.IssueContent(ctx, task.WorkspaceKey, issue.ID)
 	case document != nil:
-		comments, _, _ = s.store.IssueContent(ctx, task.WorkspaceKey, document.ID)
+		comments, _, readErr = s.store.IssueContent(ctx, task.WorkspaceKey, document.ID)
 	case project != nil:
 		comments = agentProjectComments(&data, project.Comments)
+	}
+	if readErr != nil {
+		return nil, ""
 	}
 	var trigger *domain.Comment
 	if task.CommentID != "" {
@@ -395,7 +408,9 @@ func (s *server) agentSessionEventBody(ctx context.Context, app domain.Applicati
 	payload["guidance"] = guidance
 	payload["agentSession"] = session
 	if task.Version > 1 {
-		if activity, ok := s.latestAgentPrompt(ctx, task); ok {
+		if activity, ok, err := s.latestAgentPrompt(ctx, task); err != nil {
+			return nil, ""
+		} else if ok {
 			payload["agentActivity"] = activity
 		}
 	}
@@ -491,13 +506,13 @@ func agentGuidanceRules(data domain.Bootstrap, teamID string) []map[string]any {
 	return rules
 }
 
-func (s *server) latestAgentPrompt(ctx context.Context, task domain.AgentTask) (domain.AgentActivity, bool) {
+func (s *server) latestAgentPrompt(ctx context.Context, task domain.AgentTask) (domain.AgentActivity, bool, error) {
 	var latest domain.AgentActivity
 	found := false
 	for after := ""; ; {
 		page, err := s.store.AgentActivities(ctx, task.WorkspaceKey, task.ID, after)
-		if err != nil || len(page) == 0 {
-			break
+		if err != nil {
+			return latest, false, err
 		}
 		for _, activity := range page {
 			if activity.Type == "prompt" {
@@ -509,7 +524,7 @@ func (s *server) latestAgentPrompt(ctx context.Context, task domain.AgentTask) (
 		}
 		after = page[len(page)-1].ID
 	}
-	return latest, found
+	return latest, found, nil
 }
 
 // agentPromptContextXML is the formatted context the reference app sends as

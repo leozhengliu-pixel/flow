@@ -99,7 +99,20 @@ func syncApplicationTask(ctx context.Context, tx *sqlTx, workspace string, issue
 const agentTaskColumns = "data,status,version,archived_at,archived_by"
 
 func scanAgentTask(scan func(...any) error) (domain.AgentTask, error) {
-	var task domain.AgentTask
+	task, err := scanStoredAgentTask(scan)
+	return task.AgentTask, err
+}
+
+// Only the stored JSON carries failed sends. Older servers count claims in
+// attempts and can drop this field when replacing the task.
+type storedAgentTask struct {
+	domain.AgentTask
+	FailedSends uint8 `json:"failedSends,omitempty"`
+	raw         []byte
+}
+
+func scanStoredAgentTask(scan func(...any) error) (storedAgentTask, error) {
+	var task storedAgentTask
 	var raw []byte
 	var status, archivedAt, archivedBy string
 	var version int64
@@ -109,6 +122,7 @@ func scanAgentTask(scan func(...any) error) (domain.AgentTask, error) {
 	if err := json.Unmarshal(raw, &task); err != nil {
 		return task, err
 	}
+	task.raw = raw
 	task.Status, task.Version = status, version
 	task.ArchivedAt, task.ArchivedBy = nil, ""
 	if archivedAt != "" {
@@ -122,7 +136,12 @@ func scanAgentTask(scan func(...any) error) (domain.AgentTask, error) {
 }
 
 func (s *SQLiteStore) AgentTask(ctx context.Context, workspace, id string) (domain.AgentTask, error) {
-	return scanAgentTask(s.db.QueryRowContext(ctx, `SELECT `+agentTaskColumns+` FROM application_agent_tasks WHERE workspace_key=? AND id=?`, workspace, id).Scan)
+	task, err := s.storedAgentTask(ctx, workspace, id)
+	return task.AgentTask, err
+}
+
+func (s *SQLiteStore) storedAgentTask(ctx context.Context, workspace, id string) (storedAgentTask, error) {
+	return scanStoredAgentTask(s.db.QueryRowContext(ctx, `SELECT `+agentTaskColumns+` FROM application_agent_tasks WHERE workspace_key=? AND id=?`, workspace, id).Scan)
 }
 
 // ListAgentTasks lists a resource's sessions (or, with appUserID and no
@@ -194,6 +213,10 @@ func (s *SQLiteStore) AgentActivities(ctx context.Context, workspace, id, after 
 }
 
 func (s *SQLiteStore) AppendAgentActivity(ctx context.Context, workspace, id string, expected int64, activity domain.AgentActivity) (domain.AgentTask, error) {
+	return s.appendAgentActivity(ctx, workspace, id, expected, activity, "")
+}
+
+func (s *SQLiteStore) appendAgentActivity(ctx context.Context, workspace, id string, expected int64, activity domain.AgentActivity, deliveryLease string) (domain.AgentTask, error) {
 	task, err := s.AgentTask(ctx, workspace, id)
 	if err != nil {
 		return task, err
@@ -344,7 +367,13 @@ func (s *SQLiteStore) AppendAgentActivity(ctx context.Context, workspace, id str
 	if task.Status == "active" {
 		lease = formatStoredTime(task.UpdatedAt.Add(5 * time.Minute))
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE application_agent_tasks SET status=?,version=?,data=?,next_attempt='',lease_until=?,stale_at=? WHERE workspace_key=? AND id=? AND version=? AND archived_at=''`, task.Status, task.Version, taskRaw, lease, agentTaskStaleAt(task), workspace, id, expected)
+	query := `UPDATE application_agent_tasks SET status=?,version=?,data=?,next_attempt='',lease_until=?,stale_at=? WHERE workspace_key=? AND id=? AND version=? AND archived_at=''`
+	args := []any{task.Status, task.Version, taskRaw, lease, agentTaskStaleAt(task), workspace, id, expected}
+	if deliveryLease != "" {
+		query += " AND status='pending' AND lease_until=? AND lease_until>?"
+		args = append(args, deliveryLease, formatStoredTime(time.Now()))
+	}
+	result, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return task, err
 	}
@@ -420,7 +449,7 @@ func agentReplyActivity(kind string) bool {
 
 func (s *SQLiteStore) PendingApplicationTasks(ctx context.Context) ([]domain.AgentTask, error) {
 	now := formatStoredTime(time.Now())
-	rows, err := s.db.QueryContext(ctx, `SELECT `+agentTaskColumns+` FROM application_agent_tasks WHERE status IN ('pending','active') AND archived_at='' AND next_attempt<=? AND lease_until<=? ORDER BY id LIMIT 16`, now, now)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+agentTaskColumns+` FROM application_agent_tasks WHERE status IN ('pending','active') AND archived_at='' AND next_attempt<=? AND lease_until<=? ORDER BY next_attempt,id LIMIT 16`, now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -437,9 +466,18 @@ func (s *SQLiteStore) PendingApplicationTasks(ctx context.Context) ([]domain.Age
 }
 
 func (s *SQLiteStore) ClaimApplicationTask(ctx context.Context, task *domain.AgentTask) (bool, error) {
+	return s.claimApplicationTask(ctx, task, agentSessionNeverDue)
+}
+
+// ClaimDueApplicationTask checks the schedule again when claiming a listed task.
+func (s *SQLiteStore) ClaimDueApplicationTask(ctx context.Context, task *domain.AgentTask) (bool, error) {
+	return s.claimApplicationTask(ctx, task, formatStoredTime(time.Now()))
+}
+
+func (s *SQLiteStore) claimApplicationTask(ctx context.Context, task *domain.AgentTask, due string) (bool, error) {
 	now := time.Now().UTC()
 	lease := formatStoredTime(now.Add(5 * time.Minute))
-	result, err := s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET lease_until=?,attempts=attempts+1 WHERE id=? AND version=? AND status IN ('pending','active') AND archived_at='' AND lease_until<=?`, lease, task.ID, task.Version, formatStoredTime(now))
+	result, err := s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET lease_until=? WHERE id=? AND version=? AND status IN ('pending','active') AND archived_at='' AND lease_until<=? AND next_attempt<=?`, lease, task.ID, task.Version, formatStoredTime(now), due)
 	if err != nil {
 		return false, err
 	}
@@ -452,13 +490,38 @@ func (s *SQLiteStore) ClaimApplicationTask(ctx context.Context, task *domain.Age
 }
 
 func (s *SQLiteStore) FinishApplicationDelivery(ctx context.Context, task domain.AgentTask, success bool) error {
-	// Delivery acknowledgement does not imply task completion. Polling clients
-	// can claim a pending task even when no webhook was configured.
-	when := time.Now().UTC().Add(time.Minute)
 	if success {
-		when = when.Add(24 * time.Hour)
+		return s.DeferApplicationDelivery(ctx, task, 24*time.Hour+time.Minute)
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET lease_until='',next_attempt=? WHERE id=? AND version=? AND lease_until=? AND archived_at=''`, formatStoredTime(when), task.ID, task.Version, task.DeliveryLease)
+	current, err := s.storedAgentTask(ctx, task.WorkspaceKey, task.ID)
+	if err != nil {
+		return err
+	}
+	if task.DeliveryLease == "" || current.Version != task.Version || current.Status != "pending" {
+		return ErrIssueVersion
+	}
+	if int(current.FailedSends) >= len(domain.WebhookRetrySchedule) {
+		_, err := s.appendAgentActivity(ctx, task.WorkspaceKey, task.ID, task.Version, domain.AgentActivity{
+			ActorID: task.AppUserID, Type: "error", Body: "The application did not accept this task after four attempts. Check its endpoint and select Retry.",
+		}, task.DeliveryLease)
+		return err
+	}
+	when := time.Now().Add(domain.WebhookRetrySchedule[current.FailedSends])
+	current.FailedSends++
+	raw, err := json.Marshal(current)
+	if err != nil {
+		return err
+	}
+	return applicationDeliveryResult(s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET lease_until='',next_attempt=?,data=? WHERE id=? AND version=? AND lease_until=? AND lease_until>? AND archived_at='' AND data=?`,
+		formatStoredTime(when), raw, task.ID, task.Version, task.DeliveryLease, formatStoredTime(time.Now()), current.raw))
+}
+
+// DeferApplicationDelivery releases the lease without counting a send.
+func (s *SQLiteStore) DeferApplicationDelivery(ctx context.Context, task domain.AgentTask, delay time.Duration) error {
+	return applicationDeliveryResult(s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET lease_until='',next_attempt=? WHERE id=? AND version=? AND lease_until=? AND archived_at=''`, formatStoredTime(time.Now().Add(delay)), task.ID, task.Version, task.DeliveryLease))
+}
+
+func applicationDeliveryResult(result sql.Result, err error) error {
 	if err != nil {
 		return err
 	}

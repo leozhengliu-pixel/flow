@@ -25,6 +25,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - A task given to an application or to the Flow Agent is canceled for missing access only when the access is really gone. When it cannot be read at that moment, the task runs at its next attempt.
 - The worker can send a reply again when Flow cannot read what it needs to check the reply.
 - The built-in agent checks access again after a temporary read error before posting a reply, question or approval request.
+- If your application does not accept a task, Flow retries after one minute, one hour and six hours. After the fourth failed send, the task shows an error and you can select Retry.
 - The content feed shows posts, meetings and dashboards as they are now, to the people who may read them. An entry whose source was removed is left out, and an entry names only the teams its reader can see. When a read fails, the feed and the meeting list answer with an error instead of a list with gaps.
 - List a meeting without teams for everyone who can read all the issues it names. The meeting list left such meetings out for all people, because it looked for their issues in a list that is not loaded there. An API key limited to teams lists a meeting when it can read all its issues, and a meeting that names a removed issue stays hidden, both as before in the complete workspace data.
 - Keep the error from a failed manual retry of an integration delivery older than two days.

@@ -25,6 +25,9 @@ const (
 // WebhookDeliveryBodyLimit caps the stored response body of an attempt.
 const WebhookDeliveryBodyLimit = 2048
 
+// WebhookRetrySchedule is shared by outgoing webhooks and application tasks.
+var WebhookRetrySchedule = [...]time.Duration{time.Minute, time.Hour, 6 * time.Hour}
+
 // WebhookPayloadVersion is the current delivery envelope. Webhooks created
 // before it existed keep version 1 (resource names such as "issues" and raw
 // actions such as "created") until an admin switches them.
@@ -34,6 +37,7 @@ const WebhookPayloadVersion = 2
 // webhook endpoint. Payload is the request body without webhookTimestamp,
 // which is added (and signed) when each attempt is sent.
 type WebhookDelivery struct {
+	SendResult   string          `json:"-"` // HTTP outcome of this call only. Empty until the request is sent.
 	ID           string          `json:"id"`
 	WorkspaceKey string          `json:"-"`
 	WebhookID    string          `json:"webhookId"`
