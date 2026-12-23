@@ -434,7 +434,7 @@ func (s *server) saveMCPIssue(ctx context.Context, actor mcpActor, data domain.B
 			return nil, err
 		}
 	}
-	if hasAnyArg(args, "addReleases", "removeReleases", "setReleases") {
+	if mcpIssueChangesReleases(args) {
 		if err := s.updateMCPIssueReleases(ctx, actor, data, saved.ID, args); err != nil {
 			return nil, err
 		}

@@ -355,6 +355,11 @@ func mcpIssueNeedsWriteScope(args map[string]any) bool {
 	return false
 }
 
+func mcpIssueChangesReleases(args map[string]any) bool {
+	_, replace := args["setReleases"]
+	return replace || mcpArgumentHasValue(args, "addReleases") || mcpArgumentHasValue(args, "removeReleases")
+}
+
 func mcpCommentNeedsWriteScope(args map[string]any) bool {
 	// Updating/replying to an existing comment can target any resource, so
 	// keep those operations behind the broad write permission.
@@ -377,6 +382,10 @@ func mcpArgumentHasValue(args map[string]any, name string) bool {
 	switch value := value.(type) {
 	case string:
 		return strings.TrimSpace(value) != ""
+	case []any:
+		return name == "setReleases" || len(value) > 0
+	case []string:
+		return name == "setReleases" || len(value) > 0
 	default:
 		return true
 	}

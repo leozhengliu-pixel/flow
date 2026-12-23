@@ -557,7 +557,7 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 	if mcpAgentSessionTool(name) {
 		fields = nil
 	}
-	issueReleases := name == "save_issue" && hasAnyArg(args, "addReleases", "removeReleases", "setReleases")
+	issueReleases := name == "save_issue" && mcpIssueChangesReleases(args)
 	if issueReleases {
 		if !workspaceFeatureEnabled(data.WorkspaceSettings, "releases") {
 			return domain.Bootstrap{}, fmt.Errorf("This workspace feature is disabled")
