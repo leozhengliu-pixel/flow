@@ -239,19 +239,31 @@ func (s *server) checkStreamCredentials(ctx context.Context, read *streamCredent
 			sessions = append(sessions, credential.session)
 		}
 	}
-	var active map[store.StreamSession]time.Time
+	var active map[store.StreamSession]store.ActiveStreamSession
 	if len(sessions) > 0 {
 		if active, err = s.store.ActiveStreamSessions(ctx, sessions); err != nil {
 			return nil, err
 		}
 	}
+	rules := streamSignInRules{server: s, policies: map[string]domain.Bootstrap{}, refused: map[streamSignIn]bool{}}
 	type keyIdentity struct{ workspace, hash, userID string }
 	keys := map[keyIdentity]*store.APIKeyAuthentication{}
 	for _, i := range unchecked {
 		credential := read.streams[i]
 		key := credential.admitted.apiKey
 		if key == nil {
-			answers[i].expiresAt, answers[i].valid = active[credential.session]
+			session, found := active[credential.session]
+			if !found {
+				continue
+			}
+			if answers[i].valid, answers[i].expiresAt, err = rules.allow(ctx, credential, session); err != nil {
+				return nil, err
+			}
+			if !s.store.BoundedMetadataEnabled() {
+				// The identity providers then come from this server's copy of
+				// the workspace, which can be older than the epoch.
+				answers[i].epoch = ""
+			}
 			continue
 		}
 		identity := keyIdentity{credential.workspace, key.SecretHash, credential.admitted.userID}
@@ -270,6 +282,46 @@ func (s *server) checkStreamCredentials(ctx context.Context, read *streamCredent
 		}
 	}
 	return answers, nil
+}
+
+// streamSignInRules applies the sign-in rules of the collaboration sockets to
+// the sessions of one read. Sessions that signed in alike share the answer.
+type streamSignInRules struct {
+	server   *server
+	policies map[string]domain.Bootstrap
+	refused  map[streamSignIn]bool
+}
+
+type streamSignIn struct {
+	workspace, role, provider, issuer string
+	secondFactor                      bool
+}
+
+func (rules *streamSignInRules) allow(ctx context.Context, credential *streamCredential, session store.ActiveStreamSession) (bool, time.Time, error) {
+	policy, read := rules.policies[credential.workspaceID]
+	if !read {
+		var err error
+		if policy, err = rules.server.store.SignInPolicy(ctx, credential.workspace); err != nil {
+			return false, time.Time{}, err
+		}
+		rules.policies[credential.workspaceID] = policy
+	}
+	expires := session.CreatedAt.Add(workspaceSessionDuration(policy.WorkspaceSettings))
+	if session.ExpiresAt.Before(expires) {
+		expires = session.ExpiresAt
+	}
+	auth := session.Authentication
+	signIn := streamSignIn{credential.workspaceID, session.Role, auth.Provider, auth.Issuer, auth.MFAVerifiedAt != nil}
+	refused, checked := rules.refused[signIn]
+	if !checked {
+		failure := rules.server.workspaceAuthenticationFailure(ctx, credential.workspace, policy, session.Role, policyPrincipal{auth: auth, found: true}, false)
+		if failure != nil && failure.cause != nil {
+			return false, time.Time{}, failure.cause
+		}
+		refused = failure != nil
+		rules.refused[signIn] = refused
+	}
+	return !refused && time.Now().Before(expires), expires, nil
 }
 
 // readStreamKey returns nil for a key that may no longer be used. An error

@@ -822,6 +822,7 @@ dialect	./cmd/server	TestStoreWrapperHotBoundaries
 dialect	./cmd/server	TestStreamCredentialReadsAreShared
 dialect	./cmd/server	TestStreamEndsAfterAnotherServersSignOut
 dialect	./cmd/server	TestStreamEndsWithItsCredential
+dialect	./cmd/server	TestStreamFollowsSignInRules
 dialect	./cmd/server	TestStreamReplayStopsWithItsCredential
 dialect	./cmd/server	TestStreamSendsNothingWithoutACredentialAnswer
 dialect	./cmd/server	TestSyncChangesResetAfterDocumentScopeRace
