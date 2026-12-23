@@ -3,7 +3,7 @@ import { ApiError } from '@/lib/api-client'
 import { QueryWindowStore } from '@/lib/query-window-store'
 import { RecordLoader, recordKey } from '@/lib/record-loader'
 import { cacheStringBytes } from '@/lib/realtime-cache-limits'
-import { modelChanges, modelRecordKind, syncCollections, SyncWireVersionError } from '@/lib/sync-wire'
+import { modelChanges, modelRecordKind, queryWindowStreamSurface, syncCollections, SyncWireVersionError } from '@/lib/sync-wire'
 import { queryCoreSupported, initiativeCatalogSupported, queryWindowManifestMatches, queryWindowCoreSupported } from '@/lib/query-window-surfaces'
 import { queryWindowNeedsCore, queryWindowChanges } from '@/lib/query-window-invalidation'
 import { releaseQueryWindowBytes, retainQueryWindowCore } from '@/lib/query-window-budget'
@@ -103,7 +103,7 @@ export class SyncClient {
     this.transport = transport ?? {
       batch: (keys, signal) => fetchSyncBatch(workspaceKey, keys, 'detail', signal),
       page: (query, signal) => fetchSyncRecords(workspaceKey, query, signal),
-      changes: (after, signal) => fetchSyncChanges(workspaceKey, after, signal),
+      changes: (after, signal) => fetchSyncChanges(workspaceKey, after, signal, queryWindowStreamSurface(this.surface)),
     }
     this.loader = new RecordLoader({ authzEpoch: manifest.authzEpoch, fetch: this.transport.batch, onEpochChange: () => this.requestReset() })
   }

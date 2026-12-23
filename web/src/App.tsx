@@ -2306,6 +2306,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (await refreshTeamResourcesForEvent(data, event)) return;
       const activeSync = syncClientFor(dataRef.current);
       if (activeSync) {
+        // The paged inbox and badge already received this delivery above.
+        if (event.type === 'notification.created') return;
         if (activeSync.manifest.capabilities.includes('resource-windows')) {
           if (event.type === 'sync.resource_baseline') {
             // The server compares the confirmed snapshot's epoch and head.
@@ -2386,6 +2388,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       }
       // LS-0718: entity Map / SSE patch path — merge when payload is self-contained.
       if (canApplyRealtimePatch(event)) {
+        if (event.type === 'issue.updated' && event.aggregateId === historyIssueId && historyIssueId) {
+          window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: historyIssueId }));
+        }
         setData((current) => {
           if (current?.workspace.urlKey !== workspace || current.viewer.id !== viewerId) return current;
           const result = applyRealtimePatch(current, event);
@@ -2496,7 +2501,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (realtime.connected && localBaselineCursor === undefined) localStoreShadow.schedule(data?.viewer.id, data?.workspace.urlKey);
   }, [data?.viewer.id, data?.workspace.urlKey, localBaselineCursor, localStoreShadow, realtime.connected]);
   useDesktopNotifications(data);
+  const connectedSync = useRef<typeof syncClient>(undefined);
   useEffect(() => {
+    const disconnected = syncClient && connectedSync.current === syncClient && !realtime.connected;
+    connectedSync.current = realtime.connected ? syncClient : undefined;
+    // EventSource hides refusals. Check access immediately on a dropped
+    // window stream, even when the next connection cannot open.
+    if (disconnected && (syncClient.surface === 'projects-page' || syncClient.surface === 'initiatives-page')) {
+      void syncClient.catchUp().catch(() => { /* Access errors reset the client. Reconnect retries transport errors. */ });
+    }
     if (!syncClient || !realtime.connected) return;
     let active = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
