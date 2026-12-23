@@ -79,7 +79,8 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 		}
 		if actor.Run == nil {
 			defer func() {
-				_ = s.store.RecordAPIKeyUse(r.Context(), actor.WorkspaceKey, actor.APIKey.ID, actor.APIKey.AuthorizationID)
+				// The answer is out: the client may have gone.
+				_ = s.store.RecordAPIKeyUse(context.WithoutCancel(r.Context()), actor.WorkspaceKey, actor.APIKey.ID, actor.APIKey.AuthorizationID)
 			}()
 		}
 		// MCP bypasses session middleware but must also see preceding writes

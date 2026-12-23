@@ -212,6 +212,9 @@ func (s *server) legacyPagedRealtimeEvent(r *http.Request, event domain.Realtime
 		if err != nil {
 			return event, false, err
 		}
+		if readable, err := s.notificationReadable(r.Context(), query.Workspace, data.Viewer.ID, event.AggregateID); err != nil || !readable {
+			return event, false, err
+		}
 		event.Payload = enrichNotificationEvent(event.Payload, notification)
 		return event, true, nil
 	}
