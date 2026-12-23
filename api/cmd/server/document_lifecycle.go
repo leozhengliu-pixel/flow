@@ -366,7 +366,8 @@ func (s *server) restoreDeletedDocument(w http.ResponseWriter, r *http.Request) 
 		if !ok {
 			return errNotFound
 		}
-		if !adminMayRestoreDocument(s, *data, document) && entry.DeletedBy.ID != data.Viewer.ID && documentRole(s, *data, document) != "owner" || apiKeyDocumentOutsideScope(r, *data, document) {
+		role := documentRole(s, *data, document)
+		if !adminMayRestoreDocument(s, *data, document) && role != "owner" && (role == "none" || entry.DeletedBy.ID != data.Viewer.ID) || apiKeyDocumentOutsideScope(r, *data, document) {
 			return store.ErrAuthForbidden
 		}
 		document.DeletedAt = nil

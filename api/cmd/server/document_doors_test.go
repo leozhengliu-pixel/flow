@@ -211,6 +211,26 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 			})
 		}
 	}
+	// Whoever deleted a document brings it back only while they have access.
+	t.Run("an admin who deleted the document and left the team", func(t *testing.T) {
+		leaving, user := join("Leaving admin", "admin", f.public, f.private)
+		id := create(t, f.private, "", "", "")
+		if status, body := own(leaving, id, "")(http.MethodDelete, nil); status != http.StatusNoContent {
+			t.Fatalf("deletes: %d %.200s", status, body)
+		}
+		if err := f.peers.stores[0].SetTeamMembership(t.Context(), f.data.Workspace.ID, f.private, user.ID, "member", false); err != nil {
+			t.Fatal(err)
+		}
+		if status, body := own(leaving, id, "")(http.MethodGet, nil); status != http.StatusNotFound {
+			t.Errorf("reads: %d %.200s", status, body)
+		}
+		if status, body := own(leaving, id, "/restore")(http.MethodPost, nil); status != http.StatusForbidden || strings.Contains(body, "of the team") {
+			t.Errorf("restores: %d %.200s", status, body)
+		}
+		if status, body := own(inside, id, "/restore")(http.MethodPost, nil); status != http.StatusOK {
+			t.Errorf("an admin in the team does not restore: %d %.200s", status, body)
+		}
+	})
 	// A key for one team keeps reading a document of that team that also
 	// belongs to a project of another team.
 	t.Run("the key of an admin for one of the teams", func(t *testing.T) {
