@@ -1,8 +1,11 @@
 package main
 
 import (
+	"io"
 	"net/http"
+	"slices"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -16,6 +19,71 @@ func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set("Authorization", "Bearer "+b.secret)
 	return b.next.RoundTrip(r)
+}
+
+func TestAPIKeyTeamListPatch(t *testing.T) {
+	testPrivateTeamReference(t, func(t *testing.T, f scalePlatformFixture) {
+		workspace, base := f.data.Workspace.URLKey, f.host.URL
+		inside := f.data.Teams[0].ID
+		outside := createReferenceTeam(t, f, "OTHER", false)
+		private := createReferenceTeam(t, f, "PRIVATE", true)
+		member, _ := resourceAccessScaleJoin(t, f, "Key owner", "key-owner-"+workspace+"@example.test", "member", inside)
+		created := authRequest[struct {
+			Key    domain.APIKey
+			Secret string
+		}](t, member, http.MethodPost, base+"/api/api-keys", map[string]any{"name": "Reader", "scopes": []string{"read"}}, workspace, http.StatusCreated)
+		if created.Key.TeamRestriction != "all" {
+			t.Fatal("expected an unrestricted key")
+		}
+		scaleWarmCredential(t, f.repository, workspace, created.Secret)
+		patch := func(t *testing.T, body map[string]any, status int) domain.APIKey {
+			t.Helper()
+			return authRequest[domain.APIKey](t, member, http.MethodPatch, base+"/api/api-keys/"+created.Key.ID, body, workspace, status)
+		}
+		client := &http.Client{Transport: bearerTransport{created.Secret, http.DefaultTransport}, Timeout: 5 * time.Second}
+		epoch := func() string {
+			return authRequest[syncManifestResponse](t, client, http.MethodGet, base+"/api/sync/manifest", nil, workspace, http.StatusOK).AuthzEpoch
+		}
+		bearer(t, http.MethodGet, base+"/api/teams/"+outside.ID, created.Secret, nil, http.StatusOK)
+		before := epoch()
+		stream, err := client.Get(base + "/api/realtime/events?workspace=" + workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stream.Body.Close()
+		if stream.StatusCode != http.StatusOK {
+			t.Fatalf("opening event stream returned %d", stream.StatusCode)
+		}
+		teams := []string{inside}
+		updated := patch(t, map[string]any{"teamIds": teams}, http.StatusOK)
+		t.Run("team reads", func(t *testing.T) {
+			bearer(t, http.MethodGet, base+"/api/teams/"+outside.ID, created.Secret, nil, http.StatusNotFound)
+			bearer(t, http.MethodGet, base+"/api/teams/"+inside, created.Secret, nil, http.StatusOK)
+		})
+		if updated.TeamRestriction != "selected" || !slices.Equal(updated.TeamIDs, teams) {
+			t.Errorf("updated team access = %q %v", updated.TeamRestriction, updated.TeamIDs)
+		}
+		if after := epoch(); before == "" || after == "" || before == after {
+			t.Error("team selection did not change the key's access epoch")
+		}
+		if _, err := io.Copy(io.Discard, stream.Body); err != nil {
+			t.Errorf("expected the server to close the previous event stream: %v", err)
+		}
+		t.Run("private team", func(t *testing.T) {
+			patch(t, map[string]any{"teamIds": []string{inside, private.ID}}, http.StatusBadRequest)
+		})
+		for _, clear := range []map[string]any{
+			{"teamIds": []string{}},
+			{"teamIds": teams, "teamRestriction": "all"},
+		} {
+			patch(t, map[string]any{"teamIds": teams, "teamRestriction": "selected"}, http.StatusOK)
+			all := patch(t, clear, http.StatusOK)
+			if all.TeamRestriction != "all" || len(all.TeamIDs) != 0 {
+				t.Errorf("expected all teams after %v", clear)
+			}
+			bearer(t, http.MethodGet, base+"/api/teams/"+outside.ID, created.Secret, nil, http.StatusOK)
+		}
+	})
 }
 
 // TestKeyTeamScopeRealtimeDocuments: a key restricted to the public team,
