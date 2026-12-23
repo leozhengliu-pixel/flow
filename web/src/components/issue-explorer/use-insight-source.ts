@@ -3,7 +3,6 @@ import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import type { BootstrapData, IssueQueryPage } from '@/types/flow'
 import { issueToExplorerRow } from './issue-explorer-model'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from './paged-issue-invalidation'
-import { useResyncRead } from '@/hooks/use-resync-read'
 
 export async function readInsightPages(query: IssueQueryInput, signal: AbortSignal, workspace: string) {
   const items: IssueQueryPage['items'] = []
@@ -26,7 +25,6 @@ export async function readInsightPages(query: IssueQueryInput, signal: AbortSign
 
 export function useInsightSource(data: BootstrapData, query: IssueQueryInput | undefined, refresh: number) {
   const enabled = Boolean(query)
-  const read = useResyncRead(enabled ? data.workspace.urlKey : undefined)
   const key = JSON.stringify([data.workspace.urlKey, data.viewer.id, query, refresh, data.issueCollectionRevision])
   const [revision, setRevision] = useState(0)
   const [state, setState] = useState<{ key: string; revision: number; page?: Awaited<ReturnType<typeof readInsightPages>>; error?: string }>()
@@ -36,24 +34,21 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
     if (!enabled) return
     let timer: ReturnType<typeof setTimeout> | undefined
     const invalidate = (event: Event) => {
-      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
-      if (detail.workspaceKey !== data.workspace.urlKey) return
-      read.invalidate(detail)
+      if ((event as CustomEvent<IssueQueryInvalidation>).detail.workspaceKey !== data.workspace.urlKey) return
       clearTimeout(timer)
       timer = setTimeout(() => setRevision(value => value + 1), 120)
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     return () => { clearTimeout(timer); window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate) }
-  }, [enabled, data.workspace.urlKey, read])
+  }, [enabled, data.workspace.urlKey])
   useEffect(() => {
     if (!queryRef.current) return
     const abort = new AbortController()
-    const done = read.start()
     void readInsightPages(queryRef.current, abort.signal, data.workspace.urlKey)
-      .then(page => { if (!abort.signal.aborted) { setState({ key, revision, page }); done() } })
+      .then(page => { if (!abort.signal.aborted) setState({ key, revision, page }) })
       .catch(error => { if (!abort.signal.aborted) setState({ key, revision, error: String(error.message ?? error) }) })
     return () => abort.abort()
-  }, [key, revision, data.workspace.urlKey, read])
+  }, [key, revision, data.workspace.urlKey])
   const ready = state?.key === key && state.revision === revision
   const rows = useMemo(() => ready && state.page ? state.page.items.map(issue => ({
     ...issueToExplorerRow(issue, data.workspace.urlKey, state.page!.items, data),

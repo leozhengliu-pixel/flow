@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useIssueQueryRefresh } from './use-issue-record-groups'
-import { useResyncRead } from './use-resync-read'
 import type { BootstrapData, Issue } from '@/types/flow'
 
 const PAGE_SIZE = 250
@@ -61,21 +60,19 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
   const localIssues = data?.issues ?? EMPTY_ISSUES
   const queryKey = paged ? JSON.stringify(query) : ''
   const scope = JSON.stringify([data?.viewer.id, data?.workspace.id, workspaceKey, queryKey, includeHierarchy])
-  const read = useResyncRead(scope)
-  const refresh = useIssueQueryRefresh(workspaceKey, paged, read)
+  const refresh = useIssueQueryRefresh(workspaceKey, paged)
   const [remote, setRemote] = useState<{ scope: string; refresh: number; issues: Issue[]; related?: Issue[]; error?: string }>()
   useEffect(() => {
     if (!paged) return
-    const done = read.start()
     const controller = new AbortController()
     void readScopedIssueRecords(JSON.parse(queryKey), workspaceKey, controller.signal).then(async issues => {
       const related = includeHierarchy ? await readIssueHierarchy(issues, workspaceKey, controller.signal, includeHierarchy === 'tree') : undefined
-      if (!controller.signal.aborted) { setRemote({ scope, refresh, issues, related }); done() }
+      if (!controller.signal.aborted) setRemote({ scope, refresh, issues, related })
     }).catch(error => {
       if (!controller.signal.aborted) setRemote({ scope, refresh, issues: [], error: String(error.message ?? error) })
     })
     return () => controller.abort()
-  }, [workspaceKey, scope, queryKey, paged, refresh, includeHierarchy, data?.issueCollectionRevision, read])
+  }, [workspaceKey, scope, queryKey, paged, refresh, includeHierarchy, data?.issueCollectionRevision])
   const result = remote?.scope === scope && remote.refresh === refresh ? remote : undefined
   const issues = useMemo(() => {
     if (!enabled || (paged && !result)) return EMPTY_ISSUES

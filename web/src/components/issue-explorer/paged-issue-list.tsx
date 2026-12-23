@@ -24,7 +24,6 @@ import { useBoardEstimateTotals } from './use-board-estimate-totals'
 import { openPagedIssueNavigation } from './paged-issue-navigation'
 import { issueNavigationPage, stepIssueNavigation, type IssueNavigationCursor } from '@/lib/paged-issue-navigation'
 import { useLatestRef } from '@/hooks/use-latest-ref'
-import { useResyncRead } from '@/hooks/use-resync-read'
 import { toast } from '@/lib/toast'
 /** The server's customer group for requests whose customer no longer exists. */
 const UNKNOWN_CUSTOMER_GROUP = '__unknown__'
@@ -73,7 +72,6 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   // "No grouping" is a flat list in the reference app: no "All issues" strip.
   const hideGroupHeaders = Boolean(rowProps.hideGroupHeaders) || query.groupBy === 'none'
   const signature = pagedIssueListSignature(viewerId, data.workspace.id, query)
-  const read = useResyncRead(signature)
   const [retry, setRetry] = useState(0)
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const active = useRef<ListRequest | undefined>(undefined)
@@ -175,7 +173,6 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     setError(undefined)
   }
   useEffect(() => {
-    const done = read.start()
     const request: ListRequest = { signature, abort: new AbortController(), pending: new Set<string>(), ready: false, settled: false, outdated: false }
     active.current = request
     reloadQueued.current = false
@@ -237,12 +234,11 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         if (request.abort.signal.aborted) return
         setLoading(false)
         request.settled = true
-        if (request.ready) done()
         // Writes that arrived while it loaded: one refresh now, which keeps the rows just shown.
         settle(request)
       })
     return () => request.abort.abort()
-  }, [signature, retry, cache, updateGroups, workspaceKey, settle, read])
+  }, [signature, retry, cache, updateGroups, workspaceKey, settle])
   const forcedEventId = useRef<string>(undefined)
   const collectionRevision = useRef(data.issueCollectionRevision)
   useEffect(() => {
@@ -277,7 +273,6 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       }
       // The second announcement of a forced event: the load it already restarted reads after that event.
       if (detail.force && detail.eventId && detail.eventId === forcedEventId.current) return
-      read.invalidate(detail)
       if (detail.force) forcedEventId.current = detail.eventId
       // A forced (permission) invalidation must not keep showing rows the viewer may have lost.
       if (detail.force) { cache.clear(); setLastContentEpoch(value => value + 1); recordsRef.current?.([]); updateGroups([]); setLoading(true) }
@@ -286,7 +281,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
-  }, [cache, requestRefresh, updateGroups, read])
+  }, [cache, requestRefresh, updateGroups])
   const observedIssues = useRef(data.issues)
   useEffect(() => {
     if (observedIssues.current === data.issues) return

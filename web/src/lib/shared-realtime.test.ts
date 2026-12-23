@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import { useWorkspaceRealtime } from '@/hooks/use-workspace-realtime'
-import { useIssueRecordGroups } from '@/hooks/use-issue-record-groups'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { makeBootstrap } from '@/test/fixtures'
 import { SyncClient } from './sync-client'
@@ -257,40 +256,6 @@ describe('shared realtime stream', () => {
       })
       view.unmount()
       expect(FakeStream.all.map(since)).toEqual(['100', '100', '100'])
-    })
-
-    it('holds the workspace cursor through a failed list read until the next successful refresh', async () => {
-      const data = makeBootstrap({ issueCollectionPaged: true })
-      let fail = false
-      const groups = vi.fn(() => fail ? Response.json({}, { status: 500 }) : Response.json({ groups: [] }))
-      vi.stubGlobal('fetch', async (url: string) => url.includes('/api/issue-records/groups') ? groups() : Response.json([]))
-      const reload = vi.fn(async () => '150')
-      const view = renderHook(() => {
-        useWorkspaceRealtime({ workspaceKey: 'workspace', route: '/', baselineCursor: '100', onRemoteSync: reload })
-        return useIssueRecordGroups(data, { groupBy: 'team' })
-      })
-      const resync = async () => {
-        act(() => {
-          const stream = FakeStream.live()[0]
-          stream.open()
-          stream.emit('connected_1', { type: 'connected', payload: { cursor: 150 } })
-          stream.emit('resync_' + FakeStream.all.length, { type: 'workspace.resync_required' })
-          stream.fail()
-        })
-        await act(async () => { await settle(200) })
-        await act(async () => { await settle(2000) })
-      }
-      await act(async () => { await settle() })
-      expect(view.result.current).toEqual([])
-      fail = true
-      await resync()
-      expect(view.result.current).toBeUndefined()
-      fail = false
-      await resync()
-      expect(view.result.current).toEqual([])
-      view.unmount()
-      expect(reload).toHaveBeenCalledTimes(2)
-      expect(FakeStream.all.map(since)).toEqual(['100', '100', '150'])
     })
 
     it.each([

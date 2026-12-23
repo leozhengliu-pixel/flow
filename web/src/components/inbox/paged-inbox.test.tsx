@@ -175,25 +175,6 @@ describe('paged inbox', () => {
 })
 
 describe('usePagedInbox', () => {
-  it('holds a resync through a failed first page until a successful refresh', async () => {
-    vi.mocked(fetchInboxNotifications).mockResolvedValue(list([]))
-    const view = renderHook(() => usePagedInbox({ enabled: true, workspaceKey: 'workspace', live: [], loadedIssues: [] }))
-    await waitFor(() => expect(fetchInboxNotifications).toHaveBeenCalledOnce())
-    vi.useFakeTimers()
-    try {
-      const done = vi.fn()
-      const waitUntil = vi.fn((read: Promise<void>) => { void read.then(done) })
-      vi.mocked(fetchInboxNotifications).mockRejectedValueOnce(new Error('offline'))
-      act(() => { window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: { type: 'resync', waitUntil } })) })
-      await act(async () => { await vi.advanceTimersByTimeAsync(500) })
-      expect(waitUntil).toHaveBeenCalledOnce()
-      expect(done).not.toHaveBeenCalled()
-      act(() => { window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: { type: 'comment.created' } })) })
-      await act(async () => { await vi.advanceTimersByTimeAsync(500) })
-      expect(done).toHaveBeenCalledOnce()
-    } finally { view.unmount(); vi.useRealTimers() }
-  })
-
   it('pages with the cursor and merges realtime patches from the app', async () => {
     const second = notification({ id: 'n-old', createdAt: '2026-09-01T00:00:00.000Z', updatedAt: '2026-09-01T00:00:00.000Z' })
     vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(list([dailyPulse], { nextCursor: 'cursor-1', hasMore: true })).mockResolvedValueOnce(list([second], { hasMore: false }))

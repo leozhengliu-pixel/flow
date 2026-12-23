@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
-import { useResyncRead, type ResyncRead } from '@/hooks/use-resync-read'
 import { fetchInboxNotifications, listIssueRecords } from '@/lib/api'
 import { INBOX_ACTIVITY_EVENT, INBOX_STATE_EVENT, inboxUnread, type InboxStateActivity } from '@/lib/inbox-unread'
 import type { Issue, Notification, RealtimeEvent } from '@/types/flow'
@@ -42,7 +41,6 @@ function query(limit: number, cursor?: string) {
 export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, loadedIssues, selectedId }: { enabled: boolean; workspaceKey: string; viewerId?: string; live: Notification[]; loadedIssues: Issue[]; selectedId?: string | null }) {
   const scopeKey = `${workspaceKey}\0${viewerId}`
   const scopeRef = useLatestRef(scopeKey)
-  const read = useResyncRead(enabled ? scopeKey : undefined)
   const [page, setPage] = useState<PageState>(() => ({ scope: scopeKey, items: EMPTY_NOTIFICATIONS, hasMore: false, loading: enabled, loadingMore: false, error: false, settled: false }))
   const activePage = useMemo<PageState>(
     () => page.scope === scopeKey ? page : { scope: scopeKey, items: EMPTY_NOTIFICATIONS, cursor: undefined, hasMore: false, loading: enabled, loadingMore: false, error: false, settled: false },
@@ -56,7 +54,6 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
   }, [workspaceKey])
 
   const reload = useCallback(async () => {
-    const done = read.start()
     const run = ++generation.current
     const targetScope = scopeKey
     setPage(current => current.scope === targetScope
@@ -80,7 +77,6 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
       } while (recipientOverlay && items.length < target && hasMore && cursor)
       if (run !== generation.current || scopeRef.current !== targetScope) return
       setPage({ scope: targetScope, items, cursor, hasMore, loading: false, loadingMore: false, error: false, settled: true })
-      done()
     } catch {
       if (run === generation.current && scopeRef.current === targetScope) {
         setPage(current => current.scope === targetScope
@@ -88,7 +84,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
           : { scope: targetScope, items: [], hasMore: false, loading: false, loadingMore: false, error: true, settled: true })
       }
     }
-  }, [applyCount, pageRef, scopeKey, scopeRef, workspaceKey, read])
+  }, [applyCount, pageRef, scopeKey, scopeRef, workspaceKey])
 
   const cancel = useCallback(() => { generation.current++ }, [])
   useEffect(() => {
@@ -121,7 +117,6 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
 
   /** Re-reads the first page and merges it in (new rows on top, older pages kept). */
   const refreshFirstPage = useCallback(async () => {
-    const done = read.start()
     const run = generation.current
     const targetScope = scopeKey
     try {
@@ -129,9 +124,8 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
       if (run !== generation.current || scopeRef.current !== targetScope) return
       applyCount(result.unreadCount)
       setPage(current => current.scope === targetScope ? { ...current, items: upsertAll(current.items, result.notifications ?? []) } : current)
-      done()
     } catch { /* the next event retries */ }
-  }, [applyCount, scopeKey, scopeRef, read])
+  }, [applyCount, scopeKey, scopeRef])
 
   const upsert = useCallback((notification: Notification | undefined) => {
     if (!notification || typeof notification !== 'object' || !('id' in notification)) return
@@ -166,8 +160,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     let full = false
     const onActivity = (event: Event) => {
       if (inboxUnread.overlayEnabled(workspaceKey)) return
-      const detail = (event as CustomEvent<RealtimeEvent & ResyncRead>).detail
-      if (detail) read.invalidate(detail)
+      const detail = (event as CustomEvent<RealtimeEvent>).detail
       const entity = detail?.payload?.entity as Notification | undefined
       if (detail?.type?.startsWith('notification.') && entity && 'recipientId' in entity) { upsert(entity); return }
       if (detail?.type?.startsWith('notifications.')) full = true
@@ -203,7 +196,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
       window.removeEventListener(INBOX_ACTIVITY_EVENT, onActivity)
       window.removeEventListener(INBOX_STATE_EVENT, onState)
     }
-  }, [enabled, pageRef, refreshFirstPage, reload, upsert, workspaceKey, read])
+  }, [enabled, pageRef, refreshFirstPage, reload, upsert, workspaceKey])
 
   // Issue summaries for notifications whose issue the app has not loaded.
   const [fetchedIssues, setFetchedIssues] = useState<{ scope: string; items: Map<string, Issue> }>(() => ({ scope: scopeKey, items: new Map() }))
