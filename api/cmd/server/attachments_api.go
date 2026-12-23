@@ -133,7 +133,8 @@ func (s *server) upsertLinkAttachment(w http.ResponseWriter, r *http.Request) {
 
 // saveLinkAttachment creates or updates (same URL on the same issue) a link
 // attachment. It is shared by the REST endpoint and the MCP save_attachment tool.
-func (s *server) saveLinkAttachment(ctx context.Context, r *http.Request, workspace string, issue domain.Issue, input linkAttachmentInput) (domain.Attachment, bool, error) {
+// editable, when given, checks the edit access on the stored issue.
+func (s *server) saveLinkAttachment(ctx context.Context, r *http.Request, workspace string, issue domain.Issue, input linkAttachmentInput, editable ...func(domain.Issue) bool) (domain.Attachment, bool, error) {
 	existing := slices.IndexFunc(issue.Attachments, func(item domain.Attachment) bool { return item.URL == input.URL })
 	eventType := "attachment.created"
 	if existing >= 0 {
@@ -149,6 +150,9 @@ func (s *server) saveLinkAttachment(ctx context.Context, r *http.Request, worksp
 		target, err := issueByID(data, issue.ID)
 		if err != nil {
 			return err
+		}
+		if slices.ContainsFunc(editable, func(allows func(domain.Issue) bool) bool { return !allows(*target) }) {
+			return store.ErrAuthForbidden
 		}
 		now := time.Now().UTC()
 		index := slices.IndexFunc(target.Attachments, func(item domain.Attachment) bool { return item.URL == input.URL })
@@ -358,6 +362,10 @@ func (s *server) saveMCPLinkAttachment(ctx context.Context, actor mcpActor, data
 	if err := validateLinkAttachmentInput(&input, true); err != nil {
 		return nil, err
 	}
+	editable, err := target.authorizeWrite(ctx, s, actor, data, "link-attachments", input)
+	if err != nil {
+		return nil, err
+	}
 	if target.onDocument() {
 		attachment, err := s.saveDocumentLinkAttachment(ctx, actor.WorkspaceKey, target.document.ID, input, actor.User)
 		if err != nil {
@@ -369,9 +377,9 @@ func (s *server) saveMCPLinkAttachment(ctx context.Context, actor mcpActor, data
 	if current, err := s.store.IssueRecord(ctx, actor.WorkspaceKey, issue.ID); err == nil {
 		issue = current
 	}
-	attachment, _, err := s.saveLinkAttachment(ctx, nil, actor.WorkspaceKey, issue, input)
+	attachment, _, err := s.saveLinkAttachment(ctx, nil, actor.WorkspaceKey, issue, input, editable)
 	if err != nil {
-		return nil, err
+		return nil, target.writeError(err)
 	}
 	return mcpAttachmentResult(args, attachment, target, false), nil
 }

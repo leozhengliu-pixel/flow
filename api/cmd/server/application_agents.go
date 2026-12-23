@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -249,13 +250,12 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 	}
 	if codingAnchorResource(task) {
 		// A coding session without an issue (agent chat, pull request, loop,
-		// external): the workspace role is all the rule needs, so it skips
-		// the full bootstrap the document and project branches load.
+		// external) uses the viewer policy and, for loops, the loop's team.
 		metadata, _, err := s.pagedRealtimeMetadata(r)
 		if err != nil {
 			return metadata, errNotFound
 		}
-		if err := codingAnchorAccess(metadata.Viewer, metadata.ViewerRole, task); err != nil {
+		if err := s.codingTaskAccess(r, metadata, task, editing); err != nil {
 			return metadata, err
 		}
 		metadata.Issues = nil
@@ -356,17 +356,30 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request) {
 	policy, _, err := s.agentConversationPolicy(r)
 	if err != nil {
-		respondMutation(w, err, 200, nil)
+		if authorizationDenied(err) {
+			respondMutation(w, err, 200, nil)
+		} else {
+			writeCodingReadFailure(w, err)
+		}
 		return
 	}
 	task, err := s.store.AgentTask(r.Context(), policy.Workspace.URLKey, r.PathValue("id"))
 	if err != nil {
-		respondMutation(w, errNotFound, 200, nil)
+		if errors.Is(err, sql.ErrNoRows) {
+			respondMutation(w, errNotFound, 200, nil)
+		} else {
+			writeCodingReadFailure(w, err)
+		}
 		return
 	}
 	viewer, allowed := agentTaskListViewer(policy), false
 	if codingAnchorResource(task) {
-		allowed = codingAnchorAccess(policy.Viewer, policy.ViewerRole, task) == nil
+		err = s.codingTaskAccess(r, policy, task, false)
+		if err != nil && !authorizationDenied(err) {
+			writeCodingReadFailure(w, err)
+			return
+		}
+		allowed = err == nil
 	} else {
 		kind, ref := firstNonEmpty(task.ResourceType, "issue"), task.ResourceID
 		if kind == "issue" {
@@ -380,7 +393,7 @@ func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request)
 	}
 	activities, err := s.store.AgentActivities(r.Context(), task.WorkspaceKey, task.ID, r.URL.Query().Get("after"))
 	if err != nil {
-		respondMutation(w, err, 200, nil)
+		writeCodingReadFailure(w, err)
 		return
 	}
 	if !s.authDisabled && r.Pattern == "GET /api/agent-tasks/{id}" {

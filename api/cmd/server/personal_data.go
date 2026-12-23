@@ -70,7 +70,7 @@ func (s *server) listPersonalDataExports(w http.ResponseWriter, r *http.Request)
 	}
 	items, err := s.store.ListPersonalDataExports(r.Context(), authUser(r).ID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not list data exports")
+		writeStoreFailure(w, err, "could not list data exports")
 		return
 	}
 	now := time.Now().UTC()
@@ -93,7 +93,7 @@ func (s *server) createPersonalDataExport(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not request a data export")
+		writeStoreFailure(w, err, "could not request a data export")
 		return
 	}
 	if created {
@@ -608,7 +608,7 @@ func personalDataConfirmed(user domain.User, confirmation string) bool {
 func (s *server) refuseSoleAdmin(w http.ResponseWriter, ctx context.Context, userID, except string) bool {
 	keys, err := s.store.SoleAdminWorkspaces(ctx, userID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not check workspace ownership")
+		writeStoreFailure(w, err, "could not check workspace ownership")
 		return true
 	}
 	keys = slices.DeleteFunc(keys, func(key string) bool { return key == except })

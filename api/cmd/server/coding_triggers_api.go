@@ -70,7 +70,7 @@ func writeCodingTriggerError(w http.ResponseWriter, err error) {
 		return
 	}
 	log.Printf("coding trigger failed: %v", err)
-	writeError(w, http.StatusInternalServerError, "Coding session could not be started")
+	writeStoreFailure(w, err, "Coding session could not be started")
 }
 
 // codingNotificationOnly reports whether err only says a notification

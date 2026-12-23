@@ -238,3 +238,79 @@ func TestPulseSummaryHonoursAPIKeyTeamRestriction(t *testing.T) {
 		t.Fatalf("unrestricted summary = %#v", unrestricted)
 	}
 }
+
+func TestPulseSummaryChecksCachedSources(t *testing.T) {
+	repo, id := twoUpdateSummary(t, "Visible update.", "Team update.")
+	const team = "summary_team"
+	data := repo.Bootstrap()
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), data.Workspace.URLKey, "test.pulse", "", nil, func(data *domain.Bootstrap) error {
+		data.Teams = append(data.Teams, domain.Team{ID: team, Name: "Summary team", Key: "SUM", Private: true})
+		for i := range data.Projects {
+			if data.Projects[i].ID == "project_team" {
+				data.Projects[i].TeamIDs = []string{team}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	membership := func(member bool) {
+		t.Helper()
+		if err := repo.SetTeamMembership(t.Context(), data.Workspace.ID, team, "usr_admin", "member", member); err != nil {
+			t.Fatal(err)
+		}
+	}
+	membership(true)
+	provider, calls := fakeSummaryProvider(t, func(prompt string) (int, string) {
+		text := "Visible only."
+		if strings.Contains(prompt, "Team update.") {
+			text = "Both updates."
+		}
+		slot := "1"
+		if strings.Index(prompt, `"updateId":"update_a"`) > strings.Index(prompt, `<update index="2">`) && strings.Contains(prompt, `<update index="2">`) {
+			slot = "2"
+		}
+		return http.StatusOK, `{"summaries":[{"index":` + slot + `,"updateId":"update_a","summary":"` + text + `"}]}`
+	})
+	speech := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Input string }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = w.Write([]byte(body.Input))
+	}))
+	defer speech.Close()
+	s := summaryServer(repo, provider.URL, t)
+	s.tts.BaseURL = speech.URL
+	s.authDisabled = false
+	read := func(audio bool) string {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/api/pulse/summaries/"+id, nil)
+		r.Header.Set("X-Workspace-Key", data.Workspace.URLKey)
+		r = r.WithContext(context.WithValue(r.Context(), authUserContextKey{}, domain.User{ID: "usr_admin"}))
+		r.SetPathValue("id", id)
+		handler := (*server).getPulseSummary
+		if audio {
+			r.URL.Path += "/audio"
+			handler = (*server).getPulseSummaryAudio
+		}
+		count := 0
+		r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) { count++ }))
+		w := httptest.NewRecorder()
+		scaleCallWithOutputOwner(s, w, r, handler)
+		t.Log(audio, count)
+		if w.Code != http.StatusOK {
+			t.Fatalf("read summary audio=%v: %d %s", audio, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	for _, audio := range []bool{false, true, false} {
+		if body := read(audio); !strings.Contains(body, "Team only") || !strings.Contains(body, "Both updates.") || calls.Load() != 1 {
+			t.Fatalf("initial summary audio=%v calls=%d: %s", audio, calls.Load(), body)
+		}
+	}
+	membership(false)
+	for _, audio := range []bool{true, false, true} {
+		if body := read(audio); strings.Contains(body, "Team only") || strings.Contains(body, "Both updates.") || !strings.Contains(body, "Visible only.") || calls.Load() != 2 {
+			t.Errorf("updated summary audio=%v calls=%d: %s", audio, calls.Load(), body)
+		}
+	}
+}

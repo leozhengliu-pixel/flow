@@ -84,6 +84,14 @@ func writeCodingError(w http.ResponseWriter, err error) {
 	writeJSON(w, status, map[string]string{"error": strings.TrimPrefix(message, "coding: "), "code": code})
 }
 
+func writeCodingReadFailure(w http.ResponseWriter, err error) {
+	if retry := authorizationRetryAfter(err); retry > 0 {
+		writeProjectionBusy(w, retry)
+		return
+	}
+	writeStoreFailure(w, err, internalErrorMessage)
+}
+
 // codingViewer is the signed-in member and their workspace role.
 type codingViewer struct {
 	workspace string
@@ -150,7 +158,11 @@ func (s *server) codingSessionAccess(w http.ResponseWriter, r *http.Request, edi
 		err = s.codingSessionAnchorAccess(r, session, editing)
 	}
 	if err != nil {
-		writeCodingError(w, err)
+		if errors.Is(err, coding.ErrNotFound) || errors.Is(err, coding.ErrForbidden) {
+			writeCodingError(w, err)
+		} else {
+			writeCodingReadFailure(w, err)
+		}
 		return viewer, session, false
 	}
 	return viewer, session, true
@@ -416,11 +428,25 @@ func (s *server) listCodingSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	sessions, err := s.coding.service.List(r.Context(), viewer.workspace, filter)
 	if err != nil {
-		writeCodingError(w, err)
+		writeCodingReadFailure(w, err)
 		return
 	}
 	// List only what the viewer could open (the anchor's rule).
+	var ids []string
+	for _, session := range sessions {
+		if !s.authDisabled && codingLoopSession(session) {
+			ids = append(ids, session.ID)
+		}
+	}
+	loops, err := s.visibleCodingLoopAnchors(r, viewer.workspace, ids)
+	if err != nil {
+		writeCodingReadFailure(w, err)
+		return
+	}
 	sessions = coding.FilterSessions(sessions, func(session domain.CodingSession) bool {
+		if !s.authDisabled && codingLoopSession(session) {
+			return session.AgentSessionID != "" && loops.visible[session.ID] == session.AgentSessionID
+		}
 		return s.codingSessionAnchorAccess(r, session, false) == nil
 	})
 	writeJSON(w, http.StatusOK, sessions)

@@ -17,6 +17,19 @@ import (
 	"flow/api/internal/store"
 )
 
+func TestFlowMigrationTeamSettings(t *testing.T) {
+	data := domain.Bootstrap{States: []domain.WorkflowState{{ID: "shared", Default: true}}}
+	bundle := domain.MigrationBundle{Teams: []domain.Team{{ID: "source", Name: "Imported", Key: "IMP", Private: true}}}
+	if err := applyFlowMigration(&data, &domain.MigrationJob{}, bundle, ""); err != nil {
+		t.Fatal(err)
+	}
+	team := data.Teams[0]
+	settings := data.TeamSettings[team.ID]
+	if !team.Private || settings.TeamID != team.ID || settings.Access != "private" || settings.DefaultStateID != "shared" || !settings.TriageEnabled {
+		t.Errorf("imported team settings = %+v", settings)
+	}
+}
+
 func TestFlowMigrationBundleExecuteAndRollback(t *testing.T) {
 	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {

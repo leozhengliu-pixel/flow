@@ -83,7 +83,7 @@ func requestIDFrom(ctx context.Context) string {
 // who sent the request. Transient store errors get a retryable 503. Other
 // internal errors get a generic 500 and the request id.
 func writeErrorFor(w http.ResponseWriter, r *http.Request, status int, err error) {
-	if writeStoreBusy(w, err) {
+	if writeStoreRefusal(w, err) {
 		return
 	}
 	if isInternalError(err) {
@@ -106,7 +106,7 @@ func publicErrorMessage(ctx context.Context, err error) string {
 
 // writeInternalError serves transient store failures and logs unexpected errors.
 func writeInternalError(w http.ResponseWriter, r *http.Request, err error) {
-	if writeStoreBusy(w, err) {
+	if writeStoreRefusal(w, err) {
 		return
 	}
 	writeUnexpectedError(w, r, err)

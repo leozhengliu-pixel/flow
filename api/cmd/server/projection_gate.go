@@ -341,7 +341,7 @@ func writeAuthorizationReadFailure(w http.ResponseWriter, r *http.Request, err e
 		if errors.Is(err, store.ErrIssueQuery) {
 			issueRecordsErrorFor(w, r, err)
 		} else {
-			writeError(w, http.StatusInternalServerError, internalErrorMessage)
+			writeStoreFailure(w, err, internalErrorMessage)
 		}
 	}
 	return true

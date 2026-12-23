@@ -283,6 +283,7 @@ func (s *server) issueRecordsBootstrapData(w http.ResponseWriter, r *http.Reques
 	}
 	data.IssueCollectionPaged = true
 	data.CommentActions = nil
+	s.filterCycleResources(r, &data)
 	if err := s.filterPreferenceIssueTeams(r, &data); err != nil {
 		issueRecordsErrorFor(w, r, err)
 		return data, false
@@ -1015,7 +1016,7 @@ func issueRecordsErrorFor(w http.ResponseWriter, r *http.Request, err error) {
 		(&metadataReadGate{}).busy(w, retryAfter)
 		return
 	}
-	writeError(w, http.StatusInternalServerError, internalErrorMessage)
+	writeStoreFailure(w, err, internalErrorMessage)
 }
 
 func optionalID(value *string) string {

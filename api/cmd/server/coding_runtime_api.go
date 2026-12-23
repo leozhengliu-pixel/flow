@@ -30,6 +30,12 @@ func (s *server) registerCodingRuntimeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /internal/coding-runtime/harness-state", s.codingRuntimePutHarnessState)
 }
 
+func writeCodingRuntimeError(w http.ResponseWriter, err error) {
+	if !writeReceiverConflict(w, err) {
+		writeCodingError(w, err)
+	}
+}
+
 // harnessStateMaxBytes caps saved harness state (tar.zst).
 const harnessStateMaxBytes = 64 << 20
 
@@ -76,7 +82,7 @@ func (s *server) codingRuntimeBootstrap(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err != nil {
-		writeCodingError(w, err)
+		writeCodingRuntimeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, response)
@@ -89,7 +95,7 @@ func (s *server) codingRuntimeSetupSecrets(w http.ResponseWriter, r *http.Reques
 	}
 	response, err := s.coding.service.SetupSecrets(r.Context(), token)
 	if err != nil {
-		writeCodingError(w, err)
+		writeCodingRuntimeError(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -108,7 +114,7 @@ func (s *server) codingRuntimeHeartbeat(w http.ResponseWriter, r *http.Request) 
 	}
 	response, err := s.coding.service.Heartbeat(r.Context(), token, request)
 	if err != nil {
-		writeCodingError(w, err)
+		writeCodingRuntimeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, response)
@@ -126,7 +132,7 @@ func (s *server) codingRuntimeEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.coding.service.Events(r.Context(), token, request)
 	if err != nil {
-		writeCodingError(w, err)
+		writeCodingRuntimeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -140,7 +146,7 @@ func (s *server) codingRuntimeInbox(w http.ResponseWriter, r *http.Request) {
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 	response, err := s.coding.service.Inbox(r.Context(), token, max(0, after), waitParam(r, 25*time.Second, 30*time.Second))
 	if err != nil {
-		writeCodingError(w, err)
+		writeCodingRuntimeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, response)
@@ -158,7 +164,7 @@ func (s *server) codingRuntimeCompleteTurn(w http.ResponseWriter, r *http.Reques
 	}
 	session, err := s.coding.service.CompleteTurn(r.Context(), token, r.PathValue("turnId"), request)
 	if err != nil {
-		writeCodingError(w, err)
+		writeCodingRuntimeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sessionId": session.ID, "phase": session.Phase, "state": session.State})
@@ -176,7 +182,7 @@ func (s *server) codingRuntimeCredentials(w http.ResponseWriter, r *http.Request
 	}
 	response, err := s.coding.service.Credentials(r.Context(), token, request)
 	if err != nil {
-		writeCodingError(w, err)
+		writeCodingRuntimeError(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -190,7 +196,7 @@ func (s *server) codingRuntimeGetHarnessState(w http.ResponseWriter, r *http.Req
 	}
 	key, err := s.coding.service.HarnessStateKey(r.Context(), token)
 	if err != nil {
-		writeCodingError(w, err)
+		writeCodingRuntimeError(w, err)
 		return
 	}
 	if s.objectStore == nil {
@@ -217,7 +223,7 @@ func (s *server) codingRuntimePutHarnessState(w http.ResponseWriter, r *http.Req
 	}
 	key, err := s.coding.service.HarnessStateKey(r.Context(), token)
 	if err != nil {
-		writeCodingError(w, err)
+		writeCodingRuntimeError(w, err)
 		return
 	}
 	if s.objectStore == nil {
@@ -237,7 +243,7 @@ func (s *server) codingRuntimePutHarnessState(w http.ResponseWriter, r *http.Req
 			writeError(w, http.StatusRequestEntityTooLarge, "Harness state is limited to 64 MiB")
 			return
 		}
-		writeCodingError(w, err)
+		writeCodingRuntimeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]int64{"sizeBytes": written})

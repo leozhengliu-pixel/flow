@@ -245,12 +245,124 @@ func TestAccountSettingsWriteWithSaturatedReads(t *testing.T) {
 	}
 }
 
+func TestAccountSettingsThemeSync(t *testing.T) {
+	f := scaleTriageWriterSetup(t)
+	workspace, user := f.data.Workspace.URLKey, f.data.Viewer
+	f.reader.key = workspace
+	for _, source := range []string{"legacy", "warm"} {
+		t.Run(source, func(t *testing.T) {
+			s := f.reset(t, source)
+			s.authDisabled = true
+			call := func(method, body string, status int) domain.UserSettings {
+				t.Helper()
+				w := workspaceAccountSettingsDo(s, method, body, workspace, user)
+				if w.Code != status {
+					t.Fatalf("%s %s returned %d, want %d", method, body, w.Code, status)
+				}
+				if strings.Contains(w.Body.String(), "expectedInterfaceTheme") {
+					t.Fatal("theme condition appeared in settings")
+				}
+				return decodeSettingsRead[domain.UserSettings](t, w)
+			}
+			metadataReloadSourceExec(t, f.reader, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='userSettings' AND record_key=?`, workspace, user.ID)
+			metadataReloadSourceReloadSource(t, f.reader, s.store)
+			first := call("GET", "", 200)
+			if first.UserID != user.ID || first.InterfaceTheme != "System preference" {
+				t.Fatalf("first GET theme = %q, want System preference for the member", first.InterfaceTheme)
+			}
+			// Check the original point writer's input as well as the settings route.
+			var base domain.UserSettings
+			err := s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "user_settings.updated", user.ID, map[string]string{"interfaceTheme": "Light"}, func(data *domain.Bootstrap) error {
+				base = data.UserSettings[user.ID]
+				return store.ErrNoMutation
+			})
+			if err != nil || base.UserID != user.ID || base.InterfaceTheme != first.InterfaceTheme {
+				t.Fatalf("first mutation theme = %q, GET = %q, error = %v", base.InterfaceTheme, first.InterfaceTheme, err)
+			}
+			saved := call("PATCH", `{"expectedInterfaceTheme":"System preference","interfaceTheme":"Light"}`, 200)
+			if saved.InterfaceTheme != "Light" || saved.Language != first.Language || call("GET", "", 200).InterfaceTheme != "Light" {
+				t.Errorf("first sync returned %q, want stored Light with the member's defaults", saved.InterfaceTheme)
+			}
+
+			for _, tc := range []struct{ name, field, expected, want, variant string }{
+				{"missing", "", "System preference", "Light", "Paper"},
+				{"empty", `,"interfaceTheme":""`, "", "Light", "Paper"},
+				{"system", `,"interfaceTheme":"SyStEm"`, "SYSTEM PREFERENCE", "Light", "Paper"},
+				{"dark", `,"interfaceTheme":"Dark"`, "dArK", "Light", "Paper"},
+				{"light", `,"interfaceTheme":"Light"`, "lIgHt", "Light", "Paper"},
+				{"empty expectation after Dark", `,"interfaceTheme":"Dark"`, "", "Dark", ""},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					raw := fmt.Sprintf(`{"userId":%q,"language":"zh-CN"%s}`, user.ID, tc.field)
+					metadataReloadSourceExec(t, f.reader, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='userSettings' AND record_key=?`, raw, workspace, user.ID)
+					metadataReloadSourceReloadSource(t, f.reader, s.store)
+					body := fmt.Sprintf(`{"expectedInterfaceTheme":%q,"interfaceTheme":"Light","lightTheme":"Paper"}`, tc.expected)
+					w := workspaceAccountSettingsDo(s, "PATCH", body, workspace, user)
+					if w.Code != 200 {
+						t.Fatalf("sync returned %d, want 200", w.Code)
+					}
+					read := workspaceAccountSettingsDo(s, "GET", "", workspace, user)
+					for _, response := range []*httptest.ResponseRecorder{w, read} {
+						got := decodeSettingsRead[domain.UserSettings](t, response)
+						if got.InterfaceTheme != tc.want || got.Language != "zh-CN" || got.LightTheme != tc.variant {
+							t.Errorf("sync returned or stored %q (%q), want %q (%q)", got.InterfaceTheme, got.LightTheme, tc.want, tc.variant)
+						}
+					}
+				})
+			}
+
+			call("PATCH", `{"interfaceTheme":"System preference"}`, 200)
+			read := call("GET", "", 200)
+			if read.InterfaceTheme != "System preference" {
+				t.Fatal(read.InterfaceTheme)
+			}
+			dark := call("PATCH", `{"interfaceTheme":"Dark","language":"zh-CN"}`, 200)
+			var events []domain.RealtimeEvent
+			s.store.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { events = append(events, event) })
+			defer s.store.SetRealtimeSink(nil)
+			before := len(f.events(t))
+			light := fmt.Sprintf(`{"expectedInterfaceTheme":%q,"interfaceTheme":"Light","darkTheme":"Midnight"}`, read.InterfaceTheme)
+			answer := call("PATCH", light, 200)
+			stored := call("GET", "", 200)
+			for _, got := range []domain.UserSettings{answer, stored} {
+				if got.InterfaceTheme != "Dark" || got.DarkTheme != dark.DarkTheme || got.Language != "zh-CN" || !got.UpdatedAt.Equal(dark.UpdatedAt) {
+					t.Errorf("late sync returned or stored %q, want unchanged Dark settings", got.InterfaceTheme)
+				}
+			}
+			for _, invalid := range []string{`"unknown"`, `null`, `false`} {
+				call("PATCH", `{"expectedInterfaceTheme":`+invalid+`,"interfaceTheme":"Light"}`, 400)
+			}
+			if len(events) != 0 || len(f.events(t)) != before {
+				t.Fatal("unexpected theme event")
+			}
+			call("PATCH", `{"interfaceTheme":"System preference"}`, 200)
+			if saved := call("PATCH", light, 200); saved.InterfaceTheme != "Light" || saved.Language != "zh-CN" {
+				t.Fatal("matching sync did not save Light and preserve language")
+			}
+			if got := call("GET", "", 200); got.InterfaceTheme != "Light" {
+				t.Fatal("Light was not stored")
+			}
+			rows := f.events(t)
+			if len(events) != 2 || len(rows) != before+2 || strings.Contains(string(events[1].Payload), "expectedInterfaceTheme") || strings.Contains(fmt.Sprint(rows), "expectedInterfaceTheme") {
+				t.Fatal("expected two settings events without the condition")
+			}
+			call("PATCH", `{"interfaceTheme":"system"}`, 200)
+			if saved := call("PATCH", `{"expectedInterfaceTheme":"system","interfaceTheme":"Dark"}`, 200); saved.InterfaceTheme != "Dark" {
+				t.Fatal("matching sync did not save Dark")
+			}
+		})
+	}
+}
+
 func TestAccountSettings(t *testing.T) {
 	f := scaleTeamCreateSetup(t)
 	oldSlots := webhookDeliverySlots
 	webhookDeliverySlots = make(chan struct{})
 	t.Cleanup(func() { webhookDeliverySlots = oldSlots })
 	workspace := f.data.Workspace.URLKey
+	// Start each comparison with stored timestamps. The rowless cases
+	// remove their own settings after the fixture is restored.
+	seedDifferentialPreferences(t, f.repository, workspace, f.resources.users)
 	if len(f.principals) < 5 {
 		t.Fatalf("principals %d", len(f.principals))
 	}
@@ -268,7 +380,22 @@ func TestAccountSettings(t *testing.T) {
 	patch := func(name string, body any, user domain.User) step {
 		raw, _ := json.Marshal(body)
 		return func(s *server, lines *[]string) {
-			*lines = append(*lines, oauthClientLookupResponse(name, workspaceAccountSettingsDo(s, http.MethodPatch, string(raw), workspace, user)))
+			started := time.Now().UTC()
+			response := workspaceAccountSettingsDo(s, http.MethodPatch, string(raw), workspace, user)
+			if name == "theme" || name == "coding tools" {
+				var returned, stored domain.UserSettings
+				if err := json.Unmarshal(response.Body.Bytes(), &returned); err != nil || returned.UpdatedAt.Before(started) || returned.UpdatedAt.After(time.Now()) {
+					t.Errorf("%s: expected edit time in response, got %v (%v)", name, returned.UpdatedAt, err)
+				}
+				reader := scaleDB{f.reader.sqlDB(t), f.reader.config.Driver}
+				var data []byte
+				if err := reader.QueryRow("SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='userSettings' AND record_key=?", workspace, user.ID).Scan(&data); err != nil {
+					t.Error(err)
+				} else if err := json.Unmarshal(data, &stored); err != nil || !stored.UpdatedAt.Equal(returned.UpdatedAt) {
+					t.Errorf("%s: stored time %v, want %v (%v)", name, stored.UpdatedAt, returned.UpdatedAt, err)
+				}
+			}
+			*lines = append(*lines, oauthClientLookupResponse(name, response))
 		}
 	}
 	get := func(user domain.User) step {
@@ -304,7 +431,9 @@ func TestAccountSettings(t *testing.T) {
 	}
 	handles := settings(func(all map[string]domain.UserSettings) {
 		value := all[guest.ID]
-		value.Username = "sw602-taken"
+		// Seed the same edit time whether the guest starts with a loaded
+		// default or a stored row from the preceding run.
+		value.Username, value.UpdatedAt = "sw602-taken", at
 		all[guest.ID] = value
 	})
 	cases := []struct {
