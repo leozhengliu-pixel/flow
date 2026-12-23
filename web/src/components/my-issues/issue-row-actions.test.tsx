@@ -3,6 +3,7 @@ import { StrictMode } from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nProvider } from '@/i18n/i18n'
 import * as api from '@/lib/api'
+import { toast } from '@/lib/toast'
 import { makeBootstrap, makeIssue } from '@/test/fixtures'
 import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { IssueRowActionsProvider } from './issue-row-actions'
@@ -65,5 +66,30 @@ describe('row context menu', () => {
     expect(labels.slice(labels.indexOf('Mark as'))).toEqual(['Mark as', 'Remove', 'Copy', 'Convert to', 'Make a copy…', 'Move', 'Open in', 'Favorite', 'Subscribe', 'Remind me', 'Delete'])
     fireEvent.click(screen.getByText(/^(Subscribe|Unsubscribe)$/))
     expect(onUpdateIssue).toHaveBeenCalledWith(row.id, expect.objectContaining({ subscriberIds: expect.any(Array) }))
+  })
+
+  it('offers to remove a sub-issue only when the viewer can edit it, and says why a removal is refused', async () => {
+    layout.desktop = true
+    const issue = makeIssue()
+    const own = makeIssue({ id: 'own', identifier: 'TST-91' })
+    const other = makeIssue({ id: 'other', identifier: 'OTH-92', team: { ...issue.team, id: 'other-team' }, creator: { ...issue.creator!, id: 'somebody' } })
+    issue.relations = [{ id: 'to-own', type: 'parent_of', issueId: issue.id, relatedIssueId: own.id }, { id: 'to-other', type: 'parent_of', issueId: issue.id, relatedIssueId: other.id }]
+    const data = makeBootstrap({ issues: [issue, own, other], viewerRole: 'member' })
+    data.teamMembers = [{ teamId: issue.team.id, userId: data.viewer.id } as (typeof data.teamMembers)[number]]
+    const row = issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)
+    const remove = vi.spyOn(api, 'deleteRelation').mockRejectedValue(new Error('Refused by the server'))
+    const refused = vi.spyOn(toast, 'error')
+    try {
+      render(<I18nProvider><IssueRowActionsProvider value={{ data, onUpdateIssue: vi.fn() }}>
+        <MyIssuesList groups={[{ id: 'all', label: 'All', issues: [row] }]} onPropertyChange={vi.fn()} onContextAction={vi.fn()}/>
+      </IssueRowActionsProvider></I18nProvider>)
+      fireEvent.contextMenu(screen.getByRole('link', { name: new RegExp(row.identifier) }))
+      const menu = await screen.findByText('Remove')
+      fireEvent.keyDown(menu.closest('[role=menuitem]')!, { key: 'ArrowRight' })
+      const item = await screen.findByText('Parent of TST-91')
+      expect(screen.queryByText('Parent of OTH-92')).not.toBeInTheDocument()
+      fireEvent.click(item)
+      await waitFor(() => expect(refused).toHaveBeenCalledWith('Could not remove relation', { description: 'Refused by the server' }))
+    } finally { remove.mockRestore(); refused.mockRestore() }
   })
 })

@@ -266,6 +266,10 @@ dialect	./cmd/server	TestIssueToolConcurrentReleaseAdds
 dialect	./cmd/server	TestIssueToolEmptyOptions
 dialect	./cmd/server	TestIssueToolReleaseAccess
 dialect	./cmd/server	TestNewCommentsNeedCommentAccess
+dialect	./cmd/server	TestParentByIssueToolNeedsEditorOfSubIssue
+dialect	./cmd/server	TestParentRelationKeepsInheritedEditors
+dialect	./cmd/server	TestParentRelationKeepsRoles
+dialect	./cmd/server	TestParentRelationNeedsEditorOfSubIssue
 dialect	./cmd/server	TestPasswordChangeEndsOtherSessions
 dialect	./cmd/server	TestPersonalToolWrites
 dialect	./cmd/server	TestProjectToolsNeedAccessToEveryTeam

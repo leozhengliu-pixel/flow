@@ -1,18 +1,19 @@
 import { ArrowDown, ArrowUp, Copy, Link2, Search, X } from 'lucide-react'
-import type { Issue, IssueRelationType } from '@/types/flow'
+import type { BootstrapData, Issue, IssueRelationType } from '@/types/flow'
 import { useRef, useState } from 'react'
 import { StatusIcon } from '@/components/issue/issue-icons'
 import { usePropertyCommand } from '@/components/property/use-property-command'
 import { useDismissibleLayer } from '@/hooks/use-dismissible-layer'
 import { useIssueSearch } from '@/components/issue/use-issue-search'
+import { viewerCanEditIssue } from '@/lib/issue-edit-access'
 
 const relationMeta:Record<IssueRelationType,{label:string;search:string;icon:typeof Link2}>={related:{label:'Related to',search:'Search issues…',icon:Link2},blocks:{label:'Blocking',search:'Search issues…',icon:ArrowUp},blocked_by:{label:'Blocked by',search:'Search issues…',icon:ArrowDown},duplicate:{label:'Duplicate of',search:'Search issues…',icon:Copy},parent_of:{label:'Parent of',search:'Search issues…',icon:ArrowUp},sub_issue_of:{label:'Sub-issue of',search:'Search issues…',icon:ArrowDown}}
-export function RelationPicker({open,onOpenChange,type,issueId,issues,onSelect}:{open:boolean;onOpenChange:(v:boolean)=>void;type:IssueRelationType;issueId:string;issues:Issue[];onSelect:(id:string)=>void|Promise<void>}){
+export function RelationPicker({open,onOpenChange,type,issueId,issues,data,onSelect}:{/** Leaves out the issues whose parent the viewer cannot change. */data?:Pick<BootstrapData,'viewer'|'viewerRole'|'teamMembers'>;open:boolean;onOpenChange:(v:boolean)=>void;type:IssueRelationType;issueId:string;issues:Issue[];onSelect:(id:string)=>void|Promise<void>}){
   const[saving,setSaving]=useState(false),[error,setError]=useState('')
   const root=useRef<HTMLDivElement>(null)
   const[search,setSearch]=useState('')
   const candidates=useIssueSearch(search,issues,open)
-  const options=candidates.filter(issue=>issue.id!==issueId).map(issue=>({id:issue.id,label:issue.title,keywords:issue.identifier,issue,disabled:saving}))
+  const options=candidates.filter(issue=>issue.id!==issueId&&(type!=='parent_of'||!data||viewerCanEditIssue(issue,data))).map(issue=>({id:issue.id,label:issue.title,keywords:issue.identifier,issue,disabled:saving}))
   const choose=async(issue:Issue)=>{if(saving)return;setSaving(true);setError('');try{await onSelect(issue.id);onOpenChange(false)}catch(reason){setError(reason instanceof Error?reason.message:'Relation could not be added')}finally{setSaving(false)}}
   const command=usePropertyCommand({closeOnSelect:false,open,options,onOpenChange,onSelect:option=>choose(option.issue)})
   const{inputRef:searchInputRef}=command

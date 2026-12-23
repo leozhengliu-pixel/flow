@@ -5710,6 +5710,15 @@ func (s *server) createRelation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	parent := input.Type == "parent_of" || input.Type == "sub_issue_of"
+	var editors issueEditors
+	if parent {
+		var err error
+		if editors, err = s.issueEditors(r); err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
+	}
 	var relation domain.IssueRelation
 	ctx := store.WithIssueRecordMutations(r.Context(), id)
 	if s.store.BoundedMetadataEnabled() {
@@ -5730,8 +5739,18 @@ func (s *server) createRelation(w http.ResponseWriter, r *http.Request) {
 		if id == input.RelatedIssueID {
 			return errInvalid
 		}
-		if input.Type == "parent_of" && issueParentCreatesCycle(data, target.ID, issue.ID) || input.Type == "sub_issue_of" && issueParentCreatesCycle(data, issue.ID, target.ID) {
-			return fmt.Errorf("%w: issue relation would create a parent cycle", errInvalid)
+		if parent {
+			child, parentID := issue, target.ID
+			if input.Type == "parent_of" {
+				child, parentID = target, issue.ID
+			}
+			// The parent belongs to the sub-issue, whichever issue the route names.
+			if !editors.allow(s, *child, data.Issues) {
+				return issueParentForbidden
+			}
+			if issueParentCreatesCycle(data, child.ID, parentID) {
+				return fmt.Errorf("%w: issue relation would create a parent cycle", errInvalid)
+			}
 		}
 		relation = domain.IssueRelation{ID: idgen.New("relation_"), Type: input.Type, IssueID: id, RelatedIssueID: input.RelatedIssueID}
 		issue.Relations = append(issue.Relations, relation)
@@ -5751,7 +5770,13 @@ func (s *server) createRelation(w http.ResponseWriter, r *http.Request) {
 func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 	id, relationID := r.PathValue("id"), r.PathValue("relationId")
 	input := map[string]string{"relationId": relationID}
-	err := s.store.MutateWorkspace(store.WithIssueRecordMutations(r.Context(), id), workspaceKey(r), "issue.relation_removed", id, input, func(data *domain.Bootstrap) error {
+	// Only the stored relation tells whether it is the one to the parent.
+	editors, err := s.issueEditors(r)
+	if err != nil {
+		issueRecordsErrorFor(w, r, err)
+		return
+	}
+	err = s.store.MutateWorkspace(store.WithIssueRecordMutations(r.Context(), id), workspaceKey(r), "issue.relation_removed", id, input, func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, id)
 		if err != nil {
 			return err
@@ -5777,10 +5802,15 @@ func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 				return store.ErrAuthForbidden
 			}
 			target.Relations = slices.DeleteFunc(target.Relations, func(rel domain.IssueRelation) bool { return rel.ID == relationID })
-			if removed.Type == "parent_of" {
-				setParent(data, target, "")
-			} else if removed.Type == "sub_issue_of" {
-				setParent(data, issue, "")
+			if removed.Type == "parent_of" || removed.Type == "sub_issue_of" {
+				child := issue
+				if removed.Type == "parent_of" {
+					child = target
+				}
+				if !editors.allow(s, *child, data.Issues) {
+					return issueParentForbidden
+				}
+				setParent(data, child, "")
 			}
 		}
 		appendRelationActivities(data, removed, "issue.relation_removed")
@@ -7664,6 +7694,11 @@ func respondMutationWithFallback(w http.ResponseWriter, err error, success int, 
 	}
 	if errors.Is(err, store.ErrAuthForbidden) {
 		writeError(w, http.StatusForbidden, "You don't have permission to perform this action")
+		return
+	}
+	var refused issueEditRefusal
+	if errors.As(err, &refused) {
+		writeError(w, http.StatusForbidden, refused.Error())
 		return
 	}
 	if writeStoreConflict(w, err) {

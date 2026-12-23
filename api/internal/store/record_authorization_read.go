@@ -456,6 +456,17 @@ func (access AccessContext) TeamRowAllowed(teamID string) bool {
 	return p != nil && p.teams.Teams[teamID] && (!p.selected() || slices.Contains(p.key.TeamIDs, teamID))
 }
 
+// IssueRolePolicy is what decides the viewer's role on an issue, without the
+// issues: the workspace, the viewer and their role, team memberships and teams.
+// It shares the policy snapshot; callers only read it.
+func (access AccessContext) IssueRolePolicy() domain.Bootstrap {
+	if access.policy == nil {
+		return domain.Bootstrap{}
+	}
+	policy := access.policy.metadata
+	return domain.Bootstrap{Workspace: policy.Workspace, Viewer: policy.Viewer, ViewerRole: policy.ViewerRole, TeamMembers: policy.TeamMembers, Teams: policy.Teams, TeamSettings: policy.TeamSettings}
+}
+
 // ViewerRole is the viewer's workspace role in the policy snapshot.
 func (access AccessContext) ViewerRole() string {
 	if access.policy == nil {

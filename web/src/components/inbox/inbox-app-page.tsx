@@ -525,6 +525,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
         fullBleed: true,
         issue,
         issues: inboxData.issues,
+        data: inboxData,
         onUpdateIssue: onUpdateIssue ? input => onUpdateIssue(issue, input) : undefined,
         onDeleteIssue: onDeleteIssue ? () => onDeleteIssue(issue) : undefined,
         onCreateRelation: onCreateRelation ? (type, relatedIssueId) => onCreateRelation(issue, type, relatedIssueId) : undefined,
