@@ -140,6 +140,15 @@ describe('withUpdatedProject', () => {
     expect(withUpdatedProject(data, answer, { teamIds: ['team-2'], initiatives: ['initiative-2'], dependencyIds: [] }).projects[0])
       .toEqual({ ...held, name: 'After', teamIds: ['team-2'], initiatives: ['initiative-2'], dependencyIds: [] })
   })
+
+  it('takes the dependencies from the relations that were sent when the answer leaves them out', () => {
+    const answer = { id: 'project-1', name: 'After' } as unknown as Project
+    const relations = [{ projectId: 'project-2', type: 'blocked_by' as const }, { projectId: 'project-3', type: 'blocked_by' as const }, { projectId: 'project-4', type: 'blocks' as const }]
+    expect(withUpdatedProject(data, answer, { dependencyRelations: relations }).projects[0].dependencyIds).toEqual(['project-2', 'project-3'])
+    expect(withUpdatedProject(data, answer, { dependencyIds: ['project-5', 'project-2'], dependencyRelations: relations }).projects[0].dependencyIds).toEqual(['project-5', 'project-2', 'project-3'])
+    expect(withUpdatedProject(data, answer, { dependencyRelations: [] }).projects[0].dependencyIds).toEqual([])
+    expect(withUpdatedProject(data, { ...answer, dependencyIds: ['project-6'] }, { dependencyRelations: relations }).projects[0].dependencyIds).toEqual(['project-6'])
+  })
 })
 
 describe('withUpdatedInitiative', () => {

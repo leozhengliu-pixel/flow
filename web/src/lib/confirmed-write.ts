@@ -1,5 +1,5 @@
 import { documentPath } from '@/lib/app-routes'
-import type { BootstrapData, FlowDocument, Initiative, Project, ProjectResource } from '@/types/flow'
+import type { BootstrapData, FlowDocument, Initiative, Project, ProjectResource, ProjectTemplate } from '@/types/flow'
 
 /**
  * A write the server has confirmed (2xx) is done: a follow-up refresh of the workspace (a full metadata bootstrap on
@@ -61,7 +61,13 @@ export function withCreatedProject(data: BootstrapData, project: Project): Boots
   }
 }
 
-type SentProjectLinks = Partial<Pick<Project, 'teamIds' | 'initiatives' | 'dependencyIds'>>
+type SentProjectLinks = Partial<Pick<Project, 'teamIds' | 'initiatives' | 'dependencyIds'>> & Pick<ProjectTemplate, 'dependencyRelations'>
+
+/** The dependencies that an edit stores: the relations it sends replace the list, together with the IDs it sends. */
+function sentDependencyIds({ dependencyIds, dependencyRelations }: SentProjectLinks) {
+  if (!dependencyRelations) return dependencyIds
+  return [...new Set([...(dependencyIds ?? []), ...dependencyRelations.filter(relation => relation.type === 'blocked_by').map(relation => relation.projectId)])]
+}
 
 /**
  * An edited project as the answer names it. The server leaves its teams and
@@ -73,7 +79,7 @@ export function updatedProject(held: Project, project: Project, sent: SentProjec
     ...project,
     teamIds: project.teamIds ?? sent.teamIds ?? held.teamIds,
     initiatives: project.initiatives ?? sent.initiatives ?? held.initiatives,
-    dependencyIds: project.dependencyIds ?? sent.dependencyIds ?? held.dependencyIds,
+    dependencyIds: project.dependencyIds ?? sentDependencyIds(sent) ?? held.dependencyIds,
   }
 }
 
