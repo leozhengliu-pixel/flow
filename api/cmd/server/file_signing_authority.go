@@ -149,28 +149,25 @@ func (s *server) codingArtifactLinkLive(ctx context.Context, name, workspace, se
 
 // codingArtifactReadableBy reports whether the request's principal may read
 // the coding session the named artifact belongs to.
-func (s *server) codingArtifactReadableBy(r *http.Request, name string) bool {
+func (s *server) codingArtifactReadableBy(r *http.Request, name string) (bool, error) {
 	workspace, sessionID, _, err := s.store.CodingArtifactByObject(r.Context(), name)
-	recordUploadVisibilityRefusal(r.Context(), err)
 	if err != nil {
-		return false
+		return false, err
 	}
 	sessions := codingArtifacts.sessions(s)
 	if sessions == nil {
-		return false
+		return false, nil
 	}
 	session, err := sessions.CodingSession(r.Context(), workspace, sessionID)
-	recordUploadVisibilityRefusal(r.Context(), err)
 	if err != nil {
-		return false
+		return false, err
 	}
 	ctx := context.WithValue(r.Context(), workspaceKeyContextKey{}, workspace)
 	request := r.WithContext(ctx)
 	request.Header = http.Header{}
 	request.URL = &url.URL{Path: "/api/coding/sessions/" + url.PathEscape(sessionID)}
 	err = codingArtifacts.authorize(s, request, session)
-	recordUploadVisibilityRefusal(r.Context(), err)
-	return err == nil
+	return err == nil, err
 }
 
 // signing is the rewriter's configuration: links for this request's principal

@@ -69,17 +69,17 @@ func codingAnchorAccess(viewer domain.User, role string, task domain.AgentTask) 
 
 // visibleCodingLoopAnchors returns the task ID for each readable session.
 // Resolve the whole page together, including when several runs share a loop.
-func (s *server) visibleCodingLoopAnchors(r *http.Request, workspace string, ids []string) map[string]string {
+func (s *server) visibleCodingLoopAnchors(r *http.Request, workspace string, ids []string) (map[string]string, error) {
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
 	data, _, err := s.requestIssueQueryAccess(r)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	anchors, err := s.store.CodingLoopAnchors(r.Context(), workspace, ids)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	byLoop := map[string][]domain.AgentTask{}
 	var keys []store.RecordKey
@@ -93,27 +93,36 @@ func (s *server) visibleCodingLoopAnchors(r *http.Request, workspace string, ids
 		}
 		byLoop[anchor.LoopID] = append(byLoop[anchor.LoopID], task)
 	}
+	policy := loopAccessForKey(r, data)
+	readable := s.loopReadableFilter(&policy)
 	visible := map[string]string{}
 	for batch := range slices.Chunk(keys, store.MetadataRecordBatchMaxKeys) {
 		loops, ok, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), workspace, store.MetadataRecordScope{Read: batch}, "loops")
-		if err != nil || !ok {
-			return nil
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, store.ErrBoundedMetadataCoverage
 		}
 		for _, loop := range loops.Loops {
 			tasks := byLoop[loop.ID]
-			if len(tasks) > 0 && s.loopVisibleToRequest(r, loop) {
+			if len(tasks) > 0 && readable(loop) {
 				for _, task := range tasks {
 					visible[task.CodingSessionID] = task.ID
 				}
 			}
 		}
 	}
-	return visible
+	return visible, nil
 }
 
 func (s *server) codingTaskAccess(r *http.Request, data domain.Bootstrap, task domain.AgentTask) error {
 	if !s.authDisabled && task.ResourceType == codingAnchorLoop {
-		if s.visibleCodingLoopAnchors(r, data.Workspace.URLKey, []string{task.CodingSessionID})[task.CodingSessionID] != task.ID {
+		loops, err := s.visibleCodingLoopAnchors(r, data.Workspace.URLKey, []string{task.CodingSessionID})
+		if err != nil {
+			return err
+		}
+		if loops[task.CodingSessionID] != task.ID {
 			return store.ErrAuthForbidden
 		}
 		return nil
@@ -134,7 +143,11 @@ func (s *server) codingSessionAnchorAccess(r *http.Request, session domain.Codin
 		return nil
 	}
 	if codingLoopSession(session) {
-		if session.AgentSessionID == "" || s.visibleCodingLoopAnchors(r, session.WorkspaceKey, []string{session.ID})[session.ID] != session.AgentSessionID {
+		loops, err := s.visibleCodingLoopAnchors(r, session.WorkspaceKey, []string{session.ID})
+		if err != nil {
+			return err
+		}
+		if session.AgentSessionID == "" || loops[session.ID] != session.AgentSessionID {
 			return coding.ErrNotFound
 		}
 		return nil

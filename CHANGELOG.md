@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Report when Flow cannot check access to a loop's coding sessions, including their tasks, messages and artifacts.
 - Check project and initiative names in update comparisons when showing the Pulse feed, previews, update history and live events.
 - Check the source updates before reusing a Pulse summary or its audio. Rebuild the summary when an update is no longer visible.
 - Show coding sessions started by a team loop without an issue, including their messages and artifacts, to readers who can see the loop.

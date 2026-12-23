@@ -90,7 +90,7 @@ func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Reques
 	}
 	tasks, err := list(r.Context(), workspace, ref, appID)
 	if err != nil {
-		respondMutation(w, err, http.StatusOK, nil)
+		writeCodingReadFailure(w, err)
 		return
 	}
 	visible := []domain.AgentTask{}
@@ -101,7 +101,11 @@ func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Reques
 			loopSessions = append(loopSessions, task.CodingSessionID)
 		}
 	}
-	loops := s.visibleCodingLoopAnchors(r, workspace, loopSessions)
+	loops, err := s.visibleCodingLoopAnchors(r, workspace, loopSessions)
+	if err != nil {
+		writeCodingReadFailure(w, err)
+		return
+	}
 	// Read the viewer and role once for the other coding anchors.
 	var codingViewer *struct {
 		user domain.User
