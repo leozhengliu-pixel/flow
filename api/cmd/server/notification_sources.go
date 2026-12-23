@@ -20,8 +20,9 @@ func (n *notificationSources) add(other notificationSources) {
 }
 
 // sourcesOf is what a notification without an issue or a document is about.
-// known is false when it is about an update but does not say of which project
-// or initiative. Workspace notices name no source.
+// known is false when it is about updates but does not say of which projects or
+// initiatives. A Pulse summary is about every update it lists, because its text
+// names their sources together. Workspace notices name no source.
 func sourcesOf(notification domain.Notification) (sources notificationSources, known bool) {
 	if notification.ReviewID != "" {
 		sources.reviews = []string{notification.ReviewID}
@@ -34,7 +35,7 @@ func sourcesOf(notification domain.Notification) (sources notificationSources, k
 		sources.projects = appendUnique(sources.projects, notification.SourceID)
 	case "initiative":
 		sources.initiatives = []string{notification.SourceID}
-	case "projectUpdate", "initiativeUpdate":
+	case "projectUpdate", "initiativeUpdate", "pulse":
 		if notification.Payload != nil {
 			for _, update := range notification.Payload.Updates {
 				if update.Kind == "initiative" {

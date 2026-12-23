@@ -90,6 +90,7 @@ dialect	./cmd/server	TestAdvancedScheduleTickerLargeMapGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerSLAGolden
 dialect	./cmd/server	TestAgentActivityDifferential
 dialect	./cmd/server	TestAgentReplyNotifiesOnlyCurrentReaders
+dialect	./cmd/server	TestAgentReplyReachesReadersOfAGrowingThread
 dialect	./cmd/server	TestAgentRunOwnerDifferential
 dialect	./cmd/server	TestAgentSessionLifecycleGoldenMarker
 dialect	./cmd/server	TestAgentSessionLifecycleGoldenSweep
@@ -395,6 +396,7 @@ dialect	./cmd/server	TestProjectVisibilityDifferential
 dialect	./cmd/server	TestProviderVerificationDifferential
 dialect	./cmd/server	TestProviderVerificationRacesAndBoundaries
 dialect	./cmd/server	TestPublicCommentsHTTPDifferential
+dialect	./cmd/server	TestPulseSummaryIsNotDeliveredToGuests
 dialect	./cmd/server	TestPurgeExpiredTeamInputs
 dialect	./cmd/server	TestReadLeafRoutesDifferential
 dialect	./cmd/server	TestRealtimeFanoutMeasurements

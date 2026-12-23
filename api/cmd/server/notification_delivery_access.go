@@ -111,7 +111,9 @@ func (s *server) deliverableNotifications(ctx context.Context, workspace, recipi
 			result[notification.ID] = issues[notification.IssueID]
 		default:
 			sources, known := sourcesOf(notification)
-			result[notification.ID] = known && records.readable(access, sources, issues)
+			// Pulse is closed to guests as a whole.
+			closed := notification.SourceType == "pulse" && access.ViewerRole() == "guest"
+			result[notification.ID] = known && !closed && records.readable(access, sources, issues)
 		}
 	}
 	return result, nil

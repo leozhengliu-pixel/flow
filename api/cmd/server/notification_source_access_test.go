@@ -19,8 +19,11 @@ func (p *noticePeers) sourceNotices(t *testing.T) (string, map[string]domain.Not
 	t.Helper()
 	issue := p.issue(t, noticeMarker+" issue", "private", p.data.Viewer)
 	project, led, through, review := idgen.New("notice_project_"), idgen.New("notice_initiative_"), idgen.New("notice_initiative_"), idgen.New("notice_review_")
+	open := p.issue(t, "Open issue", "public", p.data.Viewer)
+	shown := idgen.New("notice_project_")
 	p.seed(t, func(data *domain.Bootstrap) {
-		data.Projects = append(data.Projects, domain.Project{ID: project, SlugID: project, Name: noticeMarker + " project", TeamIDs: []string{issue.Team.ID}})
+		data.Projects = append(data.Projects, domain.Project{ID: project, SlugID: project, Name: noticeMarker + " project", TeamIDs: []string{issue.Team.ID}},
+			domain.Project{ID: shown, SlugID: shown, Name: "Open project", TeamIDs: []string{open.Team.ID}})
 		data.Initiatives = append(data.Initiatives,
 			domain.Initiative{ID: led, SlugID: led, Name: noticeMarker + " led initiative", LeadTeamID: issue.Team.ID},
 			domain.Initiative{ID: through, SlugID: through, Name: noticeMarker + " initiative", ProjectIDs: []string{project}})
@@ -29,8 +32,16 @@ func (p *noticePeers) sourceNotices(t *testing.T) (string, map[string]domain.Not
 	update := func(kind, id string) *domain.NotificationPayload {
 		return &domain.NotificationPayload{Updates: []domain.PulseUpdateRef{{ID: id + "-u", Kind: kind, SourceID: id, Source: noticeMarker + " " + kind}}, UpdateIDs: []string{id + "-u"}}
 	}
+	mixed := update("project", shown)
+	mixed.Updates = append(mixed.Updates, update("initiative", led).Updates...)
+	mixed.UpdateIDs = append(mixed.UpdateIDs, led+"-u")
+	pulse := func(payload *domain.NotificationPayload) domain.Notification {
+		return domain.Notification{Type: "pulseSummary", Category: "pulse", SourceType: "pulse", SourceID: "2026-12-22T09:00:00Z", Title: "Daily Pulse", Text: "Update from " + noticeMarker, Payload: payload}
+	}
 	return issue.Team.ID, map[string]domain.Notification{
-		"review": {Type: "codeReview", Category: "reviews", SourceType: "codeReview", SourceID: "event", ReviewID: review},
+		"Pulse summary of the project":     pulse(update("project", project)),
+		"Pulse summary of open and hidden": pulse(mixed),
+		"review":                           {Type: "codeReview", Category: "reviews", SourceType: "codeReview", SourceID: "event", ReviewID: review},
 		// Reminders have a title only here: the app writes them without one, and no
 		// single mail can be built then. With it, access alone decides.
 		"project":                             {Type: "projectReminder", Category: "reminders", SourceType: "project", SourceID: project, ProjectID: project, Title: noticeMarker + " project"},
@@ -85,6 +96,36 @@ func TestNotificationDeliveryFollowsSourceAccess(t *testing.T) {
 						t.Fatal("the mail names the source")
 					}
 				})
+			}
+		}
+	}
+}
+
+// A person who became a guest gets no Pulse summary, like they get no Pulse.
+func TestPulseSummaryIsNotDeliveredToGuests(t *testing.T) {
+	p := newNoticePeers(t)
+	_, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Pulse reader", idgen.New("pulse-reader")+"@example.com", "member")
+	issue := p.issue(t, "Open issue", "public", p.data.Viewer)
+	project := idgen.New("notice_project_")
+	p.seed(t, func(data *domain.Bootstrap) {
+		data.Projects = append(data.Projects, domain.Project{ID: project, SlugID: project, Name: "Open project", TeamIDs: []string{issue.Team.ID}})
+	})
+	if err := p.peers.stores[0].SetTeamMembership(t.Context(), p.data.Workspace.ID, issue.Team.ID, user.ID, "member", true); err != nil {
+		t.Fatal(err)
+	}
+	notice := domain.Notification{Type: "pulseSummary", Category: "pulse", SourceType: "pulse", SourceID: "2026-12-22T09:00:00Z", Title: "Daily Pulse", Text: "Update from Open project",
+		Payload: &domain.NotificationPayload{Updates: []domain.PulseUpdateRef{{ID: "u", Kind: "project", SourceID: project, Source: "Open project"}}, UpdateIDs: []string{"u"}}}
+	for _, tc := range []struct {
+		role string
+		want int
+	}{{"member", 1}, {"guest", 0}} {
+		if tc.role != "member" {
+			authRequest[any](t, p.admin, http.MethodPatch, p.peers.first.URL+"/api/workspaces/"+p.workspace+"/members/"+user.ID, map[string]any{"role": tc.role}, "", http.StatusOK)
+		}
+		for sender, mode := range []string{"single", "digest"} {
+			p.queueNotice(t, user, mode, notice)
+			if mails := p.send(t, sender, mode); len(mails) != tc.want {
+				t.Errorf("%s, %s: %d mails, want %d", tc.role, mode, len(mails), tc.want)
 			}
 		}
 	}
@@ -176,5 +217,58 @@ func TestAgentReplyNotifiesOnlyCurrentReaders(t *testing.T) {
 		if item, found := notice(gone, kind); found {
 			t.Errorf("%s: a notification was created without access: %+v", kind, item)
 		}
+	}
+}
+
+// People who join a thread while its readers are judged do not keep an agent's
+// answer from the readers already judged.
+func TestAgentReplyReachesReadersOfAGrowingThread(t *testing.T) {
+	p := newNoticePeers(t)
+	repo := p.peers.stores[0]
+	issue := p.issue(t, noticeMarker+" issue", "public", p.data.Viewer)
+	joining := []domain.User{}
+	for i := range agentReplyRounds {
+		_, person := resourceAccessScaleJoin(t, p.scalePlatformFixture, fmt.Sprintf("Joining %d", i), idgen.New("reply-joining")+"@example.com", "member")
+		joining = append(joining, person)
+	}
+	app, err := repo.InstallApplication(store.ContextWithActor(t.Context(), p.data.Viewer), p.workspace, domain.ApplicationInstallation{
+		ClientID: idgen.New("reply-app-"), Name: "Reply agent", Active: true, InstalledBy: p.data.Viewer.ID, TeamIDs: []string{issue.Team.ID}, Scopes: []string{"read", "write"},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := idgen.New("reply_root_")
+	comment := func(id string, parent *string, person domain.User) {
+		p.seed(t, func(data *domain.Bootstrap) {
+			data.Comments[issue.ID] = append(data.Comments[issue.ID], domain.Comment{ID: id, Version: 1, Body: "Hello", ParentID: parent, User: person, CreatedAt: time.Now().UTC()})
+		})
+	}
+	comment(root, nil, p.data.Viewer)
+	task := domain.AgentTask{ID: idgen.New("mention_"), WorkspaceKey: p.workspace, AppUserID: app.UserID, CreatorID: p.data.Viewer.ID, ResourceType: "issue", IssueID: issue.ID, CommentID: root}
+	if err := repo.CreateMentionTask(t.Context(), task); err != nil {
+		t.Fatal(err)
+	}
+	// One more person comments whenever a person's access is read.
+	judged := 0
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		if strings.Contains(query, "SELECT i.id FROM issue_records i") {
+			judged++
+			if judged <= len(joining) {
+				comment(idgen.New("reply_joined_"), &root, joining[judged-1])
+			}
+		}
+	})
+	p.peers.servers[0].notifyAgentReply(ctx, task, domain.AgentActivity{ID: idgen.New("reply_"), ActorID: app.UserID, Type: "response", Body: "An answer"})
+	if judged != agentReplyRounds {
+		t.Fatalf("access was read for %d people, want %d", judged, agentReplyRounds)
+	}
+	last := len(joining) - 1
+	for i, person := range append([]domain.User{p.data.Viewer}, joining[:last]...) {
+		if items := agentThreadNotifications(t, p.peers.servers[0], p.workspace, person.ID); len(items) != 1 {
+			t.Errorf("judged reader %d has %d notifications", i, len(items))
+		}
+	}
+	if items := agentThreadNotifications(t, p.peers.servers[0], p.workspace, joining[last].ID); len(items) != 0 {
+		t.Errorf("a person whose access was not read was told: %+v", items)
 	}
 }

@@ -87,13 +87,14 @@ func (s *server) notifyAgentReply(ctx context.Context, task domain.AgentTask, ac
 	}
 	// An issue or a project says nothing about its readers inside the write, so
 	// they are judged before it. Only the write sees the thread's other
-	// participants: it stops for the ones nobody has judged yet.
+	// participants: it stops for the ones nobody has judged yet. The last round
+	// writes for the people judged so far; the others count as without access.
 	readers := agentReplyReaders{}
 	if resourceType != "document" {
 		s.judgeAgentReplyReaders(write, task, resourceType, resourceID, audience, readers)
 	}
 	now := time.Now().UTC()
-	for range 3 {
+	for round := range agentReplyRounds {
 		var unjudged []string
 		err = s.store.MutateWorkspace(write, task.WorkspaceKey, "agent_task.replied", resourceID, map[string]string{"taskId": task.ID, "activityId": activity.ID}, func(data *domain.Bootstrap) error {
 			thread, err := agentReplyThreadFor(s, data, directory, resourceType, resourceID, task.CommentID)
@@ -103,7 +104,7 @@ func (s *server) notifyAgentReply(ctx context.Context, task domain.AgentTask, ac
 			withCodingSessionAudience(&thread, coding)
 			if resourceType != "document" {
 				thread.canOpen = readers.canOpen
-				if unjudged = readers.unjudged(agentReplyRecipients(data, thread, task, agent, prompters)); len(unjudged) > 0 {
+				if unjudged = readers.unjudged(agentReplyRecipients(data, thread, task, agent, prompters)); len(unjudged) > 0 && round < agentReplyRounds-1 {
 					return errAgentReplyReaders
 				}
 			}
@@ -121,6 +122,10 @@ func (s *server) notifyAgentReply(ctx context.Context, task domain.AgentTask, ac
 	}
 	s.queueNotificationEmails(task.WorkspaceKey)
 }
+
+// agentReplyRounds is how often a reply's write starts while its thread keeps
+// gaining participants.
+const agentReplyRounds = 3
 
 // errAgentReplyReaders stops a write whose thread has recipients whose access
 // was not judged before it.
