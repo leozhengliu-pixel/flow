@@ -1,5 +1,5 @@
 import { documentPath } from '@/lib/app-routes'
-import type { BootstrapData, FlowDocument, Project, ProjectResource } from '@/types/flow'
+import type { BootstrapData, FlowDocument, Initiative, Project, ProjectResource, ProjectTemplate } from '@/types/flow'
 
 /**
  * A write the server has confirmed (2xx) is done: a follow-up refresh of the workspace (a full metadata bootstrap on
@@ -58,6 +58,55 @@ export function withCreatedProject(data: BootstrapData, project: Project): Boots
     ...data,
     projects: held ? data.projects : [project, ...data.projects],
     initiatives: data.initiatives.map(initiative => linked.has(initiative.id) && !initiative.projectIds.includes(project.id) ? { ...initiative, projectIds: [...initiative.projectIds, project.id] } : initiative),
+  }
+}
+
+type SentProjectLinks = Partial<Pick<Project, 'teamIds' | 'initiatives' | 'dependencyIds'>> & Pick<ProjectTemplate, 'dependencyRelations'>
+
+/** The dependencies that an edit stores: the relations it sends replace the list, together with the IDs it sends. */
+function sentDependencyIds({ dependencyIds, dependencyRelations }: SentProjectLinks) {
+  if (!dependencyRelations) return dependencyIds
+  return [...new Set([...(dependencyIds ?? []), ...dependencyRelations.filter(relation => relation.type === 'blocked_by').map(relation => relation.projectId)])]
+}
+
+/**
+ * An edited project as the answer names it. The server leaves its teams and
+ * links out of the answer when it could not read them again; the sent or the
+ * held ones then stay.
+ */
+export function updatedProject(held: Project, project: Project, sent: SentProjectLinks): Project {
+  return {
+    ...project,
+    teamIds: project.teamIds ?? sent.teamIds ?? held.teamIds,
+    initiatives: project.initiatives ?? sent.initiatives ?? held.initiatives,
+    dependencyIds: project.dependencyIds ?? sentDependencyIds(sent) ?? held.dependencyIds,
+  }
+}
+
+/** Replaces an edited project in the workspace. */
+export function withUpdatedProject(data: BootstrapData, project: Project, sent: SentProjectLinks): BootstrapData {
+  return { ...data, projects: data.projects.map(item => item.id === project.id ? updatedProject(item, project, sent) : item) }
+}
+
+/** withUpdatedProject for an initiative, whose projects name it too. */
+export function withUpdatedInitiative(data: BootstrapData, initiative: Initiative, sent: Partial<Pick<Initiative, 'contributingTeamIds' | 'projectIds' | 'parentInitiativeIds'>>): BootstrapData {
+  const held = data.initiatives.find(item => item.id === initiative.id)
+  const projectIds = initiative.projectIds ?? sent.projectIds ?? held?.projectIds
+  return {
+    ...data,
+    initiatives: data.initiatives.map(item => item.id !== initiative.id ? item : {
+      ...initiative,
+      contributingTeamIds: initiative.contributingTeamIds ?? sent.contributingTeamIds ?? item.contributingTeamIds,
+      parentInitiativeIds: initiative.parentInitiativeIds ?? sent.parentInitiativeIds ?? item.parentInitiativeIds,
+      projectIds: projectIds ?? item.projectIds,
+    }),
+    // Unknown links, of an initiative that is not held, take none away from the projects.
+    projects: !projectIds ? data.projects : data.projects.map(project => ({
+      ...project,
+      initiatives: projectIds.includes(project.id)
+        ? [...new Set([...(project.initiatives ?? []), initiative.id])]
+        : (project.initiatives ?? []).filter(id => id !== initiative.id),
+    })),
   }
 }
 

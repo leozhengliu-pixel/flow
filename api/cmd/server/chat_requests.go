@@ -526,13 +526,16 @@ func (s *server) chatRecordRequestAsk(ctx context.Context, record domain.ChatInt
 // chatSendRequestResult confirms a new request in the message's thread with
 // the request's card, and privately to a member who used the form.
 func (s *server) chatSendRequestResult(ctx context.Context, record domain.ChatIntegrationRecord, binding domain.ChatBinding, issue domain.Issue, job domain.ChatJob, payload chatNotificationJob) error {
-	if err := s.chatSendIssueCardFrom(ctx, record, binding, issue, job.DedupKey, payload.SourceMessageID, chatRequestResultKind, time.Time{}); err != nil {
+	if err := s.chatSendIssueCard(ctx, record, binding, issue, job.DedupKey, payload.SourceMessageID, chatRequestResultKind); err != nil {
 		return err
 	}
 	if payload.PersonalOpenID == "" {
 		return nil
 	}
 	identity, err := s.store.ChatIdentityForOpenID(ctx, record.WorkspaceKey, record.ConnectionID, payload.PersonalOpenID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	if err != nil || identity.TenantKey != record.TenantKey {
 		return nil
 	}
@@ -631,13 +634,13 @@ func (s *server) chatSendRequestStatus(ctx context.Context, record domain.ChatIn
 	card := map[string]any{"config": map[string]bool{"wide_screen_mode": true, "update_multi": true}, "elements": elements}
 	if _, err := s.store.ChatThread(ctx, record.WorkspaceKey, record.ConnectionID, binding.ChatID, domain.ChatThreadResourceIssue, issue.ID); errors.Is(err, sql.ErrNoRows) {
 		// The thread is gone: a new one starts with the request's card.
-		if err := s.chatSendIssueCardFrom(ctx, record, binding, issue, chatKey(job.DedupKey, "card"), "", chatRequestStatusKind, time.Time{}); err != nil {
+		if err := s.chatSendIssueCard(ctx, record, binding, issue, chatKey(job.DedupKey, "card"), "", chatRequestStatusKind); err != nil {
 			return err
 		}
 	} else if err != nil {
 		return err
 	}
-	if _, err := s.chatSendInIssueThread(ctx, record, binding, issue.ID, chatKey(job.DedupKey, "status"), "", chatInteractive(card), time.Time{}); err != nil {
+	if _, err := s.chatSendInIssueThread(ctx, record, binding, issue.ID, chatKey(job.DedupKey, "status"), "", chatInteractive(card), chatThreadStart{}); err != nil {
 		return err
 	}
 	request.Outcome = ""

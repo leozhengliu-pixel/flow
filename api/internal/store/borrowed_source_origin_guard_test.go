@@ -18,6 +18,9 @@ import (
 // constructors. Fingerprints deliberately require re-audit even for harmless
 // changes to a carrier: metadata can escape through an existing captured value.
 func TestBorrowedSourceOriginGuard(t *testing.T) {
+	// The shared delivery age check compares only creation and claim times.
+	// The integration scheduler checks UpdatedAt in the installed reader's
+	// existing scope. Only the selected ID reaches the delivery worker.
 	// server/advanced_features.go folds a verified receipt in the owned
 	// document mutation scope. The export barrier runs before snapshot inputs.
 	// Re-audited with main's progress-history change merged: its document
@@ -116,7 +119,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "3d3112f9d8bf82f190cf9a2ea7c22fe558c2b7c2bf488c86021d91740605e022",
 		"issue_records.go":      "7bbc9ef2e7d50997dd5bb6fe83456fd713731b5f3caf1977bfbd28400452721c",
-		"issue_query.go":        "d80844f3b00e8ae157b3e4456ab7f8d5e02b643277f389213da652b005e563d9",
+		"issue_query.go":        "13ab0524f3d8bedb588472ad7be3e48816f682c9904054e0069fd4efba7e049e",
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
 		// Bootstrap bodies reuse the outline's snapshot only for the same
@@ -139,20 +142,20 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
 		"project_detail_read.go":                 "a03706a760b419a0e3a3777c2ecfe328d1f4a4708f84c0872b78d6367d7831a0",
-		"auth.go":                                "d74b54a386f7d9a6d2005c598a32bb3f7a95fb44d38fd70dfc87f30a31282b0f",
+		"auth.go":                                "a218dc6cc9740031ec28babb3ae3ef60a8c1300f553a6bcae9aebcaffe791849",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go":  "12f6cb51c9bbade466db0b4815c5850cfff296e4e7a8449cc2f43c16ec3e273f",
+		"../../cmd/server/advanced_features.go":  "a916414706671260fad7394052c25451d3247fa42ade3ec62709d342eaa2f914",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "3b26bec834428e734198db552c294fa6a5ed5be78b5d3d003f46f9dddc14ac3a",
-		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
+		"../../cmd/server/main.go":               "f291f3945d6d54971d8b4362820354eff1e216b32e02c802b596f0e93ea4661a",
+		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "d8c7e1b578dd52051e2138eedb9cf6a4356899b687b069bbf2899b893c3e61db",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
 		// Background comment-action generator: borrows the issue bootstrap
 		// projection for its own run; never reaches request authorization.
 		"../../cmd/server/comment_action_writes.go": "5e91ec4b24eadba1376c93e62ee3e0bfd7ffaef9b146f5528987b6af07c5b0b6",
-		"../../cmd/server/general_bootstrap.go":     "bcd3c5b20e3fbd86cc3ea738c988decfb153cfe47c436526f0e8485b9222936f",
+		"../../cmd/server/general_bootstrap.go":     "66e11178fd59da25a719369681091ed836e4980b009d765fc8fdacd9aab04508",
 		// The bootstrap batch publishes only the encoded body and delivery
 		// stamps, after the owned read and its SQL snapshot have closed.
 		// Leaving bodies out (#309) clones the read's project and document
@@ -178,7 +181,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_mutation.go":                                "905159711c2de3b893acda444fe8e95f8ca19e8651b6600fd8c2311b3d441f4d",
 		"metadata_record_scope.go":                            "9abfe30bcaa4776eba4716c066c64f7d279b695a1e8837133955a2bd95bc63c2",
 		"read_snapshot.go":                                    "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
-		"resource_access.go":                                  "b72fdb36cb74297fc92ae2505ebb6dc672ed830805cd7decccd75769aee45013",
+		"resource_access.go":                                  "ac48d542a5824d64e8a7102aef7777936b90b72c161f4fa3e5e52a14e0d96f4a",
 		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		// Re-audited for #334: a projects manifest past its header budget
@@ -192,7 +195,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
 		"issue_update_targets.go":               "6f8158f72b939dadc5a948dbc759a5c59e6243977ec7457ef2b0a21c37e13814",
 		"account_read.go":                       "a3778caaf862c41e4211c7e0685d0a2797219e96227dfc828b769ae110699512",
-		"application_access.go":                 "41f9df8c80b32564829347ad2615760de20e0719e5dc16dfeff30b51d0072803",
+		"application_access.go":                 "bff25efc2e775f567eafc62d9dce378e9fe20843a86b801f78231f8de61c7a97",
 		// The record check moved to record_json_check.go. Origins and selections are unchanged.
 		"application_task_context_read.go": "5177378558481698a20b10785c7b61712596945073f5ff88d591b7ed8613bccf",
 		"bootstrap_content_walk.go":        "de42066b3c23d0054ef7230bf72a965d0d4e5c8fbc02082b3513a0821069a043",
@@ -212,12 +215,12 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// two column reads. An issue also carries its team's id, one more column
 		// of its display read. A notification or issue that could not be read is
 		// named by its id. No new origin, scope filter or carrier.
-		"delivery_context.go":              "594fd7f6cfd44b29b5c17b6fc08e7536208bcac7a822ea60e2478799d95ac166",
+		"delivery_context.go":              "073360ffef0aaec0ee6c82c7883902908eca34c22b7dd6a53e29d94f06dfb3e1",
 		"desktop_ack_write.go":             "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "943ec82afbed8c4e6900d16b76beb22aa765a3e0c9029f5abe4dd5c0b115af26",
 		"document_read.go":                 "e1e4dbfb75f5bd25658a9221bf6cb09535973cf0a2e3c7f307179d32e263d31c",
-		"general_bootstrap_read.go":        "781fd4692d964fc8e13c075cc33af518731ff499949264b438f47945d787431c",
+		"general_bootstrap_read.go":        "64c888203ee73e8c31de929901f088da6f328283d41c5c1ebc3cd1211d7aa27e",
 		"installed_resource_point_read.go": "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
 		"issue_authorization_policy.go":    "c66e70c912e84061ef7ebafb6d11213bcad9bc895caa6cd5b6c77c2a3bba3e69",
 		"issue_authorization_rows.go":      "357fb1859481396162323ba41163fb54a25081b129d95b3e04db746835896ea9",
@@ -245,7 +248,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_reads.go": "0849b049c0aa356db6ab94b4294a00b1a96ac7491316653ed0cfb4076185b805",
 		// The compatibility projection borrows only a same-workspace snapshot.
 		"directory_reads.go": "52b8034c947e394339cd6309d488b363ba1976490d5da93441875c533faafc02",
-		"../../cmd/server/internal_record_requirements.go": "a209824ff407a0bef8a9d4da70fd2a5b774776d305da9e6caf932ae3228d7315",
+		"../../cmd/server/internal_record_requirements.go": "67841d4184be9746ab20e02120ffdd41437bb21476c12f13a3ce20372793e073",
 		"read_leaf_rows.go":              "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		"resource_authorization_read.go": "497c488e0a52c65662f60aef9c7972481af69368fd30f62eff54f36ed5466339",
 		// A resource directory can replace its installed source with owned
@@ -283,7 +286,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The issue read owns a SQL transaction and the policy it uses.
 		"issue_read_snapshot.go": "13cae7fbe50f86fd6f36302adfeb909a0277ea3af6a0b03c3330b974d27c3414",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
-		"webhook_delivery_read.go": "bc7b39783a1a3dc7b178279e559279c7b68150a9314ea367a1639a361578ebfd",
+		"webhook_delivery_read.go": "e137ca57f3443b7ee1b04598bf3fa71283765e181e39fcf3f1cec5b3ee1853df",
 		// The viewer join checks the issue snapshot, database and workspace. It returns owned profile and membership values.
 		"issue_query_viewer.go": "393249ce8c051ad2052dc75483c549127b1843f239ab2a6491ab2512343b840f",
 		// The review list binds its own SQL reader and owns the policy memo.

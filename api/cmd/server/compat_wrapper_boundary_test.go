@@ -724,7 +724,7 @@ func TestWorkspaceDataHotBoundaries(t *testing.T) {
 	graph.verifyClosure(t, inventory, compatWrapperBoundaryClosure{
 		wrapper: "server.workspaceDataWithError",
 		hot:     compatWrapperBoundaryCounts("workspaceDataScoped"),
-		cold:    compatWrapperBoundaryCounts("developerTokenApplication", "createExport", "updateReview", "submitReview", "commentOnReview", "resolveReviewThread", "syncReviewFromCodeHost", "putReviewPreview"),
+		cold:    compatWrapperBoundaryCounts("developerTokenApplication", "createExport", "updateReview", "submitReview", "commentOnReview", "resolveReviewThread", "syncReviewFromCodeHost", "putReviewPreview", "listMeetings", "listFeedItems"),
 		// The closure above checks workspaceData. HOT permission lists
 		// dispatch to the retained reader before findIssueForPermissions.
 		relay: compatWrapperBoundaryCounts("workspaceData", "findIssueForPermissions"),
@@ -788,8 +788,8 @@ func workspaceDataCold() map[string]int {
 		"codingTriggerRequestContext", "startReviewCodingSession", "listCustomerTaxonomy", "getCycleGraph",
 		"getCycleCapacity", "listDashboards", "createDashboard", "updateDashboard", "deleteDashboard",
 		"subscribeDashboard", "shareDashboard", "dashboardResults", "previewDashboardWidget", "exportDashboard",
-		"listPosts", "createPost", "updatePost", "deletePost", "listMeetings", "createMeeting", "updateMeeting",
-		"deleteMeeting", "listFeedItems", "listEmailIntakeAddresses", "verifyEmailIntakeAddress",
+		"listPosts", "createPost", "updatePost", "deletePost", "createMeeting", "updateMeeting",
+		"deleteMeeting", "listEmailIntakeAddresses", "verifyEmailIntakeAddress",
 		"listIdentityProviders", "createIdentityProvider", "findAttachmentsByURL", "filePreview",
 		"connectGitLabToken", "gitlabConnectionSnapshot", "listOAuthAppFailures", "listOAuthSyncGroupRequests",
 		"listJiraLinks", "listJiraRemoteProjects", "listJiraRemoteStatuses", "finishMFA",

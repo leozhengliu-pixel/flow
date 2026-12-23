@@ -336,15 +336,34 @@ func TestNotificationDeliveryFollowsSettingsAndSessions(t *testing.T) {
 		if role != "member" {
 			authRequest[any](t, p.admin, http.MethodPatch, host+"/api/workspaces/"+p.workspace+"/members/"+user.ID, map[string]any{"role": role}, "", http.StatusOK)
 		}
+		stored := map[string]string{}
 		for name, notice := range notices {
 			for sender, mode := range []string{"single", "digest"} {
 				want := 0
 				if slices.Contains(readable[person], name) {
 					want = 1
 				}
-				if mails := p.sendQueued(t, sender, mode, p.queueNotice(t, user, mode, notice)); len(mails) != want {
+				queued := p.queueNotice(t, user, mode, notice)
+				stored[queued.ID] = name
+				if mails := p.sendQueued(t, sender, mode, queued); len(mails) != want {
 					t.Errorf("%s, %s, %s: %d mails, want %d", person, name, mode, len(mails), want)
 				}
+			}
+		}
+		// The Inbox lists the same ones. It shows a guest the rows about an
+		// issue that is open to them, whatever their kind.
+		page, err := p.peers.servers[0].queryReadableNotifications(t.Context(), store.NotificationQuery{Workspace: p.workspace, UserID: user.ID, Limit: 100})
+		if err != nil {
+			t.Fatal(person, err)
+		}
+		listed := map[string]bool{}
+		for _, notice := range page.Notifications {
+			listed[notice.ID] = true
+		}
+		for id, name := range stored {
+			want := slices.Contains(readable[person], name) || role == "guest" && name == "session of a issue"
+			if listed[id] != want {
+				t.Errorf("%s, %s: listed %v, want %v", person, name, listed[id], want)
 			}
 		}
 	}
@@ -421,6 +440,7 @@ func TestEveryNotificationSourceHasADeliveryRule(t *testing.T) {
 		"thread.sourceType": "an agent's answer: an issue, a document or a project",
 		"resourceType":      "the question whether that answer may be told",
 		"values[13]":        "a stored notification",
+		"row.SourceType":    "a stored notification, or the coding session it is about",
 		"":                  "set after the notification was made",
 	}
 	found := map[string][]string{}

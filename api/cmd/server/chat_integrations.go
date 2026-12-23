@@ -11,12 +11,14 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"flow/api/internal/domain"
@@ -31,13 +33,21 @@ type chatCredentials struct {
 }
 
 type chatPlatformError struct {
-	Code       int
-	Status     int
-	RetryAfter time.Duration
-	Retryable  bool
+	Code          int
+	Status        int
+	RetryAfter    time.Duration
+	Retryable     bool
+	SendTimedOut  bool
+	WindowExpired bool
 }
 
 func (e *chatPlatformError) Error() string {
+	if e.WindowExpired {
+		return "Chat delivery is unconfirmed. Another attempt would exceed the 55-minute retry window."
+	}
+	if e.SendTimedOut {
+		return "Chat message timed out. Delivery is unconfirmed."
+	}
 	return fmt.Sprintf("Chat platform request failed (HTTP %d, code %d)", e.Status, e.Code)
 }
 
@@ -78,6 +88,17 @@ func chatHTTPClient() *http.Client {
 	return &http.Client{Timeout: 15 * time.Second, Transport: operatorCATransport(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
+func chatMessageUUID(body any) string {
+	var uuid string
+	switch fields := body.(type) {
+	case map[string]any:
+		uuid, _ = fields["uuid"].(string)
+	case map[string]string:
+		uuid = fields["uuid"]
+	}
+	return strings.TrimSpace(uuid)
+}
+
 // Only fixed provider hosts are reachable; neither connection metadata nor
 // callback payloads can choose an OAuth issuer or API origin.
 func chatRequest(ctx context.Context, endpoint, method, token string, body any, result any) error {
@@ -109,14 +130,29 @@ func chatRequestStatus(ctx context.Context, endpoint, method, token string, body
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	message := (method == http.MethodPost || method == http.MethodPatch) && strings.Contains(u.Path, "/im/v1/messages")
+	unsafePost := message && method == http.MethodPost && chatMessageUUID(body) == ""
+	// A timeout acquiring a connection precedes the send. A transport
+	// without trace hooks leaves receipt unknown.
+	var connecting atomic.Bool
+	if unsafePost {
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			GetConn: func(string) { connecting.Store(true) },
+			GotConn: func(httptrace.GotConnInfo) { connecting.Store(false) },
+		}))
+	}
+	requestFailure := func(status int, err error) error {
+		timedOut := message && errors.Is(err, context.DeadlineExceeded)
+		return &chatPlatformError{Status: status, SendTimedOut: timedOut, Retryable: !timedOut || !unsafePost || connecting.Load()}
+	}
 	response, err := chatHTTPClient().Do(req)
 	if err != nil {
-		return 0, &chatPlatformError{Retryable: true}
+		return 0, requestFailure(0, err)
 	}
 	defer response.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
 	if err != nil || len(raw) > 1<<20 {
-		return response.StatusCode, &chatPlatformError{Status: response.StatusCode, Retryable: true}
+		return response.StatusCode, requestFailure(response.StatusCode, err)
 	}
 	var envelope struct {
 		Code  int             `json:"code"`
@@ -133,7 +169,13 @@ func chatRequestStatus(ctx context.Context, endpoint, method, token string, body
 				retryAfter = int(time.Until(retryAt).Seconds())
 			}
 		}
-		return response.StatusCode, &chatPlatformError{Code: envelope.Code, Status: response.StatusCode, RetryAfter: time.Duration(max(0, min(retryAfter, 3600))) * time.Second, Retryable: response.StatusCode == 429 || response.StatusCode >= 500 || envelope.Code == 99991400 || envelope.Code == 99991401}
+		// The platform is still processing the earlier send with this UUID.
+		sending := envelope.Code == 230049 && message && method == http.MethodPost && !unsafePost
+		return response.StatusCode, &chatPlatformError{
+			Code: envelope.Code, Status: response.StatusCode,
+			RetryAfter: time.Duration(max(0, min(retryAfter, 3600))) * time.Second,
+			Retryable:  sending || response.StatusCode == 429 || response.StatusCode >= 500 || envelope.Code == 99991400 || envelope.Code == 99991401,
+		}
 	}
 	if result != nil && json.Unmarshal(raw, result) != nil {
 		return response.StatusCode, errors.New("Invalid chat platform response")
@@ -208,6 +250,11 @@ func (s *server) chatPlatformRequest(ctx context.Context, record domain.ChatInte
 	if !strings.HasPrefix(path, "/open-apis/") || strings.Contains(path, "\\") || strings.Contains(path, "//") {
 		return errInvalid
 	}
+	progress, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress)
+	if progress != nil && (method == http.MethodPost || method == http.MethodPatch) {
+		// A later message or card edit has its own retry policy.
+		progress.retryUntil = time.Time{}
+	}
 	token, err := s.chatTenantToken(ctx, record)
 	if err != nil {
 		return err
@@ -226,6 +273,19 @@ func (s *server) chatPlatformRequest(ctx context.Context, record domain.ChatInte
 				return ctx.Err()
 			case <-timer.C:
 			}
+		}
+		if uuid := chatMessageUUID(body); progress != nil && progress.jobID != "" && method == http.MethodPost && uuid != "" {
+			until, err := s.store.ChatMessageRetryDeadline(ctx, progress.jobID, uuid, time.Now())
+			if err != nil {
+				return err
+			}
+			progress.retryUntil = until
+			if !time.Now().Before(until) {
+				return &chatPlatformError{WindowExpired: true}
+			}
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, until)
+			defer cancel()
 		}
 	}
 	err = chatRequest(ctx, chatBaseURL(record.Provider)+path, method, token, body, result)
@@ -603,6 +663,8 @@ func chatProcessingErrorMessage(err error) string {
 		return chatProcessingErrorPrefix + "an internal operation failed (" + operation.Path + ": " + operation.Reason + "). Members' chat requests stop at this step; see the server log entries \"chat operation\"."
 	case err == nil || errors.As(err, &platform) || errors.As(err, &permanent):
 		return ""
+	case errors.Is(err, context.DeadlineExceeded):
+		return chatProcessingErrorPrefix + "a chat operation timed out."
 	}
 	return chatProcessingErrorPrefix + "a chat request kept failing inside Flow and was given up. See the server log for \"chat direct message\" or \"chat callback\" entries."
 }
