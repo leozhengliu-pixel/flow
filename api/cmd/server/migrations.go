@@ -426,6 +426,10 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 		source.ID = id
 		source.Key = uniqueMigratedTeamKey(data, source.Key)
 		data.Teams = append(data.Teams, source)
+		if data.TeamSettings == nil {
+			data.TeamSettings = map[string]domain.TeamSettings{}
+		}
+		data.TeamSettings[id] = newTeamSettings(data, source, domain.CurrentCreationDefaults().Team)
 		teamMap[oldID] = id
 		completeMapping(job, "team", oldID, id, source.Name)
 	}

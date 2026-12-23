@@ -2188,6 +2188,15 @@ func (s *server) deleteWorkspaceLogo(w http.ResponseWriter, r *http.Request) {
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
+func newTeamSettings(data *domain.Bootstrap, team domain.Team, defaults domain.TeamCreationDefaults) domain.TeamSettings {
+	settings := domain.TeamSettings{TeamID: team.ID, Timezone: "Etc/UTC", EstimateType: "notUsed", DefaultStateID: sharedDefaultStateID(data), Access: "public", MembershipRestriction: "open", SettingsPermission: "allMembers", LabelPermission: "allMembers", TemplatePermission: "allMembers", AgentSkillPermission: "allMembers", LoopPermission: "allMembers", MemberPermission: "allMembers", PinnedViewPermission: "allMembers", SlackNotifications: map[string]bool{}, PRAutomations: map[string]string{}, StaleMonths: 6, AutoArchiveMonths: 6, ProgressOrder: "first", TriageEnabled: true, TriageAction: "none", ReleaseAutomations: []domain.TeamAutomationRule{}, TriageRules: []domain.TeamAutomationRule{}, AgentSkills: []domain.TeamAgentSkill{}, ResolvedSummaries: true}
+	defaults.Apply(&settings)
+	if team.Private {
+		settings.Access = "private"
+	}
+	return settings
+}
+
 func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 	workspaceKey := r.PathValue("workspaceKey")
 	var input struct {
@@ -2265,16 +2274,14 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		if data.TeamSettings == nil {
 			data.TeamSettings = map[string]domain.TeamSettings{}
 		}
-		settings := domain.TeamSettings{TeamID: team.ID, Timezone: "Etc/UTC", EstimateType: "notUsed", DefaultStateID: sharedDefaultStateID(data), Access: "public", MembershipRestriction: "open", SettingsPermission: "allMembers", LabelPermission: "allMembers", TemplatePermission: "allMembers", AgentSkillPermission: "allMembers", LoopPermission: "allMembers", MemberPermission: "allMembers", PinnedViewPermission: "allMembers", SlackNotifications: map[string]bool{}, PRAutomations: map[string]string{}, StaleMonths: 6, AutoArchiveMonths: 6, ProgressOrder: "first", TriageEnabled: true, TriageAction: "none", ReleaseAutomations: []domain.TeamAutomationRule{}, TriageRules: []domain.TeamAutomationRule{}, AgentSkills: []domain.TeamAgentSkill{}, ResolvedSummaries: true}
-		// The operator's team defaults (defaults.team in the config file); a
-		// team that copies another team's settings takes that team's instead.
-		teamDefaults.Apply(&settings)
+		settings := newTeamSettings(data, team, teamDefaults)
 		sourceTeamID := input.CopyFromTeamID
 		if input.ParentTeamID != "" {
 			sourceTeamID = input.ParentTeamID
 		}
 		if sourceTeamID != "" {
 			if source, exists := data.TeamSettings[sourceTeamID]; exists {
+				source.Access = settings.Access
 				settings = source
 				settings.TeamID = team.ID
 				settings.SlackNotifications = map[string]bool{}
@@ -2284,11 +2291,6 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 			settings.Timezone = input.Timezone
 		} else if creatorTimezone != "" {
 			settings.Timezone = creatorTimezone
-		}
-		if input.Private {
-			settings.Access = "private"
-		} else {
-			settings.Access = "public"
 		}
 		settings.ParentTeamID = input.ParentTeamID
 		settings.InheritIssueEstimation = input.ParentTeamID != ""

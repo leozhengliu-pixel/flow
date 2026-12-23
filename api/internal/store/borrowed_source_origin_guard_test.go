@@ -34,6 +34,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// the owned document mutation. The card carries only uploaded file metadata.
 	// The request supplies live policy checks and receives only the selected
 	// workspace settings. The document index shares its collection's owner.
+	// Team creation reads the shared default state ID without retaining the workspace.
 	// server/main.go binds the checkpoint route to the normal authorization
 	// middleware. Its validator and snapshot cache own their body reservations.
 	// The unpack subcommand exits before creating any serving or reader scope.
@@ -131,7 +132,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "a3c918d83736851649868360b61c6ac06af53468d9b11d27dcb0375da2b13a41",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "93e4b9f73daf04358786f9da5c96f0f34cc457bb2336e996cd2f624320d012dc",
+		"../../cmd/server/main.go":               "f1b8c348e47e405cf94323d4b92fb0b2acd768874f606e36b2e77bc2a9196de4",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
