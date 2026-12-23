@@ -655,6 +655,10 @@ func materializeMetadataDefault(ctx context.Context, tx *sqlTx, workspace, name,
 			return false, err
 		}
 		before.UpdatedAt = after.UpdatedAt
+		// An unset comment action preference already means enabled.
+		if before.CommentActionsEnabled() == after.CommentActionsEnabled() {
+			before.SuggestedActionsOnComments = after.SuggestedActionsOnComments
+		}
 		if reflect.DeepEqual(before, after) {
 			return false, nil
 		}
