@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 
@@ -194,14 +193,20 @@ func commitRolledBack(err error) bool {
 	var sqliteErr *sqlite.Error
 	switch {
 	case errors.As(err, &mysqlErr):
-		// Class 40 is a transaction rollback. COMMIT answers 1205 when a
-		// global read lock outlasts its wait, after the server rolled back.
-		state := string(mysqlErr.SQLState[:])
-		return mysqlErr.Number == 1205 || strings.HasPrefix(state, "40") && state != "40003"
+		// A deadlock rolls back the transaction. A lock wait timeout
+		// (1205) alone does not confirm a rollback.
+		return mysqlErr.Number == 1213 && string(mysqlErr.SQLState[:]) == "40001"
 	case errors.As(err, &pgErr):
-		// The server raises ERROR only before its commit record. FATAL can
-		// follow it.
-		return pgErr.SeverityUnlocalized == "ERROR" && !strings.HasPrefix(pgErr.Code, "08") && pgErr.Code != "40003"
+		if pgErr.SeverityUnlocalized != "ERROR" {
+			return false
+		}
+		switch pgErr.Code {
+		case "40001", "40P01", "25P02": // serialization, deadlock, aborted transaction
+			return true
+		case "23000", "23001", "23502", "23503", "23505", "23514", "23P01": // integrity constraints
+			return true
+		}
+		return false
 	case errors.As(err, &sqliteErr):
 		// SQLITE_BUSY and SQLITE_CONSTRAINT keep the transaction open. The
 		// driver's Commit rolls it back before it returns the connection.

@@ -106,12 +106,19 @@ func (c commitErrorConn) Rollback() error           { return nil }
 func TestCommitRolledBack(t *testing.T) {
 	rolledBack := []error{
 		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40001"}, &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40P01"},
-		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "23503"}, &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "P0001"},
+		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "23503"}, &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "25P02"},
 		pgx.ErrTxCommitRollback,
 		&mysql.MySQLError{Number: 1213, SQLState: [5]byte{'4', '0', '0', '0', '1'}},
-		&mysql.MySQLError{Number: 1205, SQLState: [5]byte{'H', 'Y', '0', '0', '0'}},
 	}
+	wait := &mysql.MySQLError{Number: 1205, SQLState: [5]byte{'H', 'Y', '0', '0', '0'}}
 	open := []error{
+		wait,
+		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "P0001"},
+		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "57014"},
+		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "53100"},
+		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "58000"},
+		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "XX000"},
+		&pgconn.PgError{SeverityUnlocalized: "FATAL", Code: "40001"},
 		&pgconn.PgError{SeverityUnlocalized: "FATAL", Code: "57P01"}, &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "08006"},
 		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40003"},
 		&mysql.MySQLError{SQLState: [5]byte{'4', '0', '0', '0', '3'}},
@@ -128,6 +135,11 @@ func TestCommitRolledBack(t *testing.T) {
 			}
 			tx := &sqlTx{Tx: raw, ctx: t.Context()}
 			err = tx.Commit()
+			// A plain server error does not discard a healthy connection.
+			// Its return to the pool tells us nothing about the outcome.
+			if failure == wait && db.Stats().Idle != 1 {
+				t.Error("expected the connection back in the pool")
+			}
 			db.Close()
 			if !errors.Is(err, failure) || tx.commitStarted == known {
 				t.Errorf("%v: unknown=%t, want %t", err, tx.commitStarted, !known)
