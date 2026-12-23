@@ -634,13 +634,9 @@ func (s *server) socketCredentialValid(r *http.Request) (bool, error) {
 	user := authUser(r)
 	ctx, cancel := context.WithTimeout(s.backgroundWork().serving, 3*time.Second)
 	defer cancel()
-	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
-		header := strings.TrimSpace(r.Header.Get("Authorization"))
-		if !strings.HasPrefix(strings.ToLower(header), "bearer ") {
-			return false, nil
-		}
-		auth, err := s.store.AuthenticateAPIKeyRecord(ctx, workspaceKey(r), secretHash(strings.TrimSpace(header[len("Bearer "):])), applicationApproved)
-		return err == nil && auth.Key.ID == key.ID && auth.User.ID == user.ID, err
+	if _, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
+		err := s.requestAPIKeyCredentialValid(ctx, r)
+		return err == nil, err
 	}
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil {

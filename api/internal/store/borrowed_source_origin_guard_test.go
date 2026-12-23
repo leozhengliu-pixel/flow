@@ -65,6 +65,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// Record scope validation checks ambiguity within the selected fields.
 	// server/settings_features.go passes the authorized workspace and actor
 	// to owned settings readers and closes the API key reader after encoding.
+	// The personal key filter checks only fields on each selected row.
 	// collaboration_document_read.go copies only the installed stamp and IDs
 	// into the join cursor. The recovery transaction checks the stamp again.
 	// The shared credential check still requires a selected direct team or
@@ -162,7 +163,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_record_authorization_read.go": "b37c7ebc6913a6050d36bb06dd8ff551859ee877c8ea780f837ccbbcd9726079",
 		"../../cmd/server/issue_update_targets.go":            "9fcac2945c623d8824262201006ba806f9cbcb28c117c8bd020c45bfca7ab673",
 		"../../cmd/server/triage_suggestions.go":              "48b2e811a8f6ef5f5133493fce1d56fa77c95fc98307cac52ef3e03dd24ddbcb",
-		"../../cmd/server/settings_features.go":               "0b881edd3bd06e53036f77615e355b2a7e2d2cf97e92ea277ab4ec5ad562766a",
+		"../../cmd/server/settings_features.go":               "d2640a16e40f397ed0339eec4eb1ff393e8c4695e76815b3e659fae746f8aae8",
 		"authz_epoch.go":                                      "773419b1b3789c03a7f211362417a2155b3344aadb637001336a1034f184bc77",
 		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
 		"database.go":                                         "28a0ff83118f2099fe81d7a00e3d19113af323915c2528bc79d7962e477ef51c",
