@@ -240,6 +240,7 @@ dialect	./cmd/server	TestExportNamespaceSourceDifferential
 dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
+dialect	./cmd/server	TestFirstStoredSettings
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
 dialect	./cmd/server	TestForeignDraftAndPointBudgets
 dialect	./cmd/server	TestFormerMemberCollaborationLease
@@ -1124,6 +1125,7 @@ dialect	./internal/store	TestDefaultViewerLiteralOracle
 dialect	./internal/store	TestDefaultViewerNoSQLOrWork
 dialect	./internal/store	TestDefaultViewerShallowOwnership
 dialect	./internal/store	TestDefaultViewerWarmReloadAndRevocation
+dialect	./internal/store	TestDeletedTeamSettingsStayDeleted
 dialect	./internal/store	TestDeliveryClaimUsesCurrentConnection
 dialect	./internal/store	TestDeliveryEmbeddedFieldResolution
 dialect	./internal/store	TestDeliveryEntrySourceAndPrecedence
@@ -2228,6 +2230,7 @@ dialect	./internal/store	TestTeamProjectionTypedProperties
 dialect	./internal/store	TestTeamReferenceOrder
 dialect	./internal/store	TestTeamResourceTypedDefaults
 dialect	./internal/store	TestTeamResourceVisitors
+dialect	./internal/store	TestTeamSettingsFirstWritePeers
 dialect	./internal/store	TestTeamVisibilityIndexDifferential
 dialect	./internal/store	TestThreadWriterDifferential
 dialect	./internal/store	TestThreadWriterRejectsOtherEdits
