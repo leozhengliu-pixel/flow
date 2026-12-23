@@ -19,6 +19,12 @@ type NotificationQuery struct {
 	SkipUnreadCount                                 bool
 	ID                                              string
 	PendingDesktop                                  bool
+	// Issues limits the rows about an issue to the issues it can read. Judge
+	// then names the closed ones of the others, by the sources they are about.
+	Issues *IssueRecordAccess
+	Judge  func(context.Context, []domain.Notification) (closed map[string]bool, err error)
+	// AccessEpoch is the one that both decide under, when it is known.
+	AccessEpoch string
 }
 type NotificationPage struct {
 	Notifications []domain.Notification `json:"notifications"`
@@ -31,8 +37,7 @@ type contentCursor struct{ Date, ID string }
 // NotificationCursor resumes after a visible row without disclosing the ID
 // of a notification removed by credential projection.
 func NotificationCursor(notification domain.Notification) string {
-	raw, _ := json.Marshal(contentCursor{Date: notification.CreatedAt.UTC().Format(issueRecordTimestamp), ID: notification.ID})
-	return base64.RawURLEncoding.EncodeToString(raw)
+	return contentCursor{Date: notification.CreatedAt.UTC().Format(issueRecordTimestamp), ID: notification.ID}.encode()
 }
 
 func (s *SQLiteStore) jsonText(column, field string) string {
@@ -49,69 +54,91 @@ func (s *SQLiteStore) jsonText(column, field string) string {
 	}
 }
 
-func (s *SQLiteStore) QueryNotifications(ctx context.Context, q NotificationQuery) (NotificationPage, error) {
-	result := NotificationPage{Notifications: []domain.Notification{}}
-	// The database wrapper routes all queries, including actor hydration,
-	// to the held reader. Reject mismatched authority before the first SQL.
-	if binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); pinned {
-		held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
-		epoch, _ := ctx.Value(issueSnapshotEpochKey{binding}).(string)
-		if q.Workspace == "" || binding.workspace != q.Workspace || !binding.matches(s, held) || binding.stamp.workspaceID == "" || binding.stamp.revision < 0 || epoch == "" {
-			return result, ErrResourceAccessChanged
-		}
+// jsonUnset holds for rows whose fields are all missing or null.
+func (s *SQLiteStore) jsonUnset(column string, fields ...string) string {
+	if s.dialect == "mysql" {
+		// Opens the body once for all fields. They are dates: a value that is
+		// set has quotes.
+		return "COALESCE(CAST(JSON_EXTRACT(CONVERT(" + column + " USING utf8mb4), '$." + strings.Join(fields, "', '$.") + "') AS CHAR),'') NOT LIKE '%\"%'"
 	}
-	where := "workspace_key=? AND kind='notification' AND owner_id=?"
+	unset := []string{}
+	for _, field := range fields {
+		unset = append(unset, s.jsonText(column, field)+" IS NULL")
+	}
+	return strings.Join(unset, " AND ")
+}
+
+// notificationWhere selects the person's rows in the query's lifecycle states
+// from workspace_content_records n, with further fields that are not set.
+func (s *SQLiteStore) notificationWhere(q NotificationQuery, unset ...string) (string, []any) {
+	where := "n.workspace_key=? AND n.kind='notification' AND n.owner_id=?"
 	args := []any{q.Workspace, q.UserID}
-	if !q.IncludeArchived {
-		where += " AND " + s.jsonText("data", "archivedAt") + " IS NULL"
-	}
-	if !q.IncludeDeleted {
-		where += " AND " + s.jsonText("data", "deletedAt") + " IS NULL"
-	}
 	if !q.IncludeSnoozed {
-		where += " AND (next_attempt_at='' OR next_attempt_at<=?)"
+		where += " AND (n.next_attempt_at='' OR n.next_attempt_at<=?)"
 		args = append(args, time.Now().UTC().Format(issueRecordTimestamp))
 	}
-	if !q.SkipUnreadCount {
-		if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records WHERE "+where+" AND "+s.jsonText("data", "readAt")+" IS NULL", args...).Scan(&result.UnreadCount); err != nil {
-			return result, err
-		}
+	if !q.IncludeDeleted {
+		unset = append(unset, "deletedAt")
 	}
-	if q.Read != nil {
-		where += " AND " + s.jsonText("data", "readAt")
-		if *q.Read {
-			where += " IS NOT NULL"
-		} else {
-			where += " IS NULL"
-		}
+	if !q.IncludeArchived {
+		unset = append(unset, "archivedAt")
+	}
+	if len(unset) > 0 {
+		where += " AND " + s.jsonUnset("n.data", unset...)
+	}
+	return where, args
+}
+
+// notificationPageWhere adds what only the page depends on, not the number of
+// unread rows.
+func (s *SQLiteStore) notificationPageWhere(q NotificationQuery) (string, []any, error) {
+	unset := []string{}
+	if q.Read != nil && !*q.Read {
+		unset = append(unset, "readAt")
+	}
+	where, args := s.notificationWhere(q, unset...)
+	if q.Read != nil && *q.Read {
+		where += " AND " + s.jsonText("n.data", "readAt") + " IS NOT NULL"
 	}
 	if q.ID != "" {
-		where += " AND id=?"
+		where += " AND n.id=?"
 		args = append(args, q.ID)
 	}
 	if q.PendingDesktop {
 		where += ` AND EXISTS (SELECT 1 FROM workspace_content_records AS delivery
-			WHERE delivery.workspace_key=workspace_content_records.workspace_key AND delivery.kind='delivery'
-			AND delivery.owner_id=workspace_content_records.owner_id AND delivery.parent_id=workspace_content_records.id
+			WHERE delivery.workspace_key=n.workspace_key AND delivery.kind='delivery'
+			AND delivery.owner_id=n.owner_id AND delivery.parent_id=n.id
 			AND delivery.status='pending' AND ` + s.jsonText("delivery.data", "channel") + `='desktop')`
 	}
 	if q.Cursor != "" {
 		raw, err := base64.RawURLEncoding.DecodeString(q.Cursor)
 		var cursor contentCursor
 		if err != nil || json.Unmarshal(raw, &cursor) != nil || cursor.Date == "" || cursor.ID == "" {
-			return result, ErrIssueQuery
+			return "", nil, ErrIssueQuery
 		}
-		where += " AND (created_at<? OR (created_at=? AND id<?))"
+		where += " AND (n.created_at<? OR (n.created_at=? AND n.id<?))"
 		args = append(args, cursor.Date, cursor.Date, cursor.ID)
 	}
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 100
+	return where, args, nil
+}
+
+func (s *SQLiteStore) QueryNotifications(ctx context.Context, q NotificationQuery) (NotificationPage, error) {
+	if q.Issues != nil {
+		return s.queryReadableNotifications(ctx, q)
 	}
-	if limit > 500 {
-		limit = 500
+	result := NotificationPage{Notifications: []domain.Notification{}}
+	where, args, err := s.notificationPageWhere(q)
+	if err != nil {
+		return result, err
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT data,created_at,id FROM workspace_content_records WHERE "+where+" ORDER BY created_at DESC,id DESC LIMIT ?", append(args, limit+1)...)
+	if !q.SkipUnreadCount {
+		unread, unreadArgs := s.notificationWhere(q, "readAt")
+		if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records n WHERE "+unread, unreadArgs...).Scan(&result.UnreadCount); err != nil {
+			return result, err
+		}
+	}
+	limit := q.pageSize()
+	rows, err := s.db.QueryContext(ctx, "SELECT n.data,n.created_at,n.id FROM workspace_content_records n WHERE "+where+" ORDER BY n.created_at DESC,n.id DESC LIMIT ?", append(args, limit+1)...)
 	if err != nil {
 		return result, err
 	}
@@ -127,38 +154,62 @@ func (s *SQLiteStore) QueryNotifications(ctx context.Context, q NotificationQuer
 			result.HasMore = true
 			break
 		}
-		var n domain.Notification
-		if err := json.Unmarshal(raw, &n); err != nil {
+		n, err := decodeListedNotification(raw, q.UserID)
+		if err != nil {
 			return result, err
 		}
-		if n.RecipientID != q.UserID {
-			return result, fmt.Errorf("invalid notification owner index")
-		}
-		// Generated Pulse summaries are served by their own endpoint.
-		n.PulseSummary, n.SummaryReports = nil, nil
 		result.Notifications = append(result.Notifications, n)
 		last = cursor
 	}
 	if result.HasMore {
-		raw, _ := json.Marshal(last)
-		result.NextCursor = base64.RawURLEncoding.EncodeToString(raw)
+		result.NextCursor = last.encode()
 	}
 	if err := rows.Err(); err != nil {
 		return result, err
 	}
 	rows.Close()
+	return result, s.currentNotificationActors(ctx, q.Workspace, result.Notifications)
+}
+
+func (q NotificationQuery) pageSize() int {
+	if q.Limit <= 0 {
+		return 100
+	}
+	return min(q.Limit, 500)
+}
+
+func (cursor contentCursor) encode() string {
+	raw, _ := json.Marshal(cursor)
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func decodeListedNotification(raw []byte, owner string) (domain.Notification, error) {
+	var n domain.Notification
+	if err := json.Unmarshal(raw, &n); err != nil {
+		return n, err
+	}
+	if n.RecipientID != owner {
+		return n, fmt.Errorf("invalid notification owner index")
+	}
+	// Generated Pulse summaries are served by their own endpoint.
+	n.PulseSummary, n.SummaryReports = nil, nil
+	return n, nil
+}
+
+// currentNotificationActors replaces the stored actors by today's records.
+func (s *SQLiteStore) currentNotificationActors(ctx context.Context, workspace string, notifications []domain.Notification) error {
 	ids := []string{}
-	for _, notification := range result.Notifications {
+	for _, notification := range notifications {
 		ids = append(ids, notification.Actor.ID)
 	}
-	refs, err := s.readIssueReferences(ctx, q.Workspace, ids)
+	refs, err := s.readIssueReferences(ctx, workspace, ids)
 	if err != nil {
-		return result, err
+		return err
 	}
-	for i, notification := range result.Notifications {
+	for i, notification := range notifications {
 		if actor, ok := refs.users[notification.Actor.ID]; ok {
-			result.Notifications[i].Actor = actor
+			notifications[i].Actor = actor
 		}
 	}
-	return result, nil
+	return nil
 }

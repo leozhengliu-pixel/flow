@@ -42,6 +42,8 @@ type EventSource struct {
 	policy          *store.EventPolicySource
 	issueIDs        []string
 	labelCascade    bool
+	issueAccess     []deletedIssueAccess
+	accessRecorded  bool
 	issues          *store.RealtimeIssueSource
 	document        *domain.Document
 	documentMissing bool
@@ -323,6 +325,9 @@ func (s *server) BuildEventSource(ctx context.Context, workspace string, event d
 		}
 	}
 	if len(source.issueIDs) > 0 {
+		if source.kind == "batch" || pagedIssuePermissionEvent(event.Type) {
+			source.issueAccess, source.accessRecorded = recordedIssueAccess(event.Payload)
+		}
 		if source.labelCascade {
 			source.issues, err = s.store.ReadRealtimeIssueAccess(ctx, workspace, source.issueIDs, version)
 		} else {
@@ -464,6 +469,10 @@ func (source *EventSource) projectEvent(ctx context.Context, access store.EventA
 	if source.issues != nil {
 		key = source.issues.ProjectionKey(query)
 	}
+	if len(source.issueAccess) > 0 {
+		// Viewers who see the same issues can have lost different ones.
+		key += "|before:" + strings.Join(issueIDsReadableUnder(source.issueAccess, query), ",")
+	}
 	if source.kind == "pulse" || source.kind == "policy" {
 		key = source.metadataProjectionKey(data, query)
 	}
@@ -530,6 +539,7 @@ func (source *EventSource) projectEvent(ctx context.Context, access store.EventA
 				return nil
 			}
 			projected = event
+			projected.AggregateID = readableAggregate(event.AggregateID, ids)
 			projected.Payload = marshal(pagedIssueIDsPayload(ids, nil, map[string]any{"deleted": true}))
 		case "issue", "batch":
 			shown, hidden := []string{}, []string{}
@@ -540,8 +550,11 @@ func (source *EventSource) projectEvent(ctx context.Context, access store.EventA
 					hidden = append(hidden, id)
 				}
 			}
-			if source.kind == "batch" {
-				if source.labelCascade && len(shown) == 0 {
+			hidden, unknown := withdrawnIssueIDs(source.issueAccess, source.accessRecorded, query, hidden)
+			if unknown {
+				projected = unnamedWithdrawalEvent(event)
+			} else if source.kind == "batch" {
+				if (source.accessRecorded || source.labelCascade) && len(shown)+len(hidden) == 0 {
 					return nil
 				}
 				extra := map[string]any{}
@@ -556,11 +569,11 @@ func (source *EventSource) projectEvent(ctx context.Context, access store.EventA
 				projected = event
 				projected.Payload = marshal(pagedIssueIDsPayload(shown, hidden, extra))
 			} else if len(shown) == 0 {
-				if !pagedIssuePermissionEvent(event.Type) {
+				if !pagedIssuePermissionEvent(event.Type) || len(hidden) == 0 {
 					return nil
 				}
 				projected = event
-				projected.Payload = marshal(pagedIssueIDsPayload(nil, source.issueIDs, nil))
+				projected.Payload = marshal(pagedIssueIDsPayload(nil, hidden, nil))
 			} else if event.Type == "agent_task.replied" {
 				projected = event
 			} else {
@@ -572,20 +585,8 @@ func (source *EventSource) projectEvent(ctx context.Context, access store.EventA
 				if len(issues) != 1 {
 					return nil
 				}
-				var payload map[string]any
-				_ = json.Unmarshal(event.Payload, &payload)
-				if payload == nil {
-					payload = map[string]any{}
-				}
-				payload["entity"] = issues[0]
-				if pagedIssuePermissionEvent(event.Type) {
-					payload = map[string]any{"entity": issues[0], "issueIds": shown}
-				}
-				if _, ok := payload["issue"]; ok {
-					payload["issue"] = issues[0]
-				}
 				projected = event
-				projected.Payload = marshal(payload)
+				projected.Payload = marshal(projectedIssuePayload(event, issues[0]))
 			}
 		case "document":
 			author := event.ActorID != "" && event.ActorID == data.Viewer.ID
@@ -1113,6 +1114,11 @@ func (s *server) writeSharedEventFrame(w http.ResponseWriter, r *http.Request, e
 		var typed *json.UnmarshalTypeError
 		if errors.As(err, &typed) {
 			slog.Warn("realtime record field type", "field", typed.Field, "expected", typed.Type.String())
+		}
+		if errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, errRealtimeProjectionStale) {
+			// The access this stream opened with no longer holds. Its client
+			// signs in again and continues from its cursor.
+			requestRealtimeRetry(w)
 		}
 		return true, false
 	}

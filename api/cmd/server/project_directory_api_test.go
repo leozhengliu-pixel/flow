@@ -468,7 +468,7 @@ func TestPlanningBootstrapPreservesOutlineOrderAcrossBatches(t *testing.T) {
 	request.Header.Set("X-Flow-Projection", "initiative-detail")
 	response := httptest.NewRecorder()
 	service := &server{store: repo, authDisabled: true}
-	service.writeGeneralBootstrapBounded(response, request, data, read)
+	service.writeGeneralBootstrapBounded(response, request, data, read, nil)
 	var got domain.Bootstrap
 	if response.Code != http.StatusOK {
 		t.Fatalf("planning bootstrap status=%d", response.Code)

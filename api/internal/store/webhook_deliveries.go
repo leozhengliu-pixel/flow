@@ -249,16 +249,20 @@ func (s *SQLiteStore) DueWebhookDeliveries(ctx context.Context, now time.Time, l
 // ClaimWebhookDelivery leases a due delivery to the caller. It reports false
 // when another instance holds it or it is not due.
 func (s *SQLiteStore) ClaimWebhookDelivery(ctx context.Context, id string, now time.Time, lease time.Duration) (domain.WebhookDelivery, bool, error) {
-	at := millis(now)
-	result, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status='delivering',lease_until=?,updated_at=? WHERE id=? AND ((status IN ('pending','retrying') AND next_attempt_at<=? AND lease_until<=?) OR (status='delivering' AND lease_until<=?))`, millis(now.Add(lease)), at, id, at, at, at)
+	at, until := millis(now), millis(now.Add(lease))
+	result, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status='delivering',lease_until=?,updated_at=? WHERE id=? AND ((status IN ('pending','retrying') AND next_attempt_at<=? AND lease_until<=?) OR (status='delivering' AND lease_until<=?))`, until, at, id, at, at, at)
 	if err != nil {
 		return domain.WebhookDelivery{}, false, err
 	}
 	if count, err := result.RowsAffected(); err != nil || count != 1 {
 		return domain.WebhookDelivery{}, false, err
 	}
-	row := s.db.QueryRowContext(ctx, `SELECT `+webhookDeliveryColumns+`,payload,public_team_ids FROM webhook_deliveries WHERE id=?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT `+webhookDeliveryColumns+`,payload,public_team_ids FROM webhook_deliveries WHERE id=? AND status='delivering' AND lease_until=?`, id, until)
 	delivery, err := scanWebhookDelivery(row.Scan, true)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.WebhookDelivery{}, false, nil
+	}
+	delivery.LeaseUntil = until
 	return delivery, err == nil, err
 }
 
@@ -309,8 +313,8 @@ func (s *SQLiteStore) CompleteWebhookDeliveryAttempt(ctx context.Context, delive
 	}
 	body := truncateText(outcome.ResponseBody, domain.WebhookDeliveryBodyLimit)
 	errorText := truncateText(outcome.Error, 2048)
-	result, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status=?,attempt=?,next_attempt_at=?,lease_until=0,response_status=?,response_body=?,error_text=?,duration_ms=?,attempts=?,updated_at=?,completed_at=? WHERE id=? AND status='delivering'`,
-		status, attempt, next, outcome.ResponseStatus, body, errorText, outcome.Duration.Milliseconds(), encoded, millis(at), completed, delivery.ID)
+	result, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status=?,attempt=?,next_attempt_at=?,lease_until=0,response_status=?,response_body=?,error_text=?,duration_ms=?,attempts=?,updated_at=?,completed_at=? WHERE id=? AND status='delivering' AND lease_until=? AND attempt=?`,
+		status, attempt, next, outcome.ResponseStatus, body, errorText, outcome.Duration.Milliseconds(), encoded, millis(at), completed, delivery.ID, delivery.LeaseUntil, delivery.Attempt)
 	if err != nil {
 		return delivery, err
 	}
@@ -320,6 +324,7 @@ func (s *SQLiteStore) CompleteWebhookDeliveryAttempt(ctx context.Context, delive
 		}
 		return delivery, err
 	}
+	delivery.LeaseUntil = 0
 	delivery.Status, delivery.Attempt, delivery.ResponseStatus, delivery.ResponseBody, delivery.Error = status, attempt, outcome.ResponseStatus, body, errorText
 	delivery.DurationMS, delivery.Attempts, delivery.UpdatedAt = outcome.Duration.Milliseconds(), attempts, at
 	delivery.NextAttemptAt, delivery.CompletedAt = fromMillis(next), fromMillis(completed)

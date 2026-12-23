@@ -270,9 +270,14 @@ func TestApplicationWebhookReconcileOutcomes(t *testing.T) {
 		})
 	}
 	t.Run("event-gate", func(t *testing.T) {
-		for _, eventType := range []string{"issue.created", "comment.created", "webhook.updated", "team_member.updated"} {
-			if applicationWebhookLifecycleEvent(eventType) {
+		for _, eventType := range []string{"issue.created", "comment.created", "webhook.updated"} {
+			if changes, _ := applicationWebhookLifecycleEvent(eventType); changes {
 				t.Fatalf("%s reconciles application webhooks", eventType)
+			}
+		}
+		for _, eventType := range []string{"suspended", "resumed", "removed", "joined", "updated", "erased"} {
+			if changes, members := applicationWebhookLifecycleEvent("workspace_member." + eventType); !changes || !members {
+				t.Errorf("a member %s does not reconcile application webhooks", eventType)
 			}
 		}
 	})

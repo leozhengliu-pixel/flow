@@ -275,6 +275,18 @@ func (s *SQLiteStore) resolveEventAccessAt(ctx context.Context, source *EventPol
 		if err := json.Unmarshal(raw, &live); err != nil {
 			return EventAccess{}, err
 		}
+		if live.SubjectID() == principal && strings.HasPrefix(principal, "app_") {
+			// The key of the request is what the stored token stood for when
+			// the request signed in.
+			app, err := s.BeginApplicationAccessRead(ctx, principal, "user")
+			if err != nil {
+				return EventAccess{}, err
+			}
+			defer app.Close()
+			if live, err = applicationTokenKey(live, app.Installation, workspace); err != nil {
+				return EventAccess{}, err
+			}
+		}
 		if live.RevokedAt != nil || live.ExpiresAt != nil && !live.ExpiresAt.After(time.Now()) || live.SubjectID() != principal || !reflect.DeepEqual(resourceAccessCredential(key), resourceAccessCredential(&live)) {
 			return EventAccess{}, ErrAuthForbidden
 		}

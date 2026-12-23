@@ -4141,6 +4141,11 @@ func (s *server) downloadExport(w http.ResponseWriter, r *http.Request) {
 			s.recordAudit(auditCtx, auditWorkspace, *audit)
 		}
 	}()
+	hidden, err := s.hiddenNotifications(r)
+	if err != nil {
+		issueRecordsError(w, err)
+		return
+	}
 	ctx, release, err := s.store.BeginWorkspaceRead(r.Context(), workspaceKey(r))
 	if err != nil {
 		issueRecordsError(w, err)
@@ -4274,7 +4279,7 @@ func (s *server) downloadExport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "could not encode export")
 		return
 	}
-	s.writeStoredBootstrap(w, r, data, bootstrapStreamScope{}, fields)
+	s.writeStoredBootstrap(w, r, data, bootstrapStreamScope{hidden: hidden.ids}, fields)
 }
 
 func formatExportTime(value *time.Time) string {

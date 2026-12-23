@@ -23,7 +23,7 @@ func writeSharedResourceNotFound(w http.ResponseWriter) {
 func (s *server) shareIssue(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var issue domain.Issue
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "issue.shared", id, nil, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "issue.shared", id, issueEventAccess{IssueAccess: []deletedIssueAccess{}}, func(data *domain.Bootstrap) error {
 		item, err := issueByID(data, id)
 		if err != nil {
 			return err
@@ -59,7 +59,7 @@ func (s *server) shareIssue(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) unshareIssue(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "issue.unshared", id, nil, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "issue.unshared", id, issueEventAccess{IssueAccess: []deletedIssueAccess{}}, func(data *domain.Bootstrap) error {
 		item, err := issueByID(data, id)
 		if err != nil {
 			return err
@@ -96,6 +96,9 @@ func (s *server) getSharedIssue(w http.ResponseWriter, r *http.Request) {
 	for _, item := range data.Issues {
 		if item.ShareToken != token {
 			continue
+		}
+		if !teamSettings(&data, item.Team.ID).IssueSharingEnabled {
+			break
 		}
 		// Shared links intentionally return a narrow read-only projection. The
 		// token itself is not echoed back and private team membership is omitted.

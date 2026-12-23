@@ -233,6 +233,7 @@ func captureBootstrapCredentialVisibility(r *http.Request, data domain.Bootstrap
 type bootstrapStreamScope struct {
 	projectList  bool
 	issueDetails map[string]bool
+	hidden       map[string]bool // notifications to leave out
 }
 
 func (s *server) writeStoredBootstrap(w http.ResponseWriter, r *http.Request, data domain.Bootstrap, scope bootstrapStreamScope, overrides ...map[string]json.RawMessage) {
@@ -491,7 +492,7 @@ func (s *server) writeStoredBootstrap(w http.ResponseWriter, r *http.Request, da
 				if !s.authDisabled && item.RecipientID != data.Viewer.ID {
 					return nil
 				}
-				if scoped && !visibleNotifications[item.ID] {
+				if scope.hidden[item.ID] || scoped && !visibleNotifications[item.ID] {
 					return nil
 				}
 				if user, ok := users[item.Actor.ID]; ok {
@@ -506,7 +507,7 @@ func (s *server) writeStoredBootstrap(w http.ResponseWriter, r *http.Request, da
 				if !s.authDisabled && item.RecipientID != data.Viewer.ID {
 					return nil
 				}
-				if scoped && !visibleNotifications[item.NotificationID] {
+				if scope.hidden[item.NotificationID] || scoped && !visibleNotifications[item.NotificationID] {
 					return nil
 				}
 				value = item

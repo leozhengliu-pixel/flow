@@ -36,6 +36,11 @@ func scaleIssuePersistenceFixture(t *testing.T, projects []domain.Project, docum
 		data.Users = append(data.Users, person)
 		data.Teams = append(data.Teams, team)
 		data.States = append(data.States, state, domain.WorkflowState{ID: "p21-completed", Name: "Completed", Type: "completed", TeamID: team.ID})
+		// A team is stored with its settings, so that a later write can change them.
+		if data.TeamSettings == nil {
+			data.TeamSettings = map[string]domain.TeamSettings{}
+		}
+		data.TeamSettings[team.ID] = domain.TeamSettings{TeamID: team.ID, Timezone: "Etc/UTC", EstimateType: "notUsed", DefaultStateID: defaultStateID(data, team.ID)}
 		data.Projects = append(data.Projects, projects...)
 		data.Documents = append(data.Documents, documents...)
 		data.Issues = append(data.Issues, issue)

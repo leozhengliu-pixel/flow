@@ -101,6 +101,10 @@ func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal st
 	if shared, ok := eventPolicySourceFor(ctx, s, workspace, stamp); ok {
 		data, current = shared, true
 	}
+	round := roundPolicyFor(ctx, s, workspace)
+	if !current {
+		data, current = round.lookup(stamp, epoch)
+	}
 	if !current {
 		memo := resourcePolicyMemoFor(ctx, s, workspace)
 		var reused bool
@@ -112,7 +116,7 @@ func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal st
 					return AccessContext{}, err
 				}
 			}
-		} else if installedPolicy && s.BoundedMetadataEnabled() && s.RecordJournalReady() {
+		} else if (installedPolicy || round != nil) && s.BoundedMetadataEnabled() && s.RecordJournalReady() {
 			work, err := s.retainInstalledResourcePolicy(ctx, workspace, stamp)
 			if err != nil {
 				return AccessContext{}, err
@@ -137,6 +141,7 @@ func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal st
 				}
 			}
 		}
+		round.remember(ctx, stamp, epoch, data)
 	}
 	user, role, members, err := s.resourceAccessPrincipal(ctx, data.Workspace.ID, principal)
 	if err != nil {
@@ -320,6 +325,71 @@ func (s *SQLiteStore) ValidateAccess(ctx context.Context, access AccessContext) 
 		return ErrAccessPolicyMoved
 	}
 	return nil
+}
+
+// ConfirmAccess returns an access that was resolved earlier, for the metadata
+// revision that is current now, while no access has changed since: every change
+// of a policy moves the live policy epoch, which only grows. It is false when
+// the caller has to resolve the access again. An application that is registered
+// in another workspace always is, because deleting the registration there
+// disables the application here and moves only the epoch of the other one.
+func (s *SQLiteStore) ConfirmAccess(ctx context.Context, access AccessContext) (AccessContext, bool, error) {
+	if access.checkBinding(s) != nil || !s.db.journalReady.Load() {
+		return AccessContext{}, false, nil
+	}
+	p := access.policy
+	if p.projectRef != "" || p.pointContent != nil {
+		return AccessContext{}, false, nil
+	}
+	if snapshot, held := ctx.Value(workspaceReadKey{}).(workspaceRead); held && snapshot.database == s.db {
+		return AccessContext{}, false, nil // An open snapshot can be older than a change.
+	}
+	if p.metadata.Viewer.App {
+		if registered, err := s.applicationRegisteredHere(ctx, p.workspace, p.metadata.Viewer.OAuthClientID); err != nil || !registered {
+			return AccessContext{}, false, err
+		}
+	}
+	stamp, epoch, err := s.accessStampAndEpoch(ctx, p.workspace)
+	if errors.Is(err, ErrRecordJournalUnavailable) {
+		return AccessContext{}, false, nil
+	}
+	if err != nil || epoch != p.epoch || stamp.workspaceID != p.stamp.workspaceID || stamp.revision < p.stamp.revision {
+		return AccessContext{}, false, err
+	}
+	policy := *p
+	policy.stamp = stamp
+	access.policy = &policy
+	return access, true, nil
+}
+
+// applicationRegisteredHere reports whether nothing outside the workspace
+// decides that its application is active.
+func (s *SQLiteStore) applicationRegisteredHere(ctx context.Context, workspace, clientID string) (bool, error) {
+	if !strings.HasPrefix(clientID, "flow_client_") {
+		return true, nil
+	}
+	if !s.BoundedMetadataEnabled() {
+		return false, nil
+	}
+	s.mu.RLock()
+	s.metadataResidency.mu.Lock()
+	source := s.metadataResidency.logical[workspace]
+	var err error
+	if source != nil {
+		err = source.Retain()
+	}
+	s.metadataResidency.mu.Unlock()
+	s.mu.RUnlock()
+	if source == nil || err != nil {
+		return false, err
+	}
+	defer source.Release()
+	registered := false
+	err = visitApplicationRegistrations(ctx, applicationAccessField(source, "oauthApplications"), clientID, func(metadataLogicalNode) error {
+		registered = true
+		return nil
+	})
+	return registered, err
 }
 
 func (access AccessContext) checkBinding(s *SQLiteStore) error {

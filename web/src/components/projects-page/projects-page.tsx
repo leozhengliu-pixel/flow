@@ -33,6 +33,7 @@ import { ProjectStatusGlyph } from './project-property-picker'
 import { confirmAction, promptAction } from '@/components/ui/action-dialog-service'
 import { listProjectRecords, type ProjectCustomerSummary, type ProjectQueryPage } from '@/lib/api'
 import { avatarColor } from '@/lib/avatar-color'
+import { updatedProject } from '@/lib/confirmed-write'
 import { markdownPlainText } from '@/lib/markdown-plain-text'
 import { dependencyRelationsWithBlocker, isTimelineZoom, projectDependencyEdges } from './project-timeline-model'
 import { projectTemplateChoices } from '@/lib/project-template-choice'
@@ -408,7 +409,7 @@ export function ProjectsPage({
       ...item,
       ...(input.startDate !== undefined && { startDate: project.startDate, startDateResolution: project.startDateResolution }),
       ...(input.targetDate !== undefined && { targetDate: project.targetDate, targetDateResolution: project.targetDateResolution }),
-      ...(input.dependencyRelations !== undefined && { dependencyIds: project.dependencyIds }),
+      ...(input.dependencyRelations !== undefined && { dependencyIds: updatedProject(item, project, input).dependencyIds }),
     }))
   }, [activeDirectory, directoryScope, onUpdateProject, workspaceKey])
   const updateTimelineMilestone = useCallback(async (projectId: string, milestoneId: string, input: { targetDate: string }) => {

@@ -524,7 +524,7 @@ func (s *metadataLogicalStorage) release(asLender bool) {
 		s.lenderRefs--
 	} else if s.refs != 0 && s.refs == s.lenderRefs {
 		// Loan recipients read the bytes through their own frames. Once the
-		// last direct reader leaves, old lookup indexes serve no reads.
+		// last direct reader leaves, the old lookup indexes serve no reads.
 		s.memoMu.Lock()
 		if index := s.documentProjects; index != nil {
 			documentProjectIndexBytes.Add(-index.bytes)

@@ -132,6 +132,24 @@ func captureAgentPostimage(ctx context.Context, record any, parentID string) {
 	}
 }
 
+// names reports whether the call sets a field of a project or an initiative. The
+// other fields differ only when somebody else changed them, or when the caller
+// is shown other teams than before the edit. Records of other kinds can change
+// in fields that the call does not name.
+func (c *agentChangeCapture) names(field string) bool {
+	if c.entity != "project" && c.entity != "initiative" {
+		return true
+	}
+	switch field {
+	case "description":
+		return hasAnyArg(c.args, field, "patch")
+	case "setTeams", "setInitiatives":
+		list := strings.TrimPrefix(field, "set")
+		return hasAnyArg(c.args, field, "add"+list, "remove"+list)
+	}
+	return hasAnyArg(c.args, field)
+}
+
 // executeAgentToolRecordingChange runs a chat tool call and, when it is a successful Flow write, records what it changed
 // on call.Change using the preimage and the tool's written record.
 func (s *server) executeAgentToolRecordingChange(r *http.Request, data domain.Bootstrap, call *domain.AgentToolCall) ([]byte, error) {
@@ -213,7 +231,7 @@ func finishAgentChange(workspace string, capture *agentChangeCapture, result []b
 		change.Label = firstNonEmpty(after.Label, change.Label)
 		before, next := map[string]any{}, map[string]any{}
 		for _, field := range sortedKeys(after.Fields) {
-			if !agentValuesEqual(capture.before.Fields[field], after.Fields[field]) {
+			if capture.names(field) && !agentValuesEqual(capture.before.Fields[field], after.Fields[field]) {
 				change.Fields = append(change.Fields, field)
 				before[field], next[field] = capture.before.Fields[field], after.Fields[field]
 			}
@@ -327,6 +345,23 @@ func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity
 func agentSnapshotOf(record any, parentID string) (agentEntitySnapshot, bool) {
 	var snapshot agentEntitySnapshot
 	switch item := record.(type) {
+	case projectWithoutLinks:
+		// A list that the answer leaves out is unknown, not empty.
+		project := item.Project
+		if item.TeamIDs != nil {
+			project.TeamIDs = *item.TeamIDs
+		}
+		if item.Initiatives != nil {
+			project.Initiatives = *item.Initiatives
+		}
+		known, ok := agentSnapshotOf(project, parentID)
+		if item.TeamIDs == nil {
+			delete(known.Fields, "setTeams")
+		}
+		if item.Initiatives == nil {
+			delete(known.Fields, "setInitiatives")
+		}
+		return known, ok
 	case domain.Issue:
 		issue := item
 		labels := []string{}

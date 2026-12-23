@@ -84,20 +84,6 @@ func projectProgressWaitReason(s *server, r *http.Request) string {
 	return ""
 }
 
-func notificationWaitReason(s *server, r *http.Request) string {
-	user := authUser(r)
-	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
-	cookie, err := r.Cookie(sessionCookieName)
-	_, chat := chatIdentityFromRequest(r)
-	if s.authDisabled || r.URL.Path != "/api/notifications" || r.Header.Get("Authorization") != "" ||
-		r.Context().Value(apiKeyContextKey{}) != nil || chat || user.ID == "" || !user.Active || user.Deleted ||
-		user.Via != nil || user.OAuthClientID != "" || credential.apiKey != nil || credential.userID != user.ID ||
-		err != nil || credential.sessionToken == "" || credential.sessionToken != cookie.Value {
-		return "only a browser session reads its own notifications in the authorization snapshot"
-	}
-	return ""
-}
-
 func searchWaitReason(s *server, r *http.Request) string {
 	if s.authDisabled {
 		return "the default search viewer comes from the installed workspace"
@@ -244,7 +230,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/loop-config":                                             waitSettings,
 	"GET /api/loop-templates":                                          waitSettings,
 	"GET /api/notification-preferences":                                waitSettings,
-	"GET /api/notifications":                                           {mode: snapshotOnly, waitIf: notificationWaitReason},
+	"GET /api/notifications":                                           waitSettings,
 	"GET /api/notifications/state":                                     waitSettings,
 	"GET /api/oauth-applications":                                      waitSettings,
 	"GET /api/oauth-applications/{id}":                                 waitSettings,

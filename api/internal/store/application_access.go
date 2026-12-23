@@ -17,6 +17,10 @@ import (
 const (
 	applicationAccessMaxWork = 64 << 20
 	applicationAccessWebhook = "webhook-reconcile"
+
+	// ApplicationAccessTeams is the projection of a caller that uses only
+	// whether the application is active and which teams it may read.
+	ApplicationAccessTeams = "teams"
 )
 
 // ApplicationAccessRead owns the installation and every value shared with User.
@@ -49,9 +53,12 @@ func (r *ApplicationAccessRead) charge(ctx context.Context, cost int64) error {
 // BeginApplicationAccessRead preserves installation JSON identities. Credential
 // and request authorization use the installation's SQL snapshot for policy.
 // Other consumers continue to use the installed home and global directories.
+// Projections are user, delivery, teams, full. With the installed directories,
+// all but teams need every workspace covered, because each can hold a
+// registration that limits the application's scopes or names it.
 // It borrows an enclosing read transaction so a pool-one caller never nests SQL.
 func (s *SQLiteStore) BeginApplicationAccessRead(ctx context.Context, userID, projection string) (_ *ApplicationAccessRead, err error) {
-	if projection != "user" && projection != "delivery" && projection != "full" {
+	if projection != "user" && projection != "delivery" && projection != ApplicationAccessTeams && projection != "full" {
 		return nil, ErrMetadataRecordQuery
 	}
 	r := &ApplicationAccessRead{store: s}
@@ -96,17 +103,21 @@ func (s *SQLiteStore) BeginApplicationAccessRead(ctx context.Context, userID, pr
 	if err != nil {
 		return nil, err
 	}
-	var found bool
+	var found, skipped bool
 	if workspaceID, live := ctx.Value(applicationPolicyKey{}).(string); pinned || live {
 		if pinned && snapshot.workspace != r.Installation.WorkspaceKey {
 			return nil, ErrAuthForbidden
 		}
 		found, err = r.snapshotPolicy(ctx, tx, workspaceID, pinned, snapshot.metadata)
 	} else {
-		found, err = r.installedPolicy(ctx)
+		found, skipped, err = r.installedPolicy(ctx, projection == ApplicationAccessTeams)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !found && skipped {
+		// The registration can be in a workspace that was skipped.
+		return nil, ErrBoundedMetadataCoverage
 	}
 	if !found {
 		for _, field := range []string{"Name", "AvatarURL"} {
@@ -231,10 +242,12 @@ func (r *ApplicationAccessRead) stringAt(ctx context.Context, input io.ReaderAt,
 	return json.NewDecoder(io.NewSectionReader(input, part.offset, part.size)).Decode(target.Addr().Interface())
 }
 
-func (r *ApplicationAccessRead) installedPolicy(ctx context.Context) (bool, error) {
-	home, sources, err := r.sources(ctx)
+// installedPolicy reports whether an installed registration was found and
+// whether a workspace that is not covered was skipped.
+func (r *ApplicationAccessRead) installedPolicy(ctx context.Context, skip bool) (found, skipped bool, err error) {
+	home, sources, skipped, err := r.sources(ctx, skip)
 	if err != nil {
-		return false, err
+		return false, skipped, err
 	}
 	defer func() {
 		for _, source := range sources {
@@ -242,14 +255,17 @@ func (r *ApplicationAccessRead) installedPolicy(ctx context.Context) (bool, erro
 		}
 	}()
 	if err := r.teams(ctx, home); err != nil {
-		return false, err
+		return false, skipped, err
 	}
-	return r.global(ctx, sources)
+	found, err = r.global(ctx, sources)
+	return found, skipped, err
 }
 
-func (r *ApplicationAccessRead) sources(ctx context.Context) (home *metadataLogicalSource, sources []*metadataLogicalSource, err error) {
+// sources retains the installed workspaces. With skip, one that is not covered
+// is left out and reported, unless it is the application's home.
+func (r *ApplicationAccessRead) sources(ctx context.Context, skip bool) (home *metadataLogicalSource, sources []*metadataLogicalSource, skipped bool, err error) {
 	if err := requireUnpinnedWorkspace(ctx); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	s := r.store
 	s.mu.RLock()
@@ -258,7 +274,7 @@ func (r *ApplicationAccessRead) sources(ctx context.Context) (home *metadataLogi
 	resident.mu.Lock()
 	defer resident.mu.Unlock()
 	if err := r.charge(ctx, int64(len(s.workspaces))*256); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	defer func() {
 		if err != nil {
@@ -270,17 +286,21 @@ func (r *ApplicationAccessRead) sources(ctx context.Context) (home *metadataLogi
 	for key := range s.workspaces {
 		source := resident.logical[key]
 		if source == nil {
-			return nil, sources, ErrBoundedMetadataCoverage
+			if skip && key != r.Installation.WorkspaceKey {
+				skipped = true
+				continue
+			}
+			return nil, sources, skipped, ErrBoundedMetadataCoverage
 		}
 		if err := source.Retain(); err != nil {
-			return nil, sources, err
+			return nil, sources, skipped, err
 		}
 		sources = append(sources, source)
 		if key == r.Installation.WorkspaceKey {
 			home = source
 		}
 	}
-	return home, sources, nil
+	return home, sources, skipped, nil
 }
 
 func applicationAccessField(source *metadataLogicalSource, field string) metadataLogicalNode {

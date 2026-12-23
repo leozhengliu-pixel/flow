@@ -362,7 +362,9 @@ type changesBeforeWrite struct {
 	*coordination.Redis
 	writes int
 	change func() error
-	err    error
+	// after runs once, when a write has committed and before its request goes on.
+	after func() error
+	err   error
 }
 
 func (c *changesBeforeWrite) WithWorkspaceLock(ctx context.Context, workspace string, write func() error) error {
@@ -370,7 +372,12 @@ func (c *changesBeforeWrite) WithWorkspaceLock(ctx context.Context, workspace st
 		c.writes--
 		c.err = errors.Join(c.err, c.change())
 	}
-	return c.Redis.WithWorkspaceLock(ctx, workspace, write)
+	err := c.Redis.WithWorkspaceLock(ctx, workspace, write)
+	if after := c.after; after != nil && err == nil {
+		c.after = nil
+		c.err = errors.Join(c.err, after())
+	}
+	return err
 }
 
 // Access that changes between the decision about a removal and its write

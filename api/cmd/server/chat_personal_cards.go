@@ -29,7 +29,7 @@ func chatPersonalSummary(language, zone string, data *domain.Bootstrap, root str
 	case notification.Title != "" && notification.IssueID == "":
 		// Updates, documents, agent runs and Pulse summaries carry their
 		// subject's name; the line is written from the notification's kind.
-		item.Title, item.URL = notification.Title, root+"/inbox"
+		item.Title, item.URL = notification.Title, notificationOwnPage(root, notification)
 		item.Line = chatPersonalOwnLine(language, actor, notification, payload)
 	default:
 		issue, err := issueByID(data, notification.IssueID)
@@ -84,6 +84,10 @@ func chatPersonalOwnLine(language, actor string, notification domain.Notificatio
 			key = "notify.agent_error"
 		}
 		return withExcerpt(chatT(language, key, actor))
+	case notificationProjectUpdateOverdue:
+		return chatT(language, "notify.update_overdue")
+	case notificationProjectUpdateDue:
+		return chatT(language, "notify.update_due")
 	case notificationUpdateComment:
 		return chatT(language, "notify.update_comment", actor)
 	case notificationUpdateReaction:

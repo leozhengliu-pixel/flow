@@ -550,7 +550,7 @@ func (s *server) listMCPNotifications(ctx context.Context, actor mcpActor, data 
 	if apiKeyTeamRestrictionSelected(actor.APIKey) {
 		page, err = s.queryAPIKeyNotifications(ctx, actor.APIKey, data, query)
 	} else {
-		page, err = s.store.QueryNotifications(ctx, query)
+		page, err = s.queryReadableNotifications(ctx, query)
 	}
 	if err != nil {
 		return nil, err
