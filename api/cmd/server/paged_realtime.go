@@ -183,12 +183,8 @@ func (s *server) legacyPagedRealtimeEvent(r *http.Request, event domain.Realtime
 		if s.authDisabled {
 			return event, true, nil
 		}
-		metadata, ok := s.store.WorkspaceSettingsMetadata(workspaceKey(r))
-		if !ok {
-			return event, false, nil
-		}
-		_, status, err := s.store.WorkspaceRole(r.Context(), metadata.Workspace.ID, authUser(r).ID)
-		return event, err == nil && status == "active", err
+		visible, err := s.loopRunRealtimeVisible(r, event)
+		return event, visible, err
 	}
 	data, query, err := s.pagedRealtimeMetadata(r)
 	if err != nil {
@@ -361,6 +357,27 @@ func (s *server) writePresenceResponse(w http.ResponseWriter, r *http.Request, p
 		}
 	}
 	writeJSON(w, http.StatusOK, presence)
+}
+
+// loopRunRealtimeVisible reports whether the viewer may open the loop that a
+// run event names. The streams share the read of the loop.
+func (s *server) loopRunRealtimeVisible(r *http.Request, event domain.RealtimeEvent) (bool, error) {
+	data, err := s.loopAccessData(r)
+	if err != nil {
+		return false, err
+	}
+	rule := realtimeRule{fields: []string{"loops"}}
+	var loop realtimeRecord
+	found := false
+	if s.store.BoundedMetadataEnabled() {
+		loop, found, err = s.boundedRealtimeRecordFor(r, data, rule, event)
+	} else {
+		loop, found = s.realtimeRecordFor(r, data, rule, event)
+	}
+	if err != nil || !found {
+		return false, err
+	}
+	return s.loopReadable(&data, domain.Loop{ID: event.AggregateID, TeamID: loop.TeamID}), nil
 }
 
 func enrichNotificationEvent(raw json.RawMessage, notification domain.Notification) json.RawMessage {
