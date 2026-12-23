@@ -405,6 +405,27 @@ func TestDocumentSaveProjectIndexOrderBudget(t *testing.T) {
 	}
 }
 
+// chooseMetadataShards creates the first two shards of the revision. The
+// result advances one of them for a transaction, in place of its own choice.
+func chooseMetadataShards(t *testing.T, f scaleFixture, ws string) func(context.Context, *sqlTx, int) error {
+	t.Helper()
+	for shard := range 2 {
+		if _, err := f.db.ExecContext(t.Context(), "INSERT INTO workspace_cache_revisions(workspace_key,kind,shard,revision) VALUES(?,?,?,0) ON CONFLICT(workspace_key,kind,shard) DO NOTHING", ws, cacheKindMetadata, shard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return func(ctx context.Context, tx *sqlTx, shard int) error {
+		key := cacheRevisionKey{ws, cacheKindMetadata}
+		if !tx.cacheRevisions[key] {
+			return errors.New("missing revision advance")
+		}
+		delete(tx.cacheRevisions, key)
+		q := "UPDATE workspace_cache_revisions SET revision=revision+1 WHERE workspace_key=? AND kind=? AND shard=?"
+		_, err := tx.Tx.ExecContext(ctx, rewriteSQL(q, tx.dialect), ws, cacheKindMetadata, shard)
+		return err
+	}
+}
+
 // The final cancellation check in commitChecked follows the stamp read and
 // precedes SQL commit. Only the committing goroutine uses this wrapper.
 type saveCommitWindow struct {
@@ -439,26 +460,11 @@ func TestDocumentSaveProjectIndexShardOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for shard := range 2 {
-		if _, err := f.db.ExecContext(ctx, "INSERT INTO workspace_cache_revisions(workspace_key,kind,shard,revision) VALUES(?,?,?,0) ON CONFLICT(workspace_key,kind,shard) DO NOTHING", ws, cacheKindMetadata, shard); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Select the two shards explicitly as in TestMetadataShardPrefixCollision.
-	advance := func(tx *sqlTx, shard int) error {
-		key := cacheRevisionKey{ws, cacheKindMetadata}
-		if !tx.cacheRevisions[key] {
-			return errors.New("missing revision advance")
-		}
-		delete(tx.cacheRevisions, key)
-		q := "UPDATE workspace_cache_revisions SET revision=revision+1 WHERE workspace_key=? AND kind=? AND shard=?"
-		_, err := tx.Tx.ExecContext(ctx, rewriteSQL(q, tx.dialect), ws, cacheKindMetadata, shard)
-		return err
-	}
+	advance := chooseMetadataShards(t, f, ws)
 	linked, opened, used := make(chan error, 1), make(chan struct{}), make(chan error, 1)
 	peerWrite := func() error {
 		var advanced error
-		f.db.commitHooks.Store(&commitHooks{beforeCommit: func(peer *sqlTx) { advanced = advance(peer, 1) }})
+		f.db.commitHooks.Store(&commitHooks{beforeCommit: func(peer *sqlTx) { advanced = advance(ctx, peer, 1) }})
 		defer f.db.commitHooks.Store(nil)
 		peer, err := f.db.BeginTx(ctx, f.recordTxOptions())
 		if err != nil {
@@ -470,7 +476,7 @@ func TestDocumentSaveProjectIndexShardOrder(t *testing.T) {
 	}
 	hooks := &commitHooks{beforeCommit: func(tx *sqlTx) {
 		capture := tx.metadataCommitStamps[ws]
-		if err := advance(tx, 0); err != nil || capture == nil {
+		if err := advance(ctx, tx, 0); err != nil || capture == nil {
 			linked <- errors.Join(errors.New("key use cannot be followed"), err)
 			return
 		}
