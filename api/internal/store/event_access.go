@@ -343,6 +343,10 @@ type realtimeIssueScope struct {
 	grants       []domain.IssuePermission
 }
 
+func realtimeIssueScopeRowBytes(id, team, parent string) int {
+	return len(id) + len(team) + len(parent) + 256
+}
+
 // RealtimeIssueSource contains only the touched records, their referenced
 // scopes and ancestor grants. Projection below does no SQL and owns its slices.
 type RealtimeIssueSource struct {
@@ -408,7 +412,22 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 		}
 		var raw []byte
 		var size int
-		if err := s.db.QueryRowContext(ctx, `SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM issue_records WHERE workspace_key=? AND id=?`, (1<<20)-source.bytes, workspace, id).Scan(&size, &raw); errors.Is(err, sql.ErrNoRows) {
+		var storedID, team, parent string
+		var hasGrants bool
+		var err error
+		const body = `SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END`
+		const point = ` FROM issue_records WHERE workspace_key=? AND id=?`
+		if len(ids) == 1 {
+			// Check the same indexed keys as the scope join in the body read.
+			// Joining the grants here would repeat the body once per grant.
+			const scope = `,id,team_id,parent_id,EXISTS (SELECT 1 FROM issue_permission_records p
+				WHERE p.workspace_key=issue_records.workspace_key AND p.issue_id=issue_records.id)`
+			err = s.db.QueryRowContext(ctx, body+scope+point, (1<<20)-source.bytes, workspace, id).
+				Scan(&size, &raw, &storedID, &team, &parent, &hasGrants)
+		} else {
+			err = s.db.QueryRowContext(ctx, body+point, (1<<20)-source.bytes, workspace, id).Scan(&size, &raw)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		} else if err != nil {
 			return nil, err
@@ -434,7 +453,6 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 			return nil, err
 		}
 		source.issues[id] = issue
-		refs[id] = true
 		if issue.ParentID != nil {
 			refs[*issue.ParentID] = true
 		}
@@ -443,6 +461,16 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 		}
 		for _, relation := range issue.Relations {
 			refs[relation.RelatedIssueID] = true
+		}
+		// The join would return exactly one row with NULL grant columns.
+		// A case-insensitive SQL match need not be the requested map key.
+		if len(ids) == 1 && storedID == id && !hasGrants && parent == "" && issue.ParentID == nil && len(refs) == 1 {
+			source.bytes += realtimeIssueScopeRowBytes(storedID, team, parent)
+			if source.bytes > 2<<20 {
+				return nil, ErrEventSourceBudget
+			}
+			source.scopes[storedID] = realtimeIssueScope{team: team}
+			delete(refs, id)
 		}
 		if issue.Project != nil {
 			projectIDs[issue.Project.ID] = true
@@ -516,7 +544,7 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 					scope.grants = append(scope.grants, domain.IssuePermission{SubjectType: kind.String, SubjectID: subject.String, Role: role.String})
 				}
 				source.scopes[id] = scope
-				source.bytes += len(id) + len(team) + len(parent) + len(kind.String) + len(subject.String) + len(role.String) + 256
+				source.bytes += realtimeIssueScopeRowBytes(id, team, parent) + len(kind.String) + len(subject.String) + len(role.String)
 				if source.bytes > 2<<20 {
 					rows.Close()
 					return nil, ErrEventSourceBudget

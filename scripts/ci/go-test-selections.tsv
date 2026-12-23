@@ -227,6 +227,7 @@ dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
 dialect	./cmd/server	TestDocumentRevisionDeliveryRechecksPolicy
 dialect	./cmd/server	TestDocumentDirectorySigningFallback
+dialect	./cmd/server	TestDocumentEditPersistsOwner
 dialect	./cmd/server	TestDocumentEventSourceDifferential
 dialect	./cmd/server	TestDocumentLegacyBoundary
 dialect	./cmd/server	TestDocumentMetadataFailureBoundary
@@ -260,6 +261,7 @@ dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
 dialect	./cmd/server	TestFirstStoredSettings
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
+dialect	./cmd/server	TestIssueFrameSharesActualRevision
 dialect	./cmd/server	TestIssueReleaseProjection
 dialect	./cmd/server	TestIssueReleaseRouteVisibility
 dialect	./cmd/server	TestIssueToolConcurrentReleaseAdds
@@ -893,8 +895,11 @@ dialect	./cmd/server	TestSyncChangesResetAfterDocumentScopeRace
 dialect	./cmd/server	TestSyncManifestWithUncoveredWriter
 dialect	./cmd/server	TestSyncManifestWithUnreadyCatalog
 dialect	./cmd/server	TestSyncReadRetriesChangedAccessMetadata
+dialect	./cmd/server	TestSyncStreamUndeliverableChangeReadsNoIssue
 dialect	./cmd/server	TestSyncSummaryNegotiationRequiresJournal
 dialect	./cmd/server	TestSyncClassicWireWithRequiredJournal
+dialect	./cmd/server	TestSyncUndeliverableChangeAfterRevokedAccess
+dialect	./cmd/server	TestSyncUndeliverableChangeReadsNoIssue
 dialect	./cmd/server	TestTeamCreateMembershipRace
 dialect	./cmd/server	TestTeamCreateSubTeamMembershipRace
 dialect	./cmd/server	TestTeamHandlerDifferential
@@ -1391,6 +1396,7 @@ dialect	./internal/store	TestIssueSearchMigrationDifferential
 dialect	./internal/store	TestIssueSequenceMigrationDifferential
 dialect	./internal/store	TestIssueUpdateConflictRetry
 dialect	./internal/store	TestIssueUpdateContentRows
+dialect	./internal/store	TestIssueViewerStatementCount
 dialect	./internal/store	TestJSONRuns
 dialect	./internal/store	TestJSONStringAllocationBound
 dialect	./internal/store	TestJSONStringCancellationAndFailures
@@ -1726,6 +1732,8 @@ dialect	./internal/store	TestRawMessageFrameJSONOutput
 dialect	./internal/store	TestRawMessageFrameRangeAndBuffer
 dialect	./internal/store	TestRawMessageFrameRoundTrip
 dialect	./internal/store	TestRawMessageNativeOwnership
+dialect	./internal/store	TestRealtimeIssueScopeBytes
+dialect	./internal/store	TestRealtimeIssueScopeRead
 dialect	./internal/store	TestRealtimeRecordFullEncoding
 dialect	./internal/store	TestRealtimeRecordLiteralTable
 dialect	./internal/store	TestRealtimeRecordOwnershipAndCurrentGeneration
@@ -1872,6 +1880,8 @@ dialect	./internal/store	TestScaleColdFullWriteNativePublication
 dialect	./internal/store	TestColdFullWritePreservesCallbackErrorAndSharesMutex
 dialect	./internal/store	TestScaleColdFullWriteRefreshAndStamps
 dialect	./internal/store	TestScaleColdFullWriteRollbackAndRejectedDispatch
+dialect	./internal/store	TestWebhookRootTeamStatements
+dialect	./internal/store	TestWebhookScopeSnapshot
 dialect	./internal/store	TestWorkspaceReloadCanceledAtCommit
 dialect	./internal/store	TestScaleColdLegacyWriteRetriesBusyWorkspaceLock
 dialect	./internal/store	TestScaleColdLoopContractDecodesOnlyUsedFields
