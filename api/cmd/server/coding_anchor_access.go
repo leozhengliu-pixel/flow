@@ -106,8 +106,21 @@ func (s *server) visibleCodingLoopAnchors(r *http.Request, workspace string, ids
 		}
 		for _, loop := range loops.Loops {
 			tasks := byLoop[loop.ID]
+			delete(byLoop, loop.ID)
 			if len(tasks) > 0 && readable(loop) {
 				for _, task := range tasks {
+					visible[task.CodingSessionID] = task.ID
+				}
+			}
+		}
+	}
+	// Only deleted loops remain after every batch was read successfully.
+	// Their team is unknown. Preserve history for the creator and workspace
+	// administrators on unrestricted reads only.
+	if _, restricted := requestKeyTeams(r); !restricted && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		for _, tasks := range byLoop {
+			for _, task := range tasks {
+				if workspaceAdminRole(data.ViewerRole) || data.Viewer.ID != "" && data.Viewer.ID == task.CreatorID {
 					visible[task.CodingSessionID] = task.ID
 				}
 			}

@@ -255,6 +255,37 @@ func TestCodingTeamLoopSessionAccess(t *testing.T) {
 	}
 	f.reads("usr_member", private, true)
 	f.reads("usr_member", start("missing_loop", "run_missing"), false)
+
+	mine := f.start(coding.StartInput{Source: domain.CodingSourceLoop, SourceID: "run_mine", ResourceType: "loop", CreatorID: "usr_member", LoopID: loop.ID})
+	if err := f.s.store.SetTeamMembership(t.Context(), f.workspace.Workspace.ID, team.ID, "usr_member", "member", false); err != nil {
+		t.Fatal(err)
+	}
+	f.reads("usr_member", mine, false)
+	limited := domain.APIKey{ID: "key_limited", SecretHash: secretHash("coding-loop-limited"), CreatorID: "usr_admin", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{team.ID}}
+	if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace.Workspace.URLKey, "api_key.created", limited.ID, nil, func(data *domain.Bootstrap) error {
+		data.APIKeys = append(data.APIKeys, limited)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.secrets["limited"] = "coding-loop-limited"
+	if err := f.s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace.Workspace.URLKey, "loop.deleted", loop.ID, nil, func(data *domain.Bootstrap) error {
+		data.Loops = slices.DeleteFunc(data.Loops, func(item domain.Loop) bool { return item.ID == loop.ID })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.reads("usr_member", mine, true)
+	f.reads("usr_admin", mine, true)
+	f.expect("usr_member", http.MethodPost, "/api/coding/sessions/"+mine.ID+"/stop", http.StatusNotFound)
+	f.reads("usr_member", private, false)
+	f.reads("limited", private, false)
+	f.reads("limited", mine, false)
+	f.reads("usr_member", shared, true)
+	if err := f.s.store.UpdateMemberRole(t.Context(), f.workspace.Workspace.ID, "usr_member", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	f.reads("usr_member", private, true)
 }
 
 func TestCodingLoopAnchorBatch(t *testing.T) {
@@ -263,7 +294,8 @@ func TestCodingLoopAnchorBatch(t *testing.T) {
 		workspace := f.data.Workspace.URLKey
 		owner := f.principals[1].user
 		var ids []string
-		for range 3 {
+		// The fourth session belongs to a loop that no longer exists.
+		for range 4 {
 			id := idgen.New("session-")
 			ids = append(ids, id)
 			session := domain.CodingSession{ID: id, WorkspaceKey: workspace, AgentSessionID: "task-" + id, CreatorID: owner.ID, Source: domain.CodingSourceLoop, LoopID: "loop-" + id, CreatedAt: time.Now().UTC()}
@@ -289,6 +321,7 @@ func TestCodingLoopAnchorBatch(t *testing.T) {
 		}
 		s := &server{store: f.probe}
 		r := f.literalRequest(owner, &domain.APIKey{TeamRestriction: "selected", TeamIDs: []string{f.public}}, nil)
+		r.Method = http.MethodGet
 		if _, _, err := s.requestIssueQueryAccess(r); err != nil {
 			t.Fatal(err)
 		}
@@ -300,6 +333,17 @@ func TestCodingLoopAnchorBatch(t *testing.T) {
 		}
 		if count != 1 || len(got) != 2 || got[ids[0]] != "task-"+ids[0] || got[ids[2]] != "task-"+ids[2] {
 			t.Fatalf("visible loop anchors = %v in %d statements", got, count)
+		}
+		r = f.literalRequest(owner, nil, nil)
+		r.Method = http.MethodGet
+		if _, _, err := s.requestIssueQueryAccess(r); err != nil {
+			t.Fatal(err)
+		}
+		count = 0
+		r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) { count++ }))
+		got, err = s.visibleCodingLoopAnchors(r, workspace, ids)
+		if err != nil || count != 1 || got[ids[3]] != "task-"+ids[3] {
+			t.Fatalf("creator's loop history = %v in %d statements: %v", got, count, err)
 		}
 	}
 }
