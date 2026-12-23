@@ -1008,8 +1008,10 @@ func (s *server) receiveEmailIntake(w http.ResponseWriter, r *http.Request) {
 		if len(input.Attachments) > 0 {
 			description += "\n\nAttachments:\n- " + strings.Join(input.Attachments, "\n- ")
 		}
+		// Nobody signed in, so nobody follows the issue yet: the last person to
+		// edit the workspace may not even see this team.
 		// The email subject and body always override the template's title and description.
-		created = domain.Issue{ID: fmt.Sprintf("issue_%d", number), Version: 1, Identifier: fmt.Sprintf("%s-%d", data.Teams[teamIndex].Key, number), Number: number, Title: strings.TrimSpace(input.Subject), Description: description, Priority: priority, PriorityLabel: priorityLabel(priority), SortOrder: float64(number), CreatedAt: now, UpdatedAt: now, Team: data.Teams[teamIndex], State: *state, Creator: data.Viewer, Labels: []domain.IssueLabel{}, SubscriberIDs: []string{data.Viewer.ID}, Reactions: map[string][]string{}, SubIssueIDs: []string{}, Relations: []domain.IssueRelation{}, Attachments: []domain.Attachment{}}
+		created = domain.Issue{ID: fmt.Sprintf("issue_%d", number), Version: 1, Identifier: fmt.Sprintf("%s-%d", data.Teams[teamIndex].Key, number), Number: number, Title: strings.TrimSpace(input.Subject), Description: description, Priority: priority, PriorityLabel: priorityLabel(priority), SortOrder: float64(number), CreatedAt: now, UpdatedAt: now, Team: data.Teams[teamIndex], State: *state, Creator: data.Viewer, Labels: []domain.IssueLabel{}, SubscriberIDs: []string{}, Reactions: map[string][]string{}, SubIssueIDs: []string{}, Relations: []domain.IssueRelation{}, Attachments: []domain.Attachment{}}
 		if template != nil {
 			update := domain.IssueUpdateInput{}
 			if template.AssigneeID != "" {
