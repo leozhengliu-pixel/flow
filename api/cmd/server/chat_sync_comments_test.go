@@ -350,3 +350,91 @@ func TestChatSyncCommentsContinuesAfterEditFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestChatReplacementWaitingComments(t *testing.T) {
+	for _, mode := range []string{"two-waiting", "retry", "edit", "deletion"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue := chatFixture(t)
+			ctx := t.Context()
+			at := time.Now().UTC().Add(-time.Hour)
+			if err := db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "test.comments", "", nil, func(data *domain.Bootstrap) error {
+				comments := []domain.Comment{{ID: "historical", Version: 1, Body: "Before sync", CreatedAt: at.Add(-time.Minute), User: data.Viewer}}
+				add := func(id, body string, version int64) {
+					comments = append(comments, domain.Comment{ID: id, Version: version, Body: body, CreatedAt: at.Add(time.Duration(len(comments)) * time.Minute), User: data.Viewer})
+				}
+				if mode == "edit" {
+					add("known", "Current revision", 2)
+				} else if mode != "deletion" {
+					add("first", "First waiting", 1)
+					add("known", "Already posted", 1)
+					if mode == "two-waiting" {
+						add("second", "Second waiting", 1)
+					}
+				}
+				data.Comments[issue.ID] = comments
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			old, err := db.repo.PutChatThread(ctx, db.key, domain.ChatThread{ConnectionID: f.record.ConnectionID, ChatID: f.binding.ChatID, ResourceType: domain.ChatThreadResourceIssue, ResourceID: issue.ID, RootMessageID: "root", BindingID: f.binding.ID, SyncFrom: at})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ok, err := db.repo.InsertChatThreadItem(ctx, db.key, f.record.ConnectionID, domain.ChatThreadItem{ThreadID: old.ID, ItemType: chatThreadItemComment, ItemID: "known", MessageID: "mirror", Origin: domain.ChatThreadOriginFlow, Version: 1, CreatedAt: at.Add(2 * time.Minute)})
+			if err != nil || !ok {
+				t.Fatal("existing reply", err)
+			}
+			platform := f.threadPlatform(t)
+			platform.gone["root"], platform.gone["mirror"] = true, true
+			syncComments := func() error {
+				return f.s.chatSyncIssueComments(ctx, f.record, f.binding, issue, domain.ChatJob{DedupKey: "waiting"}, chatNotificationJob{Event: "comment.created", EventAt: at})
+			}
+			if mode == "retry" {
+				transport := http.DefaultTransport
+				http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
+					if strings.HasSuffix(r.URL.Path, "/reply") && r.URL.Path != chatReplyPath(old.RootMessageID) {
+						return chatTestResponse(500, `{"code":500}`), nil
+					}
+					return transport.RoundTrip(r)
+				})
+				err := syncComments()
+				http.DefaultTransport = transport
+				if !chatTransient(err) || len(platform.calls) != 1 || f.thread(t, issue.ID).ID == old.ID {
+					t.Fatalf("expected a saved replacement before a temporary reply error: %v", err)
+				}
+			}
+			err = syncComments()
+			next := f.thread(t, issue.ID)
+			items, readErr := db.repo.ChatThreadItems(ctx, db.key, f.record.ConnectionID, next.ID)
+			if readErr != nil || next.ID == old.ID {
+				t.Fatal("replacement missing", readErr)
+			}
+			if err != nil {
+				t.Fatalf("after replacement, replies=%d saved items=%d error=%v", len(platform.calls)-1, len(items), err)
+			}
+			if err := syncComments(); err != nil {
+				t.Fatal("repeat sync", err)
+			}
+			var replies []string
+			for _, call := range platform.calls {
+				if chatThreadReplyTo(call) == next.RootMessageID {
+					replies = append(replies, fmt.Sprint(call.body["content"]))
+				}
+			}
+			want := 1
+			if mode == "two-waiting" {
+				want = 2
+			}
+			if len(replies) != want || len(items) != want {
+				t.Fatalf("cutoff advanced=%t replies=%d saved items=%d want=%d", next.SyncFrom.After(at.Add(3*time.Minute)), len(replies), len(items), want)
+			}
+			if mode == "retry" || mode == "two-waiting" {
+				if !strings.Contains(replies[0], "First waiting") || want == 2 && !strings.Contains(replies[1], "Second waiting") {
+					t.Fatal("waiting replies out of order")
+				}
+			} else if items[0].ItemID != "known" || mode == "deletion" && !items[0].Deleted || mode == "edit" && items[0].Version != 2 {
+				t.Fatal("replacement reply state missing")
+			}
+		})
+	}
+}
