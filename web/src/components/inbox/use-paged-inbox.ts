@@ -72,9 +72,10 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         applyCount(result.unreadCount)
         items.push(...(result.notifications ?? []))
         hasMore = Boolean(result.hasMore ?? result.nextCursor)
-        if (recipientOverlay && (cursor === result.nextCursor || !result.notifications?.length)) hasMore = false
+        if (cursor === result.nextCursor || recipientOverlay && !result.notifications?.length) hasMore = false
         cursor = result.nextCursor
-      } while (recipientOverlay && items.length < target && hasMore && cursor)
+        // A page can come back empty before the end: its rows are closed to the reader.
+      } while (hasMore && cursor && (recipientOverlay ? items.length < target : !items.length))
       if (run !== generation.current || scopeRef.current !== targetScope) return
       setPage({ scope: targetScope, items, cursor, hasMore, loading: false, loadingMore: false, error: false, settled: true })
     } catch {
@@ -97,14 +98,20 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
   }, [cancel, enabled, reload, scopeKey])
 
   const loadMore = useCallback(async () => {
-    const { cursor, loadingMore } = pageRef.current
-    if (!cursor || loadingMore) return
+    const { cursor: start, loadingMore } = pageRef.current
+    if (!start || loadingMore) return
     const run = generation.current
     const targetScope = scopeKey
     setPage(current => current.scope === targetScope ? { ...current, loadingMore: true } : current)
     try {
-      const result = await fetchInboxNotifications(query(INBOX_PAGE_SIZE, cursor))
-      if (run !== generation.current || scopeRef.current !== targetScope) return
+      let cursor: string | undefined = start
+      let result: Awaited<ReturnType<typeof fetchInboxNotifications>>
+      do {
+        const read: string = cursor
+        result = await fetchInboxNotifications(query(INBOX_PAGE_SIZE, read))
+        if (run !== generation.current || scopeRef.current !== targetScope) return
+        cursor = result.nextCursor === read ? undefined : result.nextCursor
+      } while (!result.notifications?.length && cursor)
       setPage(current => current.scope === targetScope
         ? { ...current, items: [...current.items, ...(result.notifications ?? []).filter(item => !current.items.some(existing => existing.id === item.id))], cursor: result.nextCursor, hasMore: Boolean(result.hasMore ?? result.nextCursor), loadingMore: false }
         : current)

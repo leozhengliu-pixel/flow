@@ -230,6 +230,29 @@ describe('usePagedInbox', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('goes on past a first page without readable rows', async () => {
+    vi.mocked(fetchInboxNotifications)
+      .mockResolvedValueOnce(list([], { unreadCount: 1, nextCursor: 'cursor-1', hasMore: true }))
+      .mockResolvedValueOnce(list([], { unreadCount: 1, nextCursor: 'cursor-2', hasMore: true }))
+      .mockResolvedValueOnce(list([dailyPulse], { hasMore: false }))
+    const { result } = renderHook(() => usePagedInbox({ enabled: true, workspaceKey: 'workspace', live: [], loadedIssues: [] }))
+    await waitFor(() => expect(result.current.settled).toBe(true))
+    expect(result.current.notifications.map(item => item.id)).toEqual(['pulse-1'])
+    expect(vi.mocked(fetchInboxNotifications).mock.calls.map(call => call[0])).toEqual(['?limit=50', '?limit=50&cursor=cursor-1', '?limit=50&cursor=cursor-2'])
+  })
+
+  it('goes on past a next page without readable rows', async () => {
+    vi.mocked(fetchInboxNotifications)
+      .mockResolvedValueOnce(list([dailyPulse], { nextCursor: 'cursor-1', hasMore: true }))
+      .mockResolvedValueOnce(list([], { nextCursor: 'cursor-2', hasMore: true }))
+      .mockResolvedValueOnce(list([assignment], { hasMore: false }))
+    const { result } = renderHook(() => usePagedInbox({ enabled: true, workspaceKey: 'workspace', live: [], loadedIssues: [] }))
+    await waitFor(() => expect(result.current.settled).toBe(true))
+    await act(async () => { await result.current.loadMore() })
+    expect(result.current.notifications.map(item => item.id)).toEqual(['pulse-1', 'n-issue'])
+    expect(result.current.hasMore).toBe(false)
+  })
+
   it('drops the answers to reads from before an access change', async () => {
     const closed = notification({ id: 'n-closed', title: 'Closed' })
     const answers = new Map<string, (value: NotificationList) => void>()
