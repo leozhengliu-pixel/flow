@@ -349,7 +349,7 @@ func (s *server) selectScaleDocument(w http.ResponseWriter, data domain.Bootstra
 	}
 	for _, entry := range data.Trash {
 		var doc domain.Document
-		if json.Unmarshal(entry.Payload, &doc) == nil && documentRole(s, data, doc) != "none" {
+		if json.Unmarshal(entry.Payload, &doc) == nil && realtimeDocumentRole(s, data, doc) != "none" {
 			at := entry.DeletedAt
 			doc.DeletedAt = &at
 			return doc, &entry, true

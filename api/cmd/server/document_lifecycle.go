@@ -242,7 +242,12 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 		deleted.DeletedAt = &deletedAt
 		document = &deleted
 	}
-	if documentRole(s, data, *document) == "none" || apiKeyDocumentOutsideScope(r, data, *document) {
+	// The projection has judged a live document, but only the trash entry of a deleted one.
+	role := documentRole(s, data, *document)
+	if lookupErr != nil {
+		role = realtimeDocumentRole(s, data, *document)
+	}
+	if role == "none" || apiKeyDocumentOutsideScope(r, data, *document) {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
@@ -650,7 +655,7 @@ type documentRevisionImportInput struct {
 }
 
 // importDocumentRevision (POST /api/workspace/documents/{id}/revisions/import,
-// workspace admins) adds a preserved earlier state of a document, such as a
+// workspace admins who can edit the document) adds a preserved earlier state of a document, such as a
 // backup of a body an edit replaced, to its history as a restorable version.
 // The document itself (title, body, version, links) is not changed. The
 // version is placed by its createdAt, which must be older than the
@@ -676,6 +681,9 @@ func (s *server) importDocumentRevision(w http.ResponseWriter, r *http.Request) 
 		document, err := documentByID(data, id)
 		if err != nil {
 			return err
+		}
+		if !canEditDocument(realtimeDocumentRole(s, *data, *document)) {
+			return store.ErrAuthForbidden
 		}
 		title := document.Title
 		if input.Title != nil {

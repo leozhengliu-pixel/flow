@@ -616,7 +616,7 @@ func (s *server) documentContentHistory(w http.ResponseWriter, r *http.Request) 
 			document = &deleted
 		}
 	}
-	if document == nil || documentRole(s, data, *document) == "none" {
+	if document == nil || live && documentRole(s, data, *document) == "none" || !live && realtimeDocumentRole(s, data, *document) == "none" {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
