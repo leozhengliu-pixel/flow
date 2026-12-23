@@ -227,6 +227,16 @@ var credentialEndings = []struct {
 			}
 		}
 	}},
+	{"password changed elsewhere", func(f *streamCredentialFixture, t *testing.T) (*http.Client, func(int)) {
+		user := f.member(t)
+		client, other := f.signIn(t, user), f.signIn(t, user)
+		return client, func(server int) {
+			token := other.Jar.Cookies(mustParseURL(t, f.peers.first.URL))[0].Value
+			if err := f.peers.stores[server].ChangePassword(t.Context(), user.ID, token, streamTestPassword, "another-password"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}},
 	{"key revoked", func(f *streamCredentialFixture, t *testing.T) (*http.Client, func(int)) {
 		key := authRequest[struct {
 			Key    domain.APIKey
