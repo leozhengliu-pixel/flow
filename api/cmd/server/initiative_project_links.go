@@ -110,10 +110,12 @@ func (s *server) answerRecordEdit(w http.ResponseWriter, r *http.Request, edit r
 		sendsLinks := edit.kind == "projects" && len(edit.links) != 0
 		if !edit.teams && !edit.parents && !sendsLinks && len(links.removed) == 0 {
 			epoch = "" // Nothing depends on the caller's access.
+		} else if !sameEpoch(links.views) {
+			return nil, "", store.ErrResourceAccessChanged
 		}
 		return func(id string) bool {
 			return slices.Contains(links.removed, id) || slices.Contains(links.added, id) ||
-				edit.teams && links.access.TeamContentAllowed(id) ||
+				edit.teams && links.showsTeam(id) ||
 				edit.parents && slices.Contains(links.parents, id)
 		}, epoch, nil
 	}, write)
@@ -129,7 +131,7 @@ func (s *server) answerProjectEdit(w http.ResponseWriter, r *http.Request, id st
 	s.answerRecordEdit(w, r, edit, func(links linkChanges) any {
 		project := *updated
 		if !s.authDisabled {
-			project.TeamIDs = slices.DeleteFunc(slices.Clone(project.TeamIDs), func(id string) bool { return !links.access.TeamContentAllowed(id) })
+			project.TeamIDs = keepStrings(project.TeamIDs, links.showsTeam)
 		}
 		return project
 	}, write)
@@ -150,7 +152,7 @@ func (s *server) answerInitiativeEdit(w http.ResponseWriter, r *http.Request, id
 	s.answerRecordEdit(w, r, edit, func(links linkChanges) any {
 		initiative := *updated
 		if !s.authDisabled {
-			initiative.ContributingTeamIDs = keepStrings(initiative.ContributingTeamIDs, links.access.TeamContentAllowed)
+			initiative.ContributingTeamIDs = keepStrings(initiative.ContributingTeamIDs, links.showsTeam)
 			initiative.ProjectIDs = keepStrings(initiative.ProjectIDs, func(id string) bool {
 				return slices.Contains(links.shown, id) || slices.Contains(edit.links, id)
 			})
@@ -229,12 +231,28 @@ func (s *server) newProjectLinks(r *http.Request, input domain.ProjectMutationIn
 
 // linkChanges are the links that a list sent for a record changes, at a policy
 // epoch: the ones it adds and the ones it may take away. shown are the stored
-// links that reading the record shows the caller, whose access is access, and
+// links that reading the record shows the caller, whose access is views, and
 // parents an initiative's parents that it shows.
 type linkChanges struct {
 	added, removed, shown, parents []string
 	epoch                          string
-	access                         store.AccessContext
+	views                          []store.AccessContext
+}
+
+// showsTeam reports whether the caller is shown the content of a team.
+func (c linkChanges) showsTeam(id string) bool {
+	return len(c.views) != 0 && !slices.ContainsFunc(c.views, func(view store.AccessContext) bool { return !view.TeamContentAllowed(id) })
+}
+
+// sameEpoch reports whether the accesses belong to one state of the policy, so
+// that a write can be bound to it.
+func sameEpoch(views []store.AccessContext) bool {
+	return !slices.ContainsFunc(views, func(view store.AccessContext) bool { return view.AuthzEpoch != views[0].AuthzEpoch })
+}
+
+// commonStrings returns the values that the other list has too.
+func commonStrings(values, other []string) []string {
+	return keepStrings(values, func(value string) bool { return slices.Contains(other, value) })
 }
 
 // changedLinks compares the sent list with the links the caller is shown on the
@@ -248,25 +266,34 @@ type linkChanges struct {
 func (s *server) changedLinks(r *http.Request, kind, id string, sent []string) (linkChanges, error) {
 	ctx, release := beginIndependentMetadataOutputReads(r.Context())
 	defer release()
-	access, err := s.store.ResolveAccess(ctx, workspaceKey(r), authUser(r).ID, documentRecordCredential(r))
+	views, err := s.editViews(ctx, r)
 	if err != nil {
 		return linkChanges{}, err
 	}
-	changes := linkChanges{epoch: access.AuthzEpoch, access: access}
+	changes := linkChanges{epoch: views[0].AuthzEpoch, views: views}
 	if kind == "projects" && sent == nil {
 		return changes, nil
 	}
 	var linked []string
-	if id != "" {
-		data, allowed, err := s.store.ResourceReadMetadata(ctx, access, kind, id)
+	for i, view := range views {
+		if id == "" {
+			break
+		}
+		data, allowed, err := s.store.ResourceReadMetadata(ctx, view, kind, id)
 		if err != nil {
 			return linkChanges{}, err
 		}
+		var links, parents []string
 		if initiative, err := initiativeByID(&data, id); allowed && kind == "initiatives" && err == nil {
-			linked, changes.parents = initiative.ProjectIDs, initiative.ParentInitiativeIDs
+			links, parents = initiative.ProjectIDs, initiative.ParentInitiativeIDs
 		}
 		if project, err := fullProjectByID(&data, id); allowed && kind == "projects" && err == nil {
-			linked = project.Initiatives
+			links = project.Initiatives
+		}
+		if i == 0 {
+			linked, changes.parents = links, parents
+		} else {
+			linked, changes.parents = commonStrings(linked, links), commonStrings(changes.parents, parents)
 		}
 	}
 	if changes.shown = linked; sent == nil {
@@ -282,16 +309,20 @@ func (s *server) changedLinks(r *http.Request, kind, id string, sent []string) (
 			if slices.Contains(skip, id) {
 				continue
 			}
-			read, err := s.store.BeginResourceAuthorizationRead(ctx, access, other, id)
-			if err != nil {
-				return nil, nil, err
+			opens := true
+			for _, view := range views {
+				read, err := s.store.BeginResourceAuthorizationRead(ctx, view, other, id)
+				if err != nil {
+					return nil, nil, err
+				}
+				opens = opens && read.Allowed
+				read.Close()
 			}
-			if read.Allowed {
+			if opens {
 				allowed = append(allowed, id)
 			} else {
 				denied = append(denied, id)
 			}
-			read.Close()
 		}
 		return allowed, denied, nil
 	}
@@ -306,7 +337,7 @@ func (s *server) changedLinks(r *http.Request, kind, id string, sent []string) (
 		return linkChanges{}, err
 	}
 	if len(changes.added)+len(denied)+len(changes.removed) != 0 {
-		if err := s.checkInitiativeEdit(ctx, r, access); err != nil {
+		if err := s.checkInitiativeEdit(ctx, r, views); err != nil {
 			return linkChanges{}, err
 		}
 	}
@@ -319,26 +350,18 @@ func (s *server) changedLinks(r *http.Request, kind, id string, sent []string) (
 // checkInitiativeEdit applies the conditions of an initiative edit that do not
 // depend on the initiative: the credential's scope and the workspace setting.
 // When an application acts for a person, the person's role counts.
-func (s *server) checkInitiativeEdit(ctx context.Context, r *http.Request, access store.AccessContext) error {
+func (s *server) checkInitiativeEdit(ctx context.Context, r *http.Request, views []store.AccessContext) error {
 	if key := documentRecordCredential(r); key != nil && key.Actor == "app" && !apiKeyHasScope(*key, "initiative:write") {
 		return linkRefusedByAccess
 	}
-	permission, err := s.store.InitiativePermission(ctx, access)
+	permission, err := s.store.InitiativePermission(ctx, views[0])
 	if err != nil {
 		return err
 	}
-	role := access.ViewerRole()
-	if auth, ok := r.Context().Value(internalRequesterAuthorizationKey{}).(internalRequesterAuthorization); ok && auth.actor.AuthorizationUserID != "" {
-		requester, err := s.store.ResolveAccess(ctx, workspaceKey(r), auth.actor.AuthorizationUserID, nil)
-		if err != nil {
-			return err
-		}
-		if requester.AuthzEpoch != access.AuthzEpoch {
-			return store.ErrResourceAccessChanged
-		}
-		role = requester.ViewerRole()
+	if !sameEpoch(views) {
+		return store.ErrResourceAccessChanged
 	}
-	if !workspacePermissionAllows(domain.WorkspaceSettings{InitiativePermission: permission}, "initiative", role) {
+	if !workspacePermissionAllows(domain.WorkspaceSettings{InitiativePermission: permission}, "initiative", views[len(views)-1].ViewerRole()) {
 		return linkRefusedByRole
 	}
 	return nil
