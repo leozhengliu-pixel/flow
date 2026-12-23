@@ -2304,6 +2304,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       }
       // Team overview pins and sections: refetch only that team's list.
       if (await refreshTeamResourcesForEvent(data, event)) return;
+      const resync = event.type === 'resync' || event.type === 'workspace.resync_required';
       const activeSync = syncClientFor(dataRef.current);
       if (activeSync) {
         if (activeSync.manifest.capabilities.includes('resource-windows')) {
@@ -2351,6 +2352,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         try {
           if (!activeSync.applyFrame(event.payload) || activeSync.needsCatchUp) await activeSync.catchUp();
           setData(current => syncClientFor(current) === activeSync && !activeSync.disposed ? activeSync.adapt(current) : current);
+          if (resync && syncScopeMatches(dataRef.current, activeSync)) return activeSync.head;
         } catch (error) {
           if (!(error instanceof SyncResetRequired) && !activeSync.disposed) throw error;
           // Revocation clears the old snapshot before any recovery read is awaited.
@@ -2451,8 +2453,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if(checkVisibility && /resync|member|permission|shared|unshared/.test(event.type))setDetailAccessPending(workspace);
       const projectUpdatesBefore = projectUpdatesSnapshot(dataRef.current);
       let next:BootstrapData, visibility:{ids:string[]}|undefined;
+      let changeCursor: string | undefined;
       try {
-        [next,visibility]=await Promise.all([slim ? realtimeMetadataBootstrap(workspace) : fetchBootstrap(workspace,bootstrapRefreshProjection({routeProjection:bootstrapProjection,loadedRequestKey:loadedBootstrapRequestKey.current,viewerId,workspaceKey:workspace})),checkVisibility ? fetchVisibleIssueIds(workspace,checkedIds) : Promise.resolve(undefined)]);
+        [visibility,next]=await Promise.all([
+          checkVisibility ? fetchVisibleIssueIds(workspace,checkedIds) : Promise.resolve(undefined),
+          slim ? realtimeMetadataBootstrap(workspace) : fetchBootstrap(workspace, bootstrapRefreshProjection({
+            routeProjection: bootstrapProjection, loadedRequestKey: loadedBootstrapRequestKey.current, viewerId, workspaceKey: workspace,
+          }), undefined, undefined, cursor => { changeCursor = cursor; }),
+        ]);
         if (openedDocument()) return;
         if (route.kind === 'document') next = await loadOpenResourceDocument(next, () => openDocumentFor(workspace));
       } catch(error) {
@@ -2469,8 +2477,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const payload=event.payload as Record<string,unknown> | undefined;
       const deletedLabelIds = Array.isArray(payload?.labelIds) ? new Set(payload.labelIds as string[]) : undefined;
       const deletedWorkflowState=event.type==='workflow_state.deleted' ? payload : undefined;
+      const applies = (current: BootstrapData | null): current is BootstrapData =>
+        current?.workspace.urlKey === workspace && current.viewer.id === viewerId && !syncClientFor(current) && !openedDocument();
       setData(current=>{
-        if (current?.workspace.urlKey !== workspace || current.viewer.id !== viewerId || syncClientFor(current) || openedDocument()) return current;
+        if (!applies(current)) return current;
         const authorized=visible?new Set([...visible,...current.issues.filter(issue=>!checked.has(issue.id)).map(issue=>issue.id)]):undefined;
         const merged=mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(projectUpdatesBefore,current,next),authorized);
         if(deletedLabelIds)merged.issues=merged.issues.map(issue=>issue.labels.some(label=>deletedLabelIds.has(label.id))?{...issue,labels:issue.labels.filter(label=>!deletedLabelIds.has(label.id))}:issue);
@@ -2488,6 +2498,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         setData(current=>current?.workspace.urlKey===workspace && current.viewer.id===viewerId?{...current,issues:mergeIssueRecords(current.issues,[refreshed])}:current);
       }
       if(checkVisibility && sessionViewerRef.current===viewerId)setDetailAccessPending(current=>current===workspace?'':current);
+      if (resync && applies(dataRef.current)) return changeCursor;
     },
   });
   useEffect(() => {
