@@ -7,10 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep personal chat notices pending while a linked account cannot be read.
 - Send the latest update to a grouped personal chat notice and skip superseded messages.
 - Show a failed personal chat notice when its last delivery attempt expires.
 - Mark interrupted personal chat notices with no active job as unconfirmed. Check for receipt before retrying.
-
 - Keep the error from a failed manual retry of an integration delivery older than two days.
 - Expire queued integration messages older than two days without sending them.
 - Mark interrupted integration deliveries as failed after a minute. Check whether the message arrived before retrying it manually.

@@ -148,7 +148,9 @@ dialect	./cmd/server	TestChatPersonalAccessAfterClaim
 dialect	./cmd/server	TestChatPersonalAggregatedDelivery
 dialect	./cmd/server	TestChatPersonalClaimRollback
 dialect	./cmd/server	TestChatPersonalFinalLease
+dialect	./cmd/server	TestChatPersonalIdentityOutage
 dialect	./cmd/server	TestChatPersonalIdentityReadRetry
+dialect	./cmd/server	TestChatPersonalLegacyLookup
 dialect	./cmd/server	TestChatPersonalRecoveryPage
 dialect	./cmd/server	TestChatPersonalReplacedClaim
 dialect	./cmd/server	TestChatPersonalRestartBeforeEnqueue

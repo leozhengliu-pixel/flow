@@ -143,12 +143,20 @@ func (s *server) queueChatPersonalNotification(ctx context.Context, key string, 
 	code := chatPersonalNotLinked
 	for _, provider := range chatPersonalProviders() {
 		record, err := s.store.ChatIntegration(ctx, key, provider)
-		if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
-		identity, err := s.store.ChatIdentityForUser(ctx, record.WorkspaceKey, record.ConnectionID, delivery.RecipientID)
 		if err != nil {
+			s.deferPersonalChatLookup(ctx, key, delivery)
+			return
+		}
+		identity, err := s.store.ChatIdentityForUser(ctx, record.WorkspaceKey, record.ConnectionID, delivery.RecipientID)
+		if errors.Is(err, sql.ErrNoRows) {
 			continue
+		}
+		if err != nil {
+			s.deferPersonalChatLookup(ctx, key, delivery)
+			return
 		}
 		if !record.Connected {
 			code = chatErrorCode(chatTenantRefusal(record))
@@ -168,6 +176,20 @@ func (s *server) queueChatPersonalNotification(ctx context.Context, key string, 
 			return store.ErrNoMutation
 		}
 		return endPersonalNotice(current, "failed", code)
+	})
+}
+
+// Leave unreadable accounts pending. A timestamp sorts after unscheduled
+// rows, so a full page of delayed lookups also makes room for other notices.
+// The dispatcher takes one snapshot per tick.
+func (s *server) deferPersonalChatLookup(ctx context.Context, key string, d domain.NotificationDelivery) {
+	_ = s.store.MutateNotificationDelivery(ctx, key, d.ID, func(current *domain.NotificationDelivery) error {
+		if current.Status != "pending" || !current.UpdatedAt.Equal(d.UpdatedAt) {
+			return store.ErrNoMutation
+		}
+		now := time.Now().UTC()
+		current.NextAttemptAt = &now
+		return nil
 	})
 }
 

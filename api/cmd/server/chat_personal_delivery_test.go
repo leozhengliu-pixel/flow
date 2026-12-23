@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -355,5 +356,89 @@ func TestChatPersonalRecoveryPage(t *testing.T) {
 		if closed != want || len(f.sent) != 0 {
 			t.Fatalf("closed=%d want=%d sends=%d", closed, want, len(f.sent))
 		}
+	}
+}
+
+func TestChatPersonalIdentityOutage(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	other := personalSecondMember(t, f, db)
+	chatPersonalNotify(t, f, f.identity.UserID, "a-waiting", "assignments", issue.ID)
+	chatPersonalNotify(t, f, other, "b-ready", "assignments", issue.ID)
+	// Keep the first identity row present but unreadable across two ticks.
+	query := "UPDATE chat_identities SET payload=? WHERE connection_id=? AND user_id=?"
+	if db.config.Driver == "postgres" || db.config.Driver == "postgresql" {
+		query = "UPDATE chat_identities SET payload=$1 WHERE connection_id=$2 AND user_id=$3"
+	}
+	if _, err := db.sqlDB(t).ExecContext(t.Context(), query, []byte("{"), f.record.ConnectionID, f.identity.UserID); err != nil {
+		t.Fatal(err)
+	}
+	for tick, want := range []int{2, 1} {
+		reads := 0
+		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+			if strings.Contains(query, "FROM chat_identities") && strings.Contains(query, "user_id=?") {
+				reads++
+			}
+		})
+		f.s.dispatchChatNotifications(ctx, db.key)
+		if reads != want {
+			t.Fatalf("tick %d identity reads=%d want=%d", tick, reads, want)
+		}
+		if err := f.s.processChatJobs(t.Context(), db.key); err != nil {
+			t.Fatal(err)
+		}
+		d, _ := chatPersonalDelivery(t, f, "a-waiting")
+		otherDelivery, _ := chatPersonalDelivery(t, f, "b-ready")
+		if d.Status != "pending" || d.Attempts != 0 || d.Error != "" || otherDelivery.Status != "delivered" || len(f.sent) != 1 {
+			t.Fatalf("tick %d waiting=%s attempts=%d reason=%s ready=%s sends=%d", tick, d.Status, d.Attempts, d.Error, otherDelivery.Status, len(f.sent))
+		}
+		// After an hour of failed lookups the notice still waits. No send
+		// attempt or message retry window starts until the identity can be read.
+		if tick == 0 {
+			if err := db.repo.MutateNotificationDelivery(t.Context(), db.key, d.ID, func(current *domain.NotificationDelivery) error {
+				current.CreatedAt = time.Now().UTC().Add(-time.Hour)
+				current.UpdatedAt = current.CreatedAt
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := db.repo.PutChatIdentity(t.Context(), db.key, f.record.ConnectionID, f.identity); err != nil {
+		t.Fatal(err)
+	}
+	chatPersonalRun(t, f)
+	if d, _ := chatPersonalDelivery(t, f, "a-waiting"); d.Status != "delivered" || len(f.sent) != 2 {
+		t.Fatalf("after recovery delivery=%s sends=%d", d.Status, len(f.sent))
+	}
+}
+
+func TestChatPersonalLegacyLookup(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "legacy", "assignments", issue.ID)
+	d, _ := chatPersonalDelivery(t, f, "legacy")
+	markOpen := func() {
+		if err := db.repo.MutateNotificationDelivery(t.Context(), db.key, d.ID, func(current *domain.NotificationDelivery) error {
+			current.Status, current.UpdatedAt = "delivering", time.Now().UTC().Add(-2*time.Minute)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	markOpen()
+	dedup := chatKey(f.record.ConnectionID, d.ID)
+	payload, _ := json.Marshal(chatPersonalJob{DeliveryID: d.ID, NotificationID: d.NotificationID, UserID: d.RecipientID, OpenID: f.identity.OpenID})
+	job := domain.ChatJob{ID: "chat_job_" + dedup, WorkspaceKey: db.key, ConnectionID: f.record.ConnectionID, Kind: chatPersonalJobKind, DedupKey: dedup, Payload: payload}
+	if inserted, err := db.repo.EnqueueChatJob(t.Context(), job); err != nil || !inserted {
+		t.Fatal("legacy job", inserted, err)
+	}
+	chatPersonalRun(t, f)
+	if got, _ := chatPersonalDelivery(t, f, "legacy"); got.Status != "delivered" || len(f.sent) != 1 || f.sent[0]["uuid"] != chatKey(dedup, "personal")[:32] {
+		t.Fatalf("resumed status=%s sends=%d", got.Status, len(f.sent))
+	}
+	// A prior completion does not confirm the next occurrence.
+	markOpen()
+	chatPersonalRun(t, f)
+	if got, _ := chatPersonalDelivery(t, f, "legacy"); got.Status != "failed" || got.Error != "chat_delivery_unconfirmed" || len(f.sent) != 1 {
+		t.Fatalf("next status=%s reason=%s sends=%d", got.Status, got.Error, len(f.sent))
 	}
 }
