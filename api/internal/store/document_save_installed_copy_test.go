@@ -73,7 +73,7 @@ func TestDocumentSaveFromTheInstalledCopy(t *testing.T) {
 	})
 	// A save that cannot replace the copy marks it, unless something else
 	// updates the copy or the installed one already holds the save.
-	if err := f.view.RefreshInstalledMetadataSource(t.Context(), f.ws); err != nil {
+	if err := f.view.RefreshUnpublishedWorkspace(t.Context(), f.ws); err != nil {
 		t.Fatal(err)
 	}
 	if f.view.WorkspaceUnpublished(f.ws) {

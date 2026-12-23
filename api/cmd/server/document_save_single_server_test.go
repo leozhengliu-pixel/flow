@@ -65,7 +65,8 @@ func (d documentSaves) writesOneRecord(t *testing.T, sign func(*http.Request), r
 		t.Helper()
 		return authRequest[syncV2ChangesResponse](t, reader, http.MethodGet, d.host.URL+"/api/sync/changes?after="+after, nil, d.workspace, http.StatusOK)
 	}
-	for _, body := range []string{`{"title":"After"}`, `{"content":"Text"}`} {
+	for _, field := range []string{"title", "content"} {
+		body := string(mustJSON(t, map[string]string{field: idgen.New("After ")}))
 		head := changes("0").Head
 		if w := d.save(t.Context(), sign, body); w.Code != http.StatusOK {
 			t.Fatalf("save %s: %d %s", body, w.Code, w.Body)
@@ -185,9 +186,26 @@ func TestDocumentSaveOnASingleServer(t *testing.T) {
 	}
 	member := func(change func(user, token string)) func(*testing.T) (func(*http.Request), func()) {
 		return func(t *testing.T) (func(*http.Request), func()) {
-			client, user := resourceAccessScaleJoin(t, f, "Writer", idgen.New("single-save-")+"@example.test", "member", team)
-			sign, token := d.session(client)
-			return sign, func() { change(user.ID, token) }
+			// The login route takes only so many requests from one address.
+			user, verification, err := f.repository.Register(t.Context(), "Writer", idgen.New("single-save-")+"@example.test", streamTestPassword)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.resources.users = append(f.resources.users, user)
+			if err := f.repository.VerifyEmail(t.Context(), verification); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.repository.EnsureWorkspaceMembership(t.Context(), f.data.Workspace.ID, user.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.repository.SetTeamMembership(t.Context(), f.data.Workspace.ID, team, user.ID, "member", true); err != nil {
+				t.Fatal(err)
+			}
+			_, token, err := f.repository.Login(t.Context(), user.Email, streamTestPassword)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return func(r *http.Request) { r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token}) }, func() { change(user.ID, token) }
 		}
 	}
 	d.refusedAfter(t, "member removed", http.StatusForbidden, member(func(user, _ string) {
@@ -218,8 +236,12 @@ func TestDocumentSaveWithAKey(t *testing.T) {
 	type createdKey struct{ ID, Secret string }
 	create := func(t *testing.T) createdKey {
 		t.Helper()
-		return authRequest[createdKey](t, f.admin, http.MethodPost, f.host.URL+"/api/api-keys", map[string]any{
+		created := authRequest[struct {
+			Key    domain.APIKey
+			Secret string
+		}](t, f.admin, http.MethodPost, f.host.URL+"/api/api-keys", map[string]any{
 			"name": idgen.New("Save key "), "scopes": []string{"read", "write"}, "teamRestriction": "selected", "teamIds": []string{f.public}}, f.key, http.StatusCreated)
+		return createdKey{created.Key.ID, created.Secret}
 	}
 	// The key is limited to one team of the document. Its own changes name the
 	// document and not the other team.
@@ -238,12 +260,12 @@ func TestDocumentSaveWithAKey(t *testing.T) {
 		status int
 		change func(createdKey)
 	}{
-		{"key revoked", http.StatusUnauthorized, func(key createdKey) {
+		{"key revoked", http.StatusForbidden, func(key createdKey) {
 			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/api-keys/"+key.ID, nil, f.key, http.StatusNoContent)
 		}},
 		{"scopes narrowed", http.StatusForbidden, func(key createdKey) { patch(key, map[string]any{"scopes": []string{"read"}}) }},
 		{"teams changed", http.StatusForbidden, func(key createdKey) { patch(key, map[string]any{"teamIds": []string{f.private}}) }},
-		{"key expired", http.StatusUnauthorized, func(key createdKey) {
+		{"key expired", http.StatusForbidden, func(key createdKey) {
 			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.scope_key", key.ID, nil, func(data *domain.Bootstrap) error {
 				past := time.Now().Add(-time.Minute)
 				for i := range data.APIKeys {
@@ -262,7 +284,7 @@ func TestDocumentSaveWithAKey(t *testing.T) {
 			return signedByKey(key.Secret), func() { test.change(key) }
 		}, nil)
 	}
-	d.refusedAfter(t, "application uninstalled", http.StatusUnauthorized, func(t *testing.T) (func(*http.Request), func()) {
+	d.refusedAfter(t, "application uninstalled", http.StatusForbidden, func(t *testing.T) (func(*http.Request), func()) {
 		secret, key := f.application(t, "read", "write")
 		return signedByKey(secret), func() {
 			installed := authRequest[[]domain.ApplicationInstallation](t, f.admin, http.MethodGet, f.host.URL+"/api/application-installations", nil, f.key, http.StatusOK)

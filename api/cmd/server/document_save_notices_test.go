@@ -62,17 +62,12 @@ func (f documentNoticeFixture) document(t *testing.T, team string, subscribers .
 	return documentSaves{f.admin, f.host, f.key, "/api/documents/" + document.ID}
 }
 
-// prepare makes the next save take its inputs from the installed copy, or read
-// the records with SQL. It returns a check of what the save did.
-func (f documentNoticeFixture) prepare(t *testing.T, installed bool) func(name string) {
+// expect refreshes the installed copy. It returns a check of whether the next
+// save took its inputs from it. One that also sets the icon reads them with SQL.
+func (f documentNoticeFixture) expect(t *testing.T, installed bool) func(name string) {
 	t.Helper()
 	if err := f.peers.stores[0].ReloadWorkspaceFromSQLForTesting(t.Context(), f.key); err != nil {
 		t.Fatal(err)
-	}
-	if !installed {
-		if err := f.peers.stores[0].ForgetInstalledMetadataRevisionForTesting(f.key); err != nil {
-			t.Fatal(err)
-		}
 	}
 	before := store.ResidentWriteStatsForTesting()["installed-copy.used"]
 	return func(name string) {
@@ -83,6 +78,20 @@ func (f documentNoticeFixture) prepare(t *testing.T, installed bool) func(name s
 	}
 }
 
+// mentions is a document's text that names people.
+func mentions(t *testing.T, icon string, ids ...string) string {
+	t.Helper()
+	people := []any{map[string]any{"type": "text", "text": "Hello"}}
+	for _, id := range ids {
+		people = append(people, map[string]any{"type": "mention", "attrs": map[string]any{"id": id, "label": "Person"}})
+	}
+	input := map[string]any{"content": strings.Repeat("Hello ", 1+len(ids)), "contentData": map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": people}}}}
+	if icon != "" {
+		input["icon"] = icon
+	}
+	return string(mustJSON(t, input))
+}
+
 // A notice can be read, and sent by mail, while a save that would add to it is
 // prepared. The save must not store the notice as it was before.
 func TestDocumentSaveKeepsAReadNotice(t *testing.T) {
@@ -91,19 +100,22 @@ func TestDocumentSaveKeepsAReadNotice(t *testing.T) {
 	writer, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Writer", "notice-writer@example.test", "member", f.public)
 	for _, way := range []string{"installed copy", "SQL", "create"} {
 		t.Run(way, func(t *testing.T) {
-			d := f.document(t, f.public, readerUser.ID)
+			d := f.document(t, f.public)
 			id := strings.TrimPrefix(d.path, "/api/documents/")
 			admin, _ := d.session(f.admin)
-			if w := d.save(t.Context(), admin, `{"title":"First"}`); w.Code != http.StatusOK {
-				t.Fatalf("first save: %d %s", w.Code, w.Body)
+			// A person who is mentioned again is told in the unread notice.
+			for _, body := range []string{mentions(t, "", readerUser.ID), mentions(t, "")} {
+				if w := d.save(t.Context(), admin, body); w.Code != http.StatusOK {
+					t.Fatalf("first save: %d %s", w.Code, w.Body)
+				}
 			}
-			first := slices.DeleteFunc(f.notices(t, id), func(n domain.Notification) bool { return n.Type != notificationDocumentChanges })
+			first := slices.DeleteFunc(f.notices(t, id), func(n domain.Notification) bool { return n.Type != notificationDocumentMention })
 			if len(first) != 1 || first[0].ReadAt != nil || first[0].RecipientID != readerUser.ID {
 				t.Fatalf("notices of the first save: %+v", first)
 			}
 			sent := map[string]bool{}
 			interrupted := false
-			check := f.prepare(t, way != "SQL")
+			check := f.expect(t, way != "SQL")
 			restore := store.SetResidentWriteBeforeCommitForTesting(func() {
 				if interrupted {
 					return
@@ -125,13 +137,19 @@ func TestDocumentSaveKeepsAReadNotice(t *testing.T) {
 			})
 			defer restore()
 			sign, _ := d.session(writer)
+			want := 1
 			if way == "create" {
+				// A new document tells nobody, and leaves all notices alone.
+				want = 0
 				created := authRequest[domain.Document](t, writer, http.MethodPost, f.host.URL+"/api/documents",
-					map[string]any{"title": "Another", "teamIds": []string{f.public}, "content": "Hello",
-						"contentData": map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": []any{map[string]any{"type": "mention", "attrs": map[string]any{"id": readerUser.ID, "label": "Reader"}}}}}}}, f.key, http.StatusCreated)
+					map[string]any{"title": "Another", "teamIds": []string{f.public}}, f.key, http.StatusCreated)
 				id = created.ID
 			} else {
-				if w := d.save(t.Context(), sign, `{"title":"Second"}`); w.Code != http.StatusOK {
+				icon := ""
+				if way == "SQL" {
+					icon = "Document"
+				}
+				if w := d.save(t.Context(), sign, mentions(t, icon, readerUser.ID)); w.Code != http.StatusOK {
 					t.Fatalf("second save: %d %s", w.Code, w.Body)
 				}
 				check(way)
@@ -143,12 +161,12 @@ func TestDocumentSaveKeepsAReadNotice(t *testing.T) {
 			for _, notice := range storedContent[domain.Notification](t, f, "notification") {
 				if notice.ID == first[0].ID {
 					kept = notice.ReadAt != nil && notice.OccurrenceCount == 1 && notice.Actor.ID == first[0].Actor.ID
-				} else if notice.SourceID == id && notice.ReadAt == nil && (notice.Type == notificationDocumentChanges || notice.Type == notificationDocumentMention) {
+				} else if notice.SourceID == id && notice.ReadAt == nil && notice.Type == notificationDocumentMention {
 					added++
 				}
 			}
-			if !kept || added != 1 {
-				t.Errorf("the read notice is kept: %t, new notices: %d", kept, added)
+			if !kept || added != want {
+				t.Errorf("the read notice is kept: %t, new notices: %d, want %d", kept, added, want)
 			}
 			for _, delivery := range storedContent[domain.NotificationDelivery](t, f, "delivery") {
 				if sent[delivery.ID] && delivery.Status != "sent" {
@@ -169,7 +187,7 @@ func TestDocumentSaveReachesTheSamePeople(t *testing.T) {
 	}
 	names := map[string]string{
 		person("Member", "member", f.private): "member",
-		// Mentioned, but never in the workspace's stored user list before.
+		// Mentioned, but not subscribed.
 		person("Quiet member", "member", f.private):   "quiet member",
 		person("Guest", "guest", f.private):           "guest",
 		person("Outside guest", "guest", f.public):    "outside guest",
@@ -193,8 +211,9 @@ func TestDocumentSaveReachesTheSamePeople(t *testing.T) {
 		saves     documentSaves
 	}
 	var ways []way
-	for _, credential := range []string{"session", "key"} {
-		ways = append(ways, way{credential, true, f.document(t, f.private, subscribers...)}, way{credential, false, f.document(t, f.private, subscribers...)})
+	for _, way := range []way{{name: "session", installed: true}, {name: "session"}, {name: "key", installed: true}} {
+		way.saves = f.document(t, f.private, subscribers...)
+		ways = append(ways, way)
 	}
 	// Another workspace can close an account and leave the membership here.
 	query := "UPDATE auth_users SET active=0 WHERE id=?"
@@ -207,27 +226,29 @@ func TestDocumentSaveReachesTheSamePeople(t *testing.T) {
 	if err := f.peers.stores[0].SuspendMember(t.Context(), f.data.Workspace.ID, ids["suspended"]); err != nil {
 		t.Fatal(err)
 	}
-	mentions := []any{}
-	for _, id := range ids {
-		mentions = append(mentions, map[string]any{"type": "mention", "attrs": map[string]any{"id": id, "label": names[id]}})
+	// Nobody can mention an account that is closed or suspended.
+	var mentioned []string
+	for name, id := range ids {
+		if name != "closed account" && name != "suspended" {
+			mentioned = append(mentioned, id)
+		}
 	}
-	content := string(mustJSON(t, map[string]any{"content": "All", "contentData": map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": mentions}}}}))
 	want := []string{
 		"documentChanges to guest", "documentChanges to member",
 		"documentMention to guest", "documentMention to member", "documentMention to quiet member",
 	}
 	for _, way := range ways {
-		label := way.name + " with SQL"
+		label, icon := way.name+" with SQL", "Document"
 		if way.installed {
-			label = way.name + " from the copy"
+			label, icon = way.name+" from the copy", ""
 		}
 		sign, _ := way.saves.session(f.admin)
 		if way.name == "key" {
 			sign = key
 		}
 		var answer *httptest.ResponseRecorder
-		check := f.prepare(t, way.installed)
-		if answer = way.saves.save(t.Context(), sign, content); answer.Code != http.StatusOK {
+		check := f.expect(t, way.installed)
+		if answer = way.saves.save(t.Context(), sign, mentions(t, icon, mentioned...)); answer.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", label, answer.Code, answer.Body)
 		}
 		check(label)
@@ -242,7 +263,6 @@ func TestDocumentSaveReachesTheSamePeople(t *testing.T) {
 			t.Errorf("%s:\n got %q\nwant %q", label, got, want)
 		}
 		if way.name == "key" {
-			f.prepare(t, way.installed)
 			if answer = way.saves.save(t.Context(), otherKey, `{"title":"Outside the key's teams"}`); answer.Code != http.StatusForbidden && answer.Code != http.StatusNotFound {
 				t.Errorf("%s: key of another team: %d %s", label, answer.Code, answer.Body)
 			}

@@ -263,7 +263,9 @@ func TestDocumentSaveConcurrentRecords(t *testing.T) {
 			} else {
 				calls := 1
 				switch mode {
-				case "same", "slug", "previous", "content", "lookup", "shared-project", "new-reference", "epoch":
+				// "content" is not among them: a save that writes no notice
+				// does not depend on the document's notices.
+				case "same", "slug", "previous", "lookup", "shared-project", "new-reference", "epoch":
 					calls = 2
 				}
 				if r.err != nil || !r.written || r.callbacks != calls {
