@@ -72,6 +72,7 @@ legacy_array_reorder.go:move
 legacy_array_reorder.go:flushMoves
 legacy_issue_frame_persist.go:persistIssueFrameTargets
 legacy_record_base.go:persistIssues
+metadata_record_merge.go:materializeMetadataDefault
 metadata_sql_stage_accounting.go:statementQuery
 project_update_parent_map.go:writeProjectUpdateScheduleParent
 user_settings_write.go:mutateBoundedUserSettingsRecord
