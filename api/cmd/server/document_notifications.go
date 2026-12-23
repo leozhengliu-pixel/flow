@@ -236,47 +236,39 @@ func documentRoleFor(s *server, data *domain.Bootstrap, directory memberDirector
 			}
 		}
 	}
-	// Workspace admins read every document except those only in private teams
-	// that stay closed to them, as the bootstrap projection decides. A closed
-	// document is judged like a member's: by grants and team membership.
-	if workspaceAdminRole(view.ViewerRole) && documentAdminClosed(view, document) {
-		view.ViewerRole = "member"
-	}
-	return documentRole(s, view, document)
+	return documentRoleAsRead(s, view, document)
 }
 
-// documentAdminClosed reports whether one of the document's active teams
-// (or an inherited private-team link) keeps its content from the viewer
-// although they administer the workspace (the projection's AdminClosed set).
-func documentAdminClosed(view domain.Bootstrap, document domain.Document) bool {
-	if len(document.TeamIDs) == 0 && len(document.InheritedTeamIDs) == 0 {
-		return false
+// documentRoleAsRead is documentRole on stored rows that no projection has
+// passed. A workspace admin has their role on the documents that reading opens
+// to admins. Any other document asks for a grant, which counts at its own
+// role, as a member's does.
+func documentRoleAsRead(s *server, data domain.Bootstrap, document domain.Document) string {
+	if s.authDisabled || !workspaceAdminRole(data.ViewerRole) || document.Creator.ID == data.Viewer.ID {
+		return documentRole(s, data, document)
 	}
-	view.TeamMembers = slices.Clone(view.TeamMembers)
-	for _, id := range view.ViewerTeamIDs {
-		view.TeamMembers = append(view.TeamMembers, domain.TeamMember{TeamID: id, UserID: view.Viewer.ID, Role: "member"})
+	ungranted := document
+	ungranted.Permissions = nil
+	readable, teams := store.DocumentReading(data, ungranted)
+	if readable {
+		return documentRole(s, data, document)
 	}
-	if slices.ContainsFunc(document.TeamIDs, func(teamID string) bool {
-		index := slices.IndexFunc(view.Teams, func(team domain.Team) bool { return team.ID == teamID })
-		if index < 0 || view.Teams[index].ArchivedAt != nil {
-			return false
-		}
-		return !store.TeamContentVisible(view, teamID, view.Viewer.ID, view.ViewerRole)
-	}) {
-		return true
+	if readable, _ = store.DocumentReading(data, document); !readable {
+		return "none"
 	}
-	if len(document.InheritedTeamIDs) > 0 {
-		memberView := view
-		memberView.ViewerRole = "member"
-		return !documentLinkScopeOpen(memberView, document)
+	if document.Restricted {
+		// A team's grant on a restricted document reaches its members only.
+		document.Permissions = slices.DeleteFunc(slices.Clone(document.Permissions), func(permission domain.DocumentPermission) bool {
+			return permission.SubjectType == "team" && !viewerOnTeam(data, permission.SubjectID)
+		})
 	}
-	return false
+	data.ViewerRole, data.ViewerTeamIDs = "member", append(slices.Clip(data.ViewerTeamIDs), teams...)
+	return documentRole(s, data, document)
 }
 
 // realtimeDocumentRole is the viewer's role on a document as reading it
-// decides. The rows can be stored ones that no projection has passed: an admin
-// outside a private team is judged like a member, and being in an archived
-// team gives no access.
+// decides. The rows can be stored ones that no projection has passed, and being
+// in an archived team gives no access.
 func realtimeDocumentRole(s *server, data domain.Bootstrap, document domain.Document) string {
 	if archived := store.ArchivedTeamIDs(data); len(archived) > 0 {
 		gone := func(id string) bool { return slices.Contains(archived, id) }
@@ -287,10 +279,7 @@ func realtimeDocumentRole(s *server, data domain.Bootstrap, document domain.Docu
 			data.TeamMembers = slices.DeleteFunc(slices.Clone(data.TeamMembers), left)
 		}
 	}
-	if workspaceAdminRole(data.ViewerRole) && documentAdminClosed(data, document) {
-		data.ViewerRole = "member"
-	}
-	return documentRole(s, data, document)
+	return documentRoleAsRead(s, data, document)
 }
 
 func redactRealtimeDocumentWith(teamAllowed func(string) bool, document domain.Document) (domain.Document, bool) {

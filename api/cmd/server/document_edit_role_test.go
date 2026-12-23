@@ -3,16 +3,30 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 )
+
+// openTeam makes a public team that the caller has not joined.
+func (f initiativeLinkFixture) openTeam(t *testing.T, settings map[string]any) string {
+	t.Helper()
+	stamp := idgen.New("")
+	team := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+f.key+"/teams", map[string]any{"name": "Open " + stamp, "key": "O" + stamp[len(stamp)-4:]}, "", http.StatusCreated).ID
+	if settings != nil {
+		f.patch(t, "/api/teams/"+team+"/settings", settings)
+	}
+	return team
+}
 
 // Who cannot read a document cannot edit it: reading, the settings of the
 // document, its title and text, and the editor's connection agree for every
@@ -114,6 +128,15 @@ func TestDocumentEditAsksForPresentTeam(t *testing.T) {
 		}},
 		{"an admin and a document of an open team", outsideCaller, outsideUser, true, func(t *testing.T) string { return ofTeam(t, f.public) }},
 		{"an admin and a document of an archived team", outsideCaller, outsideUser, true, archived("", ofTeam)},
+		{"an admin and a project of a team that members join by invitation", outsideCaller, outsideUser, true, func(t *testing.T) string {
+			return ofProject(t, f.openTeam(t, map[string]any{"membershipRestriction": "members"}))
+		}},
+		{"an admin outside one of the document's two teams", outsideCaller, outsideUser, true, func(t *testing.T) string {
+			return document(t, f.admin, map[string]any{"teamIds": []string{f.public, f.private}})
+		}},
+		{"an admin outside the team with a grant for an open team", outsideCaller, outsideUser, true, func(t *testing.T) string {
+			return granted(t, f.openTeam(t, nil))
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			id := test.create(t)
@@ -260,6 +283,13 @@ func TestDocumentRestoreAsksForPresentTeam(t *testing.T) {
 			f.patch(t, "/api/documents/"+id, map[string]any{"teamIds": []string{f.private}})
 			return id
 		}, nil},
+		{"an admin and a project of a team that members join by invitation", outside, true, func(t *testing.T) string {
+			team := f.openTeam(t, map[string]any{"membershipRestriction": "members"})
+			return document(t, f.admin, map[string]any{"projectIds": []string{f.project(t, "Project of the team", team)}})
+		}, nil},
+		{"an admin outside one of the document's two teams", outside, true, func(t *testing.T) string {
+			return document(t, f.admin, map[string]any{"teamIds": []string{f.public, f.private}})
+		}, nil},
 	}
 	for _, linked := range []bool{false, true} {
 		for _, purged := range []bool{false, true} {
@@ -375,5 +405,65 @@ func TestDocumentOfArchivedTeamComesBack(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An admin has a role on a stored document exactly when reading gives it to
+// them, whatever teams and grants the document has. A grant counts at its own
+// role where the admin has none without it.
+func TestAdminDocumentRoleFollowsReading(t *testing.T) {
+	archivedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	const admin = "admin"
+	data := domain.Bootstrap{Workspace: domain.Workspace{ID: "workspace", URLKey: "workspace"}, Viewer: domain.User{ID: admin, Active: true}, ViewerRole: "admin"}
+	data.Teams = []domain.Team{{ID: "open"}, {ID: "invited"}, {ID: "private", Private: true}, {ID: "below"}, {ID: "archived", Private: true, ArchivedAt: &archivedAt}}
+	data.TeamSettings = map[string]domain.TeamSettings{
+		"open":     {Access: "public"},
+		"invited":  {Access: "public", MembershipRestriction: "members"},
+		"private":  {Access: "private"},
+		"below":    {Access: "public", ParentTeamID: "private"},
+		"archived": {Access: "private"},
+	}
+	grant := func(subject, id, role string) domain.DocumentPermission {
+		return domain.DocumentPermission{SubjectType: subject, SubjectID: id, Role: role}
+	}
+	links := [][]string{nil, {"open"}, {"invited"}, {"private"}, {"below"}, {"archived"}, {"removed"}, {"open", "private"}, {"invited", "private"}, {"open", "archived"}}
+	grants := [][]domain.DocumentPermission{
+		nil, {grant("user", admin, "viewer")}, {grant("user", admin, "editor")}, {grant("workspace", "", "editor")},
+		{grant("team", "open", "editor")}, {grant("team", "private", "editor")}, {grant("user", admin, "viewer"), grant("team", "open", "editor")},
+	}
+	readable, closed := 0, 0
+	for _, joined := range []string{"", "open", "private", "archived"} {
+		view := data
+		if joined != "" {
+			view.TeamMembers = []domain.TeamMember{{TeamID: joined, UserID: admin, Role: "member"}}
+		}
+		for _, teams := range links {
+			for _, inherited := range links {
+				for _, permissions := range grants {
+					for _, restricted := range []bool{false, true} {
+						document := domain.Document{ID: "document", Creator: domain.User{ID: "somebody"}, TeamIDs: teams, InheritedTeamIDs: inherited, Permissions: permissions, Restricted: restricted}
+						name := fmt.Sprintf("member of %q, teams %v, inherited %v, grants %+v, restricted %t", joined, teams, inherited, permissions, restricted)
+						reads, _ := store.DocumentReading(view, document)
+						role := realtimeDocumentRole(&server{}, view, document)
+						if reads != (role != "none") {
+							t.Errorf("%s: reading %t, role %q", name, reads, role)
+						}
+						ungranted := document
+						ungranted.Permissions = nil
+						if without, _ := store.DocumentReading(view, ungranted); !without && len(permissions) == 1 && permissions[0].Role == "viewer" && canEditDocument(role) {
+							t.Errorf("%s: a grant to read gives the role %q", name, role)
+						}
+						if reads {
+							readable++
+						} else {
+							closed++
+						}
+					}
+				}
+			}
+		}
+	}
+	if readable == 0 || closed == 0 {
+		t.Fatalf("%d documents are readable and %d closed", readable, closed)
 	}
 }

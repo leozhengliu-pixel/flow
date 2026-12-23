@@ -38,6 +38,28 @@ func bootstrapDocumentVisible(data *domain.Bootstrap, document domain.Document, 
 	return documentGrantAllows(data, document, allowed, linkOpen)
 }
 
+// DocumentReading reports whether data's viewer may read a document, decided
+// on stored team rows as a point read of the document decides it, and names
+// those of its teams whose content they read.
+func DocumentReading(data domain.Bootstrap, document domain.Document) (bool, []string) {
+	userID, role := data.Viewer.ID, data.ViewerRole
+	data.Teams, data.TeamSettings = authorizationTeamPolicy(data, documentPolicyTeamIDs(document))
+	// The memberships read for a write (ViewerTeamIDs) can be newer than the rows.
+	for _, id := range data.ViewerTeamIDs {
+		if !slices.ContainsFunc(data.TeamMembers, func(member domain.TeamMember) bool { return member.TeamID == id && member.UserID == userID }) {
+			data.TeamMembers = append(slices.Clip(data.TeamMembers), domain.TeamMember{TeamID: id, UserID: userID, Role: "member"})
+		}
+	}
+	allowed := visibleTeamSet(&data, userID, role)
+	scope := viewerTeamScope(data, allowed, userID, role)
+	data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return !allowed[team.ID] })
+	teams := make([]string, 0, len(scope.Content))
+	for id := range scope.Content {
+		teams = append(teams, id)
+	}
+	return bootstrapDocumentVisible(&data, document, scope, NewDocumentLinkScope(data.Teams, data.TeamSettings)), teams
+}
+
 // HideRestrictedDocumentLinks removes the denormalized resource entries of
 // restricted documents the viewer or credential cannot read. Embedded legacy
 // documents still resolve through their parent.
