@@ -285,6 +285,7 @@ dialect	./cmd/server	TestDocumentMetadataFailureBoundary
 dialect	./cmd/server	TestDocumentPointAuthorizationRechecksAPIKey
 dialect	./cmd/server	TestDocumentSaveHTTPDuringPeerLag
 dialect	./cmd/server	TestDocumentSaveOnASingleServer
+dialect	./cmd/server	TestDocumentSaveWithAKey
 dialect	./cmd/server	TestDocumentSubscriberMembershipDifferential
 dialect	./cmd/server	TestDocumentUpdateCollaborationDifferential
 dialect	./cmd/server	TestDocumentUpdateDifferential

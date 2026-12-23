@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -145,6 +146,7 @@ func TestDocumentSaveOnASingleServer(t *testing.T) {
 	d := newDocumentSaves(t, f.admin, f.host, workspace, team)
 	sign, _ := d.session(f.admin)
 	d.writesOneRecord(t, sign, f.admin)
+	d.writesOneRecord(t, signedByKey(scaleKey(t, f, []string{"read", "write"}, nil)), f.admin)
 
 	settings := func(change func(*domain.WorkspaceSettings)) func() {
 		return func() {
@@ -177,4 +179,74 @@ func TestDocumentSaveOnASingleServer(t *testing.T) {
 	d.refusedAfter(t, "documents switched off", http.StatusForbidden, member(func(string, string) {
 		settings(func(s *domain.WorkspaceSettings) { s.FeatureFlags = map[string]bool{"documents": false} })()
 	}), settings(func(s *domain.WorkspaceSettings) { s.FeatureFlags = nil }))
+}
+
+func signedByKey(secret string) func(*http.Request) {
+	return func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+secret) }
+}
+
+// A key saves a title or a text on the document's own row, and is read again
+// inside the save. This server shares Redis with another one.
+func TestDocumentSaveWithAKey(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	d := newDocumentSaves(t, f.admin, f.host, f.key, f.public, f.private)
+	type createdKey struct{ ID, Secret string }
+	create := func(t *testing.T) createdKey {
+		t.Helper()
+		return authRequest[createdKey](t, f.admin, http.MethodPost, f.host.URL+"/api/api-keys", map[string]any{
+			"name": idgen.New("Save key "), "scopes": []string{"read", "write"}, "teamRestriction": "selected", "teamIds": []string{f.public}}, f.key, http.StatusCreated)
+	}
+	// The key is limited to one team of the document. Its own changes name the
+	// document and not the other team.
+	limited := create(t)
+	reader := &http.Client{Transport: bearerTransport{limited.Secret, http.DefaultTransport}}
+	d.writesOneRecord(t, signedByKey(limited.Secret), reader)
+	if page := authRequest[syncV2ChangesResponse](t, reader, http.MethodGet, f.host.URL+"/api/sync/changes?after=0", nil, f.key, http.StatusOK); strings.Contains(string(mustJSON(t, page)), f.private) {
+		t.Error("the key's changes name a team outside its limit")
+	}
+
+	patch := func(key createdKey, change map[string]any) {
+		authRequest[any](t, f.admin, http.MethodPatch, f.host.URL+"/api/api-keys/"+key.ID, change, f.key, http.StatusOK)
+	}
+	for _, test := range []struct {
+		name   string
+		status int
+		change func(createdKey)
+	}{
+		{"key revoked", http.StatusUnauthorized, func(key createdKey) {
+			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/api-keys/"+key.ID, nil, f.key, http.StatusNoContent)
+		}},
+		{"scopes narrowed", http.StatusForbidden, func(key createdKey) { patch(key, map[string]any{"scopes": []string{"read"}}) }},
+		{"teams changed", http.StatusForbidden, func(key createdKey) { patch(key, map[string]any{"teamIds": []string{f.private}}) }},
+		{"key expired", http.StatusUnauthorized, func(key createdKey) {
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.scope_key", key.ID, nil, func(data *domain.Bootstrap) error {
+				past := time.Now().Add(-time.Minute)
+				for i := range data.APIKeys {
+					if data.APIKeys[i].ID == key.ID {
+						data.APIKeys[i].ExpiresAt = &past
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Error(err)
+			}
+		}},
+	} {
+		d.refusedAfter(t, test.name, test.status, func(t *testing.T) (func(*http.Request), func()) {
+			key := create(t)
+			return signedByKey(key.Secret), func() { test.change(key) }
+		}, nil)
+	}
+	d.refusedAfter(t, "application uninstalled", http.StatusUnauthorized, func(t *testing.T) (func(*http.Request), func()) {
+		secret, key := f.application(t, "read", "write")
+		return signedByKey(secret), func() {
+			installed := authRequest[[]domain.ApplicationInstallation](t, f.admin, http.MethodGet, f.host.URL+"/api/application-installations", nil, f.key, http.StatusOK)
+			index := slices.IndexFunc(installed, func(a domain.ApplicationInstallation) bool { return a.ClientID == key.OAuthClientID })
+			if index < 0 {
+				t.Error("the application is not installed")
+				return
+			}
+			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/application-installations/"+installed[index].ID, nil, f.key, http.StatusNoContent)
+		}
+	}, nil)
 }
