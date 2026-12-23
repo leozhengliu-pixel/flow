@@ -268,7 +268,22 @@ func TestAccountSettings(t *testing.T) {
 	patch := func(name string, body any, user domain.User) step {
 		raw, _ := json.Marshal(body)
 		return func(s *server, lines *[]string) {
-			*lines = append(*lines, oauthClientLookupResponse(name, workspaceAccountSettingsDo(s, http.MethodPatch, string(raw), workspace, user)))
+			started := time.Now().UTC()
+			response := workspaceAccountSettingsDo(s, http.MethodPatch, string(raw), workspace, user)
+			if name == "theme" || name == "coding tools" {
+				var returned, stored domain.UserSettings
+				if err := json.Unmarshal(response.Body.Bytes(), &returned); err != nil || returned.UpdatedAt.Before(started) || returned.UpdatedAt.After(time.Now()) {
+					t.Errorf("%s: expected edit time in response, got %v (%v)", name, returned.UpdatedAt, err)
+				}
+				reader := scaleDB{f.reader.sqlDB(t), f.reader.config.Driver}
+				var data []byte
+				if err := reader.QueryRow("SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='userSettings' AND record_key=?", workspace, user.ID).Scan(&data); err != nil {
+					t.Error(err)
+				} else if err := json.Unmarshal(data, &stored); err != nil || !stored.UpdatedAt.Equal(returned.UpdatedAt) {
+					t.Errorf("%s: stored time %v, want %v (%v)", name, stored.UpdatedAt, returned.UpdatedAt, err)
+				}
+			}
+			*lines = append(*lines, oauthClientLookupResponse(name, response))
 		}
 	}
 	get := func(user domain.User) step {
@@ -304,7 +319,9 @@ func TestAccountSettings(t *testing.T) {
 	}
 	handles := settings(func(all map[string]domain.UserSettings) {
 		value := all[guest.ID]
-		value.Username = "sw602-taken"
+		// Seed the same edit time whether the guest starts with a loaded
+		// default or a stored row from the preceding run.
+		value.Username, value.UpdatedAt = "sw602-taken", at
 		all[guest.ID] = value
 	})
 	cases := []struct {

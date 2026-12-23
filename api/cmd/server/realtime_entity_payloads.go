@@ -234,15 +234,21 @@ func (s *server) pagedPulseSourceEvent(r *http.Request, data domain.Bootstrap, e
 		return event, false, true, nil
 	}
 	view := realtimeInitiativeView(rules, viewer, *initiative)
+	if strings.HasPrefix(event.Type, "initiative.update_") {
+		// Removed and reverse-linked references can differ even for readers
+		// with identical current initiative links. Project these per reader.
+		refs := rules.comparisonReferences(r, viewer)
+		updates := append([]domain.InitiativeUpdate{}, snapshot.InitiativeUpdates[initiative.ID]...)
+		for index := range updates {
+			updates[index].Snapshot = nil
+			updates[index].Diff = refs.redact(updates[index].Diff)
+		}
+		extra["updates"] = updates
+		event.Payload = realtimeEntityPayload(event, view, extra)
+		return event, true, true, nil
+	}
 	key := event.ID + "|" + view.LeadTeamID + "|" + strings.Join(view.ContributingTeamIDs, ",") + "|" + strings.Join(view.ProjectIDs, ",") + "|" + strings.Join(view.ParentInitiativeIDs, ",")
 	event.Payload = s.realtime.cachedPayload(key, func() json.RawMessage {
-		if strings.HasPrefix(event.Type, "initiative.update_") {
-			updates := append([]domain.InitiativeUpdate{}, snapshot.InitiativeUpdates[initiative.ID]...)
-			for index := range updates {
-				updates[index].Snapshot = nil
-			}
-			extra["updates"] = updates
-		}
 		return realtimeEntityPayload(event, view, extra)
 	})
 	return event, true, true, nil

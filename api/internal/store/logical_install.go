@@ -269,6 +269,12 @@ func (s *SQLiteStore) RefreshInstalledMetadataViewForTesting(ctx context.Context
 		workspace = owner.lastWorkspaceKey
 	}
 	owner.mu.RUnlock()
+	// The record of a key's last use also replaces the installed source. Without
+	// its lock it can finish after this reset and bring the old source back.
+	if err := s.writeMu.LockContext(ctx); err != nil {
+		return err
+	}
+	defer s.writeMu.Unlock()
 	return s.captureLogicalTestView(ctx, owner, []string{workspace})
 }
 

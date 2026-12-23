@@ -684,7 +684,7 @@ func TestProjectDirectoryAdmissionsIgnoreHistoryLength(t *testing.T) {
 		}
 		defer read.Close()
 		scaleEqual(t, filterProjectDirectory(projects, query), read.Page)
-		admissions[points] = ctx.leases
+		admissions[points] = int(ctx.leases.Load())
 	}
 	t.Logf("admissions by history length: %v", admissions)
 	if extra := admissions[480] - admissions[120]; extra > 30 {

@@ -133,7 +133,7 @@ func (f *documentAttachmentFence) inputs(ctx context.Context, a *smallRecordAtte
 		return err
 	}
 	document := data.Documents[0]
-	fields := []string{"workspace"}
+	fields := []string{"workspace", "workspaceSettings"}
 	if !isWorkspaceAdminRole(data.ViewerRole) && document.Creator.ID != actor.ID && len(document.InheritedTeamIDs) > 0 {
 		fields = append(fields, "teams", "teamSettings")
 	}
@@ -144,6 +144,7 @@ func (f *documentAttachmentFence) inputs(ctx context.Context, a *smallRecordAtte
 	if stamp.workspaceID != a.base.workspaceID {
 		return ErrResourceAccessChanged
 	}
+	data.WorkspaceSettings = policy.WorkspaceSettings
 	data.Workspace, data.Teams, data.TeamSettings = policy.Workspace, policy.Teams, policy.TeamSettings
 	return nil
 }

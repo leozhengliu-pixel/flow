@@ -138,6 +138,63 @@ func TestPasswordResetRevokesSessions(t *testing.T) {
 	authRequest[domain.AuthSession](t, authClient(t), http.MethodPost, server.URL+"/api/auth/login", map[string]string{"email": "admin@example.test", "password": "updated-pass"}, "", http.StatusOK)
 }
 
+// A new password ends the person's other sessions. The session that changed it
+// and the API keys stay, and a wrong current password ends nothing.
+func TestPasswordChangeEndsOtherSessions(t *testing.T) {
+	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "change.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	server := httptest.NewServer(newHandler(&server{store: repository, uploadPath: t.TempDir()}))
+	defer server.Close()
+	login := func(client *http.Client, email, password string, code int) {
+		t.Helper()
+		authRequest[any](t, client, http.MethodPost, server.URL+"/api/auth/login", map[string]string{"email": email, "password": password}, "", code)
+	}
+	current, second, member := authClient(t), authClient(t), authClient(t)
+	login(current, "admin@example.test", "test-password", http.StatusOK)
+	login(second, "admin@example.test", "test-password", http.StatusOK)
+	login(member, "member@example.test", "test-password", http.StatusOK)
+	key := authRequest[struct {
+		Secret string `json:"secret"`
+	}](t, current, http.MethodPost, server.URL+"/api/api-keys", map[string]any{"name": "Reader", "scopes": []string{"read"}}, "test-workspace", http.StatusCreated)
+	check := func(when string, secondCode int) {
+		t.Helper()
+		for _, session := range []struct {
+			client *http.Client
+			code   int
+		}{{current, http.StatusOK}, {second, secondCode}, {member, http.StatusOK}} {
+			authRequest[any](t, session.client, http.MethodGet, server.URL+"/api/auth/session", nil, "", session.code)
+			authRequest[any](t, session.client, http.MethodGet, server.URL+"/api/bootstrap", nil, "test-workspace", session.code)
+		}
+		request, err := http.NewRequest(http.MethodGet, server.URL+"/api/bootstrap", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+key.Secret)
+		request.Header.Set("X-Workspace-Key", "test-workspace")
+		response, err := authClient(t).Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("API key %s: %d", when, response.StatusCode)
+		}
+	}
+	change := func(currentPassword string, code int) {
+		t.Helper()
+		authRequest[any](t, current, http.MethodPost, server.URL+"/api/account/change-password", map[string]string{"currentPassword": currentPassword, "newPassword": "updated-pass"}, "test-workspace", code)
+	}
+	change("wrong-password", http.StatusBadRequest)
+	check("after a wrong password", http.StatusOK)
+	change("test-password", http.StatusOK)
+	check("after the change", http.StatusUnauthorized)
+	login(authClient(t), "admin@example.test", "test-password", http.StatusUnauthorized)
+	login(second, "admin@example.test", "updated-pass", http.StatusOK)
+}
+
 func TestAPIKeyScopesAndTeamProjection(t *testing.T) {
 	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "api-key.db"))
 	if err != nil {

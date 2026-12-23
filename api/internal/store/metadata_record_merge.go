@@ -636,6 +636,97 @@ func metadataFieldByName(name string) (metadataField, bool) {
 	return metadataField{}, false
 }
 
+// A missing default has no row to lock. Insert its base in this transaction
+// so the normal delta writer sees it, and conflict if another writer won.
+// Owner checks are reads only: taking owner locks here would interleave
+// settings and owner keys in a multi-record write.
+func materializeMetadataDefault(ctx context.Context, tx *sqlTx, workspace, name, key string, base, ours []byte) (bool, error) {
+	// Extra locks can include unchanged records. Each load also gives
+	// unstored user settings a fresh timestamp, which alone is not an edit.
+	if bytes.Equal(base, ours) {
+		return false, nil
+	}
+	if name == "userSettings" {
+		var before, after domain.UserSettings
+		if err := unmarshalMetadataRecord(base, &before); err != nil {
+			return false, err
+		}
+		if err := unmarshalMetadataRecord(ours, &after); err != nil {
+			return false, err
+		}
+		before.UpdatedAt = after.UpdatedAt
+		// An unset comment action preference already means enabled.
+		if before.CommentActionsEnabled() == after.CommentActionsEnabled() {
+			before.SuggestedActionsOnComments = after.SuggestedActionsOnComments
+		}
+		if reflect.DeepEqual(before, after) {
+			return false, nil
+		}
+	}
+	insert := func(id string, order int, raw []byte) error {
+		result, err := tx.ExecContext(ctx, `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,?,?) ON CONFLICT(workspace_key,field,record_key) DO NOTHING`, workspace, name, id, order, StripJSONNUL(raw))
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err == nil && n == 0 {
+			return &metadataConflictError{keys: []metadataRecordKey{{name, key}}}
+		}
+		return err
+	}
+	switch name {
+	case "teamSettings", "userSettings":
+		owner := "teams"
+		if name == "userSettings" {
+			owner = "users"
+		}
+		// Erasure keeps the user's directory entry marked deleted.
+		var deleted sql.NullBool
+		flag := (&SQLiteStore{dialect: tx.dialect}).jsonText("data", "deleted")
+		err := tx.QueryRowContext(ctx, `SELECT `+flag+` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, owner, key).Scan(&deleted)
+		if errors.Is(err, sql.ErrNoRows) || deleted.Bool {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return true, insert(key, 0, base)
+	case "projectStatuses":
+		// Loading supplies the entire ordered list only for an empty
+		// collection. An individual status can be deleted independently.
+		defaults := canonicalProjectStatuses()
+		if !slices.ContainsFunc(defaults, func(status domain.ProjectStatus) bool { return status.ID == key }) {
+			return false, nil
+		}
+		var populated, current bool
+		const rows = "SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field=?"
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS("+rows+"), EXISTS("+rows+" AND record_key=?)", workspace, name, workspace, name, key).Scan(&populated, &current); err != nil {
+			return false, err
+		}
+		if current {
+			return false, &metadataConflictError{keys: []metadataRecordKey{{name, key}}}
+		}
+		if populated {
+			return false, nil
+		}
+		for i := range defaults {
+			defaults[i].Position = float64(i)
+		}
+		slices.SortFunc(defaults, func(a, b domain.ProjectStatus) int { return strings.Compare(a.ID, b.ID) })
+		for _, status := range defaults {
+			raw, err := marshalMetadataRecord(status)
+			if err != nil {
+				return false, err
+			}
+			if err := insert(status.ID, int(status.Position), raw); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
 // rebaseMetadata locks the stored rows of the records after changes from
 // before (plus the extra records named by field and key) and, for each row
 // another write changed since before was read, makes before's record the
@@ -815,7 +906,22 @@ func (s *SQLiteStore) rebaseMetadata(ctx context.Context, tx *sqlTx, workspace s
 			if err != nil {
 				return nil, false, err
 			}
-			if exists {
+			if !exists && (name == "teamSettings" || name == "userSettings" || name == "projectStatuses") {
+				ours, err := encodeRebaseMetadataRecord(ctx, recordOwner, mine)
+				if err != nil {
+					return nil, false, err
+				}
+				created, err := materializeMetadataDefault(ctx, tx, workspace, name, key, base, ours)
+				if err != nil {
+					return nil, false, err
+				}
+				if created && name == "projectStatuses" {
+					break // The whole default list is now stored.
+				}
+				if created {
+					continue
+				}
+			} else if exists {
 				if packed {
 					var err error
 					row, err = s.resolveStoredDocument(ctx, tx, workspace, name, row, recordOwner)
@@ -1312,7 +1418,11 @@ func rebaseMetadataRecordWriteObserved(ctx context.Context, tx *sqlTx, workspace
 	conflict := &metadataConflictError{keys: []metadataRecordKey{{name, key}}}
 	switch {
 	case !exists && base != nil:
-		return nil, false, nil
+		created, err := materializeMetadataDefault(ctx, tx, workspace, name, key, base, ours)
+		if !created || err != nil {
+			return nil, false, err
+		}
+		return ours, true, nil
 	case !exists:
 		return ours, true, nil
 	case base == nil:

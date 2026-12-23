@@ -41,14 +41,6 @@ func linkProjectInitiatives(data *domain.Bootstrap, project *domain.Project, sto
 	}
 }
 
-// undecidedLink reports whether a project edit adds a link that its access
-// decision did not name. The link was stored when the access was decided, so
-// it counted as unchanged, and another edit has removed it since. Such a
-// removal need not move the policy epoch. A nil function allows any link.
-func undecidedLink(stored, sent []string, may func(string) bool) bool {
-	return may != nil && slices.ContainsFunc(sent, func(id string) bool { return !slices.Contains(stored, id) && !may(id) })
-}
-
 // keepUnseenLinks returns the sent list with the stored links that it lacks and
 // that the edit may not take away: removable does not name them and their record
 // exists. Each keeps its place, so sending a shortened list back unchanged is
@@ -61,6 +53,14 @@ func keepUnseenLinks(stored, sent []string, removable, exists func(string) bool)
 		}
 	}
 	return links
+}
+
+// undecidedLink reports whether a project edit adds a link that its access
+// decision did not name. The link was stored when the access was decided, so
+// it counted as unchanged, and another edit has removed it since. Such a
+// removal need not move the policy epoch. A nil function allows any link.
+func undecidedLink(stored, sent []string, may func(string) bool) bool {
+	return may != nil && slices.ContainsFunc(sent, func(id string) bool { return !slices.Contains(stored, id) && !may(id) })
 }
 
 // linkRefusal is the answer to an edit whose links the caller may not change.
@@ -82,6 +82,47 @@ func (s *server) answerLinkEdit(w http.ResponseWriter, r *http.Request, kind, id
 	}, write)
 }
 
+func projectForTeams(project domain.Project, shown func(string) bool) domain.Project {
+	project.TeamIDs = slices.DeleteFunc(slices.Clone(project.TeamIDs), func(id string) bool { return !shown(id) })
+	return project
+}
+
+// answerProjectEdit is answerLinkEdit for an edit of a project, which can also
+// change the project's teams. The answer names the teams that the caller is
+// shown on the project: a client that keeps the answer sends them with its next
+// edit.
+func (s *server) answerProjectEdit(w http.ResponseWriter, r *http.Request, id string, input domain.ProjectMutationInput, updated *domain.Project, write func(removable func(string) bool, epoch string) error) {
+	shown := func(string) bool { return true }
+	s.answerLinkWrite(w, r, http.StatusOK, func() any {
+		return projectForTeams(*updated, shown)
+	}, func() (func(string) bool, string, error) {
+		removable, epoch, err := s.linkRemovals(r, "projects", id, input.Initiatives)
+		if err != nil || s.authDisabled {
+			return removable, epoch, err
+		}
+		access, err := s.store.ResolveAccess(r.Context(), workspaceKey(r), authUser(r).ID, documentRecordCredential(r))
+		if input.TeamIDs == nil && input.Initiatives == nil && errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrResourceAccessChanged) {
+			// Nothing in this edit depends on the access: an internal call may
+			// name no person or workspace. The answer then names no team.
+			shown = func(string) bool { return false }
+			return removable, epoch, nil
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		shown = access.TeamContentAllowed
+		if input.TeamIDs == nil {
+			return removable, epoch, nil
+		}
+		if epoch != "" && epoch != access.AuthzEpoch {
+			return nil, "", store.ErrResourceAccessChanged
+		}
+		// The caller cannot know that a shortened list leaves out a team that
+		// it is not shown.
+		return func(id string) bool { return shown(id) || removable(id) }, access.AuthzEpoch, nil
+	}, write)
+}
+
 // answerLinkWrite runs a write that can change links and answers the request
 // with written. decide names the links the write may change and the policy epoch
 // of that decision. The write commits only at this epoch
@@ -100,6 +141,10 @@ func (s *server) answerLinkWrite(w http.ResponseWriter, r *http.Request, success
 		var refused linkRefusal
 		if errors.As(err, &refused) {
 			writeError(w, http.StatusForbidden, refused.Error())
+			return
+		}
+		if errors.Is(err, store.ErrDatabaseUnavailable) || store.IsDatabaseConnectionError(err) {
+			respondMutation(w, err, success, nil) // The answer of the write.
 			return
 		}
 		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 3 {

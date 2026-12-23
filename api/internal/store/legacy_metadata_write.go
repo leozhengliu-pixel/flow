@@ -1118,7 +1118,8 @@ func (p *legacyMetadataWritePlan) rebaseRow(ctx context.Context, f *legacyMetada
 		fieldLeft = reflect.ValueOf(before).Field(f.field.index)
 		fieldRight = reflect.ValueOf(next).Field(f.field.index)
 	}
-	if !exists || fieldLeft.Len() == 0 && fieldRight.Len() == 0 {
+	// Rebase can have stored the default status list since the first read.
+	if (!exists && name != "projectStatuses") || (fieldLeft.Len() == 0 && fieldRight.Len() == 0) {
 		row.deleted = true
 		return nil
 	}

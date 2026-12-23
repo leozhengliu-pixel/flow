@@ -631,6 +631,7 @@ func (s *server) listCyclesConnection(w http.ResponseWriter, r *http.Request) {
 		return !visible || len(filterTeams) > 0 && !slices.Contains(filterTeams, cycle.TeamID)
 	})
 	for index := range items {
+		items[index] = s.cycleForViewer(r, &data, items[index])
 		items[index].CalendarToken = ""
 	}
 	now := time.Now()

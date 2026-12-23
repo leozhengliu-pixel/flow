@@ -261,7 +261,7 @@ func (s *server) getCycleRecord(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load the cycle")
 		return
 	}
-	cycle := data.Cycles[index]
+	cycle := s.cycleForViewer(r, &data, data.Cycles[index])
 	cycle.CalendarToken = ""
 	writeJSON(w, http.StatusOK, cycle)
 }

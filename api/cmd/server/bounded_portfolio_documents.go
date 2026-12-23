@@ -36,14 +36,13 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 	if !simple {
 		ctx, closeOutputs := beginMetadataOutputReads(ctx)
 		defer closeOutputs()
-		s.answerLinkEdit(w, r, "projects", id, input.Initiatives, func() any { return updated }, func(may func(string) bool, epoch string) error {
-			mutate := projectEditWithSuggestionPrune(postCommit, id, input, may, &updated)
+		s.answerProjectEdit(w, r, id, input, &updated, func(may func(string) bool, epoch string) error {
+			mutate := projectEditWithSuggestionPrune(ctx, postCommit, id, input, may, &updated)
 			return s.store.UpdatePortfolioProject(store.WithExpectedAuthzEpoch(ctx, epoch), workspace, id, input, mutate)
 		})
 		return
 	}
 	// A simple edit does not name links, so they stay as they are.
-	mutate := projectEditWithSuggestionPrune(postCommit, id, input, nil, &updated)
 	ctx = store.WithScopedSelectionWrite(ctx)
 	viewer := requestedProjectBarrier(r)
 	if viewer != "" {
@@ -58,12 +57,16 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 			ctx = store.WithProjectResourceSession(ctx, credential.sessionToken, allowedAuthenticationMethodPolicy)
 		}
 	}
+	mutate := projectEditWithSuggestionPrune(ctx, postCommit, id, input, nil, &updated)
 	if pinned {
 		if handled, writeErr := s.store.TryProjectSummary(ctx, workspace, admitted.workspaceID, id, input, scope, mutate); handled {
 			if writeErr == nil && viewer != "" {
 				s.writeProjectBarrier(w, r, postCommit)
 			}
-			respondMutation(w, writeErr, http.StatusOK, updated)
+			if s.restartWrite(r, writeErr) {
+				return
+			}
+			respondMutation(w, writeErr, http.StatusOK, projectForTeams(updated, admitted.projectAccess.TeamContentAllowed))
 			return
 		}
 		// Inline records still need the ordinary path. The existing
@@ -80,14 +83,16 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 			return edit(data)
 		}
 	}
-	err := s.store.MutateWorkspaceScoped(ctx, workspace, "project.updated", id, input, scope, mutate)
-	if err == nil {
-		if viewer != "" {
-			s.writeProjectBarrier(w, r, postCommit)
+	s.answerProjectEdit(w, r, id, input, &updated, func(_ func(string) bool, _ string) error {
+		err := s.store.MutateWorkspaceScoped(ctx, workspace, "project.updated", id, input, scope, mutate)
+		if err == nil {
+			if viewer != "" {
+				s.writeProjectBarrier(w, r, postCommit)
+			}
+			s.applySummaryDisplay(r, input, postCommit, &updated)
 		}
-		s.applySummaryDisplay(r, input, postCommit, &updated)
-	}
-	respondMutation(w, err, http.StatusOK, updated)
+		return err
+	})
 }
 
 func (s *server) createPortfolioDocument(w http.ResponseWriter, r *http.Request) {

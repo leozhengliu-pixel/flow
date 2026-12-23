@@ -1660,7 +1660,10 @@ func (s *SQLiteStore) CycleForCalendar(ctx context.Context, id, token string) (d
 	for _, data := range s.workspaces {
 		for _, cycle := range data.Cycles {
 			if cycle.ID == id && cycle.CalendarToken != "" && cycle.CalendarToken == token {
-				return cycle, true, nil
+				scope := NewDocumentLinkScope(data.Teams, data.TeamSettings)
+				if scope.PublicLinkTeam(cycle.TeamID) {
+					return cycle, true, nil
+				}
 			}
 		}
 	}
@@ -1726,7 +1729,7 @@ func (s *SQLiteStore) installedCycleForCalendar(ctx context.Context, id, token s
 		return "", false
 	}
 	for _, key := range s.WorkspaceKeys() {
-		view, release, handled := s.coldAccessorView(context.Background(), "CycleForCalendar", key, []string{"cycles"})
+		view, release, handled := s.coldAccessorView(context.Background(), "CycleForCalendar", key, []string{"cycles", "teams", "teamSettings"})
 		if !handled {
 			return "", false
 		}

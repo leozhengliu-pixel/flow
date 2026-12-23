@@ -215,6 +215,7 @@ func (s *server) decorateIssueBootstrapRead(r *http.Request, read *store.IssueBo
 	}
 	data.IssueCollectionPaged = true
 	data.CommentActions = nil
+	s.filterCycleResources(r, &data)
 	if err := s.filterPreferenceIssueTeams(r, &data); err != nil {
 		return err
 	}

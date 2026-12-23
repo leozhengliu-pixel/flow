@@ -781,6 +781,7 @@ func (s *server) saveMCPStatusUpdate(ctx context.Context, actor mcpActor, data d
 		return nil, fmt.Errorf("type must be project or initiative")
 	}
 	body, health := stringArg(args, "body"), stringArg(args, "health")
+	path := "/api/" + kind + "s/" + pathID(parentID) + "/updates"
 	var result any
 	var err error
 	if id == "" {
@@ -789,15 +790,23 @@ func (s *server) saveMCPStatusUpdate(ctx context.Context, actor mcpActor, data d
 		}
 		input := domain.ProjectUpdateCreateInput{Body: body, BodyData: s.mcpMentionResolver(ctx, actor, &data, body).companionDocument(body), Health: health}
 		if kind == "project" {
-			result, err = invokeJSONHandler(ctx, http.MethodPost, map[string]string{"id": parentID}, input, s.createProjectUpdate)
+			result, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPost, path, map[string]string{"id": parentID}, input, s.createProjectUpdate)
 		} else {
-			result, err = invokeJSONHandler(ctx, http.MethodPost, map[string]string{"id": parentID}, domain.InitiativeUpdateCreateInput(input), s.createInitiativeUpdate)
+			result, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPost, path, map[string]string{"id": parentID}, domain.InitiativeUpdateCreateInput(input), s.createInitiativeUpdate)
 		}
 	} else {
 		if authorID == "" {
 			return nil, fmt.Errorf("status update %q not found", id)
 		}
-		if authorID != actor.User.ID && !workspaceAdminRole(data.ViewerRole) {
+		// The application still edits its own updates. For another
+		// author's update the handler checks the requesting person.
+		if actor.requester != nil && authorID != actor.User.ID {
+			person := actor.requester.Viewer
+			person.Via = actor.User.Via
+			data.Viewer, data.ViewerRole = person, actor.requester.ViewerRole
+			ctx = store.ContextWithActor(ctx, person)
+		}
+		if authorID != data.Viewer.ID && !workspaceAdminRole(data.ViewerRole) {
 			return nil, fmt.Errorf("only the author or a workspace admin can edit this status update")
 		}
 		input := domain.ProjectUpdateMutationInput{}
@@ -819,7 +828,7 @@ func (s *server) saveMCPStatusUpdate(ctx context.Context, actor mcpActor, data d
 		if kind == "initiative" {
 			handler = s.updateInitiativeUpdate
 		}
-		result, err = invokeJSONHandler(ctx, http.MethodPatch, map[string]string{"id": parentID, "updateId": id}, input, handler)
+		result, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPatch, path+"/"+pathID(id), map[string]string{"id": parentID, "updateId": id}, input, handler)
 	}
 	if err != nil {
 		return nil, err
@@ -833,6 +842,13 @@ func (s *server) saveMCPStatusUpdate(ctx context.Context, actor mcpActor, data d
 
 func (s *server) saveMCPDraft(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
 	id := stringArg(args, "id")
+	if actor.requester != nil {
+		// Lookup, reference validation and storage use the same draft owner.
+		data.Viewer, data.ViewerRole = actor.requester.Viewer, actor.requester.ViewerRole
+		data.Viewer.Via = actor.User.Via
+		actor.User = data.Viewer
+		ctx = mcpRouteContext(ctx, actor)
+	}
 	kind := normalizeDraftType(stringArg(args, "type"))
 	var current domain.Draft
 	if id != "" {
@@ -985,6 +1001,9 @@ func mcpComposerDescription(markdown string, mentions *mentionResolver) map[stri
 }
 
 func (s *server) createMCPReminder(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
+	if actor.AuthorizationUserID != "" {
+		return nil, fmt.Errorf("an application cannot set a reminder for another person")
+	}
 	remindAt, err := mcpFutureDate(stringArg(args, "remindAt"))
 	if err != nil {
 		return nil, err
@@ -1001,7 +1020,7 @@ func (s *server) createMCPReminder(ctx context.Context, actor mcpActor, data dom
 	input := domain.IssueReminderInput{RemindAt: remindAt.UTC().Format(time.RFC3339)}
 	var target map[string]any
 	var handler http.HandlerFunc
-	var targetID string
+	var targetID, path string
 	switch {
 	case stringArg(args, "document") != "":
 		// Documents carry their own access list, so the reminder goes through
@@ -1024,27 +1043,26 @@ func (s *server) createMCPReminder(ctx context.Context, actor mcpActor, data dom
 		if err != nil {
 			return nil, err
 		}
-		targetID, handler = issue.ID, s.createIssueReminder
+		targetID, path, handler = issue.ID, "/api/issue-records/", s.issueRecordAlias(s.createIssueReminder)
 		target = map[string]any{"type": "issue", "id": issue.ID, "identifier": issue.Identifier, "title": issue.Title}
 	case stringArg(args, "project") != "":
 		project, err := mcpFindProject(data, stringArg(args, "project"))
 		if err != nil {
 			return nil, err
 		}
-		targetID, handler = project.ID, s.createProjectReminder
+		targetID, path, handler = project.ID, "/api/projects/", s.createProjectReminder
 		target = map[string]any{"type": "project", "id": project.ID, "name": project.Name}
 	default:
 		initiative, err := mcpFindInitiative(data, stringArg(args, "initiative"))
 		if err != nil {
 			return nil, err
 		}
-		targetID, handler = initiative.ID, s.createInitiativeReminder
+		targetID, path, handler = initiative.ID, "/api/initiatives/", s.createInitiativeReminder
 		target = map[string]any{"type": "initiative", "id": initiative.ID, "name": initiative.Name}
 	}
-	if target["type"] == "issue" {
-		ctx = store.WithIssueRecordMutations(ctx, targetID)
-	}
-	result, err := invokeJSONHandler(ctx, http.MethodPost, map[string]string{"id": targetID}, input, handler)
+	// An application may not ask for a person: the reminder would reach the
+	// application.
+	result, err := s.invokeMCPRouteFor(ctx, actor, http.MethodPost, path+pathID(targetID)+"/reminders", map[string]string{"id": targetID}, input, handler)
 	if err != nil {
 		return nil, err
 	}

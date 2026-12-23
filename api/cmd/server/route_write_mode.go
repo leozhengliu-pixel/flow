@@ -68,6 +68,7 @@ type writeAdmission struct {
 	key                    *domain.APIKey // Nil for a browser session.
 	installed              bool           // The handler fell back to the installed workspace.
 	issueUpdate            *issueUpdatePlan
+	projectAccess          store.AccessContext
 
 	// The viewer's policy and records a grant read, for its handler.
 	granted domain.Bootstrap

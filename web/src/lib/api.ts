@@ -442,7 +442,7 @@ export function fetchSyncChanges(workspaceKey: string, after: string, signal?: A
   return request<import('@/types/flow').SyncChanges>(`/api/sync/changes?${params}`, { headers: { 'X-Workspace-Key': workspaceKey }, signal }).then(modelChanges)
 }
 
-export function fetchBootstrap(workspaceKey?: string, projection?: BootstrapProjection, signal?: AbortSignal, quiet?: boolean): Promise<BootstrapData> {
+export function fetchBootstrap(workspaceKey?: string, projection?: BootstrapProjection, signal?: AbortSignal, quiet?: boolean, onChangeCursor?: (cursor: string) => void): Promise<BootstrapData> {
   const headers: Record<string, string> = {}
   if (workspaceKey) headers['X-Workspace-Key'] = workspaceKey
   if (projection) headers['X-Flow-Projection'] = projection
@@ -455,6 +455,8 @@ export function fetchBootstrap(workspaceKey?: string, projection?: BootstrapProj
     onResponse(response) {
       shadow?.observe(response)
       read?.observe(response)
+      const cursor = response.ok && response.headers?.get('X-Flow-Change-Cursor')
+      if (cursor && /^\d+$/.test(cursor)) onChangeCursor?.(cursor)
     },
   }).then(normalizeBootstrapData).then(rememberTrashRetention).then(rememberUploadLimit).then(rememberChatPlatform)
     .then(data => shadow?.record(data) ?? data)

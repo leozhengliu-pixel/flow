@@ -628,6 +628,12 @@ func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, web
 		}
 	}
 	delivery.WorkspaceKey, delivery.WebhookID, delivery.URL = workspace, webhook.ID, webhook.URL
+	if kind, _ := canonicalWebhookResourceType(delivery.EventType); kind == "cycles" {
+		if err := s.projectWebhookDelivery(ctx, &delivery); err != nil {
+			log.Printf("Flow webhook cycle resources workspace=%s: %v", workspace, err)
+			return false
+		}
+	}
 	if delivery.SecretRef == "" {
 		delivery.SecretRef = webhookSecretRef(webhook)
 	}
@@ -1003,12 +1009,38 @@ func (s *server) projectWebhookIssueLabels(ctx context.Context, workspace string
 	return changed, nil
 }
 
-func (s *server) projectWebhookDeliveryLabels(ctx context.Context, delivery *domain.WebhookDelivery) error {
+// A workspace webhook has no personal or team membership grants.
+func (s *server) webhookCycleDocument(ctx context.Context, workspace, id string) (bool, error) {
+	if id == "" {
+		return false, nil
+	}
+	read, err := s.store.BeginDocumentRead(ctx, workspace, "", nil, store.DocumentReadRequest{
+		Ref: id, ReadOnly: true, AuthorizationOnly: true, SkipProjects: true,
+	})
+	if err != nil {
+		return false, err
+	}
+	defer read.Close()
+	data := read.Data
+	doc, err := documentByID(&data, id)
+	if err != nil || len(store.NewDocumentLinkScope(data.Teams, data.TeamSettings).ClosedTeams(*doc)) != 0 {
+		return false, nil
+	}
+	if len(doc.Permissions) == 0 {
+		return !doc.Restricted && len(doc.TeamIDs) == 0, nil
+	}
+	return slices.ContainsFunc(doc.Permissions, func(p domain.DocumentPermission) bool {
+		return p.SubjectType == "workspace" && documentRoleRank(p.Role) > 0 &&
+			(p.SubjectID == "" || p.SubjectID == data.Workspace.ID || p.SubjectID == data.Workspace.URLKey)
+	}), nil
+}
+
+func (s *server) projectWebhookDelivery(ctx context.Context, delivery *domain.WebhookDelivery) error {
 	kind, _ := canonicalWebhookResourceType(delivery.EventType)
-	if kind != "issues" || len(delivery.Payload) == 0 {
+	if (kind != "issues" && kind != "cycles") || len(delivery.Payload) == 0 {
 		return nil
 	}
-	// A retry or redelivery can carry a snapshot from before the delete.
+	// Retries and redeliveries check the current access to old snapshots.
 	var envelope map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(delivery.Payload))
 	decoder.UseNumber()
@@ -1016,8 +1048,43 @@ func (s *server) projectWebhookDeliveryLabels(ctx context.Context, delivery *dom
 		return err
 	}
 	changed := false
+	allowed := make(map[string]bool)
+	var readErr error
+	readable := func(id string) bool {
+		if _, ok := allowed[id]; !ok && readErr == nil {
+			allowed[id], readErr = s.webhookCycleDocument(ctx, delivery.WorkspaceKey, id)
+		}
+		return allowed[id]
+	}
 	for _, key := range []string{"data", "previousValues", "updatedFrom"} {
 		entity, _ := envelope[key].(map[string]any)
+		if kind == "cycles" {
+			if resources, ok := entity["resources"].([]any); ok {
+				var cycle domain.Cycle
+				if err := jsonClone(resources, &cycle.Resources); err != nil {
+					return err
+				}
+				cycle = filterCycleDocuments(cycle, readable)
+				if len(cycle.Resources) != len(resources) {
+					entity["resources"] = cycle.Resources
+					changed = true
+				}
+			}
+			// The original resource input is the data of a version one event.
+			if entity["type"] == "document" {
+				id, _ := entity["documentId"].(string)
+				if !readable(id) {
+					delete(entity, "title")
+					delete(entity, "url")
+					delete(entity, "documentId")
+					changed = true
+				}
+			}
+			if readErr != nil {
+				return readErr
+			}
+			continue
+		}
 		updated, err := s.projectWebhookIssueLabels(ctx, delivery.WorkspaceKey, entity)
 		if err != nil {
 			return err
@@ -1252,7 +1319,7 @@ func (s *server) attemptWebhookDelivery(ctx context.Context, delivery domain.Web
 		// A webhook's URL can change while a retry waits.
 		delivery.URL = item.URL
 	}
-	if err := s.projectWebhookDeliveryLabels(ctx, &delivery); err != nil {
+	if err := s.projectWebhookDelivery(ctx, &delivery); err != nil {
 		return delivery, err
 	}
 	started := time.Now()

@@ -36,5 +36,9 @@ func projectSummaryGrant(s *server, r *http.Request, admitted *writeAdmission) (
 		return false, err
 	}
 	defer point.Close()
-	return allowed && point.Workspace.ID == admitted.workspaceID, err
+	if err != nil || !allowed || point.Workspace.ID != admitted.workspaceID {
+		return false, err
+	}
+	admitted.projectAccess, err = s.store.ResolveAccess(r.Context(), admitted.workspace, admitted.actor, admitted.key)
+	return err == nil, err
 }
