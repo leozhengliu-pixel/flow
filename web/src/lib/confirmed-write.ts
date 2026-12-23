@@ -61,6 +61,21 @@ export function withCreatedProject(data: BootstrapData, project: Project): Boots
   }
 }
 
+/**
+ * Replaces an edited project. The server leaves its links out of the answer when
+ * it could not read them again; the sent or the loaded ones then stay.
+ */
+export function withUpdatedProject(data: BootstrapData, project: Project, sent: Partial<Pick<Project, 'initiatives' | 'dependencyIds'>>): BootstrapData {
+  return {
+    ...data,
+    projects: data.projects.map(item => item.id !== project.id ? item : {
+      ...project,
+      initiatives: project.initiatives ?? sent.initiatives ?? item.initiatives,
+      dependencyIds: project.dependencyIds ?? sent.dependencyIds ?? item.dependencyIds,
+    }),
+  }
+}
+
 /** Mirror the links the server adds on document creation or restoration. */
 export function withCreatedDocumentLinks(data: BootstrapData, document: FlowDocument): BootstrapData {
   if (!document.projectIds?.length) return data

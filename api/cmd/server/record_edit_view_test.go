@@ -193,3 +193,74 @@ func TestRecordEditAfterMembershipEnds(t *testing.T) {
 		t.Errorf("stored %q and %q (%v)", stored.Summary, f.storedInitiative(t, initiative).Summary, err)
 	}
 }
+
+// The answer to a project edit names the initiatives and the dependencies that
+// reading the project names.
+func TestProjectEditAnswersWithShownLinks(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	hiddenProject, shownProject := f.project(t, "Private project", f.private), f.project(t, "Shown project", f.public)
+	hidden := f.initiative(t, map[string]any{"name": "Private initiative", "leadTeamId": f.private})
+	shown := f.initiative(t, map[string]any{"name": "Shown initiative"})
+	other := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+f.key+"/teams", map[string]any{"name": "Second", "key": "SEC"}, "", http.StatusCreated).ID
+	member, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Member", idgen.New("shown-member-")+"@example.test", "member", f.public, other)
+	limited := scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public, other})
+	application, _ := f.application(t, "read", "write")
+	for _, caller := range []struct {
+		who string
+		linkEditor
+		initiatives, dependencies []string
+	}{
+		{"a member", linkEditor{f, member, ""}, nil, []string{shownProject}},
+		{"a limited key", linkEditor{f, http.DefaultClient, limited}, []string{shown}, []string{shownProject}},
+		{"an application without the initiative scope", linkEditor{f, http.DefaultClient, application}, []string{}, []string{shownProject}},
+		{"the administrator", linkEditor{f, f.admin, ""}, []string{hidden, shown}, []string{hiddenProject, shownProject}},
+	} {
+		project := f.project(t, "Shared project", f.public)
+		f.patch(t, "/api/projects/"+project, map[string]any{"teamIds": []string{f.private, f.public}, "initiatives": []string{hidden, shown}, "dependencyIds": []string{hiddenProject, shownProject}})
+		edits := []map[string]any{{"summary": "Changed"}, {"summary": "Changed"}}
+		if caller.who != "an application without the initiative scope" {
+			edits = append(edits, map[string]any{"teamIds": []string{f.public, other}}) // Moves the policy epoch.
+		}
+		for _, input := range edits {
+			var answer, read domain.Project
+			status, body := caller.send(t, http.MethodPatch, "/api/projects/"+project, input)
+			if err := json.Unmarshal([]byte(body), &answer); status != http.StatusOK || err != nil {
+				t.Fatalf("%s sends %v: %d %s (%v)", caller.who, input, status, body, err)
+			}
+			status, body = caller.send(t, http.MethodGet, "/api/projects/"+project, nil)
+			if err := json.Unmarshal([]byte(body), &read); status != http.StatusOK || err != nil {
+				t.Fatalf("%s reads: %d %s (%v)", caller.who, status, body, err)
+			}
+			if !slices.Equal(answer.Initiatives, read.Initiatives) || caller.initiatives != nil && !slices.Equal(answer.Initiatives, caller.initiatives) {
+				t.Errorf("%s sends %v: answered the initiatives %v, reads %v, want %v", caller.who, input, answer.Initiatives, read.Initiatives, caller.initiatives)
+			}
+			if !slices.Equal(answer.DependencyIDs, read.DependencyIDs) || !slices.Equal(answer.DependencyIDs, caller.dependencies) {
+				t.Errorf("%s sends %v: answered the dependencies %v, reads %v, want %v", caller.who, input, answer.DependencyIDs, read.DependencyIDs, caller.dependencies)
+			}
+		}
+	}
+}
+
+// An edit may end the caller's own access to the project. The answer then leaves
+// the lists out instead of calling them empty.
+func TestProjectEditAnswersWithoutUnreadLinks(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	dependency, shown := f.project(t, "Shown project", f.public), f.initiative(t, map[string]any{"name": "Shown initiative"})
+	project := f.project(t, "Shared project", f.public)
+	f.patch(t, "/api/projects/"+project, map[string]any{"teamIds": []string{f.private, f.public}, "initiatives": []string{shown}, "dependencyIds": []string{dependency}})
+	member, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Member", idgen.New("leaving-member-")+"@example.test", "member", f.public)
+	caller := linkEditor{f, member, ""}
+	status, body := caller.send(t, http.MethodPatch, "/api/projects/"+project, map[string]any{"teamIds": []string{}})
+	var answer map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &answer); status != http.StatusOK || err != nil {
+		t.Fatalf("take the visible team away: %d %s (%v)", status, body, err)
+	}
+	if status, body := caller.send(t, http.MethodGet, "/api/projects/"+project, nil); status != http.StatusNotFound {
+		t.Fatalf("the project is still shown: %d %s", status, body)
+	}
+	for _, field := range []string{"initiatives", "dependencyIds"} {
+		if value, ok := answer[field]; ok {
+			t.Errorf("answered %s %s", field, value)
+		}
+	}
+}

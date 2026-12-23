@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api-client'
-import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource } from './confirmed-write'
+import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource, withUpdatedProject } from './confirmed-write'
 import { upsertDocument, upsertProject } from './realtime-entity-sync'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import type { FlowDocument, Initiative, Project, ProjectResource } from '@/types/flow'
@@ -121,5 +121,23 @@ describe('withCreatedProject', () => {
     const data = withCreatedProject(makeBootstrap({ projects: [held], initiatives }), project)
     expect(data.projects).toEqual([held])
     expect(data.initiatives.map(item => item.projectIds)).toEqual([['project-1'], ['project-new']])
+  })
+})
+
+describe('withUpdatedProject', () => {
+  const held = { id: 'project-1', name: 'Before', initiatives: ['initiative-1'], dependencyIds: ['project-2'] } as unknown as Project
+  const other = { id: 'project-2', name: 'Other', initiatives: [], dependencyIds: [] } as unknown as Project
+  const data = makeBootstrap({ projects: [held, other] })
+
+  it('takes the links that the answer names', () => {
+    const answer = { ...held, name: 'After', initiatives: [], dependencyIds: [] }
+    expect(withUpdatedProject(data, answer, {}).projects).toEqual([answer, other])
+  })
+
+  it('keeps the links when the answer leaves them out', () => {
+    const answer = { id: 'project-1', name: 'After' } as unknown as Project
+    expect(withUpdatedProject(data, answer, {}).projects).toEqual([{ ...held, name: 'After' }, other])
+    expect(withUpdatedProject(data, answer, { initiatives: ['initiative-2'], dependencyIds: [] }).projects[0])
+      .toEqual({ ...held, name: 'After', initiatives: ['initiative-2'], dependencyIds: [] })
   })
 })

@@ -121,7 +121,8 @@ func (s *server) answerRecordEdit(w http.ResponseWriter, r *http.Request, edit r
 }
 
 // answerProjectEdit is answerRecordEdit for an edit of a project. Its answer
-// names the teams that reading the project shows the caller.
+// names the teams, initiatives and dependencies that reading the project shows
+// the caller.
 func (s *server) answerProjectEdit(w http.ResponseWriter, r *http.Request, id string, input domain.ProjectMutationInput, updated *domain.Project, write func(may func(string) bool, epoch string) error) {
 	edit := recordEdit{kind: "projects", id: id, teams: input.TeamIDs != nil}
 	if input.Initiatives != nil {
@@ -131,9 +132,53 @@ func (s *server) answerProjectEdit(w http.ResponseWriter, r *http.Request, id st
 		project := *updated
 		if !s.authDisabled {
 			project.TeamIDs = keepStrings(project.TeamIDs, links.showsTeam)
+			initiatives, dependencies, err := s.shownProjectLinks(r, project)
+			if err != nil {
+				return projectWithoutLinks{Project: project}
+			}
+			project.Initiatives, project.DependencyIDs = initiatives, dependencies
 		}
 		return project
 	}, write)
+}
+
+// shownProjectLinks returns the initiatives and dependencies of an edited project
+// that reading the project now shows the caller. Only a credential limits the
+// initiatives.
+func (s *server) shownProjectLinks(r *http.Request, project domain.Project) (initiatives, dependencies []string, err error) {
+	if len(project.DependencyIDs) == 0 && (len(project.Initiatives) == 0 || documentRecordCredential(r) == nil) {
+		return project.Initiatives, project.DependencyIDs, nil
+	}
+	read := func() error {
+		ctx, release := beginIndependentMetadataOutputReads(r.Context())
+		defer release()
+		initiatives, dependencies = project.Initiatives, project.DependencyIDs
+		views, err := s.editViews(ctx, r)
+		for _, view := range views {
+			shown, readErr := s.store.AuthorizedProjectRecord(ctx, view, project.ID)
+			if readErr != nil {
+				return readErr
+			}
+			initiatives = commonStrings(initiatives, shown.Initiatives)
+			dependencies = commonStrings(dependencies, shown.DependencyIDs)
+		}
+		return err
+	}
+	// The edit is stored and may have moved the policy epoch itself.
+	err = read()
+	for attempt := 1; attempt < 3 && errors.Is(err, store.ErrResourceAccessChanged); attempt++ {
+		err = read()
+	}
+	return initiatives, dependencies, err
+}
+
+// projectWithoutLinks answers a stored edit whose links could not be read again,
+// or are no longer shown to the caller. It leaves both lists out: an empty list
+// would say that the project has no links.
+type projectWithoutLinks struct {
+	domain.Project
+	Initiatives   *[]string `json:"initiatives,omitempty"`
+	DependencyIDs *[]string `json:"dependencyIds,omitempty"`
 }
 
 // answerInitiativeEdit is answerRecordEdit for an edit of an initiative. Its
@@ -173,8 +218,12 @@ func (s *server) answerLinkWrite(w http.ResponseWriter, r *http.Request, success
 		may, epoch, err := decide()
 		if err == nil {
 			err = write(may, epoch)
+			if err == nil {
+				respondMutation(w, nil, success, written())
+				return
+			}
 			if !errors.Is(err, store.ErrResourceAccessChanged) {
-				respondMutation(w, err, success, written())
+				respondMutation(w, err, success, nil)
 				return
 			}
 		}
