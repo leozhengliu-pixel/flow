@@ -192,10 +192,13 @@ dialect	./cmd/server	TestCreatorDifferential
 dialect	./cmd/server	TestCustomerTaxonomyAtomicScopeHold
 dialect	./cmd/server	TestCustomerTaxonomySourceHold
 dialect	./cmd/server	TestCycleAuthorizationOutcomes
+dialect	./cmd/server	TestCycleCalendarFollowsTeamAccess
+dialect	./cmd/server	TestCycleResourceDocumentAccess
 dialect	./cmd/server	TestCycleScheduleAdmissionShape
 dialect	./cmd/server	TestCycleScheduleFullScopeFallback
 dialect	./cmd/server	TestCycleScheduleRefusalRollbackAndRelease
 dialect	./cmd/server	TestCycleScheduleTickerOutcomes
+dialect	./cmd/server	TestCycleWebhookDocumentAccess
 dialect	./cmd/server	TestDMInboxDifferential
 dialect	./cmd/server	TestDMPointOutputDifferential
 dialect	./cmd/server	TestDefaultColdRouteTable
@@ -837,6 +840,7 @@ dialect	./cmd/server	TestSessionLifecycleRevokedMembership
 dialect	./cmd/server	TestSettingsPointSurvivesReload
 dialect	./cmd/server	TestSettingsPointFailures
 dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
+dialect	./cmd/server	TestSharedDashboardAndViewTeamAccess
 dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStoreWrapperHotBoundaries
