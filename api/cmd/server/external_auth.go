@@ -352,7 +352,7 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.SetSessionAuthentication(r.Context(), sessionToken, providerID, issuer, verifiedMFAClaim(claims)); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not save authentication context")
+		writeStoreFailure(w, err, "could not save authentication context")
 		return
 	}
 	if role := externalOIDCRole(s.externalAuth.config.OIDC, claims); role != "" {
@@ -457,7 +457,7 @@ func (s *server) finishSAML(w http.ResponseWriter, r *http.Request) {
 		issuer = s.externalAuth.saml.ServiceProvider.IDPMetadata.EntityID
 	}
 	if err := s.store.SetSessionAuthentication(r.Context(), token, "saml", issuer, false); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not save authentication context")
+		writeStoreFailure(w, err, "could not save authentication context")
 		return
 	}
 	setSessionCookie(w, r, token, flowSession.ExpiresAt)

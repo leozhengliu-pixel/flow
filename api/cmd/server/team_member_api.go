@@ -465,7 +465,7 @@ func (s *server) teamForMemberRequest(w http.ResponseWriter, r *http.Request) (d
 				if errors.Is(err, store.ErrAuthForbidden) {
 					writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 				} else {
-					writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+					writeAPIStoreFailure(w, err, "Could not load workspace data")
 				}
 				return domain.Bootstrap{}, domain.Team{}, nil, false
 			}
@@ -517,7 +517,7 @@ func (s *server) listTeamMemberships(w http.ResponseWriter, r *http.Request) {
 	if !s.authDisabled {
 		var err error
 		if members, err = s.store.ListTeamMembers(r.Context(), data.Workspace.ID); err != nil {
-			writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load team members")
+			writeAPIStoreFailure(w, err, "Could not load team members")
 			return
 		}
 	}
@@ -635,7 +635,7 @@ func (s *server) deleteTeamMembership(w http.ResponseWriter, r *http.Request) {
 	names := s.teamMemberNames(r.Context(), workspaceKey(r))
 	defer names.closeUnscoped()
 	if names.err != nil {
-		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load member names")
+		writeAPIStoreFailure(w, names.err, "Could not load member names")
 		return
 	}
 	removal := domain.TeamMemberRemoval{DryRun: dryRun, Removed: result.Changes, Kept: []domain.TeamMemberKept{}}
@@ -785,7 +785,7 @@ func (s *server) syncTeamMemberships(w http.ResponseWriter, r *http.Request) {
 	defer names.closeUnscoped()
 	if names.err != nil {
 		audit(append(slices.Clone(result.Added), result.Removed...))
-		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load member names")
+		writeAPIStoreFailure(w, names.err, "Could not load member names")
 		return
 	}
 	names.decorate(result.Added)

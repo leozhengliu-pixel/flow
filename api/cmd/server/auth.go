@@ -2413,7 +2413,7 @@ func (s *server) resendVerification(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.store.RequestEmailVerification(r.Context(), input.Email)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not create verification request")
+		writeStoreFailure(w, err, "Could not create verification request")
 		return
 	}
 	if token != "" && s.mailer != nil {
@@ -2538,7 +2538,7 @@ func (s *server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.store.RequestPasswordReset(r.Context(), input.Email)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not create reset request")
+		writeStoreFailure(w, err, "Could not create reset request")
 		return
 	}
 	response := map[string]any{"sent": true}
@@ -2603,7 +2603,7 @@ func (s *server) magicLink(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.store.RequestLoginToken(r.Context(), input.Email)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not create login link")
+		writeStoreFailure(w, err, "Could not create login link")
 		return
 	}
 	if token != "" && s.mailer != nil {

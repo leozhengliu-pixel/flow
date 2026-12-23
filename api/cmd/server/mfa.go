@@ -201,7 +201,7 @@ func (s *server) finishMFA(w http.ResponseWriter, r *http.Request) {
 		err = s.store.SetSessionAuthentication(r.Context(), cookie.Value, auth.Provider, auth.Issuer, true)
 	}
 	if err != nil {
-		writeError(w, 500, "could not save authentication verification")
+		writeStoreFailure(w, err, "could not save authentication verification")
 		return
 	}
 	s.recordAccountAudit(r, actor, "", "mfa_verification", store.AuditResultSuccess, map[string]any{"method": "passkey", "passkeyId": signingPasskey})

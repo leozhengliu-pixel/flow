@@ -2056,7 +2056,7 @@ func (s *server) uploadWorkspaceLogo(w http.ResponseWriter, r *http.Request) {
 	owner := store.FileUpload{WorkspaceKey: data.Workspace.URLKey, UserID: requestActor(s, r).ID, ObjectKey: objectKey, Filename: "logo" + extension, ContentType: contentType, ActualSize: size, Purpose: store.FileUploadPurposeWorkspaceLogo}
 	if err := s.store.RecordStoredUpload(r.Context(), owner, time.Now().UTC()); err != nil {
 		_ = storage.Delete(r.Context(), objectKey)
-		writeError(w, http.StatusInternalServerError, "logo upload failed")
+		writeStoreFailure(w, err, "logo upload failed")
 		return
 	}
 	previous := data.Workspace.LogoURL
