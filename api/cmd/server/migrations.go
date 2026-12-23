@@ -396,6 +396,7 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 		}
 	}
 	teamMap, userMap, stateMap, labelGroupMap, labelMap, projectMap, milestoneMap, cycleMap, initiativeMap, issueMap, customerMap, releaseMap, pipelineMap, slaRuleMap, issueSLAMap := map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}
+	existingProjects, importedInitiatives := map[string]bool{}, map[string]bool{}
 	for _, mapping := range job.Mappings {
 		switch mapping.EntityType {
 		case "user":
@@ -409,6 +410,7 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 		case "project":
 			if mapping.Action == "map" {
 				projectMap[mapping.SourceID] = mapping.TargetID
+				existingProjects[mapping.TargetID] = true
 			}
 		}
 	}
@@ -560,6 +562,7 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 		source.Creator = data.Viewer
 		data.Initiatives = append(data.Initiatives, source)
 		initiativeMap[oldID] = source.ID
+		importedInitiatives[source.ID] = true
 		completeMapping(job, "initiative", oldID, source.ID, source.Name)
 	}
 	for sourceID, updates := range bundle.InitiativeUpdates {
@@ -585,8 +588,24 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 	for _, source := range bundle.Projects {
 		if targetID := projectMap[source.ID]; targetID != "" {
 			if index := slices.IndexFunc(data.Projects, func(item domain.Project) bool { return item.ID == targetID }); index >= 0 {
-				data.Projects[index].Initiatives = mapIDs(source.Initiatives, initiativeMap, "")
+				// An existing project the source was mapped to keeps its links.
+				links := []string{}
+				if existingProjects[targetID] {
+					links = append(links, data.Projects[index].Initiatives...)
+				}
+				for _, id := range mapIDs(source.Initiatives, initiativeMap, "") {
+					links = appendUnique(links, id)
+				}
+				data.Projects[index].Initiatives = links
 			}
+		}
+	}
+	// The source can name a link on either record. An imported initiative is
+	// always new, so no removal can be undone here: complete both records.
+	store.CompleteInitiativeLinks(data, 0, func(_, initiativeID string) bool { return importedInitiatives[initiativeID] })
+	for _, initiative := range data.Initiatives {
+		if importedInitiatives[initiative.ID] {
+			syncInitiativeProjects(data, initiative.ID, nil, initiative.ProjectIDs)
 		}
 	}
 	for _, source := range bundle.Customers {

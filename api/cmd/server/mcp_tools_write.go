@@ -842,12 +842,11 @@ func (s *server) saveMCPInitiative(ctx context.Context, actor mcpActor, data dom
 	if id == "" && (input.Name == nil || strings.TrimSpace(*input.Name) == "") {
 		return nil, fmt.Errorf("name is required when creating an initiative")
 	}
-	var result any
-	if id == "" {
-		result, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPost, "/api/initiatives", nil, input, s.createInitiative)
-	} else {
-		result, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPatch, "/api/initiatives/"+pathID(current.ID), map[string]string{"id": current.ID}, input, s.updateInitiative)
+	method, path, values, handler := http.MethodPost, "/api/initiatives", map[string]string(nil), s.createInitiative
+	if id != "" {
+		method, path, values, handler = http.MethodPatch, "/api/initiatives/"+pathID(current.ID), map[string]string{"id": current.ID}, s.updateInitiative
 	}
+	result, err := s.invokeMCPRouteFor(ctx, actor, method, path, values, input, handler)
 	if err != nil {
 		return nil, err
 	}

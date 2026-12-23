@@ -205,6 +205,43 @@ func TestToolsOfAnApplicationNeedThePersonsPermission(t *testing.T) {
 	}
 }
 
+// Who may edit initiatives is a setting of the workspace. It counts for the
+// person when an application saves an initiative for one.
+func TestSavingAnInitiativeForAPersonFollowsTheSetting(t *testing.T) {
+	f := newCommentToolFixture(t)
+	type outcome struct {
+		when, name string
+		stored     bool
+	}
+	outcomes := []outcome{}
+	for _, limited := range []bool{false, true} {
+		f.limit(t, limited)
+		for _, person := range []string{"colleague", "admin"} {
+			for _, edit := range []bool{false, true} {
+				name, allowed := idgen.New("mark_"), person == "admin" || !limited
+				when, args := person+" creates", map[string]any{"name": name}
+				if edit {
+					// Every edit has its own initiative, so that no later one hides it.
+					id := authRequest[struct{ ID string }](t, f.admin, http.MethodPost, f.host.URL+"/api/initiatives", map[string]any{"name": "Initiative"}, f.key, http.StatusCreated).ID
+					when, args["id"] = person+" edits", id
+				}
+				when += ", limited=" + strconv.FormatBool(limited)
+				err := f.toolFor(t, person, "save_initiative", args)
+				if allowed && err != nil || !allowed && (err == nil || !strings.Contains(err.Error(), workspaceRoleRefusal)) {
+					t.Errorf("%s: %v", when, err)
+				}
+				outcomes = append(outcomes, outcome{when, name, allowed})
+			}
+		}
+	}
+	data := authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.host.URL+"/api/bootstrap", nil, f.key, http.StatusOK)
+	for _, o := range outcomes {
+		if got := slices.ContainsFunc(data.Initiatives, func(item domain.Initiative) bool { return item.Name == o.name }); got != o.stored {
+			t.Errorf("%s: stored=%t", o.when, got)
+		}
+	}
+}
+
 // The answers have a fixed form, and a call that is repeated with its key is
 // answered again and stored once.
 func TestToolAnswersAndRepeatedCalls(t *testing.T) {
