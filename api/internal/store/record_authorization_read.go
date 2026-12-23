@@ -131,7 +131,13 @@ func (r *RecordAuthorizationRead) Close() {
 }
 
 // BeginRecordAuthorizationRead is available only with bounded metadata.
-func (s *SQLiteStore) BeginRecordAuthorizationRead(ctx context.Context, access AccessContext, kind, ref string) (_ *RecordAuthorizationRead, err error) {
+func (s *SQLiteStore) BeginRecordAuthorizationRead(ctx context.Context, access AccessContext, kind, ref string) (*RecordAuthorizationRead, error) {
+	return s.BeginRecordsAuthorizationRead(ctx, access, kind, []string{ref})
+}
+
+// BeginRecordsAuthorizationRead reads the headers of every record that one of
+// the references names, in one pass over the collection.
+func (s *SQLiteStore) BeginRecordsAuthorizationRead(ctx context.Context, access AccessContext, kind string, refs []string) (_ *RecordAuthorizationRead, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrMetadataRecordQuery
 	}
@@ -176,9 +182,9 @@ func (s *SQLiteStore) BeginRecordAuthorizationRead(ctx context.Context, access A
 		field = spec.field
 	}
 	if current {
-		err = read.installed(ctx, field, spec, ref)
+		err = read.installed(ctx, field, spec, refs)
 	} else {
-		err = read.canonical(ctx, p.workspace, field, spec, ref)
+		err = read.canonical(ctx, p.workspace, field, spec, refs)
 	}
 	if err == nil {
 		err = s.validateRecordAuthorization(ctx, access)
@@ -191,10 +197,10 @@ func (s *SQLiteStore) BeginRecordAuthorizationRead(ctx context.Context, access A
 
 // installed reads the headers from the current installed logical source, in
 // collection order, exactly as the literal projection's native values.
-func (r *RecordAuthorizationRead) installed(ctx context.Context, kind string, spec recordAuthorizationKind, ref string) error {
+func (r *RecordAuthorizationRead) installed(ctx context.Context, kind string, spec recordAuthorizationKind, refs []string) error {
 	return r.owner.visitNative(ctx, kind, func(_ int, node metadataLogicalNode) error {
 		return r.owner.withHeader(ctx, node, spec.fields, func(value reflect.Value) error {
-			if !slices.ContainsFunc(spec.match, func(member string) bool { return recordAuthorizationMatch(value, member, ref) }) {
+			if !spec.names(value, refs) {
 				return nil
 			}
 			if err := r.owner.reserve(ctx, uint64(spec.typ.Size())*2+4096); err != nil {
@@ -210,7 +216,7 @@ func (r *RecordAuthorizationRead) installed(ctx context.Context, kind string, sp
 // array, which keeps duplicate, empty and overlong IDs) in collection order and
 // decodes each element with encoding/json, as loading does. It serves only a
 // policy snapshot newer than the installed source; the caller revalidates it.
-func (r *RecordAuthorizationRead) canonical(ctx context.Context, workspace, kind string, spec recordAuthorizationKind, ref string) error {
+func (r *RecordAuthorizationRead) canonical(ctx context.Context, workspace, kind string, spec recordAuthorizationKind, refs []string) error {
 	read, err := r.owner.store.BeginMetadataArrayRead(ctx, workspace, kind)
 	if err != nil {
 		return err
@@ -227,10 +233,17 @@ func (r *RecordAuthorizationRead) canonical(ctx context.Context, workspace, kind
 		if err := json.NewDecoder(record.Reader).Decode(value.Interface()); err != nil {
 			return err
 		}
-		if slices.ContainsFunc(spec.match, func(member string) bool { return recordAuthorizationMatch(value.Elem(), member, ref) }) {
+		if spec.names(value.Elem(), refs) {
 			spec.assign(&r.Data, value.Elem())
 		}
 		return nil
+	})
+}
+
+// names reports whether one of the references is this record's.
+func (spec recordAuthorizationKind) names(value reflect.Value, refs []string) bool {
+	return slices.ContainsFunc(refs, func(ref string) bool {
+		return slices.ContainsFunc(spec.match, func(member string) bool { return recordAuthorizationMatch(value, member, ref) })
 	})
 }
 

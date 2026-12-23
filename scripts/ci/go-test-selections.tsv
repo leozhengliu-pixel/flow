@@ -89,6 +89,7 @@ dialect	./cmd/server	TestAdvancedScheduleTickerLargeInlineWarmGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerLargeMapGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerSLAGolden
 dialect	./cmd/server	TestAgentActivityDifferential
+dialect	./cmd/server	TestAgentReplyNotifiesOnlyCurrentReaders
 dialect	./cmd/server	TestAgentRunOwnerDifferential
 dialect	./cmd/server	TestAgentSessionLifecycleGoldenMarker
 dialect	./cmd/server	TestAgentSessionLifecycleGoldenSweep
@@ -356,6 +357,7 @@ dialect	./cmd/server	TestMessagePointDifferential
 dialect	./cmd/server	TestNativeDiscussionWriteGolden
 dialect	./cmd/server	TestNotificationAccessFailureEndsAfterItsAttempts
 dialect	./cmd/server	TestNotificationDeliveryFollowsIssueAccess
+dialect	./cmd/server	TestNotificationDeliveryFollowsSourceAccess
 dialect	./cmd/server	TestNotificationDigestLeavesOutUnreadableIssues
 dialect	./cmd/server	TestNotificationPointOutcomes
 dialect	./cmd/server	TestNotificationReadCallerEffects

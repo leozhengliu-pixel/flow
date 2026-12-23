@@ -283,12 +283,19 @@ func TestNotificationAccessFailureEndsAfterItsAttempts(t *testing.T) {
 	_, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Retry reader", idgen.New("retry-reader")+"@example.com", "member")
 	issue := p.issue(t, "Readable", "public", p.data.Viewer)
 	failure := &notificationAccessError{errors.New("the database is unavailable")}
+	smtp := errors.New("the mail server is unavailable")
 	for _, tc := range []struct {
+		mode     string
 		attempts int
 		err      error
-		status   string
-	}{{0, failure, "digest"}, {notificationAccessAttempts - 2, failure, "digest"}, {notificationAccessAttempts - 1, failure, "failed"}, {notificationAccessAttempts - 1, errors.New("the mail server is unavailable"), "digest"}} {
-		notice := p.queue(t, user, "digest", issue)[0]
+		// status is the stored outcome, last whether no attempt follows it.
+		status string
+		last   bool
+	}{
+		{"digest", 0, failure, "digest", false}, {"digest", notificationAccessAttempts - 2, failure, "digest", false}, {"digest", notificationAccessAttempts - 1, failure, "failed", true}, {"digest", notificationAccessAttempts - 1, smtp, "digest", false},
+		{"single", 0, failure, "failed", false}, {"single", notificationAccessAttempts - 2, failure, "failed", false}, {"single", notificationAccessAttempts - 1, failure, "failed", true}, {"single", notificationAccessAttempts - 1, smtp, "failed", false},
+	} {
+		notice := p.queue(t, user, tc.mode, issue)[0]
 		delivery := domain.NotificationDelivery{ID: "delivery_" + notice.ID}
 		if err := p.peers.stores[0].MutateNotificationDelivery(t.Context(), p.workspace, delivery.ID, func(item *domain.NotificationDelivery) error {
 			item.Status, item.Attempts = "delivering", tc.attempts
@@ -296,10 +303,18 @@ func TestNotificationAccessFailureEndsAfterItsAttempts(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		p.peers.servers[0].finishNotificationDigest(t.Context(), p.workspace, []domain.NotificationDelivery{delivery}, time.Now().UTC(), tc.err)
+		if tc.mode == "digest" {
+			p.peers.servers[0].finishNotificationDigest(t.Context(), p.workspace, []domain.NotificationDelivery{delivery}, time.Now().UTC(), tc.err)
+		} else {
+			var accessErr error
+			if tc.err == error(failure) {
+				accessErr = failure
+			}
+			p.peers.servers[0].finishNotificationEmail(p.workspace, delivery.ID, "failed", tc.err.Error(), accessErr)
+		}
 		if err := p.peers.stores[0].MutateNotificationDelivery(t.Context(), p.workspace, delivery.ID, func(item *domain.NotificationDelivery) error {
-			if item.Status != tc.status || item.Attempts != tc.attempts+1 || item.Error != tc.err.Error() || (item.NextAttemptAt == nil) != (tc.status == "failed") {
-				t.Errorf("after %d attempts and %v: %+v", tc.attempts, tc.err, *item)
+			if item.Status != tc.status || item.Attempts != tc.attempts+1 || item.Error != tc.err.Error() || (item.NextAttemptAt == nil) != tc.last {
+				t.Errorf("%s after %d attempts and %v: %+v", tc.mode, tc.attempts, tc.err, *item)
 			}
 			return nil
 		}); err != nil {

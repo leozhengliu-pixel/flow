@@ -1,0 +1,145 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"slices"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+// notificationSources are the projects, initiatives and reviews that
+// notifications are about.
+type notificationSources struct{ projects, initiatives, reviews []string }
+
+func (n *notificationSources) add(other notificationSources) {
+	n.projects = append(n.projects, other.projects...)
+	n.initiatives = append(n.initiatives, other.initiatives...)
+	n.reviews = append(n.reviews, other.reviews...)
+}
+
+// sourcesOf is what a notification without an issue or a document is about.
+// known is false when it is about an update but does not say of which project
+// or initiative. Workspace notices name no source.
+func sourcesOf(notification domain.Notification) (sources notificationSources, known bool) {
+	if notification.ReviewID != "" {
+		sources.reviews = []string{notification.ReviewID}
+	}
+	if notification.ProjectID != "" {
+		sources.projects = []string{notification.ProjectID}
+	}
+	switch notification.SourceType {
+	case "project":
+		sources.projects = appendUnique(sources.projects, notification.SourceID)
+	case "initiative":
+		sources.initiatives = []string{notification.SourceID}
+	case "projectUpdate", "initiativeUpdate":
+		if notification.Payload != nil {
+			for _, update := range notification.Payload.Updates {
+				if update.Kind == "initiative" {
+					sources.initiatives = appendUnique(sources.initiatives, update.SourceID)
+				} else {
+					sources.projects = appendUnique(sources.projects, update.SourceID)
+				}
+			}
+		}
+		return sources, len(sources.projects)+len(sources.initiatives) > 0
+	}
+	return sources, true
+}
+
+// notificationSourceRecords are the access headers of those sources. A source
+// that is gone has none, and nobody can open it.
+type notificationSourceRecords struct {
+	projects    map[string]domain.Project
+	initiatives map[string]domain.Initiative
+	reviews     map[string]domain.CodeReview
+}
+
+// readNotificationSources reads each collection at most once.
+func (s *server) readNotificationSources(ctx context.Context, workspace string, access store.AccessContext, wanted notificationSources) (notificationSourceRecords, error) {
+	records := notificationSourceRecords{projects: map[string]domain.Project{}, initiatives: map[string]domain.Initiative{}, reviews: map[string]domain.CodeReview{}}
+	if len(wanted.projects)+len(wanted.initiatives)+len(wanted.reviews) == 0 {
+		return records, nil
+	}
+	read := func(kind string, ids []string) (domain.Bootstrap, error) {
+		if len(ids) == 0 {
+			return domain.Bootstrap{}, nil
+		}
+		headers, err := s.store.BeginRecordsAuthorizationRead(ctx, access, kind, ids)
+		if err != nil {
+			return domain.Bootstrap{}, err
+		}
+		defer headers.Close()
+		return headers.Data, nil
+	}
+	if !s.store.BoundedMetadataEnabled() {
+		data, found := s.store.WorkspaceMetadata(workspace)
+		if !found {
+			return records, errors.New("workspace not found")
+		}
+		read = func(string, []string) (domain.Bootstrap, error) { return data, nil }
+	}
+	reviews, err := read("reviews", wanted.reviews)
+	if err != nil {
+		return records, err
+	}
+	for _, item := range reviews.Reviews {
+		if slices.Contains(wanted.reviews, item.ID) {
+			records.reviews[item.ID] = item
+		}
+	}
+	initiatives, err := read("initiatives", wanted.initiatives)
+	if err != nil {
+		return records, err
+	}
+	projectIDs := slices.Clone(wanted.projects)
+	for _, item := range initiatives.Initiatives {
+		if slices.Contains(wanted.initiatives, item.ID) {
+			records.initiatives[item.ID] = item
+			projectIDs = append(projectIDs, item.ProjectIDs...)
+		}
+	}
+	slices.Sort(projectIDs)
+	projectIDs = slices.Compact(projectIDs)
+	projects, err := read("projects", projectIDs)
+	if err != nil {
+		return records, err
+	}
+	for _, item := range projects.Projects {
+		if slices.Contains(projectIDs, item.ID) {
+			records.projects[item.ID] = item
+		}
+	}
+	return records, nil
+}
+
+// readable reports whether every named source is open to the person.
+func (records notificationSourceRecords) readable(access store.AccessContext, sources notificationSources, issues map[string]bool) bool {
+	projectVisible := func(id string) bool {
+		project, found := records.projects[id]
+		return found && access.ProjectVisible(project)
+	}
+	for _, id := range sources.projects {
+		if !projectVisible(id) {
+			return false
+		}
+	}
+	for _, id := range sources.initiatives {
+		initiative, found := records.initiatives[id]
+		if !found {
+			return false
+		}
+		if visible, err := initiativeVisible(access, initiative, func(id string) (bool, error) { return projectVisible(id), nil }); err != nil || !visible {
+			return false
+		}
+	}
+	for _, id := range sources.reviews {
+		review, found := records.reviews[id]
+		if !found || len(review.IssueIDs) > 0 && !slices.ContainsFunc(review.IssueIDs, func(id string) bool { return issues[id] }) {
+			return false
+		}
+	}
+	return true
+}

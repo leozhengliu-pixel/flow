@@ -390,24 +390,33 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				status, message = "failed", err.Error()
 			}
 		}
-		persistCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = s.store.MutateNotificationDelivery(persistCtx, key, delivery.ID, func(item *domain.NotificationDelivery) error {
-			if item.Status != "delivering" {
-				return nil
-			}
-			now := time.Now().UTC()
-			item.Attempts++
-			item.Status, item.Error, item.UpdatedAt = status, message, now
-			if status == "delivered" {
-				item.DeliveredAt = &now
-			} else if status == "failed" && !notificationAccessExhausted(accessErr, item.Attempts) {
+		s.finishNotificationEmail(key, delivery.ID, status, message, accessErr)
+	}
+}
+
+// finishNotificationEmail stores the outcome of one email. A failed one is
+// retried later, unless its access check failed for the last time.
+func (s *server) finishNotificationEmail(key, id, status, message string, accessErr error) {
+	persistCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = s.store.MutateNotificationDelivery(persistCtx, key, id, func(item *domain.NotificationDelivery) error {
+		if item.Status != "delivering" {
+			return nil
+		}
+		now := time.Now().UTC()
+		item.Attempts++
+		item.Status, item.Error, item.UpdatedAt = status, message, now
+		if status == "delivered" {
+			item.DeliveredAt = &now
+		} else if status == "failed" {
+			item.NextAttemptAt = nil
+			if !notificationAccessExhausted(accessErr, item.Attempts) {
 				retry := now.Add(time.Duration(1<<min(item.Attempts, 6)) * time.Minute)
 				item.NextAttemptAt = &retry
 			}
-			return nil
-		})
-		cancel()
-	}
+		}
+		return nil
+	})
 }
 
 func (s *server) listWorkflowStates(w http.ResponseWriter, r *http.Request) {

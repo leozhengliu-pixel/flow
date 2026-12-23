@@ -2,24 +2,19 @@
   "source": "store/record_authorization_read.go",
   "unmigrated": 0,
   "consumers": {
-    "BeginRecordAuthorizationRead": {
+    "BeginRecordsAuthorizationRead": {
       "owner": "P21",
       "status": "reviewed",
       "accessors": [
         "workspaces"
       ],
       "temperature": "hot",
-      "temperatureReason": "Per-record authorization headers for the authorization middleware's bounded fallback (cycles, saved views, exact-ID projects/initiatives, reviews, releases, pipelines, customers, customer requests, asks, labels).",
+      "temperatureReason": "Per-record authorization headers for the authorization middleware's bounded fallback (cycles, saved views, exact-ID projects/initiatives, reviews, releases, pipelines, customers, customer requests, asks, labels), and for the sources of one notification mail or chat message.",
       "callers": [
-        "server/access_record_authorization.go:boundedRecordDecision",
-        "server/view_dashboard_authorization.go:boundedProjectVisibleByID",
-        "server/record_kind_authorization.go:boundedRecordHeaders",
-        "server/reference_authorization.go:boundedReferencePredicate",
-        "server/reference_authorization.go:boundedSelectedInitiative",
-        "server/reference_authorization.go:boundedSelectedPipeline",
-        "server/reference_authorization.go:boundedSelectedRelease"
+        "store/record_authorization_read.go:BeginRecordAuthorizationRead (one reference, for access_record_authorization.go:boundedRecordDecision, view_dashboard_authorization.go:boundedProjectVisibleByID, record_kind_authorization.go:boundedRecordHeaders, reference_authorization.go:boundedReferencePredicate, reference_authorization.go:boundedSelectedInitiative, reference_authorization.go:boundedSelectedPipeline, reference_authorization.go:boundedSelectedRelease)",
+        "server/notification_sources.go:readNotificationSources"
       ],
-      "reason": "Reads only the authorization header fields of the records of one kind whose id (or slug) equals the reference. The installed map is read only to choose the current logical source (native, normalized values, collection order); a newer policy snapshot streams the stored collection through the reviewed BeginMetadataArrayRead, which also covers inline arrays with duplicate, empty or overlong IDs. The epoch/stamp of the access policy is revalidated after the read (ErrResourceAccessChanged retries). Slug-referenced project/initiative headers (projectRefs/initiativeRefs) serve a selected credential's favorite/subscription projection. It never hydrates the workspace. fallback authorization-body authorization compare actual middleware, leaf and bare decisions literal vs bounded warm vs SQL-reloaded for every principal and credential, including duplicate IDs, slugs, trashed/archived/missing records and escaped paths."
+      "reason": "Reads only the authorization header fields of the records of one kind whose id (or slug) equals one of the references, in one pass over the collection. The installed map is read only to choose the current logical source (native, normalized values, collection order); a newer policy snapshot streams the stored collection through the reviewed BeginMetadataArrayRead, which also covers inline arrays with duplicate, empty or overlong IDs. The epoch/stamp of the access policy is revalidated after the read (ErrResourceAccessChanged retries). Slug-referenced project/initiative headers (projectRefs/initiativeRefs) serve a selected credential's favorite/subscription projection. It never hydrates the workspace. fallback authorization-body authorization compare actual middleware, leaf and bare decisions literal vs bounded warm vs SQL-reloaded for every principal and credential, including duplicate IDs, slugs, trashed/archived/missing records and escaped paths."
     },
     "canonical": {
       "owner": "P21",
@@ -28,9 +23,9 @@
         "BeginMetadataArrayRead"
       ],
       "temperature": "hot",
-      "temperatureReason": "Canonical fallback of BeginRecordAuthorizationRead when the policy snapshot is newer than the installed source.",
+      "temperatureReason": "Canonical fallback of BeginRecordsAuthorizationRead when the policy snapshot is newer than the installed source.",
       "callers": [
-        "store/record_authorization_read.go:BeginRecordAuthorizationRead"
+        "store/record_authorization_read.go:BeginRecordsAuthorizationRead"
       ],
       "reason": "Streams one stored collection in collection order (split rows or the inline root array) and decodes each element with encoding/json, as loading does; a repeated root field (RequiresTypedMerge) fails closed. Admission is reserved per element; the decoded value is a header copy. record fallback authorization exercises this path (warm phase) including an inline collection with duplicate IDs."
     },

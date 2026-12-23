@@ -184,11 +184,14 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// only when its frames match the snapshot's generation, or after
 		// residentImageFrom decodes the changed fields of that generation.
 		// No new origin, scope filter or carrier.
-		"bootstrap_projection_read.go":     "fbe23f1c6a3c028e6009ce7f4748d4f0781e26e216773863918fd8d44dd000dd",
-		"collaboration_document_read.go":   "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
-		"collection_snapshot.go":           "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":          "0f6d334505ed570a6c9ec9b0a2bd8a2e4ebbecba0bf225d3b68d12fc03f86d64",
-		"delivery_context.go":              "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
+		"bootstrap_projection_read.go":   "fbe23f1c6a3c028e6009ce7f4748d4f0781e26e216773863918fd8d44dd000dd",
+		"collaboration_document_read.go": "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
+		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
+		"cycle_schedule_write.go":        "0f6d334505ed570a6c9ec9b0a2bd8a2e4ebbecba0bf225d3b68d12fc03f86d64",
+		// Re-audited: a notification also carries its projectId and the updates
+		// it names, read by the same two column reads. No new origin, scope
+		// filter or carrier.
+		"delivery_context.go":              "854195f8677fb4e6c1ca2cd1e875da75fb5996fbe126610d09b5f3a7aef5f599",
 		"desktop_ack_write.go":             "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "943ec82afbed8c4e6900d16b76beb22aa765a3e0c9029f5abe4dd5c0b115af26",

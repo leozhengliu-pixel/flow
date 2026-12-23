@@ -41,8 +41,10 @@ func documentNotification(notification domain.Notification) bool {
 // leave Flow by email or chat, by notification ID. The recipient must still be
 // an active member who can open the source now: an issue through its team or a
 // grant (having created the issue or being subscribed to it is not access), a
-// document as the document API projects it for them. One call serves one
-// message, so access is resolved once however many entries the message has.
+// document as the document API projects it for them, a review through one of
+// its issues, and every project and initiative the notification names. One
+// call serves one message, so access is resolved once however many entries
+// the message has.
 func (s *server) deliverableNotifications(ctx context.Context, workspace, recipientID string, notifications []domain.Notification) (map[string]bool, error) {
 	result := make(map[string]bool, len(notifications))
 	if s.authDisabled {
@@ -64,13 +66,24 @@ func (s *server) deliverableNotifications(ctx context.Context, workspace, recipi
 		return nil, &notificationAccessError{err}
 	}
 	var issueIDs, documentIDs []string
+	named := notificationSources{}
 	for _, notification := range notifications {
 		switch {
 		case documentNotification(notification):
 			documentIDs = append(documentIDs, notification.SourceID)
 		case notification.IssueID != "":
 			issueIDs = append(issueIDs, notification.IssueID)
+		default:
+			sources, _ := sourcesOf(notification)
+			named.add(sources)
 		}
+	}
+	records, err := s.readNotificationSources(ctx, workspace, access, named)
+	if err != nil {
+		return nil, &notificationAccessError{err}
+	}
+	for _, review := range records.reviews {
+		issueIDs = append(issueIDs, review.IssueIDs...)
 	}
 	issues := map[string]bool{}
 	if len(issueIDs) > 0 {
@@ -97,7 +110,8 @@ func (s *server) deliverableNotifications(ctx context.Context, workspace, recipi
 		case notification.IssueID != "":
 			result[notification.ID] = issues[notification.IssueID]
 		default:
-			result[notification.ID] = true
+			sources, known := sourcesOf(notification)
+			result[notification.ID] = known && records.readable(access, sources, issues)
 		}
 	}
 	return result, nil
