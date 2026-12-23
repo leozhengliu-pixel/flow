@@ -421,6 +421,7 @@ func TestEveryNotificationSourceHasADeliveryRule(t *testing.T) {
 		"thread.sourceType": "an agent's answer: an issue, a document or a project",
 		"resourceType":      "the question whether that answer may be told",
 		"values[13]":        "a stored notification",
+		"row.SourceType":    "a stored notification, or the coding session it is about",
 		"":                  "set after the notification was made",
 	}
 	found := map[string][]string{}

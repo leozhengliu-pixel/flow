@@ -1299,6 +1299,7 @@ dialect	./internal/store	TestHistoryPayloadDifferential
 dialect	./internal/store	TestHybridBatchBytesAndThreshold
 dialect	./internal/store	TestImplicitActorDifferential
 dialect	./internal/store	TestImportIssuesIdentityDifferential
+dialect	./internal/store	TestInboxReadsLeaveOutHiddenRows
 dialect	./internal/store	TestInitiativeLinkRepair
 dialect	./internal/store	TestInlineCancellationAndRelease
 dialect	./internal/store	TestInlineEligibilityAndTransitions
