@@ -1,7 +1,8 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
+import { setViewerCanEditInitiatives } from '@/lib/initiative-permission'
 import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
 import type { Initiative, Project, Subscription } from '@/types/flow'
 import { ProjectPropertiesMenu } from './project-properties-menu'
@@ -52,6 +53,14 @@ describe('project properties menus', () => {
     expect(items.some(item => item?.startsWith('Initiatives'))).toBe(false)
     // The reference app has no Customer request… entry here: the overview always shows the Customers row.
     expect(items).not.toContain('Customer request…')
+  })
+
+  it('leaves initiatives out when the viewer may not edit them', async () => {
+    setViewerCanEditInitiatives(false)
+    onTestFinished(() => setViewerCanEditInitiatives(true))
+    const user = userEvent.setup(); properties()
+    await user.click(screen.getByRole('button',{name:'More project properties'}))
+    expect(within(screen.getByRole('menu')).queryByRole('menuitem',{name:/Initiatives/})).toBeNull()
   })
 
   it('opens the shared members picker on hover', async () => {
