@@ -2688,7 +2688,7 @@ func (s *SQLiteStore) updateWorkspace(ctx context.Context, workspaceKey string, 
 	if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: idgen.New("evt_"), Type: "workspace.updated", AggregateID: workspace.ID, Payload: payload, CreatedAt: now.Format(time.RFC3339Nano), WorkspaceID: workspace.ID}); err != nil {
 		return domain.Bootstrap{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitWorkspaceKeyMove(ctx, tx, move); err != nil {
 		return domain.Bootstrap{}, err
 	}
 	if renaming {
