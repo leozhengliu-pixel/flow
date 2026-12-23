@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Read less project data when linking a new document. The server now checks the collection index before reading ahead, so adding 600 unrelated projects to the test workspace adds no extra reads for the link.
 - Open documents, people and trash pages in workspaces whose summary data is too large for one bounded read. The server answered 503 with "The workspace is busy loading for other people" although it was idle, so the page tried again a few times and then failed. It now answers at once with the compatibility manifest, and the page loads through the workspace bootstrap. A server that really is busy still answers 503 with `Retry-After`.
 - Show a team's cycles again on pages that open from the paged workspace directories (a document opened by direct link, team documents, Recently deleted and Members). The server left the team out of each cycle there and then hid every cycle for having no readable team, so the sidebar lost its Current and Upcoming cycle links and cycle favorites, and documents grouped by cycle all landed under "No cycle". The cycles directory now carries each cycle's team, number and dates, and still leaves out cycles of teams the viewer or API key cannot read.
 - List projects much faster in a workspace with many projects and long progress histories when a replica reads them from the database. Each project is checked in one pass, and the slow request log names the step that took the time.
