@@ -33,6 +33,7 @@ const (
 	chatPersonalNoAccess         = "chat_recipient_no_access"
 	chatPersonalSharingBlocked   = "chat_sharing_blocked"
 	chatPersonalDeliveryFailure  = "chat_delivery_failed"
+	chatPersonalUnconfirmed      = "chat_delivery_unconfirmed"
 	chatPersonalStateUnavailable = "unavailable"
 )
 
@@ -93,7 +94,7 @@ func (s *server) dispatchChatNotifications(ctx context.Context, key string) {
 // Match jobs by primary key. Older claims were keyed only by connection and
 // delivery, so a completed job may describe a previous occurrence.
 func (s *server) personalChatJobStatus(ctx context.Context, key string, d domain.NotificationDelivery) (string, error) {
-	status, err := s.store.PersonalChatJobStatus(ctx, key, store.PersonalChatJobID(key, d.ID, d.UpdatedAt))
+	status, err := s.store.PersonalChatJobStatus(ctx, key, store.PersonalChatJobID(d.ID, d.UpdatedAt))
 	if !errors.Is(err, sql.ErrNoRows) {
 		return status, err
 	}
@@ -119,51 +120,52 @@ func (s *server) personalChatJobStatus(ctx context.Context, key string, d domain
 func (s *server) recoverChatPersonalDelivery(ctx context.Context, key string, d domain.NotificationDelivery, now time.Time) {
 	status, err := s.personalChatJobStatus(ctx, key, d)
 	if err != nil {
-		return
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
 	}
 	_ = s.store.MutateNotificationDelivery(ctx, key, d.ID, func(current *domain.NotificationDelivery) error {
 		if current.Status != "delivering" || !current.UpdatedAt.Equal(d.UpdatedAt) {
 			return store.ErrNoMutation
 		}
-		if status == "failed" {
-			return endPersonalNotice(current, "failed", chatPersonalDeliveryFailure)
-		}
-		if status == "pending" || status == "processing" || now.Before(d.UpdatedAt.Add(time.Minute)) {
+		if err != nil || status == "pending" || status == "processing" || status == "" && now.Before(d.UpdatedAt.Add(time.Minute)) {
 			// Move live claims behind the rest of the recovery page. Keep the
 			// claim timestamp unchanged for the worker.
 			later := now.Add(time.Minute)
 			current.NextAttemptAt = &later
 			return nil
 		}
-		return endPersonalNotice(current, "failed", "chat_delivery_unconfirmed")
+		// A worker that lost its final lease may already have sent the message.
+		return endPersonalNotice(current, "failed", chatPersonalUnconfirmed)
 	})
 }
 
 func (s *server) queueChatPersonalNotification(ctx context.Context, key string, delivery domain.NotificationDelivery) {
 	code := chatPersonalNotLinked
+	lookupFailed := false
 	for _, provider := range chatPersonalProviders() {
 		record, err := s.store.ChatIntegration(ctx, key, provider)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {
-			s.deferPersonalChatLookup(ctx, key, delivery)
-			return
+			lookupFailed = true
+			continue
 		}
 		identity, err := s.store.ChatIdentityForUser(ctx, record.WorkspaceKey, record.ConnectionID, delivery.RecipientID)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {
-			s.deferPersonalChatLookup(ctx, key, delivery)
-			return
+			lookupFailed = true
+			continue
 		}
 		if !record.Connected {
 			code = chatErrorCode(chatTenantRefusal(record))
 			continue
 		}
 		at := time.Now().UTC()
-		id := store.PersonalChatJobID(key, delivery.ID, at)
+		id := store.PersonalChatJobID(delivery.ID, at)
 		raw, _ := json.Marshal(chatPersonalJob{DeliveryID: delivery.ID, NotificationID: delivery.NotificationID, UserID: delivery.RecipientID, OpenID: identity.OpenID})
 		job := domain.ChatJob{ID: id, WorkspaceKey: key, ConnectionID: record.ConnectionID, Kind: chatPersonalJobKind, DedupKey: id, Payload: raw, RunAt: at}
 		if err := s.store.ClaimPersonalChatDelivery(ctx, delivery, job); err != nil && !errors.Is(err, store.ErrNoMutation) {
@@ -175,21 +177,23 @@ func (s *server) queueChatPersonalNotification(ctx context.Context, key string, 
 		if current.Status != "pending" || !current.UpdatedAt.Equal(delivery.UpdatedAt) {
 			return store.ErrNoMutation
 		}
-		return endPersonalNotice(current, "failed", code)
-	})
-}
-
-// Leave unreadable accounts pending. A timestamp sorts after unscheduled
-// rows, so a full page of delayed lookups also makes room for other notices.
-// The dispatcher takes one snapshot per tick.
-func (s *server) deferPersonalChatLookup(ctx context.Context, key string, d domain.NotificationDelivery) {
-	_ = s.store.MutateNotificationDelivery(ctx, key, d.ID, func(current *domain.NotificationDelivery) error {
-		if current.Status != "pending" || !current.UpdatedAt.Equal(d.UpdatedAt) {
-			return store.ErrNoMutation
+		if lookupFailed {
+			now := time.Now().UTC()
+			if current.NextAttemptAt == nil {
+				current.UpdatedAt = now
+			}
+			until := current.UpdatedAt.Add(time.Hour)
+			if !now.Before(until) {
+				return endPersonalNotice(current, "failed", "chat_account_lookup_failed")
+			}
+			next := now.Add(time.Minute)
+			if next.After(until) {
+				next = until
+			}
+			current.NextAttemptAt = &next
+			return nil
 		}
-		now := time.Now().UTC()
-		current.NextAttemptAt = &now
-		return nil
+		return endPersonalNotice(current, "failed", code)
 	})
 }
 
@@ -205,10 +209,14 @@ func endPersonalNotice(item *domain.NotificationDelivery, status, code string) e
 }
 
 // endChatPersonalDelivery fails the delivery of a job that is not tried again.
-func (s *server) endChatPersonalDelivery(ctx context.Context, job domain.ChatJob) {
+func (s *server) endChatPersonalDelivery(ctx context.Context, job domain.ChatJob, platform *chatPlatformError) {
 	var payload chatPersonalJob
 	if json.Unmarshal(job.Payload, &payload) == nil && payload.DeliveryID != "" {
-		s.finishChatPersonalDelivery(ctx, job, payload.DeliveryID, "failed", chatPersonalDeliveryFailure)
+		code := chatPersonalDeliveryFailure
+		if platform != nil && (platform.SendTimedOut || platform.WindowExpired) || chatErrorCode("Chat delivery: "+job.LastError) == chatPersonalUnconfirmed {
+			code = chatPersonalUnconfirmed
+		}
+		s.finishChatPersonalDelivery(ctx, job, payload.DeliveryID, "failed", code)
 	}
 }
 
@@ -309,7 +317,7 @@ func (s *server) processChatPersonalNotification(ctx context.Context, record dom
 		return err
 	}
 	if err := s.chatAttachPersonalActions(ctx, actions, result); err != nil {
-		return err
+		log.Printf("Chat personal card controls could not be attached for job %s", job.ID)
 	}
 	s.setChatPersonalDeliveryState(ctx, record, identity, "")
 	// A reply to the card comments on its issue (chat_dm_agent.go).

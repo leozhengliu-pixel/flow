@@ -171,9 +171,14 @@ dialect	./cmd/server	TestChatPersonalFinalLease
 dialect	./cmd/server	TestChatPersonalIdentityOutage
 dialect	./cmd/server	TestChatPersonalIdentityReadRetry
 dialect	./cmd/server	TestChatPersonalLegacyLookup
+dialect	./cmd/server	TestChatPersonalLookupLimit
+dialect	./cmd/server	TestChatPersonalReceipt
 dialect	./cmd/server	TestChatPersonalRecoveryPage
+dialect	./cmd/server	TestChatPersonalRecoverySchedule
+dialect	./cmd/server	TestChatPersonalRename
 dialect	./cmd/server	TestChatPersonalReplacedClaim
 dialect	./cmd/server	TestChatPersonalRestartBeforeEnqueue
+dialect	./cmd/server	TestChatPersonalSecondProvider
 dialect	./cmd/server	TestChatPersonalTwoWorkers
 dialect	./cmd/server	TestChatPolicyBaseline
 dialect	./cmd/server	TestChatPolicyHTTPAdmission
