@@ -154,13 +154,16 @@ func (s *server) requestAPIKeyCredentialValid(ctx context.Context, r *http.Reque
 	}
 	// REST may have already used the admitted policy to select records or
 	// authorize a write. Require that policy to still hold.
-	key := credential.apiKey
-	if (current.Key.Scopes == nil) != (key.Scopes == nil) || !slices.Equal(current.Key.Scopes, key.Scopes) ||
-		apiKeyTeamRestrictionSelected(current.Key) != apiKeyTeamRestrictionSelected(*key) || !slices.Equal(current.Key.TeamIDs, key.TeamIDs) ||
-		!apiKeyAllowsRequest(r, current.Key) {
+	if !admittedKeyPolicyHolds(r, credential.apiKey, current.Key) {
 		return store.ErrAuthForbidden
 	}
 	return nil
+}
+
+func admittedKeyPolicyHolds(r *http.Request, key *domain.APIKey, current domain.APIKey) bool {
+	return (current.Scopes == nil) == (key.Scopes == nil) && slices.Equal(current.Scopes, key.Scopes) &&
+		apiKeyTeamRestrictionSelected(current) == apiKeyTeamRestrictionSelected(*key) && slices.Equal(current.TeamIDs, key.TeamIDs) &&
+		apiKeyAllowsRequest(r, current)
 }
 
 func (s *server) recheckAdmittedAPIKey(ctx context.Context, workspace string, credential authenticatedCredential) (store.APIKeyAuthentication, error) {

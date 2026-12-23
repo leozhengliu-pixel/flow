@@ -50,7 +50,7 @@ func (s *server) listAuditLog(w http.ResponseWriter, r *http.Request) {
 	}
 	entries, err := s.store.ListAuditEntries(r.Context(), workspaceID, query)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not read the audit log")
+		writeStoreFailure(w, err, "Could not read the audit log")
 		return
 	}
 	entries = refineAuditEntries(entries, r)
@@ -187,7 +187,7 @@ func (s *server) listAuditEntryTypes(w http.ResponseWriter, r *http.Request) {
 	}
 	stored, err := s.store.AuditEntryTypeCounts(r.Context(), workspaceID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not read the audit log")
+		writeStoreFailure(w, err, "Could not read the audit log")
 		return
 	}
 	counts := map[string]int{}

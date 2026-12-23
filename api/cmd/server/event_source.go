@@ -917,6 +917,10 @@ func (s *server) writeSharedEventFrame(w http.ResponseWriter, r *http.Request, e
 	// sharedEventFrame just validated this delivery. Retained EventFrames keep
 	// their live validator; this immediate write consumes only this proof.
 	frame.validate = nil
+	if frame.Visible() && !s.streamWritable(w, r) {
+		frame.Close()
+		return true, false
+	}
 	if sidechannel, _ := r.Context().Value(syncV2SidechannelKey{}).(bool); sidechannel {
 		frame.noCursor = true
 	}

@@ -472,7 +472,7 @@ func (s *server) listCodeHostAccounts(w http.ResponseWriter, r *http.Request) {
 	s.importLegacyGitHubLink(r.Context(), userID)
 	accounts, err := s.store.ListCodeHostAccounts(r.Context(), userID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not read connected accounts")
+		writeStoreFailure(w, err, "could not read connected accounts")
 		return
 	}
 	response := codeHostAccountsResponse{Accounts: []codeHostAccountView{}, GitLabInstances: s.gitlabInstances(r.Context(), workspaceKey(r))}
@@ -549,7 +549,7 @@ func (s *server) startGitHubAccountLink(w http.ResponseWriter, r *http.Request) 
 	}
 	state, challenge, err := s.newCodeHostLinkState(r.Context(), codeHostLinkState{UserID: userID, Workspace: workspaceKey(r), CodeHost: domain.CodeHostGitHub, Method: config.Method, ReturnTo: codeHostReturnTo(input.ReturnTo)})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not start GitHub authorization")
+		writeStoreFailure(w, err, "could not start authorization")
 		return
 	}
 	if config.App != nil {
@@ -590,7 +590,7 @@ func (s *server) startGitLabAccountLink(w http.ResponseWriter, r *http.Request) 
 	}
 	state, challenge, err := s.newCodeHostLinkState(r.Context(), codeHostLinkState{UserID: userID, Workspace: workspace, CodeHost: domain.CodeHostGitLab, Method: domain.CodeHostAuthOAuth, ConnectionID: instance.ID, BaseURL: instance.BaseURL, ReturnTo: codeHostReturnTo(input.ReturnTo)})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not start GitLab authorization")
+		writeStoreFailure(w, err, "could not start authorization")
 		return
 	}
 	values := url.Values{"client_id": {app.ApplicationID}, "redirect_uri": {codeHostLinkCallbackURL()}, "response_type": {"code"}, "scope": {strings.Join(gitlabMemberScopes, " ")}, "state": {state}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}}
@@ -704,7 +704,7 @@ func (s *server) linkGitLabAccountToken(w http.ResponseWriter, r *http.Request) 
 	account, err := s.saveCodeHostAccount(r.Context(), r, domain.CodeHostAccount{UserID: userID, CodeHost: domain.CodeHostGitLab, HostName: instance.HostName, BaseURL: instance.BaseURL, ExternalUserID: strconv.FormatInt(user.ID, 10),
 		Login: user.Username, Email: user.CommitEmail, AuthType: domain.CodeHostAuthPAT, Scopes: scopes, WorkspaceKey: s.codeHostWorkspaceURLKey(workspace), ConnectionID: instance.ID}, tokens, workspace)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not save the linked GitLab account")
+		writeStoreFailure(w, err, "Could not save the linked account")
 		return
 	}
 	writeJSON(w, http.StatusOK, s.codeHostAccountView(r.Context(), account))
@@ -949,12 +949,12 @@ func (s *server) unlinkCodeHostAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not read the connected account")
+		writeStoreFailure(w, err, "could not read the connected account")
 		return
 	}
 	s.revokeGitLabMemberToken(r.Context(), account)
 	if _, err := s.store.DeleteCodeHostAccount(r.Context(), userID, account.ID); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not unlink the account")
+		writeStoreFailure(w, err, "could not unlink the account")
 		return
 	}
 	if account.CodeHost == domain.CodeHostGitHub {
@@ -1047,7 +1047,7 @@ func (s *server) putGitLabMemberOAuthApplication(w http.ResponseWriter, r *http.
 	}
 	raw, _ := json.Marshal(gitlabMemberOAuthApp(input))
 	if err := s.store.PutConnectorSecret(r.Context(), gitlabMemberOAuthSecretID(data.Workspace.URLKey, id), raw, time.Now().AddDate(20, 0, 0)); err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not store the OAuth application")
+		writeStoreFailure(w, err, "Could not store the OAuth application")
 		return
 	}
 	updated, err := s.saveGitLabConnection(r.Context(), workspaceKey(r), id, "integration.member_oauth_configured", func(connection *domain.IntegrationConnection, now time.Time) {

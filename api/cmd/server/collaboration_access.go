@@ -248,7 +248,9 @@ func issueUpdateIncludesField(payload json.RawMessage, field string) bool {
 // affect (this server's own change, or a peer's once reloaded). The access
 // they cached is invalidated first, before this returns: until the queued
 // check has run, their next update frame is re-checked before it is applied.
+// Open event streams get their credential checked again as well.
 func (s *server) queueSocketAccessCheck(workspace string, event domain.RealtimeEvent) {
+	s.queueStreamCredentialCheck(workspace, event)
 	if s.realtime == nil || !s.realtime.hasSockets(workspace) {
 		return
 	}
@@ -300,6 +302,7 @@ func (s *server) queueAccountSocketChecks(userID string) {
 	if s.realtime == nil || userID == "" {
 		return
 	}
+	s.recheckStreamCredentials(func(credential *streamCredential) bool { return credential.admitted.userID == userID })
 	for _, workspace := range s.realtime.socketWorkspaces() {
 		s.socketAccess.push(workspace, socketAccessScope{users: map[string]bool{userID: true}}, s.scheduleSocketAccessChecks)
 	}
@@ -634,13 +637,9 @@ func (s *server) socketCredentialValid(r *http.Request) (bool, error) {
 	user := authUser(r)
 	ctx, cancel := context.WithTimeout(s.backgroundWork().serving, 3*time.Second)
 	defer cancel()
-	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
-		header := strings.TrimSpace(r.Header.Get("Authorization"))
-		if !strings.HasPrefix(strings.ToLower(header), "bearer ") {
-			return false, nil
-		}
-		auth, err := s.store.AuthenticateAPIKeyRecord(ctx, workspaceKey(r), secretHash(strings.TrimSpace(header[len("Bearer "):])), applicationApproved)
-		return err == nil && auth.Key.ID == key.ID && auth.User.ID == user.ID, err
+	if _, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
+		err := s.requestAPIKeyCredentialValid(ctx, r)
+		return err == nil, err
 	}
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil {

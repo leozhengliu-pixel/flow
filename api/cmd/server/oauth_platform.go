@@ -199,7 +199,7 @@ func (s *server) getApplicationWebhookSecret(w http.ResponseWriter, r *http.Requ
 	}
 	secret, ok, err := s.store.WebhookSigningSecret(r.Context(), store.ApplicationWebhookSecretRef(data.OAuthApplications[index].ClientID))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not read the webhook signing secret")
+		writeStoreFailure(w, err, "Could not read the webhook signing secret")
 		return
 	}
 	if !ok {

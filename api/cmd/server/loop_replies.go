@@ -187,7 +187,7 @@ func (s *server) replyLoopRun(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, errLoopReplyBusy):
 			writeError(w, http.StatusConflict, err.Error())
 		default:
-			writeError(w, http.StatusInternalServerError, "Could not save the reply")
+			writeStoreFailure(w, err, "Could not save the reply")
 		}
 		return
 	}
