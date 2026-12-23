@@ -214,6 +214,7 @@ dialect	./cmd/server	TestDocumentLegacyBoundary
 dialect	./cmd/server	TestDocumentMetadataFailureBoundary
 dialect	./cmd/server	TestDocumentPointAuthorizationRechecksAPIKey
 dialect	./cmd/server	TestDocumentSubscriberMembershipDifferential
+dialect	./cmd/server	TestDocumentTitleKeepsImplicitOwner
 dialect	./cmd/server	TestDocumentUpdateCollaborationDifferential
 dialect	./cmd/server	TestDocumentUpdateDifferential
 dialect	./cmd/server	TestDocumentUpdateHistoryDifferential

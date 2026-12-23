@@ -1285,6 +1285,27 @@ func (e *residentDocumentEdit) rebaseRecord(ctx context.Context, reader *sqlTx, 
 		if result.conflict {
 			return residentFallback("record conflicts with its stored row")
 		}
+		// Normalization can add an implicit owner to a legacy document.
+		// Keep that grant in the installed image and the reply. If the
+		// stored row normalized to our base and the edit kept its grants,
+		// preserve the stored list in the SQL payload alone.
+		if doc, ok := change.after.(domain.Document); ok && result.unchanged && doc.Creator.ID != "" {
+			before := change.before.(domain.Document)
+			if doc.Creator.ID == before.Creator.ID && reflect.DeepEqual(doc.Permissions, before.Permissions) {
+				var stored struct{ Permissions []domain.DocumentPermission }
+				if err := json.Unmarshal(result.theirs, &stored); err != nil {
+					return err
+				}
+				if len(doc.Permissions) == len(stored.Permissions)+1 {
+					doc.Permissions = stored.Permissions
+					releaseOurs()
+					ours, releaseOurs, err = e.store.encodeMetadataMutationPayload(ctx, doc)
+					if err != nil {
+						return err
+					}
+				}
+			}
+		}
 		if !result.unchanged {
 			if err := e.adoptRebasedRecord(ctx, work, change, kind, result); err != nil {
 				return err
