@@ -32,6 +32,26 @@ export function teamLeaveDisabledReason(data: BootstrapData, team: Team) {
   return undefined
 }
 
+/**
+ * Whether the server refuses the viewer when they join the team on their own,
+ * as far as the loaded settings tell: the team or a parent team, which they
+ * would join with it, requires an invitation.
+ */
+export function teamJoinRefused(data: TeamAccessData, team: Team) {
+  if (data.viewerRole === "guest") return true;
+  if (isWorkspaceAdmin(data)) return false;
+  const chain: string[] = [];
+  for (let id: string | undefined = team.id; id && !chain.includes(id); id = data.teamSettings?.[id]?.parentTeamId) chain.push(id);
+  const role = (teamId: string) => data.teamMembers?.find((member) => member.teamId === teamId && member.userId === data.viewer.id)?.role;
+  return chain.some((id, index) => {
+    // Nothing changes in a team they are in, and an owner adds people to the teams below.
+    if (role(id) || (index > 0 && chain.slice(index).some((parentId) => role(parentId) === "owner"))) return false;
+    const settings = data.teamSettings?.[id];
+    return Boolean(data.teams.find((item) => item.id === id)?.private) || settings?.access === "private" || settings?.access === "restricted"
+      || settings?.membershipRestriction === "members" || settings?.membershipRestriction === "owners";
+  });
+}
+
 /** A private team, or a top-level team restricted to its members. */
 export function isPrivateTeamBoundary(data: Pick<BootstrapData, "teamSettings">, team: Team) {
   const settings = data.teamSettings?.[team.id];
