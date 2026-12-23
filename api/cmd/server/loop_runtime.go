@@ -126,7 +126,7 @@ func (s *server) loopRunnable(data domain.Bootstrap, loop domain.Loop) error {
 func (s *server) listLoopRuns(w http.ResponseWriter, r *http.Request) {
 	data, ok, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), workspaceKey(r), store.MetadataRecordScope{}, "loops", "viewer")
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not load loop runs")
+		writeStoreFailure(w, err, "Could not load loop runs")
 		return
 	}
 	if !ok {
@@ -138,7 +138,7 @@ func (s *server) listLoopRuns(w http.ResponseWriter, r *http.Request) {
 	if s.store.BoundedMetadataEnabled() {
 		found, err = s.store.LoopRecordExists(r.Context(), data.Workspace.URLKey, id)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "Could not load loop runs")
+			writeStoreFailure(w, err, "Could not load loop runs")
 			return
 		}
 	}
@@ -148,7 +148,7 @@ func (s *server) listLoopRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	runs, err := s.store.ListLoopRuns(r.Context(), data.Workspace.URLKey, id, loopRunHistory)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not load loop runs")
+		writeStoreFailure(w, err, "Could not load loop runs")
 		return
 	}
 	viewerID := firstNonEmpty(authUser(r).ID, data.Viewer.ID)

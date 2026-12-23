@@ -75,6 +75,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// Record scope validation checks ambiguity within the selected fields.
 	// server/settings_features.go passes the authorized workspace and actor
 	// to owned settings readers and closes the API key reader after encoding.
+	// The personal key filter checks only fields on each selected row.
+	// The theme condition compares a request string with the actor's settings
+	// in the existing mutation and returns the same record as an unchanged edit.
 	// collaboration_document_read.go copies only the installed stamp and IDs
 	// into the join cursor. The recovery transaction checks the stamp again.
 	// The shared credential check still requires a selected direct team or
@@ -173,9 +176,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "613014e6123e9cb90ba70148b8af9e2d7ca07d95e50518f1720a4162e991aa0e",
+		"../../cmd/server/main.go":               "02edbbcd31a99d53a6f34f6fff232d704196f61e7b57b82cea2510258242f3a5",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
-		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
+		"../../cmd/server/personal_data.go":      "d8c7e1b578dd52051e2138eedb9cf6a4356899b687b069bbf2899b893c3e61db",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
 		// Background comment-action generator: borrows the issue bootstrap
 		// projection for its own run; never reaches request authorization.
@@ -202,7 +205,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "48b2e811a8f6ef5f5133493fce1d56fa77c95fc98307cac52ef3e03dd24ddbcb",
 		// Reject a delayed profile edit using the existing callback image before changing the workspace.
-		"../../cmd/server/settings_features.go": "f7cd10d19db8a68afb1d0b587445b7f4a32bbbab681255f262ee0bab9d405dcd",
+		"../../cmd/server/settings_features.go": "34d522ab3f7f8a3f9c3d6f46214fce2be081a34d358fd1aaf451390d292c51f2",
 		"authz_epoch.go":                        "414016fab93ed9e12f8c216f4025e32d94bd3c38c19b3136c211231042bd61d6",
 		"content_records.go":                    "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
 		// The transaction-local project marker contains only four record key strings.

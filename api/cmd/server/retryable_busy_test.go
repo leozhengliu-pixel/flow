@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -161,6 +165,165 @@ func TestReloadFailureCodes(t *testing.T) {
 	} {
 		if got := requestErrorCode(err); got != want {
 			t.Errorf("code of %q is %q, want %q", err, got, want)
+		}
+	}
+}
+
+func TestSCIMMemberRemovalConflict(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scim.db")
+	repo, err := store.OpenSQLiteTestFixture(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	handler := newHandler(&server{store: repo, authDisabled: true, uploadPath: t.TempDir()})
+	token := requestJSON[store.SCIMToken](t, handler, http.MethodPost, "/api/scim/tokens?workspace=test-workspace", map[string]string{"name": "idp"}, http.StatusCreated)
+	requestJSON[any](t, handler, http.MethodPatch, "/api/workspace/preferences?workspace=test-workspace", map[string]string{"scimDeprovisionAction": "remove"}, http.StatusOK)
+	f := scimFixture{handler: handler, token: token.Secret}
+	const users = "/scim/v2/test-workspace/Users"
+	user := f.call(t, http.MethodPost, users, map[string]string{"userName": "leaver@example.test"}, http.StatusCreated)
+
+	// Hold a second writer while the membership transaction reads its rows.
+	peer, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	race := teamCreateMembershipRaceRace{t: t, database: peer}
+	defer race.release()
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		if strings.Contains(query, "FROM team_memberships m WHERE m.workspace_id=? AND m.user_id=? ORDER BY m.team_id") {
+			race.hook()
+		}
+	})
+	w := (outageRequest{http.MethodDelete, users + "/" + user["id"].(string), "", outageBearer(f.token)}).serve(ctx, handler)
+	if race.writes != 1 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" || w.Header().Get("Content-Type") != scimContentType {
+		t.Fatalf("membership reads %d, status %d, type %q, Retry-After %q", race.writes, w.Code, w.Header().Get("Content-Type"), w.Header().Get("Retry-After"))
+	}
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	requireSCIMError(t, body, "503", "")
+	if _, present := body["scimType"]; present || body["detail"] != store.ErrConcurrentWrite.Error() {
+		t.Fatal("expected a retryable SCIM conflict")
+	}
+}
+
+func TestOAuthTokenWriteConflict(t *testing.T) {
+	db := newScaleDatabase(t)
+	host := httptest.NewServer(db.handler(t, false))
+	defer host.Close()
+	admin := db.login(t, host.URL, db.users[0])
+	app := createConfidentialApp(t, host, admin, db.key, []string{"read"})
+	code := authorizeCode(t, host, admin, db.key, app.ClientID, "read", "")
+	request := outageOAuth("/oauth/token", url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {oauthTestRedirect}}, app.ClientID, app.ClientSecret)
+
+	view, err := db.repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), db.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := uncached((&server{store: view}).exchangeMCPToken)
+	// Force a reload, then move the revision while each reload still holds
+	// its snapshot. The token transaction must check it again before exchange.
+	advance := func() {
+		metadataReloadSourceExec(t, db, `UPDATE workspace_cache_revisions SET revision=revision+1 WHERE workspace_key=? AND kind='metadata'`, db.key)
+	}
+	advance()
+	attempts := 0
+	view.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
+		attempts++
+		return apply()
+	}))
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		if strings.Contains(query, "MAX(head),0) FROM workspace_record_journal_heads") {
+			advance()
+		}
+	})
+	w := request.serve(ctx, handler)
+	if attempts < 2 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
+		t.Fatalf("exchange attempts %d, status %d, Retry-After %q", attempts, w.Code, w.Header().Get("Retry-After"))
+	}
+	var body map[string]string
+	if json.Unmarshal(w.Body.Bytes(), &body) != nil || body["error"] != "temporarily_unavailable" || body["error_description"] != store.ErrConcurrentWrite.Error() {
+		t.Fatal("expected a retryable OAuth conflict")
+	}
+	if pair := outageResponse[oauthTokenPair](t, handler, request, http.StatusOK); pair.AccessToken == "" {
+		t.Fatal("retry did not issue a token")
+	}
+}
+
+func TestProtocolWriteErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		retry string
+	}{
+		{store.ErrConcurrentWrite, "2"},
+		{store.ErrColdMetadataBusy, "5"},
+		{coordination.ErrWorkspaceLockBusy, "1"},
+		{store.ErrWriteLockBusy, "2"},
+		{store.ErrMetadataWorkBudget, "2"},
+		{store.ErrRecordSpoolContended, "2"},
+		{store.ErrDatabaseUnavailable, "2"},
+		{errors.Join(store.ErrDatabaseWriteBusy, store.ErrConcurrentWrite), "2"},
+		{store.ErrResourceAccessChanged, "2"},
+		{errors.Join(store.ErrResourceAccessChanged, store.ErrAuthForbidden), "2"},
+	} {
+		err := fmt.Errorf("operation: %w", tc.err)
+		for _, protocol := range []string{"scim", "oauth"} {
+			w := httptest.NewRecorder()
+			if protocol == "scim" {
+				writeSCIMStoreError(w, err)
+			} else if !writeOAuthStoreUnavailable(w, err) {
+				t.Errorf("OAuth did not handle %v", tc.err)
+				continue
+			}
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != tc.retry {
+				t.Errorf("%s: %v returned %d, Retry-After %q", protocol, tc.err, w.Code, w.Header().Get("Retry-After"))
+				continue
+			}
+			var body map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if protocol == "scim" {
+				requireSCIMError(t, body, "503", "")
+			} else if body["error"] != "temporarily_unavailable" || body["error_description"] == "" {
+				t.Error("expected an OAuth temporary failure")
+			}
+		}
+	}
+}
+
+func TestMutationConflictResponses(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/api/issues", nil)
+	for name, respond := range map[string]func(http.ResponseWriter, error){
+		"mutation":           func(w http.ResponseWriter, err error) { respondMutation(w, err, http.StatusNoContent, nil) },
+		"internal":           func(w http.ResponseWriter, err error) { writeInternalError(w, r, err) },
+		"api":                func(w http.ResponseWriter, err error) { writeErrorFor(w, r, http.StatusBadRequest, err) },
+		"API fallback":       func(w http.ResponseWriter, err error) { writeAPIStoreFailure(w, err, "failed") },
+		"records":            issueRecordsError,
+		"auth":               func(w http.ResponseWriter, err error) { writeAuthCheckFailure(w, err) },
+		"authorization":      func(w http.ResponseWriter, err error) { writeAuthorizationReadFailure(w, r, err) },
+		"coding read":        writeCodingReadFailure,
+		"coding environment": writeCodingEnvironmentError,
+		"coding trigger":     writeCodingTriggerError,
+	} {
+		for _, tc := range []struct {
+			err    error
+			status int
+			retry  string
+		}{
+			{store.ErrConcurrentWrite, http.StatusConflict, ""},
+			{store.ErrResourceAccessChanged, http.StatusServiceUnavailable, "2"},
+			{store.ErrMetadataWorkBudget, http.StatusServiceUnavailable, "2"},
+			{errors.Join(store.ErrDatabaseWriteBusy, store.ErrConcurrentWrite), http.StatusServiceUnavailable, "2"},
+		} {
+			w := httptest.NewRecorder()
+			respond(w, fmt.Errorf("fixture detail: %w", tc.err))
+			if w.Code != tc.status || w.Header().Get("Retry-After") != tc.retry || strings.Contains(w.Body.String(), "fixture detail") {
+				t.Errorf("%s: %v returned %d, Retry-After %q", name, tc.err, w.Code, w.Header().Get("Retry-After"))
+			}
 		}
 	}
 }

@@ -31,9 +31,9 @@ func TestProjectDeliveryBatchRelease(t *testing.T) {
 			const ws = "batch-release"
 			h := newRealtimeHub()
 			srv := &server{realtime: h, authDisabled: true}
-			a, stopA := h.subscribeTransport(ws, "", false)
+			a, stopA := h.subscribeTransport(ws, "", false, h.budget.acquire)
 			defer stopA()
-			b, stopB := h.subscribeTransport(ws, "", false)
+			b, stopB := h.subscribeTransport(ws, "", false, h.budget.acquire)
 			defer stopB()
 			r := scaleRequest(ws, domain.User{})
 			batch := make([]domain.RealtimeEvent, len(tc.events))
@@ -108,7 +108,7 @@ func TestProjectDeliveryBatchAbort(t *testing.T) {
 			const ws = "batch-abort"
 			h := newRealtimeHub()
 			srv := &server{realtime: h, authDisabled: true}
-			a, stop := h.subscribeTransport(ws, "", false)
+			a, stop := h.subscribeTransport(ws, "", false, h.budget.acquire)
 			defer stop()
 			e := domain.RealtimeEvent{ID: "first", Type: "loop_run.progress", Payload: []byte(`{}`)}
 			old := domain.RealtimeEvent{ID: "old", Type: "presence.updated", Payload: []byte(`{"presence":[]}`)}
@@ -158,8 +158,8 @@ func TestProjectDeliveryAfterRelease(t *testing.T) {
 			const ws = "delivery-release"
 			h := newRealtimeHub()
 			srv := &server{realtime: h}
-			a, stopA := h.subscribeTransport(ws, "", false)
-			b, stopB := h.subscribeTransport(ws, "", false)
+			a, stopA := h.subscribeTransport(ws, "", false, h.budget.acquire)
+			b, stopB := h.subscribeTransport(ws, "", false, h.budget.acquire)
 			defer stopB()
 			if kind != "disconnect" {
 				defer stopA()
@@ -194,7 +194,7 @@ func TestProjectDeliveryDuplicateAndEviction(t *testing.T) {
 	const ws = "duplicate"
 	h := newRealtimeHub()
 	start := h.budget.used.Load()
-	sub, stop := h.subscribeTransport(ws, "", false)
+	sub, stop := h.subscribeTransport(ws, "", false, h.budget.acquire)
 	defer stop()
 	e := domain.RealtimeEvent{ID: "retained", Type: "project.updated", AggregateID: "p"}
 	if !sub.push(e) || !sub.push(e) {
@@ -231,7 +231,7 @@ func TestProjectDeliveryConcurrentRelease(t *testing.T) {
 	var subs [n]*realtimeSubscriber
 	var stops [n]func()
 	for i := range n {
-		subs[i], stops[i] = h.subscribeTransport(ws, "", false)
+		subs[i], stops[i] = h.subscribeTransport(ws, "", false, h.budget.acquire)
 	}
 	t.Cleanup(func() {
 		for _, stop := range stops {

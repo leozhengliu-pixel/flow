@@ -2057,7 +2057,7 @@ func (s *server) uploadWorkspaceLogo(w http.ResponseWriter, r *http.Request) {
 	owner := store.FileUpload{WorkspaceKey: data.Workspace.URLKey, UserID: requestActor(s, r).ID, ObjectKey: objectKey, Filename: "logo" + extension, ContentType: contentType, ActualSize: size, Purpose: store.FileUploadPurposeWorkspaceLogo}
 	if err := s.store.RecordStoredUpload(r.Context(), owner, time.Now().UTC()); err != nil {
 		_ = storage.Delete(r.Context(), objectKey)
-		writeError(w, http.StatusInternalServerError, "logo upload failed")
+		writeStoreFailure(w, err, "logo upload failed")
 		return
 	}
 	previous := data.Workspace.LogoURL
@@ -7717,15 +7717,14 @@ func respondMutation(w http.ResponseWriter, err error, success int, value any) {
 }
 
 func respondMutationWithFallback(w http.ResponseWriter, err error, success int, value any, fallback string) {
-	if writeStoreBusy(w, err) {
-		// COLD slot, workspace lock or metadata work budget: retryable.
-		return
-	}
-	if writeMetadataWorkRefused(w, err) {
+	if writeStoreBusy(w, err) || writeMetadataWorkRefused(w, err) {
 		return
 	}
 	if errors.Is(err, store.ErrAuthForbidden) {
 		writeError(w, http.StatusForbidden, "You don't have permission to perform this action")
+		return
+	}
+	if writeStoreConflict(w, err) {
 		return
 	}
 	if errors.Is(err, errManualCustomerEditsDisabled) {
@@ -7766,10 +7765,6 @@ func respondMutationWithFallback(w http.ResponseWriter, err error, success int, 
 	}
 	if errors.Is(err, errConflict) {
 		writeError(w, http.StatusConflict, err.Error())
-		return
-	}
-	if errors.Is(err, store.ErrConcurrentWrite) {
-		writeError(w, http.StatusConflict, store.ErrConcurrentWrite.Error())
 		return
 	}
 	if errors.Is(err, errInvalid) || errors.Is(err, store.ErrInvalidValue) {

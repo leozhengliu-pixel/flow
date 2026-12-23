@@ -259,7 +259,7 @@ func TestScaleEpochLiveCohortDoesNotReadAuthorityPerViewer(t *testing.T) {
 			t.Cleanup(stop)
 		}
 		for range 10 {
-			subscriber, stop := f.service.realtime.subscribeTransport(f.data.Workspace.URLKey, "", true)
+			subscriber, stop := f.service.realtime.subscribeTransport(f.data.Workspace.URLKey, "", true, f.service.realtime.budget.acquire)
 			subscriber.setSyncV2QueueLimit()
 			t.Cleanup(stop)
 		}

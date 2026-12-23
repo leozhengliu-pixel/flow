@@ -100,6 +100,52 @@ func writeMetadataWorkRefused(w http.ResponseWriter, err error) bool {
 	return true
 }
 
+// writeStoreRefusal preserves the retry delay when a store operation
+// reports both a busy database and a concurrent write.
+func writeStoreRefusal(w http.ResponseWriter, err error) bool {
+	return writeStoreBusy(w, err) || writeMetadataWorkRefused(w, err) || writeStoreConflict(w, err)
+}
+
+func writeStoreConflict(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, store.ErrResourceAccessChanged) {
+		writeProjectionBusy(w, busyDeadlineRetryAfter)
+		return true
+	}
+	if errors.Is(err, store.ErrConcurrentWrite) {
+		writeError(w, http.StatusConflict, store.ErrConcurrentWrite.Error())
+		return true
+	}
+	return false
+}
+
+// Delivery clients can retry a temporary failure but treat a 409 as final.
+func writeReceiverConflict(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, store.ErrConcurrentWrite) {
+		return false
+	}
+	status, detail := protocolStoreFailure(w, err)
+	writeError(w, status, detail)
+	return true
+}
+
+func writeReceiverFailure(w http.ResponseWriter, err error, fallback string) {
+	if !writeReceiverConflict(w, err) {
+		writeStoreFailure(w, err, fallback)
+	}
+}
+
+func writeStoreFailure(w http.ResponseWriter, err error, fallback string) {
+	if !writeStoreRefusal(w, err) {
+		writeError(w, http.StatusInternalServerError, fallback)
+	}
+}
+
+func writeAPIStoreFailure(w http.ResponseWriter, err error, fallback string) {
+	if !writeStoreRefusal(w, err) {
+		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, fallback)
+	}
+}
+
 // logReadRefusal records a retryable read refusal (503 + Retry-After) with its
 // cause and the server request id. A client that sends no X-Request-ID gets
 // that id in the X-Request-ID header and the error body's requestId, so the
@@ -136,6 +182,23 @@ func storeReadRetryAfter(err error) time.Duration {
 		return busyDeadlineRetryAfter
 	}
 	return storeBusyRetryAfter(err)
+}
+
+// SCIM and OAuth keep their own error bodies. An exchange that exhausted
+// its database retries can carry both a busy error and a write conflict.
+func protocolStoreFailure(w http.ResponseWriter, err error) (int, string) {
+	if setRetryAfter(w, storeReadRetryAfter(err)) {
+		return http.StatusServiceUnavailable, databaseUnavailableMessage
+	}
+	if errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrMetadataWorkBudget) {
+		setRetryAfter(w, busyDeadlineRetryAfter)
+		return http.StatusServiceUnavailable, "The workspace is temporarily unavailable"
+	}
+	if errors.Is(err, store.ErrConcurrentWrite) {
+		setRetryAfter(w, busyDeadlineRetryAfter)
+		return http.StatusServiceUnavailable, store.ErrConcurrentWrite.Error()
+	}
+	return 0, ""
 }
 
 func databaseReadUnavailable(err error) bool {

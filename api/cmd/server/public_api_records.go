@@ -67,7 +67,7 @@ func (s *server) getTeamRecord(w http.ResponseWriter, r *http.Request) {
 			} else if errors.Is(err, store.ErrMetadataPageBudget) || errors.Is(err, store.ErrMetadataWorkBudget) {
 				writeAPIError(w, http.StatusServiceUnavailable, apiErrorUnavailable, err.Error())
 			} else {
-				writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+				writeAPIStoreFailure(w, err, "Could not load workspace data")
 			}
 			return
 		}
@@ -165,7 +165,7 @@ func (s *server) getIssueLabelRecord(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(err, store.ErrAuthForbidden) {
 				writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 			} else {
-				writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+				writeAPIStoreFailure(w, err, "Could not load workspace data")
 			}
 		}
 		read, err := s.store.BeginResourceDirectoryRead(ctx, workspace, userID, credential, "labels", handed)
@@ -258,7 +258,7 @@ func (s *server) getCycleRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.decorateCycleCapacity(r.Context(), &data); err != nil {
-		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load the cycle")
+		writeAPIStoreFailure(w, err, "Could not load the cycle")
 		return
 	}
 	cycle := s.cycleForViewer(r, &data, data.Cycles[index])
@@ -277,7 +277,7 @@ func (s *server) getProjectRecord(w http.ResponseWriter, r *http.Request) {
 		if s.authDisabled {
 			read, found, err := s.store.BeginInstalledResourcePointRead(context.WithoutCancel(r.Context()), workspaceKey(r), "projects", r.PathValue("id"))
 			if err != nil {
-				writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+				writeAPIStoreFailure(w, err, "Could not load workspace data")
 				return
 			}
 			if !found {
@@ -322,7 +322,7 @@ func (s *server) getProjectRecord(w http.ResponseWriter, r *http.Request) {
 					if errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, sql.ErrNoRows) {
 						writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 					} else {
-						writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+						writeAPIStoreFailure(w, err, "Could not load workspace data")
 					}
 					return
 				}
@@ -356,7 +356,7 @@ func (s *server) getInitiativeRecord(w http.ResponseWriter, r *http.Request) {
 		if s.authDisabled {
 			read, found, err := s.store.BeginInstalledResourcePointRead(context.WithoutCancel(r.Context()), workspaceKey(r), "initiatives", r.PathValue("id"))
 			if err != nil {
-				writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+				writeAPIStoreFailure(w, err, "Could not load workspace data")
 				return
 			}
 			if !found {
@@ -401,7 +401,7 @@ func (s *server) getInitiativeRecord(w http.ResponseWriter, r *http.Request) {
 					if errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, sql.ErrNoRows) {
 						writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 					} else {
-						writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+						writeAPIStoreFailure(w, err, "Could not load workspace data")
 					}
 					return
 				}

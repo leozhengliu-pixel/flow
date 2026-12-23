@@ -125,12 +125,12 @@ func (s *server) registerOAuthClient(w http.ResponseWriter, r *http.Request) {
 	}
 	client := domain.OAuthClient{ClientName: strings.TrimSpace(input.ClientName), ClientURI: input.ClientURI, LogoURI: input.LogoURI, RedirectURIs: normalizedStrings(input.RedirectURIs), GrantTypes: normalizedStrings(input.GrantTypes), ResponseTypes: normalizedStrings(input.ResponseTypes), TokenEndpointAuthMethod: input.TokenEndpointAuthMethod, CreatedAt: time.Now().UTC()}
 	if existing, found, findErr := s.store.FindOAuthClientByMetadata(r.Context(), client); findErr != nil {
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "Could not look up client")
+		writeOAuthStoreError(w, findErr, "Could not look up client")
 		return
 	} else if found {
 		existing.RedirectURIs = store.MergeOAuthRedirectURIs(existing.RedirectURIs, client.RedirectURIs)
 		if err := s.store.UpdateOAuthClient(r.Context(), existing); err != nil {
-			writeOAuthError(w, http.StatusInternalServerError, "server_error", "Could not update client")
+			writeOAuthStoreError(w, err, "Could not update client")
 			return
 		}
 		writeJSON(w, http.StatusOK, existing)
@@ -143,7 +143,7 @@ func (s *server) registerOAuthClient(w http.ResponseWriter, r *http.Request) {
 	}
 	client.ClientID = clientID
 	if err := s.store.RegisterOAuthClient(r.Context(), client); err != nil {
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "Could not register client")
+		writeOAuthStoreError(w, err, "Could not register client")
 		return
 	}
 	writeJSON(w, http.StatusCreated, client)
@@ -252,7 +252,7 @@ func (s *server) decideOAuthAuthorization(w http.ResponseWriter, r *http.Request
 			return nil
 		})
 		if err != nil {
-			writeOAuthError(w, 500, "server_error", "Could not request application approval")
+			writeOAuthStoreError(w, err, "Could not request application approval")
 			return
 		}
 		writeOAuthError(w, http.StatusForbidden, "access_denied", "Workspace administrator approval is required for this application and its requested scopes")
@@ -276,7 +276,7 @@ func (s *server) decideOAuthAuthorization(w http.ResponseWriter, r *http.Request
 	grant.ClientAuthRequired = input.CodeChallenge == ""
 	_, err = s.store.CreateOAuthAuthorizationGrant(r.Context(), code, grant, domain.OAuthAuthorization{ID: authorizationID, ClientID: client.ClientID, ClientName: client.ClientName, UserID: actor.ID, Scopes: scopes, CreatedAt: time.Now().UTC()}, applicationApproved)
 	if err != nil {
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "Could not authorize client")
+		writeOAuthStoreError(w, err, "Could not authorize client")
 		return
 	}
 	s.recordAudit(r.Context(), workspace.Workspace.URLKey, newAuditEntry(actor, "authorized", "oauth_authorization", authorizationID, map[string]any{"clientId": client.ClientID, "clientName": client.ClientName, "scopes": scopes, "actor": firstNonEmpty(input.Actor, "user")}))
@@ -475,9 +475,16 @@ func writeOAuthError(w http.ResponseWriter, status int, code, description string
 }
 
 func writeOAuthStoreUnavailable(w http.ResponseWriter, err error) bool {
-	if !setRetryAfter(w, storeReadRetryAfter(err)) {
+	status, detail := protocolStoreFailure(w, err)
+	if status == 0 {
 		return false
 	}
-	writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", databaseUnavailableMessage)
+	writeOAuthError(w, status, "temporarily_unavailable", detail)
 	return true
+}
+
+func writeOAuthStoreError(w http.ResponseWriter, err error, fallback string) {
+	if !writeOAuthStoreUnavailable(w, err) {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", fallback)
+	}
 }

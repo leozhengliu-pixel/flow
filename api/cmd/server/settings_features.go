@@ -44,10 +44,34 @@ func (s *server) getUserSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, settings)
 }
 
+// Older settings can omit the theme or store an empty string for System.
+func normalizedInterfaceTheme(theme string) string {
+	switch value := strings.ToLower(theme); value {
+	case "", "system", "system preference":
+		return "system"
+	case "light", "dark":
+		return value
+	default:
+		return ""
+	}
+}
+
 func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 	var patch map[string]json.RawMessage
 	if !decodeJSON(w, r, &patch) {
 		return
+	}
+	var expectedTheme string
+	if raw, ok := patch["expectedInterfaceTheme"]; ok {
+		var value *string
+		if json.Unmarshal(raw, &value) == nil && value != nil {
+			expectedTheme = normalizedInterfaceTheme(*value)
+		}
+		if expectedTheme == "" {
+			writeError(w, http.StatusBadRequest, errInvalid.Error())
+			return
+		}
+		delete(patch, "expectedInterfaceTheme")
 	}
 	actor := requestActor(s, r)
 	var updated domain.UserSettings
@@ -55,11 +79,16 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 		if _, named := patch["username"]; named && workspaceIdentityErased(data, actor.ID) {
 			return store.ErrAuthForbidden
 		}
-		input, err := mergeSettingsPatch(data.UserSettings[actor.ID], patch, "userId", "updatedAt", "commitSigningKey", "personalSettingsVersion")
+		stored, exists := data.UserSettings[actor.ID]
+		if expectedTheme != "" && normalizedInterfaceTheme(stored.InterfaceTheme) != expectedTheme {
+			updated = stored
+			return store.ErrNoMutation
+		}
+		input, err := mergeSettingsPatch(stored, patch, "userId", "updatedAt", "commitSigningKey", "personalSettingsVersion")
 		if err != nil {
 			return err
 		}
-		if _, ok := patch["username"]; ok && input.Username != data.UserSettings[actor.ID].Username {
+		if _, ok := patch["username"]; ok && input.Username != stored.Username {
 			input.Username = normalizeUsernameInput(input.Username)
 			if input.Username != "" && !validUsername(input.Username) {
 				return errInvalid
@@ -83,7 +112,7 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 		if err := validateCodingToolSettings(&input); err != nil {
 			return err
 		}
-		if stored, ok := data.UserSettings[actor.ID]; ok && unchangedEdit(stored, input) {
+		if exists && unchangedEdit(stored, input) {
 			updated = stored
 			return store.ErrNoMutation
 		}
@@ -1319,6 +1348,10 @@ func secretHash(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func personalAPIKey(key domain.APIKey) bool {
+	return key.OAuthClientID == "" && key.AuthorizationID == "" && key.GrantType == ""
+}
+
 func publicAPIKey(key domain.APIKey) domain.APIKey {
 	key.SecretHash = ""
 	key.ClientSecretHash = ""
@@ -1457,7 +1490,9 @@ func (s *server) listAPIKeys(w http.ResponseWriter, r *http.Request) {
 	defer read.Close()
 	result := make([]domain.APIKey, 0, len(read.Data.APIKeys))
 	for _, item := range read.Data.APIKeys {
-		result = append(result, publicAPIKey(item))
+		if personalAPIKey(item) {
+			result = append(result, publicAPIKey(item))
+		}
 	}
 	writeJSON(w, http.StatusOK, result)
 }

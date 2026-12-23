@@ -91,6 +91,8 @@ type authenticatedCredential struct {
 	userID       string
 	sessionToken string
 	apiKey       *domain.APIKey
+	// checkedAt is a time before the credential was read.
+	checkedAt time.Time
 }
 
 func (s *server) authenticate(next http.Handler) http.Handler {
@@ -130,6 +132,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 		// header was supplied. Otherwise a bearer token that lacks a required
 		// scope could be accidentally upgraded by an ambient cookie session.
 		authorizationHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+		checkedAt := time.Now()
 		var user domain.User
 		var apiKey *domain.APIKey
 		var apiWorkspace string
@@ -186,7 +189,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			user.Via = via
 		}
 		ctx := context.WithValue(s.withAuditRequest(r, user, apiKey), authUserContextKey{}, user)
-		ctx = context.WithValue(ctx, authenticatedCredentialKey{}, authenticatedCredential{userID: user.ID, sessionToken: sessionToken, apiKey: apiKey})
+		ctx = context.WithValue(ctx, authenticatedCredentialKey{}, authenticatedCredential{userID: user.ID, sessionToken: sessionToken, apiKey: apiKey, checkedAt: checkedAt})
 		if apiKey != nil {
 			ctx = context.WithValue(ctx, apiKeyContextKey{}, *apiKey)
 			ctx = context.WithValue(ctx, workspaceKeyContextKey{}, apiWorkspace)
@@ -258,7 +261,7 @@ func writeAuthCheckFailure(w http.ResponseWriter, err error) bool {
 	case writeRequestCanceled(w, err), writeStoreReadUnavailable(w, err):
 		return true
 	default:
-		writeError(w, http.StatusInternalServerError, internalErrorMessage)
+		writeStoreFailure(w, err, internalErrorMessage)
 		return true
 	}
 }
@@ -2479,7 +2482,7 @@ func (s *server) resendVerification(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.store.RequestEmailVerification(r.Context(), input.Email)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not create verification request")
+		writeStoreFailure(w, err, "Could not create verification request")
 		return
 	}
 	if token != "" && s.mailer != nil {
@@ -2604,7 +2607,7 @@ func (s *server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.store.RequestPasswordReset(r.Context(), input.Email)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not create reset request")
+		writeStoreFailure(w, err, "Could not create reset request")
 		return
 	}
 	response := map[string]any{"sent": true}
@@ -2669,7 +2672,7 @@ func (s *server) magicLink(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.store.RequestLoginToken(r.Context(), input.Email)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not create login link")
+		writeStoreFailure(w, err, "Could not create login link")
 		return
 	}
 	if token != "" && s.mailer != nil {

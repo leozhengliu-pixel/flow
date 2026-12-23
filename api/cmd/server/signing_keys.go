@@ -109,7 +109,7 @@ func (s *server) addCommitSigningKey(w http.ResponseWriter, r *http.Request) {
 	if store.SigningKeyStorageConfigured() {
 		if err := s.store.PutCodingSigningKey(r.Context(), actor.ID, parsed.Format, parsed.Fingerprint, []byte(strings.TrimSpace(input.PrivateKey))); err != nil {
 			slog.ErrorContext(r.Context(), "commit signing key material not stored", "user_id", actor.ID, "error", err.Error())
-			writeError(w, http.StatusInternalServerError, "the signing key could not be stored; try again")
+			writeStoreFailure(w, err, "the signing key could not be stored; try again")
 			return
 		}
 		storedMaterial = true
@@ -138,7 +138,7 @@ func (s *server) removeCommitSigningKey(w http.ResponseWriter, r *http.Request) 
 	if _, settings, ok := s.accountCollections(r.Context(), workspaceKey(r), actor.ID, false); ok && settings.CommitSigningKey != nil {
 		if err := s.store.DeleteSigningKeyMaterial(r.Context(), actor.ID); err != nil {
 			slog.ErrorContext(r.Context(), "commit signing key material not deleted", "user_id", actor.ID, "error", err.Error())
-			writeError(w, http.StatusInternalServerError, "the signing key could not be removed; try again")
+			writeStoreFailure(w, err, "the signing key could not be removed; try again")
 			return
 		}
 	}

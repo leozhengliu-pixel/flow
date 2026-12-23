@@ -69,7 +69,7 @@ func (s *server) publicMetadataFrom(w http.ResponseWriter, r *http.Request, read
 		if errors.Is(err, store.ErrAuthForbidden) {
 			writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 		} else {
-			writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+			writeAPIStoreFailure(w, err, "Could not load workspace data")
 		}
 		return data, false
 	}
@@ -294,7 +294,7 @@ func publicDirectoryError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrAuthForbidden):
 		writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 	default:
-		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+		writeAPIStoreFailure(w, err, "Could not load workspace data")
 	}
 }
 
@@ -621,7 +621,7 @@ func (s *server) listCyclesConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.decorateCycleCapacity(r.Context(), &data); err != nil {
-		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load cycles")
+		writeAPIStoreFailure(w, err, "Could not load cycles")
 		return
 	}
 	teams := visibleTeamSet(data)
@@ -844,7 +844,7 @@ func (s *server) listDocumentsConnection(w http.ResponseWriter, r *http.Request)
 	if query := strings.TrimSpace(r.URL.Query().Get("query")); query != "" {
 		matches, err := s.rankDocumentMatches(r.Context(), data.Workspace.URLKey, items, query, false)
 		if err != nil {
-			writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not search documents")
+			writeAPIStoreFailure(w, err, "Could not search documents")
 			return
 		}
 		items = []domain.Document{}
@@ -902,7 +902,7 @@ func publicResourceDirectoryError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusServiceUnavailable, apiErrorInternal, "Workspace snapshot is busy; retry later")
 		return
 	}
-	writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+	writeAPIStoreFailure(w, err, "Could not load workspace data")
 }
 
 // listBoundedResourceConnection retains the policy graph and at most one page
@@ -1113,7 +1113,7 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 			})
 		}
 		if err != nil {
-			writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not search documents")
+			writeAPIStoreFailure(w, err, "Could not search documents")
 			return nil
 		}
 	}
@@ -1728,7 +1728,7 @@ func (s *server) listCommentsConnection(w http.ResponseWriter, r *http.Request) 
 		if s.authDisabled {
 			read, found, err := s.store.BeginInstalledResourcePointRead(context.WithoutCancel(r.Context()), workspaceKey(r), kind, ref)
 			if err != nil {
-				writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+				writeAPIStoreFailure(w, err, "Could not load workspace data")
 				return domain.Bootstrap{}, nil, false
 			}
 			if !found {
@@ -1771,7 +1771,7 @@ func (s *server) listCommentsConnection(w http.ResponseWriter, r *http.Request) 
 			if errors.Is(err, store.ErrAuthForbidden) || isNoRows(err) {
 				writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 			} else {
-				writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+				writeAPIStoreFailure(w, err, "Could not load workspace data")
 			}
 			return domain.Bootstrap{}, nil, false
 		}
@@ -1892,7 +1892,7 @@ func (s *server) listCommentsConnection(w http.ResponseWriter, r *http.Request) 
 			} else if errors.Is(err, store.ErrAuthForbidden) || isNoRows(err) {
 				writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 			} else {
-				writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+				writeAPIStoreFailure(w, err, "Could not load workspace data")
 			}
 			return
 		}
@@ -1908,7 +1908,7 @@ func (s *server) listCommentsConnection(w http.ResponseWriter, r *http.Request) 
 		var selected store.ResourceDirectoryToken
 		found, exact := false, false
 		if err := read.Reserve(ctx, 256); err != nil {
-			writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+			writeAPIStoreFailure(w, err, "Could not load workspace data")
 			return
 		}
 		err = read.Visit(ctx, func(value *store.ResourceDirectoryValue) error {
@@ -1932,7 +1932,7 @@ func (s *server) listCommentsConnection(w http.ResponseWriter, r *http.Request) 
 			if errors.Is(err, store.ErrAuthForbidden) || isNoRows(err) {
 				writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 			} else {
-				writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+				writeAPIStoreFailure(w, err, "Could not load workspace data")
 			}
 			return
 		}
@@ -1942,7 +1942,7 @@ func (s *server) listCommentsConnection(w http.ResponseWriter, r *http.Request) 
 		}
 		document, err := read.LoadHeader(ctx, selected)
 		if err != nil {
-			writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+			writeAPIStoreFailure(w, err, "Could not load workspace data")
 			return
 		}
 		defer document.Close()

@@ -560,7 +560,7 @@ func (s *server) cancelLoopRun(w http.ResponseWriter, r *http.Request) {
 		// A run on the agent worker stops at once (agent_worker_loop.go).
 		_, _ = s.store.RequestLoopRunCancel(r.Context(), workspace, runID)
 	} else if requested, err := s.store.RequestLoopRunCancel(r.Context(), workspace, runID); err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not cancel the run")
+		writeStoreFailure(w, err, "Could not cancel the run")
 		return
 	} else if !requested {
 		// No process holds the run: finish it here.
@@ -627,7 +627,7 @@ func (s *server) listLoopRunEvents(w http.ResponseWriter, r *http.Request) {
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 	events, err := s.store.LoopRunEvents(r.Context(), data.Workspace.URLKey, runID, after)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not load run events")
+		writeStoreFailure(w, err, "Could not load run events")
 		return
 	}
 	writeJSON(w, http.StatusOK, events)

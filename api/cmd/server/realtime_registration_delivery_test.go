@@ -21,7 +21,7 @@ func TestRealtimeRegistrationViewers(t *testing.T) {
 			t.Errorf("%s got total=%d ready=%d want 2/%d", id, got.total, got.ready, ready)
 		}
 	}
-	sub, stop, _, err := h.subscribeWithHead("ws", "", false, false, func() (int64, error) {
+	sub, stop, _, err := h.subscribeWithHead("ws", "", false, false, h.budget.acquire, func() (int64, error) {
 		check("during-head", 1)
 		h.publish("ws", domain.RealtimeEvent{ID: "new", Type: "project.updated", Seq: 2})
 		return 1, nil
@@ -46,7 +46,7 @@ func TestRealtimeRegistrationProjectJournal(t *testing.T) {
 			ws, id := f.data.Workspace.URLKey, f.data.Workspace.ID
 			url := f.host.URL + "/api/projects"
 			project := authRequest[domain.Project](t, f.admin, http.MethodPost, url, map[string]any{"name": "Subscription", "teamIds": []string{f.data.Teams[0].ID}}, ws, http.StatusCreated)
-			sub, stop, cursor, err := f.service.realtime.subscribeWithHead(ws, "", false, true, func() (int64, error) {
+			sub, stop, cursor, err := f.service.realtime.subscribeWithHead(ws, "", false, true, f.service.realtime.budget.acquire, func() (int64, error) {
 				head, err := repo.RecordJournalHead(t.Context(), id)
 				if err != nil {
 					return 0, err

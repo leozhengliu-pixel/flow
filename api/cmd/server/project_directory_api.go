@@ -148,7 +148,7 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 				} else if errors.Is(err, store.ErrAuthForbidden) {
 					writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 				} else {
-					writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load workspace data")
+					writeAPIStoreFailure(w, err, "Could not load workspace data")
 				}
 				return
 			}
