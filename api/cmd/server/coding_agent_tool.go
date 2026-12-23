@@ -89,9 +89,9 @@ func (s *server) startCodingSessionFromTool(ctx context.Context, actor mcpActor,
 			trigger.Source = domain.CodingSourceAgentChat
 		}
 		if !inLoop && withIssue.AnchorTaskID != "" {
-			// Only the delegator's request belongs to the delegation. Other
-			// callers keep their own identity and their own session.
-			trigger.OwnSessionOnly = true
+			// Editors share the delegation's session. The requester remains
+			// the author of the turn, including when the agent posts it.
+			trigger.AnchorTaskID, trigger.IdempotencyKey = withIssue.AnchorTaskID, withIssue.IdempotencyKey
 			task, err := s.store.AgentTask(ctx, workspace, withIssue.AnchorTaskID)
 			if err != nil {
 				return nil, err
@@ -100,12 +100,9 @@ func (s *server) startCodingSessionFromTool(ctx context.Context, actor mcpActor,
 			if ownAgent && actor.AuthorizationUserID == "" && task.CreatorID != "" {
 				trigger.CreatorID = task.CreatorID
 			}
-			if task.CreatorID == trigger.CreatorID {
-				trigger.AnchorTaskID, trigger.IdempotencyKey = withIssue.AnchorTaskID, withIssue.IdempotencyKey
-				if ownAgent {
-					trigger.Source = domain.CodingSourceIssue
-					trigger.CheckIntent = false
-				}
+			if ownAgent && task.CreatorID == trigger.CreatorID {
+				trigger.Source = domain.CodingSourceIssue
+				trigger.CheckIntent = false
 			}
 		}
 	}
@@ -126,7 +123,9 @@ func (s *server) startCodingSessionFromTool(ctx context.Context, actor mcpActor,
 			return codingToolError{Code: domain.CodingErrPermissionDenied, Error: "You cannot change this issue."}, nil
 		}
 		if guestRequest {
+			trigger.AnchorTaskID, trigger.IdempotencyKey = "", ""
 			trigger.OwnSessionOnly = true
+			trigger.Settings.TrustedExternalSources = nil
 			if !trigger.Issue.Origin.External {
 				trigger.Issue.Origin = coding.ExternalOrigin{External: true, Source: "guest:" + view.Viewer.ID, Label: firstNonEmpty(view.Viewer.DisplayName, view.Viewer.Name)}
 			}

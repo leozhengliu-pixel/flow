@@ -78,19 +78,38 @@ func TestCodingToolRequester(t *testing.T) {
 			t.Fatal("expected the delegation session")
 		}
 	}
-	// A follow-up by another editor also runs as that person.
-	actor := mcpActor{WorkspaceKey: f.key, User: app.User(), AuthorizationUserID: f.people["author"].ID}
-	if _, err := f.service.callFlowTool(mcpRouteContext(ctx, actor), actor, startCodingSessionTool, map[string]any{"issueId": issue.ID, "prompt": "Fix the bug", "environmentId": "web"}); err != nil {
-		t.Fatal(err)
-	}
-	if len(fake.sessions) != 2 {
-		t.Fatal("expected a separate session for the editor")
-	}
-	for _, session := range fake.sessions {
-		if session.CreatorID == f.people["admin"].ID && len(fake.turns(session.ID)) != 1 {
-			t.Error("unexpected turn on the delegation")
+	// An editor joins the delegation under their own name, even without a
+	// repository choice. A guest waits separately for approval.
+	ask := func(user domain.User, person, prompt string) {
+		t.Helper()
+		actor := mcpActor{WorkspaceKey: f.key, User: user, AuthorizationUserID: f.people[person].ID}
+		if _, err := f.service.callFlowTool(mcpRouteContext(ctx, actor), actor, startCodingSessionTool, map[string]any{"issueId": issue.ID, "prompt": prompt}); err != nil {
+			t.Fatal(err)
 		}
 	}
+	ask(app.User(), "author", "Fix the second bug")
+	if len(fake.sessions) != 1 {
+		t.Error("editor should join the delegation")
+	}
+	ask(app.User(), "guest", "Fix the third bug")
+	ask(app.User(), "outsider", "Fix the fourth bug")
+	ask(f.people["colleague"], "", "Fix the second bug")
+	if len(fake.sessions) != 2 {
+		t.Errorf("expected delegation and guest approval, got %d sessions", len(fake.sessions))
+	}
+	for _, session := range fake.sessions {
+		turns := fake.turns(session.ID)
+		if session.CreatorID == f.people["guest"].ID {
+			if session.Phase != domain.CodingPhaseAwaitingApproval || session.AgentSessionID == issue.AgentSessionID {
+				t.Error("guest needs separate approval")
+			}
+			continue
+		}
+		if session.AgentSessionID != issue.AgentSessionID || session.CreatorID != f.people["admin"].ID || len(turns) != 3 || turns[1].AuthorID != f.people["author"].ID || turns[2].AuthorID != f.people["colleague"].ID {
+			t.Errorf("delegation should contain the original request and both editors' own turns, got %d turns", len(turns))
+		}
+	}
+	call(issue.ID, app.User(), "outsider", false, false)
 	call(issue.ID, app.User(), "author", true, false)
 	call(issue.ID, app.User(), "guest", true, true)
 }

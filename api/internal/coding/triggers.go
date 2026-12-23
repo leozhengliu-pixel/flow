@@ -420,7 +420,10 @@ func (t *Triggers) continueIssueSession(ctx context.Context, trigger IssueTrigge
 	if err != nil {
 		return TriggerResult{}, false, fmt.Errorf("coding trigger: sessions: %w", err)
 	}
-	if trigger.OwnSessionOnly {
+	if trigger.AnchorTaskID != "" {
+		// A newer, separate request for approval belongs to its requester.
+		sessions = slices.DeleteFunc(slices.Clone(sessions), func(session domain.CodingSession) bool { return session.AgentSessionID != trigger.AnchorTaskID })
+	} else if trigger.OwnSessionOnly {
 		sessions = slices.DeleteFunc(slices.Clone(sessions), func(session domain.CodingSession) bool { return session.CreatorID != trigger.CreatorID })
 	}
 	session, ok := latestOpenSession(sessions)
@@ -435,7 +438,7 @@ func (t *Triggers) continueIssueSession(ctx context.Context, trigger IssueTrigge
 			return TriggerResult{Outcome: OutcomeNotStarted, Session: &session, Approval: true, NotificationPending: true}, true, &NotificationError{Step: "approval", Err: err}
 		}
 	}
-	if trigger.AnchorTaskID != "" && session.AgentSessionID == trigger.AnchorTaskID && trigger.EnvironmentID == "" {
+	if trigger.AnchorTaskID != "" && trigger.Source == domain.CodingSourceIssue && trigger.EnvironmentID == "" {
 		// The same anchor again (a retried delegation): nothing new to do.
 		return TriggerResult{Outcome: OutcomeStarted, Session: &session}, true, nil
 	}
@@ -455,8 +458,12 @@ func (t *Triggers) continueIssueSession(ctx context.Context, trigger IssueTrigge
 	if trigger.Source == domain.CodingSourceLoop && !LoopEnvironmentAllowed(trigger.Settings, session.EnvironmentID) {
 		return TriggerResult{}, true, &TriggerError{Code: domain.CodingErrRepoNotInPolicy, Message: "The issue's coding session uses a repository that is not open to Loops."}
 	}
+	key := trigger.IdempotencyKey
+	if trigger.AnchorTaskID != "" {
+		key += ":" + trigger.CreatorID
+	}
 	updated, err := t.Starter.PromptCodingSession(ctx, trigger.WorkspaceKey, session.ID, Turn{
-		ID: turnID(trigger.WorkspaceKey, session.ID, trigger.IdempotencyKey, prompt), Prompt: prompt, AuthorID: trigger.CreatorID, Kind: TurnKindFollowUp,
+		ID: turnID(trigger.WorkspaceKey, session.ID, key, prompt), Prompt: prompt, AuthorID: trigger.CreatorID, Kind: TurnKindFollowUp,
 	})
 	if err != nil {
 		return TriggerResult{}, true, err
