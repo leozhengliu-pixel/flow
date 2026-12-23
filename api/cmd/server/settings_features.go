@@ -1308,6 +1308,10 @@ func secretHash(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func personalAPIKey(key domain.APIKey) bool {
+	return key.OAuthClientID == "" && key.AuthorizationID == "" && key.GrantType == ""
+}
+
 func publicAPIKey(key domain.APIKey) domain.APIKey {
 	key.SecretHash = ""
 	key.ClientSecretHash = ""
@@ -1446,7 +1450,9 @@ func (s *server) listAPIKeys(w http.ResponseWriter, r *http.Request) {
 	defer read.Close()
 	result := make([]domain.APIKey, 0, len(read.Data.APIKeys))
 	for _, item := range read.Data.APIKeys {
-		result = append(result, publicAPIKey(item))
+		if personalAPIKey(item) {
+			result = append(result, publicAPIKey(item))
+		}
 	}
 	writeJSON(w, http.StatusOK, result)
 }

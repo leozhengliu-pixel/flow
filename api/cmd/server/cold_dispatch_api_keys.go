@@ -204,7 +204,7 @@ func (s *server) updateAPIKeyWithStore(w http.ResponseWriter, r *http.Request, r
 			data.ViewerRole = "admin"
 		}
 		index := slices.IndexFunc(data.APIKeys, func(key domain.APIKey) bool {
-			return key.ID == id && key.RevokedAt == nil && (key.CreatorID == actor.ID || workspaceAdminRole(data.ViewerRole))
+			return key.ID == id && key.RevokedAt == nil && personalAPIKey(key) && (key.CreatorID == actor.ID || workspaceAdminRole(data.ViewerRole))
 		})
 		if index < 0 {
 			return "", errNotFound
@@ -298,7 +298,7 @@ func (s *server) rotateAPIKeySecretWithStore(w http.ResponseWriter, r *http.Requ
 	var rotated domain.APIKey
 	err := repo.MutateWorkspaceScoped(r.Context(), workspaceKey(r), "api_key.secret_rotated", id, nil, store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "apiKeys", ID: id}}}, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.APIKeys, func(key domain.APIKey) bool {
-			return key.ID == id && key.RevokedAt == nil && (key.CreatorID == actor.ID || strings.EqualFold(data.ViewerRole, "admin") || strings.EqualFold(data.ViewerRole, "owner"))
+			return key.ID == id && key.RevokedAt == nil && personalAPIKey(key) && (key.CreatorID == actor.ID || workspaceAdminRole(data.ViewerRole))
 		})
 		if index < 0 {
 			return errNotFound
