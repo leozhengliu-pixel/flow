@@ -969,6 +969,7 @@ dialect	./internal/store	TestAppendingDifferential
 dialect	./internal/store	TestAppendingFirstShapeAndConcurrent
 dialect	./internal/store	TestAppendingInvalidScopeOutcomes
 dialect	./internal/store	TestAppendingRejectsAndRollsBack
+dialect	./internal/store	TestApplicationDeliveryLeaseTakeover
 dialect	./internal/store	TestApplicationIdentityIDsAllocations
 dialect	./internal/store	TestApplicationIdentityIDsBounds
 dialect	./internal/store	TestApplicationIdentityIDsOwnership
