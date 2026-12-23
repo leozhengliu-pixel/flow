@@ -120,6 +120,7 @@ dialect	./cmd/server	TestAttachmentVisibilityRetriesPolicyChange
 dialect	./cmd/server	TestAuthenticationPolicyDifferential
 dialect	./cmd/server	TestAuthorizationCancellationAndBoundaries
 dialect	./cmd/server	TestAuthorizationFallbackClosure
+dialect	./cmd/server	TestAuthorizedApplicationWebhooksFollowTheirPeople
 dialect	./cmd/server	TestAuthorizationIngressBoundaries
 dialect	./cmd/server	TestBackgroundColdContext
 dialect	./cmd/server	TestBackgroundColdWork

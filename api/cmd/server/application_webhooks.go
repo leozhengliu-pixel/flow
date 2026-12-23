@@ -240,7 +240,8 @@ func (s *server) storeApplicationWebhookSecret(r *http.Request, app domain.OAuth
 // applications a workspace has installed or the teams they reach.
 func applicationWebhookLifecycleEvent(eventType string) bool {
 	return strings.HasPrefix(eventType, "application.") || strings.HasPrefix(eventType, "oauth_authorization.") ||
-		slices.Contains([]string{"team.created", "team.updated", "team.archived", "team.unarchived", "team.deleted", "team.settings_updated", "oauth_application.deleted"}, eventType)
+		slices.Contains([]string{"team.created", "team.updated", "team.archived", "team.unarchived", "team.deleted", "team.settings_updated", "oauth_application.deleted",
+			"workspace_member.suspended", "workspace_member.resumed", "workspace_member.removed"}, eventType)
 }
 
 // oauthApplicationsByClient indexes every workspace's OAuth applications.
@@ -353,8 +354,8 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 	var data domain.Bootstrap
 	var ok bool
 	if bounded {
-		// The managed hooks whole, live grant headers and reachable team IDs:
-		// all the reconcile reads of these fields.
+		// The managed hooks whole and live grant headers: all the reconcile
+		// reads of these fields.
 		read, found, err := s.store.BeginApplicationWebhookReconcileRead(ctx, workspace, registry.configured)
 		if err != nil {
 			if !s.skipUncoveredWorkspace("Application webhooks", workspace, err) {
@@ -368,7 +369,7 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		defer read.Close()
 		data, ok = read.Data, true
 	} else {
-		data, ok = s.store.WorkspaceMetadataFields(workspace, "webhooks", "oauthAuthorizations", "teams")
+		data, ok = s.store.WorkspaceMetadataFields(workspace, "webhooks", "oauthAuthorizations")
 	}
 	if !ok {
 		return
@@ -418,21 +419,37 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		sort.Strings(teams)
 		authorized[installation.ClientID] = desiredApplicationWebhook{teamIDs: teams, appUserID: installation.UserID, installer: installation.InstalledBy, withoutRealtime: installation.WithoutRealtime}
 	}
+	// A person's own authorization reaches the public teams that person may
+	// read. Several people's add up. One who left no longer counts.
+	var grants []domain.OAuthAuthorization
+	var people []string
 	for _, grant := range data.OAuthAuthorizations {
-		if grant.RevokedAt != nil || grant.ClientID == "" {
+		_, installed := authorized[grant.ClientID]
+		_, hadHook := existing[grant.ClientID]
+		if grant.RevokedAt != nil || grant.ClientID == "" || installed || !hadHook && !applicationWebhookConfigured(apps[grant.ClientID]) {
 			continue
 		}
-		if _, ok := authorized[grant.ClientID]; ok {
+		grants, people = append(grants, grant), append(people, grant.UserID)
+	}
+	slices.Sort(people)
+	readable, err := s.store.ApplicationGrantTeams(ctx, workspace, slices.Compact(people), s.authDisabled)
+	if err != nil {
+		log.Printf("Application webhooks workspace=%s: %v", workspace, err)
+		return
+	}
+	for _, grant := range grants {
+		teams, active := readable[grant.UserID]
+		if !active {
 			continue
 		}
-		teams := []string{}
-		for _, team := range data.Teams {
-			if !team.Private && team.ArchivedAt == nil && team.RetiredAt == nil {
-				teams = append(teams, team.ID)
-			}
+		item, shared := authorized[grant.ClientID]
+		if !shared {
+			item.installer, item.teamIDs = grant.UserID, []string{}
 		}
-		sort.Strings(teams)
-		authorized[grant.ClientID] = desiredApplicationWebhook{teamIDs: teams, installer: grant.UserID}
+		item.teamIDs = append(slices.Clone(item.teamIDs), teams...)
+		slices.Sort(item.teamIDs)
+		item.teamIDs = slices.Compact(item.teamIDs)
+		authorized[grant.ClientID] = item
 	}
 	desired := map[string]desiredApplicationWebhook{}
 	for clientID, item := range authorized {
