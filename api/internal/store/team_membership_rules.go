@@ -116,22 +116,25 @@ func (s *SQLiteStore) readTeamChain(ctx context.Context, tx *sqlTx, workspace st
 // change the order within one. Their team roles are read after this: two people
 // who ask about one team would each hold a row the other needs.
 func lockTeamMembers(ctx context.Context, tx *sqlTx, workspaceID, teamID, askingID string) error {
-	lock := func(query string, args ...any) error {
-		rows, err := tx.QueryContext(ctx, query, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-		}
-		return rows.Err()
-	}
 	if askingID != "" {
-		if err := lock(`SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=? FOR UPDATE`, workspaceID, askingID); err != nil {
+		if err := lockRows(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=? FOR UPDATE`, workspaceID, askingID); err != nil {
 			return err
 		}
 	}
-	return lock(`SELECT user_id FROM team_memberships WHERE workspace_id=? AND team_id=? ORDER BY user_id FOR UPDATE`, workspaceID, teamID)
+	return lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND team_id=? ORDER BY user_id FOR UPDATE`, workspaceID, teamID)
+}
+
+// lockMembershipsOf locks the user's membership of the workspace and then those
+// of its teams, before the end of a membership changes the first of them: that
+// moves the access epoch, for which the holder of another row may be waiting.
+func (s *SQLiteStore) lockMembershipsOf(ctx context.Context, tx *sqlTx, workspaceID, userID string) error {
+	if s.dialect == "sqlite" {
+		return nil
+	}
+	if err := lockRows(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=? FOR UPDATE`, workspaceID, userID); err != nil {
+		return err
+	}
+	return lockRows(ctx, tx, `SELECT team_id FROM team_memberships WHERE workspace_id=? AND user_id=? ORDER BY team_id FOR UPDATE`, workspaceID, userID)
 }
 
 // readAskingRoles reads the roles of request.ActorID in the workspace and the

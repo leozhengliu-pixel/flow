@@ -398,11 +398,14 @@ func (s *SQLiteStore) RemoveMemberWithChanges(ctx context.Context, workspaceID, 
 		return nil, err
 	}
 	data, _, _ := s.workspaceByID(workspaceID)
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := s.lockMembershipsOf(ctx, tx, workspaceID, userID); err != nil {
+		return nil, err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT m.team_id,m.role,m.origin,
 		CASE WHEN EXISTS (SELECT 1 FROM scim_team_memberships sm WHERE sm.workspace_id=m.workspace_id AND sm.team_id=m.team_id AND sm.user_id=m.user_id AND sm.managed=1) THEN 1 ELSE 0 END
 		FROM team_memberships m WHERE m.workspace_id=? AND m.user_id=? ORDER BY m.team_id`, workspaceID, userID)

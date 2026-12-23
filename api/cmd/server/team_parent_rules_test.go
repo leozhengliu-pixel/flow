@@ -1107,6 +1107,86 @@ func TestAddingLocksWhoeverAsksFirst(t *testing.T) {
 	}
 }
 
+// The end of a person's membership takes all its rows, the workspace first,
+// before it changes one: a change moves the workspace's access epoch, for which
+// the holder of a missing row may be waiting.
+func TestEndingMembershipLocksItsRowsFirst(t *testing.T) {
+	f := newTeamRulesFixture(t)
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	if config.Driver == "sqlite" {
+		t.Skip("SQLite has no row locks")
+	}
+	db := rtSQL(t, config)
+	defer db.Close()
+	repo, workspace := f.peers.stores[0], f.data.Workspace.ID
+	second := f.team(t, f.admin, "", nil)
+	last := max(f.public, second)
+	member := func(t *testing.T) string {
+		_, user := f.person(t, f.public, second)
+		return user.ID
+	}
+	workspaceRow := func(user string) string {
+		return fmt.Sprintf(`SELECT role FROM workspace_memberships WHERE workspace_id='%s' AND user_id='%s' FOR UPDATE`, workspace, user)
+	}
+	teamRows := func(user string) string {
+		return fmt.Sprintf(`SELECT role FROM team_memberships WHERE workspace_id='%s' AND team_id='%s' AND user_id='%s' FOR UPDATE`, workspace, last, user)
+	}
+	remove := func(user string) error {
+		_, err := repo.RemoveMemberWithChanges(context.Background(), workspace, user)
+		return err
+	}
+	erase := func(user string) error {
+		return repo.ErasePersonFromWorkspace(context.Background(), f.key, user)
+	}
+	for _, test := range []struct {
+		name   string
+		member func(t *testing.T) string
+		held   func(user string) string
+		free   func(user string) string
+		end    func(user string) error
+	}{
+		{"removal waits for the workspace membership", member, workspaceRow, teamRows, remove},
+		{"removal waits for a team membership", member, teamRows, nil, remove},
+		{"erasure waits for the workspace membership", member, workspaceRow, teamRows, erase},
+		{"erasure waits for a team membership", member, teamRows, nil, erase},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			user := test.member(t)
+			tx, err := db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			var role string
+			if err := tx.QueryRowContext(t.Context(), test.held(user)).Scan(&role); err != nil {
+				t.Fatal(err)
+			}
+			ended := make(chan error, 1)
+			go func() { ended <- test.end(user) }()
+			select {
+			case err := <-ended:
+				t.Fatalf("it did not wait: %v", err)
+			case <-time.After(time.Second):
+			}
+			if test.free != nil {
+				if err := tx.QueryRowContext(t.Context(), test.free(user)+" NOWAIT").Scan(&role); err != nil {
+					t.Errorf("it holds a team membership while it waits: %v", err)
+				}
+			}
+			var epoch int64
+			if err := tx.QueryRowContext(t.Context(), fmt.Sprintf(`SELECT epoch FROM workspace_authz_epochs WHERE workspace_id='%s' FOR UPDATE NOWAIT`, workspace)).Scan(&epoch); err != nil {
+				t.Errorf("it holds the access epoch while it waits: %v", err)
+			}
+			if err := tx.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-ended; err != nil {
+				t.Errorf("ending the membership: %v", err)
+			}
+		})
+	}
+}
+
 func refusalText(body string) string {
 	var answer struct{ Error any }
 	if json.Unmarshal([]byte(body), &answer) != nil || answer.Error == nil {
