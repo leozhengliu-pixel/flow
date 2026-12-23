@@ -1003,7 +1003,10 @@ dialect	./cmd/server	TestWorkflowScheduleTickOutcomes
 dialect	./cmd/server	TestWorkflowSchedulerDispatchGuard
 dialect	./cmd/server	TestWorkspaceDataHotBoundaries
 dialect	./cmd/server	TestWorkspacePurgeRejectsReusedKey
+dialect	./cmd/server	TestWorkspaceRenameBack
+dialect	./cmd/server	TestWorkspaceRenameOnce
 dialect	./cmd/server	TestWorkspaceRenamePreservesColdRecordsAfterReopen
+dialect	./cmd/server	TestWorkspaceRenameReusedKey
 dialect	./cmd/server	TestWorkspaceRoundTripJournalGolden
 dialect	./cmd/server	TestWrapperGuardDetectsFlagOnReach
 dialect	./cmd/server	TestWriteAdmissionInterleavesWithLongBackgroundWrite
