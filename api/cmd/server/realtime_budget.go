@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -382,6 +383,19 @@ func (s *server) writeRealtimeBatch(w http.ResponseWriter, r *http.Request, subs
 			subscriber.releaseEvent(event)
 		}
 	}()
+	// Check the stream's key before projecting any events in the batch.
+	// A resync can stand in for a batch containing a key change.
+	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
+		for _, event := range batch {
+			if event.Type == "workspace.resync_required" || event.AggregateID == key.ID && strings.HasPrefix(event.Type, "api_key.") {
+				if err := s.requestAPIKeyCredentialValid(r.Context(), r); err != nil {
+					writeRealtimeRetry(w, err)
+					return false
+				}
+				break
+			}
+		}
+	}
 	if state, ok := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream); ok {
 		return s.writeSyncV2Batch(w, r, state, batch)
 	}
