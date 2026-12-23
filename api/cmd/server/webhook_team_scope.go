@@ -59,17 +59,21 @@ func (s *server) applicationDeliveryRejection(ctx context.Context, webhook domai
 		}
 		granted = app.AccessTeamIDs()
 	}
-	if ids := delivery.PublicTeamIDs; ids != nil {
+	ids := delivery.PublicTeamIDs
+	if ids != nil && delivery.EventType != "AgentSessionEvent" {
 		if len(ids) > 0 && !slices.ContainsFunc(ids, func(id string) bool { return slices.Contains(granted, id) }) {
 			return denied, nil
 		}
 		return "", nil
 	}
-	// Queued before the teams were recorded: the recovered set may be wider
-	// than the event's own teams, so the application must read all of them.
-	ids, err := s.recoverApplicationDeliveryTeams(ctx, delivery)
-	if err != nil {
-		return "", err
+	// A session event needs its session's team and its resource's. Queued before
+	// the teams were recorded: the recovered set may be wider than the event's
+	// own teams. The application must read all of them.
+	if ids == nil {
+		var err error
+		if ids, err = s.recoverApplicationDeliveryTeams(ctx, delivery); err != nil {
+			return "", err
+		}
 	}
 	if ids == nil {
 		return "Could not determine the event's team scope", nil
@@ -78,6 +82,27 @@ func (s *server) applicationDeliveryRejection(ctx context.Context, webhook domai
 		return denied, nil
 	}
 	return "", nil
+}
+
+// agentSessionDeliveryTeams names the teams of a session event: the session's
+// own, and those of its resource when that has moved away from it.
+func agentSessionDeliveryTeams(raw json.RawMessage) []string {
+	var body struct {
+		AgentSession map[string]any `json:"agentSession"`
+	}
+	_ = json.Unmarshal(raw, &body)
+	team := webhookScopeText(body.AgentSession, "teamId")
+	if team == "" {
+		return nil
+	}
+	for _, kind := range []string{"issue", "document", "project"} {
+		if resource, ok := body.AgentSession[kind].(map[string]any); ok {
+			if teams := webhookEntityTeams(resource); !slices.Contains(teams, team) {
+				return append(teams, team)
+			}
+		}
+	}
+	return []string{team}
 }
 
 // recoverApplicationDeliveryTeams reads the deliveries only applications get
@@ -90,9 +115,6 @@ func (s *server) recoverApplicationDeliveryTeams(ctx context.Context, delivery d
 				TeamID string `json:"teamId"`
 			} `json:"issue"`
 		} `json:"notification"`
-		AgentSession struct {
-			TeamID string `json:"teamId"`
-		} `json:"agentSession"`
 	}
 	_ = json.Unmarshal(delivery.Payload, &body)
 	team := ""
@@ -105,7 +127,7 @@ func (s *server) recoverApplicationDeliveryTeams(ctx context.Context, delivery d
 		}
 		team = body.Notification.Issue.TeamID
 	case "AgentSessionEvent":
-		team = body.AgentSession.TeamID
+		return agentSessionDeliveryTeams(delivery.Payload), nil
 	default:
 		return s.recoverWebhookDeliveryTeams(ctx, delivery)
 	}

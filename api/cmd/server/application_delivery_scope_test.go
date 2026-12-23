@@ -40,7 +40,7 @@ func newApplicationDeliveryFixture(t *testing.T) *applicationDeliveryFixture {
 	}
 	f.team = seed.Teams[0]
 	f.other = requestJSON[domain.Team](t, f.handler, http.MethodPost, "/api/workspaces/test-workspace/teams", map[string]any{"name": "Second team", "key": "SEC"}, http.StatusCreated)
-	f.app, _ = installableApplication(t, f.handler, f.receiver.server.URL, []string{"Issue", "Comment", "AppUserNotification"})
+	f.app, _ = installableApplication(t, f.handler, f.receiver.server.URL, []string{"Issue", "Comment", "AppUserNotification", "AgentSessionEvent"})
 	f.installed = requestJSON[struct {
 		Application domain.ApplicationInstallation `json:"application"`
 	}](t, f.handler, http.MethodPost, "/api/application-installations?workspace=test-workspace", map[string]any{
@@ -335,4 +335,68 @@ func TestApplicationDeliveriesOfANewPublicTeam(t *testing.T) {
 			t.Errorf("an application without teams got %s", delivery.Payload)
 		}
 	})
+}
+
+// A session keeps the team it was started in. Its events carry the present
+// issue, so they also follow the team the issue has moved to.
+func TestAgentSessionDeliveriesFollowAMovedIssue(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	both := []string{f.team.ID, f.other.ID}
+	started := func(t *testing.T, name string) domain.AgentTask {
+		t.Helper()
+		issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Before " + name, "teamId": f.team.ID}, http.StatusCreated)
+		task, err := f.s.store.CreateAgentInitiatedTask(t.Context(), domain.AgentTask{ID: "session-" + name, WorkspaceKey: f.workspace, IssueID: issue.ID, TeamID: f.team.ID, AppUserID: f.installed.UserID, CreatorID: f.installed.UserID, Prompt: "Prompt"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		moved := requestJSON[domain.Issue](t, f.handler, http.MethodPatch, "/api/issues/"+issue.ID+"?workspace=test-workspace", map[string]any{"title": "Text of " + name, "teamId": f.other.ID}, http.StatusOK)
+		if moved.Team.ID != f.other.ID {
+			t.Fatalf("issue team = %s, want %s", moved.Team.ID, f.other.ID)
+		}
+		return task
+	}
+	// With sign-in on, the issue is read again within the application's teams
+	// before its event is written.
+	for name, teams := range map[string][]string{"readable": both, "unreadable": {f.team.ID}} {
+		t.Run("first/"+name, func(t *testing.T) {
+			task := started(t, "first-"+name)
+			hook := f.grant(t, false, teams...)
+			f.s.authDisabled = false
+			f.s.deliverApplicationTask(t.Context(), task)
+			f.s.authDisabled = true
+			delivery, found := f.delivery(t, hook, task.ID)
+			if found != (name == "readable") || found && !strings.Contains(string(delivery.Payload), "Text of first-"+name) {
+				t.Errorf("event written=%t: %s", found, delivery.Payload)
+			}
+		})
+	}
+	for name, spec := range map[string]struct {
+		teams  []string
+		status int
+	}{
+		"same teams":               {both, http.StatusOK},
+		"without the issue's team": {[]string{f.team.ID}, http.StatusConflict},
+		"without its first team":   {[]string{f.other.ID}, http.StatusConflict},
+	} {
+		t.Run("repeated/"+name, func(t *testing.T) {
+			name = strings.ReplaceAll(strings.ReplaceAll(name, " ", "-"), "'", "")
+			task := started(t, name)
+			hook := f.grant(t, false, both...)
+			f.s.deliverApplicationTask(t.Context(), task)
+			delivery, found := f.delivery(t, hook, task.ID)
+			if !found || f.received("Text of "+name) != 1 {
+				t.Fatalf("first event written=%t: %+v", found, delivery)
+			}
+			f.grant(t, false, spec.teams...)
+			w := httptest.NewRecorder()
+			f.handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/webhooks/"+hook.ID+"/deliveries/"+delivery.ID+"/redeliver?workspace=test-workspace", nil))
+			sent, want := f.received("Text of "+name)-1, 0
+			if spec.status == http.StatusOK {
+				want = 1
+			}
+			if sent != want || w.Code != spec.status {
+				t.Errorf("repeat status=%d, sent %d times, want %d and %d: %.200s", w.Code, sent, spec.status, want, w.Body.String())
+			}
+		})
+	}
 }

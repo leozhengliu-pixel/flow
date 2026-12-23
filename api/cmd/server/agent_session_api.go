@@ -292,7 +292,7 @@ func (s *server) sendAgentSessionEvent(ctx context.Context, app domain.Applicati
 		delivery := domain.WebhookDelivery{
 			ID: webhookDeliveryID(target.webhook.ID, fmt.Sprintf("%s:%s", eventID, idgen.Stamp())), WorkspaceKey: app.WorkspaceKey, WebhookID: target.webhook.ID,
 			SecretRef: webhookSecretRef(*target.webhook), Kind: domain.WebhookDeliveryKindEvent, EventID: eventID, EventType: "AgentSessionEvent",
-			Action: agentSessionAction(task), URL: target.url, Payload: body, PublicTeamIDs: []string{task.TeamID}, MaxAttempts: 1, CreatedAt: now, NextAttemptAt: &now,
+			Action: agentSessionAction(task), URL: target.url, Payload: body, PublicTeamIDs: agentSessionDeliveryTeams(body), MaxAttempts: 1, CreatedAt: now, NextAttemptAt: &now,
 		}
 		if _, err := s.store.EnqueueWebhookDelivery(ctx, delivery); err != nil {
 			return false
