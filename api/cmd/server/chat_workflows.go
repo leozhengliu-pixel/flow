@@ -156,7 +156,7 @@ func (s *server) chatWorkflowRequest(ctx context.Context, record domain.ChatInte
 	if err == nil && (method == http.MethodPost || method == http.MethodPatch) {
 		if progress, ok := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress); ok {
 			progress.sent = true
-			if method == http.MethodPost && strings.Contains(path, "/im/v1/messages") && !chatMessageHasUUID(body) {
+			if method == http.MethodPost && strings.Contains(path, "/im/v1/messages") && chatMessageUUID(body) == "" {
 				progress.sentWithoutUUID = true
 			}
 		}
@@ -467,13 +467,19 @@ func chatCreateTitle(text string) (string, bool) {
 // Keep time in the workspace tick to persist the result of the last job.
 const chatJobFinishReserve = 3 * time.Second
 
+// Allow at least two seconds of work before the result write reserve.
+func chatTickEnding(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+	return ok && time.Until(deadline) < chatJobFinishReserve+2*time.Second
+}
+
 func (s *server) processChatJobs(ctx context.Context, workspace string) error {
 	for _, kind := range []string{"inbound", "card", "notification", chatPersonalJobKind} {
 		for range 4 {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= chatJobFinishReserve {
+			if chatTickEnding(ctx) {
 				return nil
 			}
 			jobs, err := s.store.ClaimChatJobs(ctx, workspace, kind, 1, time.Now().UTC())

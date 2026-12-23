@@ -226,8 +226,11 @@ func (s *server) processIntegrationDeliveryAt(ctx context.Context, workspace, id
 		connection.LastDeliveryAt = &now
 		d.Status, d.LastError = status, lastError
 		if d.Status == "failed" {
-			next := now.Add(time.Duration(1<<min(d.Attempts, 6)) * time.Minute)
-			d.NextAttemptAt = &next
+			d.NextAttemptAt = nil
+			if !store.IntegrationDeliveryTooOld(d.CreatedAt, snapshot.UpdatedAt) {
+				next := now.Add(time.Duration(1<<min(d.Attempts, 6)) * time.Minute)
+				d.NextAttemptAt = &next
+			}
 			connection.LastError = d.LastError
 		} else {
 			d.NextAttemptAt = nil

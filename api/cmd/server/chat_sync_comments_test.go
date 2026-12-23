@@ -61,6 +61,16 @@ func TestChatSyncCommentsDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 			calls = append(calls, platformCall{request.Method, request.URL.Path, body})
+			if request.Method == http.MethodPatch {
+				switch variant {
+				case "patch-refused":
+					return chatTestResponse(http.StatusBadRequest, `{"code":230001}`), nil
+				case "patch-limited":
+					return chatTestResponse(http.StatusTooManyRequests, `{"code":99991400}`), nil
+				case "patch-connection":
+					return nil, errors.New("connection closed")
+				}
+			}
 			if variant == "post-failure" || variant == "patch-failure" && request.Method == http.MethodPatch {
 				return chatTestResponse(http.StatusServiceUnavailable, `{"code":999,"msg":"Exact comment sync failure"}`), nil
 			}
@@ -79,7 +89,10 @@ func TestChatSyncCommentsDifferential(t *testing.T) {
 	}{
 		{name: "new-and-reply", posts: 2, items: 2},
 		{name: "mixed-edit-delete", posts: 3, patches: 2, items: 7},
-		{name: "patch-failure", posts: 1, patches: 1, items: 1},
+		{name: "patch-refused", posts: 1, patches: 1, items: 1},
+		{name: "patch-failure", patches: 1, items: 1, wantError: true},
+		{name: "patch-limited", patches: 1, items: 1, wantError: true},
+		{name: "patch-connection", patches: 1, items: 1, wantError: true},
 		{name: "post-failure", posts: 1, wantError: true},
 		{name: "missing-thread", posts: 2, items: 1, fallback: true},
 		{name: "recalled-root", posts: 3, items: 1, fallback: true},
@@ -117,7 +130,7 @@ func TestChatSyncCommentsDifferential(t *testing.T) {
 				seedItem("sw65-deleted-flow", "sw65-deleted-message", domain.ChatThreadOriginFlow, 1)
 				seedItem("sw65-deleted-chat", "sw65-deleted-member", domain.ChatThreadOriginChat, 1)
 				seedItems = append(seedItems, domain.ChatThreadItem{ItemType: chatThreadItemLinkCard, ItemID: "sw65-link", MessageID: "sw65-link-message", Origin: domain.ChatThreadOriginFlow, CreatedAt: at})
-			case "patch-failure":
+			case "patch-failure", "patch-limited", "patch-connection", "patch-refused":
 				comments = []domain.Comment{comment("sw65-flow-edit", "Edited Flow body", 2)}
 				seedItem("sw65-flow-edit", "sw65-edit", domain.ChatThreadOriginFlow, 1)
 			case "sync-limit":
@@ -187,6 +200,9 @@ func TestChatSyncCommentsDifferential(t *testing.T) {
 				}
 				if (err != nil) != test.wantError {
 					t.Fatal("unexpected comment sync error", err)
+				}
+				if test.wantError && !chatTransient(err) {
+					t.Fatal("expected retryable platform error", err)
 				}
 				posts, patches := 0, 0
 				actionIDs := map[string]bool{}

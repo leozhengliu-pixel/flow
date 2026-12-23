@@ -43,7 +43,7 @@ type chatPlatformError struct {
 
 func (e *chatPlatformError) Error() string {
 	if e.WindowExpired {
-		return "Chat delivery is unconfirmed. Another attempt would exceed the one-hour retry window."
+		return "Chat delivery is unconfirmed. Another attempt would exceed the 55-minute retry window."
 	}
 	if e.SendTimedOut {
 		return "Chat message timed out. Delivery is unconfirmed."
@@ -88,7 +88,7 @@ func chatHTTPClient() *http.Client {
 	return &http.Client{Timeout: 15 * time.Second, Transport: operatorCATransport(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
-func chatMessageHasUUID(body any) bool {
+func chatMessageUUID(body any) string {
 	var uuid string
 	switch fields := body.(type) {
 	case map[string]any:
@@ -96,7 +96,7 @@ func chatMessageHasUUID(body any) bool {
 	case map[string]string:
 		uuid = fields["uuid"]
 	}
-	return strings.TrimSpace(uuid) != ""
+	return strings.TrimSpace(uuid)
 }
 
 // Only fixed provider hosts are reachable; neither connection metadata nor
@@ -131,7 +131,7 @@ func chatRequestStatus(ctx context.Context, endpoint, method, token string, body
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	message := (method == http.MethodPost || method == http.MethodPatch) && strings.Contains(u.Path, "/im/v1/messages")
-	unsafePost := message && method == http.MethodPost && !chatMessageHasUUID(body)
+	unsafePost := message && method == http.MethodPost && chatMessageUUID(body) == ""
 	// A timeout acquiring a connection precedes the send. A transport
 	// without trace hooks leaves receipt unknown.
 	var connecting atomic.Bool
@@ -169,7 +169,13 @@ func chatRequestStatus(ctx context.Context, endpoint, method, token string, body
 				retryAfter = int(time.Until(retryAt).Seconds())
 			}
 		}
-		return response.StatusCode, &chatPlatformError{Code: envelope.Code, Status: response.StatusCode, RetryAfter: time.Duration(max(0, min(retryAfter, 3600))) * time.Second, Retryable: response.StatusCode == 429 || response.StatusCode >= 500 || envelope.Code == 99991400 || envelope.Code == 99991401}
+		// The platform is still processing the earlier send with this UUID.
+		sending := envelope.Code == 230049 && message && method == http.MethodPost && !unsafePost
+		return response.StatusCode, &chatPlatformError{
+			Code: envelope.Code, Status: response.StatusCode,
+			RetryAfter: time.Duration(max(0, min(retryAfter, 3600))) * time.Second,
+			Retryable:  sending || response.StatusCode == 429 || response.StatusCode >= 500 || envelope.Code == 99991400 || envelope.Code == 99991401,
+		}
 	}
 	if result != nil && json.Unmarshal(raw, result) != nil {
 		return response.StatusCode, errors.New("Invalid chat platform response")
@@ -244,6 +250,11 @@ func (s *server) chatPlatformRequest(ctx context.Context, record domain.ChatInte
 	if !strings.HasPrefix(path, "/open-apis/") || strings.Contains(path, "\\") || strings.Contains(path, "//") {
 		return errInvalid
 	}
+	progress, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress)
+	if progress != nil && (method == http.MethodPost || method == http.MethodPatch) {
+		// A later message or card edit has its own retry policy.
+		progress.retryUntil = time.Time{}
+	}
 	token, err := s.chatTenantToken(ctx, record)
 	if err != nil {
 		return err
@@ -263,19 +274,17 @@ func (s *server) chatPlatformRequest(ctx context.Context, record domain.ChatInte
 			case <-timer.C:
 			}
 		}
-		if progress, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress); progress != nil && progress.jobID != "" && method == http.MethodPost && chatMessageHasUUID(body) {
-			if progress.retryUntil.IsZero() {
-				until, err := s.store.ChatMessageRetryDeadline(ctx, progress.jobID, time.Now())
-				if err != nil {
-					return err
-				}
-				progress.retryUntil = until
+		if uuid := chatMessageUUID(body); progress != nil && progress.jobID != "" && method == http.MethodPost && uuid != "" {
+			until, err := s.store.ChatMessageRetryDeadline(ctx, progress.jobID, uuid, time.Now())
+			if err != nil {
+				return err
 			}
-			if !time.Now().Before(progress.retryUntil) {
+			progress.retryUntil = until
+			if !time.Now().Before(until) {
 				return &chatPlatformError{WindowExpired: true}
 			}
 			var cancel context.CancelFunc
-			ctx, cancel = context.WithDeadline(ctx, progress.retryUntil)
+			ctx, cancel = context.WithDeadline(ctx, until)
 			defer cancel()
 		}
 	}

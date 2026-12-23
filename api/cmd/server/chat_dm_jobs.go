@@ -95,6 +95,9 @@ func (l *chatDMReplyLease) sessionStarted(sessionID, messageID string) error {
 
 func (s *server) startChatDMReplyJobs(ctx context.Context, workspace string) error {
 	for range 4 {
+		if chatTickEnding(ctx) {
+			return nil
+		}
 		jobs, err := s.store.ClaimChatJobs(ctx, workspace, chatDMReplyJobKind, 1, time.Now())
 		if err != nil {
 			return err

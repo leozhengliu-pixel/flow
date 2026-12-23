@@ -289,7 +289,7 @@ func TestChatClaimedJobScopeLifecycle(t *testing.T) {
 }
 
 func TestChatDeliveryDeadline(t *testing.T) {
-	for _, mode := range []string{"uuid", "patch", "retry-after", "later-message", "expired"} {
+	for _, mode := range []string{"uuid", "patch", "retry-after", "later-message", "expired", "sending"} {
 		t.Run(mode, func(t *testing.T) {
 			f, db, issue := chatFixture(t)
 			item := chatNotificationJob{
@@ -321,6 +321,9 @@ func TestChatDeliveryDeadline(t *testing.T) {
 				if !ok || outer.Sub(deadline) < 3*time.Second {
 					t.Error("no time left to record a result after the send deadline")
 				}
+				if mode == "sending" && calls == 2 {
+					return chatTestResponse(http.StatusBadRequest, `{"code":230049}`), nil
+				}
 				if mode == "retry-after" && calls == 2 {
 					response := chatTestResponse(http.StatusTooManyRequests, `{"code":99991400}`)
 					response.Header.Set("Retry-After", "3600")
@@ -349,15 +352,15 @@ func TestChatDeliveryDeadline(t *testing.T) {
 				if err := rows.Scan(&status, &lease, &message); err != nil {
 					t.Fatal(err)
 				}
-				if status != want || lease != 0 || want == "pending" && !strings.Contains(message, "timed out") || want == "failed" && !strings.Contains(message, "unconfirmed") {
+				if status != want || lease != 0 || want == "pending" && !(mode == "sending" && calls == 2) && !strings.Contains(message, "timed out") || want == "failed" && !strings.Contains(message, "unconfirmed") {
 					t.Fatalf("calls=%d status=%s lease=%d error=%q, want %s", calls, status, lease, message, want)
 				}
 			}
 			if mode == "expired" {
 				// A later tick still uses the original deadline, even after retention.
 				first := time.Now().Add(-26 * time.Hour)
-				until, err := f.s.store.ChatMessageRetryDeadline(ctx, job.ID, first)
-				if err != nil || until.UnixMilli() != first.Add(time.Hour).UnixMilli() {
+				until, err := f.s.store.ChatMessageRetryDeadline(ctx, job.ID, chatKey(chatKey(job.DedupKey, "success"), "personal_text")[:32], first)
+				if err != nil || until.UnixMilli() != first.Add(55*time.Minute).UnixMilli() {
 					t.Fatal("first send deadline", until, err)
 				}
 				if err := f.s.store.PurgeChatHistory(ctx, time.Now()); err != nil {
@@ -378,6 +381,14 @@ func TestChatDeliveryDeadline(t *testing.T) {
 			if mode == "retry-after" {
 				run("failed")
 				return
+			}
+			if mode == "sending" {
+				run("pending")
+				jobs, err = f.s.store.ClaimChatJobs(ctx, db.key, job.Kind, 1, time.Now().Add(time.Minute))
+				if err != nil || len(jobs) != 1 || jobs[0].Attempts != 3 {
+					t.Fatal("retry after in-progress response", len(jobs), err)
+				}
+				job = jobs[0]
 			}
 			run("completed")
 			if mode == "patch" {
@@ -426,11 +437,143 @@ func TestChatPostWithoutUUIDTimeout(t *testing.T) {
 
 func TestChatIssueCardRetryKeepsUUID(t *testing.T) {
 	f, _, issue := chatFixture(t)
+	platform := f.threadPlatform(t)
 	// The first attempt saved the thread before a later step failed.
 	for range 2 {
 		f.notify(t, "issue.status_changed", issue.ID, "same-job")
 	}
 	if len(f.sent) != 2 || f.sent[0]["uuid"] != f.sent[1]["uuid"] || len(f.responseIDs) != 1 {
 		t.Fatalf("two attempts produced %d messages", len(f.responseIDs))
+	}
+	root := f.thread(t, issue.ID)
+	platform.gone[root.RootMessageID] = true
+	for range 2 {
+		f.notify(t, "issue.status_changed", issue.ID, "same-job")
+	}
+	if len(f.sent) != 4 || f.sent[2]["uuid"] == f.sent[0]["uuid"] || f.sent[3]["uuid"] != f.sent[2]["uuid"] || len(f.responseIDs) != 2 {
+		t.Fatalf("replacement and replay produced %d messages, want two", len(f.responseIDs))
+	}
+}
+
+func TestChatReplacedThreadMessages(t *testing.T) {
+	for _, key := range []string{"same-job", "later-job"} {
+		t.Run(key, func(t *testing.T) {
+			f, _, issue := chatFixture(t)
+			platform := f.threadPlatform(t)
+			f.notify(t, "issue.status_changed", issue.ID, "same-job")
+			thread := f.thread(t, issue.ID)
+			reply := func() string {
+				t.Helper()
+				id, err := f.s.chatReplyToThread(t.Context(), f.record, &thread, f.binding, issue, key, chatInteractive(chatNoticeCard("Comment")), "same-comment")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return id
+			}
+			first := reply()
+			previous := thread.RootMessageID
+			platform.gone[previous] = true
+			second := reply()
+			if previous == thread.RootMessageID || first == second || reply() != second || len(f.responseIDs) != 4 {
+				t.Fatal("replacement needs a new root and a new comment, each stable on replay")
+			}
+		})
+	}
+}
+
+func TestChatNotificationReadRetry(t *testing.T) {
+	f, db, issue := chatFixture(t)
+	job := chatJobScopeClaim(t, f, issue, 1)
+	if err := f.s.store.PutChatMessage(t.Context(), domain.ChatMessage{
+		ID: idgen.New("card_"), WorkspaceKey: db.key, ConnectionID: f.record.ConnectionID, ChatID: f.binding.ChatID,
+		MessageID: "card", IssueID: issue.ID, Version: "-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{"notification", "recipient", "refresh", "request"} {
+		t.Run(step, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			table := " FROM issue_records "
+			if step == "recipient" || step == "request" {
+				table = " FROM chat_identities "
+			}
+			ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+				if strings.Contains(query, table) {
+					cancel()
+				}
+			})
+			var err error
+			switch step {
+			case "refresh":
+				err = f.s.chatRefreshIssueCards(ctx, f.record, f.binding, issue)
+			case "request":
+				err = f.s.chatSendRequestResult(ctx, f.record, f.binding, issue, job, chatNotificationJob{PersonalOpenID: f.identity.OpenID})
+			default:
+				err = f.s.processChatNotification(ctx, f.record, job)
+			}
+			if !errors.Is(err, context.Canceled) || chatJobFinal(err, job) {
+				t.Fatalf("read canceled=%v, want retryable cancellation, got %v", ctx.Err() != nil, err)
+			}
+		})
+	}
+}
+
+func TestChatShortTickLeavesJobsPending(t *testing.T) {
+	f, db, issue := chatFixture(t)
+	job := chatJobScopeClaim(t, f, issue, 1)
+	if err := f.s.store.FinishChatJob(t.Context(), job, "pending", time.Now(), ""); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	if err := f.s.processChatJobs(ctx, db.key); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := f.s.store.ClaimChatJobs(t.Context(), db.key, job.Kind, 1, time.Now())
+	if err != nil || len(jobs) != 1 || jobs[0].Attempts != 2 {
+		t.Fatal("short tick consumed a pending job", len(jobs), err)
+	}
+}
+
+func TestChatMessageRetryWindows(t *testing.T) {
+	f, _, issue := chatFixture(t)
+	job := chatJobScopeClaim(t, f, issue, 1)
+	first := time.Now().Add(-70 * time.Minute)
+	until, err := f.s.store.ChatMessageRetryDeadline(t.Context(), job.ID, chatKey(job.DedupKey+":reply", "dm")[:32], first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	progress := &chatDeliveryProgress{jobID: job.ID, retryUntil: until}
+	ctx := context.WithValue(t.Context(), chatDeliveryProgressKey{}, progress)
+	send := func(key string) error {
+		_, _, err := f.s.chatDMSend(ctx, f.record, f.identity.OpenID, "", job.DedupKey+key, chatNoticeCard("Reply"))
+		return err
+	}
+	if err := send(":reply"); err == nil {
+		t.Fatal("expired reply was sent")
+	}
+	before := time.Now()
+	if err := send(":approval:1"); err != nil {
+		t.Fatal("first approval after an hour", err)
+	}
+	if progress.retryUntil.Before(before.Add(55*time.Minute-time.Millisecond)) || progress.retryUntil.After(time.Now().Add(55*time.Minute)) {
+		t.Fatal("expected a new 55 minute window")
+	}
+	// A resumed worker must still respect the original reply's deadline.
+	progress.retryUntil = time.Time{}
+	if err := send(":reply"); err == nil || len(f.sent) != 1 {
+		t.Fatal("expected just the approval")
+	}
+}
+
+func TestChatUnconfirmedDeliveryCode(t *testing.T) {
+	for _, err := range []*chatPlatformError{{SendTimedOut: true}, {WindowExpired: true}} {
+		if got := chatErrorCode("Chat delivery: " + err.Error()); got != "chat_delivery_unconfirmed" {
+			t.Errorf("unconfirmed delivery mapped to %s", got)
+		}
+	}
+	if got := chatErrorCode("Chat delivery: request failed"); got != "chat_delivery_failed" {
+		t.Error(got)
 	}
 }

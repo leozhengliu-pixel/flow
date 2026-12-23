@@ -7,9 +7,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep the error from a failed manual retry of an integration delivery older than two days.
 - Expire queued integration messages older than two days without sending them.
 - Mark interrupted integration deliveries as failed after a minute. Check whether the message arrived before retrying it manually.
-- Retry timed-out chat messages with the same message ID for up to an hour, and retry updates to existing cards. Show delivery as unconfirmed when a message cannot be retried safely.
+- Show interrupted and expired integration deliveries and their status in the selected language.
+- Start a new chat thread with a fresh card and comment replies when the previous root was deleted.
+- Retry chat notifications when a read fails or times out.
+- Retry timed-out chat messages and sends still in progress with the same message ID for up to 55 minutes per message.
+- Retry temporary failures when updating a chat card in place.
+- Show unconfirmed chat deliveries in integration settings.
 - Use the current worker’s acknowledgement time and retry schedule for application deliveries after a change of worker.
 - Keep the current worker’s result in webhook delivery history when another server takes over an expired delivery.
 - Require the permission to edit initiatives for changing a project's initiative links from the project, as for an edit of the initiative. Adding or removing a link on a project, or creating a project with one, now follows Settings › Security (and the `initiative:write` scope of an application's key) and answers 403 otherwise; such an edit stores nothing. Sending the unchanged list back needs no permission, and a project created from a template leaves out the template's initiatives instead.

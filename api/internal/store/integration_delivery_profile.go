@@ -173,9 +173,15 @@ func (p *integrationDeliveryProfile) Merge(ctx context.Context) (*metadataLogica
 			return nil, ErrBoundedMetadataCoverage
 		}
 		if right.Status == "failed" {
-			at := right.UpdatedAt.Add(time.Duration(1<<min(right.Attempts, 6)) * time.Minute)
-			if right.NextAttemptAt == nil || !right.NextAttemptAt.Equal(at) || connection.LastError != right.LastError {
+			expired := IntegrationDeliveryTooOld(left.CreatedAt, left.UpdatedAt)
+			if (right.NextAttemptAt == nil) != expired || connection.LastError != right.LastError {
 				return nil, ErrBoundedMetadataCoverage
+			}
+			if !expired {
+				at := right.UpdatedAt.Add(time.Duration(1<<min(right.Attempts, 6)) * time.Minute)
+				if !right.NextAttemptAt.Equal(at) {
+					return nil, ErrBoundedMetadataCoverage
+				}
 			}
 		} else if right.NextAttemptAt != nil || right.LastError != "" || connection.LastError != "" {
 			return nil, ErrBoundedMetadataCoverage

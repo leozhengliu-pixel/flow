@@ -16,7 +16,10 @@ func TestIntegrationDeliveryRecovery(t *testing.T) {
 	f := newScaleDatabase(t)
 	var sent atomic.Int32
 	dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sent.Add(1)
+		if sent.Add(1) > 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer dst.Close()
@@ -79,4 +82,22 @@ func TestIntegrationDeliveryRecovery(t *testing.T) {
 			t.Errorf("%s status=%s next=%v error=%q, want %s", d.ID, d.Status, d.NextAttemptAt, d.LastError, want)
 		}
 	}
+	manual, err := s.processIntegrationDelivery(t.Context(), f.key, "old-pending")
+	if err != nil || manual.Status != "failed" || manual.LastError != "HTTP 502" || manual.NextAttemptAt != nil || store.IntegrationDeliveryDue(manual, now.Add(time.Hour)) {
+		t.Fatalf("manual retry status=%s error=%q next=%v err=%v", manual.Status, manual.LastError, manual.NextAttemptAt, err)
+	}
+	reloadDeliveryWorkspace(t, f.repo, f.key)
+	data, ok = f.repo.WorkspaceMetadataFields(f.key, "integrationDeliveries")
+	if !ok {
+		t.Fatal("missing delivery history after retry")
+	}
+	for _, d := range data.IntegrationDeliveries {
+		if d.ID == "old-pending" {
+			if d.LastError != "HTTP 502" || d.NextAttemptAt != nil {
+				t.Errorf("stored manual retry error=%q next=%v", d.LastError, d.NextAttemptAt)
+			}
+			return
+		}
+	}
+	t.Fatal("missing manually retried delivery")
 }

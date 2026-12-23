@@ -229,6 +229,12 @@ func IntegrationDeliveryDue(item domain.IntegrationDelivery, now time.Time) bool
 	return item.Attempts < 8 && (item.Status == "pending" || item.Status == "failed" && item.NextAttemptAt != nil && !item.NextAttemptAt.After(now))
 }
 
+// IntegrationDeliveryTooOld checks the age at the time of the claim.
+// An explicit retry after this cutoff does not resume automatic attempts.
+func IntegrationDeliveryTooOld(createdAt, claimedAt time.Time) bool {
+	return createdAt.Before(claimedAt.Add(-48 * time.Hour))
+}
+
 // IntegrationDeliveryExpiry returns the terminal result for a scheduler
 // visit that must close the row without making another network request.
 func IntegrationDeliveryExpiry(item domain.IntegrationDelivery, now time.Time) string {
@@ -238,7 +244,7 @@ func IntegrationDeliveryExpiry(item domain.IntegrationDelivery, now time.Time) s
 	if item.Status == "delivering" {
 		return "Delivery was interrupted. Check whether the message arrived before retrying."
 	}
-	if item.CreatedAt.Before(now.Add(-48 * time.Hour)) {
+	if IntegrationDeliveryTooOld(item.CreatedAt, now) {
 		return "Delivery expired after two days."
 	}
 	return ""
