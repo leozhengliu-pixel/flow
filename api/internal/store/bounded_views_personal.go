@@ -356,7 +356,7 @@ func (w *savedViewWrite) validateAccess(ctx context.Context, s *SQLiteStore, tx 
 	}
 	epoch, err := readAuthzEpoch(ctx, tx, workspaceID)
 	if err != nil || epoch == access.AuthzEpoch {
-		return err
+		return beforeCommitReadError(ctx, err)
 	}
 	// Check the policy on the same transaction that owns the view inputs.
 	if s.dialect == "sqlite" && access.policy.key == nil &&
@@ -366,7 +366,7 @@ func (w *savedViewWrite) validateAccess(ctx context.Context, s *SQLiteStore, tx 
 	return ErrResourceAccessChanged
 }
 
-var sharedSavedViewFields = []string{"workspace", "savedViews", "projects", "teams", "teamSettings"}
+var sharedSavedViewFields = []string{"workspace", "savedViews", "projects", "teams"}
 var sharedSavedViewHeader = []string{"ID", "Scope", "TeamID", "ProjectID"}
 
 // BeginSharedSavedViewRead owns the first matching view and the project and
@@ -413,17 +413,6 @@ func (s *SQLiteStore) BeginSharedSavedViewRead(ctx context.Context, workspace, t
 		}
 	}
 	return data, owner.Close, nil
-}
-
-func (s *SQLiteStore) reloadSavedViewSource(ctx context.Context, workspace string) error {
-	if s.dialect == "sqlite" {
-		return s.ReloadWorkspace(ctx, workspace)
-	}
-	if err := s.writeMu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer s.writeMu.Unlock()
-	return s.reloadResidentWorkspace(ctx, workspace)
 }
 
 func (s *SQLiteStore) readInstalledSharedSavedView(ctx context.Context, workspace, token string) (_ domain.Bootstrap, _ func(), err error) {
@@ -531,10 +520,12 @@ func legacySharedSavedView(source domain.Bootstrap, token string, headerOnly boo
 			}
 		}
 	}
-	if view.Scope == "team" {
-		projectTeams = append(slices.Clip(projectTeams), view.TeamID)
+	for _, team := range source.Teams {
+		if team.Private && (view.Scope == "team" && team.ID == view.TeamID || slices.Contains(projectTeams, team.ID)) {
+			data.Teams = []domain.Team{{ID: team.ID, Private: true}}
+			break
+		}
 	}
-	data.Teams = sharedViewClosedTeam(source, projectTeams)
 	return cloneBootstrap(data)
 }
 
@@ -592,23 +583,19 @@ func (r *ResourceRead) sharedSavedView(ctx context.Context, token string, header
 		}
 	}
 	if len(teamIDs) != 0 {
-		var policy domain.Bootstrap
-		if err := r.directoryTeams(ctx, &policy, nil); err != nil {
-			return data, err
-		}
-		data.Teams = sharedViewClosedTeam(policy, teamIDs)
+		err = r.visitNative(ctx, "teams", func(_ int, node metadataLogicalNode) error {
+			return r.withHeader(ctx, node, []string{"ID", "Private"}, func(value reflect.Value) error {
+				team := value.Interface().(domain.Team)
+				if slices.Contains(teamIDs, team.ID) && team.Private {
+					if err := r.reserve(ctx, uint64(len(team.ID))*2+1024); err != nil {
+						return err
+					}
+					data.Teams = append(data.Teams, team)
+					return ErrMetadataIterationDone
+				}
+				return nil
+			})
+		})
 	}
 	return data, err
-}
-
-// The public handler and the live recheck both need only the first team
-// that prevents sharing the view.
-func sharedViewClosedTeam(policy domain.Bootstrap, ids []string) []domain.Team {
-	scope := NewDocumentLinkScope(policy.Teams, policy.TeamSettings)
-	for _, id := range ids {
-		if !scope.PublicLinkTeam(id) {
-			return []domain.Team{{ID: id, Private: scope.byID[id].Private}}
-		}
-	}
-	return nil
 }

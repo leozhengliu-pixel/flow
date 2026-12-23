@@ -807,15 +807,28 @@ func automationCycleScheduleTick(t *testing.T, f automationCycleScheduleFixture,
 	}
 	project := automationCycleScheduleProject(t, f, source)
 	if test.poisonCount {
-		// The scoped progress rewrite persists the normalized native zero;
+		// The scoped ticker leaves the project row to its queued progress job;
 		// ordinary full mutation hydrates every issue and repairs the count.
-		expected := 0
+		expected := 777777
 		if test.fullFallback {
 			expected = 10 + test.bulk
 		}
 		object := canonicalProject(t, f)
 		if object["issueCount"] != float64(expected) {
 			t.Fatal("ticker persisted an unexpected project count", test.fullFallback, expected, object["issueCount"])
+		}
+		if !test.fullFallback {
+			drainPostCommitJobs(t, &server{store: source})
+			read, err := source.BeginProjectProgressRead(t.Context(), f.data.Workspace.URLKey, "", nil, f.project, store.ProjectProgressWindow{Limit: store.ProjectProgressMaxPage})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The chart leaves the canceled issue out.
+			history, scope := read.History.ProgressHistory, 9+test.bulk
+			read.Close()
+			if len(history) == 0 || history[len(history)-1].ScopeCount != scope {
+				t.Fatalf("queued job did not record the project's %d issues: %+v", scope, history)
+			}
 		}
 	} else if test.bulk > 1000 {
 		object, ok := project.(map[string]any)

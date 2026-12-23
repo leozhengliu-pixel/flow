@@ -160,16 +160,11 @@ func TestPortfolioDocumentPublishesBeforeEventNumbering(t *testing.T) {
 	}
 }
 
-func TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces(t *testing.T) {
+func TestPortfolioDocumentCreateIgnoresUnrelatedRevisionRace(t *testing.T) {
 	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") != "mysql" {
 		t.Skip("requires read-committed MySQL transactions")
 	}
-	f := journalScaleDatabase(t)
-	workspace := f.data.Workspace.URLKey
-	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
-		t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
-	}
-	view := coldIncrementalReloadedView(t, f, workspace)
+	f, view, workspace := coldIncrementalFixture(t)
 	const documentID = "revision-fenced"
 	var attempts, events int
 	view.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
@@ -182,7 +177,7 @@ func TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces(t *testing.T) {
 			return
 		}
 		attempts++
-		if attempts <= fullMutationAttempts {
+		if attempts == 1 {
 			// Advance the revision as an unrelated commit would, after
 			// this transaction has already staged the document and its event.
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -198,7 +193,7 @@ func TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces(t *testing.T) {
 	var persisted int
 	err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='document.created' AND aggregate_id=?`,
 		f.data.Workspace.ID, documentID).Scan(&persisted)
-	if err != nil || attempts != fullMutationAttempts+1 || events != 1 || persisted != 1 {
+	if err != nil || attempts != 1 || events != 1 || persisted != 1 {
 		t.Fatalf("attempts=%d realtime events=%d persisted events=%d err=%v", attempts, events, persisted, err)
 	}
 }
@@ -377,7 +372,6 @@ func TestScaleProjectLinkedDocumentCreateBudget(t *testing.T) {
 	// one. It reads the frame headers of the projects collection (under 10%
 	// of its bytes); the complete plan read about twice its bytes.
 	link := func(c costs) int64 { return c.linked.read - c.unlinked.read }
-	t.Logf("additional link reads: %d bytes, budget %d", link(large)-link(small), growth/8)
 	if link(large)-link(small) > growth/8 {
 		t.Errorf("linking a document read %d more spool bytes for %d more bytes of unrelated projects (%d -> %d)", link(large)-link(small), growth, link(small), link(large))
 	}

@@ -122,56 +122,14 @@ func (s *server) updateCycleCapacity(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if unchangedEdit(before, *cycle) {
-			updated = s.cycleForViewer(r, data, before)
+			updated = before
 			return store.ErrNoMutation
 		}
 		cycle.UpdatedAt = time.Now().UTC()
-		updated = s.cycleForViewer(r, data, *cycle)
+		updated = *cycle
 		return nil
 	})
 	s.respondCycle(w, r, err, updated)
-}
-
-// Resolve the resource in the same snapshot as the cycle. Older resources
-// can refer to a document by a current or previous slug.
-func (s *server) cycleDocument(r *http.Request, data *domain.Bootstrap, id string) *domain.Document {
-	if id == "" {
-		return nil
-	}
-	doc, err := documentByID(data, id)
-	if err != nil || !documentVisibleToViewer(s, *data, *doc) || apiKeyDocumentOutsideScope(r, *data, *doc) {
-		return nil
-	}
-	return doc
-}
-
-// Filter only the response copy. The stored cycle keeps its full resource list.
-func (s *server) cycleForViewer(r *http.Request, data *domain.Bootstrap, cycle domain.Cycle) domain.Cycle {
-	return filterCycleDocuments(cycle, func(id string) bool { return s.cycleDocument(r, data, id) != nil })
-}
-
-func filterCycleDocuments(cycle domain.Cycle, readable func(string) bool) domain.Cycle {
-	if slices.ContainsFunc(cycle.Resources, func(item domain.CycleResource) bool { return item.Type == "document" }) {
-		cycle.Resources = slices.DeleteFunc(slices.Clone(cycle.Resources), func(item domain.CycleResource) bool {
-			return item.Type == "document" && !readable(item.DocumentID)
-		})
-	}
-	return cycle
-}
-
-func (s *server) filterCycleResources(r *http.Request, data *domain.Bootstrap) {
-	copied := false
-	for i, cycle := range data.Cycles {
-		visible := s.cycleForViewer(r, data, cycle)
-		if len(visible.Resources) == len(cycle.Resources) {
-			continue
-		}
-		if !copied {
-			data.Cycles = slices.Clone(data.Cycles)
-			copied = true
-		}
-		data.Cycles[i] = visible
-	}
 }
 
 func (s *server) createCycleResource(w http.ResponseWriter, r *http.Request) {
@@ -207,8 +165,8 @@ func (s *server) createCycleResource(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if input.Type == "document" {
-			document := s.cycleDocument(r, data, input.DocumentID)
-			if document == nil {
+			document, err := documentByID(data, input.DocumentID)
+			if err != nil {
 				return errInvalid
 			}
 			input.Title, input.URL = documentDisplayTitle(document.Title), documentPathForResource(data.Workspace.URLKey, document.SlugID)
@@ -262,7 +220,13 @@ func (s *server) cycleCalendarToken(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) cycleCalendar(w http.ResponseWriter, r *http.Request) {
 	id, token := strings.TrimSuffix(r.PathValue("id"), ".ics"), r.URL.Query().Get("token")
-	cycle, found := s.store.CycleForCalendar(id, token)
+	cycle, found, err := s.store.CycleForCalendar(r.Context(), id, token)
+	if err != nil {
+		if !writeStoreReadUnavailable(w, err) {
+			writeError(w, http.StatusServiceUnavailable, "Calendar is temporarily unavailable")
+		}
+		return
+	}
 	if !found {
 		http.NotFound(w, r)
 		return

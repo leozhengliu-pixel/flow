@@ -125,10 +125,6 @@ func (s *server) loopAccessData(r *http.Request) (domain.Bootstrap, error) {
 	if err != nil {
 		return data, store.ErrAuthForbidden
 	}
-	return loopAccessForKey(r, data), nil
-}
-
-func loopAccessForKey(r *http.Request, data domain.Bootstrap) domain.Bootstrap {
 	if allowed, restricted := requestKeyTeams(r); restricted {
 		// A team-restricted key reaches only its teams, whatever its owner's
 		// role: the teams outside it are not there, and an admin's shortcut
@@ -138,7 +134,7 @@ func loopAccessForKey(r *http.Request, data domain.Bootstrap) domain.Bootstrap {
 			data.ViewerRole = "member"
 		}
 	}
-	return data
+	return data, nil
 }
 
 // requestKeyTeams returns the teams a team-restricted API key may reach.

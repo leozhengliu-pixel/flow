@@ -35,7 +35,7 @@ func TestAggregatePublicationDifferential(t *testing.T) {
 						payload := json.RawMessage(`{"count":9007199254740993,"input":"<>&","duplicate":0,"duplicate":1}`)
 						wantPrevious := aggregatePreviousValues(before, after, id)
 						wantSnapshot := enrichRealtimePayload(payload, aggregateJSONValue(after, id), event)
-						publication, err := probe.prepareMetadataAggregatePublication(t.Context(), left, right, id, true, payload, event)
+						publication, err := probe.prepareMetadataAggregatePublication(t.Context(), left, right, RecordKey{ID: id}, true, payload, event)
 						if err != nil {
 							t.Fatalf("legal %s/%s publication refused: %v", shape, mode, err)
 						}
@@ -95,7 +95,7 @@ func TestAggregatePublicationPayloadShapesAndWinnerPrecedence(t *testing.T) {
 		`{"ok":1,"huge":1e400,"tail":`,
 	} {
 		for _, id := range []string{id, "missing_sw205", "", "  "} {
-			publication, err := probe.prepareMetadataAggregatePublication(t.Context(), left, right, id, true, json.RawMessage(payload), "issue.deleted")
+			publication, err := probe.prepareMetadataAggregatePublication(t.Context(), left, right, RecordKey{ID: id}, true, json.RawMessage(payload), "issue.deleted")
 			if err != nil {
 				t.Fatalf("payload %q, id %q: %v", payload, id, err)
 			}
@@ -112,7 +112,7 @@ func TestAggregatePublicationPayloadShapesAndWinnerPrecedence(t *testing.T) {
 	}
 	// Legacy counts are refreshed after previous-values are computed.
 	// The previous-only hook must preserve that distinct callback image.
-	previous, err := probe.prepareMetadataAggregatePrevious(t.Context(), left, right, id)
+	previous, err := probe.prepareMetadataAggregatePrevious(t.Context(), left, right, RecordKey{ID: id})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestAggregatePublicationQuotaCancellationAndIO(t *testing.T) {
 			}
 			disk := metadataLogicalDiskUsed.Load()
 			descriptors := metadataLogicalDescriptorsUsed.Load()
-			publication, err := probe.prepareMetadataAggregatePublication(work, left, right, id, true, nil, "document.updated")
+			publication, err := probe.prepareMetadataAggregatePublication(work, left, right, RecordKey{ID: id}, true, nil, "document.updated")
 			if !errors.Is(err, want) || publication != nil {
 				if publication != nil {
 					publication.Close()
@@ -192,7 +192,7 @@ func TestAggregatePublicationConcurrentOwnership(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			publication, err := probe.prepareMetadataAggregatePublication(t.Context(), left, right, id, true, json.RawMessage(`{"ok":true}`), "document.updated")
+			publication, err := probe.prepareMetadataAggregatePublication(t.Context(), left, right, RecordKey{ID: id}, true, json.RawMessage(`{"ok":true}`), "document.updated")
 			if err != nil {
 				failures <- err
 				return
@@ -336,21 +336,20 @@ func (c *aggregatePublicationCancelContext) Err() error {
 }
 
 // Each independent work admission checks the parent lease before charging.
-// The database may read the context from a goroutine of its own.
 type aggregateReadCounter struct {
 	context.Context
-	leases, checks atomic.Int64
+	leases, checks int
 }
 
 func (c *aggregateReadCounter) Value(key any) any {
 	if _, ok := key.(metadataWorkLeaseKey); ok {
-		c.leases.Add(1)
+		c.leases++
 	}
 	return c.Context.Value(key)
 }
 
 func (c *aggregateReadCounter) Err() error {
-	c.checks.Add(1)
+	c.checks++
 	return c.Context.Err()
 }
 
@@ -375,19 +374,19 @@ func TestAgentSessionReadAggregateBudget(t *testing.T) {
 	if node, err := metadataAggregateResolve(ctx, left, id); err != nil || node == nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	t.Logf("resolver cancellation checks: %d", ctx.checks.Load())
-	if ctx.checks.Load() > 500 {
+	t.Logf("resolver cancellation checks: %d", ctx.checks)
+	if ctx.checks > 500 {
 		t.Error("session resolution walked unrelated records")
 	}
 	s := &SQLiteStore{metadataResidency: newMetadataResidency()}
-	ctx.leases.Store(0)
-	pub, err := s.prepareMetadataAggregatePublication(ctx, left, right, id, true, json.RawMessage("null"), "agent.session_read")
+	ctx.leases = 0
+	pub, err := s.prepareMetadataAggregatePublication(ctx, left, right, RecordKey{ID: id}, true, json.RawMessage("null"), "agent.session_read")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pub.Close()
-	t.Logf("publication work lease checks: %d", ctx.leases.Load())
-	if ctx.leases.Load() > 256 {
+	t.Logf("publication work lease checks: %d", ctx.leases)
+	if ctx.leases > 256 {
 		t.Error("session publication admitted individual JSON allocations")
 	}
 	if !bytes.Equal(pub.PreviousValues, aggregatePreviousValues(before, after, id)) ||

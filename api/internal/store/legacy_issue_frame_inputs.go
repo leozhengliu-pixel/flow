@@ -44,7 +44,7 @@ func (n legacyIssueFrameInputNode) nodeChildren(ctx context.Context, visit func(
 		case "Attachments":
 			fields = map[string][]string{"URL": nil}
 		case "Relations":
-			fields = map[string][]string{"Type": nil}
+			fields = map[string][]string{"Type": nil, "RelatedIssueID": nil}
 		case "Permissions":
 			fields = map[string][]string{"SubjectType": nil, "SubjectID": nil, "Role": nil}
 		}

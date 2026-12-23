@@ -35,7 +35,8 @@ import (
 
 // realtimeEntityPayloadKeys are the mutation input fields kept beside the
 // entity: identifiers of the changed child, never other resources' links.
-var realtimeEntityPayloadKeys = []string{"commentId", "parentId", "updateId", "projectId", "initiativeId", "milestoneId", "resourceId", "id", "deleted", "state"}
+// progressHistory tells an open project that its chart can be read again.
+var realtimeEntityPayloadKeys = []string{"commentId", "parentId", "updateId", "projectId", "initiativeId", "milestoneId", "resourceId", "id", "deleted", "state", "progressHistory"}
 
 // realtimeScopeFields are the input fields of an update that change which
 // resources the entity links to (and so who sees it, or what they see).
@@ -233,21 +234,15 @@ func (s *server) pagedPulseSourceEvent(r *http.Request, data domain.Bootstrap, e
 		return event, false, true, nil
 	}
 	view := realtimeInitiativeView(rules, viewer, *initiative)
-	if strings.HasPrefix(event.Type, "initiative.update_") {
-		// Removed and reverse-linked references can differ even for readers
-		// with identical current initiative links. Project these per reader.
-		refs := rules.comparisonReferences(r, viewer)
-		updates := append([]domain.InitiativeUpdate{}, snapshot.InitiativeUpdates[initiative.ID]...)
-		for index := range updates {
-			updates[index].Snapshot = nil
-			updates[index].Diff = refs.redact(updates[index].Diff)
-		}
-		extra["updates"] = updates
-		event.Payload = realtimeEntityPayload(event, view, extra)
-		return event, true, true, nil
-	}
 	key := event.ID + "|" + view.LeadTeamID + "|" + strings.Join(view.ContributingTeamIDs, ",") + "|" + strings.Join(view.ProjectIDs, ",") + "|" + strings.Join(view.ParentInitiativeIDs, ",")
 	event.Payload = s.realtime.cachedPayload(key, func() json.RawMessage {
+		if strings.HasPrefix(event.Type, "initiative.update_") {
+			updates := append([]domain.InitiativeUpdate{}, snapshot.InitiativeUpdates[initiative.ID]...)
+			for index := range updates {
+				updates[index].Snapshot = nil
+			}
+			extra["updates"] = updates
+		}
 		return realtimeEntityPayload(event, view, extra)
 	})
 	return event, true, true, nil

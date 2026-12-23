@@ -43,7 +43,7 @@ func (s *server) projectPulseSnapshot(ctx context.Context, workspace string, pro
 		progress = float64(summary.Completed) / float64(summary.Total)
 	}
 	snapshot.Progress = &progress
-	for _, milestone := range project.Milestones {
+	for _, milestone := range store.ChildrenOf(&project).Milestones() {
 		totals := summary.Milestones[milestone.ID]
 		value := 0.0
 		if totals.Total > 0 {
@@ -233,56 +233,6 @@ func (s *server) projectUpdateDiffPreview(w http.ResponseWriter, r *http.Request
 	}
 }
 
-// pulseReferences filters both sides of a comparison against today's sources.
-// The stored snapshot and the update shared with other readers stay intact.
-type pulseReferences struct {
-	project, initiative func(string) bool
-	selected            bool
-}
-
-func (rules *pulseRules) comparisonReferences(r *http.Request, viewer pulseViewer) pulseReferences {
-	key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
-	selected := apiKeyTeamRestrictionSelected(key)
-	canReadInitiatives := key.Actor != "app" || apiKeyHasScope(key, "initiative:read") || apiKeyHasScope(key, "initiative:write")
-	if workspaceAdminRole(viewer.Role) && !selected && canReadInitiatives {
-		return pulseReferences{}
-	}
-	project := func(id string) bool {
-		item := rules.projects[id]
-		return rules.projectVisible(viewer, item) && (!selected || len(item.TeamIDs) > 0)
-	}
-	initiative := func(id string) bool {
-		item := rules.initiatives[id]
-		return canReadInitiatives && rules.initiativeVisible(viewer, item) && (!selected || slices.ContainsFunc(item.ProjectIDs, project))
-	}
-	return pulseReferences{project, initiative, selected}
-}
-
-func (refs pulseReferences) redact(diff *domain.PulseDiff) *domain.PulseDiff {
-	if refs.project == nil {
-		return diff
-	}
-	return redactPulseReferences(diff, refs.project, refs.initiative, refs.selected)
-}
-
-// Use the policy already checked for this subview. In-process requests
-// without a resource handoff share the request's issue policy.
-func (s *server) initiativeReferences(r *http.Request, snapshot *store.PulseFeedSnapshot, access store.AccessContext) (pulseReferences, error) {
-	viewer := pulseViewer{Role: access.ViewerRole(), Visible: map[string]bool{}}
-	if access.WorkspaceID != "" {
-		for _, team := range snapshot.Teams {
-			viewer.Visible[team.ID] = access.TeamContentAllowed(team.ID)
-		}
-	} else {
-		data, _, err := s.requestIssueQueryAccess(r)
-		if err != nil {
-			return pulseReferences{}, err
-		}
-		viewer = requestPulseViewer(r, snapshot, data.Viewer.ID, data.ViewerRole, data.TeamMembers)
-	}
-	return newPulseRules(snapshot).comparisonReferences(r, viewer), nil
-}
-
 func (s *server) initiativeUpdateDiffPreview(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	access, ok := s.beginResourceSubview(w, r, "initiatives", id)
@@ -306,18 +256,8 @@ func (s *server) initiativeUpdateDiffPreview(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	next := initiativePulseSnapshot(&domain.Bootstrap{Projects: snapshot.Projects, Initiatives: snapshot.Initiatives, InitiativeRelations: snapshot.InitiativeRelations}, *initiative, time.Now().UTC())
-	refs, err := s.initiativeReferences(r, snapshot, access)
-	if err != nil {
-		pulseHistoryReferenceError(w, err)
-		return
-	}
-	diff := refs.redact(pulseDiffBetween(previous, next))
-	if refs.project != nil {
-		next.Projects = slices.DeleteFunc(next.Projects, func(ref domain.PulseRef) bool { return !refs.project(ref.ID) })
-		*next.Initiatives = slices.DeleteFunc(*next.Initiatives, func(ref domain.PulseRef) bool { return !refs.initiative(ref.ID) })
-	}
 	if s.finishResourceSubview(w, r, access) {
-		writeJSON(w, http.StatusOK, map[string]any{"diff": diff, "snapshot": next})
+		writeJSON(w, http.StatusOK, map[string]any{"diff": pulseDiffBetween(previous, next), "snapshot": next})
 	}
 }
 
@@ -625,18 +565,54 @@ func (s *server) listInitiativeUpdates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updates := append([]domain.InitiativeUpdate{}, snapshot.InitiativeUpdates[id]...)
-	refs, err := s.initiativeReferences(r, snapshot, access)
-	if err != nil {
-		pulseHistoryReferenceError(w, err)
-		return
-	}
-	teams, selected := requestKeyTeams(r)
-	for i := range updates {
-		updates[i].Snapshot = nil
-		updates[i].Diff = refs.redact(updates[i].Diff)
-		if selected {
-			store.RedactUserTeams(&updates[i].User, func(id string) bool { return slices.Contains(teams, id) })
+	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {
+		if s.store.BoundedMetadataEnabled() {
+			var references *store.NotificationVisibilityRead
+			var reference func(string, string) (bool, error)
+			referenceSnapshot := snapshot
+			if s.authDisabled {
+				current, found := s.pulseSourceRead(w, r)
+				if !found {
+					return
+				}
+				defer current.Close()
+				referenceSnapshot = current.Snapshot
+			} else {
+				references, ok = s.pulseHistoryReferenceRead(w, r)
+				if !ok {
+					return
+				}
+				defer references.Close()
+				reference = references.ReferenceVisible
+			}
+			for i := range updates {
+				var err error
+				updates[i].Diff, err = redactPulseHistoryReferences(reference, referenceSnapshot, updates[i].Diff, true)
+				if err != nil {
+					pulseHistoryReferenceError(w, err)
+					return
+				}
+				store.RedactUserTeams(&updates[i].User, func(id string) bool { return slices.Contains(key.TeamIDs, id) })
+			}
+			if references != nil {
+				if err := references.FinishReferences(); err != nil {
+					pulseHistoryReferenceError(w, err)
+					return
+				}
+			}
+		} else {
+			data, ok := s.publicMetadata(w, r)
+			if !ok {
+				return
+			}
+			for i := range updates {
+				updates[i].Diff = redactPulseReferences(updates[i].Diff, func(id string) bool { return resourceExists(&data, "project", id) }, func(id string) bool { return resourceExists(&data, "initiative", id) }, true)
+				store.RedactUserTeams(&updates[i].User, func(id string) bool { return slices.Contains(key.TeamIDs, id) })
+			}
 		}
+	}
+	for index := range updates {
+		updates[index].Snapshot = nil
 	}
 	if r.URL.Query().Get("window") == "1" {
 		s.scaleUpdatePage(w, r, "initiatives", updates, func(w http.ResponseWriter) bool {

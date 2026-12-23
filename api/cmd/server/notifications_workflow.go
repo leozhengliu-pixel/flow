@@ -1358,7 +1358,7 @@ func (s *server) createTeamLabel(w http.ResponseWriter, r *http.Request) {
 		if !teamExists(data, teamID) {
 			return "", errNotFound
 		}
-		created = domain.IssueLabel{ID: idgen.New("label_"), Name: strings.TrimSpace(*input.Name), Color: "#5E6AD2", Scope: teamID, ResourceType: "issue", CreatorID: data.Viewer.ID, CreatedAt: time.Now().UTC()}
+		created = domain.IssueLabel{ID: idgen.New("label_"), Name: strings.TrimSpace(*input.Name), Color: "#5E6AD2", Scope: teamID, ResourceType: "issue", CreatedAt: time.Now().UTC()}
 		if input.ResourceType != nil && *input.ResourceType != "" {
 			resource := strings.TrimSpace(*input.ResourceType)
 			if resource != "issue" && resource != "project" {
@@ -1498,7 +1498,7 @@ func teamMetadataProjectDisplayReads(data domain.Bootstrap) ([]store.RecordKey, 
 
 func (s *server) deleteTeamLabel(w http.ResponseWriter, r *http.Request) {
 	teamID, labelID := r.PathValue("id"), r.PathValue("labelId")
-	err := s.store.MutateLabelDeletion(r.Context(), workspaceKey(r), "issue_label.deleted", labelID, false, func(data *domain.Bootstrap) error {
+	err := s.store.MutateLabelDeletion(s.labelDeletionContext(r, teamID), workspaceKey(r), "issue_label.deleted", labelID, false, func(data *domain.Bootstrap) error {
 		before := len(data.Labels)
 		data.Labels = slices.DeleteFunc(data.Labels, func(item domain.IssueLabel) bool { return item.ID == labelID && item.Scope == teamID })
 		if len(data.Labels) == before {

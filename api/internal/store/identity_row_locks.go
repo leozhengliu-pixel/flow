@@ -1,0 +1,119 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"strings"
+)
+
+type memberTeamRow struct{ team, user string }
+
+// lockMemberRows locks the identity rows a membership change touches before
+// its first write: the accounts, their memberships of the workspace, then
+// their team memberships, each by key. Every identity write also moves the
+// workspace's authorization epoch, so a second row locked after the first
+// write would wait for a transaction that is waiting for that epoch. The
+// membership row also keeps two changes of one member's teams apart while the
+// team rows do not exist yet. The transaction must use recordTxOptions: at
+// MySQL's default isolation a lock on an absent row holds the gap, and two
+// such holders block each other's inserts. account says that the change writes
+// the account rows; otherwise they are only shared, as the foreign keys do.
+func lockMemberRows(ctx context.Context, tx *sqlTx, workspaceID string, account bool, userIDs ...string) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	if err := lockMembershipRows(ctx, tx, workspaceID, account, userIDs...); err != nil {
+		return err
+	}
+	var keys []memberTeamRow
+	for batch := range slices.Chunk(userIDs, recordFenceBatch) {
+		clause, args := bindList("user_id", batch)
+		found, err := memberTeamRows(ctx, tx, "workspace_id=? AND "+clause, append([]any{workspaceID}, args...)...)
+		if err != nil {
+			return err
+		}
+		keys = append(keys, found...)
+	}
+	return lockTeamMemberRows(ctx, tx, workspaceID, keys)
+}
+
+// lockTeamChangeRows is lockMemberRows for a change of one member's place in
+// one team, whose owner checks also read the rest of that team.
+func lockTeamChangeRows(ctx context.Context, tx *sqlTx, workspaceID, teamID, userID string) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	if err := lockMembershipRows(ctx, tx, workspaceID, false, userID); err != nil {
+		return err
+	}
+	keys, err := memberTeamRows(ctx, tx, "workspace_id=? AND (team_id=? OR user_id=?)", workspaceID, teamID, userID)
+	if err != nil {
+		return err
+	}
+	return lockTeamMemberRows(ctx, tx, workspaceID, keys)
+}
+
+func lockMembershipRows(ctx context.Context, tx *sqlTx, workspaceID string, account bool, userIDs ...string) error {
+	userIDs = slices.Compact(slices.Sorted(slices.Values(userIDs)))
+	for batch := range slices.Chunk(userIDs, recordFenceBatch) {
+		clause, args := bindList("id", batch)
+		if err := lockRows(ctx, tx, "SELECT id FROM auth_users WHERE "+clause+" ORDER BY id"+fenceLock(tx, account), args...); err != nil {
+			return err
+		}
+	}
+	for batch := range slices.Chunk(userIDs, recordFenceBatch) {
+		clause, args := bindList("user_id", batch)
+		if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY user_id FOR UPDATE", append([]any{workspaceID}, args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func memberTeamRows(ctx context.Context, tx *sqlTx, where string, args ...any) ([]memberTeamRow, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT team_id,user_id FROM team_memberships WHERE "+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []memberTeamRow
+	for rows.Next() {
+		var key memberTeamRow
+		if err := rows.Scan(&key.team, &key.user); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
+}
+
+func lockTeamMemberRows(ctx context.Context, tx *sqlTx, workspaceID string, keys []memberTeamRow) error {
+	slices.SortFunc(keys, func(a, b memberTeamRow) int {
+		return cmp.Or(cmp.Compare(a.team, b.team), cmp.Compare(a.user, b.user))
+	})
+	keys = slices.Compact(keys)
+	for batch := range slices.Chunk(keys, recordFenceBatch) {
+		args := []any{workspaceID}
+		for _, key := range batch {
+			args = append(args, key.team, key.user)
+		}
+		pairs := strings.TrimSuffix(strings.Repeat("(?,?),", len(batch)), ",")
+		if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? AND (team_id,user_id) IN ("+pairs+") ORDER BY team_id,user_id FOR UPDATE", args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lockAccountRows locks an account and its sessions for an account-wide
+// write, in the order a session's own transaction takes them.
+func lockAccountRows(ctx context.Context, tx *sqlTx, userID string) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	if err := lockRows(ctx, tx, "SELECT id FROM auth_users WHERE id=? FOR UPDATE", userID); err != nil {
+		return err
+	}
+	return lockRows(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE", userID)
+}

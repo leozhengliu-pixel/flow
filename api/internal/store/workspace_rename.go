@@ -50,7 +50,7 @@ import (
 // workspaceRenameSkipped lists tables with a workspace_key column that the
 // generic rename does not move, and why.
 var workspaceRenameSkipped = map[string]string{
-	"workspace_states":            "the catalog row: updateWorkspace deletes it and writes the workspace under its new key",
+	"workspace_states":            "updateWorkspace moves the catalog row in a literal statement",
 	"workspace_metadata_records":  "moved by its own literal statement, which moves the metadata cache revision of the new key",
 	"workspace_deletion_receipts": "a receipt keeps the key the workspace had when its purge started; a workspace being purged cannot be renamed",
 }
@@ -63,6 +63,7 @@ var workspaceRenameContentTables = map[string]bool{
 	"record_journal_coverage":        true,
 	"record_journal_dirty":           true,
 	"record_versions":                true,
+	"metadata_field_versions":        true,
 	"metadata_catalog":               true,
 	"metadata_catalog_relations":     true,
 	"metadata_catalog_collections":   true,
@@ -795,6 +796,9 @@ func (s *SQLiteStore) applyWorkspaceKeyMove(ctx context.Context, tx *sqlTx, move
 				move.blobs = append(move.blobs, key)
 			}
 		}
+	}
+	if err := moveSearchCheckpoint(ctx, tx, move); err != nil {
+		return 0, err
 	}
 	moved, err := s.moveWorkspaceKeyRows(ctx, tx, move.plans, move.OldKey, move.NewKey, move.adopt)
 	if err != nil {

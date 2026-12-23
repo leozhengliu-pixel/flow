@@ -88,7 +88,6 @@ func authorizeInternalJSONHandler(r *http.Request, values map[string]string, han
 		{s.createRelease, "/api/releases"}, {s.updateRelease, "/api/releases/{id}"},
 		{s.createDraft, "/api/drafts"}, {s.updateDraft, "/api/drafts/{id}"},
 		{s.createWorkspaceLabel, "/api/labels"}, {s.createLabelGroup, "/api/label-groups"},
-		{s.createTeamLabel, "/api/teams/{id}/labels"},
 		{s.createIssueLink, "/api/issue-records/{id}/links"}, {s.createRelation, "/api/issue-records/{id}/relations"},
 		{s.deleteRelation, "/api/issue-records/{id}/relations/{relationId}"}, {s.deleteAttachment, "/api/issue-records/{id}/attachments/{attachmentId}"},
 		{s.setIssueReleases, "/api/issue-records/{id}/releases"},
@@ -161,7 +160,6 @@ func (s *server) internalToolActor(ctx context.Context, actor mcpActor) (mcpActo
 	if err != nil || !requester.Viewer.Active {
 		return actor, fmt.Errorf("requester access was revoked")
 	}
-	actor.requester = &requester
 	teams := slices.Clone(access.VisibleTeamIDs)
 	teams = slices.DeleteFunc(teams, func(id string) bool {
 		return apiKeyTeamRestrictionSelected(actor.APIKey) && !slices.Contains(actor.APIKey.TeamIDs, id)
@@ -223,7 +221,7 @@ func (s *server) internalProjectTool(ctx context.Context, actor mcpActor, name s
 			return nil, true, err
 		}
 		if name == "list_milestones" {
-			return project.Milestones, true, nil
+			return store.ChildrenOf(&project).Milestones(), true, nil
 		}
 		return project, true, nil
 	}

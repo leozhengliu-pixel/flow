@@ -658,7 +658,7 @@ func (s *SQLiteStore) EnforceSessionDuration(ctx context.Context, token string, 
 		return ErrAuthInvalid
 	}
 	var createdRaw string
-	if err := scanPresenceRow(ctx, s.db, telemetry.PresenceSessionDuration, `SELECT created_at FROM auth_sessions WHERE token_hash=?`, []any{tokenHash(token)}, &createdRaw); err != nil {
+	if err := scanPresenceRow(s.db.withCriticalReads(ctx), s.db, telemetry.PresenceSessionDuration, `SELECT created_at FROM auth_sessions WHERE token_hash=?`, []any{tokenHash(token)}, &createdRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAuthInvalid
 		}
@@ -707,12 +707,22 @@ func (s *SQLiteStore) UpdateProfile(ctx context.Context, userID, displayName, us
 	if err != nil {
 		return domain.User{}, err
 	}
+	if current.Deleted {
+		return domain.User{}, ErrAuthForbidden
+	}
 	// The current values again leave the row (and its updated_at) as it is.
 	if current.Name == username && current.DisplayName == displayName && current.AvatarURL == avatarURL {
 		return current, nil
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE auth_users SET name=?,display_name=?,avatar_url=?,updated_at=? WHERE id=?`, username, displayName, avatarURL, formatStoredTime(time.Now()), userID); err != nil {
+	// Erasure can commit after the pre-read. Check the same row at write time.
+	result, err := s.db.ExecContext(ctx, `UPDATE auth_users SET name=?,display_name=?,avatar_url=?,updated_at=? WHERE id=? AND deleted_at IS NULL`, username, displayName, avatarURL, formatStoredTime(time.Now()), userID)
+	if err != nil {
 		return domain.User{}, err
+	}
+	if count, err := result.RowsAffected(); err != nil {
+		return domain.User{}, err
+	} else if count != 1 {
+		return domain.User{}, ErrAuthForbidden
 	}
 	current.Name, current.DisplayName, current.AvatarURL = username, displayName, avatarURL
 	return current, nil
@@ -733,23 +743,26 @@ func (s *SQLiteStore) UpdateMemberIdentity(ctx context.Context, userID, displayN
 	if err != nil {
 		return domain.User{}, err
 	}
+	if current.Deleted {
+		return domain.User{}, ErrAuthForbidden
+	}
 	if current.DisplayName == displayName && current.Name == username && current.Email == email {
 		return current, nil
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE auth_users SET display_name=?,name=?,email=?,updated_at=? WHERE id=?`, displayName, username, email, formatStoredTime(time.Now()), userID)
+	result, err := s.db.ExecContext(ctx, `UPDATE auth_users SET display_name=?,name=?,email=?,updated_at=? WHERE id=? AND deleted_at IS NULL`, displayName, username, email, formatStoredTime(time.Now()), userID)
 	if err != nil {
 		return domain.User{}, err
 	}
-	if count, _ := result.RowsAffected(); count != 1 {
+	if count, err := result.RowsAffected(); err != nil {
+		return domain.User{}, err
+	} else if count != 1 {
 		return domain.User{}, ErrAuthForbidden
 	}
 	current.DisplayName, current.Name, current.Email = displayName, username, email
 	return current, nil
 }
 
-// ChangePassword sets a new password for whoever knows the current one, and ends
-// the person's other sessions. The session of currentToken stays.
-func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, currentPassword, nextPassword string) error {
+func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentPassword, nextPassword string) error {
 	if len(nextPassword) < 8 {
 		return invalidValue("password must be at least 8 characters")
 	}
@@ -760,32 +773,12 @@ func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, 
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(currentPassword)) != nil {
 		return ErrAuthInvalid
 	}
-	return s.setPassword(ctx, userID, currentToken, nextPassword)
-}
-
-// setPassword stores the password and ends the person's sessions except the one
-// of keptToken, both or neither. API keys and linked chat accounts stay.
-func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, password string) error {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	nextHash, err := bcrypt.GenerateFromPassword([]byte(nextPassword), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(hash), formatStoredTime(time.Now()), userID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=? AND token_hash<>?`, userID, tokenHash(keptToken)); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.accountAccessChanged(userID)
-	return nil
+	_, err = s.db.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(nextHash), formatStoredTime(time.Now()), userID)
+	return err
 }
 
 func (s *SQLiteStore) ListSessions(ctx context.Context, userID, currentToken string) ([]domain.AccountSession, error) {
@@ -933,9 +926,15 @@ func (s *SQLiteStore) ResetPassword(ctx context.Context, token, password string)
 	if err != nil {
 		return err
 	}
-	err = s.setPassword(ctx, userID, "", password)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(hash), formatStoredTime(time.Now()), userID)
 	if err == nil {
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, userID)
 		err = s.revokeChatIdentities(ctx, userID)
+		s.accountAccessChanged(userID)
 		if auditErr := s.RecordAccountAudit(ctx, userID, "", domain.AuditLogEntry{Action: "password_reset", ResourceType: "account"}); auditErr != nil {
 			slog.Error("password reset not audited", "error", auditErr)
 		}
@@ -996,7 +995,8 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 
 func (s *SQLiteStore) WorkspaceRole(ctx context.Context, workspaceID, userID string) (string, string, error) {
 	var role, status string
-	err := s.db.scanAuthorizationRow(ctx, s.db, telemetry.AuthorizationWorkspaceRole, telemetry.PresenceWorkspaceRole,
+	// A bound workspace reader still takes precedence over pool selection.
+	err := s.db.scanAuthorizationRow(s.db.withCriticalReads(ctx), s.db, telemetry.AuthorizationWorkspaceRole, telemetry.PresenceWorkspaceRole,
 		`SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}, &role, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", ErrAuthForbidden
@@ -1231,7 +1231,6 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 	}
 	scope := viewerTeamScope(data, allowed, userID, role)
 	filterBootstrapTeams(&data, scope, role == "guest")
-	filterAgentActivities(&data, userID)
 	hasSpecificStates := map[string]bool{}
 	for _, state := range data.States {
 		if state.TeamID != "" {
@@ -1629,11 +1628,14 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		return InvitationAcceptance{}, ErrAuthForbidden
 	}
 	now := time.Now().UTC()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return InvitationAcceptance{}, err
 	}
 	defer tx.Rollback()
+	if err := lockMemberRows(ctx, tx, workspaceID, false, userID); err != nil {
+		return InvitationAcceptance{}, err
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=excluded.role,status='active'`, workspaceID, userID, role, "active", formatStoredTime(now), formatStoredTime(now))
 	if err != nil {
 		return InvitationAcceptance{}, err
@@ -2611,24 +2613,6 @@ func filterBootstrapTeams(data *domain.Bootstrap, scope bootstrapTeamScope, gues
 	}
 	data.Notifications = slices.DeleteFunc(data.Notifications, func(item domain.Notification) bool {
 		return item.RecipientID != data.Viewer.ID || !visibleIssues[item.IssueID]
-	})
-}
-
-// filterAgentActivities keeps the activities of the person's own chats, which
-// name their chat by ID or by slug. A chat is private to its owner, for a
-// workspace admin too.
-func filterAgentActivities(data *domain.Bootstrap, userID string) {
-	if len(data.AgentActivities) == 0 {
-		return
-	}
-	own := map[string]bool{}
-	for _, session := range data.AgentSessions {
-		if session.UserID == userID && session.DeletedAt == nil {
-			own[session.ID], own[session.SlugID] = true, true
-		}
-	}
-	data.AgentActivities = slices.DeleteFunc(slices.Clone(data.AgentActivities), func(item domain.AgentActivity) bool {
-		return item.SessionID == "" || !own[item.SessionID]
 	})
 }
 

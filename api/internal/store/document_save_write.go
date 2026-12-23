@@ -1,17 +1,18 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"reflect"
+	"slices"
 	"time"
 
 	"flow/api/internal/domain"
 )
 
 var (
-	ErrDocumentSaveSourceBehind      = errors.New("document save source is behind")
 	ErrDocumentSavePendingCheckpoint = errors.Join(ErrDocumentCheckpointConflict, errors.New("document has a pending checkpoint"))
 	errDocumentSaveDeadline          = errors.Join(ErrDatabaseWriteBusy, errors.New("document transaction deadline exceeded"))
 )
@@ -42,6 +43,22 @@ func lockDocumentEditorSession(ctx context.Context, tx *sqlTx, token, userID str
 	return nil
 }
 
+func lockDocumentJournalMode(ctx context.Context, tx *sqlTx) error {
+	var mode string
+	err := tx.QueryRowContext(ctx, "SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1"+fenceLock(tx, false)).Scan(&mode)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrResourceAccessChanged
+	}
+	return err
+}
+
+func checkDocumentDeadline(deadline time.Time) error {
+	if !deadline.IsZero() && !time.Now().Before(deadline) {
+		return ErrAuthExpired
+	}
+	return nil
+}
+
 func (e *residentDocumentEdit) checkEditorCheckpoint(ctx context.Context, reader metadataRowReader) error {
 	if e.base.best < 0 || !e.store.DocumentCheckpointRecoveryEnabled() {
 		return nil
@@ -62,6 +79,8 @@ func (e *residentDocumentEdit) checkEditorCheckpoint(ctx context.Context, reader
 // activity and delivery writes out of its SQL write set.
 func (e *residentDocumentEdit) writeNotificationDelta(ctx context.Context, tx *sqlTx) error {
 	previous := make(map[string]domain.Notification, len(e.before.Notifications))
+	type contentKey struct{ kind, resource, id string }
+	var locks []contentKey
 	var notifications []domain.Notification
 	for _, item := range e.before.Notifications {
 		previous[item.ID] = item
@@ -73,9 +92,7 @@ func (e *residentDocumentEdit) writeNotificationDelta(ctx context.Context, tx *s
 			continue
 		}
 		if found {
-			if err := e.lockNotificationRow(ctx, tx, "notification", before.SourceID, before.ID); err != nil {
-				return err
-			}
+			locks = append(locks, contentKey{"notification", before.SourceID, before.ID})
 		}
 		notifications = append(notifications, item)
 	}
@@ -91,14 +108,20 @@ func (e *residentDocumentEdit) writeNotificationDelta(ctx context.Context, tx *s
 			continue
 		}
 		if found {
-			if err := e.lockNotificationRow(ctx, tx, "delivery", "", before.ID); err != nil {
-				return err
-			}
+			locks = append(locks, contentKey{"delivery", "", before.ID})
 		}
 		deliveries = append(deliveries, item)
 	}
 	if len(previous) != 0 || len(previousDeliveries) != 0 {
 		return residentFallback("notification rows removed")
+	}
+	slices.SortFunc(locks, func(a, b contentKey) int {
+		return cmp.Or(cmp.Compare(a.kind, b.kind), cmp.Compare(a.resource, b.resource), cmp.Compare(a.id, b.id))
+	})
+	for _, key := range locks {
+		if err := e.lockNotificationRow(ctx, tx, key.kind, key.resource, key.id); err != nil {
+			return err
+		}
 	}
 	if err := e.checkContent(ctx, tx); err != nil {
 		return err
@@ -128,4 +151,70 @@ func (e *residentDocumentEdit) lockNotificationRow(ctx context.Context, tx *sqlT
 		return residentFallback("content rows changed")
 	}
 	return err
+}
+
+// Stored revision bodies can be aliases (the "document" marker), which
+// are expanded only by the body reader. Validate and project just the grant
+// and generation so admission never needs to interpret a revision body.
+type documentSaveHeader struct {
+	ID               string                      `json:"id"`
+	Creator          domain.User                 `json:"creator"`
+	Permissions      []domain.DocumentPermission `json:"permissions"`
+	Restricted       bool                        `json:"restricted"`
+	TeamIDs          []string                    `json:"teamIds"`
+	InheritedTeamIDs []string                    `json:"inheritedTeamIds"`
+	Version          int64                       `json:"version"`
+	ContentVersion   int64                       `json:"contentVersion"`
+	CollaborationID  string                      `json:"collaborationId"`
+}
+
+// DocumentSaveAccess reads the grant and move destinations in the same
+// snapshot as the middleware's workspace policy and membership checks.
+func (r *IssueReadSnapshot) DocumentSaveAccess(workspace, userID, ref string, projects []string) (domain.Bootstrap, error) {
+	ctx := r.Context()
+	data, ok := r.store.IssueAccessMetadata(ctx, workspace)
+	if !ok || data.Workspace.ID != r.workspaceID {
+		return domain.Bootstrap{}, ErrAuthForbidden
+	}
+	if userID != "" {
+		user, role, teams, err := r.store.resourceAccessPrincipal(ctx, r.workspaceID, userID)
+		if err != nil {
+			return domain.Bootstrap{}, err
+		}
+		data.Viewer, data.ViewerRole, data.TeamMembers = user, role, teams
+	}
+	if ref != "" {
+		id, err := r.store.documentSaveTarget(ctx, r.tx, workspace, ref)
+		if err != nil {
+			return domain.Bootstrap{}, err
+		}
+		if id != "" {
+			fields := []string{"ID", "Creator", "Permissions", "Restricted", "TeamIDs", "InheritedTeamIDs", "Version", "ContentVersion", "CollaborationID"}
+			err = r.work.visitAuthorizationReference(ctx, r.tx, workspace, "documents", id, nil, reflect.TypeFor[documentSaveHeader](), fields, func(value reflect.Value) {
+				h := value.Interface().(documentSaveHeader)
+				doc := domain.Document{
+					ID: h.ID, Creator: h.Creator, Permissions: h.Permissions, Restricted: h.Restricted,
+					TeamIDs: h.TeamIDs, InheritedTeamIDs: h.InheritedTeamIDs, Version: h.Version,
+					ContentVersion: h.ContentVersion, CollaborationID: h.CollaborationID,
+				}
+				normalizeDocumentPermissions(&doc)
+				data.Documents = append(data.Documents, doc)
+			})
+			if err != nil {
+				return domain.Bootstrap{}, err
+			}
+			if len(data.Documents) != 1 || data.Documents[0].ID != id {
+				return domain.Bootstrap{}, ErrRecordJournalCoverage
+			}
+		}
+	}
+	for _, id := range projects {
+		err := r.work.visitAuthorizationReference(ctx, r.tx, workspace, "projects", id, nil, reflect.TypeFor[domain.Project](), []string{"ID", "TeamIDs"}, func(value reflect.Value) {
+			data.Projects = append(data.Projects, value.Interface().(domain.Project))
+		})
+		if err != nil {
+			return domain.Bootstrap{}, err
+		}
+	}
+	return data, nil
 }

@@ -64,6 +64,7 @@ var workspacePurgeTables = []workspacePurgeTable{
 	{"record_journal_dirty", "workspace_key", false},
 	{"record_journal_coverage", "workspace_key", false},
 	{"record_versions", "workspace_key", false},
+	{"metadata_field_versions", "workspace_key", false},
 	{"post_commit_jobs", "workspace_key", false},
 	{"issue_label_tombstones", "workspace_key", false},
 	// Agent runs and sessions.
@@ -177,6 +178,9 @@ var workspacePurgeTables = []workspacePurgeTable{
 	{"record_journal_events", "workspace_id", true},
 	{"record_journal", "workspace_id", true},
 	{"workspace_authz_epochs", "workspace_id", true},
+	{"project_progress_coverage", "workspace_id", true},
+	{"project_split_state", "workspace_id", true},
+	{"search_journal_checkpoints", "workspace_id", true},
 	{"workspace_record_journal_heads", "workspace_id", true},
 	{"recently_viewed", "workspace_id", true},
 	{"search_history", "workspace_id", true},
@@ -1006,7 +1010,7 @@ func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, workspaceK
 		}
 	}
 	nextWorkspaceKey := firstWorkspaceKey(remaining)
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(withoutWriteSlot(ctx, "store-lock"), nil)
 	if err != nil {
 		return err
 	}

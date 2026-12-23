@@ -463,8 +463,8 @@ func TestRecordCheckAdmitsRecordOnce(t *testing.T) {
 		if err := parser.validate(part, typ, 0); err != nil {
 			t.Fatal(err)
 		}
-		if ctx.leases.Load() != 1 || input.bytes != part.size {
-			t.Fatalf("%d points: %d admissions and %d bytes read for a record of %d", points, ctx.leases.Load(), input.bytes, part.size)
+		if ctx.leases != 1 || input.bytes != part.size {
+			t.Fatalf("%d points: %d admissions and %d bytes read for a record of %d", points, ctx.leases, input.bytes, part.size)
 		}
 		restore := view.SetMetadataWorkLimitForTesting(16 << 10)
 		err := parser.validate(part, typ, 0)

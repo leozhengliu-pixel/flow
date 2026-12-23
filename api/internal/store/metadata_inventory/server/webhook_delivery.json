@@ -87,19 +87,6 @@
         "processDueDeliveries -> processDueWebhookDeliveries -> send webhook -> updateWebhookHealth/recordWebhookFailure/disableFailingWebhook",
         "streamAuditLog -> recordWebhookFailure"
       ]
-    },
-    "webhookCycleDocument": {
-      "owner": "P21",
-      "status": "reviewed",
-      "reason": "Read the current authorization header of a linked cycle document for workspace delivery.",
-      "accessors": [
-        "BeginDocumentRead"
-      ],
-      "temperature": "hot",
-      "temperatureReason": "Cycle event publication and delivery.",
-      "callers": [
-        "server/webhook_delivery.go:projectWebhookDelivery"
-      ]
     }
   }
 }

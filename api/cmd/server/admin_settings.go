@@ -637,7 +637,7 @@ func (s *server) getWebhookDelivery(w http.ResponseWriter, r *http.Request) {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
-	if err := s.projectWebhookDelivery(r.Context(), &delivery); err != nil {
+	if err := s.projectWebhookDeliveryLabels(r.Context(), &delivery); err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
@@ -679,10 +679,6 @@ func (s *server) redeliverWebhookDelivery(w http.ResponseWriter, r *http.Request
 	}
 	if delivery.Kind == domain.WebhookDeliveryKindTest {
 		delivery.MaxAttempts = 1
-	}
-	if err := s.projectWebhookDelivery(r.Context(), &delivery); err != nil {
-		respondMutation(w, err, http.StatusOK, nil)
-		return
 	}
 	s.deliverNow(w, r, delivery, now)
 }

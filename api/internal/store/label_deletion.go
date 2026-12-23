@@ -193,10 +193,25 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 	if group {
 		referenceIDs = append(referenceIDs, id)
 	}
+	var removed map[string]bool
 	fields := []string{"projects", "initiatives", "issueTemplates", "projectTemplates", "triageRoutingRules", "savedViews", "favorites", "subscriptions", "workflowDefinitions", "loops"}
 	if err := visitLabelReferenceRecords(ctx, tx, workspace, fields, referenceIDs, func(key metadataRecordKey, row metadataRecord) error {
 		next := cloneBootstrap(base)
-		if err := appendLabelProjection(&next, key.field, row.data); err != nil {
+		image := row.data
+		var expanded []byte
+		if key.field == "projects" && work != nil {
+			scratch := &ResourceRead{store: work.store}
+			defer scratch.Close()
+			var err error
+			expanded, err = tx.projectLabelImage(ctx, scratch, work.source, workspace, key.key, row.data)
+			if err != nil {
+				return err
+			}
+			if expanded != nil {
+				image = expanded
+			}
+		}
+		if err := appendLabelProjection(&next, key.field, image); err != nil {
 			return err
 		}
 		before := row.data
@@ -211,17 +226,55 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 		if err := mutate(&next); err != nil {
 			return err
 		}
-		updated, err := labelProjectionRecord(next, key.field)
+		var updated json.RawMessage
+		var err error
+		if key.field == "projects" || key.field == "initiatives" {
+			if removed == nil {
+				if err := reserve(128 + 64*uint64(len(ids))); err != nil {
+					return err
+				}
+				removed = make(map[string]bool, len(ids))
+				for _, label := range ids {
+					removed[label] = true
+				}
+			}
+			if key.field == "initiatives" {
+				if len(next.Initiatives) != 1 || next.Initiatives[0].ID != key.key {
+					return ErrMetadataRecordQuery
+				}
+				updated, err = spliceRemovedLabelIDs(ctx, work, before, next.Initiatives[0].LabelIDs, removed)
+			} else {
+				updated, err = projectLabelRemoval(ctx, work, key.key, before, next.Projects, removed)
+			}
+			if key.field == "projects" && work == nil && err == nil && !bytes.Equal(updated, before) {
+				// Only the bounded cascade supports compact parents.
+				_, err = tx.projectSplitDualWrite(ctx, workspace)
+			}
+		} else {
+			updated, err = labelProjectionRecord(next, key.field)
+		}
 		if err != nil || bytes.Equal(updated, before) {
 			return err
 		}
-		if err := reserve(4*uint64(len(updated)) + uint64(len(key.key)) + 512); err != nil {
+		// SQL keeps the marker and never rewrites a child. A lagging
+		// installation needs the full locked project. Patch its original
+		// bytes separately so unrelated callback changes cannot leak in.
+		logical := updated
+		if expanded != nil {
+			logical, err = projectLabelRemoval(ctx, work, key.key, expanded, next.Projects, removed)
+			if err != nil {
+				return err
+			}
+		}
+		if err := reserve(4*uint64(len(logical)) + uint64(len(key.key)) + 512); err != nil {
 			return err
 		}
 		if len(updated) == 0 {
 			_, err = tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, key.field, key.key)
 		} else {
-			updated = StripJSONNUL(updated)
+			if key.field != "projects" && key.field != "initiatives" {
+				updated = StripJSONNUL(updated)
+			}
 			if automation {
 				err = writeMetadataRecordRow(ctx, tx, workspace, key, metadataRecord{order: row.order, data: updated}, row.data)
 			} else {
@@ -229,7 +282,7 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 			}
 		}
 		if err == nil {
-			remember(key.field, key.key, updated)
+			remember(key.field, key.key, logical)
 		}
 		return err
 	}, work); err != nil {
@@ -289,24 +342,45 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 		columns = "field,record_key"
 		scanLock = ""
 	}
-	table, matches := "workspace_metadata_records", labelReferenceText(tx.dialect)+` LIKE ? ESCAPE '!'`
-	if indexed {
-		// Only projects and initiatives use the index. Their cascade touches
-		// labelIds exclusively. Free-form references use the canonical scan.
-		table, matches = "metadata_catalog_relations", `relation='labelIds' AND value_hash=?`
+	// A group can refer to the same project through multiple children. Search
+	// for a page of keys together, then lock and project each matched record
+	// once. The callback removes all children, including those in later pages.
+	// Keep the original query and locking order for the unbounded writer.
+	batchSize := 1
+	if work != nil {
+		batchSize = MetadataRecordBatchMaxKeys
 	}
-	query := `SELECT ` + columns + ` FROM ` + table + ` WHERE workspace_key=? AND ` + clause +
-		` AND (field>? OR (field=? AND record_key>?)) AND ` + matches + ` ORDER BY field,record_key LIMIT 100` + scanLock
 	seen := map[metadataRecordKey]bool{}
-	for _, id := range ids {
-		last := metadataRecordKey{}
-		pattern := labelReferencePattern(id)
+	for part := range slices.Chunk(ids, batchSize) {
+		table, matches := "workspace_metadata_records", labelReferenceText(tx.dialect)+` LIKE ? ESCAPE '!'`
+		patterns := make([]any, len(part))
 		if indexed {
-			pattern = metadataFingerprint([]byte(id))
+			// The catalog can match a key more than once. A page ending
+			// inside that key can skip the remaining matches on the next
+			// page because visit has already processed the complete record.
+			table = "metadata_catalog_relations"
+			matches = "relation='labelIds' AND value_hash=?"
+			if len(part) > 1 {
+				matches = "relation='labelIds' AND value_hash IN (" + strings.Repeat("?,", len(part)-1) + "?)"
+			}
+			for i, id := range part {
+				patterns[i] = metadataFingerprint([]byte(id))
+			}
+		} else {
+			for i, id := range part {
+				patterns[i] = labelReferencePattern(id)
+			}
+			if len(part) > 1 {
+				matches = "(" + matches + strings.Repeat(" OR "+matches, len(part)-1) + ")"
+			}
 		}
+		query := `SELECT ` + columns + ` FROM ` + table + ` WHERE workspace_key=? AND ` + clause +
+			` AND (field>? OR (field=? AND record_key>?)) AND ` + matches + ` ORDER BY field,record_key LIMIT 100` + scanLock
+		last := metadataRecordKey{}
 		for {
 			args := append([]any{workspace}, fieldArgs...)
-			rows, err := tx.QueryContext(ctx, query, append(args, last.field, last.field, last.key, pattern)...)
+			args = append(args, last.field, last.field, last.key)
+			rows, err := tx.QueryContext(ctx, query, append(args, patterns...)...)
 			if err != nil {
 				return err
 			}

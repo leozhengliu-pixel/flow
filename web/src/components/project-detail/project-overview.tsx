@@ -24,7 +24,6 @@ import { ProjectDatePicker } from '@/components/projects-page/project-target-dat
 import { DocumentGlyph } from '@/components/documents/document-icon'
 import { useI18n } from '@/i18n/i18n'
 import { htmlText } from '@/lib/html-text'
-import { viewerCanEditInitiatives } from '@/lib/initiative-permission'
 import { viewerCanInvite } from '@/lib/invite-navigation'
 import type { ProjectMutationInput } from '@/components/projects-page/projects-page'
 import type { BootstrapData, FlowDocument, Issue, Project, ProjectResource, Team } from '@/types/flow'
@@ -231,7 +230,7 @@ function InitiativeSection({ initiatives, project, save }: { initiatives: Props[
   const selected = initiatives.filter(initiative => (project.initiatives ?? []).includes(initiative.id))
   return <section className="project-overview__row-section"><h3>Initiatives</h3><div className="project-overview__row-content project-overview__initiatives">
     {selected.map(initiative => <span className="project-overview__initiative" data-i18n-ignore key={initiative.id}><ViewGlyph className="project-overview__desktop-icon" color={initiative.color} icon={initiative.icon || 'Initiative'}/><ProjectFlagIcon className="project-overview__mobile-icon" style={{ color: initiative.color }}/><span>{initiative.name}</span></span>)}
-    {viewerCanEditInitiatives() && <PropertyMenu compact multiple label="Initiatives" value="Add initiative…" emptyLabel="No matching initiatives" selectedIds={project.initiatives ?? []} options={options} trigger={<Plus size={13}/>} triggerClassName="mini-property-trigger project-overview__initiative-add" searchPlaceholder="Change initiatives…" searchShortcut="P, then N" surfaceClassName="project-details-sidebar__property-menu is-members is-initiatives" onChange={id => void save({ initiatives: toggleString(project.initiatives ?? [], id) })}/>}
+    <PropertyMenu compact multiple label="Initiatives" value="Add initiative…" emptyLabel="No matching initiatives" selectedIds={project.initiatives ?? []} options={options} trigger={<Plus size={13}/>} triggerClassName="mini-property-trigger project-overview__initiative-add" searchPlaceholder="Change initiatives…" searchShortcut="P, then N" surfaceClassName="project-details-sidebar__property-menu is-members is-initiatives" onChange={id => void save({ initiatives: toggleString(project.initiatives ?? [], id) })}/>
   </div></section>
 }
 

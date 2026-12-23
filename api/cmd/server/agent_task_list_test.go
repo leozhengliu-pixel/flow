@@ -79,10 +79,6 @@ func TestAgentTaskListAuthorization(t *testing.T) {
 	const privateIssue = "poll-private-issue"
 	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.poll_anchors", "", nil, func(next *domain.Bootstrap) error {
 		next.Teams = append(next.Teams, private, child)
-		next.Loops = append(next.Loops,
-			domain.Loop{ID: "poll-loop", Level: "workspace", Name: "Weekly"},
-			domain.Loop{ID: "poll-team-loop", Level: "team", TeamID: private.ID, Name: "Team weekly"},
-		)
 		next.TeamSettings[private.ID] = domain.TeamSettings{Access: "private"}
 		next.TeamSettings[child.ID] = domain.TeamSettings{ParentTeamID: private.ID}
 		next.Issues = append(next.Issues, domain.Issue{ID: privateIssue, Identifier: "POL-91", Number: 91, Team: private, State: data.States[0], Creator: data.Viewer})
@@ -138,7 +134,6 @@ func TestAgentTaskListAuthorization(t *testing.T) {
 		{"environment", codingEnvironmentAnchorResource, "poll-environment", data.Viewer.ID, "setup-coding"},
 		{"chat", codingAnchorAgentChat, "poll-chat", data.Viewer.ID, "chat-coding"},
 		{"loop", codingAnchorLoop, "poll-loop", "usr_member", "loop-coding"},
-		{"team-loop", codingAnchorLoop, "poll-team-loop", data.Viewer.ID, "team-loop-coding"},
 	} {
 		task := domain.AgentTask{ID: item.id, WorkspaceKey: workspace, ResourceType: item.kind, ResourceID: item.ref,
 			CreatorID: item.creator, AppUserID: active.UserID, CodingSessionID: item.coding}
@@ -147,12 +142,6 @@ func TestAgentTaskListAuthorization(t *testing.T) {
 		}
 		if _, err := repo.CreateAgentInitiatedTask(t.Context(), task); err != nil {
 			t.Fatal("could not create fixture task")
-		}
-		if item.kind == codingAnchorLoop {
-			session := domain.CodingSession{ID: item.coding, WorkspaceKey: workspace, AgentSessionID: task.ID, CreatorID: task.CreatorID, Source: domain.CodingSourceLoop, LoopID: item.ref, CreatedAt: time.Now().UTC()}
-			if _, _, err := repo.CreateCodingSession(t.Context(), session, task, ""); err != nil {
-				t.Fatal(err)
-			}
 		}
 	}
 	// A second app's completed task is not eligible for its global poll.

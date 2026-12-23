@@ -84,10 +84,11 @@ func stageSuggestionPrune(plan *store.PostCommitPlan, workspace, kind string, id
 	}
 }
 
-func projectEditWithSuggestionPrune(ctx context.Context, plan *store.PostCommitPlan, id string, input domain.ProjectMutationInput, removable func(string) bool, updated *domain.Project) func(*domain.Bootstrap) error {
+func projectEditWithSuggestionPrune(plan *store.PostCommitPlan, id string, input domain.ProjectMutationInput, updated *domain.Project) func(*domain.Bootstrap) error {
+	mutate := projectEditCallback(id, input, updated)
 	return func(data *domain.Bootstrap) error {
 		plan.Reset()
-		err := projectEditCallback(id, keepUnseenProjectTeams(ctx, data, id, input), removable, updated)(data)
+		err := mutate(data)
 		if err == nil && input.Archived != nil && *input.Archived && updated.ArchivedAt != nil {
 			plan.Add(store.PostCommitJob{Kind: store.PostCommitPrune, Workspace: data.Workspace.URLKey, Subject: "project", IDs: []string{id}, Before: *updated.ArchivedAt})
 		}
@@ -198,6 +199,15 @@ func (s *server) reschedulePostCommitJob(ctx context.Context, job store.PostComm
 
 func (s *server) runPostCommitJob(ctx context.Context, job store.PostCommitJob) error {
 	switch job.Kind {
+	case store.PostCommitProjectProgress:
+		err := s.store.RunProjectProgressJob(ctx, job)
+		// A fresh source may be awaiting its writer's sequence allocation.
+		// Keep polling at the worker cadence through the rescue window.
+		// A persistently missing journal entry still backs off normally.
+		if errors.Is(err, store.ErrRecordJournalUnavailable) && job.Attempts <= 12 {
+			return postCommitDeferred{due: time.Now().Add(postCommitPoll)}
+		}
+		return err
 	case store.PostCommitCascadeIssueLabels:
 		return s.store.RunIssueLabelCascadeBatch(ctx, job)
 	case store.PostCommitCompact, store.PostCommitDiscard:

@@ -462,7 +462,11 @@ func apiKeyDocumentLinkScope(data domain.Bootstrap, allowed map[string]bool) *st
 // explicit user grant): a restricted key never reaches a document outside its
 // teams. A session and an unrestricted key are never out of scope.
 func apiKeyDocumentOutsideScope(r *http.Request, data domain.Bootstrap, document domain.Document) bool {
-	key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+	return documentOutsideCredentialScope(r.Context(), data, document)
+}
+
+func documentOutsideCredentialScope(ctx context.Context, data domain.Bootstrap, document domain.Document) bool {
+	key, ok := ctx.Value(apiKeyContextKey{}).(domain.APIKey)
 	if !ok || !apiKeyTeamRestrictionSelected(key) {
 		return false
 	}
@@ -790,20 +794,59 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			return false
 		}
 	}
-	editorSave := false
-	if s.canUseDocumentPointSave(r) && r.Method == http.MethodPatch {
-		if _, point := scaleEscapedRouteParts(r, "/api/documents/{id}"); point {
-			if !s.decodeRequestDocumentBody(w, r) {
-				return false
+	// A browser upload can outlive the sign-in policy checked below.
+	// Start the fence before refreshing the policy, not after transferring
+	// the file. Key-backed uploads perform their own live policy check.
+	var uploadEpoch string
+	var uploadSessionStart time.Time
+	if r.Method == http.MethodPost && !s.authDisabled && key != "" {
+		if _, upload := scaleEscapedRouteParts(r, "/api/documents/{id}/attachments"); upload {
+			credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+			if credential.sessionToken != "" && credential.apiKey == nil {
+				var err error
+				uploadEpoch, err = s.store.DocumentBodySocketEpoch(r.Context(), key)
+				if err == nil {
+					uploadSessionStart, err = s.store.SessionCreatedAt(r.Context(), credential.sessionToken)
+					if errors.Is(err, sql.ErrNoRows) {
+						// Keep the same denial as the document resource policy for
+						// a browser session revoked during an agent turn.
+						writeError(w, http.StatusForbidden, "This resource is outside your teams")
+						return false
+					}
+				}
+				if err != nil {
+					if !writeAuthorizationReadFailure(w, r, err) {
+						writeError(w, http.StatusForbidden, "Session unavailable")
+					}
+					return false
+				}
 			}
-			editorSave = documentEditorSave(requestDocumentBody(r).input)
 		}
 	}
-	if s.issueReadUsesSQL(r, key) {
+	bootstrapSQL := s.sessionBootstrapUsesSQL(r, key)
+	admittedWrite := s.writeAdmissionFor(r, key)
+	if restart, _ := r.Context().Value(writeRestartKey{}).(*writeRestart); restart != nil && restart.admitted != nil && admittedWrite == nil && writeAdmissionFrom(r.Context()) == nil {
+		writeError(w, http.StatusForbidden, "This resource is outside your teams")
+		return false
+	}
+	streamRead := s.realtimeSessionRead(r, key)
+	rule := s.readMode(r, key)
+	snapshot := rule.mode == snapshotOnly
+	if bootstrapSQL || snapshot || streamRead || admittedWrite != nil {
+		// Reserve the directory projection before taking the SQL connection.
+		// A delivery retry shares this request's slot until holdProjections
+		// releases it, including on cancellation or failed authorization.
+		if snapshot && (r.URL.Path == "/api/labels" || r.URL.Path == "/api/initiatives" ||
+			r.URL.Path == "/api/issue-labels" && !s.pointRoute(r)) && !acquireProjection(r) {
+			if retryAfter, refused := projectionRefused(r); refused {
+				writeProjectionBusy(w, retryAfter)
+			}
+			return false
+		}
 		if !s.pinIssueRead(w, r, key) {
 			return false
 		}
-	} else if !editorSave {
+	} else {
 		// Authorization and handlers that depend on installed metadata must
 		// wait for the workspace's committed state.
 		if !s.requireCurrentWorkspace(w, r, key) {
@@ -828,10 +871,14 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	_, settingsPatch := teamSettingsPatchRef(r)
 	settingsRead := settingsReadRequest(r)
 	manageTeam := teamManagementRequest(r) && !settingsRead
-	issuePolicy := boundedIssueAuthorizationRequest(r) && !s.ownedIssueBootstrap(r) && !(s.pointRoute(r) && recentPointRequest(r))
+	// A pinned project list reads workspace policy from its snapshot, as
+	// issue reads do: the installed copy can be behind.
+	issuePolicy := snapshot || boundedIssueAuthorizationRequest(r) && !s.ownedIssueBootstrap(r) && !(s.pointRoute(r) && recentPointRequest(r))
+	issuePolicy = issuePolicy || streamRead
+	var streamAccess store.IssueRecordAccess
 	if issuePolicy || boundedSettingsDeletionRequest(r) {
 		var accessErr error
-		data, _, accessErr = s.requestIssueQueryAccess(r)
+		data, streamAccess, accessErr = s.requestIssueQueryAccess(r)
 		ok = accessErr == nil
 		if writeAuthorizationReadFailure(w, r, accessErr) {
 			return false
@@ -840,6 +887,8 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusForbidden, "You don't have access to this workspace")
 			return false
 		}
+	} else if bootstrapSQL || admittedWrite != nil {
+		data, ok = s.store.IssueAccessMetadata(r.Context(), key)
 	} else {
 		data, ok = s.store.WorkspaceSettingsMetadata(key)
 		if ok && manageTeam && !settingsPatch {
@@ -918,6 +967,21 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if !s.authorizeAuthenticationPolicy(w, r, data, role) {
 		return false
 	}
+	if r.Method == http.MethodPost {
+		if _, upload := scaleEscapedRouteParts(r, "/api/documents/{id}/attachments"); upload {
+			credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+			ctx := store.WithDocumentAttachmentAuthority(r.Context(), data.Workspace.ID, credential.userID, credential.sessionToken)
+			if credential.sessionToken != "" && credential.apiKey == nil {
+				deadline := uploadSessionStart.Add(workspaceSessionDuration(data.WorkspaceSettings))
+				ctx, err = store.WithAttachmentSessionPolicy(ctx, uploadEpoch, deadline)
+				if err != nil {
+					writeError(w, http.StatusForbidden, "Session unavailable")
+					return false
+				}
+			}
+			*r = *r.WithContext(ctx)
+		}
+	}
 	trashResourceType := trashRestoreResourceType(data, r)
 	if trashResourceType == "release_pipeline" && !workspaceAdminRole(role) && !s.trashedReleasePipelineAdministrable(r, data, role, user.ID) {
 		writeError(w, http.StatusForbidden, "Only admins and team owners can restore this pipeline")
@@ -983,17 +1047,26 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		membership := settingsReadMembership{workspace: key, workspaceID: data.Workspace.ID, userID: user.ID, role: role}
 		*r = *r.WithContext(context.WithValue(r.Context(), settingsReadMembershipKey{}, membership))
 	}
-	if editorSave {
-		// The write checks the document grant, live credential and checkpoint
-		// fence. A preflight would load an unrelated snapshot on stale replicas.
-		return true
+	if admittedWrite != nil {
+		return s.grantWrite(w, r, admittedWrite, data)
 	}
 	if !s.authorizeResourceRequest(w, r, key, user.ID) {
 		return false
 	}
+	if streamRead {
+		return s.endRealtimeSessionRead(w, r, data, streamAccess)
+	}
+	if snapshot && (r.URL.Path == "/api/documents" || r.URL.Path == "/api/sync/changes") {
+		return s.authorizeAfterDocumentCheckpoints(w, r, key, user)
+	}
 	if err := s.documentCheckpointBarrier(r, key); err != nil {
 		writeSyncError(w, err)
 		return false
+	}
+	if bootstrapSQL {
+		// Release the policy-only transaction before admission, batching or
+		// projection. The handler will check its own snapshot against this one.
+		return finishSessionBootstrapAuthorization(w, r, data, role)
 	}
 	return true
 }
@@ -1604,8 +1677,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		// Writes rebuild it, since they read the state around their change.
 		handOffPagedMetadata(r, workspace, userID, data)
 	}
-	legacyReleaseEdit := r.Method == http.MethodPut && len(parts) == 4 && parts[1] == "issues" && parts[3] == "releases"
-	if resourcePreferenceRequest(r) || legacyReleaseEdit {
+	if resourcePreferenceRequest(r) {
 		filterBootstrapForAPIKey(&data, r)
 	}
 	if authorizationBodyError(r) != nil {
@@ -1753,22 +1825,10 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		})
 	}
 	pipelineAllowed := func(pipelineID string) bool {
-		return slices.ContainsFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool {
-			return item.ID == pipelineID && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, keyTeamOK))
-		})
-	}
-	// The key of a change has to name every team of the pipeline. The bounded
-	// reader (boundedPipelineChangeAllowed) also sees the teams that this
-	// projection hides from the viewer.
-	pipelineChangeAllowed := func(pipelineID string) bool {
-		return !slices.ContainsFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool {
-			return item.ID == pipelineID && slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return !keyTeamOK(teamID) })
-		})
+		return slices.ContainsFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool { return item.ID == pipelineID })
 	}
 	releaseAllowed := func(releaseID string) bool {
-		return slices.ContainsFunc(data.Releases, func(item domain.Release) bool {
-			return item.ID == releaseID && (item.PipelineID == "" || pipelineAllowed(item.PipelineID))
-		})
+		return slices.ContainsFunc(data.Releases, func(item domain.Release) bool { return item.ID == releaseID })
 	}
 	releaseMutationAllowed := func(input releaseInput) bool {
 		if input.PipelineID != nil && strings.TrimSpace(*input.PipelineID) != "" && !pipelineAllowed(strings.TrimSpace(*input.PipelineID)) {
@@ -1922,7 +1982,15 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		if len(parts) >= 4 && parts[3] == "comment-actions" {
 			return roleRank >= issuePermissionRank("editor")
 		}
-		canComment := canCommentIssue(data, issue, roleRank)
+		canComment := roleRank >= issuePermissionRank("commenter")
+		if !canComment && roleRank >= issuePermissionRank("viewer") && data.ViewerRole != "guest" {
+			// Public teams are readable by every workspace member, and those
+			// members can participate in the discussion even when they are not
+			// explicitly listed as team members. Explicitly shared private issues
+			// remain read-only unless granted commenter access.
+			settings := data.TeamSettings[issue.Team.ID]
+			canComment = !issue.Team.Private && !strings.EqualFold(settings.Access, "private") && !strings.EqualFold(settings.Access, "restricted")
+		}
 		// Issue collaborators need at least commenter access to mutate a
 		// discussion. Viewers may still read the issue and its comments, but
 		// cannot create, edit, or delete comments or reactions.
@@ -2311,7 +2379,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 			var input reorderInput
 			return peekRequestJSON(r, &input) && !slices.ContainsFunc(input.IDs, func(id string) bool { return !pipelineAllowed(id) })
 		}
-		if !pipelineAllowed(parts[2]) || r.Method != http.MethodGet && r.Method != http.MethodHead && !pipelineChangeAllowed(parts[2]) {
+		if !pipelineAllowed(parts[2]) {
 			return false
 		}
 		if r.Method == http.MethodPatch {
@@ -2970,6 +3038,9 @@ func (s *server) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err := s.store.MutateMemberUsername(r.Context(), r.PathValue("workspaceKey"), userID, username, func(workspace *domain.Bootstrap) error {
+			if workspaceIdentityErased(workspace, userID) {
+				return store.ErrAuthForbidden
+			}
 			if !hasMembership && !slices.ContainsFunc(bootstrapUsers(workspace), func(user domain.User) bool { return user.ID == userID }) {
 				return errNotFound
 			}
@@ -3018,6 +3089,9 @@ func (s *server) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if input.DisplayName != "" || input.Username != "" || input.Email != "" {
+				if workspaceIdentityErased(workspace, userID) {
+					return store.ErrAuthForbidden
+				}
 				user := member.User
 				if input.DisplayName != "" {
 					user.DisplayName = strings.TrimSpace(input.DisplayName)
@@ -3135,17 +3209,45 @@ func activeAdminCount(data *domain.Bootstrap) int {
 	return count
 }
 
+// A workspace can erase a person whose account is still live elsewhere.
+// Check the current callback image before touching any of its copies.
+func workspaceIdentityErased(data *domain.Bootstrap, id string) bool {
+	if data.Viewer.ID == id && data.Viewer.Deleted {
+		return true
+	}
+	for i := range data.Users {
+		if data.Users[i].ID == id && data.Users[i].Deleted {
+			return true
+		}
+	}
+	for i := range data.Members {
+		if data.Members[i].User.ID == id && data.Members[i].User.Deleted {
+			return true
+		}
+	}
+	return false
+}
+
 // cascadeUserIdentity copies a member's identity onto every record that
 // embeds it and reports whether any record changed.
 func cascadeUserIdentity(data *domain.Bootstrap, user domain.User) bool {
+	if user.Deleted {
+		user = domain.DeletedUserIdentity(user.ID)
+	} else if workspaceIdentityErased(data, user.ID) {
+		return false
+	}
 	changed := false
+	// A historical copy can outlive the directory entry.
+	replace := func(target *domain.User) bool {
+		return target != nil && target.ID == user.ID && (user.Deleted || !target.Deleted) && !unchangedEdit(*target, user)
+	}
 	set := func(target *domain.User) {
-		if target.ID == user.ID && !unchangedEdit(*target, user) {
+		if replace(target) {
 			*target, changed = user, true
 		}
 	}
 	setPointer := func(target **domain.User) {
-		if *target != nil && (*target).ID == user.ID && !unchangedEdit(**target, user) {
+		if replace(*target) {
 			copy := user
 			*target, changed = &copy, true
 		}
@@ -3448,17 +3550,4 @@ func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 
 func devAuthTokens() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("FLOW_DEV_AUTH_TOKENS")), "true")
-}
-
-func canCommentIssue(data domain.Bootstrap, issue domain.Issue, roleRank int) bool {
-	canComment := roleRank >= issuePermissionRank("commenter")
-	if !canComment && roleRank >= issuePermissionRank("viewer") && data.ViewerRole != "guest" {
-		// Public teams are readable by every workspace member, and those
-		// members can participate in the discussion even when they are not
-		// explicitly listed as team members. Explicitly shared private issues
-		// remain read-only unless granted commenter access.
-		settings := data.TeamSettings[issue.Team.ID]
-		canComment = !issue.Team.Private && !strings.EqualFold(settings.Access, "private") && !strings.EqualFold(settings.Access, "restricted")
-	}
-	return canComment
 }

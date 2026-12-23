@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // Delete tools for the resources Flow's UI can delete: projects, initiatives,
@@ -152,7 +153,7 @@ func (s *server) mcpResolveDeletion(ctx context.Context, actor mcpActor, data do
 		}
 		deletion := &mcpDeletion{Type: "project", ID: project.ID, Name: project.Name, Restorable: true,
 			Extra:    map[string]any{"slugId": project.SlugID},
-			Affected: map[string]int{"issues": issues, "milestones": len(project.Milestones), "updates": len(data.ProjectUpdates[project.ID])},
+			Affected: map[string]int{"issues": issues, "milestones": len(store.ChildrenOf(&project).Milestones()), "updates": len(data.ProjectUpdates[project.ID])},
 			run:      route("/api/projects/"+pathID(project.ID), s.deleteProject, project.ID)}
 		if issues > 0 {
 			deletion.Note = "The project's issues are archived and removed from the project; restoring the project un-archives them and puts them back in it."

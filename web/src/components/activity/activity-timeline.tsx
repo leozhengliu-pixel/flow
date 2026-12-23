@@ -43,7 +43,6 @@ export function ActivityTimeline({
   events,
   comments,
   viewerId,
-  canModerate = false,
   context,
   highlightTarget,
   threadSummariesEnabled = false,
@@ -63,8 +62,6 @@ export function ActivityTimeline({
   events: ActivityEvent[]
   comments: Comment[]
   viewerId: string
-  /** The viewer administers the workspace: comments of others can be deleted. */
-  canModerate?: boolean
   context?: ActivityContext
   highlightTarget?: ActivityHighlightTarget
   threadSummariesEnabled?: boolean
@@ -232,7 +229,6 @@ export function ActivityTimeline({
                         <CommentMenu
                           id={item.id}
                           own={item.user.id === viewerId}
-                          canDelete={item.user.id === viewerId || canModerate}
                           body={item.body}
                           resolved={Boolean(item.resolved)}
                           thread={changeThread ? {
@@ -300,7 +296,6 @@ export function ActivityTimeline({
                           <CommentMenu
                             id={reply.id}
                             own={reply.user.id === viewerId}
-                            canDelete={reply.user.id === viewerId || canModerate}
                             body={reply.body}
                             onEdit={() => setEditing(reply.id)}
                             onDelete={() => setDeleting(reply)}
@@ -550,7 +545,6 @@ function ActivityEventIcon({ event, context }: { event: ActivityEvent & Partial<
 export function CommentMenu({
   id,
   own,
-  canDelete,
   body,
   resolved,
   thread,
@@ -561,9 +555,7 @@ export function CommentMenu({
   iconSize = 14,
 }: {
   id: string
-  /** Only the author can edit the comment. */
   own: boolean
-  canDelete: boolean
   body: string
   triggerClassName?: string
   iconSize?: number
@@ -627,15 +619,13 @@ export function CommentMenu({
             </DropdownMenuItem>
           </>
         )}
-        {canDelete && (
+        {own && (
           <>
             <DropdownMenuSeparator />
-            {own && (
-              <DropdownMenuItem onSelect={onEdit}>
-                <Edit3 size={14} />
-                Edit comment
-              </DropdownMenuItem>
-            )}
+            <DropdownMenuItem onSelect={onEdit}>
+              <Edit3 size={14} />
+              Edit comment
+            </DropdownMenuItem>
             <DropdownMenuItem className="danger" onSelect={onDelete}>
               <Trash2 size={14} />
               Delete comment

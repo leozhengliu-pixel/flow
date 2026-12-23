@@ -38,8 +38,6 @@ keys and application team access intersect the owner's access with the selected
 teams for records, referenced IDs and counts. A selected policy with no teams
 grants no team content; an unrestricted key keeps the owner's access. App
 scopes also apply to references. These rules apply to REST, bootstrap and MCP.
-Releases follow the teams of their pipeline. Changing or deleting a pipeline of
-several teams, or its access key, needs a key with all of them.
 Restricted keys see webhook subscriptions only when all their selected teams
 are within the key's teams; delivery snapshots and previous values are projected
 again when read through a key. Outbound webhook delivery uses the subscription's

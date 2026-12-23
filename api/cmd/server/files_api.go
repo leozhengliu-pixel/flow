@@ -507,12 +507,8 @@ func (s *server) serveSignedFile(w http.ResponseWriter, r *http.Request) {
 		s.serveOwnedImage(w, r, image)
 		return
 	}
-	readable, err := s.signedFileSignerReadable(r, name, signer)
+	readable := s.signedFileSignerReadable(r, name, signer)
 	if writeStoreReadUnavailable(w, visibilityErr()) {
-		return
-	}
-	if err != nil && !codingArtifactNotFound(err) {
-		writeCodingReadFailure(w, err)
 		return
 	}
 	if !readable {
@@ -641,27 +637,27 @@ func ctxAuthUser(ctx context.Context) domain.User {
 // signedFileSignerReadable asks, at download time, whether the principal a
 // link was signed for may still read the file. The request is the anonymous
 // download; the principal is rebuilt from the live records.
-func (s *server) signedFileSignerReadable(r *http.Request, name string, signer fileSigner) (bool, error) {
+func (s *server) signedFileSignerReadable(r *http.Request, name string, signer fileSigner) bool {
 	if s.authDisabled {
-		return true, nil
+		return true
 	}
 	ctx := r.Context()
 	if session, ok := strings.CutPrefix(signer.Subject, "cs:"); ok {
-		return s.codingArtifactLinkLive(ctx, name, signer.Workspace, session), nil
+		return s.codingArtifactLinkLive(ctx, name, signer.Workspace, session)
 	}
 	user, apiKey := domain.User{}, (*domain.APIKey)(nil)
 	if signer.KeyID != "" {
 		auth, err := s.store.APIKeyAuthenticationByID(ctx, signer.Workspace, signer.KeyID, applicationApproved)
 		recordUploadVisibilityRefusal(ctx, err)
 		if err != nil || auth.User.ID != signer.Subject || !apiKeyAllowsRequest(&http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/api/files"}}, auth.Key) {
-			return false, nil
+			return false
 		}
 		user, apiKey = auth.User, &auth.Key
 	} else {
 		var err error
 		if user, err = s.store.UserByID(ctx, signer.Subject); err != nil || !user.Active || user.Deleted {
 			recordUploadVisibilityRefusal(ctx, err)
-			return false, nil
+			return false
 		}
 	}
 	ctx = context.WithValue(ctx, authUserContextKey{}, user)
@@ -677,7 +673,7 @@ func (s *server) signedFileSignerReadable(r *http.Request, name string, signer f
 		defer release()
 	}
 	if s.fileReadableContext(principal.Context(), name) {
-		return true, nil
+		return true
 	}
 	return s.codingArtifactReadableBy(principal, name)
 }

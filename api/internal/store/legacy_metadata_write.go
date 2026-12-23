@@ -65,6 +65,8 @@ type legacyMetadataWritePlan struct {
 	progressBackfill       bool
 	inlineRoot             *metadataInlineRoot
 	documentHistoryChanged bool
+	projectLock            largeProjectLock
+	progressPreimages      map[string]projectProgressPreimage
 }
 
 type legacyMetadataProgress interface {
@@ -84,6 +86,18 @@ func (s *SQLiteStore) persistLegacyMetadataImage(ctx context.Context, tx *sqlTx,
 }
 
 func (s *SQLiteStore) persistLegacyMetadataImageWithProgress(ctx context.Context, tx *sqlTx, workspace string, before, target *metadataLogicalSource, progress legacyMetadataProgress) (*metadataLogicalSource, error) {
+	// The bounded issue creation, deletion and batch writers share this
+	// selection. Project start-date edits retain their own synchronous plan.
+	if scoped, ok := progress.(*scopedIssueReactionProgress); ok && scoped != nil && len(scoped.rebuildProjects) == 0 {
+		queued, err := s.deferIssueProgress(ctx, tx, workspace, scoped.projects)
+		if err != nil {
+			return nil, err
+		}
+		if queued {
+			scoped.projects = nil
+			scoped.selected = nil
+		}
+	}
 	return s.persistLegacyMetadataImagePlan(ctx, tx, workspace, before, target, progress, false)
 }
 
@@ -226,6 +240,11 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].field.name < sorted[j].field.name })
 	var conflicts []metadataRecordKey
 	for _, field := range sorted {
+		if field.field.name == "workflowRuns" && s.metadataResidency.requireCoverage {
+			if err := plan.checkWorkflowHistory(ctx, before, stamp, field); err != nil {
+				return nil, err
+			}
+		}
 		err := plan.rebase(ctx, field)
 		if keys, ok := conflictedMetadataKeys(err); ok {
 			conflicts = append(conflicts, keys...)
@@ -1096,8 +1115,7 @@ func (p *legacyMetadataWritePlan) rebaseRow(ctx context.Context, f *legacyMetada
 		fieldLeft = reflect.ValueOf(before).Field(f.field.index)
 		fieldRight = reflect.ValueOf(next).Field(f.field.index)
 	}
-	// Rebase can have stored the default status list since the first read.
-	if (!exists && name != "projectStatuses") || (fieldLeft.Len() == 0 && fieldRight.Len() == 0) {
+	if !exists || fieldLeft.Len() == 0 && fieldRight.Len() == 0 {
 		row.deleted = true
 		return nil
 	}

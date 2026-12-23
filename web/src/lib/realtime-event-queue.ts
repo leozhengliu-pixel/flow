@@ -92,8 +92,8 @@ export class RealtimeEventQueue {
 
   shift() { return this.shiftDelivery()?.event }
 
-  complete(delivery: QueuedRealtimeDelivery, recoveredCursor?: string) {
-    delivery.completions.forEach(acknowledge => acknowledge(recoveredCursor))
+  complete(delivery: QueuedRealtimeDelivery) {
+    delivery.completions.forEach(acknowledge => acknowledge())
     delivery.completions = []
   }
 

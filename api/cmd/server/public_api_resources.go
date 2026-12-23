@@ -63,7 +63,7 @@ func (s *server) publicMetadataFrom(w http.ResponseWriter, r *http.Request, read
 		data, err = read(r.Context(), key, authUser(r).ID)
 	}
 	if err != nil {
-		if writeStoreReadUnavailable(w, err) {
+		if writeStoreReadUnavailable(w, err) || s.writePolicyMoved(w, r, &err) {
 			return data, false
 		}
 		if errors.Is(err, store.ErrAuthForbidden) {
@@ -307,6 +307,17 @@ func (s *server) boundedPublicDirectory(w http.ResponseWriter, r *http.Request, 
 		return domain.Bootstrap{}, nil, nil, false
 	}
 	ctx := r.Context()
+	if _, pinned := ctx.Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+		projected, err := s.store.BeginPinnedPublicDirectory(ctx, workspace, authUser(r).ID, kind)
+		if err != nil {
+			publicDirectoryError(w, r, err)
+			return domain.Bootstrap{}, nil, nil, false
+		}
+		if kind != publicDirectoryUsers {
+			filterBootstrapForAPIKey(&projected.Data, r)
+		}
+		return projected.Data, projected, projected.Close, true
+	}
 	if s.authDisabled {
 		// Like the legacy accessor, the development read ignores cancellation.
 		ctx = context.WithoutCancel(ctx)
@@ -620,7 +631,6 @@ func (s *server) listCyclesConnection(w http.ResponseWriter, r *http.Request) {
 		return !visible || len(filterTeams) > 0 && !slices.Contains(filterTeams, cycle.TeamID)
 	})
 	for index := range items {
-		items[index] = s.cycleForViewer(r, &data, items[index])
 		items[index].CalendarToken = ""
 	}
 	now := time.Now()
@@ -642,13 +652,8 @@ func (s *server) listCyclesConnection(w http.ResponseWriter, r *http.Request) {
 
 // lightweightProject drops history arrays that list endpoints don't need.
 func lightweightProject(project domain.Project) domain.Project {
-	project.Comments = nil
-	project.CommentAttachments = nil
-	project.DescriptionRevisions = nil
+	store.ChildrenOf(&project).OmitHistory()
 	store.OmitProjectProgress(&project)
-	for index := range project.Milestones {
-		project.Milestones[index].DescriptionRevisions = nil
-	}
 	return project
 }
 
@@ -751,7 +756,7 @@ func (s *server) listProjectMilestonesConnection(w http.ResponseWriter, r *http.
 			continue
 		}
 		names[project.ID] = project.Name
-		for _, milestone := range project.Milestones {
+		for _, milestone := range store.ChildrenOf(&project).Milestones() {
 			milestone.DescriptionRevisions = nil
 			items = append(items, milestone)
 		}
@@ -921,8 +926,8 @@ func (s *server) listBoundedResourceConnection(w http.ResponseWriter, r *http.Re
 				publicDirectoryError(w, r, err)
 				return
 			}
-			if errors.Is(err, store.ErrResourceAccessChanged) {
-				err = store.ErrMetadataWorkBudget
+			if s.writePolicyMoved(w, r, &err) {
+				return
 			}
 			publicResourceDirectoryError(w, err)
 			return
@@ -962,20 +967,23 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 		if credential, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
 			key = &credential
 		}
-		if data, ok := takePagedMetadata(r, workspace, userID); ok {
-			handed = &data
-		} else if retryAfter, refused := projectionRefused(r); kind == "labels" && refused {
-			logDirectoryProjectionRefusal(r)
-			writeProjectionBusy(w, retryAfter)
-			return nil
-		} else if (kind != "labels" || !s.pointRoute(r)) && !acquireProjection(r) {
-			if retryAfter, refused := projectionRefused(r); refused {
-				if kind == "labels" {
-					logDirectoryProjectionRefusal(r)
-				}
+		_, pinned := ctx.Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+		if !pinned {
+			if data, ok := takePagedMetadata(r, workspace, userID); ok {
+				handed = &data
+			} else if retryAfter, refused := projectionRefused(r); kind == "labels" && refused {
+				logDirectoryProjectionRefusal(r)
 				writeProjectionBusy(w, retryAfter)
+				return nil
+			} else if (kind != "labels" || !s.pointRoute(r)) && !acquireProjection(r) {
+				if retryAfter, refused := projectionRefused(r); refused {
+					if kind == "labels" {
+						logDirectoryProjectionRefusal(r)
+					}
+					writeProjectionBusy(w, retryAfter)
+				}
+				return nil
 			}
-			return nil
 		}
 	}
 	var read *store.ResourceDirectoryRead
@@ -1374,19 +1382,51 @@ func (s *server) writeResourceConnection(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		return err
 	}
-	if err := s.validateReadCredential(r); err != nil {
-		return err
+	pinned := kind == "documents" && pinnedDocumentList(r)
+	if pinned {
+		if err := read.Validate(r.Context()); err != nil {
+			return err
+		}
+	} else if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+		// No bytes have left the spool. On a policy retry discard both
+		// the selected tokens and the rejected page's work first.
+		if !s.validateIssueRead(w, r, func() {
+			for index := range winners {
+				winners[index].release()
+				winners[index] = resourceConnectionSelection{}
+			}
+			spool.overflow = nil
+			removeLegacySpool(file)
+			release()
+			read.Close()
+		}) {
+			return nil
+		}
+	} else {
+		if err := s.validateReadCredential(r); err != nil {
+			return err
+		}
+		if err := read.Validate(r.Context()); err != nil {
+			return err
+		}
 	}
-	if err := read.Validate(r.Context()); err != nil {
-		return err
-	}
-	if len(spool.overflow) == 0 {
+	if !pinned && len(spool.overflow) == 0 {
 		read.Close()
 	}
 	for index := range winners {
 		winners[index].release()
 		winners[index] = resourceConnectionSelection{}
 	}
+	if pinned {
+		s.writePinnedDocumentSpool(w, r, spool, read.Close, release)
+		return nil
+	}
+	spool.send(w, r)
+	return nil
+}
+
+func (spool *resourceConnectionSpool) send(w http.ResponseWriter, r *http.Request) {
+	file := spool.file
 	releaseHydratedProducer(r.Context())
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -1400,7 +1440,6 @@ func (s *server) writeResourceConnection(w http.ResponseWriter, r *http.Request,
 			panic(http.ErrAbortHandler)
 		}
 	}
-	return nil
 }
 
 func resourceConnectionFields(kind string, teams map[string]domain.Team, names map[string]string) filterFields {
@@ -1725,6 +1764,9 @@ func (s *server) listCommentsConnection(w http.ResponseWriter, r *http.Request) 
 			read, err = s.store.BeginProjectedInstalledResourcePointRead(r.Context(), access, kind, ref)
 		}
 		if err != nil {
+			if s.writePolicyMoved(w, r, &err) {
+				return domain.Bootstrap{}, nil, false
+			}
 			if errors.Is(err, store.ErrAuthForbidden) || isNoRows(err) {
 				writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 			} else {
@@ -1755,7 +1797,7 @@ func (s *server) listCommentsConnection(w http.ResponseWriter, r *http.Request) 
 				writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "project not found")
 				return
 			}
-			writeConnection(w, r, data.Projects[index].Comments, fields, key)
+			writeConnection(w, r, store.ChildrenOf(&data.Projects[index]).Comments(), fields, key)
 			return
 		}
 		data, ok := s.publicMetadata(w, r)
@@ -1767,7 +1809,7 @@ func (s *server) listCommentsConnection(w http.ResponseWriter, r *http.Request) 
 			writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "project not found")
 			return
 		}
-		writeConnection(w, r, data.Projects[index].Comments, fields, key)
+		writeConnection(w, r, store.ChildrenOf(&data.Projects[index]).Comments(), fields, key)
 		return
 	}
 	if id, ok := parents["initiativeId"]; ok {
@@ -1841,6 +1883,9 @@ func (s *server) listCommentsConnection(w http.ResponseWriter, r *http.Request) 
 		}
 		read, err := s.store.BeginResourceDirectoryRead(ctx, workspaceKey(r), userID, credential, "documents", handed)
 		if err != nil {
+			if s.writePolicyMoved(w, r, &err) {
+				return
+			}
 			if s.authDisabled && errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrResourceAccessChanged) {
 				writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "workspace not found")
 			} else if errors.Is(err, store.ErrAuthForbidden) || isNoRows(err) {
@@ -1879,6 +1924,10 @@ func (s *server) listCommentsConnection(w http.ResponseWriter, r *http.Request) 
 			err = read.Validate(ctx)
 		}
 		if err != nil {
+			read.Close()
+			if s.writePolicyMoved(w, r, &err) {
+				return
+			}
 			if errors.Is(err, store.ErrAuthForbidden) || isNoRows(err) {
 				writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 			} else {

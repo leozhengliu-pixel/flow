@@ -1,0 +1,91 @@
+name: Selected bench
+on:
+  push:
+    branches: ['ci/bench']
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      BENCH_CI: '1'
+      BENCH_BUILD: /home/runner/bench-build
+      BENCH_LR: /home/runner/bench-lr
+      BENCH_MYSQL_IMAGE: mysql:8.4
+    steps:
+      - uses: actions/checkout@v7
+      # Before anything is built or loaded: only a processor type that is not counted yet goes on.
+      - name: Processor
+        run: |
+          model=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)
+          if grep -qF -f .github/bench/wanted.txt <<< "$model"; then
+            echo "PROCESSOR $model: wanted, goes on"; echo "GO=1" >> "$GITHUB_ENV"
+          else
+            echo "PROCESSOR $model: not wanted, ends here"; echo "GO=0" >> "$GITHUB_ENV"
+          fi
+      - name: Read the arguments
+        if: env.GO == '1'
+        id: args
+        run: |
+          read -r label repeats tree baselabel basetree basesha pool diag < .github/bench/args
+          echo "BENCH_DIAG=$diag" >> "$GITHUB_ENV"
+          echo "basesha=$basesha" >> "$GITHUB_OUTPUT"
+          echo "BENCH_POOL=$pool" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        if: env.GO == '1'
+        with:
+          ref: ${{ steps.args.outputs.basesha }}
+          path: base
+      - uses: actions/setup-go@v7
+        if: env.GO == '1'
+        with:
+          go-version-file: api/go.mod
+          cache-dependency-path: api/go.sum
+      # Synthetic seed with throwaway credentials; rebuilt only when the key changes.
+      - uses: actions/cache@v5
+        if: env.GO == '1'
+        id: template
+        with:
+          path: /home/runner/bench-build/medium-mysql84-split5-v1
+          key: bench-template-mysql-v1
+      - name: Build
+        if: env.GO == '1'
+        run: |
+          export CGO_ENABLED=0
+          mkdir -p "$BENCH_BUILD"
+          for side in b c d; do mkdir -p "$RUNNER_TEMP/$side"; git checkout-index -a --prefix="$RUNNER_TEMP/$side/"; done
+          for side in a b c d; do
+            src="$RUNNER_TEMP/$side"; [ $side = a ] && src=base
+            python3 .github/bench/aftersides.py $side "$src" || exit 1
+            job="$BENCH_LR/jobs/$side"
+            mkdir -p "$job/bin" "$BENCH_LR/out-$side"
+            cp .github/bench/drive.py .github/bench/benchreport.py .github/bench/readiness.go "$job/"
+            (cd "$src/api"
+             go test -vet=off -tags loadtest -c -o "$job/bin/loadrig.test" ./cmd/server
+             go build -tags loadtest -o "$job/bin/flow-server" ./cmd/server
+             go build -o "$job/bin/readiness" "$job/readiness.go") || exit 1
+          done
+          docker pull -q "$BENCH_MYSQL_IMAGE"
+      - name: Build the template
+        if: env.GO == '1' && steps.template.outputs.cache-hit != 'true' && env.BENCH_DIAG != 'solo'
+        run: cd "$BENCH_LR/jobs/a" && python3 -u drive.py template mysql ci-template 1 "$BENCH_LR/jobs/a"
+      - name: Measure
+        if: env.GO == '1'
+        run: |
+          read -r label repeats tree baselabel basetree basesha pool diag < .github/bench/args
+          code=0
+          for i in $(seq "$repeats"); do
+            order="a b c d"; [ $((i % 2)) = 0 ] && order="d c b a"
+            for side in $order; do
+              job="$BENCH_LR/jobs/$side"; name=$label; [ $side = a ] && name=$baselabel; [ $side = c ] && name=$label-carry; [ $side = d ] && name=$label-carry-noscan
+              echo "round $i side $side ($name)"
+              (cd "$job" && python3 -u drive.py bench mysql "$name" 1 "$job") || code=$?
+              [ -f "$job/result/1.json" ] && mv "$job/result/1.json" "$BENCH_LR/out-$side/$i.json"
+            done
+          done
+          python3 .github/bench/benchreport.py "$BENCH_LR/out-a" "$baselabel" "$basetree" > a.json
+          python3 .github/bench/benchreport.py "$BENCH_LR/out-b" "$label" "$tree" > b.json
+          echo "@@RESULT_A $(gzip -9c a.json | base64 -w0)"
+          echo "@@RESULT_B $(gzip -9c b.json | base64 -w0)"
+          exit $code

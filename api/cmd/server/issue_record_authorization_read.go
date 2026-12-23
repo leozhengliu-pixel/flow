@@ -32,7 +32,22 @@ type authorizationRetry struct {
 // A stale read must rerun with fresh credentials and policy. Only checks
 // preceding a response or mutation may ask to restart the request.
 func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
+	installed := s.retryInstalledAuthorization(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rule := s.routeWriteRule(r); rule != nil && rule.restarts > 0 && (rule.keys || r.Header.Get("Authorization") == "") {
+			retryWriteAdmission(w, r, installed)
+			return
+		}
+		installed.ServeHTTP(w, r)
+	})
+}
+
+func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && !s.authDisabled && s.store != nil && s.store.BoundedMetadataEnabled() && canRetryComment(r) {
+			retryCommentAuthorization(w, r, next)
+			return
+		}
 		patch := boundedIssuePointPatchRequest(r)
 		get := r.Method == http.MethodGet || r.Method == http.MethodHead
 		directory := isPublicDirectoryRequest(r) || get && slices.Contains([]string{"/api/projects", "/api/project-milestones", "/api/initiatives", "/api/documents"}, r.URL.Path)
@@ -96,7 +111,8 @@ func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
 				}
 			}
 		}
-		if !patch && !issueBootstrap {
+		// The policy moved in every attempt, and none of them refused the caller.
+		if !patch && !issueBootstrap && !directory {
 			writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "Workspace access changed during the read")
 			return
 		}
@@ -107,6 +123,9 @@ func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
 }
 
 func deferAuthorizationRetry(r *http.Request, err error) bool {
+	if admitted := writeAdmissionFrom(r.Context()); admitted != nil && admitted.rule.prepare != nil && !admitted.installed {
+		return false // restartWrite repeats these, and never reloads the workspace.
+	}
 	retry, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry)
 	if retry == nil || !errors.Is(err, store.ErrResourceAccessChanged) && !errors.Is(err, store.ErrAccessChanged) {
 		return false
@@ -154,6 +173,8 @@ func (s *server) boundedIssueRecordAuthorizationMetadata(r *http.Request) (domai
 	if point && issueIdentifierPattern.MatchString(parts[2]) {
 		request.PathReference = parts[2]
 	}
+	_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	request.Snapshot = point && pinned
 	if len(parts) > 4 && parts[3] == "comments" {
 		request.CommentIssueID, request.CommentID = parts[2], parts[4]
 	}
@@ -182,12 +203,14 @@ func (s *server) boundedIssueRecordAuthorizationMetadata(r *http.Request) (domai
 		if update.AssigneeID != nil {
 			request.AssigneeID = *update.AssigneeID
 		}
+		request.PolicyNeutral = store.IssueUpdatePolicyNeutral(update)
 	}
 	read, err := s.store.BeginIssueWriteAuthorizationRead(r.Context(), userID, credential, request)
 	if err != nil {
 		return domain.Bootstrap{}, err
 	}
-	if read.HasPointPolicy() {
+	if read.HasPointPolicy() && !request.Snapshot {
+		// A pinned read is checked when its snapshot ends.
 		if err := s.validateReadCredential(r); err != nil {
 			read.Close()
 			return domain.Bootstrap{}, err
@@ -269,12 +292,6 @@ func (s *server) boundedIssueRecordAuthorizationMetadata(r *http.Request) (domai
 			ok, err := installed.IssueAuthorizationReleaseVisible(r.Context(), visible, id, allows)
 			if err != nil {
 				return domain.Bootstrap{}, err
-			}
-			if ok && allows != nil {
-				// Apply the key's release projection, including project links
-				// on releases that do not have a pipeline.
-				predicate := s.boundedReferencePredicate(r, query.Workspace, userID, "release", id)
-				ok = s.boundedRecordDecision(r, query.Workspace, userID, "", "", predicate)
 			}
 			if ok {
 				data.Releases = append(data.Releases, domain.Release{ID: id})

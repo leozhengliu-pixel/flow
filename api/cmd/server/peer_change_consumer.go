@@ -75,7 +75,9 @@ func (q *remoteEventQueue) consumerLocked(workspace string) *peerChangeConsumer 
 	return c
 }
 
-func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error {
+func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) (failed error) {
+	ctx, counted := store.CountRefresh(ctx)
+	defer func() { counted(failed) }()
 	mode := s.recordPeerSyncMode()
 	if mode == "off" {
 		return s.store.ReloadWorkspace(ctx, workspace)
@@ -94,6 +96,13 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 		defer func() { <-c.gate }()
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+	if !c.initialized {
+		// Numbered hints already received are covered by the next SQL
+		// observation. Clear them before sampling H0: a hint arriving
+		// during installation may belong to an event after H0. Redis
+		// journal heads and SQL event cursors cannot be compared.
+		s.remoteEvents.clearClients(workspace)
 	}
 	state, err := s.store.WorkspacePeerState(ctx, workspace)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -135,8 +144,9 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 		}
 		baseline := store.CommittedPage{Next: strconv.FormatInt(state.Head, 10), Head: strconv.FormatInt(state.Head, 10)}
 		_, _ = s.store.ApplyCommittedPage(ctx, state.WorkspaceID, baseline)
-		s.remoteEvents.clearClients(workspace)
 		if replaced {
+			// Hints carry no workspace identity across a replacement.
+			s.remoteEvents.clearClients(workspace)
 			s.peerResync(workspace, "workspace-replaced")
 		} else if !state.Current {
 			s.peerResync(workspace, "workspace-initialized-behind")

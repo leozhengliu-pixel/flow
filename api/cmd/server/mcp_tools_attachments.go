@@ -30,8 +30,9 @@ import (
 
 // mcpAttachmentTarget is the record an attachment tool writes to: an issue or a document.
 type mcpAttachmentTarget struct {
-	issue    domain.Issue
-	document domain.Document
+	workspaceID string
+	issue       domain.Issue
+	document    domain.Document
 }
 
 func (t mcpAttachmentTarget) onDocument() bool { return t.document.ID != "" }
@@ -51,16 +52,13 @@ func (t mcpAttachmentTarget) noun() string {
 	return "issue"
 }
 
-// writeError explains a refused write (the role changed after the tool resolved
-// the target).
+// writeError explains a refused document write (the role changed after the
+// tool resolved the target).
 func (t mcpAttachmentTarget) writeError(err error) error {
-	if !errors.Is(err, store.ErrAuthForbidden) {
-		return err
-	}
-	if t.onDocument() {
+	if t.onDocument() && errors.Is(err, store.ErrAuthForbidden) {
 		return mcpDocumentNotEditable(t.document)
 	}
-	return mcpForbidden()
+	return err
 }
 
 func mcpDocumentNotEditable(document domain.Document) error {
@@ -87,52 +85,7 @@ func (s *server) mcpAttachmentTarget(data domain.Bootstrap, tool string, args ma
 	if !canEditDocument(documentRole(s, data, document)) {
 		return mcpAttachmentTarget{}, mcpDocumentNotEditable(document)
 	}
-	return mcpAttachmentTarget{document: document}, nil
-}
-
-// authorizeWrite makes the checks in front of the REST route that adds a file or
-// a link to an issue or a file to a document.
-// Run it before a file is stored. The result repeats the check of the edit
-// access on the stored issue, for the write: the issue can move to another team
-// or lose a grant in between. A grant inherited from a parent issue is not read
-// again.
-func (t mcpAttachmentTarget) authorizeWrite(ctx context.Context, s *server, actor mcpActor, data domain.Bootstrap, route string, input any) (func(domain.Issue) bool, error) {
-	if t.onDocument() {
-		path := "/api/documents/" + pathID(t.document.ID) + "/attachments"
-		request, err := internalJSONRequest(mcpRouteContext(ctx, actor), http.MethodPost, path, map[string]string{"id": t.document.ID}, nil)
-		if err != nil {
-			return nil, err
-		}
-		if err := s.authorizeMCPRequest(request, actor); err != nil {
-			return nil, err
-		}
-		if !s.canAttachDocument(ctx, data, t.document) {
-			return nil, mcpDocumentNotEditable(t.document)
-		}
-		return nil, nil
-	}
-	path := "/api/issue-records/" + pathID(t.issue.ID) + "/" + route
-	request, err := internalJSONRequest(mcpRouteContext(ctx, actor), http.MethodPost, path, map[string]string{"id": t.issue.ID}, input)
-	if err != nil {
-		return nil, err
-	}
-	if actor.AuthorizationUserID != "" {
-		err = s.internalAuthorizeRequester(request, actor)
-	} else {
-		err = s.authorizeMCPRequest(request, actor)
-	}
-	if err != nil {
-		return nil, err
-	}
-	view, err := s.requesterView(ctx, actor, data)
-	if err != nil {
-		return nil, err
-	}
-	editable := func(issue domain.Issue) bool {
-		return issuePermissionRank(issueRole(s, view, issue)) >= issuePermissionRank("editor")
-	}
-	checked := editable(t.issue)
-	return func(stored domain.Issue) bool { return !checked || editable(stored) }, nil
+	return mcpAttachmentTarget{document: document, workspaceID: data.Workspace.ID}, nil
 }
 
 // mcpAttachmentInsert reads `insert`: "append" places the file at the end of
@@ -176,9 +129,6 @@ const mcpInlineAttachmentMaxBytes = 20 << 20
 func (s *server) prepareMCPAttachmentUpload(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
 	target, err := s.mcpAttachmentTarget(data, "prepare_attachment_upload", args)
 	if err != nil {
-		return nil, err
-	}
-	if _, err := target.authorizeWrite(ctx, s, actor, data, "attachments", nil); err != nil {
 		return nil, err
 	}
 	size := int64(intArg(args, "size", 0))
@@ -251,10 +201,6 @@ func (s *server) finalizeMCPAttachmentUpload(ctx context.Context, actor mcpActor
 	if err != nil {
 		return nil, err
 	}
-	editable, err := target.authorizeWrite(ctx, s, actor, data, "attachments", nil)
-	if err != nil {
-		return nil, err
-	}
 	insert, err := mcpAttachmentInsert(args, target)
 	if err != nil {
 		return nil, err
@@ -275,7 +221,7 @@ func (s *server) finalizeMCPAttachmentUpload(ctx context.Context, actor mcpActor
 	}
 	title := firstNonEmpty(stringArg(args, "title"), pending.Title, pending.Filename)
 	attachment := domain.Attachment{Title: title, Subtitle: firstNonEmpty(stringArg(args, "subtitle"), pending.Subtitle), URL: "/uploads/" + pending.ObjectKey, ContentType: pending.ContentType, Size: pending.ActualSize}
-	result, err := s.attachMCPFile(ctx, actor, target, editable, attachment, insert, args)
+	result, err := s.attachMCPFile(ctx, actor, target, attachment, insert, args)
 	if err != nil {
 		_ = s.store.ReleaseFileUpload(context.WithoutCancel(ctx), pending.ID, fileUploadNow())
 		return nil, err
@@ -286,10 +232,6 @@ func (s *server) finalizeMCPAttachmentUpload(ctx context.Context, actor mcpActor
 
 func (s *server) createMCPAttachment(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
 	target, err := s.mcpAttachmentTarget(data, "create_attachment", args)
-	if err != nil {
-		return nil, err
-	}
-	editable, err := target.authorizeWrite(ctx, s, actor, data, "attachments", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -339,7 +281,7 @@ func (s *server) createMCPAttachment(ctx context.Context, actor mcpActor, data d
 	}
 	title := firstNonEmpty(stringArg(args, "title"), filepath.Base(filename))
 	attachment := domain.Attachment{Title: title, Subtitle: stringArg(args, "subtitle"), URL: "/uploads/" + key, ContentType: contentType, Size: size}
-	result, err := s.attachMCPFile(ctx, actor, target, editable, attachment, insert, args)
+	result, err := s.attachMCPFile(ctx, actor, target, attachment, insert, args)
 	if err != nil {
 		_ = storage.Delete(context.WithoutCancel(ctx), key)
 	}
@@ -349,15 +291,16 @@ func (s *server) createMCPAttachment(ctx context.Context, actor mcpActor, data d
 // attachMCPFile records a stored file on its target. On an issue, insert
 // embeds it in the description in the same write (as always); on a document
 // it is appended to the body afterwards, like a save_document append patch.
-func (s *server) attachMCPFile(ctx context.Context, actor mcpActor, target mcpAttachmentTarget, editable func(domain.Issue) bool, attachment domain.Attachment, insert bool, args map[string]any) (map[string]any, error) {
+func (s *server) attachMCPFile(ctx context.Context, actor mcpActor, target mcpAttachmentTarget, attachment domain.Attachment, insert bool, args map[string]any) (map[string]any, error) {
 	attachment.ID, attachment.CreatedAt, attachment.Creator, attachment.BotActor = idgen.New("attachment_"), time.Now().UTC(), actor.User, actor.User.Via
 	if !target.onDocument() {
-		saved, err := s.attachStoredObject(ctx, actor, target.issue.ID, editable, attachment, insert)
+		saved, err := s.attachStoredObject(ctx, actor, target.issue.ID, attachment, insert)
 		if err != nil {
-			return nil, target.writeError(err)
+			return nil, err
 		}
 		return mcpAttachmentResult(args, saved, target, insert), nil
 	}
+	ctx = store.WithDocumentAttachmentAuthority(ctx, target.workspaceID, actor.User.ID, "")
 	saved, err := s.recordDocumentAttachment(ctx, actor.WorkspaceKey, target.document.ID, attachment)
 	if err != nil {
 		return nil, target.writeError(err)
@@ -373,16 +316,13 @@ func (s *server) attachMCPFile(ctx context.Context, actor mcpActor, target mcpAt
 	return result, nil
 }
 
-func (s *server) attachStoredObject(ctx context.Context, actor mcpActor, issueID string, editable func(domain.Issue) bool, attachment domain.Attachment, embed bool) (domain.Attachment, error) {
+func (s *server) attachStoredObject(ctx context.Context, actor mcpActor, issueID string, attachment domain.Attachment, embed bool) (domain.Attachment, error) {
 	ctx = s.issueAttachmentContext(store.WithIssueRecordMutations(ctx, issueID))
 	attachment.IssueID = issueID
 	err := s.store.MutateWorkspace(ctx, actor.WorkspaceKey, "attachment.created", issueID, nil, func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, issueID)
 		if err != nil {
 			return err
-		}
-		if !editable(*issue) {
-			return store.ErrAuthForbidden
 		}
 		issue.Attachments = append(issue.Attachments, attachment)
 		if !embed {
@@ -460,8 +400,7 @@ func (s *server) deleteMCPAttachment(ctx context.Context, actor mcpActor, data d
 		return nil, err
 	}
 	if issueID, err := s.store.IssueAttachmentParent(ctx, q, id); err == nil && issueID != "" {
-		path := "/api/issue-records/" + pathID(issueID) + "/attachments/" + pathID(id)
-		if _, err := s.invokeMCPRouteFor(ctx, actor, http.MethodDelete, path, map[string]string{"id": issueID, "attachmentId": id}, nil, s.deleteAttachment); err != nil {
+		if _, err := invokeJSONHandler(ctx, http.MethodDelete, map[string]string{"id": issueID, "attachmentId": id}, nil, s.deleteAttachment); err != nil {
 			return nil, err
 		}
 		return map[string]any{"deleted": true, "id": id}, nil
@@ -473,9 +412,6 @@ func (s *server) deleteMCPAttachment(ctx context.Context, actor mcpActor, data d
 		return nil, fmt.Errorf("attachment not found")
 	}
 	target := mcpAttachmentTarget{document: data.Documents[index]}
-	if _, err := target.authorizeWrite(ctx, s, actor, data, "attachments", nil); err != nil {
-		return nil, err
-	}
 	if err := s.deleteDocumentAttachment(ctx, actor.WorkspaceKey, target.document.ID, id); err != nil {
 		return nil, target.writeError(err)
 	}

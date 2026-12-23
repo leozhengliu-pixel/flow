@@ -1,13 +1,10 @@
 package main
 
 import (
-	"context"
-	"fmt"
-	"net/http"
 	"slices"
-	"strings"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // Comment writes and their domain events. Every write path (the REST routes,
@@ -119,7 +116,7 @@ func mcpCommentEvent(data domain.Bootstrap, targetID, operation string) (eventTy
 		}
 	}
 	for _, project := range data.Projects {
-		if has(project.Comments) {
+		if has(store.ChildrenOf(&project).Comments()) {
 			return named("project", project.ID, "")
 		}
 	}
@@ -143,118 +140,4 @@ func mcpCommentEvent(data domain.Bootstrap, targetID, operation string) (eventTy
 		}
 	}
 	return named("issue", targetID, "")
-}
-
-// ownComment reports whether the viewer wrote the comment. Only the author
-// edits the text of a comment on an issue, a project or an initiative.
-func ownComment(data *domain.Bootstrap, comment domain.Comment) bool {
-	return comment.User.ID == data.Viewer.ID
-}
-
-// canModerateComment reports whether the viewer may delete the comment, and
-// edit its text on a document: the author, or a workspace admin.
-func canModerateComment(data *domain.Bootstrap, comment domain.Comment) bool {
-	return ownComment(data, comment) || workspaceAdminRole(data.ViewerRole)
-}
-
-// commentToolWrite is a tool's write of a comment that passed the checks in
-// front of the REST route for it (authorizeCommentTool). The check of the
-// comment itself is made in the write.
-type commentToolWrite struct {
-	// person and role are set when an application acts for a person.
-	person *domain.User
-	role   string
-}
-
-// authorizeCommentTool makes the checks of the REST route that adds a comment to
-// the resource (POST), or edits or deletes the given one. Comments on milestones,
-// and the changes of comments on updates, have no such route; they follow the
-// comments of their project or initiative.
-func (s *server) authorizeCommentTool(ctx context.Context, actor mcpActor, data domain.Bootstrap, comment domain.Comment, eventType, resource, update, method string, input any) (commentToolWrite, error) {
-	var write commentToolWrite
-	kind := "issue-records"
-	switch {
-	case strings.HasPrefix(eventType, "project."):
-		kind = "projects"
-	case strings.HasPrefix(eventType, "initiative."):
-		kind = "initiatives"
-	case strings.HasPrefix(eventType, "document."):
-		kind = "documents"
-	default:
-		if issue, err := mcpFindIssue(data, resource); err == nil {
-			resource = issue.ID
-			break
-		}
-		project := slices.IndexFunc(data.Projects, func(project domain.Project) bool {
-			return slices.ContainsFunc(project.Milestones, func(milestone domain.ProjectMilestone) bool { return milestone.ID == resource })
-		})
-		if project < 0 {
-			return write, errNotFound
-		}
-		kind, resource = "projects", data.Projects[project].ID
-	}
-	if actor.AuthorizationUserID != "" {
-		person, err := s.store.UserByID(ctx, actor.AuthorizationUserID)
-		if err != nil || !person.Active {
-			return write, fmt.Errorf("requester access was revoked")
-		}
-		role, status, err := s.store.WorkspaceRole(ctx, data.Workspace.ID, person.ID)
-		if err != nil || status != "active" {
-			return write, fmt.Errorf("requester access was revoked")
-		}
-		write.person, write.role = &person, role
-	}
-	path, values := "/api/"+kind+"/"+pathID(resource), map[string]string{"id": resource}
-	if method != http.MethodPost {
-		path += "/comments/" + pathID(comment.ID)
-		values["commentId"] = comment.ID
-	} else if update != "" {
-		path += "/updates/" + pathID(update) + "/comments"
-		values["updateId"] = update
-	} else {
-		path += "/comments"
-	}
-	request, err := internalJSONRequest(mcpRouteContext(ctx, actor), method, path, values, input)
-	if err != nil {
-		return write, err
-	}
-	if write.person == nil {
-		return write, s.authorizeMCPRequest(request, actor)
-	}
-	// The application keeps the scopes of its key. Its teams already decided
-	// what the tool found.
-	if !apiKeyAllowsRequest(request, actor.APIKey) {
-		return write, fmt.Errorf("this API key's scopes do not allow this action")
-	}
-	err = s.internalAuthorizeRequester(request, actor)
-	if err != nil && method != http.MethodPost && comment.User.ID == actor.User.ID {
-		// An application may change what it wrote, whoever asks it to.
-		actor.AuthorizationUserID = ""
-		err = s.authorizeMCPRequest(request, actor)
-	}
-	return write, err
-}
-
-// allows checks the stored comment as the REST handlers do. resource is the key
-// of the comment's list for an issue, a document or a milestone.
-func (write commentToolWrite) allows(s *server, data *domain.Bootstrap, resource string, comment domain.Comment, operation string) bool {
-	if s.authDisabled {
-		return true
-	}
-	adds := operation == "create" || operation == "reply"
-	if write.person != nil && (adds || !ownComment(data, comment)) {
-		view := *data
-		view.Viewer, view.ViewerRole = *write.person, write.role
-		data = &view
-	}
-	if document, err := documentByID(data, resource); err == nil {
-		return canCommentDocument(documentRole(s, *data, *document)) && (adds || canModerateComment(data, comment))
-	}
-	if adds {
-		return true
-	}
-	if operation == "update" {
-		return ownComment(data, comment)
-	}
-	return canModerateComment(data, comment)
 }

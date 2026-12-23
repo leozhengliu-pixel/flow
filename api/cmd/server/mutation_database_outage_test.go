@@ -36,8 +36,6 @@ func TestDatabaseOutageMutationRoutes(t *testing.T) {
 		fmt.Sprintf(`{"title":"Outage issue","teamId":%q}`, team), cookie}, http.StatusCreated)
 	project := outageResponse[domain.Project](t, handler, outageRequest{"POST", "/api/projects",
 		fmt.Sprintf(`{"name":"Outage project","teamIds":[%q]}`, team), cookie}, http.StatusCreated)
-	initiative := outageResponse[domain.Initiative](t, handler, outageRequest{"POST", "/api/initiatives",
-		fmt.Sprintf(`{"name":"Outage initiative","projectIds":[%q]}`, project.ID), cookie}, http.StatusCreated)
 	view := outageResponse[domain.SavedView](t, handler, outageRequest{"POST", "/api/views",
 		`{"name":"Outage view","resource":"issues","scope":"workspace"}`, cookie}, http.StatusCreated)
 	document := outageResponse[domain.Document](t, handler, outageRequest{"POST", "/api/documents",
@@ -61,12 +59,6 @@ func TestDatabaseOutageMutationRoutes(t *testing.T) {
 		}},
 		{"POST", "/api/documents", "/api/documents", `{"title":"New document"}`, s.createPortfolioDocument},
 		{"PATCH", "/api/projects/{id}", "/api/projects/" + project.ID, `{"summary":"Updated project"}`, s.updatePortfolioProject},
-		{"PATCH", "/api/projects/{id}", "/api/projects/" + project.ID, fmt.Sprintf(`{"teamIds":[%q]}`, team), s.updatePortfolioProject},
-		{"PATCH", "/api/projects/{id}", "/api/projects/" + project.ID, `{"initiatives":[]}`, s.updateProject},
-		{"POST", "/api/projects", "/api/projects", fmt.Sprintf(`{"name":"Linked project","teamIds":[%q],"initiatives":[%q]}`, team, initiative.ID), s.createProject},
-		{"PATCH", "/api/initiatives/{id}", "/api/initiatives/" + initiative.ID, `{"summary":"Updated initiative"}`, s.updateInitiative},
-		{"PATCH", "/api/initiatives/{id}", "/api/initiatives/" + initiative.ID, `{"projectIds":[]}`, s.updateInitiative},
-		{"PATCH", "/api/initiatives/{id}", "/api/initiatives/" + initiative.ID, fmt.Sprintf(`{"contributingTeamIds":[%q]}`, team), s.updateInitiative},
 		{"POST", "/api/api-keys", "/api/api-keys", `{"name":"New key","scopes":["read"]}`, s.createAPIKey},
 		{"DELETE", "/api/api-keys/{id}", "/api/api-keys/" + keyID, "", s.revokeAPIKey},
 		{"DELETE", "/api/views/{id}", "/api/views/" + view.ID, "", s.deleteSavedView},
@@ -83,10 +75,7 @@ func TestDatabaseOutageMutationRoutes(t *testing.T) {
 			defer release()
 			mux := http.NewServeMux()
 			mux.HandleFunc(tc.method+" "+tc.pattern, tc.mutation)
-			// The router opens a COLD scope for the routes that need one; without
-			// it such a write is refused before it reaches the database.
-			routed := apiErrorEnvelope(s.withColdMetadataRouteMux(mux, mux))
-			assertDatabaseOutage(t, (outageRequest{tc.method, tc.path, tc.body, nil}).serve(ctx, routed))
+			assertDatabaseOutage(t, (outageRequest{tc.method, tc.path, tc.body, nil}).serve(ctx, apiErrorEnvelope(mux)))
 		})
 	}
 }
