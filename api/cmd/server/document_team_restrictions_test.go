@@ -293,18 +293,20 @@ func checkTeamDocumentRestrictions(t *testing.T, config store.DatabaseConfig, re
 
 			var notifications store.NotificationPage
 			teamRestrictionResponse(t, call(t, actor, http.MethodGet, "/api/notifications", nil), http.StatusOK, &notifications)
-			// The recipient still owns the historical notice. A selected key
-			// must also pass the current document ACL to see it.
-			historicalNotice := actor.name == filed.name || actor.name == filedAll.name
-			wantNotice := allowed && actor.user.ID != owner.user.ID || historicalNotice
+			// A notice from before the restriction stays stored, and is shown
+			// only while its recipient can open the document.
+			wantNotice := allowed && actor.user.ID != owner.user.ID
 			if got := slices.ContainsFunc(notifications.Notifications, func(item domain.Notification) bool { return item.SourceID == doc.ID }); got != wantNotice {
 				t.Errorf("notification delivery=%v, want %v", got, wantNotice)
 			}
-			if historicalNotice {
-				for _, item := range notifications.Notifications {
-					if item.SourceID == doc.ID && (item.Type != notificationDocumentNewComment || item.OccurrenceCount != 1) {
-						t.Error("the former reader received another notification after restriction")
-					}
+			if actor.user.ID == filed.user.ID {
+				stored, err := reader.QueryNotifications(t.Context(), store.NotificationQuery{Workspace: workspace, UserID: actor.user.ID, Limit: 100})
+				if err != nil {
+					t.Fatal(err)
+				}
+				about := slices.DeleteFunc(stored.Notifications, func(item domain.Notification) bool { return item.SourceID != doc.ID })
+				if len(about) != 1 || about[0].Type != notificationDocumentNewComment || about[0].OccurrenceCount != 1 {
+					t.Error("the former reader lost the notice or received another one after restriction")
 				}
 			}
 

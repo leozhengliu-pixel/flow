@@ -157,6 +157,8 @@ func (s *SQLiteStore) pagedWorkspaceProjection(ctx context.Context, data domain.
 	// Customer requests linked to issues: the team filter below only sees the
 	// (empty) paged issue list, so their issues are checked by id instead.
 	customerRequests := slices.Clone(data.CustomerRequests)
+	// Meetings without teams follow their issues, so they are checked the same way.
+	meetings := SetAsideLinkedMeetings(data.Settings)
 	data, ok, err := s.projectBootstrapForMembership(ctx, data, userID, viewer)
 	if err != nil {
 		return data, err
@@ -164,7 +166,7 @@ func (s *SQLiteStore) pagedWorkspaceProjection(ctx context.Context, data domain.
 	if !ok {
 		return data, ErrAuthForbidden
 	}
-	ids := []string{}
+	ids := slices.Clone(meetings.IssueIDs)
 	for _, release := range releases {
 		ids = append(ids, release.IssueIDs...)
 	}
@@ -220,6 +222,7 @@ func (s *SQLiteStore) pagedWorkspaceProjection(ctx context.Context, data domain.
 		if err != nil {
 			return data, err
 		}
+		meetings.Restore(data.Settings, visible)
 		data.Reviews = []domain.CodeReview{}
 		data.Releases = []domain.Release{}
 		visibleProjects := make(map[string]bool, len(data.Projects))

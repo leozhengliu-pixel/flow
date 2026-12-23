@@ -96,7 +96,7 @@ func (s *server) deliverBuiltinTaskToWorker(ctx context.Context, task domain.Age
 			fallthrough
 		case store.AgentRunLeased, store.AgentRunRunning:
 			// The run is on its way: look again in a minute (its activities keep the session's lease meanwhile).
-			_ = s.store.FinishApplicationDelivery(ctx, task.ID, task.Version, false)
+			_ = s.store.FinishApplicationDelivery(ctx, task, false)
 			return true
 		}
 	}

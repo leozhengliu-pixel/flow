@@ -40,7 +40,7 @@ func TestScaleApplicationWebhookSweepQueueDifferential(t *testing.T) {
 		{ID: prefix + "app-normal", Enabled: true, URL: "https://example.test/first", ManagedBy: "application", ApplicationClientID: apps[0].ClientID, ResourceTypes: []string{"app_user_notifications"}},
 		{ID: prefix + "app-second", Enabled: true, URL: "https://example.test/second", ManagedBy: "application", ApplicationClientID: apps[1].ClientID, ResourceTypes: []string{"app_user_notifications"}},
 		{ID: prefix + "app-inactive", Enabled: true, ManagedBy: "application", ApplicationClientID: apps[2].ClientID, ResourceTypes: []string{"app_user_notifications"}},
-		{ID: prefix + "app-team-blocked", Enabled: true, TeamRestriction: "all", TeamIDs: []string{prefix + "hidden"}, ManagedBy: "application", ApplicationClientID: apps[0].ClientID, ResourceTypes: []string{"app_user_notifications"}},
+		{ID: prefix + "app-earlier-teams", Enabled: true, TeamRestriction: "all", TeamIDs: []string{prefix + "hidden"}, ManagedBy: "application", ApplicationClientID: apps[0].ClientID, ResourceTypes: []string{"app_user_notifications"}},
 		{ID: prefix + "app-disabled", ManagedBy: "application", ApplicationClientID: apps[0].ClientID, ResourceTypes: []string{"app_user_notifications"}},
 		{ID: prefix + "app-unmanaged", Enabled: true, ApplicationClientID: apps[0].ClientID, ResourceTypes: []string{"app_user_notifications"}},
 		{ID: prefix + "sla-empty-url", Enabled: true, ResourceTypes: []string{"issue_sla"}},
@@ -177,7 +177,8 @@ func TestScaleApplicationWebhookSweepQueueDifferential(t *testing.T) {
 				if !reflect.DeepEqual(got, collect()) {
 					t.Fatal("repeated sweep changed idempotent queue")
 				}
-				if expected := map[string]int{"inbox": 13, "assignment": 5, "sla": 9}[name]; len(got) != expected {
+				// The hook with an earlier team list counts: the installation's own teams decide.
+				if expected := map[string]int{"inbox": 18, "assignment": 7, "sla": 9}[name]; len(got) != expected {
 					t.Fatalf("%s sweep reload=%t queued %d deliveries, want %d", name, reload, len(got), expected)
 				}
 				if repo.WorkspaceMetadataDecodes() != decodes || repo.MetadataWorkUsedForTesting() != 0 {
