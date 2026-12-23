@@ -1231,12 +1231,6 @@ func (s *server) createDocumentComment(w http.ResponseWriter, r *http.Request) {
 	respondMutation(w, err, http.StatusCreated, created)
 }
 
-// canManageDocumentComment: a comment's text is edited and deleted by its
-// author; workspace admins may moderate any comment.
-func canManageDocumentComment(data *domain.Bootstrap, comment domain.Comment) bool {
-	return comment.User.ID == data.Viewer.ID || workspaceAdminRole(data.ViewerRole)
-}
-
 func (s *server) updateDocumentComment(w http.ResponseWriter, r *http.Request) {
 	var input domain.CommentUpdateInput
 	if !decodeJSON(w, r, &input) {
@@ -1270,7 +1264,7 @@ func (s *server) updateDocumentComment(w http.ResponseWriter, r *http.Request) {
 		if index < 0 {
 			return errNotFound
 		}
-		if commentUpdateHasBody(input) && !canManageDocumentComment(data, comments[index]) {
+		if commentUpdateHasBody(input) && !canModerateComment(data, comments[index]) {
 			return store.ErrAuthForbidden
 		}
 		if input.ExpectedVersion != nil && comments[index].Version != *input.ExpectedVersion {
@@ -1322,7 +1316,7 @@ func (s *server) deleteDocumentComment(w http.ResponseWriter, r *http.Request) {
 		if index < 0 {
 			return errNotFound
 		}
-		if !canManageDocumentComment(data, comments[index]) {
+		if !canModerateComment(data, comments[index]) {
 			return store.ErrAuthForbidden
 		}
 		data.Comments[document.ID] = slices.DeleteFunc(comments, func(item domain.Comment) bool {

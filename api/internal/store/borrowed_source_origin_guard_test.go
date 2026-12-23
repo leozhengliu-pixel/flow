@@ -93,6 +93,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// server/main.go adds triageRunState (a mutex and scalar sequence counters;
 	// no snapshot, source or origin). triage_suggestions.go closes its owned
 	// reads before re-reading if a concurrent triage run completed.
+	// main.go and advanced_features.go take the comment author checks from
+	// comment_events.go. They read the mutation's data and keep nothing.
 	contracts := map[string]string{
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "3d3112f9d8bf82f190cf9a2ea7c22fe558c2b7c2bf488c86021d91740605e022",
@@ -124,9 +126,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go":  "d9acb2654a9fb8153f4fd396d4334786801b23dc023e845ee56846a62c537476",
+		"../../cmd/server/advanced_features.go":  "41ef37a09919ea6bd59f058f239cf12a5240e392723cb2ad71d654f3a65fe54d",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "00bdaa3d495b14645d5a35dfb6ea0ab717bf1e508dc436e487e8542edb455444",
+		"../../cmd/server/main.go":               "eb87b03580b69758a058a545a01c0bdede0091508805978340019ba437f66f8f",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",

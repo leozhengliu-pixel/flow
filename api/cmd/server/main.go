@@ -4153,7 +4153,7 @@ func (s *server) updateInitiativeComment(w http.ResponseWriter, r *http.Request)
 			return errNotFound
 		}
 		comment := &initiative.Comments[index]
-		if comment.User.ID != data.Viewer.ID && !s.authDisabled {
+		if !ownComment(data, *comment) && !s.authDisabled {
 			return store.ErrAuthForbidden
 		}
 		if input.ExpectedVersion != nil && comment.Version != *input.ExpectedVersion {
@@ -4192,7 +4192,7 @@ func (s *server) deleteInitiativeComment(w http.ResponseWriter, r *http.Request)
 		if index < 0 {
 			return errNotFound
 		}
-		if initiative.Comments[index].User.ID != data.Viewer.ID && !s.authDisabled && !workspaceAdminRole(data.ViewerRole) {
+		if !canModerateComment(data, initiative.Comments[index]) && !s.authDisabled {
 			return store.ErrAuthForbidden
 		}
 		deleteCommentThread(&initiative.Comments, commentID)
@@ -4822,7 +4822,7 @@ func (s *server) updateProjectComment(w http.ResponseWriter, r *http.Request) {
 			return errNotFound
 		}
 		comment := &project.Comments[index]
-		if comment.User.ID != data.Viewer.ID {
+		if !ownComment(data, *comment) {
 			return store.ErrAuthForbidden
 		}
 		if input.ExpectedVersion != nil && comment.Version != *input.ExpectedVersion {
@@ -4860,7 +4860,7 @@ func (s *server) deleteProjectComment(w http.ResponseWriter, r *http.Request) {
 		if index < 0 {
 			return errNotFound
 		}
-		if project.Comments[index].User.ID != data.Viewer.ID && !s.authDisabled && !workspaceAdminRole(data.ViewerRole) {
+		if !canModerateComment(data, project.Comments[index]) && !s.authDisabled {
 			return store.ErrAuthForbidden
 		}
 		project.Comments = slices.DeleteFunc(project.Comments, func(comment domain.Comment) bool {

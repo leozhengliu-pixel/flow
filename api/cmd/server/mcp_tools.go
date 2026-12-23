@@ -1363,38 +1363,47 @@ func mcpCommentParentVisible(data domain.Bootstrap, id string) bool {
 }
 
 func mcpCommentVisible(data domain.Bootstrap, id string) bool {
+	_, visible := mcpVisibleComment(data, id)
+	return visible
+}
+
+func mcpVisibleComment(data domain.Bootstrap, id string) (found domain.Comment, visible bool) {
 	if id == "" {
-		return false
+		return found, false
+	}
+	in := func(comments []domain.Comment) bool {
+		index := slices.IndexFunc(comments, func(comment domain.Comment) bool { return comment.ID == id })
+		if index >= 0 {
+			found = comments[index]
+		}
+		return index >= 0
 	}
 	for parentID, comments := range data.Comments {
-		if !mcpCommentParentVisible(data, parentID) {
-			continue
-		}
-		if slices.ContainsFunc(comments, func(comment domain.Comment) bool { return comment.ID == id }) {
-			return true
+		if mcpCommentParentVisible(data, parentID) && in(comments) {
+			return found, true
 		}
 	}
 	for _, project := range data.Projects {
-		if slices.ContainsFunc(project.Comments, func(comment domain.Comment) bool { return comment.ID == id }) {
-			return true
+		if in(project.Comments) {
+			return found, true
 		}
 		for _, update := range data.ProjectUpdates[project.ID] {
-			if slices.ContainsFunc(update.Comments, func(comment domain.Comment) bool { return comment.ID == id }) {
-				return true
+			if in(update.Comments) {
+				return found, true
 			}
 		}
 	}
 	for _, initiative := range data.Initiatives {
-		if slices.ContainsFunc(initiative.Comments, func(comment domain.Comment) bool { return comment.ID == id }) {
-			return true
+		if in(initiative.Comments) {
+			return found, true
 		}
 		for _, update := range data.InitiativeUpdates[initiative.ID] {
-			if slices.ContainsFunc(update.Comments, func(comment domain.Comment) bool { return comment.ID == id }) {
-				return true
+			if in(update.Comments) {
+				return found, true
 			}
 		}
 	}
-	return false
+	return found, false
 }
 
 type mcpStatusUpdate struct {
