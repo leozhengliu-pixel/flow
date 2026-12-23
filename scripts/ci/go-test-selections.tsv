@@ -107,6 +107,7 @@ dialect	./cmd/server	TestApplicationDefaultTaskOutcomes
 dialect	./cmd/server	TestApplicationDeliveriesOfANewPublicTeam
 dialect	./cmd/server	TestApplicationDeliveriesUseCurrentTeams
 dialect	./cmd/server	TestApplicationDeliveriesWithoutRecordedTeams
+dialect	./cmd/server	TestApplicationDeliveryRetriesReadPresentAccess
 dialect	./cmd/server	TestApplicationIdentityDifferential
 dialect	./cmd/server	TestApplicationNotificationDeliveriesFollowTeams
 dialect	./cmd/server	TestApplicationTaskIdentityDifferential
@@ -120,6 +121,7 @@ dialect	./cmd/server	TestAttachmentVisibilityRetriesPolicyChange
 dialect	./cmd/server	TestAuthenticationPolicyDifferential
 dialect	./cmd/server	TestAuthorizationCancellationAndBoundaries
 dialect	./cmd/server	TestAuthorizationFallbackClosure
+dialect	./cmd/server	TestAuthorizedApplicationDeliveriesFollowTheirPeople
 dialect	./cmd/server	TestAuthorizedApplicationWebhooksFollowTheirPeople
 dialect	./cmd/server	TestAuthorizationIngressBoundaries
 dialect	./cmd/server	TestBackgroundColdContext

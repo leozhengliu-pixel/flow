@@ -1201,6 +1201,7 @@ func (s *server) processDueWebhookDeliveries(ctx context.Context, now time.Time)
 		}
 		return
 	}
+	ctx = context.WithValue(ctx, applicationGrantScansKey{}, applicationGrantScans{})
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			return

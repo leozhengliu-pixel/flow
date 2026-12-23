@@ -1,13 +1,22 @@
 package main
 
 import (
+	"context"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/outbound"
+	"flow/api/internal/store"
 )
 
 // The managed webhook of an application that people authorized for themselves
@@ -104,5 +113,150 @@ func TestAuthorizedApplicationWebhooksFollowTheirPeople(t *testing.T) {
 		if !applicationWebhookLifecycleEvent(eventType) {
 			t.Errorf("%s does not reconcile application webhooks", eventType)
 		}
+	}
+}
+
+// Each attempt checks the people again: a delivery queued before one of them
+// lost a team is not sent, without waiting for the webhook's own team list.
+func TestAuthorizedApplicationDeliveriesFollowTheirPeople(t *testing.T) {
+	f := scaleTeamCreateSetup(t)
+	oldSlots := webhookDeliverySlots
+	webhookDeliverySlots = make(chan struct{})
+	t.Cleanup(func() { webhookDeliverySlots = oldSlots })
+	var mu sync.Mutex
+	received := map[string]bool{}
+	receiver := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		received[r.Header.Get("Flow-Delivery")] = true
+	}))
+	t.Cleanup(receiver.Close)
+	useOutboundPolicy(t, outbound.Config{}, intranetDNS{"example.com": "93.184.216.34"}, receiver)
+	roots := x509.NewCertPool()
+	roots.AddCert(receiver.Certificate())
+	outboundPolicy = outboundPolicy.WithRoots(roots)
+	workspace, workspaceID, other := f.data.Workspace.URLKey, f.data.Workspace.ID, f.data.Teams[0].ID
+	at := time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)
+	_, member := resourceAccessScaleJoin(t, f.scalePlatformFixture, "follow-member", idgen.New("follow-")+"@example.test", "member", f.public)
+	_, guest := resourceAccessScaleJoin(t, f.scalePlatformFixture, "follow-guest", idgen.New("follow-")+"@example.test", "guest", f.public, other)
+	const people, memberships = "field='oauthAuthorizations'", "FROM workspace_memberships m JOIN auth_users u"
+	for _, source := range []string{"legacy", "warm"} {
+		t.Run(source, func(t *testing.T) {
+			if err := errors.Join(f.repository.UpdateMemberRole(t.Context(), workspaceID, member.ID, "member"), f.repository.SetTeamMembership(t.Context(), workspaceID, other, guest.ID, "member", true)); err != nil {
+				t.Fatal(err)
+			}
+			f.scaleTriageWriterFixture.prepare = f.prepare(func(t *testing.T) {
+				f.mutate(t, "application_grants.seed", func(data *domain.Bootstrap) {
+					for client, person := range map[string]string{"follow-member": member.ID, "follow-guest": guest.ID, "follow-installed": ""} {
+						data.OAuthApplications = append(data.OAuthApplications, domain.OAuthApplication{ID: "app-" + client, ClientID: client, Name: client, Scopes: []string{"read"}, WebhookEnabled: true, WebhookURL: "https://example.com/" + client, WebhookResourceTypes: []string{"Issue"}, CreatorID: f.data.Viewer.ID, RedirectURIs: []string{}, CreatedAt: at, UpdatedAt: at})
+						if person != "" {
+							data.OAuthAuthorizations = append(data.OAuthAuthorizations, domain.OAuthAuthorization{ID: client + person, ClientID: client, UserID: person, Scopes: []string{"read"}, CreatedAt: at})
+						}
+					}
+				})
+				if _, err := f.repository.InstallApplication(t.Context(), workspace, domain.ApplicationInstallation{ClientID: "follow-installed", Name: "Installed", InstalledBy: f.data.Viewer.ID, Scopes: []string{"read"}, TeamIDs: []string{f.public}, Active: true}, ""); err != nil {
+					t.Fatal(err)
+				}
+			})
+			defer func() { f.scaleTriageWriterFixture.prepare = nil }()
+			s := f.service(t, source)
+			s.reconcileApplicationWebhooks(t.Context(), workspace)
+			hook := func(client string) domain.Webhook {
+				t.Helper()
+				hook, err := s.store.WebhookForDelivery(t.Context(), workspace, managedWebhookID(workspace, client))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return hook
+			}
+			queue := func(client, step, teams string) string {
+				t.Helper()
+				webhook := hook(client)
+				id := strings.Join([]string{"whd", source, step, teams}, "-")
+				if _, err := s.store.EnqueueWebhookDelivery(t.Context(), domain.WebhookDelivery{ID: id, WorkspaceKey: workspace, WebhookID: webhook.ID, URL: webhook.URL, SecretRef: webhookSecretRef(webhook), Kind: domain.WebhookDeliveryKindEvent, EventID: id, EventType: "Issue", Action: "update", Payload: json.RawMessage(`{}`), MaxAttempts: 3, PublicTeamIDs: strings.Split(teams, ",")}); err != nil {
+					t.Fatal(err)
+				}
+				return id
+			}
+			sent := func(id string) (bool, domain.WebhookDelivery) {
+				t.Helper()
+				delivery, err := s.store.WebhookDelivery(t.Context(), workspace, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				return received[id], delivery
+			}
+			// attempt queues and attempts one delivery per team list after the
+			// change. No reconcile runs in between.
+			attempt := func(client, step string, change error, want map[string]bool) {
+				t.Helper()
+				if change != nil {
+					t.Fatal(change)
+				}
+				for teams, wanted := range want {
+					id := queue(client, step, teams)
+					s.runWebhookDelivery(t.Context(), id, time.Now().UTC().Add(time.Second))
+					if got, delivery := sent(id); got != wanted || (delivery.Status == domain.WebhookDeliveryCanceled) == wanted {
+						t.Errorf("%s: event of %s sent=%t status=%s, want sent=%t", step, teams, got, delivery.Status, wanted)
+					}
+				}
+			}
+			attempt("follow-member", "a-member", nil, map[string]bool{f.public: true, "tm-parent": true, f.private: false})
+			attempt("follow-guest", "a-guest", nil, map[string]bool{f.public: true, other: true, "tm-parent": false})
+			attempt("follow-installed", "installed", nil, map[string]bool{f.public: true, other: false})
+
+			// A failed read leaves the delivery to a later attempt.
+			for name, marker := range map[string]string{"people": people, "memberships": memberships} {
+				id := queue("follow-member", "failed-"+name, f.public)
+				ctx, cancel := context.WithCancel(t.Context())
+				reached := false
+				now := time.Now().UTC().Add(time.Second)
+				s.runWebhookDelivery(store.WithSQLStatementObserver(ctx, func(query string) {
+					if strings.Contains(query, marker) {
+						reached = true
+						cancel()
+					}
+				}), id, now)
+				cancel()
+				if got, delivery := sent(id); !reached || got || delivery.Status == domain.WebhookDeliveryCanceled || delivery.CompletedAt != nil || delivery.Attempt != 0 {
+					t.Errorf("failed %s read: reached=%t sent=%t status=%s attempt=%d", name, reached, got, delivery.Status, delivery.Attempt)
+				}
+				s.runWebhookDelivery(t.Context(), id, now.Add(webhookDeliveryLease+time.Second))
+				if got, delivery := sent(id); !got || delivery.Status != domain.WebhookDeliverySucceeded {
+					t.Errorf("after a failed %s read: sent=%t status=%s", name, got, delivery.Status)
+				}
+			}
+
+			// The statements this check adds.
+			for client, want := range map[string]int{"follow-installed": 0, "follow-member": 1, "": 0} {
+				webhook := domain.Webhook{ID: "plain", URL: "https://example.com/plain", Enabled: true}
+				if client != "" {
+					webhook = hook(client)
+				}
+				all, added := 0, 0
+				ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+					all++
+					if strings.Contains(query, people) || strings.Contains(query, memberships) {
+						added++
+					}
+				})
+				reason, err := s.webhookDeliveryRejection(ctx, webhook, domain.WebhookDelivery{WorkspaceKey: workspace, Kind: domain.WebhookDeliveryKindEvent, EventType: "Issue", PublicTeamIDs: []string{f.public}})
+				if err != nil || reason != "" || added != want || client != "" && all != want {
+					t.Errorf("%q: %d added of %d statements, want %d (%q %v)", client, added, all, want, reason, err)
+				}
+			}
+
+			queued := []string{queue("follow-member", "queued", "tm-parent"), queue("follow-guest", "queued", other)}
+			attempt("follow-member", "member-to-guest", s.store.UpdateMemberRole(t.Context(), workspaceID, member.ID, "guest"), map[string]bool{f.public: true, "tm-parent": false, "tm-parent," + f.public: true})
+			attempt("follow-guest", "guest-left-team", s.store.SetTeamMembership(t.Context(), workspaceID, other, guest.ID, "member", false), map[string]bool{f.public: true, other: false})
+			for _, id := range queued {
+				s.runWebhookDelivery(t.Context(), id, time.Now().UTC().Add(time.Second))
+				if got, delivery := sent(id); got || delivery.Status != domain.WebhookDeliveryCanceled {
+					t.Errorf("%s queued before the change: sent=%t status=%s", id, got, delivery.Status)
+				}
+			}
+		})
 	}
 }

@@ -662,7 +662,15 @@ func (s *server) redeliverWebhookDelivery(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusConflict, "Enable the webhook before redelivering")
 		return
 	}
-	reason, err := s.webhookDeliveryRejection(r.Context(), webhook, original)
+	current := webhook
+	if webhook.ManagedBy == "application" {
+		// The check needs to know if the application is installed.
+		if current, err = s.store.WebhookForDelivery(r.Context(), original.WorkspaceKey, webhook.ID); err != nil {
+			respondMutation(w, err, http.StatusOK, nil)
+			return
+		}
+	}
+	reason, err := s.webhookDeliveryRejection(r.Context(), current, original)
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return

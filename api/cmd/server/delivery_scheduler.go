@@ -74,6 +74,7 @@ func (s *server) stopDeliveryScheduler(ctx context.Context) error {
 }
 
 func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
+	s.applicationGrants.expire(time.Now())
 	run := func() error { return s.processDueDeliveries(ctx, time.Now().UTC()) }
 	if s.coordinator == nil {
 		return run()

@@ -38,7 +38,7 @@ func (s *server) webhookDeliveryRejection(ctx context.Context, webhook domain.We
 
 // applicationDeliveryRejection checks a delivery against the teams the
 // application may read now. Its managed webhook lists them all, as of the last
-// reconcile.
+// reconcile; the people who authorized it may have lost some since.
 func (s *server) applicationDeliveryRejection(ctx context.Context, webhook domain.Webhook, delivery domain.WebhookDelivery) (string, error) {
 	const denied = "The application no longer has access to the event's team"
 	granted := webhook.TeamIDs
@@ -59,26 +59,37 @@ func (s *server) applicationDeliveryRejection(ctx context.Context, webhook domai
 		}
 		granted = app.AccessTeamIDs()
 	}
+	session := delivery.EventType == "AgentSessionEvent"
 	ids := delivery.PublicTeamIDs
-	if ids != nil && delivery.EventType != "AgentSessionEvent" {
-		if len(ids) > 0 && !slices.ContainsFunc(ids, func(id string) bool { return slices.Contains(granted, id) }) {
-			return denied, nil
+	enough := 1
+	if ids == nil || session {
+		// A session event needs its session's team and its resource's. Queued
+		// before the teams were recorded: the recovered set may be wider than the
+		// event's own teams. The application must read all of them.
+		if ids == nil {
+			var err error
+			if ids, err = s.recoverApplicationDeliveryTeams(ctx, delivery); err != nil {
+				return "", err
+			}
 		}
+		if ids == nil {
+			return "Could not determine the event's team scope", nil
+		}
+		ids = slices.Compact(slices.Sorted(slices.Values(ids)))
+		enough = len(ids)
+	}
+	if len(ids) == 0 {
 		return "", nil
 	}
-	// A session event needs its session's team and its resource's. Queued before
-	// the teams were recorded: the recovered set may be wider than the event's
-	// own teams. The application must read all of them.
-	if ids == nil {
+	teams := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !slices.Contains(granted, id) })
+	if len(teams) >= enough && !session && !webhook.Installed && !s.authDisabled {
+		// People authorized it for themselves: only teams one of them reads now.
 		var err error
-		if ids, err = s.recoverApplicationDeliveryTeams(ctx, delivery); err != nil {
+		if teams, err = s.personalApplicationTeams(ctx, delivery.WorkspaceKey, webhook.ApplicationClientID, teams, enough); err != nil {
 			return "", err
 		}
 	}
-	if ids == nil {
-		return "Could not determine the event's team scope", nil
-	}
-	if slices.ContainsFunc(ids, func(id string) bool { return !slices.Contains(granted, id) }) {
+	if len(teams) < enough {
 		return denied, nil
 	}
 	return "", nil

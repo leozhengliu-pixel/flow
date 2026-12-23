@@ -84,8 +84,15 @@ func (s *SQLiteStore) WebhookForDelivery(ctx context.Context, workspace, id stri
 	}
 	defer release()
 	var raw []byte
-	err = s.db.QueryRowContext(ctx, `SELECT `+s.residentRecordBodyColumn()+`
-		FROM workspace_metadata_records WHERE workspace_key=? AND field='webhooks' AND `+s.metadataRecordKeyEquals("record_key", "?"), workspace, id).Scan(&raw)
+	kind := "TEXT"
+	if s.dialect == "mysql" {
+		kind = "CHAR"
+	}
+	installed := 0
+	err = s.db.QueryRowContext(ctx, `SELECT `+s.residentRecordBodyColumn()+`,(SELECT COUNT(*) FROM application_installations i
+			WHERE i.workspace_key=workspace_metadata_records.workspace_key AND i.client_id=`+s.jsonText("workspace_metadata_records.data", "applicationClientId")+`
+			AND CAST(`+s.jsonText("i.data", "active")+` AS `+kind+`) IN ('true','1'))
+		FROM workspace_metadata_records WHERE workspace_key=? AND field='webhooks' AND `+s.metadataRecordKeyEquals("record_key", "?"), workspace, id).Scan(&raw, &installed)
 	if err != nil {
 		return hook, err
 	}
@@ -95,6 +102,7 @@ func (s *SQLiteStore) WebhookForDelivery(ctx context.Context, workspace, id stri
 	if err := json.Unmarshal(raw, &hook); err != nil {
 		return hook, err
 	}
+	hook.Installed = installed > 0
 	if hook.ID != id {
 		return hook, ErrMetadataRecordQuery
 	}

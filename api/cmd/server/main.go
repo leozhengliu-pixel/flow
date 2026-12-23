@@ -46,6 +46,7 @@ var (
 type server struct {
 	documentFolds     sync.Map
 	documentSnapshots documentSnapshotCache
+	applicationGrants applicationGrantMemory
 	documentValidator documentCheckpointValidator
 	store             *store.SQLiteStore
 	telemetry         *telemetry.Recorder
