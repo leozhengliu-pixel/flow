@@ -863,7 +863,7 @@ func (s *server) scimTeamMemberActor(r *http.Request, groupID, groupName string)
 // the memberships SCIM added or removed.
 func (s *server) syncSCIMGroupTeam(r *http.Request, workspace, workspaceID string, group store.SCIMGroup, teamID string) error {
 	changes, err := s.store.SyncSCIMGroupTeamChanges(r.Context(), workspaceID, group.ID, teamID)
-	if err == nil {
+	if err == nil || len(changes) != 0 {
 		s.recordTeamMemberAudit(r.Context(), workspace, s.scimTeamMemberActor(r, group.ID, group.DisplayName), teamMemberReasonSCIMGroupSync, changes, nil)
 	}
 	return err
