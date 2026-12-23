@@ -157,17 +157,19 @@ func (s *server) newProjectLinks(r *http.Request, input domain.ProjectMutationIn
 
 // linkChanges are the links that a list sent for a record changes, at a policy
 // epoch: the ones it adds, the ones it adds to a record the caller may not
-// open, and the ones it may take away.
+// open, and the ones it may take away. shown are the stored links that reading
+// the record shows the caller, whose access is access.
 type linkChanges struct {
-	added, denied, removed []string
-	epoch                  string
+	added, denied, removed, shown []string
+	epoch                         string
+	access                        store.AccessContext
 }
 
 // changedLinks compares the sent list with the links the caller is shown on the
-// project or initiative; a new project has no id and no links. It fails with
-// linkRefusedByRole or linkRefusedByAccess when a project's links change and the
-// caller may not edit initiatives. What an initiative edit adds is decided with
-// the request's authorization.
+// project or initiative; a new project has no id and no links. A nil list
+// changes no link. It fails with linkRefusedByRole or linkRefusedByAccess when a
+// project's links change and the caller may not edit initiatives. What an
+// initiative edit adds is decided with the request's authorization.
 func (s *server) changedLinks(r *http.Request, kind, id string, sent []string) (linkChanges, error) {
 	ctx, release := beginIndependentMetadataOutputReads(r.Context())
 	defer release()
@@ -175,7 +177,7 @@ func (s *server) changedLinks(r *http.Request, kind, id string, sent []string) (
 	if err != nil {
 		return linkChanges{}, err
 	}
-	changes := linkChanges{epoch: access.AuthzEpoch}
+	changes := linkChanges{epoch: access.AuthzEpoch, access: access}
 	var linked []string
 	if id != "" {
 		data, allowed, err := s.store.ResourceReadMetadata(ctx, access, kind, id)
@@ -188,6 +190,9 @@ func (s *server) changedLinks(r *http.Request, kind, id string, sent []string) (
 		if project, err := fullProjectByID(&data, id); allowed && kind == "projects" && err == nil {
 			linked = project.Initiatives
 		}
+	}
+	if changes.shown = linked; sent == nil {
+		return changes, nil
 	}
 	other := "initiatives"
 	if kind == "initiatives" {
