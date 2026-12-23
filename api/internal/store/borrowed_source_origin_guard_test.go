@@ -205,7 +205,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "48b2e811a8f6ef5f5133493fce1d56fa77c95fc98307cac52ef3e03dd24ddbcb",
 		// Reject a delayed profile edit using the existing callback image before changing the workspace.
-		"../../cmd/server/settings_features.go": "34d522ab3f7f8a3f9c3d6f46214fce2be081a34d358fd1aaf451390d292c51f2",
+		"../../cmd/server/settings_features.go": "c46b42069020c662b765711578dfc25fc3e9db90c86d49c02bf371f79d592166",
 		"authz_epoch.go":                        "414016fab93ed9e12f8c216f4025e32d94bd3c38c19b3136c211231042bd61d6",
 		"content_records.go":                    "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
 		// The transaction-local project marker contains only four record key strings.
