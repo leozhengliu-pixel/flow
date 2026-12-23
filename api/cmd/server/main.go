@@ -4617,6 +4617,9 @@ func (s *server) createProjectMilestone(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			return err
 		}
+		if !toolAccess(r.Context()).project(*project) {
+			return store.ErrAuthForbidden
+		}
 		now := time.Now().UTC()
 		created = domain.ProjectMilestone{ID: idgen.New("project_milestone_"), ProjectID: projectID, Name: strings.TrimSpace(*input.Name), CreatedAt: now, UpdatedAt: now}
 		if input.Description != nil {
@@ -4647,6 +4650,9 @@ func (s *server) updateProjectMilestone(w http.ResponseWriter, r *http.Request) 
 		project, err := fullProjectByID(data, projectID)
 		if err != nil {
 			return err
+		}
+		if !toolAccess(r.Context()).project(*project) {
+			return store.ErrAuthForbidden
 		}
 		index := slices.IndexFunc(project.Milestones, func(milestone domain.ProjectMilestone) bool { return milestone.ID == milestoneID })
 		if index < 0 {
@@ -5727,6 +5733,9 @@ func (s *server) createRelation(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		if access := toolAccess(ctx); !access.issue(s, *issue, "editor") || !access.issue(s, *target, "viewer") {
+			return store.ErrAuthForbidden
+		}
 		if id == input.RelatedIssueID {
 			return errInvalid
 		}
@@ -5756,6 +5765,9 @@ func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		if !toolAccess(r.Context()).issue(s, *issue, "editor") {
+			return store.ErrAuthForbidden
+		}
 		before := len(issue.Relations)
 		var removed domain.IssueRelation
 		for _, relation := range issue.Relations {
@@ -5770,6 +5782,9 @@ func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 		}
 		input["relatedIssueId"] = removed.RelatedIssueID
 		if target, err := issueByID(data, removed.RelatedIssueID); err == nil {
+			if !toolAccess(r.Context()).issue(s, *target, "viewer") {
+				return store.ErrAuthForbidden
+			}
 			target.Relations = slices.DeleteFunc(target.Relations, func(rel domain.IssueRelation) bool { return rel.ID == relationID })
 			if removed.Type == "parent_of" {
 				setParent(data, target, "")
@@ -5861,6 +5876,9 @@ func (s *server) createIssueLink(w http.ResponseWriter, r *http.Request) {
 		issue, issueErr := issueByID(data, id)
 		if issueErr != nil {
 			return issueErr
+		}
+		if !toolAccess(ctx).issue(s, *issue, "editor") {
+			return store.ErrAuthForbidden
 		}
 		attachment = appendIssueLink(data, issue, domain.IssueLinkInput{Title: title, URL: parsed.String()})
 		return nil

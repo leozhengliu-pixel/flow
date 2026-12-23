@@ -1231,6 +1231,7 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 	}
 	scope := viewerTeamScope(data, allowed, userID, role)
 	filterBootstrapTeams(&data, scope, role == "guest")
+	filterAgentActivities(&data, userID)
 	hasSpecificStates := map[string]bool{}
 	for _, state := range data.States {
 		if state.TeamID != "" {
@@ -2610,6 +2611,24 @@ func filterBootstrapTeams(data *domain.Bootstrap, scope bootstrapTeamScope, gues
 	}
 	data.Notifications = slices.DeleteFunc(data.Notifications, func(item domain.Notification) bool {
 		return item.RecipientID != data.Viewer.ID || !visibleIssues[item.IssueID]
+	})
+}
+
+// filterAgentActivities keeps the activities of the person's own chats, which
+// name their chat by ID or by slug. A chat is private to its owner, for a
+// workspace admin too.
+func filterAgentActivities(data *domain.Bootstrap, userID string) {
+	if len(data.AgentActivities) == 0 {
+		return
+	}
+	own := map[string]bool{}
+	for _, session := range data.AgentSessions {
+		if session.UserID == userID && session.DeletedAt == nil {
+			own[session.ID], own[session.SlugID] = true, true
+		}
+	}
+	data.AgentActivities = slices.DeleteFunc(slices.Clone(data.AgentActivities), func(item domain.AgentActivity) bool {
+		return item.SessionID == "" || !own[item.SessionID]
 	})
 }
 

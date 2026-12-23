@@ -88,6 +88,7 @@ dialect	./cmd/server	TestAdvancedScheduleTickerLargeInlineReloadedGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerLargeInlineWarmGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerLargeMapGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerSLAGolden
+dialect	./cmd/server	TestAgentActivitiesFollowTheirSession
 dialect	./cmd/server	TestAgentActivityDifferential
 dialect	./cmd/server	TestAgentRunOwnerDifferential
 dialect	./cmd/server	TestAgentSessionLifecycleGoldenMarker
@@ -152,6 +153,7 @@ dialect	./cmd/server	TestCodingLoopReadFailures
 dialect	./cmd/server	TestCodingLoopTaskHistoryAfterRename
 dialect	./cmd/server	TestCodingSettingsDifferential
 dialect	./cmd/server	TestCodingTeamLoopSessionAccess
+dialect	./cmd/server	TestCodingToolRequester
 dialect	./cmd/server	TestColdAuthenticationPermissionMatrix
 dialect	./cmd/server	TestColdAuthorizationEarlyRefusalIsLazy
 dialect	./cmd/server	TestColdAuthorizationFullHTTPHandoff
@@ -216,6 +218,7 @@ dialect	./cmd/server	TestDesktopAcknowledgementRoutesOutcomes
 dialect	./cmd/server	TestDetachedBootstrapSendsStatusBeforeBody
 dialect	./cmd/server	TestDirectCommentBaseline
 dialect	./cmd/server	TestDiscussionRoutesGolden
+dialect	./cmd/server	TestDocumentAttachmentToolEditors
 dialect	./cmd/server	TestDocumentAuthorizationWrapperBoundaries
 dialect	./cmd/server	TestDocumentAuxiliaryRoutesDifferential
 dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
@@ -256,10 +259,17 @@ dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
 dialect	./cmd/server	TestFirstStoredSettings
+dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
+dialect	./cmd/server	TestIssueReleaseProjection
+dialect	./cmd/server	TestIssueReleaseRouteVisibility
+dialect	./cmd/server	TestIssueToolConcurrentReleaseAdds
+dialect	./cmd/server	TestIssueToolEmptyOptions
+dialect	./cmd/server	TestIssueToolReleaseAccess
 dialect	./cmd/server	TestKeptAccessAnswersForItsCaller
 dialect	./cmd/server	TestKeptAccessOfForeignApplication
 dialect	./cmd/server	TestNewCommentsNeedCommentAccess
 dialect	./cmd/server	TestPasswordChangeEndsOtherSessions
+dialect	./cmd/server	TestPersonalToolWrites
 dialect	./cmd/server	TestProjectEditAnswersWithShownLinks
 dialect	./cmd/server	TestProjectEditAnswersWithoutUnreadLinks
 dialect	./cmd/server	TestProjectToolsNeedAccessToEveryTeam
@@ -267,6 +277,8 @@ dialect	./cmd/server	TestRecordEditAfterMembershipEnds
 dialect	./cmd/server	TestRecordEditForPersonKeepsUnseen
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
 dialect	./cmd/server	TestResolvingAThreadLeavesItsText
+dialect	./cmd/server	TestReviewToolMembers
+dialect	./cmd/server	TestReviewToolStoredLinks
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
 dialect	./cmd/server	TestForeignDraftAndPointBudgets
 dialect	./cmd/server	TestFormerMemberCollaborationLease
@@ -907,6 +919,10 @@ dialect	./cmd/server	TestThousandIssueTriageTeamAutoMoveGolden
 dialect	./cmd/server	TestThreadSubscriptionRoutesDifferential
 dialect	./cmd/server	TestTimeInputTeamLabelHTTP
 dialect	./cmd/server	TestToolAnswersAndRepeatedCalls
+dialect	./cmd/server	TestToolCommentParentRoles
+dialect	./cmd/server	TestToolInheritedIssueAccess
+dialect	./cmd/server	TestToolPublicIssueComments
+dialect	./cmd/server	TestToolStoredTargets
 dialect	./cmd/server	TestToolsNeedWhatTheirRoutesNeed
 dialect	./cmd/server	TestToolsNeedWorkspacePermission
 dialect	./cmd/server	TestToolsOfAnApplicationNeedThePersonsPermission

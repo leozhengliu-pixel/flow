@@ -148,9 +148,12 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		if err != nil {
 			return nil, err
 		}
-		rank := issuePermissionRank("editor")
-		if name == "save_comment" {
-			rank = issuePermissionRank("commenter")
+		allowed := func(view domain.Bootstrap, issue domain.Issue) bool {
+			rank := issuePermissionRank(issueRole(s, view, issue))
+			if name == "save_comment" {
+				return canCommentIssue(view, issue, rank)
+			}
+			return rank >= issuePermissionRank("editor")
 		}
 		for _, field := range []string{"id", "issue", "issueId"} {
 			query := stringArg(args, field)
@@ -158,11 +161,31 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 				continue
 			}
 			for _, issue := range data.Issues {
-				if issueAnswersTo(issue, query) && issuePermissionRank(issueRole(s, authorized, issue)) < rank {
+				if issueAnswersTo(issue, query) && !allowed(authorized, issue) {
+					if name == "save_comment" && issue.ParentID != nil {
+						// Resolve inherited roles with the same parent headers as the
+						// comment route, without adding ancestors to the tool's results.
+						person := actor
+						person.User = authorized.Viewer
+						r, err := internalJSONRequest(mcpRouteContext(ctx, person), http.MethodPost, "/api/issue-records/"+pathID(issue.ID)+"/comments", map[string]string{"id": issue.ID}, args)
+						if err != nil {
+							return nil, err
+						}
+						view, err := s.issueRecordAuthorizationData(r)
+						if err != nil {
+							return nil, err
+						}
+						if stored, err := issueByID(&view, issue.ID); err == nil && allowed(view, *stored) {
+							continue
+						}
+					}
 					return nil, fmt.Errorf("requester cannot modify this issue")
 				}
 			}
 		}
+	}
+	if known && tool.Access == "write" && !s.authDisabled {
+		ctx = withToolWriteAccess(ctx, actor, data)
 	}
 	switch name {
 	case "get_workspace":
@@ -537,6 +560,13 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 	if mcpAgentSessionTool(name) {
 		fields = nil
 	}
+	issueReleases := name == "save_issue" && mcpIssueChangesReleases(args)
+	if issueReleases {
+		if !workspaceFeatureEnabled(data.WorkspaceSettings, "releases") {
+			return domain.Bootstrap{}, fmt.Errorf("This workspace feature is disabled")
+		}
+		fields = append(fields, "releasePipelines")
+	}
 	fields = internalIssueToolFields(name, args, fields)
 	if len(fields) > 0 {
 		catalog, ok := s.store.WorkspaceMetadataFields(actor.WorkspaceKey, fields...)
@@ -547,6 +577,7 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		data.Labels = catalog.Labels
 		data.Cycles, data.CycleSettings = catalog.Cycles, catalog.CycleSettings
 		data.Projects, data.Releases = catalog.Projects, catalog.Releases
+		data.ReleasePipelines = catalog.ReleasePipelines
 		data.Initiatives = catalog.Initiatives
 		data.IssueSuggestions = catalog.IssueSuggestions
 	}
@@ -613,6 +644,15 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		data.Labels = slices.DeleteFunc(data.Labels, func(item domain.IssueLabel) bool {
 			return !labelScopeIsWorkspace(item.Scope) && !keyAllowed(item.Scope)
 		})
+	}
+	if issueReleases {
+		visible := map[string]bool{"": true}
+		for _, pipeline := range data.ReleasePipelines {
+			visible[pipeline.ID] = len(pipeline.TeamIDs) == 0 || slices.ContainsFunc(pipeline.TeamIDs, func(id string) bool {
+				return allowed[id] && (!apiKeyTeamRestrictionSelected(actor.APIKey) || slices.Contains(actor.APIKey.TeamIDs, id))
+			})
+		}
+		data.Releases = slices.DeleteFunc(data.Releases, func(r domain.Release) bool { return !visible[r.PipelineID] })
 	}
 	request := (&http.Request{}).WithContext(context.WithValue(ctx, apiKeyContextKey{}, actor.APIKey))
 	filterBootstrapForAPIKey(&data, request)

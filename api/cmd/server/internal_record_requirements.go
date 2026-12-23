@@ -166,6 +166,7 @@ func (s *server) internalToolActor(ctx context.Context, actor mcpActor) (mcpActo
 	if err != nil || !requester.Viewer.Active {
 		return actor, fmt.Errorf("requester access was revoked")
 	}
+	actor.requester = &requester
 	teams := slices.Clone(access.VisibleTeamIDs)
 	teams = slices.DeleteFunc(teams, func(id string) bool {
 		return apiKeyTeamRestrictionSelected(actor.APIKey) && !slices.Contains(actor.APIKey.TeamIDs, id)

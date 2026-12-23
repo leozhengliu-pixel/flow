@@ -40,7 +40,8 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
   onReplayError?: (error: ApiError) => void
   onPendingEdits?: (view?: LocalOutboxView) => void
   onJournalActivity?: (viewerId: string | undefined, workspaceKey: string) => void
-  onRemoteSync: (event: RealtimeEvent) => Promise<void>
+  /** A successful resync can return the cursor covered by this tab's reload. */
+  onRemoteSync: (event: RealtimeEvent) => Promise<void | string>
 }) {
   const [presence, setPresence] = useState<Presence[]>([])
   const [connected, setConnected] = useState(false)
@@ -103,8 +104,8 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
               if (force) announcedForce = undefined
               window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail }))
             }
-            await syncRef.current(event)
-            if (!disposed) queue.complete(delivery)
+            const cursor = await syncRef.current(event)
+            if (!disposed) queue.complete(delivery, cursor || undefined)
             const next = queue.peek()
             if (!canApplyRealtimePatch(event) || !next || !canApplyRealtimePatch(next)) break
           }
