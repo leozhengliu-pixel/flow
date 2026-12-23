@@ -40,7 +40,7 @@ func TestContentFeedFollowsItsSource(t *testing.T) {
 			post := func(name string, teams ...string) domain.Post {
 				return domain.Post{ID: prefix + name, Title: "Current " + name, Body: "Current body " + name, CreatorID: author.ID, TeamIDs: teams, CreatedAt: now, UpdatedAt: now}
 			}
-			saveSettingCollection(data, postsSettingsKey, []domain.Post{post("open-post", f.public), post("narrowed-post", private), post("everyone-post")})
+			saveSettingCollection(data, postsSettingsKey, []domain.Post{post("open-post", f.public), post("narrowed-post", private), post("everyone-post"), post("shared-post", private, f.public)})
 			meetings, entries := linkedMeetingFixture(data, f, prefix, private, author, now), []domain.FeedItem{}
 			for _, meeting := range meetings {
 				entries = append(entries, entry(strings.TrimPrefix(meeting.ID, prefix), "meeting", meeting.TeamIDs...))
@@ -55,7 +55,7 @@ func TestContentFeedFollowsItsSource(t *testing.T) {
 				{ID: prefix + "own-dashboard", Name: "Current own-dashboard", OwnerID: author.ID, Visibility: "private"},
 			})
 			saveSettingCollection(data, feedSettingsKey, append(entries, []domain.FeedItem{
-				entry("open-post", "post", f.public), entry("narrowed-post", "post", f.public), entry("everyone-post", "post"), entry("removed-post", "post", f.public),
+				entry("open-post", "post", f.public), entry("narrowed-post", "post", f.public), entry("everyone-post", "post"), entry("removed-post", "post", f.public), entry("shared-post", "post", f.public),
 				entry("open-meeting", "meeting", f.public), entry("narrowed-meeting", "meeting", f.public), entry("plain-meeting", "meeting"),
 				entry("open-dashboard", "dashboard"), entry("own-dashboard", "dashboard"),
 			}...))
@@ -63,7 +63,7 @@ func TestContentFeedFollowsItsSource(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		open := []string{"open-post", "everyone-post", "open-meeting", "plain-meeting", "open-dashboard"}
+		open := []string{"open-post", "everyone-post", "open-meeting", "plain-meeting", "open-dashboard", "shared-post"}
 		narrowed := []string{"narrowed-post", "narrowed-meeting"}
 		readers := []struct {
 			name    string
@@ -96,18 +96,31 @@ func TestContentFeedFollowsItsSource(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					for name, text := range map[string]string{"feed": w.Body.String(), "settings copy": string(settings)} {
-						for _, item := range []string{"open-post", "everyone-post", "open-meeting", "plain-meeting", "open-dashboard", "narrowed-post", "narrowed-meeting", "own-dashboard", "removed-post"} {
-							want := false
-							for _, visible := range reader.visible {
-								want = want || visible == item
-							}
-							if got := strings.Contains(text, prefix+"entry-"+item); got != want {
-								t.Errorf("%s contains %s=%t, want %t", name, item, got, want)
-							}
-							if want && !strings.Contains(text, "Current "+item) {
-								t.Errorf("%s shows an earlier text of %s", name, item)
-							}
+					if text := string(settings); text != "[]" {
+						t.Errorf("the settings carry stored entries: %.200s", text)
+					}
+					text := w.Body.String()
+					for _, item := range []string{"open-post", "everyone-post", "open-meeting", "plain-meeting", "open-dashboard", "shared-post", "narrowed-post", "narrowed-meeting", "own-dashboard", "removed-post"} {
+						want := slices.Contains(reader.visible, item)
+						if got := strings.Contains(text, prefix+"entry-"+item); got != want {
+							t.Errorf("feed contains %s=%t, want %t", item, got, want)
+						}
+						if want && !strings.Contains(text, "Current "+item) {
+							t.Errorf("feed shows an earlier text of %s", item)
+						}
+					}
+					// It names no team this reader cannot see, nor finds by one.
+					readsPrivate := slices.Contains(reader.visible, "narrowed-post")
+					if got := strings.Contains(text, `"`+private+`"`); got != readsPrivate {
+						t.Errorf("feed names the private team=%t, want %t", got, readsPrivate)
+					}
+					for team, want := range map[string]bool{private: readsPrivate, f.public: true} {
+						byTeam := httptest.NewRecorder()
+						q := r.Clone(r.Context())
+						q.URL.RawQuery = "teamId=" + team
+						service.listFeedItems(byTeam, q)
+						if got := strings.Contains(byTeam.Body.String(), prefix+"entry-shared-post"); byTeam.Code != http.StatusOK || got != want {
+							t.Errorf("the shared post by team %s: found=%t, want %t (%d)", team, got, want, byTeam.Code)
 						}
 					}
 					// The feed names exactly the meetings of the person's meeting list.

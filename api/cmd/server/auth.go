@@ -656,25 +656,22 @@ func applyAPIKeyProjection(data *domain.Bootstrap, key domain.APIKey) {
 		return view.Scope == "team" && !allowed[view.TeamID] || view.ProjectID != "" && !visibleProjects[view.ProjectID]
 	})
 	if data.Settings != nil {
-		dashboards := settingCollection[domain.Dashboard](*data, dashboardsSettingsKey)
+		dashboards := store.DecodeSetting[domain.Dashboard](data.Settings, dashboardsSettingsKey)
 		for index := range dashboards {
-			dashboards[index].TeamIDs = slices.DeleteFunc(dashboards[index].TeamIDs, func(id string) bool { return !allowed[id] })
+			dashboards[index].TeamIDs = slices.DeleteFunc(slices.Clone(dashboards[index].TeamIDs), func(id string) bool { return !allowed[id] })
 		}
 		dashboards = slices.DeleteFunc(dashboards, func(item domain.Dashboard) bool { return item.Visibility == "team" && len(item.TeamIDs) == 0 })
 		saveSettingCollection(data, dashboardsSettingsKey, dashboards)
-		posts := settingCollection[domain.Post](*data, postsSettingsKey)
+		posts := store.DecodeSetting[domain.Post](data.Settings, postsSettingsKey)
 		posts = slices.DeleteFunc(posts, func(item domain.Post) bool {
 			return len(item.TeamIDs) > 0 && !slices.ContainsFunc(item.TeamIDs, func(id string) bool { return allowed[id] })
 		})
 		saveSettingCollection(data, postsSettingsKey, posts)
-		meetings := settingCollection[domain.Meeting](*data, meetingsSettingsKey)
+		meetings := store.DecodeSetting[domain.Meeting](data.Settings, meetingsSettingsKey)
 		meetings = slices.DeleteFunc(meetings, func(item domain.Meeting) bool {
 			return len(item.TeamIDs) > 0 && !slices.ContainsFunc(item.TeamIDs, func(id string) bool { return allowed[id] }) || slices.ContainsFunc(item.IssueIDs, func(id string) bool { return !visibleIssues[id] })
 		})
 		saveSettingCollection(data, meetingsSettingsKey, meetings)
-		if data.Settings[feedSettingsKey] != nil {
-			data.Settings[feedSettingsKey] = store.ContentFeed(data.Settings)
-		}
 	}
 	redactAPIKeyReferences(data, key)
 }
