@@ -45,6 +45,11 @@ func (a *toolWriteAccess) issue(s *server, issue domain.Issue, role string) bool
 		return false
 	}
 	if !a.team(issue.Team.ID) && issueGrantedRole(a.view, issue) == "" {
+		// Comment writes include the current ancestors, so a grant must
+		// still be present when the team itself is outside the caller's view.
+		if role == "commenter" {
+			return false
+		}
 		// A visible child may inherit access from an ancestor outside this write.
 		// Keep that decision only for the same child, parent and team.
 		if issue.ParentID == nil || !slices.ContainsFunc(a.view.Issues, func(old domain.Issue) bool {
@@ -83,7 +88,7 @@ func (a *toolWriteAccess) comment(s *server, data *domain.Bootstrap, event, id s
 	if issue, err := issueByID(data, id); err == nil {
 		// The comment route checked the parent chain at admission. Use
 		// the same child's current chain when checking its stored grants.
-		if old, err := issueByID(&a.view, id); err == nil && old.ParentID != nil && (old.Team.ID != issue.Team.ID || optionalID(old.ParentID) != optionalID(issue.ParentID)) {
+		if old, err := issueByID(&a.view, id); err == nil && (old.ParentID != nil || issue.ParentID != nil) && (old.Team.ID != issue.Team.ID || optionalID(old.ParentID) != optionalID(issue.ParentID)) {
 			return false
 		}
 		current := *a
