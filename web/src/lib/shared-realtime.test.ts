@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import { useWorkspaceRealtime } from '@/hooks/use-workspace-realtime'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { makeBootstrap } from '@/test/fixtures'
 import { SyncClient } from './sync-client'
 import { fetchBootstrap } from './api'
@@ -169,6 +170,76 @@ describe('shared realtime stream', () => {
       return cursor
     }
 
+    function workspaceReload(syncV2: boolean) {
+      if (!syncV2) return reloadWorkspace
+      const core = makeBootstrap()
+      const client = new SyncClient({
+        schema: 2, core, workspaceId: core.workspace.id, viewerId: core.viewer.id,
+        authzEpoch: 'epoch', head: '100', capabilities: ['sync-v2'], collections: {},
+      }, 'workspace', {
+        batch: vi.fn(), page: vi.fn(),
+        changes: async () => ({ next: '150', head: '150', authzEpoch: 'epoch', transactions: [], hasMore: false, resyncRequired: false }),
+      })
+      return async () => {
+        await client.catchUp()
+        return client.head
+      }
+    }
+
+    it.each([false, true])('replays a change after the first forced list read but before recovery finishes (syncV2=%s)', async syncV2 => {
+      const reload = workspaceReload(syncV2)
+      const reads: string[] = []
+      let list = '149'
+      const read = () => { reads.push(list) }
+      const apply = async (event: { type: string }) => {
+        if (event.type === 'workspace.resync_required') {
+          list = '150'
+          return reload()
+        }
+        read()
+      }
+      const view = renderHook(() => useWorkspaceRealtime({
+        workspaceKey: 'workspace', route: '/', syncV2, syncCursor: 'opaque', baselineCursor: '100', onRemoteSync: apply,
+      }))
+      window.addEventListener(ISSUE_QUERY_INVALIDATED, read)
+      try {
+        await act(async () => {
+          const first = FakeStream.live()[0]
+          first.open()
+          first.emit('connected_1', { type: 'connected', payload: syncV2 ? { schema: 2, cursor: '149' } : { cursor: 149 } })
+          first.emit('resync_1', { type: 'workspace.resync_required' })
+          first.fail()
+          await settle(1000)
+          const next = FakeStream.live()[0]
+          next.open()
+          if (since(next) === '149') next.emit('150', { type: syncV2 ? 'sync.delta' : 'issue.updated', seq: 150 })
+          await settle(200)
+        })
+        expect(reads[0]).toBe('149')
+        expect({ since: since(FakeStream.live()[0]), latest: reads.at(-1) }).toEqual({ since: '149', latest: '150' })
+      } finally {
+        window.removeEventListener(ISSUE_QUERY_INVALIDATED, read)
+        view.unmount()
+      }
+    })
+
+    it('keeps the last delivered position on a mid-stream resync', async () => {
+      const apply = async (event: { type: string }) => event.type === 'workspace.resync_required' ? reloadWorkspace() : undefined
+      const view = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'workspace', route: '/', baselineCursor: '100', onRemoteSync: apply }))
+      await act(async () => {
+        const first = FakeStream.live()[0]
+        first.open()
+        first.emit('connected_1', { type: 'connected', payload: { cursor: 120 } })
+        first.emit('evt_149', { type: 'issue.updated', seq: 149 })
+        await settle(200)
+        first.emit('resync_1~node', { type: 'workspace.resync_required' })
+        first.fail()
+        await settle(1000)
+      })
+      view.unmount()
+      expect(FakeStream.all.map(since)).toEqual(['100', '149'])
+    })
+
     it.each([
       { syncV2: false, start: '100', head: 150 },
       { syncV2: false, start: '200', head: 150 },
@@ -177,17 +248,7 @@ describe('shared realtime stream', () => {
     ])('recovers once per tab across three reconnects from $start to $head (syncV2=$syncV2)', async ({ syncV2, start, head }) => {
       const tab = () => {
         const core = makeBootstrap()
-        const client = new SyncClient({
-          schema: 2, core, workspaceId: core.workspace.id, viewerId: core.viewer.id,
-          authzEpoch: 'epoch', head: '100', capabilities: ['sync-v2'], collections: {},
-        }, 'workspace', {
-          batch: vi.fn(), page: vi.fn(),
-          changes: async () => ({ next: '150', head: '150', authzEpoch: 'epoch', transactions: [], hasMore: false, resyncRequired: false }),
-        })
-        const reload = vi.fn(syncV2 ? async () => {
-          await client.catchUp()
-          return client.head
-        } : reloadWorkspace)
+        const reload = vi.fn(workspaceReload(syncV2))
         const { unmount } = renderHook(() => useWorkspaceRealtime({
           workspaceKey: 'workspace', viewerId: core.viewer.id, route: '/', syncV2,
           syncCursor: syncV2 ? start : undefined, baselineCursor: syncV2 ? undefined : start, onRemoteSync: reload,
