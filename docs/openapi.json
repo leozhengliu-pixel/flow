@@ -27034,6 +27034,16 @@
         ],
         "summary": "GET /api/realtime/events",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "query",
+            "description": "The ID of the loaded workspace. A different workspace at this address returns 404.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "2XX": {
             "description": "Success. The response is not described by this document.",

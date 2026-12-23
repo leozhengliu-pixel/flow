@@ -1059,6 +1059,9 @@ dialect	./cmd/server	TestWorkspaceRenameOnce
 dialect	./cmd/server	TestWorkspaceRenamePreservesColdRecordsAfterReopen
 dialect	./cmd/server	TestWorkspaceRenameReusedKey
 dialect	./cmd/server	TestWorkspaceRoundTripJournalGolden
+dialect	./cmd/server	TestWorkspaceStreamIdentity
+dialect	./cmd/server	TestWorkspaceStreamIdleSQL
+dialect	./cmd/server	TestWorkspaceStreamReconnect
 dialect	./cmd/server	TestWrapperGuardDetectsFlagOnReach
 dialect	./cmd/server	TestWriteAdmissionInterleavesWithLongBackgroundWrite
 dialect	./cmd/server	TestWriteAdmissionLockWaitIsBounded

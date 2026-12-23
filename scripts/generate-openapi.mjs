@@ -42,6 +42,9 @@ for (const route of routes) {
     continue
   }
   const parameters = [...route.routePath.matchAll(/\{([^}]+)\}/g)].map(match => ({ name: match[1], in: 'path', required: true, schema: { type: 'string' } }))
+  if (route.routePath === '/api/realtime/events' && route.method === 'get') {
+    parameters.push({ name: 'workspaceId', in: 'query', description: 'The ID of the loaded workspace. A different workspace at this address returns 404.', schema: { type: 'string' } })
+  }
   if (!internalRoutes.has(`${route.method.toUpperCase()} ${route.routePath}`)) {
     untypedRoutes.push(`${route.method.toUpperCase()} ${route.routePath}`)
   }

@@ -790,6 +790,9 @@ func (s *server) sharedEventFrameOnce(r *http.Request, event domain.RealtimeEven
 	if err != nil {
 		return EventFrame{}, true, err
 	}
+	if c, ok := r.Context().Value(streamCredentialKey{}).(*streamCredential); ok && c.workspaceID != authority.version.WorkspaceID {
+		return EventFrame{}, true, errStreamAccessRefused
+	}
 	policy, err := s.sharedEventPolicy(r.Context(), workspaceKey(r), authority.version)
 	if err != nil {
 		if errors.Is(err, store.ErrEventSourceBudget) && !s.negotiatedSummaryRequest(r) {
