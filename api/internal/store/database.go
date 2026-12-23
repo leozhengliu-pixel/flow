@@ -343,7 +343,7 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		}
 	}
 	for workspace, capture := range tx.metadataCommitStamps {
-		if capture.base != nil && tx.cacheRevisions[cacheRevisionKey{workspace, cacheKindMetadata}] {
+		if tx.cacheRevisions[cacheRevisionKey{workspace, cacheKindMetadata}] {
 			capture.ownAdvance = 1
 		}
 	}
