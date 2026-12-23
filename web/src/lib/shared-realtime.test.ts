@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, renderHook } from '@testing-library/react'
+import { useWorkspaceRealtime } from '@/hooks/use-workspace-realtime'
+import { makeBootstrap } from '@/test/fixtures'
+import { SyncClient } from './sync-client'
+import { fetchBootstrap } from './api'
 import {
   connectSharedRealtime,
   SHARED_REPLAY_WINDOW_MS,
@@ -143,6 +148,135 @@ describe('shared realtime stream', () => {
 
   const settle = async (ms = 0) => { await vi.advanceTimersByTimeAsync(ms) }
   const types = (tab: Tab) => tab.messages.map(message => JSON.parse(message.data).type as string)
+
+  describe('resuming after recovery', () => {
+    const since = (stream: FakeStream) => new URL(stream.url, 'http://localhost').searchParams.get('since')
+    beforeEach(() => {
+      vi.stubGlobal('EventSource', FakeStream)
+      vi.stubGlobal('BroadcastChannel', class extends FakeChannel {
+        constructor(name: string) { super(bus, name) }
+      })
+      vi.stubGlobal('navigator', { locks, sendBeacon: vi.fn() })
+      vi.stubGlobal('fetch', async (url: string) => url === '/api/issue-records/bootstrap'
+        ? Response.json(makeBootstrap(), { headers: { 'X-Flow-Change-Cursor': '150' } })
+        : Response.json([]))
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it.each([
+      { syncV2: false, start: '100', head: 150 },
+      { syncV2: false, start: '200', head: 150 },
+      { syncV2: true, start: 'opaque', head: '150' },
+    ])('recovers once per tab across three reconnects from $start (syncV2=$syncV2)', async ({ syncV2, start, head }) => {
+      const tab = () => {
+        const core = makeBootstrap()
+        const client = new SyncClient({
+          schema: 2, core, workspaceId: core.workspace.id, viewerId: core.viewer.id,
+          authzEpoch: 'epoch', head: '100', capabilities: ['sync-v2'], collections: {},
+        }, 'workspace', {
+          batch: vi.fn(), page: vi.fn(),
+          changes: async () => ({ next: '150', head: '150', authzEpoch: 'epoch', transactions: [], hasMore: false, resyncRequired: false }),
+        })
+        const reload = vi.fn(async () => {
+          if (syncV2) {
+            await client.catchUp()
+            return client.head
+          }
+          let cursor: string | undefined
+          await fetchBootstrap('workspace', undefined, undefined, undefined, value => { cursor = value })
+          return cursor
+        })
+        const { unmount } = renderHook(() => useWorkspaceRealtime({
+          workspaceKey: 'workspace', viewerId: core.viewer.id, route: '/', syncV2,
+          syncCursor: syncV2 ? start : undefined, baselineCursor: syncV2 ? undefined : start, onRemoteSync: reload,
+        }))
+        return { unmount, reload }
+      }
+      const leader = tab(), follower = tab()
+      await act(async () => { await settle() })
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const stream = FakeStream.live()[0]
+        expect(stream.url.includes('sync=2')).toBe(syncV2)
+        await act(async () => {
+          stream.open()
+          stream.emit('connected_1', { type: 'connected', payload: { cursor: head, ...(syncV2 && { schema: 2 }) } })
+          if (since(stream) !== '150') {
+            stream.emit('resync_1', { type: 'workspace.resync_required' })
+            if (syncV2) stream.fail()
+          }
+          await settle(200)
+          if (attempt < 3 && !stream.closed) stream.fail()
+          if (attempt < 3) await settle(4000)
+        })
+      }
+      const connections = FakeStream.all.map(since)
+      await act(async () => { leader.unmount(); await settle() })
+      const promoted = since(FakeStream.live()[0])
+      follower.unmount()
+      expect({ connections, promoted, leader: leader.reload.mock.calls.length, follower: follower.reload.mock.calls.length })
+        .toEqual({ connections: [start, '150', '150', '150'], promoted: '150', leader: 1, follower: 1 })
+    })
+
+    it('replays a change between the loaded snapshot and reconnect even with a newer greeting', async () => {
+      const apply = vi.fn(async (event: { type: string }) => event.type === 'workspace.resync_required' ? '150' : undefined)
+      const view = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'workspace', route: '/', baselineCursor: '100', onRemoteSync: apply }))
+      await act(async () => {
+        const first = FakeStream.live()[0]
+        first.open()
+        first.emit('connected_1', { type: 'connected', payload: { cursor: 152 } })
+        first.emit('resync_1', { type: 'workspace.resync_required' })
+        await settle(200)
+        first.fail()
+        await settle(1000)
+        const next = FakeStream.live()[0]
+        next.open()
+        next.emit('connected_2', { type: 'connected', payload: { cursor: 153 } })
+        if (Number(since(next)) < 153) next.emit('153', { type: 'issue.updated', seq: 153 })
+        await settle(200)
+      })
+      view.unmount()
+      expect(FakeStream.all.map(since)).toEqual(['100', '150'])
+      expect(apply.mock.calls.map(([event]) => event.type)).toEqual(['workspace.resync_required', 'issue.updated'])
+    })
+
+    it('keeps the applied position until the failed reload succeeds', async () => {
+      const reload = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue('150')
+      const view = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'workspace', route: '/', baselineCursor: '100', onRemoteSync: reload }))
+      await act(async () => {
+        const first = FakeStream.live()[0]
+        first.open()
+        first.emit('connected_1', { type: 'connected', payload: { cursor: 150 } })
+        first.emit('resync_1', { type: 'workspace.resync_required' })
+        first.fail()
+        await settle(1000)
+        expect(reload).toHaveBeenCalledTimes(1)
+        await settle(200)
+        FakeStream.live()[0].fail()
+        await settle(2000)
+      })
+      view.unmount()
+      expect(reload).toHaveBeenCalledTimes(2)
+      expect(FakeStream.all.map(since)).toEqual(['100', '100', '150'])
+    })
+
+    it('backs off when each stream only sends a resync and closes', async () => {
+      const tab = openTab({ stored: 'opaque' })
+      const attempts: number[] = []
+      for (let second = 0; second <= 7; second++) {
+        const stream = FakeStream.live()[0]
+        if (stream) {
+          attempts.push(second)
+          stream.open()
+          stream.emit('connected_1', { type: 'connected', payload: { schema: 2, cursor: '150' } })
+          stream.emit('resync_1', { type: 'workspace.resync_required' })
+          stream.fail()
+        }
+        await settle(1000)
+      }
+      expect(attempts).toEqual([0, 1, 3, 7])
+      tab.dispose()
+    })
+  })
 
   it('a single tab opens one stream with the stored cursor and behaves like before', async () => {
     cursors.acme = 'evt_5'
