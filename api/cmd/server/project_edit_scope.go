@@ -13,8 +13,8 @@ import (
 // projectEditCallback is PATCH /api/projects/{id}'s workspace callback. Both
 // writers run this one callback: the literal MutateWorkspace dispatch and,
 // with bounded metadata on, the scoped metadata writer for the edits
-// boundedProjectEditScope admits. removable names the initiative links the
-// edit may take away (linkRemovals).
+// boundedProjectEditScope admits. removable names the initiative links and the
+// teams the edit may take away (answerProjectEdit).
 func projectEditCallback(id string, input domain.ProjectMutationInput, removable func(string) bool, updated *domain.Project) func(*domain.Bootstrap) error {
 	return func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, id)
@@ -22,6 +22,12 @@ func projectEditCallback(id string, input domain.ProjectMutationInput, removable
 			return err
 		}
 		before := *project
+		input := input // The callback can run again.
+		if input.TeamIDs != nil {
+			input.TeamIDs = keepUnseenLinks(before.TeamIDs, input.TeamIDs, removable, func(id string) bool {
+				return slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
+			})
+		}
 		var relationsBefore []domain.ProjectRelation
 		editsRelations := input.DependencyIDs != nil || input.DependencyRelations != nil
 		if editsRelations {

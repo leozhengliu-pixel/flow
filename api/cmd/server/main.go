@@ -3772,7 +3772,7 @@ func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var updated domain.Project
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "project.updated")
-	s.answerLinkEdit(w, r, "projects", id, input.Initiatives, func() any { return updated }, func(removable func(string) bool, epoch string) error {
+	s.answerProjectEdit(w, r, id, input, &updated, func(removable func(string) bool, epoch string) error {
 		mutate := projectEditWithSuggestionPrune(postCommit, id, input, removable, &updated)
 		return s.store.UpdatePortfolioProject(store.WithExpectedAuthzEpoch(ctx, epoch), workspaceKey(r), id, input, mutate)
 	})

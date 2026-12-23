@@ -32,7 +32,7 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 		ctx, closeOutputs = beginMetadataOutputReads(ctx)
 		defer closeOutputs()
 	}
-	s.answerLinkEdit(w, r, "projects", id, input.Initiatives, func() any { return updated }, func(removable func(string) bool, epoch string) error {
+	s.answerProjectEdit(w, r, id, input, &updated, func(removable func(string) bool, epoch string) error {
 		mutate := projectEditWithSuggestionPrune(postCommit, id, input, removable, &updated)
 		if simple { // The links stay as they are.
 			return s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(ctx), workspace, "project.updated", id, input, scope, mutate)
