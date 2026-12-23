@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
+
+	"github.com/coder/websocket"
 )
 
 type bearerTransport struct {
@@ -46,6 +50,15 @@ func TestAPIKeyTeamListPatch(t *testing.T) {
 		}
 		bearer(t, http.MethodGet, base+"/api/teams/"+outside.ID, created.Secret, nil, http.StatusOK)
 		before := epoch()
+		socketURL := "ws" + strings.TrimPrefix(base, "http") + "/api/realtime/socket?workspace=" + workspace + "&clientId=key-reader"
+		socket, _, err := websocket.Dial(t.Context(), socketURL, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + created.Secret}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer socket.CloseNow()
+		waitForEvents(t, func() bool {
+			return len(f.service.realtime.socketAccessWork(workspace, socketAccessScope{all: true})) > 0
+		})
 		stream, err := client.Get(base + "/api/realtime/events?workspace=" + workspace)
 		if err != nil {
 			t.Fatal(err)
@@ -57,7 +70,7 @@ func TestAPIKeyTeamListPatch(t *testing.T) {
 		teams := []string{inside}
 		updated := patch(t, map[string]any{"teamIds": teams}, http.StatusOK)
 		t.Run("team reads", func(t *testing.T) {
-			bearer(t, http.MethodGet, base+"/api/teams/"+outside.ID, created.Secret, nil, http.StatusNotFound)
+			bearer(t, http.MethodGet, base+"/api/teams/"+outside.ID, created.Secret, nil, http.StatusForbidden)
 			bearer(t, http.MethodGet, base+"/api/teams/"+inside, created.Secret, nil, http.StatusOK)
 		})
 		if updated.TeamRestriction != "selected" || !slices.Equal(updated.TeamIDs, teams) {
@@ -68,6 +81,11 @@ func TestAPIKeyTeamListPatch(t *testing.T) {
 		}
 		if _, err := io.Copy(io.Discard, stream.Body); err != nil {
 			t.Errorf("expected the server to close the previous event stream: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if _, _, err := socket.Read(ctx); err == nil || ctx.Err() != nil {
+			t.Errorf("expected the server to close the previous collaboration socket: %v", err)
 		}
 		t.Run("private team", func(t *testing.T) {
 			patch(t, map[string]any{"teamIds": []string{inside, private.ID}}, http.StatusBadRequest)

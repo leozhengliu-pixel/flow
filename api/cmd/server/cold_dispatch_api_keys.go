@@ -243,8 +243,12 @@ func (s *server) updateAPIKeyWithStore(w http.ResponseWriter, r *http.Request, r
 			restriction := strings.ToLower(strings.TrimSpace(current.TeamRestriction))
 			if input.teamIDsSet {
 				ids = teamIDs
+				if !s.authDisabled && !repo.PersonalAPIKeyTeamsVisible(data, ids) {
+					return "", fmt.Errorf("%w: unknown team", errInvalid)
+				}
 			}
-			if input.restrictionSet {
+			// A supplied list determines the mode unless the request specifies one.
+			if input.restrictionSet || teamIDs != nil {
 				restriction = strings.ToLower(restrictionValue)
 			}
 			if restriction == "" {
