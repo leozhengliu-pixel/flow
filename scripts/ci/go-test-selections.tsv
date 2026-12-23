@@ -88,6 +88,7 @@ dialect	./cmd/server	TestAdvancedScheduleTickerLargeInlineReloadedGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerLargeInlineWarmGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerLargeMapGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerSLAGolden
+dialect	./cmd/server	TestAgentActivitiesFollowTheirSession
 dialect	./cmd/server	TestAgentActivityDifferential
 dialect	./cmd/server	TestAgentRunOwnerDifferential
 dialect	./cmd/server	TestAgentSessionLifecycleGoldenMarker
