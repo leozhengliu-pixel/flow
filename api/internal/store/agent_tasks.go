@@ -436,24 +436,36 @@ func (s *SQLiteStore) PendingApplicationTasks(ctx context.Context) ([]domain.Age
 	return result, rows.Err()
 }
 
-func (s *SQLiteStore) ClaimApplicationTask(ctx context.Context, id string, version int64) (bool, error) {
+func (s *SQLiteStore) ClaimApplicationTask(ctx context.Context, task *domain.AgentTask) (bool, error) {
 	now := time.Now().UTC()
-	result, err := s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET lease_until=?,attempts=attempts+1 WHERE id=? AND version=? AND status IN ('pending','active') AND archived_at='' AND lease_until<=?`, formatStoredTime(now.Add(5*time.Minute)), id, version, formatStoredTime(now))
+	lease := formatStoredTime(now.Add(5 * time.Minute))
+	result, err := s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET lease_until=?,attempts=attempts+1 WHERE id=? AND version=? AND status IN ('pending','active') AND archived_at='' AND lease_until<=?`, lease, task.ID, task.Version, formatStoredTime(now))
 	if err != nil {
 		return false, err
 	}
 	count, err := result.RowsAffected()
-	return count == 1, err
+	if err != nil || count != 1 {
+		return false, err
+	}
+	task.DeliveryLease = lease
+	return true, nil
 }
 
-func (s *SQLiteStore) FinishApplicationDelivery(ctx context.Context, id string, version int64, success bool) error {
+func (s *SQLiteStore) FinishApplicationDelivery(ctx context.Context, task domain.AgentTask, success bool) error {
 	// Delivery acknowledgement does not imply task completion. Polling clients
 	// can claim a pending task even when no webhook was configured.
 	when := time.Now().UTC().Add(time.Minute)
 	if success {
 		when = when.Add(24 * time.Hour)
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET lease_until='',next_attempt=? WHERE id=? AND version=?`, formatStoredTime(when), id, version)
+	result, err := s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET lease_until='',next_attempt=? WHERE id=? AND version=? AND lease_until=? AND archived_at=''`, formatStoredTime(when), task.ID, task.Version, task.DeliveryLease)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err == nil && count != 1 {
+		return ErrIssueVersion
+	}
 	return err
 }
 

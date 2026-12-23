@@ -146,13 +146,19 @@ func TestInitiativeLinkPermission(t *testing.T) {
 // application installs an application in the public team and returns its key.
 func (f initiativeLinkFixture) application(t *testing.T, scopes ...string) (string, domain.APIKey) {
 	t.Helper()
+	return f.applicationIn(t, []string{f.public}, scopes...)
+}
+
+// applicationIn installs an application in the teams and returns its key.
+func (f initiativeLinkFixture) applicationIn(t *testing.T, teams []string, scopes ...string) (string, domain.APIKey) {
+	t.Helper()
 	ctx, secret := workspaceFixtureContext(t.Context()), idgen.New("link-token-")
-	app, err := f.repository.InstallApplication(ctx, f.key, domain.ApplicationInstallation{ClientID: idgen.New("link-app-"), Name: "Link app", Active: true, InstalledBy: f.data.Viewer.ID, TeamIDs: []string{f.public}, Scopes: scopes}, "")
+	app, err := f.repository.InstallApplication(ctx, f.key, domain.ApplicationInstallation{ClientID: idgen.New("link-app-"), Name: "Link app", Active: true, InstalledBy: f.data.Viewer.ID, TeamIDs: teams, Scopes: scopes}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.resources.appUsers = append(f.resources.appUsers, struct{ workspace, id string }{f.key, app.UserID})
-	key := domain.APIKey{ID: idgen.New("link-key-"), Name: "Link key", CreatorID: f.data.Viewer.ID, SubjectUserID: app.UserID, OAuthClientID: app.ClientID, Actor: "app", SecretHash: secretHash(secret), TeamRestriction: "selected", TeamIDs: []string{f.public}, Scopes: scopes}
+	key := domain.APIKey{ID: idgen.New("link-key-"), Name: "Link key", CreatorID: f.data.Viewer.ID, SubjectUserID: app.UserID, OAuthClientID: app.ClientID, Actor: "app", SecretHash: secretHash(secret), TeamRestriction: "selected", TeamIDs: teams, Scopes: scopes}
 	if err := f.repository.MutateWorkspace(ctx, f.key, "test.scope_key", key.ID, nil, func(data *domain.Bootstrap) error {
 		data.APIKeys = append(data.APIKeys, key)
 		return nil

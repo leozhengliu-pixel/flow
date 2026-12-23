@@ -550,7 +550,7 @@ func (s *server) runApplicationAgentWorker(ctx context.Context) {
 				default:
 					continue
 				}
-				claimed, err := s.store.ClaimApplicationTask(ctx, task.ID, task.Version)
+				claimed, err := s.store.ClaimApplicationTask(ctx, &task)
 				if err != nil || !claimed {
 					<-slots
 					continue
@@ -574,7 +574,7 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 	}
 	// coding sessions (track B): a coding anchor is driven by its session, never by the application worker.
 	if s.codingAnchorTask(ctx, task) {
-		_ = s.store.FinishApplicationDelivery(ctx, task.ID, task.Version, true)
+		_ = s.store.FinishApplicationDelivery(ctx, task, true)
 		return
 	}
 	app, closeApp, err := s.applicationAccessRead(ctx, task.AppUserID, "delivery")
@@ -663,7 +663,7 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 		return
 	}
 	if task.Status == "active" {
-		_ = s.store.FinishApplicationDelivery(ctx, task.ID, task.Version, true)
+		_ = s.store.FinishApplicationDelivery(ctx, task, true)
 		return
 	}
 	target, err := s.agentSessionTarget(ctx, app)
@@ -671,16 +671,16 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 		return
 	}
 	if target.url == "" {
-		_ = s.store.FinishApplicationDelivery(ctx, task.ID, task.Version, true)
+		_ = s.store.FinishApplicationDelivery(ctx, task, true)
 		return
 	}
 	success := s.sendAgentSessionEvent(ctx, app, task, data, target)
 	if success {
 		// The agent now has 10 seconds to acknowledge (an activity or an
 		// external URL) before the session shows as unresponsive.
-		_ = s.store.MarkAgentTaskDelivered(ctx, task.WorkspaceKey, task.ID, task.Version, time.Now())
+		_ = s.store.MarkAgentTaskDelivered(ctx, task, time.Now())
 	}
-	_ = s.store.FinishApplicationDelivery(ctx, task.ID, task.Version, success)
+	_ = s.store.FinishApplicationDelivery(ctx, task, success)
 }
 
 // appendBuiltinActivity appends the built-in agent's activity at the version

@@ -27,12 +27,29 @@ func (s *server) generalBootstrapBounded(w http.ResponseWriter, r *http.Request)
 	if key, found := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); found {
 		credential = &key
 	}
-	read, err := s.store.BeginGeneralBootstrapRead(r.Context(), workspaceKey(r), userID, credential, func(snapshot context.Context) {
-		s.setChangeCursor(w, r.WithContext(snapshot), workspaceKey(r))
-	})
-	if err != nil {
-		issueRecordsError(w, err)
-		return
+	var read *store.GeneralBootstrapRead
+	var hidden hiddenNotifications
+	for attempt := 1; ; attempt++ {
+		var err error
+		if hidden, err = s.hiddenNotifications(r); err != nil {
+			issueRecordsError(w, err)
+			return
+		}
+		read, err = s.store.BeginGeneralBootstrapRead(r.Context(), workspaceKey(r), userID, credential, func(snapshot context.Context) {
+			s.setChangeCursor(w, r.WithContext(snapshot), workspaceKey(r))
+		})
+		if err != nil {
+			issueRecordsError(w, err)
+			return
+		}
+		if hidden.epoch == "" || hidden.epoch == read.AccessEpoch() {
+			break
+		}
+		read.Close()
+		if attempt == issueBootstrapAttempts {
+			issueRecordsError(w, store.ErrAccessChanged)
+			return
+		}
 	}
 	defer read.Close()
 	r = r.WithContext(read.Context(r.Context()))
@@ -86,10 +103,10 @@ func (s *server) generalBootstrapBounded(w http.ResponseWriter, r *http.Request)
 	} else {
 		w.Header().Set("Server-Timing", fmt.Sprintf("bootstrap;dur=%.2f", float64(time.Since(started).Microseconds())/1000))
 	}
-	s.writeGeneralBootstrapBounded(w, r, data, read)
+	s.writeGeneralBootstrapBounded(w, r, data, read, hidden.ids)
 }
 
-func (s *server) writeGeneralBootstrapBounded(w http.ResponseWriter, r *http.Request, data domain.Bootstrap, read *store.GeneralBootstrapRead) {
+func (s *server) writeGeneralBootstrapBounded(w http.ResponseWriter, r *http.Request, data domain.Bootstrap, read *store.GeneralBootstrapRead, hidden map[string]bool) {
 	ctx := hydratedSigningContext(r.Context(), w)
 	ctx = context.WithValue(ctx, bootstrapRecordEncodingKey{}, bootstrapRecordEncoder(read.EncodeRecordJSON))
 	encodePlain := func(buffer *bufio.Writer, value any) error {
@@ -484,7 +501,7 @@ func (s *server) writeGeneralBootstrapBounded(w http.ResponseWriter, r *http.Req
 				if !s.authDisabled && item.RecipientID != data.Viewer.ID {
 					return nil
 				}
-				if scoped && !visibleNotifications[item.ID] {
+				if hidden[item.ID] || scoped && !visibleNotifications[item.ID] {
 					return nil
 				}
 				if user, ok := users[item.Actor.ID]; ok {
@@ -499,7 +516,7 @@ func (s *server) writeGeneralBootstrapBounded(w http.ResponseWriter, r *http.Req
 				if !s.authDisabled && item.RecipientID != data.Viewer.ID {
 					return nil
 				}
-				if scoped && !visibleNotifications[item.NotificationID] {
+				if hidden[item.NotificationID] || scoped && !visibleNotifications[item.NotificationID] {
 					return nil
 				}
 				value = item

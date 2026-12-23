@@ -102,8 +102,16 @@ type mcpApplicationFixture struct {
 // the admin a registered OAuth application.
 func newMCPApplicationFixture(t *testing.T) mcpApplicationFixture {
 	t.Helper()
-	s, host, admin, data := applicationHTTPFixture(t)
-	f := mcpApplicationFixture{s: s, host: host, admin: admin, data: data, workspace: data.Workspace.URLKey}
+	return mcpApplicationFixtureOf(applicationHTTPFixture(t)).authorize(t)
+}
+
+func mcpApplicationFixtureOf(s *server, host *httptest.Server, admin *http.Client, data domain.Bootstrap) mcpApplicationFixture {
+	return mcpApplicationFixture{s: s, host: host, admin: admin, data: data, workspace: data.Workspace.URLKey}
+}
+
+func (f mcpApplicationFixture) authorize(t *testing.T) mcpApplicationFixture {
+	t.Helper()
+	s, host, admin, data := f.s, f.host, f.admin, f.data
 	if err := s.store.UpdateMemberRole(t.Context(), data.Workspace.ID, "usr_member", "member"); err != nil {
 		t.Fatal(err)
 	}

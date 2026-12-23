@@ -33,6 +33,15 @@ func sharedProjection(data domain.Bootstrap, token string) any {
 	return nil
 }
 
+func allowIssueSharing(data *domain.Bootstrap, teamID string) {
+	if data.TeamSettings == nil {
+		data.TeamSettings = map[string]domain.TeamSettings{}
+	}
+	settings := data.TeamSettings[teamID]
+	settings.TeamID, settings.IssueSharingEnabled = teamID, true
+	data.TeamSettings[teamID] = settings
+}
+
 func readProjection(read *SharedIssueRead) any {
 	if !read.Found {
 		return nil
@@ -53,6 +62,7 @@ func TestSharedIssueSourcesAndLargeOwnership(t *testing.T) {
 				discussionWriterSeed(t, f, issue, at)
 				token := "sw240-public-token"
 				if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw240_seed", "", nil, func(data *domain.Bootstrap) error {
+					allowIssueSharing(data, issue.Team.ID)
 					label := domain.IssueLabel{ID: "sw240-label", Name: "First label"}
 					data.Labels = append(data.Labels, label)
 					label.Name = "Last label"
@@ -197,6 +207,7 @@ func TestSharedIssueCancellationStages(t *testing.T) {
 	discussionWriterSeed(t, f, issue, time.Date(2026, 11, 16, 1, 2, 3, 4, time.UTC))
 	token := "sw240-cancel-token"
 	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.sw240_cancel", "", nil, func(data *domain.Bootstrap) error {
+		allowIssueSharing(data, issue.Team.ID)
 		for index := range data.Issues {
 			if data.Issues[index].ID == issue.ID {
 				data.Issues[index].ShareToken = token

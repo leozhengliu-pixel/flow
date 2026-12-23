@@ -38,6 +38,9 @@ func (s *server) boundedRecordDecision(r *http.Request, workspace, userID, kind,
 				allowed, err = decide(access, data)
 				read.Close()
 				if err == nil {
+					if allowed {
+						keepAccess(r, workspace, access)
+					}
 					return allowed
 				}
 			}

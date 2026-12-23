@@ -91,6 +91,7 @@ func (u User) IsMentionable() bool {
 }
 
 type AgentTask struct {
+	DeliveryLease string         `json:"-"` // Set only on the worker’s claimed copy.
 	CommentID     string         `json:"commentId,omitempty"`
 	ResourceType  string         `json:"resourceType,omitempty"`
 	ResourceID    string         `json:"resourceId,omitempty"`
