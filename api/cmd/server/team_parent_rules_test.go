@@ -809,9 +809,23 @@ func TestInvitationToTeamNotShown(t *testing.T) {
 }
 
 // Joining, adding, moving and closing teams at once ends each request with its
-// normal answer, and nobody in a team that they could not come into.
+// normal answer, and nobody in a team that they could not come into. A request
+// whose own access is read while memberships change can answer 503; an addition
+// may do so only before its transaction began.
 func TestTeamMembershipsWhileTeamsChange(t *testing.T) {
 	f := newTeamRulesFixture(t)
+	var began sync.Map
+	var hosts [2]string
+	for i, service := range f.peers.servers {
+		handler := newTestHandler(t, service)
+		host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler.ServeHTTP(w, r.WithContext(store.WithTeamMembershipWriteHookForTesting(r.Context(), func() {
+				began.Store(r.URL.RawQuery, true)
+			})))
+		}))
+		t.Cleanup(host.Close)
+		hosts[i] = host.URL
+	}
 	joiner, joining := f.person(t)
 	owner, ownerUser := f.person(t)
 	_, former := f.person(t)
@@ -854,10 +868,10 @@ func TestTeamMembershipsWhileTeamsChange(t *testing.T) {
 		start := make(chan struct{})
 		var wait sync.WaitGroup
 		for i, request := range requests {
-			base := []string{f.host.URL, f.peers.second.URL}[(i+round)%2]
+			base := hosts[(i+round)%2]
 			wait.Go(func() {
 				<-start
-				statuses[i], texts[i] = f.request(t, request.client, "", request.method, base+request.path, request.body)
+				statuses[i], texts[i] = f.request(t, request.client, "", request.method, fmt.Sprintf("%s%s?race=%d-%d", base, request.path, round, i), request.body)
 			})
 		}
 		close(start)
@@ -867,7 +881,11 @@ func TestTeamMembershipsWhileTeamsChange(t *testing.T) {
 				answers[request.name] = map[int]int{}
 			}
 			answers[request.name][statuses[i]]++
-			if status := statuses[i]; status >= 300 && status != http.StatusForbidden && status != http.StatusConflict {
+			status := statuses[i]
+			if _, ran := began.Load(fmt.Sprintf("race=%d-%d", round, i)); status == http.StatusServiceUnavailable && request.method == http.MethodPut && !ran {
+				continue
+			}
+			if status >= 300 && status != http.StatusForbidden && status != http.StatusConflict {
 				t.Errorf("round %d, %s: status %d: %.300s", round, request.name, status, texts[i])
 			}
 		}
