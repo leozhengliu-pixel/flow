@@ -39,7 +39,7 @@ func TestDiscussionRoutesGolden(t *testing.T) {
 		}
 		data.Comments[issue.ID] = []domain.Comment{
 			{ID: rootID, Version: 3, Body: "Original root", BodyData: map[string]any{"type": "doc", "content": []any{}},
-				User: member, Reactions: map[string][]string{"like": {owner.ID}}, CreatedAt: stamp},
+				User: owner, Reactions: map[string][]string{"like": {owner.ID}}, CreatedAt: stamp},
 			{ID: replyID, Version: 1, Body: "Original reply", User: member, ParentID: &rootID, CreatedAt: stamp.Add(time.Second)},
 		}
 		data.Activities[issue.ID] = []domain.ActivityEvent{}
@@ -128,6 +128,7 @@ func TestDiscussionRoutesGolden(t *testing.T) {
 		{name: "reply", method: http.MethodPost, body: map[string]any{"body": "Created exact reply", "parentId": rootID}, handler: (*server).createComment, code: http.StatusCreated, events: 1},
 		{name: "retry", method: http.MethodPost, body: map[string]any{"body": "Retry ignored"}, handler: (*server).createComment, code: http.StatusCreated, retry: true},
 		{name: "update", method: http.MethodPatch, tail: "/" + rootID, pattern: "/{commentId}", body: map[string]any{"body": "Edited exact root", "expectedVersion": 3}, handler: (*server).updateComment, code: http.StatusOK, events: 1},
+		{name: "update-other", method: http.MethodPatch, tail: "/" + replyID, pattern: "/{commentId}", body: map[string]any{"body": "Edited by another person", "expectedVersion": 1}, handler: (*server).updateComment, code: http.StatusForbidden},
 		{name: "unchanged", method: http.MethodPatch, tail: "/" + rootID, pattern: "/{commentId}", body: map[string]any{"resolved": false, "expectedVersion": 3}, handler: (*server).updateComment, code: http.StatusOK},
 		{name: "conflict", method: http.MethodPatch, tail: "/" + rootID, pattern: "/{commentId}", body: map[string]any{"body": "Stale edit", "expectedVersion": 99}, handler: (*server).updateComment, code: http.StatusConflict},
 		{name: "resolve", method: http.MethodPatch, tail: "/" + rootID, pattern: "/{commentId}", body: map[string]any{"resolved": true, "expectedVersion": 3}, handler: (*server).updateComment, code: http.StatusOK, events: 1},

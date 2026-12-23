@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 import { MentionShell, pasteText, stubEditorEnvironment } from '@/test/mention-host-harness'
@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({ fetchIssueRecord: vi.fn(), listProjectRecords: v
 vi.mock('@/lib/api', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/api')>(), ...api }))
 
 import { resetAgentRecordCache } from '@/components/agent/agent-entity-fetch'
+import { setViewerCanEditInitiatives } from '@/lib/initiative-permission'
 import { mentionFixture, mentionUrls } from '@/components/editor/mentions/mention-fixtures'
 import { NewProjectDialog, type NewProjectDialogProps } from './new-project-dialog'
 
@@ -372,6 +373,24 @@ describe('NewProjectDialog', () => {
       milestoneDetails: [expect.objectContaining({ name: 'Beta', description: expect.stringContaining('[Roadmap](/workspace/initiative/roadmap/overview)') })],
     }))
   })
+  it.each([true, false])('shows the initiatives picker when the viewer may edit initiatives: %s', allowed => {
+    setViewerCanEditInitiatives(allowed)
+    onTestFinished(() => setViewerCanEditInitiatives(true))
+    render(<I18nProvider><NewProjectDialog initiatives={[{ id: 'initiative-1', label: 'Growth' }]} open onClose={vi.fn()} onCreate={vi.fn()} teams={[{ id: 'team-1', label: 'Team' }]}/></I18nProvider>)
+    expect(screen.queryAllByRole('combobox', { name: 'Change project initiatives' })).toHaveLength(allowed ? 1 : 0)
+    expect(screen.getByRole('combobox', { name: 'Change labels' })).toBeVisible()
+  })
+
+  it.each([[true, ['initiative-1']], [false, []]])('takes the initiatives of a template when the viewer may edit initiatives: %s', async (allowed, initiativeIds) => {
+    setViewerCanEditInitiatives(allowed)
+    onTestFinished(() => setViewerCanEditInitiatives(true))
+    const user = userEvent.setup()
+    const onCreate = vi.fn().mockResolvedValue(undefined)
+    render(<I18nProvider><NewProjectDialog initialTemplateId="template-1" initiatives={[{ id: 'initiative-1', label: 'Growth' }]} open onClose={vi.fn()} onCreate={onCreate} teams={[{ id: 'team-1', label: 'Team' }]} templates={[{ id: 'template-1', label: 'Launch', name: 'Launch', initiativeIds: ['initiative-1'] }]}/></I18nProvider>)
+    await user.click(screen.getByRole('button', { name: 'Create project' }))
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ templateId: 'template-1', initiativeIds })))
+  })
+
   it('applies a template lead, members, dependency relations and milestones, and clears them for No template', async () => {
     const user = userEvent.setup()
     const onCreate = vi.fn().mockResolvedValue(undefined)

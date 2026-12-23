@@ -442,6 +442,13 @@ func (access AccessContext) TeamContentAllowed(teamID string) bool {
 	return access.policy != nil && access.policy.teamAllowed(teamID)
 }
 
+// TeamInCredential is the literal keyTeamOK: the team restriction of a selected
+// credential alone, whatever the viewer may read.
+func (access AccessContext) TeamInCredential(teamID string) bool {
+	p := access.policy
+	return p != nil && (!p.selected() || slices.Contains(p.key.TeamIDs, teamID))
+}
+
 // TeamRowAllowed is the literal teamRowAllowed: the team row is in the
 // viewer's projection and a selected credential names it.
 func (access AccessContext) TeamRowAllowed(teamID string) bool {

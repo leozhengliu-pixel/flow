@@ -62,6 +62,8 @@ type mcpActor struct {
 	User                domain.User
 	APIKey              domain.APIKey
 	AuthorizationUserID string
+	// requester holds the person's role and teams for checks on stored records.
+	requester *domain.Bootstrap
 	// Run is set for an agent run token (agent_run_tokens.go): tool calls then act as the run's principal.
 	Run *agentRunGrant
 }
@@ -283,6 +285,9 @@ func validMCPRequestID(id any) bool {
 
 func mcpToolAllowed(tool flowMCPTool, key domain.APIKey, readonly bool, args map[string]any) bool {
 	if key.Actor == "app" {
+		if key.ID != "" && key.SecretHash != "" && tool.Name == "save_status_update" && stringArg(args, "type") == "initiative" && !apiKeyHasScope(key, "initiative:write") {
+			return false
+		}
 		if strings.Contains(tool.Name, "release") {
 			if tool.Access == "read" {
 				return apiKeyHasScope(key, "release:read")
@@ -351,6 +356,11 @@ func mcpIssueNeedsWriteScope(args map[string]any) bool {
 	return false
 }
 
+func mcpIssueChangesReleases(args map[string]any) bool {
+	_, replace := args["setReleases"]
+	return replace || mcpArgumentHasValue(args, "addReleases") || mcpArgumentHasValue(args, "removeReleases")
+}
+
 func mcpCommentNeedsWriteScope(args map[string]any) bool {
 	// Updating/replying to an existing comment can target any resource, so
 	// keep those operations behind the broad write permission.
@@ -374,9 +384,9 @@ func mcpArgumentHasValue(args map[string]any, name string) bool {
 	case string:
 		return strings.TrimSpace(value) != ""
 	case []any:
-		return len(value) > 0
+		return name == "setReleases" || len(value) > 0
 	case []string:
-		return len(value) > 0
+		return name == "setReleases" || len(value) > 0
 	default:
 		return true
 	}
