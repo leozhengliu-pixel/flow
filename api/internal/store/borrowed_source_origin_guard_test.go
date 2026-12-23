@@ -93,11 +93,6 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// server/main.go adds triageRunState (a mutex and scalar sequence counters;
 	// no snapshot, source or origin). triage_suggestions.go closes its owned
 	// reads before re-reading if a concurrent triage run completed.
-	// Edits of project and initiative links, and a project's creation with
-	// links, pass the policy epoch of their access decision as a string in the
-	// write context. The writers compare it
-	// with a scalar read in their own transaction. The links themselves change
-	// in the data the mutation owns.
 	contracts := map[string]string{
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "3d3112f9d8bf82f190cf9a2ea7c22fe558c2b7c2bf488c86021d91740605e022",
@@ -129,9 +124,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go":  "a3c918d83736851649868360b61c6ac06af53468d9b11d27dcb0375da2b13a41",
+		"../../cmd/server/advanced_features.go":  "d9acb2654a9fb8153f4fd396d4334786801b23dc023e845ee56846a62c537476",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "93e4b9f73daf04358786f9da5c96f0f34cc457bb2336e996cd2f624320d012dc",
+		"../../cmd/server/main.go":               "00bdaa3d495b14645d5a35dfb6ea0ab717bf1e508dc436e487e8542edb455444",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -150,22 +145,22 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Create policy keeps its installed generation and projection under the returned release.
 		"issue_create_policy.go": "116fb1896a77fd4867edebbb7e66eaf1ca65f42c9d4800dab910db0651ecacb4",
 		// A point PATCH refreshes from the outer context after the failed read closes.
-		"../../cmd/server/issue_record_authorization_read.go": "cdfc03b06f8523999e33a3aa86261b776785d3b66ad87d6c03a73b43bc758b2d",
+		"../../cmd/server/issue_record_authorization_read.go": "e5d942f5a0a209104643250934896ae7dd2bef79934763397d16716d139338c4",
 		"../../cmd/server/issue_update_targets.go":            "9fcac2945c623d8824262201006ba806f9cbcb28c117c8bd020c45bfca7ab673",
 		"../../cmd/server/triage_suggestions.go":              "48b2e811a8f6ef5f5133493fce1d56fa77c95fc98307cac52ef3e03dd24ddbcb",
 		"../../cmd/server/settings_features.go":               "7564a42945d5283ae6cf62cbec6098867e8c03f04c1ed2639159466d34227c57",
-		"authz_epoch.go":                                      "773419b1b3789c03a7f211362417a2155b3344aadb637001336a1034f184bc77",
+		"authz_epoch.go":                                      "55af788f725f2b4be81976c1ee2912c3e1424db4b5b913ff724823c662f4aee3",
 		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
-		"database.go":                                         "28a0ff83118f2099fe81d7a00e3d19113af323915c2528bc79d7962e477ef51c",
+		"database.go":                                         "e28f4606405d7143d1b0825ce90078af8fadf369627d7e08e5ad7ca1253f40b6",
 		"issue_access_metadata.go":                            "56bb00e94d1140d29998d84db8a09474ac4428aa6bc69fa15b3cf502e652230b",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "8f37beba9fe0d11948ddced8c29ab457ac59feb44b7fce4b8ec7f385fc4506c1",
 		"metadata_copy_revision.go":                           "d3c185fc277bf158202d584382310a6fc5dad5fae8ab010353613d02637748b8",
-		"metadata_mutation.go":                                "905159711c2de3b893acda444fe8e95f8ca19e8651b6600fd8c2311b3d441f4d",
+		"metadata_mutation.go":                                "1ad0c44c002d390d150e9d80f67b6da109f544887376f984534f14d5d768501e",
 		"metadata_record_scope.go":                            "9abfe30bcaa4776eba4716c066c64f7d279b695a1e8837133955a2bd95bc63c2",
 		"read_snapshot.go":                                    "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
-		"resource_access.go":                                  "e8746fd867fa368b87c629479d5ac4a01b9c03f20c48d76417089ba3440c40d3",
-		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
+		"resource_access.go":                                  "c68fbcea3f29f7797774e75a3c27391372f14e208e4f42deaf53126ed2e3cb8f",
+		"record_peer_state.go":                                "dfb98ef996ec11b09a891b6840d87142f93e2119d95df3d84300d2a7b3dd9c80",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		// Re-audited for #334: a projects manifest past its header budget
 		// selects referenced projects from the same locked source copy, after
@@ -192,7 +187,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_projection_read.go":     "fbe23f1c6a3c028e6009ce7f4748d4f0781e26e216773863918fd8d44dd000dd",
 		"collaboration_document_read.go":   "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":           "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":          "268599130e8b5e5ea8a3742b03477d1d5831c7dab8f4762caefb3397ba504d3c",
+		"cycle_schedule_write.go":          "0f6d334505ed570a6c9ec9b0a2bd8a2e4ebbecba0bf225d3b68d12fc03f86d64",
 		"delivery_context.go":              "bc62a21c7a6819988b4714be44873eed41c31d50f9b93e93668e3ac03f2ae75e",
 		"desktop_ack_write.go":             "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",

@@ -131,9 +131,6 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 			event.PreviousValues = aggregatePreviousValues(before, next, aggregate)
 		}
 		realtimePayload = enrichRealtimePayload(raw, aggregateJSONValue(next, aggregate), eventType)
-		if err := checkExpectedAuthzEpoch(ctx, tx, next.Workspace.ID); err != nil {
-			return err
-		}
 		var cascades []ProjectRecordCascade
 		if plan, ok := ctx.Value(projectRecordCascadesKey{}).(ProjectRecordCascadePlan); ok {
 			cascades = plan(&stored, &before, &next)

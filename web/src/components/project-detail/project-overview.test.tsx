@@ -1,9 +1,8 @@
 import type { ComponentProps, ReactNode } from 'react'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
-import { setViewerCanEditInitiatives } from '@/lib/initiative-permission'
 import { makeBootstrap, project } from '@/test/fixtures'
 
 vi.mock('@/components/property/property-menu', () => ({
@@ -80,19 +79,6 @@ describe('project overview workflow', () => {
     const titles = [...document.querySelectorAll('.project-overview__resource .project-resource-title')].map(node => node.textContent)
     expect(titles).toEqual(['Roadmap', 'Untitled'])
     expect(screen.getByRole('button', { name: 'Untitled actions' })).toBeInTheDocument()
-  })
-
-  it('lists the initiatives without the add button when the viewer may not edit them', () => {
-    onTestFinished(() => setViewerCanEditInitiatives(true))
-    const data = makeBootstrap()
-    const initiative = { id: 'initiative-1', name: 'Growth', status: 'active' }
-    const overview = () => <I18nProvider><ProjectOverview {...({ issueData: data, projects: [project], documents: [], projectStatuses: [project.status], projectUpdates: [], users: data.users, teams: data.teams, labels: [], labelGroups: [], projectIssues: [], save: vi.fn(), onTabChange: vi.fn(), integrationConnections: [], viewer: data.viewer, onCreateResource: vi.fn(), onUpdateResource: vi.fn(), onDeleteResource: vi.fn(), project: { ...project, milestones: [], resources: [], customers: [], initiatives: ['initiative-1'] }, initiatives: [initiative] } as unknown as ComponentProps<typeof ProjectOverview>)}/></I18nProvider>
-    const { rerender } = render(overview())
-    expect(screen.getByRole('button', { name: 'Change Initiatives' })).toBeVisible()
-    setViewerCanEditInitiatives(false)
-    rerender(overview())
-    expect(screen.getByText('Growth')).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Change Initiatives' })).toBeNull()
   })
 
   it('hides empty optional rows and shows them once they have values', () => {

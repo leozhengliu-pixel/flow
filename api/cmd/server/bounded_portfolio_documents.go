@@ -24,21 +24,20 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 	id, workspace := r.PathValue("id"), workspaceKey(r)
 	var updated domain.Project
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "project.updated")
+	mutate := projectEditWithSuggestionPrune(postCommit, id, input, &updated)
 	scopeInput := input
 	scopeInput.Archived = nil // Suggestion cleanup runs after the project commit.
 	scope, simple := boundedProjectEditScope(id, scopeInput)
-	if !simple {
-		var closeOutputs func()
-		ctx, closeOutputs = beginMetadataOutputReads(ctx)
+	var err error
+	if simple {
+		ctx := store.WithScopedSelectionWrite(ctx)
+		err = s.store.MutateWorkspaceScoped(ctx, workspace, "project.updated", id, input, scope, mutate)
+	} else {
+		ctx, closeOutputs := beginMetadataOutputReads(ctx)
 		defer closeOutputs()
+		err = s.store.UpdatePortfolioProject(ctx, workspace, id, input, mutate)
 	}
-	s.answerLinkEdit(w, r, "projects", id, input.Initiatives, func() any { return updated }, func(removable func(string) bool, epoch string) error {
-		mutate := projectEditWithSuggestionPrune(postCommit, id, input, removable, &updated)
-		if simple { // The links stay as they are.
-			return s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(ctx), workspace, "project.updated", id, input, scope, mutate)
-		}
-		return s.store.UpdatePortfolioProject(store.WithExpectedAuthzEpoch(ctx, epoch), workspace, id, input, mutate)
-	})
+	respondMutation(w, err, http.StatusOK, updated)
 }
 
 func (s *server) createPortfolioDocument(w http.ResponseWriter, r *http.Request) {

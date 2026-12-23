@@ -2244,9 +2244,6 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 		return err
 	}
 	defer tx.Rollback()
-	if err := checkExpectedAuthzEpoch(ctx, tx, data.Workspace.ID); err != nil {
-		return err
-	}
 	if err := s.persistWorkspaceTx(ctx, tx, workspaceKey, before, data, raw, event, base); err != nil {
 		return err
 	}

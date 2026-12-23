@@ -3603,11 +3603,7 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 		ctx = projectTemplateScope(ctx, nil, input.TemplateID)
 	}
 	ctx = projectRecordScope(ctx, "project", "create", "", input)
-	// create fills input from the template, so each attempt starts from the
-	// request.
-	request := input
-	var mayJoin func(string) bool
-	create := func(data *domain.Bootstrap, nextPosition *float64) (string, error) {
+	err := s.store.CreateProjectRecord(ctx, workspaceKey(r), input, func(data *domain.Bootstrap, nextPosition *float64) (string, error) {
 		var template *domain.ProjectTemplate
 		if input.TemplateID != "" {
 			index := slices.IndexFunc(data.ProjectTemplates, func(template domain.ProjectTemplate) bool { return template.ID == input.TemplateID })
@@ -3656,10 +3652,7 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 				input.DependencyIDs, input.DependencyRelations = projectTemplateDependencyInput(data, *template)
 			}
 			if len(input.Initiatives) == 0 {
-				input.Initiatives = slices.DeleteFunc(slices.Clone(template.InitiativeIDs), func(id string) bool {
-					_, err := initiativeByID(data, id)
-					return err != nil || !mayJoin(id)
-				})
+				input.Initiatives = slices.Clone(template.InitiativeIDs)
 			}
 		}
 		if input.Name == nil || strings.TrimSpace(*input.Name) == "" {
@@ -3689,7 +3682,6 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 		if err := applyProjectUpdate(data, &created, input); err != nil {
 			return "", err
 		}
-		linkProjectInitiatives(data, &created, nil, nil)
 		// Template milestone id -> new project milestone id, for template issues.
 		templateMilestones := map[string]string{}
 		if template != nil && input.MilestoneDetails == nil {
@@ -3751,13 +3743,8 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		return created.ID, nil
-	}
-	s.answerLinkWrite(w, r, http.StatusCreated, func() any { return created }, func() (func(string) bool, string, error) {
-		return s.newProjectLinks(r, request)
-	}, func(may func(string) bool, epoch string) error {
-		input, mayJoin = request, may
-		return s.store.CreateProjectRecord(store.WithExpectedAuthzEpoch(ctx, epoch), workspaceKey(r), input, create)
 	})
+	respondMutation(w, err, http.StatusCreated, created)
 }
 
 func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {
@@ -3772,10 +3759,9 @@ func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var updated domain.Project
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "project.updated")
-	s.answerLinkEdit(w, r, "projects", id, input.Initiatives, func() any { return updated }, func(removable func(string) bool, epoch string) error {
-		mutate := projectEditWithSuggestionPrune(postCommit, id, input, removable, &updated)
-		return s.store.UpdatePortfolioProject(store.WithExpectedAuthzEpoch(ctx, epoch), workspaceKey(r), id, input, mutate)
-	})
+	mutate := projectEditWithSuggestionPrune(postCommit, id, input, &updated)
+	err := s.store.UpdatePortfolioProject(ctx, workspaceKey(r), id, input, mutate)
+	respondMutation(w, err, http.StatusOK, updated)
 }
 
 func (s *server) deleteProject(w http.ResponseWriter, r *http.Request) {
@@ -3866,39 +3852,28 @@ func (s *server) updateInitiative(w http.ResponseWriter, r *http.Request) {
 	if event == "initiative.updated" && !s.store.BoundedMetadataEnabled() {
 		ctx = projectRecordScope(ctx, "initiative", "edit", id, input)
 	}
-	var sent []string
-	if input.ProjectIDs != nil {
-		sent = append([]string{}, *input.ProjectIDs...)
-	}
-	s.answerLinkEdit(w, r, "initiatives", id, sent, func() any { return updated }, func(removable func(string) bool, epoch string) error {
-		return s.store.MutateWorkspace(store.WithExpectedAuthzEpoch(ctx, epoch), workspaceKey(r), event, id, input, func(data *domain.Bootstrap) error {
-			initiative, err := initiativeByID(data, id)
-			if err != nil {
-				return err
-			}
-			before := slices.Clone(initiative.ProjectIDs)
-			original, favoritesBefore := *initiative, len(data.Favorites)
-			previous := initiativeTrackedProperties(*initiative)
-			if err := applyInitiativeUpdate(data, initiative, input); err != nil {
-				return err
-			}
-			if input.ProjectIDs != nil {
-				initiative.ProjectIDs = keepUnseenLinks(before, initiative.ProjectIDs, removable, func(id string) bool {
-					_, err := fullProjectByID(data, id)
-					return err == nil
-				})
-			}
-			if unchangedEdit(original, *initiative) && len(data.Favorites) == favoritesBefore {
-				updated = original
-				return store.ErrNoMutation
-			}
-			initiative.UpdatedAt = time.Now().UTC()
-			syncInitiativeProjects(data, id, before, initiative.ProjectIDs)
-			appendInitiativeAudit(data, previous, *initiative)
-			updated = *initiative
-			return nil
-		})
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), event, id, input, func(data *domain.Bootstrap) error {
+		initiative, err := initiativeByID(data, id)
+		if err != nil {
+			return err
+		}
+		before := slices.Clone(initiative.ProjectIDs)
+		original, favoritesBefore := *initiative, len(data.Favorites)
+		previous := initiativeTrackedProperties(*initiative)
+		if err := applyInitiativeUpdate(data, initiative, input); err != nil {
+			return err
+		}
+		if unchangedEdit(original, *initiative) && len(data.Favorites) == favoritesBefore {
+			updated = original
+			return store.ErrNoMutation
+		}
+		initiative.UpdatedAt = time.Now().UTC()
+		syncInitiativeProjects(data, id, before, initiative.ProjectIDs)
+		appendInitiativeAudit(data, previous, *initiative)
+		updated = *initiative
+		return nil
 	})
+	respondMutation(w, err, http.StatusOK, updated)
 }
 
 func (s *server) deleteInitiative(w http.ResponseWriter, r *http.Request) {

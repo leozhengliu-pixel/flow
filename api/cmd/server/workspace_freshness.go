@@ -115,13 +115,19 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if s.recordPeerSyncMode() != "off" {
+		var first store.PeerWorkspaceState
 		for {
 			state, err := s.store.WorkspacePeerState(ctx, workspace)
 			if err != nil {
 				return err
 			}
-			if state.Current {
+			if state.Current || state.Covers(first) {
 				return nil
+			}
+			// A shared refresh may have started before this request. Require
+			// its first revision and start over if access changed meanwhile.
+			if !first.SameAccess(state) {
+				first = state
 			}
 			current, err := s.waitForPeerRefresh(ctx, workspace)
 			if err != nil {

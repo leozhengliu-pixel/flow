@@ -240,6 +240,8 @@ dialect	./cmd/server	TestExportNamespaceSourceDifferential
 dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
+dialect	./cmd/server	TestRequestDuringSteadyPeerWrites
+dialect	./cmd/server	TestResourceReadWhenEpochMoves
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
 dialect	./cmd/server	TestForeignDraftAndPointBudgets
 dialect	./cmd/server	TestFormerMemberCollaborationLease
@@ -265,13 +267,6 @@ dialect	./cmd/server	TestIconUploadDifferential
 dialect	./cmd/server	TestImportHandoffSource
 dialect	./cmd/server	TestImportMultipartSourceHold
 dialect	./cmd/server	TestImportedTeamAggregateCollision
-dialect	./cmd/server	TestInitiativeLinkKeepsUnseenLinks
-dialect	./cmd/server	TestInitiativeLinkKeepsUnseenProjects
-dialect	./cmd/server	TestInitiativeLinkPermission
-dialect	./cmd/server	TestInitiativeLinkPermissionChange
-dialect	./cmd/server	TestInitiativeLinkPermissionOfApplications
-dialect	./cmd/server	TestInitiativeLinkReaders
-dialect	./cmd/server	TestInitiativeLinkRemovalAccessChange
 dialect	./cmd/server	TestInstalledDefaultTaskSourceDifferential
 dialect	./cmd/server	TestInstalledExportIdentityLifetime
 dialect	./cmd/server	TestInstalledExportNamespaceDifferential
@@ -760,6 +755,7 @@ dialect	./cmd/server	TestScaleResourceRequestLifetime
 dialect	./cmd/server	TestScaleResourceRequestWireOutcomes
 dialect	./cmd/server	TestScaleReusedBootstrapPermissionDifferential
 dialect	./cmd/server	TestScaleRevokeWhileDeltaReadAndDurableReplay
+dialect	./cmd/server	TestSnapshotReadWhenEpochMovesTwice
 dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites
 dialect	./cmd/server	TestScaleRoutineCredentialEventsStaySilent
 dialect	./cmd/server	TestScaleSCIMProfileAndAudit
@@ -1101,6 +1097,7 @@ dialect	./internal/store	TestCommentActionsOutputOwner
 dialect	./internal/store	TestCommentActionsPinnedLifetimeAndConcurrent
 dialect	./internal/store	TestCommentActionsShapesAndDuplicates
 dialect	./internal/store	TestCommentActionsWarmReload
+dialect	./internal/store	TestCommitRolledBack
 dialect	./internal/store	TestComparisonCloneReleasedAfterMerge
 dialect	./internal/store	TestConflictRefreshDifferential
 dialect	./internal/store	TestContentRowOwnership
@@ -1205,7 +1202,6 @@ dialect	./internal/store	TestHistoryPayloadDifferential
 dialect	./internal/store	TestHybridBatchBytesAndThreshold
 dialect	./internal/store	TestImplicitActorDifferential
 dialect	./internal/store	TestImportIssuesIdentityDifferential
-dialect	./internal/store	TestInitiativeLinkRepair
 dialect	./internal/store	TestInlineCancellationAndRelease
 dialect	./internal/store	TestInlineEligibilityAndTransitions
 dialect	./internal/store	TestInlineFieldMaterializationOwnership
@@ -1715,6 +1711,7 @@ dialect	./internal/store	TestSQLStageOpenCommitRefused
 dialect	./internal/store	TestSQLStageRejectsAccountingForgery
 dialect	./internal/store	TestSQLStageRootBudgetBoundaries
 dialect	./internal/store	TestSQLStageScopedWritesAndCommit
+dialect	./internal/store	TestSQLiteRefusedCommitEndsTransaction
 dialect	./internal/store	TestSQLiteSnapshotPoolOwnership
 dialect	./internal/store	TestScaleAPIKeyTelemetryDifferential
 dialect	./internal/store	TestScaleAccessContextRevocationAndOwnership

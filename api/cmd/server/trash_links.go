@@ -558,18 +558,14 @@ func restoreInitiativeLinks(data *domain.Bootstrap, id string, links *domain.Tra
 		return err == nil
 	}
 	initiative.ParentInitiativeIDs = slices.DeleteFunc(initiative.ParentInitiativeIDs, func(parent string) bool { return !exists(parent) })
-	if links != nil {
-		projects := slices.Clone(initiative.ProjectIDs)
-		for i := range data.Projects {
-			if slices.Contains(links.ProjectIDs, data.Projects[i].ID) {
-				projects = appendUnique(projects, data.Projects[i].ID)
-			}
-		}
-		initiative.ProjectIDs = projects
-	}
 	syncInitiativeProjects(data, id, nil, initiative.ProjectIDs)
 	if links == nil {
 		return
+	}
+	for i := range data.Projects {
+		if slices.Contains(links.ProjectIDs, data.Projects[i].ID) {
+			data.Projects[i].Initiatives = appendUnique(data.Projects[i].Initiatives, id)
+		}
 	}
 	for i := range data.Initiatives {
 		if slices.Contains(links.ChildInitiativeIDs, data.Initiatives[i].ID) {

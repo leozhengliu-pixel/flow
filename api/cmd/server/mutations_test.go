@@ -281,7 +281,7 @@ func TestScaleInvalidRecordKeysKeepBusinessErrors(t *testing.T) {
 			ctx, finish := beginMetadataOutputReads(ctx)
 			defer finish()
 			var updated domain.Project
-			err := db.repo.UpdatePortfolioProject(ctx, db.key, test.id, test.input, projectEditCallback(test.id, test.input, nil, &updated))
+			err := db.repo.UpdatePortfolioProject(ctx, db.key, test.id, test.input, projectEditCallback(test.id, test.input, &updated))
 			if !errors.Is(err, test.want) {
 				t.Fatalf("got %v, want %v", err, test.want)
 			}
