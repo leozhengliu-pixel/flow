@@ -586,7 +586,7 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 			}
 		}
 		run = domain.WorkflowRun{ID: idgen.New("workflow_run_"), WorkflowID: id, Trigger: trigger, ResourceType: resourceType, ResourceID: resourceID, Status: "running", Attempt: attempt, Output: map[string]string{}, ScheduledAt: now, StartedAt: now}
-		execErr := applyWorkflowActions(data, *definition, &run)
+		execErr := applyWorkflowActions(data, *definition, &run, !dueOnly)
 		done := time.Now().UTC()
 		run.CompletedAt = &done
 		definition.LastRunAt = &done
@@ -623,7 +623,9 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 	return run, err
 }
 
-func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefinition, run *domain.WorkflowRun) error {
+// applyWorkflowActions runs a workflow's actions. started says that a person
+// caused the run; the scheduler has none, so nobody follows what it creates.
+func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefinition, run *domain.WorkflowRun, started bool) error {
 	var issue *domain.Issue
 	if run.ResourceType == "issue" && run.ResourceID != "" {
 		issue, _ = issueByID(data, run.ResourceID)
@@ -688,6 +690,9 @@ func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefi
 			if created.Title == "" {
 				return fmt.Errorf("createIssue title is required")
 			}
+			if !started {
+				created.SubscriberIDs = []string{}
+			}
 			data.Issues = append([]domain.Issue{created}, data.Issues...)
 			run.Output["issueId"] = created.ID
 		}
@@ -712,7 +717,7 @@ func applyTriggeredWorkflows(data *domain.Bootstrap, trigger, resourceType, reso
 		}
 		now := time.Now().UTC()
 		run := domain.WorkflowRun{ID: fmt.Sprintf("workflow_run_%s_%d", idgen.Stamp(), index), WorkflowID: definition.ID, Trigger: trigger, ResourceType: resourceType, ResourceID: resourceID, Status: "running", Attempt: 1, Output: map[string]string{}, ScheduledAt: now, StartedAt: now}
-		err := applyWorkflowActions(data, *definition, &run)
+		err := applyWorkflowActions(data, *definition, &run, true)
 		done := time.Now().UTC()
 		run.CompletedAt = &done
 		definition.LastRunAt = &done

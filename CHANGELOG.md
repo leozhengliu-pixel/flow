@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- An issue that a workflow creates on its schedule starts without subscribers, because nobody started that run. A person who runs the workflow still follows the issue it creates.
 - Make Triage Intelligence suggestions for an issue that arrives by email only from its own team. No person is signed in for such an issue, so suggestions now compare it with that team's issues and with the projects and labels its members can see, and never propose another team. The model is used while the built-in agent is active and has access to the team; otherwise suggestions come from the built-in comparison. The issue no longer subscribes anyone on arrival.
 - Show a team's cycles again on pages that open from the paged workspace directories (a document opened by direct link, team documents, Recently deleted and Members). The server left the team out of each cycle there and then hid every cycle for having no readable team, so the sidebar lost its Current and Upcoming cycle links and cycle favorites, and documents grouped by cycle all landed under "No cycle". The cycles directory now carries each cycle's team, number and dates, and still leaves out cycles of teams the viewer or API key cannot read.
 - List projects much faster in a workspace with many projects and long progress histories when a replica reads them from the database. Each project is checked in one pass, and the slow request log names the step that took the time.
