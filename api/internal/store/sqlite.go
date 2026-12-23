@@ -1899,6 +1899,8 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			}
 		}
 		next.FormerMembers = s.formerMemberLookup(ctx, s.db, &next)
+		readers := newIssueReadersLookup(ctx, s.db, workspaceKey, stored)
+		next.IssueReaders = readers.readers
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, s.db, workspaceKey)
 		var progressInputs projectProgressInputs
 		progressChecks := copyWrite.base.progressChecks
@@ -1924,7 +1926,10 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		aggregateID, err := s.documentSubscriberCallback(ctx, s.db, mutate)(&next)
 		next.CollaborationUpdates = nil
-		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers = originalViewerRole, nil, nil
+		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers, next.IssueReaders = originalViewerRole, nil, nil, nil
+		if readers.err != nil {
+			return readers.err
+		}
 		traceMark(ctx, "mutate")
 		if err != nil {
 			return err

@@ -98,7 +98,9 @@ func TestWorkflowPermissionAndOutputMatrix(t *testing.T) {
 			*data = original
 			actions := []domain.WorkflowAction{{Type: "notify", Config: map[string]string{"recipientId": f.principals[2].user.ID}}}
 			if cell.issueID != "" {
+				// Only the member of the issue's team hears about it.
 				actions = append([]domain.WorkflowAction{{Type: "setIssuePriority", Config: map[string]string{"priority": "1"}}}, actions...)
+				actions = append(actions, domain.WorkflowAction{Type: "notify", Config: map[string]string{"recipientId": f.principals[4].user.ID}})
 				for index := range data.Issues {
 					if data.Issues[index].ID == cell.issueID {
 						data.Issues[index].Priority, data.Issues[index].PriorityLabel = 4, priorityLabel(4)
@@ -254,6 +256,10 @@ func TestWorkflowPermissionAndOutputMatrix(t *testing.T) {
 						if run.Attempt != wantAttempt || len(got.Events) != 1 || len(got.Webhooks) == 0 || len(got.Realtime) == 0 {
 							t.Fatal("successful workflow lost its atomic run/publication effects", run.Attempt, wantAttempt, len(got.Events), len(got.Webhooks), len(got.Realtime))
 						}
+						recipient := f.principals[2].user.ID
+						if cell.issueID != "" {
+							recipient = f.principals[4].user.ID
+						}
 						notices := 0
 						for _, record := range got.Rows.Content {
 							if record.Kind != "notification" {
@@ -267,7 +273,7 @@ func TestWorkflowPermissionAndOutputMatrix(t *testing.T) {
 								continue
 							}
 							notices++
-							if notice.RecipientID != f.principals[2].user.ID || notice.Actor.ID != user.ID || notice.IssueID != cell.issueID {
+							if notice.RecipientID != recipient || notice.Actor.ID != user.ID || notice.IssueID != cell.issueID {
 								t.Fatal("workflow notice lost its recipient/private reference/actual actor", notice.RecipientID, notice.Actor.ID, notice.IssueID)
 							}
 						}

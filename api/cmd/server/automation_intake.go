@@ -270,19 +270,21 @@ func applyTriageRouting(data *domain.Bootstrap, issue *domain.Issue, now time.Ti
 			continue
 		}
 		resp := &data.TriageResponsibilities[respIndex]
+		readers := issueReaders(data, *issue, resp.UserIDs)
 		userID := resp.UserIDs[0]
 		if resp.Mode == "roundRobin" {
-			// The rotation passes over people who are no longer members.
+			// The rotation passes over people who are no longer members or
+			// cannot open the issue.
 			for range resp.UserIDs {
 				userID = resp.UserIDs[resp.Cursor%len(resp.UserIDs)]
 				resp.Cursor = (resp.Cursor + 1) % len(resp.UserIDs)
-				if !formerMember(data, userID) {
+				if readers[userID] {
 					break
 				}
 			}
 			resp.UpdatedAt = now
 		}
-		if formerMember(data, userID) {
+		if !readers[userID] {
 			userID = ""
 		}
 		issue.Assignee = userByID(data, userID)
@@ -294,15 +296,19 @@ func applyTriageRouting(data *domain.Bootstrap, issue *domain.Issue, now time.Ti
 		applyTriageResponsibility(data, settings, issue, now)
 		return
 	}
-	if issue.Assignee == nil && settings.TriageAction == "creator" && !formerMember(data, issue.Creator.ID) {
+	if issue.Assignee == nil && settings.TriageAction == "creator" && issueReaders(data, *issue, []string{issue.Creator.ID})[issue.Creator.ID] {
 		issue.Assignee = userByID(data, issue.Creator.ID)
 	}
 	if issue.Assignee == nil && settings.TriageAction == "teamOwner" {
+		owners := []string{}
 		for _, member := range data.TeamMembers {
-			if member.TeamID == issue.Team.ID && member.Role == "owner" && !formerMember(data, member.UserID) {
-				issue.Assignee = userByID(data, member.UserID)
-				break
+			if member.TeamID == issue.Team.ID && member.Role == "owner" {
+				owners = append(owners, member.UserID)
 			}
+		}
+		readers := issueReaders(data, *issue, owners)
+		if index := slices.IndexFunc(owners, func(id string) bool { return readers[id] }); index >= 0 {
+			issue.Assignee = userByID(data, owners[index])
 		}
 	}
 	applyTriageResponsibility(data, settings, issue, now)
@@ -322,14 +328,14 @@ func applyTriageResponsibility(data *domain.Bootstrap, settings domain.TeamSetti
 	}
 	switch settings.TriageAction {
 	case "assign":
-		if issue.Assignee == nil && !formerMember(data, settings.TriageActionUserIDs[0]) {
-			if user := userByID(data, settings.TriageActionUserIDs[0]); user != nil {
-				issue.Assignee = user
-			}
+		if id := settings.TriageActionUserIDs[0]; issue.Assignee == nil && issueReaders(data, *issue, []string{id})[id] {
+			issue.Assignee = userByID(data, id)
 		}
 	case "notify":
-		for _, recipientID := range settings.TriageActionUserIDs {
-			if recipientID == data.Viewer.ID || userByID(data, recipientID) == nil || formerMember(data, recipientID) {
+		recipients := slices.DeleteFunc(slices.Clone(settings.TriageActionUserIDs), func(id string) bool { return id == data.Viewer.ID })
+		readers := issueReaders(data, *issue, recipients)
+		for _, recipientID := range recipients {
+			if !readers[recipientID] {
 				continue
 			}
 			preferences, ok := data.NotificationPreferences[recipientID]
@@ -639,6 +645,9 @@ func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefi
 			}
 			if userByID(data, recipient) == nil || formerMember(data, recipient) {
 				return fmt.Errorf("notification recipient no longer exists")
+			}
+			if issue != nil && !issueReaders(data, *issue, []string{recipient})[recipient] {
+				continue
 			}
 			now := time.Now().UTC()
 			data.Notifications = append(data.Notifications, domain.Notification{ID: idgen.New("notification_workflow_"), RecipientID: recipient, Type: "workflow", SourceType: "workflow", SourceID: definition.ID, IssueID: run.ResourceID, Actor: data.Viewer, Category: "loops", GroupKey: "workflow:" + definition.ID, OccurrenceCount: 1, LatestActorIDs: []string{data.Viewer.ID}, CreatedAt: now, UpdatedAt: now})
