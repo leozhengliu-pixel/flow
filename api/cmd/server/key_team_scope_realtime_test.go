@@ -31,7 +31,7 @@ func TestAPIKeyTeamListPatch(t *testing.T) {
 		inside := f.data.Teams[0].ID
 		outside := createReferenceTeam(t, f, "OTHER", false)
 		private := createReferenceTeam(t, f, "PRIVATE", true)
-		member, _ := resourceAccessScaleJoin(t, f, "Key owner", "key-owner-"+workspace+"@example.test", "member", inside)
+		member, owner := resourceAccessScaleJoin(t, f, "Key owner", "key-owner-"+workspace+"@example.test", "member", inside)
 		created := authRequest[struct {
 			Key    domain.APIKey
 			Secret string
@@ -101,6 +101,38 @@ func TestAPIKeyTeamListPatch(t *testing.T) {
 			}
 			bearer(t, http.MethodGet, base+"/api/teams/"+outside.ID, created.Secret, nil, http.StatusOK)
 		}
+		t.Run("keep a team after leaving", func(t *testing.T) {
+			admin, _ := resourceAccessScaleJoin(t, f, "Other admin", "key-admin-"+workspace+"@example.test", "admin", inside)
+			issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, base+"/api/issues",
+				map[string]any{"title": "Private issue", "teamId": private.ID}, workspace, http.StatusCreated)
+			save := func(t *testing.T, editor *http.Client, name string, ids []string, status int) {
+				t.Helper()
+				key := authRequest[domain.APIKey](t, editor, http.MethodPatch, base+"/api/api-keys/"+created.Key.ID, map[string]any{
+					"name": name, "scopes": []string{"read"}, "teamIds": ids, "teamRestriction": "selected",
+				}, workspace, status)
+				if status == http.StatusOK && (key.Name != name || key.TeamRestriction != "selected" || !slices.Equal(key.TeamIDs, ids)) {
+					t.Errorf("saved name %q, team access %q %v", key.Name, key.TeamRestriction, key.TeamIDs)
+				}
+			}
+			both := []string{inside, private.ID}
+			save(t, member, "Reader", both, http.StatusBadRequest)
+			if err := f.repository.SetTeamMembership(t.Context(), f.data.Workspace.ID, private.ID, owner.ID, "member", true); err != nil {
+				t.Fatal(err)
+			}
+			save(t, member, "Reader", both, http.StatusOK)
+			if err := f.repository.SetTeamMembership(t.Context(), f.data.Workspace.ID, private.ID, owner.ID, "member", false); err != nil {
+				t.Fatal(err)
+			}
+			t.Run("owner rename", func(t *testing.T) {
+				save(t, member, "Renamed by owner", both, http.StatusOK)
+			})
+			t.Run("admin rename", func(t *testing.T) {
+				save(t, admin, "Renamed by admin", both, http.StatusOK)
+			})
+			bearer(t, http.MethodGet, base+"/api/issue-records/"+issue.ID, created.Secret, nil, http.StatusNotFound)
+			save(t, member, "Public only", teams, http.StatusOK)
+			save(t, member, "Reader", both, http.StatusBadRequest)
+		})
 	})
 }
 

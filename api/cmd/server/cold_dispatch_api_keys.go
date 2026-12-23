@@ -243,9 +243,6 @@ func (s *server) updateAPIKeyWithStore(w http.ResponseWriter, r *http.Request, r
 			restriction := strings.ToLower(strings.TrimSpace(current.TeamRestriction))
 			if input.teamIDsSet {
 				ids = teamIDs
-				if !s.authDisabled && !repo.PersonalAPIKeyTeamsVisible(data, ids) {
-					return "", fmt.Errorf("%w: unknown team", errInvalid)
-				}
 			}
 			// A supplied list determines the mode unless the request specifies one.
 			if input.restrictionSet || teamIDs != nil {
@@ -261,10 +258,18 @@ func (s *server) updateAPIKeyWithStore(w http.ResponseWriter, r *http.Request, r
 			if restriction != "all" && restriction != "selected" {
 				return "", fmt.Errorf("%w: teamRestriction must be all or selected", errInvalid)
 			}
-			for _, teamID := range ids {
+			// The settings form sends the whole selection even for a rename.
+			added := ids
+			if apiKeyTeamRestrictionSelected(before) {
+				added, _ = diffStrings(before.TeamIDs, ids)
+			}
+			for _, teamID := range added {
 				if !teamExists(data, teamID) {
 					return "", fmt.Errorf("%w: unknown team", errInvalid)
 				}
+			}
+			if !s.authDisabled && !repo.PersonalAPIKeyTeamsVisible(data, added) {
+				return "", fmt.Errorf("%w: unknown team", errInvalid)
 			}
 			if restriction == "selected" && len(ids) == 0 {
 				return "", fmt.Errorf("%w: selected team access requires at least one team", errInvalid)
