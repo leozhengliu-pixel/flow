@@ -178,7 +178,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "37db5bd49cbb006172639383fe43fc15a40e09bb32dd68ecc646d9ac592bf368",
+		"../../cmd/server/advanced_features.go": "b3f97c67543437b424b0f4ad5420f80362d5d50c79bd08edf79de7fbef33762b",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
@@ -383,7 +383,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// transaction stays with the attempt. The committed overlay derives its
 		// lookup indexes from the source it retains, and that source is
 		// released with the installation.
-		"document_save_record_fence.go": "e8bf80074b821403b44e6579c132b195b27b8273aaff0d98dbd53b057782f07b",
+		"document_save_record_fence.go": "f1ca9cac82f943b0589d56c0f0dae4bc60a721c5f6a240845f0984067cefa492",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.

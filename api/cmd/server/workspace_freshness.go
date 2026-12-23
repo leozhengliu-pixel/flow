@@ -139,7 +139,7 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 	if !peers {
 		return nil
 	}
-	if s.recordPeerSyncMode() != "off" {
+	if s.copyFollowsPeers() {
 		return s.awaitCoveringCopy(ctx, workspace, store.PeerWorkspaceState{})
 	}
 	shared, err := s.sharedWorkspaceVersion(ctx, workspace)
@@ -177,6 +177,12 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 		return err
 	}
 	return s.awaitCoveringCopy(ctx, workspace, first)
+}
+
+// copyFollowsPeers: ensureCurrentWorkspace compares the copy with SQL for every
+// request. Otherwise it trusts what this server's own writes installed.
+func (s *server) copyFollowsPeers() bool {
+	return s.coordinator != nil && s.recordPeerSyncMode() != "off"
 }
 
 // awaitCoveringCopy waits until the installed copy is current, or includes

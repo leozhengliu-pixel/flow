@@ -20,6 +20,9 @@ type DocumentUpdateWriteRequest struct {
 	// InstalledCopy lets a save of nothing but the title or the text be
 	// prepared from the installed copy while that is the stored state.
 	InstalledCopy bool
+	// CopyFollowed: every request compares the installed copy with SQL, so a
+	// save that could not update it needs no mark.
+	CopyFollowed bool
 	// PrepareEditorSave refreshes request-side authorization inputs at each
 	// attempt. The commit checks the same authorization epoch.
 	PrepareEditorSave  func(context.Context, domain.Bootstrap) error

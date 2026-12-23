@@ -146,7 +146,7 @@ func documentSaveGrant(s *server, r *http.Request, admitted *writeAdmission) (bo
 
 func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref string, directory *memberDirectory) store.DocumentUpdateWriteRequest {
 	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
-	request := store.DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, InstalledCopy: ref != "" && documentTextSave(input), EditorSessionToken: credential.sessionToken,
+	request := store.DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, InstalledCopy: ref != "" && documentTextSave(input), EditorSessionToken: credential.sessionToken, CopyFollowed: s.copyFollowsPeers(),
 		ProjectIDs: documentSaveProjects(input), ReadExistingIssue: input.ProjectIDs != nil && input.IssueID == nil}
 	request.PrepareEditorSave = func(ctx context.Context, data domain.Bootstrap) error {
 		if admitted := writeAdmissionFrom(ctx); admitted != nil {

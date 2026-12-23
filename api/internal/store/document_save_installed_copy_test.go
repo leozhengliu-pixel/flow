@@ -14,10 +14,11 @@ func TestDocumentSaveFromTheInstalledCopy(t *testing.T) {
 	f := newKeptIndexFixture(t)
 	peer := coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
 	const linkedLater = "ci-project-10"
+	followed := false
 	save := func(view *SQLiteStore, title string, projects []string, used, moved int64, between func()) {
 		t.Helper()
 		before, attempts := ResidentWriteStatsForTesting(), 0
-		request := DocumentUpdateWriteRequest{Ref: "ci-doc-3", EditorSave: true, InstalledCopy: true}
+		request := DocumentUpdateWriteRequest{Ref: "ci-doc-3", EditorSave: true, InstalledCopy: true, CopyFollowed: followed}
 		request.PrepareEditorSave = func(context.Context, domain.Bootstrap) error {
 			if attempts++; attempts == 1 && between != nil {
 				between()
@@ -70,4 +71,39 @@ func TestDocumentSaveFromTheInstalledCopy(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	// A save that cannot replace the copy marks it, unless something else
+	// updates the copy or the installed one already holds the save.
+	if err := f.view.RefreshInstalledMetadataSource(t.Context(), f.ws); err != nil {
+		t.Fatal(err)
+	}
+	if f.view.WorkspaceUnpublished(f.ws) {
+		t.Fatal("a refreshed copy is marked")
+	}
+	refused := func(title string) {
+		t.Helper()
+		locked := false
+		restore := SetResidentWriteBeforeCommitForTesting(func() { f.view.writeMu.Lock(); locked = true })
+		save(f.view, title, projects, 1, 0, nil)
+		restore()
+		if locked {
+			f.view.writeMu.Unlock()
+		}
+	}
+	for _, followed = range []bool{true, false} {
+		before := ResidentWriteStatsForTesting()["save-unpublished.lock"]
+		refused(map[bool]string{true: "four", false: "five"}[followed])
+		if marked, counted := f.view.WorkspaceUnpublished(f.ws), ResidentWriteStatsForTesting()["save-unpublished.lock"]-before; marked == followed || (counted == 1) == followed {
+			t.Errorf("followed %t: marked %t, counted %d", followed, marked, counted)
+		}
+		if err := f.view.RefreshUnpublishedWorkspace(t.Context(), f.ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stamp, err := readMetadataStamp(t.Context(), f.view.db, f.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.view.installedLacksSave(t.Context(), f.ws, &metadataCommitStamp{value: stamp, ready: true}) {
+		t.Error("the refreshed copy holds the save")
+	}
 }

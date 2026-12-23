@@ -211,7 +211,7 @@ func (directory memberDirectory) populate(members []domain.WorkspaceMember, team
 
 func (directory memberDirectory) user(data *domain.Bootstrap, id string) *domain.User {
 	if directory.activeOnly {
-		if user, ok := directory.users[id]; ok {
+		if user, ok := directory.users[id]; ok && user.Active && !user.Deleted {
 			return &user
 		}
 		return nil

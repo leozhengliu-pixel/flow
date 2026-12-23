@@ -42,6 +42,7 @@ func countSaveLookup(outcome string) {
 // fallback reasons as "fallback:<reason>" and how document saves found their
 // projects as "project-index.<outcome>". "installed-copy.used" and ".moved"
 // count those prepared from the copy, and those that then had to read again.
+// "save-unpublished.<reason>" counts those that left the copy without the save.
 func ResidentWriteStatsForTesting() map[string]int64 {
 	stats := map[string]int64{"made": residentWritesMade.Load(), "fellBack": residentWritesFellBack.Load(), "ordinalWalks": residentOrdinalWalks.Load()}
 	residentWriteReasons.Range(func(key, value any) bool {

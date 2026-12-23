@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -85,16 +86,22 @@ func (d documentSaves) writesOneRecord(t *testing.T, sign func(*http.Request), r
 }
 
 // refusedAfter runs change between a save's authorization and its write, once
-// before the writer reads the policy and once before it commits. build gives
-// each a new credential and its change.
+// before the writer reads the policy and once before it commits. A change that
+// moves no authorization epoch is also made inside the save's transaction, after
+// it compared the policy. SQLite has one writer. build gives each a new
+// credential and its change.
 func (d documentSaves) refusedAfter(t *testing.T, name string, status int, build func(*testing.T) (sign func(*http.Request), change func()), undo func()) {
-	for _, moment := range []string{"before the writer reads", "before the commit"} {
+	moments := []string{"before the writer reads", "before the commit"}
+	if driver := os.Getenv("FLOW_TEST_DATABASE_DRIVER"); name == "documents switched off" && driver != "" && driver != "sqlite" {
+		moments = append(moments, "inside the commit", "inside the commit as the first change")
+	}
+	for _, moment := range moments {
 		t.Run(name+" "+moment, func(t *testing.T) {
 			sign, apply := build(t)
 			// The writer reads the policy stamp once more, then its snapshot.
 			stamps, snapshot := 0, false
 			count := func(query string) {
-				if strings.Contains(query, "FROM metadata_field_versions WHERE workspace_key=? AND field='workspaceSettings'") {
+				if strings.Contains(query, "FROM workspace_metadata_records r JOIN record_versions v") {
 					snapshot = true
 				}
 				if !snapshot && strings.Contains(query, "FROM workspace_states CROSS JOIN record_journal_mode") {
@@ -112,9 +119,27 @@ func (d documentSaves) refusedAfter(t *testing.T, name string, status int, build
 					apply()
 				}
 			}
-			if moment == "before the commit" {
+			switch moment {
+			case "before the commit":
 				defer store.SetResidentWriteBeforeCommitForTesting(change)()
-			} else {
+			case "inside the commit", "inside the commit as the first change":
+				if moment != "inside the commit" {
+					// No settings were stored since their versions are counted.
+					database := &scaleDatabase{config: platformDatabaseFixtureScaleDatabaseConfig(t)}
+					query := "DELETE FROM metadata_field_versions WHERE field='workspaceSettings' AND workspace_key=?"
+					if strings.HasPrefix(database.config.Driver, "postgres") {
+						query = strings.Replace(query, "?", "$1", 1)
+					}
+					if _, err := database.sqlDB(t).ExecContext(t.Context(), query, d.workspace); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+					if strings.Contains(query, "metadata_field_versions") && (strings.Contains(query, "FOR SHARE") || strings.Contains(query, "INTO metadata_field_versions")) {
+						change()
+					}
+				})
+			default:
 				last := stamps
 				stamps, snapshot = 0, false
 				ctx = store.WithSQLStatementObserver(ctx, func(query string) {

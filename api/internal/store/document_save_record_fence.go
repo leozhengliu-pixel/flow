@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -315,10 +316,12 @@ func (s *SQLiteStore) documentSaveTarget(ctx context.Context, tx *sqlTx, workspa
 func (e *residentDocumentEdit) readSaveRecord(ctx context.Context, tx *sqlTx, field, id string) (metadataCacheRow, error) {
 	row := metadataCacheRow{Field: field, Key: id}
 	var version, size int64
+	var settings sql.NullInt64
 	length := metadataByteLength(tx.dialect, "r.data")
-	err := tx.QueryRowContext(ctx, "SELECT r.collection_order,v.version,"+length+",CASE WHEN "+length+"<=? THEN r.data END"+
+	err := tx.QueryRowContext(ctx, "SELECT r.collection_order,v.version,"+length+",CASE WHEN "+length+"<=? THEN r.data END,"+
+		"(SELECT f.version FROM metadata_field_versions f WHERE f.workspace_key=r.workspace_key AND f.field='workspaceSettings')"+
 		" FROM workspace_metadata_records r JOIN record_versions v ON v.workspace_key=r.workspace_key AND v.field=r.field AND v.record_key=r.record_key AND v.deleted=0"+
-		" WHERE r.workspace_key=? AND r.field=? AND r.record_key=?", metadataWorkBytes()/3, e.workspace, field, id).Scan(&row.Order, &version, &size, &row.Data)
+		" WHERE r.workspace_key=? AND r.field=? AND r.record_key=?", metadataWorkBytes()/3, e.workspace, field, id).Scan(&row.Order, &version, &size, &row.Data, &settings)
 	if err != nil {
 		return row, err
 	}
@@ -336,6 +339,10 @@ func (e *residentDocumentEdit) readSaveRecord(ctx context.Context, tx *sqlTx, fi
 		return row, err
 	}
 	e.saveFence.versions[RecordKey{field, id}] = version
+	if e.saveFence.installed && field == "documents" && settings.Valid {
+		// The switch of a feature moves no epoch. The commit locks this version.
+		e.saveFence.settings = map[string]int64{"workspaceSettings": settings.Int64}
+	}
 	return row, nil
 }
 
@@ -825,6 +832,8 @@ func (e *residentDocumentEdit) checkSaveFence(ctx context.Context, tx *sqlTx, ba
 		}
 	}
 	if f.installed {
+		// Each change of a team's access moves the epoch that the save locks,
+		// and a save of the title or the text reads no linked issue.
 		return nil
 	}
 	var refs []RecordKey
@@ -893,9 +902,6 @@ func (e *residentDocumentEdit) lockSaveVersions(ctx context.Context, tx *sqlTx) 
 			return err
 		}
 	}
-	if f.installed {
-		return nil
-	}
 	return fenceFieldVersions(tx, e.workspace, []string{"workspaceSettings"}, f.settings)
 }
 
@@ -904,7 +910,8 @@ func (e *residentDocumentEdit) commitEditorSave(ctx context.Context, tx *sqlTx, 
 	capture.recordFenced = true
 	err := tx.commitChecked(func() error {
 		outcome.written = true
-		if !e.installSave(ctx, capture) {
+		if lost := e.installSave(ctx, capture); lost != "" && !e.profile.request.CopyFollowed && e.store.installedLacksSave(ctx, e.workspace, capture) {
+			countSaveLookup("save-unpublished." + lost)
 			e.store.markUnpublished(e.workspace)
 		}
 		return nil
@@ -917,46 +924,80 @@ func (e *residentDocumentEdit) commitEditorSave(ctx context.Context, tx *sqlTx, 
 		}
 		return nil
 	})
+	if err != nil && tx.commitStarted && !e.profile.request.CopyFollowed {
+		// The database did not answer. The save may be stored.
+		countSaveLookup("save-unpublished.no-answer")
+		e.store.markUnpublished(e.workspace)
+	}
 	traceMark(ctx, "commit")
 	return err
 }
 
 // Build the overlay after commit, outside all locks. Losing the race to a
 // peer or running out of framing work cannot undo an acknowledged edit.
-func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadataCommitStamp) bool {
+func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadataCommitStamp) (lost string) {
 	s := e.store
 	final, ready := capture.result()
-	if !ready || capture.missedPeer || capture.ownAdvance != 1 || ctx.Err() != nil {
-		return false
+	if !ready || ctx.Err() != nil {
+		return "unknown"
+	}
+	if capture.missedPeer || capture.ownAdvance != 1 {
+		return "peer-commit"
 	}
 	source, err := s.retainMetadataLogicalSource(ctx, e.workspace)
 	if err != nil {
-		return false
+		return "not-installed"
 	}
 	defer source.Release()
 	if source.behind.Load() || source.Stamp() != *capture.base {
-		return false
+		return "other-revision"
 	}
 	if s.dialect != "sqlite" {
 		if stamp, err := readMetadataStamp(ctx, s.db, e.workspace); err != nil || stamp != final {
-			return false
+			return "stamp"
 		}
 	}
 	candidate, err := e.saveCandidate(ctx, source)
 	if err != nil || candidate == nil {
-		return false
+		return "candidate"
 	}
 	e.keepSaveIndexes(ctx, source, candidate)
 	if candidate.setPublicationStamp(final, final) != nil || !s.writeMu.TryLock() {
 		candidate.Release()
-		return false
+		return "lock"
 	}
 	retired := s.swapLogicalCandidate(e.workspace, candidate, source, nil, true, true)
 	s.writeMu.Unlock()
 	if retired != nil {
 		retired.Release()
 	}
-	return retired != candidate
+	if retired == candidate {
+		return "displaced"
+	}
+	return ""
+}
+
+// installedLacksSave reports whether the copy installed now may miss the save.
+// It runs after the commit, and only if the save could not install its own copy.
+func (s *SQLiteStore) installedLacksSave(ctx context.Context, workspace string, capture *metadataCommitStamp) bool {
+	final, ready := capture.result()
+	if s.dialect != "sqlite" {
+		// Other commits can have reached the save's revision while it was still
+		// open, so a copy at that revision may lack it. A stamp read now counts it.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		var err error
+		final, err = readMetadataStamp(ctx, s.db, workspace)
+		ready = err == nil
+	}
+	s.metadataResidency.mu.Lock()
+	defer s.metadataResidency.mu.Unlock()
+	source := s.metadataResidency.logical[workspace]
+	if !ready || source == nil || source.behind.Load() {
+		return true
+	}
+	stamp := source.Stamp()
+	return stamp.workspaceID != final.workspaceID || stamp.revision < final.revision
 }
 
 // The candidate's changed collections start without lookup indexes. Derive

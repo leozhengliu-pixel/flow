@@ -22,7 +22,7 @@ func TestDocumentSaveStatements(t *testing.T) {
 		field string
 		key   bool
 		limit int
-	}{{"title", false, 39}, {"content", false, 44}, {"title", true, 34}, {"content", true, 39}} {
+	}{{"title", false, 40}, {"content", false, 45}, {"title", true, 35}, {"content", true, 40}} {
 		// The first saves record the credential's use and fill the member directory.
 		for i := range 4 {
 			statements := []string{}
