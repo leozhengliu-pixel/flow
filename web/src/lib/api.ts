@@ -661,21 +661,22 @@ export function fetchUserSettings(
     workspaceKey ? { headers: { "X-Workspace-Key": workspaceKey } } : undefined,
   );
 }
-export async function updateUserSettings(input: Partial<UserSettings>, workspaceKey = decodeURIComponent(location.pathname.split('/').filter(Boolean)[0] ?? '')): Promise<UserSettings> {
+export type UserSettingsPatch = Partial<UserSettings> & { expectedInterfaceTheme?: string };
+export async function updateUserSettings(input: UserSettingsPatch, workspaceKey = decodeURIComponent(location.pathname.split('/').filter(Boolean)[0] ?? '')): Promise<UserSettings> {
   const init = jsonRequest("PATCH", input);
   const headers = new Headers(init.headers);
   if (workspaceKey) headers.set('X-Workspace-Key', workspaceKey);
-  // Keep the new values applied while the save is in flight, so a workspace
-  // refresh carrying the old settings can't revert them.
-  const write = trackUserSettingsWrite(workspaceKey, input);
+  // Protect explicit edits during refreshes. A conditional sync can return
+  // a newer account choice, which must apply without a local override.
+  const write = input.expectedInterfaceTheme === undefined ? trackUserSettingsWrite(workspaceKey, input) : undefined;
   let settings: UserSettings;
   try {
     settings = await request<UserSettings>("/api/account/settings", {...init,headers});
   } catch (error) {
-    write.failed();
+    write?.failed();
     throw error;
   }
-  write.succeeded();
+  write?.succeeded();
   window.dispatchEvent(new CustomEvent('flow:user-settings-updated', {detail:{workspaceKey,settings}}));
   return settings;
 }

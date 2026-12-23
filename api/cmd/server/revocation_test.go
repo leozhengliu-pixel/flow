@@ -23,7 +23,7 @@ func TestScaleQueuedAndReplayedDocumentRevocation(t *testing.T) {
 			t.Fatal(err)
 		}
 		authRequest[domain.Document](t, member, "GET", f.host.URL+"/api/documents/p17-revoked", nil, workspace, http.StatusOK)
-		subscriber, stop := f.service.realtime.subscribeTransport(workspace, "", false)
+		subscriber, stop := f.service.realtime.subscribeTransport(workspace, "", false, f.service.realtime.budget.acquire)
 		defer stop()
 		event := domain.RealtimeEvent{ID: "p17-queued", Type: "document.updated", AggregateID: "p17-revoked", Payload: json.RawMessage(`{"hiddenReference":"p17-hidden-reference","actor":"p17-hidden-actor","count":999}`)}
 		f.service.realtime.publish(workspace, event)
@@ -38,7 +38,7 @@ func TestScaleQueuedAndReplayedDocumentRevocation(t *testing.T) {
 		stop()
 		f.service.realtime.publish(workspace, domain.RealtimeEvent{ID: "p17-cursor"})
 		f.service.realtime.publish(workspace, event)
-		replay, stopReplay := f.service.realtime.subscribeTransport(workspace, "p17-cursor", false)
+		replay, stopReplay := f.service.realtime.subscribeTransport(workspace, "p17-cursor", false, f.service.realtime.budget.acquire)
 		defer stopReplay()
 		replayed := <-replay.channel
 		got = httptest.NewRecorder()

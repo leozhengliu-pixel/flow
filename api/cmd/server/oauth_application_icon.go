@@ -105,7 +105,7 @@ func (s *server) uploadOAuthApplicationIcon(w http.ResponseWriter, r *http.Reque
 	owner := store.FileUpload{WorkspaceKey: workspace.Workspace.URLKey, UserID: requestActor(s, r).ID, ObjectKey: objectKey, Filename: "icon" + extension, ContentType: contentType, ActualSize: size, Purpose: store.FileUploadPurposeOAuthAppIcon}
 	if err := s.store.RecordStoredUpload(r.Context(), owner, time.Now().UTC()); err != nil {
 		_ = storage.Delete(r.Context(), objectKey)
-		writeError(w, http.StatusInternalServerError, "icon upload failed")
+		writeStoreFailure(w, err, "icon upload failed")
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"url": "/uploads/" + objectKey})

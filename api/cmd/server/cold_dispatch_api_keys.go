@@ -194,17 +194,6 @@ type apiKeyUpdate struct {
 func (s *server) updateAPIKeyWithStore(w http.ResponseWriter, r *http.Request, repo *store.SQLiteStore, input apiKeyUpdate, actor domain.User) {
 	id, name, scopes, teamIDs, restrictionValue, expiresAt := input.id, input.name, input.scopes, input.teamIDs, input.restrictionValue, input.expiresAt
 	var updated domain.APIKey
-	if repo.BoundedMetadataEnabled() && input.nameSet {
-		exists, err := repo.APIKeyNameExists(r.Context(), workspaceKey(r), actor.ID, name, id)
-		if err != nil {
-			respondMutation(w, err, http.StatusOK, nil)
-			return
-		}
-		if exists {
-			respondMutation(w, fmt.Errorf("%w: API key name already exists", errInvalid), http.StatusOK, nil)
-			return
-		}
-	}
 	err := repo.MutateWorkspaceScopedWithAggregate(r.Context(), workspaceKey(r), "api_key.updated", map[string]any{
 		"id": id, "name": name, "scopes": scopes, "teamIds": teamIDs, "teamRestriction": restrictionValue, "expiresAt": expiresAt,
 	}, store.MetadataRecordScope{
@@ -215,7 +204,7 @@ func (s *server) updateAPIKeyWithStore(w http.ResponseWriter, r *http.Request, r
 			data.ViewerRole = "admin"
 		}
 		index := slices.IndexFunc(data.APIKeys, func(key domain.APIKey) bool {
-			return key.ID == id && key.RevokedAt == nil && (key.CreatorID == actor.ID || workspaceAdminRole(data.ViewerRole))
+			return key.ID == id && key.RevokedAt == nil && personalAPIKey(key) && (key.CreatorID == actor.ID || workspaceAdminRole(data.ViewerRole))
 		})
 		if index < 0 {
 			return "", errNotFound
@@ -223,7 +212,15 @@ func (s *server) updateAPIKeyWithStore(w http.ResponseWriter, r *http.Request, r
 		current := &data.APIKeys[index]
 		before := *current
 		if input.nameSet {
-			if !repo.BoundedMetadataEnabled() {
+			if repo.BoundedMetadataEnabled() {
+				exists, err := repo.APIKeyNameExists(r.Context(), workspaceKey(r), current.CreatorID, name, id)
+				if err != nil {
+					return "", err
+				}
+				if exists {
+					return "", fmt.Errorf("%w: API key name already exists", errInvalid)
+				}
+			} else {
 				for _, existing := range data.APIKeys {
 					if existing.ID != id && existing.RevokedAt == nil && existing.CreatorID == current.CreatorID && strings.EqualFold(strings.TrimSpace(existing.Name), name) {
 						return "", fmt.Errorf("%w: API key name already exists", errInvalid)
@@ -244,7 +241,8 @@ func (s *server) updateAPIKeyWithStore(w http.ResponseWriter, r *http.Request, r
 			if input.teamIDsSet {
 				ids = teamIDs
 			}
-			if input.restrictionSet {
+			// A supplied list determines the mode unless the request specifies one.
+			if input.restrictionSet || teamIDs != nil {
 				restriction = strings.ToLower(restrictionValue)
 			}
 			if restriction == "" {
@@ -257,10 +255,18 @@ func (s *server) updateAPIKeyWithStore(w http.ResponseWriter, r *http.Request, r
 			if restriction != "all" && restriction != "selected" {
 				return "", fmt.Errorf("%w: teamRestriction must be all or selected", errInvalid)
 			}
-			for _, teamID := range ids {
+			// The settings form sends the whole selection even for a rename.
+			added := ids
+			if apiKeyTeamRestrictionSelected(before) {
+				added, _ = diffStrings(before.TeamIDs, ids)
+			}
+			for _, teamID := range added {
 				if !teamExists(data, teamID) {
 					return "", fmt.Errorf("%w: unknown team", errInvalid)
 				}
+			}
+			if !s.authDisabled && !repo.PersonalAPIKeyTeamsVisible(data, added) {
+				return "", fmt.Errorf("%w: unknown team", errInvalid)
 			}
 			if restriction == "selected" && len(ids) == 0 {
 				return "", fmt.Errorf("%w: selected team access requires at least one team", errInvalid)
@@ -292,7 +298,7 @@ func (s *server) rotateAPIKeySecretWithStore(w http.ResponseWriter, r *http.Requ
 	var rotated domain.APIKey
 	err := repo.MutateWorkspaceScoped(r.Context(), workspaceKey(r), "api_key.secret_rotated", id, nil, store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "apiKeys", ID: id}}}, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.APIKeys, func(key domain.APIKey) bool {
-			return key.ID == id && key.RevokedAt == nil && (key.CreatorID == actor.ID || strings.EqualFold(data.ViewerRole, "admin") || strings.EqualFold(data.ViewerRole, "owner"))
+			return key.ID == id && key.RevokedAt == nil && personalAPIKey(key) && (key.CreatorID == actor.ID || workspaceAdminRole(data.ViewerRole))
 		})
 		if index < 0 {
 			return errNotFound

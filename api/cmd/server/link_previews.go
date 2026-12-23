@@ -43,7 +43,7 @@ func (s *server) getLinkPreview(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "Turn on Notion in Settings › Connected accounts to preview links")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "could not read the connection")
+		writeStoreFailure(w, err, "could not read the connection")
 		return
 	}
 	link, err := url.Parse(strings.TrimSpace(r.URL.Query().Get("url")))
