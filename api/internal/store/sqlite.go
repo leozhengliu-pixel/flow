@@ -1673,40 +1673,20 @@ func (s *SQLiteStore) CycleForCalendar(ctx context.Context, id, token string) (d
 // storedCycleForCalendar reads the feed's cycle from SQL. The feed has no
 // session and nothing compared the installed copy with SQL for it, so the
 // copy only tells which workspace the cycle is in.
-func (s *SQLiteStore) storedCycleForCalendar(ctx context.Context, workspace, id, token string) (domain.Cycle, bool, error) {
-	var raw []byte
-	err := s.db.QueryRowContext(ctx, `SELECT `+s.residentRecordBodyColumn()+` FROM workspace_metadata_records WHERE workspace_key=? AND field='cycles' AND `+s.metadataRecordKeyEquals("record_key", "?"), workspace, id).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return s.unsplitCycleForCalendar(ctx, workspace, id, token)
-	}
-	if err != nil {
-		return domain.Cycle{}, false, err
-	}
-	if err := s.validateResidentRecordBody(raw); err != nil {
-		return domain.Cycle{}, false, err
-	}
-	var cycle domain.Cycle
-	if err := json.Unmarshal(raw, &cycle); err != nil {
-		return domain.Cycle{}, false, err
-	}
-	if cycle.ID != id || cycle.CalendarToken == "" || cycle.CalendarToken != token {
-		return domain.Cycle{}, false, nil
-	}
-	return cycle, true, nil
-}
-
-// unsplitCycleForCalendar finds the cycle where cycles have no rows of their
-// own: the workspace keeps the whole collection in its root document while an
-// ID is repeated or too long for a row. Otherwise the cycle is deleted.
-func (s *SQLiteStore) unsplitCycleForCalendar(ctx context.Context, workspace, id, token string) (cycle domain.Cycle, found bool, err error) {
-	err = s.withCurrentRecords(ctx, workspace, []string{"cycles"}, func(owner *ResourceRead) error {
+func (s *SQLiteStore) storedCycleForCalendar(ctx context.Context, workspace, id, token string) (cycle domain.Cycle, found bool, err error) {
+	err = s.withCurrentRecords(ctx, workspace, []string{"cycles", "teams", "teamSettings"}, func(owner *ResourceRead) error {
+		var policy domain.Bootstrap
+		if err := owner.directoryTeams(ctx, &policy, nil); err != nil {
+			return err
+		}
+		scope := NewDocumentLinkScope(policy.Teams, policy.TeamSettings)
 		return owner.visitNativeID(ctx, "cycles", id, func(_ int, node metadataLogicalNode) error {
 			value, err := owner.node(ctx, node, false)
 			if err != nil {
 				return err
 			}
 			candidate := value.Interface().(domain.Cycle)
-			if candidate.CalendarToken == "" || candidate.CalendarToken != token {
+			if candidate.CalendarToken == "" || candidate.CalendarToken != token || !scope.PublicLinkTeam(candidate.TeamID) {
 				return nil
 			}
 			cycle, found = exactCopyValue(value).Interface().(domain.Cycle), true

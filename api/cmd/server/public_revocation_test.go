@@ -60,7 +60,34 @@ func (p *revocationPeers) upload(t *testing.T) string {
 	return "/uploads/" + name
 }
 
+func restrictPublicTeam(t *testing.T, p *revocationPeers) int {
+	t.Helper()
+	err := p.service.store.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), p.data.Viewer)), p.workspace, "test.team_access", "", nil, func(data *domain.Bootstrap) error {
+		settings := data.TeamSettings["seed-open"]
+		settings.Access = "restricted"
+		data.TeamSettings["seed-open"] = settings
+		return nil
+	})
+	if err != nil {
+		t.Error(err)
+		return http.StatusInternalServerError
+	}
+	return http.StatusOK
+}
+
 func publicRevocations() []publicRevocation {
+	calendar := func(t *testing.T, p *revocationPeers, id string) string {
+		t.Helper()
+		err := p.service.store.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), p.data.Viewer)), p.workspace, "test.calendar", "", nil, func(data *domain.Bootstrap) error {
+			now := time.Now().UTC()
+			data.Cycles = append(data.Cycles, domain.Cycle{ID: id, TeamID: "seed-open", Name: revokedMarker + " open cycle", Status: "active", StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour), CalendarToken: "open-cycle-token"})
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "/api/calendar/cycles/" + id + ".ics?token=open-cycle-token"
+	}
 	var dashboard domain.Dashboard
 	return []publicRevocation{
 		{name: "dashboard link withdrawn", status: http.StatusNotFound,
@@ -83,6 +110,20 @@ func publicRevocations() []publicRevocation {
 			revoke: func(t *testing.T, p *revocationPeers) int {
 				return p.adminStatus(t, http.MethodPatch, "/api/workspaces/"+p.workspace+"/teams/seed-open", map[string]any{"private": true})
 			}},
+		{name: "dashboard team access restricted", status: http.StatusOK,
+			prepare: func(t *testing.T, p *revocationPeers) string {
+				created, path := p.sharedDashboard(t)
+				if status := p.adminStatus(t, http.MethodPatch, "/api/dashboards/"+created.ID, map[string]any{"name": "Shared"}); status != http.StatusOK {
+					t.Fatalf("rename: %d", status)
+				}
+				return path
+			},
+			revoke: restrictPublicTeam},
+		{name: "calendar team access restricted", status: http.StatusNotFound,
+			prepare: func(t *testing.T, p *revocationPeers) string {
+				return calendar(t, p, "open-cycle")
+			},
+			revoke: restrictPublicTeam},
 		{name: "issue link withdrawn", live: true, status: http.StatusNotFound,
 			prepare: func(t *testing.T, p *revocationPeers) string {
 				shared := authRequest[struct{ Token string }](t, p.admin, http.MethodPost, p.writerURL+"/api/issues/seed-issue/share", nil, p.workspace, http.StatusOK)
@@ -93,26 +134,17 @@ func publicRevocations() []publicRevocation {
 			}},
 		{name: "cycles of the calendar deleted", status: http.StatusNotFound,
 			prepare: func(t *testing.T, p *revocationPeers) string {
-				return authRequest[struct{ URL string }](t, p.admin, http.MethodPost, p.writerURL+"/api/cycles/seed-cycle/calendar-token", nil, p.workspace, http.StatusOK).URL
+				return calendar(t, p, "open-cycle")
 			},
 			revoke: func(t *testing.T, p *revocationPeers) int {
-				return p.adminStatus(t, http.MethodDelete, "/api/teams/seed-hidden/cycles", nil)
+				return p.adminStatus(t, http.MethodDelete, "/api/teams/seed-open/cycles", nil)
 			}},
 		{name: "cycles without their own rows deleted", status: http.StatusNotFound,
 			prepare: func(t *testing.T, p *revocationPeers) string {
-				// One ID too long for a row keeps all cycles in the root document.
-				err := p.service.store.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), p.data.Viewer)), p.workspace, "test.long_cycle", "", nil, func(data *domain.Bootstrap) error {
-					now := time.Now().UTC()
-					data.Cycles = append(data.Cycles, domain.Cycle{ID: strings.Repeat("long-cycle-", 20), TeamID: "seed-hidden", Name: revokedMarker + " long cycle", Status: "upcoming", StartsAt: now.Add(300 * time.Hour), EndsAt: now.Add(500 * time.Hour), CalendarToken: "long-cycle-token"})
-					return nil
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				return "/api/calendar/cycles/" + strings.Repeat("long-cycle-", 20) + ".ics?token=long-cycle-token"
+				return calendar(t, p, strings.Repeat("long-cycle-", 20))
 			},
 			revoke: func(t *testing.T, p *revocationPeers) int {
-				return p.adminStatus(t, http.MethodDelete, "/api/teams/seed-hidden/cycles", nil)
+				return p.adminStatus(t, http.MethodDelete, "/api/teams/seed-open/cycles", nil)
 			}},
 		{name: "second factor required for an upload", status: http.StatusNotFound, signedIn: true,
 			prepare: func(t *testing.T, p *revocationPeers) string { return p.upload(t) },
