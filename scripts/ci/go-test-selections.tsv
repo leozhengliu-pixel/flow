@@ -693,6 +693,7 @@ dialect	./cmd/server	TestScaleProjectDetailStalePolicyChanges
 dialect	./cmd/server	TestScaleProjectLinkedDocumentHTTPBudget
 dialect	./cmd/server	TestScaleProjectPointReadBudget
 dialect	./cmd/server	TestScaleProjectPointReadsDifferential
+dialect	./cmd/server	TestScaleProjectReads329
 dialect	./cmd/server	TestScaleProjectUpdateOutcomes
 dialect	./cmd/server	TestScaleProjectsManifestBudget
 dialect	./cmd/server	TestScalePublicDirectoriesIgnoreLegacyViewLane
