@@ -76,24 +76,35 @@ func (s *server) recordAgentRunConnectorWrite(ctx context.Context, run store.Age
 // agentRunLedger is the run's ledger as recorded so far, read from the stored entries when the decision is made
 // (whichever servers recorded them).
 func (s *server) agentRunLedger(ctx context.Context, run store.AgentRun) *agentWriteLedger {
+	ledger, err := s.readAgentRunLedger(ctx, run)
+	if err != nil {
+		log.Printf("agent run %s: ledger not read: %v", run.ID, err)
+	}
+	return ledger
+}
+
+func (s *server) readAgentRunLedger(ctx context.Context, run store.AgentRun) (*agentWriteLedger, error) {
 	ledger := &agentWriteLedger{}
-	if raw, found, err := s.store.AgentRunKey(ctx, run.ID, agentRunLedgerKey); err == nil && found {
-		_ = json.Unmarshal(raw, &ledger.outcomes)
+	raw, found, readErr := s.store.AgentRunKey(ctx, run.ID, agentRunLedgerKey)
+	if readErr == nil && found {
+		readErr = json.Unmarshal(raw, &ledger.outcomes)
 	}
 	rows, err := s.store.AgentRunToolCalls(ctx, run.ID)
 	if err != nil {
-		log.Printf("agent run %s: ledger not read: %v", run.ID, err)
+		return ledger, err
 	}
 	for _, raw := range rows {
 		if len(ledger.outcomes) >= agentRunLedgerMax {
 			break
 		}
 		var outcome agentWriteOutcome
-		if json.Unmarshal(raw, &outcome) == nil {
+		if err := json.Unmarshal(raw, &outcome); err == nil {
 			ledger.outcomes = append(ledger.outcomes, outcome)
+		} else {
+			readErr = err
 		}
 	}
-	return ledger
+	return ledger, readErr
 }
 
 // builtinOutcomeRequest is what a thread run was asked to do, for the outcome check: the person's latest message
@@ -108,30 +119,37 @@ func builtinOutcomeRequest(task domain.AgentTask, data domain.Bootstrap) string 
 
 // agentRunCheckedResponse is the response a worker run posts, checked against the run's ledger when the run did
 // not ask for its last word through the guard (which checked it then).
-func (s *server) agentRunCheckedResponse(r *http.Request, run store.AgentRun, task domain.AgentTask, body string) string {
+func (s *server) agentRunCheckedResponse(r *http.Request, run store.AgentRun, task domain.AgentTask, body string) (string, error) {
 	ctx := r.Context()
 	started := false
-	if state, found := s.workerRunGuardStateOf(ctx, run.ID); found {
+	state, found, err := s.readWorkerRunGuardState(ctx, run.ID)
+	if err != nil {
+		return "", err
+	}
+	if found {
 		if state.Finished {
-			return body
+			return body, nil
 		}
 		started = state.Started != nil
 	}
 	if body == agentNothingExecutedText(true) || body == agentNothingExecutedText(false) {
-		return body
+		return body, nil
 	}
-	data := domain.Bootstrap{}
-	if _, loaded, _, _, err := s.builtinRunRequest(r, task); err == nil {
-		data = loaded
+	_, data, _, _, err := s.builtinRunRequest(r, task)
+	if accessReadFailed(err) {
+		return "", err
 	}
 	request := builtinOutcomeRequest(task, data)
 	chinese := containsHan(request)
 	if len(data.Issues) == 1 {
 		chinese = chinese || containsHan(data.Issues[0].Title+data.Issues[0].Description)
 	}
-	ledger := s.agentRunLedger(ctx, run)
-	if !started && task.CodingSessionID == "" && s.agentUngroundedText(request, body, ledger) {
-		return agentNothingExecutedText(chinese)
+	ledger, err := s.readAgentRunLedger(ctx, run)
+	if err != nil {
+		return "", err
 	}
-	return ledger.report(body, chinese)
+	if !started && task.CodingSessionID == "" && s.agentUngroundedText(request, body, ledger) {
+		return agentNothingExecutedText(chinese), nil
+	}
+	return ledger.report(body, chinese), nil
 }
