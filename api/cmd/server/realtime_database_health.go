@@ -40,11 +40,16 @@ func writeRealtimeRetry(w http.ResponseWriter, err error) bool {
 	if !databaseReadUnavailable(err) && !errors.Is(err, store.ErrEventAccessStale) {
 		return false
 	}
+	requestRealtimeRetry(w)
+	return true
+}
+
+// requestRealtimeRetry asks the client of an open stream to connect again.
+func requestRealtimeRetry(w http.ResponseWriter) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(realtimeWriteTimeout))
 	if _, err := fmt.Fprintf(w, "retry: %d\n\n", busyDeadlineRetryAfter.Milliseconds()); err == nil {
 		flushRealtime(w)
 	}
-	return true
 }
 
 func (client *realtimeSocketClient) retryForDatabase(err error) bool {

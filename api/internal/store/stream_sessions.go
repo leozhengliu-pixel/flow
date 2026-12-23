@@ -13,6 +13,7 @@ type StreamSession struct{ WorkspaceID, SessionHash, UserID string }
 func SessionHash(token string) string { return tokenHash(token) }
 
 // ActiveStreamSession is what a workspace's sign-in rules judge a session by.
+// Its role is empty when the account is no active member of the workspace.
 type ActiveStreamSession struct {
 	CreatedAt, ExpiresAt time.Time
 	Role                 string
@@ -59,8 +60,7 @@ func (s *SQLiteStore) AccessEpochs(ctx context.Context, workspaceIDs []string) (
 }
 
 // ActiveStreamSessions returns the sessions that are signed in to an active
-// account with an active membership of its workspace. A session that is missing
-// from the result may no longer be served.
+// account. A session that is missing from the result has ended.
 func (s *SQLiteStore) ActiveStreamSessions(ctx context.Context, sessions []StreamSession) (map[StreamSession]ActiveStreamSession, error) {
 	active := map[StreamSession]ActiveStreamSession{}
 	ctx = s.db.withCriticalReads(ctx)
@@ -76,10 +76,10 @@ func (s *SQLiteStore) ActiveStreamSessions(ctx context.Context, sessions []Strea
 			chunk := list[:min(len(list), streamSessionChunk)]
 			list = list[len(chunk):]
 			in, args := bindList("s.token_hash", chunk)
-			rows, err := s.db.QueryContext(ctx, `SELECT s.token_hash,s.user_id,s.created_at,s.expires_at,m.role,COALESCE(p.provider,'legacy'),COALESCE(p.issuer,''),p.mfa_verified_at FROM auth_sessions s
+			rows, err := s.db.QueryContext(ctx, `SELECT s.token_hash,s.user_id,s.created_at,s.expires_at,COALESCE(m.role,''),COALESCE(p.provider,'legacy'),COALESCE(p.issuer,''),p.mfa_verified_at FROM auth_sessions s
 				JOIN auth_users u ON u.id=s.user_id AND u.active=1
-				JOIN workspace_memberships m ON m.user_id=s.user_id AND m.status='active'
-				LEFT JOIN auth_session_security p ON p.token_hash=s.token_hash WHERE m.workspace_id=? AND `+in, append([]any{workspaceID}, args...)...)
+				LEFT JOIN workspace_memberships m ON m.user_id=s.user_id AND m.status='active' AND m.workspace_id=?
+				LEFT JOIN auth_session_security p ON p.token_hash=s.token_hash WHERE `+in, append([]any{workspaceID}, args...)...)
 			if err != nil {
 				return nil, err
 			}

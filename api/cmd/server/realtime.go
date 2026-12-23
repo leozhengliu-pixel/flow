@@ -730,11 +730,7 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err = s.streamCredentialError(r.Context()); err != nil {
-		if errors.Is(err, errStreamCredentialEnded) {
-			writeError(w, http.StatusUnauthorized, "Your session has expired")
-		} else if !writeStoreReadUnavailable(w, err) {
-			writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
-		}
+		writeStreamCredentialError(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-cache, no-transform")

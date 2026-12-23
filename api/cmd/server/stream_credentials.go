@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -17,11 +18,17 @@ import (
 // An open event stream stays tied to the session or key it was opened with.
 //
 // Nothing is written to a stream on an answer about its credential that is
-// older than streamCredentialAge. One read answers for every stream open on
-// this server, and the streams that need it share it, so its cost follows the
-// time in which something is sent and not the number of streams or events.
-// A change made on this server, or announced by another one, is read at once;
-// the sweep ends the idle streams of a change that nobody announced.
+// older than streamCredentialAge, counted from the start of the read. Only a
+// read that takes longer than that is good for the frames that waited for it,
+// so with a slow database an answer is at most streamCredentialReadTimeout old.
+// One read answers for every stream open on this server, and the streams that
+// need it share it, so its cost follows the time in which something is sent
+// and not the number of streams or events. A change made on this server, or
+// announced by another one, is read at once; the sweep ends the idle streams
+// of a change that nobody announced.
+//
+// A read that fails gives no answer: nothing is sent and nobody loses access.
+// The next frame or sweep asks again.
 
 const (
 	streamCredentialAge         = time.Second
@@ -29,7 +36,10 @@ const (
 	streamCredentialReadTimeout = 3 * time.Second
 )
 
-var errStreamCredentialEnded = errors.New("the stream's session or key is no longer valid")
+var (
+	errStreamCredentialEnded = errors.New("the stream's session or key is no longer valid")
+	errStreamAccessRefused   = errors.New("the stream's session or key has no access to the workspace")
+)
 
 type streamCredentialKey struct{}
 
@@ -42,7 +52,7 @@ type streamCredential struct {
 	end         context.CancelFunc
 
 	// Guarded by streamCredentials.mu.
-	ended     bool
+	ended     error
 	checkedAt time.Time // when the read of the last answer began
 	epoch     string    // the access epoch that answer was read under
 	expiresAt time.Time
@@ -68,11 +78,13 @@ type streamCredentialRead struct {
 	streams []*streamCredential
 	epochs  []string // the epoch of each stream's last answer
 	done    chan struct{}
-	err     error
+	// Written before done is closed.
+	failed map[*streamCredential]error
 }
 
 type streamCredentialAnswer struct {
-	valid     bool
+	refused   error
+	failed    error // there is no answer
 	epoch     string
 	expiresAt time.Time
 }
@@ -117,11 +129,11 @@ func (s *server) streamCredentialError(ctx context.Context) error {
 		streams.mu.Lock()
 		now := time.Now()
 		if !credential.expiresAt.IsZero() && !now.Before(credential.expiresAt) {
-			credential.ended = true
+			credential.ended = errStreamCredentialEnded
 		}
-		if credential.ended {
+		if err := credential.ended; err != nil {
 			streams.mu.Unlock()
-			return errStreamCredentialEnded
+			return err
 		}
 		// A slow read that began after the question answers it at any age.
 		if now.Sub(credential.checkedAt) <= streamCredentialAge || credential.checkedAt.After(asked) {
@@ -135,11 +147,15 @@ func (s *server) streamCredentialError(ctx context.Context) error {
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			// The read closes the streams it refuses before it is done.
+			streams.mu.Lock()
+			err := credential.ended
+			streams.mu.Unlock()
+			return cmp.Or(err, ctx.Err())
 		case <-read.done:
 		}
-		if read.err != nil {
-			return read.err
+		if err := read.failed[credential]; err != nil {
+			return err
 		}
 	}
 }
@@ -148,10 +164,29 @@ func (s *server) streamCredentialError(ctx context.Context) error {
 // started. Without an answer the client is asked to reconnect.
 func (s *server) streamWritable(w http.ResponseWriter, r *http.Request) bool {
 	err := s.streamCredentialError(r.Context())
-	if err != nil && !errors.Is(err, errStreamCredentialEnded) {
-		writeRealtimeRetry(w, err)
+	if err != nil && !streamRefused(err) {
+		requestRealtimeRetry(w)
 	}
 	return err == nil
+}
+
+// streamRefused tells a decision about the credential from a missing answer.
+func streamRefused(err error) bool {
+	return errors.Is(err, errStreamCredentialEnded) || errors.Is(err, errStreamAccessRefused)
+}
+
+// writeStreamCredentialError answers an opening like any other request of the
+// credential: 401 asks for a new sign-in, 403 is the workspace's decision.
+func writeStreamCredentialError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errStreamCredentialEnded):
+		writeError(w, http.StatusUnauthorized, "Your session has expired")
+	case errors.Is(err, errStreamAccessRefused):
+		writeError(w, http.StatusForbidden, "You don't have access to this workspace")
+	case !writeStoreReadUnavailable(w, err):
+		setRetryAfter(w, busyDeadlineRetryAfter)
+		writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
+	}
 }
 
 func (s *server) beginStreamCredentialReadLocked() *streamCredentialRead {
@@ -162,7 +197,7 @@ func (s *server) beginStreamCredentialReadLocked() *streamCredentialRead {
 	streams.reads++
 	read := &streamCredentialRead{number: streams.reads, began: time.Now(), done: make(chan struct{})}
 	for credential := range streams.open {
-		if !credential.ended {
+		if credential.ended == nil {
 			read.streams = append(read.streams, credential)
 			read.epochs = append(read.epochs, credential.epoch)
 		}
@@ -181,19 +216,19 @@ func (s *server) readStreamCredentials(ctx context.Context, read *streamCredenti
 	}
 	ctx, cancel := context.WithTimeout(ctx, streamCredentialReadTimeout)
 	defer cancel()
-	answers, err := s.checkStreamCredentials(ctx, read)
+	answers := s.checkStreamCredentials(ctx, read)
 	ended := []*streamCredential{}
 	streams.mu.Lock()
-	read.err = err
-	if err == nil {
-		for i, credential := range read.streams {
-			switch answer := answers[i]; {
-			case !answer.valid:
-				credential.ended = true
-				ended = append(ended, credential)
-			case read.number > credential.staleThrough:
-				credential.checkedAt, credential.epoch, credential.expiresAt = read.began, answer.epoch, answer.expiresAt
-			}
+	read.failed = map[*streamCredential]error{}
+	for i, credential := range read.streams {
+		switch answer := answers[i]; {
+		case answer.failed != nil:
+			read.failed[credential] = answer.failed
+		case answer.refused != nil:
+			credential.ended = answer.refused
+			ended = append(ended, credential)
+		case read.number > credential.staleThrough:
+			credential.checkedAt, credential.epoch, credential.expiresAt = read.began, answer.epoch, answer.expiresAt
 		}
 	}
 	streams.read = nil
@@ -209,8 +244,9 @@ func (s *server) readStreamCredentials(ctx context.Context, read *streamCredenti
 }
 
 // checkStreamCredentials reads the epochs first: a change made during the
-// reads that follow moves them again and is found by the next read.
-func (s *server) checkStreamCredentials(ctx context.Context, read *streamCredentialRead) ([]streamCredentialAnswer, error) {
+// reads that follow moves them again and is found by the next read. A read
+// that fails leaves the streams it was for without an answer, and only those.
+func (s *server) checkStreamCredentials(ctx context.Context, read *streamCredentialRead) []streamCredentialAnswer {
 	answers := make([]streamCredentialAnswer, len(read.streams))
 	workspaces, listed := []string{}, map[string]bool{}
 	for _, credential := range read.streams {
@@ -221,125 +257,138 @@ func (s *server) checkStreamCredentials(ctx context.Context, read *streamCredent
 	}
 	epochs, err := s.store.AccessEpochs(ctx, workspaces)
 	if err != nil {
-		return nil, err
+		for i := range answers {
+			answers[i].failed = err
+		}
+		return answers
 	}
 	now := time.Now()
-	unchecked := []int{}
-	sessions := []store.StreamSession{}
+	sessions := map[string][]int{}
+	keys, applicationKeys := []int{}, []int{}
 	for i, credential := range read.streams {
-		epoch := epochs[credential.workspaceID]
-		if epoch != "" && epoch == read.epochs[i] && !keyFollowsAnotherWorkspace(credential.admitted.apiKey) {
+		epoch, key := epochs[credential.workspaceID], credential.admitted.apiKey
+		answers[i].epoch = epoch
+		switch {
+		case epoch != "" && epoch == read.epochs[i] && !keyFollowsAnotherWorkspace(key):
 			// The lifetime cannot have changed under the same epoch either.
-			answers[i] = streamCredentialAnswer{valid: credential.expiresAt.IsZero() || now.Before(credential.expiresAt), epoch: epoch, expiresAt: credential.expiresAt}
+			answers[i].expiresAt = credential.expiresAt
+			if !credential.expiresAt.IsZero() && !now.Before(credential.expiresAt) {
+				answers[i].refused = errStreamCredentialEnded
+			}
+		case key == nil:
+			sessions[credential.workspaceID] = append(sessions[credential.workspaceID], i)
+		case key.OAuthClientID == "":
+			keys = append(keys, i)
+		default:
+			applicationKeys = append(applicationKeys, i)
+		}
+	}
+	for _, listed := range sessions {
+		s.checkStreamSessions(ctx, read, listed, answers)
+	}
+	// The keys of applications come last: only their reads wait for room in
+	// the work budget, and they share the time of this read with the others.
+	s.checkStreamKeys(ctx, read, append(keys, applicationKeys...), answers)
+	return answers
+}
+
+// checkStreamSessions applies the sign-in rules of the collaboration sockets to
+// the sessions of one workspace. Sessions that signed in alike share the
+// answer. The rules are read together with the epoch, not taken from this
+// server's copy of the workspace, which can be older.
+func (s *server) checkStreamSessions(ctx context.Context, read *streamCredentialRead, listed []int, answers []streamCredentialAnswer) {
+	sessions := []store.StreamSession{}
+	for _, i := range listed {
+		sessions = append(sessions, read.streams[i].session)
+	}
+	active, err := s.store.ActiveStreamSessions(ctx, sessions)
+	var policy domain.Bootstrap
+	if err == nil && len(active) > 0 {
+		policy, err = s.store.SignInPolicy(ctx, read.streams[listed[0]].workspace)
+	}
+	if err != nil {
+		for _, i := range listed {
+			answers[i].failed = err
+		}
+		return
+	}
+	type signIn struct {
+		role, provider, issuer string
+		secondFactor           bool
+	}
+	allowed := map[signIn]bool{}
+	for _, i := range listed {
+		session, found := active[read.streams[i].session]
+		if !found {
+			answers[i].refused = errStreamCredentialEnded
 			continue
 		}
-		answers[i].epoch = epoch
-		unchecked = append(unchecked, i)
-		if credential.admitted.apiKey == nil {
-			sessions = append(sessions, credential.session)
+		if session.Role == "" {
+			answers[i].refused = errStreamAccessRefused
+			continue
+		}
+		expires := session.CreatedAt.Add(workspaceSessionDuration(policy.WorkspaceSettings))
+		if session.ExpiresAt.Before(expires) {
+			expires = session.ExpiresAt
+		}
+		answers[i].expiresAt = expires
+		auth := session.Authentication
+		alike := signIn{session.Role, auth.Provider, auth.Issuer, auth.MFAVerifiedAt != nil}
+		if _, checked := allowed[alike]; !checked {
+			allowed[alike] = signInPolicyFailure(policy, auth, allowedAuthenticationMethod(policy, session.Role, auth), false) == nil
+		}
+		switch {
+		case !time.Now().Before(expires):
+			answers[i].refused = errStreamCredentialEnded
+		case !allowed[alike]:
+			answers[i].refused = errStreamAccessRefused
 		}
 	}
-	var active map[store.StreamSession]store.ActiveStreamSession
-	if len(sessions) > 0 {
-		if active, err = s.store.ActiveStreamSessions(ctx, sessions); err != nil {
-			return nil, err
-		}
+}
+
+func (s *server) checkStreamKeys(ctx context.Context, read *streamCredentialRead, listed []int, answers []streamCredentialAnswer) {
+	type identity struct{ workspace, hash, userID string }
+	type lookup struct {
+		current *store.APIKeyAuthentication
+		err     error
 	}
-	rules := streamSignInRules{server: s, policies: map[string]domain.Bootstrap{}, refused: map[streamSignIn]bool{}}
-	type keyIdentity struct{ workspace, hash, userID string }
-	keys := map[keyIdentity]*store.APIKeyAuthentication{}
-	for _, i := range unchecked {
+	checked := map[identity]lookup{}
+	for _, i := range listed {
 		credential := read.streams[i]
 		key := credential.admitted.apiKey
-		if key == nil {
-			session, found := active[credential.session]
-			if !found {
-				continue
-			}
-			if answers[i].valid, answers[i].expiresAt, err = rules.allow(ctx, credential, session); err != nil {
-				return nil, err
-			}
-			if !s.store.BoundedMetadataEnabled() {
-				// The identity providers then come from this server's copy of
-				// the workspace, which can be older than the epoch.
-				answers[i].epoch = ""
-			}
-			continue
+		id := identity{credential.workspace, key.SecretHash, credential.admitted.userID}
+		found, ok := checked[id]
+		if !ok {
+			found.current, found.err = s.readStreamKey(ctx, credential)
+			checked[id] = found
 		}
-		identity := keyIdentity{credential.workspace, key.SecretHash, credential.admitted.userID}
-		current, checked := keys[identity]
-		if !checked {
-			if current, err = s.readStreamKey(ctx, credential); err != nil {
-				return nil, err
-			}
-			keys[identity] = current
-		}
-		if current != nil && admittedKeyPolicyHolds(credential.request, key, current.Key) {
-			answers[i].valid = true
-			if current.Key.ExpiresAt != nil {
-				answers[i].expiresAt = *current.Key.ExpiresAt
-			}
+		switch {
+		case found.err != nil:
+			answers[i].failed = found.err
+		case found.current == nil:
+			answers[i].refused = errStreamCredentialEnded
+		case !admittedKeyPolicyHolds(credential.request, key, found.current.Key):
+			answers[i].refused = errStreamAccessRefused
+		case found.current.Key.ExpiresAt != nil:
+			answers[i].expiresAt = *found.current.Key.ExpiresAt
 		}
 	}
-	return answers, nil
 }
 
-// streamSignInRules applies the sign-in rules of the collaboration sockets to
-// the sessions of one read. Sessions that signed in alike share the answer.
-type streamSignInRules struct {
-	server   *server
-	policies map[string]domain.Bootstrap
-	refused  map[streamSignIn]bool
-}
-
-type streamSignIn struct {
-	workspace, role, provider, issuer string
-	secondFactor                      bool
-}
-
-func (rules *streamSignInRules) allow(ctx context.Context, credential *streamCredential, session store.ActiveStreamSession) (bool, time.Time, error) {
-	policy, read := rules.policies[credential.workspaceID]
-	if !read {
-		var err error
-		if policy, err = rules.server.store.SignInPolicy(ctx, credential.workspace); err != nil {
-			return false, time.Time{}, err
-		}
-		rules.policies[credential.workspaceID] = policy
-	}
-	expires := session.CreatedAt.Add(workspaceSessionDuration(policy.WorkspaceSettings))
-	if session.ExpiresAt.Before(expires) {
-		expires = session.ExpiresAt
-	}
-	auth := session.Authentication
-	signIn := streamSignIn{credential.workspaceID, session.Role, auth.Provider, auth.Issuer, auth.MFAVerifiedAt != nil}
-	refused, checked := rules.refused[signIn]
-	if !checked {
-		failure := rules.server.workspaceAuthenticationFailure(ctx, credential.workspace, policy, session.Role, policyPrincipal{auth: auth, found: true}, false)
-		if failure != nil && failure.cause != nil {
-			return false, time.Time{}, failure.cause
-		}
-		refused = failure != nil
-		rules.refused[signIn] = refused
-	}
-	return !refused && time.Now().Before(expires), expires, nil
-}
-
-// readStreamKey returns nil for a key that may no longer be used. An error
-// says that this could not be read.
+// readStreamKey returns nil for a key that may no longer be used. Any error
+// but the store's own refusal says that this could not be read.
 func (s *server) readStreamKey(ctx context.Context, credential *streamCredential) (*store.APIKeyAuthentication, error) {
 	ctx, release := beginIndependentMetadataOutputReads(ctx)
 	defer release()
 	current, err := s.recheckAdmittedAPIKey(ctx, credential.workspace, credential.admitted)
-	if err == nil {
+	switch {
+	case err == nil:
 		return &current, nil
+	case errors.Is(err, store.ErrAuthForbidden), errors.Is(err, store.ErrAuthInvalid), errors.Is(err, store.ErrAuthExpired), errors.Is(err, sql.ErrNoRows):
+		return nil, nil
 	}
-	if databaseReadUnavailable(err) || errors.Is(err, context.Canceled) {
-		return nil, err
-	}
-	if !errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrAuthInvalid) && !errors.Is(err, store.ErrAuthExpired) && !errors.Is(err, sql.ErrNoRows) {
-		slog.Warn("stream key check failed", "cause", requestErrorCode(err))
-	}
-	return nil, nil
+	slog.Warn("stream key check failed", "cause", requestErrorCode(err))
+	return nil, err
 }
 
 // The application behind these keys can live in another workspace, whose
@@ -358,7 +407,7 @@ func (s *server) recheckStreamCredentials(match func(*streamCredential) bool) {
 	defer streams.mu.Unlock()
 	matched := false
 	for credential := range streams.open {
-		if !credential.ended && match(credential) {
+		if credential.ended == nil && match(credential) {
 			credential.staleThrough, credential.checkedAt = streams.reads, time.Time{}
 			matched = true
 		}
@@ -374,9 +423,11 @@ func (s *server) recheckStreamCredentials(match func(*streamCredential) bool) {
 }
 
 // queueStreamCredentialCheck follows an applied change that can end a key or
-// a membership. Sessions and accounts arrive through accountAccessChanged.
+// a membership, or that can change the workspace's sign-in rules. Sessions and
+// accounts arrive through accountAccessChanged.
 func (s *server) queueStreamCredentialCheck(workspace string, event domain.RealtimeEvent) {
-	for _, prefix := range []string{"api_key.", "oauth", "application.", "workspace_member.", "account."} {
+	for _, prefix := range []string{"api_key.", "oauth", "application.", "workspace_member.", "account.",
+		"identity_provider.", "workspace_preferences.updated", "workspace.settings_updated", "workspace.updated", "workspace.deleted"} {
 		if strings.HasPrefix(event.Type, prefix) {
 			s.recheckStreamCredentials(func(credential *streamCredential) bool { return credential.workspace == workspace })
 			return
