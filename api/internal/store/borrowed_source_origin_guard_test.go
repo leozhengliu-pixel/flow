@@ -34,6 +34,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// the owned document mutation. The card carries only uploaded file metadata.
 	// The request supplies live policy checks and receives only the selected
 	// workspace settings. The document index shares its collection's owner.
+	// Team creation reads the shared default state ID without retaining the workspace.
 	// server/main.go binds the checkpoint route to the normal authorization
 	// middleware. Its validator and snapshot cache own their body reservations.
 	// The unpack subcommand exits before creating any serving or reader scope.
@@ -99,6 +100,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// the person an application acts for is authorized for it.
 	// internalToolActor keeps the requester's IssueQueryAccess result for the
 	// call. The handlers in main.go check the stored target without retaining it.
+	// Shared views check team policy in the same read as the view and project.
+	// Cycle resources use the owning read or mutation and filter response copies only.
 	// Edits of project and initiative links, and a project's creation with
 	// links, pass the policy epoch of their access decision as a string in the
 	// write context. The writers compare it
@@ -135,23 +138,23 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go":  "82655ecadfc0a22f8a2178314f1b9a8dfa2aa781bd93c42ceb24348e58e853d8",
+		"../../cmd/server/advanced_features.go":  "12f6cb51c9bbade466db0b4815c5850cfff296e4e7a8449cc2f43c16ec3e273f",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "bb57842e6ea15bc0c3e605a64f8d3dbfefbe2d0aaae247521cafafa0a7938a65",
+		"../../cmd/server/main.go":               "d21ecd8f747c08980b889a047983c8023382d517c6aaeeb85a30c68b137c8f93",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
 		// Background comment-action generator: borrows the issue bootstrap
 		// projection for its own run; never reaches request authorization.
 		"../../cmd/server/comment_action_writes.go": "5e91ec4b24eadba1376c93e62ee3e0bfd7ffaef9b146f5528987b6af07c5b0b6",
-		"../../cmd/server/general_bootstrap.go":     "a3b879f7b5330af0903415391b039e34902421768f65d95cdca311b5ee4f810e",
+		"../../cmd/server/general_bootstrap.go":     "bcd3c5b20e3fbd86cc3ea738c988decfb153cfe47c436526f0e8485b9222936f",
 		// The bootstrap batch publishes only the encoded body and delivery
 		// stamps, after the owned read and its SQL snapshot have closed.
 		// Leaving bodies out (#309) clones the read's project and document
 		// slices before clearing them, so the borrowed image is never written.
 		// A bounded read is asked to leave them out of its own projection
 		// (a context flag only; no new source, scope filter or carrier).
-		"../../cmd/server/issue_bootstrap_stream.go": "f7a8ed715f5202fa8b0cd76dcc1a65ab078c931d504375c1dad7680457f484a9",
+		"../../cmd/server/issue_bootstrap_stream.go": "57983101c6154328269825e5f1e60fa590f62be73e4933471fe4b85a18a0d22b",
 		"../../cmd/server/issue_create_targets.go":   "c8388a8f95c5cfb9c8d9771677cc490af631738391bdb5766b2dc1e3ca78218b",
 		// Create policy keeps its installed generation and projection under the returned release.
 		"issue_create_policy.go": "116fb1896a77fd4867edebbb7e66eaf1ca65f42c9d4800dab910db0651ecacb4",
@@ -272,7 +275,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"review_list.go": "4a085540dabb337cfc7f121c81628ff2b27feecf58ca4837bf733e913f99a395",
 		// Shared views reject inherited SQL readers. The recovery snapshot
 		// releases its connection before the live token and privacy check.
-		"bounded_views_personal.go": "722b4780ddf414d31e0fa2a6b826ed7406f4a23f6ddad3ed6cd714bf9a90d311",
+		"bounded_views_personal.go": "8b250d491377bb8d20b8f530c8a2146927eb0c96600426c411760a88cc81e3f6",
 		// Progress owns a repeatable SQL snapshot for the project and its
 		// policy. Only the paged points survive rollback and live validation.
 		"project_progress_read.go": "5d2bd375a1495cbbc3aa6c2be1846de311b080ceeecf4f84ef8483ce3dcf7930",

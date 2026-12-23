@@ -121,6 +121,15 @@ func (scope *DocumentLinkScope) TeamClosed(teamID string) bool {
 	return scope.teamClosed(teamID)
 }
 
+// PublicLinkTeam reports whether a public link can show this team's content.
+func (scope *DocumentLinkScope) PublicLinkTeam(teamID string) bool {
+	if teamID == "" || scope.TeamClosed(teamID) {
+		return false
+	}
+	team := scope.byID[teamID]
+	return team.RetiredAt == nil && team.ArchivedAt == nil
+}
+
 // BlankHiddenTemplateDefaults clears the default templates a projected team's
 // settings name (for members, for non-members, for projects) when the
 // projection left that template out: the viewer would otherwise learn the id

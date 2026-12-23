@@ -238,6 +238,7 @@ import { useAccountLanguage, useI18n } from "@/i18n/i18n";
 import { RouteNotFound } from "@/components/layout/route-not-found";
 import {
   agentPath,
+  canCanonicalizeRoute,
   newAgentSkillPath,
   apiKeyPath,
   apiKeyEditPath,
@@ -5368,8 +5369,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   useEffect(() => {
     if (!data) return;
     const workspace = data.workspace.urlKey;
-    // A workspace switch can render the new route before its bootstrap replaces the old snapshot.
-    if (!routeBelongsToWorkspace(route, workspace)) return;
+    if (!canCanonicalizeRoute(route, workspace, location, window.location)) return;
     if (route.kind === "root" || route.kind === "workspace-root") {
       const preference = data.userSettings[data.viewer.id]?.homeView;
       const homeView = preference && !preference.includes('(default)') ? preference : data.workspaceSettings.defaultHomeView ?? 'agent';
@@ -5739,10 +5739,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
   }, [
     data,
-    location.hash,
-    location.pathname,
-    location.search,
-    location.state,
+    location,
     navigateTo,
     route,
     selectedCycle,
