@@ -640,7 +640,29 @@ func metadataFieldByName(name string) (metadataField, bool) {
 // so the normal delta writer sees it, and conflict if another writer won.
 // Owner checks are reads only: taking owner locks here would interleave
 // settings and owner keys in a multi-record write.
-func materializeMetadataDefault(ctx context.Context, tx *sqlTx, workspace, name, key string, base []byte) (bool, error) {
+func materializeMetadataDefault(ctx context.Context, tx *sqlTx, workspace, name, key string, base, ours []byte) (bool, error) {
+	// Extra locks can include unchanged records. Each load also gives
+	// unstored user settings a fresh timestamp, which alone is not an edit.
+	if bytes.Equal(base, ours) {
+		return false, nil
+	}
+	if name == "userSettings" {
+		var before, after domain.UserSettings
+		if err := unmarshalMetadataRecord(base, &before); err != nil {
+			return false, err
+		}
+		if err := unmarshalMetadataRecord(ours, &after); err != nil {
+			return false, err
+		}
+		before.UpdatedAt = after.UpdatedAt
+		// An unset comment action preference already means enabled.
+		if before.CommentActionsEnabled() == after.CommentActionsEnabled() {
+			before.SuggestedActionsOnComments = after.SuggestedActionsOnComments
+		}
+		if reflect.DeepEqual(before, after) {
+			return false, nil
+		}
+	}
 	insert := func(id string, order int, raw []byte) error {
 		result, err := tx.ExecContext(ctx, `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,?,?) ON CONFLICT(workspace_key,field,record_key) DO NOTHING`, workspace, name, id, order, StripJSONNUL(raw))
 		if err != nil {
@@ -881,8 +903,12 @@ func (s *SQLiteStore) rebaseMetadata(ctx context.Context, tx *sqlTx, workspace s
 			if err != nil {
 				return nil, false, err
 			}
-			if !exists {
-				created, err := materializeMetadataDefault(ctx, tx, workspace, name, key, base)
+			if !exists && (name == "teamSettings" || name == "userSettings" || name == "projectStatuses") {
+				ours, err := encodeRebaseMetadataRecord(ctx, recordOwner, mine)
+				if err != nil {
+					return nil, false, err
+				}
+				created, err := materializeMetadataDefault(ctx, tx, workspace, name, key, base, ours)
 				if err != nil {
 					return nil, false, err
 				}
@@ -892,7 +918,7 @@ func (s *SQLiteStore) rebaseMetadata(ctx context.Context, tx *sqlTx, workspace s
 				if created {
 					continue
 				}
-			} else {
+			} else if exists {
 				if packed {
 					var err error
 					row, err = s.resolveStoredDocument(ctx, tx, workspace, name, row, recordOwner)
@@ -1377,7 +1403,7 @@ func rebaseMetadataRecordWrite(ctx context.Context, tx *sqlTx, workspace string,
 	conflict := &metadataConflictError{keys: []metadataRecordKey{{name, key}}}
 	switch {
 	case !exists && base != nil:
-		created, err := materializeMetadataDefault(ctx, tx, workspace, name, key, base)
+		created, err := materializeMetadataDefault(ctx, tx, workspace, name, key, base, ours)
 		if !created || err != nil {
 			return nil, false, err
 		}

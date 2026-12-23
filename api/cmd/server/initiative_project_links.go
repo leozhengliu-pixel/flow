@@ -98,6 +98,12 @@ func (s *server) answerProjectEdit(w http.ResponseWriter, r *http.Request, id st
 			return removable, epoch, err
 		}
 		access, err := s.store.ResolveAccess(r.Context(), workspaceKey(r), authUser(r).ID, documentRecordCredential(r))
+		if input.TeamIDs == nil && input.Initiatives == nil && errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrResourceAccessChanged) {
+			// Nothing in this edit depends on the access: an internal call may
+			// name no person or workspace. The answer then names no team.
+			shown = func(string) bool { return false }
+			return removable, epoch, nil
+		}
 		if err != nil {
 			return nil, "", err
 		}
@@ -132,6 +138,10 @@ func (s *server) answerLinkWrite(w http.ResponseWriter, r *http.Request, success
 		var refused linkRefusal
 		if errors.As(err, &refused) {
 			writeError(w, http.StatusForbidden, refused.Error())
+			return
+		}
+		if errors.Is(err, store.ErrDatabaseUnavailable) || store.IsDatabaseConnectionError(err) {
+			respondMutation(w, err, success, nil) // The answer of the write.
 			return
 		}
 		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 3 {

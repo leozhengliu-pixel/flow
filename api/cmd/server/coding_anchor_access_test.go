@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -331,7 +332,7 @@ func TestCodingLoopAnchorBatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if count != 1 || len(got) != 2 || got[ids[0]] != "task-"+ids[0] || got[ids[2]] != "task-"+ids[2] {
+		if count != 1 || len(got.visible) != 2 || got.visible[ids[0]] != "task-"+ids[0] || got.visible[ids[2]] != "task-"+ids[2] {
 			t.Fatalf("visible loop anchors = %v in %d statements", got, count)
 		}
 		r = f.literalRequest(owner, nil, nil)
@@ -342,8 +343,79 @@ func TestCodingLoopAnchorBatch(t *testing.T) {
 		count = 0
 		r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) { count++ }))
 		got, err = s.visibleCodingLoopAnchors(r, workspace, ids)
-		if err != nil || count != 1 || got[ids[3]] != "task-"+ids[3] {
+		if err != nil || count != 1 || got.visible[ids[3]] != "task-"+ids[3] {
 			t.Fatalf("creator's loop history = %v in %d statements: %v", got, count, err)
+		}
+	}
+}
+
+func TestCodingLoopTaskHistoryAfterRename(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		join := func(role string) domain.User {
+			_, user := resourceAccessScaleJoin(t, f, role, idgen.New("history-")+"@example.test", role)
+			return user
+		}
+		creator, other, admin := join("member"), join("member"), join("admin")
+		workspace := f.data.Workspace
+		oldKey := workspace.URLKey
+		loopID, runID := idgen.New("loop-"), idgen.New("run-")
+		start := func(key string) domain.AgentTask {
+			t.Helper()
+			id := idgen.New("session-")
+			task := domain.AgentTask{ID: "coding_" + id, WorkspaceKey: key, CreatorID: creator.ID, ResourceType: codingAnchorLoop, ResourceID: runID, CodingSessionID: id, Status: "pending"}
+			session := domain.CodingSession{ID: id, WorkspaceKey: key, AgentSessionID: task.ID, CreatorID: creator.ID, Source: domain.CodingSourceLoop, SourceID: runID, LoopID: loopID, CreatedAt: time.Now().UTC()}
+			if _, created, err := repo.CreateCodingSession(t.Context(), session, task, "loop:"+loopID+":"+runID+":"+runID); err != nil || !created {
+				t.Fatalf("create coding session: created=%v err=%v", created, err)
+			}
+			return task
+		}
+		original := start(oldKey)
+		workspace.URLKey += "-renamed"
+		ctx, scope := store.WithColdScope(t.Context(), "PATCH /api/workspaces/{workspaceKey}")
+		defer scope.Close()
+		if _, err := repo.UpdateWorkspace(ctx, oldKey, workspace); err != nil {
+			t.Fatal(err)
+		}
+		f.resources.workspaces[0] = workspace.URLKey
+		f.data.Workspace = workspace
+		// A late write under the previous key uses the same run's idempotency key.
+		late := start(oldKey)
+		if _, err := repo.AdoptRenamedWorkspaceRows(ctx, time.Now().Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.CodingSession(ctx, workspace.URLKey, original.CodingSessionID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.CodingSession(ctx, workspace.URLKey, late.CodingSessionID); !errors.Is(err, store.ErrCodingNotFound) {
+			t.Fatalf("late session after adoption: %v", err)
+		}
+		if task, err := repo.AgentTask(ctx, workspace.URLKey, late.ID); err != nil || task.CodingSessionID != late.CodingSessionID {
+			t.Fatalf("late task after adoption: %v", err)
+		}
+
+		fixture := policyDifferentialFixture{scalePlatformFixture: f}
+		s := &server{store: repo}
+		limited := &domain.APIKey{TeamRestriction: "selected", TeamIDs: []string{"team"}}
+		for _, tc := range []struct {
+			user domain.User
+			key  *domain.APIKey
+			want int
+		}{
+			{creator, nil, http.StatusOK}, {admin, nil, http.StatusOK}, {f.data.Viewer, nil, http.StatusOK},
+			{other, nil, http.StatusNotFound}, {creator, limited, http.StatusNotFound}, {admin, limited, http.StatusNotFound},
+		} {
+			r := fixture.literalRequest(tc.user, tc.key, nil)
+			r.Method, r.URL.Path = http.MethodGet, "/api/agent-tasks/"+late.ID
+			r.SetPathValue("id", late.ID)
+			w := httptest.NewRecorder()
+			scaleCallWithOutputOwner(s, w, r, (*server).getApplicationAgentTask)
+			if w.Code != tc.want || strings.Contains(w.Body.String(), late.ID) != (tc.want == http.StatusOK) {
+				t.Errorf("task history as %s limited=%t: got %d, want %d", tc.user.ID, tc.key != nil, w.Code, tc.want)
+			}
+			if _, _, err := s.authorizedAgentTask(r, late.ID, true); !errors.Is(err, errNotFound) {
+				t.Errorf("editing task history: %v", err)
+			}
 		}
 	}
 }
@@ -410,7 +482,7 @@ func TestCodingLoopReadFailures(t *testing.T) {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithCancel(ctx)
 				ctx = store.WithSQLStatementObserver(ctx, func(query string) {
-					if restore == nil && strings.Contains(query, "FROM coding_sessions c JOIN application_agent_tasks") {
+					if restore == nil && strings.Contains(query, "FROM coding_sessions c LEFT JOIN application_agent_tasks") {
 						if tc.stage == "anchors" {
 							cancel()
 							restore = cancel

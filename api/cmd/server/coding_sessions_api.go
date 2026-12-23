@@ -445,7 +445,7 @@ func (s *server) listCodingSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	sessions = coding.FilterSessions(sessions, func(session domain.CodingSession) bool {
 		if !s.authDisabled && codingLoopSession(session) {
-			return session.AgentSessionID != "" && loops[session.ID] == session.AgentSessionID
+			return session.AgentSessionID != "" && loops.visible[session.ID] == session.AgentSessionID
 		}
 		return s.codingSessionAnchorAccess(r, session, false) == nil
 	})

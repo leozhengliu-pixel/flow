@@ -1060,7 +1060,9 @@ type CodingLoopAnchor struct {
 }
 
 // CodingLoopAnchors reads the bindings for one page of sessions or tasks.
-func (s *SQLiteStore) CodingLoopAnchors(ctx context.Context, workspace string, ids []string) ([]CodingLoopAnchor, error) {
+// Only an absent session is missing. Keep rows with a different or absent
+// task in the result so they cannot qualify for task history.
+func (s *SQLiteStore) CodingLoopAnchors(ctx context.Context, workspace string, ids []string) (map[string]CodingLoopAnchor, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -1069,14 +1071,14 @@ func (s *SQLiteStore) CodingLoopAnchors(ctx context.Context, workspace string, i
 		args = append(args, id)
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT c.id, COALESCE(`+s.jsonText("c.data", "loopId")+`,''), a.data
-		FROM coding_sessions c JOIN application_agent_tasks a
-		ON a.workspace_key=c.workspace_key AND a.id=c.agent_session_id
-		WHERE c.workspace_key=? AND c.issue_id='' AND c.id IN (`+placeholders(len(ids))+`)`, args...)
+		FROM coding_sessions c LEFT JOIN application_agent_tasks a
+		ON a.workspace_key=c.workspace_key AND a.id=c.agent_session_id AND c.issue_id=''
+		WHERE c.workspace_key=? AND c.id IN (`+placeholders(len(ids))+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var anchors []CodingLoopAnchor
+	anchors := make(map[string]CodingLoopAnchor, len(ids))
 	for rows.Next() {
 		var anchor CodingLoopAnchor
 		var id string
@@ -1084,12 +1086,12 @@ func (s *SQLiteStore) CodingLoopAnchors(ctx context.Context, workspace string, i
 		if err := rows.Scan(&id, &anchor.LoopID, &raw); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(raw, &anchor.Task); err != nil {
-			return nil, err
+		if raw != nil {
+			if err := json.Unmarshal(raw, &anchor.Task); err != nil {
+				return nil, err
+			}
 		}
-		if anchor.LoopID != "" && anchor.Task.CodingSessionID == id {
-			anchors = append(anchors, anchor)
-		}
+		anchors[id] = anchor
 	}
 	return anchors, rows.Err()
 }

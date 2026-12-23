@@ -115,9 +115,6 @@ func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Reques
 	for _, task := range tasks {
 		var result decision
 		if codingAnchorResource(task) {
-			if !s.authDisabled && task.ResourceType == codingAnchorLoop && loops[task.CodingSessionID] != task.ID {
-				continue
-			}
 			// Standalone coding sessions also depend on the individual creator.
 			if codingViewer == nil {
 				data, _, err := s.agentConversationPolicy(r)
@@ -126,6 +123,9 @@ func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Reques
 					role string
 					err  error
 				}{data.Viewer, data.ViewerRole, err}
+			}
+			if !s.authDisabled && task.ResourceType == codingAnchorLoop && !loops.allowsTask(task, codingViewer.user, codingViewer.role, false) {
+				continue
 			}
 			viewer := taskListViewer{domain.User{ID: codingViewer.user.ID, App: codingViewer.user.App}, codingViewer.role}
 			result = decision{viewer, codingViewer.err == nil && codingAnchorAccess(codingViewer.user, codingViewer.role, task) == nil}

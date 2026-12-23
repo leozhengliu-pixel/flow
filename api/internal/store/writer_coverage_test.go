@@ -53,6 +53,7 @@ issue_scope_mutation.go:mutateIssueScope
 label_deletion.go:labelDeletionWrite
 label_issue_cascade.go:writeIssueLabelPatches
 metadata_catalog_pass.go:normalizeMetadataRecordStorage
+metadata_record_merge.go:materializeMetadataDefault
 oauth_application_credentials.go:IssueApplicationCredential
 oauth_authorization_records.go:CreateOAuthAuthorizationGrant
 oauth_authorization_records.go:RequestOAuthApplicationApproval
@@ -72,7 +73,6 @@ legacy_array_reorder.go:move
 legacy_array_reorder.go:flushMoves
 legacy_issue_frame_persist.go:persistIssueFrameTargets
 legacy_record_base.go:persistIssues
-metadata_record_merge.go:materializeMetadataDefault
 metadata_sql_stage_accounting.go:statementQuery
 project_update_parent_map.go:writeProjectUpdateScheduleParent
 user_settings_write.go:mutateBoundedUserSettingsRecord

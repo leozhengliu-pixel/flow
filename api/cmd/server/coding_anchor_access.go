@@ -67,23 +67,42 @@ func codingAnchorAccess(viewer domain.User, role string, task domain.AgentTask) 
 	return store.ErrAuthForbidden
 }
 
+type codingLoopAccess struct {
+	visible map[string]string
+	missing map[string]bool
+}
+
+func codingHistoryReader(viewer domain.User, role string, task domain.AgentTask) bool {
+	return workspaceAdminRole(role) || viewer.ID != "" && viewer.ID == task.CreatorID
+}
+
+func (a codingLoopAccess) allowsTask(task domain.AgentTask, viewer domain.User, role string, editing bool) bool {
+	if a.missing[task.CodingSessionID] {
+		return !editing && task.IssueID == "" && codingHistoryReader(viewer, role, task)
+	}
+	return a.visible[task.CodingSessionID] == task.ID
+}
+
 // visibleCodingLoopAnchors returns the task ID for each readable session.
 // Resolve the whole page together, including when several runs share a loop.
-func (s *server) visibleCodingLoopAnchors(r *http.Request, workspace string, ids []string) (map[string]string, error) {
+func (s *server) visibleCodingLoopAnchors(r *http.Request, workspace string, ids []string) (codingLoopAccess, error) {
 	if len(ids) == 0 {
-		return nil, nil
+		return codingLoopAccess{}, nil
 	}
 	data, _, err := s.requestIssueQueryAccess(r)
 	if err != nil {
-		return nil, err
+		return codingLoopAccess{}, err
 	}
 	anchors, err := s.store.CodingLoopAnchors(r.Context(), workspace, ids)
 	if err != nil {
-		return nil, err
+		return codingLoopAccess{}, err
 	}
 	byLoop := map[string][]domain.AgentTask{}
 	var keys []store.RecordKey
-	for _, anchor := range anchors {
+	for id, anchor := range anchors {
+		if anchor.LoopID == "" || anchor.Task.CodingSessionID != id {
+			continue
+		}
 		task := anchor.Task
 		if task.ResourceType != codingAnchorLoop || codingAnchorAccess(data.Viewer, data.ViewerRole, task) != nil || !agentTaskVisibleToViewer(task, data.Viewer, data.ViewerRole) {
 			continue
@@ -95,21 +114,21 @@ func (s *server) visibleCodingLoopAnchors(r *http.Request, workspace string, ids
 	}
 	policy := loopAccessForKey(r, data)
 	readable := s.loopReadableFilter(&policy)
-	visible := map[string]string{}
+	access := codingLoopAccess{visible: map[string]string{}}
 	for batch := range slices.Chunk(keys, store.MetadataRecordBatchMaxKeys) {
 		loops, ok, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), workspace, store.MetadataRecordScope{Read: batch}, "loops")
 		if err != nil {
-			return nil, err
+			return codingLoopAccess{}, err
 		}
 		if !ok {
-			return nil, store.ErrBoundedMetadataCoverage
+			return codingLoopAccess{}, store.ErrBoundedMetadataCoverage
 		}
 		for _, loop := range loops.Loops {
 			tasks := byLoop[loop.ID]
 			delete(byLoop, loop.ID)
 			if len(tasks) > 0 && readable(loop) {
 				for _, task := range tasks {
-					visible[task.CodingSessionID] = task.ID
+					access.visible[task.CodingSessionID] = task.ID
 				}
 			}
 		}
@@ -118,24 +137,33 @@ func (s *server) visibleCodingLoopAnchors(r *http.Request, workspace string, ids
 	// Their team is unknown. Preserve history for the creator and workspace
 	// administrators on unrestricted reads only.
 	if _, restricted := requestKeyTeams(r); !restricted && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		// Workspace rename cleanup can retain a task after merging duplicate sessions.
+		for _, id := range ids {
+			if _, found := anchors[id]; !found {
+				if access.missing == nil {
+					access.missing = map[string]bool{}
+				}
+				access.missing[id] = true
+			}
+		}
 		for _, tasks := range byLoop {
 			for _, task := range tasks {
-				if workspaceAdminRole(data.ViewerRole) || data.Viewer.ID != "" && data.Viewer.ID == task.CreatorID {
-					visible[task.CodingSessionID] = task.ID
+				if codingHistoryReader(data.Viewer, data.ViewerRole, task) {
+					access.visible[task.CodingSessionID] = task.ID
 				}
 			}
 		}
 	}
-	return visible, nil
+	return access, nil
 }
 
-func (s *server) codingTaskAccess(r *http.Request, data domain.Bootstrap, task domain.AgentTask) error {
+func (s *server) codingTaskAccess(r *http.Request, data domain.Bootstrap, task domain.AgentTask, editing bool) error {
 	if !s.authDisabled && task.ResourceType == codingAnchorLoop {
 		loops, err := s.visibleCodingLoopAnchors(r, data.Workspace.URLKey, []string{task.CodingSessionID})
 		if err != nil {
 			return err
 		}
-		if loops[task.CodingSessionID] != task.ID {
+		if !loops.allowsTask(task, data.Viewer, data.ViewerRole, editing) {
 			return store.ErrAuthForbidden
 		}
 		return nil
@@ -160,7 +188,7 @@ func (s *server) codingSessionAnchorAccess(r *http.Request, session domain.Codin
 		if err != nil {
 			return err
 		}
-		if session.AgentSessionID == "" || loops[session.ID] != session.AgentSessionID {
+		if session.AgentSessionID == "" || loops.visible[session.ID] != session.AgentSessionID {
 			return coding.ErrNotFound
 		}
 		return nil
