@@ -232,6 +232,15 @@ describe('workspace teams directory', () => {
     expect(join('Operations')).toHaveAttribute('title', 'This team requires an invitation')
   })
 
+  it('does not offer joining below a parent team that the server does not show', () => {
+    const base = teamsData()
+    renderTeams({
+      ...base, viewerRole: 'member', teamMembers: [],
+      teamSettings: { 'team-2': { teamId: 'team-2', membershipRestriction: 'open', parentTeamId: 'team-hidden' } },
+    } as unknown as BootstrapData)
+    expect(within(screen.getByText('Design', { selector: 'strong' }).closest('.workspace-team-row') as HTMLElement).getByRole('button', { name: 'Join' })).toBeDisabled()
+  })
+
   it('shows the server’s answer when joining is refused', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ error: 'This team requires an invitation' }), { status: 403, headers: { 'Content-Type': 'application/json' } }))
     const error = vi.spyOn(toast, 'error')

@@ -421,6 +421,18 @@ func joiningTeamNeedsOpenParents(t *testing.T, f teamRulesFixture) {
 			}
 			child := f.team(t, f.admin, parent, map[string]any{"access": "public", "membershipRestriction": "open"})
 			issue := f.issue(t, parents[max(test.closed, 0)])
+			if test.closed >= 0 {
+				// The web app offers joining from what the person is sent: the
+				// closed parent is missing there, or its settings close it.
+				sent := authRequest[domain.Bootstrap](t, client, http.MethodGet, f.host.URL+"/api/bootstrap", nil, f.key, http.StatusOK)
+				shown := func(id string) bool {
+					return slices.ContainsFunc(sent.Teams, func(team domain.Team) bool { return team.ID == id })
+				}
+				closed := parents[test.closed]
+				if shown(child) && (sent.TeamSettings[child].ParentTeamID != parent || shown(closed) && !teamNeedsInvitation(sent.TeamSettings[closed], "member")) {
+					t.Errorf("the person is sent the closed parent as %+v, the child as %+v", sent.TeamSettings[closed], sent.TeamSettings[child])
+				}
+			}
 			routes := []struct {
 				name string
 				join func(client *http.Client, user string) (bool, string)
@@ -776,6 +788,7 @@ func TestTeamMembershipsWhileTeamsChange(t *testing.T) {
 	joiner, joining := f.person(t)
 	owner, ownerUser := f.person(t)
 	_, former := f.person(t)
+	_, settled := f.person(t)
 	put := func(team, person, role string) {
 		t.Helper()
 		authRequest[any](t, f.admin, http.MethodPut, f.teams()+"/"+team+"/members/"+person, map[string]any{"member": true, "role": role}, "", http.StatusNoContent)
@@ -785,6 +798,7 @@ func TestTeamMembershipsWhileTeamsChange(t *testing.T) {
 	upper := f.team(t, f.admin, "", map[string]any{"membershipRestriction": "owners", "memberPermission": "owners"})
 	parent, moved := f.team(t, f.admin, upper, nil), f.team(t, owner, "", nil)
 	put(parent, ownerUser.ID, "owner")
+	put(parent, settled.ID, "member")
 	closing := f.team(t, f.admin, "", nil)
 	child := f.team(t, f.admin, closing, nil)
 	member := func(team, person string) string {
@@ -804,6 +818,7 @@ func TestTeamMembershipsWhileTeamsChange(t *testing.T) {
 		}{
 			{"join moved", http.MethodPut, member(moved, joining.ID), `{"member":true,"role":"member"}`, joiner},
 			{"move", http.MethodPatch, settings(moved), fmt.Sprintf(`{"parentTeamId":%q}`, parent), owner},
+			{"add", http.MethodPut, member(moved, settled.ID), `{"member":true,"role":"member"}`, owner},
 			{"join child", http.MethodPut, member(child, joining.ID), `{"member":true,"role":"member"}`, joiner},
 			{"change role", http.MethodPut, member(child, former.ID), `{"member":true,"role":"owner"}`, f.admin},
 			{"close", http.MethodPatch, settings(closing), `{"membershipRestriction":"owners"}`, f.admin},
@@ -832,9 +847,12 @@ func TestTeamMembershipsWhileTeamsChange(t *testing.T) {
 		if role := f.role(t, upper, joining.ID); role != "" {
 			t.Errorf("round %d: the person is %q of the upper team; join %d, move %d", round, role, statuses[0], statuses[1])
 		}
-		want := map[bool]string{true: "member"}[statuses[2] < 300]
+		if role := f.role(t, moved, settled.ID); (role == "member") != (statuses[2] < 300) {
+			t.Errorf("round %d: adding answers %d, the person is %q of the team", round, statuses[2], role)
+		}
+		want := map[bool]string{true: "member"}[statuses[3] < 300]
 		if roles := []string{f.role(t, child, joining.ID), f.role(t, closing, joining.ID)}; roles[0] != want || roles[1] != want {
-			t.Errorf("round %d: joining answers %d, child and closing team %q", round, statuses[2], roles)
+			t.Errorf("round %d: joining answers %d, child and closing team %q", round, statuses[3], roles)
 		}
 		for _, change := range []struct {
 			client *http.Client
@@ -844,6 +862,7 @@ func TestTeamMembershipsWhileTeamsChange(t *testing.T) {
 			authRequest[any](t, change.client, http.MethodPatch, f.host.URL+settings(change.team), change.body, f.key, http.StatusOK)
 		}
 		f.leave(t, joining.ID, moved, parent, child, closing)
+		f.leave(t, settled.ID, moved)
 		f.leave(t, former.ID, child, closing)
 	}
 	t.Logf("answers: %v", answers)
