@@ -255,7 +255,7 @@ func TestProjectEditAnswersWithoutUnreadLinks(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &answer); status != http.StatusOK || err != nil {
 		t.Fatalf("take the visible team away: %d %s (%v)", status, body, err)
 	}
-	if status, body := caller.send(t, http.MethodGet, "/api/projects/"+project, nil); status != http.StatusNotFound {
+	if status, body := caller.send(t, http.MethodGet, "/api/projects/"+project, nil); status != http.StatusForbidden {
 		t.Fatalf("the project is still shown: %d %s", status, body)
 	}
 	for _, field := range []string{"initiatives", "dependencyIds"} {
