@@ -1189,10 +1189,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     ) {
       themeSyncRef.current = `${accountWorkspaceKey}:${accountViewerId}:${applied.interfaceTheme}`;
       void persistUserSettings(accountWorkspaceKey, accountViewerId, {
+        expectedInterfaceTheme: settings.interfaceTheme ?? "System preference",
         interfaceTheme: applied.interfaceTheme,
         lightTheme: applied.lightTheme,
         darkTheme: applied.darkTheme,
-      } as Partial<UserSettings>).catch(() => {
+      }).catch(() => {
         themeSyncRef.current = "";
       });
     }
