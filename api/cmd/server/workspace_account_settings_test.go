@@ -311,6 +311,9 @@ func TestAccountSettings(t *testing.T) {
 	webhookDeliverySlots = make(chan struct{})
 	t.Cleanup(func() { webhookDeliverySlots = oldSlots })
 	workspace := f.data.Workspace.URLKey
+	// Start each comparison with stored timestamps. The rowless cases
+	// remove their own settings after the fixture is restored.
+	seedDifferentialPreferences(t, f.repository, workspace, f.resources.users)
 	if len(f.principals) < 5 {
 		t.Fatalf("principals %d", len(f.principals))
 	}
