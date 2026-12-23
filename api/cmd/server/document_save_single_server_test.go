@@ -272,6 +272,8 @@ func TestDocumentSaveWithAKey(t *testing.T) {
 				return
 			}
 			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/application-installations/"+installed[index].ID, nil, f.key, http.StatusNoContent)
+			// This erased the application's account. The fixture need not.
+			f.resources.appUsers = slices.DeleteFunc(f.resources.appUsers, func(app struct{ workspace, id string }) bool { return app.id == key.SubjectUserID })
 		}
 	}, nil)
 }
