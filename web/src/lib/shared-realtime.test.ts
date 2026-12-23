@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import { useWorkspaceRealtime } from '@/hooks/use-workspace-realtime'
+import { useScopedIssueRecords } from '@/hooks/use-scoped-issue-records'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { makeBootstrap } from '@/test/fixtures'
 import { SyncClient } from './sync-client'
@@ -296,6 +297,50 @@ describe('shared realtime stream', () => {
       follower.unmount()
       expect({ connections, promoted, leader: leader.reload.mock.calls.length, follower: follower.reload.mock.calls.length })
         .toEqual({ connections: [start, String(head), String(head), String(head)], promoted: String(head), leader: 1, follower: 1 })
+    })
+
+    it('handles a failed list read the same after a resync and an ordinary event', async () => {
+      const data = makeBootstrap({ issueCollectionPaged: true })
+      const failedRead = async (type: string) => {
+        let offline = false
+        vi.stubGlobal('fetch', async (url: string) => {
+          if (!url.startsWith('/api/issue-records?')) return Response.json([])
+          return offline ? Response.json({ error: 'offline' }, { status: 500 }) : Response.json({ items: data.issues })
+        })
+        const view = renderHook(() => {
+          useWorkspaceRealtime({
+            workspaceKey: 'workspace', route: '/', baselineCursor: '100',
+            onRemoteSync: async event => event.type === 'workspace.resync_required' ? '150' : undefined,
+          })
+          return useScopedIssueRecords(data, {})
+        })
+        try {
+          await act(async () => { await settle() })
+          expect(view.result.current.issues).toEqual(data.issues)
+          offline = true
+          await act(async () => {
+            const stream = FakeStream.live()[0]
+            stream.open()
+            stream.emit('connected_1', { type: 'connected', payload: { cursor: 150 } })
+            stream.emit('evt_150', { type, ...(type === 'issue.deleted' && { seq: 150 }) })
+            stream.fail()
+            await settle(500)
+          })
+          expect(view.result.current).toMatchObject({ loading: false, issues: [], error: 'offline' })
+          await act(async () => { await settle(500) })
+          const next = FakeStream.live()[0]
+          offline = false
+          await act(async () => {
+            next.open()
+            next.emit('evt_151', { type: 'issue.deleted', seq: 151 })
+            await settle(500)
+          })
+          expect(view.result.current).toMatchObject({ loading: false, issues: data.issues, error: undefined })
+          return since(next)
+        } finally { view.unmount() }
+      }
+      expect(await failedRead('issue.deleted')).toBe('150')
+      expect(await failedRead('workspace.resync_required')).toBe('150')
     })
 
     it('keeps the old position when the bootstrap has no cursor', async () => {
