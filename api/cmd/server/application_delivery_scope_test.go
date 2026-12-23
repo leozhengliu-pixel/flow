@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
@@ -754,6 +757,125 @@ func TestApplicationDeliveriesOfAClosedTeam(t *testing.T) {
 			}
 			if hook := f.grant(t, true, spec.teams...); slices.Contains(hook.TeamIDs, f.other.ID) != spec.sent {
 				t.Errorf("webhook teams = %v, want the team listed=%t", hook.TeamIDs, spec.sent)
+			}
+		})
+	}
+}
+
+// A task whose access cannot be read waits for its next attempt. Only a refusal
+// ends it.
+func TestApplicationTaskOutlivesAFailedAccessRead(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(provider.Close)
+	for _, kind := range []string{"external", "built-in"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newApplicationDeliveryFixture(t)
+			if !f.s.store.BoundedMetadataEnabled() {
+				t.Fatal("the fixture has no metadata budget")
+			}
+			hook, app, viewer := f.grant(t, false, f.team.ID), f.installed, f.s.store.Bootstrap().Viewer
+			if kind == "built-in" {
+				f.s.agent = appconfig.AgentConfig{Enabled: true, ToolsEnabled: true, WriteTools: true, Protocol: "openai-chat-completions", BaseURL: provider.URL, Model: "test", APIKey: "test", Timeout: 5 * time.Second}
+				f.s.agentClient = provider.Client()
+				var err error
+				if app, err = f.s.store.InstallApplication(t.Context(), f.workspace, domain.ApplicationInstallation{ClientID: "builtin-flow-agent", Name: "Flow Agent", Builtin: true, Active: true, InstalledBy: viewer.ID, Scopes: []string{"read", "write", "app:assignable"}, TeamIDs: []string{f.team.ID}}, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			status := func(t *testing.T, task domain.AgentTask) domain.AgentTask {
+				t.Helper()
+				task, err := f.s.store.AgentTask(t.Context(), f.workspace, task.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return task
+			}
+			// attempt delivers a claimed task. From its statement failAt on, no
+			// metadata can be read.
+			attempt := func(t *testing.T, task domain.AgentTask, failAt int) int {
+				t.Helper()
+				if claimed, err := f.s.store.ClaimApplicationTask(t.Context(), &task); err != nil || !claimed {
+					t.Fatalf("statement %d: claimed=%t (%v)", failAt, claimed, err)
+				}
+				var mu sync.Mutex
+				count, restore := 0, func() {}
+				ctx := store.WithSQLStatementObserver(t.Context(), func(string) {
+					mu.Lock()
+					defer mu.Unlock()
+					if count++; count == failAt {
+						restore = f.s.store.SetMetadataWorkLimitForTesting(1)
+					}
+				})
+				f.s.authDisabled = false
+				f.s.deliverApplicationTask(ctx, task)
+				f.s.authDisabled = true
+				mu.Lock()
+				defer mu.Unlock()
+				restore()
+				return count
+			}
+			start := func(t *testing.T, name string) domain.AgentTask {
+				t.Helper()
+				issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Text of " + name, "teamId": f.team.ID}, http.StatusCreated)
+				task, err := f.s.store.CreateAgentInitiatedTask(t.Context(), domain.AgentTask{ID: "session-" + name, WorkspaceKey: f.workspace, IssueID: issue.ID, TeamID: f.team.ID, AppUserID: app.UserID, CreatorID: viewer.ID, Prompt: "Prompt"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return task
+			}
+			done := func(t *testing.T, task domain.AgentTask) bool {
+				t.Helper()
+				if kind == "built-in" {
+					return status(t, task).Status == "complete"
+				}
+				// With sign-in on, nothing is sent to a local address. The run
+				// ends when its event is written.
+				_, found := f.delivery(t, hook, task.ID)
+				return found
+			}
+			whole := start(t, "whole")
+			statements := attempt(t, whole, 0)
+			if !done(t, whole) {
+				t.Fatalf("a run without a failure: %+v", status(t, whole))
+			}
+			waited := 0
+			for failAt := 1; failAt <= statements; failAt++ {
+				task := start(t, fmt.Sprintf("failed-%d-", failAt))
+				attempt(t, task, failAt)
+				after := status(t, task)
+				if after.Status == "canceled" {
+					t.Errorf("statement %d of %d failed and the task was canceled", failAt, statements)
+					continue
+				}
+				if after.Version != task.Version || done(t, task) {
+					continue // The run had begun.
+				}
+				waited++
+				attempt(t, task, 0)
+				if !done(t, task) {
+					t.Errorf("statement %d of %d failed and the next attempt did not run: %+v", failAt, statements, status(t, task))
+				}
+			}
+			if waited < 3 {
+				t.Errorf("%d of %d failures left the task waiting", waited, statements)
+			}
+			// Without access the task still ends.
+			task := start(t, "refused")
+			if kind == "built-in" {
+				next := app
+				next.TeamIDs = []string{f.other.ID}
+				if _, err := f.s.store.InstallApplication(t.Context(), f.workspace, next, ""); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				f.grant(t, false, f.other.ID)
+			}
+			attempt(t, task, 0)
+			if got := status(t, task); got.Status != "canceled" {
+				t.Errorf("without access: status=%s", got.Status)
 			}
 		})
 	}

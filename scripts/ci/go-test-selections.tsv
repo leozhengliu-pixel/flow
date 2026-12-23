@@ -125,6 +125,7 @@ dialect	./cmd/server	TestApplicationStreamGetsChanges
 dialect	./cmd/server	TestApplicationStreamReadsItsInstallationOnce
 dialect	./cmd/server	TestApplicationStreamReturnsWhenRefused
 dialect	./cmd/server	TestApplicationTaskIdentityDifferential
+dialect	./cmd/server	TestApplicationTaskOutlivesAFailedAccessRead
 dialect	./cmd/server	TestApplicationWebhookClients
 dialect	./cmd/server	TestApplicationWebhookDifferential
 dialect	./cmd/server	TestApplicationWebhookReconcileOutcomes

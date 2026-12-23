@@ -72,7 +72,8 @@ Team access supports all public teams, public teams plus selected other teams,
 or selected teams only. Public-team grants include public teams created later;
 private teams and teams that take members only by invitation require an
 explicit grant. Current access is checked when tokens and task callbacks are
-used.
+used. A task is canceled when the application has lost its access; when the
+access cannot be read at that moment, the task waits for its next attempt.
 
 An application with either agent capability can report its own task activities
 without receiving general `write` access. It cannot request `admin`, `openid` or
