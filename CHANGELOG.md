@@ -14,6 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Start a new chat thread with a fresh card and comment replies when the previous root was deleted.
 - Retry chat notifications when a read fails or times out.
 - Retry timed-out chat messages and sends still in progress with the same message ID for up to 55 minutes per message.
+- Continue sending newer chat comments while an earlier card edit waits for a retry.
 - Retry temporary failures when updating a chat card in place.
 - Show unconfirmed chat deliveries in integration settings.
 - Use the current worker’s acknowledgement time and retry schedule for application deliveries after a change of worker.

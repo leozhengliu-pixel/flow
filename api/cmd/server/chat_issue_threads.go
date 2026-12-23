@@ -234,10 +234,15 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 	if !handled {
 		users, _ = s.store.WorkspaceMetadataFields(record.WorkspaceKey, "users")
 	}
+	// A temporary edit failure leaves its version unchanged for the retry.
+	var editErr error
 	sent, present := 0, map[string]bool{}
 	// chatReplyToThread also scopes each message to its current root.
 	scope := chatKey(binding.ID, issue.ID)
 	for _, comment := range comments {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		present[comment.ID] = true
 		item, known := mirrored[comment.ID]
 		if !known && comment.CreatedAt.Before(thread.SyncFrom) || strings.TrimSpace(comment.Body) == "" {
@@ -260,7 +265,10 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 			card := chatCommentCard(language, comment, chatT(language, "edited_in_flow"), users.Users)
 			updated, err := s.chatUpdateMirroredCard(ctx, record, item, card)
 			if err != nil {
-				return err
+				if editErr == nil {
+					editErr = err
+				}
+				continue
 			}
 			if updated {
 				item.Version = comment.Version
@@ -281,6 +289,9 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 		}
 	}
 	for _, item := range items {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if item.ItemType != chatThreadItemComment || item.Deleted || present[item.ItemID] || sent >= chatThreadSyncLimit {
 			continue
 		}
@@ -294,7 +305,10 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 		note := chatT(language, "comment_deleted")
 		updated, err := s.chatUpdateMirroredCard(ctx, record, item, chatNoticeCard(note))
 		if err != nil {
-			return err
+			if editErr == nil {
+				editErr = err
+			}
+			continue
 		}
 		if !updated {
 			if _, err := s.chatReplyToThread(ctx, record, &thread, binding, issue, job.DedupKey, chatInteractive(chatNoticeCard(chatT(language, "thread_comment_deleted"))), chatKey(scope, "deleted", item.ItemID)); err != nil {
@@ -307,7 +321,10 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 			return err
 		}
 	}
-	return nil
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return editErr
 }
 
 // Retry transient errors in place. Keep the existing fallback for a
