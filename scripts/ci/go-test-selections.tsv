@@ -1358,6 +1358,7 @@ dialect	./internal/store	TestIssueCanonicalSupportedContentDataDepth
 dialect	./internal/store	TestIssueChildContentRows
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
 dialect	./internal/store	TestIssueEncodingOwnershipTransition
+dialect	./internal/store	TestIssueFamilyWriterPairs
 dialect	./internal/store	TestIssueFrameCompareAboveWorkspaceRootCap
 dialect	./internal/store	TestIssueFrameCompareDifferential
 dialect	./internal/store	TestIssueFrameCompareFailureAndRelease
