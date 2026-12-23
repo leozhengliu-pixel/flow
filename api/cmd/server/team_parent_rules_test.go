@@ -576,6 +576,9 @@ func addingToTeamNeedsItsParents(t *testing.T, f teamRulesFixture) {
 			if !done || f.role(t, child, target.ID) != "member" || f.role(t, child, third.ID) != "" || !strings.Contains(answer, "refused") {
 				t.Errorf("tool with two people: added=%t, roles %q and %q: %.400s", done, f.role(t, child, target.ID), f.role(t, child, third.ID), answer)
 			}
+			if test.role == "owner" {
+				f.refusalBesideOtherChanges(t, token, child, user.ID, third.ID, test.words)
+			}
 			// Administrators add everyone.
 			put(t, child, third.ID, "member")
 			if f.role(t, parent, third.ID) != "member" {
@@ -584,6 +587,32 @@ func addingToTeamNeedsItsParents(t *testing.T, f teamRulesFixture) {
 			f.leave(t, third.ID, child, parent)
 			f.leave(t, target.ID, child, parent)
 		})
+	}
+}
+
+// refusalBesideOtherChanges: save_team reports a refused person in its receipt
+// when the call asked for more, does the rest, and leaves the owners alone
+// whose successor was refused.
+func (f teamRulesFixture) refusalBesideOtherChanges(t *testing.T, token, team, owner, refused, words string) {
+	t.Helper()
+	if done, answer := f.tool(t, token, map[string]any{"id": team, "members": []string{refused}}); done || !strings.Contains(answer, words) {
+		t.Errorf("only a refused person: succeeded=%t: %.300s", done, answer)
+	}
+	if done, answer := f.tool(t, token, map[string]any{"id": team, "owners": []string{refused}, "removeOwners": []string{owner}}); done || !strings.Contains(answer, words) || f.role(t, team, owner) != "owner" {
+		t.Errorf("hand-over to a refused person: succeeded=%t, the owner is %q: %.300s", done, f.role(t, team, owner), answer)
+	}
+	label := idgen.New("beside-")
+	done, answer := f.tool(t, token, map[string]any{
+		"id": team, "description": "Stored beside a refusal", "owners": []string{refused}, "removeOwners": []string{owner},
+		"labels": []map[string]any{{"name": label}},
+	})
+	for _, part := range []string{"unresolved", words, "because a new owner was refused", label} {
+		if !strings.Contains(answer, part) {
+			t.Errorf("the receipt does not name %q: %.600s", part, answer)
+		}
+	}
+	if stored := f.bootstrap(t).TeamSettings[team].Description; !done || stored != "Stored beside a refusal" || f.role(t, team, refused) != "" || f.role(t, team, owner) != "owner" {
+		t.Errorf("a refusal beside other changes: succeeded=%t, description %q, roles %q and %q: %.300s", done, stored, f.role(t, team, refused), f.role(t, team, owner), answer)
 	}
 }
 
