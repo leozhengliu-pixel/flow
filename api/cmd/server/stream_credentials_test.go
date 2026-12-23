@@ -138,27 +138,38 @@ func streamWait(t *testing.T, what string, done func() bool) {
 	}
 }
 
-// reopened is the administrator's stream. A stream whose access moved while a
-// change was read for it ends, and its client connects again.
-func (f *streamCredentialFixture) reopened(t *testing.T, stream *credentialStream, mode string) *credentialStream {
+// cursor is where a stream of this kind continues from now.
+func (f *streamCredentialFixture) cursor(t *testing.T, mode string) string {
 	t.Helper()
-	if _, _, closed := stream.state(); closed {
-		return f.open(t, f.admin, f.peers.first.URL, mode, "")
+	if mode != "" {
+		since, err := f.peers.stores[0].RecordJournalHead(t.Context(), f.data.Workspace.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return since
 	}
-	return stream
+	head, err := f.peers.stores[0].WorkspaceChangeHead(t.Context(), f.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprint(head)
 }
 
-// waitAfter waits for a frame after the first ones and shows how the stream
-// ended if it does not come.
-func (s *credentialStream) waitAfter(t *testing.T, what string, frames int) {
+// receives waits for a frame after the first ones. A stream whose access moved
+// while a change was read for it ends, also for somebody else's change; its
+// client connects again and continues from since. It returns the open stream.
+func (f *streamCredentialFixture) receives(t *testing.T, what string, client *http.Client, stream *credentialStream, mode, since string, frames int) *credentialStream {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		text, now, closed := s.state()
+		text, now, closed := stream.state()
 		if now > frames {
-			return
+			return stream
 		}
-		if closed || time.Now().After(deadline) {
+		if time.Now().After(deadline) {
 			t.Fatalf("%s is missing: closed=%v, last lines %q", what, closed, text[max(0, len(text)-400):])
+		}
+		if closed {
+			stream, frames = f.open(t, client, f.peers.first.URL, mode, since), 1
 		}
 	}
 }
@@ -276,21 +287,19 @@ func TestStreamEndsWithItsCredential(t *testing.T) {
 					t.Run(ending.name+"/"+mode.name, func(t *testing.T) {
 						client, end := ending.start(f, t)
 						stream, watch := f.open(t, client, f.peers.first.URL, mode.query, ""), f.open(t, f.admin, f.peers.first.URL, mode.query, "")
-						received := func(stream *credentialStream, before int) func() bool {
-							return func() bool { _, frames, _ := stream.state(); return frames > before }
-						}
 						_, before, _ := stream.state()
+						since := f.cursor(t, mode.query)
 						f.edit(t)
-						streamWait(t, "a change while the credential is valid", received(stream, before))
+						stream = f.receives(t, "a change while the credential is valid", client, stream, mode.query, since, before)
 						end(change.server)
 						if change.server != 0 {
 							time.Sleep(streamCredentialAge + 100*time.Millisecond)
 						}
 						sent, frames, _ := stream.state()
-						watch = f.reopened(t, watch, mode.query)
 						_, watched, _ := watch.state()
+						since = f.cursor(t, mode.query)
 						title := f.edit(t)
-						watch.waitAfter(t, "the change on the administrator's stream", watched)
+						f.receives(t, "the change on the administrator's stream", f.admin, watch, mode.query, since, watched)
 						for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 							if _, _, closed := stream.state(); closed {
 								break
@@ -329,17 +338,10 @@ func TestStreamReplayStopsWithItsCredential(t *testing.T) {
 		for _, mode := range []struct{ name, query string }{{"events", ""}, {"summary", "?sync=2"}} {
 			t.Run(ending.name+"/"+mode.name, func(t *testing.T) {
 				client, end := ending.start(f, t)
-				head, err := f.peers.stores[0].WorkspaceChangeHead(t.Context(), f.workspace)
-				since := fmt.Sprint(head)
-				if mode.query != "" {
-					since, err = f.peers.stores[0].RecordJournalHead(t.Context(), f.data.Workspace.ID)
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
+				since := f.cursor(t, mode.query)
 				f.edit(t)
 				valid := f.open(t, client, f.peers.first.URL, mode.query, since)
-				streamWait(t, "the replay for the valid credential", func() bool { _, frames, _ := valid.state(); return frames > 1 })
+				f.receives(t, "the replay for the valid credential", client, valid, mode.query, since, 1)
 				host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					f.peers.first.Config.Handler.ServeHTTP(endAtFirstFlush{w, &sync.Once{}, func() { end(0) }}, r)
 				}))

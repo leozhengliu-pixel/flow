@@ -56,9 +56,9 @@ func TestStreamFollowsSignInRules(t *testing.T) {
 				watches = append(watches, f.open(t, f.admin, f.peers.first.URL, mode, ""))
 			}
 			frames := func(stream *credentialStream) int { _, n, _ := stream.state(); return n }
-			opened := frames(streams[0])
+			opened, since := frames(streams[0]), f.cursor(t, modes[0])
 			f.edit(t)
-			streamWait(t, "a change under the old rules", func() bool { return frames(streams[0]) > opened })
+			streams[0] = f.receives(t, "a change under the old rules", client, streams[0], modes[0], since, opened)
 			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "workspace_preferences.updated", "workspace", nil, func(data *domain.Bootstrap) error {
 				rule.apply(data)
 				return nil
@@ -66,15 +66,14 @@ func TestStreamFollowsSignInRules(t *testing.T) {
 				t.Fatal(err)
 			}
 			time.Sleep(streamCredentialAge + 100*time.Millisecond)
-			for i, watch := range watches {
-				watches[i] = f.reopened(t, watch, modes[i])
-			}
-			for _, stream := range append(append([]*credentialStream{}, streams...), watches...) {
-				before = append(before, frames(stream))
+			cursors := []string{}
+			for i, stream := range streams {
+				before = append(before, frames(stream), frames(watches[i]))
+				cursors = append(cursors, f.cursor(t, modes[i]))
 			}
 			title := f.edit(t)
 			for i, watch := range watches {
-				watch.waitAfter(t, "the change on the administrator's stream", before[len(streams)+i])
+				f.receives(t, "the change on the administrator's stream", f.admin, watch, modes[i], cursors[i], before[2*i+1])
 			}
 			for i, stream := range streams {
 				for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
@@ -83,8 +82,8 @@ func TestStreamFollowsSignInRules(t *testing.T) {
 					}
 				}
 				text, after, closed := stream.state()
-				if after != before[i] {
-					t.Errorf("stream %q: %d frames after the rule changed; new title sent: %v", modes[i], after-before[i], strings.Contains(text, title))
+				if after != before[2*i] {
+					t.Errorf("stream %q: %d frames after the rule changed; new title sent: %v", modes[i], after-before[2*i], strings.Contains(text, title))
 				}
 				if !closed {
 					t.Errorf("stream %q is still open", modes[i])
