@@ -222,6 +222,7 @@ dialect	./cmd/server	TestDesktopAcknowledgementRoutesOutcomes
 dialect	./cmd/server	TestDetachedBootstrapSendsStatusBeforeBody
 dialect	./cmd/server	TestDirectCommentBaseline
 dialect	./cmd/server	TestDirectoryRemovalClearsTheTeamsIssues
+dialect	./cmd/server	TestDirectoryRemovalGoesOnToTheEnd
 dialect	./cmd/server	TestDiscussionRoutesGolden
 dialect	./cmd/server	TestDocumentAttachmentToolEditors
 dialect	./cmd/server	TestDocumentAuthorizationWrapperBoundaries
