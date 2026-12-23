@@ -858,6 +858,7 @@ dialect	./cmd/server	TestStoreWrapperHotBoundaries
 dialect	./cmd/server	TestSyncChangesResetAfterDocumentScopeRace
 dialect	./cmd/server	TestSyncManifestWithUncoveredWriter
 dialect	./cmd/server	TestSyncManifestWithUnreadyCatalog
+dialect	./cmd/server	TestSyncProjectIssueSummaries
 dialect	./cmd/server	TestSyncReadRetriesChangedAccessMetadata
 dialect	./cmd/server	TestSyncSummaryNegotiationRequiresJournal
 dialect	./cmd/server	TestSyncClassicWireWithRequiredJournal
