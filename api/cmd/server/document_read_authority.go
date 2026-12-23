@@ -202,7 +202,7 @@ func (s *server) serveAuthorizedDocumentHistory(w http.ResponseWriter, r *http.R
 		if err != nil {
 			return false
 		}
-		if documentRole(s, data, *document) == "none" {
+		if !s.projectedDocumentVisible(data, *document) {
 			writeError(w, http.StatusNotFound, "document not found")
 			return true
 		}

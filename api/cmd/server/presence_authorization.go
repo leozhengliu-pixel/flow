@@ -67,7 +67,7 @@ func (s *server) authorizePresenceTargets(r *http.Request, point *store.PointAut
 			return err
 		}
 		data := point.DocumentPolicy(document)
-		if !found || realtimeDocumentRole(s, data, document) == "none" || apiKeyDocumentOutsideScope(r, data, document) {
+		if !found || documentRole(s, data, document) == "none" || apiKeyDocumentOutsideScope(r, data, document) {
 			return errPresenceDocument
 		}
 	}

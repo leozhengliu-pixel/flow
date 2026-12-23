@@ -52,6 +52,9 @@ func (s *server) documentAccessView(r *http.Request, data domain.Bootstrap, docu
 	level, role := documentGeneralAccess(data, sharing)
 	viewerRole := documentRole(s, data, document)
 	canManage := viewerRole == "owner"
+	if viewerRole == "none" {
+		viewerRole = "viewer" // Only a key's team filter leaves no role here.
+	}
 	if key := documentRecordCredential(r); key != nil {
 		canManage = canManage && apiKeyHasScope(*key, "write")
 	}
@@ -110,7 +113,7 @@ func (s *server) getDocumentAccess(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		document, err := documentByID(&data, r.PathValue("id"))
-		if err != nil || !documentVisibleToViewer(s, data, *document) || apiKeyDocumentOutsideScope(r, data, *document) {
+		if err != nil || !s.projectedDocumentVisible(data, *document) || apiKeyDocumentOutsideScope(r, data, *document) {
 			writeError(w, http.StatusNotFound, "document not found")
 			return
 		}

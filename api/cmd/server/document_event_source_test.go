@@ -104,6 +104,27 @@ func TestDocumentLegacyBoundary(t *testing.T) {
 			"event_source.go:BuildEventSource":        1, "paged_realtime.go:pagedPresenceFor": 1,
 			"realtime.go:documentPresenceAllowed": 1, "realtime_entity_payloads.go:pagedDocumentEvent": 1,
 		},
+		// Readers of rows that the projection has judged. A request that changes a
+		// document asks documentRole.
+		"projectedDocumentVisible": {
+			"advanced_features.go:listDocuments":                        1,
+			"agent_task_list.go:agentTaskListResource":                  1,
+			"document_attachments.go:documentAttachmentVisible":         1,
+			"document_lifecycle.go:getDocument":                         1,
+			"document_lifecycle.go:listDocumentSubscribers":             1,
+			"document_list.go:serveBoundedDocumentDirectoryList":        1,
+			"document_permissions.go:listDocumentPermissions":           1,
+			"document_permissions.go:listDocumentComments":              1,
+			"document_read_authority.go:serveAuthorizedDocumentHistory": 1,
+			"document_share.go:getDocumentAccess":                       1,
+			"parity_core.go:listDocumentDrafts":                         1,
+			"parity_core.go:documentContentHistory":                     1,
+			"public_api_resources.go:listDocumentsConnection":           1,
+			"public_api_resources.go:tryBoundedResourceConnection":      1,
+			"public_api_resources.go:listCommentsConnection":            2,
+			"reference_authorization.go:boundedSelectedDocument":        1,
+			"resource_reads.go:selectScaleDocument":                     1,
+		},
 		"documentPresenceAllowed": {
 			"realtime.go:presenceDocumentPermission": 1, "paged_realtime.go:legacyPagedRealtimeEvent": 1,
 			"paged_realtime.go:agentTaskRealtimeVisible": 1,

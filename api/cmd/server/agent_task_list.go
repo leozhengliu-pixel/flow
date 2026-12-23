@@ -183,7 +183,7 @@ func (s *server) agentTaskListResource(r *http.Request, kind, ref string) (viewe
 			if kind == "project" {
 				allowed = slices.ContainsFunc(data.Projects, func(project domain.Project) bool { return project.ID == ref })
 			} else if document, err := documentByID(&data, ref); err == nil {
-				allowed = documentRole(s, data, *document) != "none"
+				allowed = s.projectedDocumentVisible(data, *document)
 			}
 		})
 		return viewer, err == nil && allowed

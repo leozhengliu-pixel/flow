@@ -236,50 +236,7 @@ func documentRoleFor(s *server, data *domain.Bootstrap, directory memberDirector
 			}
 		}
 	}
-	return documentRoleAsRead(s, view, document)
-}
-
-// documentRoleAsRead is documentRole on stored rows that no projection has
-// passed. A workspace admin has their role on the documents that reading opens
-// to admins. Any other document asks for a grant, which counts at its own
-// role, as a member's does.
-func documentRoleAsRead(s *server, data domain.Bootstrap, document domain.Document) string {
-	if s.authDisabled || !workspaceAdminRole(data.ViewerRole) || document.Creator.ID == data.Viewer.ID {
-		return documentRole(s, data, document)
-	}
-	ungranted := document
-	ungranted.Permissions = nil
-	readable, teams := store.DocumentReading(data, ungranted)
-	if readable {
-		return documentRole(s, data, document)
-	}
-	if readable, _ = store.DocumentReading(data, document); !readable {
-		return "none"
-	}
-	if document.Restricted {
-		// A team's grant on a restricted document reaches its members only.
-		document.Permissions = slices.DeleteFunc(slices.Clone(document.Permissions), func(permission domain.DocumentPermission) bool {
-			return permission.SubjectType == "team" && !viewerOnTeam(data, permission.SubjectID)
-		})
-	}
-	data.ViewerRole, data.ViewerTeamIDs = "member", append(slices.Clip(data.ViewerTeamIDs), teams...)
-	return documentRole(s, data, document)
-}
-
-// realtimeDocumentRole is the viewer's role on a document as reading it
-// decides. The rows can be stored ones that no projection has passed, and being
-// in an archived team gives no access.
-func realtimeDocumentRole(s *server, data domain.Bootstrap, document domain.Document) string {
-	if archived := store.ArchivedTeamIDs(data); len(archived) > 0 {
-		gone := func(id string) bool { return slices.Contains(archived, id) }
-		data.ViewerTeamIDs = slices.DeleteFunc(slices.Clone(data.ViewerTeamIDs), gone)
-		data.Viewer.AppTeamIDs = slices.DeleteFunc(slices.Clone(data.Viewer.AppTeamIDs), gone)
-		left := func(member domain.TeamMember) bool { return member.UserID == data.Viewer.ID && gone(member.TeamID) }
-		if slices.ContainsFunc(data.TeamMembers, left) {
-			data.TeamMembers = slices.DeleteFunc(slices.Clone(data.TeamMembers), left)
-		}
-	}
-	return documentRoleAsRead(s, data, document)
+	return documentRole(s, view, document)
 }
 
 func redactRealtimeDocumentWith(teamAllowed func(string) bool, document domain.Document) (domain.Document, bool) {

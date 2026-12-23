@@ -91,9 +91,6 @@ func (s *server) rosterDocumentVisible(r *http.Request, data domain.Bootstrap, d
 	if apiKeyDocumentOutsideScope(r, data, document) {
 		return false
 	}
-	if document.Restricted {
-		return realtimeDocumentRole(s, data, document) != "none"
-	}
 	return documentRole(s, data, document) != "none"
 }
 

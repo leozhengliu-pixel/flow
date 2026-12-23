@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -408,62 +407,118 @@ func TestDocumentOfArchivedTeamComesBack(t *testing.T) {
 	}
 }
 
-// An admin has a role on a stored document exactly when reading gives it to
-// them, whatever teams and grants the document has. A grant counts at its own
-// role where the admin has none without it.
-func TestAdminDocumentRoleFollowsReading(t *testing.T) {
+// Whoever may change a stored document can also read it, whatever teams and
+// grants the document has and whoever asks. An admin has a role exactly when
+// reading opens the document to them, and a grant to read never edits.
+func TestDocumentRoleFollowsReading(t *testing.T) {
 	archivedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	const admin = "admin"
-	data := domain.Bootstrap{Workspace: domain.Workspace{ID: "workspace", URLKey: "workspace"}, Viewer: domain.User{ID: admin, Active: true}, ViewerRole: "admin"}
-	data.Teams = []domain.Team{{ID: "open"}, {ID: "invited"}, {ID: "private", Private: true}, {ID: "below"}, {ID: "archived", Private: true, ArchivedAt: &archivedAt}}
-	data.TeamSettings = map[string]domain.TeamSettings{
-		"open":     {Access: "public"},
-		"invited":  {Access: "public", MembershipRestriction: "members"},
-		"private":  {Access: "private"},
-		"below":    {Access: "public", ParentTeamID: "private"},
-		"archived": {Access: "private"},
+	const viewer = "viewer"
+	s := &server{}
+	rows := func(user domain.User, role, joined string) domain.Bootstrap {
+		data := domain.Bootstrap{Workspace: domain.Workspace{ID: "workspace", URLKey: "workspace"}, Viewer: user, ViewerRole: role}
+		data.Teams = []domain.Team{{ID: "open"}, {ID: "invited"}, {ID: "private", Private: true}, {ID: "below"}, {ID: "archived", ArchivedAt: &archivedAt}, {ID: "archived private", Private: true, ArchivedAt: &archivedAt}}
+		data.TeamSettings = map[string]domain.TeamSettings{
+			"open":             {Access: "public"},
+			"invited":          {Access: "public", MembershipRestriction: "members"},
+			"private":          {Access: "private"},
+			"below":            {Access: "public", ParentTeamID: "private"},
+			"archived":         {Access: "public"},
+			"archived private": {Access: "private"},
+		}
+		if joined != "" {
+			data.TeamMembers = []domain.TeamMember{{TeamID: joined, UserID: viewer, Role: "member"}}
+		}
+		return data
 	}
+	// shown is how a document is read: the projection judges the stored rows,
+	// then the key's filter and the handler what the projection left.
+	shown := func(data domain.Bootstrap, document domain.Document, r *http.Request) bool {
+		if reads, _ := store.DocumentReading(data, document); !reads {
+			return false
+		}
+		data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return team.ArchivedAt != nil })
+		data.Documents = []domain.Document{document}
+		filterBootstrapForAPIKey(&data, r)
+		return len(data.Documents) == 1 && s.projectedDocumentVisible(data, document) && !apiKeyDocumentOutsideScope(r, data, document)
+	}
+	session := httptest.NewRequest(http.MethodGet, "/api/documents/document", nil)
+	limited := func(actor string, teams ...string) *http.Request {
+		key := domain.APIKey{ID: "key", Actor: actor, CreatorID: viewer, Scopes: []string{"read", "write"}, TeamRestriction: "selected", TeamIDs: teams}
+		return session.WithContext(context.WithValue(session.Context(), apiKeyContextKey{}, key))
+	}
+	person, application := domain.User{ID: viewer, Active: true}, domain.User{ID: viewer, Active: true, App: true}
 	grant := func(subject, id, role string) domain.DocumentPermission {
 		return domain.DocumentPermission{SubjectType: subject, SubjectID: id, Role: role}
 	}
-	links := [][]string{nil, {"open"}, {"invited"}, {"private"}, {"below"}, {"archived"}, {"removed"}, {"open", "private"}, {"invited", "private"}, {"open", "archived"}}
+	links := [][]string{nil, {"open"}, {"invited"}, {"private"}, {"below"}, {"archived"}, {"archived private"}, {"removed"}, {"open", "private"}, {"invited", "private"}, {"open", "archived"}}
 	grants := [][]domain.DocumentPermission{
-		nil, {grant("user", admin, "viewer")}, {grant("user", admin, "editor")}, {grant("workspace", "", "editor")},
-		{grant("team", "open", "editor")}, {grant("team", "private", "editor")}, {grant("user", admin, "viewer"), grant("team", "open", "editor")},
+		nil, {grant("user", viewer, "viewer")}, {grant("user", viewer, "editor")}, {grant("workspace", "", "editor")},
+		{grant("team", "open", "editor")}, {grant("team", "private", "editor")}, {grant("team", "archived", "editor")},
+		{grant("user", viewer, "viewer"), grant("team", "open", "editor")}, {grant("user", viewer, "owner")},
 	}
-	readable, closed := 0, 0
-	for _, joined := range []string{"", "open", "private", "archived"} {
-		view := data
-		if joined != "" {
-			view.TeamMembers = []domain.TeamMember{{TeamID: joined, UserID: admin, Role: "member"}}
-		}
-		for _, teams := range links {
-			for _, inherited := range links {
-				for _, permissions := range grants {
-					for _, restricted := range []bool{false, true} {
-						document := domain.Document{ID: "document", Creator: domain.User{ID: "somebody"}, TeamIDs: teams, InheritedTeamIDs: inherited, Permissions: permissions, Restricted: restricted}
-						name := fmt.Sprintf("member of %q, teams %v, inherited %v, grants %+v, restricted %t", joined, teams, inherited, permissions, restricted)
-						reads, _ := store.DocumentReading(view, document)
-						role := realtimeDocumentRole(&server{}, view, document)
-						if reads != (role != "none") {
-							t.Errorf("%s: reading %t, role %q", name, reads, role)
-						}
-						ungranted := document
-						ungranted.Permissions = nil
-						if without, _ := store.DocumentReading(view, ungranted); !without && len(permissions) == 1 && permissions[0].Role == "viewer" && canEditDocument(role) {
-							t.Errorf("%s: a grant to read gives the role %q", name, role)
-						}
-						if reads {
-							readable++
-						} else {
-							closed++
+	for _, caller := range []struct {
+		name, role string
+		user       domain.User
+		request    *http.Request
+	}{
+		{"admin", "admin", person, session},
+		{"member", "member", person, session},
+		{"guest", "guest", person, session},
+		{"application", "app", application, limited("app", "open", "private", "archived")},
+		{"admin's key for one team", "admin", person, limited("", "open")},
+		{"admin's key for a private team", "admin", person, limited("", "private")},
+		{"member's key for one team", "member", person, limited("", "open")},
+	} {
+		t.Run(caller.name, func(t *testing.T) {
+			changes, refused, failures := 0, 0, 0
+			for _, joined := range []string{"", "open", "private", "archived", "archived private"} {
+				user := caller.user
+				if user.App && joined != "" {
+					user.AppTeamIDs = []string{joined}
+				}
+				for _, teams := range links {
+					for _, inherited := range links {
+						for _, permissions := range grants {
+							for _, restricted := range []bool{false, true} {
+								document := domain.Document{ID: "document", Creator: domain.User{ID: "somebody"}, TeamIDs: teams, InheritedTeamIDs: inherited, Permissions: permissions, Restricted: restricted}
+								if len(permissions) == 1 && permissions[0].Role == "owner" {
+									document.Creator.ID = viewer
+								}
+								data := rows(user, caller.role, joined)
+								role := documentRole(s, data, document)
+								allowed := canEditDocument(role) && !apiKeyDocumentOutsideScope(caller.request, data, document)
+								reads := shown(rows(user, caller.role, joined), document, caller.request)
+								problem := ""
+								if allowed && !reads {
+									problem = "changes what is not shown"
+								}
+								if caller.role == "admin" && caller.request == session && reads != (role != "none") {
+									problem = "reading and the role differ"
+								}
+								ungranted := document
+								ungranted.Permissions = nil
+								if len(permissions) == 1 && permissions[0].Role == "viewer" && !shown(rows(user, caller.role, joined), ungranted, session) && canEditDocument(role) {
+									problem = "a grant to read edits"
+								}
+								if problem != "" {
+									if failures++; failures <= 10 {
+										t.Errorf("%s: member of %q, teams %v, inherited %v, grants %+v, restricted %t: shown %t, role %q", problem, joined, teams, inherited, permissions, restricted, reads, role)
+									}
+								}
+								if allowed {
+									changes++
+								} else {
+									refused++
+								}
+							}
 						}
 					}
 				}
 			}
-		}
-	}
-	if readable == 0 || closed == 0 {
-		t.Fatalf("%d documents are readable and %d closed", readable, closed)
+			if changes == 0 || refused == 0 {
+				t.Errorf("%d documents can be changed and %d cannot", changes, refused)
+			}
+			t.Logf("%d documents can be changed, %d cannot, %d failures", changes, refused, failures)
+		})
 	}
 }

@@ -826,7 +826,7 @@ func (s *server) listDocumentsConnection(w http.ResponseWriter, r *http.Request)
 	filterTeams := queryValues(r, "teamId")
 	items := []domain.Document{}
 	for _, document := range data.Documents {
-		if !documentVisibleToViewer(s, data, document) || !archived && document.ArchivedAt != nil {
+		if !s.projectedDocumentVisible(data, document) || !archived && document.ArchivedAt != nil {
 			continue
 		}
 		if len(filterTeams) > 0 && !slices.ContainsFunc(document.TeamIDs, func(id string) bool { return slices.Contains(filterTeams, id) }) {
@@ -1032,7 +1032,7 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 			return len(filterTeams) == 0 || slices.Contains(filterTeams, label.Scope) || labelScopeIsWorkspace(label.Scope) && r.URL.Query().Get("includeWorkspace") != "false"
 		case "documents":
 			d := value.Document
-			return documentVisibleToViewer(s, read.Data, d) && (archived || d.ArchivedAt == nil) && (len(filterTeams) == 0 || slices.ContainsFunc(d.TeamIDs, func(id string) bool { return slices.Contains(filterTeams, id) }))
+			return s.projectedDocumentVisible(read.Data, d) && (archived || d.ArchivedAt == nil) && (len(filterTeams) == 0 || slices.ContainsFunc(d.TeamIDs, func(id string) bool { return slices.Contains(filterTeams, id) }))
 		}
 		return true
 	}
@@ -1896,7 +1896,7 @@ func (s *server) listCommentsConnection(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		defer document.Close()
-		if !documentVisibleToViewer(s, read.Data, document.Document) {
+		if !s.projectedDocumentVisible(read.Data, document.Document) {
 			writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "document not found")
 			return
 		}
@@ -1907,7 +1907,7 @@ func (s *server) listCommentsConnection(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		document, err := documentByID(&data, parents["documentId"])
-		if err != nil || !documentVisibleToViewer(s, data, *document) {
+		if err != nil || !s.projectedDocumentVisible(data, *document) {
 			writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "document not found")
 			return
 		}

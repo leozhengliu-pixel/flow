@@ -388,7 +388,7 @@ func (s *server) listDocumentDrafts(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	document, err := documentByID(&data, id)
-	if err != nil || documentRole(s, data, *document) == "none" {
+	if err != nil || !s.projectedDocumentVisible(data, *document) {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
@@ -616,7 +616,7 @@ func (s *server) documentContentHistory(w http.ResponseWriter, r *http.Request) 
 			document = &deleted
 		}
 	}
-	if document == nil || live && documentRole(s, data, *document) == "none" || !live && realtimeDocumentRole(s, data, *document) == "none" {
+	if document == nil || live && !s.projectedDocumentVisible(data, *document) || !live && documentRole(s, data, *document) == "none" {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}

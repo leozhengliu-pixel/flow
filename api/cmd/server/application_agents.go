@@ -262,6 +262,7 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 		return metadata, nil
 	}
 	var data domain.Bootstrap
+	var role string
 	var resourceRead *store.ApplicationTaskContextRead
 	if s.store.BoundedMetadataEnabled() {
 		var supplied bool
@@ -307,6 +308,9 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 				data = resourceRead.Data
 			}
 		}
+		if doc, err := documentByID(&data, task.ResourceID); err == nil && task.ResourceType == "document" {
+			role = documentRole(s, data, *doc) // before the key's filter takes teams out of the rows
+		}
 		if filterCredential {
 			filterBootstrapForAPIKey(&data, r)
 		}
@@ -325,7 +329,9 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 		if err != nil {
 			return data, errNotFound
 		}
-		role := documentRole(s, data, *doc)
+		if role == "" {
+			role = documentRole(s, data, *doc)
+		}
 		if role == "none" || editing && !data.Viewer.App && !canCommentDocument(role) {
 			return data, store.ErrAuthForbidden
 		}

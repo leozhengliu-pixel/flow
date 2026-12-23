@@ -14,7 +14,7 @@ import (
 func (s *server) listDocumentPermissions(w http.ResponseWriter, r *http.Request) {
 	data := s.documentWorkspaceData(r)
 	document, err := documentByID(&data, r.PathValue("id"))
-	if err != nil || documentRole(s, data, *document) == "none" {
+	if err != nil || !s.projectedDocumentVisible(data, *document) {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
@@ -222,7 +222,7 @@ func (s *server) listDocumentComments(w http.ResponseWriter, r *http.Request) {
 		authority := takeDocumentReadAuthority(r, "comments")
 		data := s.documentWorkspaceData(r)
 		document, err := documentByID(&data, r.PathValue("id"))
-		if err != nil || documentRole(s, data, *document) == "none" {
+		if err != nil || !s.projectedDocumentVisible(data, *document) {
 			writeError(w, http.StatusNotFound, "document not found")
 			return
 		}

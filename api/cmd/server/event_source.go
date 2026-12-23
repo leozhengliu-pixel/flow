@@ -544,7 +544,7 @@ func (source *EventSource) projectEvent(ctx context.Context, access store.EventA
 			if source.document == nil {
 				return nil
 			}
-			if realtimeDocumentRole(&server{}, data, *source.document) == "none" || documentOutsideTeamList(data, query.AllowedTeamIDs, query.AllowedTeamsAppKey, *source.document) {
+			if documentRole(&server{}, data, *source.document) == "none" || documentOutsideTeamList(data, query.AllowedTeamIDs, query.AllowedTeamsAppKey, *source.document) {
 				if strings.Contains(event.Type, "permission") || realtimeScopeChanged(event) {
 					projected = anonymousRealtimeEvent(event)
 					break

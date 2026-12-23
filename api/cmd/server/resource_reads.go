@@ -344,12 +344,12 @@ func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, r
 }
 
 func (s *server) selectScaleDocument(w http.ResponseWriter, data domain.Bootstrap, ref string, trashOnly bool) (domain.Document, *domain.TrashEntry, bool) {
-	if doc, err := scaleDocumentByRef(&data, ref); !trashOnly && err == nil && documentRole(s, data, *doc) != "none" {
+	if doc, err := scaleDocumentByRef(&data, ref); !trashOnly && err == nil && s.projectedDocumentVisible(data, *doc) {
 		return *doc, nil, true
 	}
 	for _, entry := range data.Trash {
 		var doc domain.Document
-		if json.Unmarshal(entry.Payload, &doc) == nil && realtimeDocumentRole(s, data, doc) != "none" {
+		if json.Unmarshal(entry.Payload, &doc) == nil && documentRole(s, data, doc) != "none" {
 			at := entry.DeletedAt
 			doc.DeletedAt = &at
 			return doc, &entry, true

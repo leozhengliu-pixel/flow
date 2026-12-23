@@ -55,7 +55,7 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 			return true
 		}
 		document := view.Documents[0]
-		return !documentVisibleToViewer(s, policy, document) || teamID != "" && !slices.Contains(document.TeamIDs, teamID) || archived != "all" && (archived == "true") != (document.ArchivedAt != nil)
+		return !s.projectedDocumentVisible(policy, document) || teamID != "" && !slices.Contains(document.TeamIDs, teamID) || archived != "all" && (archived == "true") != (document.ArchivedAt != nil)
 	})
 	slices.SortStableFunc(entries, func(a, b store.DocumentDirectoryEntry) int {
 		return b.Document.UpdatedAt.Compare(a.Document.UpdatedAt)

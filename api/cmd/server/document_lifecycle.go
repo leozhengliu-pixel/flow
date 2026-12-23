@@ -243,11 +243,11 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 		document = &deleted
 	}
 	// The projection has judged a live document, but only the trash entry of a deleted one.
-	role := documentRole(s, data, *document)
+	shown := s.projectedDocumentVisible(data, *document)
 	if lookupErr != nil {
-		role = realtimeDocumentRole(s, data, *document)
+		shown = documentRole(s, data, *document) != "none"
 	}
-	if role == "none" || apiKeyDocumentOutsideScope(r, data, *document) {
+	if !shown || apiKeyDocumentOutsideScope(r, data, *document) {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
@@ -348,7 +348,7 @@ func adminMayRestoreDocument(s *server, data domain.Bootstrap, document domain.D
 	document.InheritedTeamIDs = slices.DeleteFunc(slices.Clone(document.InheritedTeamIDs), func(id string) bool {
 		return !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
 	})
-	return canEditDocument(realtimeDocumentRole(s, data, document))
+	return canEditDocument(documentRole(s, data, document))
 }
 
 // restoreDeletedDocument backs "Restore document" on a deleted document and
@@ -366,7 +366,7 @@ func (s *server) restoreDeletedDocument(w http.ResponseWriter, r *http.Request) 
 		if !ok {
 			return errNotFound
 		}
-		if !adminMayRestoreDocument(s, *data, document) && entry.DeletedBy.ID != data.Viewer.ID && realtimeDocumentRole(s, *data, document) != "owner" || apiKeyDocumentOutsideScope(r, *data, document) {
+		if !adminMayRestoreDocument(s, *data, document) && entry.DeletedBy.ID != data.Viewer.ID && documentRole(s, *data, document) != "owner" || apiKeyDocumentOutsideScope(r, *data, document) {
 			return store.ErrAuthForbidden
 		}
 		document.DeletedAt = nil
@@ -397,7 +397,7 @@ type documentSubscriberInput struct {
 func (s *server) listDocumentSubscribers(w http.ResponseWriter, r *http.Request) {
 	data := s.documentWorkspaceData(r)
 	document, err := documentByID(&data, r.PathValue("id"))
-	if err != nil || documentRole(s, data, *document) == "none" {
+	if err != nil || !s.projectedDocumentVisible(data, *document) {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
@@ -682,7 +682,7 @@ func (s *server) importDocumentRevision(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			return err
 		}
-		if !canEditDocument(realtimeDocumentRole(s, *data, *document)) {
+		if !canEditDocument(documentRole(s, *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		title := document.Title

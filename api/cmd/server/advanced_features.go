@@ -27,15 +27,62 @@ import (
 
 type documentInput = domain.DocumentInput
 
-// documentVisibleToViewer checks the document's grants and inherited access.
-func documentVisibleToViewer(s *server, data domain.Bootstrap, document domain.Document) bool {
-	return documentRole(s, data, document) != "none"
+// projectedDocumentVisible is for readers whose rows the workspace projection
+// has already judged. It shows a document that the projection kept, also when
+// a key's team filter has since taken teams out of the rows. It is no answer
+// to whether a request may change the document: documentRole is.
+func (s *server) projectedDocumentVisible(data domain.Bootstrap, document domain.Document) bool {
+	return s.authDisabled || workspaceAdminRole(data.ViewerRole) || document.Creator.ID == data.Viewer.ID || documentGrantedRole(data, document) != "none"
 }
 
+// documentRole is the viewer's role on a document. The rows can be stored ones
+// that no projection has passed: whoever could not read the document has no
+// role, and an archived team gives none. A workspace admin has their role on
+// the documents that reading opens to admins; elsewhere a grant counts at its
+// own role, as a member's does.
 func documentRole(s *server, data domain.Bootstrap, document domain.Document) string {
-	if s.authDisabled || workspaceAdminRole(data.ViewerRole) || document.Creator.ID == data.Viewer.ID {
+	if s.authDisabled || document.Creator.ID == data.Viewer.ID {
 		return "owner"
 	}
+	data = withoutArchivedMemberships(data)
+	readable, teams := store.DocumentReading(data, document)
+	if !readable {
+		return "none"
+	}
+	if workspaceAdminRole(data.ViewerRole) {
+		ungranted := document
+		ungranted.Permissions = nil
+		if readable, _ = store.DocumentReading(data, ungranted); readable {
+			return "owner"
+		}
+		if document.Restricted {
+			// A team's grant on a restricted document reaches its members only.
+			document.Permissions = slices.DeleteFunc(slices.Clone(document.Permissions), func(permission domain.DocumentPermission) bool {
+				return permission.SubjectType == "team" && !viewerOnTeam(data, permission.SubjectID)
+			})
+		}
+		data.ViewerRole, data.ViewerTeamIDs = "member", append(slices.Clip(data.ViewerTeamIDs), teams...)
+	}
+	// Reading leaves an archived team out of the rows: its link stays closed.
+	data.Teams = slices.DeleteFunc(slices.Clone(data.Teams), func(team domain.Team) bool { return team.ArchivedAt != nil })
+	return documentGrantedRole(data, document)
+}
+
+func withoutArchivedMemberships(data domain.Bootstrap) domain.Bootstrap {
+	if archived := store.ArchivedTeamIDs(data); len(archived) > 0 {
+		gone := func(id string) bool { return slices.Contains(archived, id) }
+		data.ViewerTeamIDs = slices.DeleteFunc(slices.Clone(data.ViewerTeamIDs), gone)
+		data.Viewer.AppTeamIDs = slices.DeleteFunc(slices.Clone(data.Viewer.AppTeamIDs), gone)
+		left := func(member domain.TeamMember) bool { return member.UserID == data.Viewer.ID && gone(member.TeamID) }
+		if slices.ContainsFunc(data.TeamMembers, left) {
+			data.TeamMembers = slices.DeleteFunc(slices.Clone(data.TeamMembers), left)
+		}
+	}
+	return data
+}
+
+// documentGrantedRole is the role that the document's grants and teams give.
+func documentGrantedRole(data domain.Bootstrap, document domain.Document) string {
 	best := "none"
 	// A document attached to an issue or project of a private team is scoped
 	// to that team: the workspace grant (and legacy workspace visibility)
@@ -148,7 +195,7 @@ func (s *server) listDocuments(w http.ResponseWriter, r *http.Request) {
 	archived := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("archived")))
 	result := make([]domain.Document, 0, len(data.Documents))
 	for _, document := range data.Documents {
-		if !documentVisibleToViewer(s, data, document) {
+		if !s.projectedDocumentVisible(data, document) {
 			continue
 		}
 		if teamID != "" && !slices.Contains(document.TeamIDs, teamID) {
@@ -774,7 +821,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		if err != nil {
 			return err
 		}
-		if checkpoint == nil && !foldingBody && !canEditDocument(realtimeDocumentRole(s, *data, *document)) {
+		if checkpoint == nil && !foldingBody && !canEditDocument(documentRole(s, *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		if request.EditorSave && apiKeyDocumentOutsideScope(r, *data, *document) {
