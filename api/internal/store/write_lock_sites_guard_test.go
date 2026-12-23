@@ -63,6 +63,7 @@ var auditedWriteLockSites = map[string]int{
 	"issue_scope_mutation.go mutateIssueScope LockContext":                     1,
 	"label_issue_cascade.go RunIssueLabelCascadeBatch LockContext":             1,
 	"legacy_discussion_write.go mutateBoundedLegacyDiscussion LockContext":     1,
+	"logical_install.go RefreshInstalledMetadataViewForTesting LockContext":    1,
 	"logical_retry.go refreshConflictedLogicalMetadata LockContext":            1,
 	"loop_contract_mutation.go mutateLoopContract LockContext":                 1,
 	"loop_run_start.go mutateLoopStamp LockContext":                            1,

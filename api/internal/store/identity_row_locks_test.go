@@ -111,6 +111,17 @@ func TestIdentityWritersLockEpochLast(t *testing.T) {
 			return err
 		})
 	})
+	t.Run("password change", func(t *testing.T) {
+		f, _, _ := lockOrderFixture(t)
+		user := join(t, f, "password-change@example.test")
+		_, token, err := f.createSession(t.Context(), user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireLockOrder(t, f, account(user.ID), rowLock{"SELECT token_hash FROM auth_sessions WHERE token_hash=?", []any{tokenHash(token)}}, func() error {
+			return f.setPassword(t.Context(), user.ID, "", "new-test-password")
+		})
+	})
 	t.Run("account erasure", func(t *testing.T) {
 		f, _, _ := lockOrderFixture(t)
 		user, _, err := f.Register(t.Context(), "Lock order", "erasure@example.test", "test-password")
