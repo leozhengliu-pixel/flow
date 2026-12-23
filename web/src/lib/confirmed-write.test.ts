@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api-client'
-import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProjectResource } from './confirmed-write'
+import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource } from './confirmed-write'
 import { upsertDocument, upsertProject } from './realtime-entity-sync'
 import { makeBootstrap, viewer } from '@/test/fixtures'
-import type { FlowDocument, ProjectResource } from '@/types/flow'
+import type { FlowDocument, Initiative, Project, ProjectResource } from '@/types/flow'
 
 const created: FlowDocument = {
   id: 'doc-new', title: '', slugId: 'untitled-1', content: '', creator: viewer, teamIds: [], projectIds: ['project-1'], subscriberIds: [],
@@ -103,5 +103,23 @@ describe('confirmed-write helpers', () => {
   it('does not replace a newer revision with a late create response', () => {
     const data = makeBootstrap({ documents: [{ ...created, title: 'Edited elsewhere', version: 2 }] })
     expect(withCreatedDocument(data, { ...created, version: 1 })).toBe(data)
+  })
+})
+
+describe('withCreatedProject', () => {
+  const initiatives = [{ id: 'initiative-1', projectIds: ['project-1'] }, { id: 'initiative-2', projectIds: [] }] as unknown as Initiative[]
+  const project = { id: 'project-new', initiatives: ['initiative-1'] } as unknown as Project
+
+  it('shows the project and its link on the initiative', () => {
+    const data = withCreatedProject(makeBootstrap({ projects: [], initiatives }), project)
+    expect(data.projects).toEqual([project])
+    expect(data.initiatives.map(item => item.projectIds)).toEqual([['project-1', 'project-new'], []])
+  })
+
+  it('keeps a newer copy of the project that is already loaded', () => {
+    const held = { ...project, initiatives: ['initiative-2'] }
+    const data = withCreatedProject(makeBootstrap({ projects: [held], initiatives }), project)
+    expect(data.projects).toEqual([held])
+    expect(data.initiatives.map(item => item.projectIds)).toEqual([['project-1'], ['project-new']])
   })
 })
