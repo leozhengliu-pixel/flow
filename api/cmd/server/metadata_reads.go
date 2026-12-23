@@ -14,7 +14,7 @@ func legacyPagedMetadataReadRequest(r *http.Request) bool {
 		return false
 	}
 	switch r.URL.Path {
-	case "/api/feed", "/api/identity-providers", "/api/integrations", "/api/issue-templates":
+	case "/api/identity-providers", "/api/integrations", "/api/issue-templates":
 		return true
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
@@ -52,7 +52,9 @@ func metadataReadRequest(r *http.Request) bool {
 	}
 	if r.Method == http.MethodGet {
 		switch r.URL.Path {
-		case "/api/workflows", "/api/dashboards", "/api/posts", "/api/meetings", "/api/ai/conversations", "/api/customer-taxonomy", "/api/integrations/file-preview", "/api/integrations/link-preview":
+		// The feed names posts, meetings and dashboards, so it reads the same
+		// projection as their lists.
+		case "/api/workflows", "/api/dashboards", "/api/posts", "/api/meetings", "/api/feed", "/api/ai/conversations", "/api/customer-taxonomy", "/api/integrations/file-preview", "/api/integrations/link-preview":
 			return true
 		}
 		if p[1] == "imports" && len(p) <= 3 {

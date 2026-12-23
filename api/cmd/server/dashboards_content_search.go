@@ -1255,7 +1255,7 @@ func (s *server) deleteMeeting(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) listFeedItems(w http.ResponseWriter, r *http.Request) {
 	data := s.workspaceData(r)
-	items := settingCollection[domain.FeedItem](data, feedSettingsKey)
+	items := store.ContentFeed(data.Settings)
 	types := strings.Split(r.URL.Query().Get("types"), ",")
 	teamID := strings.TrimSpace(r.URL.Query().Get("teamId"))
 	items = slices.DeleteFunc(items, func(item domain.FeedItem) bool {

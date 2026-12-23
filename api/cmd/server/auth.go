@@ -671,6 +671,9 @@ func applyAPIKeyProjection(data *domain.Bootstrap, key domain.APIKey) {
 			return len(item.TeamIDs) > 0 && !slices.ContainsFunc(item.TeamIDs, func(id string) bool { return allowed[id] }) || slices.ContainsFunc(item.IssueIDs, func(id string) bool { return !visibleIssues[id] })
 		})
 		saveSettingCollection(data, meetingsSettingsKey, meetings)
+		if data.Settings[feedSettingsKey] != nil {
+			data.Settings[feedSettingsKey] = store.ContentFeed(data.Settings)
+		}
 	}
 	redactAPIKeyReferences(data, key)
 }

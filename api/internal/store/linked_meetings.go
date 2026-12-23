@@ -14,13 +14,14 @@ const meetingsSetting = "meetings.v1"
 type LinkedMeetings struct {
 	all      []domain.Meeting
 	teamIDs  []string
+	feed     any
 	IssueIDs []string
 }
 
 // SetAsideLinkedMeetings covers the meetings without teams and those of
 // teamIDs. Their issues are named in IssueIDs.
 func SetAsideLinkedMeetings(settings map[string]any, teamIDs ...string) LinkedMeetings {
-	m := LinkedMeetings{all: decodeSetting[domain.Meeting](settings, meetingsSetting), teamIDs: teamIDs}
+	m := LinkedMeetings{all: decodeSetting[domain.Meeting](settings, meetingsSetting), teamIDs: teamIDs, feed: settings[contentFeedSetting]}
 	for _, item := range m.all {
 		if m.covers(item) {
 			m.IssueIDs = append(m.IssueIDs, item.IssueIDs...)
@@ -46,6 +47,10 @@ func (m LinkedMeetings) Restore(settings map[string]any, readable map[string]boo
 	settings[meetingsSetting] = slices.DeleteFunc(m.all, func(item domain.Meeting) bool {
 		return !kept[item.ID] && (!m.covers(item) || slices.ContainsFunc(item.IssueIDs, func(id string) bool { return !readable[id] }))
 	})
+	if m.feed != nil {
+		settings[contentFeedSetting] = m.feed
+		settings[contentFeedSetting] = ContentFeed(settings)
+	}
 }
 
 func decodeSetting[T any](settings map[string]any, key string) []T {

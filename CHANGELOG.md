@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The content feed shows posts, meetings and dashboards as they are now, to the people who may read them. An entry whose source was removed is left out.
 - List a meeting without teams for everyone who can read all the issues it names. The meeting list left such meetings out for all people, because it looked for their issues in a list that is not loaded there. An API key limited to teams lists a meeting when it can read all its issues, and a meeting that names a removed issue stays hidden, both as before in the complete workspace data.
 - Agent activities follow the access of the agent chat they belong to. `/api/agent/activities` and the activities in the workspace data are limited to the chat's owner, as the chat itself is; an activity of any other chat answers like one that does not exist.
 - Show a team's cycles again on pages that open from the paged workspace directories (a document opened by direct link, team documents, Recently deleted and Members). The server left the team out of each cycle there and then hid every cycle for having no readable team, so the sidebar lost its Current and Upcoming cycle links and cycle favorites, and documents grouped by cycle all landed under "No cycle". The cycles directory now carries each cycle's team, number and dates, and still leaves out cycles of teams the viewer or API key cannot read.

@@ -2618,7 +2618,8 @@ func filterAgentActivities(data *domain.Bootstrap, userID string) {
 
 // filterSettingsByVisibility redacts team-scoped setting collections embedded
 // in the bootstrap map. Keeping this projection at the store boundary avoids
-// leaking private posts, meetings, or dashboards through a raw settings blob.
+// leaking private posts, meetings, or dashboards, or their copies in the
+// content feed, through a raw settings blob.
 func filterSettingsByVisibility(data *domain.Bootstrap, allowed map[string]bool) {
 	if data.Settings == nil {
 		return
@@ -2664,6 +2665,9 @@ func filterSettingsByVisibility(data *domain.Bootstrap, allowed map[string]bool)
 			}
 			data.Settings["dashboards.v1"] = dashboards
 		}
+	}
+	if data.Settings[contentFeedSetting] != nil {
+		data.Settings[contentFeedSetting] = ContentFeed(data.Settings)
 	}
 }
 

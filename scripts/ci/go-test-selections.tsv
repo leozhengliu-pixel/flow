@@ -178,6 +178,7 @@ dialect	./cmd/server	TestConcurrentWorkers
 dialect	./cmd/server	TestConsentWireMatrix
 dialect	./cmd/server	TestConsentWireShapes
 dialect	./cmd/server	TestConsentWireTimestampErrors
+dialect	./cmd/server	TestContentFeedFollowsItsSource
 dialect	./cmd/server	TestContentStatePermissions
 dialect	./cmd/server	TestContentStateRouteDifferential
 dialect	./cmd/server	TestCreatedWorkspaceSurvivesRestart
