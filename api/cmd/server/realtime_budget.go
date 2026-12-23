@@ -423,6 +423,9 @@ func (s *server) writeProjectedRealtime(w http.ResponseWriter, r *http.Request, 
 	if !visible {
 		return true
 	}
+	if !s.streamWritable(w, r) {
+		return false
+	}
 	if realtimeEventBytes(projected) > realtimeWorkBytes/2 {
 		projected = domain.RealtimeEvent{ID: event.ID, Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}
 	}

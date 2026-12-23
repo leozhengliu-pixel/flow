@@ -45,6 +45,7 @@ type realtimeHub struct {
 	presence       map[string]map[string]domain.Presence
 	sockets        map[string]map[uint64]*realtimeSocketClient
 	databaseHealth realtimeDatabaseHealth
+	credentials    streamCredentials
 	// node tags this instance's stream ids when several instances share
 	// events (Redis coordination). Each instance has its own replay window, in
 	// its own arrival order, so a cursor from another instance cannot be
@@ -668,6 +669,8 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Presence is temporarily unavailable")
 		return
 	}
+	r, releaseCredential := s.trackStreamCredential(r, metadata.Workspace, cancel)
+	defer releaseCredential()
 	since := strings.TrimSpace(r.Header.Get("Last-Event-ID"))
 	if since == "" {
 		since = strings.TrimSpace(r.URL.Query().Get("since"))
@@ -723,6 +726,14 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if !writeStoreReadUnavailable(w, err) {
 			issueRecordsError(w, err)
+		}
+		return
+	}
+	if err = s.streamCredentialError(r.Context()); err != nil {
+		if errors.Is(err, errStreamCredentialEnded) {
+			writeError(w, http.StatusUnauthorized, "Your session has expired")
+		} else if !writeStoreReadUnavailable(w, err) {
+			writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
 		}
 		return
 	}

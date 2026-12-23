@@ -434,6 +434,7 @@ dialect	./cmd/server	TestScaleAPIKeyCreateTeamBudget
 dialect	./cmd/server	TestScaleAPIKeyTeamScopeReferencesAndCounts
 dialect	./cmd/server	TestScaleAPIKeyTeamScopeWebhookReads
 dialect	./cmd/server	TestCredentialTelemetryIsFilteredBeforeProjectionAndOldReplay
+dialect	./cmd/server	TestIdleStreamEndsWithItsCredential
 dialect	./cmd/server	TestScaleActivateB1JournalMixedBinaryRollback
 dialect	./cmd/server	TestScaleActivateB1MixedBinaryRollback
 dialect	./cmd/server	TestScaleActivationConcurrentCatalogMutations
@@ -818,6 +819,11 @@ dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
 dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStoreWrapperHotBoundaries
+dialect	./cmd/server	TestStreamCredentialReadsAreShared
+dialect	./cmd/server	TestStreamEndsAfterAnotherServersSignOut
+dialect	./cmd/server	TestStreamEndsWithItsCredential
+dialect	./cmd/server	TestStreamReplayStopsWithItsCredential
+dialect	./cmd/server	TestStreamSendsNothingWithoutACredentialAnswer
 dialect	./cmd/server	TestSyncChangesResetAfterDocumentScopeRace
 dialect	./cmd/server	TestSyncManifestWithUncoveredWriter
 dialect	./cmd/server	TestSyncManifestWithUnreadyCatalog
