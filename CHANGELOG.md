@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Stored application keys need `initiative:write` to post or edit initiative updates on someone’s behalf.
 - Starting a coding session from a tool checks issue edit access and workspace AI settings. Requests on a delegated issue keep the requester’s identity.
 - Issue tools keep links to releases outside the caller’s view. Changing release links requires write access and the releases feature, including when clearing a list.
 - Review tools check the review’s visibility and the permissions of the person an application acts for. Guests can still submit comments.

@@ -284,6 +284,9 @@ func validMCPRequestID(id any) bool {
 
 func mcpToolAllowed(tool flowMCPTool, key domain.APIKey, readonly bool, args map[string]any) bool {
 	if key.Actor == "app" {
+		if key.ID != "" && key.SecretHash != "" && tool.Name == "save_status_update" && stringArg(args, "type") == "initiative" && !apiKeyHasScope(key, "initiative:write") {
+			return false
+		}
 		if strings.Contains(tool.Name, "release") {
 			if tool.Access == "read" {
 				return apiKeyHasScope(key, "release:read")
