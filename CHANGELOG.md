@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Milestone, issue, review and comment tools check access again when writing the stored target.
 - Applications acting for a person can edit status updates as the author or a workspace administrator and save the person’s drafts. Reminders require a direct request from the recipient.
 - Stored application keys need `initiative:write` to post or edit initiative updates on someone’s behalf.
 - Starting a coding session from a tool checks issue edit access and workspace AI settings. Requests on a delegated issue keep the requester’s identity.

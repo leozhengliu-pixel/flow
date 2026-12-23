@@ -39,8 +39,12 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 		ctx = store.ContextWithIssueReleasesMutation(ctx, issueID, input.ReleaseIDs)
 	}
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.releases_updated", issueID, input, func(data *domain.Bootstrap) error {
-		if _, err := issueByID(data, issueID); err != nil {
+		issue, err := issueByID(data, issueID)
+		if err != nil {
 			return err
+		}
+		if !toolAccess(ctx).issue(s, *issue, "editor") {
+			return store.ErrAuthForbidden
 		}
 		ids := normalizedStrings(input.ReleaseIDs)
 		if len(ids) != len(input.ReleaseIDs) {

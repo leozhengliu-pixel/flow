@@ -188,7 +188,7 @@ func (s *server) updateReview(w http.ResponseWriter, r *http.Request) {
 			return errNotFound
 		}
 		review := data.Reviews[index]
-		if err := checkStoredReview(r.Context(), review); err != nil {
+		if err := s.checkStoredReview(r.Context(), data, review); err != nil {
 			return err
 		}
 		before, favoritesBefore := jsonSnapshot(review), jsonSnapshot(data.Favorites)
@@ -342,7 +342,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 			return errNotFound
 		}
 		review := data.Reviews[index]
-		if err := checkStoredReview(r.Context(), review); err != nil {
+		if err := s.checkStoredReview(r.Context(), data, review); err != nil {
 			return err
 		}
 		if review.Status == "merged" || review.Status == "closed" {

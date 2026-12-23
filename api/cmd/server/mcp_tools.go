@@ -164,6 +164,9 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 			}
 		}
 	}
+	if known && tool.Access == "write" && !s.authDisabled {
+		ctx = withToolWriteAccess(ctx, actor, data)
+	}
 	switch name {
 	case "get_workspace":
 		return map[string]any{"id": data.Workspace.ID, "name": data.Workspace.Name, "urlKey": data.Workspace.URLKey, "viewer": data.Viewer}, nil

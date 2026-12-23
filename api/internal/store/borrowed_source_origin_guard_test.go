@@ -97,6 +97,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// comment_events.go. They read the mutation's data and keep nothing.
 	// internal_record_requirements.go names the route of a team's label, so that
 	// the person an application acts for is authorized for it.
+	// internalToolActor keeps the requester's IssueQueryAccess result for the
+	// call. The handlers in main.go check the stored target without retaining it.
 	contracts := map[string]string{
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "3d3112f9d8bf82f190cf9a2ea7c22fe558c2b7c2bf488c86021d91740605e022",
@@ -130,7 +132,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "41ef37a09919ea6bd59f058f239cf12a5240e392723cb2ad71d654f3a65fe54d",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "05c3282324e1fd9bd4994b57d358c3f22cfd7ca06f43065adc8a0e6a1d2aeaca",
+		"../../cmd/server/main.go":               "f1755bf10f51e779da096943f24e88cd2c51f5754aabb8474f99365d0d852dfd",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -223,7 +225,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_reads.go": "0849b049c0aa356db6ab94b4294a00b1a96ac7491316653ed0cfb4076185b805",
 		// The compatibility projection borrows only a same-workspace snapshot.
 		"directory_reads.go": "52b8034c947e394339cd6309d488b363ba1976490d5da93441875c533faafc02",
-		"../../cmd/server/internal_record_requirements.go": "f637c1751e0fee2f87defe6a2eb81c5c2af81c14053f1d7d8ebe5b9c94c0adab",
+		"../../cmd/server/internal_record_requirements.go": "a209824ff407a0bef8a9d4da70fd2a5b774776d305da9e6caf932ae3228d7315",
 		"read_leaf_rows.go":              "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		"resource_authorization_read.go": "497c488e0a52c65662f60aef9c7972481af69368fd30f62eff54f36ed5466339",
 		// A resource directory can replace its installed source with owned

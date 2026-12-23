@@ -1921,15 +1921,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		if len(parts) >= 4 && parts[3] == "comment-actions" {
 			return roleRank >= issuePermissionRank("editor")
 		}
-		canComment := roleRank >= issuePermissionRank("commenter")
-		if !canComment && roleRank >= issuePermissionRank("viewer") && data.ViewerRole != "guest" {
-			// Public teams are readable by every workspace member, and those
-			// members can participate in the discussion even when they are not
-			// explicitly listed as team members. Explicitly shared private issues
-			// remain read-only unless granted commenter access.
-			settings := data.TeamSettings[issue.Team.ID]
-			canComment = !issue.Team.Private && !strings.EqualFold(settings.Access, "private") && !strings.EqualFold(settings.Access, "restricted")
-		}
+		canComment := canCommentIssue(data, issue, roleRank)
 		// Issue collaborators need at least commenter access to mutate a
 		// discussion. Viewers may still read the issue and its comments, but
 		// cannot create, edit, or delete comments or reactions.
@@ -3455,4 +3447,17 @@ func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 
 func devAuthTokens() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("FLOW_DEV_AUTH_TOKENS")), "true")
+}
+
+func canCommentIssue(data domain.Bootstrap, issue domain.Issue, roleRank int) bool {
+	canComment := roleRank >= issuePermissionRank("commenter")
+	if !canComment && roleRank >= issuePermissionRank("viewer") && data.ViewerRole != "guest" {
+		// Public teams are readable by every workspace member, and those
+		// members can participate in the discussion even when they are not
+		// explicitly listed as team members. Explicitly shared private issues
+		// remain read-only unless granted commenter access.
+		settings := data.TeamSettings[issue.Team.ID]
+		canComment = !issue.Team.Private && !strings.EqualFold(settings.Access, "private") && !strings.EqualFold(settings.Access, "restricted")
+	}
+	return canComment
 }

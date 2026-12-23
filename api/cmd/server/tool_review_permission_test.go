@@ -46,7 +46,7 @@ func TestReviewToolMembers(t *testing.T) {
 
 func TestReviewToolStoredLinks(t *testing.T) {
 	f := newCommentToolFixture(t)
-	_, private := f.privateIssue(t)
+	team, private := f.privateIssue(t)
 	actor := mcpActor{WorkspaceKey: f.key, User: f.people["author"]}
 	review := domain.CodeReview{ID: idgen.New("review_"), Status: "open", IssueIDs: []string{f.issue}}
 	ctx, finish := beginMetadataOutputReads(mcpRouteContext(workspaceFixtureContext(t.Context()), actor))
@@ -55,12 +55,17 @@ func TestReviewToolStoredLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx = withToolWriteAccess(ctx, actor, domain.Bootstrap{Viewer: actor.User, ViewerRole: "member", Teams: f.data.Teams})
+	changed := domain.Bootstrap{Issues: []domain.Issue{{ID: f.issue, Team: domain.Team{ID: team, Private: true}}}}
+	if f.service.checkStoredReview(ctx, &changed, review) == nil {
+		t.Error("linked issue moved to a private team")
+	}
 	review.IssueIDs = []string{private}
-	if checkStoredReview(ctx, review) == nil {
+	if f.service.checkStoredReview(ctx, &domain.Bootstrap{}, review) == nil {
 		t.Error("review moved to a private issue")
 	}
 	review.IssueIDs = append(review.IssueIDs, f.issue)
-	if err := checkStoredReview(ctx, review); err != nil {
+	if err := f.service.checkStoredReview(ctx, &domain.Bootstrap{}, review); err != nil {
 		t.Error(err)
 	}
 }

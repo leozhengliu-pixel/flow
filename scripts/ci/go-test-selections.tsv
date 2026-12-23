@@ -862,6 +862,7 @@ dialect	./cmd/server	TestThousandIssueTriageReloadedBudgetRefusal
 dialect	./cmd/server	TestThousandIssueTriageTeamAutoMoveGolden
 dialect	./cmd/server	TestThreadSubscriptionRoutesDifferential
 dialect	./cmd/server	TestTimeInputTeamLabelHTTP
+dialect	./cmd/server	TestToolStoredTargets
 dialect	./cmd/server	TestTrashAuthorizationGolden
 dialect	./cmd/server	TestTrashRestoreAuthorizationGolden
 dialect	./cmd/server	TestTriageAccumulatedCandidateOrder

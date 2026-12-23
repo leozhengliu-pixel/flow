@@ -11,12 +11,8 @@ import (
 func TestInitiativeUpdateToolStoredScope(t *testing.T) {
 	f := newCommentToolFixture(t)
 	f.limit(t, false)
-	args := map[string]any{"type": "initiative", "initiative": f.initiative, "body": "Posted by app"}
-	answered, refused := f.tool(t, "app", "save_status_update", args)
-	var update struct{ ID string }
-	if refused != "" || json.Unmarshal([]byte(answered), &update) != nil || update.ID == "" {
-		t.Fatalf("post: %s", refused)
-	}
+	// Finish installing the keys before /mcp records the first key use
+	// asynchronously in the same workspace.
 	installation := f
 	installation.appKey.Scopes = append(installation.appKey.Scopes, "initiative:read")
 	installation.addApplication(t, f.data.Teams[0].ID)
@@ -25,6 +21,12 @@ func TestInitiativeUpdateToolStoredScope(t *testing.T) {
 	limited.appKey.SecretHash = secretHash(idgen.New("test_"))
 	limited.appKey.Scopes = []string{"read", "write", "initiative:read"}
 	f.change(t, func(data *domain.Bootstrap) { data.APIKeys = append(data.APIKeys, limited.appKey) })
+	args := map[string]any{"type": "initiative", "initiative": f.initiative, "body": "Posted by app"}
+	answered, refused := f.tool(t, "app", "save_status_update", args)
+	var update struct{ ID string }
+	if refused != "" || json.Unmarshal([]byte(answered), &update) != nil || update.ID == "" {
+		t.Fatalf("post: %s", refused)
+	}
 	if err := limited.toolFor(t, "author", "save_status_update", map[string]any{"type": "project", "project": f.project, "body": "Project"}); err != nil {
 		t.Fatalf("project: %v", err)
 	}

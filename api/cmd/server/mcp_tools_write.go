@@ -1183,6 +1183,9 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 		return nil, err
 	}
 	err = s.store.MutateWorkspace(ctx, actor.WorkspaceKey, eventType, aggregateID, payload, func(next *domain.Bootstrap) error {
+		if (operation == "create" || operation == "reply") && !toolAccess(ctx).comment(s, next, eventType, aggregateID) {
+			return store.ErrAuthForbidden
+		}
 		defer func() {
 			if operation == "create" || operation == "reply" {
 				payload.CommentID, payload.ParentID = result.ID, result.ParentID
@@ -1332,13 +1335,24 @@ type reviewToolAccess struct {
 	visible  map[string]bool
 }
 
-func checkStoredReview(ctx context.Context, review domain.CodeReview) error {
+func (s *server) checkStoredReview(ctx context.Context, stored *domain.Bootstrap, review domain.CodeReview) error {
 	access, tool := ctx.Value(reviewToolAccessKey{}).(reviewToolAccess)
 	if !tool {
 		return nil
 	}
-	if review.ID == access.id && (len(review.IssueIDs) == 0 && access.unlinked || slices.ContainsFunc(review.IssueIDs, func(id string) bool { return access.visible[id] })) {
+	if review.ID != access.id {
+		return store.ErrAuthForbidden
+	}
+	if len(review.IssueIDs) == 0 && access.unlinked {
 		return nil
+	}
+	for _, id := range review.IssueIDs {
+		if access.visible[id] {
+			issue, err := issueByID(stored, id)
+			if err != nil || toolAccess(ctx).issue(s, *issue, "viewer") {
+				return nil
+			}
+		}
 	}
 	return store.ErrAuthForbidden
 }
@@ -1359,7 +1373,7 @@ func (s *server) reviewToolContext(ctx context.Context, actor mcpActor, data dom
 		}
 	}
 	ctx = context.WithValue(ctx, reviewToolAccessKey{}, access)
-	return ctx, checkStoredReview(ctx, review)
+	return ctx, s.checkStoredReview(ctx, &data, review)
 }
 
 func (s *server) updateMCPReview(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any, action string) (any, error) {
@@ -1405,7 +1419,7 @@ func (s *server) resolveMCPDiffThread(ctx context.Context, actor mcpActor, data 
 			if next.Reviews[reviewIndex].ID != review.ID {
 				continue
 			}
-			if err := checkStoredReview(ctx, next.Reviews[reviewIndex]); err != nil {
+			if err := s.checkStoredReview(ctx, next, next.Reviews[reviewIndex]); err != nil {
 				return err
 			}
 			for eventIndex := range next.Reviews[reviewIndex].Events {
@@ -1445,7 +1459,7 @@ func (s *server) deleteMCPDiffComment(ctx context.Context, actor mcpActor, data 
 			if next.Reviews[index].ID != review.ID {
 				continue
 			}
-			if err := checkStoredReview(ctx, next.Reviews[index]); err != nil {
+			if err := s.checkStoredReview(ctx, next, next.Reviews[index]); err != nil {
 				return err
 			}
 			before := len(next.Reviews[index].Events)
