@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -37,7 +38,36 @@ func documentSaveShape(input documentInput) bool {
 }
 
 func (s *server) documentSQLWrite(r *http.Request, input documentInput) bool {
-	return s.canUseDocumentPointSave(r) && documentSaveShape(input) && (s.authDisabled || writeAdmissionFrom(r.Context()) != nil)
+	return s.canUseDocumentPointSave(r) && documentSaveShape(input) &&
+		(s.authDisabled || writeAdmissionFrom(r.Context()) != nil || s.recheckedDocumentSave(r, input))
+}
+
+// A server without Redis admits no write on a snapshot. A browser's title or
+// text save still needs only its document: PrepareEditorSave repeats the checks
+// of the request.
+func (s *server) recheckedDocumentSave(r *http.Request, input documentInput) bool {
+	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	return s.coordinator == nil && r.Method == http.MethodPatch && credential.sessionToken != "" && credential.apiKey == nil &&
+		(input.Title != nil || input.Content != nil || input.ContentState != nil || input.ContentData != nil) &&
+		input.ProjectIDs == nil && input.IssueID == nil && input.TeamIDs == nil && input.Archived == nil && input.Icon == nil && input.Color == nil
+}
+
+// checkDocumentSaveSession runs after the writer's snapshot, which supplied the
+// policy and its epoch. The writer then locks that epoch, so a later change of
+// the sign-in rules, the members or the sessions prepares the save again. Only
+// the clock moves no epoch: the writer compares the session's end at commit.
+func (s *server) checkDocumentSaveSession(ctx context.Context, r *http.Request, policy domain.Bootstrap, token string) error {
+	if err := s.store.EnforceSessionDuration(ctx, token, int(workspaceSessionDuration(policy.WorkspaceSettings)/(24*time.Hour))); err != nil {
+		return err
+	}
+	failure := s.workspaceAuthenticationFailure(ctx, policy.Workspace.URLKey, policy, policy.ViewerRole, s.policyPrincipalFor(ctx, r), false)
+	if failure == nil {
+		return nil
+	}
+	if failure.cause != nil {
+		return failure.cause
+	}
+	return store.ErrAuthForbidden
 }
 
 func documentSaveProjects(input documentInput) []string {
@@ -108,6 +138,10 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 			}
 			if data.Workspace.ID != admitted.workspaceID || recordID != admitted.documentID {
 				return store.ErrAuthForbidden
+			}
+		} else if !s.authDisabled {
+			if err := s.checkDocumentSaveSession(ctx, r, data, credential.sessionToken); err != nil {
+				return err
 			}
 		}
 		if err := s.checkDocumentDestinations(data, input); err != nil {
