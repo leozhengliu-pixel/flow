@@ -77,7 +77,7 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 		originalRole := next.ViewerRole
 		if actor, ok := actorFromContext(ctx); ok {
 			next.Viewer = actor
-			role, teams, err := s.mutationActorAccess(ctx, stored.Workspace.ID, actor.ID)
+			role, teams, err := s.mutationActorAccessWith(ctx, stored.Workspace.ID, stored.Viewer.ID, actor.ID)
 			if err != nil && !errors.Is(err, ErrAuthForbidden) {
 				return err
 			}
@@ -118,6 +118,7 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspace)
 		aggregate, err := mutate(&next)
 		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers, next.CollaborationUpdates = originalRole, nil, nil, nil
+		next.Viewer = s.keepStoredViewer(ctx, before.Workspace.ID, before.Viewer, next.Viewer)
 		if err != nil {
 			return err
 		}

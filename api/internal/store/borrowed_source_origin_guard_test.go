@@ -120,7 +120,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
 		"project_detail_read.go":                 "a03706a760b419a0e3a3777c2ecfe328d1f4a4708f84c0872b78d6367d7831a0",
-		"auth.go":                                "14c3dc42d2fab52365bc1dcb4d4265875d1fe4eb38f0d2460f97e2d29c569fa5",
+		"auth.go":                                "79c4919bdf57d445644cb116855605b9af9bb3061354c51ee284325a199fdac6",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
@@ -167,7 +167,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// one SQL read of team default favorites. No new carrier or origin.
 		"query_window_metadata.go":              "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
 		"record_selection.go":                   "8a06f3d5698699c38f9256fad19b92d3ec13bfca59b84be51bfdf43571c79b69",
-		"resource_reads.go":                     "d1c30a1195d2b48d9eb039c96c7c3c24801e1c2910cf80cd4bb2f7614d61da1f",
+		"resource_reads.go":                     "3bc43483bac3c932330382b4fed6da3bdff3a36a7efed4b0e5f606c054e03663",
 		"issue_authorization_read.go":           "84757706e36bbdedcaee67e5744c7fd79b24707d27b5eb0e5c2e6b09f60b65cc",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
@@ -267,7 +267,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_progress_read.go": "5d2bd375a1495cbbc3aa6c2be1846de311b080ceeecf4f84ef8483ce3dcf7930",
 		// Team settings credential checks use only the writer's SQL reader.
 		// The metadata callback never receives that context.
-		"team_mutation.go": "e3f5e5541d249a1364b92b78cf8cffe73d019136293aec179c90d35ac09d5903",
+		"team_mutation.go": "54aa5686e62f7b2f2035f188a21ec2ee0b0abb1d396fc7d03ae8c3f6eeb8a1a4",
 		// Borrows policy from the same database and workspace, then returns
 		// an owned copy of the viewer and team settings required by the route.
 		"legacy_comment_action_read.go": "aaa7405d4c4e7d493a72bde40bd3f575a2ac8aa08274b75998b1f787cbad11ed",

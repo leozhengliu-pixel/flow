@@ -72,7 +72,7 @@ func (s *SQLiteStore) mutateUserSettingsRecord(ctx context.Context, workspace, e
 		role := ""
 		if hasActor {
 			var err error
-			role, err = s.mutationWorkspaceRole(ctx, current.Workspace.ID, actor.ID)
+			role, err = s.mutationWorkspaceRoleWith(ctx, current.Workspace.ID, current.Viewer.ID, actor.ID)
 			if err != nil && !errors.Is(err, ErrAuthForbidden) {
 				return err
 			}

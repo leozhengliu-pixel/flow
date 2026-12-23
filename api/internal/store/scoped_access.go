@@ -621,6 +621,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				}
 			}
 			traceMark(ctx, "callback")
+			next.Viewer = s.keepStoredViewer(ctx, before.Workspace.ID, before.Viewer, next.Viewer)
 			if legacyFieldScoped && !slices.Contains(fields, "viewer") {
 				next.Viewer = before.Viewer
 			}

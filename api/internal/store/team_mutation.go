@@ -184,7 +184,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			if tx != nil {
 				next.ViewerRole = settingsMembership.Role
 			} else {
-				role, err := s.mutationWorkspaceRole(ctx, next.Workspace.ID, actor.ID)
+				role, err := s.mutationWorkspaceRoleWith(ctx, next.Workspace.ID, originalViewer.ID, actor.ID)
 				if err != nil && !errors.Is(err, ErrAuthForbidden) {
 					return err
 				}

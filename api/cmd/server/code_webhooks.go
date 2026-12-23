@@ -207,7 +207,17 @@ func (s *server) applyCodeReviewEvent(ctx context.Context, workspace, provider, 
 		}
 		appendReviewLinkbacks(data, provider, updated, sender, now)
 		if !slices.ContainsFunc(data.Notifications, func(item domain.Notification) bool { return item.SourceID == eventID }) {
-			data.Notifications = appendCodeReviewNotifications(data, updated, event, eventID, now)
+			// The notice shows the event's author when it is a member, and goes
+			// to the reviewers the event names. Without sign-in there is only
+			// the server's viewer to tell.
+			actor, recipients := author, slices.Clone(updated.ReviewerIDs)
+			if formerMember(data, actor.ID) {
+				actor = data.Viewer
+			}
+			if s.authDisabled {
+				recipients = append([]string{data.Viewer.ID}, recipients...)
+			}
+			data.Notifications = appendCodeReviewNotifications(data, updated, event, eventID, actor, recipients, now)
 		}
 		return nil
 	})
@@ -289,7 +299,12 @@ func (s *server) slackWebhook(w http.ResponseWriter, r *http.Request) {
 	// Slack deliveries only read and add notifications keyed by the event id.
 	scope := store.WithMutationScope(r.Context(), store.MutationScope{Resources: []string{eventID}})
 	err = s.store.MutateWorkspace(scope, workspaceKey(r), "slack.webhook", eventID, map[string]string{"eventType": event.Event.Type}, func(data *domain.Bootstrap) error {
+		// Whoever connected the integration is told, while they are a member.
+		recipient := data.Viewer.ID
 		for i := range data.IntegrationConnections {
+			if by := data.IntegrationConnections[i].ConnectedBy; data.IntegrationConnections[i].ID == connection.ID && by != "" && !formerMember(data, by) {
+				recipient = by
+			}
 			if data.IntegrationConnections[i].Provider == "slack" {
 				data.IntegrationConnections[i].LastWebhookAt = &now
 				data.IntegrationConnections[i].LastError = ""
@@ -299,7 +314,7 @@ func (s *server) slackWebhook(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		actor := data.Viewer
-		data.Notifications = append(data.Notifications, domain.Notification{ID: idgen.New("notification_slack_"), RecipientID: actor.ID, Type: "integration", SourceType: "integration", SourceID: eventID, Actor: actor, Category: "integrations", GroupKey: "slack:" + event.TeamID, OccurrenceCount: 1, LatestActorIDs: []string{actor.ID}, CreatedAt: now, UpdatedAt: now})
+		data.Notifications = append(data.Notifications, domain.Notification{ID: idgen.New("notification_slack_"), RecipientID: recipient, Type: "integration", SourceType: "integration", SourceID: eventID, Actor: actor, Category: "integrations", GroupKey: "slack:" + event.TeamID, OccurrenceCount: 1, LatestActorIDs: []string{actor.ID}, CreatedAt: now, UpdatedAt: now})
 		return nil
 	})
 	if err != nil {
@@ -727,20 +742,12 @@ func reviewEventType(provider string, event externalCodeReviewEvent) string {
 	}
 }
 
-func appendCodeReviewNotifications(data *domain.Bootstrap, review domain.CodeReview, event externalCodeReviewEvent, eventID string, now time.Time) []domain.Notification {
-	actor := data.Viewer
-	recipients := []string{data.Viewer.ID}
-	for _, login := range reviewerLogins(event) {
-		for _, user := range data.Users {
-			local := strings.SplitN(user.Email, "@", 2)[0]
-			if strings.EqualFold(login, user.Name) || strings.EqualFold(login, user.DisplayName) || strings.EqualFold(login, local) {
-				recipients = append(recipients, user.ID)
-			}
-		}
-	}
-	recipients = uniqueStrings(recipients)
+func appendCodeReviewNotifications(data *domain.Bootstrap, review domain.CodeReview, event externalCodeReviewEvent, eventID string, actor domain.User, recipients []string, now time.Time) []domain.Notification {
 	result := append([]domain.Notification{}, data.Notifications...)
-	for _, recipient := range recipients {
+	for _, recipient := range uniqueStrings(recipients) {
+		if formerMember(data, recipient) {
+			continue
+		}
 		if settings, ok := data.UserSettings[recipient]; ok && !reviewNotificationEnabled(settings, event) {
 			continue
 		}

@@ -993,13 +993,25 @@ func (s *SQLiteStore) WorkspaceRole(ctx context.Context, workspaceID, userID str
 // Retry-After); every other failure, including a canceled request, keeps the
 // previous answer of no access.
 func (s *SQLiteStore) mutationWorkspaceRole(ctx context.Context, workspaceID, userID string) (string, error) {
-	role, status, err := s.WorkspaceRole(ctx, workspaceID, userID)
+	return s.mutationWorkspaceRoleWith(ctx, workspaceID, s.storedViewerID(workspaceID), userID)
+}
+
+// mutationWorkspaceRoleWith is mutationWorkspaceRole for a writer that holds
+// the store lock: it names the stored viewer from its own copy, because
+// looking it up takes that lock again.
+func (s *SQLiteStore) mutationWorkspaceRoleWith(ctx context.Context, workspaceID, viewer, userID string) (string, error) {
+	var role, status string
+	var member int
+	err := s.db.scanAuthorizationRow(ctx, s.db, telemetry.AuthorizationWorkspaceRole, telemetry.PresenceWorkspaceRole,
+		`SELECT role,status,`+viewerMemberColumn+` FROM workspace_memberships WHERE workspace_id=? AND user_id=?`,
+		[]any{workspaceID, viewer, workspaceID, userID}, &role, &status, &member)
 	if err != nil {
 		if err := PreWriteDatabaseError(err); errors.Is(err, ErrDatabaseUnavailable) {
 			return "", err
 		}
 		return "", ErrAuthForbidden
 	}
+	s.noteViewerMember(workspaceID, viewer, member)
 	if status != "active" {
 		return "", ErrAuthForbidden
 	}
@@ -1007,7 +1019,13 @@ func (s *SQLiteStore) mutationWorkspaceRole(ctx context.Context, workspaceID, us
 }
 
 func (s *SQLiteStore) mutationActorAccess(ctx context.Context, workspaceID, userID string) (string, []string, error) {
-	role, err := s.mutationWorkspaceRole(ctx, workspaceID, userID)
+	return s.mutationActorAccessWith(ctx, workspaceID, s.storedViewerID(workspaceID), userID)
+}
+
+// mutationActorAccessWith is mutationActorAccess for a writer that holds the
+// store lock (mutationWorkspaceRoleWith).
+func (s *SQLiteStore) mutationActorAccessWith(ctx context.Context, workspaceID, viewer, userID string) (string, []string, error) {
+	role, err := s.mutationWorkspaceRoleWith(ctx, workspaceID, viewer, userID)
 	if err != nil {
 		return "", nil, err
 	}
@@ -1731,6 +1749,12 @@ func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userI
 		return err
 	}
 	defer tx.Rollback()
+	replaced := ""
+	if status == "suspended" {
+		if replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, nil); err != nil {
+			return err
+		}
+	}
 	previous := "active"
 	if status == "active" {
 		previous = "suspended"
@@ -1754,6 +1778,7 @@ func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userI
 	} else {
 		s.accountAccessChanged(userID)
 	}
+	s.reloadReplacedViewer(ctx, replaced)
 	s.publishMemberStatus(ctx, workspaceID, event)
 	return nil
 }

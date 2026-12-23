@@ -404,6 +404,9 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 		if err != nil {
 			return err
 		}
+		if stored, ok := s.storedWorkspace(workspace); ok && s.keepStoredViewer(ctx, workspaceID, stored.Viewer, actor).ID != actor.ID {
+			viewerPatch, after.Viewer = nil, domain.User{}
+		}
 	}
 	if err := s.agentPointRoot(ctx, tx, work, workspace, workspaceID, shapes, viewerPatch); err != nil {
 		return err
