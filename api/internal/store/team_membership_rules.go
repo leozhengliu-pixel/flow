@@ -110,6 +110,34 @@ func (s *SQLiteStore) readTeamChain(ctx context.Context, tx *sqlTx, workspace st
 	return settings, nil
 }
 
+// lockTeamMembers locks the membership rows of the team, and before them the
+// workspace membership of whoever asks: a team settings write takes the rows of
+// its actor in the same order. Their team roles are read after this, because
+// two people who ask about one team would each hold a row the other needs.
+func lockTeamMembers(ctx context.Context, tx *sqlTx, workspaceID, teamID, askingID string) error {
+	members := `SELECT user_id FROM team_memberships WHERE workspace_id=? AND team_id=? ORDER BY user_id FOR UPDATE`
+	lock := func(query string, args ...any) (bool, error) {
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return false, err
+		}
+		defer rows.Close()
+		found := false
+		for rows.Next() {
+			found = true
+		}
+		return found, rows.Err()
+	}
+	if askingID != "" {
+		found, err := lock(`SELECT m.user_id,t.user_id FROM (SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=? FOR UPDATE) m LEFT JOIN (`+members+`) t ON TRUE`, workspaceID, askingID, workspaceID, teamID)
+		if err != nil || found {
+			return err
+		}
+	}
+	_, err := lock(members, workspaceID, teamID)
+	return err
+}
+
 // readAskingRoles reads the roles of request.ActorID in the workspace and the
 // planned teams. Unless request.DryRun, the rows are locked.
 func (s *SQLiteStore) readAskingRoles(ctx context.Context, tx *sqlTx, request TeamMembershipChangeRequest, planned []string) (issueQueryMembership, error) {

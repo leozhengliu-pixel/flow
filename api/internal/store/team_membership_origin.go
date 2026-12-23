@@ -183,22 +183,11 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	}
 	defer tx.Rollback()
 	if s.dialect != "sqlite" && !request.DryRun {
-		rows, err := tx.QueryContext(ctx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND team_id=? ORDER BY user_id FOR UPDATE`, workspaceID, teamID)
-		if err != nil {
-			return result, err
+		asking := ""
+		if request.Member && request.Allow != nil {
+			asking = request.ActorID
 		}
-		for rows.Next() {
-			var lockedUserID string
-			if err := rows.Scan(&lockedUserID); err != nil {
-				rows.Close()
-				return result, err
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return result, err
-		}
-		if err := rows.Close(); err != nil {
+		if err := lockTeamMembers(ctx, tx, workspaceID, teamID, asking); err != nil {
 			return result, err
 		}
 	}

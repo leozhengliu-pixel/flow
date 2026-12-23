@@ -1009,6 +1009,64 @@ func TestCreatingTeamWhileItsParentMoves(t *testing.T) {
 	}
 }
 
+// An addition and a team settings write of the same person take that person's
+// workspace membership before the rows of the team, so neither has to run again.
+func TestAddingLocksWhoeverAsksFirst(t *testing.T) {
+	f := newTeamRulesFixture(t)
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	if config.Driver == "sqlite" {
+		t.Skip("SQLite has no row locks")
+	}
+	db := rtSQL(t, config)
+	defer db.Close()
+	owner, asking := f.person(t)
+	_, added := f.person(t)
+	team := f.team(t, owner, "", nil)
+	workspace := f.data.Workspace.ID
+	lock := func(entered chan<- struct{}) error {
+		tx, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(t.Context(), fmt.Sprintf(`SELECT role FROM workspace_memberships WHERE workspace_id='%s' AND user_id='%s' FOR UPDATE`, workspace, asking.ID)); err != nil {
+			return err
+		}
+		close(entered)
+		_, err = tx.ExecContext(t.Context(), fmt.Sprintf(`SELECT role FROM team_memberships WHERE workspace_id='%s' AND team_id='%s' AND user_id='%s' FOR UPDATE`, workspace, team, asking.ID))
+		return err
+	}
+	runs, first := 0, false
+	locked := make(chan error, 1)
+	hook := func() {
+		if runs++; runs > 1 {
+			return
+		}
+		entered := make(chan struct{})
+		go func() { locked <- lock(entered) }()
+		select {
+		case <-entered:
+			first = true
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	handler := newTestHandler(t, f.peers.servers[0])
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(store.WithTeamMembershipWriteHookForTesting(r.Context(), hook)))
+	}))
+	defer host.Close()
+	status, answer := f.request(t, owner, "", http.MethodPut, host.URL+"/api/workspaces/"+f.key+"/teams/"+team+"/members/"+added.ID, `{"member":true,"role":"member"}`)
+	if status != http.StatusNoContent {
+		t.Errorf("adding: status %d: %.200s", status, answer)
+	}
+	if err := <-locked; err != nil {
+		t.Errorf("the other transaction failed: %v", err)
+	}
+	if first || runs != 1 {
+		t.Errorf("the other transaction locked the asking person first: %t; the addition ran %d times", first, runs)
+	}
+}
+
 func refusalText(body string) string {
 	var answer struct{ Error any }
 	if json.Unmarshal([]byte(body), &answer) != nil || answer.Error == nil {
