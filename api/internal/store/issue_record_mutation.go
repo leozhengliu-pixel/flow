@@ -24,7 +24,6 @@ type IssueMutationScope struct {
 	RelatedIDs    []string
 	IncludeFamily bool
 	NewParentID   string
-	KnownParentID *string // Optional hint. The locked issue must still have this parent.
 	Payload       any
 	RebaseVersion *int64 // Optional version advanced directly from the supplied base, including on replay.
 }
@@ -107,7 +106,6 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 	// affected: the other issues whose version this write raised (an
 	// auto-closed parent, sub-issues moved with their parent).
 	var affected []domain.IssueVersion
-	knownParent := scope.KnownParentID
 	// A metadata record the write changes (a project's progress, a document's
 	// scope) was changed on another server in the same field: refresh it and
 	// rerun the write; after the last attempt the conflict is the error.
@@ -138,7 +136,6 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			return err
 		}
 		defer tx.Rollback()
-		result = domain.Issue{}
 		if issueRenumbering(ctx) && s.BoundedMetadataEnabled() {
 			// The installed image holds NextIssueNumber (issueTeamMove).
 			if metadata.NextIssueNumber, err = s.issueUpdateSequence(ctx, tx, workspace); err != nil {
@@ -153,61 +150,14 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			}
 			metadata.NextIssueNumber = max(metadata.NextIssueNumber, next)
 		}
-		// Discover the rows without holding any of them. A peer can move
-		// an issue meanwhile, so check the links again under the locks.
-		if knownParent == nil {
-			var parent string
-			if err := tx.QueryRowContext(ctx, "SELECT parent_id FROM issue_records WHERE workspace_key=? AND id=?", workspace, id).Scan(&parent); err != nil {
-				return err
-			}
-			knownParent = &parent
+		lock := ""
+		if s.dialect != "sqlite" {
+			lock = " FOR UPDATE"
 		}
-		named := append([]string{id}, scope.RelatedIDs...)
-		above := map[string]string{}
-		for _, parent := range []string{scope.NewParentID, *knownParent} {
-			for parent != "" {
-				if _, seen := above[parent]; seen {
-					break
-				}
-				if len(above) > 64 {
-					if err := s.validateIssuePointWrite(ctx, tx, workspace); err != nil {
-						return err
-					}
-					return fmt.Errorf("issue ancestor limit exceeded")
-				}
-				var next string
-				if err := tx.QueryRowContext(ctx, "SELECT parent_id FROM issue_records WHERE workspace_key=? AND id=?", workspace, parent).Scan(&next); err != nil {
-					if errors.Is(err, sql.ErrNoRows) {
-						break
-					}
-					return err
-				}
-				named = append(named, parent)
-				above[parent] = next
-				parent = next
-			}
-		}
-		family := []string{id}
-		if *knownParent != "" {
-			family = append(family, *knownParent)
-		}
-		var members []string
-		if scope.IncludeFamily {
-			members, err = childIssueIDs(ctx, tx, workspace, family...)
-			if err != nil {
-				return err
-			}
-		}
-		bodies, err := lockIssueEditRows(ctx, tx, workspace, slices.Concat(named, members))
-		if err != nil {
+		var raw []byte
+		if err := tx.QueryRowContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND id=?`+lock, workspace, id).Scan(&raw); err != nil {
 			return err
 		}
-		raw := bodies[id]
-		if raw == nil {
-			return sql.ErrNoRows
-		}
-		// The epoch follows every issue lock and precedes even a replay
-		// receipt or a version conflict.
 		if err := s.validateIssuePointWrite(ctx, tx, workspace); err != nil {
 			return err
 		}
@@ -241,10 +191,46 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				return err
 			}
 		}
-		if parent := optionalValue(original.ParentID); parent != *knownParent {
-			knownParent = &parent
-			return ErrConcurrentWrite
+		ids := append([]string{id}, scope.RelatedIDs...)
+		if original.ParentID != nil {
+			ids = append(ids, *original.ParentID)
 		}
+		parents := []string{scope.NewParentID}
+		if original.ParentID != nil {
+			parents = append(parents, *original.ParentID)
+		}
+		seenParents := map[string]bool{}
+		for _, parent := range parents {
+			for parent != "" && !seenParents[parent] {
+				if len(seenParents) > 64 {
+					return fmt.Errorf("issue ancestor limit exceeded")
+				}
+				seenParents[parent] = true
+				var raw []byte
+				if err := tx.QueryRowContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND id=?`, workspace, parent).Scan(&raw); err != nil {
+					if errors.Is(err, sql.ErrNoRows) {
+						break
+					}
+					return err
+				}
+				var ancestor domain.Issue
+				if err := json.Unmarshal(raw, &ancestor); err != nil {
+					return err
+				}
+				ids = append(ids, ancestor.ID)
+				parent = ""
+				if ancestor.ParentID != nil {
+					parent = *ancestor.ParentID
+				}
+			}
+		}
+		family := "(parent_id=?"
+		familyArgs := []any{id}
+		if original.ParentID != nil {
+			family += " OR parent_id=?"
+			familyArgs = append(familyArgs, *original.ParentID)
+		}
+		family += ")"
 		previous := map[string]domain.Issue{}
 		metadata.Issues = []domain.Issue{}
 		addIssue := func(encoded []byte) error {
@@ -259,34 +245,47 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			}
 			return nil
 		}
-		// Keep the callback's order: named issues first, then family.
-		slices.Sort(named)
-		for _, key := range slices.Compact(named) {
-			if encoded := bodies[key]; encoded != nil {
-				if err := addIssue(encoded); err != nil {
-					return err
-				}
-			}
+		// Combining primary-key and parent-index predicates with OR makes MySQL
+		// scan the workspace primary-key range. Keep both lookups independently indexed.
+		type lookup struct {
+			where string
+			args  []any
 		}
-		for key, parent := range above {
-			if stored, ok := previous[key]; !ok || optionalValue(stored.ParentID) != parent {
-				return ErrConcurrentWrite
+		var lookups []lookup
+		if len(ids) == 1 {
+			// The target is already locked. Decode a separate callback copy so
+			// edits to nested fields cannot modify original.
+			if err := addIssue(raw); err != nil {
+				return err
 			}
+		} else {
+			clause, args := bindList("id", ids)
+			lookups = append(lookups, lookup{clause, args})
 		}
 		if scope.IncludeFamily {
-			members, err = childIssueIDs(ctx, tx, workspace, family...)
+			lookups = append(lookups, lookup{family, familyArgs})
+		}
+		for _, lookup := range lookups {
+			rows, err := tx.QueryContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND `+lookup.where+` ORDER BY id LIMIT 1001`+lock, append([]any{workspace}, lookup.args...)...)
 			if err != nil {
 				return err
 			}
-			for _, key := range members {
-				encoded := bodies[key]
-				if encoded == nil {
-					return ErrConcurrentWrite
+			for rows.Next() {
+				var encoded []byte
+				if err := rows.Scan(&encoded); err != nil {
+					rows.Close()
+					return err
 				}
 				if err := addIssue(encoded); err != nil {
+					rows.Close()
 					return err
 				}
 			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			rows.Close()
 		}
 		if len(metadata.Issues) > 1000 {
 			return fmt.Errorf("issue family exceeds the synchronous mutation limit")
@@ -622,62 +621,6 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 	}
 	// Return the projection from the committed transaction even when
 	// publication ends the request context.
-	return result, nil
-}
-
-func childIssueIDs(ctx context.Context, tx *sqlTx, workspace string, parents ...string) ([]string, error) {
-	where, args := bindList("parent_id", parents)
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM issue_records WHERE workspace_key=? AND `+where+` ORDER BY id LIMIT 1001`, append([]any{workspace}, args...)...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}
-
-// Sort before batching as well as in SQL. MySQL must visit the primary
-// index in order, and PostgreSQL must use the same byte order as Go.
-func lockIssueEditRows(ctx context.Context, tx *sqlTx, workspace string, ids []string) (map[string][]byte, error) {
-	table, order, suffix := "issue_records", "id", ""
-	switch tx.dialect {
-	case "mysql":
-		table += " FORCE INDEX (PRIMARY)"
-	case "postgres":
-		order += ` COLLATE "C"`
-	}
-	if tx.dialect != "sqlite" {
-		suffix = " FOR UPDATE"
-	}
-	slices.Sort(ids)
-	result := map[string][]byte{}
-	for part := range slices.Chunk(slices.Compact(ids), issueRecordBatchSize) {
-		where, args := bindList("id", part)
-		rows, err := tx.QueryContext(ctx, `SELECT id,data FROM `+table+` WHERE workspace_key=? AND `+where+` ORDER BY `+order+suffix, append([]any{workspace}, args...)...)
-		if err != nil {
-			return nil, err
-		}
-
-		for rows.Next() {
-			var id string
-			var raw []byte
-			if err := rows.Scan(&id, &raw); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			result[id] = raw
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return nil, err
-		}
-	}
 	return result, nil
 }
 

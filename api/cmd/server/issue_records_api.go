@@ -712,7 +712,7 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 		issueRecordsErrorFor(w, r, err)
 		return
 	}
-	mutationScope := store.IssueMutationScope{KnownParentID: new(optionalID(before.ParentID)), RelatedIDs: extra, IncludeFamily: input.StateID != nil || input.ParentID != nil, Payload: input}
+	mutationScope := store.IssueMutationScope{RelatedIDs: extra, IncludeFamily: input.StateID != nil || input.ParentID != nil, Payload: input}
 	var rebaseVersion int64
 	if r.Header.Get("X-Flow-Local-Mutation") != "" {
 		mutationScope.RebaseVersion = &rebaseVersion

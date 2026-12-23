@@ -1095,7 +1095,6 @@ dialect	./internal/store	TestCommentActionsPinnedLifetimeAndConcurrent
 dialect	./internal/store	TestCommentActionsShapesAndDuplicates
 dialect	./internal/store	TestCommentActionsWarmReload
 dialect	./internal/store	TestComparisonCloneReleasedAfterMerge
-dialect	./internal/store	TestConcurrentIssueFamilyEdits
 dialect	./internal/store	TestConflictRefreshDifferential
 dialect	./internal/store	TestContentRowOwnership
 dialect	./internal/store	TestCoreManifestGuardCanonicalRows
@@ -1278,7 +1277,7 @@ dialect	./internal/store	TestIssueCanonicalSupportedContentDataDepth
 dialect	./internal/store	TestIssueChildContentRows
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
 dialect	./internal/store	TestIssueEncodingOwnershipTransition
-dialect	./internal/store	TestIssueFamilyEditLocksInOnePass
+dialect	./internal/store	TestIssueFamilyWriterPairs
 dialect	./internal/store	TestIssueFrameCompareAboveWorkspaceRootCap
 dialect	./internal/store	TestIssueFrameCompareDifferential
 dialect	./internal/store	TestIssueFrameCompareFailureAndRelease
@@ -1308,11 +1307,8 @@ dialect	./internal/store	TestIssueRecurrenceTimingQuotaAndProfile
 dialect	./internal/store	TestIssueRowOwnership
 dialect	./internal/store	TestIssueSearchMigrationDifferential
 dialect	./internal/store	TestIssueSequenceMigrationDifferential
-dialect	./internal/store	TestIssueUpdateChecksPolicyAfterLocks
 dialect	./internal/store	TestIssueUpdateConflictRetry
 dialect	./internal/store	TestIssueUpdateContentRows
-dialect	./internal/store	TestIssueUpdateLocksParentFirst
-dialect	./internal/store	TestIssueUpdateRevokedPolicyAnswersFirst
 dialect	./internal/store	TestJSONRuns
 dialect	./internal/store	TestJSONStringAllocationBound
 dialect	./internal/store	TestJSONStringCancellationAndFailures
