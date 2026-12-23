@@ -237,3 +237,36 @@ func TestProtocolWriteErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestMutationConflictResponses(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/api/issues", nil)
+	for name, respond := range map[string]func(http.ResponseWriter, error){
+		"mutation":           func(w http.ResponseWriter, err error) { respondMutation(w, err, http.StatusNoContent, nil) },
+		"internal":           func(w http.ResponseWriter, err error) { writeInternalError(w, r, err) },
+		"api":                func(w http.ResponseWriter, err error) { writeErrorFor(w, r, http.StatusBadRequest, err) },
+		"API fallback":       func(w http.ResponseWriter, err error) { writeAPIStoreFailure(w, err, "failed") },
+		"records":            issueRecordsError,
+		"auth":               func(w http.ResponseWriter, err error) { writeAuthCheckFailure(w, err) },
+		"authorization":      func(w http.ResponseWriter, err error) { writeAuthorizationReadFailure(w, r, err) },
+		"coding read":        writeCodingReadFailure,
+		"coding environment": writeCodingEnvironmentError,
+		"coding trigger":     writeCodingTriggerError,
+	} {
+		for _, tc := range []struct {
+			err    error
+			status int
+			retry  string
+		}{
+			{store.ErrConcurrentWrite, http.StatusConflict, ""},
+			{store.ErrResourceAccessChanged, http.StatusServiceUnavailable, "2"},
+			{store.ErrMetadataWorkBudget, http.StatusServiceUnavailable, "2"},
+			{errors.Join(store.ErrDatabaseWriteBusy, store.ErrConcurrentWrite), http.StatusServiceUnavailable, "2"},
+		} {
+			w := httptest.NewRecorder()
+			respond(w, fmt.Errorf("fixture detail: %w", tc.err))
+			if w.Code != tc.status || w.Header().Get("Retry-After") != tc.retry || strings.Contains(w.Body.String(), "fixture detail") {
+				t.Errorf("%s: %v returned %d, Retry-After %q", name, tc.err, w.Code, w.Header().Get("Retry-After"))
+			}
+		}
+	}
+}

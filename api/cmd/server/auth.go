@@ -258,7 +258,7 @@ func writeAuthCheckFailure(w http.ResponseWriter, err error) bool {
 	case writeRequestCanceled(w, err), writeStoreReadUnavailable(w, err):
 		return true
 	default:
-		writeError(w, http.StatusInternalServerError, internalErrorMessage)
+		writeStoreFailure(w, err, internalErrorMessage)
 		return true
 	}
 }

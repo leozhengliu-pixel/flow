@@ -256,7 +256,7 @@ func writeCodingEnvironmentError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		log.Printf("coding environments: %v", err)
-		writeError(w, http.StatusInternalServerError, "Coding environment request failed")
+		writeStoreFailure(w, err, "Coding environment request failed")
 	}
 }
 

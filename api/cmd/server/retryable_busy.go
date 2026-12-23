@@ -100,6 +100,35 @@ func writeMetadataWorkRefused(w http.ResponseWriter, err error) bool {
 	return true
 }
 
+// writeStoreRefusal preserves the retry delay when a store operation
+// reports both a busy database and a concurrent write.
+func writeStoreRefusal(w http.ResponseWriter, err error) bool {
+	if writeStoreBusy(w, err) || writeMetadataWorkRefused(w, err) {
+		return true
+	}
+	if errors.Is(err, store.ErrResourceAccessChanged) {
+		writeProjectionBusy(w, busyDeadlineRetryAfter)
+		return true
+	}
+	if errors.Is(err, store.ErrConcurrentWrite) {
+		writeError(w, http.StatusConflict, store.ErrConcurrentWrite.Error())
+		return true
+	}
+	return false
+}
+
+func writeStoreFailure(w http.ResponseWriter, err error, fallback string) {
+	if !writeStoreRefusal(w, err) {
+		writeError(w, http.StatusInternalServerError, fallback)
+	}
+}
+
+func writeAPIStoreFailure(w http.ResponseWriter, err error, fallback string) {
+	if !writeStoreRefusal(w, err) {
+		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, fallback)
+	}
+}
+
 // logReadRefusal records a retryable read refusal (503 + Retry-After) with its
 // cause and the server request id. A client that sends no X-Request-ID gets
 // that id in the X-Request-ID header and the error body's requestId, so the

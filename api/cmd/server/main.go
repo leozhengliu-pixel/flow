@@ -7641,11 +7641,7 @@ func respondMutation(w http.ResponseWriter, err error, success int, value any) {
 }
 
 func respondMutationWithFallback(w http.ResponseWriter, err error, success int, value any, fallback string) {
-	if writeStoreBusy(w, err) {
-		// COLD slot, workspace lock or metadata work budget: retryable.
-		return
-	}
-	if writeMetadataWorkRefused(w, err) {
+	if writeStoreRefusal(w, err) {
 		return
 	}
 	if errors.Is(err, store.ErrAuthForbidden) {
@@ -7690,10 +7686,6 @@ func respondMutationWithFallback(w http.ResponseWriter, err error, success int, 
 	}
 	if errors.Is(err, errConflict) {
 		writeError(w, http.StatusConflict, err.Error())
-		return
-	}
-	if errors.Is(err, store.ErrConcurrentWrite) {
-		writeError(w, http.StatusConflict, store.ErrConcurrentWrite.Error())
 		return
 	}
 	if errors.Is(err, errInvalid) || errors.Is(err, store.ErrInvalidValue) {
