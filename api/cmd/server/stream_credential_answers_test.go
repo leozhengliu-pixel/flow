@@ -152,14 +152,16 @@ func TestIdleStreamFollowsSignInRules(t *testing.T) {
 
 // A busy server gives no answer about a credential. The stream stays open and
 // is judged later, the other streams get their answers from the same read, and
-// an opening is asked to come back.
+// an opening is asked to come back. When there is still no answer and something
+// to send, the streams end with the request to come back, and their clients get
+// what they missed.
 func TestStreamCredentialReadOnABusyServer(t *testing.T) {
 	f := newStreamCredentialFixture(t)
 	service, host, repo := f.peers.servers[0], f.peers.first, f.peers.stores[0]
 	app := authRequest[domain.OAuthApplication](t, f.admin, http.MethodPost, f.peers.first.URL+"/api/oauth-applications", map[string]any{"name": "Reader", "scopes": domain.ApplicationScopes()}, f.workspace, http.StatusCreated)
 	secret := authRequest[struct {
 		Token string `json:"access_token"`
-	}](t, f.admin, http.MethodPost, f.peers.first.URL+"/api/oauth-applications/"+app.ID+"/developer-token", map[string]any{"actor": "app", "scopes": []string{"read"}}, f.workspace, http.StatusOK).Token
+	}](t, f.admin, http.MethodPost, f.peers.first.URL+"/api/oauth-applications/"+app.ID+"/developer-token", map[string]any{"actor": "user", "scopes": []string{"read"}}, f.workspace, http.StatusOK).Token
 	application := &http.Client{Transport: bearerTransport{secret, http.DefaultTransport}}
 	member := f.signIn(t, f.member(t))
 
@@ -183,7 +185,16 @@ func TestStreamCredentialReadOnABusyServer(t *testing.T) {
 		}
 	}
 	credentials := &service.realtime.credentials
-	streams := map[string]*credentialStream{"application": f.open(t, application, host.URL, "", ""), "session": f.open(t, member, host.URL, "", "")}
+	clients := map[string]*http.Client{"application": application, "session": member}
+	streams := map[string]*credentialStream{}
+	for name, client := range clients {
+		streams[name] = f.open(t, client, host.URL, "", "")
+	}
+	// After this edit nothing that happened before is left to send.
+	shown := f.edit(t)
+	for name, stream := range streams {
+		streamWait(t, "the first edit on the stream of the "+name, func() bool { text, _, _ := stream.state(); return strings.Contains(text, shown) })
+	}
 	idle := func() bool {
 		credentials.mu.Lock()
 		defer credentials.mu.Unlock()
@@ -220,11 +231,9 @@ func TestStreamCredentialReadOnABusyServer(t *testing.T) {
 		t.Errorf("the application's request afterwards: %d", got)
 	}
 
-	// A stream with something to send ends with the request to come back. That
-	// may have happened to the application's first stream already.
-	f.open(t, application, host.URL, "", "")
-	credentials.mu.Lock()
+	// Without an answer that is young enough, nothing is written.
 	var waiting *streamCredential
+	credentials.mu.Lock()
 	for credential := range credentials.open {
 		if credential.admitted.apiKey != nil {
 			waiting = credential
@@ -232,13 +241,54 @@ func TestStreamCredentialReadOnABusyServer(t *testing.T) {
 	}
 	credentials.mu.Unlock()
 	if waiting == nil {
-		t.Fatal("no stream of the application")
+		t.Fatal("the application's first stream has ended")
 	}
 	time.Sleep(streamCredentialAge + 100*time.Millisecond)
 	release = busy()
-	defer release()
 	w := httptest.NewRecorder()
 	if service.streamWritable(w, waiting.request.WithContext(context.WithValue(waiting.request.Context(), streamCredentialKey{}, waiting))) || !strings.HasPrefix(w.Body.String(), "retry: ") {
 		t.Errorf("a frame without an answer about the credential: %q", w.Body)
+	}
+	release()
+
+	// The same two streams are still open. When their own answers have run out
+	// and cannot be read again, the next change ends them with the request to
+	// come back, and their clients get that change when they return.
+	var failing atomic.Bool
+	failing.Store(true)
+	credentials.mu.Lock()
+	credentials.readContext = func(ctx context.Context) context.Context {
+		if failing.Load() {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
+			cancel()
+		}
+		return ctx
+	}
+	credentials.mu.Unlock()
+	for name, stream := range streams {
+		if _, _, closed := stream.state(); closed {
+			t.Fatalf("the %s's first stream has ended", name)
+		}
+	}
+	time.Sleep(streamCredentialAge + 100*time.Millisecond)
+	missed, last := f.edit(t), map[string]string{}
+	for name, stream := range streams {
+		streamWait(t, "the end of the stream of the "+name, func() bool { _, _, closed := stream.state(); return closed })
+		text, _, _ := stream.state()
+		lines := strings.Split(strings.TrimSpace(text), "\n")
+		for _, line := range lines {
+			if id, found := strings.CutPrefix(line, "id: "); found {
+				last[name] = id
+			}
+		}
+		if !strings.HasPrefix(lines[len(lines)-1], "retry: ") || strings.Contains(text, missed) {
+			t.Errorf("the %s's stream ended with %.300q", name, text[max(0, len(text)-300):])
+		}
+	}
+	failing.Store(false)
+	for name, client := range clients {
+		stream := f.open(t, client, host.URL, "", last[name])
+		streamWait(t, "the missed edit on the return of the "+name, func() bool { text, _, _ := stream.state(); return strings.Contains(text, missed) })
 	}
 }
