@@ -41,7 +41,6 @@ var reviewedToolWrites = map[string]string{
 	"saveMCPRelease":              "the release, its pipeline, projects and issues must be visible, also for a key with selected teams",
 	"startCodingSessionFromTool":  "the person must be able to read the issue; the coding service checks who may start a session",
 	"updateMCPIssueRelations":     "only saveMCPIssue calls it, after updateIssueRecord or createIssueRecord accepted the issue; related issues must be visible",
-	"updateMCPIssueReleases":      "only saveMCPIssue calls it, after updateIssueRecord or createIssueRecord accepted the issue; the releases must be visible",
 }
 
 // toolWrites parses the package's non-test sources. handlers are the functions

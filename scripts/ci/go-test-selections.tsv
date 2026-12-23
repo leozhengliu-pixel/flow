@@ -241,6 +241,7 @@ dialect	./cmd/server	TestExportNamespaceSourceDifferential
 dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
+dialect	./cmd/server	TestIssueToolReleaseAccess
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
 dialect	./cmd/server	TestServingResidentImageAccessorCallers

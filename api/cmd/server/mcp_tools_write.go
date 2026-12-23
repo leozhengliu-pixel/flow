@@ -435,7 +435,7 @@ func (s *server) saveMCPIssue(ctx context.Context, actor mcpActor, data domain.B
 		}
 	}
 	if hasAnyArg(args, "addReleases", "removeReleases", "setReleases") {
-		if err := s.updateMCPIssueReleases(ctx, data, saved.ID, args); err != nil {
+		if err := s.updateMCPIssueReleases(ctx, actor, data, saved.ID, args); err != nil {
 			return nil, err
 		}
 	}
@@ -1787,7 +1787,9 @@ func (s *server) updateMCPIssueRelations(ctx context.Context, data domain.Bootst
 	return nil
 }
 
-func (s *server) updateMCPIssueReleases(ctx context.Context, data domain.Bootstrap, issueID string, args map[string]any) error {
+type issueReleaseToolKey struct{}
+
+func (s *server) updateMCPIssueReleases(ctx context.Context, actor mcpActor, data domain.Bootstrap, issueID string, args map[string]any) error {
 	ids := []string{}
 	for _, release := range data.Releases {
 		if slices.Contains(release.IssueIDs, issueID) {
@@ -1807,6 +1809,27 @@ func (s *server) updateMCPIssueReleases(ctx context.Context, data domain.Bootstr
 	if err != nil {
 		return err
 	}
-	_, err = invokeJSONHandler(ctx, http.MethodPut, map[string]string{"id": issueID}, issueReleasesInput{ReleaseIDs: ids}, s.setIssueReleases)
+	// Only the associations in the tool's view are being replaced.
+	// Check the current pipeline as well, including on a transaction retry.
+	teams := map[string]bool{}
+	for _, team := range data.Teams {
+		teams[team.ID] = true
+	}
+	visible := map[string]bool{}
+	for _, release := range data.Releases {
+		visible[release.ID] = true
+	}
+	editable := func(stored *domain.Bootstrap, release domain.Release) bool {
+		if !visible[release.ID] {
+			return false
+		}
+		if release.PipelineID == "" {
+			return true
+		}
+		pipeline := releasePipelineByID(stored, release.PipelineID)
+		return pipeline != nil && (len(pipeline.TeamIDs) == 0 || slices.ContainsFunc(pipeline.TeamIDs, func(id string) bool { return teams[id] }))
+	}
+	ctx = context.WithValue(store.WithIssueRecordMutations(ctx, issueID), issueReleaseToolKey{}, editable)
+	_, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPut, "/api/issue-records/"+pathID(issueID)+"/releases", map[string]string{"id": issueID}, issueReleasesInput{ReleaseIDs: ids}, s.setIssueReleases)
 	return err
 }

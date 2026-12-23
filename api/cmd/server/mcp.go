@@ -374,10 +374,6 @@ func mcpArgumentHasValue(args map[string]any, name string) bool {
 	switch value := value.(type) {
 	case string:
 		return strings.TrimSpace(value) != ""
-	case []any:
-		return len(value) > 0
-	case []string:
-		return len(value) > 0
 	default:
 		return true
 	}

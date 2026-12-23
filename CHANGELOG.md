@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue tools keep links to releases outside the caller’s view. Changing release links requires write access and the releases feature, including when clearing a list.
 - Review tools check the review’s visibility and the permissions of the person an application acts for. Guests can still submit comments.
 - Security: the MCP and agent tools that edit or delete a comment now need the same permission as the API: to be the author or, where the API allows it, a workspace administrator. `save_comment` needs comment access to the issue. An agent acting for a person has that person's rights and can still change its own comments.
 - Security: only its author can now change the text of an issue comment, and only its author or a workspace administrator can delete it, through the API as through the tools. Resolving and reopening a thread needs what it needed before. **Integrations that edit or delete comments of other people on issues are refused with 403**; an app can still change and delete the comments it wrote.

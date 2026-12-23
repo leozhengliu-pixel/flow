@@ -34,6 +34,7 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 	issueID := r.PathValue("id")
 	var updated []domain.Release
 	ctx := r.Context()
+	editable, _ := ctx.Value(issueReleaseToolKey{}).(func(*domain.Bootstrap, domain.Release) bool)
 	if s.store.BoundedMetadataEnabled() {
 		ctx = store.ContextWithIssueReleasesMutation(ctx, issueID, input.ReleaseIDs)
 	}
@@ -50,13 +51,16 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 			if index < 0 {
 				return errInvalid
 			}
+			if editable != nil && !editable(data, data.Releases[index]) {
+				return store.ErrAuthForbidden
+			}
 			if releaseStageFrozen(data, data.Releases[index]) && !slices.Contains(data.Releases[index].IssueIDs, issueID) {
 				return errConflict
 			}
 		}
 		previous := []string{}
 		for _, release := range data.Releases {
-			if slices.Contains(release.IssueIDs, issueID) {
+			if slices.Contains(release.IssueIDs, issueID) && (editable == nil || editable(data, release)) {
 				previous = append(previous, release.ID)
 			}
 		}
@@ -64,7 +68,7 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 		for index := range data.Releases {
 			selected := slices.Contains(ids, data.Releases[index].ID)
 			linked := slices.Contains(data.Releases[index].IssueIDs, issueID)
-			if selected == linked {
+			if selected == linked || !selected && editable != nil && !editable(data, data.Releases[index]) {
 				continue
 			}
 			if selected {

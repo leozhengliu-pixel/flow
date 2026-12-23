@@ -537,6 +537,13 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 	if mcpAgentSessionTool(name) {
 		fields = nil
 	}
+	issueReleases := name == "save_issue" && hasAnyArg(args, "addReleases", "removeReleases", "setReleases")
+	if issueReleases {
+		if !workspaceFeatureEnabled(data.WorkspaceSettings, "releases") {
+			return domain.Bootstrap{}, fmt.Errorf("This workspace feature is disabled")
+		}
+		fields = append(fields, "releasePipelines")
+	}
 	fields = internalIssueToolFields(name, args, fields)
 	if len(fields) > 0 {
 		catalog, ok := s.store.WorkspaceMetadataFields(actor.WorkspaceKey, fields...)
@@ -547,6 +554,7 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		data.Labels = catalog.Labels
 		data.Cycles, data.CycleSettings = catalog.Cycles, catalog.CycleSettings
 		data.Projects, data.Releases = catalog.Projects, catalog.Releases
+		data.ReleasePipelines = catalog.ReleasePipelines
 		data.Initiatives = catalog.Initiatives
 		data.IssueSuggestions = catalog.IssueSuggestions
 	}
@@ -613,6 +621,15 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 		data.Labels = slices.DeleteFunc(data.Labels, func(item domain.IssueLabel) bool {
 			return !labelScopeIsWorkspace(item.Scope) && !keyAllowed(item.Scope)
 		})
+	}
+	if issueReleases {
+		visible := map[string]bool{"": true}
+		for _, pipeline := range data.ReleasePipelines {
+			visible[pipeline.ID] = len(pipeline.TeamIDs) == 0 || slices.ContainsFunc(pipeline.TeamIDs, func(id string) bool {
+				return allowed[id] && (!apiKeyTeamRestrictionSelected(actor.APIKey) || slices.Contains(actor.APIKey.TeamIDs, id))
+			})
+		}
+		data.Releases = slices.DeleteFunc(data.Releases, func(r domain.Release) bool { return !visible[r.PipelineID] })
 	}
 	request := (&http.Request{}).WithContext(context.WithValue(ctx, apiKeyContextKey{}, actor.APIKey))
 	filterBootstrapForAPIKey(&data, request)
