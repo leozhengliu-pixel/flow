@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -60,6 +61,11 @@ func TestMeetingListFollowsLinkedIssues(t *testing.T) {
 					values = meetings
 				}
 				saveSettingCollection(data, meetingsSettingsKey, values)
+				entries := []domain.FeedItem{}
+				for _, item := range values {
+					entries = append(entries, domain.FeedItem{ID: "entry-" + item.ID, Type: "meeting.created", ActorID: author.ID, ResourceType: "meeting", ResourceID: item.ID, CreatedAt: now})
+				}
+				saveSettingCollection(data, feedSettingsKey, entries)
 				return nil
 			}); err != nil {
 				t.Fatal(err)
@@ -119,6 +125,38 @@ func TestMeetingListFollowsLinkedIssues(t *testing.T) {
 						t.Errorf("listed = %v, want %v", got, reader.want)
 					}
 				})
+			}
+		}
+
+		// A read that fails on the way is an error, never a list with gaps.
+		for mode, source := range modes {
+			for _, reader := range []int{0, 3} {
+				for path, list := range map[string]func(*server, http.ResponseWriter, *http.Request){"/api/meetings": (*server).listMeetings, "/api/feed": (*server).listFeedItems} {
+					read := func(failAt int) (*httptest.ResponseRecorder, int) {
+						r := f.request(readers[reader].user, readers[reader].key, nil)
+						ctx, cancel := context.WithCancel(store.WithColdWork(r.Context(), "request"))
+						defer cancel()
+						count := 0
+						r = r.WithContext(store.WithSQLStatementObserver(ctx, func(string) {
+							if count++; count == failAt {
+								cancel()
+							}
+						}))
+						r.Method, r.URL.Path = http.MethodGet, path
+						w := httptest.NewRecorder()
+						list(&server{store: source}, w, r)
+						return w, count
+					}
+					complete, statements := read(0)
+					if complete.Code != http.StatusOK || !strings.Contains(complete.Body.String(), prefix+"linked-open") {
+						t.Fatalf("%s %s: status=%d %.200s", mode, path, complete.Code, complete.Body.String())
+					}
+					for failAt := 1; failAt <= statements; failAt++ {
+						if w, _ := read(failAt); w.Code == http.StatusOK && w.Body.String() != complete.Body.String() {
+							t.Errorf("%s %s %s: statement %d of %d failed and the list is %.200s", mode, readers[reader].name, path, failAt, statements, w.Body.String())
+						}
+					}
+				}
 			}
 		}
 

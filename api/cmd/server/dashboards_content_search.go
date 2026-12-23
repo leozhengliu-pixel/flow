@@ -1152,7 +1152,11 @@ func applyMeetingInput(item *domain.Meeting, input meetingInput) {
 }
 
 func (s *server) listMeetings(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
+	data, err := s.workspaceDataWithError(r)
+	if err != nil {
+		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+		return
+	}
 	items := settingCollection[domain.Meeting](data, meetingsSettingsKey)
 	items = slices.DeleteFunc(items, func(item domain.Meeting) bool { return !scopedTeamsVisible(data, item.TeamIDs) })
 	slices.SortStableFunc(items, func(a, b domain.Meeting) int { return b.StartsAt.Compare(a.StartsAt) })
@@ -1254,7 +1258,11 @@ func (s *server) deleteMeeting(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listFeedItems(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
+	data, err := s.workspaceDataWithError(r)
+	if err != nil {
+		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+		return
+	}
 	items := store.ContentFeed(data.Settings)
 	visible := teamSet(data)
 	types := strings.Split(r.URL.Query().Get("types"), ",")
