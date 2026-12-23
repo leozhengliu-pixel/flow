@@ -105,12 +105,6 @@ func TestEditAnswerFollowsAccessChange(t *testing.T) {
 	}
 }
 
-func sortedStrings(values []string) []string {
-	values = slices.Clone(values)
-	slices.Sort(values)
-	return values
-}
-
 // An edit that could not read the lists again answers without them.
 func TestEditAnswerWithoutUnreadLists(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
