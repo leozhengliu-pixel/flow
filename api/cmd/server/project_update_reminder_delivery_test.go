@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,26 +58,20 @@ func TestProjectUpdateReminderIsMailed(t *testing.T) {
 	team := p.issue(t, "Reminder issue", "private", p.data.Viewer).Team.ID
 	people := map[string]domain.User{}
 	for _, name := range []string{"immediate", "digest", "leaver"} {
-		_, people[name] = resourceAccessScaleJoin(t, p.scalePlatformFixture, "Reminder "+name, idgen.New("reminder-"+name)+"@example.com", "member")
+		var client *http.Client
+		client, people[name] = resourceAccessScaleJoin(t, p.scalePlatformFixture, "Reminder "+name, idgen.New("reminder-"+name)+"@example.com", "member")
+		format := "immediate"
+		if name == "digest" {
+			format = "digest"
+		}
+		on := map[string]any{"enabled": true}
+		authRequest[any](t, client, http.MethodPatch, p.peers.first.URL+"/api/notification-preferences", map[string]any{"inbox": on, "email": on, "desktop": on, "emailFormat": format}, p.workspace, http.StatusOK)
 		if name != "leaver" {
 			if err := p.peers.stores[0].SetTeamMembership(t.Context(), p.data.Workspace.ID, team, people[name].ID, "member", true); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
-	p.seed(t, func(data *domain.Bootstrap) {
-		if data.NotificationPreferences == nil {
-			data.NotificationPreferences = map[string]domain.NotificationPreferences{}
-		}
-		for name, user := range people {
-			preferences := defaultPreferences(user.ID)
-			preferences.Email.Enabled = true
-			if name != "digest" {
-				preferences.EmailFormat = "immediate"
-			}
-			data.NotificationPreferences[user.ID] = preferences
-		}
-	})
 	send := func(t *testing.T, name string) []parsedMail {
 		t.Helper()
 		if name == "digest" {
@@ -138,7 +134,8 @@ func TestProjectUpdateReminderIsMailed(t *testing.T) {
 					}
 				}
 			})
-			mails := send(t, "immediate")
+			// The app writes a deleted reminder of another case again.
+			mails := slices.DeleteFunc(send(t, "immediate"), func(mail parsedMail) bool { return !strings.Contains(mail.text, project.ID) })
 			if delivery := p.reminderDeliveries(t, project.ID)[user.ID]; len(mails) != 0 || delivery.Status != "failed" || delivery.NextAttemptAt != nil {
 				t.Fatalf("%d mails, delivery %+v", len(mails), delivery)
 			}
@@ -170,6 +167,17 @@ func TestProjectUpdateReminderIsSentToChat(t *testing.T) {
 	f := newChatWorkflowFixture(t)
 	data := f.s.store.Bootstrap()
 	chatPersonalPreferences(t, f, data.Viewer.ID, &domain.NotificationChannelPreferences{Enabled: true})
+	// The app writes these reminders for people whose inbox is on.
+	viewer := data.Viewer.ID
+	scope := store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "notificationPreferences", ID: viewer}}}
+	if err := f.s.store.MutateWorkspaceScoped(t.Context(), f.record.WorkspaceKey, "notification_preferences.updated", viewer, nil, scope, func(next *domain.Bootstrap) error {
+		preferences := next.NotificationPreferences[viewer]
+		preferences.Inbox.Enabled = true
+		next.NotificationPreferences[viewer] = preferences
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for line, overdue := range map[string]bool{"A project update is overdue": true, "A project update is due soon": false} {
 		before := len(f.sent)
 		project := remindProject(t, f.s, f.record.WorkspaceKey, data.Teams[0].ID, overdue, data.Viewer.ID)

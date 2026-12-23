@@ -66,6 +66,32 @@ func (p *noticePeers) queueNotice(t *testing.T, recipient domain.User, mode stri
 	return notice
 }
 
+// delivery is the stored state of a notification's mail.
+func (p *noticePeers) delivery(t *testing.T, notice string) (found domain.NotificationDelivery) {
+	t.Helper()
+	p.seed(t, func(data *domain.Bootstrap) {
+		for _, item := range data.NotificationDeliveries {
+			if item.NotificationID == notice {
+				found = item
+			}
+		}
+	})
+	return found
+}
+
+// sendQueued sends one queued notification. A server that has not seen a new
+// person yet keeps their digest for its next attempt.
+func (p *noticePeers) sendQueued(t *testing.T, index int, mode string, notice domain.Notification) []parsedMail {
+	t.Helper()
+	mails := p.send(t, index, mode)
+	for attempt := 1; attempt <= 5 && mode == "digest" && p.delivery(t, notice.ID).Status == "digest"; attempt++ {
+		time.Sleep(200 * time.Millisecond)
+		p.peers.servers[index].dispatchNotificationDigests(t.Context(), p.workspace, time.Now().UTC().Add(time.Duration(attempt)*5*time.Minute))
+		mails = append(mails, p.sent(index)...)
+	}
+	return mails
+}
+
 // Mail about a review, a project, an initiative or an update thread stops
 // with the recipient's access, like mail about an issue.
 func TestNotificationDeliveryFollowsSourceAccess(t *testing.T) {
@@ -83,8 +109,8 @@ func TestNotificationDeliveryFollowsSourceAccess(t *testing.T) {
 		for name, notice := range notices {
 			for sender, mode := range []string{"single", "digest"} {
 				t.Run(fmt.Sprintf("%s/member %v/%s", name, member, mode), func(t *testing.T) {
-					p.queueNotice(t, user, mode, notice)
-					mails := p.send(t, sender, mode)
+					queued := p.queueNotice(t, user, mode, notice)
+					mails := p.sendQueued(t, sender, mode, queued)
 					want := 0
 					if member && name != "comment on an update without source" {
 						want = 1
@@ -123,9 +149,9 @@ func TestPulseSummaryIsNotDeliveredToGuests(t *testing.T) {
 			authRequest[any](t, p.admin, http.MethodPatch, p.peers.first.URL+"/api/workspaces/"+p.workspace+"/members/"+user.ID, map[string]any{"role": tc.role}, "", http.StatusOK)
 		}
 		for sender, mode := range []string{"single", "digest"} {
-			p.queueNotice(t, user, mode, notice)
-			if mails := p.send(t, sender, mode); len(mails) != tc.want {
-				t.Errorf("%s, %s: %d mails, want %d", tc.role, mode, len(mails), tc.want)
+			queued := p.queueNotice(t, user, mode, notice)
+			if mails := p.sendQueued(t, sender, mode, queued); len(mails) != tc.want {
+				t.Errorf("%s, %s: %d mails, want %d, delivery %+v", tc.role, mode, len(mails), tc.want, p.delivery(t, queued.ID))
 			}
 		}
 	}

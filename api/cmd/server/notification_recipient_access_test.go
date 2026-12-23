@@ -28,7 +28,12 @@ type noticePeers struct {
 
 func newNoticePeers(t *testing.T) *noticePeers {
 	t.Helper()
-	p := &noticePeers{peers: newScalePeerServers(t)}
+	return newNoticePeersCapturing(t, "")
+}
+
+func newNoticePeersCapturing(t *testing.T, capture string) *noticePeers {
+	t.Helper()
+	p := &noticePeers{peers: newScalePeerServersCapturing(t, capture)}
 	for _, service := range p.peers.servers {
 		if err := service.stopDeliveryScheduler(t.Context()); err != nil {
 			t.Fatal(err)
@@ -108,6 +113,11 @@ func (p *noticePeers) send(t *testing.T, index int, mode string) []parsedMail {
 	} else {
 		p.peers.servers[index].dispatchNotificationEmails(t.Context(), p.workspace)
 	}
+	return p.sent(index)
+}
+
+// sent takes the notification mails that a server has sent since the last look.
+func (p *noticePeers) sent(index int) []parsedMail {
 	// Joining the workspace and signing in send mail of their own.
 	return slices.DeleteFunc(p.sinks[index].take(), func(mail parsedMail) bool {
 		return !strings.Contains(mail.text, "unread notification")
