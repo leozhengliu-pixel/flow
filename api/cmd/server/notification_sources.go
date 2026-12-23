@@ -45,7 +45,8 @@ func (n *notificationSources) add(other notificationSources) {
 
 // codingSessionSource replaces a coding session by what its thread belongs to,
 // and reports whether the person may open a session without such a resource.
-// It is the rule of the session's page (codingSessionAnchorAccess).
+// It is the rule of the session's page (codingSessionAnchorAccess), without its
+// part for loops: a loop's session never asks for approval.
 func (s *server) codingSessionSource(ctx context.Context, workspace string, access store.AccessContext, notification domain.Notification) (domain.Notification, bool, error) {
 	viewer, role := domain.User{ID: access.ViewerID()}, access.ViewerRole()
 	if notification.SourceID == "" {
