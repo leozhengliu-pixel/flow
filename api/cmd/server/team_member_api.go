@@ -635,6 +635,10 @@ func (s *server) deleteTeamMembership(w http.ResponseWriter, r *http.Request) {
 	names := s.teamMemberNames(r.Context(), workspaceKey(r))
 	defer names.closeUnscoped()
 	if names.err != nil {
+		if !dryRun && len(result.Changes) > 0 {
+			writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load member names")
+			return
+		}
 		writeAPIStoreFailure(w, names.err, "Could not load member names")
 		return
 	}
@@ -785,6 +789,10 @@ func (s *server) syncTeamMemberships(w http.ResponseWriter, r *http.Request) {
 	defer names.closeUnscoped()
 	if names.err != nil {
 		audit(append(slices.Clone(result.Added), result.Removed...))
+		if !input.DryRun && len(result.Added)+len(result.Removed) > 0 {
+			writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load member names")
+			return
+		}
 		writeAPIStoreFailure(w, names.err, "Could not load member names")
 		return
 	}

@@ -2403,11 +2403,11 @@ func (s *server) disconnectIntegration(w http.ResponseWriter, r *http.Request) {
 	for _, connection := range metadata.IntegrationConnections {
 		if connection.Provider == provider {
 			if err := s.store.DeleteConnectorSecret(r.Context(), connectorSecretID(metadata.Workspace.URLKey, "provider", connection.ID)); err != nil {
-				writeStoreFailure(w, err, "Could not remove integration credentials")
+				writeError(w, 500, "Could not remove integration credentials")
 				return
 			}
 			if err := s.store.DeleteIntegrationOAuthTokens(r.Context(), integrationWorkspace(metadata, workspaceKey(r)), connection.ID); err != nil {
-				writeStoreFailure(w, err, "Could not remove integration credentials")
+				writeError(w, 500, "Could not remove integration credentials")
 				return
 			}
 		}
