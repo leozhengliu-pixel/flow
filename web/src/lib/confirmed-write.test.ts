@@ -162,4 +162,9 @@ describe('withUpdatedInitiative', () => {
     expect(next.projects.map(item => item.initiatives)).toEqual([['initiative-1'], []])
     expect(withUpdatedInitiative(data, answer, { projectIds: ['project-2'] }).projects.map(item => item.initiatives)).toEqual([[], ['initiative-1']])
   })
+
+  it('keeps the links of the projects when an initiative that is not held is answered without them', () => {
+    const answer = { id: 'initiative-1', name: 'After' } as unknown as Initiative
+    expect(withUpdatedInitiative({ ...data, initiatives: [other] }, answer, {}).projects.map(item => item.initiatives)).toEqual([['initiative-1'], []])
+  })
 })

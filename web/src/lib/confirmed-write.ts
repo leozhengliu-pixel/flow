@@ -85,16 +85,17 @@ export function withUpdatedProject(data: BootstrapData, project: Project, sent: 
 /** withUpdatedProject for an initiative, whose projects name it too. */
 export function withUpdatedInitiative(data: BootstrapData, initiative: Initiative, sent: Partial<Pick<Initiative, 'contributingTeamIds' | 'projectIds' | 'parentInitiativeIds'>>): BootstrapData {
   const held = data.initiatives.find(item => item.id === initiative.id)
-  const projectIds = initiative.projectIds ?? sent.projectIds ?? held?.projectIds ?? []
+  const projectIds = initiative.projectIds ?? sent.projectIds ?? held?.projectIds
   return {
     ...data,
     initiatives: data.initiatives.map(item => item.id !== initiative.id ? item : {
       ...initiative,
       contributingTeamIds: initiative.contributingTeamIds ?? sent.contributingTeamIds ?? item.contributingTeamIds,
       parentInitiativeIds: initiative.parentInitiativeIds ?? sent.parentInitiativeIds ?? item.parentInitiativeIds,
-      projectIds,
+      projectIds: projectIds ?? item.projectIds,
     }),
-    projects: data.projects.map(project => ({
+    // Unknown links, of an initiative that is not held, take none away from the projects.
+    projects: !projectIds ? data.projects : data.projects.map(project => ({
       ...project,
       initiatives: projectIds.includes(project.id)
         ? [...new Set([...(project.initiatives ?? []), initiative.id])]
