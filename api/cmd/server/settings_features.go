@@ -44,6 +44,18 @@ func (s *server) getUserSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, settings)
 }
 
+// Older settings can omit the theme or store an empty string for System.
+func normalizedInterfaceTheme(theme string) string {
+	switch value := strings.ToLower(theme); value {
+	case "", "system", "system preference":
+		return "system"
+	case "light", "dark":
+		return value
+	default:
+		return ""
+	}
+}
+
 func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 	var patch map[string]json.RawMessage
 	if !decodeJSON(w, r, &patch) {
@@ -51,7 +63,11 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var expectedTheme string
 	if raw, ok := patch["expectedInterfaceTheme"]; ok {
-		if json.Unmarshal(raw, &expectedTheme) != nil || !slices.Contains([]string{"system preference", "system", "light", "dark"}, strings.ToLower(expectedTheme)) {
+		var value *string
+		if json.Unmarshal(raw, &value) == nil && value != nil {
+			expectedTheme = normalizedInterfaceTheme(*value)
+		}
+		if expectedTheme == "" {
 			writeError(w, http.StatusBadRequest, errInvalid.Error())
 			return
 		}
@@ -61,7 +77,7 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 	var updated domain.UserSettings
 	err := s.store.MutateUserSettings(r.Context(), workspaceKey(r), actor.ID, patch, func(data *domain.Bootstrap) error {
 		stored, exists := data.UserSettings[actor.ID]
-		if expectedTheme != "" && stored.InterfaceTheme != expectedTheme {
+		if expectedTheme != "" && normalizedInterfaceTheme(stored.InterfaceTheme) != expectedTheme {
 			updated = stored
 			return store.ErrNoMutation
 		}

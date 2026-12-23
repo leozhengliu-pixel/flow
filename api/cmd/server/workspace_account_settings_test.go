@@ -247,13 +247,15 @@ func TestAccountSettingsWriteWithSaturatedReads(t *testing.T) {
 
 func TestAccountSettingsThemeSync(t *testing.T) {
 	f := scaleTriageWriterSetup(t)
+	workspace, user := f.data.Workspace.URLKey, f.data.Viewer
+	f.reader.key = workspace
 	for _, source := range []string{"legacy", "warm"} {
 		t.Run(source, func(t *testing.T) {
 			s := f.reset(t, source)
 			s.authDisabled = true
 			call := func(method, body string, status int) domain.UserSettings {
 				t.Helper()
-				w := workspaceAccountSettingsDo(s, method, body, f.data.Workspace.URLKey, f.data.Viewer)
+				w := workspaceAccountSettingsDo(s, method, body, workspace, user)
 				if w.Code != status {
 					t.Fatalf("%s %s returned %d, want %d", method, body, w.Code, status)
 				}
@@ -262,6 +264,53 @@ func TestAccountSettingsThemeSync(t *testing.T) {
 				}
 				return decodeSettingsRead[domain.UserSettings](t, w)
 			}
+			metadataReloadSourceExec(t, f.reader, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='userSettings' AND record_key=?`, workspace, user.ID)
+			metadataReloadSourceReloadSource(t, f.reader, s.store)
+			first := call("GET", "", 200)
+			if first.UserID != user.ID || first.InterfaceTheme != "System preference" {
+				t.Fatalf("first GET theme = %q, want System preference for the member", first.InterfaceTheme)
+			}
+			// Check the original point writer's input as well as the settings route.
+			var base domain.UserSettings
+			err := s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "user_settings.updated", user.ID, map[string]string{"interfaceTheme": "Light"}, func(data *domain.Bootstrap) error {
+				base = data.UserSettings[user.ID]
+				return store.ErrNoMutation
+			})
+			if err != nil || base.UserID != user.ID || base.InterfaceTheme != first.InterfaceTheme {
+				t.Fatalf("first mutation theme = %q, GET = %q, error = %v", base.InterfaceTheme, first.InterfaceTheme, err)
+			}
+			saved := call("PATCH", `{"expectedInterfaceTheme":"System preference","interfaceTheme":"Light"}`, 200)
+			if saved.InterfaceTheme != "Light" || saved.Language != first.Language || call("GET", "", 200).InterfaceTheme != "Light" {
+				t.Errorf("first sync returned %q, want stored Light with the member's defaults", saved.InterfaceTheme)
+			}
+
+			for _, tc := range []struct{ name, field, expected, want, variant string }{
+				{"missing", "", "System preference", "Light", "Paper"},
+				{"empty", `,"interfaceTheme":""`, "", "Light", "Paper"},
+				{"system", `,"interfaceTheme":"SyStEm"`, "SYSTEM PREFERENCE", "Light", "Paper"},
+				{"dark", `,"interfaceTheme":"Dark"`, "dArK", "Light", "Paper"},
+				{"light", `,"interfaceTheme":"Light"`, "lIgHt", "Light", "Paper"},
+				{"empty expectation after Dark", `,"interfaceTheme":"Dark"`, "", "Dark", ""},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					raw := fmt.Sprintf(`{"userId":%q,"language":"zh-CN"%s}`, user.ID, tc.field)
+					metadataReloadSourceExec(t, f.reader, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='userSettings' AND record_key=?`, raw, workspace, user.ID)
+					metadataReloadSourceReloadSource(t, f.reader, s.store)
+					body := fmt.Sprintf(`{"expectedInterfaceTheme":%q,"interfaceTheme":"Light","lightTheme":"Paper"}`, tc.expected)
+					w := workspaceAccountSettingsDo(s, "PATCH", body, workspace, user)
+					if w.Code != 200 {
+						t.Fatalf("sync returned %d, want 200", w.Code)
+					}
+					read := workspaceAccountSettingsDo(s, "GET", "", workspace, user)
+					for _, response := range []*httptest.ResponseRecorder{w, read} {
+						got := decodeSettingsRead[domain.UserSettings](t, response)
+						if got.InterfaceTheme != tc.want || got.Language != "zh-CN" || got.LightTheme != tc.variant {
+							t.Errorf("sync returned or stored %q (%q), want %q (%q)", got.InterfaceTheme, got.LightTheme, tc.want, tc.variant)
+						}
+					}
+				})
+			}
+
 			call("PATCH", `{"interfaceTheme":"System preference"}`, 200)
 			read := call("GET", "", 200)
 			if read.InterfaceTheme != "System preference" {
