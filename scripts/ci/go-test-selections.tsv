@@ -276,6 +276,7 @@ dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
 dialect	./cmd/server	TestDocumentDetailDuringPeerLag
 dialect	./cmd/server	TestDocumentDetailSnapshotCheckpoint
+dialect	./cmd/server	TestDocumentEditOutsideItsTeam
 dialect	./cmd/server	TestDocumentListSnapshotCheckpoint
 dialect	./cmd/server	TestDocumentRevisionDeliveryRechecksPolicy
 dialect	./cmd/server	TestDocumentDirectorySigningFallback
@@ -287,6 +288,7 @@ dialect	./cmd/server	TestDocumentPointAuthorizationRechecksAPIKey
 dialect	./cmd/server	TestDocumentSaveHTTPDuringPeerLag
 dialect	./cmd/server	TestDocumentSaveOnASingleServer
 dialect	./cmd/server	TestDocumentSaveWithAKey
+dialect	./cmd/server	TestDocumentSocketRoleOutsideItsTeam
 dialect	./cmd/server	TestDocumentSubscriberMembershipDifferential
 dialect	./cmd/server	TestDocumentUpdateCollaborationDifferential
 dialect	./cmd/server	TestDocumentUpdateDifferential

@@ -196,7 +196,8 @@ type documentBodyHead struct {
 // retained document strings inside their read lifetime.
 func (s *server) documentBodyHead(ctx context.Context, workspace, id, userID string, key *domain.APIKey) (documentBodyHead, error) {
 	var data domain.Bootstrap
-	if s.store.DocumentPointSaveEnabled() && key == nil {
+	snapshot := s.store.DocumentPointSaveEnabled() && key == nil
+	if snapshot {
 		read, err := s.store.BeginIssueReadSnapshot(ctx, workspace)
 		if err != nil {
 			return documentBodyHead{}, err
@@ -223,13 +224,13 @@ func (s *server) documentBodyHead(ctx context.Context, workspace, id, userID str
 		data = read.Data
 	}
 	document, err := documentByID(&data, id)
-	if err != nil || document.ID != id {
+	if err != nil || document.ID != id || snapshot && userID != "" && !store.DocumentVisible(data, *document) {
 		return documentBodyHead{}, nil
 	}
 	return documentBodyHead{
 		collaboration: strings.Clone(firstNonEmpty(document.CollaborationID, document.ID)),
 		version:       document.Version, contentVersion: document.ContentVersion,
-		role: strings.Clone(documentRole(s, data, *document)),
+		role: strings.Clone(realtimeDocumentRole(s, data, *document)),
 	}, nil
 }
 

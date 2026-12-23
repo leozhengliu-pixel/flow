@@ -48,8 +48,12 @@ func (s *server) documentSQLWrite(r *http.Request, input documentInput) bool {
 func (s *server) recheckedDocumentSave(r *http.Request, input documentInput) bool {
 	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
 	session := s.coordinator == nil && credential.sessionToken != "" && credential.apiKey == nil
-	return r.Method == http.MethodPatch && (session || documentRecordCredential(r) != nil) &&
-		(input.Title != nil || input.Content != nil || input.ContentState != nil || input.ContentData != nil) &&
+	return r.Method == http.MethodPatch && (session || documentRecordCredential(r) != nil) && documentTextSave(input)
+}
+
+// documentTextSave reports a save of nothing but the title or the text.
+func documentTextSave(input documentInput) bool {
+	return (input.Title != nil || input.Content != nil || input.ContentState != nil || input.ContentData != nil) &&
 		input.ProjectIDs == nil && input.IssueID == nil && input.TeamIDs == nil && input.Archived == nil && input.Icon == nil && input.Color == nil
 }
 
@@ -127,7 +131,9 @@ func documentSaveGrant(s *server, r *http.Request, admitted *writeAdmission) (bo
 		return false, err
 	}
 	if len(data.Documents) == 1 {
-		if !canEditDocument(documentRole(s, data, data.Documents[0])) {
+		// Changes other than a title or a text also need the document to be
+		// among those the caller can read.
+		if document := data.Documents[0]; !canEditDocument(realtimeDocumentRole(s, data, document)) || !documentTextSave(input) && !store.DocumentVisible(data, document) {
 			return false, nil
 		}
 		admitted.documentID = strings.Clone(data.Documents[0].ID)

@@ -38,6 +38,15 @@ func bootstrapDocumentVisible(data *domain.Bootstrap, document domain.Document, 
 	return documentGrantAllows(data, document, allowed, linkOpen)
 }
 
+// DocumentVisible reports whether data's viewer finds document in their
+// projection of the workspace. data has the policy of DocumentSaveAccess.
+func DocumentVisible(data domain.Bootstrap, document domain.Document) bool {
+	visible := visibleTeamSet(&data, data.Viewer.ID, data.ViewerRole)
+	scope := viewerTeamScope(data, visible, data.Viewer.ID, data.ViewerRole)
+	data.Teams = slices.DeleteFunc(slices.Clone(data.Teams), func(team domain.Team) bool { return !visible[team.ID] })
+	return bootstrapDocumentVisible(&data, document, scope, NewDocumentLinkScope(data.Teams, data.TeamSettings))
+}
+
 // HideRestrictedDocumentLinks removes the denormalized resource entries of
 // restricted documents the viewer or credential cannot read. Embedded legacy
 // documents still resolve through their parent.
