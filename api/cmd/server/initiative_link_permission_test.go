@@ -296,4 +296,76 @@ func TestInitiativeLinkPermissionChange(t *testing.T) {
 		}
 	})
 	checkInitiativeLink(t, "the removed link sent back", f.bootstrap(t), project, first, false)
+
+	// The same for a link that only the project names, as a server of an
+	// earlier version stores it. Its removal leaves the policy epoch alone.
+	projectOnly := func(initiatives ...string) error {
+		before := f.epoch(t)
+		err := f.peers.stores[1].MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.project_links", project, nil, func(data *domain.Bootstrap) error {
+			stored, err := fullProjectByID(data, project)
+			if err == nil {
+				stored.Initiatives = initiatives
+			}
+			return err
+		})
+		if err == nil && f.epoch(t) != before {
+			err = fmt.Errorf("a project's own list moved the policy epoch")
+		}
+		return err
+	}
+	if err := projectOnly(first); err != nil {
+		t.Fatal(err)
+	}
+	during(1, func() error { return projectOnly() }, func() {
+		if status, body := member.send(t, http.MethodPatch, "/api/projects/"+project, map[string]any{"initiatives": []string{first}}); status != refused {
+			t.Errorf("the link removed on the project alone sent back: %d %s", status, body)
+		}
+	})
+	checkInitiativeLink(t, "the link removed on the project alone sent back", f.bootstrap(t), project, first, false)
+
+	// With the permission the edit is decided again and adds the link.
+	f.initiativePermission(t, "members")
+	if err := projectOnly(first); err != nil {
+		t.Fatal(err)
+	}
+	during(1, func() error { return projectOnly() }, func() {
+		if status, body := member.send(t, http.MethodPatch, "/api/projects/"+project, map[string]any{"initiatives": []string{first}}); status != http.StatusOK {
+			t.Errorf("the removed link sent back with the permission: %d %s", status, body)
+		}
+	})
+	checkInitiativeLink(t, "the removed link sent back with the permission", f.bootstrap(t), project, first, true)
+
+	// A third refused write asks the client to try again, whatever moved. One
+	// write can take the lock more than once, so every lock meets a change.
+	f.patch(t, "/api/projects/"+project, map[string]any{"initiatives": []string{}})
+	if err := projectOnly(first); err != nil {
+		t.Fatal(err)
+	}
+	change := func() error { return projectOnly() }
+	const locks = 20
+	during(locks, func() error {
+		err := change()
+		change = unrelated
+		return err
+	}, func() {
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, f.host.URL+"/api/projects/"+project, strings.NewReader(`{"initiatives":["`+first+`"]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("X-Workspace-Key", f.key)
+		r.Header.Set("Content-Type", "application/json")
+		answer, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer.Body.Close()
+		if answer.StatusCode != http.StatusServiceUnavailable || answer.Header.Get("Retry-After") == "" {
+			t.Errorf("a change before each write: %d, Retry-After %q", answer.StatusCode, answer.Header.Get("Retry-After"))
+		}
+		if hook.writes == 0 || hook.writes > locks-3 {
+			t.Errorf("the edit took the lock %d times", locks-hook.writes)
+		}
+		hook.writes = 0
+	})
+	checkInitiativeLink(t, "a change before each write", f.bootstrap(t), project, first, false)
 }
