@@ -1209,7 +1209,7 @@ func (s *server) postWorkerChatActivity(w http.ResponseWriter, r *http.Request, 
 	}
 	if err != nil {
 		log.Printf("worker chat run %s: activity not stored: %v", run.ID, err)
-		writeError(w, http.StatusInternalServerError, "the activity could not be stored")
+		writeStoreFailure(w, err, "the activity could not be stored")
 		return
 	}
 	settled := false

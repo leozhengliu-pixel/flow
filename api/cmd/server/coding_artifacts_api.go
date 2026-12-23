@@ -146,7 +146,7 @@ func (s *server) codingRuntimeUploadArtifact(w http.ResponseWriter, r *http.Requ
 	}
 	existing, err := s.store.CodingArtifacts(r.Context(), workspace, grant.SessionID)
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not read session artifacts")
+		writeAPIStoreFailure(w, err, "Could not read session artifacts")
 		return
 	}
 	artifactID := codingArtifactID(grant.SessionID, upload.clientID)
@@ -194,7 +194,7 @@ func (s *server) codingRuntimeUploadArtifact(w http.ResponseWriter, r *http.Requ
 	}
 	if err := s.store.AddCodingArtifact(context.WithoutCancel(r.Context()), workspace, artifact, objectKey); err != nil {
 		_ = storage.Delete(context.WithoutCancel(r.Context()), objectKey)
-		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not record the artifact")
+		writeAPIStoreFailure(w, err, "Could not record the artifact")
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())

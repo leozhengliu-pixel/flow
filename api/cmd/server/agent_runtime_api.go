@@ -128,7 +128,7 @@ func (s *server) agentRuntimeRun(allowToken bool, handler func(http.ResponseWrit
 			return
 		}
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "agent run could not be read")
+			writeStoreFailure(w, err, "agent run could not be read")
 			return
 		}
 		if run.LeaseOwner != caller.worker || !store.AgentRunHeld(run.Status) {
@@ -189,7 +189,7 @@ func (s *server) claimAgentRuns(w http.ResponseWriter, r *http.Request) {
 		wake := s.store.AgentRunWake()
 		runs, err := s.store.ClaimAgentRuns(r.Context(), store.AgentRunClaim{Owner: caller.worker, Free: free, MaxPerWorkspace: perWorkspace, Max: max(input.Max, 0), Lease: agentRuntimeLease, Now: time.Now()})
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "agent runs could not be claimed")
+			writeStoreFailure(w, err, "agent runs could not be claimed")
 			return
 		}
 		runs = s.aiPolicyClaimedRuns(r.Context(), caller.worker, runs)
@@ -243,7 +243,7 @@ func (s *server) watchAgentRunCancels(w http.ResponseWriter, r *http.Request) {
 		ids, err := s.store.AgentRunsToCancel(r.Context(), caller.worker)
 		if err != nil {
 			if r.Context().Err() == nil {
-				writeError(w, http.StatusInternalServerError, "canceled runs could not be read")
+				writeStoreFailure(w, err, "canceled runs could not be read")
 			}
 			return
 		}
@@ -270,7 +270,7 @@ func (s *server) heartbeatAgentRun(w http.ResponseWriter, r *http.Request, calle
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "heartbeat failed")
+		writeStoreFailure(w, err, "heartbeat failed")
 		return
 	}
 	cancel := run.CancelRequested
@@ -324,7 +324,7 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 	case errors.Is(err, store.ErrAgentRunLeaseLost):
 		writeError(w, http.StatusConflict, "This worker does not hold the run")
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, "the run could not be finished")
+		writeStoreFailure(w, err, "the run could not be finished")
 	default:
 		writeJSON(w, http.StatusOK, run)
 	}
@@ -420,7 +420,7 @@ func (s *server) agentRunPayload(w http.ResponseWriter, r *http.Request, _ agent
 			response["thread"] = info
 		}
 	} else if !store.IsAgentTaskMissing(err) {
-		writeError(w, http.StatusInternalServerError, "the run's session could not be read")
+		writeStoreFailure(w, err, "the run's session could not be read")
 		return
 	} else if info, ok := workerLoopInfo(run); ok {
 		// A loop run (agent_worker_loop.go): the in-process run's prompt, or why it cannot run.
@@ -683,7 +683,7 @@ func (s *server) postAgentRunActivity(w http.ResponseWriter, r *http.Request, _ 
 		case errors.Is(err, store.ErrIssueVersion):
 			writeError(w, http.StatusConflict, "The session no longer accepts this activity (it was stopped or is waiting for the person)")
 		case err != nil:
-			writeError(w, http.StatusInternalServerError, "the activity could not be saved")
+			writeStoreFailure(w, err, "the activity could not be saved")
 		default:
 			body, _ := json.Marshal(map[string]any{"activityId": fmt.Sprintf("%020d", updated.Version), "session": updated})
 			if key != "" {
@@ -700,7 +700,7 @@ func (s *server) postAgentRunActivity(w http.ResponseWriter, r *http.Request, _ 
 func (s *server) listAgentRunChanges(w http.ResponseWriter, r *http.Request, _ agentRuntimeCaller, run store.AgentRun) {
 	changes, err := s.store.AgentRunChanges(r.Context(), run.ID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "the run's changes could not be read")
+		writeStoreFailure(w, err, "the run's changes could not be read")
 		return
 	}
 	items := make([]map[string]any, 0, len(changes))
@@ -717,7 +717,7 @@ func (s *server) getAgentSessionState(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "the session state could not be read")
+		writeStoreFailure(w, err, "the session state could not be read")
 		return
 	}
 	w.Header().Set("Content-Type", state.ContentType)
@@ -743,7 +743,7 @@ func (s *server) putAgentSessionState(w http.ResponseWriter, r *http.Request, _ 
 			writeError(w, http.StatusBadRequest, "invalid session state")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "the session state could not be saved")
+		writeStoreFailure(w, err, "the session state could not be saved")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -751,7 +751,7 @@ func (s *server) putAgentSessionState(w http.ResponseWriter, r *http.Request, _ 
 
 func (s *server) deleteAgentSessionState(w http.ResponseWriter, r *http.Request, _ agentRuntimeCaller, run store.AgentRun) {
 	if err := s.store.DeleteAgentSessionState(r.Context(), run.WorkspaceKey, run.SessionID); err != nil {
-		writeError(w, http.StatusInternalServerError, "the session state could not be deleted")
+		writeStoreFailure(w, err, "the session state could not be deleted")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
