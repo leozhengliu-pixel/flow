@@ -68,9 +68,14 @@ describe('teamJoinRefused', () => {
     expect(refused(joinData(parent, [], 'admin'))).toBe(false)
   })
 
-  it('leaves a parent team that is not loaded to the server', () => {
-    const bootstrap = joinData({})
-    delete bootstrap.teamSettings.parent
-    expect(refused({ ...bootstrap, teams: bootstrap.teams.slice(0, 1) })).toBe(false)
+  it('refuses a team whose parent team the server does not show', () => {
+    // A member who is not in a team that requires an invitation gets neither the team nor its settings.
+    const hidden = (viewerRole: WorkspaceRole) => {
+      const bootstrap = joinData({}, [], viewerRole)
+      delete bootstrap.teamSettings.parent
+      return { ...bootstrap, teams: bootstrap.teams.slice(0, 1) }
+    }
+    expect(refused(hidden('member'))).toBe(true)
+    expect(refused(hidden('admin'))).toBe(false)
   })
 })
