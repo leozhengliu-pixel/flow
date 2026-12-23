@@ -121,6 +121,7 @@ dialect	./cmd/server	TestAuthenticationPolicyDifferential
 dialect	./cmd/server	TestAuthorizationCancellationAndBoundaries
 dialect	./cmd/server	TestAuthorizationFallbackClosure
 dialect	./cmd/server	TestAuthorizationIngressBoundaries
+dialect	./cmd/server	TestAutomationsPassOverPeopleWithoutAccess
 dialect	./cmd/server	TestBackgroundColdContext
 dialect	./cmd/server	TestBackgroundColdWork
 dialect	./cmd/server	TestBackgroundOutputScope

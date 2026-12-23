@@ -306,6 +306,95 @@ func TestTriagePassesOverPeopleWithoutAccess(t *testing.T) {
 		}
 	})
 }
+// Triage gives an issue to its creator, a team owner or the person on duty,
+// and a workflow tells the person its action names, only while they can open it.
+func TestAutomationsPassOverPeopleWithoutAccess(t *testing.T) {
+	issueWriterModes(t, func(t *testing.T, f *issueRecipientsFixture) func(*testing.T, *store.SQLiteStore) {
+		teams := map[string]domain.Team{}
+		for name, key := range map[string]string{"creator": "TCR", "teamOwner": "TOW", "duty": "TDU"} {
+			teams[name] = authRequest[domain.Team](t, f.admin, http.MethodPost, f.url+"/api/workspaces/test-workspace/teams", map[string]any{"name": "Triage " + name, "key": key, "private": true}, "", http.StatusCreated)
+		}
+		outsiderClient, outsider := f.join(t, f.url, f.admin, "Outsider", "member", f.open.ID)
+		memberClient, member := f.join(t, f.url, f.admin, "Member", "member", f.open.ID, teams["creator"].ID, teams["duty"].ID)
+		now := time.Now().UTC()
+		if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.automations", "", nil, func(data *domain.Bootstrap) error {
+			for name, team := range teams {
+				settings := teamSettings(data, team.ID)
+				settings.TriageEnabled, settings.TriageAction = true, name
+				if name == "duty" {
+					settings.TriageAction = "none"
+				}
+				data.TeamSettings[team.ID] = settings
+			}
+			for _, person := range []domain.User{outsider, member} {
+				data.TriageResponsibilities = append(data.TriageResponsibilities, domain.TriageResponsibility{ID: "duty-" + person.ID, TeamID: teams["duty"].ID, Name: "Duty", Enabled: true, Mode: "individual", UserIDs: []string{person.ID}})
+				data.TriageRoutingRules = append(data.TriageRoutingRules, domain.TriageRoutingRule{ID: "rule-" + person.ID, TeamID: teams["duty"].ID, Name: "Duty", Enabled: true, ResponsibilityID: "duty-" + person.ID, Conditions: map[string]string{"titleContains": person.Name}})
+				data.WorkflowDefinitions = append(data.WorkflowDefinitions, domain.WorkflowDefinition{ID: "tell-" + person.ID, Name: "Tell " + person.Name, Trigger: "manual", Enabled: true, MaxAttempts: 1, CreatorID: member.ID, Actions: []domain.WorkflowAction{{Type: "notify", Config: map[string]string{"recipientId": person.ID}}}, CreatedAt: now, UpdatedAt: now})
+			}
+			// The record kept beside the memberships can still list somebody
+			// who has left the team.
+			for _, person := range []domain.User{outsider, f.users[0]} {
+				data.TeamMembers = append(data.TeamMembers, domain.TeamMember{TeamID: teams["teamOwner"].ID, UserID: person.ID, Role: "owner", JoinedAt: now})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		address := authRequest[struct {
+			InboundToken string `json:"inboundToken"`
+		}](t, f.admin, http.MethodPost, f.url+"/api/teams/"+teams["creator"].ID+"/email-intake-addresses", map[string]string{"type": "team"}, "", http.StatusCreated)
+
+		return func(t *testing.T, view *store.SQLiteStore) {
+			assigned := func(what string, issue domain.Issue, want string) {
+				t.Helper()
+				got := ""
+				if issue.Assignee != nil {
+					got = issue.Assignee.ID
+				}
+				if got != want {
+					t.Errorf("%s: assigned to %q, want %q", what, got, want)
+				}
+			}
+			// An issue that arrives by email names the last person to edit the
+			// workspace as its creator.
+			for _, person := range []struct {
+				client *http.Client
+				user   domain.User
+				want   string
+			}{{outsiderClient, outsider, ""}, {memberClient, member, member.ID}} {
+				authRequest[domain.SavedView](t, person.client, http.MethodPost, f.url+"/api/views", map[string]any{"name": "Mine"}, "", http.StatusCreated)
+				issue := authRequest[domain.Issue](t, http.DefaultClient, http.MethodPost, f.url+"/api/email-intake/"+address.InboundToken+"/receive", map[string]any{"messageId": person.user.ID, "from": "customer@example.test", "subject": "Broken"}, "", http.StatusCreated)
+				if issue.Creator.ID != person.user.ID {
+					t.Fatalf("created by %s, the test expects %s", issue.Creator.ID, person.user.ID)
+				}
+				assigned("creator "+person.user.Name, issue, person.want)
+			}
+			create := func(team domain.Team, title string) domain.Issue {
+				t.Helper()
+				return authRequest[domain.Issue](t, f.admin, http.MethodPost, f.url+"/api/issues", map[string]any{"title": title, "teamId": team.ID}, "", http.StatusCreated)
+			}
+			assigned("team owner", create(teams["teamOwner"], "Broken"), f.users[0].ID)
+			assigned("outsider on duty", create(teams["duty"], "Broken for Outsider"), "")
+			issue := create(teams["duty"], "Broken for Member")
+			assigned("member on duty", issue, member.ID)
+
+			service := &server{store: view, uploadPath: t.TempDir()}
+			for _, person := range []struct {
+				user domain.User
+				want int
+			}{{outsider, 0}, {member, 1}} {
+				before := issueNotices(t, view, f.key, issue.ID, person.user.ID)
+				run, err := service.runWorkflow(store.ContextWithActor(t.Context(), f.users[0]), f.key, "tell-"+person.user.ID, "manual", "issue", issue.ID, false)
+				if err != nil || run.Status != "succeeded" {
+					t.Fatalf("workflow for %s: status %q, %v", person.user.Name, run.Status, err)
+				}
+				if told := issueNotices(t, view, f.key, issue.ID, person.user.ID) - before; told != person.want {
+					t.Errorf("workflow: %s got %d notifications, want %d", person.user.Name, told, person.want)
+				}
+			}
+		}
+	})
+}
 
 // An application is told about an issue, and triage gives it one, while it has
 // access to the team: by name, or as one of all public teams, also when that
