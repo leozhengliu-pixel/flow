@@ -336,20 +336,21 @@ func (c *aggregatePublicationCancelContext) Err() error {
 }
 
 // Each independent work admission checks the parent lease before charging.
+// The database may read the context from a goroutine of its own.
 type aggregateReadCounter struct {
 	context.Context
-	leases, checks int
+	leases, checks atomic.Int64
 }
 
 func (c *aggregateReadCounter) Value(key any) any {
 	if _, ok := key.(metadataWorkLeaseKey); ok {
-		c.leases++
+		c.leases.Add(1)
 	}
 	return c.Context.Value(key)
 }
 
 func (c *aggregateReadCounter) Err() error {
-	c.checks++
+	c.checks.Add(1)
 	return c.Context.Err()
 }
 
@@ -374,19 +375,19 @@ func TestAgentSessionReadAggregateBudget(t *testing.T) {
 	if node, err := metadataAggregateResolve(ctx, left, id); err != nil || node == nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	t.Logf("resolver cancellation checks: %d", ctx.checks)
-	if ctx.checks > 500 {
+	t.Logf("resolver cancellation checks: %d", ctx.checks.Load())
+	if ctx.checks.Load() > 500 {
 		t.Error("session resolution walked unrelated records")
 	}
 	s := &SQLiteStore{metadataResidency: newMetadataResidency()}
-	ctx.leases = 0
+	ctx.leases.Store(0)
 	pub, err := s.prepareMetadataAggregatePublication(ctx, left, right, id, true, json.RawMessage("null"), "agent.session_read")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pub.Close()
-	t.Logf("publication work lease checks: %d", ctx.leases)
-	if ctx.leases > 256 {
+	t.Logf("publication work lease checks: %d", ctx.leases.Load())
+	if ctx.leases.Load() > 256 {
 		t.Error("session publication admitted individual JSON allocations")
 	}
 	if !bytes.Equal(pub.PreviousValues, aggregatePreviousValues(before, after, id)) ||
