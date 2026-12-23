@@ -2,6 +2,14 @@
   "source": "server/parity_core.go",
   "unmigrated": 28,
   "consumers": {
+    "agentActivityOwned": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Reads one activity record for its chat reference, then selects that chat among the caller's own through ReadAgentConversation. A chat of another person, a removed chat and a missing activity give the same not-found answer. TestAgentActivitiesFollowTheirSession compares both representations, references by chat ID and slug, and the unchanged record after a refusal; TestAgentActivityDifferential keeps the full-decode count at zero.",
+      "accessors": [
+        "WorkspaceMetadataFieldsScoped"
+      ]
+    },
     "archiveCustomerNeed": {
       "owner": "P21",
       "status": "unmigrated",

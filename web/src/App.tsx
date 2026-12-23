@@ -186,7 +186,7 @@ import {
   withoutSnapshotIssues,
 } from "@/lib/navigation-cache";
 import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-gate';
-import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProjectResource } from '@/lib/confirmed-write';
+import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource } from '@/lib/confirmed-write';
 import { DocumentPagePlaceholder } from '@/components/documents/document-page-placeholder';
 import { ReviewsLoading } from '@/components/reviews/reviews-topbar';
 import type { DocumentBreadcrumbRecord } from '@/components/documents/document-breadcrumb';
@@ -238,6 +238,7 @@ import { useAccountLanguage, useI18n } from "@/i18n/i18n";
 import { RouteNotFound } from "@/components/layout/route-not-found";
 import {
   agentPath,
+  canCanonicalizeRoute,
   newAgentSkillPath,
   apiKeyPath,
   apiKeyEditPath,
@@ -423,6 +424,7 @@ import { applyLabelUpdate, archiveProjectUpdateReminders, mergeRefreshedIssues, 
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { LabelGroupIcon } from '@/components/issue/issue-icons'
 import { canInviteMembers, setViewerCanInvite } from '@/lib/invite-navigation'
+import { canEditInitiatives, setViewerCanEditInitiatives } from '@/lib/initiative-permission'
 import { DOCUMENT_ACCESS_CHANGED_EVENT } from '@/lib/document-access-api'
 import { DOCUMENT_TEMPLATES_CHANGED_EVENT } from '@/lib/document-templates-api'
 
@@ -674,6 +676,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const reportedIssueErrors=useRef(new WeakSet<ApiError>());
   // Pickers deep in the tree hide "Invite and assign…" when the viewer cannot invite.
   if (data) setViewerCanInvite(canInviteMembers(data));
+  // The project page shows its initiatives read-only when the viewer cannot edit them.
+  if (data) setViewerCanEditInitiatives(canEditInitiatives(data));
   const acceptBootstrap = useCallback((next:BootstrapData, before:ReturnType<typeof projectUpdatesSnapshot>)=>{
     if(next.viewer.id!==sessionViewerRef.current) return;
     // Retry after a failed same-epoch refresh: the kept rows are replaced, never merged into the new baseline.
@@ -2300,6 +2304,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       }
       // Team overview pins and sections: refetch only that team's list.
       if (await refreshTeamResourcesForEvent(data, event)) return;
+      const resync = event.type === 'resync' || event.type === 'workspace.resync_required';
       const activeSync = syncClientFor(dataRef.current);
       if (activeSync) {
         if (activeSync.manifest.capabilities.includes('resource-windows')) {
@@ -2347,6 +2352,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         try {
           if (!activeSync.applyFrame(event.payload) || activeSync.needsCatchUp) await activeSync.catchUp();
           setData(current => syncClientFor(current) === activeSync && !activeSync.disposed ? activeSync.adapt(current) : current);
+          if (resync && syncScopeMatches(dataRef.current, activeSync)) return activeSync.head;
         } catch (error) {
           if (!(error instanceof SyncResetRequired) && !activeSync.disposed) throw error;
           // Revocation clears the old snapshot before any recovery read is awaited.
@@ -2447,8 +2453,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if(checkVisibility && /resync|member|permission|shared|unshared/.test(event.type))setDetailAccessPending(workspace);
       const projectUpdatesBefore = projectUpdatesSnapshot(dataRef.current);
       let next:BootstrapData, visibility:{ids:string[]}|undefined;
+      let changeCursor: string | undefined;
       try {
-        [next,visibility]=await Promise.all([slim ? realtimeMetadataBootstrap(workspace) : fetchBootstrap(workspace,bootstrapRefreshProjection({routeProjection:bootstrapProjection,loadedRequestKey:loadedBootstrapRequestKey.current,viewerId,workspaceKey:workspace})),checkVisibility ? fetchVisibleIssueIds(workspace,checkedIds) : Promise.resolve(undefined)]);
+        [visibility,next]=await Promise.all([
+          checkVisibility ? fetchVisibleIssueIds(workspace,checkedIds) : Promise.resolve(undefined),
+          slim ? realtimeMetadataBootstrap(workspace) : fetchBootstrap(workspace, bootstrapRefreshProjection({
+            routeProjection: bootstrapProjection, loadedRequestKey: loadedBootstrapRequestKey.current, viewerId, workspaceKey: workspace,
+          }), undefined, undefined, cursor => { changeCursor = cursor; }),
+        ]);
         if (openedDocument()) return;
         if (route.kind === 'document') next = await loadOpenResourceDocument(next, () => openDocumentFor(workspace));
       } catch(error) {
@@ -2465,8 +2477,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const payload=event.payload as Record<string,unknown> | undefined;
       const deletedLabelIds = Array.isArray(payload?.labelIds) ? new Set(payload.labelIds as string[]) : undefined;
       const deletedWorkflowState=event.type==='workflow_state.deleted' ? payload : undefined;
+      const applies = (current: BootstrapData | null): current is BootstrapData =>
+        current?.workspace.urlKey === workspace && current.viewer.id === viewerId && !syncClientFor(current) && !openedDocument();
       setData(current=>{
-        if (current?.workspace.urlKey !== workspace || current.viewer.id !== viewerId || syncClientFor(current) || openedDocument()) return current;
+        if (!applies(current)) return current;
         const authorized=visible?new Set([...visible,...current.issues.filter(issue=>!checked.has(issue.id)).map(issue=>issue.id)]):undefined;
         const merged=mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(projectUpdatesBefore,current,next),authorized);
         if(deletedLabelIds)merged.issues=merged.issues.map(issue=>issue.labels.some(label=>deletedLabelIds.has(label.id))?{...issue,labels:issue.labels.filter(label=>!deletedLabelIds.has(label.id))}:issue);
@@ -2484,6 +2498,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         setData(current=>current?.workspace.urlKey===workspace && current.viewer.id===viewerId?{...current,issues:mergeIssueRecords(current.issues,[refreshed])}:current);
       }
       if(checkVisibility && sessionViewerRef.current===viewerId)setDetailAccessPending(current=>current===workspace?'':current);
+      if (resync && applies(dataRef.current)) return changeCursor;
     },
   });
   useEffect(() => {
@@ -3546,8 +3561,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (data) toastProjectCreated(project, projectPath(data.workspace.urlKey, project), translateTitle);
     startTransition(() => setData((current) => {
       if (!current || current.workspace.id !== data?.workspace.id || current.viewer.id !== data?.viewer.id) return current;
-      if (current.projects.some(item => item.id === project.id)) return current;
-      return { ...current, projects: [project, ...current.projects] };
+      return withCreatedProject(current, project);
     }));
     if (input.templateId || input.dependencyIds?.length || input.dependencyRelations?.length) {
       refreshProjectRelations(project.id);
@@ -5366,8 +5380,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   useEffect(() => {
     if (!data) return;
     const workspace = data.workspace.urlKey;
-    // A workspace switch can render the new route before its bootstrap replaces the old snapshot.
-    if (!routeBelongsToWorkspace(route, workspace)) return;
+    if (!canCanonicalizeRoute(route, workspace, location, window.location)) return;
     if (route.kind === "root" || route.kind === "workspace-root") {
       const preference = data.userSettings[data.viewer.id]?.homeView;
       const homeView = preference && !preference.includes('(default)') ? preference : data.workspaceSettings.defaultHomeView ?? 'agent';
@@ -5737,10 +5750,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
   }, [
     data,
-    location.hash,
-    location.pathname,
-    location.search,
-    location.state,
+    location,
     navigateTo,
     route,
     selectedCycle,

@@ -431,6 +431,11 @@ func (n metadataLogicalNode) children(ctx context.Context, index bool, visit fun
 	length := 0
 	switch n.typ.Kind() {
 	case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map:
+		// An indexed slice needs only its presence byte and count. Defer
+		// read-ahead until a missing index actually requires child headers.
+		if index && n.typ.Kind() == reflect.Slice {
+			c = n.shapeCursor(ctx)
+		}
 		present, err := c.byte()
 		if err != nil || present == 0 {
 			return err
@@ -465,6 +470,7 @@ func (n metadataLogicalNode) children(ctx context.Context, index bool, visit fun
 		if count > uint64(n.cost) {
 			return ErrMetadataRecordQuery
 		}
+		c.node.size = n.size
 		length = int(count)
 	case reflect.Array:
 		length = n.typ.Len()

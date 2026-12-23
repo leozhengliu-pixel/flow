@@ -351,7 +351,7 @@ func (rules *pulseRules) pulseSourceOf(kind, id string) pulseSource {
 
 // pulseUpdateOf returns a shallow copy of the update without its stored
 // snapshot (comments, reactions and attachments stay shared and read-only).
-func (rules *pulseRules) pulseUpdateOf(entry *store.PulseFeedEntry) (any, *domain.PulseDiff, bool) {
+func (rules *pulseRules) pulseUpdateOf(entry *store.PulseFeedEntry, refs pulseReferences) (any, *domain.PulseDiff, bool) {
 	if entry.Kind == "project" {
 		for _, update := range rules.snapshot.ProjectUpdates[entry.SourceID] {
 			if update.ID == entry.UpdateID {
@@ -364,14 +364,15 @@ func (rules *pulseRules) pulseUpdateOf(entry *store.PulseFeedEntry) (any, *domai
 	for _, update := range rules.snapshot.InitiativeUpdates[entry.SourceID] {
 		if update.ID == entry.UpdateID {
 			update.Snapshot = nil
+			update.Diff = refs.redact(update.Diff)
 			return update, update.Diff, true
 		}
 	}
 	return nil, nil, false
 }
 
-func (rules *pulseRules) pulseItem(entry *store.PulseFeedEntry, reasons []pulseReason, subscribed bool) (pulseFeedItem, bool) {
-	update, diff, ok := rules.pulseUpdateOf(entry)
+func (rules *pulseRules) pulseItem(entry *store.PulseFeedEntry, reasons []pulseReason, subscribed bool, refs pulseReferences) (pulseFeedItem, bool) {
+	update, diff, ok := rules.pulseUpdateOf(entry, refs)
 	if !ok {
 		return pulseFeedItem{}, false
 	}
@@ -640,8 +641,9 @@ func (s *server) getPulseFeed(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	refs := rules.comparisonReferences(r, viewer)
 	for _, entry := range page {
-		if item, ok := rules.pulseItem(entry, reasons[entry], subscribed[entry]); ok {
+		if item, ok := rules.pulseItem(entry, reasons[entry], subscribed[entry], refs); ok {
 			if item.Kind == "initiative" {
 				following := viewer.InitiativeProjectUpdates[entry.SourceID]
 				item.ProjectUpdatesSubscribed = &following

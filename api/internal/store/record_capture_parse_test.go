@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -18,6 +20,28 @@ func captureArgs(n int) []any {
 		args[i] = "v" + strconv.Itoa(i)
 	}
 	return args
+}
+
+func TestRecordCaptureDeleteCounts(t *testing.T) {
+	tx := &sqlTx{}
+	for name, table := range captureTables {
+		if name == "domain_events" { // Insert only.
+			continue
+		}
+		plan := &capturePlan{table: table, st: captureStatement{verb: captureDelete}}
+		for _, result := range []sql.Result{driver.ResultNoRows, captureResult(-1), captureResult(1)} {
+			if err := tx.captureAfter(t.Context(), plan, result); !errors.Is(err, ErrConcurrentWrite) {
+				t.Errorf("%s count %v: got %v, want concurrent write", name, result, err)
+			}
+		}
+	}
+	// Accounts without memberships need no further SQL to record a delete.
+	plan := &capturePlan{table: captureTables["auth_users"], st: captureStatement{verb: captureDelete}, preOrder: make([]captureRow, 2)}
+	for _, n := range []captureResult{0, 1, 2} {
+		if err := tx.captureAfter(t.Context(), plan, n); err != nil {
+			t.Errorf("%d deleted of 2 locked: %v", n, err)
+		}
+	}
 }
 
 func TestReadCaptureRowsRejectsInvalidKeyWidths(t *testing.T) {
