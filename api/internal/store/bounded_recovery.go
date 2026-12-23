@@ -1460,9 +1460,9 @@ func (s *SQLiteStore) installResidentPolicySource(workspace string, data domain.
 		s.lastWorkspaceKey = workspace
 	}
 	s.forgetCopyRevisionLocked(workspace)
-	// A failed recovery can retain this write while missing a peer.
-	// Preserve the source's commit order but never certify its policy.
-	if len(sources) == 1 && sources[0].behind.Load() {
+	// Use the commit for ordering above. The policy can only certify
+	// the revision covered by the source from which it was projected.
+	if len(sources) == 1 && (sources[0].behind.Load() || sources[0].Stamp().revision < 0) {
 		stamp.revision, head = -1, 0
 	}
 	residency.stamps[workspace], residency.applied[workspace] = stamp, head
