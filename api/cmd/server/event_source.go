@@ -911,6 +911,11 @@ func (s *server) writeSharedEventFrame(w http.ResponseWriter, r *http.Request, e
 		if errors.As(err, &typed) {
 			slog.Warn("realtime record field type", "field", typed.Field, "expected", typed.Type.String())
 		}
+		if errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, errRealtimeProjectionStale) {
+			// The access this stream opened with no longer holds. Its client
+			// signs in again and continues from its cursor.
+			requestRealtimeRetry(w)
+		}
 		return true, false
 	}
 	// sharedEventFrame just validated this delivery. Retained EventFrames keep

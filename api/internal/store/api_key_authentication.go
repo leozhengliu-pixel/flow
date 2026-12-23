@@ -104,19 +104,10 @@ func (s *SQLiteStore) checkLiveKeyRecord(ctx context.Context, result APIKeyAuthe
 				return result, err
 			}
 		}
-		if !app.Active || app.WorkspaceKey != workspace || key.OAuthClientID != app.ClientID || !slices.Contains(app.Scopes, "read") {
-			return result, ErrAuthForbidden
+		result.Key, err = applicationTokenKey(key, app, workspace)
+		if err != nil {
+			return result, err
 		}
-		if key.Scopes == nil || slices.ContainsFunc(key.Scopes, func(scope string) bool { return !slices.Contains(app.Scopes, scope) }) {
-			return result, ErrAuthForbidden
-		}
-		result.Key.Actor = "app"
-		teams := slices.Clone(app.AccessTeamIDs())
-		if key.TeamRestriction == "selected" || key.TeamRestriction == "" && len(key.TeamIDs) > 0 {
-			teams = slices.DeleteFunc(teams, func(id string) bool { return !slices.Contains(key.TeamIDs, id) })
-		}
-		result.Key.TeamRestriction = "selected"
-		result.Key.TeamIDs = teams
 	}
 	if key.GrantType == "client_credentials" || key.GrantType == "developer_token" || strings.HasPrefix(key.OAuthClientID, "flow_client_") {
 		home, ok, err := s.LookupOAuthApplicationHome(ctx, key.OAuthClientID)
@@ -163,6 +154,23 @@ func (s *SQLiteStore) checkLiveKeyRecord(ctx context.Context, result APIKeyAuthe
 		}
 	}
 	return result, nil
+}
+
+// applicationTokenKey is the key an application's token stands for: it acts as
+// the application, in the teams the installation can access now.
+func applicationTokenKey(key domain.APIKey, app domain.ApplicationInstallation, workspace string) (domain.APIKey, error) {
+	if !app.Active || app.WorkspaceKey != workspace || key.OAuthClientID != app.ClientID || !slices.Contains(app.Scopes, "read") {
+		return key, ErrAuthForbidden
+	}
+	if key.Scopes == nil || slices.ContainsFunc(key.Scopes, func(scope string) bool { return !slices.Contains(app.Scopes, scope) }) {
+		return key, ErrAuthForbidden
+	}
+	teams := slices.Clone(app.AccessTeamIDs())
+	if key.TeamRestriction == "selected" || key.TeamRestriction == "" && len(key.TeamIDs) > 0 {
+		teams = slices.DeleteFunc(teams, func(id string) bool { return !slices.Contains(key.TeamIDs, id) })
+	}
+	key.Actor, key.TeamRestriction, key.TeamIDs = "app", "selected", teams
+	return key, nil
 }
 
 // The workspace identity, membership and account come from one statement.

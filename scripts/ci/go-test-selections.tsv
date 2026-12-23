@@ -106,6 +106,9 @@ dialect	./cmd/server	TestAllRouteOutcomes
 dialect	./cmd/server	TestApplicationConsentSourceDifferential
 dialect	./cmd/server	TestApplicationDefaultTaskOutcomes
 dialect	./cmd/server	TestApplicationIdentityDifferential
+dialect	./cmd/server	TestApplicationStreamGetsChanges
+dialect	./cmd/server	TestApplicationStreamReadsItsInstallationOnce
+dialect	./cmd/server	TestApplicationStreamReturnsWhenRefused
 dialect	./cmd/server	TestApplicationTaskIdentityDifferential
 dialect	./cmd/server	TestApplicationWebhookClients
 dialect	./cmd/server	TestApplicationWebhookDifferential
