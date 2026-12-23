@@ -44,6 +44,7 @@ type WebhookDelivery struct {
 	Action       string          `json:"action"`
 	URL          string          `json:"url"`
 	Payload      json.RawMessage `json:"payload,omitempty"`
+	LeaseUntil   int64           `json:"-"` // Claim expiry in milliseconds, held by the delivery worker.
 	// PublicTeamIDs records the event's team scope for a user webhook. An
 	// empty list is workspace-wide. Nil means the scope was not recorded.
 	PublicTeamIDs  []string                 `json:"-"`

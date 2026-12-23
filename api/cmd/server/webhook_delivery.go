@@ -1189,6 +1189,7 @@ func (s *server) kickWebhookDelivery(id string) {
 // processDueWebhookDeliveries delivers queued and retrying deliveries. It runs
 // on every delivery scheduler tick.
 func (s *server) processDueWebhookDeliveries(ctx context.Context, now time.Time) {
+	started := time.Now()
 	ids, err := s.store.DueWebhookDeliveries(ctx, now, 50)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -1200,7 +1201,7 @@ func (s *server) processDueWebhookDeliveries(ctx context.Context, now time.Time)
 		if ctx.Err() != nil {
 			return
 		}
-		s.runWebhookDelivery(ctx, id, now)
+		s.runWebhookDelivery(ctx, id, now.Add(time.Since(started)))
 	}
 	if last := webhookLastPrune.Load(); now.Unix()-last >= 3600 && webhookLastPrune.CompareAndSwap(last, now.Unix()) {
 		if _, err := s.store.PruneWebhookDeliveries(ctx, now.Add(-webhookDeliveryHistory)); err != nil {

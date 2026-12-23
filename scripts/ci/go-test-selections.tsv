@@ -2254,6 +2254,7 @@ dialect	./internal/store	TestViewerDefaultSwitchCostRetryAndLifetime
 dialect	./internal/store	TestVisibilityKeysBoundsAndRecovery
 dialect	./internal/store	TestVisibilityKeysDifferential
 dialect	./internal/store	TestWebhookCredentials
+dialect	./internal/store	TestWebhookDeliveryLeaseTakeover
 dialect	./internal/store	TestWebhookNeededLegacyBoundary
 dialect	./internal/store	TestWindowBodyBoundAndCanonical
 dialect	./internal/store	TestWindowCancellationBudgetAndRevision
