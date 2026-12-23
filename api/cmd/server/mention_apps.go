@@ -120,14 +120,7 @@ func (m *mentionResolver) appRefusal(app domain.User) string {
 	}
 	if policy.teamIDs != nil {
 		covered := slices.ContainsFunc(policy.teamIDs, func(id string) bool {
-			if slices.Contains(app.AppTeamIDs, id) {
-				return true
-			}
-			if !app.AppAllPublicTeams {
-				return false
-			}
-			index := slices.IndexFunc(m.data.Teams, func(team domain.Team) bool { return team.ID == id })
-			return index >= 0 && !m.data.Teams[index].Private && m.data.Teams[index].RetiredAt == nil
+			return app.WorksInTeam(id, m.data.Teams, m.data.TeamSettings)
 		})
 		if !covered {
 			return "the app has no access to this team"

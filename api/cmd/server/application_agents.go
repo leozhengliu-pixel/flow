@@ -1237,7 +1237,7 @@ func delegationStartedState(data *domain.Bootstrap, issue domain.Issue, input do
 	if target == "" || issue.Delegate != nil && issue.Delegate.ID == target {
 		return nil, ""
 	}
-	if delegate := userByID(data, target); delegate == nil || !delegate.CanDelegateToTeam(issue.Team) {
+	if delegate := userByID(data, target); delegate == nil || !delegate.CanDelegateToTeam(issue.Team, data.Teams, data.TeamSettings) {
 		return nil, ""
 	}
 	switch issue.State.Type {

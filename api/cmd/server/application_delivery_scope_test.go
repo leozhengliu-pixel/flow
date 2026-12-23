@@ -762,6 +762,125 @@ func TestApplicationDeliveriesOfAClosedTeam(t *testing.T) {
 	}
 }
 
+// An application with all public teams can be mentioned and delegated to in a
+// team that people can read without being members, and in a selected one.
+func TestApplicationsWorkInOpenTeams(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	viewer := f.s.store.Bootstrap().Viewer
+	set := func(t *testing.T, values map[string]any) {
+		t.Helper()
+		requestJSON[any](t, f.handler, http.MethodPatch, "/api/teams/"+f.other.ID+"/settings?workspace=test-workspace", values, http.StatusOK)
+	}
+	create := func(t *testing.T, team domain.Team) domain.Issue {
+		t.Helper()
+		return requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Work", "teamId": team.ID}, http.StatusCreated)
+	}
+	// send counts the reads of a team's access in the request.
+	send := func(t *testing.T, method, path string, body any) (*httptest.ResponseRecorder, int) {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mu sync.Mutex
+		reads := 0
+		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+			mu.Lock()
+			defer mu.Unlock()
+			if strings.Contains(query, "field IN ('teams','teamSettings') AND record_key=") {
+				reads++
+			}
+		})
+		r := httptest.NewRequestWithContext(ctx, method, path+"?workspace=test-workspace", strings.NewReader(string(raw)))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		mu.Lock()
+		defer mu.Unlock()
+		return w, reads
+	}
+	mention := func(id string) map[string]any {
+		return map[string]any{"body": "Please look", "bodyData": map[string]any{"type": "doc", "content": []any{map[string]any{"type": "mention", "attrs": map[string]any{"mentionType": "user", "id": id, "label": "Name"}}}}}
+	}
+	open, closed := map[string]any{"membershipRestriction": "open", "access": "public"}, map[string]any{"membershipRestriction": "members"}
+	for _, spec := range []struct {
+		name string
+		// saved is the team when the installation is saved, now when it is used.
+		saved, now map[string]any
+		teams      []string
+		works      bool
+		status     int // of a delegation
+	}{
+		{"open", open, open, nil, true, http.StatusOK},
+		{"opened later", closed, open, nil, true, http.StatusOK},
+		{"by invitation", closed, closed, nil, false, http.StatusBadRequest},
+		{"by invitation later", open, closed, nil, false, http.StatusForbidden},
+		{"restricted", map[string]any{"access": "restricted"}, map[string]any{"access": "restricted"}, nil, false, http.StatusBadRequest},
+		{"selected", closed, closed, []string{f.other.ID}, true, http.StatusOK},
+	} {
+		t.Run(spec.name, func(t *testing.T) {
+			set(t, open)
+			set(t, spec.saved)
+			f.grant(t, true, spec.teams...)
+			set(t, spec.now)
+			t.Run("mention", func(t *testing.T) {
+				issue := create(t, f.other)
+				if w, reads := send(t, http.MethodPost, "/api/issues/"+issue.ID+"/comments", mention(viewer.ID)); w.Code != http.StatusCreated || reads != 0 {
+					t.Errorf("a person's mention: status=%d, %d reads of the team", w.Code, reads)
+				}
+				w, reads := send(t, http.MethodPost, "/api/issues/"+issue.ID+"/comments", mention(f.installed.UserID))
+				if w.Code != http.StatusCreated {
+					t.Fatalf("comment: %d %s", w.Code, w.Body)
+				}
+				if (reads == 0) != (len(spec.teams) > 0) {
+					t.Errorf("%d reads of the team", reads)
+				}
+				tasks, err := f.s.store.ListAgentTasks(t.Context(), f.workspace, issue.ID, f.installed.UserID)
+				if err != nil || (len(tasks) == 1) != spec.works {
+					t.Errorf("%d tasks (%v), want one=%t", len(tasks), err, spec.works)
+				}
+			})
+			t.Run("tool", func(t *testing.T) {
+				actor := mcpActor{WorkspaceKey: f.workspace, User: viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+				ctx, finish := beginMetadataOutputReads(store.ContextWithActor(t.Context(), viewer))
+				defer finish()
+				result, err := f.s.runFlowTool(ctx, actor, "save_comment", map[string]any{"issueId": create(t, f.other).ID, "body": "@" + f.installed.Name + " please look"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				report, err := structToMap(result)
+				if err != nil {
+					t.Fatal(err)
+				}
+				notes, _ := json.Marshal(report["mentionNotes"])
+				mentions, _ := json.Marshal(report["agentMentions"])
+				if strings.Contains(string(mentions), `"started":true`) != spec.works || strings.Contains(string(notes), "the app has no access to this") == spec.works {
+					t.Errorf("notes=%s mentions=%s, want a task=%t", notes, mentions, spec.works)
+				}
+				if spec.status == http.StatusBadRequest && string(mentions) != "null" {
+					t.Errorf("the text became a mention: %s", mentions)
+				}
+			})
+			t.Run("delegation", func(t *testing.T) {
+				issue := create(t, f.other)
+				before, _ := send(t, http.MethodGet, "/api/issue-records/"+issue.ID, nil)
+				w, _ := send(t, http.MethodPatch, "/api/issue-records/"+issue.ID, map[string]any{"delegateId": f.installed.UserID, "title": "Edited"})
+				after, _ := send(t, http.MethodGet, "/api/issue-records/"+issue.ID, nil)
+				if before.Code != http.StatusOK || after.Code != http.StatusOK || (before.Body.String() == after.Body.String()) == spec.works {
+					t.Errorf("the issue before and after the edit: %s, %s", before.Body, after.Body)
+				}
+				if w.Code == http.StatusForbidden && !strings.Contains(w.Body.String(), "You don't have access to this workspace") {
+					t.Errorf("refusal: %s", w.Body)
+				}
+				tasks, err := f.s.store.ListAgentTasks(t.Context(), f.workspace, issue.ID, f.installed.UserID)
+				if w.Code != spec.status || err != nil || (len(tasks) == 1) != spec.works {
+					t.Errorf("status=%d with %d tasks (%v), want %d: %s", w.Code, len(tasks), err, spec.status, w.Body)
+				}
+			})
+		})
+	}
+}
+
 // A task whose access cannot be read waits for its next attempt. Only a refusal
 // ends it.
 func TestApplicationTaskOutlivesAFailedAccessRead(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,7 +68,11 @@ func syncApplicationTask(ctx context.Context, tx *sqlTx, workspace string, issue
 	if err := json.Unmarshal(appRaw, &app); err != nil {
 		return err
 	}
-	if !app.User().CanDelegateToTeam(issue.Team) {
+	readable, err := applicationReadsTeamTx(ctx, tx, workspace, app, issue.Team.ID)
+	if err != nil {
+		return err
+	}
+	if agent := app.User(); !readable || !agent.Active || issue.Team.RetiredAt != nil || !slices.Contains(agent.AppScopes, "app:assignable") {
 		return ErrAuthForbidden
 	}
 	actor, _ := ctx.Value(actorContextKey{}).(domain.User)

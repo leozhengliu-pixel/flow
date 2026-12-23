@@ -6537,7 +6537,7 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 		if *input.DelegateID != "" && issue.Delegate == nil {
 			return nil, fmt.Errorf("%w: unknown delegate", errInvalid)
 		}
-		if issue.Delegate != nil && !issue.Delegate.CanDelegateToTeam(issue.Team) {
+		if issue.Delegate != nil && !issue.Delegate.CanDelegateToTeam(issue.Team, data.Teams, data.TeamSettings) {
 			return nil, fmt.Errorf("%w: application cannot access or accept delegation in this team", errInvalid)
 		}
 		if previousDelegate != *input.DelegateID {

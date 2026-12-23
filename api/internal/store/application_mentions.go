@@ -14,6 +14,67 @@ import (
 	"flow/api/internal/domain"
 )
 
+// applicationReadsTeamTx reports whether the stored installation may read the
+// team. Only a team that is not selected for an application with all public
+// teams needs a read: its own record and those of its parents.
+func applicationReadsTeamTx(ctx context.Context, tx *sqlTx, workspace string, app domain.ApplicationInstallation, id string) (bool, error) {
+	if slices.Contains(app.TeamIDs, id) {
+		return true, nil
+	}
+	if !app.AllPublicTeams {
+		return false, nil
+	}
+	teams, settings := []domain.Team{}, map[string]domain.TeamSettings{}
+	for next := id; next != ""; next = settings[next].ParentTeamID {
+		if _, seen := settings[next]; seen {
+			break
+		}
+		team, policy, found, err := teamAccessRecordsTx(ctx, tx, workspace, next)
+		if err != nil {
+			return false, err
+		}
+		if !found {
+			break
+		}
+		teams, settings[next] = append(teams, team), policy
+	}
+	app.ResolveTeamAccess(teams, settings)
+	return slices.Contains(app.GrantedTeamIDs, id), nil
+}
+
+// teamAccessRecordsTx reads what a team and its settings say about access.
+func teamAccessRecordsTx(ctx context.Context, tx *sqlTx, workspace, id string) (team domain.Team, settings domain.TeamSettings, found bool, err error) {
+	rows, err := tx.QueryContext(ctx, `SELECT field,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teams','teamSettings') AND record_key=?`, workspace, id)
+	if err != nil {
+		return team, settings, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var field string
+		var raw []byte
+		if err := rows.Scan(&field, &raw); err != nil {
+			return team, settings, false, err
+		}
+		var record struct {
+			Private               bool       `json:"private"`
+			RetiredAt             *time.Time `json:"retiredAt"`
+			ArchivedAt            *time.Time `json:"archivedAt"`
+			ParentTeamID          string     `json:"parentTeamId"`
+			Access                string     `json:"access"`
+			MembershipRestriction string     `json:"membershipRestriction"`
+		}
+		if err := json.Unmarshal(raw, &record); err != nil {
+			return team, settings, false, err
+		}
+		if field == "teams" {
+			found, team = true, domain.Team{ID: id, Private: record.Private, RetiredAt: record.RetiredAt, ArchivedAt: record.ArchivedAt}
+		} else {
+			settings.ParentTeamID, settings.Access, settings.MembershipRestriction = record.ParentTeamID, record.Access, record.MembershipRestriction
+		}
+	}
+	return team, settings, found, rows.Err()
+}
+
 func syncApplicationMentions(ctx context.Context, tx *sqlTx, workspace, resource string, raw []byte) error {
 	var comment domain.Comment
 	if err := json.Unmarshal(raw, &comment); err != nil {
@@ -172,15 +233,11 @@ func syncApplicationMentions(ctx context.Context, tx *sqlTx, workspace, resource
 		}
 		teamID := ""
 		for _, id := range teamIDs {
-			allowed := slices.Contains(app.TeamIDs, id)
-			if app.AllPublicTeams && !allowed {
-				var teamRaw []byte
-				var team domain.Team
-				if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='teams' AND record_key=?`, workspace, id).Scan(&teamRaw); err == nil && json.Unmarshal(teamRaw, &team) == nil {
-					allowed = !team.Private && team.RetiredAt == nil
-				}
+			readable, err := applicationReadsTeamTx(ctx, tx, workspace, app, id)
+			if err != nil {
+				return err
 			}
-			if allowed {
+			if readable {
 				teamID = id
 				break
 			}

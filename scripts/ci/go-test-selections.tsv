@@ -129,6 +129,7 @@ dialect	./cmd/server	TestApplicationTaskOutlivesAFailedAccessRead
 dialect	./cmd/server	TestApplicationWebhookClients
 dialect	./cmd/server	TestApplicationWebhookDifferential
 dialect	./cmd/server	TestApplicationWebhookReconcileOutcomes
+dialect	./cmd/server	TestApplicationsWorkInOpenTeams
 dialect	./cmd/server	TestAttachmentCreationDifferential
 dialect	./cmd/server	TestAttachmentToolsNeedEditAccess
 dialect	./cmd/server	TestAttachmentToolsOfAnApplicationNeedThePersonsAccess
