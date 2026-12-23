@@ -417,3 +417,77 @@ func TestConnectorToolBounds(t *testing.T) {
 		t.Fatalf("logged result is not cut to its text: %q", text)
 	}
 }
+
+func TestBuiltinActivityRetriesAccessRead(t *testing.T) {
+	repo := selectedFixtureStore(t)
+	s := &server{store: repo, uploadPath: t.TempDir(), authDisabled: true}
+	data := repo.Bootstrap()
+	workspace, team := data.Workspace.URLKey, data.Teams[0].ID
+	app, err := repo.InstallApplication(t.Context(), workspace, domain.ApplicationInstallation{
+		ClientID: store.BuiltinApplicationClientID, Name: "Flow", Builtin: true, Active: true, InstalledBy: data.Viewer.ID,
+		Scopes: []string{"read", "write", "app:assignable"}, TeamIDs: []string{team},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls, toolCount atomic.Int32
+	toolCount.Store(1)
+	upstream := fakeCodeMCP(t, &calls, &toolCount)
+	t.Cleanup(upstream.Close)
+	setTestConnectors(t, repo, applicationPolicy{ID: "code", Kind: "mcp", Name: "Code search", URL: upstream.URL, Status: "approved", OwnerID: data.Viewer.ID, ToolApproval: connectorToolApprovalAlways})
+	issue := requestJSON[domain.Issue](t, newTestHandler(t, s), http.MethodPost, "/api/issues", map[string]any{"title": "Team question", "teamId": team}, http.StatusCreated)
+	data.Issues = []domain.Issue{issue}
+	question := chatToolCallSSE("ask", askUserTool, map[string]any{"question": "Which team?", "options": []map[string]string{{"label": "A"}, {"label": "B"}}})
+	approval := chatToolCallSSE("search", connectorToolName("code", "search_code"), map[string]any{"query": "team"})
+	for _, tc := range []struct {
+		name, turn, status string
+		failures, reads    int
+		denied             bool
+	}{
+		{"reply", chatTextSSE("Done."), "complete", 1, 2, false},
+		{"question", question, "awaitingInput", 1, 2, false},
+		{"approval", approval, "awaitingInput", 1, 2, false},
+		{"unavailable", chatTextSSE("Done."), "pending", 2, 2, false},
+		{"refused", question, "pending", 0, 1, true},
+		{"refused on retry", approval, "pending", 1, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model, provider := newStructuredChatServer(t, tc.turn)
+			s.agent, s.agentClient = structuredChatAgent(provider), provider.Client()
+			s.agent.ToolsEnabled, s.agent.WriteTools = true, true
+			task, err := repo.CreateAgentInitiatedTask(t.Context(), domain.AgentTask{
+				ID: "session-" + tc.name, WorkspaceKey: workspace, IssueID: issue.ID, TeamID: team, AppUserID: app.UserID, CreatorID: data.Viewer.ID, Prompt: "Team question",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.denied {
+				task.TeamID = "another-team"
+			}
+			// Leave room for the initial reservation but not for decoding the
+			// installation. The next read can reserve that room again.
+			reads, restore := 0, func() {}
+			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+				if !strings.Contains(query, "FROM application_installations WHERE user_id") || len(model.snapshot()) == 0 {
+					return
+				}
+				reads++
+				if reads == 1 && tc.failures > 0 {
+					restore = repo.SetMetadataWorkLimitForTesting(repo.MetadataWorkUsedForTesting())
+				} else if reads > tc.failures {
+					restore()
+				}
+			})
+			s.executeBuiltinApplication(httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil), app, task, data)
+			restore()
+			got, err := repo.AgentTask(t.Context(), workspace, task.ID)
+			version := task.Version
+			if tc.status != "pending" {
+				version++
+			}
+			if err != nil || reads != tc.reads || got.Status != tc.status || got.Version != version || (got.PendingTool != nil) != (tc.name == "approval") {
+				t.Fatalf("after %d reads: status %s, version %d, approval %t (%v)", reads, got.Status, got.Version, got.PendingTool != nil, err)
+			}
+		})
+	}
+}
