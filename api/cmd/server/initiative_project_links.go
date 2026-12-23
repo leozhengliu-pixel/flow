@@ -132,6 +132,9 @@ func (s *server) answerProjectEdit(w http.ResponseWriter, r *http.Request, id st
 		project := *updated
 		if !s.authDisabled {
 			project.TeamIDs = keepStrings(project.TeamIDs, links.showsTeam)
+			if len(links.views) == 0 {
+				return projectWithoutLinks{Project: project} // Nobody is shown them.
+			}
 			initiatives, dependencies, err := s.shownProjectLinks(r, project)
 			if err != nil {
 				return projectWithoutLinks{Project: project}
