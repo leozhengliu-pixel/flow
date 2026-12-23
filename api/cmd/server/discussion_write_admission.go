@@ -69,10 +69,7 @@ func (s *server) discussionWriteAllowed(data domain.Bootstrap, method string, ro
 		return true
 	}
 	if len(route) == 1 || len(route) == 3 && route[2] == "reactions" {
-		settings := data.TeamSettings[issue.Team.ID]
-		return rank >= issuePermissionRank("commenter") ||
-			rank >= issuePermissionRank("viewer") && data.ViewerRole != "guest" && !issue.Team.Private &&
-				!strings.EqualFold(settings.Access, "private") && !strings.EqualFold(settings.Access, "restricted")
+		return canCommentIssue(data, issue, rank)
 	}
 	if author == "" {
 		return false
