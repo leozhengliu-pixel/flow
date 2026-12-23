@@ -664,7 +664,18 @@ func (s *server) saveMCPProject(ctx context.Context, actor mcpActor, data domain
 		saved.UpdatedAt = resource.CreatedAt
 	}
 	receipt := projectAnswer(result, mcpProjectWriteReceipt(saved, data, actor.APIKey))
-	captureAgentPostimage(ctx, receipt, "")
+	record := receipt
+	if known, ok := receipt.(projectWithoutLinks); ok {
+		// What the edit itself set is known without reading it, so undo covers it.
+		if known.TeamIDs == nil && payload["teamIds"] != nil {
+			known.TeamIDs = &teamIDs
+		}
+		if known.Initiatives == nil && payload["initiatives"] != nil {
+			known.Initiatives = &initiativeIDs
+		}
+		record = known
+	}
+	captureAgentPostimage(ctx, record, "")
 	return receipt, nil
 }
 

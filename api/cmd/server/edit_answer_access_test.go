@@ -139,50 +139,79 @@ func TestEditAnswerWithoutUnreadLists(t *testing.T) {
 	}
 }
 
-// A tool passes on that lists are missing, and the change it records for undo
-// and restore names no team or initiative as removed.
+// A tool passes on that lists are missing. The change it records for undo and
+// restore names no team or initiative as removed, except by the edit itself.
 func TestEditAnswerOfToolWithoutUnreadLists(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	project := f.project(t, "Shared project", f.public)
-	f.initiative(t, map[string]any{"name": "Shared initiative", "projectIds": []string{project}})
-	_, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Member", idgen.New("unread-tool-")+"@example.test", "member", f.public)
-	service := f.peers.servers[0]
+	f.patch(t, "/api/projects/"+project, map[string]any{"dependencyIds": []string{f.project(t, "Other project", f.public)}})
+	initiative := f.initiative(t, map[string]any{"name": "Shared initiative", "projectIds": []string{project}})
+	service, peer := f.peers.servers[0], f.peers.stores[1]
 	hook := &changesBeforeWrite{Redis: service.coordinator}
 	f.peers.stores[0].SetWorkspaceCoordinator(hook)
 
-	arguments := map[string]any{"id": project, "name": "Renamed"}
-	raw, _ := json.Marshal(arguments)
-	r := httptest.NewRequest(http.MethodPost, "/", nil)
-	r = r.WithContext(context.WithValue(t.Context(), workspaceKeyContextKey{}, f.key))
-	capture := service.captureAgentToolChange(r, domain.Bootstrap{Viewer: user}, domain.AgentToolCall{Name: "save_project", Arguments: raw})
-	if capture == nil || capture.before == nil {
-		t.Fatal("the project was not read before the edit")
-	}
-	for _, field := range []string{"setTeams", "setInitiatives"} {
-		if list, _ := capture.before.Fields[field].([]any); len(list) != 1 {
-			t.Fatalf("%s before the edit: %v", field, capture.before.Fields[field])
+	for _, edit := range []struct {
+		arguments map[string]any
+		unread    []string
+		recorded  []string
+	}{
+		{map[string]any{}, []string{"teamIds", "initiatives", "dependencyIds"}, []string{"name"}},
+		{map[string]any{"removeInitiatives": []string{initiative}}, []string{"initiatives", "dependencyIds"}, []string{"name", "setInitiatives"}},
+	} {
+		_, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Member", idgen.New("unread-tool-")+"@example.test", "member", f.public)
+		name := idgen.New("Name ")
+		edit.arguments["id"], edit.arguments["name"] = project, name
+		raw, _ := json.Marshal(edit.arguments)
+		call := domain.AgentToolCall{Name: "save_project", Arguments: raw}
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		r = r.WithContext(context.WithValue(t.Context(), workspaceKeyContextKey{}, f.key))
+		capture := service.captureAgentToolChange(r, domain.Bootstrap{Viewer: user}, call)
+		if capture == nil || capture.before == nil {
+			t.Fatal("the project was not read before the edit")
 		}
-	}
-	hook.after = func() error {
-		return f.peers.stores[1].SuspendMember(t.Context(), f.data.Workspace.ID, user.ID)
-	}
-	ctx, actor := service.agentChangeActor(r, user)
-	result, err := service.callFlowTool(context.WithValue(ctx, agentChangeCaptureKey{}, capture), actor, "save_project", arguments)
-	if err != nil || hook.err != nil || hook.after != nil {
-		t.Fatalf("edit: %v, change: %v", err, hook.err)
-	}
-	raw, _ = json.Marshal(result)
-	var answer map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &answer); err != nil || string(answer["name"]) != `"Renamed"` {
-		t.Fatalf("answered %s (%v)", raw, err)
-	}
-	for _, field := range []string{"teamIds", "initiatives", "dependencyIds"} {
-		if value, ok := answer[field]; ok {
-			t.Errorf("answered %s %s", field, value)
+		for _, field := range []string{"setTeams", "setInitiatives"} {
+			if list, _ := capture.before.Fields[field].([]any); len(list) != 1 {
+				t.Fatalf("%s before the edit: %v", field, capture.before.Fields[field])
+			}
 		}
-	}
-	if change := finishAgentChange(f.key, capture, raw); !change.Undoable || !slices.Equal(change.Fields, []string{"name"}) {
-		t.Errorf("recorded %v, before %s, after %s", change.Fields, change.Before, change.After)
+		hook.after = func() error { return peer.SuspendMember(t.Context(), f.data.Workspace.ID, user.ID) }
+		ctx, actor := service.agentChangeActor(r, user)
+		result, err := service.callFlowTool(context.WithValue(ctx, agentChangeCaptureKey{}, capture), actor, "save_project", edit.arguments)
+		if err != nil || hook.err != nil || hook.after != nil {
+			t.Fatalf("edit: %v, change: %v", err, hook.err)
+		}
+		raw, _ = json.Marshal(result)
+		var answer map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &answer); err != nil || !strings.Contains(string(answer["name"]), name) {
+			t.Fatalf("answered %s (%v)", raw, err)
+		}
+		for _, field := range edit.unread {
+			if value, ok := answer[field]; ok {
+				t.Errorf("answered %s %s", field, value)
+			}
+		}
+		call.Change = finishAgentChange(f.key, capture, raw)
+		if !call.Change.Undoable || !slices.Equal(call.Change.Fields, edit.recorded) {
+			t.Fatalf("recorded %v, before %s, after %s", call.Change.Fields, call.Change.Before, call.Change.After)
+		}
+
+		// Undo puts back all that the edit changed.
+		if err := peer.ResumeMember(t.Context(), f.data.Workspace.ID, user.ID); err != nil {
+			t.Fatal(err)
+		}
+		undone, err := service.applyAgentChange(ctx, actor, call, true)
+		if err != nil || undone.State != "undone" || len(undone.Skipped) != 0 {
+			t.Fatalf("undo: %+v (%v)", undone, err)
+		}
+		now := service.captureAgentToolChange(r, domain.Bootstrap{Viewer: user}, call)
+		if now == nil || now.before == nil {
+			t.Fatal("the project was not read after the undo")
+		}
+		for field, before := range capture.before.Fields {
+			if !agentValuesEqual(now.before.Fields[field], before) {
+				t.Errorf("%s after the undo: %v, want %v", field, now.before.Fields[field], before)
+			}
+		}
 	}
 }
 

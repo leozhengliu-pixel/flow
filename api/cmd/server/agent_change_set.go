@@ -329,7 +329,14 @@ func agentSnapshotOf(record any, parentID string) (agentEntitySnapshot, bool) {
 	switch item := record.(type) {
 	case projectWithoutLinks:
 		// A list that the answer leaves out is unknown, not empty.
-		known, ok := agentSnapshotOf(item.Project, parentID)
+		project := item.Project
+		if item.TeamIDs != nil {
+			project.TeamIDs = *item.TeamIDs
+		}
+		if item.Initiatives != nil {
+			project.Initiatives = *item.Initiatives
+		}
+		known, ok := agentSnapshotOf(project, parentID)
 		if item.TeamIDs == nil {
 			delete(known.Fields, "setTeams")
 		}
