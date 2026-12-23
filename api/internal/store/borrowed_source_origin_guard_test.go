@@ -156,7 +156,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Create policy keeps its installed generation and projection under the returned release.
 		"issue_create_policy.go": "116fb1896a77fd4867edebbb7e66eaf1ca65f42c9d4800dab910db0651ecacb4",
 		// A point PATCH refreshes from the outer context after the failed read closes.
-		"../../cmd/server/issue_record_authorization_read.go": "cdfc03b06f8523999e33a3aa86261b776785d3b66ad87d6c03a73b43bc758b2d",
+		"../../cmd/server/issue_record_authorization_read.go": "b37c7ebc6913a6050d36bb06dd8ff551859ee877c8ea780f837ccbbcd9726079",
 		"../../cmd/server/issue_update_targets.go":            "9fcac2945c623d8824262201006ba806f9cbcb28c117c8bd020c45bfca7ab673",
 		"../../cmd/server/triage_suggestions.go":              "48b2e811a8f6ef5f5133493fce1d56fa77c95fc98307cac52ef3e03dd24ddbcb",
 		"../../cmd/server/settings_features.go":               "0b881edd3bd06e53036f77615e355b2a7e2d2cf97e92ea277ab4ec5ad562766a",

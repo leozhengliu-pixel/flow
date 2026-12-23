@@ -1604,7 +1604,8 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		// Writes rebuild it, since they read the state around their change.
 		handOffPagedMetadata(r, workspace, userID, data)
 	}
-	if resourcePreferenceRequest(r) {
+	legacyReleaseEdit := r.Method == http.MethodPut && len(parts) == 4 && parts[1] == "issues" && parts[3] == "releases"
+	if resourcePreferenceRequest(r) || legacyReleaseEdit {
 		filterBootstrapForAPIKey(&data, r)
 	}
 	if authorizationBodyError(r) != nil {
