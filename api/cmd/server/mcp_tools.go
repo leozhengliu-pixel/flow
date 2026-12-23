@@ -159,6 +159,23 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 			}
 			for _, issue := range data.Issues {
 				if issueAnswersTo(issue, query) && issuePermissionRank(issueRole(s, authorized, issue)) < rank {
+					if name == "save_comment" && issue.ParentID != nil {
+						// Resolve inherited roles with the same parent headers as the
+						// comment route, without adding ancestors to the tool's results.
+						person := actor
+						person.User = authorized.Viewer
+						r, err := internalJSONRequest(mcpRouteContext(ctx, person), http.MethodPost, "/api/issue-records/"+pathID(issue.ID)+"/comments", map[string]string{"id": issue.ID}, args)
+						if err != nil {
+							return nil, err
+						}
+						view, err := s.issueRecordAuthorizationData(r)
+						if err != nil {
+							return nil, err
+						}
+						if stored, err := issueByID(&view, issue.ID); err == nil && issuePermissionRank(issueRole(s, view, *stored)) >= rank {
+							continue
+						}
+					}
 					return nil, fmt.Errorf("requester cannot modify this issue")
 				}
 			}

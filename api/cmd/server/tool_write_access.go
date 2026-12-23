@@ -81,7 +81,14 @@ func (a *toolWriteAccess) comment(s *server, data *domain.Bootstrap, event, id s
 		return true // commentToolWrite.allows checks the document itself.
 	}
 	if issue, err := issueByID(data, id); err == nil {
-		return a.issue(s, *issue, "commenter")
+		// The comment route checked the parent chain at admission. Use
+		// the same child's current chain when checking its stored grants.
+		if old, err := issueByID(&a.view, id); err == nil && old.ParentID != nil && (old.Team.ID != issue.Team.ID || optionalID(old.ParentID) != optionalID(issue.ParentID)) {
+			return false
+		}
+		current := *a
+		current.view.Issues = data.Issues
+		return current.issue(s, *issue, "commenter")
 	}
 	return slices.ContainsFunc(data.Projects, func(project domain.Project) bool {
 		return a.project(project) && slices.ContainsFunc(project.Milestones, func(m domain.ProjectMilestone) bool { return m.ID == id })

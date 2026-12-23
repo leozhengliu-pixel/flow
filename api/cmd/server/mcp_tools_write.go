@@ -1181,6 +1181,9 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 	if err != nil {
 		return nil, err
 	}
+	if (operation == "create" || operation == "reply") && store.IsIssueDiscussionMutation(ctx) {
+		ctx = store.WithIssueAncestorInputs(ctx)
+	}
 	err = s.store.MutateWorkspace(ctx, actor.WorkspaceKey, eventType, aggregateID, payload, func(next *domain.Bootstrap) error {
 		if (operation == "create" || operation == "reply") && !toolAccess(ctx).comment(s, next, eventType, aggregateID) {
 			return store.ErrAuthForbidden

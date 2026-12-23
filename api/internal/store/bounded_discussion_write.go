@@ -322,6 +322,23 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		}
 		data.FormerMembers = attempt.lookups.formerMembers
 		data.CollaborationUpdates = attempt.lookups.collaborationUpdates
+		// Match the discussion writer's read-only parent inputs. Only the
+		// target belongs to the set of records persisted after the callback.
+		ancestorCount := 0
+		if issueAncestorInputs(ctx) && target.ParentID != nil {
+			chain, err := loadIssueAncestorChain(target, func(id string) (storedIssueRecord, bool, error) {
+				parents, err := attempt.rows.load(ctx, []string{id}, false)
+				parent, found := parents[id]
+				return parent, found, err
+			})
+			if err != nil {
+				return err
+			}
+			ancestorCount = len(chain)
+			for _, parent := range chain {
+				data.Issues = append(data.Issues, parent.issue)
+			}
+		}
 		if err := attempt.reserveCallback(ctx, data, payload); err != nil {
 			return err
 		}
@@ -364,9 +381,10 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 				return fmt.Errorf("%w: discussion callback changed metadata %s", ErrBoundedMetadataCoverage, field.name)
 			}
 		}
-		if len(data.Issues) != len(records) {
+		if len(data.Issues) != len(records)+ancestorCount {
 			return fmt.Errorf("%w: discussion callback changed its issue scope", ErrBoundedMetadataCoverage)
 		}
+		data.Issues = data.Issues[:len(records)]
 		for _, issue := range data.Issues {
 			if _, found := stored[issue.ID]; !found {
 				return fmt.Errorf("%w: discussion callback replaced its issue", ErrBoundedMetadataCoverage)

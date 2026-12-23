@@ -884,6 +884,7 @@ dialect	./cmd/server	TestThousandIssueTriageTeamAutoMoveGolden
 dialect	./cmd/server	TestThreadSubscriptionRoutesDifferential
 dialect	./cmd/server	TestTimeInputTeamLabelHTTP
 dialect	./cmd/server	TestToolAnswersAndRepeatedCalls
+dialect	./cmd/server	TestToolInheritedIssueAccess
 dialect	./cmd/server	TestToolStoredTargets
 dialect	./cmd/server	TestToolsNeedWhatTheirRoutesNeed
 dialect	./cmd/server	TestToolsNeedWorkspacePermission
