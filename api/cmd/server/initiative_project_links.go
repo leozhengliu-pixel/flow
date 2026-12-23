@@ -98,6 +98,12 @@ func (s *server) answerProjectEdit(w http.ResponseWriter, r *http.Request, id st
 			return removable, epoch, err
 		}
 		access, err := s.store.ResolveAccess(r.Context(), workspaceKey(r), authUser(r).ID, documentRecordCredential(r))
+		if input.TeamIDs == nil && input.Initiatives == nil && errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrResourceAccessChanged) {
+			// Nothing in this edit depends on the access: an internal call may
+			// name no person or workspace. The answer then names no team.
+			shown = func(string) bool { return false }
+			return removable, epoch, nil
+		}
 		if err != nil {
 			return nil, "", err
 		}
