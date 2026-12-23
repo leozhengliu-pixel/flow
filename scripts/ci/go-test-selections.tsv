@@ -184,6 +184,9 @@ dialect	./cmd/server	TestChatPolicyBaseline
 dialect	./cmd/server	TestChatPolicyHTTPAdmission
 dialect	./cmd/server	TestChatPolicyTimestampDecisionDifferential
 dialect	./cmd/server	TestChatReplacedThreadMessages
+dialect	./cmd/server	TestChatReplacementAccess
+dialect	./cmd/server	TestChatReplacementBound
+dialect	./cmd/server	TestChatReplacementRestart
 dialect	./cmd/server	TestChatReplacementWaitingComments
 dialect	./cmd/server	TestChatShortTickLeavesJobsPending
 dialect	./cmd/server	TestChatSyncCommentsContinuesAfterEditFailure

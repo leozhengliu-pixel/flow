@@ -93,7 +93,7 @@ func (s *SQLiteStore) scanChatThread(row *sql.Row) (domain.ChatThread, error) {
 // PutChatThread records the thread of a resource in a group. A thread with
 // another root replaces the resource's previous thread, whose items go with
 // it: their messages belong to the old thread.
-func (s *SQLiteStore) PutChatThread(ctx context.Context, workspace string, item domain.ChatThread) (domain.ChatThread, error) {
+func (s *SQLiteStore) PutChatThread(ctx context.Context, workspace string, item domain.ChatThread, waiting ...domain.ChatThreadItem) (domain.ChatThread, error) {
 	if !validChatKey(workspace, item.ConnectionID, item.ChatID, item.ResourceType, item.ResourceID, item.RootMessageID) || len(item.ResourceType) > 32 || len(item.PlatformThreadID) > 191 {
 		return item, ErrIssueQuery
 	}
@@ -119,6 +119,9 @@ func (s *SQLiteStore) PutChatThread(ctx context.Context, workspace string, item 
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return item, err
 	}
+	if len(waiting) > 0 && existingID != ChatThreadID(item.ConnectionID, item.ReplacedRootID) {
+		return item, ErrNoMutation
+	}
 	if err == nil && existingID != item.ID {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM chat_thread_items WHERE workspace_key=? AND connection_id=? AND thread_id=?`, workspace, item.ConnectionID, existingID); err != nil {
 			return item, err
@@ -138,6 +141,13 @@ func (s *SQLiteStore) PutChatThread(ctx context.Context, workspace string, item 
 	}
 	if err != nil {
 		return item, err
+	}
+	// Keep pending replies outside the root JSON so older writers preserve them.
+	for i, reply := range waiting {
+		reply.ThreadID, reply.CreatedAt = item.ID, now.Add(time.Duration(i)*time.Millisecond)
+		if _, err := insertChatThreadItem(ctx, tx, workspace, item.ConnectionID, reply); err != nil {
+			return item, err
+		}
 	}
 	return item, tx.Commit()
 }
@@ -194,6 +204,22 @@ func (s *SQLiteStore) ChatThreadItemForMessage(ctx context.Context, workspace, c
 // InsertChatThreadItem records an item once: false when the thread already
 // carries it (another worker, a retry, or the item's own origin).
 func (s *SQLiteStore) InsertChatThreadItem(ctx context.Context, workspace, connection string, item domain.ChatThreadItem) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err = chatRequireConnection(ctx, tx, workspace, connection, ""); err != nil {
+		return false, err
+	}
+	inserted, err := insertChatThreadItem(ctx, tx, workspace, connection, item)
+	if err != nil {
+		return false, err
+	}
+	return inserted, tx.Commit()
+}
+
+func insertChatThreadItem(ctx context.Context, tx *sqlTx, workspace, connection string, item domain.ChatThreadItem) (bool, error) {
 	if !validChatKey(workspace, connection, item.ThreadID, item.ItemType, item.ItemID, item.MessageID) || len(item.ItemType) > 32 || item.Origin != domain.ChatThreadOriginFlow && item.Origin != domain.ChatThreadOriginChat {
 		return false, ErrIssueQuery
 	}
@@ -207,14 +233,6 @@ func (s *SQLiteStore) InsertChatThreadItem(ctx context.Context, workspace, conne
 	if err != nil {
 		return false, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-	if err = chatRequireConnection(ctx, tx, workspace, connection, ""); err != nil {
-		return false, err
-	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO chat_thread_items(id,workspace_key,connection_id,thread_id,item_type,item_id,message_id,created_at,payload) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, item.ID, workspace, connection, item.ThreadID, item.ItemType, item.ItemID, item.MessageID, item.CreatedAt.UnixMilli(), raw)
 	if err != nil {
 		return false, err
@@ -223,7 +241,7 @@ func (s *SQLiteStore) InsertChatThreadItem(ctx context.Context, workspace, conne
 	if err != nil {
 		return false, err
 	}
-	return n == 1, tx.Commit()
+	return n == 1, nil
 }
 
 // UpdateChatThreadItem saves an item's new message, version or deletion.

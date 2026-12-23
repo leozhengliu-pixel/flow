@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Carry waiting comments into a replacement issue thread and indicate when the thread is incomplete.
 - Retry personal chat account lookups once a minute for up to an hour and check the other linked account when available.
 - Keep queued personal chat notices when the workspace URL changes.
 - Show personal chat messages as delivered when accepted, even if the card controls could not be attached.
