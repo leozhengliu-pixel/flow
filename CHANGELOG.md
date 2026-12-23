@@ -13,6 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Coding tools check issue edit access and workspace AI settings. Editors join the delegation's session under their own names. Guest requests need separate approval.
 - The API and tools keep hidden release links. An application key without `release:read` gets a 403 when adding a release to an issue. Adding or removing a release preserves concurrent additions. Empty lists do nothing except `setReleases: []`, which clears visible links and requires write access and the releases feature.
 - Review tools check visibility and the requester's permissions. Guests can still submit comments.
+- Tell SCIM and OAuth clients to try again when a write conflicts with another change.
 - Keep loop task history readable by the creator and workspace administrators and owners with unrestricted access when workspace rename cleanup combines duplicate coding sessions.
 - Keep the Light or Dark theme you chose in another tab or on another device when a page saves its cached theme.
 - Security: the MCP and agent tools that edit or delete a comment now need the same permission as the API: to be the author or, where the API allows it, a workspace administrator. `save_comment` needs comment access to the issue. An agent acting for a person has that person's rights and can still change its own comments.

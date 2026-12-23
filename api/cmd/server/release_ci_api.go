@@ -343,7 +343,7 @@ func (s *server) authenticateReleaseCI(w http.ResponseWriter, r *http.Request) (
 	w.Header().Set("Cache-Control", "no-store")
 	workspace, pipelineID, ok, err := s.pipelineForAccessKey(r.Context(), releaseAccessKeySecret(r), r.PathValue("id"))
 	if err != nil {
-		if !writeStoreReadUnavailable(w, err) && !errors.Is(err, context.Canceled) {
+		if !writeReceiverConflict(w, err) && !writeStoreReadUnavailable(w, err) && !errors.Is(err, context.Canceled) {
 			writeError(w, http.StatusServiceUnavailable, "release pipeline access check unavailable")
 		}
 		return "", "", false
@@ -514,6 +514,8 @@ func (s *server) releaseCIMutation(w http.ResponseWriter, r *http.Request, opera
 	outcome, err := s.applyReleaseCIOperation(r.Context(), releaseAppBaseURL(s, r), workspace, pipelineID, operation, input, releaseCIOptions{notes: notes, hasNotes: hasNotes})
 	var ciErr releaseCIError
 	switch {
+	case writeReceiverConflict(w, err):
+		return
 	case errors.As(err, &ciErr):
 		writeError(w, ciErr.status, ciErr.message)
 	case err != nil:

@@ -404,6 +404,7 @@ dialect	./cmd/server	TestOAuthMetadataBudget
 dialect	./cmd/server	TestOAuthMetadataConcurrent
 dialect	./cmd/server	TestOAuthMetadataOutcomes
 dialect	./cmd/server	TestOAuthRequestUserLiteralDifferential
+dialect	./cmd/server	TestOAuthTokenWriteConflict
 dialect	./cmd/server	TestOwnedBranchRejectsFallthrough
 dialect	./cmd/server	TestOwnedExportsDifferential
 dialect	./cmd/server	TestPeerJournalRepairsCoverageAndReplaysTombstone
@@ -474,6 +475,7 @@ dialect	./cmd/server	TestRetainedUploadReleaseDifferential
 dialect	./cmd/server	TestRoutesDifferential
 dialect	./cmd/server	TestRuntimeTypedSourceHold
 dialect	./cmd/server	TestSCIMGroupOrTeamDifferential
+dialect	./cmd/server	TestSCIMMemberRemovalConflict
 dialect	./cmd/server	TestSCIMNativeDirectoryDifferential
 dialect	./cmd/server	TestSanitizeBootstrapDifferential
 dialect	./cmd/server	TestSavingAnInitiativeForAPersonFollowsTheSetting
