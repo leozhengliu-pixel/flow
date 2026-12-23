@@ -171,6 +171,7 @@ dialect	./cmd/server	TestCollaborationHeaderConsumerAtomicJoin
 dialect	./cmd/server	TestCollaborationHeaderOwnershipAndReplacement
 dialect	./cmd/server	TestCollaborationHeaderRefusals
 dialect	./cmd/server	TestCollaborationHeaderRevocationAndTeardown
+dialect	./cmd/server	TestCollaborationSocketFollowsSessionDuration
 dialect	./cmd/server	TestCommentActionReadOutcomes
 dialect	./cmd/server	TestCommentActionReadRoutesDifferential
 dialect	./cmd/server	TestCompatibilityBootstrapConcurrentAdmission

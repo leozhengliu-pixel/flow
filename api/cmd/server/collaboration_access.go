@@ -650,7 +650,8 @@ func (s *server) socketCredentialValid(r *http.Request) (bool, error) {
 		return false, err
 	}
 	// A policy change (SSO enforced, second factor required, sign-in method
-	// withdrawn) closes the sockets a session no longer qualifies for.
+	// withdrawn, shorter sessions) closes the sockets a session no longer
+	// qualifies for.
 	workspace := workspaceKey(r)
 	workspaceID, err := s.store.WorkspaceIDForKey(ctx, workspace)
 	if err != nil {
@@ -666,6 +667,12 @@ func (s *server) socketCredentialValid(r *http.Request) (bool, error) {
 	}
 	if failure := s.workspaceAuthenticationFailure(ctx, workspace, data, role, s.policyPrincipalFor(ctx, r), false); failure != nil {
 		return false, failure.cause
+	}
+	days := int(workspaceSessionDuration(data.WorkspaceSettings) / (24 * time.Hour))
+	if err := s.store.EnforceSessionDuration(ctx, cookie.Value, days); errors.Is(err, store.ErrAuthExpired) || errors.Is(err, store.ErrAuthInvalid) {
+		return false, nil
+	} else if err != nil {
+		return false, err
 	}
 	return true, nil
 }
