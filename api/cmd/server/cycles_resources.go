@@ -147,9 +147,13 @@ func (s *server) cycleDocument(r *http.Request, data *domain.Bootstrap, id strin
 
 // Filter only the response copy. The stored cycle keeps its full resource list.
 func (s *server) cycleForViewer(r *http.Request, data *domain.Bootstrap, cycle domain.Cycle) domain.Cycle {
+	return filterCycleDocuments(cycle, func(id string) bool { return s.cycleDocument(r, data, id) != nil })
+}
+
+func filterCycleDocuments(cycle domain.Cycle, readable func(string) bool) domain.Cycle {
 	if slices.ContainsFunc(cycle.Resources, func(item domain.CycleResource) bool { return item.Type == "document" }) {
 		cycle.Resources = slices.DeleteFunc(slices.Clone(cycle.Resources), func(item domain.CycleResource) bool {
-			return item.Type == "document" && s.cycleDocument(r, data, item.DocumentID) == nil
+			return item.Type == "document" && !readable(item.DocumentID)
 		})
 	}
 	return cycle
