@@ -2046,6 +2046,7 @@ dialect	./internal/store	TestNumberingProgress
 dialect	./internal/store	TestNumberingProgressCommit
 dialect	./internal/store	TestOAuthApplicationByClientIDDifferential
 dialect	./internal/store	TestOAuthClientSkipsUnloadedWorkspace
+dialect	./internal/store	TestOAuthCredentialCommitStamp
 dialect	./internal/store	TestOAuthExchangeSweepDifferential
 dialect	./internal/store	TestOAuthRecordWriterInlineSettings
 dialect	./internal/store	TestOAuthRefreshOutsideLocks
