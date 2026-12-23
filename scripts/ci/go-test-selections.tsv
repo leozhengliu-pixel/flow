@@ -239,6 +239,7 @@ dialect	./cmd/server	TestDocumentUpdatePeerDifferential
 dialect	./cmd/server	TestDocumentUpdatePermissionDifferential
 dialect	./cmd/server	TestDynamicGETResultRejectsBootstrap
 dialect	./cmd/server	TestEditAnswerFollowsAccessChange
+dialect	./cmd/server	TestEditAnswerOfToolWithoutUnreadLists
 dialect	./cmd/server	TestEditAnswerWithoutUnreadLists
 dialect	./cmd/server	TestEmailIntakeLegacyAggregateClosure
 dialect	./cmd/server	TestEmailIntakeLegacySourceMatrix

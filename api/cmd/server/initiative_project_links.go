@@ -203,6 +203,28 @@ type projectWithoutLinks struct {
 	DependencyIDs *[]string `json:"dependencyIds,omitempty"`
 }
 
+// projectAnswer returns project without the lists that the answer of its edit
+// leaves out. An empty list would come back as the removal of every link.
+func projectAnswer(answer any, project domain.Project) any {
+	fields, _ := answer.(map[string]any)
+	named := func(field string, list *[]string) *[]string {
+		if _, ok := fields[field]; ok {
+			return list
+		}
+		return nil
+	}
+	lists := projectWithoutLinks{
+		Project:       project,
+		TeamIDs:       named("teamIds", &project.TeamIDs),
+		Initiatives:   named("initiatives", &project.Initiatives),
+		DependencyIDs: named("dependencyIds", &project.DependencyIDs),
+	}
+	if lists.TeamIDs != nil && lists.Initiatives != nil && lists.DependencyIDs != nil {
+		return project
+	}
+	return lists
+}
+
 // answerInitiativeEdit is answerRecordEdit for an edit of an initiative. Its
 // answer names the teams, projects and parents that reading the initiative shows
 // the caller, and the ones the caller has just linked.

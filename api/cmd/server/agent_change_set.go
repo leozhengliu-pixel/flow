@@ -327,6 +327,16 @@ func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity
 func agentSnapshotOf(record any, parentID string) (agentEntitySnapshot, bool) {
 	var snapshot agentEntitySnapshot
 	switch item := record.(type) {
+	case projectWithoutLinks:
+		// A list that the answer leaves out is unknown, not empty.
+		known, ok := agentSnapshotOf(item.Project, parentID)
+		if item.TeamIDs == nil {
+			delete(known.Fields, "setTeams")
+		}
+		if item.Initiatives == nil {
+			delete(known.Fields, "setInitiatives")
+		}
+		return known, ok
 	case domain.Issue:
 		issue := item
 		labels := []string{}

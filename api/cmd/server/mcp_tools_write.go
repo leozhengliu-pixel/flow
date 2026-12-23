@@ -663,7 +663,7 @@ func (s *server) saveMCPProject(ctx context.Context, actor mcpActor, data domain
 		saved.Resources = append(saved.Resources, resource)
 		saved.UpdatedAt = resource.CreatedAt
 	}
-	receipt := mcpProjectWriteReceipt(saved, data, actor.APIKey)
+	receipt := projectAnswer(result, mcpProjectWriteReceipt(saved, data, actor.APIKey))
 	captureAgentPostimage(ctx, receipt, "")
 	return receipt, nil
 }
