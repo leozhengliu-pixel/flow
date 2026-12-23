@@ -5739,10 +5739,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
   }, [
     data,
-    location.hash,
-    location.pathname,
-    location.search,
-    location.state,
+    location,
     navigateTo,
     route,
     selectedCycle,
