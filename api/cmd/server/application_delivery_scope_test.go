@@ -26,8 +26,8 @@ type applicationDeliveryFixture struct {
 	other     domain.Team
 }
 
-// newApplicationDeliveryFixture installs an application on one team. Attempts
-// run only when a test starts them.
+// newApplicationDeliveryFixture installs an application on one team, in a fresh
+// database of the selected kind. Attempts run only when a test starts them.
 func newApplicationDeliveryFixture(t *testing.T) *applicationDeliveryFixture {
 	t.Helper()
 	enableConnectorSecrets(t)
@@ -35,8 +35,19 @@ func newApplicationDeliveryFixture(t *testing.T) *applicationDeliveryFixture {
 	webhookDeliverySlots = make(chan struct{})
 	t.Cleanup(func() { webhookDeliverySlots = oldSlots })
 	f := &applicationDeliveryFixture{workspace: "test-workspace", receiver: newWebhookReceiver(t, http.StatusOK)}
-	var seed domain.Bootstrap
-	f.s, f.handler, seed, _ = webhookTestServer(t)
+	config := metadataPrepareDatabase(t)
+	config.FixtureProfile, config.FixturePassword = "test", "test-password"
+	if config.Driver == "sqlite" {
+		config.MaxOpenConns = 1
+	}
+	repo, err := store.OpenDatabase(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { repo.Close() })
+	f.s = &server{store: repo, uploadPath: t.TempDir(), authDisabled: true, allowedOrigin: "https://flow.example"}
+	f.handler = newTestHandler(t, f.s)
+	seed, _ := repo.BootstrapFor(f.workspace)
 	if err := f.s.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}
