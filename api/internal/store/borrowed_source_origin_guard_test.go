@@ -97,7 +97,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "3d3112f9d8bf82f190cf9a2ea7c22fe558c2b7c2bf488c86021d91740605e022",
 		"issue_records.go":      "7bbc9ef2e7d50997dd5bb6fe83456fd713731b5f3caf1977bfbd28400452721c",
-		"issue_query.go":        "d80844f3b00e8ae157b3e4456ab7f8d5e02b643277f389213da652b005e563d9",
+		"issue_query.go":        "13ab0524f3d8bedb588472ad7be3e48816f682c9904054e0069fd4efba7e049e",
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
 		// Bootstrap bodies reuse the outline's snapshot only for the same
@@ -126,7 +126,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "d9acb2654a9fb8153f4fd396d4334786801b23dc023e845ee56846a62c537476",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "00bdaa3d495b14645d5a35dfb6ea0ab717bf1e508dc436e487e8542edb455444",
+		"../../cmd/server/main.go":               "662a7966f1def06dc0ce355be1e53593a3114f645e3f3dd3e490b6045ac4b2a3",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",

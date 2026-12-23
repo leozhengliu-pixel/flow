@@ -2805,7 +2805,9 @@ func (s *server) workspaceDataWithError(r *http.Request) (domain.Bootstrap, erro
 				}
 				data, err = s.store.PagedWorkspaceMetadata(r.Context(), workspaceKey(r), authUser(r).ID)
 			}
-			filterBootstrapForAPIKey(&data, r)
+			if filterErr := s.filterPagedMeetingsForAPIKey(&data, r); err == nil {
+				err = filterErr
+			}
 			return data, err
 		}
 		data, _ := s.store.WorkspaceMetadata(workspaceKey(r))
