@@ -260,7 +260,7 @@ func (s *server) startConnectorOAuth(w http.ResponseWriter, r *http.Request) {
 	pending := connectorOAuthState{Workspace: workspaceKey(r), UserID: data.Viewer.ID, ConnectorID: item.ID, URL: item.URL, Verifier: verifier, Config: config, Resource: resource, SessionHash: sessionHash}
 	raw, _ := json.Marshal(pending)
 	if err = s.store.PutConnectorSecret(ctx, state, raw, time.Now().Add(10*time.Minute)); err != nil {
-		writeError(w, 500, "Could not save authorization state")
+		writeStoreFailure(w, err, "Could not save authorization state")
 		return
 	}
 	writeJSON(w, 200, map[string]string{"authorizationURL": config.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("resource", resource))})

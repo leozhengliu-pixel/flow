@@ -79,7 +79,7 @@ func (s *server) codeWebhook(w http.ResponseWriter, r *http.Request) {
 	if activityOnly || !normalizeCodeReviewEvent(provider, r.Header, &event) {
 		reviewID, err := s.afterCodeReviewWebhook(r.Context(), workspaceKey(r), provider, githubEvent, body)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "could not persist webhook")
+			writeStoreFailure(w, err, "could not persist webhook")
 			return
 		}
 		if reviewID != "" {
@@ -91,11 +91,11 @@ func (s *server) codeWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := s.applyCodeReviewEvent(r.Context(), workspaceKey(r), provider, eventID, event)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not persist webhook")
+		writeStoreFailure(w, err, "could not persist webhook")
 		return
 	}
 	if _, err := s.afterCodeReviewWebhook(r.Context(), workspaceKey(r), provider, githubEvent, body); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not persist webhook")
+		writeStoreFailure(w, err, "could not persist webhook")
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"reviewId": updated.ID, "eventId": eventID})
@@ -303,7 +303,7 @@ func (s *server) slackWebhook(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not persist webhook")
+		writeStoreFailure(w, err, "could not persist webhook")
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"eventId": eventID})

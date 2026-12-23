@@ -112,7 +112,7 @@ func (s *server) getGitHubApp(w http.ResponseWriter, r *http.Request) {
 	workspace := data.Workspace.URLKey
 	installations, err := s.store.CodeHostInstallations(r.Context(), workspace, domain.CodeHostGitHub)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not read GitHub App installations")
+		writeStoreFailure(w, err, "could not read app installations")
 		return
 	}
 	for _, item := range installations {
@@ -244,7 +244,7 @@ func (s *server) startGitHubAppAuthorization(w http.ResponseWriter, r *http.Requ
 	}
 	state, challenge, err := s.newCodeHostLinkState(r.Context(), codeHostLinkState{UserID: user.ID, Workspace: data.Workspace.URLKey, CodeHost: domain.CodeHostGitHub, Method: domain.CodeHostAuthGitHubApp, ReturnTo: "integration"})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not start GitHub authorization")
+		writeStoreFailure(w, err, "could not start authorization")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"url": host.AuthorizeURLWithChallenge(state, gitHubAppSetupURL(), challenge)})
@@ -261,13 +261,13 @@ func (s *server) removeGitHubAppAuthorization(w http.ResponseWriter, r *http.Req
 	}
 	if account, err := s.store.CodeHostAccountFor(r.Context(), user.ID, domain.CodeHostGitHub, host.HostName()); err == nil {
 		if _, err := s.store.DeleteCodeHostAccount(r.Context(), user.ID, account.ID); err != nil {
-			writeError(w, http.StatusInternalServerError, "could not unlink the GitHub account")
+			writeStoreFailure(w, err, "could not unlink the account")
 			return
 		}
 		s.auditCodeHostAccount(r.Context(), r, workspaceKey(r), "code_host_account.unlinked", account)
 	}
 	if err := s.store.DeleteConnectorSecret(r.Context(), githubhost.UserLinkSecretID(host.HostName(), user.ID)); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not unlink the GitHub account")
+		writeStoreFailure(w, err, "could not unlink the account")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -412,7 +412,7 @@ func (s *server) removeGitHubAppInstallation(w http.ResponseWriter, r *http.Requ
 	workspace := data.Workspace.URLKey
 	installations, err := s.store.CodeHostInstallations(r.Context(), workspace, domain.CodeHostGitHub)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not read GitHub App installations")
+		writeStoreFailure(w, err, "could not read app installations")
 		return
 	}
 	index := slices.IndexFunc(installations, func(item domain.CodeHostInstallation) bool { return item.ID == id || item.InstallationID == id })
@@ -421,7 +421,7 @@ func (s *server) removeGitHubAppInstallation(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if _, err := s.store.UnlinkCodeHostInstallation(r.Context(), workspace, domain.CodeHostGitHub, installations[index].ID); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not remove the GitHub App installation")
+		writeStoreFailure(w, err, "could not remove the app installation")
 		return
 	}
 	if host := s.gitHubAppHost(); host != nil {
@@ -482,7 +482,7 @@ func (s *server) listAvailableGitHubAppInstallations(w http.ResponseWriter, r *h
 	}
 	linked, err := s.store.CodeHostInstallations(r.Context(), data.Workspace.URLKey, domain.CodeHostGitHub)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not read GitHub App installations")
+		writeStoreFailure(w, err, "could not read app installations")
 		return
 	}
 	available := []gitHubAppInstallation{}
@@ -527,7 +527,7 @@ func (s *server) linkExistingGitHubAppInstallation(w http.ResponseWriter, r *htt
 	}
 	installation.WorkspaceKey = data.Workspace.URLKey
 	if err := s.store.UpsertCodeHostInstallation(r.Context(), installation); err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not save the GitHub App installation")
+		writeStoreFailure(w, err, "Could not save the app installation")
 		return
 	}
 	host.InvalidateInstallation(installation.InstallationID)
@@ -578,7 +578,7 @@ func (s *server) gitHubAppWebhook(w http.ResponseWriter, r *http.Request) {
 	case codehost.EventInstallation:
 		if err := s.applyGitHubAppInstallationEvent(r.Context(), host, event); err != nil {
 			log.Printf("github app webhook %s: installation: %v", event.DeliveryID, err)
-			writeError(w, http.StatusInternalServerError, "could not persist webhook")
+			writeStoreFailure(w, err, "could not persist webhook")
 			return
 		}
 		writeJSON(w, http.StatusAccepted, map[string]any{"deliveryId": event.DeliveryID})
@@ -590,7 +590,7 @@ func (s *server) gitHubAppWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	workspaces, err := s.store.WorkspacesForInstallation(r.Context(), domain.CodeHostGitHub, host.HostName(), event.InstallationID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not route webhook")
+		writeStoreFailure(w, err, "could not route webhook")
 		return
 	}
 	applied, failed := 0, 0
