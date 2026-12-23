@@ -314,12 +314,8 @@ func TestCommentToolsFollowTheAPI(t *testing.T) {
 	f := newCommentToolFixture(t)
 	callers := []string{"author", "colleague", "admin", "guest", "outsider", "app"}
 	operations := []string{"edit", "delete"}
-	// Who may, besides the author. Everybody in the issue's team may edit the
-	// issue, and with it the comments.
-	others := map[string][]string{
-		"issue edit": {"colleague", "admin", "guest", "app"}, "issue delete": {"colleague", "admin", "guest", "app"},
-		"document edit": {"admin"},
-	}
+	// Who may, besides the author. An administrator deletes every comment.
+	others := map[string][]string{"document edit": {"admin"}}
 	names := []string{}
 	for _, caller := range callers {
 		for _, operation := range operations {
@@ -403,7 +399,7 @@ func TestCommentToolsOfAnApplicationActingForAPerson(t *testing.T) {
 						continue
 					}
 					name := person + " " + operation
-					may := writer == "app" || person == "author" || kind == "issue" || person == "admin" && (operation == "delete" || kind == "document")
+					may := writer == "app" || person == "author" || person == "admin" && (operation == "delete" || kind == "document")
 					tool, args := commentToolCall(operation, id(kind, name))
 					if err := f.toolFor(t, person, tool, args); (err == nil) != may {
 						t.Errorf("for the %s, %s a comment of the %s on the %s: %v", person, operation, writer, kind, err)
@@ -425,6 +421,60 @@ func TestCommentToolsOfAnApplicationActingForAPerson(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Whoever may edit an issue resolves its threads, but only the author changes
+// the text. An application changes what it wrote itself.
+func TestResolvingAThreadLeavesItsText(t *testing.T) {
+	f := newCommentToolFixture(t)
+	callers := []string{"author", "colleague", "admin", "guest", "app", "outsider"}
+	id := f.write(t, f.people["author"], callers)
+	path := "/api/issue-records/" + f.issue + "/comments/"
+	want := map[string]domain.Comment{}
+	for _, caller := range callers {
+		thread := id("issue", caller)
+		expected := domain.Comment{Body: commentToolText}
+		send := func(what string, input map[string]any, allowed bool) {
+			t.Helper()
+			code := http.StatusForbidden
+			if allowed {
+				code = http.StatusOK
+			}
+			if status, body := f.send(t, caller, http.MethodPatch, path+thread, input); status != code {
+				t.Errorf("%s %s: %d %s", caller, what, status, body)
+			}
+		}
+		// The outsider reads the public team's issue without editing it.
+		resolves := caller != "outsider"
+		send("resolves", map[string]any{"resolved": true}, resolves)
+		send("reopens", map[string]any{"resolved": false}, resolves)
+		send("changes the text and resolves", map[string]any{"body": "Changed", "resolved": true}, caller == "author")
+		if caller == "author" {
+			expected = domain.Comment{Body: "Changed", Resolved: true}
+		}
+		want[thread] = expected
+	}
+	err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.read", "", nil, func(data *domain.Bootstrap) error {
+		for _, comment := range data.Comments[f.issue] {
+			if expected, ok := want[comment.ID]; ok && (comment.Body != expected.Body || comment.Resolved != expected.Resolved) {
+				t.Errorf("%s: text %q, resolved %t", comment.ID, comment.Body, comment.Resolved)
+			}
+		}
+		return store.ErrNoMutation
+	})
+	if err != nil && !errors.Is(err, store.ErrNoMutation) {
+		t.Fatal(err)
+	}
+
+	own := f.write(t, f.app, []string{"edit", "delete"})
+	for _, operation := range []string{"edit", "delete"} {
+		if refused := f.overAPI(t, "app", "issue", operation, own("issue", operation)); refused != "" {
+			t.Errorf("the application may not %s its own comment: %s", operation, refused)
+		}
+	}
+	text := f.stored(t)
+	checkCommentTool(t, "the application's own comment", "edit", text, own("issue", "edit"), true)
+	checkCommentTool(t, "the application's own comment", "delete", text, own("issue", "delete"), true)
 }
 
 // Who may only read an issue does not comment on it, neither with a key nor

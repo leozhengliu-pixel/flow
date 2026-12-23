@@ -5535,6 +5535,10 @@ func (s *server) updateComment(w http.ResponseWriter, r *http.Request) {
 		if index < 0 {
 			return errNotFound
 		}
+		// Whoever may edit the issue resolves a thread; the text is its author's.
+		if commentUpdateHasBody(input) && !ownComment(data, data.Comments[issueID][index]) && !s.authDisabled {
+			return store.ErrAuthForbidden
+		}
 		if input.ExpectedVersion != nil && data.Comments[issueID][index].Version != *input.ExpectedVersion {
 			current = data.Comments[issueID][index]
 			return errConflict
@@ -5565,16 +5569,21 @@ func (s *server) updateComment(w http.ResponseWriter, r *http.Request) {
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
+// deleteComment removes a comment and its replies. The author or a workspace
+// admin may delete it.
 func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	issueID, commentID := r.PathValue("id"), r.PathValue("commentId")
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "comment.deleted", issueID, map[string]string{"commentId": commentID}, func(data *domain.Bootstrap) error {
-		before := len(data.Comments[issueID])
+		index := slices.IndexFunc(data.Comments[issueID], func(comment domain.Comment) bool { return comment.ID == commentID })
+		if index < 0 {
+			return errNotFound
+		}
+		if !canModerateComment(data, data.Comments[issueID][index]) && !s.authDisabled {
+			return store.ErrAuthForbidden
+		}
 		data.Comments[issueID] = slices.DeleteFunc(data.Comments[issueID], func(comment domain.Comment) bool {
 			return comment.ID == commentID || (comment.ParentID != nil && *comment.ParentID == commentID)
 		})
-		if len(data.Comments[issueID]) == before {
-			return errNotFound
-		}
 		data.ThreadSubscriptions = slices.DeleteFunc(data.ThreadSubscriptions, func(item domain.ThreadSubscription) bool {
 			return item.IssueID == issueID && item.CommentID == commentID
 		})

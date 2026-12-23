@@ -146,7 +146,7 @@ func mcpCommentEvent(data domain.Bootstrap, targetID, operation string) (eventTy
 }
 
 // ownComment reports whether the viewer wrote the comment. Only the author
-// edits the text of a comment on a project or an initiative.
+// edits the text of a comment on an issue, a project or an initiative.
 func ownComment(data *domain.Bootstrap, comment domain.Comment) bool {
 	return comment.User.ID == data.Viewer.ID
 }
@@ -161,10 +161,6 @@ func canModerateComment(data *domain.Bootstrap, comment domain.Comment) bool {
 // front of the REST route for it (authorizeCommentTool). The check of the
 // comment itself is made in the write.
 type commentToolWrite struct {
-	// issue is the issue of the comment, empty for another resource. Issue
-	// comments have no further check: who may write, change or delete them
-	// depends on the role on the issue and the author, which the route checks.
-	issue string
 	// person and role are set when an application acts for a person.
 	person *domain.User
 	role   string
@@ -186,7 +182,7 @@ func (s *server) authorizeCommentTool(ctx context.Context, actor mcpActor, data 
 		kind = "documents"
 	default:
 		if issue, err := mcpFindIssue(data, resource); err == nil {
-			write.issue, resource = issue.ID, issue.ID
+			resource = issue.ID
 			break
 		}
 		project := slices.IndexFunc(data.Projects, func(project domain.Project) bool {
@@ -242,7 +238,7 @@ func (s *server) authorizeCommentTool(ctx context.Context, actor mcpActor, data 
 // allows checks the stored comment as the REST handlers do. resource is the key
 // of the comment's list for an issue, a document or a milestone.
 func (write commentToolWrite) allows(s *server, data *domain.Bootstrap, resource string, comment domain.Comment, operation string) bool {
-	if s.authDisabled || write.issue != "" && write.issue == resource {
+	if s.authDisabled {
 		return true
 	}
 	adds := operation == "create" || operation == "reply"
