@@ -29,6 +29,10 @@ func agentActivityFromAgent(kind string) bool {
 // times). It does not bump the version, so an agent's expectedVersion for its
 // next activity stays valid.
 func (s *SQLiteStore) UpdateAgentTaskSession(ctx context.Context, workspace, id string, mutate func(*domain.AgentTask) error) (domain.AgentTask, error) {
+	return s.updateAgentTaskSession(ctx, workspace, id, nil, mutate)
+}
+
+func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id string, lease *string, mutate func(*domain.AgentTask) error) (domain.AgentTask, error) {
 	for attempt := 0; attempt < 5; attempt++ {
 		task, err := s.AgentTask(ctx, workspace, id)
 		if err != nil {
@@ -46,7 +50,13 @@ func (s *SQLiteStore) UpdateAgentTaskSession(ctx context.Context, workspace, id 
 		if err != nil {
 			return task, err
 		}
-		result, err := s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET data=?,stale_at=? WHERE workspace_key=? AND id=? AND version=? AND archived_at=''`, raw, agentTaskStaleAt(task), workspace, id, task.Version)
+		query := `UPDATE application_agent_tasks SET data=?,stale_at=? WHERE workspace_key=? AND id=? AND version=? AND archived_at=''`
+		args := []any{raw, agentTaskStaleAt(task), workspace, id, task.Version}
+		if lease != nil {
+			query += " AND lease_until=?"
+			args = append(args, *lease)
+		}
+		result, err := s.db.ExecContext(ctx, query, args...)
 		if err != nil {
 			return task, err
 		}
@@ -55,6 +65,8 @@ func (s *SQLiteStore) UpdateAgentTaskSession(ctx context.Context, workspace, id 
 		} else if count == 1 {
 			s.publishAgentTaskUpdate(workspace, task)
 			return task, nil
+		} else if lease != nil {
+			return task, ErrIssueVersion
 		}
 	}
 	return domain.AgentTask{}, ErrIssueVersion
@@ -75,9 +87,9 @@ func (s *SQLiteStore) publishAgentTaskUpdate(workspace string, task domain.Agent
 
 // MarkAgentTaskDelivered records when the latest event reached the agent;
 // the agent then has domain.AgentAcknowledgementWindow to respond.
-func (s *SQLiteStore) MarkAgentTaskDelivered(ctx context.Context, workspace, id string, version int64, at time.Time) error {
-	_, err := s.UpdateAgentTaskSession(ctx, workspace, id, func(task *domain.AgentTask) error {
-		if task.Version != version {
+func (s *SQLiteStore) MarkAgentTaskDelivered(ctx context.Context, claim domain.AgentTask, at time.Time) error {
+	_, err := s.updateAgentTaskSession(ctx, claim.WorkspaceKey, claim.ID, &claim.DeliveryLease, func(task *domain.AgentTask) error {
+		if task.Version != claim.Version {
 			return ErrNoMutation
 		}
 		at := at.UTC()

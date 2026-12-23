@@ -74,6 +74,7 @@ func (s *server) stopDeliveryScheduler(ctx context.Context) error {
 }
 
 func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
+	s.applicationGrants.expire(time.Now())
 	run := func() error { return s.processDueDeliveries(ctx, time.Now().UTC()) }
 	if s.coordinator == nil {
 		return run()
@@ -135,7 +136,7 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 		s.dispatchChatNotifications(ctx, key)
 		s.dispatchNotificationDigests(ctx, key, now)
 		err := s.store.DueIntegrationDeliveryIDs(ctx, key, now, func(id string) error {
-			if _, err := s.processIntegrationDelivery(ctx, key, id); err != nil && !errors.Is(err, errConflict) && !errors.Is(err, context.Canceled) {
+			if _, err := s.processIntegrationDeliveryAt(ctx, key, id, now); err != nil && !errors.Is(err, errConflict) && !errors.Is(err, context.Canceled) {
 				log.Printf("Integration delivery workspace=%s id=%s: %v", key, id, err)
 			}
 			return nil
@@ -250,10 +251,7 @@ func (s *server) prepareDueNotificationDeliveries(ctx context.Context, key strin
 func dueDeliveryIDs(values []domain.IntegrationDelivery, now time.Time) []string {
 	result := make([]string, 0)
 	for _, delivery := range values {
-		if delivery.Attempts >= 8 {
-			continue
-		}
-		if delivery.Status == "pending" || delivery.Status == "failed" && delivery.NextAttemptAt != nil && !delivery.NextAttemptAt.After(now) {
+		if store.IntegrationDeliveryDue(delivery, now) {
 			result = append(result, delivery.ID)
 		}
 	}

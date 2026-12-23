@@ -801,7 +801,7 @@ func (s *server) processChatMessageResult(ctx context.Context, record domain.Cha
 		if err == nil {
 			return s.chatSendPersonalText(ctx, record, identity.OpenID, saved, chatKey(job.DedupKey, "success"))
 		}
-		if !errors.As(err, &platform) || platform.Retryable {
+		if !errors.As(err, &platform) || platform.Retryable || platform.WindowExpired || platform.SendTimedOut {
 			return err
 		}
 	}

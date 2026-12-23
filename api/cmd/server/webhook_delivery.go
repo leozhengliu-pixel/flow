@@ -427,8 +427,8 @@ func (s *server) appBaseURL() string {
 }
 
 func (s *server) dispatchWebhookEvent(workspace string, event domain.DomainEvent) {
-	if applicationWebhookLifecycleEvent(event.Type) {
-		s.goBackground(func(ctx context.Context) { s.reconcileApplicationWebhooks(ctx, workspace) })
+	if changes, members := applicationWebhookLifecycleEvent(event.Type); changes {
+		s.queueApplicationWebhookReconcile(workspace, members)
 	}
 	if strings.HasPrefix(event.Type, "issue.") && len(event.PreviousValues) > 0 {
 		s.dispatchAppAssignmentNotifications(workspace, event, snapshotEntity(event))
@@ -574,9 +574,14 @@ func (s *server) enqueueWebhookEvent(ctx context.Context, workspace string, hook
 			log.Printf("Flow webhook envelope id=%s event=%s: %v", webhook.ID, event.eventType, err)
 			continue
 		}
+		teams := event.publicTeamIDs
+		if webhook.ManagedBy == "application" && len(event.teamIDs) > 0 {
+			// The teams that admitted the event above, for the check of each attempt.
+			teams = event.teamIDs
+		}
 		s.queueWebhookDelivery(ctx, workspace, webhook, domain.WebhookDelivery{
 			ID: webhookDeliveryID(webhook.ID, event.eventID), Kind: domain.WebhookDeliveryKindEvent, EventID: event.eventID,
-			EventType: webhookTypeName(event.resource), Action: event.action, Payload: body, PublicTeamIDs: event.publicTeamIDs,
+			EventType: webhookTypeName(event.resource), Action: event.action, Payload: body, PublicTeamIDs: teams,
 		})
 	}
 }
@@ -620,7 +625,7 @@ func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, web
 			if !public {
 				return false
 			}
-		} else if webhook.AuditLog || webhook.ManagedBy == "application" {
+		} else if webhook.AuditLog {
 			delivery.PublicTeamIDs = nil
 		}
 	}
@@ -966,7 +971,10 @@ func (s *server) describeWebhookEvent(ctx context.Context, workspace string, eve
 	if deleted && result.action == "update" {
 		result.action = "remove"
 	}
-	result.publicTeamIDs = s.webhookEventTeamScope(ctx, workspace, event, result.teamIDs, input, entity)
+	var err error
+	if result.publicTeamIDs, err = s.webhookEventTeamScope(ctx, workspace, event, result.teamIDs, input, entity); err != nil {
+		log.Printf("Flow webhook team scope workspace=%s event=%s: %v", workspace, event.ID, err)
+	}
 	return result
 }
 
@@ -1256,6 +1264,7 @@ func (s *server) kickWebhookDelivery(id string) {
 // processDueWebhookDeliveries delivers queued and retrying deliveries. It runs
 // on every delivery scheduler tick.
 func (s *server) processDueWebhookDeliveries(ctx context.Context, now time.Time) {
+	started := time.Now()
 	ids, err := s.store.DueWebhookDeliveries(ctx, now, 50)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -1263,11 +1272,12 @@ func (s *server) processDueWebhookDeliveries(ctx context.Context, now time.Time)
 		}
 		return
 	}
+	ctx = context.WithValue(ctx, applicationGrantScansKey{}, applicationGrantScans{})
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			return
 		}
-		s.runWebhookDelivery(ctx, id, now)
+		s.runWebhookDelivery(ctx, id, now.Add(time.Since(started)))
 	}
 	if last := webhookLastPrune.Load(); now.Unix()-last >= 3600 && webhookLastPrune.CompareAndSwap(last, now.Unix()) {
 		if _, err := s.store.PruneWebhookDeliveries(ctx, now.Add(-webhookDeliveryHistory)); err != nil {

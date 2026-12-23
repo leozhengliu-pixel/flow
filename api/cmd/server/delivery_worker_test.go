@@ -168,7 +168,8 @@ func deliveryWorker(t *testing.T, modes []string, record func(mode string, reloa
 		f := resourceAccessScaleFixture(t, repo)
 		workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw202-worker-")
 		id, connection, replacement := prefix+"delivery", prefix+"connection", prefix+"replacement"
-		at := time.Date(2026, 11, 16, 1, 2, 3, 4, time.UTC)
+		// These retries are inside the two-day automatic delivery window.
+		at := time.Now().UTC().Add(-time.Hour)
 		secret := "sw202-fixture-signing-value"
 		for _, reload := range []bool{false, true} {
 			for _, mode := range modes {

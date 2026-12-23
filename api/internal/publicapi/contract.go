@@ -87,6 +87,10 @@ const unchangedVersionedWrite = unchangedWrite + " A stale expectedVersion is st
 
 const issueFieldCAS = "Send expectedVersion to detect a concurrent change to any field in the patch. A stale version is accepted when change history proves those fields have not changed since that version; otherwise the write is refused with 409 and the current issue, even when the requested values match. Future versions and versions without sufficient history are refused. The response carries the current version after applying the patch. Without expectedVersion the given fields are applied to the current issue."
 
+// The answer to an edit leaves lists out rather than calling them empty.
+const unreadProjectLists = "The response leaves out teamIds, initiatives and dependencyIds when they cannot be read again after the change was stored; read the project again to get them."
+const unreadInitiativeLists = "The response leaves out contributingTeamIds, projectIds and parentInitiativeIds when they cannot be read again after the change was stored; read the initiative again to get them."
+
 // formerMemberMentions describes rich text that mentions people who left.
 const formerMemberMentions = "Rich text (bodyData, contentData or descriptionData) that adds a mention of someone removed from or suspended in the workspace is refused with 400 (\"This person is no longer a member of the workspace and can't be mentioned\"); mentions the text already has stay, and a plain-text @name is kept as text."
 
@@ -163,12 +167,12 @@ var Operations = []Operation{
 	{Method: "PATCH", Path: "/api/issues/{id}", Tag: "issues", Summary: "Update an issue", Description: "The path takes the issue's id, identifier, or an identifier it had before it moved to another team. Fields not listed in the request schema are rejected with 400. teamId moves the issue to another team; the caller needs access to that team (guests cannot move issues). The issue gets the target team's key and a new number (previousIdentifiers keeps the old identifiers, which still resolve), the target team's status of the same name and type (else the first of that type, else its default), leaves its cycle, replaces team-scoped labels by the target team's labels of the same name (dropping the others), and loses its estimate when the target team does not use estimates. Sub-issues stay in their teams. " + issueFieldCAS + " " + unchangedWrite + " " + formerMembers, Request: domain.IssueUpdateInput{}, Response: domain.Issue{}, Scopes: []string{"write", "create_issues", "issues:create"}},
 	{Method: "DELETE", Path: "/api/issues/{id}", Tag: "issues", Summary: "Delete an issue", Scopes: writeScopes},
 	{Method: "POST", Path: "/api/projects", Tag: "projects", Summary: "Create a project", Request: domain.ProjectMutationInput{}, Response: domain.Project{}, Status: 201, Scopes: writeScopes},
-	{Method: "PATCH", Path: "/api/projects/{id}", Tag: "projects", Summary: "Update a project", Description: unchangedWrite + " " + formerMembers, Request: domain.ProjectMutationInput{}, Response: domain.Project{}, Scopes: writeScopes},
+	{Method: "PATCH", Path: "/api/projects/{id}", Tag: "projects", Summary: "Update a project", Description: unchangedWrite + " " + formerMembers + " " + unreadProjectLists, Request: domain.ProjectMutationInput{}, Response: domain.Project{}, Scopes: writeScopes},
 	{Method: "GET", Path: "/api/documents/{id}", Tag: "documents", Summary: "Get a document", Response: domain.Document{}, Scopes: readScopes},
 	{Method: "GET", Path: "/api/documents/{id}/access", Tag: "documents", Summary: "Get a document's access", Description: "Returns the general access level, explicit grants, the viewer's role, and the path to the document.", Response: DocumentAccess{}, Scopes: readScopes},
 	{Method: "GET", Path: "/api/document-templates", Tag: "documents", Summary: "List document templates for the picker", Description: "Lists workspace templates and the requested team's templates. Requires access to the team's content.", Params: []Param{{Name: "teamId", Description: "Optional team ID."}}, Response: []DocumentTemplateOption{}, Scopes: readScopes},
 	{Method: "POST", Path: "/api/initiatives", Tag: "initiatives", Summary: "Create an initiative", Request: domain.InitiativeMutationInput{}, Response: domain.Initiative{}, Status: 201, Scopes: []string{"write", "initiative:write"}},
-	{Method: "PATCH", Path: "/api/initiatives/{id}", Tag: "initiatives", Summary: "Update an initiative", Description: unchangedWrite + " " + formerMembers, Request: domain.InitiativeMutationInput{}, Response: domain.Initiative{}, Scopes: []string{"write", "initiative:write"}},
+	{Method: "PATCH", Path: "/api/initiatives/{id}", Tag: "initiatives", Summary: "Update an initiative", Description: unchangedWrite + " " + formerMembers + " " + unreadInitiativeLists, Request: domain.InitiativeMutationInput{}, Response: domain.Initiative{}, Scopes: []string{"write", "initiative:write"}},
 
 	// Single records. Visibility is that of the matching list; archived
 	// records are returned too.

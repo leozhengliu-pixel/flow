@@ -2644,7 +2644,8 @@ func filterAgentActivities(data *domain.Bootstrap, userID string) {
 
 // filterSettingsByVisibility redacts team-scoped setting collections embedded
 // in the bootstrap map. Keeping this projection at the store boundary avoids
-// leaking private posts, meetings, or dashboards through a raw settings blob.
+// leaking private posts, meetings, or dashboards, or their copies in the
+// content feed, through a raw settings blob.
 func filterSettingsByVisibility(data *domain.Bootstrap, allowed map[string]bool) {
 	if data.Settings == nil {
 		return
@@ -2658,20 +2659,14 @@ func filterSettingsByVisibility(data *domain.Bootstrap, allowed map[string]bool)
 			data.Settings["posts.v1"] = posts
 		}
 	}
-	if raw, err := json.Marshal(data.Settings["meetings.v1"]); err == nil {
-		var meetings []domain.Meeting
-		if json.Unmarshal(raw, &meetings) == nil {
-			meetings = slices.DeleteFunc(meetings, func(item domain.Meeting) bool {
-				if slices.ContainsFunc(item.TeamIDs, func(id string) bool { return allowed[id] }) {
-					return false
-				}
-				return len(item.TeamIDs) > 0 || slices.ContainsFunc(item.IssueIDs, func(issueID string) bool {
-					return !slices.ContainsFunc(data.Issues, func(issue domain.Issue) bool { return issue.ID == issueID })
-				})
-			})
-			data.Settings["meetings.v1"] = meetings
+	data.Settings[meetingsSetting] = slices.DeleteFunc(DecodeSetting[domain.Meeting](data.Settings, meetingsSetting), func(item domain.Meeting) bool {
+		if slices.ContainsFunc(item.TeamIDs, func(id string) bool { return allowed[id] }) {
+			return false
 		}
-	}
+		return len(item.TeamIDs) > 0 || slices.ContainsFunc(item.IssueIDs, func(issueID string) bool {
+			return !slices.ContainsFunc(data.Issues, func(issue domain.Issue) bool { return issue.ID == issueID })
+		})
+	})
 	if raw, err := json.Marshal(data.Settings["dashboards.v1"]); err == nil {
 		var dashboards []domain.Dashboard
 		if json.Unmarshal(raw, &dashboards) == nil {
@@ -2691,6 +2686,7 @@ func filterSettingsByVisibility(data *domain.Bootstrap, allowed map[string]bool)
 			data.Settings["dashboards.v1"] = dashboards
 		}
 	}
+	holdContentFeed(data.Settings)
 }
 
 // issuePermissionAllows reports whether an issue outside the viewer's content

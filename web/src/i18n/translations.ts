@@ -1644,6 +1644,10 @@ export const zhCN: Record<string, string> = {
   "No deliveries yet": "暂无交付记录",
   "Incoming webhook activity will appear here.":
     "收到的 Webhook 活动会显示在这里。",
+  "Delivery was interrupted. Check whether the message arrived before retrying.":
+    "发送中断。重试前请检查消息是否已收到。",
+  "Delivery expired after two days.": "消息已超过两天，已停止发送。",
+  Delivering: "发送中",
   Delivered: "已交付",
   Processing: "处理中",
   attempt: "次尝试",

@@ -77,7 +77,7 @@ func (s *server) deliverableNotifications(ctx context.Context, workspace, recipi
 		// Pulse is closed to guests as a whole.
 		closed[notification.ID] = guest && (notification.SourceType == "pulse" || notification.Type == notificationCodingApproval)
 		if notification.SourceType == "agentSession" && notification.IssueID == "" && !closed[notification.ID] {
-			source, open, err := s.codingSessionSource(ctx, workspace, access, notification)
+			source, open, err := s.codingSessionSource(ctx, workspace, access.ViewerID(), access.ViewerRole(), notification)
 			if err != nil {
 				return nil, &notificationAccessError{err}
 			}

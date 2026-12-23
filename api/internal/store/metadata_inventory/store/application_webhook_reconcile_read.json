@@ -5,7 +5,7 @@
     "BeginApplicationWebhookReconcileRead": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Uses the WebhookDeliveryRead owner to select workspace identity, managed hooks in collection order, live grant headers and reachable team IDs. The reader returns after selecting hooks when the registry has no configured hook and the workspace has none to remove. Team IDs are needed only for grants that can produce a hook. TestApplicationWebhookReconcileDifferential covers ordered effects, while TestDeliverySchedulerIdleWorkspaceWork covers the idle branch.",
+      "reason": "Uses the WebhookDeliveryRead owner to select workspace identity, managed hooks in collection order and live grant headers. The reader returns after selecting hooks when the registry has no configured hook and the workspace has none to remove. TestApplicationWebhookReconcileDifferential covers ordered effects, while TestDeliverySchedulerIdleWorkspaceWork covers the idle branch.",
       "accessors": [
         "BeginWebhookDeliveryRead"
       ],
