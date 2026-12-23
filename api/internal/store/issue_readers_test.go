@@ -75,18 +75,15 @@ func TestIssueReadersOfManyPeople(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			repo := open()
 			t.Cleanup(func() { repo.Close() })
-			data := repo.Bootstrap()
-			member, err := repo.WorkspaceMember(t.Context(), data.Workspace.ID, data.Viewer.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			people := []domain.User{member.User, member.User}
+			f := newRemovalCleanupFixture(t, repo, 1, 1)
+			member := domain.User{ID: f.people[0]}
+			people := []domain.User{member, member}
 			for index := range 70000 {
 				people = append(people, domain.User{ID: fmt.Sprintf("nobody-%d", index)})
 			}
-			issue := domain.Issue{ID: "asked", Team: data.Teams[0], Permissions: []domain.IssuePermission{{SubjectType: "workspace", Role: "viewer"}}}
-			lookup := repo.newIssueReadersLookup(t.Context(), repo.db, data.Workspace.URLKey, data)
-			if readers := lookup.readers(issue, people); lookup.err != nil || len(readers) != 1 || !readers[member.User.ID] {
+			issue := domain.Issue{ID: "asked", Team: f.data.Teams[0], Permissions: []domain.IssuePermission{{SubjectType: "workspace", Role: "viewer"}}}
+			lookup := repo.newIssueReadersLookup(t.Context(), repo.db, f.data.Workspace.URLKey, f.data)
+			if readers := lookup.readers(issue, people); lookup.err != nil || len(readers) != 1 || !readers[member.ID] {
 				t.Fatalf("%d readers, want the member alone: %v", len(readers), lookup.err)
 			}
 		})
