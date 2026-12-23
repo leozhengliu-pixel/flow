@@ -7,6 +7,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Send missed changes without a delay of several seconds when many tabs open again at the same moment, for example after a restart. A change too large to send at that moment asks the client to load everything again instead of ending the stream without a word.
+- Open realtime event streams reliably when many tabs connect at the same moment. Each stream pays its queue and its first frame from the memory it reserved for opening, so it does not depend on what other openings hold. A stream that still cannot send its first frame is answered with 503 and `Retry-After`.
+- Spread the reconnects of open tabs after the server closed their realtime event streams at the same moment. A tab waits a random time between half and all of its retry delay; the first retry still comes within one second.
+- Apply the workspace's sign-in rules to open realtime event streams: single sign-on, allowed sign-in methods, second factor and session duration. A stream whose session does not satisfy them is closed at once, or within 15 seconds when no other server announced the change.
+- Check the session or API key of an open realtime event stream before anything is sent on it. The stream closes when the session ends, the key is revoked or expires, or the member is suspended or removed. Nothing is sent on an answer that is older than one second, or than three seconds while the database is slow, and idle streams close within 15 seconds even when no other server announced the change. When the check gets no answer because the server is busy, nothing is sent and the client is asked to come back; a new stream is then answered with 503 and `Retry-After`.
 - Milestone, issue, review and comment tools recheck access during writes. Sub-issue comments honor inherited access.
 - Applications can save the requester's drafts and edit status updates for authors and workspace admins. Only recipients can set reminders.
 - Stored application keys need `initiative:write` to post or edit initiative updates for someone else.

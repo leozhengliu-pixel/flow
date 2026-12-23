@@ -91,6 +91,8 @@ type authenticatedCredential struct {
 	userID       string
 	sessionToken string
 	apiKey       *domain.APIKey
+	// checkedAt is a time before the credential was read.
+	checkedAt time.Time
 }
 
 func (s *server) authenticate(next http.Handler) http.Handler {
@@ -130,6 +132,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 		// header was supplied. Otherwise a bearer token that lacks a required
 		// scope could be accidentally upgraded by an ambient cookie session.
 		authorizationHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+		checkedAt := time.Now()
 		var user domain.User
 		var apiKey *domain.APIKey
 		var apiWorkspace string
@@ -186,7 +189,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			user.Via = via
 		}
 		ctx := context.WithValue(s.withAuditRequest(r, user, apiKey), authUserContextKey{}, user)
-		ctx = context.WithValue(ctx, authenticatedCredentialKey{}, authenticatedCredential{userID: user.ID, sessionToken: sessionToken, apiKey: apiKey})
+		ctx = context.WithValue(ctx, authenticatedCredentialKey{}, authenticatedCredential{userID: user.ID, sessionToken: sessionToken, apiKey: apiKey, checkedAt: checkedAt})
 		if apiKey != nil {
 			ctx = context.WithValue(ctx, apiKeyContextKey{}, *apiKey)
 			ctx = context.WithValue(ctx, workspaceKeyContextKey{}, apiWorkspace)
