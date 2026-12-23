@@ -93,6 +93,7 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
       await expectAcceptanceAppearance(page, profile)
       await acceptanceShot(page, 'sign-in-target', profile.name)
     } finally {
+      await page.close()
       await call(owner, 'PATCH', '/api/account/settings', { language: 'en-US', interfaceTheme: 'system' }, fixture.workspace)
       await owner.dispose()
     }
