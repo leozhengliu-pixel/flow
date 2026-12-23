@@ -265,6 +265,8 @@ dialect	./cmd/server	TestIconUploadDifferential
 dialect	./cmd/server	TestImportHandoffSource
 dialect	./cmd/server	TestImportMultipartSourceHold
 dialect	./cmd/server	TestImportedTeamAggregateCollision
+dialect	./cmd/server	TestInitiativeEditKeepsUnseenTeams
+dialect	./cmd/server	TestInitiativeEditTeamAccessChange
 dialect	./cmd/server	TestInitiativeLinkKeepsUnseenLinks
 dialect	./cmd/server	TestInitiativeLinkKeepsUnseenProjects
 dialect	./cmd/server	TestInitiativeLinkPermission

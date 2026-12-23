@@ -3866,11 +3866,7 @@ func (s *server) updateInitiative(w http.ResponseWriter, r *http.Request) {
 	if event == "initiative.updated" && !s.store.BoundedMetadataEnabled() {
 		ctx = projectRecordScope(ctx, "initiative", "edit", id, input)
 	}
-	var sent []string
-	if input.ProjectIDs != nil {
-		sent = append([]string{}, *input.ProjectIDs...)
-	}
-	s.answerLinkEdit(w, r, "initiatives", id, sent, func() any { return updated }, func(removable func(string) bool, epoch string) error {
+	s.answerInitiativeEdit(w, r, id, input, &updated, func(removable func(string) bool, epoch string) error {
 		return s.store.MutateWorkspace(store.WithExpectedAuthzEpoch(ctx, epoch), workspaceKey(r), event, id, input, func(data *domain.Bootstrap) error {
 			initiative, err := initiativeByID(data, id)
 			if err != nil {
@@ -3881,6 +3877,11 @@ func (s *server) updateInitiative(w http.ResponseWriter, r *http.Request) {
 			previous := initiativeTrackedProperties(*initiative)
 			if err := applyInitiativeUpdate(data, initiative, input); err != nil {
 				return err
+			}
+			if input.ContributingTeamIDs != nil {
+				initiative.ContributingTeamIDs = keepUnseenLinks(original.ContributingTeamIDs, initiative.ContributingTeamIDs, removable, func(id string) bool {
+					return slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
+				})
 			}
 			if input.ProjectIDs != nil {
 				initiative.ProjectIDs = keepUnseenLinks(before, initiative.ProjectIDs, removable, func(id string) bool {
