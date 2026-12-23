@@ -337,7 +337,14 @@ func TestConcurrentIssueFamilyEdits(t *testing.T) {
 		t.Skip("SQLite has one writer")
 	}
 	w := f.data.Workspace.URLKey
-	start := make(chan struct{})
+	// Rendezvous at the first lock of every edit. Once the commits
+	// serialize, a single start signal need not overlap any later pair.
+	var ready [400][2]chan struct{}
+	for i := range ready {
+		ready[i] = [2]chan struct{}{make(chan struct{}), make(chan struct{})}
+	}
+	ctxAll, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	done := make(chan int, 2)
 	for i, target := range []domain.Issue{parent, child} {
 		s := scaleIssuePersistenceView(t, f, true, false)
@@ -347,11 +354,26 @@ func TestConcurrentIssueFamilyEdits(t *testing.T) {
 		}
 		ctx, trace := newMutationTrace(ctx, time.Now())
 		go func() {
-			<-start
 			failures := 0
-			for n := range 400 {
+			for n := range ready {
+				first := true
+				observed := WithSQLStatementObserver(ctx, func(q string) {
+					if !first || !strings.Contains(q, "FROM issue_records") || !strings.Contains(q, "FOR UPDATE") {
+						return
+					}
+					first = false
+					close(ready[n][i])
+					select {
+					case <-ready[n][1-i]:
+					case <-ctxAll.Done():
+					}
+				})
 				title := fmt.Sprintf("Edit %d", n)
-				_, err := s.UpdateIssueRecord(ctx, w, target.ID, nil, IssueMutationScope{IncludeFamily: true, Payload: domain.IssueUpdateInput{Title: &title}}, func(_ *domain.Bootstrap, issue *domain.Issue) error { issue.Title = title; return nil })
+				_, err := s.UpdateIssueRecord(observed, w, target.ID, nil, IssueMutationScope{IncludeFamily: true, Payload: domain.IssueUpdateInput{Title: &title}}, func(_ *domain.Bootstrap, issue *domain.Issue) error { issue.Title = title; return nil })
+				if first {
+					cancel()
+					t.Errorf("no issue lock for %s", target.ID)
+				}
 				if err != nil {
 					if failures == 0 {
 						t.Errorf("%s: %v", target.ID, err)
@@ -371,7 +393,6 @@ func TestConcurrentIssueFamilyEdits(t *testing.T) {
 			done <- failures
 		}()
 	}
-	close(start)
 	if failures := (<-done) + (<-done); failures != 0 {
 		t.Fatalf("%d of 800 edits failed", failures)
 	}
