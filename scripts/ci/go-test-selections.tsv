@@ -1059,6 +1059,7 @@ dialect	./cmd/server	TestWorkspaceRenameOnce
 dialect	./cmd/server	TestWorkspaceRenamePreservesColdRecordsAfterReopen
 dialect	./cmd/server	TestWorkspaceRenameReusedKey
 dialect	./cmd/server	TestWorkspaceRoundTripJournalGolden
+dialect	./cmd/server	TestWorkspaceStreamHeartbeat
 dialect	./cmd/server	TestWorkspaceStreamIdentity
 dialect	./cmd/server	TestWorkspaceStreamIdleSQL
 dialect	./cmd/server	TestWorkspaceStreamReconnect

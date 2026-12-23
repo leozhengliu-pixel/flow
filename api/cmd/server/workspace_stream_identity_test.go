@@ -112,6 +112,92 @@ func TestWorkspaceStreamReconnect(t *testing.T) {
 	f.open(t, f.admin, f.host.URL, "", "")
 }
 
+func TestWorkspaceStreamHeartbeat(t *testing.T) {
+	for _, mode := range []string{"healthy", "failed sweep", "late tick"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newStreamCredentialFixture(t)
+			streams := &f.peers.servers[0].realtime.credentials
+			streams.sweepEvery = 500 * time.Millisecond
+			var failing, opened atomic.Bool
+			var extra, sweeps atomic.Int64
+			count := func(string) {
+				if opened.Load() {
+					extra.Add(1)
+				}
+			}
+			first := make(chan *streamCredentialRead, 1)
+			streams.readContext = func(ctx context.Context) context.Context {
+				streams.mu.Lock()
+				read := streams.read
+				sweep := read.sweep
+				streams.mu.Unlock()
+				if sweep && sweeps.Add(1) == 1 {
+					first <- read
+				}
+				if failing.Load() {
+					ctx, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+					cancel()
+					return ctx
+				}
+				if !sweep {
+					return store.WithSQLStatementObserver(ctx, count)
+				}
+				return ctx
+			}
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w = endAtFirstFlush{w, &sync.Once{}, func() {
+					opened.Store(true)
+					failing.Store(mode == "failed sweep")
+					if mode == "late tick" {
+						<-release
+					}
+				}}
+				f.host.Config.Handler.ServeHTTP(w, r.WithContext(store.WithSQLStatementObserver(r.Context(), count)))
+			}))
+			t.Cleanup(host.Close)
+			defer unblock()
+			stream := f.open(t, f.admin, host.URL, "", "")
+			select {
+			case read := <-first:
+				<-read.done
+				if (len(read.failed) != 0) != (mode == "failed sweep") {
+					t.Fatal("unexpected sweep result")
+				}
+				if mode == "late tick" {
+					// The transport resumes after the sweep's answer has expired.
+					streams.mu.Lock()
+					for _, credential := range read.streams {
+						credential.checkedAt = time.Time{}
+					}
+					streams.mu.Unlock()
+					failing.Store(true)
+					unblock()
+				}
+			case <-time.After(streamCredentialReadTimeout):
+				t.Fatal("no sweep")
+			}
+			streamWait(t, "the first idle tick", func() bool {
+				text, _, closed := stream.state()
+				return closed || strings.Contains(text, "event: keepalive") || sweeps.Load() > 1
+			})
+			text, _, closed := stream.state()
+			alive := strings.Contains(text, "event: keepalive")
+			if sweeps.Load() != 1 {
+				t.Error("no answer within one sweep")
+			}
+			if mode == "healthy" {
+				if closed || !alive || extra.Load() != 0 {
+					t.Errorf("heartbeat=%t closed=%t additional SQL=%d", alive, closed, extra.Load())
+				}
+			} else if !closed || alive || !strings.Contains(text, "retry: ") {
+				t.Error("expected a retry and end of stream without a heartbeat")
+			}
+		})
+	}
+}
+
 // Use the HTTP handler directly so one thousand open SSE responses do not
 // require two thousand sockets. All use the same workspace and session.
 func TestWorkspaceStreamIdleSQL(t *testing.T) {

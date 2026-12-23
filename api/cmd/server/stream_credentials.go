@@ -98,7 +98,7 @@ func (s *server) trackStreamCredential(r *http.Request, workspace domain.Workspa
 	if !ok || s.authDisabled {
 		return r, func() {}
 	}
-	credential := &streamCredential{request: r, admitted: admitted, workspace: workspace.URLKey, workspaceID: workspace.ID, end: end, heartbeat: make(chan time.Time), checkedAt: admitted.checkedAt}
+	credential := &streamCredential{request: r, admitted: admitted, workspace: workspace.URLKey, workspaceID: workspace.ID, end: end, heartbeat: make(chan time.Time, 1), checkedAt: admitted.checkedAt}
 	if admitted.apiKey == nil {
 		credential.session = store.StreamSession{WorkspaceID: workspace.ID, SessionHash: store.SessionHash(admitted.sessionToken), UserID: admitted.userID}
 	}
@@ -229,17 +229,20 @@ func (s *server) readStreamCredentials(ctx context.Context, read *streamCredenti
 		switch answer := answers[i]; {
 		case answer.failed != nil:
 			read.failed[credential] = answer.failed
+			if read.sweep {
+				credential.checkedAt = time.Time{}
+			}
 		case answer.refused != nil:
 			credential.ended = answer.refused
 			ended = append(ended, credential)
 		case read.number > credential.staleThrough:
 			credential.checkedAt, credential.epoch, credential.expiresAt = read.began, answer.epoch, answer.expiresAt
-			// An idle stream consumes the sweep's proof now or waits for the next one.
-			if read.sweep {
-				select {
-				case credential.heartbeat <- read.began:
-				default:
-				}
+		}
+		// A pending tick wakes the handler, which checks freshness at delivery.
+		if read.sweep && credential.ended == nil {
+			select {
+			case credential.heartbeat <- read.began:
+			default:
 			}
 		}
 	}

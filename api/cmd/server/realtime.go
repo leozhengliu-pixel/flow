@@ -872,6 +872,9 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 					s.realtime.cleanupPresence(workspace)
 				}
 			}
+			if !s.streamWritable(w, r) {
+				return
+			}
 			// A named event (not a comment): browsers expose it to the page,
 			// which reconnects a stream that stops sending it (a proxy can keep
 			// a dead upstream's connection open). It has no id, so it never
