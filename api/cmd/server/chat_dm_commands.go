@@ -186,42 +186,25 @@ func (s *server) chatDMInbox(ctx context.Context, dm chatDMRequest) error {
 	if !ok {
 		return chatInvalid("workspace unavailable")
 	}
-	_, access, err := s.store.IssueQueryAccess(ctx, dm.target.Workspace, dm.identity.UserID)
-	if errors.Is(err, store.ErrAuthForbidden) {
+	page, err := s.queryReadableNotifications(ctx, store.NotificationQuery{Workspace: dm.target.Workspace, UserID: dm.identity.UserID, Limit: 10})
+	if accessRefused(err) {
 		return s.chatDMFailure(ctx, dm, &chatMutationError{Status: http.StatusForbidden})
 	}
 	if err != nil {
 		return err
 	}
-	page, err := s.store.QueryNotifications(ctx, store.NotificationQuery{Workspace: dm.target.Workspace, UserID: dm.identity.UserID, Limit: 10})
-	if err != nil {
-		return err
-	}
-	issueIDs := []string{}
 	for _, notification := range page.Notifications {
-		if notification.IssueID != "" && notification.ReviewID == "" {
-			issueIDs = append(issueIDs, notification.IssueID)
+		id := notification.IssueID
+		if id == "" || notification.ReviewID != "" || slices.ContainsFunc(data.Issues, func(issue domain.Issue) bool { return issue.ID == id }) {
+			continue
 		}
-	}
-	visible := map[string]bool{}
-	if len(issueIDs) > 0 {
-		if visible, err = s.store.VisibleIssueRecordIDs(ctx, store.IssueRecordQuery{Workspace: dm.target.Workspace, Access: &access}, issueIDs); err != nil {
-			return err
-		}
-		for _, id := range issueIDs {
-			if visible[id] && !slices.ContainsFunc(data.Issues, func(issue domain.Issue) bool { return issue.ID == id }) {
-				if issue, err := s.store.IssueRecord(ctx, dm.target.Workspace, id); err == nil {
-					data.Issues = append(data.Issues, issue)
-				}
-			}
+		if issue, err := s.store.IssueRecord(ctx, dm.target.Workspace, id); err == nil {
+			data.Issues = append(data.Issues, issue)
 		}
 	}
 	root := s.chatDMWorkspaceURL(dm.target.Workspace, "")
 	lines := []string{}
 	for _, notification := range page.Notifications {
-		if notification.IssueID != "" && notification.ReviewID == "" && !visible[notification.IssueID] {
-			continue
-		}
 		if display != nil && notification.ReviewID != "" {
 			if err := display.LoadReview(ctx, notification.ReviewID); err != nil {
 				return err

@@ -427,8 +427,8 @@ func (s *server) appBaseURL() string {
 }
 
 func (s *server) dispatchWebhookEvent(workspace string, event domain.DomainEvent) {
-	if applicationWebhookLifecycleEvent(event.Type) {
-		s.goBackground(func(ctx context.Context) { s.reconcileApplicationWebhooks(ctx, workspace) })
+	if changes, members := applicationWebhookLifecycleEvent(event.Type); changes {
+		s.queueApplicationWebhookReconcile(workspace, members)
 	}
 	if strings.HasPrefix(event.Type, "issue.") && len(event.PreviousValues) > 0 {
 		s.dispatchAppAssignmentNotifications(workspace, event, snapshotEntity(event))
@@ -574,9 +574,14 @@ func (s *server) enqueueWebhookEvent(ctx context.Context, workspace string, hook
 			log.Printf("Flow webhook envelope id=%s event=%s: %v", webhook.ID, event.eventType, err)
 			continue
 		}
+		teams := event.publicTeamIDs
+		if webhook.ManagedBy == "application" && len(event.teamIDs) > 0 {
+			// The teams that admitted the event above, for the check of each attempt.
+			teams = event.teamIDs
+		}
 		s.queueWebhookDelivery(ctx, workspace, webhook, domain.WebhookDelivery{
 			ID: webhookDeliveryID(webhook.ID, event.eventID), Kind: domain.WebhookDeliveryKindEvent, EventID: event.eventID,
-			EventType: webhookTypeName(event.resource), Action: event.action, Payload: body, PublicTeamIDs: event.publicTeamIDs,
+			EventType: webhookTypeName(event.resource), Action: event.action, Payload: body, PublicTeamIDs: teams,
 		})
 	}
 }
@@ -620,7 +625,7 @@ func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, web
 			if !public {
 				return false
 			}
-		} else if webhook.AuditLog || webhook.ManagedBy == "application" {
+		} else if webhook.AuditLog {
 			delivery.PublicTeamIDs = nil
 		}
 	}
@@ -966,7 +971,10 @@ func (s *server) describeWebhookEvent(ctx context.Context, workspace string, eve
 	if deleted && result.action == "update" {
 		result.action = "remove"
 	}
-	result.publicTeamIDs = s.webhookEventTeamScope(ctx, workspace, event, result.teamIDs, input, entity)
+	var err error
+	if result.publicTeamIDs, err = s.webhookEventTeamScope(ctx, workspace, event, result.teamIDs, input, entity); err != nil {
+		log.Printf("Flow webhook team scope workspace=%s event=%s: %v", workspace, event.ID, err)
+	}
 	return result
 }
 
@@ -1264,6 +1272,7 @@ func (s *server) processDueWebhookDeliveries(ctx context.Context, now time.Time)
 		}
 		return
 	}
+	ctx = context.WithValue(ctx, applicationGrantScansKey{}, applicationGrantScans{})
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			return
@@ -1634,6 +1643,8 @@ func withoutRealtimeOnlyFields(eventType string, payload json.RawMessage) json.R
 	switch eventType {
 	case "issue.deleted":
 		names = []string{"issueAccess", "issueIds"}
+	case "issue.batch_updated", "issue.permissions_updated", "issue.permission_updated", "issue.permission_deleted", "issue.shared", "issue.unshared":
+		names = []string{"issueAccess"}
 	case "label.deleted", "issue_label.deleted", "label_group.deleted":
 		names = []string{"deletedScope", "deletedLabelScopes"}
 	default:
@@ -1652,6 +1663,10 @@ func withoutRealtimeOnlyFields(eventType string, payload json.RawMessage) json.R
 	}
 	if !changed {
 		return payload
+	}
+	if len(fields) == 0 && (eventType == "issue.shared" || eventType == "issue.unshared") {
+		// These events have no input of their own.
+		return json.RawMessage(`null`)
 	}
 	stripped, err := json.Marshal(fields)
 	if err != nil {

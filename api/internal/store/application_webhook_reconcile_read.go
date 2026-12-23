@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"reflect"
 	"slices"
@@ -13,10 +14,9 @@ import (
 
 // BeginApplicationWebhookReconcileRead owns the installed inputs of the
 // application webhook reconcile: the workspace identity, every
-// application-managed webhook whole and in order, the live grants (not
-// revoked, with a client) as client/user headers in order, and the IDs of the
-// teams a grant reaches (not private, archived or retired) in order. The
-// reconcile reads nothing else of them, so the selection keeps its decisions.
+// application-managed webhook whole and in order, and the live grants (not
+// revoked, with a client) as client/user headers in order. The reconcile reads
+// nothing else of them, so the selection keeps its decisions.
 func (s *SQLiteStore) BeginApplicationWebhookReconcileRead(ctx context.Context, workspace string, hasConfiguredHooks bool) (_ *WebhookDeliveryRead, found bool, err error) {
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	read, found, err := s.BeginWebhookDeliveryRead(ctx, workspace, false)
@@ -56,8 +56,7 @@ func (s *SQLiteStore) BeginApplicationWebhookReconcileRead(ctx context.Context, 
 	if !hasConfiguredHooks && len(read.Data.Webhooks) == 0 {
 		return read, true, ctx.Err()
 	}
-	// Headers of revoked or client-less grants and of unreachable teams are
-	// visited, never retained.
+	// Headers of revoked or client-less grants are visited, never retained.
 	texts := func(record metadataLogicalNode, names ...string) ([]string, error) {
 		values := make([]string, len(names))
 		cost := uint64(512)
@@ -117,37 +116,81 @@ func (s *SQLiteStore) BeginApplicationWebhookReconcileRead(ctx context.Context, 
 	if err != nil {
 		return nil, true, err
 	}
-	if !hasConfiguredHooks || len(read.Data.OAuthAuthorizations) == 0 {
-		return read, true, ctx.Err()
+	return read, true, ctx.Err()
+}
+
+// ApplicationGrantTeams names, for each of the people who can still sign in to
+// the workspace, the public teams that person may read. An application they
+// authorized for themselves gets webhook events of these teams. Development
+// workspaces keep their members elsewhere, so there everyone reads them all.
+func (s *SQLiteStore) ApplicationGrantTeams(ctx context.Context, workspace string, userIDs []string, development bool) (map[string][]string, error) {
+	result := make(map[string][]string, len(userIDs))
+	if len(userIDs) == 0 {
+		return result, ctx.Err()
 	}
-	err = read.field("teams").Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
-		private, err := issueHotField(ctx, record, "Private")
+	if s.metadataResidency != nil {
+		ctx = trackMetadataWorkDemand(ctx)
+		admitted, release, err := s.admitMetadataWork(ctx, visibilityPolicy)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		ctx = admitted
+	}
+	data, found, err := s.visibilityPolicy(workspace)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, ErrAuthForbidden
+	}
+	scope, public := NewDocumentLinkScope(data.Teams, data.TeamSettings), []string{}
+	for _, team := range data.Teams {
+		if team.ArchivedAt == nil && team.RetiredAt == nil && !scope.TeamClosed(team.ID) {
+			public = append(public, team.ID)
+		}
+	}
+	slices.Sort(public)
+	if development {
+		for _, id := range userIDs {
+			result[id] = public
+		}
+		return result, ctx.Err()
+	}
+	read := func(ids []string) error {
+		people, args := bindList("m.user_id", ids)
+		// Members read every public team, guests only those they were added to.
+		rows, err := s.db.QueryContext(ctx, `SELECT m.user_id,m.role,t.team_id FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id
+			LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id AND m.role IN ('guest','app')
+			WHERE m.workspace_id=? AND m.status='active' AND u.active=1 AND u.deleted_at IS NULL AND `+people, append([]any{data.Workspace.ID}, args...)...)
 		if err != nil {
 			return err
 		}
-		if private.typ == nil || private.typ.Kind() != reflect.Bool {
-			return ErrMetadataRecordQuery
-		}
-		flag, err := private.Value(ctx, 4096)
-		if err != nil || flag.Bool() {
-			return err
-		}
-		for _, name := range []string{"ArchivedAt", "RetiredAt"} {
-			if live, err := absent(record, name); err != nil || !live {
+		defer rows.Close()
+		for rows.Next() {
+			var id, role string
+			var team sql.NullString
+			if err := rows.Scan(&id, &role, &team); err != nil {
 				return err
 			}
+			if role != "guest" && role != "app" {
+				result[id] = public
+				continue
+			}
+			teams := result[id]
+			if _, readable := slices.BinarySearch(public, team.String); readable {
+				teams = append(teams, team.String)
+			}
+			result[id] = teams
 		}
-		values, err := texts(record, "ID")
-		if err != nil {
-			return err
-		}
-		read.Data.Teams = append(read.Data.Teams, domain.Team{ID: values[0]})
-		return nil
-	})
-	if err != nil {
-		return nil, true, err
+		return rows.Err()
 	}
-	return read, true, nil
+	for start := 0; start < len(userIDs); start += 500 {
+		if err := read(userIDs[start:min(start+500, len(userIDs))]); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
 }
 
 // BeginApplicationWebhookInstallationsRead resolves only the active external

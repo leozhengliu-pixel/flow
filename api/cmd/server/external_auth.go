@@ -360,7 +360,7 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 			if s.scimManagesMember(r.Context(), membership.Workspace.ID, session.User.ID) {
 				continue // SCIM provisioning owns this member's role
 			}
-			if err := s.store.UpdateMemberRole(r.Context(), membership.Workspace.ID, session.User.ID, role); err != nil {
+			if err := s.setMemberRole(r.Context(), membership.Workspace.ID, membership.Workspace.URLKey, session.User.ID, role); err != nil {
 				writeError(w, http.StatusForbidden, "could not apply identity role")
 				return
 			}

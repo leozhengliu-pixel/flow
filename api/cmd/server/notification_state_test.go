@@ -72,8 +72,19 @@ func TestScaleRecipientPermissionDifferential(t *testing.T) {
 			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p14.seeded", "", nil, func(data *domain.Bootstrap) error {
 				data.APIKeys = append(data.APIKeys, domain.APIKey{ID: idgen.New("p14-key-"), SecretHash: secretHash(empty), CreatorID: f.data.Viewer.ID, Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{}})
 				now := time.Now().UTC()
+				project := idgen.New("p14-project-")
+				data.Projects = append(data.Projects, domain.Project{ID: project, SlugID: project, Name: "Project outside the selected team", TeamIDs: []string{data.Teams[0].ID}})
 				for _, p := range principals {
-					data.Notifications = append(data.Notifications, domain.Notification{ID: idgen.New("p14-notification-"), RecipientID: p.user.ID, Actor: domain.User{ID: "hidden-actor", Name: "Hidden actor"}, SourceID: "old-private-slug", IssueID: "hidden-reference", CreatedAt: now, UpdatedAt: now})
+					counted := domain.Notification{ID: idgen.New("p14-notification-"), RecipientID: p.user.ID, Actor: domain.User{ID: "hidden-actor", Name: "Hidden actor"}, SourceID: "old-private-slug", CreatedAt: now, UpdatedAt: now}
+					if p.user.ID == f.data.Viewer.ID {
+						// The keys act for this person. One limited to other teams
+						// cannot open the project.
+						counted.SourceType, counted.SourceID, counted.ProjectID = "project", project, project
+					}
+					// Its issue is gone, so nobody can open what it is about.
+					leftOver := counted
+					leftOver.ID, leftOver.IssueID = idgen.New("p14-notification-"), "hidden-reference"
+					data.Notifications = append(data.Notifications, counted, leftOver)
 				}
 				return nil
 			}); err != nil {

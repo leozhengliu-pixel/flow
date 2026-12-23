@@ -24,9 +24,10 @@ func readLeafBusy(w http.ResponseWriter, err error) bool {
 }
 
 // getBoundedSharedIssue owns the selected issue, its comments and the
-// workspace through the final write. The public token is the only authority:
-// no session or credential participates, and every failure other than a
-// bounded refusal keeps BootstrapFor's indistinguishable 404.
+// workspace through the final write. The public token is the only authority,
+// while the issue's present team allows sharing: no session or credential
+// participates, and every failure other than a bounded refusal keeps
+// BootstrapFor's indistinguishable 404.
 func (s *server) getBoundedSharedIssue(w http.ResponseWriter, r *http.Request) {
 	workspace := strings.TrimSpace(r.URL.Query().Get("workspace"))
 	if workspace == "" {

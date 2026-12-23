@@ -70,6 +70,8 @@ type deliveryOutcomesCase struct {
 	secret    string
 	status    int
 	workspace string
+	// lastAttempt expects that no automatic attempt follows a failure.
+	lastAttempt bool
 	// peerClaim runs on the claim lock, before the claim callback.
 	peerClaim func(data *domain.Bootstrap)
 	// peerNetwork runs while the outbound request is held.
@@ -86,6 +88,10 @@ func deliveryOutcomesCases() []deliveryOutcomesCase {
 		{name: "failed-retry", secret: "sw510-config-value", status: http.StatusBadGateway},
 		{name: "failed-final-attempt", secret: "sw510-config-value", status: http.StatusInternalServerError,
 			seed: func(data *domain.Bootstrap, _, _ string) { data.IntegrationDeliveries[0].Attempts = 7 }},
+		{name: "failed-retry-after-two-days", secret: "sw510-config-value", status: http.StatusBadGateway, lastAttempt: true,
+			seed: func(data *domain.Bootstrap, _, _ string) {
+				data.IntegrationDeliveries[0].CreatedAt = data.IntegrationDeliveries[0].CreatedAt.Add(-48 * time.Hour)
+			}},
 		{name: "delivered-after-final-failure-window", secret: "sw510-config-value", status: http.StatusOK,
 			seed: func(data *domain.Bootstrap, _, _ string) {
 				data.IntegrationDeliveries[0].Attempts, data.IntegrationDeliveries[0].Status = 7, "pending"
@@ -170,7 +176,7 @@ func deliveryOutcomesCases() []deliveryOutcomesCase {
 
 func deliveryOutcomesSeed(t *testing.T, repo *store.SQLiteStore, workspace, id, connection, replacement, endpoint, other string, test deliveryOutcomesCase) {
 	t.Helper()
-	at := time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
+	at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
 	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw510_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.WorkspaceSettings.HIPAACompliance = false
 		data.Webhooks = []domain.Webhook{{ID: id + "-hook", Enabled: true, URL: "https://example.invalid/hook"}}
@@ -382,7 +388,9 @@ func deliveryOutcomesRun(t *testing.T, repo, peer *store.SQLiteStore, workspace,
 		selected.Status, selected.LastError, selected.NextAttemptAt = "delivered", "", nil
 		if test.status >= 300 {
 			selected.Status, selected.LastError = "failed", fmt.Sprintf("HTTP %d", test.status)
-			selected.NextAttemptAt = new(result.UpdatedAt.Add(time.Duration(1<<min(selected.Attempts, 6)) * time.Minute))
+			if !test.lastAttempt {
+				selected.NextAttemptAt = new(result.UpdatedAt.Add(time.Duration(1<<min(selected.Attempts, 6)) * time.Minute))
+			}
 		}
 		if !result.UpdatedAt.After(selected.UpdatedAt) || !reflect.DeepEqual(stored.IntegrationDeliveries[0], result) {
 			t.Fatal("retry result lacks a new timestamp or differs from the persisted delivery")

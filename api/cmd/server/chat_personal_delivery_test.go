@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -78,6 +79,44 @@ func TestChatPersonalAggregatedDelivery(t *testing.T) {
 	}
 }
 
+func unreadablePersonalIdentity(t *testing.T, f *chatWorkflowFixture, db *scaleDatabase) {
+	t.Helper()
+	query := "UPDATE chat_identities SET payload=? WHERE connection_id=? AND user_id=?"
+	if db.config.Driver == "postgres" || db.config.Driver == "postgresql" {
+		query = "UPDATE chat_identities SET payload=$1 WHERE connection_id=$2 AND user_id=$3"
+	}
+	if _, err := db.sqlDB(t).ExecContext(t.Context(), query, []byte("{"), f.record.ConnectionID, f.identity.UserID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestChatPersonalFinalFailure(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "final-read", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(t.Context(), db.key)
+	now := time.Now().Add(time.Second)
+	var job domain.ChatJob
+	for range 8 {
+		job = personalClaim(t, db, now)
+		now = job.LeaseUntil.Add(time.Second)
+	}
+	unreadablePersonalIdentity(t, f, db)
+	if err := f.s.processChatClaimedJob(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	rows := db.query(t, "SELECT status FROM chat_jobs WHERE id=?", job.ID)
+	var status string
+	if !rows.Next() || rows.Scan(&status) != nil {
+		rows.Close()
+		t.Fatal("missing personal job")
+	}
+	rows.Close()
+	d, _ := chatPersonalDelivery(t, f, "final-read")
+	if status != "failed" || d.Status != "failed" || d.Attempts != 1 || d.Error != chatPersonalDeliveryFailure || len(f.sent) != 0 {
+		t.Fatalf("job=%s delivery=%s attempts=%d reason=%q sends=%d", status, d.Status, d.Attempts, d.Error, len(f.sent))
+	}
+}
+
 func TestChatPersonalFinalLease(t *testing.T) {
 	f, db, issue := personalNoticeFixture(t)
 	chatPersonalNotify(t, f, f.identity.UserID, "last-attempt", "assignments", issue.ID)
@@ -106,9 +145,10 @@ func TestChatPersonalFinalLease(t *testing.T) {
 	if status != "failed" {
 		t.Fatal("expired job status", status)
 	}
+	personalDue(t, f, db, "last-attempt", 0)
 	chatPersonalRun(t, f)
 	d, ok := chatPersonalDelivery(t, f, "last-attempt")
-	if !ok || d.Status != "failed" || d.Error != chatPersonalDeliveryFailure || len(f.sent) != 0 {
+	if !ok || d.Status != "failed" || d.Error != "chat_delivery_unconfirmed" || len(f.sent) != 0 {
 		t.Fatalf("after eight claims job=%s delivery=%s error=%q sends=%d", status, d.Status, d.Error, len(f.sent))
 	}
 }
@@ -200,6 +240,14 @@ func TestChatPersonalReplacedClaim(t *testing.T) {
 	chatPersonalNotify(t, f, f.identity.UserID, "updated", "assignments", issue.ID)
 	f.s.dispatchChatNotifications(t.Context(), db.key)
 	first := personalClaim(t, db, time.Now().Add(time.Second))
+	d0, _ := chatPersonalDelivery(t, f, "updated")
+	if err := db.repo.MutateNotificationDelivery(t.Context(), db.key, d0.ID, func(d *domain.NotificationDelivery) error {
+		later := time.Now().UTC().Add(time.Minute)
+		d.NextAttemptAt = &later
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.chat_personal", "updated", nil, func(data *domain.Bootstrap) error {
 		for i := range data.Notifications {
 			n := &data.Notifications[i]
@@ -213,6 +261,9 @@ func TestChatPersonalReplacedClaim(t *testing.T) {
 		return fmt.Errorf("missing notice")
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if d, _ := chatPersonalDelivery(t, f, "updated"); d.NextAttemptAt != nil {
+		t.Fatal("new occurrence retained recovery time")
 	}
 	f.s.dispatchChatNotifications(t.Context(), db.key)
 	if err := f.s.processChatClaimedJob(t.Context(), first); err != nil {
@@ -365,14 +416,8 @@ func TestChatPersonalIdentityOutage(t *testing.T) {
 	chatPersonalNotify(t, f, f.identity.UserID, "a-waiting", "assignments", issue.ID)
 	chatPersonalNotify(t, f, other, "b-ready", "assignments", issue.ID)
 	// Keep the first identity row present but unreadable across two ticks.
-	query := "UPDATE chat_identities SET payload=? WHERE connection_id=? AND user_id=?"
-	if db.config.Driver == "postgres" || db.config.Driver == "postgresql" {
-		query = "UPDATE chat_identities SET payload=$1 WHERE connection_id=$2 AND user_id=$3"
-	}
-	if _, err := db.sqlDB(t).ExecContext(t.Context(), query, []byte("{"), f.record.ConnectionID, f.identity.UserID); err != nil {
-		t.Fatal(err)
-	}
-	for tick, want := range []int{2, 1} {
+	unreadablePersonalIdentity(t, f, db)
+	for tick, want := range []int{2, 0, 1} {
 		reads := 0
 		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 			if strings.Contains(query, "FROM chat_identities") && strings.Contains(query, "user_id=?") {
@@ -391,18 +436,14 @@ func TestChatPersonalIdentityOutage(t *testing.T) {
 		if d.Status != "pending" || d.Attempts != 0 || d.Error != "" || otherDelivery.Status != "delivered" || len(f.sent) != 1 {
 			t.Fatalf("tick %d waiting=%s attempts=%d reason=%s ready=%s sends=%d", tick, d.Status, d.Attempts, d.Error, otherDelivery.Status, len(f.sent))
 		}
-		// After an hour of failed lookups the notice still waits. No send
-		// attempt or message retry window starts until the identity can be read.
-		if tick == 0 {
-			if err := db.repo.MutateNotificationDelivery(t.Context(), db.key, d.ID, func(current *domain.NotificationDelivery) error {
-				current.CreatedAt = time.Now().UTC().Add(-time.Hour)
-				current.UpdatedAt = current.CreatedAt
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
+		if d.NextAttemptAt == nil || time.Until(*d.NextAttemptAt) < 50*time.Second {
+			t.Fatal("lookup was not deferred for a minute")
+		}
+		if tick == 1 {
+			personalDue(t, f, db, "a-waiting", time.Minute)
 		}
 	}
+	personalDue(t, f, db, "a-waiting", 2*time.Minute)
 	if err := db.repo.PutChatIdentity(t.Context(), db.key, f.record.ConnectionID, f.identity); err != nil {
 		t.Fatal(err)
 	}
@@ -440,5 +481,160 @@ func TestChatPersonalLegacyLookup(t *testing.T) {
 	chatPersonalRun(t, f)
 	if got, _ := chatPersonalDelivery(t, f, "legacy"); got.Status != "failed" || got.Error != "chat_delivery_unconfirmed" || len(f.sent) != 1 {
 		t.Fatalf("next status=%s reason=%s sends=%d", got.Status, got.Error, len(f.sent))
+	}
+}
+
+// Move the next check into the past without changing an active claim.
+func personalDue(t *testing.T, f *chatWorkflowFixture, db *scaleDatabase, id string, age time.Duration) {
+	t.Helper()
+	d, _ := chatPersonalDelivery(t, f, id)
+	if err := db.repo.MutateNotificationDelivery(t.Context(), db.key, d.ID, func(current *domain.NotificationDelivery) error {
+		past := time.Now().UTC().Add(-time.Second)
+		current.NextAttemptAt = &past
+		if age > 0 {
+			current.UpdatedAt = past.Add(-age)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestChatPersonalRename(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "rename", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(t.Context(), db.key)
+	data, _ := db.repo.BootstrapFor(db.key)
+	data.Workspace.URLKey = db.key + "-new"
+	ctx, scope := store.WithColdScope(t.Context(), "PATCH /api/workspaces/{workspaceKey}")
+	defer scope.Close()
+	if _, err := db.repo.UpdateWorkspace(ctx, db.key, data.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	db.key = data.Workspace.URLKey
+	db.workspaces[0], f.record.WorkspaceKey = db.key, db.key
+	job := personalClaim(t, db, time.Now().Add(time.Second))
+	if err := f.s.processChatClaimedJob(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := chatPersonalDelivery(t, f, "rename"); d.Status != "delivered" || len(f.sent) != 1 {
+		t.Fatalf("after rename status=%s sends=%d", d.Status, len(f.sent))
+	}
+}
+
+func TestChatPersonalReceipt(t *testing.T) {
+	for _, mode := range []string{"timeout", "window", "actions"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue := personalNoticeFixture(t)
+			chatPersonalNotify(t, f, f.identity.UserID, "receipt", "assignments", issue.ID)
+			f.s.dispatchChatNotifications(t.Context(), db.key)
+			job := personalClaim(t, db, time.Now().Add(time.Second))
+			if mode != "window" {
+				for job.Attempts < 8 {
+					job = personalClaim(t, db, job.LeaseUntil.Add(time.Second))
+				}
+			}
+			transport := http.DefaultTransport
+			defer func() { http.DefaultTransport = transport }()
+			calls := 0
+			http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
+				if !strings.HasSuffix(r.URL.Path, "/im/v1/messages") {
+					return transport.RoundTrip(r)
+				}
+				calls++
+				if mode == "timeout" {
+					return nil, context.DeadlineExceeded
+				}
+				if mode == "window" {
+					res := chatTestResponse(503, `{"code":503}`)
+					res.Header.Set("Retry-After", "3600")
+					return res, nil
+				}
+				res, err := transport.RoundTrip(r)
+				if err == nil {
+					res.Body.Close()
+					// The message was accepted, but the controls cannot be attached without a chat ID.
+					res.Body = io.NopCloser(strings.NewReader(`{"code":0,"data":{"message_id":"accepted"}}`))
+				}
+				return res, err
+			})
+			if err := f.s.processChatClaimedJob(t.Context(), job); err != nil {
+				t.Fatal(err)
+			}
+			d, _ := chatPersonalDelivery(t, f, "receipt")
+			if calls != 1 || d.Attempts != 1 {
+				t.Errorf("calls=%d delivery attempts=%d", calls, d.Attempts)
+			}
+			if mode == "actions" {
+				if len(f.sent) != 1 || chatCardActionIDs(t, f, fmt.Sprint(f.sent[0]["content"]))[chatQuickAssign] == "" {
+					t.Fatal("expected controls")
+				}
+				if d.Status != "delivered" || d.DeliveredAt == nil {
+					t.Fatalf("accepted card status=%s reason=%s", d.Status, d.Error)
+				}
+			} else if d.Status != "failed" || d.Error != "chat_delivery_unconfirmed" {
+				t.Fatalf("status=%s reason=%s", d.Status, d.Error)
+			}
+		})
+	}
+}
+
+func TestChatPersonalRecoverySchedule(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "schedule", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(t.Context(), db.key)
+	d, _ := chatPersonalDelivery(t, f, "schedule")
+	if d.NextAttemptAt == nil || d.NextAttemptAt.Sub(d.UpdatedAt) != time.Minute {
+		t.Error("claim needs a recovery time one minute ahead")
+	}
+	personalDue(t, f, db, "schedule", 0)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "SELECT status FROM chat_jobs") {
+			cancel()
+		}
+	})
+	f.s.dispatchChatNotifications(ctx, db.key)
+	current, _ := chatPersonalDelivery(t, f, "schedule")
+	if ctx.Err() == nil || current.NextAttemptAt == nil || time.Until(*current.NextAttemptAt) < 50*time.Second || !current.UpdatedAt.Equal(d.UpdatedAt) || current.Status != "delivering" {
+		t.Fatalf("job read=%v status=%s next=%v", ctx.Err(), current.Status, current.NextAttemptAt)
+	}
+}
+
+func TestChatPersonalLookupLimit(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "hour", "assignments", issue.ID)
+	unreadablePersonalIdentity(t, f, db)
+	f.s.dispatchChatNotifications(t.Context(), db.key)
+	// An hour of unsuccessful account reads ends the delivery without sending.
+	personalDue(t, f, db, "hour", time.Hour)
+	chatPersonalRun(t, f)
+	d, _ := chatPersonalDelivery(t, f, "hour")
+	if d.Status != "failed" || d.Error != "chat_account_lookup_failed" || len(f.sent) != 0 {
+		t.Fatalf("after one hour status=%s reason=%s sends=%d", d.Status, d.Error, len(f.sent))
+	}
+}
+
+func TestChatPersonalSecondProvider(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "second-provider", "assignments", issue.ID)
+	second := f.record
+	second.Provider = "lark"
+	second.ConnectionID += "-second"
+	second.AppID += "-second"
+	if err := db.repo.PutChatIntegration(t.Context(), second); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.repo.PutChatIdentity(t.Context(), db.key, second.ConnectionID, f.identity); err != nil {
+		t.Fatal(err)
+	}
+	if chatPersonalProviders()[0] != f.record.Provider {
+		t.Fatal("expected fixture provider first")
+	}
+	unreadablePersonalIdentity(t, f, db)
+	f.s.dispatchChatNotifications(t.Context(), db.key)
+	if job := personalClaim(t, db, time.Now().Add(time.Second)); job.ConnectionID != second.ConnectionID {
+		t.Fatal("expected second account")
 	}
 }

@@ -1226,7 +1226,11 @@ func applyMeetingInput(item *domain.Meeting, input meetingInput) {
 }
 
 func (s *server) listMeetings(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
+	data, err := s.workspaceDataWithError(r)
+	if err != nil {
+		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+		return
+	}
 	items := settingCollection[domain.Meeting](data, meetingsSettingsKey)
 	items = slices.DeleteFunc(items, func(item domain.Meeting) bool { return !scopedTeamsVisible(data, item.TeamIDs) })
 	slices.SortStableFunc(items, func(a, b domain.Meeting) int { return b.StartsAt.Compare(a.StartsAt) })
@@ -1328,19 +1332,28 @@ func (s *server) deleteMeeting(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listFeedItems(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
-	items := settingCollection[domain.FeedItem](data, feedSettingsKey)
+	data, err := s.workspaceDataWithError(r)
+	if err != nil {
+		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+		return
+	}
+	items := store.ContentFeed(data.Settings)
+	visible := teamSet(data)
 	types := strings.Split(r.URL.Query().Get("types"), ",")
 	teamID := strings.TrimSpace(r.URL.Query().Get("teamId"))
 	items = slices.DeleteFunc(items, func(item domain.FeedItem) bool {
 		if !scopedTeamsVisible(data, item.TeamIDs) {
 			return true
 		}
-		if teamID != "" && !slices.Contains(item.TeamIDs, teamID) {
+		if teamID != "" && !(visible[teamID] && slices.Contains(item.TeamIDs, teamID)) {
 			return true
 		}
 		return len(types) > 0 && types[0] != "" && !slices.Contains(types, item.Type)
 	})
+	for index := range items {
+		// A post or meeting may also name teams this reader cannot see.
+		items[index].TeamIDs = slices.DeleteFunc(slices.Clone(items[index].TeamIDs), func(id string) bool { return !visible[id] })
+	}
 	slices.SortStableFunc(items, func(a, b domain.FeedItem) int { return b.CreatedAt.Compare(a.CreatedAt) })
 	writeContentPage(w, r, items)
 }

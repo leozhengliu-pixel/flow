@@ -137,8 +137,8 @@ func (s *SQLiteStore) MutateNotificationDelivery(ctx context.Context, workspace,
 }
 
 // PersonalChatJobID identifies one claim across provider and account changes.
-func PersonalChatJobID(workspace, id string, at time.Time) string {
-	return ChatRecordID("personal", workspace, id, at.UTC().Format(time.RFC3339Nano))
+func PersonalChatJobID(id string, at time.Time) string {
+	return ChatRecordID("personal", id, at.UTC().Format(time.RFC3339Nano))
 }
 
 func (s *SQLiteStore) ClaimPersonalChatDelivery(ctx context.Context, pending domain.NotificationDelivery, job domain.ChatJob) error {
@@ -146,7 +146,8 @@ func (s *SQLiteStore) ClaimPersonalChatDelivery(ctx context.Context, pending dom
 		if d.Channel != "chat" || d.Status != "pending" || d.RecipientID != pending.RecipientID || !d.UpdatedAt.Equal(pending.UpdatedAt) {
 			return ErrNoMutation
 		}
-		d.Status, d.UpdatedAt, d.Error, d.DeliveredAt, d.NextAttemptAt = "delivering", job.RunAt, "", nil, nil
+		check := job.RunAt.Add(time.Minute)
+		d.Status, d.UpdatedAt, d.Error, d.DeliveredAt, d.NextAttemptAt = "delivering", job.RunAt, "", nil, &check
 		inserted, err := enqueueChatJob(ctx, tx, job)
 		if err != nil {
 			return err
@@ -171,7 +172,7 @@ func (s *SQLiteStore) WithPersonalChatDelivery(ctx context.Context, job domain.C
 		if d.Channel != "chat" || d.Status != "delivering" {
 			return ErrNoMutation
 		}
-		current := PersonalChatJobID(job.WorkspaceKey, id, d.UpdatedAt)
+		current := PersonalChatJobID(id, d.UpdatedAt)
 		if job.ID != current {
 			if !legacy {
 				return ErrNoMutation
