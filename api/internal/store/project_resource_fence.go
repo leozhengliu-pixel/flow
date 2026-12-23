@@ -612,27 +612,37 @@ func (f *projectResourceFence) lockRecords(ctx context.Context, a *smallRecordAt
 func (f *projectResourceFence) lockPolicy(ctx context.Context, a *smallRecordAttempt, actor domain.Bootstrap) error {
 	return a.tx.measureWriteLock(ctx, func() error {
 		inserting := f.member != nil && f.member.insert
-		if !f.epoch.Valid {
-			// A locking SELECT cannot protect a missing epoch. Reserve the
-			// initial value and then check the winner of a simultaneous insert.
-			if err := a.reserveAuthorizationEpoch(ctx, inserting); err != nil {
+		if authority := writeAuthorityFrom(ctx); f.summarySnapshot && authority != nil {
+			mode := authzEpochShared
+			if inserting {
+				mode = authzEpochExclusive
+			}
+			if err := a.store.lockWriteAuthority(ctx, a.tx, authority, mode); err != nil {
 				return err
 			}
-			f.epoch.Valid = true
-		}
-		epochLock := a.shareLock
-		if inserting {
-			epochLock = a.lock
-		}
-		epoch, err := a.authorizationEpoch(ctx, epochLock)
-		if err != nil {
-			return err
-		}
-		if !epoch.Valid {
-			return ErrRecordJournalCoverage
-		}
-		if epoch != f.epoch {
-			return ErrConcurrentWrite
+		} else {
+			if !f.epoch.Valid {
+				// A locking SELECT cannot protect a missing epoch. Reserve the
+				// initial value and then check the winner of a simultaneous insert.
+				if err := a.reserveAuthorizationEpoch(ctx, inserting); err != nil {
+					return err
+				}
+				f.epoch.Valid = true
+			}
+			epochLock := a.shareLock
+			if inserting {
+				epochLock = a.lock
+			}
+			epoch, err := a.authorizationEpoch(ctx, epochLock)
+			if err != nil {
+				return err
+			}
+			if !epoch.Valid {
+				return ErrRecordJournalCoverage
+			}
+			if epoch != f.epoch {
+				return ErrConcurrentWrite
+			}
 		}
 		if err := f.lockRegistration(ctx, a); err != nil {
 			return err

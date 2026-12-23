@@ -63,7 +63,10 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 			if writeErr == nil && viewer != "" {
 				s.writeProjectBarrier(w, r, postCommit)
 			}
-			if s.restartWrite(r, writeErr) {
+			if errors.Is(writeErr, store.ErrResourceAccessChanged) {
+				if !s.restartWrite(r, writeErr) {
+					issueRecordsErrorFor(w, r, writeErr)
+				}
 				return
 			}
 			respondMutation(w, writeErr, http.StatusOK, projectForTeams(updated, admitted.projectAccess.TeamContentAllowed))

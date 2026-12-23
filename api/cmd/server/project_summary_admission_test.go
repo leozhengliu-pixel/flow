@@ -54,16 +54,30 @@ func TestProjectSummaryAdmissionRace(t *testing.T) {
 	}{
 		{"unrelated", http.StatusOK, 2, 1},
 		{"continuous", http.StatusServiceUnavailable, 2, 0},
+		{"during preparation", http.StatusOK, 2, 1},
+		{"continuous during preparation", http.StatusServiceUnavailable, 2, 0},
 		{"revoked", http.StatusForbidden, 1, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if err := writer.UpdateMemberRole(t.Context(), id, other.ID, "member"); err != nil {
 				t.Fatal(err)
 			}
-			var checks, events atomic.Int64
+			var checks, events, preparations atomic.Int64
 			ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
 				if strings.Contains(q, "INSERT INTO domain_events(") && len(args) >= 3 && args[1] == "project.updated" && args[2] == project {
 					events.Add(1)
+				}
+				if strings.HasSuffix(test.name, "during preparation") && strings.Contains(q, "SELECT m.generation,b.version,e.epoch,") {
+					n := preparations.Add(1)
+					if n == 1 || test.name == "continuous during preparation" {
+						role := "admin"
+						if n%2 == 0 {
+							role = "member"
+						}
+						if err := writer.UpdateMemberRole(t.Context(), id, other.ID, role); err != nil {
+							t.Error(err)
+						}
+					}
 				}
 				if !strings.Contains(q, "FROM workspace_states w CROSS JOIN record_journal_mode m") || !strings.Contains(q, "LEFT JOIN auth_sessions s") {
 					return
@@ -95,6 +109,9 @@ func TestProjectSummaryAdmissionRace(t *testing.T) {
 			}
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, req)
+			if w.Code == http.StatusServiceUnavailable && w.Header().Get("Retry-After") == "" {
+				t.Error("missing Retry-After")
+			}
 			if w.Code != test.status || checks.Load() != test.checks || events.Load() != test.events || refreshes.Load() != 0 {
 				t.Fatalf("status=%d checks=%d events=%d refreshes=%d", w.Code, checks.Load(), events.Load(), refreshes.Load())
 			}

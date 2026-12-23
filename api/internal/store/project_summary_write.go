@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -109,6 +110,12 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 			return err
 		}
 		a.base.revision = f.revision
+		// The answer uses the team policy from admission. A retry with
+		// another epoch needs a new admission as well as a new preimage.
+		authority := writeAuthorityFrom(ctx)
+		if authority != nil && (authority.workspaceID != a.base.workspaceID || authority.epoch != f.generation+":"+strconv.FormatInt(f.epoch.Int64, 10)) {
+			return ErrResourceAccessChanged
+		}
 		f.summarySnapshot = true
 		var actor domain.Bootstrap
 		if err := f.authorize(ctx, a, &actor); err != nil {
@@ -324,6 +331,11 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 			}
 			return syncMetadataSearchDocument(ctx, a.tx, workspace, "projects", id, raw)
 		}, func() error {
+			if authority != nil {
+				if err := authority.CheckDeadline(); err != nil {
+					return err
+				}
+			}
 			// The session row is locked, but wall-clock expiry need not
 			// change any counter while the journal or search index is written.
 			if f.expires != nil && !f.expires.After(time.Now()) {
@@ -374,6 +386,9 @@ func (f *projectResourceFence) checkSummaryPreparation(ctx context.Context, a *s
 		return &errRecordVersionConflict{keys: []metadataRecordKey{{"projects", f.project.ID}}}
 	}
 	if f.epoch.Valid && epoch.Valid && epoch.Int64 > f.epoch.Int64 {
+		if writeAuthorityFrom(ctx) != nil {
+			return ErrResourceAccessChanged
+		}
 		// Preserve the same error precedence as the final fence, even
 		// on the last retry. A suspended member must still be denied.
 		if err := f.lockActor(ctx, a, actor); err != nil {
