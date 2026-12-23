@@ -2,6 +2,20 @@
   "source": "server/paged_realtime.go",
   "unmigrated": 0,
   "consumers": {
+    "keyNotificationEventPayload": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Decides whether a notification event reaches a key limited to selected teams. Bounded metadata reads that one notification through the Inbox's visibility reader (BeginNotificationVisibilityRead) with the key's own access and closes it before the event is written; a failed read sends nothing. PagedWorkspaceMetadata serves only the flag-off branch, filtered like the same key's Inbox. TestRealtimeNotificationFollowsKeyTeams.",
+      "accessors": [
+        "BeginNotificationVisibilityRead",
+        "PagedWorkspaceMetadata"
+      ],
+      "temperature": "hot",
+      "temperatureReason": "Runs for each notification event of the owner of a team-limited key with an open stream.",
+      "callers": [
+        "server/paged_realtime.go:legacyPagedRealtimeEvent"
+      ]
+    },
     "pagedPresenceFor": {
       "owner": "P21",
       "status": "reviewed",

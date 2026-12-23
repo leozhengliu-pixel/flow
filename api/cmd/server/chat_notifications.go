@@ -361,8 +361,11 @@ func (s *server) processChatNotification(ctx context.Context, record domain.Chat
 		return s.chatSendInitiativeUpdate(ctx, record, binding, job, payload)
 	}
 	issue, err := s.store.IssueRecord(ctx, record.WorkspaceKey, payload.IssueID)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		return chatInvalid("notification issue unavailable")
+	}
+	if err != nil {
+		return err
 	}
 	if !chatIssueMatchesBinding(issue, binding) {
 		return nil
@@ -400,6 +403,9 @@ func (s *server) processChatNotification(ctx context.Context, record domain.Chat
 	if payload.Kind == "result" && payload.PersonalOpenID != "" {
 		// Re-check the identity immediately before disclosing an operation result.
 		identity, identityErr := s.store.ChatIdentityForOpenID(ctx, record.WorkspaceKey, record.ConnectionID, payload.PersonalOpenID)
+		if identityErr != nil && !errors.Is(identityErr, sql.ErrNoRows) {
+			return identityErr
+		}
 		if identityErr != nil || identity.TenantKey != record.TenantKey {
 			return chatInvalid("result recipient unbound")
 		}
@@ -636,12 +642,12 @@ func chatNotificationLabel(language, kind string) string {
 }
 
 func (s *server) chatSendIssueCard(ctx context.Context, record domain.ChatIntegrationRecord, binding domain.ChatBinding, issue domain.Issue, key, sourceMessage, kind string) error {
-	return s.chatSendIssueCardFrom(ctx, record, binding, issue, key, sourceMessage, kind, time.Time{})
+	return s.chatSendIssueCardFrom(ctx, record, binding, issue, key, sourceMessage, kind, chatThreadStart{})
 }
 
-// chatSendIssueCardFrom posts the card into the issue's thread in the group
-// (chat_issue_threads.go); a thread it starts mirrors comments from syncFrom.
-func (s *server) chatSendIssueCardFrom(ctx context.Context, record domain.ChatIntegrationRecord, binding domain.ChatBinding, issue domain.Issue, key, sourceMessage, kind string, syncFrom time.Time) error {
+// chatSendIssueCardFrom posts the card into the issue's thread in the group.
+// The start settings apply only when a new root is needed.
+func (s *server) chatSendIssueCardFrom(ctx context.Context, record domain.ChatIntegrationRecord, binding domain.ChatBinding, issue domain.Issue, key, sourceMessage, kind string, start chatThreadStart) error {
 	if s.store.BoundedMetadataEnabled() {
 		var close func()
 		ctx, close = beginMetadataOutputReads(ctx)
@@ -654,7 +660,7 @@ func (s *server) chatSendIssueCardFrom(ctx context.Context, record domain.ChatIn
 	elements := card["elements"].([]map[string]any)
 	label := chatCardText(chatNotificationLabel(chatGroupLanguage(record, binding), kind))
 	card["elements"] = append([]map[string]any{label}, elements...)
-	messageID, err := s.chatSendInIssueThread(ctx, record, binding, issue.ID, key, sourceMessage, chatInteractive(card), syncFrom)
+	messageID, err := s.chatSendInIssueThread(ctx, record, binding, issue.ID, key, sourceMessage, chatInteractive(card), start)
 	if err != nil {
 		return err
 	}
@@ -693,6 +699,9 @@ func (s *server) chatRefreshIssueCards(ctx context.Context, record domain.ChatIn
 		// Always load the current committed state immediately before a PATCH;
 		// delayed events must not restore their old snapshots onto the card.
 		latest, err := s.store.IssueRecord(ctx, record.WorkspaceKey, issue.ID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		if err != nil || !chatIssueMatchesBinding(latest, binding) {
 			return nil
 		}

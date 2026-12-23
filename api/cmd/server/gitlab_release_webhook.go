@@ -241,6 +241,8 @@ func (s *server) applyGitLabReleaseHook(w http.ResponseWriter, r *http.Request, 
 	outcome, err := s.applyReleaseCIOperation(r.Context(), releaseAppBaseURL(s, r), workspace, pipelineID, "sync", input, releaseCIOptions{source: "gitlab", looseVersionMatch: true})
 	var ciErr releaseCIError
 	switch {
+	case writeReceiverConflict(w, err):
+		return
 	case errors.As(err, &ciErr):
 		writeError(w, ciErr.status, ciErr.message)
 	case err != nil:

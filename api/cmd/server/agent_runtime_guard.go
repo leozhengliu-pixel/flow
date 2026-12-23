@@ -138,7 +138,7 @@ func (s *server) agentRunGuard(w http.ResponseWriter, r *http.Request, _ agentRu
 	case errors.Is(err, store.ErrAgentRunInput):
 		writeError(w, http.StatusBadRequest, "op must be start, turn, before, after, coding or finish (finish: phase reply, decision or turnLimit)")
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, "the run guard could not be updated")
+		writeReceiverFailure(w, err, "the run guard could not be updated")
 	default:
 		writeJSON(w, http.StatusOK, response)
 	}

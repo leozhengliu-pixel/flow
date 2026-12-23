@@ -1016,7 +1016,7 @@ func issueRecordsErrorFor(w http.ResponseWriter, r *http.Request, err error) {
 		(&metadataReadGate{}).busy(w, retryAfter)
 		return
 	}
-	writeError(w, http.StatusInternalServerError, internalErrorMessage)
+	writeStoreFailure(w, err, internalErrorMessage)
 }
 
 func optionalID(value *string) string {

@@ -142,11 +142,11 @@ func TestApplicationWebhookSignedAndReplayIdentifiable(t *testing.T) {
 	if len(body) == 0 || signature != hex.EncodeToString(mac.Sum(nil)) || delivery != task.ID+":1" {
 		t.Fatalf("unsigned delivery: %s %s", signature, delivery)
 	}
-	claimed, err := s.store.ClaimApplicationTask(t.Context(), task.ID, task.Version)
+	claimed, err := s.store.ClaimApplicationTask(t.Context(), &task)
 	if err != nil || !claimed {
 		t.Fatal(err)
 	}
-	claimed, err = s.store.ClaimApplicationTask(t.Context(), task.ID, task.Version)
+	claimed, err = s.store.ClaimApplicationTask(t.Context(), &task)
 	if err != nil || claimed {
 		t.Fatal("duplicate worker claim")
 	}

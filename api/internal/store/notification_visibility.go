@@ -576,6 +576,29 @@ func (r *NotificationVisibilityRead) Query(q NotificationQuery) (NotificationPag
 	return result, nil
 }
 
+// Notification returns one of the recipient's notifications as Query lists it.
+// Like Query it consumes the snapshot, and Close releases the body.
+func (r *NotificationVisibilityRead) Notification(id string) (item domain.Notification, visible bool, err error) {
+	if r.used || r.tx == nil || id == "" {
+		return item, false, ErrMetadataRecordQuery
+	}
+	items, err := r.headers(NotificationQuery{}, id)
+	if err == nil {
+		items, err = r.visible(items)
+	}
+	if err == nil && len(items) > 0 {
+		visible = true
+		item, err = r.readBody(id)
+	}
+	if err == nil {
+		err = r.finish()
+	}
+	if err != nil {
+		return domain.Notification{}, false, err
+	}
+	return item, visible, nil
+}
+
 func (r *NotificationVisibilityRead) State(source *NotificationState) (NotificationState, error) {
 	result := NotificationState{}
 	if r.used || r.tx == nil {

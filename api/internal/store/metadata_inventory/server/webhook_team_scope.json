@@ -2,6 +2,14 @@
   "source": "server/webhook_team_scope.go",
   "unmigrated": 0,
   "consumers": {
+    "agentSessionResourceReadable": {
+      "owner": "P21",
+      "status": "reviewed",
+      "accessors": ["WorkspaceMetadataFields"],
+      "temperature": "cold",
+      "temperatureReason": "Delivery worker, only for a session event whose document inherits a team the application cannot read.",
+      "reason": "Selects by key the teams and team settings the application was given, to judge the document as the API does. A failed read is returned and the attempt is made again."
+    },
     "webhookEventTeamScope": {
       "owner": "P21",
       "status": "reviewed",

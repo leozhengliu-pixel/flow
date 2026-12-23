@@ -132,6 +132,9 @@ func TestClientErrorMessagesUnchanged(t *testing.T) {
 		{"forbidden", func(w http.ResponseWriter, r *http.Request) {
 			respondMutation(w, store.ErrAuthForbidden, http.StatusOK, nil)
 		}, http.StatusForbidden, "You don't have permission to perform this action"},
+		{"forbidden at write", func(w http.ResponseWriter, r *http.Request) {
+			respondMutation(w, errors.Join(store.ErrAuthForbidden, store.ErrResourceAccessChanged), http.StatusOK, nil)
+		}, http.StatusForbidden, "You don't have permission to perform this action"},
 		{"typed request error", func(w http.ResponseWriter, r *http.Request) {
 			writeErrorFor(w, r, http.StatusBadRequest, errors.New("token is invalid or expired"))
 		}, http.StatusBadRequest, "token is invalid or expired"},

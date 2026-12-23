@@ -327,7 +327,7 @@ func (s *server) verifyAuditLog(w http.ResponseWriter, r *http.Request) {
 	}
 	report, err := s.store.VerifyAuditChain(r.Context(), workspaceID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not verify the audit log")
+		writeStoreFailure(w, err, "Could not verify the audit log")
 		return
 	}
 	writeJSON(w, http.StatusOK, report)

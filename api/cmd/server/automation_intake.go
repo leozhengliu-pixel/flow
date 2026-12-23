@@ -1073,7 +1073,9 @@ func (s *server) receiveEmailIntake(w http.ResponseWriter, r *http.Request) {
 	if duplicate {
 		status = http.StatusOK
 	}
-	respondMutation(w, err, status, created)
+	if !writeReceiverConflict(w, err) {
+		respondMutation(w, err, status, created)
+	}
 }
 
 type pushSubscriptionInput struct{ Endpoint, P256DH, Auth string }

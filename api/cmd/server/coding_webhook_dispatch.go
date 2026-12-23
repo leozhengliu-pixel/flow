@@ -372,6 +372,8 @@ func (n *codingTriggerNotifier) ApprovalRequested(ctx context.Context, session d
 	return n.notifyApprovers(ctx, session, request, source)
 }
 
+const notificationCodingApproval = "codingApproval"
+
 // notifyApprovers adds an Inbox notification for every member of the
 // issue's team (every workspace member when there is no team) who can open
 // the issue, or the team's content when the session has no issue. The id is
@@ -446,7 +448,7 @@ func (n *codingTriggerNotifier) notifyApprovers(ctx context.Context, session dom
 				continue
 			}
 			notification := domain.Notification{
-				ID: notificationID, RecipientID: recipientID, Type: "codingApproval", Category: "mentions",
+				ID: notificationID, RecipientID: recipientID, Type: notificationCodingApproval, Category: "mentions",
 				SourceType: "agentSession", SourceID: session.AgentSessionID, IssueID: session.IssueID,
 				GroupKey: recipientID + ":coding-approval:" + session.ID, OccurrenceCount: 1, Title: title,
 				Text:      "Approve a coding session requested from " + source,

@@ -10,7 +10,7 @@ func (s *server) listBoundedProjectTemplates(w http.ResponseWriter, r *http.Requ
 	// installed source without cancelling it on an already-ended request.
 	read, found, err := s.store.BeginProjectTemplatesRead(context.WithoutCancel(r.Context()), workspaceKey(r))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeStoreFailure(w, err, internalErrorMessage)
 		return
 	}
 	if !found {

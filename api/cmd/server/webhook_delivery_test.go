@@ -612,4 +612,17 @@ func TestIssueDeletedWebhookPayloadOmitsRealtimeOnlyFields(t *testing.T) {
 	if other := json.RawMessage(`{"issueIds":["a"]}`); string(withoutRealtimeOnlyFields("issue.batch_updated", other)) != string(other) {
 		t.Fatal("other events must keep their payload")
 	}
+	for _, eventType := range []string{"issue.batch_updated", "issue.permissions_updated", "issue.permission_updated", "issue.permission_deleted", "issue.shared", "issue.unshared"} {
+		recorded := json.RawMessage(`{"issueIds":["issue_1"],"issueAccess":[{"id":"issue_1","teamId":"team_private"}]}`)
+		if stripped := string(withoutRealtimeOnlyFields(eventType, recorded)); stripped != `{"issueIds":["issue_1"]}` {
+			t.Fatalf("%s webhook payload = %s", eventType, stripped)
+		}
+		want := `{}`
+		if eventType == "issue.shared" || eventType == "issue.unshared" {
+			want = `null`
+		}
+		if stripped := string(withoutRealtimeOnlyFields(eventType, json.RawMessage(`{"issueAccess":[]}`))); stripped != want {
+			t.Fatalf("%s webhook payload without input = %s", eventType, stripped)
+		}
+	}
 }

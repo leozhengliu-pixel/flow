@@ -186,7 +186,7 @@ import {
   withoutSnapshotIssues,
 } from "@/lib/navigation-cache";
 import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-gate';
-import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource } from '@/lib/confirmed-write';
+import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource, withUpdatedInitiative, withUpdatedProject } from '@/lib/confirmed-write';
 import { DocumentPagePlaceholder } from '@/components/documents/document-page-placeholder';
 import { ReviewsLoading } from '@/components/reviews/reviews-topbar';
 import type { DocumentBreadcrumbRecord } from '@/components/documents/document-breadcrumb';
@@ -378,7 +378,7 @@ import { fetchResourcePreferences, mergeResourcePreferences, RESOURCE_PREFERENCE
 import { useDesktopNotifications } from "@/hooks/use-desktop-notifications";
 import { useSaveBrowserTimeZone } from "@/hooks/use-browser-timezone";
 import { subscriptionAfterGenericDelete } from "@/lib/subscription-records";
-import { INBOX_ACTIVITY_EVENT, inboxRealtimeRelevant, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
+import { INBOX_ACTIVITY_EVENT, inboxAccessChanged, inboxRealtimeRelevant, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
 import { LOOP_RUN_ACTIVITY_EVENT, isLoopRunSignal, loopRunActivity } from "@/lib/loop-run-activity";
 import { AGENT_TASK_ACTIVITY_EVENT } from "@/lib/application-agents";
 import { labelsForResource, registerLabelGroups, setGroupedLabelSelected } from "@/lib/labels";
@@ -1190,10 +1190,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     ) {
       themeSyncRef.current = `${accountWorkspaceKey}:${accountViewerId}:${applied.interfaceTheme}`;
       void persistUserSettings(accountWorkspaceKey, accountViewerId, {
+        expectedInterfaceTheme: settings.interfaceTheme ?? "System preference",
         interfaceTheme: applied.interfaceTheme,
         lightTheme: applied.lightTheme,
         darkTheme: applied.darkTheme,
-      } as Partial<UserSettings>).catch(() => {
+      }).catch(() => {
         themeSyncRef.current = "";
       });
     }
@@ -2255,9 +2256,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED, { detail: event.aggregateId }));
         if (event.type.startsWith('comment.actions_')) return;
       }
-      if (data.issueCollectionPaged && inboxRealtimeRelevant(event, viewerId)) {
+      if (data.issueCollectionPaged && (inboxRealtimeRelevant(event, viewerId) || inboxAccessChanged(event, viewerId))) {
         // Paged inbox rows and the sidebar badge read /api/notifications, not the bootstrap.
-        inboxUnread.schedule(workspace, /^notifications?\./.test(event.type) ? 300 : 2000);
+        if (inboxAccessChanged(event, viewerId)) inboxUnread.accessChanged(workspace);
+        else inboxUnread.schedule(workspace, /^notifications?\./.test(event.type) ? 300 : 2000);
         window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: event }));
       }
       if (isPulseRealtimeEvent(event.type)) {
@@ -3576,10 +3578,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setData((current) =>
       current
         ? {
-            ...current,
-            projects: current.projects.map((item) =>
-              item.id === id ? project : item,
-            ),
+            ...withUpdatedProject(current, project, input),
             issues: syncIssueProjectSummaries(current.issues, project),
           }
         : current,
@@ -3778,20 +3777,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not update initiative",
     );
     setData((current) =>
-      current
-        ? {
-            ...current,
-            initiatives: current.initiatives.map((item) =>
-              item.id === id ? initiative : item,
-            ),
-            projects: current.projects.map((project) => ({
-              ...project,
-              initiatives: initiative.projectIds.includes(project.id)
-                ? [...new Set([...(project.initiatives ?? []), id])]
-                : (project.initiatives ?? []).filter((item) => item !== id),
-            })),
-          }
-        : current,
+      current ? withUpdatedInitiative(current, initiative, input) : current,
     );
     return initiative;
   };

@@ -46,6 +46,10 @@ var (
 type server struct {
 	documentFolds     sync.Map
 	documentSnapshots documentSnapshotCache
+	applicationGrants applicationGrantMemory
+	// webhookReconciles has the last and the waiting reconcile of each
+	// workspace's application webhooks.
+	webhookReconciles sync.Map
 	documentValidator documentCheckpointValidator
 	store             *store.SQLiteStore
 	telemetry         *telemetry.Recorder
@@ -1376,6 +1380,11 @@ func (s *server) bootstrap(w http.ResponseWriter, r *http.Request) {
 		s.generalBootstrapBounded(w, r)
 		return
 	}
+	hidden, err := s.hiddenNotifications(r)
+	if err != nil {
+		issueRecordsError(w, err)
+		return
+	}
 	ctx, release, err := s.store.BeginWorkspaceRead(r.Context(), workspaceKey(r))
 	if err != nil {
 		issueRecordsError(w, err)
@@ -1440,7 +1449,7 @@ func (s *server) bootstrap(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set("Server-Timing", fmt.Sprintf("bootstrap;dur=%.2f", float64(time.Since(started).Microseconds())/1000))
 	}
-	scope := bootstrapStreamScope{projectList: projectList}
+	scope := bootstrapStreamScope{projectList: projectList, hidden: hidden.ids}
 	if !projectList {
 		scope.issueDetails = planningIssueDetails(r, data)
 	}
@@ -2059,7 +2068,7 @@ func (s *server) uploadWorkspaceLogo(w http.ResponseWriter, r *http.Request) {
 	owner := store.FileUpload{WorkspaceKey: data.Workspace.URLKey, UserID: requestActor(s, r).ID, ObjectKey: objectKey, Filename: "logo" + extension, ContentType: contentType, ActualSize: size, Purpose: store.FileUploadPurposeWorkspaceLogo}
 	if err := s.store.RecordStoredUpload(r.Context(), owner, time.Now().UTC()); err != nil {
 		_ = storage.Delete(r.Context(), objectKey)
-		writeError(w, http.StatusInternalServerError, "logo upload failed")
+		writeStoreFailure(w, err, "logo upload failed")
 		return
 	}
 	previous := data.Workspace.LogoURL
@@ -2811,7 +2820,9 @@ func (s *server) workspaceDataWithError(r *http.Request) (domain.Bootstrap, erro
 				}
 				data, err = s.store.PagedWorkspaceMetadata(r.Context(), workspaceKey(r), authUser(r).ID)
 			}
-			filterBootstrapForAPIKey(&data, r)
+			if filterErr := s.filterPagedMeetingsForAPIKey(&data, r); err == nil {
+				err = filterErr
+			}
 			return data, err
 		}
 		data, _ := s.store.WorkspaceMetadata(workspaceKey(r))
@@ -2937,7 +2948,7 @@ func (s *server) listNotifications(w http.ResponseWriter, r *http.Request) {
 			result, err = s.queryAPIKeyNotifications(r.Context(), key, projected, query)
 		}
 	} else {
-		result, err = s.store.QueryNotifications(r.Context(), query)
+		result, err = s.queryReadableNotifications(r.Context(), query)
 	}
 	if err != nil {
 		issueRecordsError(w, err)
@@ -2967,7 +2978,17 @@ func (s *server) updateNotification(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
-	updated, err := s.store.UpdateNotificationRecord(r.Context(), metadata.Workspace.URLKey, requestActor(s, r).ID, id, notificationEventType(input), input, func(notification *domain.Notification) {
+	viewer := requestActor(s, r).ID
+	readable, err := s.notificationReadable(r.Context(), metadata.Workspace.URLKey, viewer, id)
+	if err != nil {
+		issueRecordsError(w, err)
+		return
+	}
+	if !readable {
+		respondMutation(w, errNotFound, http.StatusOK, nil)
+		return
+	}
+	updated, err := s.store.UpdateNotificationRecord(r.Context(), metadata.Workspace.URLKey, viewer, id, notificationEventType(input), input, func(notification *domain.Notification) {
 		applyNotificationUpdate(notification, input, snoozeProvided, snoozedUntil)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -3864,11 +3885,7 @@ func (s *server) updateInitiative(w http.ResponseWriter, r *http.Request) {
 	if event == "initiative.updated" && !s.store.BoundedMetadataEnabled() {
 		ctx = projectRecordScope(ctx, "initiative", "edit", id, input)
 	}
-	var sent []string
-	if input.ProjectIDs != nil {
-		sent = append([]string{}, *input.ProjectIDs...)
-	}
-	s.answerLinkEdit(w, r, "initiatives", id, sent, func() any { return updated }, func(removable func(string) bool, epoch string) error {
+	s.answerInitiativeEdit(w, r, id, input, &updated, func(removable func(string) bool, epoch string) error {
 		return s.store.MutateWorkspace(store.WithExpectedAuthzEpoch(ctx, epoch), workspaceKey(r), event, id, input, func(data *domain.Bootstrap) error {
 			initiative, err := initiativeByID(data, id)
 			if err != nil {
@@ -3877,8 +3894,21 @@ func (s *server) updateInitiative(w http.ResponseWriter, r *http.Request) {
 			before := slices.Clone(initiative.ProjectIDs)
 			original, favoritesBefore := *initiative, len(data.Favorites)
 			previous := initiativeTrackedProperties(*initiative)
+			input := input // The callback can run again.
+			if input.ParentInitiativeIDs != nil {
+				parents := keepUnseenLinks(domain.InitiativeParents(data)[initiative.ID], normalizedStrings(*input.ParentInitiativeIDs), removable, func(id string) bool {
+					_, err := initiativeByID(data, id)
+					return err == nil
+				})
+				input.ParentInitiativeIDs = &parents
+			}
 			if err := applyInitiativeUpdate(data, initiative, input); err != nil {
 				return err
+			}
+			if input.ContributingTeamIDs != nil {
+				initiative.ContributingTeamIDs = keepUnseenLinks(original.ContributingTeamIDs, initiative.ContributingTeamIDs, removable, func(id string) bool {
+					return slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
+				})
 			}
 			if input.ProjectIDs != nil {
 				initiative.ProjectIDs = keepUnseenLinks(before, initiative.ProjectIDs, removable, func(id string) bool {
@@ -5405,9 +5435,20 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		releaseResults = closeKept
 		return nil
 	}
+	var inherited *store.InheritedIssueGrants
+	if input.Update.ParentID != nil {
+		// A new parent takes the grants of the old one away.
+		ctx, inherited = store.ContextWithInheritedIssueGrants(ctx, *input.Update.ParentID)
+	}
+	payload := &issueBatchPayload{BatchIssueUpdateInput: input}
 	ctx, postCommit := store.WithPostCommitPlan(ctx, "issue.batch_updated")
-	err = s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.batch_updated", idgen.New("issue_batch_"), input, func(data *domain.Bootstrap) error {
+	err = s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.batch_updated", idgen.New("issue_batch_"), payload, func(data *domain.Bootstrap) error {
 		postCommit.Reset()
+		payload.reset()
+		var grantsBefore map[string][]domain.IssuePermission
+		if inherited != nil {
+			grantsBefore = inherited.Of(data, input.IssueIDs)
+		}
 		changed := false
 		updated, affected = nil, nil
 		if bounded {
@@ -5425,12 +5466,16 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			before, _ := store.MarshalIssueComparisonJSON(issue)
+			teamBefore, parentBefore := issue.Team.ID, issue.ParentID
 			if err := refuseNewFormerMemberDescriptionMentions(data, issue, input.Update); err != nil {
 				return err
 			}
 			changes, err := applyUpdate(data, issue, input.Update)
 			if err != nil {
 				return err
+			}
+			if issue.Team.ID != teamBefore || !sameOptionalID(issue.ParentID, parentBefore) {
+				payload.add(id, teamBefore, issueGrantSubjects(grantsBefore[id]))
 			}
 			after, _ := store.MarshalIssueComparisonJSON(issue)
 			if bytes.Equal(before, after) {
@@ -7388,10 +7433,11 @@ func applyInitiativeUpdate(data *domain.Bootstrap, initiative *domain.Initiative
 	}
 	if input.ParentInitiativeIDs != nil {
 		parents := domain.InitiativeParents(data)
-		if domain.InitiativeParentCycle(parents, initiative.ID, *input.ParentInitiativeIDs) {
+		added := slices.DeleteFunc(slices.Clone(*input.ParentInitiativeIDs), func(id string) bool { return slices.Contains(parents[initiative.ID], id) })
+		// A new cycle needs an added parent, so the stored ones are not checked.
+		if domain.InitiativeParentCycle(parents, initiative.ID, added) {
 			return fmt.Errorf("%w: initiative hierarchy cannot contain a cycle", errInvalid)
 		}
-		added := slices.DeleteFunc(slices.Clone(*input.ParentInitiativeIDs), func(id string) bool { return slices.Contains(parents[initiative.ID], id) })
 		if domain.InitiativeNestingTooDeep(parents, initiative.ID, added) {
 			return errInitiativeNesting
 		}
@@ -7662,15 +7708,14 @@ func respondMutation(w http.ResponseWriter, err error, success int, value any) {
 }
 
 func respondMutationWithFallback(w http.ResponseWriter, err error, success int, value any, fallback string) {
-	if writeStoreBusy(w, err) {
-		// COLD slot, workspace lock or metadata work budget: retryable.
-		return
-	}
-	if writeMetadataWorkRefused(w, err) {
+	if writeStoreBusy(w, err) || writeMetadataWorkRefused(w, err) {
 		return
 	}
 	if errors.Is(err, store.ErrAuthForbidden) {
 		writeError(w, http.StatusForbidden, "You don't have permission to perform this action")
+		return
+	}
+	if writeStoreConflict(w, err) {
 		return
 	}
 	if errors.Is(err, errManualCustomerEditsDisabled) {
@@ -7711,10 +7756,6 @@ func respondMutationWithFallback(w http.ResponseWriter, err error, success int, 
 	}
 	if errors.Is(err, errConflict) {
 		writeError(w, http.StatusConflict, err.Error())
-		return
-	}
-	if errors.Is(err, store.ErrConcurrentWrite) {
-		writeError(w, http.StatusConflict, store.ErrConcurrentWrite.Error())
 		return
 	}
 	if errors.Is(err, errInvalid) || errors.Is(err, store.ErrInvalidValue) {

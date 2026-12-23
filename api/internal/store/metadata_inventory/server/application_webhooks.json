@@ -55,14 +55,14 @@
         "WorkspaceMetadataFields"
       ],
       "temperature": "hot",
-      "temperatureReason": "HOT by reach: every-minute delivery tick (processDueDeliveries -> reconcileAllApplicationWebhooks) and dispatchWebhookEvent on application, OAuth and team lifecycle events.",
+      "temperatureReason": "HOT by reach: every-minute delivery tick (processDueDeliveries -> reconcileAllApplicationWebhooks) and dispatchWebhookEvent on application, OAuth, team and workspace member lifecycle events.",
       "callers": [
         "processDueDeliveries -> reconcileAllApplicationWebhooks -> reconcileApplicationWebhooksWith",
         "dispatchWebhookEvent -> reconcileApplicationWebhooks -> reconcileApplicationWebhooksWith",
         "server/application_uninstall.go -> reconcileApplicationWebhooks",
         "server/settings_features.go -> reconcileApplicationWebhooks"
       ],
-      "reason": "Uses WorkspaceMetadataFields off mode and BeginApplicationWebhookReconcileRead in bounded mode for managed hooks, live grant headers and relevant team IDs. Reuses the client registry for installation eligibility and resolves team access only in the installation's home workspace. Skips installation reads when no hooks are configured or installed. Partial registry coverage retains the full resolver under applicationOutputContext. MutateWorkspaceScoped writes the complete webhooks field in bounded mode. TestApplicationWebhookReconcileDifferential compares legacy, warm and SQL-reloaded hooks, lifecycle deliveries and publications, including concurrent installation and reconciliation. TestDeliverySchedulerIdleWorkspaceWork verifies idle installation query counts."
+      "reason": "Uses WorkspaceMetadataFields off mode and BeginApplicationWebhookReconcileRead in bounded mode for managed hooks and live grant headers; ApplicationGrantTeams names the teams of the people behind the grants. Reuses the client registry for installation eligibility and resolves team access only in the installation's home workspace. Skips installation reads when no hooks are configured or installed. Partial registry coverage retains the full resolver under applicationOutputContext. MutateWorkspaceScoped writes the complete webhooks field in bounded mode. TestApplicationWebhookReconcileDifferential compares legacy, warm and SQL-reloaded hooks, lifecycle deliveries and publications, including concurrent installation and reconciliation. TestDeliverySchedulerIdleWorkspaceWork verifies idle installation query counts."
     },
     "rotateApplicationWebhookSecret": {
       "owner": "P21",

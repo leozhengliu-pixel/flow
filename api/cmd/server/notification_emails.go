@@ -35,7 +35,7 @@ func notificationSummary(data *domain.Bootstrap, root string, notification domai
 		item.Title, item.URL, item.Line = review.Title, root+"/review/"+url.PathEscape(review.SlugID), actor+" updated the review"
 	case notification.Title != "" && notification.IssueID == "":
 		// Pulse summaries, update activity and agent runs carry their own title and text.
-		item.Title, item.URL, item.Line = notification.Title, root+"/inbox", notification.Text
+		item.Title, item.URL, item.Line = notification.Title, notificationOwnPage(root, notification), notification.Text
 		if item.Line == "" {
 			item.Line = "Open Flow to read it."
 		}
@@ -57,6 +57,14 @@ func notificationSummary(data *domain.Bootstrap, root string, notification domai
 		}
 	}
 	return item, nil
+}
+
+// notificationOwnPage is where a notification with its own title leads.
+func notificationOwnPage(root string, notification domain.Notification) string {
+	if projectUpdateReminder(notification) {
+		return root + "/project/" + url.PathEscape(notification.ProjectID) + "/overview"
+	}
+	return root + "/inbox"
 }
 
 // notificationIcon is the avatar shown beside a notification: the actor's picture when it is a public image,
