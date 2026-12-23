@@ -537,7 +537,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		attempt.rows = s.newIssueMutationRows(tx, workspace)
-		loaded, rawBefore, order, err := s.loadIssueBatchRows(ctx, tx, workspace, attempt.rows, ids, update, needsFamily)
+		loaded, rawBefore, order, err := s.loadIssueBatchRows(ctx, tx, workspace, attempt.rows, ids, update, needsFamily, inherited)
 		if err != nil {
 			return err
 		}
@@ -952,7 +952,7 @@ func appendIssueBatchNeighbors(ctx context.Context, tx *sqlTx, workspace string,
 // loadIssueBatchRows returns only the explicitly selected and family rows
 // locked by this transaction. Children retain their stored representation.
 // order lists the scoped issues first, then the others by ID.
-func (s *SQLiteStore) loadIssueBatchRows(ctx context.Context, tx *sqlTx, workspace string, rows *issueMutationRows, ids []string, update domain.IssueUpdateInput, needsFamily bool) (map[string]domain.Issue, map[string][]byte, []string, error) {
+func (s *SQLiteStore) loadIssueBatchRows(ctx context.Context, tx *sqlTx, workspace string, rows *issueMutationRows, ids []string, update domain.IssueUpdateInput, needsFamily bool, inherited *InheritedIssueGrants) (map[string]domain.Issue, map[string][]byte, []string, error) {
 	loaded, raw := map[string]domain.Issue{}, map[string][]byte{}
 	add := func(records map[string]storedIssueRecord) {
 		for id, record := range records {
@@ -965,8 +965,8 @@ func (s *SQLiteStore) loadIssueBatchRows(ctx context.Context, tx *sqlTx, workspa
 	}
 	add(records)
 	lock := ""
-	if s.dialect != "sqlite" {
-		lock = " FOR UPDATE"
+	if s.dialect != "sqlite" && (inherited == nil || inherited.locked == nil) {
+		lock = " FOR UPDATE" // Otherwise the one pass has locked the family.
 	}
 	if needsFamily {
 		related := []string{}
@@ -982,6 +982,9 @@ func (s *SQLiteStore) loadIssueBatchRows(ctx context.Context, tx *sqlTx, workspa
 		}
 		related = slices.DeleteFunc(related, func(id string) bool { _, seen := loaded[id]; return seen })
 		slices.Sort(related)
+		if err := inherited.covers(related); err != nil {
+			return nil, nil, nil, err
+		}
 		if len(related) > 0 {
 			records, err := rows.load(ctx, slices.Compact(related), true)
 			if err != nil {
@@ -998,6 +1001,9 @@ func (s *SQLiteStore) loadIssueBatchRows(ctx context.Context, tx *sqlTx, workspa
 	asStored := func(found []string) error {
 		if len(found) > 1000 {
 			return ErrIssueQuery
+		}
+		if err := inherited.covers(found); err != nil {
+			return err
 		}
 		missing := make([]string, 0, len(found))
 		for _, id := range found {

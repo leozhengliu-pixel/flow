@@ -219,6 +219,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 				}
 			}
 			related = slices.DeleteFunc(related, func(id string) bool { _, seen := loaded[id]; return seen })
+			if err := inherited.covers(related); err != nil {
+				return err
+			}
 			records, err := s.loadIssueRecordsByID(ctx, tx, workspace, related, true)
 			if err != nil {
 				return err
@@ -258,6 +261,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 				}
 			}
 			children := []string{}
+			if inherited != nil && inherited.locked != nil {
+				lock = "" // The one pass has locked the family.
+			}
 			for _, id := range parentIDs {
 				rows, err := tx.QueryContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND parent_id=? ORDER BY id LIMIT 1001`+lock, workspace, id)
 				if err != nil {
@@ -282,6 +288,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 					return err
 				}
 				rows.Close()
+			}
+			if err := inherited.covers(children); err != nil {
+				return err
 			}
 			if len(loaded) > 1000 {
 				return fmt.Errorf("issue deletion requires a batch job")
