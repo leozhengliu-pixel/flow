@@ -374,7 +374,7 @@ func TestMemberChangesReconcileApplicationWebhooks(t *testing.T) {
 				}
 			}
 			event := func(kind string) {
-				s.dispatchWebhookEvent(workspace, domain.DomainEvent{ID: "event-" + kind, Type: kind})
+				_ = s.dispatchWebhookEvent(t.Context(), &routedEvent{workspace: workspace, event: domain.DomainEvent{ID: "event-" + kind, Type: kind}})
 			}
 			event("team_member.updated")
 			reaches("authorized", true)
