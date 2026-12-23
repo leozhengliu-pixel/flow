@@ -93,6 +93,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// server/main.go adds triageRunState (a mutex and scalar sequence counters;
 	// no snapshot, source or origin). triage_suggestions.go closes its owned
 	// reads before re-reading if a concurrent triage run completed.
+	// Shared views check team policy in the same read as the view and project.
 	contracts := map[string]string{
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		"workflow_run_write.go": "3d3112f9d8bf82f190cf9a2ea7c22fe558c2b7c2bf488c86021d91740605e022",
@@ -126,7 +127,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "d9acb2654a9fb8153f4fd396d4334786801b23dc023e845ee56846a62c537476",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "00bdaa3d495b14645d5a35dfb6ea0ab717bf1e508dc436e487e8542edb455444",
+		"../../cmd/server/main.go":               "240fa1e91683c21147ff5e0ef9f9b28b99437ee0c43e17c4731f4e88801316a3",
 		"../../cmd/server/notification_state.go": "c5e058084e8016be49818e55180bdb3859f9222a1821184f4b81d22ea22eba02",
 		"../../cmd/server/personal_data.go":      "b5d62e57389a5eb2f880dbcad11ad17aea5d9a9fda7d57a014b587cbd3792d9c",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -261,7 +262,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"review_list.go": "4a085540dabb337cfc7f121c81628ff2b27feecf58ca4837bf733e913f99a395",
 		// Shared views reject inherited SQL readers. The recovery snapshot
 		// releases its connection before the live token and privacy check.
-		"bounded_views_personal.go": "722b4780ddf414d31e0fa2a6b826ed7406f4a23f6ddad3ed6cd714bf9a90d311",
+		"bounded_views_personal.go": "8b250d491377bb8d20b8f530c8a2146927eb0c96600426c411760a88cc81e3f6",
 		// Progress owns a repeatable SQL snapshot for the project and its
 		// policy. Only the paged points survive rollback and live validation.
 		"project_progress_read.go": "5d2bd375a1495cbbc3aa6c2be1846de311b080ceeecf4f84ef8483ce3dcf7930",

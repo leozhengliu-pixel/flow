@@ -3097,17 +3097,9 @@ func (s *server) getSharedView(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
 	for _, item := range data.SavedViews {
 		if item.ShareToken == token {
-			// A public view link must not disclose a private team or project
-			// identifier to an unauthenticated visitor.
-			if item.Scope == "team" && slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == item.TeamID && team.Private }) {
+			// The shared view read returns only teams that prevent sharing.
+			if len(data.Teams) != 0 {
 				break
-			}
-			if item.ProjectID != "" {
-				if project, err := fullProjectByID(&data, item.ProjectID); err == nil && slices.ContainsFunc(project.TeamIDs, func(teamID string) bool {
-					return slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID && team.Private })
-				}) {
-					break
-				}
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"view": item, "workspace": data.Workspace})
 			return

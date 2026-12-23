@@ -509,16 +509,15 @@ func (s *server) getSharedDashboard(w http.ResponseWriter, r *http.Request) {
 		writeSharedResourceNotFound(w)
 		return
 	}
-	// Shared links are unauthenticated. Evaluate them against a public
-	// projection so private-team issues and metadata never escape the
-	// workspace boundary.
+	scope := store.NewDocumentLinkScope(data.Teams, data.TeamSettings)
 	publicTeams := map[string]bool{}
 	for _, team := range data.Teams {
-		if !team.Private {
+		if scope.PublicLinkTeam(team.ID) {
 			publicTeams[team.ID] = true
 		}
 	}
 	data.ViewerRole = "guest"
+	data.Cycles = slices.DeleteFunc(data.Cycles, func(cycle domain.Cycle) bool { return !publicTeams[cycle.TeamID] })
 	data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return !publicTeams[team.ID] })
 	data.Issues = slices.DeleteFunc(data.Issues, func(issue domain.Issue) bool { return !publicTeams[issue.Team.ID] })
 	data.Projects = slices.DeleteFunc(data.Projects, func(project domain.Project) bool {
@@ -531,8 +530,23 @@ func (s *server) getSharedDashboard(w http.ResponseWriter, r *http.Request) {
 		data.Projects[index].TeamIDs = slices.DeleteFunc(data.Projects[index].TeamIDs, func(id string) bool { return !publicTeams[id] })
 	}
 	shared := items[index]
-	shared.TeamIDs = slices.DeleteFunc(shared.TeamIDs, func(id string) bool { return !publicTeams[id] })
-	writeJSON(w, http.StatusOK, map[string]any{"dashboard": shared, "results": calculateDashboard(data, shared)})
+	// Evaluate the original filters first. An empty team filter matches all issues.
+	results := calculateDashboard(data, shared)
+	hidden := func(id string) bool { return !publicTeams[id] }
+	shared.TeamIDs = slices.DeleteFunc(shared.TeamIDs, hidden)
+	if ids, ok := shared.Filters["teamIds"]; ok {
+		shared.Filters["teamIds"] = slices.DeleteFunc(ids, hidden)
+	}
+	for i, widget := range shared.Widgets {
+		var config map[string]json.RawMessage
+		var ids []string
+		if json.Unmarshal(widget.Config, &config) == nil && json.Unmarshal(config["teamIds"], &ids) == nil && slices.ContainsFunc(ids, hidden) {
+			config["teamIds"], _ = json.Marshal(slices.DeleteFunc(ids, hidden))
+			shared.Widgets[i].Config, _ = json.Marshal(config)
+			results[i].Widget = shared.Widgets[i]
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dashboard": shared, "results": results})
 }
 
 func (s *server) dashboardResults(w http.ResponseWriter, r *http.Request) {
