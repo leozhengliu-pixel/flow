@@ -354,6 +354,9 @@ dialect	./cmd/server	TestMentionDifferential
 dialect	./cmd/server	TestMentionFailureIsNotInvalidOldState
 dialect	./cmd/server	TestMessagePointDifferential
 dialect	./cmd/server	TestNativeDiscussionWriteGolden
+dialect	./cmd/server	TestNotificationAccessFailureEndsAfterItsAttempts
+dialect	./cmd/server	TestNotificationDeliveryFollowsIssueAccess
+dialect	./cmd/server	TestNotificationDigestLeavesOutUnreadableIssues
 dialect	./cmd/server	TestNotificationPointOutcomes
 dialect	./cmd/server	TestNotificationReadCallerEffects
 dialect	./cmd/server	TestOAuthApplicationByClientIDRoutes

@@ -365,25 +365,23 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 			continue
 		}
 		status, message := "delivered", ""
+		var accessErr error
 		if s.mailer == nil {
 			status = "pending-disabled"
 		} else {
 			notificationIndex := slices.IndexFunc(data.Notifications, func(item domain.Notification) bool { return item.ID == delivery.NotificationID })
 			recipient := userByID(&data, delivery.RecipientID)
-			dropped := false
 			if notificationIndex >= 0 && recipient != nil {
-				deliverable, accessErr := s.documentNotificationDeliverable(ctx, key, data.Notifications[notificationIndex])
-				if accessErr != nil {
-					notificationIndex = -1
-					status, message = "failed", documentDeliveryError(accessErr).Error()
-					dropped = true
-				} else if !deliverable {
-					s.dropDocumentDelivery(ctx, key, delivery.ID)
+				// The recipient may have lost the source since it was queued.
+				var deliverable map[string]bool
+				deliverable, accessErr = s.deliverableNotifications(ctx, key, delivery.RecipientID, data.Notifications[notificationIndex:notificationIndex+1])
+				if accessErr == nil && !deliverable[delivery.NotificationID] {
+					s.dropNotificationDelivery(ctx, key, delivery.ID)
 					continue
 				}
 			}
-			if dropped {
-				// Transient: the normal retry applies.
+			if accessErr != nil {
+				status, message = "failed", accessErr.Error()
 			} else if notificationIndex < 0 || recipient == nil {
 				status, message = "failed", "notification source is unavailable"
 			} else if item, err := s.notificationEmailItem(&data, key, data.Notifications[notificationIndex]); err != nil {
@@ -402,7 +400,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 			item.Status, item.Error, item.UpdatedAt = status, message, now
 			if status == "delivered" {
 				item.DeliveredAt = &now
-			} else if status == "failed" {
+			} else if status == "failed" && !notificationAccessExhausted(accessErr, item.Attempts) {
 				retry := now.Add(time.Duration(1<<min(item.Attempts, 6)) * time.Minute)
 				item.NextAttemptAt = &retry
 			}

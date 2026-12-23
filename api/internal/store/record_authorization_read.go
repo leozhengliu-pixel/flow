@@ -426,6 +426,12 @@ func (access AccessContext) ViewerID() string {
 	return access.policy.principal
 }
 
+// ViewerActive reports whether the principal's account is active in the policy
+// snapshot. A membership can outlive a deactivated account.
+func (access AccessContext) ViewerActive() bool {
+	return access.policy != nil && access.policy.metadata.Viewer.Active
+}
+
 // FilterSettingsByVisibility applies the literal projection's settings filter
 // (posts, meetings, dashboards) to data with the policy's viewer and scope.
 func (access AccessContext) FilterSettingsByVisibility(data *domain.Bootstrap) {

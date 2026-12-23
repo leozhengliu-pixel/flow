@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Security: check access again when a notification email, email digest or personal chat message about an issue or a document is sent. It goes only to active members who can open that issue or document at that moment, and a digest lists and counts only what its recipient can open. If access cannot be checked, nothing is sent and the check is retried up to 8 times. Invitations, sign-in links and password mail are unchanged.
 - Show a team's cycles again on pages that open from the paged workspace directories (a document opened by direct link, team documents, Recently deleted and Members). The server left the team out of each cycle there and then hid every cycle for having no readable team, so the sidebar lost its Current and Upcoming cycle links and cycle favorites, and documents grouped by cycle all landed under "No cycle". The cycles directory now carries each cycle's team, number and dates, and still leaves out cycles of teams the viewer or API key cannot read.
 - List projects much faster in a workspace with many projects and long progress histories when a replica reads them from the database. Each project is checked in one pass, and the slow request log names the step that took the time.
 - Keep an issue list that was opened by direct link or rebuilt up to date. Adding the sidebar's drafts to the loaded page made it lose its place in the workspace's change history, so it no longer refreshed from that history and did not rebuild after an access change.

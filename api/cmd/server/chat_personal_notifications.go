@@ -262,18 +262,10 @@ func (s *server) chatPersonalNotificationItem(ctx context.Context, record domain
 	if data.WorkspaceSettings.HIPAACompliance {
 		return notificationEmailItem{}, chatPersonalSharingBlocked, nil
 	}
-	// Leaving the workspace, or a deactivated account, stops delivery. The
-	// access is the member's own issue access, as the issue API reads it.
+	// Leaving the workspace, or a deactivated account, stops delivery.
 	user, err := s.store.UserByID(ctx, payload.UserID)
 	if err != nil || !user.Active {
 		return notificationEmailItem{}, chatPersonalNoAccess, nil
-	}
-	_, access, err := s.store.IssueQueryAccess(ctx, record.WorkspaceKey, payload.UserID)
-	if errors.Is(err, store.ErrAuthForbidden) {
-		return notificationEmailItem{}, chatPersonalNoAccess, nil
-	}
-	if err != nil {
-		return notificationEmailItem{}, "", err
 	}
 	notification, err := s.store.NotificationRecord(ctx, record.WorkspaceKey, payload.UserID, payload.NotificationID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -282,14 +274,12 @@ func (s *server) chatPersonalNotificationItem(ctx context.Context, record domain
 	if err != nil {
 		return notificationEmailItem{}, "", err
 	}
-	if documentNotification(notification) {
-		deliverable, err := s.documentNotificationDeliverable(ctx, record.WorkspaceKey, notification)
-		if err != nil {
-			return notificationEmailItem{}, "", err
-		}
-		if !deliverable {
-			return notificationEmailItem{}, chatPersonalNoAccess, nil
-		}
+	deliverable, err := s.deliverableNotifications(ctx, record.WorkspaceKey, payload.UserID, []domain.Notification{notification})
+	if err != nil {
+		return notificationEmailItem{}, "", err
+	}
+	if !deliverable[notification.ID] {
+		return notificationEmailItem{}, chatPersonalNoAccess, nil
 	}
 	if display != nil && notification.ReviewID != "" {
 		if err := display.LoadReview(ctx, notification.ReviewID); err != nil {
@@ -304,13 +294,6 @@ func (s *server) chatPersonalNotificationItem(ctx context.Context, record domain
 		}
 		if err != nil {
 			return notificationEmailItem{}, "", err
-		}
-		visible, err := s.store.VisibleIssueRecordIDs(ctx, store.IssueRecordQuery{Workspace: record.WorkspaceKey, Access: &access}, []string{issue.ID})
-		if err != nil {
-			return notificationEmailItem{}, "", err
-		}
-		if !visible[issue.ID] {
-			return notificationEmailItem{}, chatPersonalNoAccess, nil
 		}
 		data.Issues = append(data.Issues, issue)
 	}

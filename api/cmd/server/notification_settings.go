@@ -102,23 +102,29 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 			s.finishNotificationDigest(ctx, workspace, claimed, now, errors.New("notification recipient is unavailable"))
 			continue
 		}
+		// The recipient may have lost sources since their notices were queued.
+		notifications := make([]domain.Notification, 0, len(claimed))
+		for _, delivery := range claimed {
+			if index := slices.IndexFunc(data.Notifications, func(item domain.Notification) bool { return item.ID == delivery.NotificationID }); index >= 0 {
+				notifications = append(notifications, data.Notifications[index])
+			}
+		}
+		deliverable, accessErr := s.deliverableNotifications(ctx, workspace, userID, notifications)
+		if accessErr != nil {
+			s.finishNotificationDigest(ctx, workspace, claimed, now, accessErr)
+			continue
+		}
 		items := make([]notificationEmailItem, 0, len(claimed))
 		sendable := make([]domain.NotificationDelivery, 0, len(claimed))
 		for _, delivery := range claimed {
-			index := slices.IndexFunc(data.Notifications, func(item domain.Notification) bool { return item.ID == delivery.NotificationID })
+			index := slices.IndexFunc(notifications, func(item domain.Notification) bool { return item.ID == delivery.NotificationID })
 			if index < 0 {
 				sendable = append(sendable, delivery)
 				continue
 			}
-			notification := data.Notifications[index]
-			// The recipient may have lost the document since it was queued.
-			deliverable, accessErr := s.documentNotificationDeliverable(ctx, workspace, notification)
-			if accessErr != nil {
-				s.finishNotificationDigest(ctx, workspace, []domain.NotificationDelivery{delivery}, now, documentDeliveryError(accessErr))
-				continue
-			}
-			if !deliverable {
-				s.dropDocumentDelivery(ctx, workspace, delivery.ID)
+			notification := notifications[index]
+			if !deliverable[notification.ID] {
+				s.dropNotificationDelivery(ctx, workspace, delivery.ID)
 				continue
 			}
 			sendable = append(sendable, delivery)
@@ -150,11 +156,12 @@ func (s *server) finishNotificationDigest(ctx context.Context, workspace string,
 				current.DeliveredAt = &now
 				current.NextAttemptAt = nil
 				current.Error = ""
+			} else if current.Error = deliveryErr.Error(); notificationAccessExhausted(deliveryErr, current.Attempts) {
+				current.Status, current.NextAttemptAt = "failed", nil
 			} else {
 				current.Status = "digest"
 				retry := now.Add(time.Duration(1<<min(current.Attempts, 6)) * time.Minute)
 				current.NextAttemptAt = &retry
-				current.Error = deliveryErr.Error()
 			}
 			return nil
 		})
