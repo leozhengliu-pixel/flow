@@ -694,10 +694,10 @@ func applicationAddsToTeamForPerson(t *testing.T, f teamRulesFixture) {
 	f.patch(t, "/api/teams/"+child+"/settings", map[string]any{"memberPermission": "allMembers"})
 	authRequest[any](t, f.admin, http.MethodPut, f.teams()+"/"+child+"/members/"+member.ID, map[string]any{"member": true, "role": "member"}, "", http.StatusNoContent)
 	_, joiner := f.person(t)
-	application := func(teams ...string) domain.User {
+	application := func(allPublic bool, teams ...string) domain.User {
 		t.Helper()
 		ctx := workspaceFixtureContext(t.Context())
-		installed, err := f.repository.InstallApplication(ctx, f.key, domain.ApplicationInstallation{ClientID: idgen.New("rules-app-"), Name: "Rules app", Active: true, InstalledBy: f.data.Viewer.ID, TeamIDs: teams, Scopes: []string{"read", "write"}}, "")
+		installed, err := f.repository.InstallApplication(ctx, f.key, domain.ApplicationInstallation{ClientID: idgen.New("rules-app-"), Name: "Rules app", Active: true, InstalledBy: f.data.Viewer.ID, TeamIDs: teams, AllPublicTeams: allPublic, Scopes: []string{"read", "write"}}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -710,7 +710,13 @@ func applicationAddsToTeamForPerson(t *testing.T, f teamRulesFixture) {
 		}
 		return user
 	}
-	both, childOnly := application(child, parent), application(child)
+	add := func(t *testing.T, application domain.User, person, team, added string) (any, error) {
+		actor := mcpActor{WorkspaceKey: f.key, User: application, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}, AuthorizationUserID: person}
+		ctx := context.WithValue(t.Context(), authUserContextKey{}, actor.User)
+		ctx = context.WithValue(ctx, workspaceKeyContextKey{}, actor.WorkspaceKey)
+		return f.service.callFlowTool(store.ContextWithActor(ctx, actor.User), actor, "save_team", map[string]any{"id": team, "members": []any{added}})
+	}
+	both, childOnly := application(false, child, parent), application(false, child)
 	for _, test := range []struct {
 		name        string
 		application domain.User
@@ -727,10 +733,7 @@ func applicationAddsToTeamForPerson(t *testing.T, f teamRulesFixture) {
 		{"for nobody", both, "", target.ID, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			actor := mcpActor{WorkspaceKey: f.key, User: test.application, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}, AuthorizationUserID: test.person}
-			ctx := context.WithValue(t.Context(), authUserContextKey{}, actor.User)
-			ctx = context.WithValue(ctx, workspaceKeyContextKey{}, actor.WorkspaceKey)
-			_, err := f.service.callFlowTool(store.ContextWithActor(ctx, actor.User), actor, "save_team", map[string]any{"id": child, "members": []any{test.added}})
+			_, err := add(t, test.application, test.person, child, test.added)
 			want := map[bool]string{true: "member"}[test.allowed]
 			if roles := []string{f.role(t, child, test.added), f.role(t, parent, test.added)}; roles[0] != want || roles[1] != want {
 				t.Errorf("child and parent %q, want %q: %v", roles, want, err)
@@ -738,6 +741,29 @@ func applicationAddsToTeamForPerson(t *testing.T, f teamRulesFixture) {
 			f.leave(t, test.added, child, parent)
 		})
 	}
+	// The application was loaded before the parent team exists, and works in all
+	// public teams.
+	t.Run("a parent team changes after the installation", func(t *testing.T) {
+		own := f.team(t, f.admin, "", map[string]any{"memberPermission": "allMembers"})
+		public := application(true, own)
+		const name = "Created after the installation"
+		later := authRequest[domain.Team](t, f.admin, http.MethodPost, f.teams(), map[string]any{"name": name, "key": "LTR"}, "", http.StatusCreated).ID
+		f.patch(t, "/api/teams/"+own+"/settings", map[string]any{"parentTeamId": later})
+		_, err := add(t, public, f.data.Viewer.ID, own, target.ID)
+		if roles := []string{f.role(t, own, target.ID), f.role(t, later, target.ID)}; !slices.Equal(roles, []string{"member", "member"}) {
+			t.Errorf("below a new public team: team and parent %q: %v", roles, err)
+		}
+		f.leave(t, target.ID, own, later)
+		f.patch(t, "/api/teams/"+later+"/settings", map[string]any{"access": "private"})
+		result, err := add(t, public, f.data.Viewer.ID, own, target.ID)
+		if roles := []string{f.role(t, own, target.ID), f.role(t, later, target.ID)}; !slices.Equal(roles, []string{"", ""}) {
+			t.Errorf("below a team that became private: team and parent %q", roles)
+		}
+		answer, _ := json.Marshal(result)
+		if text := fmt.Sprint(string(answer), err); !strings.Contains(text, teamOutsideCredential.Error()) || strings.Contains(text, name) {
+			t.Errorf("below a team that became private: %.500s", text)
+		}
+	})
 }
 
 // An invitation that names a team the inviter is not shown, or that is outside

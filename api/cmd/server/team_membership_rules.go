@@ -30,25 +30,14 @@ func teamNeedsInvitation(settings domain.TeamSettings, workspaceRole string) boo
 // makes the user a new member of. Joining or being added to a team also gives
 // the membership of its parent teams, so each of them has its say: whoever
 // asks must be able to join it, or to add people to it. For an application
-// that acts for a person, the person is asked, and the team must be one that
-// the application may work in.
+// that acts for a person, the person is asked; internalToolActor has limited
+// the credential to the teams that the application can read now.
 func checkTeamMembershipGains(r *http.Request, request *store.TeamMembershipChangeRequest) {
-	caller := authUser(r)
-	request.ActorID = caller.ID
+	request.ActorID = authUser(r).ID
+	if auth, ok := r.Context().Value(internalRequesterAuthorizationKey{}).(internalRequesterAuthorization); ok && auth.actor.AuthorizationUserID != "" {
+		request.ActorID = auth.actor.AuthorizationUserID
+	}
 	request.Allow = teamMembershipGainRule(documentRecordCredential(r))
-	auth, ok := r.Context().Value(internalRequesterAuthorizationKey{}).(internalRequesterAuthorization)
-	if !ok || auth.actor.AuthorizationUserID == "" {
-		return
-	}
-	request.ActorID = auth.actor.AuthorizationUserID
-	if allow := request.Allow; caller.App {
-		request.Allow = func(gain store.TeamMembershipGain) error {
-			if !slices.Contains(caller.AppTeamIDs, gain.TeamID) {
-				return teamOutsideCredential
-			}
-			return allow(gain)
-		}
-	}
 }
 
 // teamMembershipGainRule is teamMembershipGainAllowed for a credential: a key
