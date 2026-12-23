@@ -243,6 +243,15 @@ func (s *scopeStream) changeSeqs() []int64 {
 	return found
 }
 
+// namesSecret does not take issue_12 for issue_1.
+func namesSecret(value, secret string) bool {
+	_, rest, found := strings.Cut(value, secret)
+	if found && rest != "" && rest[0] >= '0' && rest[0] <= '9' {
+		return namesSecret(rest, secret)
+	}
+	return found
+}
+
 // scopeLeaks lists "event type: field = what" for each place in the frames
 // that holds a hidden value.
 func scopeLeaks(frames []string, hidden map[string]string) []string {
@@ -266,7 +275,7 @@ func scopeLeaks(frames []string, hidden map[string]string) []string {
 				}
 			case string:
 				for name, secret := range hidden {
-					if strings.Contains(value, secret) {
+					if namesSecret(value, secret) {
 						found = append(found, kind+": "+strings.TrimPrefix(path, ".")+" = "+name)
 					}
 				}
@@ -621,6 +630,89 @@ func TestRealtimeWithdrawnIssueReachesItsReaders(t *testing.T) {
 	}
 }
 
+// An issue with more grants than an event records is withdrawn without a name:
+// everyone who cannot read it is told to look again, once for each event,
+// however many issues that event hides from them.
+func TestRealtimeWithdrawnIssueWithManyReadersIsNotNamed(t *testing.T) {
+	p := newScopeFixture(t)
+	granted, grantee := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Granted", idgen.New("granted")+"@example.com", "guest", p.home)
+	outsider, _ := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Outsider", idgen.New("outsider")+"@example.com", "guest", p.home)
+	parent := p.newIssue(t, p.admin, p.closing, "Shared parent", nil)
+	child, sibling := p.newIssue(t, p.admin, p.closing, "Child", nil), p.newIssue(t, p.admin, p.closing, "Sibling", nil)
+	open := p.newIssue(t, p.admin, p.home, "Open", nil)
+	now := time.Now().UTC()
+	grants := []domain.IssuePermission{{ID: idgen.New("grant_"), IssueID: parent.ID, SubjectType: "user", SubjectID: grantee.ID, Role: "viewer", CreatedAt: now, UpdatedAt: now}}
+	for range issueEventGrantLimit {
+		grants = append(grants, domain.IssuePermission{ID: idgen.New("grant_"), IssueID: parent.ID, SubjectType: "user", SubjectID: idgen.New("user_"), Role: "viewer", CreatedAt: now, UpdatedAt: now})
+	}
+	batch := func(parentID string, ids ...string) {
+		t.Helper()
+		if status := authRequestStatus(t, p.admin, http.MethodPost, p.url(0)+"/api/issues/batch", map[string]any{"issueIds": ids, "update": map[string]any{"parentId": parentID}}, p.workspace); status != http.StatusOK {
+			t.Fatalf("batch: %d", status)
+		}
+	}
+	for _, change := range []struct {
+		name  string
+		issue string
+		apply func()
+	}{
+		{"taken from under the shared parent", child.ID, func() { batch("", child.ID, sibling.ID, open.ID) }},
+		{"every grant removed", parent.ID, func() {
+			if status := authRequestStatus(t, p.admin, http.MethodPut, p.url(0)+"/api/issues/"+parent.ID+"/permissions", map[string]any{"permissions": []any{}}, p.workspace); status != http.StatusOK {
+				t.Fatalf("permissions: %d", status)
+			}
+		}},
+	} {
+		for _, alone := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/one stream %v", change.name, alone), func(t *testing.T) {
+				if err := p.peers.stores[0].MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), p.data.Viewer)), p.workspace, "test.scope_grants", "", nil, func(data *domain.Bootstrap) error {
+					data.Issues[issueIndexByID(data, parent.ID)].Permissions = grants
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				batch(parent.ID, child.ID, sibling.ID)
+				viewers := map[string]*http.Client{"former reader": granted, "never a reader": outsider}
+				if alone {
+					delete(viewers, "never a reader")
+				}
+				streams := map[string]*scopeStream{}
+				for name, client := range viewers {
+					if reads := p.status(t, client, "/api/issue-records/"+change.issue) == http.StatusOK; reads != (name == "former reader") {
+						t.Fatalf("%s reads the issue before: %v", name, reads)
+					}
+					streams[name] = openScopeStream(t, client, p.url(0), p.workspace, "", "")
+				}
+				before := p.newIssue(t, p.admin, p.home, "Before", nil)
+				from := map[string]int{}
+				for name, stream := range streams {
+					stream.waitFor(t, before.ID)
+					from[name] = len(stream.all())
+				}
+				change.apply()
+				marker := p.newIssue(t, p.admin, p.home, "Marker", nil)
+				for name, stream := range streams {
+					stream.waitFor(t, marker.ID)
+					frames := stream.all()[from[name]:]
+					reportEach(t, "sent to a "+name, scopeLeaks(frames, map[string]string{"parent": parent.ID, "child": child.ID, "sibling": sibling.ID}))
+					// What makes a client check every issue that it holds.
+					asked := 0
+					for _, frame := range frames {
+						var event domain.RealtimeEvent
+						if json.Unmarshal([]byte(frame), &event) == nil && event.Type == "issue.permissions_updated" && event.AggregateID == "" && event.ActorID == "" && len(event.Payload) == 0 {
+							asked++
+						}
+					}
+					if asked != 1 {
+						t.Errorf("a %s was told %d times to look again, want once", name, asked)
+					}
+					stream.close()
+				}
+			})
+		}
+	}
+}
+
 // inheritedGrantsRead begins the read of an issue's ancestors that a batch
 // makes before it locks them.
 const inheritedGrantsRead = `SELECT DISTINCT i.id,COALESCE(i.parent_id`
@@ -750,8 +842,8 @@ func TestProjectedIssuePayloadKeepsKnownFields(t *testing.T) {
 	}
 }
 
-// The record that an event carries stays small, and past its limit every
-// viewer who cannot read the issue is told to drop it.
+// The record that an event carries stays small, and past its limit nobody who
+// cannot read the issue is told its name.
 func TestIssueEventAccessIsBounded(t *testing.T) {
 	size := func(access issueEventAccess) int {
 		raw, err := json.Marshal(access)
@@ -777,13 +869,17 @@ func TestIssueEventAccessIsBounded(t *testing.T) {
 	}
 	t.Logf("recorded access: none %d bytes; one issue with 1 grant %d, with %d grants %d; 1000 moved issues %d", size(none), size(one), issueEventGrantLimit, size(most), size(moved))
 	query := store.IssueRecordQuery{Access: &store.IssueRecordAccess{UserID: "stranger", WorkspaceID: "workspace"}}
-	if got := withdrawnIssueIDs(over.IssueAccess, true, query, []string{"issue"}); len(got) != 1 {
-		t.Errorf("past the limit: %v", got)
+	if got, unknown := withdrawnIssueIDs(over.IssueAccess, true, query, []string{"issue"}); len(got) != 0 || !unknown {
+		t.Errorf("past the limit: %v, unknown %v", got, unknown)
 	}
-	if got := withdrawnIssueIDs(none.IssueAccess, true, query, []string{"issue"}); len(got) != 0 {
-		t.Errorf("nobody lost the issue: %v", got)
+	member := store.IssueRecordQuery{Access: &store.IssueRecordAccess{UserID: "member", WorkspaceID: "workspace", VisibleTeamIDs: []string{"team"}}}
+	if got, unknown := withdrawnIssueIDs(over.IssueAccess, true, member, []string{"issue"}); len(got) != 1 || unknown {
+		t.Errorf("past the limit, for a member of the team: %v, unknown %v", got, unknown)
 	}
-	if got := withdrawnIssueIDs(nil, false, query, []string{"issue"}); len(got) != 1 {
-		t.Errorf("an older server's event: %v", got)
+	if got, unknown := withdrawnIssueIDs(none.IssueAccess, true, query, []string{"issue"}); len(got) != 0 || unknown {
+		t.Errorf("nobody lost the issue: %v, unknown %v", got, unknown)
+	}
+	if got, unknown := withdrawnIssueIDs(nil, false, query, []string{"issue"}); len(got) != 1 || unknown {
+		t.Errorf("an older server's event: %v, unknown %v", got, unknown)
 	}
 }

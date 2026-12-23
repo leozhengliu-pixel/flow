@@ -259,7 +259,10 @@ func (s *server) legacyPagedRealtimeEvent(r *http.Request, event domain.Realtime
 		if !visible[event.AggregateID] {
 			// The viewer lost access: tell the client to drop the row.
 			access, recorded := recordedIssueAccess(event.Payload)
-			withdrawn := withdrawnIssueIDs(access, recorded, query, []string{event.AggregateID})
+			withdrawn, unknown := withdrawnIssueIDs(access, recorded, query, []string{event.AggregateID})
+			if unknown {
+				return unnamedWithdrawalEvent(event), true, nil
+			}
 			if len(withdrawn) == 0 {
 				return event, false, nil
 			}
@@ -506,6 +509,8 @@ type deletedIssueAccess struct {
 	ID     string                `json:"id"`
 	TeamID string                `json:"teamId"`
 	Grants []deletedIssueSubject `json:"grants,omitempty"`
+	// Unlisted says that there were more grants than an event records.
+	Unlisted bool `json:"unlisted,omitempty"`
 }
 
 type deletedIssueSubject struct {
@@ -637,7 +642,10 @@ func (s *server) pagedBatchEvent(r *http.Request, data domain.Bootstrap, query s
 		}
 	}
 	access, recorded := recordedIssueAccess(event.Payload)
-	hidden = withdrawnIssueIDs(access, recorded, query, hidden)
+	hidden, unknown := withdrawnIssueIDs(access, recorded, query, hidden)
+	if unknown {
+		return unnamedWithdrawalEvent(event), true, nil
+	}
 	if (recorded || input.LabelCascade) && len(shown)+len(hidden) == 0 {
 		return event, false, nil
 	}

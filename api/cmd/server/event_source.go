@@ -490,8 +490,10 @@ func (source *EventSource) projectEvent(ctx context.Context, access store.EventA
 					hidden = append(hidden, id)
 				}
 			}
-			hidden = withdrawnIssueIDs(source.issueAccess, source.accessRecorded, query, hidden)
-			if source.kind == "batch" {
+			hidden, unknown := withdrawnIssueIDs(source.issueAccess, source.accessRecorded, query, hidden)
+			if unknown {
+				projected = unnamedWithdrawalEvent(event)
+			} else if source.kind == "batch" {
 				if (source.accessRecorded || source.labelCascade) && len(shown)+len(hidden) == 0 {
 					return nil
 				}

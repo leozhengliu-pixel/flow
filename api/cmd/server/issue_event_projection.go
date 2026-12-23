@@ -37,11 +37,11 @@ func (a *issueEventAccess) add(id, teamID string, grants []deletedIssueSubject) 
 	for _, entry := range a.IssueAccess {
 		recorded += len(entry.Grants)
 	}
+	entry := deletedIssueAccess{ID: id, TeamID: teamID, Grants: grants}
 	if recorded+len(grants) > issueEventGrantLimit {
-		// Everyone who cannot read the issue now is told to drop it.
-		grants = []deletedIssueSubject{{Type: "workspace"}}
+		entry.Grants, entry.Unlisted = nil, true
 	}
-	a.IssueAccess = append(a.IssueAccess, deletedIssueAccess{ID: id, TeamID: teamID, Grants: grants})
+	a.IssueAccess = append(a.IssueAccess, entry)
 }
 
 func sameOptionalID(a, b *string) bool {
@@ -69,14 +69,27 @@ func recordedIssueAccess(payload json.RawMessage) ([]deletedIssueAccess, bool) {
 }
 
 // withdrawnIssueIDs keeps those of the ids that the viewer cannot read any
-// more and could read before the event. Events of older servers do not say who
-// could; every viewer gets their ids, so that nobody keeps a withdrawn issue.
-func withdrawnIssueIDs(access []deletedIssueAccess, recorded bool, query store.IssueRecordQuery, unreadable []string) []string {
+// more and could read before the event. unknown reports an issue that the
+// viewer may have lost, too: it had more grants than the event records. Events
+// of older servers do not say who could; every viewer gets their ids, so that
+// nobody keeps a withdrawn issue.
+func withdrawnIssueIDs(access []deletedIssueAccess, recorded bool, query store.IssueRecordQuery, unreadable []string) (withdrawn []string, unknown bool) {
 	if !recorded {
-		return unreadable
+		return unreadable, false
 	}
 	before := issueIDsReadableUnder(access, query)
-	return slices.DeleteFunc(slices.Clone(unreadable), func(id string) bool { return !slices.Contains(before, id) })
+	withdrawn = slices.DeleteFunc(slices.Clone(unreadable), func(id string) bool { return !slices.Contains(before, id) })
+	return withdrawn, slices.ContainsFunc(access, func(entry deletedIssueAccess) bool {
+		return entry.Unlisted && slices.Contains(unreadable, entry.ID) && !slices.Contains(before, entry.ID)
+	})
+}
+
+// unnamedWithdrawalEvent makes a client check every issue that it holds,
+// without naming the one that its viewer may have lost.
+func unnamedWithdrawalEvent(event domain.RealtimeEvent) domain.RealtimeEvent {
+	event = anonymousRealtimeEvent(event)
+	event.Type = "issue.permissions_updated"
+	return event
 }
 
 // projectedIssuePayload is the payload of an event about one issue that the
