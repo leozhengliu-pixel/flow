@@ -392,6 +392,7 @@ dialect	./cmd/server	TestProjectVisibilityDifferential
 dialect	./cmd/server	TestProviderVerificationDifferential
 dialect	./cmd/server	TestProviderVerificationRacesAndBoundaries
 dialect	./cmd/server	TestPublicCommentsHTTPDifferential
+dialect	./cmd/server	TestPulseInitiativeComparisonVisibility
 dialect	./cmd/server	TestPulseSummaryChecksCachedSources
 dialect	./cmd/server	TestPurgeExpiredTeamInputs
 dialect	./cmd/server	TestReadLeafRoutesDifferential
