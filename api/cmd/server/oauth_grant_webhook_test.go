@@ -138,6 +138,7 @@ func TestAuthorizedApplicationDeliveriesFollowTheirPeople(t *testing.T) {
 	_, guest := resourceAccessScaleJoin(t, f.scalePlatformFixture, "follow-guest", idgen.New("follow-")+"@example.test", "guest", f.public, other)
 	const people, memberships = "field='oauthAuthorizations'", "FROM workspace_memberships m JOIN auth_users u"
 	const installation = "FROM application_installations WHERE user_id=?"
+	app := domain.ApplicationInstallation{ClientID: "follow-installed", Name: "Installed", InstalledBy: f.data.Viewer.ID, Scopes: []string{"read"}, TeamIDs: []string{f.public}, Active: true}
 	for _, source := range []string{"legacy", "warm"} {
 		t.Run(source, func(t *testing.T) {
 			if err := errors.Join(f.repository.UpdateMemberRole(t.Context(), workspaceID, member.ID, "member"), f.repository.SetTeamMembership(t.Context(), workspaceID, other, guest.ID, "member", true)); err != nil {
@@ -152,7 +153,7 @@ func TestAuthorizedApplicationDeliveriesFollowTheirPeople(t *testing.T) {
 						}
 					}
 				})
-				if _, err := f.repository.InstallApplication(t.Context(), workspace, domain.ApplicationInstallation{ClientID: "follow-installed", Name: "Installed", InstalledBy: f.data.Viewer.ID, Scopes: []string{"read"}, TeamIDs: []string{f.public}, Active: true}, ""); err != nil {
+				if _, err := f.repository.InstallApplication(t.Context(), workspace, app, ""); err != nil {
 					t.Fatal(err)
 				}
 			})
@@ -255,6 +256,47 @@ func TestAuthorizedApplicationDeliveriesFollowTheirPeople(t *testing.T) {
 					t.Errorf("%s queued before the change: sent=%t status=%s", id, got, delivery.Status)
 				}
 			}
+
+			// An archived or a retired team's events are not sent until the team is back.
+			for name, end := range map[string]func(*domain.Team, *time.Time){
+				"archived": func(team *domain.Team, at *time.Time) { team.ArchivedAt = at },
+				"retired":  func(team *domain.Team, at *time.Time) { team.RetiredAt = at },
+			} {
+				for _, step := range []struct {
+					name string
+					at   *time.Time
+					sent bool
+				}{{name, &at, false}, {name + "-returned", nil, true}} {
+					f.mutate(t, "application_grants.team", func(data *domain.Bootstrap) {
+						end(&data.Teams[slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == f.public })], step.at)
+					})
+					attempt("follow-member", step.name, nil, map[string]bool{f.public: step.sent})
+				}
+			}
+
+			// Sessions and notifications are for installed applications only. An
+			// installation is asked again when the webhook has been read.
+			refused := func(webhook domain.Webhook, eventType string) {
+				t.Helper()
+				reason, err := s.webhookDeliveryRejection(t.Context(), webhook, domain.WebhookDelivery{WorkspaceKey: workspace, Kind: domain.WebhookDeliveryKindEvent, EventType: eventType, PublicTeamIDs: []string{f.public}, Payload: json.RawMessage(`{}`)})
+				if err != nil || reason == "" {
+					t.Errorf("%s of %s: rejection %q (%v)", eventType, webhook.ApplicationClientID, reason, err)
+				}
+			}
+			refused(hook("follow-member"), "AgentSessionEvent")
+			refused(hook("follow-member"), "AppUserNotification")
+			installed := hook("follow-installed")
+			inactive := app
+			inactive.Active = false
+			inactive, err := f.repository.InstallApplication(t.Context(), workspace, inactive, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused(installed, "Issue")
+			if _, err := f.repository.UninstallApplication(t.Context(), workspace, inactive.ID); err != nil {
+				t.Fatal(err)
+			}
+			refused(installed, "Issue")
 		})
 	}
 }
