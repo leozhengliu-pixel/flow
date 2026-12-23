@@ -523,9 +523,13 @@ to join, it must be open to joining; to add someone else, the caller must be
 allowed to add people to it; and an API key limited to teams must include it.
 Otherwise the request answers 403 and changes nothing. Changing the role of
 someone who is in the team already is not refused for that; they stay outside
-such a parent team. Workspace admins may add
-people to every team. Setting `parentTeamId` needs an owner of the new parent
-team or of a team above it, or a workspace admin, as creating a sub-team does.
+such a parent team. Workspace admins may add people to every team.
+
+Setting `parentTeamId` needs an owner of the new parent team or of a team above
+it, or a workspace admin, as creating a sub-team does. The members of the moved
+team, or the creator of a new one, become members of the parent team and of the
+teams above it, so each of these teams that gains a member is checked in the
+same way.
 
 `POST /api/teams/{id}/members/sync` makes a team match a directory list
 (`members`: user ids or emails). It adds missing users with `origin` (default

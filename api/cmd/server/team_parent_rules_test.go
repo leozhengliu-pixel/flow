@@ -106,7 +106,14 @@ func (f teamRulesFixture) role(t *testing.T, team, user string) string {
 func (f teamRulesFixture) leave(t *testing.T, user string, teams ...string) {
 	t.Helper()
 	for _, team := range teams {
-		authRequest[any](t, f.admin, http.MethodPut, f.teams()+"/"+team+"/members/"+user, map[string]any{"member": false}, "", http.StatusNoContent)
+		// A removal that meets another write answers 409 and is sent again.
+		status, answer := http.StatusConflict, ""
+		for try := 0; try < 5 && status == http.StatusConflict; try++ {
+			status, answer = f.request(t, f.admin, "", http.MethodPut, f.teams()+"/"+team+"/members/"+user, `{"member":false}`)
+		}
+		if status != http.StatusNoContent {
+			t.Fatalf("leaving a team: status %d: %.200s", status, answer)
+		}
 	}
 }
 
@@ -237,6 +244,75 @@ func teamParentNeedsOwnerOfParent(t *testing.T, f teamRulesFixture) {
 		}
 		if settings := f.bootstrap(t).TeamSettings[child]; settings.ParentTeamID != parent || settings.MemberPermission != "owners" {
 			t.Errorf("stored parent %q and member permission %q", settings.ParentTeamID, settings.MemberPermission)
+		}
+	})
+	t.Run("a team above the parent gains a member", func(t *testing.T) {
+		// The person owns the parent and is a member of the team above it, to
+		// which only its owners add people.
+		upper := f.team(t, f.admin, "", map[string]any{"access": "private", "memberPermission": "owners"})
+		parent, own := f.team(t, f.admin, upper, nil), f.team(t, owner, "", nil)
+		authRequest[any](t, f.admin, http.MethodPut, f.teams()+"/"+parent+"/members/"+user.ID, map[string]any{"member": true, "role": "owner"}, "", http.StatusNoContent)
+		authRequest[any](t, owner, http.MethodPut, f.teams()+"/"+own+"/members/"+colleague.ID, map[string]any{"member": true, "role": "member"}, "", http.StatusNoContent)
+		if role := f.role(t, upper, user.ID); role != "member" {
+			t.Fatalf("the mover is %q of the upper team", role)
+		}
+		status, answer := f.request(t, owner, "", http.MethodPut, f.teams()+"/"+parent+"/members/"+colleague.ID, `{"member":true,"role":"member"}`)
+		refused(t, status, answer, own, parent, colleague.ID)
+		added := refusalText(answer)
+		status, answer = move(t, owner, "", own, parent)
+		refused(t, status, answer, own, parent, colleague.ID)
+		if role := f.role(t, upper, colleague.ID); role != "" || refusalText(answer) != added {
+			t.Errorf("the colleague is %q of the upper team; moving answers %.200s, adding %s", role, answer, added)
+		}
+		// Moving a team in which everybody is in the upper team already.
+		authRequest[any](t, f.admin, http.MethodPut, f.teams()+"/"+upper+"/members/"+colleague.ID, map[string]any{"member": true, "role": "member"}, "", http.StatusNoContent)
+		if status, answer = move(t, owner, "", own, parent); status != http.StatusOK || f.role(t, parent, colleague.ID) != "member" {
+			t.Errorf("nobody new in the upper team: status %d, the colleague is %q of the parent team: %.200s", status, f.role(t, parent, colleague.ID), answer)
+		}
+		if status, answer = move(t, owner, "", own, ""); status != http.StatusOK {
+			t.Fatalf("taking the parent away: status %d: %.200s", status, answer)
+		}
+		f.leave(t, colleague.ID, parent, upper)
+		if status, answer = move(t, f.admin, "", own, parent); status != http.StatusOK || f.role(t, upper, colleague.ID) != "member" {
+			t.Errorf("administrator: status %d, the colleague is %q of the upper team: %.200s", status, f.role(t, upper, colleague.ID), answer)
+		}
+	})
+	t.Run("key without a team above the parent", func(t *testing.T) {
+		upper := f.team(t, owner, "", nil)
+		parent, own := f.below(t, owner, upper), f.team(t, owner, "", nil)
+		key := f.token(t, owner, own, parent)
+		if status, answer := move(t, http.DefaultClient, key, own, parent); status != http.StatusOK {
+			t.Errorf("nobody new in the upper team: status %d: %.200s", status, answer)
+		}
+		if status, answer := move(t, owner, "", own, ""); status != http.StatusOK {
+			t.Fatalf("taking the parent away: status %d: %.200s", status, answer)
+		}
+		authRequest[any](t, owner, http.MethodPut, f.teams()+"/"+own+"/members/"+colleague.ID, map[string]any{"member": true, "role": "member"}, "", http.StatusNoContent)
+		status, answer := move(t, http.DefaultClient, key, own, parent)
+		refused(t, status, answer, own, upper, colleague.ID)
+		if status, answer = move(t, http.DefaultClient, f.token(t, owner, own, parent, upper), own, parent); status != http.StatusOK || f.role(t, upper, colleague.ID) != "member" {
+			t.Errorf("key for all three: status %d, the colleague is %q of the upper team: %.200s", status, f.role(t, upper, colleague.ID), answer)
+		}
+	})
+	t.Run("creating with a key without a team above the parent", func(t *testing.T) {
+		upper := f.team(t, owner, "", nil)
+		parent, admin := f.below(t, owner, upper), f.data.Viewer.ID
+		for _, test := range []struct {
+			name    string
+			teams   []string
+			allowed bool
+		}{{"parent only", []string{parent}, false}, {"both", []string{parent, upper}, true}, {"parent only, in both teams already", []string{parent}, true}} {
+			before := f.role(t, parent, admin)
+			*f.count++
+			key := fmt.Sprintf("KC%c", 'A'+*f.count%26)
+			status, answer := f.request(t, http.DefaultClient, f.token(t, f.admin, test.teams...), http.MethodPost, f.teams(), fmt.Sprintf(`{"name":"Key %d","key":%q,"parentTeamId":%q}`, *f.count, key, parent))
+			created := slices.ContainsFunc(f.bootstrap(t).Teams, func(team domain.Team) bool { return team.Key == key })
+			if (status == http.StatusCreated) != test.allowed || created != test.allowed || !test.allowed && status != http.StatusForbidden {
+				t.Errorf("%s: status %d, created=%t: %.200s", test.name, status, created, answer)
+			}
+			if role := f.role(t, parent, admin); !test.allowed && (role != before || f.role(t, upper, admin) != "") {
+				t.Errorf("%s: the creator is %q of the parent team and %q of the upper one", test.name, role, f.role(t, upper, admin))
+			}
 		}
 	})
 	t.Run("allowed", func(t *testing.T) {
@@ -637,6 +713,48 @@ func TestJoiningTeamWhileItsParentsChange(t *testing.T) {
 				t.Errorf("changed first=%t, join %d %.200s, child, parent and closed team %q", first, status, answer, roles)
 			}
 		})
+	}
+}
+
+// A parent team that moves below another one while a team is created there
+// takes the creator along only where the credential may add them.
+func TestCreatingTeamWhileItsParentMoves(t *testing.T) {
+	f := newTeamRulesFixture(t)
+	owner, _ := f.person(t)
+	upper, parent, admin := f.team(t, owner, "", nil), f.team(t, owner, "", nil), f.data.Viewer.ID
+	token := f.token(t, f.admin, parent)
+	var once sync.Once
+	var host *httptest.Server
+	moved := make(chan string, 1)
+	hook := func() {
+		once.Do(func() {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				status, answer := f.request(t, owner, "", http.MethodPatch, host.URL+"/api/teams/"+parent+"/settings", fmt.Sprintf(`{"parentTeamId":%q}`, upper))
+				moved <- fmt.Sprintf("%d %.200s", status, answer)
+			}()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+			}
+		})
+	}
+	handler := newTestHandler(t, f.peers.servers[0])
+	host = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(store.WithTeamMembershipWriteHookForTesting(r.Context(), hook)))
+	}))
+	defer host.Close()
+	status, answer := f.request(t, http.DefaultClient, token, http.MethodPost, host.URL+"/api/workspaces/"+f.key+"/teams", fmt.Sprintf(`{"name":"While it moves","key":"WMV","parentTeamId":%q}`, parent))
+	var team domain.Team
+	if err := json.Unmarshal([]byte(answer), &team); err != nil || status != http.StatusCreated {
+		t.Fatalf("creating: status %d: %.200s", status, answer)
+	}
+	if answer := <-moved; !strings.HasPrefix(answer, "200 ") {
+		t.Fatalf("moving the parent team: %s", answer)
+	}
+	if roles := []string{f.role(t, team.ID, admin), f.role(t, parent, admin), f.role(t, upper, admin)}; !slices.Equal(roles, []string{"owner", "member", ""}) {
+		t.Errorf("the creator is %q of the new team, its parent and the team above", roles)
 	}
 }
 

@@ -35,9 +35,14 @@ func checkTeamMembershipGains(r *http.Request, request *store.TeamMembershipChan
 	if auth, ok := r.Context().Value(internalRequesterAuthorizationKey{}).(internalRequesterAuthorization); ok && auth.actor.AuthorizationUserID != "" && auth.actor.AuthorizationUserID != request.ActorIDs[0] {
 		request.ActorIDs = append(request.ActorIDs, auth.actor.AuthorizationUserID)
 	}
-	key, keyed := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
-	request.Allow = func(gain store.TeamMembershipGain) error {
-		if keyed && apiKeyTeamRestrictionSelected(key) && !slices.Contains(key.TeamIDs, gain.TeamID) {
+	request.Allow = teamMembershipGainRule(documentRecordCredential(r))
+}
+
+// teamMembershipGainRule is teamMembershipGainAllowed for a credential: a key
+// limited to teams must include every team that gains a member.
+func teamMembershipGainRule(key *domain.APIKey) func(store.TeamMembershipGain) error {
+	return func(gain store.TeamMembershipGain) error {
+		if key != nil && apiKeyTeamRestrictionSelected(*key) && !slices.Contains(key.TeamIDs, gain.TeamID) {
 			return teamOutsideCredential
 		}
 		return teamMembershipGainAllowed(gain)

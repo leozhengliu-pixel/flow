@@ -1825,7 +1825,8 @@ func canManageTeamHierarchy(data *domain.Bootstrap, teamID, userID string) bool 
 	}
 	directRoles := map[string]string{}
 	for _, member := range data.TeamMembers {
-		if member.UserID == userID {
+		// The first membership of a team counts, as in teamRoleForUser.
+		if member.UserID == userID && directRoles[member.TeamID] == "" {
 			directRoles[member.TeamID] = member.Role
 		}
 	}

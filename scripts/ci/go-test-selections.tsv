@@ -197,6 +197,7 @@ dialect	./cmd/server	TestContentStatePermissions
 dialect	./cmd/server	TestContentStateRouteDifferential
 dialect	./cmd/server	TestCreatedWorkspaceSurvivesRestart
 dialect	./cmd/server	TestCreatedWorkspacesHoldOneSourceCharge
+dialect	./cmd/server	TestCreatingTeamWhileItsParentMoves
 dialect	./cmd/server	TestCreationProjectionScope
 dialect	./cmd/server	TestCreatorDifferential
 dialect	./cmd/server	TestCustomerTaxonomyAtomicScopeHold

@@ -155,19 +155,83 @@ func (s *SQLiteStore) refusedTeamMembershipGains(ctx context.Context, tx *sqlTx,
 	return refused, nil
 }
 
-// checkTeamParentsUnchanged fails a move below a parent team whose own parent
-// teams changed since the write read them: they decide who may move a team
-// there and who joins with it.
-func (s *SQLiteStore) checkTeamParentsUnchanged(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, parentID string) error {
-	planned := teamChain(data.TeamSettings, parentID)
-	settings, err := s.readTeamChain(ctx, tx, workspace, data, planned, false)
+// movedTeamMembers decides about the parent teams that gained a member with a
+// moved team, on their stored settings.
+type movedTeamMembers func(settings map[string]domain.TeamSettings, gained []string) error
+
+// movedMembers asks AllowMember about each of these teams with the roles that
+// the person who moves the team had before.
+func (a *TeamSettingsPatchAuthorization) movedMembers(actorID string, grants issueQueryMembership) movedTeamMembers {
+	if a == nil || a.AllowMember == nil {
+		return nil
+	}
+	roles := slices.Clone(grants.Teams)
+	return func(settings map[string]domain.TeamSettings, gained []string) error {
+		policy := domain.Bootstrap{TeamSettings: settings, TeamMembers: roles}
+		for _, teamID := range gained {
+			if err := a.AllowMember(TeamMembershipGain{TeamID: teamID, ActorID: actorID, Settings: settings[teamID], WorkspaceRole: grants.Role, TeamRole: teamSettingsActorRole(policy, teamID)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+type teamCreatorKey struct{}
+
+// WithTeamCreator has the creation of a team ask creator.Allow about every
+// parent team that gains creator.UserID with it. Its error refuses the team.
+func WithTeamCreator(ctx context.Context, creator TeamMembershipChangeRequest) context.Context {
+	return context.WithValue(ctx, teamCreatorKey{}, creator)
+}
+
+func (s *SQLiteStore) checkTeamCreator(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, teamID string) error {
+	creator, ok := ctx.Value(teamCreatorKey{}).(TeamMembershipChangeRequest)
+	parentID := data.TeamSettings[teamID].ParentTeamID
+	if !ok || parentID == "" {
+		return nil
+	}
+	parents := teamChain(data.TeamSettings, parentID)
+	membership, err := s.readTeamSettingsMemberships(ctx, tx, data.Workspace.ID, creator.UserID, parents)
 	if err != nil {
 		return err
 	}
-	if !slices.Equal(teamChain(settings, parentID), planned) {
-		return fmt.Errorf("parent teams changed: %w", ErrConcurrentWrite)
+	if membership.Role == "guest" {
+		return nil
+	}
+	gained := []domain.TeamMemberChange{}
+	for _, id := range parents {
+		if !slices.ContainsFunc(membership.Teams, func(member domain.TeamMember) bool { return member.TeamID == id }) {
+			gained = append(gained, domain.TeamMemberChange{TeamID: id, Action: domain.TeamMemberAdded})
+		}
+	}
+	creator.WorkspaceID, creator.TeamID = data.Workspace.ID, parentID
+	refused, err := s.refusedTeamMembershipGains(ctx, tx, workspace, data, creator, parents, gained)
+	if err != nil {
+		return err
+	}
+	for _, change := range gained {
+		if err := refused[change.TeamID]; err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// unchangedTeamParents reads the settings of a moved team's new parent team and
+// the teams above it, and fails the move below a parent team whose own
+// parent teams changed since the write read them: they decide who may move a
+// team there and who joins with it.
+func (s *SQLiteStore) unchangedTeamParents(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, parentID string) (map[string]domain.TeamSettings, error) {
+	planned := teamChain(data.TeamSettings, parentID)
+	settings, err := s.readTeamChain(ctx, tx, workspace, data, planned, false)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Equal(teamChain(settings, parentID), planned) {
+		return nil, fmt.Errorf("parent teams changed: %w", ErrConcurrentWrite)
+	}
+	return settings, nil
 }
 
 // changeCheckedTeamMembership runs an addition that request.Allow decides. It
@@ -176,7 +240,11 @@ func (s *SQLiteStore) checkTeamParentsUnchanged(ctx context.Context, tx *sqlTx, 
 func (s *SQLiteStore) changeCheckedTeamMembership(ctx context.Context, request TeamMembershipChangeRequest) (TeamMembershipChangeResult, error) {
 	var result TeamMembershipChangeResult
 	var chain []string
-	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+	attempts := fullMutationAttempts
+	if request.RetryConcurrentWrites {
+		attempts = max(attempts, backgroundWriteAttempts)
+	}
+	err := mutationAttempts(ctx, attempts, func(ctx context.Context) error {
 		var err error
 		result, err = s.changeTeamMembership(ctx, request, chain)
 		var changed teamParentsChangedError

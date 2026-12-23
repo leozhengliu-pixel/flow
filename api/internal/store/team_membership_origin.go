@@ -87,6 +87,10 @@ type TeamMembershipChangeRequest struct {
 	// no person asks, such as a directory.
 	ActorIDs []string
 	Allow    func(TeamMembershipGain) error
+	// Creator: the user has just created the team and becomes its member in any
+	// case. Allow decides only about the parent teams, as for a user who is in
+	// the team already.
+	Creator bool
 }
 
 // TeamMembershipChangeResult lists what the request changed (or, in a dry
@@ -279,6 +283,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	if managed > 0 {
 		return result, ErrManagedTeamMembership
 	}
+	nextOrigin := origin
 	if exists {
 		if currentRole == "owner" && role != "owner" {
 			if err := ensureAnotherTeamOwner(ctx, tx, workspaceID, teamID, userID); err != nil {
@@ -288,7 +293,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		if currentRole != role {
 			result.Changes = append(result.Changes, domain.TeamMemberChange{TeamID: teamID, TeamKey: teamKey, UserID: userID, Action: domain.TeamMemberRoleChanged, RoleBefore: currentRole, RoleAfter: role, Origin: currentOrigin})
 		}
-		nextOrigin := currentOrigin
+		nextOrigin = currentOrigin
 		if request.SetOrigin && origin != currentOrigin {
 			nextOrigin = origin
 			result.Changes = append(result.Changes, domain.TeamMemberChange{TeamID: teamID, TeamKey: teamKey, UserID: userID, Action: domain.TeamMemberOriginChanged, RoleBefore: currentRole, RoleAfter: role, Origin: origin, OriginBefore: currentOrigin})
@@ -298,6 +303,15 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 				return result, err
 			}
 		}
+	} else {
+		result.Changes = append(result.Changes, domain.TeamMemberChange{TeamID: teamID, TeamKey: teamKey, UserID: userID, Action: domain.TeamMemberAdded, RoleAfter: role, Origin: origin})
+		if !request.DryRun {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,?,?,?)`, workspaceID, teamID, userID, role, formatStoredTime(time.Now()), origin); err != nil {
+				return result, err
+			}
+		}
+	}
+	if exists || request.Creator {
 		// Re-adding an existing member also restores parent-team memberships
 		// it is missing (as the former upsert did), where the caller may add
 		// people.
@@ -321,12 +335,6 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 			return result, nil
 		}
 		return result, tx.Commit()
-	}
-	result.Changes = append(result.Changes, domain.TeamMemberChange{TeamID: teamID, TeamKey: teamKey, UserID: userID, Action: domain.TeamMemberAdded, RoleAfter: role, Origin: origin})
-	if !request.DryRun {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,?,?,?)`, workspaceID, teamID, userID, role, formatStoredTime(time.Now()), origin); err != nil {
-			return result, err
-		}
 	}
 	inherited, err := addTeamAncestorMemberships(ctx, tx, data, chain, userID, workspaceRole, origin, request.DryRun)
 	if err != nil {

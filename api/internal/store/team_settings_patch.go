@@ -19,6 +19,9 @@ type TeamSettingsPatchAuthorization struct {
 	Key             *domain.APIKey
 	OwnersOnly      bool
 	CheckCredential func(context.Context) error
+	// AllowMember decides about every parent team that gains a member of the
+	// team when it moves; its error refuses the move.
+	AllowMember func(TeamMembershipGain) error
 }
 
 func (a TeamSettingsAccess) AllowsPatch(ownersOnly bool) bool {
