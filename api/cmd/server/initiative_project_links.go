@@ -83,21 +83,25 @@ type recordEdit struct {
 	teams, parents bool
 }
 
+// namesNobody reports whether an internal call names no person or no workspace,
+// so that no access can be resolved for it.
+func namesNobody(r *http.Request) bool { return authUser(r).ID == "" || workspaceKey(r) == "" }
+
 // answerRecordEdit runs the write of an edit and answers the request with
 // answer. The caller cannot know that a shortened list leaves out a team, a
 // link or a parent that it is not shown, so only the ones it is shown may go
-// away. answer is given what the caller is shown and leaves out the rest: a
-// client that keeps the answer sends it with its next edit.
+// away. answer leaves out what the caller is not shown: a client that keeps the
+// answer sends it with its next edit. It is given what was decided before the
+// write, which counts for the answer only when the write was bound to its epoch.
 func (s *server) answerRecordEdit(w http.ResponseWriter, r *http.Request, edit recordEdit, answer func(links linkChanges) any, write func(may func(string) bool, epoch string) error) {
 	var links linkChanges
 	s.answerLinkWrite(w, r, http.StatusOK, func() any { return answer(links) }, func() (func(string) bool, string, error) {
 		if s.authDisabled {
 			return func(string) bool { return true }, "", nil
 		}
-		if edit.links == nil && !edit.teams && !edit.parents && (authUser(r).ID == "" || workspaceKey(r) == "") {
-			// Nothing in this edit depends on the access, and an internal call may
-			// name no person or workspace. The answer then names no team or link.
-			return func(string) bool { return false }, "", nil
+		links = linkChanges{}
+		if edit.links == nil && !edit.teams && !edit.parents {
+			return func(string) bool { return false }, "", nil // Nothing depends on the caller's access.
 		}
 		var err error
 		if links, err = s.changedLinks(r, edit.kind, edit.id, edit.links); err != nil {
@@ -112,6 +116,7 @@ func (s *server) answerRecordEdit(w http.ResponseWriter, r *http.Request, edit r
 		} else if !sameEpoch(links.views) {
 			return nil, "", store.ErrResourceAccessChanged
 		}
+		links.bound = epoch != ""
 		return func(id string) bool {
 			return slices.Contains(links.removed, id) || slices.Contains(links.added, id) ||
 				edit.teams && links.showsTeam(id) ||
@@ -129,57 +134,60 @@ func (s *server) answerProjectEdit(w http.ResponseWriter, r *http.Request, id st
 		edit.links = normalizedStrings(input.Initiatives)
 	}
 	s.answerRecordEdit(w, r, edit, func(links linkChanges) any {
-		project := *updated
-		if !s.authDisabled {
-			project.TeamIDs = keepStrings(project.TeamIDs, links.showsTeam)
-			if len(links.views) == 0 {
-				return projectWithoutLinks{Project: project} // Nobody is shown them.
-			}
-			initiatives, dependencies, err := s.shownProjectLinks(r, project)
-			if err != nil {
-				return projectWithoutLinks{Project: project}
-			}
-			project.Initiatives, project.DependencyIDs = initiatives, dependencies
+		if s.authDisabled {
+			return *updated
 		}
-		return project
+		return s.shownProject(r, links, *updated)
 	}, write)
 }
 
-// shownProjectLinks returns the initiatives and dependencies of an edited project
-// that reading the project now shows the caller. Only a credential limits the
-// initiatives.
-func (s *server) shownProjectLinks(r *http.Request, project domain.Project) (initiatives, dependencies []string, err error) {
-	if len(project.DependencyIDs) == 0 && (len(project.Initiatives) == 0 || documentRecordCredential(r) == nil) {
-		return project.Initiatives, project.DependencyIDs, nil
+// shownProject returns an edited project with the teams, initiatives and
+// dependencies that reading the project now shows the caller. Only a credential
+// limits the initiatives.
+func (s *server) shownProject(r *http.Request, links linkChanges, project domain.Project) any {
+	limited := len(project.DependencyIDs) != 0 || len(project.Initiatives) != 0 && documentRecordCredential(r) != nil
+	if links.bound && !limited {
+		project.TeamIDs = keepStrings(project.TeamIDs, links.showsTeam)
+		return project
 	}
-	read := func() error {
-		ctx, release := beginIndependentMetadataOutputReads(r.Context())
-		defer release()
+	if namesNobody(r) {
+		return projectWithoutLinks{Project: project}
+	}
+	var initiatives, dependencies []string
+	views, err := s.readAfterEdit(r, links.views, func(ctx context.Context, views []store.AccessContext) error {
 		initiatives, dependencies = project.Initiatives, project.DependencyIDs
-		views, err := s.editViews(ctx, r)
+		if !limited {
+			return nil
+		}
 		for _, view := range views {
-			shown, readErr := s.store.AuthorizedProjectRecord(ctx, view, project.ID)
-			if readErr != nil {
-				return readErr
+			shown, err := s.store.AuthorizedProjectRecord(ctx, view, project.ID)
+			if err != nil {
+				return err
 			}
 			initiatives = commonStrings(initiatives, shown.Initiatives)
 			dependencies = commonStrings(dependencies, shown.DependencyIDs)
 		}
-		return err
+		return nil
+	})
+	if err != nil {
+		answer := projectWithoutLinks{Project: project}
+		if links.bound {
+			teams := keepStrings(project.TeamIDs, links.showsTeam)
+			answer.TeamIDs = &teams
+		}
+		return answer
 	}
-	// The edit is stored and may have moved the policy epoch itself.
-	err = read()
-	for attempt := 1; attempt < 3 && errors.Is(err, store.ErrResourceAccessChanged); attempt++ {
-		err = read()
-	}
-	return initiatives, dependencies, err
+	project.TeamIDs = keepStrings(project.TeamIDs, linkChanges{views: views}.showsTeam)
+	project.Initiatives, project.DependencyIDs = initiatives, dependencies
+	return project
 }
 
 // projectWithoutLinks answers a stored edit whose links could not be read again,
-// or are no longer shown to the caller. It leaves both lists out: an empty list
+// or are no longer shown to the caller. It leaves the lists out: an empty list
 // would say that the project has no links.
 type projectWithoutLinks struct {
 	domain.Project
+	TeamIDs       *[]string `json:"teamIds,omitempty"`
 	Initiatives   *[]string `json:"initiatives,omitempty"`
 	DependencyIDs *[]string `json:"dependencyIds,omitempty"`
 }
@@ -197,18 +205,47 @@ func (s *server) answerInitiativeEdit(w http.ResponseWriter, r *http.Request, id
 		parents = normalizedStrings(*input.ParentInitiativeIDs)
 	}
 	s.answerRecordEdit(w, r, edit, func(links linkChanges) any {
-		initiative := *updated
-		if !s.authDisabled {
-			initiative.ContributingTeamIDs = keepStrings(initiative.ContributingTeamIDs, links.showsTeam)
-			initiative.ProjectIDs = keepStrings(initiative.ProjectIDs, func(id string) bool {
-				return slices.Contains(links.shown, id) || slices.Contains(edit.links, id)
-			})
-			initiative.ParentInitiativeIDs = keepStrings(initiative.ParentInitiativeIDs, func(id string) bool {
-				return slices.Contains(links.parents, id) || slices.Contains(parents, id)
-			})
+		if s.authDisabled {
+			return *updated
 		}
+		initiative := *updated
+		if !links.bound {
+			if namesNobody(r) {
+				return initiativeWithoutLinks{Initiative: initiative}
+			}
+			var err error
+			links.views, err = s.readAfterEdit(r, links.views, func(ctx context.Context, views []store.AccessContext) error {
+				links.shown, links.parents = initiative.ProjectIDs, initiative.ParentInitiativeIDs
+				for _, view := range views {
+					shown, err := s.store.AuthorizedInitiativeRecord(ctx, view, id)
+					if err != nil {
+						return err
+					}
+					links.shown, links.parents = commonStrings(links.shown, shown.ProjectIDs), commonStrings(links.parents, shown.ParentInitiativeIDs)
+				}
+				return nil
+			})
+			if err != nil {
+				return initiativeWithoutLinks{Initiative: initiative}
+			}
+		}
+		initiative.ContributingTeamIDs = keepStrings(initiative.ContributingTeamIDs, links.showsTeam)
+		initiative.ProjectIDs = keepStrings(initiative.ProjectIDs, func(id string) bool {
+			return slices.Contains(links.shown, id) || slices.Contains(edit.links, id)
+		})
+		initiative.ParentInitiativeIDs = keepStrings(initiative.ParentInitiativeIDs, func(id string) bool {
+			return slices.Contains(links.parents, id) || slices.Contains(parents, id)
+		})
 		return initiative
 	}, write)
+}
+
+// initiativeWithoutLinks is projectWithoutLinks for an initiative.
+type initiativeWithoutLinks struct {
+	domain.Initiative
+	ContributingTeamIDs *[]string `json:"contributingTeamIds,omitempty"`
+	ProjectIDs          *[]string `json:"projectIds,omitempty"`
+	ParentInitiativeIDs *[]string `json:"parentInitiativeIds,omitempty"`
 }
 
 // answerLinkWrite runs a write that can change links and answers the request
@@ -283,10 +320,12 @@ func (s *server) newProjectLinks(r *http.Request, input domain.ProjectMutationIn
 // linkChanges are the links that a list sent for a record changes, at a policy
 // epoch: the ones it adds and the ones it may take away. shown are the stored
 // links that reading the record shows the caller, whose access is views, and
-// parents an initiative's parents that it shows.
+// parents an initiative's parents that it shows. bound tells that the write
+// committed at the epoch.
 type linkChanges struct {
 	added, removed, shown, parents []string
 	epoch                          string
+	bound                          bool
 	views                          []store.AccessContext
 }
 
@@ -317,7 +356,7 @@ func commonStrings(values, other []string) []string {
 func (s *server) changedLinks(r *http.Request, kind, id string, sent []string) (linkChanges, error) {
 	ctx, release := beginIndependentMetadataOutputReads(r.Context())
 	defer release()
-	views, err := s.editViews(ctx, r)
+	views, err := s.editViews(ctx, r, nil)
 	if err != nil {
 		return linkChanges{}, err
 	}

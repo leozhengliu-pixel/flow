@@ -186,7 +186,7 @@ import {
   withoutSnapshotIssues,
 } from "@/lib/navigation-cache";
 import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-gate';
-import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource, withUpdatedProject } from '@/lib/confirmed-write';
+import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource, withUpdatedInitiative, withUpdatedProject } from '@/lib/confirmed-write';
 import { DocumentPagePlaceholder } from '@/components/documents/document-page-placeholder';
 import { ReviewsLoading } from '@/components/reviews/reviews-topbar';
 import type { DocumentBreadcrumbRecord } from '@/components/documents/document-breadcrumb';
@@ -3764,20 +3764,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not update initiative",
     );
     setData((current) =>
-      current
-        ? {
-            ...current,
-            initiatives: current.initiatives.map((item) =>
-              item.id === id ? initiative : item,
-            ),
-            projects: current.projects.map((project) => ({
-              ...project,
-              initiatives: initiative.projectIds.includes(project.id)
-                ? [...new Set([...(project.initiatives ?? []), id])]
-                : (project.initiatives ?? []).filter((item) => item !== id),
-            })),
-          }
-        : current,
+      current ? withUpdatedInitiative(current, initiative, input) : current,
     );
     return initiative;
   };
