@@ -375,7 +375,7 @@ func TestScaleApplicationAccessCapturedSourcesAndConcurrentReads(t *testing.T) {
 	repo := scaleHotLogoStore(t, map[string]domain.Bootstrap{"physical": before})
 	repo.lastWorkspaceKey = "physical"
 	read := &ApplicationAccessRead{store: repo, Installation: domain.ApplicationInstallation{WorkspaceKey: "physical", ClientID: "client", AllTeams: true, Scopes: []string{"read", "write"}}}
-	home, sources, err := read.sources(t.Context())
+	home, sources, _, err := read.sources(t.Context(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +395,7 @@ func TestScaleApplicationAccessCapturedSourcesAndConcurrentReads(t *testing.T) {
 	}
 	read.Close()
 	probe := &ApplicationAccessRead{store: repo, Installation: domain.ApplicationInstallation{WorkspaceKey: ""}}
-	home, sources, err = probe.sources(t.Context())
+	home, sources, _, err = probe.sources(t.Context(), false)
 	if err != nil || home != nil {
 		t.Fatal("empty JSON workspace incorrectly selected default", err)
 	}
@@ -411,7 +411,7 @@ func TestScaleApplicationAccessCapturedSourcesAndConcurrentReads(t *testing.T) {
 			defer workers.Done()
 			for range 10 {
 				read := &ApplicationAccessRead{store: repo, Installation: domain.ApplicationInstallation{WorkspaceKey: "physical", ClientID: "client", AllTeams: true, Scopes: []string{"read", "write"}}}
-				home, sources, err := read.sources(t.Context())
+				home, sources, _, err := read.sources(t.Context(), false)
 				if err == nil {
 					err = read.teams(t.Context(), home)
 				}

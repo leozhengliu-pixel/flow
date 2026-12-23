@@ -89,6 +89,8 @@ type ChatThread struct {
 	ResourceType  string `json:"resourceType"`
 	ResourceID    string `json:"resourceId"`
 	RootMessageID string `json:"rootMessageId"`
+	// ReplacedRootID identifies the previous root on a replacement send.
+	ReplacedRootID string `json:"replacedRootId,omitempty"`
 	// PlatformThreadID is the platform's thread identity, when it named one.
 	PlatformThreadID string `json:"platformThreadId,omitempty"`
 	// BindingID is the group binding the thread was started under.

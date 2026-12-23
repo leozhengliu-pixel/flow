@@ -46,6 +46,10 @@ var (
 type server struct {
 	documentFolds     sync.Map
 	documentSnapshots documentSnapshotCache
+	applicationGrants applicationGrantMemory
+	// webhookReconciles has the last and the waiting reconcile of each
+	// workspace's application webhooks.
+	webhookReconciles sync.Map
 	documentValidator documentCheckpointValidator
 	store             *store.SQLiteStore
 	telemetry         *telemetry.Recorder
@@ -2813,7 +2817,9 @@ func (s *server) workspaceDataWithError(r *http.Request) (domain.Bootstrap, erro
 				}
 				data, err = s.store.PagedWorkspaceMetadata(r.Context(), workspaceKey(r), authUser(r).ID)
 			}
-			filterBootstrapForAPIKey(&data, r)
+			if filterErr := s.filterPagedMeetingsForAPIKey(&data, r); err == nil {
+				err = filterErr
+			}
 			return data, err
 		}
 		data, _ := s.store.WorkspaceMetadata(workspaceKey(r))
