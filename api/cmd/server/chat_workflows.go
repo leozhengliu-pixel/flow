@@ -138,6 +138,7 @@ func chatInvalid(message string) error { return chatPermanentError{message: mess
 type chatDeliveryProgressKey struct{}
 type chatDeliveryProgress struct {
 	jobID           string
+	beforeSend      func(context.Context) error
 	retryUntil      time.Time
 	sent            bool
 	sentWithoutUUID bool
@@ -553,18 +554,18 @@ func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) 
 	if status == "failed" && processing != "" {
 		message = processing
 	}
+	if status == "failed" && platform != nil && platform.WindowExpired && job.Kind == chatPersonalJobKind {
+		var personal chatPersonalJob
+		if json.Unmarshal(job.Payload, &personal) == nil && personal.DeliveryID != "" {
+			s.finishChatPersonalDelivery(ctx, job, personal.DeliveryID, "failed", chatPersonalDeliveryFailure)
+		}
+	}
 	// Record the job before updating connection health, which can take
 	// the remaining time in the tick.
 	if err := s.store.FinishChatJob(ctx, job, status, runAt, message); err != nil {
 		return err
 	}
 	if status == "failed" && platform != nil {
-		if platform.WindowExpired && job.Kind == chatPersonalJobKind {
-			var personal chatPersonalJob
-			if json.Unmarshal(job.Payload, &personal) == nil && personal.DeliveryID != "" {
-				s.finishChatPersonalDelivery(ctx, job.WorkspaceKey, personal.DeliveryID, "failed", chatPersonalDeliveryFailure)
-			}
-		}
 		if healthErr := s.chatDeliveryHealth(ctx, job, platform, false); healthErr != nil && !errors.Is(healthErr, store.ErrNoMutation) {
 			return healthErr
 		}

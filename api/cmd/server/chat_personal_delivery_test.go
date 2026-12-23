@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -169,5 +170,190 @@ func TestChatPersonalRestartBeforeEnqueue(t *testing.T) {
 	restarted.retryNotificationDelivery(w, r)
 	if w.Code != http.StatusOK {
 		t.Errorf("manual retry after recovery returned HTTP %d", w.Code)
+	}
+}
+
+func TestChatPersonalClaimRollback(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "rollback", "assignments", issue.ID)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+		if strings.Contains(query, "INSERT INTO chat_jobs") {
+			cancel()
+		}
+	})
+	f.s.dispatchChatNotifications(ctx, db.key)
+	d, _ := chatPersonalDelivery(t, f, "rollback")
+	if ctx.Err() == nil || d.Status != "pending" {
+		t.Fatalf("interrupted insert: context=%v status=%s", ctx.Err(), d.Status)
+	}
+	chatPersonalRun(t, f)
+	if len(f.sent) != 1 {
+		t.Fatal("sends after restart", len(f.sent))
+	}
+}
+
+func TestChatPersonalReplacedClaim(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "updated", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(t.Context(), db.key)
+	first := personalClaim(t, db, time.Now().Add(time.Second))
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.chat_personal", "updated", nil, func(data *domain.Bootstrap) error {
+		for i := range data.Notifications {
+			n := &data.Notifications[i]
+			if n.ID == "updated" {
+				n.Actor = domain.User{ID: "latest", Name: "Latest sender"}
+				n.UpdatedAt = time.Now().UTC()
+				enqueueNotificationDeliveries(data, *n, data.NotificationPreferences[n.RecipientID])
+				return nil
+			}
+		}
+		return fmt.Errorf("missing notice")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.s.dispatchChatNotifications(t.Context(), db.key)
+	if err := f.s.processChatClaimedJob(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := chatPersonalDelivery(t, f, "updated")
+	if len(f.sent) != 0 || d.Status != "delivering" {
+		t.Fatalf("superseded sends=%d status=%s", len(f.sent), d.Status)
+	}
+	second := personalClaim(t, db, time.Now().Add(time.Second))
+	if first.DedupKey == second.DedupKey {
+		t.Fatal("claims share a message key")
+	}
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
+		response, err := previous.RoundTrip(r)
+		if err == nil && strings.HasSuffix(r.URL.Path, "/im/v1/messages") {
+			response.StatusCode = 500
+		}
+		return response, err
+	})
+	if err := f.s.processChatClaimedJob(t.Context(), second); err != nil {
+		t.Fatal(err)
+	}
+	http.DefaultTransport = previous
+	retry := personalClaim(t, db, time.Now().Add(time.Minute))
+	if err := f.s.processChatClaimedJob(t.Context(), retry); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = chatPersonalDelivery(t, f, "updated")
+	if d.Status != "delivered" || len(f.sent) != 2 || len(f.responseIDs) != 1 || f.sent[0]["uuid"] != chatKey(second.DedupKey, "personal")[:32] || f.sent[1]["uuid"] != f.sent[0]["uuid"] || !strings.Contains(fmt.Sprint(f.sent[1]["content"]), "Latest sender") {
+		t.Fatalf("status=%s sends=%d message IDs=%d latest sender=%v", d.Status, len(f.sent), len(f.responseIDs), len(f.sent) > 1 && strings.Contains(fmt.Sprint(f.sent[1]["content"]), "Latest sender"))
+	}
+}
+
+func personalClaim(t *testing.T, db *scaleDatabase, now time.Time) domain.ChatJob {
+	t.Helper()
+	jobs, err := db.repo.ClaimChatJobs(t.Context(), db.key, chatPersonalJobKind, 2, now)
+	if err != nil || len(jobs) != 1 {
+		t.Fatal("expected one claim", len(jobs), err)
+	}
+	return jobs[0]
+}
+
+func TestChatPersonalTwoWorkers(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "workers", "assignments", issue.ID)
+	peer := &server{store: openScaleServerTestStore(t, db.config), authDisabled: true}
+	if _, ok := peer.store.BootstrapFor(db.key); !ok {
+		t.Fatal("missing workspace")
+	}
+	start, done := make(chan struct{}), make(chan struct{}, 2)
+	for _, worker := range []*server{peer, f.s} {
+		go func() {
+			<-start
+			worker.dispatchChatNotifications(t.Context(), db.key)
+			done <- struct{}{}
+		}()
+	}
+	close(start)
+	<-done
+	<-done
+	first := personalClaim(t, db, time.Now().Add(time.Second))
+	next := personalClaim(t, db, first.LeaseUntil.Add(time.Second))
+	if err := f.s.processChatClaimedJob(t.Context(), first); err == nil {
+		t.Fatal("expected old lease refusal")
+	}
+	d, _ := chatPersonalDelivery(t, f, "workers")
+	if d.Status != "delivering" || len(f.sent) != 0 {
+		t.Fatalf("prior lease status=%s sends=%d", d.Status, len(f.sent))
+	}
+	if err := f.s.processChatClaimedJob(t.Context(), next); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = chatPersonalDelivery(t, f, "workers")
+	if d.Status != "delivered" || len(f.sent) != 1 {
+		t.Fatalf("current lease status=%s sends=%d", d.Status, len(f.sent))
+	}
+}
+
+func personalSecondMember(t *testing.T, f *chatWorkflowFixture, db *scaleDatabase) string {
+	t.Helper()
+	user := db.register(t, "Notice member")
+	data, _ := db.repo.BootstrapFor(db.key)
+	if err := db.repo.EnsureWorkspaceMembership(t.Context(), data.Workspace.ID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.repo.UpdateMemberRole(t.Context(), data.Workspace.ID, user.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+	id := f.identity
+	id.UserID, id.OpenID = user.ID, "ou_notice_member"
+	if err := db.repo.PutChatIdentity(t.Context(), db.key, f.record.ConnectionID, id); err != nil {
+		t.Fatal(err)
+	}
+	chatPersonalPreferences(t, f, user.ID, &domain.NotificationChannelPreferences{Enabled: true})
+	return user.ID
+}
+
+func TestChatPersonalAccessAfterClaim(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	userID := personalSecondMember(t, f, db)
+	chatPersonalNotify(t, f, userID, "access", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(t.Context(), db.key)
+	job := personalClaim(t, db, time.Now().Add(time.Second))
+	data, _ := db.repo.BootstrapFor(db.key)
+	if err := db.repo.SuspendMember(t.Context(), data.Workspace.ID, userID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.processChatClaimedJob(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := chatPersonalDelivery(t, f, "access")
+	if d.Status != "failed" || d.Error != chatPersonalNoAccess || len(f.sent) != 0 {
+		t.Fatalf("status=%s reason=%s sends=%d", d.Status, d.Error, len(f.sent))
+	}
+}
+
+func TestChatPersonalRecoveryPage(t *testing.T) {
+	f, db, _ := personalNoticeFixture(t)
+	now := time.Now().UTC().Add(-time.Hour)
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.chat_personal", "page", nil, func(data *domain.Bootstrap) error {
+		for i := 0; i < 65; i++ {
+			id := fmt.Sprintf("stale-%02d", i)
+			data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{ID: "delivery_" + id + "_chat", NotificationID: id, RecipientID: f.identity.UserID, Channel: "chat", Status: "delivering", CreatedAt: now, UpdatedAt: now})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{64, 65} {
+		chatPersonalRun(t, f)
+		data, _ := db.repo.BootstrapFor(db.key)
+		closed := 0
+		for _, d := range data.NotificationDeliveries {
+			if strings.HasPrefix(d.NotificationID, "stale-") && d.Status == "failed" && d.Error == "chat_delivery_unconfirmed" {
+				closed++
+			}
+		}
+		if closed != want || len(f.sent) != 0 {
+			t.Fatalf("closed=%d want=%d sends=%d", closed, want, len(f.sent))
+		}
 	}
 }

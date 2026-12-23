@@ -145,6 +145,11 @@ func chatRequestStatus(ctx context.Context, endpoint, method, token string, body
 		timedOut := message && errors.Is(err, context.DeadlineExceeded)
 		return &chatPlatformError{Status: status, SendTimedOut: timedOut, Retryable: !timedOut || !unsafePost || connecting.Load()}
 	}
+	if progress, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress); message && progress != nil && progress.beforeSend != nil {
+		if err := progress.beforeSend(ctx); err != nil {
+			return 0, err
+		}
+	}
 	response, err := chatHTTPClient().Do(req)
 	if err != nil {
 		return 0, requestFailure(0, err)

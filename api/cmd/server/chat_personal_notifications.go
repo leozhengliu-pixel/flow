@@ -55,47 +55,88 @@ func chatPersonalProviders() []string {
 // dispatchChatNotifications hands pending personal chat deliveries to the
 // chat outbox.
 func (s *server) dispatchChatNotifications(ctx context.Context, key string) {
-	selection := store.NotificationDeliverySelection{Channel: "chat", Statuses: []string{"pending"}}
 	now := time.Now().UTC()
-	var pending domain.Bootstrap
-	var err error
-	if s.store.BoundedMetadataEnabled() {
-		read, readErr := s.store.BeginDueNotificationDeliveryRead(ctx, key, selection, now)
-		if readErr != nil {
-			return
+	for _, status := range []string{"delivering", "pending"} {
+		selection := store.NotificationDeliverySelection{Channel: "chat", Statuses: []string{status}}
+		if status == "delivering" {
+			selection.Limit = 64
 		}
-		defer read.Close()
-		pending.NotificationDeliveries = read.Deliveries
-	} else {
-		pending, err = s.store.NotificationDeliveries(ctx, key, selection, now)
-	}
-	if err != nil {
-		return
-	}
-	for _, delivery := range pending.NotificationDeliveries {
-		if delivery.Channel != "chat" || delivery.Status != "pending" {
-			continue
-		}
-		claimed := false
-		if err := s.store.MutateNotificationDelivery(ctx, key, delivery.ID, func(next *domain.NotificationDelivery) error {
-			if next.Status != "pending" {
-				return nil
+		var pending domain.Bootstrap
+		var read *store.DueNotificationDeliveryRead
+		var err error
+		if s.store.BoundedMetadataEnabled() {
+			read, err = s.store.BeginDueNotificationDeliveryRead(ctx, key, selection, now)
+			if err != nil {
+				continue
 			}
-			next.Status, next.UpdatedAt = "delivering", time.Now().UTC()
-			delivery, claimed = *next, true
-			return nil
-		}); err != nil || !claimed {
-			continue
+			pending.NotificationDeliveries = read.Deliveries
+		} else {
+			pending, err = s.store.NotificationDeliveries(ctx, key, selection, now)
+			if err != nil {
+				continue
+			}
 		}
-		if code := s.queueChatPersonalNotification(ctx, key, delivery); code != "" {
-			s.finishChatPersonalDelivery(ctx, key, delivery.ID, "failed", code)
+		for _, d := range pending.NotificationDeliveries {
+			if ctx.Err() != nil {
+				break
+			}
+			if status == "delivering" {
+				s.recoverChatPersonalDelivery(ctx, key, d, now)
+			} else {
+				s.queueChatPersonalNotification(ctx, key, d)
+			}
 		}
+		read.Close()
 	}
 }
 
-// queueChatPersonalNotification enqueues the delivery for the recipient's
-// linked account, or returns why it cannot be sent.
-func (s *server) queueChatPersonalNotification(ctx context.Context, key string, delivery domain.NotificationDelivery) string {
+// Match jobs by primary key. Older claims were keyed only by connection and
+// delivery, so a completed job may describe a previous occurrence.
+func (s *server) personalChatJobStatus(ctx context.Context, key string, d domain.NotificationDelivery) (string, error) {
+	status, err := s.store.PersonalChatJobStatus(ctx, key, store.PersonalChatJobID(key, d.ID, d.UpdatedAt))
+	if !errors.Is(err, sql.ErrNoRows) {
+		return status, err
+	}
+	for _, provider := range chatPersonalProviders() {
+		record, err := s.store.ChatIntegration(ctx, key, provider)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		status, err = s.store.PersonalChatJobStatus(ctx, key, "chat_job_"+chatKey(record.ConnectionID, d.ID))
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+		if status == "pending" || status == "processing" {
+			return status, nil
+		}
+	}
+	return "", nil
+}
+
+func (s *server) recoverChatPersonalDelivery(ctx context.Context, key string, d domain.NotificationDelivery, now time.Time) {
+	status, err := s.personalChatJobStatus(ctx, key, d)
+	if err != nil {
+		return
+	}
+	_ = s.store.MutateNotificationDelivery(ctx, key, d.ID, func(current *domain.NotificationDelivery) error {
+		if current.Status != "delivering" || !current.UpdatedAt.Equal(d.UpdatedAt) {
+			return store.ErrNoMutation
+		}
+		if status == "pending" || status == "processing" || now.Before(d.UpdatedAt.Add(time.Minute)) {
+			// Move live claims behind the rest of the recovery page. Keep the
+			// claim timestamp unchanged for the worker.
+			later := now.Add(time.Minute)
+			current.NextAttemptAt = &later
+			return nil
+		}
+		return endPersonalNotice(current, "failed", "chat_delivery_unconfirmed")
+	})
+}
+
+func (s *server) queueChatPersonalNotification(ctx context.Context, key string, delivery domain.NotificationDelivery) {
 	code := chatPersonalNotLinked
 	for _, provider := range chatPersonalProviders() {
 		record, err := s.store.ChatIntegration(ctx, key, provider)
@@ -110,35 +151,51 @@ func (s *server) queueChatPersonalNotification(ctx context.Context, key string, 
 			code = chatErrorCode(chatTenantRefusal(record))
 			continue
 		}
-		dedup := chatKey(record.ConnectionID, delivery.ID)
+		at := time.Now().UTC()
+		id := store.PersonalChatJobID(key, delivery.ID, at)
 		raw, _ := json.Marshal(chatPersonalJob{DeliveryID: delivery.ID, NotificationID: delivery.NotificationID, UserID: delivery.RecipientID, OpenID: identity.OpenID})
-		if _, err := s.store.EnqueueChatJob(ctx, domain.ChatJob{ID: "chat_job_" + dedup, WorkspaceKey: record.WorkspaceKey, ConnectionID: record.ConnectionID, Kind: chatPersonalJobKind, DedupKey: dedup, Payload: raw, RunAt: time.Now().UTC()}); err != nil {
+		job := domain.ChatJob{ID: id, WorkspaceKey: key, ConnectionID: record.ConnectionID, Kind: chatPersonalJobKind, DedupKey: id, Payload: raw, RunAt: at}
+		if err := s.store.ClaimPersonalChatDelivery(ctx, delivery, job); err != nil && !errors.Is(err, store.ErrNoMutation) {
 			log.Printf("Chat personal notification workspace=%s: %v", key, err)
-			code = chatPersonalDeliveryFailure
-			continue
 		}
-		return ""
+		return
 	}
-	return code
+	_ = s.store.MutateNotificationDelivery(ctx, key, delivery.ID, func(current *domain.NotificationDelivery) error {
+		if current.Status != "pending" || !current.UpdatedAt.Equal(delivery.UpdatedAt) {
+			return store.ErrNoMutation
+		}
+		return endPersonalNotice(current, "failed", code)
+	})
 }
 
-func (s *server) finishChatPersonalDelivery(ctx context.Context, key, id, status, code string) {
+func endPersonalNotice(item *domain.NotificationDelivery, status, code string) error {
+	now := time.Now().UTC()
+	item.Attempts++
+	item.Status, item.Error, item.UpdatedAt = status, code, now
+	item.NextAttemptAt, item.DeliveredAt = nil, nil
+	if status == "delivered" {
+		item.DeliveredAt = &now
+	}
+	return nil
+}
+
+func (s *server) finishChatPersonalDelivery(ctx context.Context, job domain.ChatJob, id, status, code string) {
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	err := s.store.MutateNotificationDelivery(persistCtx, key, id, func(item *domain.NotificationDelivery) error {
+	finish := func(item *domain.NotificationDelivery) error {
 		if item.Status != "delivering" {
-			return nil
+			return store.ErrNoMutation
 		}
-		now := time.Now().UTC()
-		item.Attempts++
-		item.Status, item.Error, item.UpdatedAt = status, code, now
-		if status == "delivered" {
-			item.DeliveredAt = &now
-		}
-		return nil
-	})
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		log.Printf("Chat personal notification workspace=%s delivery=%s: %v", key, id, err)
+		return endPersonalNotice(item, status, code)
+	}
+	var err error
+	if job.ID == "" {
+		err = s.store.MutateNotificationDelivery(persistCtx, job.WorkspaceKey, id, finish)
+	} else {
+		err = s.store.WithPersonalChatDelivery(persistCtx, job, id, job.DedupKey == chatKey(job.ConnectionID, id), finish)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrNoMutation) {
+		log.Printf("Chat personal notification workspace=%s delivery=%s: %v", job.WorkspaceKey, id, err)
 	}
 }
 
@@ -171,8 +228,9 @@ func (s *server) processChatPersonalNotification(ctx context.Context, record dom
 	if json.Unmarshal(job.Payload, &payload) != nil || payload.DeliveryID == "" {
 		return chatInvalid("invalid stored personal notification")
 	}
+	job.WorkspaceKey = record.WorkspaceKey
 	fail := func(code string) error {
-		s.finishChatPersonalDelivery(ctx, record.WorkspaceKey, payload.DeliveryID, "failed", code)
+		s.finishChatPersonalDelivery(ctx, job, payload.DeliveryID, "failed", code)
 		return nil
 	}
 	if !record.Connected {
@@ -197,9 +255,17 @@ func (s *server) processChatPersonalNotification(ctx context.Context, record dom
 	if err != nil {
 		return err
 	}
+	if progress, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress); progress != nil {
+		progress.beforeSend = func(ctx context.Context) error {
+			return s.store.WithPersonalChatDelivery(ctx, job, payload.DeliveryID, job.DedupKey == chatKey(job.ConnectionID, payload.DeliveryID), nil)
+		}
+	}
 	content, _ := json.Marshal(card)
 	var result chatMessageResult
 	err = s.chatWorkflowRequest(ctx, record, http.MethodPost, "/open-apis/im/v1/messages?receive_id_type=open_id", map[string]any{"receive_id": identity.OpenID, "msg_type": "interactive", "content": string(content), "uuid": chatKey(job.DedupKey, "personal")[:32]}, &result)
+	if errors.Is(err, store.ErrNoMutation) {
+		return nil
+	}
 	if chatUnavailableToUser(err) {
 		// The member's own state, not the connection's: shown on their
 		// notification settings row.
@@ -208,7 +274,7 @@ func (s *server) processChatPersonalNotification(ctx context.Context, record dom
 	}
 	if err != nil {
 		if chatJobFinal(err, job) {
-			s.finishChatPersonalDelivery(ctx, record.WorkspaceKey, payload.DeliveryID, "failed", chatPersonalDeliveryFailure)
+			s.finishChatPersonalDelivery(ctx, job, payload.DeliveryID, "failed", chatPersonalDeliveryFailure)
 		}
 		return err
 	}
@@ -218,7 +284,7 @@ func (s *server) processChatPersonalNotification(ctx context.Context, record dom
 	s.setChatPersonalDeliveryState(ctx, record, identity, "")
 	// A reply to the card comments on its issue (chat_dm_agent.go).
 	s.rememberChatNotificationCard(ctx, record, identity, payload.NotificationID, result.Data.MessageID)
-	s.finishChatPersonalDelivery(ctx, record.WorkspaceKey, payload.DeliveryID, "delivered", "")
+	s.finishChatPersonalDelivery(ctx, job, payload.DeliveryID, "delivered", "")
 	return nil
 }
 

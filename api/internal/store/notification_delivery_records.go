@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"time"
@@ -16,6 +18,7 @@ type NotificationDeliverySelection struct {
 	Statuses                []string
 	Channel                 string
 	ExcludeTerminalFailures bool
+	Limit                   int
 }
 
 func (s *SQLiteStore) dueNotificationDeliveryQuery(workspace string, selection NotificationDeliverySelection, now time.Time) (string, []any) {
@@ -36,7 +39,11 @@ func (s *SQLiteStore) dueNotificationDeliveryQuery(workspace string, selection N
 	if selection.ExcludeTerminalFailures {
 		query += ` AND (status<>'failed' OR next_attempt_at<>'')`
 	}
-	return query + ` ORDER BY next_attempt_at,id LIMIT 1000`, args
+	limit := selection.Limit
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	return query + fmt.Sprintf(" ORDER BY next_attempt_at,id LIMIT %d", limit), args
 }
 
 // NotificationDeliveries returns the selected due deliveries without their
@@ -126,6 +133,76 @@ func (s *SQLiteStore) notificationDeliverySnapshot(ctx context.Context, workspac
 }
 
 func (s *SQLiteStore) MutateNotificationDelivery(ctx context.Context, workspace, id string, mutate func(*domain.NotificationDelivery) error) error {
+	return s.mutateNotificationDelivery(ctx, workspace, id, func(_ *sqlTx, d *domain.NotificationDelivery) error { return mutate(d) }, false)
+}
+
+// PersonalChatJobID identifies one claim across provider and account changes.
+func PersonalChatJobID(workspace, id string, at time.Time) string {
+	return ChatRecordID("personal", workspace, id, at.UTC().Format(time.RFC3339Nano))
+}
+
+func (s *SQLiteStore) ClaimPersonalChatDelivery(ctx context.Context, pending domain.NotificationDelivery, job domain.ChatJob) error {
+	return s.mutateNotificationDelivery(ctx, job.WorkspaceKey, pending.ID, func(tx *sqlTx, d *domain.NotificationDelivery) error {
+		if d.Channel != "chat" || d.Status != "pending" || d.RecipientID != pending.RecipientID || !d.UpdatedAt.Equal(pending.UpdatedAt) {
+			return ErrNoMutation
+		}
+		d.Status, d.UpdatedAt, d.Error, d.DeliveredAt, d.NextAttemptAt = "delivering", job.RunAt, "", nil, nil
+		inserted, err := enqueueChatJob(ctx, tx, job)
+		if err != nil {
+			return err
+		}
+		if !inserted {
+			return ErrNoMutation
+		}
+		return nil
+	}, false)
+}
+
+func (s *SQLiteStore) PersonalChatJobStatus(ctx context.Context, workspace, id string) (string, error) {
+	var status string
+	err := s.db.QueryRowContext(ctx, `SELECT status FROM chat_jobs WHERE id=? AND workspace_key=? AND kind='personal'`, id, workspace).Scan(&status)
+	return status, err
+}
+
+// A nil mutation checks ownership just before sending. Release both locks
+// before contacting the platform.
+func (s *SQLiteStore) WithPersonalChatDelivery(ctx context.Context, job domain.ChatJob, id string, legacy bool, mutate func(*domain.NotificationDelivery) error) error {
+	return s.mutateNotificationDelivery(ctx, job.WorkspaceKey, id, func(tx *sqlTx, d *domain.NotificationDelivery) error {
+		if d.Channel != "chat" || d.Status != "delivering" {
+			return ErrNoMutation
+		}
+		current := PersonalChatJobID(job.WorkspaceKey, id, d.UpdatedAt)
+		if job.ID != current {
+			if !legacy {
+				return ErrNoMutation
+			}
+			// An older job has no claim time. A newer claim takes precedence.
+			var one int
+			err := tx.QueryRowContext(ctx, `SELECT 1 FROM chat_jobs WHERE id=?`, current).Scan(&one)
+			if err == nil {
+				return ErrNoMutation
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		lock := ""
+		if s.dialect != "sqlite" {
+			lock = " FOR UPDATE"
+		}
+		var one int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM chat_jobs WHERE id=? AND workspace_key=? AND kind='personal' AND status='processing' AND attempts=? AND lease_until=?`+lock, job.ID, job.WorkspaceKey, job.Attempts, job.LeaseUntil.UnixMilli()).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNoMutation
+		}
+		if err != nil || mutate == nil {
+			return err
+		}
+		return mutate(d)
+	}, mutate == nil)
+}
+
+func (s *SQLiteStore) mutateNotificationDelivery(ctx context.Context, workspace, id string, mutate func(*sqlTx, *domain.NotificationDelivery) error, readOnly bool) error {
 	var owner *ResourceRead
 	if s.BoundedMetadataEnabled() {
 		work, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
@@ -174,7 +251,7 @@ func (s *SQLiteStore) MutateNotificationDelivery(ctx context.Context, workspace,
 	if err := json.Unmarshal(raw, &delivery); err != nil {
 		return err
 	}
-	if err := mutate(&delivery); err != nil {
+	if err := mutate(tx, &delivery); err != nil || readOnly {
 		return err
 	}
 	if owner != nil {
