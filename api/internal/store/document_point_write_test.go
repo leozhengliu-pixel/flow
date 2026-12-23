@@ -283,6 +283,52 @@ func TestScaleDocumentPointWriteBudget(t *testing.T) {
 	}
 }
 
+// Every save stores the changed project in a new generation that borrows all
+// other rows from older ones. An older generation kept only for its rows must
+// not keep its project index: together they would use up the memory for these
+// indexes, and later saves would have to search all projects.
+func TestDocumentSavesKeepProjectIndex(t *testing.T) {
+	f := journalScaleDatabase(t)
+	clock := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	seedDocumentPointDocuments(t, f, clock)
+	workspace := f.data.Workspace.URLKey
+	view := documentPointView(t, f)
+	if err := view.SeedDocumentBudgetProjectsForTesting(t.Context(), workspace, documentPointProjects(2500, 1, clock)); err != nil {
+		t.Fatal(err)
+	}
+	field, _, _ := metadataLogicalField("projects")
+	const saves = 80
+	var first int64
+	for i := range saves {
+		// One document moves from project to project, so every index has
+		// nearly the same size: only the changed rows are charged anew.
+		edit := documentPointEdit{ref: "document_point_01", projects: []string{fmt.Sprintf("project_point_%05d", 1+i*31)}}
+		projectLinkWrite(t, documentPointWrite(view, workspace, edit, clock.Add(time.Duration(i+1)*time.Minute)))
+		source, err := view.retainMetadataLogicalSource(t.Context(), workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		index := source.fields[field].documentProjectIndex()
+		source.Release()
+		used := documentProjectIndexBytes.Load()
+		if index == nil {
+			t.Fatalf("no project index after save %d, %d of %d bytes in use", i+1, used, documentProjectIndexLimit)
+		}
+		if i == 0 {
+			first = used
+			if index.bytes*saves < 2*documentProjectIndexLimit {
+				t.Fatalf("%d indexes of %d bytes cannot fill the limit", saves, index.bytes)
+			}
+		}
+		if i == saves-1 {
+			t.Logf("project indexes use %d bytes after the first save and %d after save %d, one index %d", first, used, saves, index.bytes)
+			if used > first+index.bytes/2 {
+				t.Fatal("older generations kept their project indexes")
+			}
+		}
+	}
+}
+
 func TestDocumentPointWriteGolden(t *testing.T) {
 	clock := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	edits := []documentPointEdit{

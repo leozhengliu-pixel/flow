@@ -152,7 +152,7 @@
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
-        "workspaceData"
+        "workspaceDataWithError"
       ],
       "temperature": "cold",
       "temperatureReason": "Separate dashboard/post/meeting/feed content endpoint outside the owner hot root list; search handlers do not invoke it.",
@@ -164,7 +164,7 @@
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
-        "workspaceData"
+        "workspaceDataWithError"
       ],
       "temperature": "cold",
       "temperatureReason": "Separate dashboard/post/meeting/feed content endpoint outside the owner hot root list; search handlers do not invoke it.",

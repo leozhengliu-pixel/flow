@@ -571,7 +571,14 @@ function IntegrationDeliveryHistory({
                   timeStyle: "short",
                 })}
               </span>
-              {item.lastError && <small>{item.lastError}</small>}
+              {item.lastError && (
+                <small>
+                  {item.lastError === "Delivery was interrupted. Check whether the message arrived before retrying." ||
+                  item.lastError === "Delivery expired after two days."
+                    ? t(item.lastError)
+                    : item.lastError}
+                </small>
+              )}
             </div>
             {item.status === "failed" && (
               <button
@@ -597,6 +604,8 @@ function IntegrationDeliveryHistory({
 }
 
 function integrationDeliveryStatusLabel(status: string) {
+  if (status === "pending") return "Pending";
+  if (status === "delivering") return "Delivering";
   if (status === "delivered") return "Delivered";
   if (status === "failed") return "Failed";
   if (status === "queued") return "Queued";

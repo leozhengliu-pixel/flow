@@ -137,7 +137,7 @@ func TestArchiveAgentTaskStopsRunningSessionAndIsIdempotent(t *testing.T) {
 	if pending, _ := r.PendingApplicationTasks(ctx); listed(pending, running.ID) {
 		t.Fatal("an archived session is still delivered")
 	}
-	if claimed, _ := r.ClaimApplicationTask(ctx, running.ID, task.Version); claimed {
+	if claimed, _ := r.ClaimApplicationTask(ctx, &task); claimed {
 		t.Fatal("an archived session was claimed")
 	}
 
@@ -222,7 +222,7 @@ func TestArchivedAgentTaskRefusesLateWrites(t *testing.T) {
 	}); !errors.Is(err, ErrAgentTaskArchived) {
 		t.Fatalf("plan update: %v", err)
 	}
-	if err := r.MarkAgentTaskDelivered(ctx, r.workspace, task.ID, archived.Version, archived.UpdatedAt); !errors.Is(err, ErrAgentTaskArchived) {
+	if err := r.MarkAgentTaskDelivered(ctx, archived, archived.UpdatedAt); !errors.Is(err, ErrAgentTaskArchived) {
 		t.Fatalf("delivery stamp: %v", err)
 	}
 	if _, err := r.endedCodingAnchor(ctx, domain.AgentTask{ID: task.ID, WorkspaceKey: r.workspace, AppUserID: "app"}); !errors.Is(err, ErrCodingAnchorRevoked) {

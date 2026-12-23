@@ -3,6 +3,9 @@ package main
 import (
 	"net/http"
 	"strings"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // These legacy reads can use the paged projection handed off by authorization.
@@ -11,11 +14,35 @@ func legacyPagedMetadataReadRequest(r *http.Request) bool {
 		return false
 	}
 	switch r.URL.Path {
-	case "/api/feed", "/api/identity-providers", "/api/integrations", "/api/issue-templates":
+	case "/api/identity-providers", "/api/integrations", "/api/issue-templates":
 		return true
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	return len(parts) == 4 && parts[0] == "api" && parts[1] == "teams" && parts[3] == "templates"
+}
+
+// filterPagedMeetingsForAPIKey is filterBootstrapForAPIKey over the paged
+// projection. A limited key reads a meeting when it reads all its issues; only
+// the meeting list and the feed name meetings, so only they look the issues up.
+func (s *server) filterPagedMeetingsForAPIKey(data *domain.Bootstrap, r *http.Request) error {
+	key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+	var meetings store.LinkedMeetings
+	if ok && apiKeyTeamRestrictionSelected(key) && (r.URL.Path == "/api/meetings" || r.URL.Path == "/api/feed") {
+		meetings = store.SetAsideLinkedMeetings(data.Settings, key.TeamIDs...)
+	}
+	filterBootstrapForAPIKey(data, r)
+	if len(meetings.IssueIDs) == 0 {
+		return nil
+	}
+	_, access, err := s.store.IssueQueryAccess(r.Context(), data.Workspace.URLKey, authUser(r).ID)
+	if err != nil {
+		return err
+	}
+	readable, err := s.store.VisibleIssueRecordIDs(r.Context(), store.IssueRecordQuery{Workspace: data.Workspace.URLKey, Access: &access, AllowedTeamIDs: append([]string{}, key.TeamIDs...)}, meetings.IssueIDs)
+	if err == nil {
+		meetings.Restore(data.Settings, readable)
+	}
+	return err
 }
 
 func metadataReadRequest(r *http.Request) bool {
@@ -25,7 +52,9 @@ func metadataReadRequest(r *http.Request) bool {
 	}
 	if r.Method == http.MethodGet {
 		switch r.URL.Path {
-		case "/api/workflows", "/api/dashboards", "/api/posts", "/api/meetings", "/api/ai/conversations", "/api/customer-taxonomy", "/api/integrations/file-preview", "/api/integrations/link-preview":
+		// The feed names posts, meetings and dashboards, so it reads the same
+		// projection as their lists.
+		case "/api/workflows", "/api/dashboards", "/api/posts", "/api/meetings", "/api/feed", "/api/ai/conversations", "/api/customer-taxonomy", "/api/integrations/file-preview", "/api/integrations/link-preview":
 			return true
 		}
 		if p[1] == "imports" && len(p) <= 3 {
