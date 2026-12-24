@@ -695,7 +695,7 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 		return
 	}
 	result := s.sendAgentSessionEvent(ctx, app, task, data, target)
-	if result == "" {
+	if result == "" || ctx.Err() != nil {
 		later()
 		return
 	}

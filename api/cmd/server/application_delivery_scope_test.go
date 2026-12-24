@@ -937,3 +937,52 @@ func TestApplicationTaskCountsOnlyFailedSends(t *testing.T) {
 		})
 	}
 }
+
+func TestApplicationTaskUnresolvableEndpoint(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	ctx, repo := t.Context(), f.s.store
+	previous := outboundPolicy
+	outboundPolicy = previous.WithResolver(intranetDNS{})
+	t.Cleanup(func() { outboundPolicy = previous })
+	const endpoint = "https://missing.example.test/events"
+	issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Delivery check", "teamId": f.team.ID}, http.StatusCreated)
+	viewer := repo.Bootstrap().Viewer
+	hook := f.grant(t, false, f.team.ID)
+	f.s.updateWebhookHealth(f.workspace, hook.ID, func(item *domain.Webhook) bool {
+		item.URL = endpoint
+		return true
+	})
+	direct, err := repo.InstallApplication(ctx, f.workspace, domain.ApplicationInstallation{
+		ClientID: "unreachable", Name: "Unreachable", Active: true, InstalledBy: viewer.ID, WebhookURL: endpoint,
+		Scopes: []string{"read", "write", "app:assignable"}, TeamIDs: []string{f.team.ID},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, app := range map[string]domain.ApplicationInstallation{"managed": f.installed, "direct": direct} {
+		t.Run(name, func(t *testing.T) {
+			target, err := f.s.agentSessionTarget(ctx, app)
+			if err != nil || target.url != endpoint {
+				t.Fatalf("missing test endpoint (%v)", err)
+			}
+			task, err := repo.CreateAgentInitiatedTask(ctx, domain.AgentTask{ID: "missing-" + name, WorkspaceKey: f.workspace, IssueID: issue.ID, TeamID: f.team.ID, AppUserID: app.UserID, CreatorID: viewer.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, want := range []string{"pending", "pending", "pending", "error"} {
+				if claimed, err := repo.ClaimApplicationTask(ctx, &task); err != nil || !claimed {
+					t.Fatalf("claim: %t (%v)", claimed, err)
+				}
+				f.s.deliverApplicationTask(ctx, task)
+				task, err = repo.AgentTask(ctx, f.workspace, task.ID)
+				if err != nil || task.Status != want {
+					t.Fatalf("attempt %d: got %s, want %s (%v)", i+1, task.Status, want, err)
+				}
+			}
+			items, err := repo.AgentActivities(ctx, f.workspace, task.ID, "")
+			if err != nil || len(items) != 1 || items[0].Type != "error" || items[0].Body != "The application did not accept this task after four attempts. Check its endpoint and select Retry." {
+				t.Fatalf("expected the delivery error, got %+v (%v)", items, err)
+			}
+		})
+	}
+}

@@ -37,7 +37,7 @@ const WebhookPayloadVersion = 2
 // webhook endpoint. Payload is the request body without webhookTimestamp,
 // which is added (and signed) when each attempt is sent.
 type WebhookDelivery struct {
-	SendResult   string          `json:"-"` // HTTP outcome of this call only. Empty until the request is sent.
+	SendResult   string          `json:"-"` // Endpoint outcome for this attempt. Empty on a local failure.
 	ID           string          `json:"id"`
 	WorkspaceKey string          `json:"-"`
 	WebhookID    string          `json:"webhookId"`

@@ -281,7 +281,7 @@ func (s *server) agentSessionTarget(ctx context.Context, app domain.ApplicationI
 	return agentSessionTarget{}, nil
 }
 
-// sendAgentSessionEvent reports the HTTP outcome, or an empty result when
+// sendAgentSessionEvent reports the endpoint outcome, or an empty result when
 // the event could not be prepared or claimed.
 func (s *server) sendAgentSessionEvent(ctx context.Context, app domain.ApplicationInstallation, task domain.AgentTask, data domain.Bootstrap, target agentSessionTarget) string {
 	now := time.Now().UTC()
@@ -304,13 +304,13 @@ func (s *server) sendAgentSessionEvent(ctx context.Context, app domain.Applicati
 		return completed.SendResult
 	}
 	if !integrationEndpointSafe(ctx, target.url, s.authDisabled, outboundTrustedPrivate) {
-		return ""
+		return domain.WebhookDeliveryFailed
 	}
 	timestamp := now.UnixMilli()
 	signed := webhookBodyWithTimestamp(body, timestamp)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.url, bytes.NewReader(signed))
 	if err != nil {
-		return ""
+		return domain.WebhookDeliveryFailed
 	}
 	setWebhookHeaders(request.Header, domain.WebhookDelivery{ID: eventID, EventType: "AgentSessionEvent"}, timestamp, target.secret, signed)
 	client := secureOutboundClient(webhookDeliveryTimeout, outboundTrustedPrivate)

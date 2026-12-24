@@ -127,6 +127,7 @@ dialect	./cmd/server	TestApplicationStreamReturnsWhenRefused
 dialect	./cmd/server	TestApplicationTaskCountsOnlyFailedSends
 dialect	./cmd/server	TestApplicationTaskIdentityDifferential
 dialect	./cmd/server	TestApplicationTaskOutlivesAFailedAccessRead
+dialect	./cmd/server	TestApplicationTaskUnresolvableEndpoint
 dialect	./cmd/server	TestApplicationWebhookClients
 dialect	./cmd/server	TestApplicationWebhookDifferential
 dialect	./cmd/server	TestApplicationWebhookReconcileOutcomes

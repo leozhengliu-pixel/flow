@@ -1351,12 +1351,14 @@ func (s *server) sendWebhookRequest(ctx context.Context, delivery *domain.Webhoo
 	timestamp := now.UnixMilli()
 	body := webhookBodyWithTimestamp(delivery.Payload, timestamp)
 	if err := integrationEndpointError(ctx, delivery.URL, s.authDisabled, outboundTrustedPrivate); err != nil {
+		delivery.SendResult = domain.WebhookDeliveryFailed
 		return 0, "", errors.New("endpoint not allowed: " + err.Error())
 	}
 	secret, _, err := s.store.WebhookSigningSecret(ctx, delivery.SecretRef)
 	if err != nil {
 		return 0, "", fmt.Errorf("signing secret unavailable: %w", err)
 	}
+	delivery.SendResult = domain.WebhookDeliveryFailed
 	ctx, cancel := context.WithTimeout(ctx, webhookDeliveryTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, delivery.URL, bytes.NewReader(body))
@@ -1371,7 +1373,6 @@ func (s *server) sendWebhookRequest(ctx context.Context, delivery *domain.Webhoo
 	if telemetry.Enabled() {
 		defer telemetry.BeginExternal(ctx, "webhook", request.URL.Hostname()).End()
 	}
-	delivery.SendResult = domain.WebhookDeliveryFailed
 	response, err := client.Do(request)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "Client.Timeout") {
