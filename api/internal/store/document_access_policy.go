@@ -20,6 +20,7 @@ func bootstrapDocumentVisible(data *domain.Bootstrap, document domain.Document, 
 	allowed := scope.Content
 	linkOpen := links.Open(document, func(teamID string) bool { return allowed[teamID] })
 	if isWorkspaceAdminRole(data.ViewerRole) &&
+		(len(document.TeamIDs) == 0 || slices.ContainsFunc(document.TeamIDs, func(id string) bool { return allowed[id] })) &&
 		!slices.ContainsFunc(document.TeamIDs, func(teamID string) bool { return scope.AdminClosed[teamID] }) {
 		return linkOpen || documentGrantAllows(data, document, allowed, false)
 	}
@@ -46,11 +47,11 @@ func DocumentReading(data domain.Bootstrap, document domain.Document) (bool, []s
 	data.Teams, data.TeamSettings = authorizationTeamPolicy(data, documentPolicyTeamIDs(document))
 	members := make([]domain.TeamMember, 0, len(data.ViewerTeamIDs))
 	for _, member := range data.TeamMembers {
-		if member.UserID == userID {
+		if data.ViewerTeamIDs == nil && member.UserID == userID {
 			members = append(members, member)
 		}
 	}
-	// The memberships read for a write (ViewerTeamIDs) can be newer than the rows.
+	// A write supplies current memberships, including an empty list after the last removal.
 	for _, id := range data.ViewerTeamIDs {
 		if !slices.ContainsFunc(members, func(member domain.TeamMember) bool { return member.TeamID == id }) {
 			members = append(members, domain.TeamMember{TeamID: id, UserID: userID, Role: "member"})

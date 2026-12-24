@@ -345,9 +345,11 @@ func adminMayRestoreDocument(s *server, data domain.Bootstrap, document domain.D
 	if !workspaceAdminRole(data.ViewerRole) {
 		return false
 	}
-	document.InheritedTeamIDs = slices.DeleteFunc(slices.Clone(document.InheritedTeamIDs), func(id string) bool {
+	removed := func(id string) bool {
 		return !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
-	})
+	}
+	document.TeamIDs = slices.DeleteFunc(slices.Clone(document.TeamIDs), removed)
+	document.InheritedTeamIDs = slices.DeleteFunc(slices.Clone(document.InheritedTeamIDs), removed)
 	return canEditDocument(documentRole(s, data, document))
 }
 

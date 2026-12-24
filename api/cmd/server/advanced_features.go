@@ -41,13 +41,19 @@ func (s *server) projectedDocumentVisible(data domain.Bootstrap, document domain
 // the documents that reading opens to admins; elsewhere a grant counts at its
 // own role, as a member's does.
 func documentRole(s *server, data domain.Bootstrap, document domain.Document) string {
-	if s.authDisabled || document.Creator.ID == data.Viewer.ID {
+	if s.authDisabled {
 		return "owner"
+	}
+	if data.ViewerTeamIDs != nil {
+		data.TeamMembers = nil
 	}
 	data = withoutArchivedMemberships(data)
 	readable, teams := store.DocumentReading(data, document)
 	if !readable {
 		return "none"
+	}
+	if document.Creator.ID != "" && document.Creator.ID == data.Viewer.ID {
+		return "owner"
 	}
 	if workspaceAdminRole(data.ViewerRole) {
 		ungranted := document
