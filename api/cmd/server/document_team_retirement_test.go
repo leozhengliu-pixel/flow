@@ -121,8 +121,9 @@ func TestDocumentRetiredTeamAccess(t *testing.T) {
 	}
 }
 
-// Create and delete through the API so the live and deleted copies start
-// with the same personal grant, including when the sharing list is cleared.
+// These creators keep the owner grant set at creation or when the sharing
+// list is cleared. A co-owner can also lower the stored grant. Deletion
+// preserves the grant in effect at that time.
 func TestDocumentCreatorTrashAccess(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	root := f.host.URL

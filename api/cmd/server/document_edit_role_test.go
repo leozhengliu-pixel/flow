@@ -417,50 +417,83 @@ func TestDocumentRestoreAsksForPresentTeam(t *testing.T) {
 	})
 }
 
-// An admin who may not restore a document of an archived team restores the team,
-// joins it, and then restores the document.
+// A listed project document follows the restored team's current access.
 func TestDocumentOfArchivedTeamComesBack(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	client, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Admin outside", idgen.New("comes-back-")+"@example.test", "admin", f.public)
 	admin := linkEditor{f, client, ""}
+	workspace := "/api/workspaces/" + f.key
+	teams := f.host.URL + workspace + "/teams"
 	for index, route := range []string{"document", "trash"} {
-		t.Run(route, func(t *testing.T) {
-			workspace := "/api/workspaces/" + f.key
-			team := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+workspace+"/teams", map[string]any{"name": "Archived " + route, "key": "BCK" + string(rune('A'+index)), "private": true}, "", http.StatusCreated).ID
-			id := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Deleted", "projectIds": []string{f.project(t, "Project of the team", team)}}, f.key, http.StatusCreated).ID
-			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNoContent)
-			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+workspace+"/teams/"+team, nil, "", http.StatusNoContent)
-			path := "/api/documents/" + id + "/restore"
-			if route == "trash" {
-				for _, item := range f.bootstrap(t).Trash {
-					if item.ResourceID == id {
-						path = "/api/trash/" + item.ID + "/restore"
+		for _, test := range []struct {
+			name, key       string
+			private, detach bool
+		}{
+			{"public", "PUB", false, false},
+			{"private", "BCK", true, false},
+			{"archived parent", "SUB", false, true},
+		} {
+			t.Run(route+"/"+test.name, func(t *testing.T) {
+				suffix := string(rune('A' + index))
+				parent := ""
+				if test.detach {
+					parent = authRequest[domain.Team](t, f.admin, http.MethodPost, teams, map[string]any{"name": "Parent " + route, "key": "PAR" + suffix, "private": true}, "", http.StatusCreated).ID
+				}
+				team := authRequest[domain.Team](t, f.admin, http.MethodPost, teams, map[string]any{"name": test.name + " " + route, "key": test.key + suffix, "private": test.private, "parentTeamId": parent}, "", http.StatusCreated)
+				if team.Private != test.private || test.detach && f.bootstrap(t).TeamSettings[team.ID].ParentTeamID != parent {
+					t.Fatal("unexpected project team policy")
+				}
+				project := f.project(t, "Project of the team", team.ID)
+				create := func(title string) string {
+					t.Helper()
+					doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": title, "projectIds": []string{project}}, f.key, http.StatusCreated)
+					if len(doc.TeamIDs) != 0 || !slices.Equal(doc.InheritedTeamIDs, []string{team.ID}) {
+						t.Fatal("expected only the project team")
+					}
+					return doc.ID
+				}
+				live := "/api/documents/" + create("Live")
+				id := create("Deleted")
+				path := "/api/documents/" + id
+				authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+path, nil, f.key, http.StatusNoContent)
+				authRequest[any](t, f.admin, http.MethodDelete, teams+"/"+team.ID, nil, "", http.StatusNoContent)
+				if test.detach {
+					authRequest[any](t, f.admin, http.MethodDelete, teams+"/"+parent, nil, "", http.StatusNoContent)
+				}
+				entries := authRequest[domain.Bootstrap](t, client, http.MethodGet, f.host.URL+"/api/bootstrap", nil, f.key, http.StatusOK).Trash
+				entry := slices.IndexFunc(entries, func(e domain.TrashEntry) bool { return e.ResourceID == id })
+				if entry < 0 {
+					t.Fatal("missing document in administrator's trash")
+				}
+				restore := path + "/restore"
+				if route == "trash" {
+					restore = "/api/trash/" + entries[entry].ID + "/restore"
+				}
+				check := func(method, path string, input map[string]any, want int) {
+					t.Helper()
+					if status, body := admin.send(t, method, path, input); status != want {
+						t.Fatalf("%s %s: %d, want %d: %.200s", method, path, status, want, body)
 					}
 				}
-			}
-			for _, step := range []struct {
-				name, method, path string
-				input              map[string]any
-				status             int
-			}{
-				{"restores the document of an archived team", http.MethodPost, path, nil, http.StatusForbidden},
-				{"restores the team", http.MethodPost, workspace + "/deleted-teams/" + team + "/restore", nil, http.StatusOK},
-				{"restores the document outside the team", http.MethodPost, path, nil, http.StatusForbidden},
-				{"joins the team", http.MethodPut, workspace + "/teams/" + team + "/members/" + user.ID, map[string]any{"member": true}, http.StatusNoContent},
-				{"restores the document", http.MethodPost, path, nil, http.StatusOK},
-				{"reads the document", http.MethodGet, "/api/documents/" + id, nil, http.StatusOK},
-			} {
-				if status, body := admin.send(t, step.method, step.path, step.input); status != step.status {
-					t.Fatalf("%s: %d, want %d: %.200s", step.name, status, step.status, body)
+				check(http.MethodGet, live, nil, http.StatusNotFound)
+				check(http.MethodPatch, live, map[string]any{"title": "Updated"}, http.StatusForbidden)
+				check(http.MethodGet, path, nil, http.StatusNotFound)
+				check(http.MethodPost, restore, nil, http.StatusForbidden)
+				check(http.MethodPost, workspace+"/deleted-teams/"+team.ID+"/restore", nil, http.StatusOK)
+				if test.private {
+					check(http.MethodPost, restore, nil, http.StatusForbidden)
+					check(http.MethodPut, workspace+"/teams/"+team.ID+"/members/"+user.ID, map[string]any{"member": true}, http.StatusNoContent)
 				}
-			}
-		})
+				check(http.MethodPost, restore, nil, http.StatusOK)
+				check(http.MethodGet, path, nil, http.StatusOK)
+			})
+		}
 	}
 }
 
 // Whoever may change a stored document can also read it, whatever teams and
 // grants the document has and whoever asks. An admin has a role exactly when
-// reading opens the document to them, and a grant to read never edits.
+// reading opens the document to them. A view grant alone never permits edits.
 func TestDocumentRoleFollowsReading(t *testing.T) {
 	archivedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	const viewer = "viewer"
@@ -522,8 +555,31 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 	}
 	person, application := domain.User{ID: viewer, Active: true}, domain.User{ID: viewer, Active: true, App: true}
 	t.Run("administrator on retired teams", func(t *testing.T) {
-		// Main admits all five team shapes. Only a private boundary
-		// outside the administrator's memberships changes that answer.
+		restored := rows(person, "admin", "")
+		for i := range restored.Teams {
+			if restored.Teams[i].ID == "archived" {
+				restored.Teams[i].ArchivedAt = nil
+			}
+		}
+		workspace := []domain.DocumentPermission{{SubjectType: "user", SubjectID: "other", Role: "owner"}, {SubjectType: "workspace", Role: "editor"}}
+		for _, inherited := range [][]string{{"archived"}, {"archived", "private"}, {"archived", "archived private"}, {"archived child"}} {
+			data := rows(person, "admin", "")
+			for _, permissions := range [][]domain.DocumentPermission{nil, workspace} {
+				doc := domain.Document{Creator: domain.User{ID: "other"}, InheritedTeamIDs: inherited, Permissions: permissions}
+				read, _ := store.DocumentReading(data, doc)
+				if role := store.DocumentRole(data, doc, nil); read || role != "none" || adminMayRestoreDocument(s, session, data, doc) {
+					t.Errorf("inherited %v with %d grants: read %t, role %q, want no access", inherited, len(permissions), read, role)
+				}
+				if adminMayRestoreDocument(s, session, restored, doc) != slices.Equal(inherited, []string{"archived"}) {
+					t.Errorf("unexpected restore decision for %v after restoring the public team", inherited)
+				}
+			}
+			shared := domain.Document{InheritedTeamIDs: inherited, Permissions: []domain.DocumentPermission{{SubjectType: "user", SubjectID: viewer, Role: "editor"}}}
+			if role := store.DocumentRole(data, shared, nil); role != "editor" || !adminMayRestoreDocument(s, session, data, shared) {
+				t.Errorf("inherited %v with a personal grant: got %q, want editor and restore", inherited, role)
+			}
+		}
+		// Direct links retain the administrator's team privacy decision.
 		for _, test := range []struct{ team, joined, want string }{
 			{"archived", "", "owner"},
 			{"archived private", "", "none"},
