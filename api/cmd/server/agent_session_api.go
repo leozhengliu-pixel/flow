@@ -516,7 +516,7 @@ func (s *server) latestAgentPrompt(ctx context.Context, task domain.AgentTask) (
 			return latest, false, err
 		}
 		for _, activity := range page {
-			if activity.Type == "prompt" {
+			if activity.Type == "prompt" && activity.Signal != "stop" {
 				latest, found = activity, true
 			}
 		}
