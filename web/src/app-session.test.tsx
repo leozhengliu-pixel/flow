@@ -28,8 +28,9 @@ function Location() {
 
 async function openPage(path: string) {
   const data = makeBootstrap({ userSettings: {} })
+  const sessionViewer = vi.fn(() => viewer)
   vi.stubGlobal('fetch', async (url: string) => {
-    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/auth/session') return Response.json({ user: sessionViewer() })
     if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
     if (url.startsWith('/api/invite-links/preview/')) return Response.json({ token: 'link', workspace: data.workspace })
     if (url === '/api/issue-records/bootstrap') return Response.json(data)
@@ -42,6 +43,7 @@ async function openPage(path: string) {
       <Route path="*" element={<App/>}/>
     </Routes></I18nProvider></MemoryRouter>)
   })
+  return sessionViewer
 }
 
 it('keeps the invitation open as a guest after signing out', async () => {
@@ -73,14 +75,26 @@ it('clears queued writes and shows the signed-out page on a peer logout', async 
   expect(screen.getByText('Signed out')).toBeVisible()
 })
 
-it('ends the old view on a peer sign-in and keeps the new viewer’s store', async () => {
-  await openPage('/workspace/settings/account/preferences')
+it('ends the old view on a confirmed peer sign-in and keeps the new viewer’s store', async () => {
+  const sessionViewer = await openPage('/workspace/settings/account/preferences')
+  sessionViewer.mockReturnValueOnce({ ...viewer, id: 'next' })
   const key = 'flow:local-store:flow-ls:next:workspace'
   const index = JSON.stringify({ workspaceKey: 'workspace', token: 'fixture', authzEpoch: '1' })
   localStorage.setItem(key, index)
   await act(async () => {
     window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:viewer', newValue: 'next' }))
   })
+  expect(sessionViewer).toHaveBeenCalledTimes(2)
   expect(screen.getByText('Signed out')).toBeVisible()
   expect(localStorage.getItem(key)).toBe(index)
+})
+
+it('keeps the current view when the server still names the same viewer after a peer sign-in notice', async () => {
+  const sessionViewer = await openPage('/workspace/settings/account/preferences')
+  await act(async () => {
+    window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:viewer', newValue: 'next' }))
+  })
+  expect(sessionViewer).toHaveBeenCalledTimes(2)
+  expect(screen.getByRole('button', { name: 'Sign out' })).toBeVisible()
+  expect(screen.getByRole('status')).toHaveTextContent('/workspace/settings/account/preferences')
 })
