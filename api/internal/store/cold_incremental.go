@@ -574,101 +574,13 @@ func (s *SQLiteStore) installFromPublication(ctx context.Context, workspace stri
 		return err
 	}
 	defer prepared.close()
-	checkpoint := ctx.Value(archiveCheckpointKey{}) != nil
-	install := func() error {
-		if !stillInstalled() {
-			if trace != nil {
-				trace.RaceInstall++
-			}
-			return errResidentReloadRace
-		}
-		stamp, head, generation, err := s.readPublicationStamp(ctx, workspace, prepared.state.stamp.workspaceID, prepared)
-		if err != nil {
-			return err
-		}
-		if generation == "" || generation != prepared.state.generation || head < prepared.head {
-			if trace != nil {
-				trace.RaceBoundary++
-			}
-			return errResidentReloadRace
-		}
-		older := stamp != prepared.state.stamp && s.canInstallOlderBuild(ctx, workspace, base, baseBehind, prepared.state, prepared.head, stamp)
-		if stamp != prepared.state.stamp && !older {
-			if trace != nil {
-				trace.RaceRevision++
-			}
-			if full == nil && !checkpoint && prepared.previousBoundary == nil && ctx.Err() == nil && stamp.workspaceID == prepared.state.stamp.workspaceID && stamp.revision > prepared.state.stamp.revision {
-				key := coldLabelCacheKey{r, workspace}
-				if peer {
-					advanceColdBuildBase(key, known, prepared)
-				} else if writer && !editor {
-					retainWriterProjectPrefix(ctx, key, known, prepared, base, baseStamp, baseHead, baseBehind)
-				}
-			}
-			return errResidentReloadRace
-		}
-		// The SQL stamp certifies the prepared metadata. The journal may have
-		// sequenced other records meanwhile. Keep the head we actually captured.
-		prepared.journalAdvanced = head > prepared.head
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if prior := prepared.previousBoundary; prior != nil {
-			if older || base.projectBoundary.Load() != prior || base.behind.Load() || base.Stamp() != stamp || head != prepared.head {
-				if trace != nil {
-					trace.RaceInstall++
-				}
-				return errResidentReloadRace
-			}
-			if err := s.installResidentPolicy(workspace, prepared.policy, stamp, head, prepared.cost); err != nil {
-				return err
-			}
-			base.projectBoundary.CompareAndSwap(prior, prepared.state)
-		} else if err := prepared.install(s, workspace); err != nil {
-			return err
-		}
-		if older {
-			s.keepMissedCommit(workspace, base)
-		}
-		residentReloadIncrementals.Add(1)
-		residentReloadIncrementalNanos.Add(int64(time.Since(prepared.started)))
-		return nil
-	}
-	// A local settings write can win writeMu while a recovery waits for
-	// it. Let that writer finish the same checks and swap before patching
-	// its base. Otherwise each patch of the incomplete base displaces
-	// another prepared recovery. Only the workspace build slot offers one.
-	withdraw := func() (bool, error) { return false, nil }
-	if peerRefresh && baseBehind && !checkpoint && prepared.previousBoundary == nil {
-		var once sync.Once
-		var helped bool
-		var result error
-		s.pendingPolicyInstalls.Store(workspace, func() {
-			once.Do(func() {
-				result = install()
-				helped = true
-			})
-		})
-		// A writer may already have loaded the function. Finish or disarm
-		// it before releasing the prepared source, including on cancellation.
-		withdraw = func() (bool, error) {
-			once.Do(func() {})
-			return helped, result
-		}
-		defer func() {
-			s.pendingPolicyInstalls.Delete(workspace)
-			withdraw()
-		}()
-	}
 	if hook := residentReloadBeforeInstall.Load(); hook != nil {
 		(*hook)()
 	}
 	// The completed peer snapshot may still be useful for derivation.
 	// Never wait for the install lock to save a private prefix.
+	checkpoint := ctx.Value(archiveCheckpointKey{}) != nil
 	if peer && full == nil && !checkpoint && prepared.previousBoundary == nil && prepared.state.projectPhase >= projectSplitCompact && !stillInstalled() {
-		if helped, err := withdraw(); helped {
-			return err
-		}
 		err := s.retainRacedProjectPrefix(ctx, coldLabelCacheKey{r, workspace}, known, prepared)
 		if trace != nil && errors.Is(err, errResidentReloadRace) {
 			trace.RaceInstall++
@@ -689,10 +601,63 @@ func (s *SQLiteStore) installFromPublication(ctx context.Context, workspace stri
 	if trace != nil {
 		trace.InstallWait += time.Since(started)
 	}
-	if helped, err := withdraw(); helped {
+	if !stillInstalled() {
+		if trace != nil {
+			trace.RaceInstall++
+		}
+		return errResidentReloadRace
+	}
+	stamp, head, generation, err := s.readPublicationStamp(ctx, workspace, prepared.state.stamp.workspaceID, prepared)
+	if err != nil {
 		return err
 	}
-	return install()
+	if generation == "" || generation != prepared.state.generation || head < prepared.head {
+		if trace != nil {
+			trace.RaceBoundary++
+		}
+		return errResidentReloadRace
+	}
+	older := stamp != prepared.state.stamp && s.canInstallOlderBuild(ctx, workspace, base, baseBehind, prepared.state, prepared.head, stamp)
+	if stamp != prepared.state.stamp && !older {
+		if trace != nil {
+			trace.RaceRevision++
+		}
+		if full == nil && !checkpoint && prepared.previousBoundary == nil && ctx.Err() == nil && stamp.workspaceID == prepared.state.stamp.workspaceID && stamp.revision > prepared.state.stamp.revision {
+			key := coldLabelCacheKey{r, workspace}
+			if peer {
+				advanceColdBuildBase(key, known, prepared)
+			} else if writer && !editor {
+				retainWriterProjectPrefix(ctx, key, known, prepared, base, baseStamp, baseHead, baseBehind)
+			}
+		}
+		return errResidentReloadRace
+	}
+	// The SQL stamp certifies the prepared metadata. The journal may have
+	// sequenced other records meanwhile. Keep the head we actually captured.
+	prepared.journalAdvanced = head > prepared.head
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if prior := prepared.previousBoundary; prior != nil {
+		if older || base.projectBoundary.Load() != prior || base.behind.Load() || base.Stamp() != stamp || head != prepared.head {
+			if trace != nil {
+				trace.RaceInstall++
+			}
+			return errResidentReloadRace
+		}
+		if err := s.installResidentPolicy(workspace, prepared.policy, stamp, head, prepared.cost); err != nil {
+			return err
+		}
+		base.projectBoundary.CompareAndSwap(prior, prepared.state)
+	} else if err := prepared.install(s, workspace); err != nil {
+		return err
+	}
+	if older {
+		s.keepMissedCommit(workspace, base)
+	}
+	residentReloadIncrementals.Add(1)
+	residentReloadIncrementalNanos.Add(int64(time.Since(prepared.started)))
+	return nil
 }
 
 var residentReloadBeforeInstall atomic.Pointer[func()]

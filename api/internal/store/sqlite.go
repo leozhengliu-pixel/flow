@@ -44,10 +44,7 @@ type SQLiteStore struct {
 	copyRevisions     map[string]copyRevision
 	copyRevisionEpoch uint64
 	copyReloads       singleflight.Group
-	// A settings writer holding writeMu can finish a ready recovery for
-	// its workspace before it takes the installed copy as its base.
-	pendingPolicyInstalls sync.Map                        // workspace key to func()
-	peerApplied           map[string]peerAppliedWorkspace // installed journal cursors; guarded by writeMu (record_peer_apply.go)
+	peerApplied       map[string]peerAppliedWorkspace // installed journal cursors; guarded by writeMu (record_peer_apply.go)
 	// metadataDecodes keeps the legacy decode-call diagnostic. Scoped bounded
 	// hydration does not count as a full workspace decode.
 	metadataDecodes atomic.Int64
