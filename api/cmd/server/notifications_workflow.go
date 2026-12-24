@@ -388,8 +388,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 			if next.Status != "pending" || !next.UpdatedAt.Equal(delivery.UpdatedAt) {
 				return store.ErrNoMutation
 			}
-			next.Status = "delivering"
-			next.UpdatedAt = time.Now().UTC()
+			claimNotificationMail(next)
 			delivery, claimed = *next, true
 			return nil
 		})
@@ -420,7 +419,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				status, message = "failed", "notification source is unavailable"
 			} else if item, err := s.notificationEmailItem(&data, key, notification[0]); err != nil {
 				status, message = "failed", err.Error()
-			} else if err := s.mailer.sendNotificationEmail(ctx, recipient.Email, key, item.Title, []notificationEmailItem{item}, data.WorkspaceSettings.HIPAACompliance); err != nil {
+			} else if err := s.mailer.sendNotificationEmail(ctx, delivery.UpdatedAt, recipient.Email, key, item.Title, []notificationEmailItem{item}, data.WorkspaceSettings.HIPAACompliance); err != nil {
 				status, message = "failed", err.Error()
 			}
 		}
@@ -439,11 +438,10 @@ func (s *server) finishNotificationEmail(key string, claim domain.NotificationDe
 		}
 		now := time.Now().UTC()
 		item.Attempts++
-		item.Status, item.Error, item.UpdatedAt = status, message, now
+		item.Status, item.Error, item.UpdatedAt, item.NextAttemptAt = status, message, now, nil
 		if status == "delivered" {
 			item.DeliveredAt = &now
 		} else if status == "failed" {
-			item.NextAttemptAt = nil
 			if !notificationAccessExhausted(accessErr, item.Attempts) {
 				retry := now.Add(time.Duration(1<<min(item.Attempts, 6)) * time.Minute)
 				item.NextAttemptAt = &retry

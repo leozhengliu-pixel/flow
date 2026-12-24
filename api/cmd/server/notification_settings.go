@@ -89,8 +89,7 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 			err := s.store.MutateNotificationDelivery(ctx, workspace, delivery.ID, func(current *domain.NotificationDelivery) error {
 				if current.Channel == "email" && current.Status == "digest" && current.UpdatedAt.Equal(delivery.UpdatedAt) &&
 					(current.NextAttemptAt == nil || !current.NextAttemptAt.After(now)) {
-					current.Status = "delivering"
-					current.UpdatedAt = now
+					claimNotificationMail(current)
 					delivery, ok = *current, true
 					return nil
 				}
@@ -155,7 +154,7 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 		if len(sendable) == 0 {
 			continue
 		}
-		err = s.mailer.sendNotificationEmail(ctx, recipient.Email, workspace, fmt.Sprintf("Flow: %d notifications", len(sendable)), items, data.WorkspaceSettings.HIPAACompliance)
+		err = s.mailer.sendNotificationEmail(ctx, sendable[0].UpdatedAt, recipient.Email, workspace, fmt.Sprintf("Flow: %d notifications", len(sendable)), items, data.WorkspaceSettings.HIPAACompliance)
 		s.finishNotificationDigest(ctx, workspace, sendable, now, err)
 	}
 }

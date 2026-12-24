@@ -10,6 +10,14 @@
         "BeginDueNotificationDeliveryRead"
       ]
     },
+    "recoverNotificationMail": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The due reader owns at most 64 email claims through the per-row updates. MutateNotificationDelivery checks the stored channel, status, claim time and age. TestNotificationMailRecoveryPage checks the page limit.",
+      "accessors": [
+        "BeginDueNotificationDeliveryRead"
+      ]
+    },
     "processDueDeliveries": {
       "owner": "P21",
       "status": "reviewed",

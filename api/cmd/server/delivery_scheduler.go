@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log"
 	"slices"
@@ -208,7 +209,42 @@ func (s *server) sweepChatIntegrations(ctx context.Context, keys []string, tick 
 	running.Wait()
 }
 
+const mailClaimLifetime = time.Minute
+
+func claimNotificationMail(d *domain.NotificationDelivery) {
+	d.Status, d.UpdatedAt = "delivering", time.Now().UTC()
+	check := d.UpdatedAt.Add(mailClaimLifetime)
+	d.NextAttemptAt, d.DeliveredAt, d.Error = &check, nil, ""
+}
+
+// Mail may have arrived even when its result wasn't saved. Keep these
+// claims on a separate page so they never crowd out scheduled retries.
+func (s *server) recoverNotificationMail(ctx context.Context, key string, now time.Time) error {
+	selection := store.NotificationDeliverySelection{Channel: "email", Statuses: []string{"delivering"}, Limit: 64}
+	read, err := s.store.BeginDueNotificationDeliveryRead(ctx, key, selection, now)
+	if err != nil {
+		return err
+	}
+	defer read.Close()
+	for _, claim := range read.Deliveries {
+		err := s.store.MutateNotificationDelivery(ctx, key, claim.ID, func(current *domain.NotificationDelivery) error {
+			if current.Channel != "email" || current.Status != "delivering" || !current.UpdatedAt.Equal(claim.UpdatedAt) ||
+				now.Before(current.UpdatedAt.Add(mailClaimLifetime)) {
+				return store.ErrNoMutation
+			}
+			return endPersonalNotice(current, "failed", store.InterruptedDeliveryMessage)
+		})
+		if err != nil && !errors.Is(err, store.ErrNoMutation) && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *server) prepareDueNotificationDeliveries(ctx context.Context, key string, now time.Time) error {
+	if err := s.recoverNotificationMail(ctx, key, now); err != nil {
+		return err
+	}
 	selection := store.NotificationDeliverySelection{Channel: "email", Statuses: []string{"failed"}, ExcludeTerminalFailures: true}
 	if s.mailer != nil {
 		selection.Statuses = append(selection.Statuses, "pending-disabled")
