@@ -226,3 +226,37 @@ func TestSCIMGroupRechecksResolvedAdditions(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectoryTeamSyncAfterPeerCatalogRemoval(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	key := idgen.New("directory-team-")
+	data, err := f.CreateWorkspace(ctx, "Directory", key, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := data.Workspace.ID
+	fixture := scaleFixture{f.SQLiteStore, data}
+	group := parentFixtureGroup(t, fixture, "Members")
+	user := parentFixtureMember(t, fixture, "member")
+	if _, err := f.ReplaceSCIMGroupMembers(ctx, ws, group, []string{user}); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	target := WorkspacePurgeTarget{Key: key, ID: ws}
+	if err := f.RemoveWorkspaceFromCatalog(ctx, target, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.PurgeWorkspaceRows(ctx, target, map[string]int64{})
+	if !peer.HasWorkspace(key) {
+		t.Fatal("expected a stale workspace")
+	}
+	if _, err := peer.SyncSCIMGroupTeamChanges(ctx, ws, group, data.Teams[0].ID); !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("team sync: %v", err)
+	}
+}

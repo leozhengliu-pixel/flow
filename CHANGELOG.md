@@ -14,6 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Guests can accept a higher role. Suspended members who return by invitation get the invited role.
 - Suspending, removing or deleting someone cancels their pending invitations in that workspace. Admins can invite suspended members back once directory management is turned off.
 - The directory waits for activation before inviting an existing account. It saves the account, profile, membership and any invitation together before sending email.
+- Directory updates check that the workspace still exists and that people added to a group still belong to its directory.
 - Directory group updates now match the same account IDs as directory user lookups. External IDs still require an exact match.
 - Directory group audits show the members and roles each update actually changed, including changes made after a role mapping is edited.
 - When you accept an invitation, you join the workspace. Of the invited teams, you join only those the sender can still add you to. A guest invitation from a person stays pending if none of its teams are available. Guests invited by the directory can join before their teams sync.

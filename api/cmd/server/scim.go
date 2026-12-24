@@ -138,8 +138,6 @@ func (s *server) authenticateSCIMRequest(w http.ResponseWriter, r *http.Request)
 // writeSCIMStoreError maps store errors to SCIM status codes and types.
 func writeSCIMStoreError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, store.ErrAuthForbidden):
-		writeSCIMError(w, http.StatusForbidden, "", "SCIM token is not valid for this workspace")
 	case errors.Is(err, store.ErrLastAdmin):
 		writeSCIMError(w, http.StatusConflict, "", store.ErrLastAdmin.Error())
 	case errors.Is(err, store.ErrSCIMUniqueness):
