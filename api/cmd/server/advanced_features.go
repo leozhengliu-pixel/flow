@@ -3406,7 +3406,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(entry.Payload, &value) != nil {
 				return errInvalid
 			}
-			if !adminMayRestoreDocument(s, r, *data, value) && value.Creator.ID != data.Viewer.ID {
+			if !adminMayRestoreDocument(s, r, *data, value) && (value.Creator.ID != data.Viewer.ID || s.requestDocumentRole(r.Context(), *data, value) != "owner") {
 				return store.ErrAuthForbidden
 			}
 			restored = restoreTrashedDocument(data, entry, value)
@@ -3596,28 +3596,29 @@ func (s *server) purgeTrashEntry(w http.ResponseWriter, r *http.Request) {
 	scope, postCommit := store.WithPostCommitPlan(scope, "trash.purged")
 	err := s.store.MutateWorkspace(scope, workspaceKey(r), "trash.purged", id, nil, func(data *domain.Bootstrap) error {
 		postCommit.Reset()
+		index := slices.IndexFunc(data.Trash, inScope)
+		if index < 0 {
+			return errNotFound
+		}
+		entry := data.Trash[index]
+		if !workspaceAdminRole(data.ViewerRole) && entry.DeletedBy.ID != data.Viewer.ID || apiKeyTrashOutsideScope(r, *data, entry) {
+			return store.ErrAuthForbidden
+		}
+		if entry.ResourceType == "document" {
+			var document domain.Document
+			if json.Unmarshal(entry.Payload, &document) != nil || document.ID == "" {
+				return errInvalid
+			}
+			if s.requestDocumentRole(r.Context(), *data, document) != "owner" {
+				return store.ErrAuthForbidden
+			}
+		}
 		documentIDs, collaborationIDs := trashedDocumentOwners(data.Trash, inScope)
 		for _, documentID := range documentIDs {
 			delete(data.Comments, documentID)
 		}
 		purgedLoopIDs, purgedUploads := trashedLoopIDs(data.Trash, inScope), trashedUploads(data.Trash, inScope)
-		before := len(data.Trash)
-		if entryIndex := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id }); entryIndex >= 0 && apiKeyTrashOutsideScope(r, *data, data.Trash[entryIndex]) {
-			return store.ErrAuthForbidden
-		}
-		if !workspaceAdminRole(data.ViewerRole) {
-			entryIndex := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id })
-			if entryIndex < 0 {
-				return errNotFound
-			}
-			if data.Trash[entryIndex].DeletedBy.ID != data.Viewer.ID {
-				return store.ErrAuthForbidden
-			}
-		}
-		data.Trash = slices.DeleteFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id })
-		if before == len(data.Trash) {
-			return errNotFound
-		}
+		data.Trash = slices.DeleteFunc(data.Trash, inScope)
 		appendAudit(data, "purged", "trash", id, nil)
 		stageTrashCleanup(postCommit, data.Workspace.URLKey, collaborationIDs, purgedLoopIDs, purgedUploads)
 		return nil

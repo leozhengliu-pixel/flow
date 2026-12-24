@@ -364,6 +364,19 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 		if status, body := own(leaving, id, "/restore")(http.MethodPost, nil); status != http.StatusForbidden || strings.Contains(body, titles[id]) || strings.Contains(body, "of the team") {
 			t.Errorf("restores: %d %.200s", status, body)
 		}
+		entry := ""
+		for _, item := range f.bootstrap(t).Trash {
+			if item.ResourceID == id {
+				entry = item.ID
+				break
+			}
+		}
+		if entry == "" {
+			t.Fatal("missing deleted document")
+		}
+		if status, body := leaving.send(t, http.MethodDelete, "/api/trash/"+entry, nil); status != http.StatusForbidden {
+			t.Errorf("permanently deletes: %d %.200s", status, body)
+		}
 		if status, body := own(inside, id, "/restore")(http.MethodPost, nil); status != http.StatusOK {
 			t.Errorf("an admin in the team does not restore: %d %.200s", status, body)
 		}
