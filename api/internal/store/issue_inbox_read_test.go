@@ -331,9 +331,10 @@ func TestNotificationReadKeepsReplacementUnread(t *testing.T) {
 }
 
 func TestNotificationBatchPageStatements(t *testing.T) {
-	f := journalScaleDatabase(t)
-	ctx := t.Context()
-	workspace, user := f.data.Workspace.URLKey, f.data.Viewer.ID
+	fixture := issueRows(t, true, 0)
+	f := fixture.edit
+	ctx := fixture.context(t)
+	workspace, user := fixture.workspace, fixture.viewer.ID
 	now := time.Now().UTC()
 	until := now.Add(time.Hour)
 	const total = 1200
