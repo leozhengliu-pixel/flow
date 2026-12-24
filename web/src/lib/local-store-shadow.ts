@@ -78,7 +78,7 @@ class ShadowRun {
   private verifyAuthority = false
   private page?: 'hidden' | 'restoring'
   private owner: boolean | undefined
-  private awaitingCommit?: { head: string }
+  private awaitingCommit?: symbol
   private reader?: AbortController
   private notices?: ReturnType<typeof openLocalStoreNotices>
   private commit?: Extract<LocalStoreNotice, { type: 'commit' }>
@@ -236,10 +236,8 @@ class ShadowRun {
   watch(checkNow = true) {
     const { signal } = this.controller
     if (signal.aborted) return
-    this.checkTimer ??= setInterval(() => {
-      const waiting = this.awaitingCommit !== undefined && this.awaitingCommit.head === this.meta?.head
-      this.schedule(waiting)
-    }, reconcileInterval)
+    // One commit may cover only the first of several deliveries.
+    this.checkTimer ??= setInterval(() => this.schedule(!!this.awaitingCommit), reconcileInterval)
     window.addEventListener('online', this.onOnline, { signal })
     window.addEventListener('focus', this.onOnline, { signal })
     window.addEventListener('pagehide', this.onPageHide, { signal })
@@ -259,7 +257,7 @@ class ShadowRun {
   }
 
   journalActivity(verify = false) {
-    if (this.meta?.resume && !this.owner) this.awaitingCommit = { head: this.meta.head }
+    if (this.meta?.resume && !this.owner) this.awaitingCommit = Symbol()
     this.schedule(verify || this.running && !this.owner)
   }
 

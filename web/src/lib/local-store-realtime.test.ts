@@ -109,6 +109,21 @@ describe('retained issues during a web update', () => {
     } finally { shadow.stop() }
   })
 
+  it('checks the later event when the owner only committed the first one', async () => {
+    const { db, meta, shadow, notify, update } = list()
+    try {
+      notify()
+      notify()
+      db.readMeta = async () => ({ ...meta, head: '18' })
+      Object.assign(db, { readIssueWorkspace: async () => ({ issues: [{ id: 'new' }] }) })
+      vi.stubGlobal('fetch', async () => removed())
+      await vi.advanceTimersByTimeAsync(60_100)
+      expect(update.mock.calls.map(call => call[1])).toEqual([
+        { issues: [{ id: 'new' }] }, { changes: [{ kind: 'issue', id: 'new' }] },
+      ])
+    } finally { shadow.stop() }
+  })
+
   it('verifies an event that arrived while this tab was still the writer', async () => {
     const { shadow, meta, notify, update, db } = list(true)
     try {
