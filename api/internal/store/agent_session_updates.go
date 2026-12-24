@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,11 +45,17 @@ func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id 
 			// change (and publish no update that would refresh it into view).
 			return task, ErrAgentTaskArchived
 		}
+		if lease != nil && stored.lease != *lease {
+			return task, ErrIssueVersion
+		}
 		if err := mutate(&task); err != nil {
 			return task, err
 		}
+		if lease == nil && (!slices.Equal(task.Plan, stored.Plan) || !slices.Equal(task.ExternalURLs, stored.ExternalURLs)) {
+			stored.Acknowledged = true
+		}
 		stored.AgentTask = task
-		if lease != nil {
+		if lease != nil || stored.Acknowledged {
 			stored.FailedSends = 0
 		}
 		raw, err := json.Marshal(stored)
@@ -70,8 +77,6 @@ func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id 
 		} else if count == 1 {
 			s.publishAgentTaskUpdate(workspace, task)
 			return task, nil
-		} else if lease != nil {
-			return task, ErrIssueVersion
 		}
 	}
 	return domain.AgentTask{}, ErrIssueVersion

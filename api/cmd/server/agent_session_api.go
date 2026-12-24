@@ -75,7 +75,7 @@ func validAgentPlan(steps []domain.AgentPlanStep) error {
 }
 
 // updateApplicationAgentTask is agentSessionUpdate: the session's agent sets
-// external URLs (whole list, or added/removed) and its plan. Setting a URL
+// external URLs (whole list, or added/removed) and its plan. Setting a URL or plan
 // acknowledges the session like an activity does.
 func (s *server) updateApplicationAgentTask(w http.ResponseWriter, r *http.Request) {
 	task, data, err := s.authorizedAgentTask(r, r.PathValue("id"), true)
@@ -143,7 +143,7 @@ func (s *server) updateApplicationAgentTask(w http.ResponseWriter, r *http.Reque
 		if input.Plan != nil {
 			current.Plan = slices.Clone(*input.Plan)
 		}
-		if touchedURLs && len(urls) > 0 {
+		if input.Plan != nil || touchedURLs && len(urls) > 0 {
 			now := time.Now().UTC()
 			current.LastActivityAt = &now
 		}
