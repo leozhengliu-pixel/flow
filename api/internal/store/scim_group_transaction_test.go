@@ -183,3 +183,46 @@ func TestDirectoryWritesRequireCatalogWorkspace(t *testing.T) {
 		t.Errorf("memberships: %d %v", n, err)
 	}
 }
+
+func TestSCIMGroupRechecksResolvedAdditions(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.ID
+	for _, state := range []string{"deprovisioned", "started", "erasing", "erased"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := WithSCIMMemberLookup(t.Context(), ws)
+			u, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: ws + state + "@example.test", Active: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := u.User.ID
+			add := []string{id}
+			if _, err := f.ResolveSCIMMembers(ctx, ws, add, false); err != nil {
+				t.Fatal(err)
+			}
+			group, err := f.CreateSCIMGroup(ctx, ws, "", "Members "+state, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch state {
+			case "deprovisioned":
+				_, err = f.DeprovisionSCIMUser(ctx, ws, id)
+			case "started":
+				_, err = f.db.ExecContext(ctx, "INSERT INTO domain_events(id,event_type,aggregate_id,payload,created_at,workspace_id) VALUES(?,'workspace_member.erased',?,?,?,?)", idgen.New("evt_"), eventAggregateKey(id), []byte("{}"), "2026-01-01T00:00:00Z", ws)
+			default:
+				_, err = f.db.ExecContext(ctx, "INSERT INTO workspace_departures(workspace_id,user_id,role,joined_at,left_at) VALUES(?,?,?,?,?)", ws, id, state, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := f.EditSCIMGroup(ctx, ws, group.ID, SCIMGroupMemberEdit{Add: add}); !errors.Is(err, ErrSCIMMemberNotFound) {
+				t.Errorf("group edit: %v", err)
+			}
+			if _, _, err := f.CreateSCIMGroupWithMembers(ctx, ws, "", "Admins "+state, "admin", add); !errors.Is(err, ErrSCIMMemberNotFound) {
+				t.Errorf("group creation: %v", err)
+			}
+			if ids, err := f.SCIMUserGroupIDs(ctx, ws, id); err != nil || len(ids) != 0 {
+				t.Fatalf("groups after refusal: %v %v", ids, err)
+			}
+		})
+	}
+}

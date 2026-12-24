@@ -2088,6 +2088,7 @@ dialect	./internal/store	TestSCIMGroupAccountIDCase
 dialect	./internal/store	TestSCIMGroupLockedLists
 dialect	./internal/store	TestSCIMGroupReadAfterCommit
 dialect	./internal/store	TestSCIMGroupReadBatches
+dialect	./internal/store	TestSCIMGroupRechecksResolvedAdditions
 dialect	./internal/store	TestSCIMGroupRoleRollback
 dialect	./internal/store	TestSCIMGuestInvitationWithoutTeam
 dialect	./internal/store	TestSCIMInvitationEffectiveRole
