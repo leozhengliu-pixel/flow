@@ -295,18 +295,24 @@ func (s *SQLiteStore) resourceWindowCoreRecords(ctx context.Context, tx *sqlTx, 
 
 func projectLegacyRecordHeader(iter *jsoniter.Iterator, reader *canonicalMetadataReader, keep func(string) bool) (json.RawMessage, error) {
 	used := 0
-	var project func(bool) map[string]json.RawMessage
-	project = func(payload bool) map[string]json.RawMessage {
+	var project func(string) map[string]json.RawMessage
+	project = func(parent string) map[string]json.RawMessage {
 		result := map[string]json.RawMessage{}
 		for iter.Error == nil {
+			if reader != nil {
+				reader.boundedCapture, reader.captureLeft = true, metadataSummaryMaxBytes-used
+			}
 			field := iter.ReadObject()
+			if reader != nil {
+				reader.boundedCapture = false
+			}
 			if field == "" {
 				break
 			}
-			if field == "payload" && !payload {
-				raw, _ := json.Marshal(project(true))
+			if parent == "" && field == "payload" || parent == "payload" && field == "issue" && keep("permissions") {
+				raw, _ := json.Marshal(project(field))
 				result[field] = raw
-			} else if keep(field) {
+			} else if keep(field) && (parent != "issue" || field == "permissions") {
 				if reader != nil {
 					reader.boundedCapture, reader.captureLeft = true, metadataSummaryMaxBytes-used
 				}
@@ -325,7 +331,7 @@ func projectLegacyRecordHeader(iter *jsoniter.Iterator, reader *canonicalMetadat
 		}
 		return result
 	}
-	result := project(false)
+	result := project("")
 	if iter.Error != nil || used > metadataSummaryMaxBytes || reader != nil && reader.captureExceeded {
 		return nil, ErrMetadataPageBudget
 	}

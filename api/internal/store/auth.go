@@ -1165,12 +1165,12 @@ func (s *SQLiteStore) BootstrapForUser(ctx context.Context, workspaceKey, userID
 }
 
 func (s *SQLiteStore) projectBootstrapForUser(ctx context.Context, data domain.Bootstrap, userID string) (domain.Bootstrap, bool, error) {
-	return s.projectBootstrapForMembership(ctx, data, userID, nil)
+	return s.projectBootstrapForMembership(ctx, data, userID, nil, nil)
 }
 
 // viewer, when supplied, is the active principal already read in this
 // snapshot. Its caller also merged team default favorites in that snapshot.
-func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data domain.Bootstrap, userID string, viewer *domain.WorkspaceMember) (domain.Bootstrap, bool, error) {
+func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data domain.Bootstrap, userID string, viewer *domain.WorkspaceMember, body *bootstrapBodyProjection) (domain.Bootstrap, bool, error) {
 	if s.BoundedMetadataEnabled() && !metadataOutputOwnerPresent(ctx) {
 		// Even an unowned legacy caller must observe a newly introduced
 		// bounded-read failure rather than silently emptying its directory.
@@ -1343,7 +1343,24 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 	if !isWorkspaceAdminRole(role) {
 		data.AuditLog = []domain.AuditLogEntry{}
 	}
-	data.Trash = slices.DeleteFunc(data.Trash, scope.trashHidden(data, true))
+	var grantErr error
+	var window ResourceWindowRead
+	data.Trash = slices.DeleteFunc(data.Trash, scope.trashHidden(data, true, func(payload json.RawMessage) json.RawMessage {
+		if body == nil {
+			return payload
+		}
+		// Read only the stored header. Keep the original token on the entry for streaming.
+		origin := body.rawOrigins[string(payload)]
+		if origin == nil || grantErr != nil {
+			return nil
+		}
+		window.owner = body.owner
+		payload, grantErr = window.trashHeader(ctx, origin.node)
+		return payload
+	}))
+	if grantErr != nil {
+		return domain.Bootstrap{}, false, grantErr
+	}
 	stripTrashLinks(&data)
 	if role == "guest" {
 		visibleUsers := map[string]bool{userID: true}
@@ -2689,17 +2706,31 @@ func TrashHidden(data domain.Bootstrap) func(domain.TrashEntry) bool {
 	for i, id := range data.ViewerTeamIDs {
 		data.TeamMembers[i] = domain.TeamMember{TeamID: id, UserID: data.Viewer.ID, Role: "member"}
 	}
-	return viewerTeamScope(data, visibleTeamSet(&data, data.Viewer.ID, data.ViewerRole), data.Viewer.ID, data.ViewerRole).trashHidden(data, false)
+	return viewerTeamScope(data, visibleTeamSet(&data, data.Viewer.ID, data.ViewerRole), data.Viewer.ID, data.ViewerRole).trashHidden(data, false, nil)
 }
 
-func (scope bootstrapTeamScope) trashHidden(data domain.Bootstrap, listing bool) func(domain.TrashEntry) bool {
+func (scope bootstrapTeamScope) trashHidden(data domain.Bootstrap, listing bool, resolve func(json.RawMessage) json.RawMessage) func(domain.TrashEntry) bool {
 	return func(entry domain.TrashEntry) bool {
 		outside := len(entry.TeamIDs) > 0 && !slices.ContainsFunc(entry.TeamIDs, func(id string) bool { return scope.Content[id] })
 		if isWorkspaceAdminRole(data.ViewerRole) {
 			return outside && (entry.ResourceType != "document" || listing && entry.DeletedBy.ID != data.Viewer.ID) && slices.ContainsFunc(entry.TeamIDs, func(id string) bool { return scope.AdminClosed[id] })
 		}
+		if entry.DeletedBy.ID != data.Viewer.ID {
+			return true
+		}
+		if !outside || entry.ResourceType == "document" {
+			return false
+		}
+		if entry.ResourceType != "issue" {
+			return true
+		}
+		payload := entry.Payload
+		if resolve != nil {
+			payload = resolve(payload)
+		}
 		var header resourceWindowTrashHeader
-		return entry.DeletedBy.ID != data.Viewer.ID || outside && entry.ResourceType != "document" && (entry.ResourceType != "issue" || json.Unmarshal(entry.Payload, &header) != nil || header.Issue == nil || !issuePermissionAllows(data, domain.Issue{Permissions: header.Issue.Permissions}, scope.Content, scope.AdminClosed))
+		return json.Unmarshal(payload, &header) != nil || header.Issue == nil ||
+			!issuePermissionAllows(data, domain.Issue{Permissions: header.Issue.Permissions}, scope.Content, scope.AdminClosed)
 	}
 }
 

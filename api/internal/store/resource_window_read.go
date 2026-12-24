@@ -343,6 +343,10 @@ func (r *ResourceWindowRead) trashPayload(ctx context.Context, trash metadataLog
 	}); err != nil {
 		return nil, err
 	}
+	return r.trashHeader(ctx, node)
+}
+
+func (r *ResourceWindowRead) trashHeader(ctx context.Context, node metadataLogicalNode) (json.RawMessage, error) {
 	cursor := metadataLogicalCursor{node, node.offset + 16, ctx}
 	present, err := cursor.byte()
 	if err != nil {
@@ -382,6 +386,15 @@ func (r *ResourceWindowRead) trashPayload(ctx context.Context, trash metadataLog
 			field, ok := resourceWindowJSONField(reflect.TypeFor[resourceWindowTrashHeader](), name)
 			if !ok {
 				return nil
+			}
+			if field.Name == "Issue" {
+				// The issue body can be large. Select just the grant subjects and roles.
+				parser := taskIssueJSON{ctx: ctx, owner: r.owner, input: node.source, fields: map[reflect.Type][]string{
+					field.Type.Elem():                         {"Permissions"},
+					reflect.TypeFor[domain.IssuePermission](): {"SubjectType", "SubjectID", "Role"},
+				}}
+				value.offset += offset
+				return parser.project(value, reflect.ValueOf(&result.Issue).Elem(), 0)
 			}
 			if value.size < 0 || uint64(value.size) > resourceWindowMaxWork/4 {
 				return ErrMetadataWorkBudget
@@ -852,38 +865,5 @@ func (r *ResourceWindowRead) canonicalCore(ctx context.Context, tx *sqlTx, works
 func (r *ResourceWindowRead) canonicalSummary(ctx context.Context, tx *sqlTx, workspace string, key RecordKey, size int64) (json.RawMessage, error) {
 	reader := &canonicalMetadataReader{ctx: ctx, tx: tx, workspace: workspace, key: key, size: size}
 	iter := jsoniter.Parse(jsoniter.ConfigCompatibleWithStandardLibrary, reader, 4096)
-	used := 0
-	var project func(bool) map[string]json.RawMessage
-	project = func(payload bool) map[string]json.RawMessage {
-		result := map[string]json.RawMessage{}
-		for iter.Error == nil {
-			reader.boundedCapture, reader.captureLeft = true, metadataSummaryMaxBytes-used
-			field := iter.ReadObject()
-			reader.boundedCapture = false
-			if field == "" {
-				break
-			}
-			if field == "payload" && !payload {
-				raw, _ := json.Marshal(project(true))
-				result[field] = raw
-			} else if resourceWindowHeaderField(key.Kind, field) {
-				reader.boundedCapture, reader.captureLeft = true, metadataSummaryMaxBytes-used
-				raw := iter.SkipAndReturnBytes()
-				reader.boundedCapture = false
-				used += len(raw) + len(field) + 4
-				if used > metadataSummaryMaxBytes {
-					break
-				}
-				result[field] = raw
-			} else {
-				iter.Skip()
-			}
-		}
-		return result
-	}
-	result := project(false)
-	if iter.Error != nil || used > metadataSummaryMaxBytes || reader.captureExceeded {
-		return nil, ErrMetadataPageBudget
-	}
-	return json.Marshal(result)
+	return projectLegacyRecordHeader(iter, reader, func(field string) bool { return resourceWindowHeaderField(key.Kind, field) })
 }
