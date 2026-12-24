@@ -378,7 +378,7 @@ import { fetchResourcePreferences, mergeResourcePreferences, RESOURCE_PREFERENCE
 import { useDesktopNotifications } from "@/hooks/use-desktop-notifications";
 import { useSaveBrowserTimeZone } from "@/hooks/use-browser-timezone";
 import { subscriptionAfterGenericDelete } from "@/lib/subscription-records";
-import { INBOX_ACTIVITY_EVENT, inboxAccessChanged, inboxRealtimeRelevant, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
+import { inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
 import { LOOP_RUN_ACTIVITY_EVENT, isLoopRunSignal, loopRunActivity } from "@/lib/loop-run-activity";
 import { AGENT_TASK_ACTIVITY_EVENT } from "@/lib/application-agents";
 import { labelsForResource, registerLabelGroups, setGroupedLabelSelected } from "@/lib/labels";
@@ -440,12 +440,6 @@ function authReturnPath(value?: string | null) {
 
 // Realtime metadata reloads: one at a time per workspace, spread across tabs (realtime-bootstrap-coalescer).
 const realtimeMetadataBootstrap = createRealtimeCoalescer(fetchBootstrap)
-// Recipient inbox events are additive and may be rolled out after this adapter.
-const recipientInbox = inboxUnread as typeof inboxUnread & {
-  configure?: (options?: { workspaceKey: string; viewerId: string; capabilities: readonly string[]; authzEpoch?: string }) => void;
-  receive?: (workspaceKey: string, viewerId: string, event: RealtimeEvent) => boolean;
-};
-
 const ReleaseEditorDialog = lazy(() => import('@/components/releases/release-editor-dialog').then(module => ({default:module.ReleaseEditorDialog})))
 const IssueLoadingPreview = lazy(() => import('@/components/detail/detail-pane').then(module => ({default:module.IssueLoadingPreview})))
 
@@ -634,17 +628,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   useEffect(() => onLocalStoreSessionEnd(endSession, () => sessionViewerRef.current), [endSession]);
   useEffect(() => () => localStoreShadow.stop(), [localStoreShadow]);
   useEffect(() => localStoreShadow.scope(session?.user.id, data?.workspace.urlKey), [localStoreShadow, session?.user.id, data?.workspace.urlKey]);
-  const inboxWorkspaceKey = data?.workspace.urlKey;
-  const inboxViewerId = data?.viewer.id;
-  const inboxCapabilities = data?.sync?.capabilities;
-  const inboxEpoch = data?.sync?.authzEpoch;
-  const inboxPaged = Boolean(data?.issueCollectionPaged);
-  const inboxCapabilityKey = JSON.stringify(inboxCapabilities ?? []);
-  useEffect(() => {
-    recipientInbox.configure?.(inboxWorkspaceKey && inboxViewerId ? { workspaceKey: inboxWorkspaceKey, viewerId: inboxViewerId, capabilities: JSON.parse(inboxCapabilityKey), authzEpoch: inboxEpoch } : undefined);
-    if (inboxWorkspaceKey && inboxPaged) inboxUnread.schedule(inboxWorkspaceKey, 0);
-  }, [inboxWorkspaceKey, inboxViewerId, inboxCapabilityKey, inboxEpoch, inboxPaged]);
-  useEffect(() => () => recipientInbox.configure?.(), []);
   // Repeated sync resets of one surface back off, then switch it to compatibility reads (see sync-reset-backoff).
   const syncResets = useRef<SyncResetHistory>(noSyncResets);
   const recordSyncReset = useCallback((viewerId: string, workspaceKey: string, surface?: SyncSurface) => {
@@ -2225,12 +2208,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     syncV2: journalRealtime,
     syncCursor: journalRealtime ? syncClient?.manifest.head : undefined,
     baselineCursor: resourceWindowCursor ?? localBaselineCursor,
+    localBaseline: localCheckpoint?.baseline,
     committedCursor: () => localStoreShadow.eventCursor(localCheckpoint?.baseline),
     resourceWindow: resourceWindowCursor !== undefined,
     localWorkspaceId: localRealtimeScope?.workspaceId,
-    onLocalUnread: count => setData(current => current && localCheckpoint && current.workspace.id === localCheckpoint.workspaceId &&
-      current.viewer.id === localCheckpoint.viewerId && localCheckpointRef.current?.baseline === localCheckpoint.baseline
-      ? { ...current, inboxUnreadCount: count } : current),
     onStoreOwner: localStoreShadow.owner,
     onReplayError: error => toast.error(translateTitle(error.status === 409 ? 'Issue changed in another session' : 'Could not update issue')),
     onPendingEdits: setPendingEdits,
@@ -2242,7 +2223,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (!workspace) return;
       const viewerId=data.viewer.id;
       const cacheGeneration = navigationCacheGeneration();
-      if (recipientInbox.receive?.(workspace, viewerId, event)) return;
+      if (inboxUnread.receive(workspace, viewerId, event)) return;
       if (event.type === 'workspace_preferences.updated' || event.type === 'user_settings.updated' && event.aggregateId === viewerId || /^(workspace_member|team_member|membership)\./.test(event.type)) {
         window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED));
       }
@@ -2256,12 +2237,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (event.type.startsWith('comment.actions_') || event.payload?.commentActionsChanged) {
         window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED, { detail: event.aggregateId }));
         if (event.type.startsWith('comment.actions_')) return;
-      }
-      if (data.issueCollectionPaged && (inboxRealtimeRelevant(event, viewerId) || inboxAccessChanged(event, viewerId))) {
-        // Paged inbox rows and the sidebar badge read /api/notifications, not the bootstrap.
-        if (inboxAccessChanged(event, viewerId)) inboxUnread.accessChanged(workspace);
-        else inboxUnread.schedule(workspace, /^notifications?\./.test(event.type) ? 300 : 2000);
-        window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: event }));
       }
       if (isPulseRealtimeEvent(event.type)) {
         // The Pulse feed and sidebar badge read the feed API, not the bootstrap.
@@ -5777,6 +5752,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   );
   const workspaceSidebar = (snapshot: BootstrapData, page: ReturnType<typeof pageForRoute>, refreshing = false) => account && (
     <Sidebar
+      localIssues={localBaselineCursor !== undefined}
       onReload={refreshing ? undefined : teamId => refreshMembershipBehindWrite(snapshot.workspace.urlKey, teamId)}
       account={account}
       data={snapshot}

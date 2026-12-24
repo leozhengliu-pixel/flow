@@ -12,6 +12,7 @@ import { localStoreOwnerName } from './local-store-notice'
 import { connectSharedRealtime as connectPrevious } from '@/test/previous-realtime/shared-realtime'
 import { SyncClient } from './sync-client'
 import { fetchBootstrap } from './api'
+import { inboxUnread } from './inbox-unread'
 import {
   connectSharedRealtime,
   realtimeChannelName,
@@ -584,11 +585,10 @@ describe('shared realtime stream', () => {
 
     it('refreshes the open history and unread count when the issue journal covers a reset', async () => {
       const history = vi.fn()
-      const unread = vi.fn()
       let applied = '100'
       const options = {
         viewerId: 'u', workspaceKey: 'workspace', localWorkspaceId: 'w', route: '/', issueId: 'issue-1',
-        baselineCursor: '100', committedCursor: () => applied, onLocalUnread: unread, onRemoteSync: async () => {},
+        baselineCursor: '100', committedCursor: () => applied, onRemoteSync: async () => {},
       }
       vi.stubGlobal('fetch', async (path: string) => path === '/api/notifications?limit=1'
         ? Response.json({ notifications: [], unreadCount: 4 }) : Response.json([]))
@@ -607,22 +607,46 @@ describe('shared realtime stream', () => {
         })
         expect(FakeStream.all.map(since)).toEqual(['100', '10200'])
         expect(history).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: 'issue-1' }))
-        expect(unread).toHaveBeenCalledExactlyOnceWith(4)
+        expect(inboxUnread.state.count).toBe(4)
       } finally {
         view.unmount()
         window.removeEventListener('flow-issue-history-changed', history)
       }
     })
 
+    it('keeps the local unread count current after a reset, new notice, read and archive', async () => {
+      let count = 4
+      vi.stubGlobal('fetch', async (path: string) => path === '/api/notifications?limit=1'
+        ? Response.json({ notifications: [], unreadCount: count }) : Response.json([]))
+      const view = renderHook(() => useWorkspaceRealtime({
+        viewerId: 'u', workspaceKey: 'workspace', localWorkspaceId: 'w', route: '/',
+        baselineCursor: '100', committedCursor: () => '100', onRemoteSync: async () => {},
+      }))
+      try {
+        const stream = FakeStream.live()[0]
+        stream.open()
+        stream.emit('connected_1', { type: 'connected', payload: { cursor: 100 } })
+        for (const [type, total] of [['workspace.resync_required', 4], ['notification.created', 5], ['notification.read', 4], ['notification.archived', 3]] as const) {
+          count = total
+          await act(async () => {
+            stream.emit(type, { type, actorId: 'u' })
+            await settle(700)
+          })
+          expect(inboxUnread.state).toEqual({ workspaceKey: 'workspace', count: total })
+        }
+      } finally {
+        view.unmount()
+      }
+    })
+
     it('completes local recovery once when the unread count returns 503', async () => {
       const refresh = vi.fn(async () => {})
-      const unread = vi.fn()
       let committed = '100'
-      const badge = vi.fn(() => Response.json({}, { status: 503 }))
+      const badge = vi.fn(() => Response.json({ unreadCount: 6 })).mockImplementationOnce(() => Response.json({}, { status: 503 }))
       vi.stubGlobal('fetch', async (path: string) => path === '/api/notifications?limit=1' ? badge() : Response.json([]))
       const view = renderHook(() => useWorkspaceRealtime({
         viewerId: 'u', workspaceKey: 'workspace', localWorkspaceId: 'w', route: '/',
-        baselineCursor: '100', committedCursor: () => committed, onLocalUnread: unread, onRemoteSync: refresh,
+        baselineCursor: '100', committedCursor: () => committed, onRemoteSync: refresh,
       }))
       try {
         await act(async () => {
@@ -637,8 +661,12 @@ describe('shared realtime stream', () => {
         })
         expect(refresh).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'workspace.resync_required' }))
         expect(badge).toHaveBeenCalledTimes(1)
-        expect(unread).not.toHaveBeenCalled()
+        expect(inboxUnread.state.count).toBe(0)
         expect(FakeStream.all.map(since)).toEqual(['100', '10200'])
+        await act(async () => { await settle(5000) })
+        expect(badge).toHaveBeenCalledTimes(2)
+        expect(inboxUnread.state.count).toBe(6)
+        expect(refresh).toHaveBeenCalledTimes(1)
       } finally {
         view.unmount()
       }
@@ -646,13 +674,12 @@ describe('shared realtime stream', () => {
 
     it.each(['100', '10500'])('applies a late unread count only for the same local baseline (%s)', async nextBaseline => {
       const refresh = vi.fn(async () => {})
-      const unread = vi.fn()
       let finish!: (response: Response) => void
       const pending = new Promise<Response>(resolve => { finish = resolve })
       vi.stubGlobal('fetch', async (path: string) => path === '/api/notifications?limit=1' ? pending : Response.json([]))
       const view = renderHook((baselineCursor: string) => useWorkspaceRealtime({
         viewerId: 'u', workspaceKey: 'workspace', localWorkspaceId: 'w', route: '/',
-        baselineCursor, committedCursor: () => '10200', onLocalUnread: unread, onRemoteSync: refresh,
+        baselineCursor, committedCursor: () => '10200', onRemoteSync: refresh,
       }), { initialProps: '100' })
       try {
         await act(async () => {
@@ -668,8 +695,8 @@ describe('shared realtime stream', () => {
           finish(Response.json({ notifications: [], unreadCount: 4 }))
           await settle()
         })
-        if (nextBaseline === '100') expect(unread).toHaveBeenCalledExactlyOnceWith(4)
-        else expect(unread).not.toHaveBeenCalled()
+        if (nextBaseline === '100') expect(inboxUnread.state.count).toBe(4)
+        else expect(inboxUnread.state.count).toBe(0)
         expect(callsWhilePending).toBe(1)
       } finally {
         view.unmount()

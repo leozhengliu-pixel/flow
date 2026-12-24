@@ -53,6 +53,28 @@ describe('inbox unread (paged workspaces)', () => {
     expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
   })
 
+  it('bounds retries of a local badge and cancels them when the page changes', async () => {
+    vi.useFakeTimers()
+    const read = vi.mocked(fetchInboxNotifications).mockClear().mockRejectedValue(new Error('unavailable'))
+    try {
+      inboxUnread.configure({ workspaceKey: 'acme', viewerId: 'me', capabilities: [], baseline: 'one' })
+      await inboxUnread.refresh('acme')
+      await vi.advanceTimersByTimeAsync(7999)
+      expect(read).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(16000)
+      expect(read).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(read).toHaveBeenCalledTimes(3)
+      inboxUnread.configure({ workspaceKey: 'acme', viewerId: 'me', capabilities: [], baseline: 'two' })
+      await inboxUnread.refresh('acme')
+      inboxUnread.configure()
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(read).toHaveBeenCalledTimes(4)
+    } finally {
+      inboxUnread.configure()
+    }
+  })
+
   it('the last number is read after the last event', async () => {
     vi.useFakeTimers()
     const answers: ((unreadCount: number) => void)[] = []

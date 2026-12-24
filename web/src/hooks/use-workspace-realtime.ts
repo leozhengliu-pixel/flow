@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
-import { fetchInboxNotifications, realtimeClientId, updatePresence } from '@/lib/api'
+import { realtimeClientId, updatePresence } from '@/lib/api'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
 // coding sessions (track G)
 import { dispatchCodingSessionRealtimeEvent, notifyCodingSessionChanged } from '@/components/coding-sessions/coding-session-events'
-import { INBOX_ACTIVITY_EVENT, inboxUnread } from '@/lib/inbox-unread'
+import { INBOX_ACTIVITY_EVENT, inboxAccessChanged, inboxRealtimeRelevant, inboxUnread } from '@/lib/inbox-unread'
 import { saveRealtimeCursor } from '@/lib/realtime-cache'
 import { canApplyRealtimePatch } from '@/store/apply-realtime-patch'
 import { RealtimeEventQueue } from '@/lib/realtime-event-queue'
@@ -23,7 +23,7 @@ import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/componen
 /** Events whose apply drops a paged list's rows and reloads it: they may revoke rows the viewer could see. */
 const forcedInvalidation = /^(resync$|workspace\.resync_required$|issue\.(permissions_updated|permission_updated|permission_deleted|shared|unshared)$|issue_permission\.|team_member\.|workspace_member\.|membership\.)/
 
-export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, committedCursor, resourceWindow = false, localWorkspaceId, onLocalUnread, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
+export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, committedCursor, resourceWindow = false, localWorkspaceId, localBaseline, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
   workspaceKey?: string
   /** Tabs share one stream only with other tabs of the same user. */
   viewerId?: string
@@ -37,7 +37,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   committedCursor?: () => string | undefined
   resourceWindow?: boolean
   localWorkspaceId?: string
-  onLocalUnread?: (count: number) => void
+  localBaseline?: string
   onStoreOwner?: (viewerId: string, workspaceKey: string, owned: boolean) => void
   onReplayError?: (error: ApiError) => void
   onPendingEdits?: (view?: LocalOutboxView) => void
@@ -50,7 +50,6 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   const syncRef = useLatestRef(onRemoteSync)
   const journalRef = useLatestRef(onJournalActivity)
   const detailRef = useLatestRef(issueId)
-  const unreadRef = useLatestRef(onLocalUnread)
   const ownerRef = useLatestRef(onStoreOwner)
   const errorRef = useLatestRef(onReplayError)
   const pendingRef = useLatestRef(onPendingEdits)
@@ -65,6 +64,23 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   const windowClient = surface ? syncClientFor(snapshot) : undefined
   const cursorSchema = surface ? QUERY_WINDOW_STREAM_SCHEMA : syncV2 ? SYNC_V2_STREAM_SCHEMA : APPLIED_CURSOR_SCHEMA
   useEffect(() => retainOpenIssueDetail(issueId), [issueId, workspaceKey, viewerId])
+
+  const inboxWorkspace = snapshot?.workspace.urlKey ?? workspaceKey
+  const inboxViewer = snapshot?.viewer.id ?? viewerId
+  const inboxEpoch = snapshot?.sync?.authzEpoch
+  const capabilities = JSON.stringify(snapshot?.sync?.capabilities ?? [])
+  const inboxBaseline = localWorkspaceId && issueView ? JSON.stringify([localBaseline, baselineCursor]) : undefined
+  const hasSnapshot = Boolean(snapshot)
+  const serverBadge = Boolean(snapshot?.issueCollectionPaged || inboxBaseline !== undefined)
+  const serverBadgeRef = useLatestRef(serverBadge)
+  useEffect(() => {
+    inboxUnread.configure(inboxWorkspace && inboxViewer ? {
+      workspaceKey: inboxWorkspace, viewerId: inboxViewer, capabilities: JSON.parse(capabilities),
+      authzEpoch: inboxEpoch, baseline: inboxBaseline,
+    } : undefined)
+    if (inboxWorkspace && serverBadge && hasSnapshot) inboxUnread.schedule(inboxWorkspace, 0)
+  }, [inboxWorkspace, inboxViewer, capabilities, inboxEpoch, inboxBaseline, serverBadge, hasSnapshot])
+  useEffect(() => () => inboxUnread.configure(), [])
 
   // Pending edits belong to the workspace across list and stream refreshes.
   const outboxRef = useRef<ReturnType<typeof connectLocalOutbox> | undefined>(undefined)
@@ -86,7 +102,6 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
     let disposed = false
     let timer: number | undefined
     let syncing = false
-    let badgeRead: AbortController | undefined
     const queue = new RealtimeEventQueue()
     // The forced event last announced on arrival and not yet applied. Its apply, or that of a resync it was folded
     // into, repeats the announcement under the same id, so a list that already restarted for it does not again.
@@ -124,19 +139,14 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
               if (force) announcedForce = undefined
               window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail }))
             }
-            // The local journal refreshes issue rows only. The detail pane
-            // and the sidebar read history and notifications separately.
-            if (scope && issueView && (event.type === 'workspace.resync_required' || event.type === 'resync')) {
-              if (detailRef.current) window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: detailRef.current }))
-              // A slow or unavailable badge must never delay issue recovery.
-              badgeRead?.abort()
-              badgeRead = new AbortController()
-              const { signal } = badgeRead
-              const baseline = baselineRef.current
-              const update = unreadRef.current
-              void fetchInboxNotifications('?limit=1', signal, workspaceKey).then(({ unreadCount }) => {
-                if (!signal.aborted && baseline === baselineRef.current) update?.(unreadCount)
-              }).catch(() => undefined)
+            if (scope && issueView && detailRef.current && (event.type === 'workspace.resync_required' || event.type === 'resync')) {
+              window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: detailRef.current }))
+            }
+            // Both local and paged lists read the same badge independently of row recovery.
+            if (serverBadgeRef.current && viewerId && (inboxRealtimeRelevant(event, viewerId) || inboxAccessChanged(event, viewerId))) {
+              if (inboxAccessChanged(event, viewerId)) inboxUnread.accessChanged(workspaceKey)
+              else inboxUnread.schedule(workspaceKey, /^notifications?\./.test(event.type) ? 300 : 2000)
+              window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: event }))
             }
             const cursor = await syncRef.current(event)
             if (!disposed) queue.complete(delivery, cursor || undefined)
@@ -270,14 +280,13 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
     })
     return () => {
       disposed = true
-      badgeRead?.abort()
       disconnect()
       window.clearTimeout(timer)
       window.clearTimeout(cursorTimer)
       setConnected(false)
       setPresence([])
     }
-  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, detailRef, unreadRef, ownerRef, baselineRef, committedRef, cursorSchema, surface, authzEpoch, windowClient, syncV2, syncCursor, legacyBaseline, resourceWindow, issueView, localWorkspaceId])
+  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, detailRef, serverBadgeRef, ownerRef, baselineRef, committedRef, cursorSchema, surface, authzEpoch, windowClient, syncV2, syncCursor, legacyBaseline, resourceWindow, issueView, localWorkspaceId])
 
   useEffect(() => {
     if (!workspaceKey) return

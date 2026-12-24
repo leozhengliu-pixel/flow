@@ -15,6 +15,7 @@ let state: State = { count: 0 }
 const listeners = new Set<() => void>()
 let inflight: Promise<void> | undefined
 let queued = false
+let retries = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 let due = 0
 let generation = 0
@@ -29,7 +30,7 @@ export type InboxNotificationState = { revision: string; unreadCount: number; ch
 export type InboxStateActivity = { workspaceKey: string; viewerId: string; state: InboxNotificationState }
 type OverlayScope = { workspaceKey: string; viewerId: string; revision?: string; invalidated?: boolean; recoveredRevision?: string }
 let overlay: OverlayScope | undefined
-let configured: { workspaceKey: string; viewerId: string; authzEpoch?: string } | undefined
+let configured: { workspaceKey: string; viewerId: string; authzEpoch?: string; baseline?: string } | undefined
 
 function validState(value: unknown): value is InboxNotificationState {
   if (!value || typeof value !== 'object') return false
@@ -72,6 +73,7 @@ function resetRequests(workspaceKey?: string) {
   recoveryAbort = undefined
   inflight = undefined
   queued = false
+  retries = 0
   if (timer) clearTimeout(timer)
   timer = undefined
 }
@@ -145,16 +147,16 @@ export const inboxUnread = {
     return () => { listeners.delete(listener) }
   },
   /** Sync v2 configures this from each manifest and clears it on logout/epoch change. */
-  configure(options?: { workspaceKey: string; viewerId: string; capabilities: readonly string[]; authzEpoch?: string }) {
+  configure(options?: { workspaceKey: string; viewerId: string; capabilities: readonly string[]; authzEpoch?: string; baseline?: string }) {
     const enabled = Boolean(options?.capabilities.includes(INBOX_STATE_CAPABILITY))
     const next = enabled && options ? { workspaceKey: options.workspaceKey, viewerId: options.viewerId } : undefined
-    if (options && configured?.workspaceKey === options.workspaceKey && configured.viewerId === options.viewerId && configured.authzEpoch === options.authzEpoch && Boolean(overlay) === enabled) return
+    if (options && configured?.workspaceKey === options.workspaceKey && configured.viewerId === options.viewerId && configured.authzEpoch === options.authzEpoch && configured.baseline === options.baseline && Boolean(overlay) === enabled) return
     const sameIdentity = options && configured?.workspaceKey === options.workspaceKey && configured.viewerId === options.viewerId && configured.authzEpoch === options.authzEpoch
     const count = sameIdentity && state.workspaceKey === options.workspaceKey ? state.count : 0
     const restoreLegacy = overlay && !enabled && options
     resetRequests(options?.workspaceKey)
     overlay = next
-    configured = options ? { workspaceKey: options.workspaceKey, viewerId: options.viewerId, authzEpoch: options.authzEpoch } : undefined
+    configured = options ? { workspaceKey: options.workspaceKey, viewerId: options.viewerId, authzEpoch: options.authzEpoch, baseline: options.baseline } : undefined
     set({ count, workspaceKey: options?.workspaceKey })
     if (restoreLegacy) inboxUnread.schedule(restoreLegacy.workspaceKey, 0)
   },
@@ -175,18 +177,23 @@ export const inboxUnread = {
     const run = generation
     const version = countVersion
     const scope = overlay?.workspaceKey === workspaceKey ? overlay : undefined
-    const controller = scope ? new AbortController() : undefined
+    const local = configured?.baseline !== undefined
+    const controller = scope || local ? new AbortController() : undefined
     recoveryAbort = controller
     const response = scope
       ? request<InboxNotificationState>('/api/notifications/state', { headers: { 'X-Workspace-Key': workspaceKey }, signal: controller?.signal }).then(result => {
         if (generation !== run || countVersion !== version || !validState(result)) return
         applyState(workspaceKey, scope.viewerId, result, true)
       })
-      : fetchInboxNotifications('?limit=1').then(result => {
+      : (local ? fetchInboxNotifications('?limit=1', controller?.signal, workspaceKey) : fetchInboxNotifications('?limit=1')).then(result => {
+        if (generation === run) retries = 0
         if (generation === run && countVersion === version) set({ count: Math.max(0, result.unreadCount ?? 0), workspaceKey })
       })
     inflight = response
       .catch((error: unknown) => {
+        if (generation === run && countVersion === version && local && !scope && !queued && retries < 2) {
+          inboxUnread.schedule(workspaceKey, 8000 * 2 ** retries++)
+        }
         if (generation !== run || !scope || !error || typeof error !== 'object' || !('status' in error)) return
         if (error.status === 404 || error.status === 405 || error.status === 501) {
           // A server without the negotiated endpoint restores the old path.

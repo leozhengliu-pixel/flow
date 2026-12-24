@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -26,9 +26,9 @@ function sidebarData(overrides: Partial<BootstrapData> = {}): BootstrapData {
   })
 }
 
-function renderSidebar(data = sidebarData(), page: 'inbox' | 'pulse' = 'inbox') {
+function renderSidebar(data = sidebarData(), page: 'inbox' | 'pulse' = 'inbox', localIssues = false) {
   const account = { viewer: data.viewer, workspaces: [{ workspace: data.workspace, role: 'Admin', joinedAt: '2026-01-01T00:00:00Z', issueCount: 0 }], workspaceRegionSelectorEnabled: false, workspaceDefaultRegion: 'us' } as AccountBootstrap
-  return render(<MemoryRouter><TooltipProvider><I18nProvider><Sidebar account={account} data={data} page={page} onSearch={vi.fn()} onCreate={vi.fn()} onOpenSettings={vi.fn()} onSwitchWorkspace={vi.fn()} onCreateWorkspace={vi.fn()} onLogout={vi.fn(async () => undefined)}/></I18nProvider></TooltipProvider></MemoryRouter>)
+  return render(<MemoryRouter><TooltipProvider><I18nProvider><Sidebar localIssues={localIssues} account={account} data={data} page={page} onSearch={vi.fn()} onCreate={vi.fn()} onOpenSettings={vi.fn()} onSwitchWorkspace={vi.fn()} onCreateWorkspace={vi.fn()} onLogout={vi.fn(async () => undefined)}/></I18nProvider></TooltipProvider></MemoryRouter>)
 }
 
 function setVisibility(pulse: 'always' | 'badged' | 'never') {
@@ -106,6 +106,18 @@ describe('sidebar Pulse item', () => {
     await waitFor(() => expect(fetchInboxNotifications).toHaveBeenCalledWith('?limit=1'))
     const inbox = screen.getByRole('link', { name: /^Inbox/ })
     await waitFor(() => expect(inbox).toHaveTextContent('7'))
+  })
+
+  it('updates the local issue badge when a newer count replaces the snapshot', async () => {
+    vi.mocked(fetchPulseUnread).mockResolvedValue({ count: 0 })
+    const data = sidebarData({ issueCollectionPaged: false, inboxUnreadCount: 4 })
+    renderSidebar(data, 'inbox', true)
+    const inbox = screen.getByRole('link', { name: /^Inbox/ })
+    await waitFor(() => expect(inbox).toHaveTextContent('7'))
+    act(() => inboxUnread.set(8, data.workspace.urlKey))
+    expect(inbox).toHaveTextContent('8')
+    act(() => inboxUnread.set(0, data.workspace.urlKey))
+    expect(inbox).not.toHaveTextContent(/\d/)
   })
 
   it('never shows Pulse to guests or when the feature is off', async () => {
