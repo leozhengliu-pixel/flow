@@ -378,7 +378,7 @@ func TestIssueMutationRowsPeerDelete(t *testing.T) {
 	defer tx.Rollback()
 	changed := false
 	observe := WithSQLStatementObserver(ctx, func(q string) {
-		if changed || !strings.HasPrefix(q, "SELECT CASE WHEN ") || !strings.Contains(q, " FROM issue_records WHERE ") {
+		if changed || !strings.HasPrefix(q, "SELECT CASE WHEN ") || !strings.Contains(q, " FROM issue_records ") {
 			return
 		}
 		changed = true
