@@ -1554,6 +1554,7 @@ dialect	./internal/store	TestCatalogRemovalLocksMembershipBeforeRoot
 dialect	./internal/store	TestCatalogScalarEOF
 dialect	./internal/store	TestCatalogScalarInvalidEOF
 dialect	./internal/store	TestCatalogScalarOtherBranches
+dialect	./internal/store	TestCatalogSeedsVersionsBeforeCheckpoint
 dialect	./internal/store	TestCatalogWorkspaceSettingsLifecycle
 dialect	./internal/store	TestChatAskCancellationAndBudget
 dialect	./internal/store	TestChatAskRefreshOutsideLocks

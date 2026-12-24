@@ -121,7 +121,7 @@ database.go:rewriteSQL
 issue_index_delta.go:syncIssueIndexRowsGuarded
 issue_records.go:replaceIssueRecords
 issue_scope_mutation.go:mutateIssueScope
-metadata_catalog_backfill.go:BackfillMetadataCatalog
+metadata_catalog_backfill.go:backfillMetadataCatalogOnce
 oauth_token_exchange.go:ExchangeOAuthGrant
 personal_data.go:DeleteAgentSessionRuns
 record_journal.go:maintainRecordSummary

@@ -868,3 +868,29 @@ func TestScaleJournalPreservesLegacyWriteBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestCatalogSeedsVersionsBeforeCheckpoint(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	if f.dialect == "sqlite" {
+		t.Skip("SQLite reserves the writer with the checkpoint")
+	}
+	if _, err := f.db.ExecContext(t.Context(), "DELETE FROM metadata_catalog_collections WHERE workspace_key=? AND field='projects'", ws); err != nil {
+		t.Fatal(err)
+	}
+	seeded, claimed := false, false
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.HasPrefix(q, "INSERT INTO record_versions") {
+			seeded = true
+		}
+		if strings.HasPrefix(q, "INSERT INTO metadata_catalog_collections") {
+			claimed = true
+			if !seeded {
+				t.Error("claimed checkpoint before versions")
+			}
+		}
+	})
+	progress, err := f.BackfillMetadataCatalog(ctx, ws, "projects")
+	if err != nil || !claimed || !seeded || progress.Processed == 0 {
+		t.Fatalf("seeded=%v claimed=%v processed=%d err=%v", seeded, claimed, progress.Processed, err)
+	}
+}
