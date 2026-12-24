@@ -78,11 +78,11 @@ func TestDocumentSaveCatchUpOrders(t *testing.T) {
 				// Pause the save after its stamp fence, or the use after its
 				// base read. Neither writer has changed a shared counter yet.
 				prefix := "SELECT field,record_key,version,deleted FROM record_versions WHERE "
-				if order == "save first" {
+				if order == "key first" {
 					prefix = "UPDATE workspace_metadata_records SET data="
 				}
 				first(WithSQLStatementObserver(ctx, func(q string) {
-					if strings.HasPrefix(q, prefix) && (order == "save first" || strings.Contains(q, "FOR UPDATE")) {
+					if strings.HasPrefix(q, prefix) && (order == "key first" || strings.Contains(q, "FOR UPDATE")) {
 						between()
 					}
 				}))
