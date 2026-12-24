@@ -5,6 +5,7 @@ import { I18nProvider } from '@/i18n/i18n'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { makeBootstrap, project } from '@/test/fixtures'
 import { SyncClient } from '@/lib/sync-client'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { ApiError } from '@/lib/api-client'
 import { projectWindowsFellBack } from '@/lib/project-window-fallback'
 import type { ProjectQueryPage } from '@/lib/api'
@@ -424,6 +425,38 @@ it('clears hidden rows at once and restores all loaded pages once visible', asyn
   expect(api.listProjectRecords).toHaveBeenCalledTimes(4)
   await advance(1)
   expect(ids()).toHaveLength(200)
+})
+
+it.each([false, true])('restarts a retired directory immediately and preserves load more (%s)', async more => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  let retire!: (page: ProjectQueryPage) => void
+  let finish!: (page: ProjectQueryPage) => void
+  if (more) api.listProjectRecords.mockResolvedValueOnce({ items: [project], hasMore: true, nextCursor: '100' })
+  api.listProjectRecords
+    .mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { retire = resolve }))
+    .mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { finish = resolve }))
+  render(page(data))
+  if (more) {
+    await waitFor(() => expect(ids()).toEqual([project.id]))
+    act(() => { void captured.data!.onLoadMore!() })
+  }
+  await waitFor(() => expect(api.listProjectRecords).toHaveBeenCalledTimes(more ? 2 : 1))
+  vi.useFakeTimers()
+  await act(async () => {
+    clearSessionCaches(data.viewer.id, data.workspace.urlKey)
+    retire({ items: [{ ...project, id: 'retired' }], hasMore: true, nextCursor: '999', total: 200,
+      customers: [{ id: 'retired', name: 'Retired customer' }] } as ProjectQueryPage)
+  })
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(more ? 3 : 2)
+  expect(ids()).toEqual(more ? [project.id] : [])
+  expect(more ? captured.data!.loadingMore : captured.data!.loading).toBe(true)
+  await act(async () => finish({ items: [project], hasMore: true, nextCursor: '101', total: 201 }))
+  expect(ids()).toContain(project.id)
+  expect(ids().includes('p-200')).toBe(more)
+  expect(JSON.stringify(captured.surface!.customerFilterOptions)).not.toContain('Retired customer')
+  expect(api.listProjectRecords.mock.calls.map(([query]) => query.cursor)).toEqual(more ? [undefined, '100', undefined, '101'] : [undefined, undefined])
+  await advance(3000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(more ? 4 : 2)
 })
 
 it('keeps a scroll request while refreshing the directory', async () => {

@@ -1,5 +1,6 @@
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { labelGroupOptions } from '@/components/issue-explorer/issue-grouping'
 import { ApiError } from '@/lib/api-client'
 import { toast } from '@/lib/toast'
@@ -345,42 +346,53 @@ export function ProjectsPage({
         setDirectoryError(null)
       }
       try {
-        // Rebuild the loaded prefix with fresh cursors before replacing any rows.
-        const read = beginProjectRead(workspaceKey)
-        const pages: ProjectQueryPage[] = []
-        let after = more ? cursor : undefined
-        do {
-          if (hidden()) await waitForVisibility(controller.signal)
-          const page: ProjectQueryPage = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: 100, cursor: after }, controller.signal, workspaceKey)
+        const requestedDepth = more ? depth + 1 : depth
+        let append = more
+        for (;;) {
+          const read = beginProjectRead(workspaceKey)
+          const pages: ProjectQueryPage[] = []
+          let after = append ? cursor : undefined
+          try {
+            do {
+              if (hidden()) await waitForVisibility(controller.signal)
+              if (!read.active()) break
+              const page: ProjectQueryPage = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: 100, cursor: after }, controller.signal, workspaceKey)
+              if (controller.signal.aborted) return
+              pages.push(page)
+              after = page.hasMore ? page.nextCursor : undefined
+            } while (!append && after && pages.length < requestedDepth)
+          } catch (error) {
+            if (read.active()) throw error
+          }
           if (controller.signal.aborted) return
           if (!read.active()) {
-            pending = true
-            return
+            // Keep the loading state and rebuild the requested prefix with fresh cursors.
+            append = false
+            pending = false
+            continue
           }
-          pages.push(page)
-          after = page.hasMore ? page.nextCursor : undefined
-        } while (!more && after && pages.length < depth)
-        if (!more) retry = 0
-        loaded = true
-        cursor = after
-        if (!cursor) moreRequested = false
-        depth = more ? depth + 1 : pages.length
-        setPagedProjects(previous => {
-          if (!read.active()) {
-            queueMicrotask(() => { if (!controller.signal.aborted) refresh(false) })
-            return previous
-          }
-          const rows = new Map((more ? previous : []).map(item => [item.id, item]))
-          for (const page of pages) for (const item of page.items) if (!rows.has(item.id)) rows.set(item.id, item)
-          const incoming = read.directory([...rows.values()].filter(visibleProject))
-          if (!directoryWorkspaceId || !directoryViewerId || directoryWorkspaceKey !== workspaceKey) return incoming
-          return mergeProjectSummaries({
-            workspace: { id: directoryWorkspaceId, urlKey: directoryWorkspaceKey },
-            viewer: { id: directoryViewerId },
-          }, previous, incoming)
-        })
-        pages.forEach((page, index) => mergeDirectoryCustomers(page, !more && index === 0))
-        setDirectoryHasMore(Boolean(cursor))
+          // Commit the whole page in the same turn as the generation check.
+          flushSync(() => {
+            setPagedProjects(previous => {
+              const rows = new Map((append ? previous : []).map(item => [item.id, item]))
+              for (const page of pages) for (const item of page.items) if (!rows.has(item.id)) rows.set(item.id, item)
+              const incoming = read.directory([...rows.values()].filter(visibleProject))
+              if (!directoryWorkspaceId || !directoryViewerId || directoryWorkspaceKey !== workspaceKey) return incoming
+              return mergeProjectSummaries({
+                workspace: { id: directoryWorkspaceId, urlKey: directoryWorkspaceKey },
+                viewer: { id: directoryViewerId },
+              }, previous, incoming)
+            })
+            pages.forEach((page, index) => mergeDirectoryCustomers(page, !append && index === 0))
+            setDirectoryHasMore(Boolean(after))
+          })
+          if (!more) retry = 0
+          loaded = true
+          cursor = after
+          if (!cursor) moreRequested = false
+          depth = append ? requestedDepth : pages.length
+          break
+        }
       } catch (error) {
         if (controller.signal.aborted) return
         if (error instanceof ApiError && [401, 403].includes(error.status)) {

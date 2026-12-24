@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Projects reloads interrupted directory reads immediately and keeps requests to load more.
 - Comment notifications check former members and issue readers together when saving.
 - Issue deletion retries when another session changes workspace access during the request.
 - Document saves now match the full spelling of imported slugs, including trailing spaces.
