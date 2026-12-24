@@ -173,7 +173,7 @@ func (s *server) finishNotificationDigest(ctx context.Context, workspace string,
 				current.DeliveredAt = &now
 				current.NextAttemptAt = nil
 				current.Error = ""
-			} else if current.Error = deliveryErr.Error(); notificationAccessExhausted(deliveryErr, current.Attempts) {
+			} else if current.Error = deliveryErr.Error(); errors.Is(deliveryErr, errMailUnconfirmed) || notificationAccessExhausted(deliveryErr, current.Attempts) {
 				current.Status, current.NextAttemptAt = "failed", nil
 			} else {
 				current.Status = "digest"

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"unicode"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 type smtpMailer struct {
@@ -434,6 +436,8 @@ func (m *smtpMailer) deliver(ctx context.Context, message mailMessage) error {
 
 const smtpTimeout = 45 * time.Second
 
+var errMailUnconfirmed = errors.New(store.InterruptedDeliveryMessage)
+
 func (m *smtpMailer) sendSMTP(ctx context.Context, address string, config *tls.Config, envelope, to string, data []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, smtpTimeout)
 	defer cancel()
@@ -466,7 +470,7 @@ func (m *smtpMailer) sendSMTP(ctx context.Context, address string, config *tls.C
 	}
 	if m.username != "" {
 		if ok, _ := client.Extension("AUTH"); !ok && m.port != "465" {
-			return fmt.Errorf("smtp: server doesn't support AUTH")
+			return errors.New("smtp: server doesn't support AUTH")
 		}
 		if err := client.Auth(smtp.PlainAuth("", m.username, m.password, m.host)); err != nil {
 			return err
@@ -486,7 +490,14 @@ func (m *smtpMailer) sendSMTP(ctx context.Context, address string, config *tls.C
 		return err
 	}
 	if err := writer.Close(); err != nil {
+		// An explicit rejection permits retry. A lost reply after DATA does not.
+		var reply *textproto.Error
+		if !errors.As(err, &reply) {
+			return errMailUnconfirmed
+		}
 		return err
 	}
-	return client.Quit()
+	// The server already accepted the message before QUIT.
+	_ = client.Quit()
+	return nil
 }

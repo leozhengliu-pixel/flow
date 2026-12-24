@@ -148,8 +148,13 @@ func TestNotificationMailRecoveryPage(t *testing.T) {
 			})
 		}
 	})
+	view, err := p.repository.BoundedMetadataViewForWorkspacesForTesting(t.Context(), p.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &server{store: view}
 	for _, want := range []int{1, 0} {
-		if err := p.service.prepareDueNotificationDeliveries(t.Context(), p.workspace, now.Add(time.Minute)); err != nil {
+		if err := s.prepareDueNotificationDeliveries(t.Context(), p.workspace, now.Add(time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		read, err := p.repository.BeginDueNotificationDeliveryRead(t.Context(), p.workspace, store.NotificationDeliverySelection{Channel: "email", Statuses: []string{"delivering"}}, now.Add(time.Hour))
@@ -161,6 +166,21 @@ func TestNotificationMailRecoveryPage(t *testing.T) {
 		if got != want {
 			t.Fatalf("remaining claims = %d, want %d", got, want)
 		}
+	}
+}
+
+func TestNotificationMailUnconfirmedHandoff(t *testing.T) {
+	for _, mode := range []string{"immediate", "digest"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newNoticePeers(t)
+			p.queueMailVersion(t, "notice", "First", mode, time.Now().UTC().Add(-2*time.Hour))
+			p.service.mailer.transport = func(string, []string, []byte) error { return errMailUnconfirmed }
+			p.send(t, 0, mode)
+			got := p.delivery(t, "notice")
+			if got.Status != "failed" || got.Error != store.InterruptedDeliveryMessage || got.NextAttemptAt != nil || got.Attempts != 1 {
+				t.Fatalf("missing SMTP confirmation = %+v", got)
+			}
+		})
 	}
 }
 

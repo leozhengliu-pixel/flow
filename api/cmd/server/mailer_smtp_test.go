@@ -17,7 +17,7 @@ func TestSMTPMailerConversation(t *testing.T) {
 	defer identity.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(identity.Certificate())
-	for _, mode := range []string{"plain", "starttls", "implicit"} {
+	for _, mode := range []string{"plain", "starttls", "implicit", "waiting for acceptance", "waiting for quit", "rejected"} {
 		t.Run(mode, func(t *testing.T) {
 			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 			if err != nil {
@@ -81,9 +81,27 @@ func TestSMTPMailerConversation(t *testing.T) {
 			reply("354 ready")
 			expect("Body")
 			expect(".")
+			if mode == "waiting for acceptance" {
+				cancel()
+				if err := <-result; err != errMailUnconfirmed {
+					t.Fatalf("missing acceptance = %v", err)
+				}
+				return
+			}
+			if mode == "rejected" {
+				reply("450 try later")
+				if err := <-result; err == nil || err == errMailUnconfirmed {
+					t.Fatalf("expected rejection, got %v", err)
+				}
+				return
+			}
 			reply("250 ok")
 			expect("QUIT")
-			reply("221 done")
+			if mode == "waiting for quit" {
+				cancel()
+			} else {
+				reply("221 done")
+			}
 			if err := <-result; err != nil {
 				t.Fatal(err)
 			}

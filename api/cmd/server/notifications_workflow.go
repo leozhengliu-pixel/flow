@@ -396,7 +396,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 			continue
 		}
 		status, message := "delivered", ""
-		var accessErr error
+		var deliveryErr error
 		if s.mailer == nil {
 			status = "pending-disabled"
 		} else {
@@ -407,29 +407,29 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				notification = []domain.Notification{data.Notifications[notificationIndex]}
 				// The recipient may have lost the source since it was queued.
 				var deliverable map[string]bool
-				deliverable, accessErr = s.deliverableNotifications(ctx, key, delivery.RecipientID, notification, data.Issues...)
-				if accessErr == nil && !deliverable[delivery.NotificationID] {
+				deliverable, deliveryErr = s.deliverableNotifications(ctx, key, delivery.RecipientID, notification, data.Issues...)
+				if deliveryErr == nil && !deliverable[delivery.NotificationID] {
 					s.dropNotificationDelivery(ctx, key, delivery)
 					continue
 				}
 			}
-			if accessErr != nil {
-				status, message = "failed", accessErr.Error()
+			if deliveryErr != nil {
+				status, message = "failed", deliveryErr.Error()
 			} else if notificationIndex < 0 || recipient == nil {
 				status, message = "failed", "notification source is unavailable"
 			} else if item, err := s.notificationEmailItem(&data, key, notification[0]); err != nil {
 				status, message = "failed", err.Error()
 			} else if err := s.mailer.sendNotificationEmail(ctx, delivery.UpdatedAt, recipient.Email, key, item.Title, []notificationEmailItem{item}, data.WorkspaceSettings.HIPAACompliance); err != nil {
-				status, message = "failed", err.Error()
+				status, message, deliveryErr = "failed", err.Error(), err
 			}
 		}
-		s.finishNotificationEmail(key, delivery, status, message, accessErr)
+		s.finishNotificationEmail(key, delivery, status, message, deliveryErr)
 	}
 }
 
-// finishNotificationEmail stores the outcome of one email. A failed one is
-// retried later, unless its access check failed for the last time.
-func (s *server) finishNotificationEmail(key string, claim domain.NotificationDelivery, status, message string, accessErr error) {
+// finishNotificationEmail retries failures except for an unconfirmed
+// handoff or a final access check failure.
+func (s *server) finishNotificationEmail(key string, claim domain.NotificationDelivery, status, message string, deliveryErr error) {
 	persistCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = s.store.MutateNotificationDelivery(persistCtx, key, claim.ID, func(item *domain.NotificationDelivery) error {
@@ -442,7 +442,7 @@ func (s *server) finishNotificationEmail(key string, claim domain.NotificationDe
 		if status == "delivered" {
 			item.DeliveredAt = &now
 		} else if status == "failed" {
-			if !notificationAccessExhausted(accessErr, item.Attempts) {
+			if !errors.Is(deliveryErr, errMailUnconfirmed) && !notificationAccessExhausted(deliveryErr, item.Attempts) {
 				retry := now.Add(time.Duration(1<<min(item.Attempts, 6)) * time.Minute)
 				item.NextAttemptAt = &retry
 			}
