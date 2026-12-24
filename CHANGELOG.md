@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The server checks for interrupted notification emails once a minute and marks them failed for manual retry. Check whether the message arrived before retrying. The server limits each SMTP send to 45 seconds.
 - While sending mail, the server queues requests for immediate email from other workspaces and handles them in order.
 - When a notification changes during an email send, the latest update keeps its own delivery result and retry time.
 - A new update set for immediate email no longer waits for an earlier digest or retry.

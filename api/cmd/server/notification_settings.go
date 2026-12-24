@@ -89,8 +89,7 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 			err := s.store.MutateNotificationDelivery(ctx, workspace, delivery.ID, func(current *domain.NotificationDelivery) error {
 				if current.Channel == "email" && current.Status == "digest" && current.UpdatedAt.Equal(delivery.UpdatedAt) &&
 					(current.NextAttemptAt == nil || !current.NextAttemptAt.After(now)) {
-					current.Status = "delivering"
-					current.UpdatedAt = now
+					claimNotificationMail(current)
 					delivery, ok = *current, true
 					return nil
 				}
@@ -104,7 +103,7 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 			continue
 		}
 		if recipient == nil {
-			s.finishNotificationDigest(ctx, workspace, claimed, now, errors.New("notification recipient is unavailable"))
+			s.finishNotificationDigest(ctx, workspace, claimed, errors.New("notification recipient is unavailable"))
 			continue
 		}
 		// The recipient may have lost sources since their notices were queued.
@@ -117,7 +116,7 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 			}
 			return false
 		})
-		s.finishNotificationDigest(ctx, workspace, waiting, now, errors.New("notification could not be read"))
+		s.finishNotificationDigest(ctx, workspace, waiting, errors.New("notification could not be read"))
 		if len(claimed) == 0 {
 			continue
 		}
@@ -128,7 +127,7 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 		}
 		deliverable, accessErr := s.deliverableNotifications(ctx, workspace, userID, notifications, data.Issues...)
 		if accessErr != nil {
-			s.finishNotificationDigest(ctx, workspace, claimed, now, accessErr)
+			s.finishNotificationDigest(ctx, workspace, claimed, accessErr)
 			continue
 		}
 		items := make([]notificationEmailItem, 0, len(claimed))
@@ -155,18 +154,19 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 		if len(sendable) == 0 {
 			continue
 		}
-		err = s.mailer.sendNotificationEmail(recipient.Email, workspace, fmt.Sprintf("Flow: %d notifications", len(sendable)), items, data.WorkspaceSettings.HIPAACompliance)
-		s.finishNotificationDigest(ctx, workspace, sendable, now, err)
+		err = s.mailer.sendNotificationEmail(ctx, sendable[0].UpdatedAt, recipient.Email, workspace, fmt.Sprintf("Flow: %d notifications", len(sendable)), items, data.WorkspaceSettings.HIPAACompliance)
+		s.finishNotificationDigest(ctx, workspace, sendable, err)
 	}
 }
 
-func (s *server) finishNotificationDigest(ctx context.Context, workspace string, deliveries []domain.NotificationDelivery, now time.Time, deliveryErr error) {
+func (s *server) finishNotificationDigest(ctx context.Context, workspace string, deliveries []domain.NotificationDelivery, deliveryErr error) {
 	for _, delivery := range deliveries {
 		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		_ = s.store.MutateNotificationDelivery(persistCtx, workspace, delivery.ID, func(current *domain.NotificationDelivery) error {
 			if current.Status != "delivering" || !current.UpdatedAt.Equal(delivery.UpdatedAt) {
 				return store.ErrNoMutation
 			}
+			now := time.Now().UTC()
 			current.Attempts++
 			current.UpdatedAt = now
 			if deliveryErr == nil {
@@ -174,7 +174,7 @@ func (s *server) finishNotificationDigest(ctx context.Context, workspace string,
 				current.DeliveredAt = &now
 				current.NextAttemptAt = nil
 				current.Error = ""
-			} else if current.Error = deliveryErr.Error(); notificationAccessExhausted(deliveryErr, current.Attempts) {
+			} else if current.Error = deliveryErr.Error(); errors.Is(deliveryErr, errMailUnconfirmed) || notificationAccessExhausted(deliveryErr, current.Attempts) {
 				current.Status, current.NextAttemptAt = "failed", nil
 			} else {
 				current.Status = "digest"
