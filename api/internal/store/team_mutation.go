@@ -1145,12 +1145,12 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 	if event != nil && event.Type == "team.settings_updated" {
 		var change map[string]json.RawMessage
 		if json.Unmarshal(event.Payload, &change) == nil && change["parentTeamId"] != nil {
-			gained, err := syncTeamAncestorMembers(ctx, tx, next, event.AggregateID)
-			if err != nil {
-				return 0, err
-			}
 			if parentID := next.TeamSettings[event.AggregateID].ParentTeamID; parentID != "" {
 				settings, err := s.unchangedTeamParents(ctx, tx, workspaceKey, &next, parentID)
+				if err != nil {
+					return 0, err
+				}
+				gained, err := syncTeamAncestorMembers(ctx, tx, next, event.AggregateID)
 				if err != nil {
 					return 0, err
 				}

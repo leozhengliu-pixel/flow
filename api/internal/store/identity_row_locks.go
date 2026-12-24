@@ -40,14 +40,19 @@ func lockMemberRows(ctx context.Context, tx *sqlTx, workspaceID string, account 
 
 // lockTeamChangeRows is lockMemberRows for a change of one member's place in
 // one team, whose owner checks also read the rest of that team.
-func lockTeamChangeRows(ctx context.Context, tx *sqlTx, workspaceID, teamID, userID string) error {
+func lockTeamChangeRows(ctx context.Context, tx *sqlTx, workspaceID, teamID, userID, actorID string) error {
 	if tx.dialect == "sqlite" {
 		return nil
 	}
-	if err := lockMembershipRows(ctx, tx, workspaceID, false, userID); err != nil {
+	ids := []string{userID}
+	if actorID != "" && actorID != userID {
+		ids = append(ids, actorID)
+	}
+	if err := lockMembershipRows(ctx, tx, workspaceID, false, ids...); err != nil {
 		return err
 	}
-	keys, err := memberTeamRows(ctx, tx, "workspace_id=? AND (team_id=? OR user_id=?)", workspaceID, teamID, userID)
+	clause, args := bindList("user_id", ids)
+	keys, err := memberTeamRows(ctx, tx, "workspace_id=? AND (team_id=? OR "+clause+")", append([]any{workspaceID, teamID}, args...)...)
 	if err != nil {
 		return err
 	}

@@ -202,7 +202,11 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	}
 	defer tx.Rollback()
 	if s.dialect != "sqlite" && !request.DryRun {
-		if err := lockTeamChangeRows(ctx, tx, workspaceID, teamID, userID); err != nil {
+		asking := ""
+		if request.Member && request.Allow != nil {
+			asking = request.ActorID
+		}
+		if err := lockTeamChangeRows(ctx, tx, workspaceID, teamID, userID, asking); err != nil {
 			return result, err
 		}
 	}
@@ -291,6 +295,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	var asking issueQueryMembership
 	var missing []domain.TeamMemberChange
 	var refused map[string]error
+	var settings map[string]domain.TeamSettings
 	if inTeam {
 		// Re-adding an existing member also restores parent-team memberships
 		// it is missing (as the former upsert did), where the caller may add
@@ -303,10 +308,17 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		if asking, err = s.readAskingRoles(ctx, tx, request, chain); err != nil {
 			return result, err
 		}
+		// A membership insert advances the epoch. Lock the settings first,
+		// even when we learn which parents gained members from the insert.
+		settings, err = s.readTeamChain(ctx, tx, workspaceKey, &data, chain, request.DryRun)
+		if err != nil {
+			return result, err
+		}
+		if stored := teamChain(settings, teamID); !slices.Equal(stored, chain) {
+			return result, teamParentsChangedError{stored}
+		}
 		if inTeam {
-			if refused, err = s.refusedTeamMembershipGains(ctx, tx, workspaceKey, &data, request, asking, chain, missing); err != nil {
-				return result, err
-			}
+			refused = refusedTeamMembershipGains(request, asking, settings, missing)
 		}
 	}
 	if exists {
@@ -356,9 +368,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	}
 	result.Changes = append(result.Changes, inherited...)
 	// A refusal rolls back what was added.
-	if refused, err = s.refusedTeamMembershipGains(ctx, tx, workspaceKey, &data, request, asking, chain, result.Changes); err != nil {
-		return TeamMembershipChangeResult{}, err
-	}
+	refused = refusedTeamMembershipGains(request, asking, settings, result.Changes)
 	for _, change := range result.Changes {
 		if err := refused[change.TeamID]; err != nil {
 			return TeamMembershipChangeResult{}, err

@@ -3467,6 +3467,7 @@ dialect	./internal/store	TestSyncChangesSnapshotSequencing
 dialect	./internal/store	TestSyncRequestSnapshot
 dialect	./internal/store	TestTeamCreateDisplayProjection
 dialect	./internal/store	TestTeamCreateRefreshOutsideLocks
+dialect	./internal/store	TestTeamMembershipChecksSettingsBeforeInsert
 dialect	./internal/store	TestTeamNativeReads
 dialect	./internal/store	TestTeamPolicyNamespacePredicate
 dialect	./internal/store	TestTeamPolicyNativeOwnedEncoding
