@@ -564,30 +564,37 @@ func (s *SQLiteStore) CreateSCIMUser(ctx context.Context, workspaceID string, in
 	if userID == "" {
 		userID = idgen.New("usr_")
 		_, err = s.db.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,avatar_url,password_hash,email_verified_at,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, userID, nullableString(input.Email), scimFullName(input), scimDisplayName(input), input.AvatarURL, "", nullableTime(input.Active && input.Email != "", now), boolInt(input.Active), stamp, stamp)
-	} else if !linked {
-		_, err = s.db.ExecContext(ctx, `UPDATE auth_users SET email=?,name=?,display_name=?,active=?,updated_at=? WHERE id=?`, nullableString(input.Email), scimFullName(input), scimDisplayName(input), boolInt(input.Active), stamp, userID)
+		if err != nil {
+			return SCIMUser{}, err
+		}
 	}
-	if err != nil {
-		return SCIMUser{}, err
-	}
-	if restored {
-		_, err = s.db.ExecContext(ctx, `UPDATE auth_identities SET provider='scim',username=?,claims_json=? WHERE provider=? AND issuer=? AND `+s.scimExactEquals("subject"), input.UserName, claims, scimDeletedProvider, workspaceID, subject)
-	} else {
-		_, err = s.db.ExecContext(ctx, `INSERT INTO auth_identities(id,user_id,provider,issuer,subject,identity_key,username,claims_json,created_at,last_login_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, idgen.New("identity_"), userID, "scim", workspaceID, subject, externalIdentityKey("scim", workspaceID, subject), input.UserName, claims, stamp, stamp)
-	}
-	if err != nil {
-		return SCIMUser{}, err
+	writeProfile := func(ctx context.Context, tx *sqlTx) error {
+		var err error
+		if restored && !linked {
+			_, err = tx.ExecContext(ctx, `UPDATE auth_users SET email=?,name=?,display_name=?,active=?,updated_at=? WHERE id=?`, nullableString(input.Email), scimFullName(input), scimDisplayName(input), boolInt(input.Active), stamp, userID)
+			if err != nil {
+				return err
+			}
+		}
+		if restored {
+			_, err = tx.ExecContext(ctx, `UPDATE auth_identities SET provider='scim',username=?,claims_json=? WHERE provider=? AND issuer=? AND `+s.scimExactEquals("subject"), input.UserName, claims, scimDeletedProvider, workspaceID, subject)
+		} else {
+			_, err = tx.ExecContext(ctx, `INSERT INTO auth_identities(id,user_id,provider,issuer,subject,identity_key,username,claims_json,created_at,last_login_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, idgen.New("identity_"), userID, "scim", workspaceID, subject, externalIdentityKey("scim", workspaceID, subject), input.UserName, claims, stamp, stamp)
+		}
+		return err
 	}
 	// A restored account keeps the role it had unless the IdP sends one.
 	input.RoleExplicit = input.RoleExplicit || !restored
+	item, err := s.writeSCIMUser(ctx, workspaceID, userID, input, now, writeProfile)
+	if err != nil {
+		return SCIMUser{}, err
+	}
 	var invitation *domain.Invitation
-	if pending {
-		var err error
+	if pending && item.MemberStatus == "" {
 		if invitation, err = s.inviteSCIMLinkedAccount(ctx, workspaceID, userID, input, now); err != nil {
 			return SCIMUser{}, err
 		}
 	}
-	item, err := s.writeSCIMUser(ctx, workspaceID, userID, input, now)
 	item.Restored, item.Linked, item.Invitation = restored, linked, invitation
 	if invitation != nil {
 		if data, _, ok := s.workspaceByID(workspaceID); ok {
@@ -617,7 +624,7 @@ func (s *SQLiteStore) inviteSCIMLinkedAccount(ctx context.Context, workspaceID, 
 	}
 	// The inviter is the longest-standing active owner or, failing that, an admin.
 	inviter := userID
-	if err := s.db.QueryRowContext(ctx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND role IN ('owner','admin') AND status='active' ORDER BY CASE WHEN role='owner' THEN 0 ELSE 1 END,joined_at LIMIT 1`, workspaceID).Scan(&inviter); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := s.db.QueryRowContext(ctx, `SELECT m.user_id FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.role IN ('owner','admin') AND m.status='active' AND u.active=1 AND u.deleted_at IS NULL ORDER BY CASE WHEN m.role='owner' THEN 0 ELSE 1 END,m.joined_at LIMIT 1`, workspaceID).Scan(&inviter); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	token, err := randomToken()
@@ -677,27 +684,39 @@ func (s *SQLiteStore) UpdateSCIMUser(ctx context.Context, workspaceID, userID st
 			return SCIMUser{}, ErrSCIMUniqueness
 		}
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE auth_identities SET subject=?,identity_key=?,username=?,claims_json=? WHERE provider='scim' AND issuer=? AND `+s.scimExactEquals("subject"), subject, externalIdentityKey("scim", workspaceID, subject), input.UserName, scimClaimsJSON(input, defaulted), workspaceID, current.ExternalID); err != nil {
-		return SCIMUser{}, err
-	}
 	now := time.Now().UTC()
-	if !current.LinkedExisting {
-		if _, err := s.db.ExecContext(ctx, `UPDATE auth_users SET email=?,name=?,display_name=?,avatar_url=?,active=?,updated_at=? WHERE id=?`, nullableString(input.Email), scimFullName(input), scimDisplayName(input), input.AvatarURL, boolInt(input.Active), formatStoredTime(now), current.User.ID); err != nil {
-			return SCIMUser{}, err
+	return s.writeSCIMUser(ctx, workspaceID, current.User.ID, input, now, func(ctx context.Context, tx *sqlTx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE auth_identities SET subject=?,identity_key=?,username=?,claims_json=? WHERE provider='scim' AND issuer=? AND `+s.scimExactEquals("subject"), subject, externalIdentityKey("scim", workspaceID, subject), input.UserName, scimClaimsJSON(input, defaulted), workspaceID, current.ExternalID); err != nil {
+			return err
 		}
-	}
-	return s.writeSCIMUser(ctx, workspaceID, current.User.ID, input, now)
+
+		if !current.LinkedExisting {
+			if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET email=?,name=?,display_name=?,avatar_url=?,active=?,updated_at=? WHERE id=?`, nullableString(input.Email), scimFullName(input), scimDisplayName(input), input.AvatarURL, boolInt(input.Active), formatStoredTime(now), current.User.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
-// writeSCIMUser applies membership status and role after the account and
-// identity rows are written.
-func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID string, input SCIMUserInput, now time.Time) (SCIMUser, error) {
+// Commit the directory profile and status together after checking the
+// active administrators of every workspace affected by a suspension.
+func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID string, input SCIMUserInput, now time.Time, writeProfile func(context.Context, *sqlTx) error) (SCIMUser, error) {
 	var replaced string
 	var pending bool
 	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		replaced, pending = "", false
-		v, err := s.lockViewerTx(ctx, tx, workspaceID, userID)
+		var v lockedViewer
+		var err error
+		if !input.Active {
+			v, err = s.lockDirectoryDeparture(ctx, tx, workspaceID, userID, input.linkedExisting)
+		} else {
+			v, err = s.lockViewerTx(ctx, tx, workspaceID, userID)
+		}
 		if err != nil {
+			return err
+		}
+		if err := writeProfile(ctx, tx); err != nil {
 			return err
 		}
 		direct := strings.ToLower(strings.TrimSpace(input.Role))
@@ -841,8 +860,11 @@ func (s *SQLiteStore) DeprovisionSCIMUser(ctx context.Context, workspaceID, id s
 	stamp := formatStoredTime(time.Now())
 	var replaced string
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
-		var err error
-		replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, item.User.ID, false)
+		v, err := s.lockDirectoryDeparture(ctx, tx, workspaceID, item.User.ID, item.LinkedExisting)
+		if err != nil {
+			return err
+		}
+		replaced, err = s.replaceLockedViewer(ctx, tx, v)
 		if err != nil {
 			return err
 		}
@@ -850,14 +872,14 @@ func (s *SQLiteStore) DeprovisionSCIMUser(ctx context.Context, workspaceID, id s
 			query string
 			args  []any
 		}{
-			// The account's row, then the membership, and only then the changes of
-			// access: the holder of the membership may be waiting for the epoch
-			// that they move.
-			{`UPDATE auth_users SET updated_at=? WHERE id=?`, []any{stamp, item.User.ID}},
 			{`UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?`, []any{workspaceID, item.User.ID}},
-			{`UPDATE auth_users SET active=0 WHERE id=?`, []any{item.User.ID}},
 			{`DELETE FROM scim_group_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, item.User.ID}},
 			{`UPDATE auth_identities SET provider=? WHERE provider='scim' AND issuer=? AND ` + s.scimExactEquals("subject"), []any{scimDeletedProvider, workspaceID, item.ExternalID}},
+		}
+		if !item.LinkedExisting {
+			if _, err := tx.ExecContext(ctx, "UPDATE auth_users SET active=0,updated_at=? WHERE id=?", stamp, item.User.ID); err != nil {
+				return err
+			}
 		}
 		for _, statement := range statements {
 			if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {

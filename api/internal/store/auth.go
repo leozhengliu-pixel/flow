@@ -1646,8 +1646,16 @@ func (s *SQLiteStore) insertInvitation(ctx context.Context, item domain.Invitati
 			}
 		}
 		if isWorkspaceAdminRole(item.Role) {
+			var active int
+			err := tx.QueryRowContext(ctx, "SELECT active FROM auth_users WHERE id=? AND deleted_at IS NULL"+s.documentBodyReadLock(), item.InviterID).Scan(&active)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if active != 1 {
+				return ErrAuthForbidden
+			}
 			var role string
-			err := tx.QueryRowContext(ctx, "SELECT role FROM workspace_memberships WHERE workspace_id=? AND user_id=? AND status='active'"+s.documentBodyReadLock(), item.WorkspaceID, item.InviterID).Scan(&role)
+			err = tx.QueryRowContext(ctx, "SELECT role FROM workspace_memberships WHERE workspace_id=? AND user_id=? AND status='active'"+s.documentBodyReadLock(), item.WorkspaceID, item.InviterID).Scan(&role)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
@@ -1752,6 +1760,15 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 				return err
 			}
 			lock = " FOR UPDATE"
+		}
+		// The address and account status may have changed since preview.
+		var address sql.NullString
+		accountErr := tx.QueryRowContext(ctx, "SELECT email FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL", userID).Scan(&address)
+		if accountErr != nil && !errors.Is(accountErr, sql.ErrNoRows) {
+			return accountErr
+		}
+		if !address.Valid || !strings.EqualFold(address.String, email) {
+			return ErrAuthExpired
 		}
 		if err := s.refuseErasedMember(ctx, tx, workspaceID, userID); err != nil {
 			return err
@@ -1923,12 +1940,12 @@ func (s *SQLiteStore) UpdateMemberRole(ctx context.Context, workspaceID, userID,
 			return err
 		}
 	}
-	return s.writeMemberRole(ctx, workspaceID, userID, role, true)
+	return s.writeMemberRole(ctx, workspaceID, userID, role)
 }
 
 // Directory groups can also change a role. Serialize demotions with the
 // successor decision and publish the new viewer only after both writes commit.
-func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, role string, administrative bool) error {
+func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, role string) error {
 	var replaced string
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		var err error
@@ -1940,7 +1957,7 @@ func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, 
 		if err != nil {
 			return err
 		}
-		if count, _ := result.RowsAffected(); administrative && count == 0 {
+		if count, _ := result.RowsAffected(); count == 0 {
 			return ErrAuthForbidden
 		}
 		return nil
@@ -1970,7 +1987,7 @@ func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userI
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		var err error
 		if status == "suspended" {
-			if replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, true); err != nil {
+			if replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID); err != nil {
 				return err
 			}
 		}

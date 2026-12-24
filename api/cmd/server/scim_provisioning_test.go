@@ -675,3 +675,33 @@ func TestSCIMFullListResolution(t *testing.T) {
 		}
 	}
 }
+
+func TestSCIMLastAdminResponse(t *testing.T) {
+	f := newSCIMFixture(t)
+	const users = "/scim/v2/test-workspace/Users"
+	created := f.call(t, http.MethodPost, users, map[string]string{"userName": "remaining@example.test"}, http.StatusCreated)
+	id := created["id"].(string)
+	ws := f.seed.Workspace.ID
+	if err := f.repository.UpdateMemberRole(t.Context(), ws, id, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	members, err := f.repository.ListMembers(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range members {
+		if m.User.ID != id && workspaceAdminRole(m.Role) {
+			if err := f.repository.UpdateMemberRole(t.Context(), ws, m.User.ID, "member"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	path := users + "/" + id
+	for _, method := range []string{http.MethodPatch, http.MethodDelete} {
+		body := f.call(t, method, path, `{"Operations":[{"op":"replace","path":"active","value":false}]}`, http.StatusConflict)
+		requireSCIMError(t, body, "409", "")
+		if body["detail"] != store.ErrLastAdmin.Error() {
+			t.Errorf("unexpected detail %v", body["detail"])
+		}
+	}
+}

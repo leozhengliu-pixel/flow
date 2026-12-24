@@ -17,7 +17,7 @@ import (
 func (s *SQLiteStore) invitationTeams(ctx context.Context, tx *sqlTx, ws domain.Workspace, actor, user, role string, ids []string, planned map[string]bool) (domain.Bootstrap, []string, error) {
 	data := domain.Bootstrap{Workspace: ws, TeamSettings: map[string]domain.TeamSettings{}}
 	var asking issueQueryMembership
-	err := tx.QueryRowContext(ctx, "SELECT role FROM workspace_memberships WHERE workspace_id=? AND user_id=? AND status='active'", ws.ID, actor).Scan(&asking.Role)
+	err := tx.QueryRowContext(ctx, "SELECT m.role FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.user_id=? AND m.status='active' AND u.active=1 AND u.deleted_at IS NULL", ws.ID, actor).Scan(&asking.Role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return data, nil, nil
 	}

@@ -138,6 +138,8 @@ func (s *server) authenticateSCIMRequest(w http.ResponseWriter, r *http.Request)
 // writeSCIMStoreError maps store errors to SCIM status codes and types.
 func writeSCIMStoreError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, store.ErrLastAdmin):
+		writeSCIMError(w, http.StatusConflict, "", store.ErrLastAdmin.Error())
 	case errors.Is(err, store.ErrSCIMUniqueness):
 		writeSCIMError(w, http.StatusConflict, scimUniqueness, err.Error())
 	case errors.Is(err, store.ErrSCIMNotFound), errors.Is(err, sql.ErrNoRows):

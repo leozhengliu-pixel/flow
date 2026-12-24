@@ -55,8 +55,8 @@ func (s *SQLiteStore) lockViewerAfterMemberships(ctx context.Context, tx *sqlTx,
 	return v, err
 }
 
-// Administrative requests check the last admin again after acquiring the
-// workspace row. Directory suspensions can also end the last membership.
+// Check for another active administrator under the workspace lock before
+// changing a role, suspending a member or removing their membership.
 func (v lockedViewer) requireOtherAdmin(ctx context.Context, tx *sqlTx) error {
 	var last int
 	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_memberships m
@@ -80,7 +80,7 @@ func (s *SQLiteStore) prepareMemberRoleTx(ctx context.Context, tx *sqlTx, worksp
 		return "", nil
 	}
 	if role == "guest" || role == "app" {
-		return s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, true)
+		return s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID)
 	}
 	v, err := s.lockViewerTx(ctx, tx, workspaceID, userID)
 	if err != nil {
@@ -89,15 +89,13 @@ func (s *SQLiteStore) prepareMemberRoleTx(ctx context.Context, tx *sqlTx, worksp
 	return "", v.requireOtherAdmin(ctx, tx)
 }
 
-func (s *SQLiteStore) replaceDepartingViewerTx(ctx context.Context, tx *sqlTx, workspaceID, userID string, protectAdmin bool) (string, error) {
+func (s *SQLiteStore) replaceDepartingViewerTx(ctx context.Context, tx *sqlTx, workspaceID, userID string) (string, error) {
 	v, err := s.lockViewerTx(ctx, tx, workspaceID, userID)
 	if err != nil {
 		return "", err
 	}
-	if protectAdmin {
-		if err := v.requireOtherAdmin(ctx, tx); err != nil {
-			return "", err
-		}
+	if err := v.requireOtherAdmin(ctx, tx); err != nil {
+		return "", err
 	}
 	return s.replaceLockedViewer(ctx, tx, v)
 }

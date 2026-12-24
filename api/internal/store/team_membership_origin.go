@@ -432,7 +432,7 @@ func (s *SQLiteStore) RemoveMemberWithChanges(ctx context.Context, workspaceID, 
 	var changes []domain.TeamMemberChange
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		var err error
-		replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, true)
+		replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID)
 		if err != nil {
 			return err
 		}

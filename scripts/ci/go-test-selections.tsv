@@ -656,6 +656,7 @@ dialect	./cmd/server	TestRuntimeTypedSourceHold
 dialect	./cmd/server	TestSCIMAuditsAdministratorHandover
 dialect	./cmd/server	TestSCIMFullListResolution
 dialect	./cmd/server	TestSCIMGroupOrTeamDifferential
+dialect	./cmd/server	TestSCIMLastAdminResponse
 dialect	./cmd/server	TestSCIMMemberRemovalConflict
 dialect	./cmd/server	TestSCIMNativeDirectoryDifferential
 dialect	./cmd/server	TestSCIMOverlongValuesAreInvalidValue
@@ -1580,6 +1581,7 @@ dialect	./internal/store	TestIntegrationStoredJSONIdentity
 dialect	./internal/store	TestIntegrationValidatedObjectEquality
 dialect	./internal/store	TestIntegrationWriterFastProof
 dialect	./internal/store	TestInternalProjectPageRecoversSQLSnapshot
+dialect	./internal/store	TestInvitationAccountErasure
 dialect	./internal/store	TestInvitationCurrentTeams
 dialect	./internal/store	TestInvitationDuringTeamMove
 dialect	./internal/store	TestInvitationExistingRoles
@@ -2035,6 +2037,8 @@ dialect	./internal/store	TestSCIMAdministratorHandover
 dialect	./internal/store	TestSCIMGroupLockedLists
 dialect	./internal/store	TestSCIMGroupReadBatches
 dialect	./internal/store	TestSCIMGroupRoleRollback
+dialect	./internal/store	TestSCIMLastAdmin
+dialect	./internal/store	TestSCIMLinkedDeparture
 dialect	./internal/store	TestSCIMRetainsLastAdmin
 dialect	./internal/store	TestSCIMTeamConcurrentAdd
 dialect	./internal/store	TestSCIMTeamSyncUsesCurrentParents
