@@ -7,6 +7,13 @@ import (
 	"slices"
 )
 
+// The caller owns the scanned root until it has resolved the record ID
+// and selected its inputs from the same snapshot.
+type inlineRecordStream struct {
+	root   *metadataInlineRoot
+	fields []string
+}
+
 // Project only resident fields before decoding. A legal inline record collection
 // can exceed a page without making the policy projection exceed a page.
 func (s *SQLiteStore) readInlineResidentRoot(ctx context.Context, tx *sqlTx, workspace string, size int, legacyInlineTeams bool) ([]byte, map[string]string, error) {
@@ -28,12 +35,16 @@ func (s *SQLiteStore) readSelectedInlineRoot(ctx context.Context, tx *sqlTx, wor
 	if err != nil {
 		return nil, nil, err
 	}
-	defer read.Close()
+	if selection.stream != nil {
+		selection.stream.root = read
+	} else {
+		defer read.Close()
+	}
 	root := map[string]json.RawMessage{}
 	retained := int64(0)
 	for name, part := range read.fields {
 		mode := metadataResidencyFields()[name]
-		if name == metadataCollectionsKey || mode == "core" || mode == "policy" || slices.Contains(selection.inline, name) {
+		if name == metadataCollectionsKey || mode == "core" || mode == "policy" || (selection.stream == nil && slices.Contains(selection.inline, name)) {
 			if part.size > MetadataRecordPageMaxBytes-retained {
 				return nil, nil, ErrMetadataPageBudget
 			}
@@ -64,5 +75,13 @@ func (s *SQLiteStore) readSelectedInlineRoot(ctx context.Context, tx *sqlTx, wor
 	if err != nil {
 		return nil, nil, err
 	}
-	return selectResidentRoot(raw, legacyInlineTeams, selection)
+	projected, shapes, err := selectResidentRoot(raw, legacyInlineTeams, selection)
+	if err == nil && selection.stream != nil {
+		for _, name := range selection.inline {
+			if shapes[name] == "" && read.fields[name].size > 2 {
+				selection.stream.fields = append(selection.stream.fields, name)
+			}
+		}
+	}
+	return projected, shapes, err
 }

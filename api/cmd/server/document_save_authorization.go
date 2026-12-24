@@ -166,7 +166,8 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
 	request := store.DocumentUpdateWriteRequest{
 		Ref: ref, EditorSave: true, EditorSessionToken: credential.sessionToken,
-		InstalledCopy: ref != "" && documentTextSave(input), CopyFollowed: s.copyFollowsPeers(),
+		InlineFallback: writeAdmissionFrom(r.Context()) == nil,
+		InstalledCopy:  ref != "" && documentTextSave(input), CopyFollowed: s.copyFollowsPeers(),
 		LocalViewer: s.authDisabled && workspaceKey(r) == "",
 		ProjectIDs:  documentSaveProjects(input), ReadExistingIssue: input.ProjectIDs != nil && input.IssueID == nil,
 	}

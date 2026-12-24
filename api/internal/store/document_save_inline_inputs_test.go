@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -33,13 +34,19 @@ func TestDocumentSaveInlineInputs(t *testing.T) {
 	root["subscriptions"] = json.RawMessage(`[{"id":"sub","userId":"recipient","resourceType":"document","resourceId":"ci-doc-0"}]`)
 	root["notificationPreferences"] = json.RawMessage(`{"recipient":{"userId":"recipient","inbox":{"enabled":false}}}`)
 	root["pushSubscriptions"] = json.RawMessage(`[{"id":"push","userId":"recipient","enabled":true}]`)
-	for _, field := range []string{"recipients", "projects", "documents"} {
+	for _, field := range []string{"recipients", "large", "projects", "documents"} {
 		t.Run(field, func(t *testing.T) {
-			if field != "recipients" {
+			if field == "projects" || field == "documents" {
 				old, shape := root[field], shapes[field]
 				defer func() { root[field], shapes[field] = old, shape }()
 				delete(shapes, field)
 				root[field] = json.RawMessage(`[{"id":"inline"}]`)
+			}
+			if field == "large" {
+				old := root["subscriptions"]
+				defer func() { root["subscriptions"] = old }()
+				other := `{"id":"repeat","resourceType":"document","resourceId":"other"},`
+				root["subscriptions"] = json.RawMessage("[" + strings.Repeat(other, MetadataRecordPageMaxBytes/len(other)+1) + string(old[1:]))
 			}
 			root[metadataCollectionsKey], _ = json.Marshal(shapes)
 			body, err := json.Marshal(root)
@@ -58,7 +65,7 @@ func TestDocumentSaveInlineInputs(t *testing.T) {
 			defer owner.Close()
 			e := residentDocumentEdit{store: view, workspace: ws, owner: owner, eventType: "document.updated", profile: &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref}}, base: &documentPointBase{best: -1}, saveFence: &documentSaveFence{versions: map[RecordKey]int64{}}}
 			err = e.readSaveSnapshot(ctx, tx)
-			if field != "recipients" {
+			if field == "projects" || field == "documents" {
 				if !errors.Is(err, ErrMetadataFieldInline) {
 					t.Fatalf("shape change: %v", err)
 				}

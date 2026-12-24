@@ -20,6 +20,9 @@ type DocumentUpdateWriteRequest struct {
 	// InstalledCopy lets a save of nothing but the title or the text be
 	// prepared from the installed copy while that is the stored state.
 	InstalledCopy bool
+	// InlineFallback lets the HTTP handler reauthorize and use its ordinary
+	// writer even after a retry has stopped using the installed copy.
+	InlineFallback bool
 	// CopyFollowed: every request compares the installed copy with SQL, so a
 	// save that could not update it needs no mark.
 	CopyFollowed bool

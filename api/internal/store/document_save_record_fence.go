@@ -122,7 +122,8 @@ func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, muta
 	if inline {
 		// A standalone edit also checks its credential before switching writers.
 		// No mutation callback or write transaction has started.
-		if e.eventType == "document.updated" && e.profile.request.InstalledCopy {
+		if e.profile.request.InlineFallback {
+			e.owner.Close()
 			return ErrDocumentSaveInline
 		}
 		return ErrConcurrentWrite
@@ -229,8 +230,11 @@ func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) 
 	var err error
 	// The root and recipient rows must come from the same snapshot.
 	var needsInstalled bool
+	var stream inlineRecordStream
 	selection := rootRecordSelection{needsInstalled: &needsInstalled}
 	if e.eventType != "document.created" {
+		selection.stream = &stream
+		defer func() { stream.root.Close() }()
 		selection.inline = []string{"users", "subscriptions", "notificationPreferences", "pushSubscriptions"}
 		selection.required = []string{"documents", "projects"}
 	} else if len(e.profile.request.ProjectIDs) > 0 {
@@ -277,6 +281,9 @@ func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) 
 			if err := e.readSaveDocument(ctx, tx, id); err != nil {
 				return err
 			}
+		}
+		if err := e.readInlineSaveRecipients(ctx, stream); err != nil {
+			return err
 		}
 		if err := e.readSaveRecipients(ctx, tx); err != nil {
 			return err
@@ -426,6 +433,76 @@ func (e *residentDocumentEdit) readSaveMemberships(ctx context.Context, tx *sqlT
 		data.TeamMembers = append(data.TeamMembers, member)
 	}
 	return teams.Err()
+}
+
+// Large inline collections stay in the root spool. Reuse scratch for the
+// largest entry and retain only the same recipients as the split query.
+func (e *residentDocumentEdit) readInlineSaveRecipients(ctx context.Context, stream inlineRecordStream) error {
+	if len(stream.fields) == 0 {
+		return nil
+	}
+	root := stream.root
+	scratch := streamedWork{owner: root.work}
+	kept := streamedWork{owner: e.owner}
+	for _, field := range stream.fields {
+		scan := root.scanner(root.fields[field])
+		if first, err := scan.peek(); err != nil {
+			return err
+		} else if first == 'n' {
+			continue // null
+		}
+		visit := func(key, part metadataCollectionRange) error {
+			size := 4*uint64(key.size+part.size) + 2048
+			if size > scratch.used {
+				if err := scratch.charge(ctx, size-scratch.used); err != nil {
+					return err
+				}
+			}
+			row := metadataCacheRow{Field: field, Data: make([]byte, part.size)}
+			if _, err := root.source.ReadAt(row.Data, part.offset); err != nil {
+				return err
+			}
+			if field == "subscriptions" {
+				var sub struct {
+					ResourceType string `json:"resourceType"`
+					ResourceID   string `json:"resourceId"`
+				}
+				if err := json.Unmarshal(row.Data, &sub); err != nil {
+					return err
+				}
+				if sub.ResourceType != "document" || sub.ResourceID != e.base.selectedID {
+					return nil
+				}
+			}
+			work, err := metadataAggregatePayloadJSONWork(ctx, row.Data)
+			if err != nil {
+				return err
+			}
+			if err := kept.charge(ctx, work+2048+uint64(key.size)); err != nil {
+				return err
+			}
+			shape := "array"
+			if field == "notificationPreferences" {
+				shape = "map"
+				raw := make([]byte, key.size)
+				if _, err := root.source.ReadAt(raw, key.offset); err != nil {
+					return err
+				}
+				if err := json.Unmarshal(raw, &row.Key); err != nil {
+					return err
+				}
+			}
+			return appendResidentMetadataRow(&e.base.data, row, shape)
+		}
+		if field == "notificationPreferences" {
+			if err := scan.object(visit, 0); err != nil {
+				return err
+			}
+		} else if err := scan.array(func(part metadataCollectionRange) error { return visit(metadataCollectionRange{}, part) }, 0); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (e *residentDocumentEdit) readSaveRecipients(ctx context.Context, tx *sqlTx) error {

@@ -512,6 +512,7 @@ func residentMetadataRoot(raw []byte) ([]byte, map[string]string, error) {
 type rootRecordSelection struct {
 	inline, required []string
 	needsInstalled   *bool
+	stream           *inlineRecordStream
 }
 
 func residentMetadataRootForPolicy(raw []byte, legacyInlineTeams bool) ([]byte, map[string]string, error) {

@@ -142,11 +142,21 @@ func (s *server) createPortfolioDocument(w http.ResponseWriter, r *http.Request)
 		ctx, closeOutputs = beginMetadataOutputReads(ctx)
 		defer closeOutputs()
 	}
+	ordinary := ctx
 	sqlWrite := s.documentSQLWrite(r, input)
 	if sqlWrite {
 		ctx = store.WithDocumentUpdateWrite(ctx, s.documentSQLRequest(r, input, "", nil))
 	}
-	err := s.store.CreatePortfolioDocument(ctx, workspaceKey(r), selection, input, s.documentCreateCallback(input, viewer, &created))
+	create := s.documentCreateCallback(input, viewer, &created)
+	err := s.store.CreatePortfolioDocument(ctx, workspaceKey(r), selection, input, create)
+	if sqlWrite && errors.Is(err, store.ErrDocumentSaveInline) {
+		requestDocumentBody(r).installedSave = true
+		if !s.authorizeInstalledWrite(w, r) {
+			return
+		}
+		sqlWrite = false
+		err = s.store.CreatePortfolioDocument(ordinary, workspaceKey(r), selection, input, create)
+	}
 	if sqlWrite && s.restartWrite(r, err) {
 		return
 	}
