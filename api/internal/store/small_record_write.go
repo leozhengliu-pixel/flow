@@ -559,7 +559,18 @@ func (a *smallRecordAttempt) commitResolvedEvent(ctx context.Context, candidate 
 	if event.Type == "project.updated" {
 		a.projectEventID = event.ID
 	}
-	if err := a.commitChecked(ctx, committing, check, a.afterInstall); err != nil {
+	if committing == nil && (eventType == "project.resource_created" || eventType == "project.resource_deleted") {
+		// A resource edit can have a complete SQL patch but no full project
+		// for publication. Leave the retained generation for reader catch-up.
+		if err := a.tx.commitChecked(func() error {
+			a.source.behind.Store(true)
+			a.store.markUnpublished(a.workspace)
+			return nil
+		}, check); err != nil {
+			return err
+		}
+		a.store.dropMetadataCache(ctx, a.workspace)
+	} else if err := a.commitChecked(ctx, committing, check, a.afterInstall); err != nil {
 		return err
 	}
 	// Summary edits can bypass the general scoped commit. Save only this

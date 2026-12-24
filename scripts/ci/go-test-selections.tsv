@@ -2525,6 +2525,7 @@ dialect	./internal/store	TestPointProjectResourcePeerRecipients
 dialect	./internal/store	TestPointProjectResourcePeerWebhook
 dialect	./internal/store	TestPointProjectResourceRecipientDuringCallback
 dialect	./internal/store	TestPointProjectResourceRecreated
+dialect	./internal/store	TestPointProjectResourceRefreshKeepsProgress
 dialect	./internal/store	TestPointProjectResourceRequiresVersion
 dialect	./internal/store	TestPointProjectResourceSessionPolicy
 dialect	./internal/store	TestPointProjectResourceSessionRevoked
