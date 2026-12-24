@@ -269,7 +269,12 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 			mirrored[item.ItemID] = item
 		}
 	}
-	comments = slices.DeleteFunc(comments, func(c domain.Comment) bool { return c.CreatedAt.Before(binding.CreatedAt) })
+	// A new binding does not post older comments, but still follows edits of
+	// those the group already has.
+	comments = slices.DeleteFunc(comments, func(c domain.Comment) bool {
+		_, known := mirrored[c.ID]
+		return !known && c.CreatedAt.Before(binding.CreatedAt)
+	})
 	slices.SortStableFunc(comments, func(a, b domain.Comment) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	language := chatGroupLanguage(record, binding)
 	users, handled, err := s.chatCardMetadata(ctx, record.WorkspaceKey, store.ChatDisplayRequest{Directory: true}, false)

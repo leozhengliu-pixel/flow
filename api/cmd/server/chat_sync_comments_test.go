@@ -771,6 +771,12 @@ func TestChatThreadRelinkCutoff(t *testing.T) {
 	f, db, issue, platform := pendingThreadFixture(t, 2)
 	platform.gone["root"] = false
 	seedWaitingComment(t, f, issue, "waiting-00", time.Now().UTC())
+	// The group already shows an earlier version of the other comment.
+	if ok, err := db.repo.InsertChatThreadItem(t.Context(), db.key, f.record.ConnectionID, domain.ChatThreadItem{
+		ThreadID: f.thread(t, issue.ID).ID, ItemType: chatThreadItemComment, ItemID: "waiting-01", MessageID: "posted", Origin: domain.ChatThreadOriginFlow, CreatedAt: time.Now().UTC(),
+	}); err != nil || !ok {
+		t.Fatal("posted comment", ok, err)
+	}
 	if err := db.repo.DeleteChatBinding(t.Context(), db.key, f.record.ConnectionID, f.binding.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -784,7 +790,7 @@ func TestChatThreadRelinkCutoff(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(platform.calls) != 0 {
-		t.Fatal("pre-binding replies", len(platform.calls))
+	if len(platform.calls) != 1 || platform.calls[0].method != http.MethodPatch || !strings.HasSuffix(platform.calls[0].path, "/posted") {
+		t.Fatalf("expected only the edit of the posted comment, got %d calls: %+v", len(platform.calls), platform.calls)
 	}
 }
