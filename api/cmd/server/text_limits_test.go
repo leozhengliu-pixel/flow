@@ -120,6 +120,8 @@ func testOverlongIssueTitles(t *testing.T, repo *store.SQLiteStore) {
 	}
 
 	// MCP uploads: title and subtitle are VARCHAR(512).
+	ctx, closeReads := beginMetadataOutputReads(ctx)
+	defer closeReads()
 	actor := mcpActor{WorkspaceKey: data.Workspace.URLKey, User: data.Viewer}
 	uploadArgs := func(field, value string) map[string]any {
 		return map[string]any{"issue": id, "filename": "notes.txt", "contentType": "text/plain", "size": float64(4), field: value}
