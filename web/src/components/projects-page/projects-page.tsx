@@ -1,3 +1,4 @@
+import { stopWithReadSession } from '@/lib/read-retry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -489,7 +490,7 @@ export function ProjectsPage({
     if (frame === undefined) schedule()
     document.addEventListener('visibilitychange', schedule)
     window.addEventListener('online', reconnect)
-    return () => {
+    return stopWithReadSession(() => {
       document.removeEventListener('visibilitychange', schedule)
       window.removeEventListener('online', reconnect)
       window.removeEventListener('flow:project-directory', onEdit)
@@ -499,7 +500,7 @@ export function ProjectsPage({
       if (frame !== undefined) cancelAnimationFrame(frame)
       clearTimeout(timer)
       current?.abort()
-    }
+    })
   }, [customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, directoryRows, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
   const loadMoreProjects = useCallback(async () => {
     if (!projectWindow.enabled) return loadMoreDirectory.current?.()

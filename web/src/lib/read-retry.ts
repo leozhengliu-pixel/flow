@@ -1,6 +1,17 @@
 import { abortableDelay, ApiError, currentReadSession, isConnectivityError, singleReadAttempt } from './api-client'
 import { waitForRead } from './wait-for-visibility'
 
+// Stop a refresh subscription on sign-out even if its page is still mounted.
+export function stopWithReadSession(stop: (sessionEnded: boolean) => void) {
+  const session = currentReadSession()
+  const end = () => stop(true)
+  session.addEventListener('abort', end, { once: true })
+  return () => {
+    session.removeEventListener('abort', end)
+    if (!session.aborted) stop(false)
+  }
+}
+
 export function transientReadFailure(error: unknown) {
   return isConnectivityError(error) || error instanceof ApiError && error.status === 429
 }

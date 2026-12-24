@@ -5,7 +5,7 @@ import { I18nProvider } from '@/i18n/i18n'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { makeBootstrap, project } from '@/test/fixtures'
 import { SyncClient } from '@/lib/sync-client'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, cancelPendingReads } from '@/lib/api-client'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
 import { mergeWorkspaceDirectory } from '@/lib/issue-detail-cache'
 import { projectWindowsFellBack } from '@/lib/project-window-fallback'
@@ -736,5 +736,19 @@ it.each(['window', 'directory'])('loads the first Projects page while hidden wit
   expect(api.listProjectRecords).toHaveBeenCalledOnce()
   act(() => announce(data))
   await advance(60_000)
+  expect(api.listProjectRecords).toHaveBeenCalledOnce()
+})
+
+it('drops a pending directory refresh when signing out while hidden', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(100))
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  act(() => announce(data))
+  await advance(3000)
+  await act(async () => cancelPendingReads())
+  visibility.mockReturnValue('visible')
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
   expect(api.listProjectRecords).toHaveBeenCalledOnce()
 })

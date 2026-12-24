@@ -1,3 +1,5 @@
+import { ApiError, cancelPendingReads } from '@/lib/api-client'
+import { retryRead } from '@/lib/read-retry'
 import { clearNavigationCache } from '@/lib/navigation-cache'
 import { useBoardEstimateTotals } from '@/components/issue-explorer/use-board-estimate-totals'
 import { act, renderHook } from '@testing-library/react'
@@ -375,4 +377,47 @@ it('refreshes scoped rows on hidden edits and spreads the first read after recon
   expect(read).toHaveBeenCalledTimes(2)
   await advance(1)
   expect(result.current).toBe('3')
+})
+
+it.each(['sign out', 'abort'])('settles the hidden retry and removes both wake listeners on %s', async reason => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const added = vi.spyOn(document, 'addEventListener')
+  const removed = vi.spyOn(document, 'removeEventListener')
+  const offline = vi.spyOn(window, 'removeEventListener')
+  const controller = new AbortController()
+  const busy = vi.fn(async () => { throw new ApiError('busy', 503) })
+  const pending = retryRead(controller.signal, busy)
+  await advance(0)
+  const wake = added.mock.calls.find(([type]) => type === 'visibilitychange')?.[1]
+  expect(wake).toBeTypeOf('function')
+  if (reason === 'sign out') cancelPendingReads()
+  else controller.abort()
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  expect(removed).toHaveBeenCalledWith('visibilitychange', wake)
+  expect(offline).toHaveBeenCalledWith('online', wake)
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  window.dispatchEvent(new Event('online'))
+  await advance(60_000)
+  expect(busy).toHaveBeenCalledOnce()
+})
+
+it.each(['workspace switch', 'unmount'])('drops a hidden scoped retry on %s', async action => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  status = 503
+  const hook = renderHook((urlKey: string) => useScopedIssueRecords({ ...data, workspace: { ...data.workspace, urlKey } }, {}), { initialProps: 'workspace' })
+  await advance(0)
+  expect(read).toHaveBeenCalledOnce()
+  status = 200
+  if (action === 'unmount') hook.unmount()
+  else {
+    hook.rerender('next')
+    await advance(0)
+    expect(hook.result.current.issues[0]?.title).toBe('2')
+  }
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  window.dispatchEvent(new Event('online'))
+  await advance(60_000)
+  expect(read).toHaveBeenCalledTimes(action === 'unmount' ? 1 : 2)
 })

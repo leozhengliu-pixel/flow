@@ -3,7 +3,7 @@ import { retryRead, transientReadFailure, type ReadPart } from '@/lib/read-retry
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useEffect, useState } from 'react'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, currentReadSession } from '@/lib/api-client'
 import { listIssueRecordGroups, type IssueRecordGroup, type IssueRecordGroupsInput } from '@/lib/api'
 import type { BootstrapData } from '@/types/flow'
 
@@ -44,16 +44,17 @@ export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, quer
   useEffect(() => {
     if (!queryKey) return
     const abort = readController()
+    const lifetime = AbortSignal.any([abort.signal, currentReadSession()])
     const requests: IssueRecordGroupsInput[] = JSON.parse(queryKey)
     const batch = async (part?: ReadPart) => {
       const results = await Promise.allSettled(requests.map(async (query, index) => {
         try {
-          if (query.groupBy === 'milestone' && document.visibilityState === 'hidden') await waitForVisibility(abort.signal)
+          if (query.groupBy === 'milestone' && document.visibilityState === 'hidden') await waitForVisibility(lifetime)
           const read = () => listIssueRecordGroups(query, abort.signal, workspaceKey)
           return (await (part ? part(String(index), read) : read())).groups
         } catch (error) {
           // Live project windows own their retry timer and need each refusal immediately.
-          if (!abort.signal.aborted) windowRefresh?.onError(error)
+          if (!lifetime.aborted) windowRefresh?.onError(error)
           throw error
         }
       }))
