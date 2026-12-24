@@ -259,6 +259,12 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			return err
 		}
 		defer tx.Rollback()
+		if expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string); expected != "" && strings.HasPrefix(eventType, "document.comment_") && hasActor && actorRole == "" {
+			if err := checkExpectedAuthzEpoch(ctx, tx, current.Workspace.ID); err != nil {
+				return err
+			}
+			return ErrAuthForbidden
+		}
 		if err := tx.lockIssueFamilySession(ctx, workspaceKey, stored.Workspace.ID); err != nil {
 			return err
 		}
@@ -401,6 +407,12 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		next.Members, next.TeamMembers = storedMembers, storedTeamMembers
 		traceMark(ctx, "mutate")
 		if err != nil {
+			// Confirm a comment refusal or no-op against the same policy as a write.
+			if strings.HasPrefix(eventType, "document.comment_") {
+				if changed := checkExpectedAuthzEpoch(ctx, tx, next.Workspace.ID); changed != nil {
+					return changed
+				}
+			}
 			return err
 		}
 		restoreStoredViewer(ctx, takeViewer, stored.Viewer, &next.Viewer)

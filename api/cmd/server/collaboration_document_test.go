@@ -32,6 +32,7 @@ type socketCase struct {
 	development          bool
 	revoked, invalid     bool
 	writerFailure        bool
+	afterJoin            func()
 }
 
 func socketRun(t *testing.T, selected *store.SQLiteStore, f policyDifferentialFixture, test socketCase) socketOutcome {
@@ -116,6 +117,24 @@ func socketRun(t *testing.T, selected *store.SQLiteStore, f policyDifferentialFi
 		result.AccessDocument, result.CanEdit = access.documentID, access.canEdit
 	}
 	service.realtime.mu.Unlock()
+	if test.afterJoin != nil {
+		test.afterJoin()
+		client.checkDocument = func(ref string) (string, bool, error) {
+			return service.socketDocumentRole(request, test.workspace, ref)
+		}
+		service.realtime.recheckStandaloneDocument(client, test.ref)
+		service.realtime.mu.Lock()
+		access := client.documentAccess[test.ref]
+		stillReading := access != nil && !access.canEdit
+		service.realtime.mu.Unlock()
+		if !stillReading {
+			t.Errorf("%s: joined editor did not become a reader after archive", test.name)
+		}
+		for len(client.send) > 0 {
+			message := <-client.send
+			message.release(client)
+		}
+	}
 	service.realtime.removeSocket(client)
 
 	// A stale cached editor must follow the actual scalar role selector's
@@ -321,5 +340,74 @@ func TestCollaborationDocumentDifferential(t *testing.T) {
 			t.Fatalf("missing actual socket branch witnesses rows=%d sync=%d conflict=%d revoked=%d readonly=%d editable=%d more=%d duplicate=%d writerFailure=%d", len(cases), syncs, conflicts, revoked, readOnly, editable, more, duplicates, writerFailures)
 		}
 		t.Logf("standalone socket document exact rows=%d; role, credential restrictions, generation conflicts, duplicate precedence, paged recovery, access/revocation notices and writer failure", len(cases))
+	}
+}
+
+func TestCollaborationDocumentArchivedGrant(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := setupPolicyDifferential(t, repo)
+		workspace := f.data.Workspace.URLKey
+		member := f.principals[2].user
+		for _, name := range []string{"session", "selected key", "application"} {
+			t.Run(name, func(t *testing.T) {
+				team, id := idgen.New("grant-"), idgen.New("doc-")
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.team", team, nil, func(data *domain.Bootstrap) error {
+					data.Teams = append(data.Teams, domain.Team{ID: team, Key: team})
+					data.TeamSettings[team] = domain.TeamSettings{TeamID: team, Access: "public"}
+					data.Documents = append(data.Documents, domain.Document{ID: id, Title: "Plan", Creator: f.data.Viewer, TeamIDs: []string{f.public},
+						Permissions: []domain.DocumentPermission{
+							{SubjectType: "team", SubjectID: f.public, Role: "viewer"},
+							{SubjectType: "team", SubjectID: team, Role: "editor"},
+						}})
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				c := socketCase{name: name, workspace: workspace, ref: id, user: member}
+				if name != "session" {
+					c.key = &domain.APIKey{Scopes: []string{"read", "write"}, TeamRestriction: "selected", TeamIDs: []string{f.public, team}}
+				}
+				if name == "application" {
+					app, err := repo.InstallApplication(store.ContextWithActor(t.Context(), f.data.Viewer), workspace, domain.ApplicationInstallation{
+						ClientID: idgen.New("reader-"), Name: "Document reader", InstalledBy: f.data.Viewer.ID, Active: true, TeamIDs: c.key.TeamIDs, Scopes: c.key.Scopes,
+					}, "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					c.user = domain.User{ID: app.UserID, App: true, Active: true, AppTeamIDs: c.key.TeamIDs, AppScopes: c.key.Scopes}
+					c.key.Actor = "app"
+				} else if err := repo.SetTeamMembership(t.Context(), f.data.Workspace.ID, team, member.ID, "member", true); err != nil {
+					t.Fatal(err)
+				}
+				refresh := func() {
+					if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
+						t.Fatal(err)
+					}
+				}
+				refresh()
+				c.afterJoin = func() {
+					if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "team.archived", team, nil, func(data *domain.Bootstrap) error {
+						for i := range data.Teams {
+							if data.Teams[i].ID == team {
+								now := time.Now().UTC()
+								data.Teams[i].ArchivedAt = &now
+								return nil
+							}
+						}
+						return errNotFound
+					}); err != nil {
+						t.Fatal(err)
+					}
+					refresh()
+				}
+				if got := socketRun(t, f.probe, f, c); !got.Joined || !got.CanEdit || got.Role != "editor" {
+					t.Fatalf("active grant: %+v", got)
+				}
+				c.afterJoin = nil
+				if got := socketRun(t, f.probe, f, c); !got.Joined || got.CanEdit || got.Role != "viewer" {
+					t.Fatalf("archived grant: %+v", got)
+				}
+			})
+		}
 	}
 }

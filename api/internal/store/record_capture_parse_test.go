@@ -159,6 +159,8 @@ func TestRecordCaptureDynamicStatements(t *testing.T) {
 			verb: captureUpdate, table: "issue_records", filter: 2, assigned: []string{"list_data"}},
 		{name: "team ancestors", query: `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) SELECT workspace_id,?,user_id,'member',MIN(joined_at) FROM team_memberships WHERE workspace_id=? AND team_id IN (?) AND user_id IN (SELECT user_id FROM workspace_memberships WHERE workspace_id=team_memberships.workspace_id AND role<>'guest' AND status='active') GROUP BY workspace_id,user_id ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING`,
 			verb: captureInsert, table: "team_memberships", conflict: conflictNothing},
+		{name: "document notices", query: contentRecordUpsertPrefix + contentRecordTuple + "," + contentRecordTuple,
+			verb: captureInsert, table: "workspace_content_records", tuples: 2},
 		{name: "notification batch", query: "UPDATE workspace_content_records SET data=JSON_SET(data,'$.readAt',?,'$.updatedAt',?),next_attempt_at=? WHERE workspace_key=? AND kind='notification' AND owner_id=? AND id IN (?,?)",
 			verb: captureUpdate, table: "workspace_content_records", filter: 4, assigned: []string{"data", "next_attempt_at"}},
 		{name: "issue index tuples", query: "INSERT INTO issue_permission_records(workspace_key,issue_id,subject_type,subject_id,role) VALUES (?,?,?,?,?),(?,?,?,?,?) ON CONFLICT DO NOTHING",

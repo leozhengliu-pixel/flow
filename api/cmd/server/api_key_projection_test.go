@@ -163,6 +163,37 @@ func assertAPIKeyScopeProject(t *testing.T, item domain.Project, restricted, ini
 	}
 }
 
+func TestDocumentProjectIDsDuringTeamProjection(t *testing.T) {
+	key := domain.APIKey{TeamRestriction: "selected", TeamIDs: []string{"open"}}
+	for _, test := range []struct {
+		name     string
+		projects []domain.Project
+		want     []string
+	}{
+		{"unloaded", nil, []string{"project"}},
+		{"empty", []domain.Project{}, nil},
+		{"visible", []domain.Project{{ID: "project", TeamIDs: []string{"open"}}}, []string{"project"}},
+		{"outside", []domain.Project{{ID: "project", TeamIDs: []string{"other"}}}, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := domain.Document{ID: "doc", TeamIDs: []string{"open"}, ProjectIDs: []string{"project"}}
+			data := domain.Bootstrap{Documents: []domain.Document{source}, Projects: test.projects}
+			teams := apiKeyTeamSet(key)
+			applyAPIKeyProjectionWithTeams(&data, key, teams)
+			if len(data.Documents) != 1 {
+				t.Fatal("missing team document")
+			}
+			if got := data.Documents[0].ProjectIDs; !slices.Equal(got, test.want) {
+				t.Errorf("after team filtering: project IDs %v, want %v", got, test.want)
+			}
+			redactAPIKeyReferences(&data, teams)
+			if !slices.Equal(source.ProjectIDs, []string{"project"}) {
+				t.Error("reference redaction changed the original document")
+			}
+		})
+	}
+}
+
 func TestScaleAPIKeyTeamScopeReferencesAndCounts(t *testing.T) {
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
@@ -301,6 +332,34 @@ func TestScaleAPIKeyTeamScopeReferencesAndCounts(t *testing.T) {
 						read(secret, "/api/documents/scope-document", &document)
 						if spec.restricted && (document.IssueID != "" || document.IssueTeamID != "" || slices.Contains(document.InheritedTeamIDs, "scope-private") || slices.Contains(document.TeamIDs, "scope-private") || slices.Contains(document.ProjectIDs, "scope-hidden-project")) {
 							t.Error("document links leak")
+						}
+						if spec.name == "selected-set" {
+							check := func(path string, docs []domain.Document, want ...string) {
+								t.Helper()
+								i := slices.IndexFunc(docs, func(d domain.Document) bool { return d.ID == "scope-document" })
+								if i < 0 {
+									t.Fatalf("%s omitted the team document", path)
+								}
+								if got := docs[i].ProjectIDs; !slices.Equal(got, want) {
+									t.Errorf("%s project IDs %v, want %v", path, got, want)
+								}
+							}
+							check("detail", []domain.Document{document}, "scope-project")
+							var summary domain.Document
+							read(secret, "/api/documents/scope-document?history=summary", &summary)
+							check("summary", []domain.Document{summary}, "scope-project")
+							var page connection[domain.Document]
+							read(secret, "/api/documents?first=100", &page)
+							check("connection", page.Nodes, "scope-project")
+							// The bounded plain list loads no project rows. Final
+							// reference redaction returns only verified links.
+							var list []domain.Document
+							read(secret, "/api/documents", &list)
+							if repo.BoundedMetadataEnabled() {
+								check("plain list", list)
+							} else {
+								check("plain list", list, "scope-project")
+							}
 						}
 						var issue domain.Issue
 						read(secret, "/api/issue-records/scope-issue", &issue)

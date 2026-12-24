@@ -34,6 +34,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// The shared delivery age check compares only creation and claim times.
 	// The integration scheduler checks UpdatedAt in the installed reader's
 	// existing scope. Only the selected ID reaches the delivery worker.
+	// Team visibility indexes contain flags and IDs. Document role and
+	// grant evaluators borrow team rows only within the current projection.
+	// The document role checks read the request's membership and the
+	// mutation's document in place. In main.go the key projection owns
+	// its document and trash rows for the life of the same read. The
+	// collaboration projection copies its policy. Both projections retain only
+	// archived team IDs and the viewer's privacy decision for those rows.
 	// server/advanced_features.go folds a verified receipt in the owned
 	// document mutation scope. The export barrier runs before snapshot inputs.
 	// Re-audited with main's progress-history change merged: its document
@@ -173,7 +180,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"shared_result_cache.go": "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
 		// Document detail recovers stale selection from its SQL snapshot, borrowing when available.
 		// Caller-owned document selection validates the SQL binding and recovers only at its exact stamp.
-		"document_detail_read.go": "2d2a067c2fa6041c99610a1e381d60f6e418a8844294a1a8c5a3e34417f80c42",
+		"document_detail_read.go": "389298004321fc3a13c077be9a4051b1ae07ed806d3eeaea384d88b239496f28",
 		// Point authorization owns and releases its recovery snapshot before
 		// handing off the retained source and principal. Validation reads live.
 		"point_authorization.go": "9206b5b1fcfb366014217e012d8e9b6bbd838a643fd9bfc23e1b92e64acfd887",
@@ -191,15 +198,15 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_query.go":  "8086cc5bd9adf93cb89ca023b44496a5b16a308508a495b5b6d0ace02e0208f0",
 		"project_detail_read.go": "b8615d2b7547bf97111a5fbc97913fa5815d928a7145476c1e03640757433749",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
-		"auth.go":                               "16d21bda44c04c1f48c605eaa4e23f62b998f06e87532506229a19e797a5561b",
+		"auth.go":                               "092c9be044bf7d3f6b1aec83f93f6a5a2afd6a5ebacec0533142ea68826b9703",
 		"team_default_favorites.go":             "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "4bb63921827dc91224323049d3eac33bf29673d277ba11f6d237bfb2224bad51",
+		"../../cmd/server/advanced_features.go": "ce59eaa7a9343956dc653170d4482c652aa5287a8399694ab8cf668a5698fb67",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "2fe6cd29eac049db83e485d16cc9400936ade6421c2371cc62d0011e81c6eed7",
+		"../../cmd/server/main.go":               "99f6e26e52909481656892dba2e5e2c09c1e2a50876dacef8bd19a5c3f414534",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "d8c7e1b578dd52051e2138eedb9cf6a4356899b687b069bbf2899b893c3e61db",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -239,7 +246,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The load-test hook samples the selected pool without retaining the caller or its source.
 		// The numbering pool choice preserves the rejection of bound workspace reads.
 		"database.go":               "ab7df23891efae82a85bace34fb9429b353e3ef6549456820f77f9bb0ccf0775",
-		"issue_access_metadata.go":  "471353ced56da42dd98851892f8971bea2b9e3d2f856f74a9f8fc66f6ee1ba48",
+		"issue_access_metadata.go":  "6fe2f09b982f1af4191187c89be87b3f6d48b297988e939460796215903d3991",
 		"metadata_decode.go":        "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":         "aa2f0bc0f323267c127a28815dbbdeb653246ee9bed7589ddba2c25ac495f621",
 		"metadata_copy_revision.go": "61cb6f727099f543089b6a8c86b2d06ed166487c8329a3604593804fb03c3789",
@@ -288,7 +295,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Session reads require an exact source or recover within the SQL
 		// transaction. Decoration uses its existing owned projection.
 		"bootstrap_projection_read.go":   "a686812e89750a6942f1b8b0c7ec52d77703d47f27523acd7d5200a3eb7cbc72",
-		"collaboration_document_read.go": "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
+		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
 		"cycle_schedule_write.go":        "fb2efda6adca298983833a19038b243934a3fc28cbb1c9c1f7388ed6a57a5120",
 		"delivery_context.go":            "073360ffef0aaec0ee6c82c7883902908eca34c22b7dd6a53e29d94f06dfb3e1",

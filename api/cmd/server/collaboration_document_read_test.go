@@ -39,7 +39,8 @@ func collaborationDocumentReadError(err error) string {
 
 func collaborationDocumentReadHeader(document domain.Document) domain.Document {
 	header := domain.Document{
-		ID: document.ID, SlugID: document.SlugID, CollaborationID: document.CollaborationID,
+		ProjectedRole: document.ProjectedRole,
+		ID:            document.ID, SlugID: document.SlugID, CollaborationID: document.CollaborationID,
 		Creator: domain.User{ID: document.Creator.ID}, TeamIDs: slices.Clone(document.TeamIDs),
 		InheritedTeamIDs: slices.Clone(document.InheritedTeamIDs),
 	}

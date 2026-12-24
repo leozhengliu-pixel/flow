@@ -376,6 +376,32 @@ func TestCommentToolsFollowTheAPI(t *testing.T) {
 	checkCommentTool(t, "author without the initiative permission", "delete", f.stored(t), id("initiative", "tool"), false)
 }
 
+// An administrator who is on a private team deletes a comment on its document
+// through an application, and one who has left the team does not.
+func TestCommentToolAsksForThePersonsTeam(t *testing.T) {
+	f := newCommentToolFixture(t)
+	team, _ := f.privateIssue(t)
+	f.addApplication(t, team)
+	f.document = authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Private document", "teamIds": []string{team}}, f.key, http.StatusCreated).ID
+	_, f.people["second admin"] = resourceAccessScaleJoin(t, f.scalePlatformFixture, "Second admin", idgen.New("comment-second-")+"@example.test", "admin", team)
+	id := f.write(t, f.people["author"], []string{"on", "off"})
+	comment := func(name string) error {
+		return f.toolFor(t, "second admin", "delete_comment", map[string]any{"id": id("document", name)})
+	}
+	if err := comment("on"); err != nil {
+		t.Errorf("on the team: %v", err)
+	}
+	if err := f.repository.SetTeamMembership(t.Context(), f.data.Workspace.ID, team, f.people["second admin"].ID, "member", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := comment("off"); err == nil {
+		t.Error("deletes a comment after leaving the team")
+	}
+	text := f.stored(t)
+	checkCommentTool(t, "on the team", "delete", text, id("document", "on"), true)
+	checkCommentTool(t, "off the team", "delete", text, id("document", "off"), false)
+}
+
 // An application that acts for a person has the person's rights, and may change
 // what it wrote itself.
 func TestCommentToolsOfAnApplicationActingForAPerson(t *testing.T) {

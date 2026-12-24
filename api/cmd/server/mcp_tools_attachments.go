@@ -107,7 +107,7 @@ func (t mcpAttachmentTarget) authorizeWrite(ctx context.Context, s *server, acto
 		if err := s.authorizeMCPRequest(request, actor); err != nil {
 			return nil, err
 		}
-		if !s.canAttachDocument(ctx, data, t.document) {
+		if !s.canAttachDocument(request.Context(), data, t.document) {
 			return nil, mcpDocumentNotEditable(t.document)
 		}
 		return nil, nil

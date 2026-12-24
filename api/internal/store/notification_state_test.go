@@ -321,7 +321,7 @@ func TestScaleNotificationCredentialBinding(t *testing.T) {
 // and lifecycle operations. Business producers below all reach these writers.
 func TestScaleWriterCoverageNotificationState(t *testing.T) {
 	writers := map[string]string{
-		"writeContentRecord": "content_records.go", "writeContentRecordRows": "content_records.go", "syncContentRecordsFrom": "content_records.go", "persistWorkspaceTx": "sqlite.go", "UpdateNotificationRecord": "notification_record_mutation.go",
+		"insertDocumentNotices": "document_notice_batch.go", "writeContentRecord": "content_records.go", "writeContentRecordRows": "content_records.go", "syncContentRecordsFrom": "content_records.go", "persistWorkspaceTx": "sqlite.go", "UpdateNotificationRecord": "notification_record_mutation.go",
 		"writeInboxPart": "issue_inbox.go", "BatchNotificationRecords": "notification_batch.go", "ErasePersonFromWorkspace": "personal_data.go", "scrubPersonCopies": "personal_data.go",
 		"deleteTeamOwnedIssueRecords": "team_deletion.go", "PurgeWorkspaceRows": "workspace_purge.go", "moveWorkspaceKeyRows": "workspace_rename.go", "rewriteWorkspaceKeyJSON": "workspace_rename.go",
 	}

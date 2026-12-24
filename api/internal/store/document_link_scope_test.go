@@ -54,3 +54,22 @@ func TestFilterBootstrapTeamsScopesLinkedDocuments(t *testing.T) {
 		t.Fatalf("visible documents = %v, want %v", ids, want)
 	}
 }
+
+func TestDocumentRoleIgnoresStaleTeamIndex(t *testing.T) {
+	data := domain.Bootstrap{Viewer: domain.User{ID: "viewer"}, ViewerRole: "admin",
+		Teams: []domain.Team{{ID: "open"}, {ID: "private", Private: true}}}
+	doc := domain.Document{TeamIDs: []string{"private"}}
+	for _, index := range []map[string]int{
+		{"open": 0},
+		{"open": 1, "private": 0},
+		{"open": 0, "other": 1},
+		{"open": 0, "private": 2},
+		{"open": 0, "private": -1},
+	} {
+		data.TeamByID = index
+		want := NewDocumentRoleEvaluator(data, nil).Role(doc)
+		if got := DocumentRole(data, doc, nil); got != want || got != "none" {
+			t.Errorf("index %v: single %q, prepared %q, want none", index, got, want)
+		}
+	}
+}

@@ -244,7 +244,12 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 		deleted.DeletedAt = &deletedAt
 		document = &deleted
 	}
-	if documentRole(s, data, *document) == "none" || apiKeyDocumentOutsideScope(r, data, *document) {
+	// The projection has judged a live document, but only the trash entry of a deleted one.
+	shown := s.projectedDocumentVisible(data, *document)
+	if lookupErr != nil {
+		shown = s.requestDocumentRole(r.Context(), data, deletedDocumentPolicy(data, *document)) != "none"
+	}
+	if !shown || apiKeyDocumentOutsideScope(r, data, *document) {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
@@ -356,10 +361,62 @@ func trashedDocument(data *domain.Bootstrap, id string) (domain.Document, domain
 			continue
 		}
 		if document.ID == id || document.SlugID == id || slices.Contains(document.PreviousSlugIDs, id) {
+			document.ProjectedRole = entry.ProjectedDocumentRole
 			return document, entry, true
 		}
 	}
 	return domain.Document{}, domain.TrashEntry{}, false
+}
+
+// adminMayRestoreDocument reports whether a workspace admin may restore the
+// deleted document. Outside its private team they must have created it or have
+// a grant to edit it. A team that was removed for good asks for nothing.
+func adminMayRestoreDocument(s *server, r *http.Request, data domain.Bootstrap, document domain.Document) bool {
+	if !workspaceAdminRole(data.ViewerRole) {
+		return false
+	}
+	return canEditDocument(s.requestDocumentRole(r.Context(), data, deletedDocumentPolicy(data, document)))
+}
+
+// Only a complete administrator team directory can identify a permanent removal.
+// A selected key gets its decision before the directory is narrowed.
+func deletedDocumentPolicy(data domain.Bootstrap, document domain.Document) domain.Document {
+	return applyDeletedDocumentPolicy(data.ViewerRole, document, func(id string) bool {
+		_, archived := data.ArchivedDocumentTeams[id]
+		return !archived && !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
+	})
+}
+
+func deletedDocumentPolicies(data domain.Bootstrap) func(domain.Document) domain.Document {
+	if len(data.Trash) <= 1 {
+		return func(doc domain.Document) domain.Document { return deletedDocumentPolicy(data, doc) }
+	}
+	var known map[string]bool
+	if workspaceAdminRole(data.ViewerRole) {
+		known = make(map[string]bool, len(data.Teams)+len(data.ArchivedDocumentTeams))
+		for _, team := range data.Teams {
+			known[team.ID] = true
+		}
+		for id := range data.ArchivedDocumentTeams {
+			known[id] = true
+		}
+	}
+	role := data.ViewerRole
+	return func(doc domain.Document) domain.Document {
+		return applyDeletedDocumentPolicy(role, doc, func(id string) bool { return !known[id] })
+	}
+}
+
+func applyDeletedDocumentPolicy(role string, document domain.Document, removed func(string) bool) domain.Document {
+	if workspaceAdminRole(role) {
+		if slices.ContainsFunc(document.TeamIDs, removed) {
+			document.TeamIDs = slices.DeleteFunc(slices.Clone(document.TeamIDs), removed)
+		}
+		if slices.ContainsFunc(document.InheritedTeamIDs, removed) {
+			document.InheritedTeamIDs = slices.DeleteFunc(slices.Clone(document.InheritedTeamIDs), removed)
+		}
+	}
+	return document
 }
 
 // restoreDeletedDocument backs "Restore document" on a deleted document and
@@ -377,7 +434,8 @@ func (s *server) restoreDeletedDocument(w http.ResponseWriter, r *http.Request) 
 		if !ok {
 			return errNotFound
 		}
-		if !workspaceAdminRole(data.ViewerRole) && entry.DeletedBy.ID != data.Viewer.ID && documentRole(s, *data, document) != "owner" || apiKeyDocumentOutsideScope(r, *data, document) {
+		role := s.requestDocumentRole(r.Context(), *data, document)
+		if !adminMayRestoreDocument(s, r, *data, document) && role != "owner" && (role == "none" || entry.DeletedBy.ID != data.Viewer.ID) || apiKeyDocumentOutsideScope(r, *data, document) {
 			return store.ErrAuthForbidden
 		}
 		document.DeletedAt = nil
@@ -408,7 +466,7 @@ type documentSubscriberInput struct {
 func (s *server) listDocumentSubscribers(w http.ResponseWriter, r *http.Request) {
 	data := s.documentWorkspaceData(r)
 	document, err := documentByID(&data, r.PathValue("id"))
-	if err != nil || documentRole(s, data, *document) == "none" {
+	if err != nil || !s.projectedDocumentVisible(data, *document) {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
@@ -446,19 +504,20 @@ func (s *server) changeDocumentSubscribers(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			return err
 		}
-		role := documentRole(s, *data, *document)
+		role := s.requestDocumentRole(r.Context(), *data, *document)
 		// Anyone who can open the document may change their own
 		// subscription; changing other people's takes comment access.
 		others := slices.ContainsFunc(userIDs, func(userID string) bool { return userID != data.Viewer.ID })
 		if role == "none" || others && !canCommentDocument(role) {
 			return store.ErrAuthForbidden
 		}
+		roleFor := documentRecipientRoles(s, data, directory, *document)
 		changed := []string{}
 		for _, userID := range userIDs {
 			if directory.user(data, userID) == nil {
 				return errInvalid
 			}
-			if subscribed && documentRoleFor(s, data, directory, *document, userID) == "none" {
+			if subscribed && roleFor(userID) == "none" {
 				return errInvalid
 			}
 			was := slices.Contains(documentSubscribers(data, *document), userID)
@@ -548,38 +607,40 @@ func (s *server) setDocumentThreadSubscription(w http.ResponseWriter, r *http.Re
 	}
 	id, commentID := r.PathValue("id"), r.PathValue("commentId")
 	var saved domain.ThreadSubscription
-	err := s.store.MutateWorkspace(documentContentScope(r.Context(), id), workspaceKey(r), "document.comment_thread_subscription", id, map[string]string{"commentId": commentID, "state": input.State}, func(data *domain.Bootstrap) error {
-		document, err := documentByID(data, id)
-		if err != nil {
-			return err
-		}
-		if documentRole(s, *data, *document) == "none" {
-			return store.ErrAuthForbidden
-		}
-		rootID, ok := threadRootID(data.Comments[document.ID], commentID)
-		if !ok {
-			return errNotFound
-		}
-		mine := func(item domain.ThreadSubscription) bool {
-			return item.UserID == data.Viewer.ID && item.IssueID == document.ID && item.CommentID == rootID
-		}
-		if input.State == "" {
-			data.ThreadSubscriptions = slices.DeleteFunc(data.ThreadSubscriptions, mine)
-			return nil
-		}
-		now := time.Now().UTC()
-		if index := slices.IndexFunc(data.ThreadSubscriptions, mine); index >= 0 {
-			if data.ThreadSubscriptions[index].State == input.State {
-				saved = data.ThreadSubscriptions[index]
-				return store.ErrNoMutation
+	err := s.withDocumentCommentAccess(r, id, func(ctx context.Context, directory memberDirectory) error {
+		return s.store.MutateWorkspace(ctx, workspaceKey(r), "document.comment_thread_subscription", id, map[string]string{"commentId": commentID, "state": input.State}, func(data *domain.Bootstrap) error {
+			document, err := documentByID(data, id)
+			if err != nil {
+				return err
 			}
-			data.ThreadSubscriptions[index].State, data.ThreadSubscriptions[index].UpdatedAt = input.State, now
-			saved = data.ThreadSubscriptions[index]
+			if s.requestDocumentRole(r.Context(), *data, *document) == "none" {
+				return store.ErrAuthForbidden
+			}
+			rootID, ok := threadRootID(data.Comments[document.ID], commentID)
+			if !ok {
+				return errNotFound
+			}
+			mine := func(item domain.ThreadSubscription) bool {
+				return item.UserID == data.Viewer.ID && item.IssueID == document.ID && item.CommentID == rootID
+			}
+			if input.State == "" {
+				data.ThreadSubscriptions = slices.DeleteFunc(data.ThreadSubscriptions, mine)
+				return nil
+			}
+			now := time.Now().UTC()
+			if index := slices.IndexFunc(data.ThreadSubscriptions, mine); index >= 0 {
+				if data.ThreadSubscriptions[index].State == input.State {
+					saved = data.ThreadSubscriptions[index]
+					return store.ErrNoMutation
+				}
+				data.ThreadSubscriptions[index].State, data.ThreadSubscriptions[index].UpdatedAt = input.State, now
+				saved = data.ThreadSubscriptions[index]
+				return nil
+			}
+			saved = domain.ThreadSubscription{ID: idgen.New("thread_subscription_"), UserID: data.Viewer.ID, IssueID: document.ID, CommentID: rootID, State: input.State, CreatedAt: now, UpdatedAt: now}
+			data.ThreadSubscriptions = append(data.ThreadSubscriptions, saved)
 			return nil
-		}
-		saved = domain.ThreadSubscription{ID: idgen.New("thread_subscription_"), UserID: data.Viewer.ID, IssueID: document.ID, CommentID: rootID, State: input.State, CreatedAt: now, UpdatedAt: now}
-		data.ThreadSubscriptions = append(data.ThreadSubscriptions, saved)
-		return nil
+		})
 	})
 	if r.Method == http.MethodDelete {
 		respondMutation(w, err, http.StatusNoContent, nil)
@@ -666,7 +727,7 @@ type documentRevisionImportInput struct {
 }
 
 // importDocumentRevision (POST /api/workspace/documents/{id}/revisions/import,
-// workspace admins) adds a preserved earlier state of a document, such as a
+// workspace admins who can edit the document) adds a preserved earlier state of a document, such as a
 // backup of a body an edit replaced, to its history as a restorable version.
 // The document itself (title, body, version, links) is not changed. The
 // version is placed by its createdAt, which must be older than the
@@ -692,6 +753,9 @@ func (s *server) importDocumentRevision(w http.ResponseWriter, r *http.Request) 
 		document, err := documentByID(data, id)
 		if err != nil {
 			return err
+		}
+		if !canEditDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
+			return store.ErrAuthForbidden
 		}
 		title := document.Title
 		if input.Title != nil {

@@ -108,7 +108,7 @@ func (s *server) documentCheckpointReadBarrier(w http.ResponseWriter, r *http.Re
 			return false
 		}
 		document, err := documentByID(&read.Data, head.DocumentID)
-		if err != nil || document.ID != head.DocumentID || documentRole(s, read.Data, *document) == "none" || apiKeyDocumentOutsideScope(r, read.Data, *document) {
+		if err != nil || document.ID != head.DocumentID || s.requestDocumentRole(r.Context(), read.Data, *document) == "none" || apiKeyDocumentOutsideScope(r, read.Data, *document) {
 			read.Close()
 			return true
 		}
@@ -222,7 +222,7 @@ func (s *server) stageDocumentSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	defer read.Close()
 	document, err := documentByID(&read.Data, r.PathValue("id"))
-	if err != nil || !canEditDocument(documentRole(s, read.Data, *document)) {
+	if err != nil || !canEditDocument(s.requestDocumentRole(r.Context(), read.Data, *document)) {
 		respondMutation(w, store.ErrAuthForbidden, http.StatusOK, nil)
 		return
 	}

@@ -47,6 +47,15 @@ func issueAccessMetadata(data domain.Bootstrap) domain.Bootstrap {
 	return result
 }
 
+// Parent checks need only the privacy flag, not a copy of each team.
+func privateTeamFlags(teams []domain.Team) map[string]bool {
+	private := make(map[string]bool, len(teams))
+	for _, team := range teams {
+		private[team.ID] = team.Private
+	}
+	return private
+}
+
 // visibleIssueTeams lists the teams whose content (issues, projects,
 // documents, views) the user may read. It matches teamVisibleToUser without
 // rescanning all teams and memberships for each node; parent ownership and the
@@ -56,19 +65,22 @@ func issueAccessMetadata(data domain.Bootstrap) domain.Bootstrap {
 // sees every team and may manage its settings and members, but a private
 // team's content stays with its members — admins included — until they join.
 func visibleIssueTeams(data domain.Bootstrap, userID, role string) []string {
+	return visibleContentTeams(data, userID, role, false)
+}
+
+// An administrator's document scope also needs the content decision
+// for archived teams, before they are removed from the directory.
+func visibleContentTeams(data domain.Bootstrap, userID, role string, includeArchived bool) []string {
 	roles := make(map[string]string, len(data.TeamMembers))
 	for _, member := range data.TeamMembers {
 		if member.UserID == userID {
 			roles[member.TeamID] = member.Role
 		}
 	}
-	teams := make(map[string]domain.Team, len(data.Teams))
-	for _, team := range data.Teams {
-		teams[team.ID] = team
-	}
+	private := privateTeamFlags(data.Teams)
 	visible := make([]string, 0, len(data.Teams))
 	for _, team := range data.Teams {
-		if team.ArchivedAt != nil {
+		if !includeArchived && team.ArchivedAt != nil {
 			continue
 		}
 		if role == "app" {
@@ -80,7 +92,7 @@ func visibleIssueTeams(data domain.Bootstrap, userID, role string) []string {
 		allowed := roles[team.ID] != ""
 		settings := data.TeamSettings[team.ID]
 		if !allowed && isWorkspaceAdminRole(role) {
-			allowed = adminTeamContentVisible(teams, data.TeamSettings, roles, team)
+			allowed = adminTeamContentVisible(private, data.TeamSettings, roles, team)
 		} else if !allowed && role != "guest" {
 			access := strings.ToLower(strings.TrimSpace(settings.Access))
 			if access == "" && team.Private {
@@ -92,7 +104,7 @@ func visibleIssueTeams(data domain.Bootstrap, userID, role string) []string {
 				for parent := settings.ParentTeamID; parent != "" && !seen[parent]; parent = data.TeamSettings[parent].ParentTeamID {
 					seen[parent] = true
 					p := data.TeamSettings[parent]
-					if teams[parent].Private || strings.EqualFold(p.Access, "private") || strings.EqualFold(p.Access, "restricted") && p.ParentTeamID == "" {
+					if private[parent] || strings.EqualFold(p.Access, "private") || strings.EqualFold(p.Access, "restricted") && p.ParentTeamID == "" {
 						allowed = roles[parent] != ""
 						break
 					}
@@ -110,14 +122,14 @@ func visibleIssueTeams(data domain.Bootstrap, userID, role string) []string {
 // direct member of team may read its content. Public teams (including those
 // that require an invite to join) stay readable; a private team, or a team
 // inside a private ancestor the admin has not joined, does not.
-func adminTeamContentVisible(teams map[string]domain.Team, settings map[string]domain.TeamSettings, roles map[string]string, team domain.Team) bool {
+func adminTeamContentVisible(private map[string]bool, settings map[string]domain.TeamSettings, roles map[string]string, team domain.Team) bool {
 	if privateTeamBoundary(team, settings[team.ID]) {
 		return false
 	}
 	seen := map[string]bool{team.ID: true}
 	for parent := settings[team.ID].ParentTeamID; parent != "" && !seen[parent]; parent = settings[parent].ParentTeamID {
 		seen[parent] = true
-		if privateTeamBoundary(teams[parent], settings[parent]) {
+		if privateTeamBoundary(domain.Team{Private: private[parent]}, settings[parent]) {
 			return roles[parent] != ""
 		}
 	}
@@ -137,10 +149,7 @@ func OmitAdminPrivateTeamsFromDirectory(data *domain.Bootstrap) {
 	if !isWorkspaceAdminRole(data.ViewerRole) {
 		return
 	}
-	teams := make(map[string]domain.Team, len(data.Teams))
-	for _, team := range data.Teams {
-		teams[team.ID] = team
-	}
+	private := privateTeamFlags(data.Teams)
 	roles := make(map[string]string)
 	for _, member := range data.TeamMembers {
 		if member.UserID == data.Viewer.ID {
@@ -149,7 +158,7 @@ func OmitAdminPrivateTeamsFromDirectory(data *domain.Bootstrap) {
 	}
 	hidden := make(map[string]bool)
 	for _, team := range data.Teams {
-		if roles[team.ID] == "" && !adminTeamContentVisible(teams, data.TeamSettings, roles, team) {
+		if roles[team.ID] == "" && !adminTeamContentVisible(private, data.TeamSettings, roles, team) {
 			hidden[team.ID] = true
 		}
 	}

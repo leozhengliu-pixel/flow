@@ -32,7 +32,8 @@ func authorizationTeamPolicy(source domain.Bootstrap, ids []string) ([]domain.Te
 				settings[id] = domain.TeamSettings{ParentTeamID: value.ParentTeamID, Access: value.Access, MembershipRestriction: value.MembershipRestriction}
 			}
 			index, found := source.TeamByID[id]
-			if source.TeamByID == nil {
+			// A filtered directory can still carry the original row offsets.
+			if len(source.TeamByID) != len(source.Teams) || !found || index < 0 || index >= len(source.Teams) || source.Teams[index].ID != id {
 				index = slices.IndexFunc(source.Teams, func(team domain.Team) bool { return team.ID == id })
 				found = index != -1
 			}

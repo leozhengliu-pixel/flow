@@ -157,7 +157,7 @@ func documentSaveGrant(s *server, r *http.Request, admitted *writeAdmission) (bo
 		// Changes other than a title or a text also need the document to be
 		// among those the caller can read.
 		document := data.Documents[0]
-		role := realtimeDocumentRole(s, data, document)
+		role := s.requestDocumentRole(r.Context(), data, document)
 		if !documentTextSave(input) && (role == "none" || !store.DocumentVisible(data, document)) {
 			return false, nil
 		}
@@ -178,6 +178,11 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 		InstalledCopy:  ref != "" && documentTextSave(input), CopyFollowed: s.copyFollowsPeers(),
 		LocalViewer: s.authDisabled && workspaceKey(r) == "",
 		ProjectIDs:  documentSaveProjects(input), ReadExistingIssue: input.ProjectIDs != nil && input.IssueID == nil,
+	}
+	if ref != "" {
+		request.CheckEditorRole = func(data domain.Bootstrap, doc domain.Document) bool {
+			return canEditDocument(s.requestDocumentRole(r.Context(), data, doc)) && !apiKeyDocumentOutsideScope(r, data, doc)
+		}
 	}
 	request.PrepareEditorSave = func(ctx context.Context, data domain.Bootstrap, copyEpoch string) error {
 		if admitted := writeAdmissionFrom(ctx); admitted != nil {

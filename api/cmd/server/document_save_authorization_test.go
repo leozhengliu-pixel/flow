@@ -250,3 +250,43 @@ func TestDocumentSaveInvalidAddress(t *testing.T) {
 		}
 	}
 }
+
+// Move the epoch after the directory read, before the scoped actor read.
+// A successful comment and a refusal both need a fresh decision.
+func TestDocumentCommentEpochRetry(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
+	d := newDocumentSaves(t, f.admin, f.host, f.data.Workspace.URLKey, f.data.Teams[0].ID)
+	db := (&scaleDatabase{config: config}).sqlDB(t)
+	defer db.Close()
+	query := "UPDATE workspace_authz_epochs SET epoch=epoch+1 WHERE workspace_id=?"
+	if strings.HasPrefix(config.Driver, "postgres") {
+		query = strings.Replace(query, "?", "$1", 1)
+	}
+	for _, want := range []int{http.StatusCreated, http.StatusConflict} {
+		attempts, locks := 0, 0
+		ctx := store.ContextWithActor(workspaceFixtureContext(t.Context()), f.data.Viewer)
+		ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+			if strings.HasPrefix(q, "SELECT epoch,(SELECT generation") {
+				locks++
+			}
+			if strings.HasPrefix(q, "SELECT role,status") && strings.Contains(q, " FROM workspace_memberships WHERE workspace_id=") {
+				attempts++
+				if attempts == 1 {
+					if _, err := db.ExecContext(t.Context(), query, f.data.Workspace.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		})
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, d.path+"/comments", strings.NewReader(`{"body":"Comment","anchorId":"one"}`))
+		r.SetPathValue("id", strings.TrimPrefix(d.path, "/api/documents/"))
+		r.Header.Set("X-Workspace-Key", d.workspace)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		f.service.createDocumentComment(w, r)
+		if w.Code != want || attempts != 2 || want == http.StatusCreated && locks == 0 {
+			t.Fatalf("comment HTTP %d, want %d, actor reads=%d epoch locks=%d", w.Code, want, attempts, locks)
+		}
+	}
+}

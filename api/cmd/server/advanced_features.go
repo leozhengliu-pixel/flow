@@ -27,63 +27,95 @@ import (
 
 type documentInput = domain.DocumentInput
 
-// documentVisibleToViewer checks the document's grants and inherited access.
-func documentVisibleToViewer(s *server, data domain.Bootstrap, document domain.Document) bool {
-	return documentRole(s, data, document) != "none"
+// projectedDocumentVisible is for readers whose rows the workspace projection
+// has already judged. It shows a document that the projection kept, also when
+// a key's team filter has since taken teams out of the rows. It is no answer
+// to whether a request may change the document: documentRole is.
+func (s *server) projectedDocumentVisible(data domain.Bootstrap, document domain.Document) bool {
+	return s.projectedDocumentVisibility(data)(document)
 }
 
+func (s *server) projectedDocumentVisibility(data domain.Bootstrap) func(domain.Document) bool {
+	all := s.authDisabled || workspaceAdminRole(data.ViewerRole)
+	var grants *store.DocumentGrantEvaluator
+	return func(document domain.Document) bool {
+		if all || document.Creator.ID == data.Viewer.ID {
+			return true
+		}
+		if grants == nil {
+			grants = store.NewDocumentGrantEvaluator(data)
+		}
+		return grants.Role(document) != "none"
+	}
+}
+
+// A dropped row has no decision. Never recompute from redacted links.
+func projectedDocumentRole(document domain.Document) string {
+	if document.ProjectedRole == "" {
+		return "none"
+	}
+	return document.ProjectedRole
+}
+
+// documentRole is for a viewer without a request credential.
 func documentRole(s *server, data domain.Bootstrap, document domain.Document) string {
-	if s.authDisabled || workspaceAdminRole(data.ViewerRole) || document.Creator.ID == data.Viewer.ID {
+	if s.authDisabled {
 		return "owner"
 	}
-	best := "none"
-	// A document attached to an issue or project of a private team is scoped
-	// to that team: the workspace grant (and legacy workspace visibility)
-	// reaches only people who can read the team. User and team grants, and
-	// the document's own teams, still share it outside.
-	linkOpen := documentLinkScopeOpen(data, document)
-	// A non-empty permissions list is an explicit ACL, including the
-	// canonical owner entry added by the permissions endpoint. Documents with
-	// no permissions retain their legacy workspace-visible behavior.
-	hasExplicit := len(document.Permissions) > 0
-	for _, permission := range document.Permissions {
-		matched := permission.SubjectType == "user" && permission.SubjectID == data.Viewer.ID
-		if !matched && permission.SubjectType == "workspace" && linkOpen {
-			matched = permission.SubjectID == "" || permission.SubjectID == data.Workspace.ID || permission.SubjectID == data.Workspace.URLKey
+	if data.DocumentRolesProjected {
+		return projectedDocumentRole(document)
+	}
+	return store.DocumentRole(data, document, nil)
+}
+
+// requestDocumentRole checks the credential and both people involved in a
+// delegated write. The document always comes from the current operation.
+func (s *server) requestDocumentRole(ctx context.Context, data domain.Bootstrap, document domain.Document) string {
+	return s.resolveDocumentRole(ctx, data, document, nil)
+}
+
+// A batch lasts for one projection. Delegation needs a separate evaluator
+// because the requester has a different membership and credential.
+type documentRoleBatch struct {
+	viewer, requester *store.DocumentRoleEvaluator
+}
+
+func (s *server) resolveDocumentRole(ctx context.Context, data domain.Bootstrap, document domain.Document, batch *documentRoleBatch) string {
+	if s.authDisabled {
+		return "owner"
+	}
+	role := projectedDocumentRole(document)
+	if !data.DocumentRolesProjected {
+		key, _ := ctx.Value(apiKeyContextKey{}).(domain.APIKey)
+		if batch == nil {
+			role = store.DocumentRole(data, document, &key)
+		} else {
+			if batch.viewer == nil {
+				batch.viewer = store.NewDocumentRoleEvaluator(data, &key)
+			}
+			role = batch.viewer.Role(document)
 		}
-		if !matched && permission.SubjectType == "team" {
-			matched = viewerOnTeam(data, permission.SubjectID)
-			matched = matched || data.Viewer.App && slices.Contains(data.Viewer.AppTeamIDs, permission.SubjectID)
+	}
+	auth, _ := ctx.Value(internalRequesterAuthorizationKey{}).(internalRequesterAuthorization)
+	if id := auth.actor.AuthorizationUserID; id != "" && id != data.Viewer.ID {
+		person := auth.actor.requester
+		if person == nil || person.Viewer.ID != id {
+			return "none"
 		}
-		if matched && documentRoleRank(permission.Role) > documentRoleRank(best) {
-			best = permission.Role
+		var grant string
+		if batch == nil {
+			grant = store.DocumentRole(*person, document, nil)
+		} else {
+			if batch.requester == nil {
+				batch.requester = store.NewDocumentRoleEvaluator(*person, nil)
+			}
+			grant = batch.requester.Role(document)
+		}
+		if documentRoleRank(grant) < documentRoleRank(role) {
+			return grant
 		}
 	}
-	if best != "none" {
-		return best
-	}
-	if document.Restricted {
-		return "none"
-	}
-	if hasExplicit {
-		// A team document is listed for its teams' members (the bootstrap
-		// projection shows it), so they can always read it; editing and
-		// commenting follow the document's grants.
-		if slices.ContainsFunc(document.TeamIDs, func(teamID string) bool { return viewerOnTeam(data, teamID) }) {
-			return "viewer"
-		}
-		return "none"
-	}
-	if data.Viewer.App && slices.ContainsFunc(document.TeamIDs, func(id string) bool { return slices.Contains(data.Viewer.AppTeamIDs, id) }) {
-		return "viewer"
-	}
-	if len(document.TeamIDs) == 0 && linkOpen {
-		return "viewer"
-	}
-	if slices.ContainsFunc(document.TeamIDs, func(teamID string) bool { return viewerOnTeam(data, teamID) }) {
-		return "viewer"
-	}
-	return "none"
+	return role
 }
 
 // viewerOnTeam reports whether the viewer is a member of the team. Inside a
@@ -95,43 +127,8 @@ func viewerOnTeam(data domain.Bootstrap, teamID string) bool {
 	})
 }
 
-// documentLinkScopeOpen reports whether the viewer passes the scope the
-// document inherits from the private teams of its issue and projects (see
-// store.DocumentLinkScope): a member of one of those teams (or of a private
-// team above it), or an application installed in one, passes.
-func documentLinkScopeOpen(data domain.Bootstrap, document domain.Document) bool {
-	if len(document.InheritedTeamIDs) == 0 {
-		return true
-	}
-	return store.NewDocumentLinkScope(data.Teams, data.TeamSettings).Open(document, func(teamID string) bool {
-		if data.Viewer.App {
-			return data.Viewer.Active && slices.Contains(data.Viewer.AppTeamIDs, teamID)
-		}
-		if viewerOnTeam(data, teamID) {
-			return true
-		}
-		// Members of a private parent team read its sub-teams.
-		view := data
-		for _, id := range data.ViewerTeamIDs {
-			view.TeamMembers = append(slices.Clip(view.TeamMembers), domain.TeamMember{TeamID: id, UserID: data.Viewer.ID, Role: "member"})
-		}
-		return store.TeamContentVisible(view, teamID, data.Viewer.ID, data.ViewerRole)
-	})
-}
-
 func documentRoleRank(role string) int {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "owner":
-		return 4
-	case "editor":
-		return 3
-	case "commenter":
-		return 2
-	case "viewer":
-		return 1
-	default:
-		return 0
-	}
+	return store.DocumentRoleRank(role)
 }
 
 func canEditDocument(role string) bool    { return documentRoleRank(role) >= 3 }
@@ -147,8 +144,9 @@ func (s *server) listDocuments(w http.ResponseWriter, r *http.Request) {
 	teamID := strings.TrimSpace(r.URL.Query().Get("teamId"))
 	archived := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("archived")))
 	result := make([]domain.Document, 0, len(data.Documents))
+	visible := s.projectedDocumentVisibility(data)
 	for _, document := range data.Documents {
-		if !documentVisibleToViewer(s, data, document) {
+		if !visible(document) {
 			continue
 		}
 		if teamID != "" && !slices.Contains(document.TeamIDs, teamID) {
@@ -408,7 +406,7 @@ func syncDocumentProjectResources(data *domain.Bootstrap, document domain.Docume
 
 // inheritDocumentTeams records the teams a document inherits from the issue
 // and projects it is attached to (domain.Document.InheritedTeamIDs; their
-// private teams scope it, see documentLinkScopeOpen). The document's own
+// private teams scope it, see store.DocumentLinkScope). The document's own
 // teams and its grants are left as they are, so attaching a document when it
 // is created or later gives the same access, and the user's team choice is
 // never rewritten. The issue's team is read when the issue is loaded, else
@@ -564,7 +562,7 @@ func (s *server) documentEditError(r *http.Request, ref string) error {
 	if err != nil {
 		return nil
 	}
-	if !canEditDocument(documentRole(s, data, *document)) {
+	if !canEditDocument(s.requestDocumentRole(r.Context(), data, *document)) {
 		return store.ErrAuthForbidden
 	}
 	// The writer validates project IDs after checking the role on private
@@ -749,7 +747,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		if err != nil {
 			return err
 		}
-		if checkpoint == nil && !foldingBody && !canEditDocument(realtimeDocumentRole(s, *data, *document)) {
+		if checkpoint == nil && !foldingBody && !canEditDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		if (request.EditorSave || installedDocumentTextSave(r)) && apiKeyDocumentOutsideScope(r, *data, *document) {
@@ -1049,7 +1047,7 @@ func (s *server) restoreDocumentRevision(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			return err
 		}
-		if !canEditDocument(documentRole(s, *data, *document)) {
+		if !canEditDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		index := slices.IndexFunc(document.Revisions, func(item domain.DocumentRevision) bool { return item.ID == revisionID })
@@ -1104,7 +1102,7 @@ func (s *server) documentDeleteCallback(ctx context.Context, id string, director
 			return errNotFound
 		}
 		policy := telemetry.Begin(ctx, telemetry.DocumentWritePolicy)
-		isOwner := documentRole(s, *data, data.Documents[index]) == "owner"
+		isOwner := s.requestDocumentRole(ctx, *data, data.Documents[index]) == "owner"
 		policy.End()
 		if !isOwner {
 			return store.ErrAuthForbidden
@@ -1137,6 +1135,25 @@ func (s *server) finishDocumentDelete(w http.ResponseWriter, r *http.Request, er
 	respondMutation(w, err, http.StatusNoContent, nil)
 }
 
+// The scoped callback checks the role in its transaction. Bind its actor
+// and recipients to the same epoch and refresh both after a rollback.
+func (s *server) withDocumentCommentAccess(r *http.Request, id string, write func(context.Context, memberDirectory) error) error {
+	for range 2 {
+		directory := s.documentMemberDirectory(r)
+		ctx := documentContentScope(r.Context(), id)
+		if !s.authDisabled && s.store.RecordJournalReady() {
+			if directory.epoch == "" {
+				return store.ErrDatabaseWriteBusy
+			}
+			ctx = store.WithExpectedAuthzEpoch(ctx, directory.epoch)
+		}
+		if err := write(ctx, directory); !errors.Is(err, store.ErrResourceAccessChanged) {
+			return err
+		}
+	}
+	return store.ErrDatabaseWriteBusy
+}
+
 // Documents keep their comment threads in the same workspace comment index as
 // issues. This gives standalone docs the same threaded comment semantics
 // (replies, edits, reactions and deletion) without introducing a second model.
@@ -1153,53 +1170,55 @@ func (s *server) createDocumentComment(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	var created domain.Comment
-	directory := s.documentMemberDirectory(r)
-	err := s.store.MutateWorkspace(documentContentScope(r.Context(), id), workspaceKey(r), "document.comment_created", id, input, func(data *domain.Bootstrap) error {
-		document, err := documentByID(data, id)
-		if err != nil {
-			return err
-		}
-		if !canCommentDocument(documentRole(s, *data, *document)) {
-			return store.ErrAuthForbidden
-		}
-		comments := data.Comments[document.ID]
-		rootID := ""
-		if input.ParentID != nil {
-			parent := slices.IndexFunc(comments, func(item domain.Comment) bool { return item.ID == *input.ParentID })
-			if parent < 0 {
-				return errNotFound
+	err := s.withDocumentCommentAccess(r, id, func(ctx context.Context, directory memberDirectory) error {
+		return s.store.MutateWorkspace(ctx, workspaceKey(r), "document.comment_created", id, input, func(data *domain.Bootstrap) error {
+			input := input
+			document, err := documentByID(data, id)
+			if err != nil {
+				return err
 			}
-			// Threads are one level deep: a reply to a reply joins its root.
-			rootID = comments[parent].ID
-			if comments[parent].ParentID != nil {
-				rootID = *comments[parent].ParentID
+			if !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
+				return store.ErrAuthForbidden
 			}
-			input.ParentID = &rootID
-		}
-		if input.AnchorID != "" && slices.ContainsFunc(comments, func(item domain.Comment) bool { return item.AnchorID == input.AnchorID }) {
-			return errConflict
-		}
-		if err := refuseNewFormerMemberMentions(data, nil, input.BodyData); err != nil {
-			return err
-		}
-		now := time.Now().UTC()
-		created = domain.Comment{ID: idgen.New("document_comment_"), Version: 1, Body: strings.TrimSpace(input.Body), BodyData: input.BodyData, ParentID: input.ParentID, Reactions: map[string][]string{}, CreatedAt: now, User: data.Viewer, BotActor: viewerBotActor(data, data.Viewer), AnchorID: input.AnchorID, QuotedText: input.QuotedText}
-		data.Comments[document.ID] = append(comments, created)
-		mentioned := commentMentionIDs(data, created)
-		excerpt := notificationExcerpt(created.Body)
-		quote := created.QuotedText
-		audience := documentSubscribers(data, *document)
-		if rootID != "" {
-			watchers, muted := documentThreadAudience(data, document.ID, data.Comments[document.ID], rootID)
-			audience = append(slices.DeleteFunc(audience, func(userID string) bool { return muted[userID] }), watchers...)
-			if root := slices.IndexFunc(comments, func(item domain.Comment) bool { return item.ID == rootID }); root >= 0 {
-				quote = comments[root].QuotedText
+			comments := data.Comments[document.ID]
+			rootID := ""
+			if input.ParentID != nil {
+				parent := slices.IndexFunc(comments, func(item domain.Comment) bool { return item.ID == *input.ParentID })
+				if parent < 0 {
+					return errNotFound
+				}
+				// Threads are one level deep: a reply to a reply joins its root.
+				rootID = comments[parent].ID
+				if comments[parent].ParentID != nil {
+					rootID = *comments[parent].ParentID
+				}
+				input.ParentID = &rootID
 			}
-		}
-		audience = slices.DeleteFunc(audience, func(userID string) bool { return slices.Contains(mentioned, userID) })
-		appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentCommentMention, recipients: mentioned, comment: &created, excerpt: excerpt, quotedText: quote}, now)
-		appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentNewComment, recipients: audience, comment: &created, excerpt: excerpt, quotedText: quote}, now)
-		return nil
+			if input.AnchorID != "" && slices.ContainsFunc(comments, func(item domain.Comment) bool { return item.AnchorID == input.AnchorID }) {
+				return errConflict
+			}
+			if err := refuseNewFormerMemberMentions(data, nil, input.BodyData); err != nil {
+				return err
+			}
+			now := time.Now().UTC()
+			created = domain.Comment{ID: idgen.New("document_comment_"), Version: 1, Body: strings.TrimSpace(input.Body), BodyData: input.BodyData, ParentID: input.ParentID, Reactions: map[string][]string{}, CreatedAt: now, User: data.Viewer, BotActor: viewerBotActor(data, data.Viewer), AnchorID: input.AnchorID, QuotedText: input.QuotedText}
+			data.Comments[document.ID] = append(comments, created)
+			mentioned := commentMentionIDs(data, created)
+			excerpt := notificationExcerpt(created.Body)
+			quote := created.QuotedText
+			audience := documentSubscribers(data, *document)
+			if rootID != "" {
+				watchers, muted := documentThreadAudience(data, document.ID, data.Comments[document.ID], rootID)
+				audience = append(slices.DeleteFunc(audience, func(userID string) bool { return muted[userID] }), watchers...)
+				if root := slices.IndexFunc(comments, func(item domain.Comment) bool { return item.ID == rootID }); root >= 0 {
+					quote = comments[root].QuotedText
+				}
+			}
+			audience = slices.DeleteFunc(audience, func(userID string) bool { return slices.Contains(mentioned, userID) })
+			appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentCommentMention, recipients: mentioned, comment: &created, excerpt: excerpt, quotedText: quote}, now)
+			appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentNewComment, recipients: audience, comment: &created, excerpt: excerpt, quotedText: quote}, now)
+			return nil
+		})
 	})
 	if errors.Is(err, errConflict) {
 		writeError(w, http.StatusConflict, "a thread already uses this anchor")
@@ -1230,49 +1249,50 @@ func (s *server) updateDocumentComment(w http.ResponseWriter, r *http.Request) {
 			eventType = "document.comment_unresolved"
 		}
 	}
-	directory := s.documentMemberDirectory(r)
-	err := s.store.MutateWorkspace(documentContentScope(r.Context(), id), workspaceKey(r), eventType, id, input, func(data *domain.Bootstrap) error {
-		document, err := documentByID(data, id)
-		if err != nil {
-			return err
-		}
-		if !canCommentDocument(documentRole(s, *data, *document)) {
-			return store.ErrAuthForbidden
-		}
-		comments := data.Comments[document.ID]
-		index := slices.IndexFunc(comments, func(item domain.Comment) bool { return item.ID == commentID })
-		if index < 0 {
-			return errNotFound
-		}
-		if commentUpdateHasBody(input) && !canModerateComment(data, comments[index]) {
-			return store.ErrAuthForbidden
-		}
-		if input.ExpectedVersion != nil && comments[index].Version != *input.ExpectedVersion {
-			current = comments[index]
-			return errConflict
-		}
-		wasResolved := comments[index].Resolved
-		summaries := false
-		if len(document.TeamIDs) > 0 {
-			summaries = teamResolvedThreadSummaries(data, document.TeamIDs[0])
-		} else if len(document.ProjectIDs) > 0 {
-			if project, projectErr := fullProjectByID(data, document.ProjectIDs[0]); projectErr == nil && len(project.TeamIDs) > 0 {
-				summaries = teamResolvedThreadSummaries(data, project.TeamIDs[0])
+	err := s.withDocumentCommentAccess(r, id, func(ctx context.Context, directory memberDirectory) error {
+		return s.store.MutateWorkspace(ctx, workspaceKey(r), eventType, id, input, func(data *domain.Bootstrap) error {
+			document, err := documentByID(data, id)
+			if err != nil {
+				return err
 			}
-		}
-		if err := refuseNewFormerMemberMentions(data, comments[index].BodyData, input.BodyData); err != nil {
-			return err
-		}
-		changed := applyCommentPatch(&comments[index], input, comments, summaries)
-		updated = comments[index]
-		if !changed {
-			return store.ErrNoMutation
-		}
-		if updated.Resolved && !wasResolved && updated.ParentID == nil {
-			watchers, _ := documentThreadAudience(data, document.ID, comments, updated.ID)
-			appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentThreadResolved, recipients: watchers, comment: &updated, excerpt: notificationExcerpt(updated.Body), quotedText: updated.QuotedText}, time.Now().UTC())
-		}
-		return nil
+			if !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
+				return store.ErrAuthForbidden
+			}
+			comments := data.Comments[document.ID]
+			index := slices.IndexFunc(comments, func(item domain.Comment) bool { return item.ID == commentID })
+			if index < 0 {
+				return errNotFound
+			}
+			if commentUpdateHasBody(input) && !canModerateComment(data, comments[index]) {
+				return store.ErrAuthForbidden
+			}
+			if input.ExpectedVersion != nil && comments[index].Version != *input.ExpectedVersion {
+				current = comments[index]
+				return errConflict
+			}
+			wasResolved := comments[index].Resolved
+			summaries := false
+			if len(document.TeamIDs) > 0 {
+				summaries = teamResolvedThreadSummaries(data, document.TeamIDs[0])
+			} else if len(document.ProjectIDs) > 0 {
+				if project, projectErr := fullProjectByID(data, document.ProjectIDs[0]); projectErr == nil && len(project.TeamIDs) > 0 {
+					summaries = teamResolvedThreadSummaries(data, project.TeamIDs[0])
+				}
+			}
+			if err := refuseNewFormerMemberMentions(data, comments[index].BodyData, input.BodyData); err != nil {
+				return err
+			}
+			changed := applyCommentPatch(&comments[index], input, comments, summaries)
+			updated = comments[index]
+			if !changed {
+				return store.ErrNoMutation
+			}
+			if updated.Resolved && !wasResolved && updated.ParentID == nil {
+				watchers, _ := documentThreadAudience(data, document.ID, comments, updated.ID)
+				appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentThreadResolved, recipients: watchers, comment: &updated, excerpt: notificationExcerpt(updated.Body), quotedText: updated.QuotedText}, time.Now().UTC())
+			}
+			return nil
+		})
 	})
 	if errors.Is(err, errConflict) {
 		writeVersionConflict(w, current)
@@ -1283,26 +1303,28 @@ func (s *server) updateDocumentComment(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) deleteDocumentComment(w http.ResponseWriter, r *http.Request) {
 	id, commentID := r.PathValue("id"), r.PathValue("commentId")
-	err := s.store.MutateWorkspace(documentContentScope(r.Context(), id), workspaceKey(r), "document.comment_deleted", id, map[string]string{"commentId": commentID}, func(data *domain.Bootstrap) error {
-		document, err := documentByID(data, id)
-		if err != nil {
-			return err
-		}
-		if !canCommentDocument(documentRole(s, *data, *document)) {
-			return store.ErrAuthForbidden
-		}
-		comments := data.Comments[document.ID]
-		index := slices.IndexFunc(comments, func(item domain.Comment) bool { return item.ID == commentID })
-		if index < 0 {
-			return errNotFound
-		}
-		if !canModerateComment(data, comments[index]) {
-			return store.ErrAuthForbidden
-		}
-		data.Comments[document.ID] = slices.DeleteFunc(comments, func(item domain.Comment) bool {
-			return item.ID == commentID || item.ParentID != nil && *item.ParentID == commentID
+	err := s.withDocumentCommentAccess(r, id, func(ctx context.Context, directory memberDirectory) error {
+		return s.store.MutateWorkspace(ctx, workspaceKey(r), "document.comment_deleted", id, map[string]string{"commentId": commentID}, func(data *domain.Bootstrap) error {
+			document, err := documentByID(data, id)
+			if err != nil {
+				return err
+			}
+			if !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
+				return store.ErrAuthForbidden
+			}
+			comments := data.Comments[document.ID]
+			index := slices.IndexFunc(comments, func(item domain.Comment) bool { return item.ID == commentID })
+			if index < 0 {
+				return errNotFound
+			}
+			if !canModerateComment(data, comments[index]) {
+				return store.ErrAuthForbidden
+			}
+			data.Comments[document.ID] = slices.DeleteFunc(comments, func(item domain.Comment) bool {
+				return item.ID == commentID || item.ParentID != nil && *item.ParentID == commentID
+			})
+			return nil
 		})
-		return nil
 	})
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
@@ -1319,40 +1341,41 @@ func (s *server) toggleDocumentCommentReaction(w http.ResponseWriter, r *http.Re
 	}
 	id, commentID := r.PathValue("id"), r.PathValue("commentId")
 	var updated domain.Comment
-	directory := s.documentMemberDirectory(r)
-	err := s.store.MutateWorkspace(documentContentScope(r.Context(), id), workspaceKey(r), "document.comment_reaction_toggled", id, input, func(data *domain.Bootstrap) error {
-		document, err := documentByID(data, id)
-		if err != nil {
-			return err
-		}
-		if !canCommentDocument(documentRole(s, *data, *document)) {
-			return store.ErrAuthForbidden
-		}
-		index := slices.IndexFunc(data.Comments[document.ID], func(item domain.Comment) bool { return item.ID == commentID })
-		if index < 0 {
-			return errNotFound
-		}
-		comment := &data.Comments[document.ID][index]
-		if comment.Reactions == nil {
-			comment.Reactions = map[string][]string{}
-		}
-		users := comment.Reactions[input.Emoji]
-		added := !slices.Contains(users, data.Viewer.ID)
-		if added {
-			users = append(users, data.Viewer.ID)
-		} else {
-			users = removeString(users, data.Viewer.ID)
-		}
-		if len(users) == 0 {
-			delete(comment.Reactions, input.Emoji)
-		} else {
-			comment.Reactions[input.Emoji] = users
-		}
-		updated = *comment
-		if added {
-			appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentCommentReaction, recipients: []string{comment.User.ID}, comment: &updated, detail: input.Emoji, excerpt: notificationExcerpt(comment.Body)}, time.Now().UTC())
-		}
-		return nil
+	err := s.withDocumentCommentAccess(r, id, func(ctx context.Context, directory memberDirectory) error {
+		return s.store.MutateWorkspace(ctx, workspaceKey(r), "document.comment_reaction_toggled", id, input, func(data *domain.Bootstrap) error {
+			document, err := documentByID(data, id)
+			if err != nil {
+				return err
+			}
+			if !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
+				return store.ErrAuthForbidden
+			}
+			index := slices.IndexFunc(data.Comments[document.ID], func(item domain.Comment) bool { return item.ID == commentID })
+			if index < 0 {
+				return errNotFound
+			}
+			comment := &data.Comments[document.ID][index]
+			if comment.Reactions == nil {
+				comment.Reactions = map[string][]string{}
+			}
+			users := comment.Reactions[input.Emoji]
+			added := !slices.Contains(users, data.Viewer.ID)
+			if added {
+				users = append(users, data.Viewer.ID)
+			} else {
+				users = removeString(users, data.Viewer.ID)
+			}
+			if len(users) == 0 {
+				delete(comment.Reactions, input.Emoji)
+			} else {
+				comment.Reactions[input.Emoji] = users
+			}
+			updated = *comment
+			if added {
+				appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentCommentReaction, recipients: []string{comment.User.ID}, comment: &updated, detail: input.Emoji, excerpt: notificationExcerpt(comment.Body)}, time.Now().UTC())
+			}
+			return nil
+		})
 	})
 	respondMutation(w, err, http.StatusOK, updated)
 }
@@ -3078,7 +3101,7 @@ func (s *server) addFavorite(w http.ResponseWriter, r *http.Request) {
 		}
 		if kind == "document" {
 			document, _ := documentByID(data, id)
-			if document == nil || documentRole(s, *data, *document) == "none" {
+			if document == nil || s.requestDocumentRole(r.Context(), *data, *document) == "none" {
 				return store.ErrAuthForbidden
 			}
 		}
@@ -3119,7 +3142,7 @@ func (s *server) removeFavorite(w http.ResponseWriter, r *http.Request) {
 	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "favorite.removed", id, favoriteMutationPayload(kind, tab), func(data *domain.Bootstrap) error {
 		if kind == "document" {
 			document, _ := documentByID(data, id)
-			if document == nil || documentRole(s, *data, *document) == "none" {
+			if document == nil || s.requestDocumentRole(r.Context(), *data, *document) == "none" {
 				return store.ErrAuthForbidden
 			}
 		}
@@ -3162,7 +3185,7 @@ func (s *server) updateFavorite(w http.ResponseWriter, r *http.Request) {
 	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "favorite.updated", id, input, func(data *domain.Bootstrap) error {
 		if kind == "document" {
 			document, _ := documentByID(data, id)
-			if document == nil || documentRole(s, *data, *document) == "none" {
+			if document == nil || s.requestDocumentRole(r.Context(), *data, *document) == "none" {
 				return store.ErrAuthForbidden
 			}
 		}
@@ -3304,7 +3327,7 @@ func (s *server) addSubscription(w http.ResponseWriter, r *http.Request) {
 		}
 		if kind == "document" {
 			document, _ := documentByID(data, id)
-			if document == nil || !canCommentDocument(documentRole(s, *data, *document)) {
+			if document == nil || !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 				return store.ErrAuthForbidden
 			}
 		}
@@ -3366,7 +3389,7 @@ func (s *server) removeSubscription(w http.ResponseWriter, r *http.Request) {
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "subscription.removed", id, map[string]string{"type": kind}, func(data *domain.Bootstrap) error {
 		if kind == "document" {
 			document, _ := documentByID(data, id)
-			if document == nil || !canCommentDocument(documentRole(s, *data, *document)) {
+			if document == nil || !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 				return store.ErrAuthForbidden
 			}
 		}
@@ -3443,7 +3466,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(entry.Payload, &value) != nil {
 				return errInvalid
 			}
-			if !workspaceAdminRole(data.ViewerRole) && value.Creator.ID != data.Viewer.ID {
+			if !adminMayRestoreDocument(s, r, *data, value) && (value.Creator.ID != data.Viewer.ID || s.requestDocumentRole(r.Context(), *data, value) != "owner") {
 				return store.ErrAuthForbidden
 			}
 			restored = restoreTrashedDocument(data, entry, value)
@@ -3654,19 +3677,29 @@ func (s *server) purgeTrashEntry(w http.ResponseWriter, r *http.Request) {
 	scope, postCommit := store.WithPostCommitPlan(scope, "trash.purged")
 	err := s.store.MutateWorkspace(scope, workspaceKey(r), "trash.purged", id, nil, func(data *domain.Bootstrap) error {
 		postCommit.Reset()
+		index := slices.IndexFunc(data.Trash, inScope)
+		if index < 0 {
+			return errNotFound
+		}
+		entry := data.Trash[index]
+		if store.TrashHidden(*data)(entry) || apiKeyTrashOutsideScope(r, *data, entry) {
+			return store.ErrAuthForbidden
+		}
+		if entry.ResourceType == "document" {
+			var document domain.Document
+			if json.Unmarshal(entry.Payload, &document) != nil || document.ID == "" {
+				return errInvalid
+			}
+			if s.requestDocumentRole(r.Context(), *data, deletedDocumentPolicy(*data, document)) != "owner" {
+				return store.ErrAuthForbidden
+			}
+		}
 		documentIDs, collaborationIDs := trashedDocumentOwners(data.Trash, inScope)
 		for _, documentID := range documentIDs {
 			delete(data.Comments, documentID)
 		}
 		purgedLoopIDs, purgedUploads := trashedLoopIDs(data.Trash, inScope), trashedUploads(data.Trash, inScope)
-		before := len(data.Trash)
-		if entryIndex := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id }); entryIndex >= 0 && (store.TrashHidden(*data)(data.Trash[entryIndex]) || apiKeyTrashOutsideScope(r, *data, data.Trash[entryIndex])) {
-			return store.ErrAuthForbidden
-		}
-		data.Trash = slices.DeleteFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id })
-		if before == len(data.Trash) {
-			return errNotFound
-		}
+		data.Trash = slices.DeleteFunc(data.Trash, inScope)
 		appendAudit(data, "purged", "trash", id, nil)
 		stageTrashCleanup(postCommit, data.Workspace.URLKey, collaborationIDs, purgedLoopIDs, purgedUploads)
 		return nil

@@ -151,6 +151,8 @@ type residentDocumentEdit struct {
 	saveFence     *documentSaveFence
 	writesPolicy  bool
 	packDocument  bool
+	noticeBatch   []documentNoticeRow
+	scalarNotices bool
 }
 
 func (e *residentDocumentEdit) release() {
@@ -172,7 +174,7 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 	finish := func(reason string) (bool, error) {
 		if optimistic {
 			traceDocumentFallback(ctx, reason, "refused")
-			if outcome.deadlock {
+			if outcome.deadlock || reason == "authorization changed" {
 				return true, ErrDatabaseWriteBusy
 			}
 			if reason == residentSaveBeforeCommitDeadline {
@@ -192,6 +194,7 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 		return finish("explicit issue scope")
 	}
 	var retryUntil time.Time
+	scalarNotices := false
 	deadlineRetries := 0
 	retryWindow := documentSaveRetryWindow
 	attemptLimit := residentWriteAttempts
@@ -203,7 +206,7 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 	}
 	for attempt := 1; ; attempt++ {
 		outcome.deadlock = false
-		handled, reason, err := s.writeResidentDocumentOnce(ctx, workspace, eventType, payload, request, mutate, webhookEnabled, outcome, optimistic)
+		handled, reason, err := s.writeResidentDocumentOnce(ctx, workspace, eventType, payload, request, mutate, webhookEnabled, outcome, optimistic, scalarNotices)
 		if handled {
 			return handled, err
 		}
@@ -226,6 +229,10 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 				return finish(reason)
 			}
 			deadlineRetries++
+		} else if reason == residentNoticeKeyConflict {
+			// The scoped history may omit a stored key. Rebuild the edit
+			// and use point reads for the rest of this request.
+			scalarNotices = true
 		} else if !residentRaceReason(reason) {
 			return finish(reason)
 		}
@@ -271,6 +278,7 @@ const (
 )
 
 const (
+	residentNoticeKeyConflict        = "notice key conflict"
 	residentBehind                   = "generation behind the stored stamp"
 	residentStampMoved               = "stored stamp moved"
 	residentCopyBudget               = "installed copy work budget"
@@ -291,9 +299,9 @@ func residentRaceReason(reason string) bool {
 	return false
 }
 
-func (s *SQLiteStore) writeResidentDocumentOnce(ctx context.Context, workspace, eventType string, payload any, request *documentUpdateImageProfile, mutate func(*domain.Bootstrap) (string, error), webhookEnabled bool, outcome *residentWriteOutcome, optimistic bool) (handled bool, reason string, err error) {
+func (s *SQLiteStore) writeResidentDocumentOnce(ctx context.Context, workspace, eventType string, payload any, request *documentUpdateImageProfile, mutate func(*domain.Bootstrap) (string, error), webhookEnabled bool, outcome *residentWriteOutcome, optimistic, scalarNotices bool) (handled bool, reason string, err error) {
 	edit := &residentDocumentEdit{store: s, workspace: workspace, eventType: eventType,
-		profile: &documentUpdateImageProfile{request: request.request, scope: request.scope}, optimistic: optimistic}
+		profile: &documentUpdateImageProfile{request: request.request, scope: request.scope}, optimistic: optimistic, scalarNotices: scalarNotices}
 	defer edit.release()
 	if optimistic {
 		traceStart(ctx, "document-point")
@@ -596,6 +604,9 @@ func (e *residentDocumentEdit) runCallback(ctx context.Context, payload any, mut
 		}
 		e.lookups = lookups
 		e.owner.release = append(e.owner.release, lookups.close)
+	}
+	if err := e.prepareNoticeBatch(ctx); err != nil {
+		return err
 	}
 	return e.outputs(ctx, payload, webhookEnabled)
 }
@@ -979,6 +990,20 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 		return err
 	}
 	if e.optimistic {
+		// Discard a stale audience before taking any page locks. The final
+		// authority lock still follows the content and version locks.
+		if len(e.noticeBatch) > 0 {
+			epoch, err := readAuthzEpoch(ctx, tx, baseStamp.workspaceID)
+			if err != nil {
+				return beforeCommitReadError(ctx, err)
+			}
+			if epoch != e.authzEpoch {
+				if writeAuthorityFrom(ctx) != nil {
+					return ErrResourceAccessChanged
+				}
+				return residentFallback("authorization changed")
+			}
+		}
 		if err := e.writeNotifications(ctx, tx); err != nil {
 			return err
 		}
@@ -987,6 +1012,12 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 		}
 		if err := e.lockEditorSaveEpoch(ctx, tx); err != nil {
 			return err
+		}
+		if check := e.profile.request.CheckEditorRole; check != nil && e.saveFence.create == nil {
+			i := e.profile.documentIndex
+			if i < 0 || i >= len(e.before.Documents) || !check(e.before, e.before.Documents[i]) {
+				return ErrAuthForbidden
+			}
 		}
 		if e.unchanged {
 			return ErrNoMutation
@@ -1180,6 +1211,9 @@ func (e *residentDocumentEdit) checkLookups(ctx context.Context, tx *sqlTx) erro
 }
 
 func (e *residentDocumentEdit) writeNotifications(ctx context.Context, tx *sqlTx) error {
+	if len(e.noticeBatch) > 0 {
+		return e.writeNoticeBatch(ctx, tx)
+	}
 	if reflect.DeepEqual(e.before.Notifications, e.data.Notifications) &&
 		reflect.DeepEqual(e.before.NotificationDeliveries, e.data.NotificationDeliveries) {
 		return nil

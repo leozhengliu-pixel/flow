@@ -240,7 +240,7 @@ func TestCanonicalRecordWriterCoverage(t *testing.T) {
 		}
 	}
 	// Changes to these record and index rows must use the transaction wrapper.
-	for _, path := range []string{"personal_data.go", "workspace_purge.go", "workspace_rename.go", "issue_index_delta.go", "issue_scope_mutation.go", "team_deletion.go", "legacy_record_base.go", "document_unpack.go", "label_issue_cascade.go"} {
+	for _, path := range []string{"document_notice_batch.go", "personal_data.go", "workspace_purge.go", "workspace_rename.go", "issue_index_delta.go", "issue_scope_mutation.go", "team_deletion.go", "legacy_record_base.go", "document_unpack.go", "label_issue_cascade.go"} {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

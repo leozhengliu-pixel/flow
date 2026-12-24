@@ -76,7 +76,7 @@ func TestDocumentAttachmentAppInheritedScope(t *testing.T) {
 				if len(target.TeamIDs) != 0 || !slices.Contains(target.InheritedTeamIDs, a) || !slices.Contains(target.InheritedTeamIDs, b) {
 					t.Fatal("expected the project to supply both inherited teams")
 				}
-				if got := documentOutsideTeamList(data, auth.Key.TeamIDs, true, target); got != outside {
+				if got := !store.NewDocumentRoleEvaluator(data, &auth.Key).WithinKeyTeams(target); got != outside {
 					t.Fatalf("complete graph outside scope=%t, want %t", got, outside)
 				}
 			}

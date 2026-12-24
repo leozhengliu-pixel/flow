@@ -604,7 +604,14 @@ func (source *EventSource) projectEvent(ctx context.Context, access store.EventA
 			if source.document == nil {
 				return nil
 			}
-			if realtimeDocumentRole(&server{}, data, *source.document) == "none" || documentOutsideTeamList(data, query.AllowedTeamIDs, query.AllowedTeamsAppKey, *source.document) {
+			var credential *domain.APIKey
+			if query.AllowedTeamIDs != nil {
+				credential = &domain.APIKey{TeamRestriction: "selected", TeamIDs: query.AllowedTeamIDs}
+				if query.AllowedTeamsAppKey {
+					credential.Actor = "app"
+				}
+			}
+			if store.DocumentRole(data, *source.document, credential) == "none" {
 				if strings.Contains(event.Type, "permission") || realtimeScopeChanged(event) {
 					projected = anonymousRealtimeEvent(event)
 					break
@@ -616,7 +623,7 @@ func (source *EventSource) projectEvent(ctx context.Context, access store.EventA
 				break
 			}
 			document, _ := redactRealtimeDocumentWith(func(teamID string) bool {
-				return (query.Access == nil || query.Access.Admin || slices.Contains(query.Access.VisibleTeamIDs, teamID)) &&
+				return (query.Access == nil || slices.Contains(query.Access.VisibleTeamIDs, teamID)) &&
 					(query.AllowedTeamIDs == nil || slices.Contains(query.AllowedTeamIDs, teamID))
 			}, *source.document)
 			document.Favorite = false

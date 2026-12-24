@@ -30,7 +30,9 @@ type DocumentUpdateWriteRequest struct {
 	LocalViewer bool
 	// PrepareEditorSave refreshes request-side authorization inputs at each
 	// attempt. A nonempty epoch requires a matching notification directory.
-	PrepareEditorSave  func(context.Context, domain.Bootstrap, string) error
+	PrepareEditorSave func(context.Context, domain.Bootstrap, string) error
+	// CheckEditorRole evaluates the preimage under the document, version and policy locks.
+	CheckEditorRole    func(domain.Bootstrap, domain.Document) bool
 	EditorSessionToken string
 	BodyGeneration     *DocumentBodyGeneration
 }

@@ -139,7 +139,7 @@ func (s *server) cycleDocument(r *http.Request, data *domain.Bootstrap, id strin
 		return nil
 	}
 	doc, err := documentByID(data, id)
-	if err != nil || !documentVisibleToViewer(s, *data, *doc) || apiKeyDocumentOutsideScope(r, *data, *doc) {
+	if err != nil || s.requestDocumentRole(r.Context(), *data, *doc) == "none" || apiKeyDocumentOutsideScope(r, *data, *doc) {
 		return nil
 	}
 	return doc

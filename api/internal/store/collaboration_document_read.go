@@ -205,6 +205,10 @@ func (s *SQLiteStore) beginCollaborationDocumentRead(ctx context.Context, worksp
 			return nil
 		}
 		if userID != "" {
+			if (&resourceAccessPolicy{key: key}).selected() {
+				read.Data.DocumentRolesProjected = true
+				header.ProjectedRole = DocumentRole(policy.data, header, key)
+			}
 			var allowed bool
 			header, allowed = collaborationCredentialDocument(header, key, credentialScope)
 			if !allowed {
@@ -356,7 +360,10 @@ func (r *collaborationProjectionCapture) capture(ctx context.Context, data domai
 	if err := r.owner.reserve(ctx, cost); err != nil {
 		return err
 	}
+	// Apply archive status while the full team directory is still available.
+	// The socket uses this same membership snapshot on join and on recheck.
 	scope := viewerTeamScope(data, allowed, data.Viewer.ID, data.ViewerRole)
+	data = withoutArchivedMemberships(data)
 	r.scope = bootstrapTeamScope{
 		Teams: maps.Clone(scope.Teams), Content: maps.Clone(scope.Content),
 		AdminClosed: maps.Clone(scope.AdminClosed),
@@ -367,8 +374,9 @@ func (r *collaborationProjectionCapture) capture(ctx context.Context, data domai
 			ID: data.Viewer.ID, App: data.Viewer.App, Active: data.Viewer.Active,
 			AppTeamIDs: data.Viewer.AppTeamIDs, AppScopes: data.Viewer.AppScopes,
 		},
-		ViewerTeamIDs: data.ViewerTeamIDs,
-		TeamSettings:  maps.Clone(data.TeamSettings),
+		ArchivedDocumentTeams: scope.archivedDocumentTeams,
+		ViewerTeamIDs:         data.ViewerTeamIDs,
+		TeamSettings:          maps.Clone(data.TeamSettings),
 	}
 	if data.Teams != nil {
 		r.data.Teams = make([]domain.Team, 0, len(data.Teams))
@@ -464,7 +472,8 @@ func (r *CollaborationDocumentRead) collaborationProjection(ctx context.Context,
 			ID: data.Viewer.ID, App: data.Viewer.App, Active: data.Viewer.Active,
 			AppTeamIDs: data.Viewer.AppTeamIDs, AppScopes: data.Viewer.AppScopes,
 		},
-		ViewerRole: data.ViewerRole, ViewerTeamIDs: data.ViewerTeamIDs,
+		ArchivedDocumentTeams: data.ArchivedDocumentTeams,
+		ViewerRole:            data.ViewerRole, ViewerTeamIDs: data.ViewerTeamIDs,
 		Teams: data.Teams, TeamSettings: data.TeamSettings, TeamMembers: data.TeamMembers,
 		Documents: data.Documents,
 	}, access, nil
@@ -506,11 +515,14 @@ func collaborationCredentialDocument(document domain.Document, key *domain.APIKe
 }
 
 func documentWithinKeyTeams(document domain.Document, key *domain.APIKey, links *DocumentLinkScope) bool {
-	allowed := func(id string) bool { return slices.Contains(key.TeamIDs, id) }
+	return documentInSelectedTeams(document, key.Actor == "app", links, func(id string) bool { return slices.Contains(key.TeamIDs, id) })
+}
+
+func documentInSelectedTeams(document domain.Document, app bool, links *DocumentLinkScope, allowed func(string) bool) bool {
 	if len(document.TeamIDs) > 0 {
 		return slices.ContainsFunc(document.TeamIDs, allowed)
 	}
-	if key.Actor != "app" || !slices.ContainsFunc(document.InheritedTeamIDs, allowed) {
+	if !app || !slices.ContainsFunc(document.InheritedTeamIDs, allowed) {
 		return false
 	}
 	closed := links.ClosedTeams(document)

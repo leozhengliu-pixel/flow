@@ -75,7 +75,7 @@ func TestScaleDocumentAccessPermissionsGolden(t *testing.T) {
 				edit        [4]int
 			}{
 				{"admin", "", f.admin, []string{"open", "secret", "inherited", "closed"}, [4]int{200, 200, 200, 200}, [4]int{200, 200, 200, 200}},
-				{"admin-private-outsider", "", admin, []string{"open", "secret"}, [4]int{200, 200, 404, 404}, [4]int{200, 200, 200, 200}},
+				{"admin-private-outsider", "", admin, []string{"open", "secret"}, [4]int{200, 200, 404, 404}, [4]int{200, 200, 403, 403}},
 				{"member-private-outsider", "", member, []string{"open", "secret"}, [4]int{200, 200, 404, 404}, [4]int{200, 200, 403, 403}},
 				{"guest-explicit", "", guest, []string{"open", "secret", "inherited"}, [4]int{200, 200, 200, 404}, [4]int{200, 200, 403, 403}},
 				{"subteam-inheritance", "", inherited, []string{"open", "secret", "inherited", "closed"}, [4]int{200, 200, 200, 200}, [4]int{200, 200, 200, 200}},

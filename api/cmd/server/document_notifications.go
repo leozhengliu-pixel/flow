@@ -229,74 +229,44 @@ func (directory memberDirectory) user(data *domain.Bootstrap, id string) *domain
 // documentRoleFor evaluates the document role another workspace member has,
 // so notifications never reach someone who cannot open the document.
 func documentRoleFor(s *server, data *domain.Bootstrap, directory memberDirectory, document domain.Document, userID string) string {
-	user := directory.user(data, userID)
-	if user == nil {
-		return "none"
-	}
-	view := *data
-	view.Viewer = *user
-	// ViewerTeamIDs are the acting viewer's own memberships, read for the
-	// callback; anyone else is judged by their own memberships, never the
-	// actor's or stale snapshot TeamMembers rows.
-	if userID != data.Viewer.ID {
-		view.ViewerTeamIDs = directory.teams[userID]
-		if directory.loaded {
-			view.TeamMembers = slices.DeleteFunc(slices.Clone(view.TeamMembers), func(member domain.TeamMember) bool {
-				return member.UserID == userID
-			})
+	return documentRecipientRoles(s, data, directory, document)(userID)
+}
+
+// All recipients share the document's teams and ancestors. Each recipient
+// still needs a separate viewer scope and their own user grants.
+func documentRecipientRoles(s *server, data *domain.Bootstrap, directory memberDirectory, document domain.Document) func(string) string {
+	policy := store.DocumentRolePolicy(*data, document)
+	return func(userID string) string {
+		user := directory.user(data, userID)
+		if user == nil {
+			return "none"
 		}
-	}
-	view.ViewerRole = directory.roles[userID]
-	if view.ViewerRole == "" {
-		for _, member := range data.Members {
-			if member.User.ID == userID {
-				view.ViewerRole = member.Role
-				break
+		view := policy
+		view.Viewer = *user
+		view.DocumentRolesProjected = false
+		// ViewerTeamIDs are the acting viewer's own memberships, read for the
+		// callback; anyone else is judged by their own memberships, never the
+		// actor's or stale snapshot TeamMembers rows.
+		if userID != data.Viewer.ID {
+			view.ViewerTeamIDs = directory.teams[userID]
+			if directory.loaded {
+				view.TeamMembers = nil
 			}
 		}
-	}
-	// Workspace admins read every document except those only in private teams
-	// that stay closed to them, as the bootstrap projection decides. A closed
-	// document is judged like a member's: by grants and team membership.
-	if workspaceAdminRole(view.ViewerRole) && documentAdminClosed(view, document) {
-		view.ViewerRole = "member"
-	}
-	return documentRole(s, view, document)
-}
-
-// documentAdminClosed reports whether one of the document's active teams
-// (or an inherited private-team link) keeps its content from the viewer
-// although they administer the workspace (the projection's AdminClosed set).
-func documentAdminClosed(view domain.Bootstrap, document domain.Document) bool {
-	if len(document.TeamIDs) == 0 && len(document.InheritedTeamIDs) == 0 {
-		return false
-	}
-	view.TeamMembers = slices.Clone(view.TeamMembers)
-	for _, id := range view.ViewerTeamIDs {
-		view.TeamMembers = append(view.TeamMembers, domain.TeamMember{TeamID: id, UserID: view.Viewer.ID, Role: "member"})
-	}
-	if slices.ContainsFunc(document.TeamIDs, func(teamID string) bool {
-		index := slices.IndexFunc(view.Teams, func(team domain.Team) bool { return team.ID == teamID })
-		if index < 0 || view.Teams[index].ArchivedAt != nil {
-			return false
+		view.ViewerRole = directory.roles[userID]
+		if view.ViewerRole == "" {
+			for _, member := range data.Members {
+				if member.User.ID == userID {
+					view.ViewerRole = member.Role
+					break
+				}
+			}
 		}
-		return !store.TeamContentVisible(view, teamID, view.Viewer.ID, view.ViewerRole)
-	}) {
-		return true
+		if s.authDisabled {
+			return "owner"
+		}
+		return store.NewDocumentRoleEvaluator(view, nil).Role(document)
 	}
-	if len(document.InheritedTeamIDs) > 0 {
-		memberView := view
-		memberView.ViewerRole = "member"
-		return !documentLinkScopeOpen(memberView, document)
-	}
-	return false
-}
-
-func realtimeDocumentRole(s *server, data domain.Bootstrap, document domain.Document) string {
-	if workspaceAdminRole(data.ViewerRole) && documentAdminClosed(data, document) {
-		data.ViewerRole = "member"
-	}
-	return documentRole(s, data, document)
 }
 
 func redactRealtimeDocumentWith(teamAllowed func(string) bool, document domain.Document) (domain.Document, bool) {
@@ -323,15 +293,11 @@ func redactRealtimeDocument(r *http.Request, data domain.Bootstrap, document dom
 		hasSelectedKey = true
 		allowedKeyTeams = key.TeamIDs
 	}
-	isAdmin := workspaceAdminRole(data.ViewerRole)
 	return redactRealtimeDocumentWith(func(teamID string) bool {
 		if hasSelectedKey && !slices.Contains(allowedKeyTeams, teamID) {
 			return false
 		}
-		if isAdmin {
-			return true
-		}
-		return slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID })
+		return store.TeamContentVisible(data, teamID, data.Viewer.ID, data.ViewerRole)
 	}, document)
 }
 
@@ -358,6 +324,7 @@ func appendDocumentNotifications(s *server, data *domain.Bootstrap, document dom
 	if title == "" {
 		title = "Untitled document"
 	}
+	roleFor := documentRecipientRoles(s, data, notice.directory, document)
 	seen := map[string]bool{}
 	for _, recipientID := range notice.recipients {
 		if recipientID == "" || seen[recipientID] || recipientID == actor.ID || formerMember(data, recipientID) {
@@ -368,7 +335,7 @@ func appendDocumentNotifications(s *server, data *domain.Bootstrap, document dom
 		if recipient == nil || recipient.App {
 			continue
 		}
-		if documentRoleFor(s, data, notice.directory, document, recipientID) == "none" {
+		if roleFor(recipientID) == "none" {
 			continue
 		}
 		preferences, ok := data.NotificationPreferences[recipientID]

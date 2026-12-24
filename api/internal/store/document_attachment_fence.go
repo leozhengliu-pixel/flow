@@ -137,11 +137,7 @@ func (f *documentAttachmentFence) inputs(ctx context.Context, a *smallRecordAtte
 	if err := a.readMemberTeams(ctx, actor.ID, func(id string) { data.ViewerTeamIDs = append(data.ViewerTeamIDs, id) }); err != nil {
 		return err
 	}
-	document := data.Documents[0]
-	fields := []string{"workspace", "workspaceSettings"}
-	if !isWorkspaceAdminRole(data.ViewerRole) && document.Creator.ID != actor.ID && len(document.InheritedTeamIDs) > 0 {
-		fields = append(fields, "teams", "teamSettings")
-	}
+	fields := []string{"workspace", "workspaceSettings", "teams", "teamSettings"}
 	policy, stamp, _, err := a.store.readResidentWorkspacePolicy(ctx, a.tx, a.workspace, func(n uint64) error { return a.owner.reserve(ctx, n) }, true, fields...)
 	if err != nil {
 		return err

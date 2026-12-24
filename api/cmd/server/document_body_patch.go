@@ -234,7 +234,7 @@ func (s *server) documentBodyHead(ctx context.Context, workspace, id, userID str
 	return documentBodyHead{
 		collaboration: strings.Clone(firstNonEmpty(document.CollaborationID, document.ID)),
 		version:       document.Version, contentVersion: document.ContentVersion,
-		role: strings.Clone(realtimeDocumentRole(s, data, *document)),
+		role: strings.Clone(s.requestDocumentRole(ctx, data, *document)),
 	}, nil
 }
 

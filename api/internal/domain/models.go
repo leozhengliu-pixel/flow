@@ -661,6 +661,8 @@ type Document struct {
 	CollaborationID string `json:"collaborationId,omitempty"`
 	// DeletedAt is only set on a document read back from "Recently deleted".
 	DeletedAt *time.Time `json:"deletedAt,omitempty"`
+	// ProjectedRole belongs only to this copy in a credential projection.
+	ProjectedRole string `json:"-"`
 }
 
 // DocumentEditor is the display identity of the actor who last saved a document.
@@ -2762,6 +2764,8 @@ type TrashEntry struct {
 	// Links are what the deletion detached from other records; restoring
 	// re-attaches them. Server-side only (stripped from viewer projections).
 	Links *TrashLinks `json:"links,omitempty"`
+	// ProjectedDocumentRole belongs to this payload, even when a live copy exists.
+	ProjectedDocumentRole string `json:"-"`
 }
 
 type ImportJob struct {
@@ -3085,7 +3089,14 @@ type Bootstrap struct {
 	// ViewerTeamIDs are the acting viewer's teams read from the membership
 	// records while a mutation's authorization callback runs; the stored
 	// snapshot's TeamMembers can lag those records. Not serialized.
-	ViewerTeamIDs         []string                 `json:"-"`
+	ViewerTeamIDs []string `json:"-"`
+	// ArchivedDocumentTeams records whether each archived team is closed
+	// to this administrator after projection drops the team rows. An absent
+	// ID has no archived row, which also matters for deleted project links.
+	ArchivedDocumentTeams map[string]bool `json:"-"`
+	// Only rows retained by this projection carry a role.
+	DocumentRolesProjected bool `json:"-"`
+
 	ActivityHistoryLoader ActivityHistoryLoader    `json:"-"`
 	ActivityHistoryHeads  map[string]ActivityEvent `json:"-"`
 	ActivityHistoryError  error                    `json:"-"`
