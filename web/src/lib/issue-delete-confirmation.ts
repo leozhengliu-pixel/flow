@@ -1,5 +1,6 @@
 import { withTrashRetention } from '@/lib/trash-retention'
-import type { Issue } from '@/types/flow'
+import { viewerCanEditIssue } from './issue-edit-access'
+import type { BootstrapData, Issue } from '@/types/flow'
 
 type Translate = (value: string) => string
 
@@ -8,16 +9,15 @@ export const ISSUE_DELETE_DESCRIPTION = 'Deleted issues are available in the "Re
 
 /** The issue delete body, translated, with the trash retention filled in. */
 export function issueDeleteDescription(t: Translate = value => value) {
-  return withTrashRetention(t(ISSUE_DELETE_DESCRIPTION))
+  return t('Sub-issues you can’t edit will stay without a parent.') + ' ' + withTrashRetention(t(ISSUE_DELETE_DESCRIPTION))
 }
 
-/**
- * The reference app's confirmation for deleting one issue: 'Delete "ENG-1 – Title"?', or with its sub-issues (they are deleted,
- * and restored, with it) 'Delete "ENG-1 – Title" and 2 sub-issues?'.
- */
-export function issueDeleteConfirmation(issue: Pick<Issue, 'identifier' | 'title' | 'subIssueIds'>, t: Translate) {
+export const issueDeleteNotice = (t: Translate) => t('Deletion complete')
+
+export function issueDeleteConfirmation(issue: Pick<Issue, 'identifier' | 'title' | 'subIssueIds'>, t: Translate, data?: BootstrapData) {
   const name = `${issue.identifier} – ${issue.title}`
-  const count = issue.subIssueIds?.length ?? 0
+  const children = new Set(issue.subIssueIds)
+  const count = data?.issues.filter(child => children.has(child.id) && viewerCanEditIssue(child, data, false)).length ?? 0
   const title = count === 0
     ? t('Delete "{name}"?').replace('{name}', () => name)
     : t(count === 1 ? 'Delete "{name}" and 1 sub-issue?' : 'Delete "{name}" and {count} sub-issues?').replace('{name}', () => name).replace('{count}', () => String(count))

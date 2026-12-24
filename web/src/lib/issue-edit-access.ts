@@ -9,12 +9,12 @@ type EditAccessData = Pick<BootstrapData, 'viewer' | 'viewerRole' | 'teamMembers
  * outside the team of a public team's issue). When the data does not say who is in which team, the controls stay
  * available and the server refuses what is not allowed.
  */
-export function viewerCanEditIssue(issue: Pick<Issue, 'creator' | 'team' | 'permissions'>, data: EditAccessData): boolean {
+export function viewerCanEditIssue(issue: Pick<Issue, 'creator' | 'team' | 'permissions'>, data: EditAccessData, assumeMembership = true): boolean {
   const viewerId = data.viewer.id
   if (data.viewerRole === 'admin' || data.viewerRole === 'owner') return true
   if (issue.creator?.id === viewerId) return true
   const teams = data.teamMembers ?? []
-  if (!teams.length) return true
+  if (!teams.length && assumeMembership) return true
   if (teams.some(member => member.teamId === issue.team.id && member.userId === viewerId)) return true
   return grantsEditing(issue, data)
 }

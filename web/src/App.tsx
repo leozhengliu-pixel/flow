@@ -331,7 +331,7 @@ import {
 import { findDocumentBySlugSuffix } from "@/lib/document-slug";
 import { findBySlugRef, findLoopByRef } from "@/lib/resource-slug";
 import { rememberTeamHomeTab, teamHomeTab, teamHomeTabOf, teamHomeTabPath } from "@/lib/team-home-tab";
-import { issueDeleteDescription } from "@/lib/issue-delete-confirmation";
+import { issueDeleteDescription, issueDeleteNotice } from "@/lib/issue-delete-confirmation";
 import { OPEN_COMMAND_MENU_EVENT } from "@/components/command/command-context";
 import type { CommandPage } from "@/components/command/context-commands";
 import { navigationPageLabels } from "@/components/command/navigation-commands";
@@ -2839,6 +2839,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const removeSelected = async () => {
     if (!data || !selectedIssue) return;
     await run(() => deleteIssue(selectedIssue.id), "Could not delete issue");
+    toast.success(issueDeleteNotice(translateTitle));
     setData((current) =>
       current
         ? deriveResourceCounts({
@@ -3424,6 +3425,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const deleteInboxIssue = async (issue: Issue) => {
     await run(() => deleteIssue(issue.id), "Could not delete issue");
+    toast.success(issueDeleteNotice(translateTitle));
     setData((current) =>
       current
         ? {
@@ -4766,7 +4768,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const batchDelete = async () => {
     if (
       !(await confirmAction(`Delete ${selected.size} selected issues?`, {
-        description: issueDeleteDescription(),
+        description: issueDeleteDescription(translateTitle),
         confirmLabel: "Delete",
       }))
     )
@@ -4775,6 +4777,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       () => Promise.all([...selected].map((id) => deleteIssue(id).catch((error) => { if (!(error instanceof ApiError && error.status === 404)) throw error; }))),
       "Could not delete selected issues",
     );
+    toast.success(issueDeleteNotice(translateTitle));
     setData((current) =>
       current
         ? {
@@ -4878,6 +4881,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       () => Promise.all(ids.map((id) => deleteIssue(id).catch((error) => { if (!(error instanceof ApiError && error.status === 404)) throw error; }))),
       "Could not delete issues",
     );
+    toast.success(issueDeleteNotice(translateTitle));
     setData((current) =>
       current
         ? {
@@ -5118,6 +5122,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         onIssueAccessLost={dropInaccessibleIssue}
         onDelete={async () => {
           await run(() => deleteIssue(issue.id), "Could not delete issue");
+          toast.success(issueDeleteNotice(translateTitle));
           setData((current) =>
             current
               ? {

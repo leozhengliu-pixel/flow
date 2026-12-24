@@ -279,7 +279,7 @@ function issueCommands({ context, data, page, query, handlers, close, t, refs, i
     ...(data.viewerRole !== 'guest' ? [{ id: 'ctx-team', label: 'Move to team…', icon: <Users/>, shortcut: ['⌘', '⇧', 'M'], keywords: 'transfer', page: { id: 'team' as const, label: 'Move to team…' } }] : []),
     { id: 'ctx-archive', label: 'Archive', icon: <Archive/>, keywords: 'close', run: choose(() => apply({ archived: true })) },
     ...(handlers.onDeleteIssues || (single && context.onDelete) ? [{ id: 'ctx-delete', label: 'Delete', icon: <Trash2/>, shortcut: ['⌘', '⌫'], keywords: 'remove', run: choose(async () => {
-      const title = single && first ? issueDeleteConfirmation(first, t).title : `${t('Delete')} ${ids.length} ${t('issues')}?`
+      const title = single && first ? issueDeleteConfirmation(first, t, data).title : `${t('Delete')} ${ids.length} ${t('issues')}?`
       if (!await confirmAction(title, { description: issueDeleteDescription(t), confirmLabel: t('Delete') })) return
       if (single && context.onDelete) await context.onDelete().catch(() => undefined)
       else await handlers.onDeleteIssues?.(ids).catch(() => undefined)

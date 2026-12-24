@@ -11,6 +11,15 @@ import (
 	"flow/api/internal/store"
 )
 
+func (s *server) familyEditor(r *http.Request) func(domain.Bootstrap, domain.Issue) bool {
+	teams, limited := requestKeyTeams(r)
+	return func(data domain.Bootstrap, issue domain.Issue) bool {
+		return s.authDisabled || (!limited || slices.Contains(teams, issue.Team.ID)) &&
+			(store.TeamContentVisible(data, issue.Team.ID, data.Viewer.ID, data.ViewerRole) || issueGrantedRole(data, issue) != "") &&
+			issuePermissionRank(issueRole(s, data, issue)) >= issuePermissionRank("editor")
+	}
+}
+
 func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := r.PathValue("id")
@@ -29,7 +38,8 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 	var trashed, documentIDs []string
 	payload := map[string]any{"id": id}
 	ctx, postCommit := store.WithPostCommitPlan(ctx, "issue.deleted")
-	mutate := func(data *domain.Bootstrap) error {
+	authorize := s.familyEditor(r)
+	mutate := func(data *domain.Bootstrap, descendants []string) error {
 		postCommit.Reset()
 		if issueIndexByID(data, id) < 0 {
 			return errNotFound
@@ -42,9 +52,11 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		// Trash sub-issues deepest first. Keep detaches direct children.
-		var descendants, children []string
+		var children []string
 		if !keep {
-			descendants = issueDescendants(data, id)
+			if !bounded || !records {
+				descendants = issueDescendants(data, id, authorize)
+			}
 			for _, issue := range data.Issues {
 				if issue.ParentID != nil && *issue.ParentID == id {
 					children = append(children, issue.ID)
@@ -86,16 +98,14 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 				selection.Key = &key
 			}
 		}
-		err = s.store.DeleteIssueScoped(ctx, workspace, selection, payload, func(data domain.Bootstrap, issue domain.Issue) bool {
-			return issuePermissionRank(issueRole(s, data, issue)) >= issuePermissionRank("editor")
-		}, mutate)
+		err = s.store.DeleteIssueScoped(ctx, workspace, selection, payload, authorize, mutate)
 	} else {
 		if records && !keep {
 			// The scoped writer loads the whole sub-issue family, not only
 			// the direct children, so nested sub-issues are trashed too.
 			ctx = store.WithIssueDeleteFamily(ctx)
 		}
-		err = s.store.MutateWorkspace(ctx, workspace, "issue.deleted", id, payload, mutate)
+		err = s.store.MutateWorkspace(ctx, workspace, "issue.deleted", id, payload, func(data *domain.Bootstrap) error { return mutate(data, nil) })
 	}
 	if errors.Is(err, store.ErrAuthForbidden) && errors.Is(err, store.ErrResourceAccessChanged) {
 		writeError(w, http.StatusForbidden, "This resource is outside your teams")

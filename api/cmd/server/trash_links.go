@@ -227,7 +227,7 @@ func trashIssue(data *domain.Bootstrap, id, deletedWith string, children []strin
 
 // issueDescendants lists the sub-issues of an issue, recursively, parents
 // before their children.
-func issueDescendants(data *domain.Bootstrap, id string) []string {
+func issueDescendants(data *domain.Bootstrap, id string, authorize func(domain.Bootstrap, domain.Issue) bool) []string {
 	result := []string{}
 	seen := map[string]bool{id: true}
 	queue := []string{id}
@@ -235,7 +235,7 @@ func issueDescendants(data *domain.Bootstrap, id string) []string {
 		parent := queue[0]
 		queue = queue[1:]
 		for _, issue := range data.Issues {
-			if issue.ParentID != nil && *issue.ParentID == parent && !seen[issue.ID] {
+			if issue.ParentID != nil && *issue.ParentID == parent && !seen[issue.ID] && authorize(*data, issue) {
 				seen[issue.ID] = true
 				result = append(result, issue.ID)
 				queue = append(queue, issue.ID)
