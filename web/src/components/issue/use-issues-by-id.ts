@@ -2,7 +2,7 @@ import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { retryRead, transientReadFailure } from '@/lib/read-retry'
 import { useEffect, useMemo, useState } from 'react'
-import { fetchIssueRecord } from '@/lib/api'
+import { ApiError, fetchIssueRecord } from '@/lib/api'
 import { useIssueQueryRefresh } from '@/hooks/use-issue-record-groups'
 import type { BootstrapData, Issue } from '@/types/flow'
 
@@ -32,6 +32,11 @@ export function useIssuesById(ids: (string | undefined)[], data?: { issues: Issu
           try {
             issue = await fetchIssueRecord(key, controller.signal, workspaceKey)
           } catch (error) {
+            if (error instanceof ApiError && error.status === 401) {
+              if (!controller.signal.aborted) setResult(undefined)
+              controller.abort()
+              return
+            }
             if (transientReadFailure(error)) { failed.push(key); failure = error; continue }
           }
           if (controller.signal.aborted) return
@@ -45,7 +50,7 @@ export function useIssuesById(ids: (string | undefined)[], data?: { issues: Issu
       }))
       pending = failed
       if (failed.length) throw failure
-    }).catch(() => undefined)
+    }).catch(() => { if (!controller.signal.aborted) setResult(undefined) })
     return () => controller.abort()
   }, [missing, scope, workspaceKey, refresh])
   return useMemo(() => {

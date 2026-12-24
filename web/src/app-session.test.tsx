@@ -200,3 +200,19 @@ it.each([401, 403, 404])('stops workspace recovery on %i', async status => {
   await advance(60_000)
   expect(read).toHaveBeenCalledTimes(2)
 })
+
+it('cancels the cached workspace wait before signing out', async () => {
+  vi.useFakeTimers()
+  writeNavigationCache(viewer.id, 'workspace', makeBootstrap({ userSettings: {} }))
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap').mockRejectedValue(new ApiError('busy', 503))
+  await openPage('/workspace/settings/account/preferences')
+  const before = read.mock.calls.length
+  let finish!: () => void
+  vi.stubGlobal('fetch', () => new Promise<Response>(resolve => { finish = () => resolve(new Response(null, { status: 204 })) }))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Sign out' })))
+  try {
+    window.dispatchEvent(new Event('online'))
+    await advance(3000)
+    expect(read).toHaveBeenCalledTimes(before)
+  } finally { await act(async () => finish()) }
+})

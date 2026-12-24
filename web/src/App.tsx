@@ -398,7 +398,7 @@ import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVi
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { readRetryDelay, transientReadFailure } from '@/lib/read-retry'
-import { isConnectivityError, realtimeClientId } from '@/lib/api-client'
+import { cancelPendingReads, isConnectivityError, realtimeClientId } from '@/lib/api-client'
 import { loadViewerDrafts } from '@/lib/viewer-drafts'
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
@@ -613,7 +613,21 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }));
   useLayoutEffect(() => localStoreShadow.listen(), [localStoreShadow]);
   const startupRequest = useRef<ReturnType<typeof takeStartup> | undefined>(undefined);
+  const cancelWorkspaceRead = useRef<(() => void) | undefined>(undefined);
+  const resetWorkspaceReads = useCallback(() => {
+    cancelPendingReads();
+    cancelWorkspaceRead.current?.();
+    bootstrapRequest.current?.controller.abort();
+    bootstrapRequest.current?.release();
+    bootstrapRequest.current = null;
+    bootstrapFailures.current = { key: '', count: 0 };
+    refusedBootstrap.current = undefined;
+    retryWorkspace.current = undefined;
+    setSnapshotConfirmationRetry(undefined);
+    setError(false);
+  }, []);
   const endSession = useCallback((previousViewerId?: string) => {
+    resetWorkspaceReads();
     if (!sessionViewerRef.current) {
       if (startupRequest.current) markSignedOut();
       return;
@@ -628,7 +642,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setData(null);
     setAccount(null);
     setSession(null);
-  }, [localStoreShadow]);
+  }, [localStoreShadow, resetWorkspaceReads]);
   useEffect(() => onLocalStoreSessionEnd(endSession, () => sessionViewerRef.current), [endSession]);
   useEffect(() => () => localStoreShadow.stop(), [localStoreShadow]);
   useEffect(() => localStoreShadow.scope(session?.user.id, data?.workspace.urlKey), [localStoreShadow, session?.user.id, data?.workspace.urlKey]);
@@ -1035,6 +1049,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
   }, []);
   const handleAuthenticated = useCallback((authenticated: AuthSession, returnTo?: string) => {
+    resetWorkspaceReads();
     const viewerId = authenticated.user.id;
     const previousViewerId = sessionViewerRef.current;
     if (previousViewerId && previousViewerId !== viewerId) clearNavigationCache(previousViewerId);
@@ -1048,7 +1063,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setError(false);
     navigateTo(authReturnPath(returnTo), { replace: true });
     refreshAfterConfirmedWrite(loadAccount);
-  }, [loadAccount, navigateTo]);
+  }, [loadAccount, navigateTo, resetWorkspaceReads]);
   const refreshAccountAfterWrite = (viewerId: string) => refreshAfterConfirmedWrite(async () => {
     const next = await fetchAccountBootstrap();
     if (sessionViewerRef.current !== viewerId || next.viewer.id !== viewerId) return;
@@ -1060,6 +1075,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const workspaces = current.workspaces.filter(item => item.workspace.id !== membership.workspace.id);
       return { ...current, workspaces: [...workspaces, membership], lastWorkspaceKey: membership.workspace.urlKey };
     });
+  };
+  const signOut = async () => {
+    resetWorkspaceReads();
+    await logoutAccount();
+    endSession();
+    navigateTo('/login', { replace: true });
   };
   const load = async () => {
     if (retryWorkspace.current) return retryWorkspace.current();
@@ -1536,12 +1557,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         }
         setError(syncSurface === 'projects-page' ? { projectRequestKey: requestKey } : true);
       });
-    return () => { cancelled = true;
+    const cancel = () => { cancelled = true;
       window.removeEventListener('online', wake);
       document.removeEventListener('visibilitychange', visible);
       retryWorkspace.current = undefined;
       if (retryTimer !== undefined) { clearTimeout(retryTimer); setSnapshotConfirmationRetry(undefined); }
     };
+    cancelWorkspaceRead.current = cancel;
+    return () => { cancel(); cancelWorkspaceRead.current = undefined; };
   }, [account, bootstrapRetry, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow]);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
@@ -5811,14 +5834,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       onOpenSettings={(page = 'workspace') => navigateTo(settingsPath(snapshot.workspace.urlKey, snapshot.viewerRole === 'admin' ? page : 'preferences'))}
       onSwitchWorkspace={switchWorkspace}
       onCreateWorkspace={() => navigateTo(workspaceOnboardingPath())}
-      onLogout={async () => {
-        await logoutAccount();
-        setSession(null);
-        setAccount(null);
-        setData(null);
-        clearNavigationCache();
-        navigateTo('/login', { replace: true });
-      }}
+      onLogout={signOut}
     />
   );
   const workspaceIssuePage = (snapshot: BootstrapData, onOpenIssue?: IssueExplorerPageProps['onOpenIssue']) => {
@@ -5981,14 +5997,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               workspace ? `/${encodeURIComponent(workspace.urlKey)}` : "/",
             );
           }}
-          onLogout={async () => {
-            await logoutAccount();
-            setSession(null);
-            setAccount(null);
-            setData(null);
-            clearNavigationCache();
-            navigateTo("/login", { replace: true });
-          }}
+          onLogout={signOut}
         />
       </Suspense>
     );
@@ -6084,14 +6093,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           requestedWorkspaceKey ? (
             <OrganizationNotFound
               orgKey={requestedWorkspaceKey}
-              onLogout={async () => {
-                await logoutAccount();
-                setSession(null);
-                setAccount(null);
-                setData(null);
-                clearNavigationCache();
-                navigateTo("/login", { replace: true });
-              }}
+              onLogout={signOut}
             />
           ) : (
             <ErrorState retry={load} />
@@ -6187,14 +6189,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           onEditAPIKey={(key) =>
             navigateTo(apiKeyEditPath(data.workspace.urlKey, key.id))
           }
-          onLogout={async () => {
-            await logoutAccount();
-            setSession(null);
-            setAccount(null);
-            setData(null);
-            clearNavigationCache();
-            navigateTo("/login", { replace: true });
-          }}
+          onLogout={signOut}
           onNavigateAgent={() => navigateTo(agentPath(data.workspace.urlKey))}
           onOpenAgentHistory={() =>
             navigateTo(`${agentPath(data.workspace.urlKey)}?history=1`)
@@ -7037,14 +7032,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         {!workspaceValid && (
           <OrganizationNotFound
             orgKey={requestedWorkspaceKey || data.workspace.urlKey}
-            onLogout={async () => {
-              await logoutAccount();
-              setSession(null);
-              setAccount(null);
-              setData(null);
-              clearNavigationCache();
-              navigateTo("/login", { replace: true });
-            }}
+            onLogout={signOut}
           />
         )}
         {workspaceValid && !teamValid && (

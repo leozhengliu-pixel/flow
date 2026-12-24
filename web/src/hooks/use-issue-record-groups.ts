@@ -1,5 +1,5 @@
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
-import { retryRead, transientReadFailure } from '@/lib/read-retry'
+import { readRefused, retryRead, transientReadFailure } from '@/lib/read-retry'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useEffect, useState } from 'react'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
@@ -61,7 +61,7 @@ export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, quer
     }
     void (windowRefresh ? batch() : retryRead(abort.signal, batch)).then(groups => {
       if (!abort.signal.aborted) setResult({ scope, groups })
-    }, () => { if (!abort.signal.aborted && !windowRefresh) setResult(undefined) })
+    }, error => { if (!abort.signal.aborted && (!windowRefresh || readRefused(error))) setResult(undefined) })
     return () => abort.abort()
   }, [scope, workspaceKey, queryKey, refresh, data?.issueCollectionRevision, windowRefresh])
   return queryKey && result?.scope === scope ? result.groups : undefined

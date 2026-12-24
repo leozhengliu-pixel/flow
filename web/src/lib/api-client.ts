@@ -50,14 +50,29 @@ export function jsonRequest(method: string, input: unknown): RequestInit {
 }
 
 // A read with its own backoff counts every HTTP attempt, including 503s with Retry-After.
-const readsWithOwnRetry = new WeakSet<AbortSignal>()
+const readsWithOwnRetry = new WeakMap<AbortSignal, AbortSignal>()
+let readSession = new AbortController()
+
+export function currentReadSession() {
+  return readSession.signal
+}
+
+export function cancelPendingReads(reason?: ApiError) {
+  const previous = readSession
+  readSession = new AbortController()
+  previous.abort(reason)
+}
 
 export async function singleReadAttempt<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
-  if (document.visibilityState === 'hidden') await waitForVisibility(signal)
+  const session = currentReadSession()
+  if (document.visibilityState === 'hidden') await waitForVisibility(AbortSignal.any([signal, session]))
   signal.throwIfAborted()
-  readsWithOwnRetry.add(signal)
+  session.throwIfAborted()
+  readsWithOwnRetry.set(signal, session)
   try {
-    return await read()
+    const result = await read()
+    session.throwIfAborted()
+    return result
   } finally {
     readsWithOwnRetry.delete(signal)
   }
@@ -193,7 +208,14 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
   // A write for a workspace shown from an unconfirmed local snapshot waits (bounded, cancellable) for the fresh
   // bootstrap, and is sent once when it confirms the workspace.
   const gate = snapshotWriteGate(init.method, url, headers.get('X-Workspace-Key'), init.signal)
+  const session = init.signal && readsWithOwnRetry.get(init.signal)
+  if (session && init.signal) {
+    session.throwIfAborted()
+    init.signal = AbortSignal.any([init.signal, session])
+  }
   const fetchResponse = () => send(url, init, headers, quiet, workspaceKey, onUploadProgress).then(response => {
+    session?.throwIfAborted()
+    if (response.status === 401 && session && session === currentReadSession()) cancelPendingReads(new ApiError('Unauthorized', 401))
     onResponse?.(response)
     const clearing = invalidateLocalStoreResponse(url, response, headers.get('X-Workspace-Key') ?? '')
     if (clearing) {

@@ -239,3 +239,15 @@ it('does not restore a linked issue from before local eviction', async () => {
   rerender([])
   expect(result.current.size).toBe(0)
 })
+
+it('ends pending siblings after one session refusal', async () => {
+  const { result } = renderHook(() => [hooks.useLinked(), hooks.useGroups()])
+  await advance(0)
+  expect(read).toHaveBeenCalledTimes(2)
+  status = 503
+  read.mockImplementationOnce(async () => Response.json({ error: 'ended' }, { status: 401 }))
+  invalidate()
+  await advance(60_000)
+  expect(result.current).toEqual([undefined, undefined])
+  expect(read).toHaveBeenCalledTimes(4)
+})

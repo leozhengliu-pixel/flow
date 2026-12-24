@@ -1,4 +1,4 @@
-import { abortableDelay, ApiError, isConnectivityError, singleReadAttempt } from './api-client'
+import { abortableDelay, ApiError, currentReadSession, isConnectivityError, singleReadAttempt } from './api-client'
 
 export function transientReadFailure(error: unknown) {
   return isConnectivityError(error) || error instanceof ApiError && error.status === 429
@@ -20,13 +20,16 @@ export function readRetryDelay(attempt: number, error?: unknown) {
 
 // The effect owns the signal. Replacing the read cancels both the request and its wait.
 export async function retryRead<T>(signal: AbortSignal, read: () => Promise<T>, onWaiting?: (message: string) => void): Promise<T> {
+  const session = currentReadSession()
+  const lifetime = AbortSignal.any([signal, session])
   for (let attempt = 0; ; attempt++) {
     try {
       return await singleReadAttempt(signal, read)
     } catch (error) {
       if (signal.aborted || !transientReadFailure(error)) throw error
+      session.throwIfAborted()
       if (attempt === 2) onWaiting?.(error instanceof Error ? error.message : String(error))
-      await abortableDelay(readRetryDelay(attempt, error), signal)
+      await abortableDelay(readRetryDelay(attempt, error), lifetime)
     }
   }
 }
