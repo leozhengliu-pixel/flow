@@ -224,14 +224,14 @@ func (s *server) legacyPagedRealtimeEvent(r *http.Request, event domain.Realtime
 			event.Payload = payload
 			return event, payload != nil, err
 		}
+		if readable, err := s.notificationReadable(r.Context(), query.Workspace, data.Viewer.ID, event.AggregateID); err != nil || !readable {
+			return event, false, err
+		}
 		notification, err := s.store.NotificationRecord(r.Context(), query.Workspace, data.Viewer.ID, event.AggregateID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return event, false, nil
 		}
 		if err != nil {
-			return event, false, err
-		}
-		if readable, err := s.notificationReadable(r.Context(), query.Workspace, data.Viewer.ID, event.AggregateID); err != nil || !readable {
 			return event, false, err
 		}
 		event.Payload = enrichNotificationEvent(event.Payload, notification)

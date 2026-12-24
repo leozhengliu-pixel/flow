@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -455,6 +456,67 @@ func TestRealtimeSessionRosterRetry(t *testing.T) {
 			}
 			if strings.Contains(body, "retry:") != (change == "other-role") {
 				t.Fatalf("unexpected retry decision after %s", change)
+			}
+		})
+	}
+}
+
+func TestRealtimeNotificationReadOrder(t *testing.T) {
+	p := newNoticePeers(t)
+	client, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Inbox reader", idgen.New("reader-")+"@example.test", "member")
+	issue := p.issue(t, "Private", "private", p.data.Viewer)
+	service := p.peers.servers[0]
+	for _, kind := range []string{"notification.updated", "notification.created"} {
+		t.Run(kind, func(t *testing.T) {
+			id := idgen.New("notice_")
+			now := time.Now().UTC()
+			p.seed(t, func(data *domain.Bootstrap) {
+				data.Notifications = append(data.Notifications, domain.Notification{ID: id, RecipientID: user.ID,
+					Type: "comment", Category: "comments", SourceType: "issue", SourceID: issue.ID, IssueID: issue.ID,
+					Actor: data.Viewer, CreatedAt: now, UpdatedAt: now})
+			})
+			if readable, err := service.notificationReadable(t.Context(), p.workspace, user.ID, id); err != nil || readable {
+				t.Fatal("expected a hidden notification", err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			var removed, fetched bool
+			ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+				if !removed && calledFrom("HiddenNotifications") {
+					removed = true
+					p.seed(t, func(data *domain.Bootstrap) {
+						data.Notifications = slices.DeleteFunc(data.Notifications, func(n domain.Notification) bool { return n.ID == id })
+					})
+				}
+				if kind == "notification.updated" && calledFrom("NotificationRecord") ||
+					kind == "notification.created" && calledFrom("RealtimeNotificationPayload") && strings.Contains(q, "THEN n.data END") {
+					if !removed {
+						t.Error("notification body read before visibility check")
+					}
+					fetched = true
+				}
+			})
+			host := p.peers.first
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, host.URL+"/api/realtime/events", nil)
+			req.Header.Set("X-Workspace-Key", p.workspace)
+			for _, cookie := range client.Jar.Cookies(req.URL) {
+				req.AddCookie(cookie)
+			}
+			rec := httptest.NewRecorder()
+			sent := false
+			w := encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
+				if !sent {
+					sent = true
+					service.realtime.publish(p.workspace, domain.RealtimeEvent{ID: "removed-notice", Type: kind, AggregateID: id, CreatedAt: now})
+					service.realtime.publish(p.workspace, domain.RealtimeEvent{ID: "following-batch", Type: "notifications.batch_updated", ActorID: user.ID, Payload: []byte("{}"), CreatedAt: now})
+				} else if strings.Contains(rec.Body.String(), "following-batch") {
+					cancel()
+				}
+			}}
+			host.Config.Handler.ServeHTTP(w, req)
+			body := rec.Body.String()
+			if !removed || !fetched || strings.Contains(body, "removed-notice") || strings.Contains(body, id) || !strings.Contains(body, "following-batch") {
+				t.Fatalf("expected only the following batch, removed=%t fetched=%t", removed, fetched)
 			}
 		})
 	}

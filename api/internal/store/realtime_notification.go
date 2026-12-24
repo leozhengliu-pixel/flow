@@ -15,7 +15,7 @@ import (
 // browser session. Only the notification ID comes from the signal. Never mix
 // an installed policy or a previous stream snapshot with current inbox rows.
 // The caller retains the encoded payload through Flush and then releases it.
-func (s *SQLiteStore) RealtimeNotificationPayload(ctx context.Context, workspace, workspaceID, token, userID, notificationID string) (json.RawMessage, func(), error) {
+func (s *SQLiteStore) RealtimeNotificationPayload(ctx context.Context, workspace, workspaceID, token, userID, notificationID string, readable func(context.Context, string, string, string) (bool, error)) (json.RawMessage, func(), error) {
 	if workspace == "" || workspaceID == "" || token == "" || userID == "" || strings.HasPrefix(userID, "app_") || notificationID == "" {
 		return nil, nil, ErrAuthForbidden
 	}
@@ -60,6 +60,10 @@ func (s *SQLiteStore) RealtimeNotificationPayload(ctx context.Context, workspace
 	args := []any{workspace, workspace, notificationID, userID, tokenHash(token)}
 	query := columns + s.visibilityLength("n.data") + records + active
 	if err := check(s.db.QueryRowContext(s.db.withCriticalReads(ctx), query, args...)); err != nil || found == 0 {
+		return nil, nil, err
+	}
+	// Only the recipient checks source access, before reading the body.
+	if ok, err := readable(ctx, workspace, userID, notificationID); err != nil || !ok {
 		return nil, nil, err
 	}
 
