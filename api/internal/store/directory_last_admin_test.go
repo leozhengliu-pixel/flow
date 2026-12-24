@@ -106,7 +106,13 @@ func TestInvitationAccountErasure(t *testing.T) {
 	}
 	accepted, locked := false, false
 	observed := WithSQLStatementObserver(ctx, func(q string) {
-		if !accepted && strings.Contains(q, "FROM auth_users WHERE id=") {
+		// Accept just before the account lock. SQLite takes its writer
+		// after email ledger setup and before reading the account.
+		beforeLock := strings.Contains(q, "FROM auth_users WHERE id=")
+		if f.dialect == "sqlite" {
+			beforeLock = strings.HasPrefix(q, "CREATE TABLE IF NOT EXISTS auth_email_events")
+		}
+		if !accepted && beforeLock {
 			accepted = true
 			if _, err := f.AcceptInvitation(ctx, invitation.Token, user.ID); err != nil {
 				t.Fatal(err)
