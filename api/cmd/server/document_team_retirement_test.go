@@ -71,8 +71,9 @@ func TestDocumentRetiredTeamAccess(t *testing.T) {
 						point := strings.HasPrefix(route, path)
 						found := code == http.StatusOK && (point || strings.Contains(body, live))
 						t.Logf("CHECK %s status=%d visible=%t", route, code, found)
-						if found != visible || !point && code != http.StatusOK || point && !visible && code != http.StatusNotFound && code != http.StatusForbidden {
-							t.Errorf("%s status %d, visible %t, want visible %t", route, code, found, visible)
+						want := visible && !strings.HasPrefix(route, "/api/search")
+						if found != want || !point && code != http.StatusOK || point && !want && code != http.StatusNotFound && code != http.StatusForbidden {
+							t.Errorf("%s status %d, visible %t, want visible %t", route, code, found, want)
 						}
 					}
 					id := deleted[i]

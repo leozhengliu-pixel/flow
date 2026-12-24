@@ -127,7 +127,7 @@ func TestDocumentRoleForHonoursAdminClosedTeams(t *testing.T) {
 	admin := domain.User{ID: "admin", Active: true}
 	data := domain.Bootstrap{
 		Viewer: domain.User{ID: "actor"}, ViewerRole: "member",
-		Teams: []domain.Team{{ID: "closed", Private: true}, {ID: "open"}, {ID: "retired", Private: true, ArchivedAt: ptr(time.Now())}},
+		Teams: []domain.Team{{ID: "closed", Private: true}, {ID: "open"}, {ID: "retired", Private: true, ArchivedAt: ptr(time.Now())}, {ID: "archived public", ArchivedAt: ptr(time.Now())}},
 	}
 	directory := memberDirectory{users: map[string]domain.User{"admin": admin}, roles: map[string]string{"admin": "admin"}, teams: map[string][]string{}}
 	service := &server{}
@@ -143,8 +143,11 @@ func TestDocumentRoleForHonoursAdminClosedTeams(t *testing.T) {
 	if got := role(); got == "none" {
 		t.Errorf("admin on an unscoped document = none")
 	}
-	if got := role("retired"); got == "none" {
-		t.Errorf("admin on a retired team's document = none")
+	if got := role("retired"); got != "none" {
+		t.Errorf("admin outside an archived private team = %q, want none", got)
+	}
+	if got := role("archived public"); got != "owner" {
+		t.Errorf("admin on an archived public team = %q, want owner", got)
 	}
 	directory.teams["admin"] = []string{"closed"}
 	if got := role("closed"); got == "none" {

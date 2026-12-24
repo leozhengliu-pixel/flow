@@ -428,7 +428,7 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 	s := &server{}
 	rows := func(user domain.User, role, joined string) domain.Bootstrap {
 		data := domain.Bootstrap{Workspace: domain.Workspace{ID: "workspace", URLKey: "workspace"}, Viewer: user, ViewerRole: role}
-		data.Teams = []domain.Team{{ID: "open"}, {ID: "invited"}, {ID: "private", Private: true}, {ID: "below"}, {ID: "archived", ArchivedAt: &archivedAt}, {ID: "archived private", Private: true, ArchivedAt: &archivedAt}}
+		data.Teams = []domain.Team{{ID: "open"}, {ID: "invited"}, {ID: "private", Private: true}, {ID: "below"}, {ID: "archived", ArchivedAt: &archivedAt}, {ID: "archived private", Private: true, ArchivedAt: &archivedAt}, {ID: "archived child", ArchivedAt: &archivedAt}}
 		data.TeamSettings = map[string]domain.TeamSettings{
 			"open":             {Access: "public"},
 			"invited":          {Access: "public", MembershipRestriction: "members"},
@@ -436,6 +436,7 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 			"below":            {Access: "public", ParentTeamID: "private"},
 			"archived":         {Access: "public"},
 			"archived private": {Access: "private"},
+			"archived child":   {Access: "public", ParentTeamID: "private"},
 		}
 		if joined != "" {
 			data.TeamMembers = []domain.TeamMember{{TeamID: joined, UserID: viewer, Role: "member"}}
@@ -477,10 +478,31 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 		return session.WithContext(context.WithValue(session.Context(), apiKeyContextKey{}, key))
 	}
 	person, application := domain.User{ID: viewer, Active: true}, domain.User{ID: viewer, Active: true, App: true}
+	t.Run("administrator on retired teams", func(t *testing.T) {
+		// Main admits all five team shapes. Only a private boundary
+		// outside the administrator's memberships changes that answer.
+		for _, test := range []struct{ team, joined, want string }{
+			{"archived", "", "owner"},
+			{"archived private", "", "none"},
+			{"archived private", "archived private", "owner"},
+			{"archived child", "", "none"},
+			{"archived child", "private", "owner"},
+			{"removed", "", "owner"},
+		} {
+			data := rows(person, "admin", test.joined)
+			doc := domain.Document{ID: "doc", TeamIDs: []string{test.team}}
+			prepared := store.NewDocumentRoleEvaluator(data, nil)
+			read, _ := store.DocumentReading(data, doc)
+			single, batch := store.DocumentRole(data, doc, nil), prepared.Role(doc)
+			if single != test.want || batch != test.want || read != (test.want != "none") {
+				t.Errorf("team %q, joined %q: read %t, single %q, prepared %q, want %q", test.team, test.joined, read, single, batch, test.want)
+			}
+		}
+	})
 	grant := func(subject, id, role string) domain.DocumentPermission {
 		return domain.DocumentPermission{SubjectType: subject, SubjectID: id, Role: role}
 	}
-	links := [][]string{nil, {"open"}, {"invited"}, {"private"}, {"below"}, {"archived"}, {"archived private"}, {"removed"}, {"open", "private"}, {"invited", "private"}, {"open", "archived"}}
+	links := [][]string{nil, {"open"}, {"invited"}, {"private"}, {"below"}, {"archived"}, {"archived private"}, {"archived child"}, {"removed"}, {"open", "private"}, {"invited", "private"}, {"open", "archived"}}
 	grants := [][]domain.DocumentPermission{
 		nil, {grant("user", viewer, "viewer")}, {grant("user", viewer, "editor")}, {grant("workspace", "", "editor")},
 		{grant("team", "open", "editor")}, {grant("team", "private", "editor")}, {grant("team", "archived", "editor")},
