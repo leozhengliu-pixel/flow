@@ -1240,9 +1240,6 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 		}
 	}
 	scope := viewerTeamScope(data, allowed, userID, role)
-	if len(data.Trash) > 0 && isWorkspaceAdminRole(role) {
-		data.ArchivedDocumentTeamIDs = ArchivedTeamIDs(data)
-	}
 	filterBootstrapTeams(&data, scope, role == "guest")
 	filterAgentActivities(&data, userID)
 	hasSpecificStates := map[string]bool{}
@@ -1346,10 +1343,9 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 	if !isWorkspaceAdminRole(role) {
 		data.AuditLog = []domain.AuditLogEntry{}
 		data.Trash = slices.DeleteFunc(data.Trash, func(item domain.TrashEntry) bool { return item.DeletedBy.ID != userID })
-	} else if len(scope.AdminClosed) > 0 {
+	} else if len(scope.AdminClosed) > 0 || len(scope.archivedDocumentTeams) > 0 {
 		data.Trash = slices.DeleteFunc(data.Trash, func(item domain.TrashEntry) bool {
-			return item.DeletedBy.ID != userID && len(item.TeamIDs) > 0 && slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return scope.AdminClosed[teamID] }) &&
-				!slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return scope.Content[teamID] })
+			return item.DeletedBy.ID != userID && scope.trashClosed(item)
 		})
 	}
 	stripTrashLinks(&data)
@@ -2224,10 +2220,10 @@ type bootstrapTeamScope struct {
 	// who sees and manages every team but reads a private team's content only
 	// as a member (the reference app: "As an admin you have access to the team's settings").
 	Content map[string]bool
-	// AdminClosed, for a workspace admin, are the private teams whose content
-	// stays closed to them. Admins otherwise read every issue and document,
-	// including those of retired teams left out of Teams.
+	// AdminClosed holds active teams whose content stays private.
 	AdminClosed map[string]bool
+	// Documents also retain the privacy decision for each archived row.
+	archivedDocumentTeams map[string]bool
 }
 
 // viewerTeamScope derives the content scope from the visible team rows.
@@ -2237,16 +2233,19 @@ func viewerTeamScope(data domain.Bootstrap, teams map[string]bool, userID, role 
 		return scope
 	}
 	readable := make(map[string]bool, len(teams))
-	for _, id := range visibleIssueTeams(data, userID, role) {
+	for _, id := range visibleContentTeams(data, userID, role, true) {
 		readable[id] = true
 	}
 	scope.Content, scope.AdminClosed = make(map[string]bool, len(readable)), map[string]bool{}
 	for _, team := range data.Teams {
 		switch {
-		case !readable[team.ID]:
-			if team.ArchivedAt == nil {
-				scope.AdminClosed[team.ID] = true
+		case team.ArchivedAt != nil:
+			if scope.archivedDocumentTeams == nil {
+				scope.archivedDocumentTeams = make(map[string]bool)
 			}
+			scope.archivedDocumentTeams[team.ID] = !readable[team.ID]
+		case !readable[team.ID]:
+			scope.AdminClosed[team.ID] = true
 		case teams[team.ID]:
 			scope.Content[team.ID] = true
 		}
@@ -2255,6 +2254,7 @@ func viewerTeamScope(data domain.Bootstrap, teams map[string]bool, userID, role 
 }
 
 func filterBootstrapTeams(data *domain.Bootstrap, scope bootstrapTeamScope, guest bool) {
+	data.ArchivedDocumentTeams = scope.archivedDocumentTeams
 	allowed, teamRows := scope.Content, scope.Teams
 	hasIssues := len(data.Issues) > 0
 	archived := map[string]bool{}

@@ -26,8 +26,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// The document role checks read the request's membership and the
 	// mutation's document in place. Credential projections in main.go and
 	// collaboration_document_read.go retain only document IDs and roles
-	// for the life of the same read. The trash readers retain archived team
-	// IDs from that directory until the same response is complete.
+	// for the life of the same read. The document projections retain only
+	// archived team IDs and the viewer's privacy decision for those rows.
 	// server/advanced_features.go folds a verified receipt in the owned
 	// document mutation scope. The export barrier runs before snapshot inputs.
 	// Re-audited with main's progress-history change merged: its document
@@ -135,7 +135,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The result cache only checks for a borrowed snapshot to bypass Redis.
 		"shared_result_cache.go": "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
 		// Document detail recovers stale selection from its SQL snapshot, borrowing when available.
-		"document_detail_read.go": "3e500e57b870866ba82465adc42839f7bbcc4f6abf929bd0efbfffe25584676c",
+		"document_detail_read.go": "a064ff6516505a5346da18f4785c27ff7343f375d76415a09a256015f889d1b5",
 		// Point authorization owns and releases its recovery snapshot before
 		// handing off the retained source and principal. Validation reads live.
 		"point_authorization.go": "e576511be26e3f0bf8baaeeee7f1cd647259e9e0795dd4fdbb68eea826cd6024",
@@ -149,7 +149,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
 		"project_detail_read.go":                 "a03706a760b419a0e3a3777c2ecfe328d1f4a4708f84c0872b78d6367d7831a0",
-		"auth.go":                                "8c3c464d313ca591a6714ee93b15e5753ea690008ef67eafb3b126dffbf96b1f",
+		"auth.go":                                "c381421112d3976a749f1f67d2be967f0a3725b56cc6e2bac53dc75e25425626",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
@@ -181,7 +181,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"authz_epoch.go":                                      "773419b1b3789c03a7f211362417a2155b3344aadb637001336a1034f184bc77",
 		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
 		"database.go":                                         "28a0ff83118f2099fe81d7a00e3d19113af323915c2528bc79d7962e477ef51c",
-		"issue_access_metadata.go":                            "97c1345d5d5e1009f246f9d506ad7ecdb6142a7ec0952aba8e1086dad2c14330",
+		"issue_access_metadata.go":                            "71db28ad3a29958bc2bd2ccfbd4b743dbfdbea62b44878d1d59c3c3d7fa9ee13",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "8f37beba9fe0d11948ddced8c29ab457ac59feb44b7fce4b8ec7f385fc4506c1",
 		"metadata_copy_revision.go":                           "d3c185fc277bf158202d584382310a6fc5dad5fae8ab010353613d02637748b8",
@@ -214,7 +214,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// residentImageFrom decodes the changed fields of that generation.
 		// No new origin, scope filter or carrier.
 		"bootstrap_projection_read.go":   "fbe23f1c6a3c028e6009ce7f4748d4f0781e26e216773863918fd8d44dd000dd",
-		"collaboration_document_read.go": "84a3269397fa0461bedfa197800a52ba1fc1325bdff618e46db4be14d6da1d09",
+		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
 		"cycle_schedule_write.go":        "268599130e8b5e5ea8a3742b03477d1d5831c7dab8f4762caefb3397ba504d3c",
 		// Re-audited: a notification also carries its projectId and the updates

@@ -3090,9 +3090,10 @@ type Bootstrap struct {
 	// records while a mutation's authorization callback runs; the stored
 	// snapshot's TeamMembers can lag those records. Not serialized.
 	ViewerTeamIDs []string `json:"-"`
-	// ArchivedDocumentTeamIDs distinguishes archived teams from permanently
-	// removed ones when a trash reader has already filtered team rows.
-	ArchivedDocumentTeamIDs []string `json:"-"`
+	// ArchivedDocumentTeams records whether each archived team is closed
+	// to this administrator after projection drops the team rows. An absent
+	// ID has no archived row, which also matters for deleted project links.
+	ArchivedDocumentTeams map[string]bool `json:"-"`
 	// Only rows retained by this projection carry a role.
 	DocumentRolesProjected bool `json:"-"`
 

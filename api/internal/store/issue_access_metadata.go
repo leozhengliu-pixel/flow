@@ -62,6 +62,12 @@ func privateTeamFlags(teams []domain.Team) map[string]bool {
 // sees every team and may manage its settings and members, but a private
 // team's content stays with its members — admins included — until they join.
 func visibleIssueTeams(data domain.Bootstrap, userID, role string) []string {
+	return visibleContentTeams(data, userID, role, false)
+}
+
+// An administrator's document scope also needs the content decision
+// for archived teams, before they are removed from the directory.
+func visibleContentTeams(data domain.Bootstrap, userID, role string, includeArchived bool) []string {
 	roles := make(map[string]string, len(data.TeamMembers))
 	for _, member := range data.TeamMembers {
 		if member.UserID == userID {
@@ -71,7 +77,7 @@ func visibleIssueTeams(data domain.Bootstrap, userID, role string) []string {
 	private := privateTeamFlags(data.Teams)
 	visible := make([]string, 0, len(data.Teams))
 	for _, team := range data.Teams {
-		if team.ArchivedAt != nil {
+		if !includeArchived && team.ArchivedAt != nil {
 			continue
 		}
 		if role == "app" {

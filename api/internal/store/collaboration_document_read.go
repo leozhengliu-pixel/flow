@@ -362,8 +362,8 @@ func (r *collaborationProjectionCapture) capture(ctx context.Context, data domai
 	}
 	// Apply archive status while the full team directory is still available.
 	// The socket uses this same membership snapshot on join and on recheck.
-	data = withoutArchivedMemberships(data)
 	scope := viewerTeamScope(data, allowed, data.Viewer.ID, data.ViewerRole)
+	data = withoutArchivedMemberships(data)
 	r.scope = bootstrapTeamScope{
 		Teams: maps.Clone(scope.Teams), Content: maps.Clone(scope.Content),
 		AdminClosed: maps.Clone(scope.AdminClosed),
@@ -374,8 +374,9 @@ func (r *collaborationProjectionCapture) capture(ctx context.Context, data domai
 			ID: data.Viewer.ID, App: data.Viewer.App, Active: data.Viewer.Active,
 			AppTeamIDs: data.Viewer.AppTeamIDs, AppScopes: data.Viewer.AppScopes,
 		},
-		ViewerTeamIDs: data.ViewerTeamIDs,
-		TeamSettings:  maps.Clone(data.TeamSettings),
+		ArchivedDocumentTeams: scope.archivedDocumentTeams,
+		ViewerTeamIDs:         data.ViewerTeamIDs,
+		TeamSettings:          maps.Clone(data.TeamSettings),
 	}
 	if data.Teams != nil {
 		r.data.Teams = make([]domain.Team, 0, len(data.Teams))
@@ -471,7 +472,8 @@ func (r *CollaborationDocumentRead) collaborationProjection(ctx context.Context,
 			ID: data.Viewer.ID, App: data.Viewer.App, Active: data.Viewer.Active,
 			AppTeamIDs: data.Viewer.AppTeamIDs, AppScopes: data.Viewer.AppScopes,
 		},
-		ViewerRole: data.ViewerRole, ViewerTeamIDs: data.ViewerTeamIDs,
+		ArchivedDocumentTeams: data.ArchivedDocumentTeams,
+		ViewerRole:            data.ViewerRole, ViewerTeamIDs: data.ViewerTeamIDs,
 		Teams: data.Teams, TeamSettings: data.TeamSettings, TeamMembers: data.TeamMembers,
 		Documents: data.Documents,
 	}, access, nil

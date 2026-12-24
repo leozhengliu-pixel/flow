@@ -224,9 +224,6 @@ func (r *DocumentRead) selectInstalledDocumentDetail(ctx context.Context, userID
 	if err := r.documentDetailViewer(r.owner.metadataOutputContext(ctx), userID); err != nil {
 		return err
 	}
-	if request.Trash && isWorkspaceAdminRole(r.Data.ViewerRole) {
-		r.Data.ArchivedDocumentTeamIDs = ArchivedTeamIDs(r.Data)
-	}
 	scope, visible := r.documentDetailVisibility(userID, key)
 	choice, err := r.documentDetailChoice(ctx, request, visible)
 	if err != nil {
@@ -279,6 +276,7 @@ func (r *DocumentRead) documentDetailVisibility(userID string, key *domain.APIKe
 		}
 	}
 	scope := viewerTeamScope(*data, allowed, userID, role)
+	data.ArchivedDocumentTeams = scope.archivedDocumentTeams
 	data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return !allowed[team.ID] })
 	links := NewDocumentLinkScope(data.Teams, data.TeamSettings)
 	projected := make(map[string]domain.TeamSettings, len(allowed))

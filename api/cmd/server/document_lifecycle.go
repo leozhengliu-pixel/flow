@@ -353,7 +353,8 @@ func adminMayRestoreDocument(s *server, r *http.Request, data domain.Bootstrap, 
 // A selected key gets its decision before the directory is narrowed.
 func deletedDocumentPolicy(data domain.Bootstrap, document domain.Document) domain.Document {
 	return applyDeletedDocumentPolicy(data.ViewerRole, document, func(id string) bool {
-		return !slices.Contains(data.ArchivedDocumentTeamIDs, id) && !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
+		_, archived := data.ArchivedDocumentTeams[id]
+		return !archived && !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
 	})
 }
 
@@ -363,11 +364,11 @@ func deletedDocumentPolicies(data domain.Bootstrap) func(domain.Document) domain
 	}
 	var known map[string]bool
 	if workspaceAdminRole(data.ViewerRole) {
-		known = make(map[string]bool, len(data.Teams)+len(data.ArchivedDocumentTeamIDs))
+		known = make(map[string]bool, len(data.Teams)+len(data.ArchivedDocumentTeams))
 		for _, team := range data.Teams {
 			known[team.ID] = true
 		}
-		for _, id := range data.ArchivedDocumentTeamIDs {
+		for id := range data.ArchivedDocumentTeams {
 			known[id] = true
 		}
 	}

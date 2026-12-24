@@ -10,6 +10,12 @@ import (
 // enforce saved restrictions. Creating them still requires the rollout flag.
 const TeamDocumentRestrictionsAvailable = true
 
+func (scope bootstrapTeamScope) trashClosed(entry domain.TrashEntry) bool {
+	return slices.ContainsFunc(entry.TeamIDs, func(id string) bool {
+		return scope.AdminClosed[id] || entry.ResourceType == "document" && scope.archivedDocumentTeams[id]
+	}) && !slices.ContainsFunc(entry.TeamIDs, func(id string) bool { return scope.Content[id] })
+}
+
 // bootstrapDocumentVisible applies the workspace projection to a document in
 // both bulk and point reads. Private links limit workspace access. User and
 // team grants can share a document outside those links.
@@ -19,9 +25,9 @@ func bootstrapDocumentVisible(data *domain.Bootstrap, document domain.Document, 
 	}
 	allowed := scope.Content
 	linkOpen := links.Open(document, func(teamID string) bool { return allowed[teamID] })
-	if isWorkspaceAdminRole(data.ViewerRole) &&
-		(len(document.TeamIDs) == 0 || slices.ContainsFunc(document.TeamIDs, func(id string) bool { return allowed[id] })) &&
-		!slices.ContainsFunc(document.TeamIDs, func(teamID string) bool { return scope.AdminClosed[teamID] }) {
+	if isWorkspaceAdminRole(data.ViewerRole) && !slices.ContainsFunc(document.TeamIDs, func(id string) bool {
+		return scope.AdminClosed[id] || scope.archivedDocumentTeams[id] || data.ArchivedDocumentTeams[id]
+	}) {
 		return linkOpen || documentGrantAllows(data, document, allowed, false)
 	}
 	if document.Restricted {

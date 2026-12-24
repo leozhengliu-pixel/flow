@@ -299,6 +299,7 @@ func (r *PointAuthorization) NotificationDocument(ctx context.Context, id string
 			document, found = value.Interface().(domain.Document), true
 			var scope bootstrapTeamScope
 			policy, scope = r.teamPolicy(documentPolicyTeamIDs(document)...)
+			policy.ArchivedDocumentTeams = scope.archivedDocumentTeams
 			policy.Teams = slices.DeleteFunc(slices.Clone(policy.Teams), func(team domain.Team) bool { return !scope.Teams[team.ID] })
 			policy.TeamMembers = slices.DeleteFunc(slices.Clone(policy.TeamMembers), func(member domain.TeamMember) bool { return !scope.Teams[member.TeamID] })
 			links := NewDocumentLinkScope(policy.Teams, policy.TeamSettings)

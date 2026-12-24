@@ -90,7 +90,14 @@ func (e *DocumentRoleEvaluator) ProjectedRole(document domain.Document) (string,
 		if e.data.ViewerTeamIDs != nil {
 			e.data.TeamMembers = nil
 		}
-		e.data, e.scope, e.links = documentReadingScope(withoutArchivedMemberships(e.data))
+		// Archived membership can establish the admin's privacy boundary,
+		// but never supplies a grant on the document.
+		if isWorkspaceAdminRole(e.data.ViewerRole) {
+			e.data, e.scope, e.links = documentReadingScope(e.data)
+			e.data = withoutArchivedMemberships(e.data)
+		} else {
+			e.data, e.scope, e.links = documentReadingScope(withoutArchivedMemberships(e.data))
+		}
 	}
 	if e.keyAllows != nil {
 		// Keep full parent links, but only grants inside the key's teams.
