@@ -267,9 +267,7 @@ func TestResidentImageSharedBuild(t *testing.T) {
 	f, view, workspace := residentVerdictFixture(t, true)
 	user := f.data.Viewer.ID
 	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", strconv.Itoa(512<<10))
-	previousCap := residentImageWaitCap
-	residentImageWaitCap = time.Minute
-	t.Cleanup(func() { residentImageWaitCap = previousCap })
+	SetResidentImageWaitCapForTesting(t, time.Minute)
 
 	// Every reader joins the build that the held lock stalls.
 	builds := &view.metadataResidency.residentBuilds
