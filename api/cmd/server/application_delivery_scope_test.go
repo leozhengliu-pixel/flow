@@ -526,7 +526,7 @@ func TestApplicationDeliveriesDoNotWaitForTheReconcile(t *testing.T) {
 // Another workspace that is not loaded on this server holds up no delivery. The
 // application's own workspace and its registration are still needed.
 func TestApplicationDeliveriesDoNotNeedEveryWorkspace(t *testing.T) {
-	type attempt func(name string, team domain.Team) (string, domain.WebhookDelivery, error)
+	type attempt func(name string, team domain.Team, failRegistry bool) (string, domain.WebhookDelivery, error)
 	// start leaves one other workspace unloaded, after prepare.
 	start := func(t *testing.T, prepare func(f *applicationDeliveryFixture)) (*applicationDeliveryFixture, attempt) {
 		t.Helper()
@@ -543,7 +543,7 @@ func TestApplicationDeliveriesDoNotNeedEveryWorkspace(t *testing.T) {
 		if err := f.s.store.WithdrawInstalledWorkspaceForTesting(foreign); err != nil {
 			t.Fatal(err)
 		}
-		return f, func(name string, team domain.Team) (string, domain.WebhookDelivery, error) {
+		return f, func(name string, team domain.Team, failRegistry bool) (string, domain.WebhookDelivery, error) {
 			t.Helper()
 			current, err := f.s.store.WebhookForDelivery(t.Context(), f.workspace, hook.ID)
 			if err != nil {
@@ -553,8 +553,26 @@ func TestApplicationDeliveriesDoNotNeedEveryWorkspace(t *testing.T) {
 			if _, err := f.s.store.EnqueueWebhookDelivery(t.Context(), delivery); err != nil {
 				t.Fatal(err)
 			}
-			reason, checkErr := f.s.webhookDeliveryRejection(t.Context(), current, delivery)
-			f.s.runWebhookDelivery(t.Context(), delivery.ID, time.Now().UTC().Add(time.Second))
+			check := func(run func(context.Context)) {
+				if !failRegistry {
+					run(t.Context())
+					return
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				run(store.WithSQLStatementObserver(ctx, func(query string) {
+					if strings.Contains(query, "SELECT w.workspace_key,w.workspace_id,") && strings.Contains(query, "field='oauthApplications'") {
+						cancel()
+					}
+				}))
+				if ctx.Err() == nil {
+					t.Fatal("did not check the live application registry")
+				}
+			}
+			var reason string
+			var checkErr error
+			check(func(ctx context.Context) { reason, checkErr = f.s.webhookDeliveryRejection(ctx, current, delivery) })
+			check(func(ctx context.Context) { f.s.runWebhookDelivery(ctx, delivery.ID, time.Now().UTC().Add(time.Second)) })
 			if delivery, err = f.s.store.WebhookDelivery(t.Context(), f.workspace, delivery.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -563,23 +581,32 @@ func TestApplicationDeliveriesDoNotNeedEveryWorkspace(t *testing.T) {
 	}
 	retried := func(t *testing.T, f *applicationDeliveryFixture, attempt attempt, name string) {
 		t.Helper()
-		reason, delivery, err := attempt(name, f.team)
-		if !errors.Is(err, store.ErrBoundedMetadataCoverage) || reason != "" || delivery.Status == domain.WebhookDeliveryCanceled || delivery.CompletedAt != nil || f.received(name) != 0 {
+		reason, delivery, err := attempt(name, f.team, true)
+		if !errors.Is(err, context.Canceled) || reason != "" || delivery.Status == domain.WebhookDeliveryCanceled || delivery.CompletedAt != nil || f.received(name) != 0 {
 			t.Errorf("rejection %q (%v), status %s", reason, err, delivery.Status)
 		}
 	}
 	t.Run("another workspace", func(t *testing.T) {
 		f, attempt := start(t, nil)
-		if reason, delivery, err := attempt("foreign-withdrawn", f.team); err != nil || reason != "" || delivery.Status != domain.WebhookDeliverySucceeded || f.received("foreign-withdrawn") != 1 {
+		if reason, delivery, err := attempt("foreign-withdrawn", f.team, false); err != nil || reason != "" || delivery.Status != domain.WebhookDeliverySucceeded || f.received("foreign-withdrawn") != 1 {
 			t.Errorf("a team with access: rejection %q (%v), status %s", reason, err, delivery.Status)
 		}
-		if reason, delivery, err := attempt("foreign-team", f.other); err != nil || reason == "" || delivery.Status != domain.WebhookDeliveryCanceled {
+		if reason, delivery, err := attempt("foreign-team", f.other, false); err != nil || reason == "" || delivery.Status != domain.WebhookDeliveryCanceled {
 			t.Errorf("a team without access: rejection %q (%v), status %s", reason, err, delivery.Status)
 		}
-		// Its name, picture and scopes can depend on every workspace.
-		if _, close, err := f.s.applicationAccessRead(t.Context(), f.installed.UserID, "user"); !errors.Is(err, store.ErrBoundedMetadataCoverage) {
-			t.Errorf("the application's identity was read without a workspace: %v", err)
-			close()
+		// The installed directory needs every workspace. The live lookup
+		// can still verify the registration in the database.
+		read, err := f.s.store.BeginApplicationAccessRead(t.Context(), f.installed.UserID, "user")
+		if read != nil {
+			read.Close()
+		}
+		if !errors.Is(err, store.ErrBoundedMetadataCoverage) {
+			t.Errorf("installed directory: %v", err)
+		}
+		app, release, err := f.s.applicationAccessRead(t.Context(), f.installed.UserID, "user")
+		defer release()
+		if err != nil || !app.Active || app.ClientID != f.app.ClientID || app.Name != f.app.Name {
+			t.Errorf("live registration: %v", err)
 		}
 	})
 	t.Run("the registration's workspace", func(t *testing.T) {
@@ -591,14 +618,20 @@ func TestApplicationDeliveriesDoNotNeedEveryWorkspace(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-		retried(t, f, attempt, "registration-not-found")
+		retried(t, f, attempt, "registration-unread")
+		if reason, delivery, err := attempt("registration-not-found", f.team, false); err != nil || reason == "" || delivery.Status != domain.WebhookDeliveryCanceled || f.received("registration-not-found") != 0 {
+			t.Errorf("removed registration: rejection %q (%v), status %s", reason, err, delivery.Status)
+		}
 	})
 	t.Run("the application's own workspace", func(t *testing.T) {
 		f, attempt := start(t, nil)
 		if err := f.s.store.WithdrawInstalledWorkspaceForTesting(f.workspace); err != nil {
 			t.Fatal(err)
 		}
-		retried(t, f, attempt, "home-withdrawn")
+		retried(t, f, attempt, "home-unread")
+		if reason, delivery, err := attempt("home-withdrawn", f.team, false); err != nil || reason != "" || delivery.Status != domain.WebhookDeliverySucceeded || f.received("home-withdrawn") != 1 {
+			t.Errorf("live home: rejection %q (%v), status %s", reason, err, delivery.Status)
+		}
 	})
 }
 
