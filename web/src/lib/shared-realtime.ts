@@ -1,6 +1,6 @@
 /**
- * One workspace event stream shared by every tab of the same origin, workspace
- * and user.
+ * One workspace event stream shared by every tab of the same origin, workspace,
+ * user and cursor schema.
  *
  * Browsers cap HTTP/1.1 connections per origin (6 in Chrome). A long-lived
  * EventSource per tab starves ordinary API requests once a handful of tabs are
@@ -21,7 +21,8 @@
 import { APPLIED_CURSOR_SCHEMA } from '@/lib/realtime-cache-limits'
 import { QUERY_WINDOW_STREAM_SCHEMA, SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
 import { activeBrowserTelemetry } from './browser-telemetry'
-import { holdRealtimeLease, storageChannel } from './realtime-storage'
+import { electLocalWriter, holdRealtimeLock } from './realtime-election'
+import { storageChannel } from './realtime-storage'
 
 export interface RealtimeMessage {
   data: string
@@ -73,8 +74,9 @@ export interface SharedRealtimeOptions {
   onMessage(message: RealtimeMessage, acknowledge: RealtimeAcknowledge): void
   onAppliedCursor?(cursor: string): void
   onStatus(connected: boolean): void
+  /** Local writer role for retained tabs, stream role otherwise. */
   onRole?(role: 'leader' | 'follower'): void
-  localStore?: { name: string; cursor(): Promise<string | undefined>; onDisconnect(): void }
+  localStore?: { name: string; issueView?: boolean; cursor(): Promise<string | undefined>; onDisconnect(): void }
   env?: Partial<SharedRealtimeEnv>
 }
 
@@ -160,8 +162,7 @@ class SharedRealtime {
   private disposed = false
   private stream?: StreamLike
   private releaseLock?: () => void
-  private releaseLease?: () => void
-  private lockAbort?: AbortController
+  private releaseWriter?: () => void
   private reconnectTimer?: ReturnType<typeof setTimeout>
   private staleTimer?: ReturnType<typeof setInterval>
   private retry = 0
@@ -189,13 +190,18 @@ class SharedRealtime {
   constructor(options: SharedRealtimeOptions) {
     this.options = options
     this.env = { ...defaultEnv(), ...options.env }
-    this.name = options.localStore?.name ?? realtimeChannelName(options.workspaceKey, options.userId, options.schema ?? APPLIED_CURSOR_SCHEMA)
+    this.name = realtimeChannelName(options.workspaceKey, options.userId, options.schema ?? APPLIED_CURSOR_SCHEMA)
     // Capture a caller-owned baseline once; a follower must not read a newer
     // localStorage checkpoint belonging to a faster tab when it is promoted.
     this.initialSince = options.cursor?.()
   }
 
   start() {
+    const { localStore, onRole } = this.options
+    if (localStore && onRole) {
+      const issueView = localStore.issueView ?? this.domainStream()
+      this.releaseWriter = electLocalWriter(this.env, localStore.name, this.tabId, issueView, onRole)
+    }
     this.channel = this.env.createChannel(this.name) ?? (this.options.localStore && storageChannel(this.name))
     if (!this.channel) {
       // No way to coordinate: keep a private stream like a lone tab.
@@ -203,8 +209,12 @@ class SharedRealtime {
       return
     }
     this.channel.onmessage = event => this.onWire(event.data)
-    if (this.env.locks) this.electWithLocks()
-    else this.electWithoutLocks()
+    if (this.env.locks) {
+      const lock = holdRealtimeLock(this.env.locks, this.name, (owned, startup) => {
+        if (owned) this.becomeLeader(startup)
+      }, () => this.electWithHeartbeat())
+      this.releaseLock = lock.close
+    } else this.electWithHeartbeat()
     this.post({ k: 'hello', from: this.tabId })
   }
 
@@ -221,11 +231,10 @@ class SharedRealtime {
     this.closeStream()
     if (this.role === 'leader') {
       this.role = 'follower'
-      this.options.onRole?.('follower')
+      if (!this.options.localStore) this.options.onRole?.('follower')
     }
-    this.releaseLease?.()
     this.releaseLock?.()
-    this.lockAbort?.abort()
+    this.releaseWriter?.()
     if (this.channel) this.channel.onmessage = null
     this.channel?.close()
     this.channel = undefined
@@ -236,41 +245,8 @@ class SharedRealtime {
 
   // ---- election --------------------------------------------------------
 
-  private electWithLocks() {
-    const abort = new AbortController()
-    this.lockAbort = abort
-    const locks = this.env.locks!
-    const hold = (useStartupCursor: boolean) => {
-      if (this.disposed) return
-      return new Promise<void>(resolve => {
-        this.releaseLock = resolve
-        this.becomeLeader(useStartupCursor)
-      })
-    }
-    const queue = () => locks.request(this.name, { signal: abort.signal }, () => hold(false))
-    const fallback = () => {
-      if (!this.disposed && !abort.signal.aborted && !this.heartbeat && !this.releaseLease) this.electWithoutLocks()
-    }
-    try {
-      // The startup cursor matches the view this tab just loaded. A later
-      // disk cursor might belong to a different tab that already closed.
-      const election = this.options.localStore ? locks.request(this.name, { ifAvailable: true }, async lock => {
-        if (this.disposed) return
-        if (lock) return hold(true)
-        this.options.onRole?.('follower')
-        await queue()
-      }) : queue()
-      void election.catch(fallback)
-    } catch { fallback() }
-  }
-
-  private electWithoutLocks() {
-    if (!this.options.localStore) { this.electWithHeartbeat(); return }
-    this.options.onRole?.('follower')
-    this.releaseLease = holdRealtimeLease(this.name, this.tabId, owned => {
-      if (owned) this.becomeLeader()
-      else this.stepDown()
-    })
+  private domainStream() {
+    return (this.options.schema ?? APPLIED_CURSOR_SCHEMA) === APPLIED_CURSOR_SCHEMA
   }
 
   private electWithHeartbeat() {
@@ -302,11 +278,12 @@ class SharedRealtime {
     if (this.disposed || this.role === 'leader') return
     this.role = 'leader'
     this.cancelClaim()
-    this.options.onRole?.('leader')
+    if (!this.options.localStore) this.options.onRole?.('leader')
     this.options.onStatus(false)
     this.post({ k: 'status', from: this.tabId, connected: false })
     this.retry = 0
-    if (this.options.localStore && (!useStartupCursor || !this.initialSince)) {
+    if (this.heartbeat) this.post({ k: 'beat', from: this.tabId })
+    if (this.options.localStore && this.domainStream() && (!useStartupCursor || !this.initialSince)) {
       const generation = ++this.generation
       this.pending = []
       void this.options.localStore.cursor().catch(() => undefined).then(cursor => {
@@ -317,17 +294,16 @@ class SharedRealtime {
       })
       return
     }
-    if (this.heartbeat) this.post({ k: 'beat', from: this.tabId })
     this.connect()
   }
 
   private stepDown() {
     if (this.role !== 'leader') return
     this.role = 'follower'
-    if (this.options.localStore) ++this.generation
+    if (this.options.localStore && this.domainStream()) ++this.generation
     clearTimeout(this.reconnectTimer)
     this.closeStream()
-    this.options.onRole?.('follower')
+    if (!this.options.localStore) this.options.onRole?.('follower')
     this.options.onStatus(false)
     this.post({ k: 'hello', from: this.tabId })
   }

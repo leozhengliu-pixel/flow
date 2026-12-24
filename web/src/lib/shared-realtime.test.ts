@@ -4,6 +4,10 @@ import { useWorkspaceRealtime } from '@/hooks/use-workspace-realtime'
 import { useScopedIssueRecords } from '@/hooks/use-scoped-issue-records'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { makeBootstrap } from '@/test/fixtures'
+import { APPLIED_CURSOR_SCHEMA } from './realtime-cache-limits'
+import { QUERY_WINDOW_STREAM_SCHEMA, SYNC_V2_STREAM_SCHEMA } from './sync-wire'
+import * as store from './local-store-db'
+import { localStoreOwnerName } from './local-store-notice'
 import { SyncClient } from './sync-client'
 import { fetchBootstrap } from './api'
 import {
@@ -116,7 +120,7 @@ describe('shared realtime stream', () => {
   })
   afterEach(() => { vi.useRealTimers() })
 
-  function openTab({ workspace = 'acme', user = 'user-1', useLocks = true, stored, localCursor }: { workspace?: string; user?: string; useLocks?: boolean; stored?: string; localCursor?: string } = {}): Tab {
+  function openTab({ workspace = 'acme', user = 'user-1', useLocks = true, stored, localCursor, schema = APPLIED_CURSOR_SCHEMA }: { schema?: number; workspace?: string; user?: string; useLocks?: boolean; stored?: string; localCursor?: string } = {}): Tab {
     const messages: RealtimeMessage[] = []
     const status: boolean[] = []
     const roles: string[] = []
@@ -130,12 +134,13 @@ describe('shared realtime stream', () => {
     const dispose = connectSharedRealtime({
       workspaceKey: workspace,
       userId: user,
-      url: cursor => `/api/realtime/events?workspace=${workspace}${cursor ? `&since=${cursor}` : ''}`,
+      schema,
+      url: cursor => `/api/realtime/events?workspace=${workspace}${schema === APPLIED_CURSOR_SCHEMA ? '' : '&sync=2'}${cursor ? `&since=${cursor}` : ''}`,
       cursor: () => stored ?? cursors[workspace],
       onMessage: (message, acknowledge) => { messages.push(message); acknowledge() },
       onStatus: connected => status.push(connected),
       onRole: role => roles.push(role),
-      localStore: localCursor ? { name: `flow-sync:${user}:${workspace}`, cursor: async () => localCursor, onDisconnect: () => {} } : undefined,
+      localStore: localCursor ? { name: localStoreOwnerName({ viewerId: user, workspaceId: workspace, workspaceKey: workspace }), cursor: async () => localCursor, onDisconnect: () => {} } : undefined,
       env,
     })
     return {
@@ -186,6 +191,50 @@ describe('shared realtime stream', () => {
         return client.head
       }
     }
+
+    it('sends pending edits once with only Projects tabs, including after the writer closes', async () => {
+      const scope = { viewerId: 'viewer', workspaceId: 'workspace', workspaceKey: 'acme' }
+      const snapshot = makeBootstrap({ sync: { schema: 2, surface: 'projects-page', head: '100', revision: 0, capabilities: ['sync-v2'], collections: {}, authzEpoch: 'epoch' } })
+      const edit = (id: string) => ({ id, issueId: 'issue', input: { title: id, expectedVersion: 1 }, createdAt: Date.now() })
+      let pending = [edit('first')]
+      const db = {
+        valid: true, close() {}, pendingEdits: async () => pending,
+        markEditSent: async () => pending[0], clearSettledEdits: async () => {},
+        settleEdit: vi.fn(async () => { pending = []; return true }),
+      }
+      const authority = vi.spyOn(store, 'retainedLocalAuthority').mockReturnValue({ workspaceKey: 'acme', authzEpoch: 'epoch', token: 'retained' })
+      const open = vi.spyOn(store.LocalStoreDB, 'openRetained').mockResolvedValue(db as unknown as store.LocalStoreDB)
+      const sent: string[] = []
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        if (url.startsWith('/api/sync/manifest')) return Response.json({
+          ...scope, schema: 2, authzEpoch: 'epoch', head: '100', eventCursor: '10', revision: '1:1',
+          capabilities: ['local-store-issues-v1', 'local-store-outbox-v1'],
+        })
+        if (init.method === 'PATCH') sent.push(new Headers(init.headers).get('X-Flow-Local-Mutation')!)
+        return Response.json([])
+      })
+      const tab = () => renderHook(() => useWorkspaceRealtime({
+        ...scope, localWorkspaceId: scope.workspaceId, route: '/acme/projects', snapshot,
+        syncV2: true, syncCursor: '100', onRemoteSync: async () => {},
+      }))
+      const first = tab()
+      const second = tab()
+      try {
+        await act(async () => { await settle(100) })
+        expect(sent).toEqual(['first'])
+        pending = [edit('second')]
+        first.unmount()
+        await act(async () => { await settle(100) })
+        expect(sent).toEqual(['first', 'second'])
+        expect(db.settleEdit).toHaveBeenCalledTimes(2)
+        expect(FakeStream.live().map(since)).toEqual(['100'])
+      } finally {
+        first.unmount()
+        second.unmount()
+        open.mockRestore()
+        authority.mockRestore()
+      }
+    })
 
     it.each([
       { syncV2: false }, { syncV2: true },
@@ -454,6 +503,150 @@ describe('shared realtime stream', () => {
     tabs.forEach(tab => tab.dispose())
     await settle()
     expect(FakeStream.live()).toHaveLength(0)
+  })
+
+  describe('Issues and Projects in the same workspace', () => {
+    const issues = { stored: '10', localCursor: '10' }
+    const projects = { schema: QUERY_WINDOW_STREAM_SCHEMA, stored: '100', localCursor: '10' }
+    const owners = (tabs: Tab[]) => tabs.filter(tab => tab.roles.at(-1) === 'leader')
+    const deliveries = (tab: Tab) => tab.messages.map(message => JSON.parse(message.data))
+      .filter(event => event.seq).map(event => `${event.type}:${event.seq}`)
+
+    it.each([true, false])('delivers changes only on their own counter (retained=%s)', async retained => {
+      const localCursor = retained ? '10' : undefined
+      const first = openTab({ ...issues, localCursor })
+      const second = openTab({ ...projects, localCursor })
+      try {
+        await settle()
+        const streams = FakeStream.live()
+        for (const stream of streams) stream.open()
+        streams[0].emit('11', { type: 'issue.updated', seq: 11 })
+        streams[0].emit('12', { type: 'project.updated', seq: 12 })
+        streams[0].emit('101', { type: 'comment.created', seq: 101 })
+        streams[1]?.emit('101', { type: 'sync.delta', seq: 101 })
+        await settle()
+        expect(deliveries(first)).toEqual(['issue.updated:11', 'project.updated:12', 'comment.created:101'])
+        expect({ streams: streams.length, projects: deliveries(second) }).toEqual({ streams: 2, projects: ['sync.delta:101'] })
+      } finally { first.dispose(); second.dispose() }
+    })
+
+    it.each([QUERY_WINDOW_STREAM_SCHEMA, SYNC_V2_STREAM_SCHEMA])('promotes a journal follower at its applied position (schema %i)', async schema => {
+      const first = openTab({ ...projects, schema })
+      const second = openTab({ ...projects, schema })
+      try {
+        await settle()
+        expect(owners([first, second])).toEqual([first])
+        FakeStream.live()[0].emit('101', { type: 'sync.delta', seq: 101 })
+        await settle()
+        first.dispose()
+        await settle()
+        expect(owners([first, second])).toEqual([second])
+        expect(FakeStream.live().map(stream => stream.url)).toEqual(['/api/realtime/events?workspace=acme&sync=2&since=101'])
+      } finally { first.dispose(); second.dispose() }
+    })
+
+    const name = localStoreOwnerName({ viewerId: 'user-1', workspaceId: 'acme', workspaceKey: 'acme' })
+
+    it('keeps receiving journal changes while the previous version owns the store', async () => {
+      const old = new FakeChannel(bus, name)
+      let release!: () => void
+      const held = locks!.request(name, {}, () => new Promise<void>(resolve => { release = resolve }))
+      const tab = openTab(projects)
+      try {
+        await settle()
+        expect(owners([tab])).toHaveLength(0)
+        old.postMessage({ k: 'msg', from: 'previous', data: JSON.stringify({ type: 'comment.created', seq: 101 }), lastEventId: '101' })
+        FakeStream.live()[0]?.emit('101', { type: 'sync.delta', seq: 101 })
+        await settle()
+        expect(deliveries(tab)).toEqual(['sync.delta:101'])
+        release()
+        await held
+        await settle()
+        expect(owners([tab])).toEqual([tab])
+        expect(FakeStream.all).toHaveLength(1)
+      } finally { release(); old.close(); tab.dispose() }
+    })
+
+    it('gives an older follower a recovery signal without a sequence and hands back the writer lock', async () => {
+      const tab = openTab(projects)
+      await settle()
+      const old = new FakeChannel(bus, name)
+      const messages: RealtimeMessage[] = []
+      old.onmessage = ({ data }) => {
+        const wire = data as RealtimeMessage & { k: string }
+        if (wire.k === 'msg') messages.push(wire)
+      }
+      let oldOwner = false
+      let release!: () => void
+      const held = locks!.request(name, {}, () => {
+        oldOwner = true
+        return new Promise<void>(resolve => { release = resolve })
+      })
+      try {
+        old.postMessage({ k: 'hello', from: 'previous' })
+        await settle()
+        expect(oldOwner).toBe(false)
+        FakeStream.live()[0].emit('101', { type: 'sync.delta', seq: 101 })
+        await settle()
+        expect(messages.length).toBeGreaterThan(0)
+        const before = messages.length
+        await settle(30_000)
+        expect(messages.length).toBeGreaterThan(before)
+        for (const message of messages) {
+          expect(message.lastEventId).toBe('')
+          expect(JSON.parse(message.data)).toMatchObject({ type: 'resync' })
+        }
+        tab.dispose()
+        await settle()
+        expect(owners([tab])).toHaveLength(0)
+        expect(oldOwner).toBe(true)
+      } finally {
+        tab.dispose()
+        old.close()
+        await settle()
+        release()
+        await held
+      }
+    })
+
+    it('keeps one local writer when Web Locks are unavailable', async () => {
+      const list = openTab({ ...projects, useLocks: false })
+      await settle(1000)
+      expect(owners([list])).toEqual([list])
+      const row = openTab({ ...issues, useLocks: false })
+      const peer = openTab({ ...projects, useLocks: false })
+      try {
+        await settle(2000)
+        expect(owners([list, row, peer])).toEqual([row])
+        expect(FakeStream.live()).toHaveLength(2)
+        row.dispose()
+        await settle(2000)
+        expect(owners([list, row, peer])).toHaveLength(1)
+        expect(FakeStream.live()).toHaveLength(1)
+      } finally { list.dispose(); row.dispose(); peer.dispose() }
+    })
+
+    it('shares two connections and one local writer across five tabs of each kind', async () => {
+      const lists = Array.from({ length: 5 }, () => openTab(projects))
+      const rows = Array.from({ length: 5 }, () => openTab(issues))
+      const tabs = [...lists, ...rows]
+      try {
+        await settle()
+        expect(FakeStream.live()).toHaveLength(2)
+        expect(owners(tabs)).toHaveLength(1)
+        expect(owners(rows)).toHaveLength(1)
+        const [journal, domain] = FakeStream.live()
+        journal.emit('101', { type: 'sync.delta', seq: 101 })
+        domain.emit('11', { type: 'issue.updated', seq: 11 })
+        await settle()
+        for (const tab of lists) expect(deliveries(tab)).toEqual(['sync.delta:101'])
+        for (const tab of rows) expect(deliveries(tab)).toEqual(['issue.updated:11'])
+        rows.forEach(tab => tab.dispose())
+        await settle()
+        expect(owners(lists)).toHaveLength(1)
+        expect(FakeStream.live()).toEqual([journal])
+      } finally { tabs.forEach(tab => tab.dispose()) }
+    })
   })
 
   it('distinguishes initial store ownership from a follower taking over', async () => {

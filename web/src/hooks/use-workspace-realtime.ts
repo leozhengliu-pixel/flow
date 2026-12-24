@@ -50,10 +50,11 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
   const ownerRef = useLatestRef(onStoreOwner)
   const errorRef = useLatestRef(onReplayError)
   const pendingRef = useLatestRef(onPendingEdits)
-  // A local owner reads the committed cursor on promotion. Advancing that
+  // The Issues stream reads the committed cursor on promotion. Advancing that
   // cursor must not tear down an active stream or release the ownership lock.
   const legacyBaseline = localWorkspaceId ? undefined : baselineCursor
   const baselineRef = useLatestRef(baselineCursor)
+  const issueView = !syncV2 && !resourceWindow && baselineCursor !== undefined
   const surface = syncV2 ? queryWindowStreamSurface(snapshot?.sync?.surface) : undefined
   const cursorSchema = surface ? QUERY_WINDOW_STREAM_SCHEMA : syncV2 ? SYNC_V2_STREAM_SCHEMA : APPLIED_CURSOR_SCHEMA
   useEffect(() => retainOpenIssueDetail(issueId), [issueId, workspaceKey, viewerId])
@@ -124,7 +125,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       queue.push(event, wireLength, acknowledge)
       if (timer === undefined && !syncing) timer = window.setTimeout(() => void drain(), 80)
     }
-    // One tab per origin/workspace/user holds the EventSource and rebroadcasts
+    // One tab per origin/workspace/user/schema holds the EventSource and rebroadcasts
     // it; every tab (leader or not) receives the same raw messages here.
     const onMessage = (message: RealtimeMessage, acknowledge: RealtimeAcknowledge) => {
       if (disposed) return
@@ -189,6 +190,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       schema: cursorSchema,
       localStore: scope && {
         name: localStoreOwnerName(scope),
+        issueView,
         // EventSource does not expose an HTTP refusal. Check the journal
         // when the connection fails so an idle owner can revoke its store.
         onDisconnect: () => journalRef.current?.(scope.viewerId, scope.workspaceKey),
@@ -224,7 +226,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       setConnected(false)
       setPresence([])
     }
-  }, [workspaceKey, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, surface, syncV2, syncCursor, legacyBaseline, resourceWindow, localWorkspaceId])
+  }, [workspaceKey, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, surface, syncV2, syncCursor, legacyBaseline, resourceWindow, issueView, localWorkspaceId])
 
   useEffect(() => {
     if (!workspaceKey) return
