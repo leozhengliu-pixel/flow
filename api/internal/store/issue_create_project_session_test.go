@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -350,5 +351,47 @@ func TestIssueCreateProjectStateIdentity(t *testing.T) {
 	}
 	if err := lockWorkflowTarget(ctx, tx, b.workspace, b.target.state); !errors.Is(err, errFieldVersionConflict) {
 		t.Fatalf("mismatched state: %v", err)
+	}
+}
+
+func TestIssueCreateInlineProjectLockOrder(t *testing.T) {
+	f, p := projectIssueFixture(t)
+	if f.dialect == "sqlite" {
+		t.Skip("single writer")
+	}
+	ctx := p.bind(t)
+	// Exercise the inline shape and stop before persisting any project progress.
+	ws := p.data.Workspace.URLKey
+	var raw []byte
+	if err := f.db.QueryRowContext(ctx, "SELECT data FROM workspace_states WHERE workspace_key=?", ws).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	root["projects"] = json.RawMessage(`[{"id":"inline"}]`)
+	raw, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.db.ExecContext(ctx, "UPDATE workspace_states SET data=? WHERE workspace_key=?", raw, ws); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		switch {
+		case strings.Contains(q, " FROM auth_users WHERE id=? FOR SHARE"):
+			got = append(got, "account")
+		case strings.Contains(q, " FROM auth_sessions WHERE token_hash=? AND user_id=? FOR SHARE"):
+			got = append(got, "session")
+		case strings.HasPrefix(q, "SELECT workspace_id FROM workspace_states WHERE workspace_key=") && strings.HasSuffix(q, " FOR UPDATE"):
+			got = append(got, "root")
+		}
+	})
+	stop := errors.New("callback reached")
+	_, err = p.create(ctx, func(*domain.Bootstrap) error { return stop })
+	if !errors.Is(err, stop) || !slices.Equal(got, []string{"account", "session", "root"}) {
+		t.Fatalf("locks=%v err=%v", got, err)
 	}
 }

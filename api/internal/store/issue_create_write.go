@@ -176,7 +176,30 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		}
 		defer tx.Rollback()
 		if input.ProjectID != nil || input.ParentID != nil || input.TemplateID != "" {
-			if err := s.lockIssueMetadataTargets(ctx, tx, workspace, nil); err != nil {
+			if session && tx.dialect != "sqlite" {
+				// Split projects only need the shape probe. For inline progress,
+				// take both identity locks before taking the workspace root.
+				var split bool
+				if err := tx.QueryRowContext(ctx, "SELECT "+journalNoInlineArraySQL(tx.dialect, "data", "projects")+" FROM workspace_states WHERE workspace_key=?", workspace).Scan(&split); err != nil {
+					return err
+				}
+				if !split {
+					var id string
+					if err := tx.QueryRowContext(ctx, "SELECT id FROM auth_users WHERE id=? FOR SHARE", actor.ID).Scan(&id); errors.Is(err, sql.ErrNoRows) {
+						return ErrAuthForbidden
+					} else if err != nil {
+						return err
+					}
+					if err := lockDocumentEditorSession(ctx, tx, binding.session.token, actor.ID); errors.Is(err, ErrAuthExpired) {
+						return ErrAuthForbidden
+					} else if err != nil {
+						return err
+					}
+					if err := s.lockIssueMetadataTargets(ctx, tx, workspace, nil); err != nil {
+						return err
+					}
+				}
+			} else if err := s.lockIssueMetadataTargets(ctx, tx, workspace, nil); err != nil {
 				return err
 			}
 		}

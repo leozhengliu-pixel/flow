@@ -1919,6 +1919,7 @@ dialect	./internal/store	TestIssueCommentCreationCommitStampGuard
 dialect	./internal/store	TestIssueCommentCreationKeepsInstalledMetadata
 dialect	./internal/store	TestIssueCommentCreationPolicySnapshot
 dialect	./internal/store	TestIssueCommentCreationPostCommitUnlock
+dialect	./internal/store	TestIssueCreateInlineProjectLockOrder
 dialect	./internal/store	TestIssueCreateProjectAfterTeamUnlocked
 dialect	./internal/store	TestIssueCreateProjectBinding
 dialect	./internal/store	TestIssueCreateProjectConcurrentChange
