@@ -164,6 +164,12 @@ func TestPersonalErasureUsesResidentIdentity(t *testing.T) {
 				if err := source.ErasePersonFromWorkspace(ContextWithActor(t.Context(), actor.user), workspace, subject.ID); err != nil {
 					t.Fatal(err)
 				}
+				if err := f.db.QueryRowContext(t.Context(), `SELECT role FROM workspace_departures WHERE workspace_id=? AND user_id=?`, workspaceID, subject.ID).Scan(&got.Role); err != nil || got.Role != "erasing" {
+					t.Fatal("expected unfinished erasure", got.Role, err)
+				}
+				if err := source.CompleteWorkspaceErasure(t.Context(), workspaceID, subject.ID); err != nil {
+					t.Fatal(err)
+				}
 				for _, query := range []string{
 					`SELECT COUNT(*) FROM workspace_memberships WHERE workspace_id=? AND user_id=?`,
 					`SELECT COUNT(*) FROM team_memberships WHERE workspace_id=? AND user_id=?`,

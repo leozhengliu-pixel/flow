@@ -284,7 +284,7 @@ func TestAcceptanceSeed(t *testing.T) {
 			recipient, issue := actors[i%len(actors)], world.ref(1+i%(issueCount-1))
 			item := domain.Notification{ID: fmt.Sprintf("seed-inbox-%05d", i), RecipientID: recipient.ID, IssueID: issue.ID, SourceID: issue.ID, SourceType: "issue",
 				Type: "issue.updated", Category: "updates", Actor: actors[(i+1)%len(actors)], GroupKey: issue.ID, OccurrenceCount: 1, CreatedAt: now.Add(-time.Duration(i) * time.Minute), UpdatedAt: now}
-			notifications = append(notifications, store.LoadRigContent{Kind: "notification", Resource: recipient.ID, Item: item})
+			notifications = append(notifications, store.LoadRigContent{Kind: "notification", Resource: issue.ID, Item: item})
 		}
 		if err := repo.SeedLoadRigContent(ctx, workspace, notifications); err != nil {
 			t.Fatal(err)

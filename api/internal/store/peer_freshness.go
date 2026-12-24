@@ -103,6 +103,9 @@ func (s *SQLiteStore) currentWorkspaceByID(ctx context.Context, id string) (doma
 		var key string
 		if err := s.db.QueryRowContext(ctx, `SELECT workspace_key FROM workspace_states WHERE workspace_id=?`, id).Scan(&key); err == nil {
 			_ = s.ReloadWorkspace(ctx, key)
+			if data, ok := s.storedWorkspace(key); ok && data.Workspace.ID == id {
+				return data, key, true
+			}
 		}
 	}
 	return s.workspaceByID(id)

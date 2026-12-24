@@ -44,6 +44,15 @@ var (
 // (their account was deleted, or a workspace admin erased them).
 const DepartureRoleErased = "erased"
 
+// A workspace-only erasure is complete after both the stored copies and
+// the audit chain have been scrubbed. Account erasure ends at deleted_at.
+const departureRoleErasing = "erasing"
+
+func (s *SQLiteStore) CompleteWorkspaceErasure(ctx context.Context, workspaceID, userID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE workspace_departures SET role=? WHERE workspace_id=? AND user_id=? AND role=?`, DepartureRoleErased, workspaceID, userID, departureRoleErasing)
+	return err
+}
+
 // Export job states.
 const (
 	PersonalDataExportQueued    = "queued"
@@ -193,12 +202,12 @@ func (s *SQLiteStore) FinishPersonalDataExport(ctx context.Context, id, objectKe
 }
 
 // LivePersonalDataExports lists the exports of userIDs that are queued,
-// being built or downloadable (every one that has or will have an archive).
+// being built, downloadable or awaiting removal of their archive.
 func (s *SQLiteStore) LivePersonalDataExports(ctx context.Context, userIDs []string) ([]PersonalDataExportRecord, error) {
 	items := []PersonalDataExportRecord{}
 	for start := 0; start < len(userIDs); start += 500 {
 		clause, args := bindList("user_id", userIDs[start:min(start+500, len(userIDs))])
-		page, err := s.queryPersonalDataExports(ctx, `SELECT `+personalDataExportColumns+` FROM personal_data_exports WHERE `+clause+` AND status IN ('queued','running','completed') ORDER BY created_at`, args...)
+		page, err := s.queryPersonalDataExports(ctx, `SELECT `+personalDataExportColumns+` FROM personal_data_exports WHERE `+clause+` AND (status IN ('queued','running','completed') OR (status='expired' AND object_key<>'')) ORDER BY created_at`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -211,7 +220,7 @@ func (s *SQLiteStore) LivePersonalDataExports(ctx context.Context, userIDs []str
 // object is still kept, and exports stuck before completion past cutoff.
 func (s *SQLiteStore) ExpiredPersonalDataExports(ctx context.Context, now time.Time, limit int) ([]PersonalDataExportRecord, error) {
 	stamp := formatStoredTime(now)
-	return s.queryPersonalDataExports(ctx, `SELECT `+personalDataExportColumns+` FROM personal_data_exports WHERE (status='completed' AND expires_at<?) OR (status IN ('queued','running') AND created_at<?) ORDER BY created_at LIMIT ?`, stamp, formatStoredTime(now.Add(-24*time.Hour)), limit)
+	return s.queryPersonalDataExports(ctx, `SELECT `+personalDataExportColumns+` FROM personal_data_exports WHERE (status='expired' AND object_key<>'') OR (status='completed' AND expires_at<?) OR (status IN ('queued','running') AND created_at<?) ORDER BY created_at LIMIT ?`, stamp, formatStoredTime(now.Add(-24*time.Hour)), limit)
 }
 
 // ExpirePersonalDataExport marks an export expired once its object is gone.
@@ -286,58 +295,50 @@ func accountSignInEventsByTime(rows []accountSignInEventRow) []AccountSignInEven
 // AccountWorkspaces lists every workspace userID has a membership row in
 // (any status) or left, by key.
 func (s *SQLiteStore) AccountWorkspaces(ctx context.Context, userID string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT workspace_id FROM workspace_memberships WHERE user_id=? UNION SELECT workspace_id FROM workspace_departures WHERE user_id=?`, userID, userID)
-	if err != nil {
-		return nil, err
-	}
-	ids := []string{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	keys := []string{}
-	for _, id := range ids {
-		if _, key, ok := s.workspaceByID(id); ok {
-			keys = append(keys, key)
-		}
-	}
-	return keys, nil
+	return s.accountWorkspaceKeys(ctx, `SELECT workspace_id FROM workspace_memberships WHERE user_id=? UNION SELECT workspace_id FROM workspace_departures WHERE user_id=?`, userID, userID)
 }
 
 // SoleAdminWorkspaces lists the workspaces (by key) in which userID is the
 // only active owner or admin: deleting the account there would leave the
 // workspace without anyone who can manage it.
 func (s *SQLiteStore) SoleAdminWorkspaces(ctx context.Context, userID string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT m.workspace_id FROM workspace_memberships m WHERE m.user_id=? AND m.status='active' AND m.role IN ('admin','owner')
+	return s.accountWorkspaceKeys(ctx, `SELECT m.workspace_id FROM workspace_memberships m WHERE m.user_id=? AND m.status='active' AND m.role IN ('admin','owner')
 		AND NOT EXISTS (SELECT 1 FROM workspace_memberships o JOIN auth_users u ON u.id=o.user_id
  WHERE o.workspace_id=m.workspace_id AND o.user_id<>m.user_id AND o.status='active' AND o.role IN ('owner','admin') AND u.active=1 AND u.deleted_at IS NULL)`, userID)
+}
+
+func (s *SQLiteStore) accountWorkspaceKeys(ctx context.Context, ids string, args ...any) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT workspace_id, workspace_key FROM workspace_states WHERE workspace_id IN (`+ids+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
-	ids := []string{}
+	type workspace struct{ ID, Key string }
+	var workspaces []workspace
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var w workspace
+		if err := rows.Scan(&w.ID, &w.Key); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		ids = append(ids, id)
+		workspaces = append(workspaces, w)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	keys := []string{}
-	for _, id := range ids {
-		if _, key, ok := s.workspaceByID(id); ok {
-			keys = append(keys, key)
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(workspaces))
+	for _, w := range workspaces {
+		if data, ok := s.storedWorkspace(w.Key); !ok || data.Workspace.ID != w.ID {
+			if err := s.ReloadWorkspace(ctx, w.Key); err != nil {
+				return nil, errors.Join(ErrDatabaseWriteBusy, err)
+			}
+			if data, ok := s.storedWorkspace(w.Key); !ok || data.Workspace.ID != w.ID {
+				return nil, ErrDatabaseWriteBusy
+			}
 		}
+		keys = append(keys, w.Key)
 	}
 	return keys, nil
 }
@@ -346,20 +347,38 @@ func (s *SQLiteStore) SoleAdminWorkspaces(ctx context.Context, userID string) ([
 // workspace other than workspaceID.
 func (s *SQLiteStore) OtherWorkspaceMemberships(ctx context.Context, workspaceID, userID string) (bool, error) {
 	var count int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT workspace_id FROM workspace_memberships WHERE user_id=? AND workspace_id<>? UNION SELECT workspace_id FROM workspace_departures WHERE user_id=? AND workspace_id<>? AND role<>?) other`, userID, workspaceID, userID, workspaceID, DepartureRoleErased).Scan(&count)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT workspace_id FROM workspace_memberships WHERE user_id=? AND workspace_id<>? UNION SELECT workspace_id FROM workspace_departures WHERE user_id=? AND workspace_id<>? AND role NOT IN (?,?)) other`, userID, workspaceID, userID, workspaceID, DepartureRoleErased, departureRoleErasing).Scan(&count)
 	return count > 0, err
 }
 
 // ErasedFromWorkspace reports whether userID's personal data was erased from
 // the workspace.
 func (s *SQLiteStore) ErasedFromWorkspace(ctx context.Context, workspaceID, userID string) (bool, error) {
+	erased, _, err := s.WorkspaceErasureStatus(ctx, workspaceID, userID)
+	return erased, err
+}
+
+// WorkspaceErasureStarted checks the event committed with the first cleanup,
+// before the membership and its directory links are removed.
+func (s *SQLiteStore) WorkspaceErasureStarted(ctx context.Context, workspaceID, userID string) (bool, error) {
 	var count int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_departures WHERE workspace_id=? AND user_id=? AND role=?`, workspaceID, userID, DepartureRoleErased).Scan(&count)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='workspace_member.erased' AND aggregate_id=?`, workspaceID, eventAggregateKey(userID)).Scan(&count)
 	return count > 0, err
 }
 
+// WorkspaceErasureStatus distinguishes a committed departure from a finished workspace erasure.
+func (s *SQLiteStore) WorkspaceErasureStatus(ctx context.Context, workspaceID, userID string) (erased, complete bool, err error) {
+	var role string
+	err = s.db.QueryRowContext(ctx, `SELECT role FROM workspace_departures WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	complete = role == DepartureRoleErased
+	return role == departureRoleErasing || complete, complete, err
+}
+
 func (s *SQLiteStore) refuseErasedMember(ctx context.Context, q metadataReader, workspaceID, userID string) error {
-	rows, err := q.QueryContext(ctx, `SELECT 1 FROM workspace_departures WHERE workspace_id=? AND user_id=? AND role=?`, workspaceID, userID, DepartureRoleErased)
+	rows, err := q.QueryContext(ctx, `SELECT 1 FROM workspace_departures WHERE workspace_id=? AND user_id=? AND role IN (?,?)`, workspaceID, userID, DepartureRoleErased, departureRoleErasing)
 	if err != nil {
 		return err
 	}
@@ -376,7 +395,7 @@ func (s *SQLiteStore) refuseErasedMember(ctx context.Context, q metadataReader, 
 // ErasePersonFromWorkspace removes userID from the workspace and deletes the
 // personal data the workspace's tables keep about them outside its metadata:
 // the membership and team memberships (kept as a former member with the
-// departure role "erased"), SCIM links, search history, recently viewed,
+// departure role "erasing" until cleanup completes), SCIM links, search history, recently viewed,
 // notifications and their deliveries, and linked chat accounts. The person's
 // pseudonymous identity stays on what they authored. The workspace's
 // metadata (directory, settings, agent chats, keys) is the caller's
@@ -411,8 +430,13 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&member); err != nil {
 			return err
 		}
-		if err := recordWorkspaceDepartureTx(ctx, tx, workspaceID, userID, now); err != nil {
-			return err
+		if member > 0 {
+			if err := s.refuseErasedMember(ctx, tx, workspaceID, userID); err != nil {
+				return err
+			}
+			if err := recordWorkspaceDepartureTx(ctx, tx, workspaceID, userID, now); err != nil {
+				return err
+			}
 		}
 		stamp := formatStoredTime(now)
 		statements := []struct {
@@ -421,7 +445,10 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 		}{
 			// People who were never a member here keep a departure too (with the
 			// person's account still present), so they stay former members.
-			{`INSERT INTO workspace_departures(workspace_id,user_id,role,joined_at,left_at) SELECT ?,id,?,?,? FROM auth_users WHERE id=? ON CONFLICT(workspace_id,user_id) DO UPDATE SET role='erased'`, []any{workspaceID, DepartureRoleErased, stamp, stamp, userID}},
+			{`INSERT INTO workspace_departures(workspace_id,user_id,role,joined_at,left_at) SELECT ?,id,?,?,? FROM auth_users WHERE id=? ON CONFLICT(workspace_id,user_id) DO NOTHING`, []any{workspaceID, departureRoleErasing, stamp, stamp, userID}},
+			{`UPDATE workspace_departures SET role=? WHERE workspace_id=? AND user_id=? AND role<>?`, []any{departureRoleErasing, workspaceID, userID, DepartureRoleErased}},
+			// Invitations to the person's address name them too.
+			{`DELETE FROM workspace_invitations WHERE workspace_id=? AND lower(email)=(SELECT lower(email) FROM auth_users WHERE id=?)`, []any{workspaceID, userID}},
 			{`DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
 			{`DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
 			{`DELETE FROM scim_group_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
@@ -433,8 +460,6 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 			{`DELETE FROM connector_secrets WHERE id IN (SELECT id FROM chat_actions WHERE workspace_key=? AND user_id=? AND id LIKE 'chat_oauth_%')`, []any{workspaceKey, userID}},
 			{`DELETE FROM chat_actions WHERE workspace_key=? AND user_id=?`, []any{workspaceKey, userID}},
 			{`DELETE FROM chat_identities WHERE workspace_key=? AND user_id=?`, []any{workspaceKey, userID}},
-			// Invitations to the person's address name them too.
-			{`DELETE FROM workspace_invitations WHERE workspace_id=? AND lower(email)=(SELECT lower(email) FROM auth_users WHERE id=?)`, []any{workspaceID, userID}},
 		}
 		for _, statement := range statements {
 			if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {
@@ -496,74 +521,71 @@ func (s *SQLiteStore) DeleteAgentSessionRuns(ctx context.Context, workspaceKey s
 // in object storage and behind provider credentials (personal connections,
 // code host accounts) through their own helpers.
 func (s *SQLiteStore) EraseAccount(ctx context.Context, userID string) error {
-	user, err := s.authUserByID(ctx, userID)
-	if err != nil {
-		return err
-	}
 	// Created on first use; the transaction below must not fail on it.
 	if err := s.ensureAccountEmailEvents(ctx); err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := lockAccountForErasure(ctx, tx, userID); err != nil {
-		return err
-	}
-	memberships, err := queryStrings(ctx, tx, "SELECT workspace_id FROM workspace_memberships WHERE user_id=? ORDER BY workspace_id", userID)
-	if err != nil {
-		return err
-	}
-	for _, workspaceID := range memberships {
-		v := lockedViewer{workspaceID: workspaceID, userID: userID}
-		if err := v.requireOtherAdmin(ctx, tx); err != nil {
+	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if err := lockAccountForErasure(ctx, tx, userID); err != nil {
 			return err
 		}
-	}
-	if len(memberships) > 0 {
-		return fmt.Errorf("erase the account from its %d workspaces first", len(memberships))
-	}
-	if tx.dialect != "sqlite" {
-		if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE", userID); err != nil {
+		var email sql.NullString
+		if err := tx.QueryRowContext(ctx, "SELECT email FROM auth_users WHERE id=?", userID).Scan(&email); err != nil {
 			return err
 		}
-	}
-	anonymous := domain.DeletedUserIdentity(userID)
-	stamp := formatStoredTime(time.Now())
-	statements := []struct {
-		query string
-		args  []any
-	}{
-		{`DELETE FROM auth_session_security WHERE token_hash IN (SELECT token_hash FROM auth_sessions WHERE user_id=?)`, []any{userID}},
-		{`DELETE FROM auth_sessions WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM auth_identities WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM auth_tokens WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM auth_account_state WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM auth_email_events WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM search_history WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM recently_viewed WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM connector_secrets WHERE id IN (SELECT id FROM chat_actions WHERE user_id=? AND id LIKE 'chat_oauth_%')`, []any{userID}},
-		{`DELETE FROM chat_actions WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM chat_identities WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM coding_signing_keys WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM personal_data_exports WHERE user_id=?`, []any{userID}},
-		{`UPDATE workspace_departures SET role=? WHERE user_id=?`, []any{DepartureRoleErased, userID}},
-		{`UPDATE auth_users SET email=NULL,name=?,display_name=?,avatar_url='',password_hash='',email_verified_at=NULL,active=0,deleted_at=?,updated_at=? WHERE id=?`, []any{anonymous.Name, anonymous.DisplayName, stamp, stamp, userID}},
-	}
-	if user.Email != "" {
-		statements = append(statements, struct {
+		memberships, err := queryStrings(ctx, tx, "SELECT workspace_id FROM workspace_memberships WHERE user_id=? ORDER BY workspace_id", userID)
+		if err != nil {
+			return err
+		}
+		for _, workspaceID := range memberships {
+			v := lockedViewer{workspaceID: workspaceID, userID: userID}
+			if err := v.requireOtherAdmin(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if len(memberships) > 0 {
+			return fmt.Errorf("erase the account from its %d workspaces first", len(memberships))
+		}
+		if tx.dialect != "sqlite" {
+			if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE", userID); err != nil {
+				return err
+			}
+		}
+		anonymous := domain.DeletedUserIdentity(userID)
+		stamp := formatStoredTime(time.Now())
+		statements := []struct {
 			query string
 			args  []any
-		}{`DELETE FROM workspace_invitations WHERE lower(email)=?`, []any{normalizeEmail(user.Email)}})
-	}
-	for _, statement := range statements {
-		if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {
-			return fmt.Errorf("erase account: %w", err)
+		}{
+			{`DELETE FROM auth_session_security WHERE token_hash IN (SELECT token_hash FROM auth_sessions WHERE user_id=?)`, []any{userID}},
+			{`DELETE FROM auth_sessions WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM auth_identities WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM auth_tokens WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM auth_email_events WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM search_history WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM recently_viewed WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM connector_secrets WHERE id IN (SELECT id FROM chat_actions WHERE user_id=? AND id LIKE 'chat_oauth_%')`, []any{userID}},
+			{`DELETE FROM chat_actions WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM chat_identities WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM coding_signing_keys WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM personal_data_exports WHERE user_id=?`, []any{userID}},
+			{`UPDATE workspace_departures SET role=? WHERE user_id=?`, []any{DepartureRoleErased, userID}},
+			{`UPDATE auth_users SET email=NULL,name=?,display_name=?,avatar_url='',password_hash='',email_verified_at=NULL,active=0,deleted_at=?,updated_at=? WHERE id=?`, []any{anonymous.Name, anonymous.DisplayName, stamp, stamp, userID}},
 		}
-	}
-	if err := tx.Commit(); err != nil {
+		if email.String != "" {
+			statements = append(statements, struct {
+				query string
+				args  []any
+			}{`DELETE FROM workspace_invitations WHERE lower(email)=?`, []any{normalizeEmail(email.String)}})
+		}
+		for _, statement := range statements {
+			if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {
+				return fmt.Errorf("erase account: %w", err)
+			}
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM auth_account_state WHERE user_id=?`, userID)
+		return err
+	}); err != nil {
 		return err
 	}
 	s.accountAccessChanged(userID)

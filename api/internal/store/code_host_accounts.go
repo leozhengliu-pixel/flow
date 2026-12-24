@@ -226,13 +226,5 @@ func (s *SQLiteStore) SetCodeHostAccountStatus(ctx context.Context, id, status, 
 // DeleteCodeHostAccount removes one of the user's accounts and its sealed
 // tokens. It reports whether an account was removed.
 func (s *SQLiteStore) DeleteCodeHostAccount(ctx context.Context, userID, id string) (bool, error) {
-	result, err := s.db.ExecContext(ctx, `DELETE FROM code_host_accounts WHERE id=? AND user_id=?`, id, userID)
-	if err != nil {
-		return false, err
-	}
-	count, _ := result.RowsAffected()
-	if count == 0 {
-		return false, nil
-	}
-	return true, s.DeleteConnectorSecret(ctx, CodeHostAccountSecretID(id))
+	return s.deleteConnectionWithSecret(ctx, `DELETE FROM code_host_accounts WHERE id=? AND user_id=?`, userID, id, CodeHostAccountSecretID(id))
 }
