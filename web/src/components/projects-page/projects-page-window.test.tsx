@@ -7,7 +7,7 @@ import { makeBootstrap, project } from '@/test/fixtures'
 import { SyncClient } from '@/lib/sync-client'
 import { beginProjectEdit, beginProjectRead, confirmProjectReads } from '@/lib/project-journal'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, cancelPendingReads } from '@/lib/api-client'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
 import { mergeWorkspaceDirectory } from '@/lib/issue-detail-cache'
 import { projectWindowsFellBack } from '@/lib/project-window-fallback'
@@ -927,4 +927,32 @@ it('rechecks a summary saved while the next directory page waited for visibility
   await advance(10000)
   expect(api.listProjectRecords).toHaveBeenCalledTimes(6)
   clearSessionCaches(data.viewer.id, data.workspace.urlKey)
+})
+
+it.each(['window', 'directory'])('loads the first Projects page while hidden without waiting for a frame (%s)', async mode => {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const data = mode === 'window' ? scope().data : makeBootstrap({ projects: [], issueCollectionPaged: true })
+  render(page(data))
+  await advance(0)
+  expect(ids()).toHaveLength(100)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(mode === 'window' ? 1 : 0)
+  expect(api.listProjectRecords).toHaveBeenCalledOnce()
+  act(() => announce(data))
+  await advance(60_000)
+  expect(api.listProjectRecords).toHaveBeenCalledOnce()
+})
+
+it('drops a pending directory refresh when signing out while hidden', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(100))
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  act(() => announce(data))
+  await advance(3000)
+  await act(async () => cancelPendingReads())
+  visibility.mockReturnValue('visible')
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(api.listProjectRecords).toHaveBeenCalledOnce()
 })

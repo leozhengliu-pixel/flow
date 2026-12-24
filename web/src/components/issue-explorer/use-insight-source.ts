@@ -1,19 +1,20 @@
+import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
-import { retryRead } from '@/lib/read-retry'
+import { readParts, retryRead } from '@/lib/read-retry'
 import { useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react'
 import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import type { BootstrapData, IssueQueryPage } from '@/types/flow'
 import { issueToExplorerRow } from './issue-explorer-model'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from './paged-issue-invalidation'
 
-export async function readInsightPages(query: IssueQueryInput, signal: AbortSignal, workspace: string) {
+export async function readInsightPages(query: IssueQueryInput, signal: AbortSignal, workspace: string, part = readParts()) {
   const items: IssueQueryPage['items'] = []
   const statusIntervals: NonNullable<IssueQueryPage['statusIntervals']> = Object.create(null)
   const seen = new Set<string>()
   let cursor: string | undefined
   do {
     signal.throwIfAborted()
-    const page = await listIssueRecords({ ...query, cursor, limit: 500, includeTotal: false, sort: 'createdAt', direction: 'asc', groupBy: 'none', groupValue: undefined }, signal, workspace)
+    const page = await part(cursor ?? '', () => listIssueRecords({ ...query, cursor, limit: 500, includeTotal: false, sort: 'createdAt', direction: 'asc', groupBy: 'none', groupValue: undefined }, signal, workspace))
     signal.throwIfAborted()
     items.push(...page.items)
     Object.assign(statusIntervals, page.statusIntervals)
@@ -29,16 +30,19 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
   const enabled = Boolean(query)
   const [revision, setRevision] = useState(0)
   const [state, setState] = useState<{ key: string; page?: Awaited<ReturnType<typeof readInsightPages>>; error?: string }>()
-  const generation = useIssueReadGeneration(Boolean(state?.page), [refresh, revision, data.issueCollectionRevision])
+  const [generation, readController] = useIssueReadGeneration(data.workspace.urlKey)
   const key = JSON.stringify([generation, data.workspace.urlKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch, query])
+  useResetOnChange([refresh], () => { if (state?.error) setState(undefined) })
   const queryRef = useRef(query)
   useInsertionEffect(() => { queryRef.current = query })
   useEffect(() => {
     if (!enabled) return
     let timer: ReturnType<typeof setTimeout> | undefined
     const invalidate = (event: Event) => {
-      if ((event as CustomEvent<IssueQueryInvalidation>).detail.workspaceKey !== data.workspace.urlKey) return
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
+      if (detail.workspaceKey !== data.workspace.urlKey) return
       clearTimeout(timer)
+      if (detail.force) return
       timer = setTimeout(() => setRevision(value => value + 1), 120)
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
@@ -47,14 +51,14 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
   useEffect(() => {
     const query = queryRef.current
     if (!query) return
-    const abort = new AbortController()
-    void retryRead(abort.signal, () => readInsightPages(query, abort.signal, data.workspace.urlKey), error => {
+    const abort = readController()
+    void retryRead(abort.signal, part => readInsightPages(query, abort.signal, data.workspace.urlKey, part), error => {
       setState(current => current?.key === key ? current : { key, error })
     })
       .then(page => { if (!abort.signal.aborted) setState({ key, page }) })
       .catch(error => { if (!abort.signal.aborted) setState({ key, error: String(error.message ?? error) }) })
     return () => abort.abort()
-  }, [key, revision, refresh, data.issueCollectionRevision, data.workspace.urlKey])
+  }, [readController, key, revision, refresh, data.issueCollectionRevision, data.workspace.urlKey])
   const ready = state?.key === key
   const rows = useMemo(() => ready && state.page ? state.page.items.map(issue => ({
     ...issueToExplorerRow(issue, data.workspace.urlKey, state.page!.items, data),

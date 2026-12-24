@@ -29,7 +29,7 @@ func lockMemberRows(ctx context.Context, tx *sqlTx, workspaceID string, account 
 	return lockMemberTeams(ctx, tx, workspaceID, userIDs...)
 }
 
-// A directory departure takes all workspace memberships before this pass.
+// Lock team rows only after all affected workspace memberships.
 func lockMemberTeams(ctx context.Context, tx *sqlTx, workspaceID string, userIDs ...string) error {
 	var keys []memberTeamRow
 	for batch := range slices.Chunk(userIDs, recordFenceBatch) {
@@ -72,6 +72,11 @@ func lockMembershipRows(ctx context.Context, tx *sqlTx, workspaceID string, acco
 			return err
 		}
 	}
+	return lockWorkspaceMembershipRows(ctx, tx, workspaceID, userIDs)
+}
+
+// The caller has locked the accounts in userIDs order.
+func lockWorkspaceMembershipRows(ctx context.Context, tx *sqlTx, workspaceID string, userIDs []string) error {
 	for batch := range slices.Chunk(userIDs, recordFenceBatch) {
 		clause, args := bindList("user_id", batch)
 		if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "user_id")+" FOR UPDATE", append([]any{workspaceID}, args...)...); err != nil {

@@ -804,6 +804,9 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		return strconv.ParseInt(journalHead, 10, 64)
 	})
 	if err != nil {
+		if stopped() {
+			return
+		}
 		if !writeStoreReadUnavailable(w, err) {
 			setRetryAfter(w, busyDeadlineRetryAfter)
 			writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
@@ -820,7 +823,6 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 			cursor = replaySeq
 		}
 		r = s.attachSyncStream(r, metadata.Workspace.ID, cursor)
-		w.Header().Set("X-Flow-Sync", "summary")
 	}
 	channel := subscriber.channel
 	presence, ok = s.admitRealtimePresence(w, r, session, presence, stopped)
@@ -831,9 +833,17 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		writeStreamCredentialError(w, err)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
+	// Commit stream headers only after the opening frame is ready to write.
+	boundedWriter.startStream = func() {
+		w.Header().Set("Cache-Control", "no-cache, no-transform")
+		if r.ProtoMajor == 1 {
+			w.Header().Set("Connection", "keep-alive")
+		}
+		w.Header().Set("X-Accel-Buffering", "no")
+		if negotiated {
+			w.Header().Set("X-Flow-Sync", "summary")
+		}
+	}
 	// cursor is the workspace's change-log head when the stream opened. A
 	// client advances its own cursor only from event.seq of events it applied.
 	initialPayload := map[string]any{"presence": presence, "cursor": head}
@@ -1195,6 +1205,10 @@ func writeSSEParts(w http.ResponseWriter, id string, noCursor bool, transport, k
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	bounded, _ := w.(*realtimeBudgetWriter)
 	if bounded != nil {
+		if bounded.startStream != nil {
+			bounded.startStream()
+			bounded.startStream = nil
+		}
 		bounded.wrote = true
 	}
 	if _, err := w.Write([]byte(prefix)); err != nil {

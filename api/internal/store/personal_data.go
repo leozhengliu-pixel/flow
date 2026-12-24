@@ -580,7 +580,7 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 			{`DELETE FROM chat_actions WHERE workspace_key=? AND user_id=?`, []any{workspaceKey, userID}},
 			{`DELETE FROM chat_identities WHERE workspace_key=? AND user_id=?`, []any{workspaceKey, userID}},
 			// Invitations to the person's address name them too.
-			{`DELETE FROM workspace_invitations WHERE workspace_id=? AND email=(SELECT email FROM auth_users WHERE id=?)`, []any{workspaceID, userID}},
+			{`DELETE FROM workspace_invitations WHERE workspace_id=? AND lower(email)=(SELECT lower(email) FROM auth_users WHERE id=?)`, []any{workspaceID, userID}},
 		}
 		for _, statement := range statements {
 			if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {
@@ -697,7 +697,7 @@ func (s *SQLiteStore) EraseAccount(ctx context.Context, userID string) error {
 		statements = append(statements, struct {
 			query string
 			args  []any
-		}{`DELETE FROM workspace_invitations WHERE email=?`, []any{normalizeEmail(user.Email)}})
+		}{`DELETE FROM workspace_invitations WHERE lower(email)=?`, []any{normalizeEmail(user.Email)}})
 	}
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {

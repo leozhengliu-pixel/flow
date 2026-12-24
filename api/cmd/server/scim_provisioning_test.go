@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -478,7 +479,7 @@ func TestSCIMAuditsAdministratorHandover(t *testing.T) {
 			})
 			request := httptest.NewRequestWithContext(ctx, http.MethodPut, path, nil)
 			change := scimGroupChange{displayName: "flow-owners", replaceMembers: true, members: []string{a}}
-			if _, err := (&server{store: repo}).applySCIMGroupChange(request, db.key, ws, current, change); err != nil {
+			if _, _, err := (&server{store: repo}).applySCIMGroupChange(request, db.key, ws, current, change); err != nil {
 				t.Fatal(err)
 			}
 			if writes[a] != 1 || writes[b] != 1 {
@@ -703,5 +704,148 @@ func TestSCIMLastAdminResponse(t *testing.T) {
 		if body["detail"] != store.ErrLastAdmin.Error() {
 			t.Errorf("unexpected detail %v", body["detail"])
 		}
+	}
+}
+
+func scimAuditDatabase(t *testing.T) (scimFixture, *scaleDatabase) {
+	t.Helper()
+	db := newScaleDatabase(t)
+	handler := db.handler(t, true)
+	token := requestJSON[store.SCIMToken](t, handler, http.MethodPost, "/api/scim/tokens?workspace="+db.key, map[string]any{"name": "directory"}, http.StatusCreated)
+	return scimFixture{handler: handler, repository: db.repo, token: token.Secret}, db
+}
+
+func TestSCIMAuditChangedMapping(t *testing.T) {
+	f, db := scimAuditDatabase(t)
+	base := "/scim/v2/" + db.key + "/"
+	user := f.call(t, http.MethodPost, base+"Users", map[string]any{"userName": db.key + "-mapping@example.test"}, http.StatusCreated)
+	db.trackSCIMUser(t, user)
+	id := user["id"].(string)
+	group := f.call(t, http.MethodPost, base+"Groups", map[string]any{"displayName": "Operations", "members": []map[string]string{{"value": id}}}, http.StatusCreated)
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "scim.test", "workspace", nil, func(data *domain.Bootstrap) error {
+		data.WorkspaceSettings.SCIMRoleGroups = map[string]string{"admin": "Operations"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := base + "Groups/" + group["id"].(string)
+	for range 2 {
+		f.call(t, http.MethodPatch, path, `{"Operations":[{"op":"replace","path":"externalId","value":"operations"}]}`, http.StatusOK)
+	}
+	n := 0
+	for _, entry := range auditLogOf(t, db.repo, db.key) {
+		if entry.ResourceID == id && entry.Action == "role_changed" {
+			n++
+			if entry.Metadata["roleBefore"] != "member" || entry.Metadata["roleAfter"] != "admin" || entry.Metadata["scimGroupId"] != group["id"] {
+				t.Error("wrong mapping audit")
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("role changes: %d", n)
+	}
+}
+
+func TestSCIMAuditCommittedGroup(t *testing.T) {
+	f, db := scimAuditDatabase(t)
+	base := "/scim/v2/" + db.key + "/"
+	ws := db.workspaceID
+	person := func(name string) string {
+		user := f.call(t, http.MethodPost, base+"Users", map[string]any{"userName": db.key + name + "@example.test"}, http.StatusCreated)
+		db.trackSCIMUser(t, user)
+		return user["id"].(string)
+	}
+	a, b, c := person("initial"), person("intermediate"), person("final")
+	other := person("independent")
+	setRole := func(role string) {
+		t.Helper()
+		if _, err := db.repo.UpdateSCIMUser(t.Context(), ws, other, store.SCIMUserInput{UserName: db.key + "independent@example.test", Active: true, Role: role, RoleExplicit: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setRole("admin")
+	group := f.call(t, http.MethodPost, base+"Groups", map[string]any{"displayName": "flow-admins", "members": []map[string]string{{"value": a}}}, http.StatusCreated)
+	id := group["id"].(string)
+	interrupted, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reads := 0
+	ctx := store.WithSQLStatementObserver(interrupted, func(q string) {
+		if !strings.Contains(q, "SELECT id,workspace_id,external_id,display_name,role,created_at,updated_at FROM scim_groups") {
+			return
+		}
+		reads++
+		switch reads {
+		case 2:
+			// Another request commits after the handler read the resource.
+			setRole("member")
+			if _, err := f.repository.ReplaceSCIMGroupMembers(t.Context(), ws, id, []string{b}); err != nil {
+				t.Fatal(err)
+			}
+		case 3:
+			// The write committed and the response is being read back.
+			cancel()
+		}
+	})
+	body, _ := json.Marshal(map[string]any{"displayName": "flow-admins", "members": []map[string]string{{"value": c}}})
+	req := httptest.NewRequestWithContext(ctx, http.MethodPut, base+"Groups/"+id, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+f.token)
+	req.Header.Set("Content-Type", "application/scim+json")
+	response := httptest.NewRecorder()
+	f.handler.ServeHTTP(response, req)
+	if reads != 3 || response.Code != http.StatusOK {
+		t.Fatalf("group reads %d, status %d", reads, response.Code)
+	}
+	changes := 0
+	for _, entry := range auditLogOf(t, db.repo, db.key) {
+		if entry.ResourceID == id && entry.Action == "members_changed" && fmt.Sprint(entry.Metadata["added"]) == "["+c+"]" && fmt.Sprint(entry.Metadata["removed"]) == "["+b+"]" {
+			changes++
+		}
+	}
+	if changes != 1 {
+		t.Errorf("replacement audits: %d", changes)
+	}
+	roles := map[string]int{}
+	for _, entry := range auditLogOf(t, db.repo, db.key) {
+		if entry.Action == "role_changed" && entry.Metadata["scimGroupId"] == id {
+			roles[entry.ResourceID]++
+		}
+	}
+	if roles[a] != 1 || roles[b] != 1 || roles[c] != 1 || roles[other] != 0 {
+		t.Errorf("role audits: %v", roles)
+	}
+}
+
+func TestSCIMGroupCanceledCreateCleanup(t *testing.T) {
+	f, db := scimAuditDatabase(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	hit := false
+	ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "SELECT u.id,i.subject FROM auth_identities") {
+			hit = true
+			cancel()
+		}
+	})
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/scim/v2/"+db.key+"/Groups", strings.NewReader(`{"displayName":"Cleanup","members":[{"value":"missing"}]}`))
+	req.Header.Set("Authorization", "Bearer "+f.token)
+	req.Header.Set("Content-Type", "application/scim+json")
+	f.handler.ServeHTTP(httptest.NewRecorder(), req)
+	groups, err := f.repository.ListSCIMGroups(t.Context(), db.workspaceID, false)
+	if !hit || err != nil || slices.ContainsFunc(groups, func(g store.SCIMGroup) bool { return g.DisplayName == "Cleanup" }) {
+		t.Fatalf("canceled %v, cleanup: %v", hit, err)
+	}
+}
+
+func TestSCIMGroupUnknownCommitKeepsGroup(t *testing.T) {
+	_, db := scimAuditDatabase(t)
+	ctx := t.Context()
+	group, err := db.repo.CreateSCIMGroup(ctx, db.workspaceID, "", "Committed", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &server{store: db.repo}
+	s.cleanupSCIMGroupCreate(ctx, db.workspaceID, group.ID, fmt.Errorf("group membership: %w", store.ErrCommitOutcomeUnknown))
+	if _, err := db.repo.SCIMGroup(ctx, db.workspaceID, group.ID); err != nil {
+		t.Fatalf("read group after uncertain membership commit: %v", err)
 	}
 }

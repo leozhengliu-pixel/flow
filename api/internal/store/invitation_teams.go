@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"maps"
 	"slices"
 
@@ -14,16 +13,9 @@ import (
 // The account and workspace memberships are locked before this call. Take
 // both people's team rows together, then read the teams and their settings
 // before writing any membership (which can advance the authorization epoch).
-func (s *SQLiteStore) invitationTeams(ctx context.Context, tx *sqlTx, ws domain.Workspace, actor, user, role string, ids []string, planned map[string]bool) (domain.Bootstrap, []string, error) {
+func (s *SQLiteStore) invitationTeams(ctx context.Context, tx *sqlTx, ws domain.Workspace, actor, user, role, senderRole string, ids []string, planned map[string]bool) (domain.Bootstrap, []string, error) {
 	data := domain.Bootstrap{Workspace: ws, TeamSettings: map[string]domain.TeamSettings{}}
-	var asking issueQueryMembership
-	err := tx.QueryRowContext(ctx, "SELECT m.role FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.user_id=? AND m.status='active' AND u.active=1 AND u.deleted_at IS NULL", ws.ID, actor).Scan(&asking.Role)
-	if errors.Is(err, sql.ErrNoRows) {
-		return data, nil, nil
-	}
-	if err != nil {
-		return data, nil, err
-	}
+	asking := issueQueryMembership{Role: senderRole}
 	keys := slices.Sorted(maps.Keys(planned))
 	clause, args := bindList("team_id", keys)
 	lock := ""

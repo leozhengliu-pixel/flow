@@ -167,8 +167,15 @@ func TestInvitationSuspensionDate(t *testing.T) {
 	if _, found := originOf(t, f.SQLiteStore, ws, team, person.ID); found {
 		t.Error("unexpected team membership")
 	}
-	if _, _, err := f.InvitationPreview(ctx, old.Token); err != nil {
-		t.Fatal("old invitation consumed")
+	if item, _, err := f.InvitationPreview(ctx, old.Token); !errors.Is(err, ErrAuthExpired) || item.Status != "revoked" {
+		t.Fatal("old invitation was not revoked")
+	}
+	// Also check an invitation stored before revocation was introduced.
+	if _, err := f.db.ExecContext(ctx, "UPDATE workspace_invitations SET status='pending' WHERE id=?", old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.AcceptInvitation(ctx, old.Token, person.ID); !errors.Is(err, ErrAuthExpired) {
+		t.Errorf("legacy suspension: %v", err)
 	}
 	newer := invite(person, "admin")
 	if result, err := f.AcceptInvitation(ctx, newer.Token, person.ID); err != nil || result.Role != "Admin" {
@@ -177,7 +184,7 @@ func TestInvitationSuspensionDate(t *testing.T) {
 	if err := f.SuspendMember(ctx, ws, person.ID); err != nil {
 		t.Fatal(err)
 	}
-	if result, err := f.AcceptInvitation(ctx, invite(person, "member").Token, person.ID); err != nil || result.Role != "Admin" {
+	if result, err := f.AcceptInvitation(ctx, invite(person, "member").Token, person.ID); err != nil || result.Role != "Member" {
 		t.Fatalf("returning administrator: %q, %v", result.Role, err)
 	}
 	unknown := originTestMember(t, f.SQLiteStore, f.data, "Undated "+ws)
@@ -299,7 +306,27 @@ func TestInvitationReturnRules(t *testing.T) {
 	if _, err := f.AcceptInvitation(ctx, old.Token, user.ID); !errors.Is(err, ErrAuthExpired) {
 		t.Errorf("older invitation: %v", err)
 	}
+	if item, _, err := f.InvitationPreview(ctx, old.Token); !errors.Is(err, ErrAuthExpired) || item.Status != "revoked" {
+		t.Fatal("removed member invitation was not revoked")
+	}
+	if _, err := f.db.ExecContext(ctx, "UPDATE workspace_invitations SET status='pending' WHERE id=?", old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.AcceptInvitation(ctx, old.Token, user.ID); !errors.Is(err, ErrAuthExpired) {
+		t.Errorf("legacy removal: %v", err)
+	}
 	if _, err := f.AcceptInvitation(ctx, invite(user, "member").Token, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	enable := func(on bool) {
+		t.Helper()
+		if err := f.MutateWorkspace(WithColdWork(ctx, "directory fixture"), f.data.Workspace.URLKey, "scim.test", "workspace", nil, func(data *domain.Bootstrap) error { data.WorkspaceSettings.SCIMEnabled = on; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enable(true)
+	token, err := f.CreateSCIMToken(ctx, ws, "directory")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: user.Email, Email: user.Email, Active: false}); err != nil {
@@ -310,5 +337,107 @@ func TestInvitationReturnRules(t *testing.T) {
 	}
 	if _, status, err := f.WorkspaceRole(ctx, ws, user.ID); err != nil || status != "suspended" {
 		t.Errorf("status %q: %v", status, err)
+	}
+	enable(false)
+	if _, err := f.AcceptInvitation(ctx, invite(user, "member").Token, user.ID); err != nil {
+		t.Fatalf("disabled directory: %v", err)
+	}
+	if err := f.SuspendMember(ctx, ws, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	enable(true)
+	if err := f.RevokeSCIMToken(ctx, ws, token.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.AcceptInvitation(ctx, invite(user, "member").Token, user.ID); err != nil {
+		t.Fatalf("revoked token: %v", err)
+	}
+}
+
+func TestInvitationSenderAtAcceptance(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	const team = "sender-check"
+	createScopedTeam(t, f.SQLiteStore, f.data.Workspace.URLKey, team)
+	sender := originTestMember(t, f.SQLiteStore, f.data, ws+" sender")
+	for _, role := range []string{"owner", "admin"} {
+		if err := f.UpdateMemberRole(ctx, ws, sender.ID, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		guest := originTestMember(t, f.SQLiteStore, f.data, ws+" guest "+role)
+		if err := f.UpdateMemberRole(ctx, ws, guest.ID, "guest"); err != nil {
+			t.Fatal(err)
+		}
+		user, _, err := f.Register(ctx, "Joining", ws+"-"+role+"@example.test", "test-password")
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, err := f.Invite(ctx, ws, sender.ID, guest.Email, role, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := f.Invite(ctx, ws, sender.ID, user.Email, role, []string{team})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.UpdateMemberRole(ctx, ws, sender.ID, "member"); err != nil {
+			t.Fatal(err)
+		}
+		// Even without teams, an elevated invitation depends on both people.
+		var accounts, memberships bool
+		observed := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if !slices.Contains(args, any(sender.ID)) || !slices.Contains(args, any(guest.ID)) {
+				return
+			}
+			if strings.Contains(q, "FROM auth_users") && strings.Contains(q, "ORDER BY "+rowLockOrder(f.dialect, "id")+" FOR SHARE") {
+				accounts = true
+			}
+			if strings.Contains(q, "FROM workspace_memberships") && strings.Contains(q, "ORDER BY "+rowLockOrder(f.dialect, "user_id")+" FOR UPDATE") {
+				memberships = accounts
+			}
+		})
+		if got, err := f.AcceptInvitation(observed, first.Token, guest.ID); err != nil || got.Role != "Guest" {
+			t.Errorf("guest got %q: %v", got.Role, err)
+		}
+		if f.dialect != "sqlite" && !memberships {
+			t.Error("expected both accounts before both memberships")
+		}
+		if got, err := f.AcceptInvitationWithChanges(ctx, second.Token, user.ID); err != nil || got.Membership.Role != "Member" || len(got.Changes) != 0 {
+			t.Errorf("new member got %q, %d teams: %v", got.Membership.Role, len(got.Changes), err)
+		}
+	}
+}
+
+func TestInvitationGuestNeedsTeam(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	const team = "guest-invite"
+	createScopedTeam(t, f.SQLiteStore, f.data.Workspace.URLKey, team)
+	sender := originTestMember(t, f.SQLiteStore, f.data, "Guest sender "+ws)
+	if err := f.SetTeamMembership(ctx, ws, team, sender.ID, "member", true); err != nil {
+		t.Fatal(err)
+	}
+	u, _, err := f.Register(ctx, "Guest", ws+"-guest@example.test", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := f.Invite(ctx, ws, sender.ID, u.Email, "guest", []string{team})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SuspendMember(ctx, ws, sender.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.AcceptInvitation(ctx, inv.Token, u.ID); !errors.Is(err, ErrInvalidValue) || !strings.Contains(err.Error(), "team") {
+		t.Fatalf("guest refusal: %v", err)
+	}
+	if _, _, err := f.InvitationPreview(ctx, inv.Token); err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+	if err := f.ResumeMember(ctx, ws, sender.ID); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := f.AcceptInvitationWithChanges(ctx, inv.Token, u.ID); err != nil || result.Membership.Role != "Guest" || len(result.Changes) != 1 {
+		t.Fatalf("guest retry: %v", err)
 	}
 }

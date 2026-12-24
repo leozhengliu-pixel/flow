@@ -29,12 +29,15 @@ func TestSCIMGroupLockedLists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.applySCIMGroupMembers(ctx, ws, stale, SCIMGroupMemberEdit{Add: []string{a, a}}, nil); err != nil {
-		t.Errorf("repeated addition: %v", err)
+	if _, noChange, err := f.applySCIMGroupMembers(ctx, ws, stale, SCIMGroupMemberEdit{Add: []string{a, a}}, nil); err != nil || len(noChange.Added) != 0 || len(noChange.RolesAfter) != 0 {
+		t.Errorf("repeated addition: %+v %v", noChange, err)
 	}
-	result, err := f.applySCIMGroupMembers(ctx, ws, stale, SCIMGroupMemberEdit{Replace: true, Add: []string{b}}, nil)
+	result, changes, err := f.applySCIMGroupMembers(ctx, ws, stale, SCIMGroupMemberEdit{Replace: true, Add: []string{b}}, nil)
 	if err != nil || len(result.Members) != 1 || result.Members[0].UserID != b {
 		t.Fatalf("replacement: %+v %v", result.Members, err)
+	}
+	if len(changes.Added) != 1 || changes.Added[0] != b || len(changes.Removed) != 1 || changes.Removed[0] != a || changes.RolesBefore[a].Role != "admin" || changes.RolesAfter[a].Role != "member" || changes.RolesBefore[b].Role != "member" || changes.RolesAfter[b].Role != "admin" {
+		t.Fatalf("committed changes: %+v", changes)
 	}
 	for id, want := range map[string]string{a: "member", b: "admin"} {
 		if role, _, err := f.WorkspaceRole(ctx, ws, id); err != nil || role != want {
@@ -107,5 +110,34 @@ func TestSCIMGroupRoleRollback(t *testing.T) {
 	check("delete", func(ctx context.Context) error { return f.DeleteSCIMGroup(ctx, ws, g.ID) }, "member")
 	if _, err := f.SCIMGroup(ctx, ws, g.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("deleted group: %v", err)
+	}
+}
+
+func TestSCIMGroupReadAfterCommit(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	person, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: ws + "-read@example.test", Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := f.CreateSCIMGroup(ctx, ws, "", "After commit", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	interrupted, cancel := context.WithCancel(ctx)
+	defer cancel()
+	written, hit := false, false
+	observed := WithSQLStatementObserver(interrupted, func(q string) {
+		if strings.Contains(q, "UPDATE workspace_memberships SET role") {
+			written = true
+		}
+		if written && strings.Contains(q, "FROM scim_groups WHERE workspace_id=") {
+			hit = true
+			cancel()
+		}
+	})
+	got, err := f.ReplaceSCIMGroupMembers(observed, ws, g.ID, []string{person.User.ID})
+	if !hit || err != nil || len(got.Members) != 1 {
+		t.Fatalf("post-commit read interrupted %v: %v", hit, err)
 	}
 }

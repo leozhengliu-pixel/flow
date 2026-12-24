@@ -1,3 +1,4 @@
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readRefused, retryRead } from "@/lib/read-retry";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { TeamDocsLink } from "./team-page-copy";
@@ -73,12 +74,16 @@ function errorMessage(error: unknown) {
  * changes touch this team's recurring issues (paged workspaces never hold every issue).
  */
 function useRecurringIssues(data: BootstrapData, teamId: string) {
-  const scope = JSON.stringify([data.viewer.id, data.workspace.id, data.sync?.authzEpoch, teamId]);
+  const [generation, readController] = useIssueReadGeneration(data.workspace.urlKey);
+  const scope = JSON.stringify([generation, data.workspace.urlKey, data.viewer.id, data.workspace.id, data.sync?.authzEpoch, teamId]);
   const [state, setState] = useState<{ scope: string; issues: Issue[]; loaded: boolean; error?: string }>({ scope, issues: [], loaded: false });
   const [revision, setRevision] = useState(0);
-  const refresh = useCallback(() => setRevision((value) => value + 1), []);
+  const refresh = useCallback(() => {
+    setState(current => current.error ? { ...current, loaded: false, error: undefined } : current);
+    setRevision((value) => value + 1);
+  }, []);
   useEffect(() => {
-    const abort = new AbortController();
+    const abort = readController();
     void retryRead(abort.signal, () => listRecurringIssues(teamId, abort.signal), error => {
       setState(current => current.scope === scope && current.loaded ? current : { scope, issues: [], loaded: true, error });
     })
@@ -87,7 +92,7 @@ function useRecurringIssues(data: BootstrapData, teamId: string) {
         if (!abort.signal.aborted) setState((current) => ({ scope, issues: current.scope === scope && !readRefused(error) ? current.issues : [], loaded: true, error: errorMessage(error) }));
       });
     return () => abort.abort();
-  }, [teamId, revision, scope]);
+  }, [readController, teamId, revision, scope]);
   // Schedule owners and series instances of this team held by the client cache;
   // a change (new instance, edited or stopped schedule) refetches the list.
   const signature = useMemo(
@@ -118,7 +123,10 @@ function useRecurringIssues(data: BootstrapData, teamId: string) {
   }, [data.issueCollectionRevision, schedule, signature, stale]);
   useEffect(() => {
     const invalidate = (event: Event) => {
-      if ((event as CustomEvent<IssueQueryInvalidation>).detail?.workspaceKey === data.workspace.urlKey) schedule();
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail;
+      if (detail?.workspaceKey !== data.workspace.urlKey) return;
+      if (detail.force) window.clearTimeout(timer.current);
+      else schedule();
     };
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate);
     return () => {
@@ -230,11 +238,11 @@ function RecurringIssuesList({ data, team, onBack, onNavigateSubPath }: Props) {
             </SettingsRow>
           );
         })}
-        <SettingsRow className="settings-row--action recurring-issues-empty" title={issues.length ? "" : loaded ? t("No recurring issues") : t("Loading…")}>
+        <SettingsRow className="settings-row--action recurring-issues-empty" title={issues.length || error ? "" : loaded ? t("No recurring issues") : t("Loading…")}>
           {newButton}
         </SettingsRow>
       </SettingsSection>
-      {error && <p className="recurring-issues-error" role="alert">{error}</p>}
+      {error && <p className="recurring-issues-error" role="alert">{t(error)} <button type="button" onClick={refresh}>{t("Try again")}</button></p>}
       <RecurrenceDialog
         open={Boolean(editing)}
         onOpenChange={(open) => !open && setEditingId("")}

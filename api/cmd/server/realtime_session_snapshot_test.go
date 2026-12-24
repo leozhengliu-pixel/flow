@@ -46,6 +46,7 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 	}
 	var whenHead func()
 	var atValidation func(int32)
+	var stopAtValidation bool
 	var queued string
 	var showPrivate bool
 	var live *domain.RealtimeEvent
@@ -65,6 +66,9 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 					t.Error("session recheck before subscription head")
 				}
 				n := validations.Add(1)
+				if stopAtValidation {
+					peer.backgroundWork().stopServing()
+				}
 				if atValidation != nil {
 					atValidation(n)
 				}
@@ -100,6 +104,12 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 			cancel()
 		}}
 		handler.ServeHTTP(w, req)
+		if stopAtValidation {
+			if validations.Load() != 1 || heads.Load() != 1 {
+				t.Fatalf("shutdown after %d head reads and %d validations", heads.Load(), validations.Load())
+			}
+			assertRetryableOutage(t, rec)
+		}
 		if atValidation != nil {
 			if validations.Load() != 2 || heads.Load() != 1 {
 				t.Fatalf("status=%d validation reads=%d head reads=%d, want 2 and 1", rec.Code, validations.Load(), heads.Load())
@@ -316,4 +326,9 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 		}
 	})
 	t.Run("removed", func(t *testing.T) { connect(t, http.StatusForbidden) })
+	t.Run("shutdown-during-session-check", func(t *testing.T) {
+		member = f.admin
+		stopAtValidation = true
+		connect(t, http.StatusServiceUnavailable)
+	})
 }

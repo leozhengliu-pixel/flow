@@ -107,6 +107,9 @@ func (s *server) admitRealtimePresence(w http.ResponseWriter, r *http.Request, s
 			return nil, false
 		}
 		err = s.checkRealtimeCredential(r, session)
+		if stopped() {
+			return nil, false
+		}
 		if err == nil {
 			session.release()
 			return visible, true

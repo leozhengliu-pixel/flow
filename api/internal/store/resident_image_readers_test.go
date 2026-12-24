@@ -847,6 +847,8 @@ var residentImageReadersReviewed = map[string]struct{ fields, reason string }{
 	"store/SQLiteStore.captureLogicalTestView": {"NextIssueNumber whole", "Test-only: captures the owner's image (a complete flag-off image) into a test view."},
 	"store/SQLiteStore.changeTeamMembership": {"LabelIndex Labels",
 		"RebuildTeamDirectory derives LabelIndex from Labels alongside the resident team directory the membership change reads; LabelIndex is unused."},
+	"store/SQLiteStore.SyncSCIMGroupTeamChanges": {"LabelIndex Labels",
+		"TeamDescendantIDs may rebuild the resident team directory, which derives LabelIndex from Labels as well; the sync reads only teams and their parents, and checks them again under its locks."},
 	"store/SQLiteStore.installedOAuthApplications": {"whole",
 		"Bounded, the applications come from the legacy view (coldAccessorView); visit receives the image only for its workspace record (BackfillUploadOwners)."},
 	"store/SQLiteStore.loadMigrationWorkspaceImages":        {"Activities Comments Cycles ImportJobs Issues LabelIndex Labels MigrationJobs NotificationDeliveries Notifications Projects States Users WebhookFailureEvents Webhooks whole", openStageReplace},

@@ -212,7 +212,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
         if (!scope || event.type !== 'resync' && event.type !== 'workspace.resync_required') clearNavigationCache(viewerId, workspaceKey)
         // Revoke cached query rows immediately, even while an older apply is
         // waiting on the network. Reconciliation below remains ordered.
-        window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueId: event.aggregateId, force: true, eventId: event.id } satisfies IssueQueryInvalidation }))
+        window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueId: event.aggregateId, force: true, eventId: event.id, reconnect: event.type === 'resync' || event.type === 'workspace.resync_required' } satisfies IssueQueryInvalidation }))
         if (forcedInvalidation.test(event.type)) announcedForce = event.id
       }
       // Agent task pushes (streamed thoughts and output) refresh only the task panels of their resource. They skip the

@@ -2,20 +2,31 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"maps"
 	"slices"
 	"time"
 )
 
+// SCIMGroupChanges describes one committed edit. The group headers omit
+// the member lists. Added and Removed hold the IDs actually written.
+type SCIMGroupChanges struct {
+	Before, After           SCIMGroup
+	Added, Removed          []string
+	MembersBefore           int
+	RolesBefore, RolesAfter map[string]SCIMMemberState
+}
+
 // The group row serializes comparisons, including an empty replacement.
 // Only group edits lock this row. Profile writes read roles without a group
 // lock after taking the same membership and workspace locks as this writer.
-func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, remove []string, update *SCIMGroup, replace, drop bool) error {
-	var changed []string
+func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, remove []string, update *SCIMGroup, replace, drop bool) (SCIMGroupChanges, error) {
+	var changes SCIMGroupChanges
 	var replaced string
 	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
-		changed, replaced = nil, ""
+		changes = SCIMGroupChanges{Before: SCIMGroup{ID: id, WorkspaceID: ws}}
+		replaced = ""
 		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
 			return err
 		}
@@ -23,14 +34,19 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 		if tx.dialect != "sqlite" {
 			lock = " FOR UPDATE"
 		}
-		var oldRole string
-		if err := tx.QueryRowContext(ctx, "SELECT role FROM scim_groups WHERE workspace_id=? AND id=?"+lock, ws, id).Scan(&oldRole); err != nil {
+		before := &changes.Before
+		if err := tx.QueryRowContext(ctx, "SELECT role,display_name,external_id FROM scim_groups WHERE workspace_id=? AND id=?"+lock, ws, id).Scan(&before.Role, &before.DisplayName, &before.ExternalID); err != nil {
 			return err
 		}
 		members, err := queryStrings(ctx, tx, "SELECT user_id FROM scim_group_memberships WHERE workspace_id=? AND group_id=? ORDER BY user_id", ws, id)
 		if err != nil {
 			return err
 		}
+		changes.After = changes.Before
+		if update != nil {
+			changes.After.Role, changes.After.DisplayName, changes.After.ExternalID = update.Role, update.DisplayName, update.ExternalID
+		}
+		changes.MembersBefore = len(members)
 		current := map[string]bool{}
 		for _, user := range members {
 			current[user] = true
@@ -57,7 +73,7 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 			}
 		}
 		ids := slices.Sorted(maps.Keys(affected))
-		roles := oldRole != "" || update != nil && update.Role != ""
+		roles := before.Role != "" || update != nil && update.Role != ""
 		var viewer lockedViewer
 		var targets []string
 		if roles {
@@ -89,14 +105,25 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 			if desired[user] == current[user] {
 				continue
 			}
-			modified = true
+			var result sql.Result
 			if desired[user] {
-				_, err = tx.ExecContext(ctx, "INSERT INTO scim_group_memberships(workspace_id,group_id,user_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(group_id,user_id) DO NOTHING", ws, id, user, stamp)
+				result, err = tx.ExecContext(ctx, "INSERT INTO scim_group_memberships(workspace_id,group_id,user_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(group_id,user_id) DO NOTHING", ws, id, user, stamp)
 			} else {
-				_, err = tx.ExecContext(ctx, "DELETE FROM scim_group_memberships WHERE workspace_id=? AND group_id=? AND user_id=?", ws, id, user)
+				result, err = tx.ExecContext(ctx, "DELETE FROM scim_group_memberships WHERE workspace_id=? AND group_id=? AND user_id=?", ws, id, user)
 			}
 			if err != nil {
 				return err
+			}
+			if n, err := result.RowsAffected(); err != nil {
+				return err
+			} else if n == 0 {
+				continue
+			}
+			modified = true
+			if desired[user] {
+				changes.Added = append(changes.Added, user)
+			} else {
+				changes.Removed = append(changes.Removed, user)
 			}
 		}
 		switch {
@@ -113,26 +140,27 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 		if err != nil || !roles {
 			return err
 		}
-		changed, replaced, err = s.applySCIMRoles(ctx, tx, viewer, targets)
+		replaced, err = s.applySCIMRoles(ctx, tx, viewer, targets, &changes)
 		return err
 	})
 	if err != nil {
-		return err
+		return SCIMGroupChanges{}, err
 	}
-	s.reloadReplacedViewer(ctx, replaced)
-	for _, user := range changed {
+	s.reloadReplacedViewer(context.WithoutCancel(ctx), replaced)
+	for user := range changes.RolesAfter {
 		s.accountAccessChanged(user)
 	}
-	return nil
+	return changes, nil
 }
 
-func (s *SQLiteStore) applySCIMRoles(ctx context.Context, tx *sqlTx, v lockedViewer, ids []string) ([]string, string, error) {
+func (s *SQLiteStore) applySCIMRoles(ctx context.Context, tx *sqlTx, v lockedViewer, ids []string, changes *SCIMGroupChanges) (string, error) {
 	ws := v.workspaceID
 	states, roles, err := scimRoleChanges(ctx, tx, ws, ids)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
-	var changed []string
+	changes.RolesBefore = map[string]SCIMMemberState{}
+	changes.RolesAfter = map[string]SCIMMemberState{}
 	replaceViewer := false
 	// Apply all promotions before checking departures against the new list.
 	for _, admin := range []bool{true, false} {
@@ -147,13 +175,14 @@ func (s *SQLiteStore) applySCIMRoles(ctx context.Context, tx *sqlTx, v lockedVie
 					if errors.Is(err, ErrLastAdmin) {
 						continue
 					}
-					return nil, "", err
+					return "", err
 				}
 			}
 			if _, err := tx.ExecContext(ctx, "UPDATE workspace_memberships SET role=? WHERE workspace_id=? AND user_id=?", role, ws, id); err != nil {
-				return nil, "", err
+				return "", err
 			}
-			changed = append(changed, id)
+			changes.RolesBefore[id] = states[id]
+			changes.RolesAfter[id] = SCIMMemberState{Role: role, Status: states[id].Status}
 			if role == "guest" && v.viewer.String == id {
 				replaceViewer = true
 			}
@@ -161,10 +190,9 @@ func (s *SQLiteStore) applySCIMRoles(ctx context.Context, tx *sqlTx, v lockedVie
 	}
 	if replaceViewer {
 		v.userID = v.viewer.String
-		replaced, err := s.replaceLockedViewer(ctx, tx, v)
-		return changed, replaced, err
+		return s.replaceLockedViewer(ctx, tx, v)
 	}
-	return changed, "", nil
+	return "", nil
 }
 
 // The first row for a person uses the same precedence as a profile

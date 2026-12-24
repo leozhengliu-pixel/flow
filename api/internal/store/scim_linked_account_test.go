@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -54,6 +56,13 @@ func TestSCIMExistingAccountJoinsOnlyByAcceptingAnInvitation(t *testing.T) {
 	if _, _, err := f.repository.LoginExternalIdentityWithPolicy(ctx, "enterprise:corp", "https://idp.corp.example", "corp-sub", "victim", "victim@example.com", "Victim", "", `{}`, false, policy); !errors.Is(err, ErrIdentityConflict) {
 		t.Fatalf("pending account was linked by the enterprise sign-in: %v", err)
 	}
+	if _, err := f.repository.AcceptInvitation(ctx, item.Invitation.Token, f.victimID); !errors.Is(err, ErrAuthExpired) {
+		t.Fatalf("inactive invitation: %v", err)
+	}
+	item, err = f.repository.UpdateSCIMUser(ctx, f.workspaceID, f.victimID, SCIMUserInput{UserName: "victim@example.com", ExternalID: "emp-9", Active: true})
+	if err != nil || item.Invitation == nil || item.Invitation.Role != "admin" {
+		t.Fatalf("activation invitation: %v", err)
+	}
 	// Accepting while signed in as the account is what makes it a member.
 	if _, err := f.repository.AcceptInvitation(ctx, item.Invitation.Token, f.victimID); err != nil {
 		t.Fatal(err)
@@ -79,5 +88,108 @@ func TestSCIMNewAndAlreadyMemberAccountsUnchanged(t *testing.T) {
 	member, err := f.repository.CreateSCIMUser(ctx, f.workspaceID, SCIMUserInput{UserName: "victim@example.com", ExternalID: "emp-2", Active: true})
 	if err != nil || !member.Linked || member.Invitation != nil || member.MemberStatus != "active" || member.User.ID != f.victimID {
 		t.Fatalf("existing member = %+v err=%v", member, err)
+	}
+}
+
+func TestSCIMInvitationLifecycle(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	u, _, err := f.Register(ctx, "Linked", ws+"-linked@example.test", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := f.Invite(ctx, ws, f.data.Viewer.ID, u.Email, "member", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := SCIMUserInput{UserName: u.Email, Role: "admin", RoleExplicit: true}
+	item, err := f.CreateSCIMUser(ctx, ws, input)
+	if err != nil || item.Invitation != nil {
+		t.Fatalf("inactive creation: %v", err)
+	}
+	revoked := func(token string) {
+		t.Helper()
+		if item, _, err := f.InvitationPreview(ctx, token); !errors.Is(err, ErrAuthExpired) || item.Status != "revoked" {
+			t.Fatalf("status %q: %v", item.Status, err)
+		}
+	}
+	revoked(old.Token)
+	input.Active = true
+	item, err = f.UpdateSCIMUser(ctx, ws, u.ID, input)
+	if err != nil || item.Invitation == nil {
+		t.Fatalf("activation: %v", err)
+	}
+	if _, err := f.DeprovisionSCIMUser(ctx, ws, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	revoked(item.Invitation.Token)
+	restored, err := f.CreateSCIMUser(ctx, ws, input)
+	if err != nil || restored.Invitation == nil || restored.Invitation.ID == item.Invitation.ID {
+		t.Fatalf("restoration: %v", err)
+	}
+	if _, err := f.AcceptInvitation(ctx, restored.Invitation.Token, u.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSCIMUserProvisionRollback(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	for _, tc := range []struct {
+		address, statement string
+		linked             bool
+	}{
+		{"new", "INSERT INTO auth_identities", false},
+		{"existing", "INSERT INTO workspace_invitations", true},
+	} {
+		input := SCIMUserInput{UserName: ws + "-" + tc.address + "@example.test", Active: true}
+		if tc.linked {
+			if _, _, err := f.Register(ctx, "Existing", input.UserName, "test-password"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		interrupted, cancel := context.WithCancel(ctx)
+		hit := false
+		observed := WithSQLStatementObserver(interrupted, func(q string) {
+			if strings.Contains(q, tc.statement) {
+				hit = true
+				cancel()
+			}
+		})
+		_, err := f.CreateSCIMUser(observed, ws, input)
+		cancel()
+		if !hit || err == nil {
+			t.Fatalf("interrupt %s: %v", tc.statement, err)
+		}
+		if _, err := f.SCIMUser(ctx, ws, input.UserName); !errors.Is(err, ErrSCIMNotFound) {
+			t.Fatalf("identity after rollback: %v", err)
+		}
+		var count int
+		if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM auth_users WHERE email=?", input.UserName).Scan(&count); err != nil || count != boolInt(tc.linked) {
+			t.Fatalf("accounts %d: %v", count, err)
+		}
+		item, err := f.CreateSCIMUser(ctx, ws, input)
+		if err != nil || item.LinkedExisting != tc.linked || item.Active() == tc.linked || (item.Invitation != nil) != tc.linked {
+			t.Fatalf("retry %s: linked %v active %v: %v", tc.address, item.LinkedExisting, item.Active(), err)
+		}
+	}
+}
+
+func TestSCIMInvitationWithoutAdministrator(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	u, _, err := f.Register(ctx, "Existing", ws+"-external@example.test", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(ctx, "UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND role IN ('admin','owner')", ws); err != nil {
+		t.Fatal(err)
+	}
+	item, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: u.Email, Role: "admin", RoleExplicit: true, Active: true})
+	if err != nil || item.Invitation == nil || item.Invitation.Role != "admin" || item.MemberStatus != "" {
+		t.Fatalf("directory invitation: %v", err)
+	}
+	if _, _, err := f.InvitationPreview(ctx, item.Invitation.Token); err != nil {
+		t.Fatal(err)
 	}
 }

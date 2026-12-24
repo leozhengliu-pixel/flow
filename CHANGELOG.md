@@ -10,20 +10,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - External sign-in asks you to retry when the database is busy and leaves the attempt out of the failed sign-in log.
 - The Inbox checks access again before returning notifications and retries once if the policy changes.
 - Realtime issue comment events include the comment ID when the viewer can read the issue.
-- Directory suspensions, removals and account deletion now check that each workspace keeps an active owner or admin.
-- Invitations respect directory suspensions and expire when a member is removed.
-- When you accept an invitation, you join the workspace and only the teams the sender can still add you to.
-- Only active workspace owners and admins can send or resend invitations to become an owner or admin.
+- Directory suspensions and removals check that the directory’s workspace keeps an active owner or admin. Account deletion checks every workspace.
+- Suspended members who return by invitation get the invited role.
+- Suspending, removing or deleting someone cancels their pending invitations in that workspace. Admins can invite suspended members back once directory management is turned off.
+- The directory waits for activation before inviting an existing account. It saves the account, profile, membership and any invitation together before sending email.
+- Directory group updates now match the same account IDs as directory user lookups. External IDs still require an exact match.
+- Directory group audits show the members and roles each update actually changed, including changes made after a role mapping is edited.
+- When you accept an invitation, you join the workspace and only the teams the sender can still add you to. A guest invitation stays pending if none of its teams are available.
+- Only active workspace owners and admins can send or resend invitations for either role. We check the sender’s role again when the invitation is accepted. Resends also follow current team, guest and email domain rules.
 - Apply inherited workspace permissions to documents using the teams the reader can see. Team-limited API keys use the same document permissions for details, history, lists and links on projects and initiatives.
 - Document edits that notify more than five people save Inbox updates and deliveries in batches within the same transaction.
 - Administrators outside a private team need the appropriate permission to edit, comment on, share, restore or delete its documents. A view grant stays view-only.
 - Keep Inbox changes and delivery progress for notifications an issue or comment edit leaves untouched. A new update in the same activity can still show up as unread after you read, archive or delete the earlier notification.
-- Issue lists and summaries show the existing error after three failed attempts and keep trying while the tab is visible.
-- When the server shuts down during a realtime connection attempt, it tells the client when to try again.
-- Issue lists and counts keep their current results and retry when the server is temporarily busy.
-- Workspaces keep trying to load after a temporary outage and try again when you return to the tab or reconnect.
-- Tabs reconnect together if the realtime stream goes quiet before the first keepalive.
-- When a realtime stream cannot open, its HTTP 503 response includes a Retry-After header and a JSON error.
 - Live updates and local issue sync keep their place when a workspace changes its address.
 - Issue edits now start sending immediate notification emails as soon as the edit is saved.
 - Directory group sync adds members to parent teams. Leaving the group keeps those parent memberships.
@@ -54,6 +52,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Invitations can be accepted once. Flow checks that the invitation is still open and has not expired before saving changes.
 - When a team is moving, accepting an invitation can ask you to try again and leaves the invitation available.
 - Directory changes apply group roles to profiles and assign new administrators before changing the last administrator’s role.
+- Issue views offer Try again when loading fails and show progress while a new read runs.
+- Workspaces and issue lists load in background tabs. After a failure they wait for a visible tab and follow the server’s retry delay. Retry shows loading progress again.
+- During an outage, issue reads retry after 30 seconds and then once a minute. They keep completed pages and respect longer server delays.
+- Signing out cancels pending reads and clears workspace retry counts.
+- Issue lists and totals clear immediately when access changes or the workspace resets.
+- Realtime connections allow 90 seconds for the first event and resume from the last applied change after sleep.
+- Realtime connections send streaming headers only when the first event is ready.
+- Issue lists and summaries show the existing error after three failed attempts and keep trying while the tab is visible.
+- When the server shuts down during a realtime connection attempt, it tells the client when to try again.
+- Issue lists and counts keep their current results and retry when the server is temporarily busy.
+- Workspaces keep trying to load after a temporary outage and try again when you return to the tab or reconnect.
+- Tabs reconnect together if the realtime stream goes quiet before the first keepalive.
+- When a realtime stream cannot open, its HTTP 503 response includes a Retry-After header and a JSON error.
 - Open project lists keep your place as team changes add or remove projects you can see.
 - Projects keeps the current rows after a failed background refresh and tries again when another edit arrives.
 - Project lists that load more as you scroll now refresh issue counts and hide deleted projects even when the refresh fails.

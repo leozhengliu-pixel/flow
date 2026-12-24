@@ -89,6 +89,7 @@ func (p scimUserPayload) input(current *store.SCIMUser) (store.SCIMUserInput, er
 		input.Profile.Enterprise = *p.Enterprise
 	}
 	if current != nil {
+		input.KeepInvitation = current.LinkedExisting && current.MemberStatus == "" && p.Active == nil
 		input.Active, input.Email, input.AvatarURL = current.User.Active, current.User.Email, current.User.AvatarURL
 		// A PUT that leaves active out keeps it unset.
 		input.Profile.ActiveUnset = p.Active == nil && current.Profile.ActiveUnset
@@ -318,7 +319,7 @@ func scimUserStateFrom(current store.SCIMUser) *scimUserState {
 		_ = json.Unmarshal(raw, &item)
 		profile.Emails = append(profile.Emails, item)
 	}
-	return &scimUserState{input: store.SCIMUserInput{ExternalID: externalID, UserName: current.UserName, DisplayName: displayName, Name: current.Name, Email: current.User.Email, AvatarURL: current.User.AvatarURL, Active: current.Active(), Profile: profile}}
+	return &scimUserState{input: store.SCIMUserInput{ExternalID: externalID, UserName: current.UserName, DisplayName: displayName, Name: current.Name, Email: current.User.Email, AvatarURL: current.User.AvatarURL, Active: current.Active(), KeepInvitation: current.LinkedExisting && current.MemberStatus == "", Profile: profile}}
 }
 
 func (st *scimUserState) apply(operation scimPatchOperation) error {
@@ -373,6 +374,7 @@ func (st *scimUserState) set(kind, rawPath string, value any) error {
 		if err != nil {
 			return err
 		}
+		st.input.KeepInvitation = false
 		st.input.Active, st.input.Profile.ActiveUnset = active, false
 	case "username":
 		if remove {

@@ -70,7 +70,7 @@ type SCIMUser struct {
 	// (the resource reads active=false) and its name, avatar and dates are
 	// the directory's, not the account's.
 	LinkedExisting bool
-	// Invitation is the pending invitation CreateSCIMUser issued to a linked
+	// Invitation is the pending invitation the directory issued to a linked
 	// account that is not a member yet (nil otherwise). It carries the token
 	// the caller delivers to the account's email address.
 	Invitation *domain.Invitation
@@ -142,6 +142,8 @@ type SCIMUserInput struct {
 	// (removed on deprovisioning) out of the workspace instead of adding
 	// them back as a suspended member.
 	KeepRemoved bool
+	// KeepInvitation leaves a linked account's invitation alone on profile-only updates.
+	KeepInvitation bool
 	// ClearExternalID removes the externalId (PATCH remove): the identity
 	// is keyed by userName again.
 	ClearExternalID bool
@@ -496,7 +498,6 @@ func (s *SQLiteStore) CreateSCIMUser(ctx context.Context, workspaceID string, in
 	}
 	now := time.Now().UTC()
 	stamp := formatStoredTime(now)
-	claims := scimClaimsJSON(input, defaulted)
 	// The account is a SCIM user deleted earlier (restored), an existing
 	// account with the same email (linked), or new.
 	var userID string
@@ -547,27 +548,10 @@ func (s *SQLiteStore) CreateSCIMUser(ctx context.Context, workspaceID string, in
 	// the person joins by accepting an invitation (unless they already are a
 	// member of this workspace).
 	input.linkedExisting = linked
-	pending := false
-	if linked {
-		var memberships int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&memberships); err != nil {
-			return SCIMUser{}, err
-		}
-		pending = memberships == 0
-		if pending {
-			if err := s.refuseErasedMember(ctx, s.db, workspaceID, userID); err != nil {
-				return SCIMUser{}, err
-			}
-		}
-		claims = scimClaimsJSON(input, defaulted)
-	}
-	err = nil
-	if userID == "" {
+	claims := scimClaimsJSON(input, defaulted)
+	newAccount := userID == ""
+	if newAccount {
 		userID = idgen.New("usr_")
-		_, err = s.db.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,avatar_url,password_hash,email_verified_at,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, userID, nullableString(input.Email), scimFullName(input), scimDisplayName(input), input.AvatarURL, "", nullableTime(input.Active && input.Email != "", now), boolInt(input.Active), stamp, stamp)
-		if err != nil {
-			return SCIMUser{}, err
-		}
 	}
 	writeProfile := func(ctx context.Context, tx *sqlTx) error {
 		var err error
@@ -586,23 +570,12 @@ func (s *SQLiteStore) CreateSCIMUser(ctx context.Context, workspaceID string, in
 	}
 	// A restored account keeps the role it had unless the IdP sends one.
 	input.RoleExplicit = input.RoleExplicit || !restored
-	item, err := s.writeSCIMUser(ctx, workspaceID, userID, input, now, writeProfile)
+	item, err := s.writeSCIMUser(ctx, workspaceID, userID, input, now, newAccount, writeProfile)
 	if err != nil {
 		return SCIMUser{}, err
 	}
-	var invitation *domain.Invitation
-	if pending && item.MemberStatus == "" {
-		if invitation, err = s.inviteSCIMLinkedAccount(ctx, workspaceID, userID, input, now); err != nil {
-			return SCIMUser{}, err
-		}
-	}
-	item.Restored, item.Linked, item.Invitation = restored, linked, invitation
-	if invitation != nil {
-		if data, _, ok := s.workspaceByID(workspaceID); ok {
-			item.InvitationWorkspace = data.Workspace.Name
-		}
-	}
-	return item, err
+	item.Restored, item.Linked = restored, linked
+	return item, nil
 }
 
 // inviteSCIMLinkedAccount invites the existing account SCIM matched by email
@@ -610,30 +583,30 @@ func (s *SQLiteStore) CreateSCIMUser(ctx context.Context, workspaceID string, in
 // while signed in, so a directory token cannot enrol an account it does not
 // control. An invitation still open for the email is kept (nil is returned,
 // its token is not recoverable).
-func (s *SQLiteStore) inviteSCIMLinkedAccount(ctx context.Context, workspaceID, userID string, input SCIMUserInput, now time.Time) (*domain.Invitation, error) {
+func (s *SQLiteStore) inviteSCIMLinkedAccount(ctx context.Context, tx *sqlTx, workspaceID, userID, email, role string, now time.Time) (*domain.Invitation, error) {
 	stamp := formatStoredTime(now)
 	var open int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_invitations WHERE workspace_id=? AND lower(email)=? AND status='pending' AND expires_at>?`, workspaceID, strings.ToLower(input.Email), stamp).Scan(&open); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_invitations WHERE workspace_id=? AND lower(email)=? AND status='pending' AND expires_at>?`, workspaceID, strings.ToLower(email), stamp).Scan(&open); err != nil {
 		return nil, err
 	}
-	if open > 0 || input.Email == "" {
+	if open > 0 || email == "" {
 		return nil, nil
 	}
-	role := strings.ToLower(strings.TrimSpace(input.Role))
+
 	if !validWorkspaceRole(role) {
 		role = "member"
 	}
 	// The inviter is the longest-standing active owner or, failing that, an admin.
 	inviter := userID
-	if err := s.db.QueryRowContext(ctx, `SELECT m.user_id FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.role IN ('owner','admin') AND m.status='active' AND u.active=1 AND u.deleted_at IS NULL ORDER BY CASE WHEN m.role='owner' THEN 0 ELSE 1 END,m.joined_at LIMIT 1`, workspaceID).Scan(&inviter); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := tx.QueryRowContext(ctx, `SELECT m.user_id FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.role IN ('owner','admin') AND m.status='active' AND u.active=1 AND u.deleted_at IS NULL ORDER BY CASE WHEN m.role='owner' THEN 0 ELSE 1 END,m.joined_at LIMIT 1`, workspaceID).Scan(&inviter); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	token, err := randomToken()
 	if err != nil {
 		return nil, err
 	}
-	item := domain.Invitation{ID: idgen.New("invite_"), WorkspaceID: workspaceID, Email: input.Email, Role: role, TeamIDs: []string{}, Status: "pending", InviterID: inviter, ExpiresAt: now.Add(7 * 24 * time.Hour), CreatedAt: now, Token: token}
-	if err := s.insertInvitation(ctx, item, ""); err != nil {
+	item := domain.Invitation{ID: idgen.New("invite_"), WorkspaceID: workspaceID, Email: email, Role: role, TeamIDs: []string{}, Status: "pending", InviterID: inviter, ExpiresAt: now.Add(7 * 24 * time.Hour), CreatedAt: now, Token: token}
+	if err := insertInvitationTx(ctx, tx, item); err != nil {
 		return nil, err
 	}
 	return &item, nil
@@ -686,7 +659,7 @@ func (s *SQLiteStore) UpdateSCIMUser(ctx context.Context, workspaceID, userID st
 		}
 	}
 	now := time.Now().UTC()
-	return s.writeSCIMUser(ctx, workspaceID, current.User.ID, input, now, func(ctx context.Context, tx *sqlTx) error {
+	return s.writeSCIMUser(ctx, workspaceID, current.User.ID, input, now, false, func(ctx context.Context, tx *sqlTx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE auth_identities SET subject=?,identity_key=?,username=?,claims_json=? WHERE provider='scim' AND issuer=? AND `+s.scimExactEquals("subject"), subject, externalIdentityKey("scim", workspaceID, subject), input.UserName, scimClaimsJSON(input, defaulted), workspaceID, current.ExternalID); err != nil {
 			return err
 		}
@@ -701,12 +674,21 @@ func (s *SQLiteStore) UpdateSCIMUser(ctx context.Context, workspaceID, userID st
 }
 
 // Commit the directory profile and status together after checking the
-// active administrators of every workspace affected by a suspension.
-func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID string, input SCIMUserInput, now time.Time, writeProfile func(context.Context, *sqlTx) error) (SCIMUser, error) {
+// active administrators of the directory’s workspace.
+func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID string, input SCIMUserInput, now time.Time, newAccount bool, writeProfile func(context.Context, *sqlTx) error) (SCIMUser, error) {
 	var replaced string
 	var pending bool
-	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
-		replaced, pending = "", false
+	var invitation *domain.Invitation
+	var item SCIMUser
+	write := func(ctx context.Context, tx *sqlTx) error {
+		replaced, pending, invitation = "", false, nil
+		if newAccount {
+			stamp := formatStoredTime(now)
+			_, err := tx.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,avatar_url,password_hash,email_verified_at,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, userID, nullableString(input.Email), scimFullName(input), scimDisplayName(input), input.AvatarURL, "", nullableTime(input.Active && input.Email != "", now), boolInt(input.Active), stamp, stamp)
+			if err != nil {
+				return err
+			}
+		}
 		var v lockedViewer
 		var err error
 		if !input.Active {
@@ -716,6 +698,11 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 		}
 		if err != nil {
 			return err
+		}
+		if !input.Active && !input.KeepInvitation {
+			if err := revokeMemberInvitations(ctx, tx, workspaceID, userID); err != nil {
+				return err
+			}
 		}
 		if !input.linkedExisting {
 			if err := lockDirectoryAccountEpochs(ctx, tx, userID); err != nil {
@@ -741,18 +728,21 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 		if err := setSCIMDirectRole(ctx, tx, workspaceID, userID, direct, now); err != nil {
 			return err
 		}
-		if input.linkedExisting || !input.Active && input.KeepRemoved {
-			var count int
-			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_memberships WHERE workspace_id=? AND user_id=?", workspaceID, userID).Scan(&count); err != nil {
-				return err
-			}
-			if count == 0 {
-				pending = true
-				return nil
-			}
-		}
 		if err := s.refuseErasedMember(ctx, tx, workspaceID, userID); err != nil {
 			return err
+		}
+		if input.linkedExisting || !input.Active && input.KeepRemoved {
+			var address, membership sql.NullString
+			if err := tx.QueryRowContext(ctx, `SELECT u.email,m.status FROM auth_users u LEFT JOIN workspace_memberships m ON m.workspace_id=? AND m.user_id=u.id WHERE u.id=? AND u.deleted_at IS NULL`, workspaceID, userID).Scan(&address, &membership); err != nil {
+				return err
+			}
+			if !membership.Valid {
+				pending = true
+				if input.linkedExisting && input.Active && !input.KeepInvitation {
+					invitation, err = s.inviteSCIMLinkedAccount(ctx, tx, workspaceID, userID, address.String, direct, now)
+				}
+				return err
+			}
 		}
 		role, err := scimEffectiveRole(ctx, tx, workspaceID, userID, direct)
 		if err != nil {
@@ -779,19 +769,36 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 		// Provisioning does not count as activity.
 		_, err = tx.ExecContext(ctx, "INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,NULL) ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=excluded.role,status=excluded.status", workspaceID, userID, role, status, formatStoredTime(now))
 		return err
+	}
+	// Read the resource before committing so a failed read also rolls back
+	// the identity, account and any invitation the caller needs to deliver.
+	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if err := write(ctx, tx); err != nil {
+			return err
+		}
+		var err error
+		item, err = scanSCIMUser(tx.QueryRowContext(ctx, "SELECT "+scimUserColumns+scimUserFrom+" AND u.id=?", workspaceID, workspaceID, userID))
+		return err
 	})
 	if err != nil {
 		return SCIMUser{}, err
 	}
 	if pending {
-		return s.SCIMUser(ctx, workspaceID, userID)
+		item.Invitation = invitation
+		if invitation != nil {
+			if data, _, ok := s.workspaceByID(workspaceID); ok {
+				item.InvitationWorkspace = data.Workspace.Name
+			}
+		}
+		return item, nil
 	}
+	ctx = context.WithoutCancel(ctx)
 	s.reloadReplacedViewer(ctx, replaced)
 	s.accountAccessChanged(userID)
 	if input.Active {
 		s.syncMemberDirectoryByID(ctx, workspaceID, userID)
 	}
-	return s.SCIMUser(ctx, workspaceID, userID)
+	return item, nil
 }
 
 func normalizeSCIMUserInput(input SCIMUserInput) SCIMUserInput {
@@ -872,6 +879,9 @@ func (s *SQLiteStore) DeprovisionSCIMUser(ctx context.Context, workspaceID, id s
 		}
 		replaced, err = s.replaceLockedViewer(ctx, tx, v)
 		if err != nil {
+			return err
+		}
+		if err := revokeMemberInvitations(ctx, tx, workspaceID, item.User.ID); err != nil {
 			return err
 		}
 		statements := []struct {
@@ -965,7 +975,7 @@ func (s *SQLiteStore) CreateSCIMGroup(ctx context.Context, workspaceID, external
 	if err != nil {
 		return SCIMGroup{}, err
 	}
-	return s.SCIMGroup(ctx, workspaceID, id)
+	return s.SCIMGroup(context.WithoutCancel(ctx), workspaceID, id)
 }
 
 func (s *SQLiteStore) checkSCIMGroupUnique(ctx context.Context, workspaceID, groupID, externalID, displayName string) error {
@@ -1066,20 +1076,41 @@ func (s *SQLiteStore) UpdateSCIMGroup(ctx context.Context, workspaceID, id, exte
 type SCIMGroupMemberEdit struct {
 	Replace     bool
 	Add, Remove []string
+	// Attributes also sets the group role, name and external ID. Empty
+	// names and external IDs keep their previous values unless cleared.
+	Attributes      *SCIMGroup
+	ClearExternalID bool
 }
 
 // UpdateSCIMGroupWithMembers applies a group edit and its member list before
 // calculating the final role of anyone in the old or new group.
 func (s *SQLiteStore) UpdateSCIMGroupWithMembers(ctx context.Context, workspaceID, id, externalID, displayName, role string, edit SCIMGroupMemberEdit) (SCIMGroup, error) {
+	edit.Attributes = &SCIMGroup{ExternalID: externalID, DisplayName: displayName, Role: role}
+	group, _, err := s.EditSCIMGroup(ctx, workspaceID, id, edit)
+	return group, err
+}
+
+// EditSCIMGroup returns the committed changes even if the subsequent
+// resource read fails.
+func (s *SQLiteStore) EditSCIMGroup(ctx context.Context, workspaceID, id string, edit SCIMGroupMemberEdit) (SCIMGroup, SCIMGroupChanges, error) {
+	var externalID, displayName, role string
+	if attr := edit.Attributes; attr != nil {
+		externalID, displayName, role = attr.ExternalID, attr.DisplayName, attr.Role
+	}
 	if err := checkSCIMGroupLengths(externalID, displayName); err != nil {
-		return SCIMGroup{}, err
+		return SCIMGroup{}, SCIMGroupChanges{}, err
 	}
 	group, err := s.SCIMGroup(ctx, workspaceID, id)
 	if err != nil {
-		return SCIMGroup{}, err
+		return SCIMGroup{}, SCIMGroupChanges{}, err
+	}
+	if edit.Attributes == nil {
+		return s.applySCIMGroupMembers(ctx, workspaceID, group, edit, nil)
 	}
 	previous := group
-	if strings.TrimSpace(externalID) != "" {
+	if edit.ClearExternalID {
+		group.ExternalID = ""
+	} else if strings.TrimSpace(externalID) != "" {
 		group.ExternalID = strings.TrimSpace(externalID)
 	}
 	if strings.TrimSpace(displayName) != "" {
@@ -1087,36 +1118,32 @@ func (s *SQLiteStore) UpdateSCIMGroupWithMembers(ctx context.Context, workspaceI
 	}
 	role = strings.ToLower(strings.TrimSpace(role))
 	if role != "" && !validSCIMRole(role) {
-		return SCIMGroup{}, fmt.Errorf("%w: invalid SCIM group role", ErrSCIMInvalid)
+		return SCIMGroup{}, SCIMGroupChanges{}, fmt.Errorf("%w: invalid SCIM group role", ErrSCIMInvalid)
 	}
 	group.Role = role
 	if err := s.checkSCIMGroupUnique(ctx, workspaceID, group.ID, group.ExternalID, group.DisplayName); err != nil {
-		return SCIMGroup{}, err
+		return SCIMGroup{}, SCIMGroupChanges{}, err
 	}
 	return s.applySCIMGroupMembers(ctx, workspaceID, previous, edit, &group)
-}
-
-// ClearSCIMGroupExternalID removes a group's externalId (PATCH remove).
-func (s *SQLiteStore) ClearSCIMGroupExternalID(ctx context.Context, workspaceID, id string) (SCIMGroup, error) {
-	if _, err := s.db.ExecContext(ctx, `UPDATE scim_groups SET external_id='',updated_at=? WHERE workspace_id=? AND id=?`, formatStoredTime(time.Now()), workspaceID, id); err != nil {
-		return SCIMGroup{}, err
-	}
-	return s.SCIMGroup(ctx, workspaceID, id)
 }
 
 // DeleteSCIMGroup removes a group and its memberships, recomputes its
 // members' roles, and unlinks the team memberships it managed: they stay on
 // the team as ordinary memberships.
 func (s *SQLiteStore) DeleteSCIMGroup(ctx context.Context, workspaceID, id string) error {
+	_, err := s.DeleteSCIMGroupWithChanges(ctx, workspaceID, id)
+	return err
+}
+
+func (s *SQLiteStore) DeleteSCIMGroupWithChanges(ctx context.Context, workspaceID, id string) (SCIMGroupChanges, error) {
 	group, err := s.SCIMGroup(ctx, workspaceID, id)
 	if err != nil {
-		return err
+		return SCIMGroupChanges{}, err
 	}
 	return s.writeSCIMGroup(ctx, workspaceID, group.ID, nil, nil, nil, true, true)
 }
 
-// A single group request resolves the same references for PATCH, audit
-// and storage. Keep the mapping local to that request and workspace.
+// A single group request resolves the same references for PATCH and storage. Keep the mapping local to that request and workspace.
 type scimMemberLookupKey struct{}
 type scimMemberLookup struct {
 	workspace string
@@ -1143,6 +1170,14 @@ func (s *SQLiteStore) ResolveSCIMMembers(ctx context.Context, workspaceID string
 		}
 	}
 	slices.Sort(missing)
+	// Account IDs follow the account column's comparison. External IDs
+	// are always exact, even when they match another person's account ID.
+	accountKey := func(id string) string {
+		if s.dialect == "mysql" {
+			return strings.ToLower(id)
+		}
+		return id
+	}
 	for batch := range slices.Chunk(slices.Compact(missing), 500) {
 		ids, args := bindList("u.id", batch)
 		subjects, more := bindList("i.subject", batch)
@@ -1150,19 +1185,15 @@ func (s *SQLiteStore) ResolveSCIMMembers(ctx context.Context, workspaceID string
 		if err != nil {
 			return nil, err
 		}
-		found := map[string]SCIMGroupMember{}
+		byID, bySubject := map[string]SCIMGroupMember{}, map[string]SCIMGroupMember{}
 		for rows.Next() {
 			var member SCIMGroupMember
 			if err := rows.Scan(&member.UserID, &member.ExternalID); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			// Filter collation matches by the exact input bytes. Only cache a
-			// subject when this batch also checked its possible account ID.
-			found[member.UserID] = member
-			if found[member.ExternalID].UserID != member.ExternalID {
-				found[member.ExternalID] = member
-			}
+			byID[accountKey(member.UserID)] = member
+			bySubject[member.ExternalID] = member
 		}
 		if err := rows.Close(); err != nil {
 			return nil, err
@@ -1171,7 +1202,10 @@ func (s *SQLiteStore) ResolveSCIMMembers(ctx context.Context, workspaceID string
 			return nil, err
 		}
 		for _, value := range batch {
-			member := found[value]
+			member, ok := byID[accountKey(value)]
+			if !ok {
+				member = bySubject[value]
+			}
 			refs[value] = member
 			if member.UserID != "" {
 				refs[member.UserID] = member
@@ -1217,40 +1251,36 @@ func (s *SQLiteStore) resolveSCIMMembers(ctx context.Context, ws string, values 
 // membership timestamp, so re-sending the same list does not change which
 // role group is the latest for anyone.
 func (s *SQLiteStore) ReplaceSCIMGroupMembers(ctx context.Context, workspaceID, id string, userIDs []string) (SCIMGroup, error) {
-	group, err := s.SCIMGroup(ctx, workspaceID, id)
-	if err != nil {
-		return SCIMGroup{}, err
-	}
-	return s.applySCIMGroupMembers(ctx, workspaceID, group, SCIMGroupMemberEdit{Replace: true, Add: userIDs}, nil)
+	group, _, err := s.EditSCIMGroup(ctx, workspaceID, id, SCIMGroupMemberEdit{Replace: true, Add: userIDs})
+	return group, err
 }
 
 // PatchSCIMGroupMembers adds and removes members in one step. Adding a
 // current member or removing a non-member changes nothing; removing an
 // unknown user is ignored.
 func (s *SQLiteStore) PatchSCIMGroupMembers(ctx context.Context, workspaceID, id string, add, remove []string) (SCIMGroup, error) {
-	group, err := s.SCIMGroup(ctx, workspaceID, id)
-	if err != nil {
-		return SCIMGroup{}, err
-	}
-	return s.applySCIMGroupMembers(ctx, workspaceID, group, SCIMGroupMemberEdit{Add: add, Remove: remove}, nil)
+	group, _, err := s.EditSCIMGroup(ctx, workspaceID, id, SCIMGroupMemberEdit{Add: add, Remove: remove})
+	return group, err
 }
 
-func (s *SQLiteStore) applySCIMGroupMembers(ctx context.Context, workspaceID string, group SCIMGroup, edit SCIMGroupMemberEdit, update *SCIMGroup) (SCIMGroup, error) {
+func (s *SQLiteStore) applySCIMGroupMembers(ctx context.Context, workspaceID string, group SCIMGroup, edit SCIMGroupMemberEdit, update *SCIMGroup) (SCIMGroup, SCIMGroupChanges, error) {
 	add, err := s.resolveSCIMMembers(ctx, workspaceID, edit.Add, false)
 	if err != nil {
-		return SCIMGroup{}, err
+		return SCIMGroup{}, SCIMGroupChanges{}, err
 	}
 	var remove []string
 	if !edit.Replace {
 		remove, err = s.resolveSCIMMembers(ctx, workspaceID, edit.Remove, true)
 		if err != nil {
-			return SCIMGroup{}, err
+			return SCIMGroup{}, SCIMGroupChanges{}, err
 		}
 	}
-	if err := s.writeSCIMGroup(ctx, workspaceID, group.ID, add, remove, update, edit.Replace, false); err != nil {
-		return SCIMGroup{}, err
+	changes, err := s.writeSCIMGroup(ctx, workspaceID, group.ID, add, remove, update, edit.Replace, false)
+	if err != nil {
+		return SCIMGroup{}, SCIMGroupChanges{}, err
 	}
-	return s.SCIMGroup(ctx, workspaceID, group.ID)
+	updated, err := s.SCIMGroup(context.WithoutCancel(ctx), workspaceID, group.ID)
+	return updated, changes, err
 }
 
 // SyncSCIMGroupTeam mirrors a mapped IdP group into Flow team membership.
@@ -1587,11 +1617,7 @@ func (s *SQLiteStore) SCIMUsersByID(ctx context.Context, ws string, ids []string
 	return users, nil
 }
 
-// SCIMAdministrators includes administrators retained after leaving a role
-// group. A later group sync can complete their role change and audit it.
-func (s *SQLiteStore) SCIMAdministrators(ctx context.Context, workspaceID string) ([]string, error) {
-	return scimAdministrators(ctx, s.db, workspaceID)
-}
+// Include administrators retained after leaving a role group.
 func scimAdministrators(ctx context.Context, reader metadataReader, workspaceID string) ([]string, error) {
 	return queryStrings(ctx, reader, `SELECT m.user_id FROM workspace_memberships m
  WHERE m.workspace_id=? AND m.status='active' AND m.role IN ('owner','admin')

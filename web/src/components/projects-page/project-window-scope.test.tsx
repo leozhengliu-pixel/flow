@@ -7,7 +7,7 @@ import { SyncClient } from '@/lib/sync-client'
 import { useProjectQueryWindow, useProjectWindowFilterCounts } from './project-query-window'
 import { useProjectUpdateWindow } from './use-project-update-window'
 import type { SyncManifest, ProjectUpdate } from '@/types/flow'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, cancelPendingReads } from '@/lib/api-client'
 import { projectWindowSummary } from '@/lib/project-window-summary'
 import { releaseQueryWindowBytes, retainedQueryWindowBytes, retainQueryWindowBytes, QUERY_DIRECTORY_MAX_BYTES } from '@/lib/query-window-budget'
 import { PROJECT_WINDOW_RETRIES, projectWindowsFellBack } from '@/lib/project-window-fallback'
@@ -247,5 +247,34 @@ it('waits for visibility before filter counts and their final manifest check', a
     await show()
     expect(api.fetchSyncManifest).toHaveBeenCalledOnce()
     expect(hook.result.current.status?.[0].count).toBe(3)
+  } finally { visibility.mockRestore() }
+})
+
+it('cancels hidden project filter counts when signing out', async () => {
+  const { wrapper, client } = scope()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  try {
+    const options = { status: [{ id: 'started', label: 'Started' }] }
+    renderHook(() => useProjectWindowFilterCounts(true, 'workspace', {}, options), { wrapper })
+    await act(async () => cancelPendingReads())
+    visibility.mockReturnValue('visible')
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(api.listProjectRecords).not.toHaveBeenCalled()
+    expect(projectWindowsFellBack(client)).toBe(false)
+  } finally { visibility.mockRestore() }
+})
+
+it('opens the new workspace window on a hidden workspace switch', async () => {
+  let data = scope().client.adapt()
+  const wrapper = ({ children }: { children: ReactNode }) => <WorkspaceStoreProvider data={data} session={null} account={null}>{children}</WorkspaceStoreProvider>
+  api.listProjectRecords.mockResolvedValue({ items: [project], total: 1, hasMore: false })
+  const hook = renderHook((key: string) => useProjectQueryWindow(key, {}), { wrapper, initialProps: 'workspace' })
+  await waitFor(() => expect(hook.result.current.page).toBeDefined())
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  try {
+    data = scope('member', 'epoch-2', 'next').client.adapt()
+    await act(async () => hook.rerender('next'))
+    expect(api.listProjectRecords.mock.calls.map(call => call[2])).toEqual(['workspace', 'next'])
+    expect(hook.result.current.page?.items).toHaveLength(1)
   } finally { visibility.mockRestore() }
 })

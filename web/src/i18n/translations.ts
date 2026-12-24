@@ -2554,6 +2554,7 @@ export const zhCN: Record<string, string> = {
   "Resize details": "调整详情宽度",
   "Close issue preview": "关闭事项预览",
   "Could not load details": "无法加载详情",
+  "Unauthorized": "未授权",
   "Could not load issues": "无法加载事项",
   "The API did not return Flow data.": "API 未返回 Flow 数据。",
   "Unable to load workspace": "无法加载工作区",

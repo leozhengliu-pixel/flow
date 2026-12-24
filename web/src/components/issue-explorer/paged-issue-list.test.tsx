@@ -66,7 +66,7 @@ describe('server-backed issue groups', () => {
     render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status', teamId: 'team-1' }} layout="board" displayProperties={new Set(['estimate'])} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
     expect(await screen.findByLabelText('501 estimate points')).toHaveTextContent('501')
     expect(listIssueRecordGroups).toHaveBeenCalledTimes(2)
-    expect(listIssueRecordGroups).toHaveBeenCalledWith({ groupBy: 'status', teamId: 'team-1', aggregate: 'estimatePoints' }, expect.any(AbortSignal))
+    expect(listIssueRecordGroups).toHaveBeenCalledWith({ groupBy: 'status', teamId: 'team-1', aggregate: 'estimatePoints' }, expect.any(AbortSignal), data.workspace.urlKey)
   })
   it('shows estimate totals in list headers without the Estimate property, from one request for every group', async () => {
     vi.mocked(listIssueRecordGroups).mockImplementation(async query => ({ groups: 'aggregate' in query
@@ -615,14 +615,14 @@ it.each(['automatic', 'manual', 'hidden', 'first page'])('reports the third list
       visibility.mockReturnValue('visible')
       document.dispatchEvent(new Event('visibilitychange'))
     }
-    await advance(1)
+    await advance(mode === 'hidden' ? 1000 : 1)
     expect(read).toHaveBeenCalledTimes(3)
     expect(screen.getByText('Could not load issues')).toBeVisible()
     const retry = screen.getByRole('button', { name: 'Try again' })
     counts.mockResolvedValue(groups)
     rows.mockResolvedValue(page)
     if (mode === 'manual') fireEvent.click(retry)
-    await advance(mode === 'manual' ? 0 : 3000)
+    await advance(mode === 'manual' ? 0 : 30_000)
     expect(screen.getByText('Recovered row')).toBeVisible()
     expect(screen.queryByText('Could not load issues')).toBeNull()
     await advance(60_000)
@@ -675,8 +675,9 @@ it('pauses a stale page with Retry-After while hidden', async () => {
     await advance(60_000)
     expect(read).toHaveBeenCalledTimes(1)
     visibility.mockReturnValue('visible')
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
     document.dispatchEvent(new Event('visibilitychange'))
-    await advance(0)
+    await advance(1000)
     expect(read).toHaveBeenCalledTimes(2)
   } finally { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() }
 })
@@ -692,4 +693,89 @@ it('stops retrying busy groups when the separate total is refused', async () => 
     expect(read).toHaveBeenCalledTimes(4)
     expect(screen.getByText('Could not load issues')).toBeVisible()
   } finally { vi.useRealTimers() }
+})
+
+it('clears the previous viewer immediately when the new list is busy', async () => {
+  const read = vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+  vi.mocked(listIssueRecords).mockReset().mockResolvedValue({ items: [makeIssue({ title: 'Old viewer row' })], hasMore: false, total: 1 })
+  const data = makeBootstrap({ issues: [] })
+  const list = (id: string) => <I18nProvider><PagedIssueList data={{ ...data, viewer: { ...data.viewer, id } }} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+  const { rerender } = render(list('one'))
+  await screen.findByText('Old viewer row')
+  read.mockRejectedValue(new ApiError('busy', 503))
+  rerender(list('two'))
+  expect(screen.queryByText('Old viewer row')).toBeNull()
+})
+
+it('retries a failed first page alongside busy counts without replaying the failure', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  const busy = new ApiError('busy', 503)
+  const counts = vi.mocked(listIssueRecordGroups).mockReset().mockRejectedValueOnce(busy).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+  const rows = vi.mocked(listIssueRecords).mockReset().mockRejectedValueOnce(busy).mockResolvedValue({ items: [makeIssue({ title: 'Second attempt' })], hasMore: false, total: 1 })
+  try {
+    render(<I18nProvider><PagedIssueList data={makeBootstrap({ issues: [] })} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    await act(async () => { await vi.advanceTimersByTimeAsync(750) })
+    expect(counts).toHaveBeenCalledTimes(2)
+    expect(rows).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('Second attempt')).toBeVisible()
+  } finally { vi.restoreAllMocks(); vi.useRealTimers() }
+})
+
+it('keeps a completed first page while its parent read retries', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+  let attempts = 0
+  const rows = vi.mocked(listIssueRecords).mockReset().mockImplementation(async query => {
+    if (query?.archived !== 'all') return { items: [makeIssue({ title: 'Child row', parentId: 'parent' })], hasMore: false, total: 1 }
+    if (++attempts === 1) throw new ApiError('busy', 503)
+    return { items: [makeIssue({ id: 'parent' })], hasMore: false, total: 1 }
+  })
+  try {
+    render(<I18nProvider><PagedIssueList data={makeBootstrap({ issues: [] })} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    await act(async () => { await vi.advanceTimersByTimeAsync(750) })
+    expect(screen.getByText('Child row')).toBeVisible()
+    expect(attempts).toBe(2)
+    expect(rows).toHaveBeenCalledTimes(3)
+  } finally { vi.restoreAllMocks(); vi.useRealTimers() }
+})
+
+it.each(['none', 'counts', 'rows'])('loads counts and rows while hidden and waits only on failure (busy %s)', async busy => {
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const counts = vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+  const rows = vi.mocked(listIssueRecords).mockReset().mockResolvedValue({ items: [makeIssue({ title: 'Background issue' })], hasMore: false, total: 1 })
+  if (busy !== 'none') (busy === 'counts' ? counts : rows).mockRejectedValueOnce(new ApiError('busy', 503))
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  try {
+    render(<I18nProvider><PagedIssueList data={makeBootstrap({ issues: [] })} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    await advance(60_000)
+    expect(counts).toHaveBeenCalledOnce()
+    expect(rows).toHaveBeenCalledOnce()
+    if (busy !== 'none') {
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await advance(2000)
+      expect(counts).toHaveBeenCalledTimes(busy === 'counts' ? 2 : 1)
+      expect(rows).toHaveBeenCalledTimes(busy === 'rows' ? 2 : 1)
+    }
+    expect(screen.getByText('Background issue')).toBeVisible()
+  } finally { visibility.mockRestore(); vi.useRealTimers() }
+})
+
+it('translates shared issue errors directly, including the session refusal', async () => {
+  localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN')
+  document.body.setAttribute('data-i18n-ignore', '')
+  try {
+    vi.mocked(listIssueRecordGroups).mockRejectedValueOnce(new ApiError('Unauthorized', 401))
+    render(<I18nProvider><PagedIssueList data={makeBootstrap({ issues: [] })} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('无法加载事项')
+    expect(alert).toHaveTextContent('未授权')
+    expect(within(alert).getByRole('button', { name: '重试' })).toBeVisible()
+  } finally {
+    document.body.removeAttribute('data-i18n-ignore')
+    localStorage.removeItem(LOCALE_STORAGE_KEY)
+  }
 })

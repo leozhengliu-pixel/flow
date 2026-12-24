@@ -341,7 +341,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         nestedSubIssues={controller.display.nestedSubIssues}
         propertyOptions={rowOptions}
         mutationErrors={mutationErrors}
-        onClearError={onClearError && !error && controller.scopedDisplay.error ? controller.scopedDisplay.retry : onClearError}
+        onClearError={!error && controller.scopedDisplay.error ? controller.scopedDisplay.retry : onClearError}
         onCreateIssue={group => onCreateIssue?.(group.createContext ?? (stateIdForGroup(group, data) ? { stateId: stateIdForGroup(group, data) } : undefined))}
         onGroupCollapsedChange={(id, collapsed) => setCollapsedGroups(current => { const next = new Set(current); if (collapsed) next.add(id); else next.delete(id); return next })}
         onOpenIssue={openRow}

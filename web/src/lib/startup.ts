@@ -1,5 +1,5 @@
 import type { BootstrapProjection } from '@/lib/api'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, singleReadAttempt } from '@/lib/api-client'
 import { logoutEpoch, markSignedOut } from '@/lib/api-startup'
 import { onLocalStoreSessionEnd } from '@/lib/local-store-db'
 import { readRememberedWorkspace } from '@/lib/navigation-cache'
@@ -10,7 +10,7 @@ export interface BootstrapRequest {
   key: string
   promise: Promise<BootstrapData>
   controller: AbortController
-  /** Started before account confirmed membership; a 401/403/404 is retried normally. */
+  /** Started before account confirmed membership; a 403/404 is retried normally. */
   speculative?: boolean
   release: () => void
 }
@@ -37,10 +37,21 @@ export function startupRetryDelay(attempt: number): number {
   return Math.min(15_000, 1000 * 2 ** Math.max(0, attempt))
 }
 
+function bootstrapAttempt(controller: AbortController, start: (signal: AbortSignal) => Promise<BootstrapData>) {
+  const { signal } = controller
+  const timeout = setTimeout(() => controller.abort(), 30_000)
+  const release = () => clearTimeout(timeout)
+  const promise = new Promise<BootstrapData>((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    singleReadAttempt(signal, () => start(signal)).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+  }).finally(release)
+  return { promise, release }
+}
+
 export function createBootstrapRequest(key: string, start: (signal: AbortSignal) => Promise<BootstrapData>, speculative = false): BootstrapRequest {
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 30000)
-  return { key, controller, speculative, promise: start(controller.signal), release: () => clearTimeout(timeout) }
+  return { key, controller, speculative, ...bootstrapAttempt(controller, start) }
 }
 
 /**
@@ -104,8 +115,12 @@ export function takeStartup(deps: StartupDeps, input: StartupInput) {
 /** Reuse a speculative request's answer, repeating it as a normal request if it was refused. */
 export function settleBootstrapRequest(request: BootstrapRequest, retry: (signal: AbortSignal) => Promise<BootstrapData>): Promise<BootstrapData> {
   if (!request.speculative) return request.promise
-  return request.promise.catch(error => {
-    if (error instanceof ApiError && [401, 403, 404].includes(error.status)) return retry(request.controller.signal)
-    throw error
+  request.speculative = false
+  request.promise = request.promise.catch(error => {
+    if (!(error instanceof ApiError && [403, 404].includes(error.status))) throw error
+    const attempt = bootstrapAttempt(request.controller, retry)
+    request.release = attempt.release
+    return attempt.promise
   })
+  return request.promise
 }

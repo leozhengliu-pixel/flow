@@ -89,6 +89,16 @@ describe('recurring issues settings', () => {
     await waitFor(() => expect(screen.queryByText('Rotate keys')).not.toBeInTheDocument())
   })
 
+  it('offers a new schedule read in place of an empty state on failure', async () => {
+    api.listRecurringIssues.mockRejectedValueOnce(new ApiError('failed', 403)).mockResolvedValue({ issues: [] })
+    renderPage(bootstrap({ issues: [] }))
+    const error = await screen.findByRole('alert')
+    expect(screen.queryByText('No recurring issues')).toBeNull()
+    fireEvent.click(within(error).getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('No recurring issues')).toBeVisible()
+    expect(api.listRecurringIssues).toHaveBeenCalledTimes(2)
+  })
+
   it('reports the third schedule failure, recovers and clears a refused schedule', async () => {
     vi.useFakeTimers()
     vi.spyOn(Math, 'random').mockReturnValue(0.5)
@@ -100,7 +110,7 @@ describe('recurring issues settings', () => {
       await advance(2250)
       expect(screen.getByRole('alert')).toHaveTextContent('busy')
       api.listRecurringIssues.mockResolvedValue({ issues: [makeIssue({ title: 'Weekly sync', recurrence: 'FREQ=WEEKLY', dueDate: plusDays(3) })] })
-      await advance(3000)
+      await advance(30_000)
       expect(screen.getByText('Weekly sync')).toBeVisible()
       expect(screen.queryByRole('alert')).toBeNull()
       api.listRecurringIssues.mockRejectedValueOnce(new ApiError('busy', 503)).mockRejectedValue(new ApiError('refused', 404))

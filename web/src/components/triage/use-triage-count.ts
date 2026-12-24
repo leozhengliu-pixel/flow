@@ -30,14 +30,14 @@ export function useTriageCounts(data: BootstrapData, teams: readonly Pick<Team, 
   const backlogStates = useMemo(() => paged ? states.filter(state => state.type === 'backlog').map(state => state.id).sort().join(',') : '', [paged, states])
   const [remote, setRemote] = useState<{ scope: string; teamKey: string; counts: ReadonlyMap<string, number> }>()
   const [tick, setTick] = useState(0)
-  const generation = useIssueReadGeneration(Boolean(remote), [tick, issueCollectionRevision])
-  const scope = JSON.stringify([generation, workspaceKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch])
+  const [generation, readController] = useIssueReadGeneration(workspaceKey)
+  const scope = JSON.stringify([generation, workspaceKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch, teamKey, backlogStates])
   useEffect(() => {
     if (!teamKey || !paged) return
     const refresh = () => setTick(value => value + 1)
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
-      if (detail?.workspaceKey !== workspaceKey || (!detail.force && detail.labelIds)) return
+      if (detail?.workspaceKey !== workspaceKey || detail.force || detail.labelIds) return
       refresh()
     }
     window.addEventListener(CHANGED, refresh)
@@ -49,7 +49,7 @@ export function useTriageCounts(data: BootstrapData, teams: readonly Pick<Team, 
   }, [paged, teamKey, workspaceKey])
   useEffect(() => {
     if (!teamKey || !paged) return
-    const controller = new AbortController()
+    const controller = readController()
     const timer = setTimeout(async () => {
       // A large roster can exceed proxy URL limits. The unrestricted grouping is still viewer-scoped.
       const teamId = teamKey.length <= 2000 ? teamKey : undefined
@@ -63,7 +63,7 @@ export function useTriageCounts(data: BootstrapData, teams: readonly Pick<Team, 
       } catch { if (!controller.signal.aborted) setRemote(undefined) }
     }, 150)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [workspaceKey, scope, paged, signature, teamKey, backlogStates, issueCollectionRevision, tick])
+  }, [readController, workspaceKey, scope, paged, signature, teamKey, backlogStates, issueCollectionRevision, tick])
   if (!paged) return local
   return remote?.scope === scope && remote.teamKey === teamKey ? remote.counts : emptyCounts
 }
