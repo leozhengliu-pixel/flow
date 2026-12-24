@@ -37,8 +37,9 @@ type issueUpdatePeers struct {
 	edited    sync.Map // Issue ID to the arguments of its event insert.
 	statement func(string, []any)
 	config    store.DatabaseConfig
-	column    string // The status of seeded issues, "todo" when empty.
-	agent     string // A user who takes delegated issues.
+	column    string    // The status of seeded issues, "todo" when empty.
+	createdAt time.Time // Optional creation time for seeded issues.
+	agent     string    // A user who takes delegated issues.
 	installed *store.SQLiteStore
 }
 
@@ -118,7 +119,7 @@ func (p *issueUpdatePeers) seed(t *testing.T, team string, issues ...[2]string) 
 		owner := data.Teams[slices.IndexFunc(data.Teams, func(item domain.Team) bool { return item.ID == team })]
 		state := data.States[slices.IndexFunc(data.States, func(item domain.WorkflowState) bool { return item.ID == team+"-"+cmp.Or(p.column, "todo") })]
 		label := data.Labels[slices.IndexFunc(data.Labels, func(item domain.IssueLabel) bool { return item.ID == team+"-label" })]
-		now := time.Now().UTC()
+		now := cmp.Or(p.createdAt, time.Now().UTC())
 		for _, item := range issues {
 			number := data.NextIssueNumber
 			data.NextIssueNumber++
@@ -755,7 +756,9 @@ func TestIssueUpdateReadsByKey(t *testing.T) {
 			t.Fatalf("%d %s", w.Code, w.Body)
 		}
 	}
-	// Both sizes edit issues that exist from the start.
+	// Both sizes edit issues outside the creator's three-minute activity
+	// window, regardless of how long growing the workspace takes.
+	p.createdAt = time.Now().UTC().Add(-24 * time.Hour)
 	for _, edit := range edits {
 		for _, side := range []string{"small", "large"} {
 			id := edit.name + "-" + side
