@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"modernc.org/sqlite"
 )
@@ -181,6 +182,37 @@ func databaseLockWait(err error) bool {
 func sqliteBusy(err error) bool {
 	var sqliteErr *sqlite.Error
 	return errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == 5
+}
+
+// commitRolledBack reports an error of COMMIT with which the database itself
+// says that it wrote nothing. A lost connection, a shutdown and every error
+// not known to mean that leave the outcome open.
+func commitRolledBack(err error) bool {
+	var mysqlErr *mysql.MySQLError
+	var pgErr *pgconn.PgError
+	var sqliteErr *sqlite.Error
+	switch {
+	case errors.As(err, &mysqlErr):
+		// A deadlock rolls back the transaction. A lock wait timeout
+		// (1205) alone does not confirm a rollback.
+		return mysqlErr.Number == 1213 && string(mysqlErr.SQLState[:]) == "40001"
+	case errors.As(err, &pgErr):
+		if pgErr.SeverityUnlocalized != "ERROR" {
+			return false
+		}
+		switch pgErr.Code {
+		case "40001", "40P01", "25P02": // serialization, deadlock, aborted transaction
+			return true
+		case "23000", "23001", "23502", "23503", "23505", "23514", "23P01": // integrity constraints
+			return true
+		}
+		return false
+	case errors.As(err, &sqliteErr):
+		// SQLITE_BUSY and SQLITE_CONSTRAINT keep the transaction open. The
+		// driver's Commit rolls it back before it returns the connection.
+		return sqliteErr.Code()&0xff == 5 || sqliteErr.Code()&0xff == 19
+	}
+	return errors.Is(err, pgx.ErrTxCommitRollback)
 }
 
 // databaseDeadlock reports a transaction the database rolled back to break a

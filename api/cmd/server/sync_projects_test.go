@@ -47,7 +47,9 @@ func TestSyncProjectIssueSummaries(t *testing.T) {
 			}
 			edit(f.open, map[string]any{"title": "Live title", "assigneeId": member.user.ID})
 			// Warm the same viewer's access and event source for each projection.
+			// An unscoped page refetches the change and reads no issue source.
 			read("")
+			read("projects-page")
 			legacy, old := read("")
 			if len(legacy.Transactions) != 1 || !slices.Contains(legacy.Transactions[0].Invalidations, syncIssueHistoryKind) {
 				t.Fatal("unscoped history invalidation missing")

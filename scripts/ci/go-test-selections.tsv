@@ -324,6 +324,7 @@ dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
 dialect	./cmd/server	TestDocumentLargeEditAcrossWritePaths
 dialect	./cmd/server	TestDocumentRevisionDeliveryRechecksPolicy
 dialect	./cmd/server	TestDocumentDirectorySigningFallback
+dialect	./cmd/server	TestDocumentEditPersistsOwner
 dialect	./cmd/server	TestDocumentEventSourceDifferential
 dialect	./cmd/server	TestDocumentLegacyBoundary
 dialect	./cmd/server	TestDocumentMetadataFailureBoundary
@@ -373,6 +374,7 @@ dialect	./cmd/server	TestInvitationToTeamNotShown
 dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
 dialect	./cmd/server	TestIssueDeleteForRequester
 dialect	./cmd/server	TestIssueDeletePartialUndo
+dialect	./cmd/server	TestIssueFrameSharesActualRevision
 dialect	./cmd/server	TestIssueNotificationsReachOnlyItsReaders
 dialect	./cmd/server	TestIssueRecipientsAreReadOncePerWrite
 dialect	./cmd/server	TestIssueReleaseProjection
@@ -638,6 +640,8 @@ dialect	./cmd/server	TestResourceAuthorizationSQL
 dialect	./cmd/server	TestResourceReadDeliveryRechecksAdmittedAPIKey
 dialect	./cmd/server	TestBearerAuthorizationAfterMetadataWrite
 dialect	./cmd/server	TestMCPProjectReadReauthorizesAfterMetadataWrite
+dialect	./cmd/server	TestResourceReadWhenEpochMoves
+dialect	./cmd/server	TestResourceRevocationDuringRead
 dialect	./cmd/server	TestResourceWindowCyclesFollowTeamAccess
 dialect	./cmd/server	TestProjectListSlowLogAccountsForItsTime
 dialect	./cmd/server	TestResourceWindowDeliveryRechecksCredential
@@ -1048,6 +1052,7 @@ dialect	./cmd/server	TestSettingsPointSurvivesReload
 dialect	./cmd/server	TestSettingsPointFailures
 dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
 dialect	./cmd/server	TestSharedDashboardAndViewTeamAccess
+dialect	./cmd/server	TestSnapshotReadWhenEpochMovesTwice
 dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStoreWrapperHotBoundaries
@@ -1082,9 +1087,12 @@ dialect	./cmd/server	TestSyncManifestWithUncoveredWriter
 dialect	./cmd/server	TestSyncManifestWithUnreadyCatalog
 dialect	./cmd/server	TestSyncProjectIssueSummaries
 dialect	./cmd/server	TestSyncReadRetriesChangedAccessMetadata
+dialect	./cmd/server	TestSyncStreamUndeliverableChangeReadsNoIssue
 dialect	./cmd/server	TestSyncSummaryNegotiationRequiresJournal
 dialect	./cmd/server	TestSyncClassicWireWithRequiredJournal
 dialect	./cmd/server	TestTeamAccessSurvivesConcurrentRevisionChange
+dialect	./cmd/server	TestSyncUndeliverableChangeAfterRevokedAccess
+dialect	./cmd/server	TestSyncUndeliverableChangeReadsNoIssue
 dialect	./cmd/server	TestTeamCreateMembershipRace
 dialect	./cmd/server	TestTeamCreateSubTeamMembershipRace
 dialect	./cmd/server	TestTeamHandlerDifferential
@@ -1399,6 +1407,7 @@ dialect	./internal/store	TestCommentActionsPinnedLifetimeAndConcurrent
 dialect	./internal/store	TestCommentActionsShapesAndDuplicates
 dialect	./internal/store	TestCommentActionsWarmReload
 dialect	./internal/store	TestCommitDeadlineStaysAmbiguous
+dialect	./internal/store	TestCommitRolledBack
 dialect	./internal/store	TestComparisonCloneReleasedAfterMerge
 dialect	./internal/store	TestConflictRefreshDifferential
 dialect	./internal/store	TestContentRowOwnership
@@ -1592,6 +1601,7 @@ dialect	./internal/store	TestIssueCanonicalSupportedContentDataDepth
 dialect	./internal/store	TestIssueChildContentRows
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
 dialect	./internal/store	TestIssueEncodingOwnershipTransition
+dialect	./internal/store	TestIssueFamilyWriterPairs
 dialect	./internal/store	TestIssueFrameCompareAboveWorkspaceRootCap
 dialect	./internal/store	TestIssueFrameCompareDifferential
 dialect	./internal/store	TestIssueFrameCompareFailureAndRelease
@@ -1625,6 +1635,7 @@ dialect	./internal/store	TestIssueSearchMigrationDifferential
 dialect	./internal/store	TestIssueSequenceMigrationDifferential
 dialect	./internal/store	TestIssueUpdateConflictRetry
 dialect	./internal/store	TestIssueUpdateContentRows
+dialect	./internal/store	TestIssueViewerStatementCount
 dialect	./internal/store	TestJSONRuns
 dialect	./internal/store	TestJSONStringAllocationBound
 dialect	./internal/store	TestJSONStringCancellationAndFailures
@@ -1964,6 +1975,8 @@ dialect	./internal/store	TestRawMessageFrameJSONOutput
 dialect	./internal/store	TestRawMessageFrameRangeAndBuffer
 dialect	./internal/store	TestRawMessageFrameRoundTrip
 dialect	./internal/store	TestRawMessageNativeOwnership
+dialect	./internal/store	TestRealtimeIssueScopeBytes
+dialect	./internal/store	TestRealtimeIssueScopeRead
 dialect	./internal/store	TestRealtimeRecordFullEncoding
 dialect	./internal/store	TestRealtimeRecordLiteralTable
 dialect	./internal/store	TestRealtimeRecordOwnershipAndCurrentGeneration
@@ -2037,6 +2050,7 @@ dialect	./internal/store	TestSQLStageOpenCommitRefused
 dialect	./internal/store	TestSQLStageRejectsAccountingForgery
 dialect	./internal/store	TestSQLStageRootBudgetBoundaries
 dialect	./internal/store	TestSQLStageScopedWritesAndCommit
+dialect	./internal/store	TestSQLiteRefusedCommitEndsTransaction
 dialect	./internal/store	TestSQLiteSnapshotPoolOwnership
 dialect	./internal/store	TestScaleAPIKeyTelemetryDifferential
 dialect	./internal/store	TestScaleAccessContextRevocationAndOwnership
@@ -2114,6 +2128,8 @@ dialect	./internal/store	TestColdFullWritePreservesCallbackErrorAndSharesMutex
 dialect	./internal/store	TestScaleColdFullWriteRefreshAndStamps
 dialect	./internal/store	TestScaleColdFullWriteRollbackAndRejectedDispatch
 dialect	./internal/store	TestTeamRemovalGoesOnAfterAFailedCleanup
+dialect	./internal/store	TestWebhookRootTeamStatements
+dialect	./internal/store	TestWebhookScopeSnapshot
 dialect	./internal/store	TestWorkspaceReloadCanceledAtCommit
 dialect	./internal/store	TestScaleColdLegacyWriteRetriesBusyWorkspaceLock
 dialect	./internal/store	TestScaleColdLoopContractDecodesOnlyUsedFields
