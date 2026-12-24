@@ -15,7 +15,7 @@ import (
 // next writer commit and publish while the first transaction remains open.
 func TestMetadataCommitOverlap(t *testing.T) {
 	ordinary := map[string]int{}
-	for _, mode := range []string{"serial", "editors", "title-first", "summary-first", "three", "read-error", "cancel"} {
+	for _, mode := range []string{"serial", "editors", "title-first", "summary-first", "reload", "flags", "three", "read-error", "cancel"} {
 		t.Run(mode, func(t *testing.T) { checkMetadataCommitOrder(t, mode, ordinary) })
 	}
 }
@@ -125,6 +125,10 @@ func checkMetadataCommitOrder(t *testing.T, mode string, ordinary map[string]int
 			t.Fatal("editor save", err)
 		}
 	}
+	if mode == "flags" {
+		checkColdFlagPublication(t, ctx, view, workspace, base, func() { save(ctx, doc, title) })
+		return
+	}
 	edit := func(ctx context.Context) {
 		t.Helper()
 		c, _ := WithPostCommitPlan(ctx, "project.updated")
@@ -176,6 +180,10 @@ func checkMetadataCommitOrder(t *testing.T, mode string, ordinary map[string]int
 	switch mode {
 	case "summary-first":
 		order = []string{"title", "summary"}
+	case "reload":
+		if overlap {
+			order = []string{"title", "summary"}
+		}
 	case "three":
 		order = append(order, "view")
 	case "editors":
@@ -192,6 +200,7 @@ func checkMetadataCommitOrder(t *testing.T, mode string, ordinary map[string]int
 		committing                          bool
 	}
 	var current *attempt
+	reloaded := false
 	hooks := &commitHooks{
 		metadataShard: func(tx *sqlTx, key string) int {
 			if key != workspace {
@@ -269,6 +278,15 @@ func checkMetadataCommitOrder(t *testing.T, mode string, ordinary map[string]int
 			if added := current.count - current.atCapture; added != extra || current.stampReads != 1+extra {
 				t.Errorf("%s: %d extra statements, %d commit stamp reads, want %d and %d", order[current.index], added, current.stampReads, extra, 1+extra)
 			}
+			if mode == "reload" && order[current.index] == "title" {
+				if err := view.ReloadWorkspace(ctx, workspace); err != nil {
+					t.Fatal(err)
+				}
+				if got := installed(); got != (image{final, final, false, title, summary}) {
+					t.Fatalf("reload before editor publication: %+v", got)
+				}
+				reloaded = true
+			}
 			if overlap && mode == "cancel" && tx.context().Err() == nil {
 				t.Error("request still active")
 			}
@@ -344,6 +362,23 @@ func checkMetadataCommitOrder(t *testing.T, mode string, ordinary map[string]int
 	if stored.Title != title || documentPointStoredProject(t, f, project).Summary != summary {
 		t.Fatal("both SQL edits must be present")
 	}
+	if mode == "reload" {
+		read, found, err := view.BeginInstalledMetadataRead(ctx, workspace)
+		if err != nil || !found {
+			t.Fatal("installed read", err)
+		}
+		defer read.Close()
+		selected, err := read.Select(ctx, MetadataRecordScope{Read: []RecordKey{{Kind: "documents", ID: doc}, {Kind: "projects", ID: project}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer selected.Close()
+		data := selected.Data
+		if !reloaded || len(data.Documents) != 1 || data.Documents[0].Title != title || len(data.Projects) != 1 || data.Projects[0].Summary != summary || read.source.Stamp() != final || read.source.behind.Load() {
+			t.Fatal("installed read must retain both edits at the reloaded revision")
+		}
+		return
+	}
 	got := installed()
 	if overlap {
 		committed := final
@@ -375,5 +410,188 @@ func checkMetadataCommitOrder(t *testing.T, mode string, ordinary map[string]int
 	}
 	if got := installed(); got != (image{final, final, false, title, summary}) {
 		t.Fatalf("next reader %+v", got)
+	}
+}
+
+func TestMetadataCommitWorkspaceIdentity(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	live, err := readMetadataStamp(ctx, f.db, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured := copyStamp{workspaceID: idgen.New("workspace-"), revision: live.revision + 1}
+	capture := &metadataCommitStamp{value: captured}
+	tx := &sqlTx{database: f.db, ctx: ctx}
+	tx.checkCommittedMetadata(workspace, capture)
+	if capture.value != captured || !capture.behind {
+		t.Fatalf("capture changed workspace: %+v", capture)
+	}
+}
+
+// Both writers read the same final sum. Commit the flags first, but let the
+// editor publish before the prepared policy is transferred to the parent.
+func checkColdFlagPublication(t *testing.T, ctx context.Context, view *SQLiteStore, workspace string, base copyStamp, save func()) {
+	t.Helper()
+	const flag = "list-test"
+	forgetColdPublications(view.metadataResidency, workspace)
+	change := func() error {
+		payload := map[string]any{"featureFlags": map[string]bool{flag: true}}
+		return view.withColdMutation(withMutationAggregateID(ctx, "workspace"), workspace, "workspace_preferences.updated", payload, func(data *domain.Bootstrap) (string, error) {
+			if data.WorkspaceSettings.FeatureFlags == nil {
+				data.WorkspaceSettings.FeatureFlags = map[string]bool{}
+			}
+			data.WorkspaceSettings.FeatureFlags[flag] = true
+			return "workspace", nil
+		})
+	}
+	final := base
+	final.revision += 2
+	if view.dialect == "sqlite" {
+		if err := change(); err != nil {
+			t.Fatal(err)
+		}
+		save()
+	} else {
+		prepared, commit := make(chan struct{}), make(chan struct{})
+		committed, publish := make(chan struct{}), make(chan struct{})
+		done := make(chan struct{})
+		var flagErr error
+		wait := func(ch chan struct{}) {
+			select {
+			case <-ch:
+			case <-publish:
+			case <-ctx.Done():
+			}
+		}
+		hooks := &commitHooks{
+			metadataShard: func(tx *sqlTx, _ string) int {
+				if _, editor := documentUpdateWriteFromContext(tx.context()); editor {
+					return 11
+				}
+				return 3
+			},
+			afterMetadataStamps: func(tx *sqlTx) {
+				capture := tx.metadataCommitStamps[workspace]
+				if capture == nil || capture.value.revision != base.revision+1 {
+					t.Error("expected one advance from the shared base")
+				}
+				if _, editor := documentUpdateWriteFromContext(tx.context()); editor {
+					close(commit)
+					wait(committed)
+				} else {
+					close(prepared)
+					wait(commit)
+				}
+			},
+			afterCommit: func(tx *sqlTx) {
+				if c := tx.metadataCommitStamps[workspace]; c != nil && c.base == nil {
+					if c.behind || c.value.revision != base.revision+1 {
+						t.Error("expected first commit to confirm its revision")
+					}
+					close(committed)
+					select {
+					case <-publish:
+					case <-ctx.Done():
+					}
+				}
+			},
+		}
+		prior := view.db.commitHooks.Swap(hooks)
+		defer view.db.commitHooks.Store(prior)
+		go func() {
+			defer close(done)
+			flagErr = change()
+		}()
+		func() {
+			defer func() {
+				close(publish)
+				<-done
+			}()
+			select {
+			case <-prepared:
+			case <-done:
+				t.Fatal("flag preparation", flagErr)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			save()
+			src, err := view.retainMetadataLogicalSource(ctx, workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer src.Release()
+			if !src.behind.Load() || src.committedStamp() != final {
+				t.Fatal("expected editor publication ahead of the flags")
+			}
+		}()
+		if flagErr != nil {
+			t.Fatal(flagErr)
+		}
+	}
+	policy, found := view.WorkspaceSettingsMetadata(workspace)
+	if !found || !policy.WorkspaceSettings.FeatureFlags[flag] {
+		t.Fatal("installed policy missing committed flag")
+	}
+	src, err := view.retainMetadataLogicalSource(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Release()
+	data, err := src.Select(ctx, MetadataRecordScope{Fields: []string{"workspaceSettings"}}, 2<<20)
+	if err != nil || !data.WorkspaceSettings.FeatureFlags[flag] || src.committedStamp() != final {
+		t.Fatal("installed source missing committed flag or revision", err)
+	}
+	if view.dialect != "sqlite" && (!src.behind.Load() || src.Stamp().revision != -1) {
+		t.Fatal("partial flag publication must require refresh")
+	}
+}
+
+func TestMetadataCommitPolicyOrder(t *testing.T) {
+	_, view, workspace := coldIncrementalFixture(t)
+	ctx := t.Context()
+	exact, err := view.retainMetadataLogicalSource(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exact.Release()
+	stamp := exact.Stamp()
+	partial := func(order copyStamp, behind bool) *metadataLogicalSource {
+		t.Helper()
+		candidate, err := exact.Transform(ctx, func(_ string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+			return metadataAggregateStoredNode{node}, false, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidate.stampCommitted(order, false, behind)
+		return candidate
+	}
+	candidate := partial(stamp, false)
+	policy, cost, err := view.metadataLogicalPolicy(ctx, candidate)
+	if err != nil {
+		candidate.Release()
+		t.Fatal(err)
+	}
+	if err := view.installResidentPolicy(workspace, policy, stamp, 0, cost, candidate); err != nil {
+		candidate.Release()
+		t.Fatal(err)
+	}
+	if current, _, ok := view.residentStamp(workspace); !ok || current != stamp || view.metadataResidency.logical[workspace] != exact {
+		t.Error("equal partial policy must preserve the exact generation")
+	}
+	stamp.revision++
+	view.installMetadataLogicalSource(workspace, partial(stamp, false))
+	second := partial(stamp, true)
+	view.installMetadataLogicalSource(workspace, second)
+	if view.metadataResidency.logical[workspace] != second {
+		t.Fatal("equal partial sources must still swap")
+	}
+	conflict := &metadataConflictError{keys: []metadataRecordKey{{field: "integrationDeliveries", key: "absent-delivery"}}}
+	if err := view.refreshIntegrationDeliveryConflict(ctx, workspace)(conflict); err != nil {
+		t.Fatal(err)
+	}
+	if got := view.metadataResidency.logical[workspace]; got == second || !got.behind.Load() {
+		t.Fatal("partial delivery refresh must carry the source's refresh requirement")
 	}
 }
