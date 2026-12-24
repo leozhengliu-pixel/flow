@@ -551,3 +551,21 @@ it.each(['leave', 'reset', 'denied'] as const)('cancels cursor recovery on %s', 
   expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
   if (reason !== 'leave') expect(result.current.page).toBeUndefined()
 })
+
+it('coalesces twenty project edits while a window read is in flight', async () => {
+  const { send, result } = await open()
+  const pending = pendingPage()
+  api.readQueryWindow.mockReturnValueOnce(pending.promise)
+  for (let i = 0; i < 20; i++) {
+    await send({ upserts: [{ ...summary({ ...first, name: 'Edit ' + i }), version: String(i + 2) }] })
+    await tick(50)
+  }
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+  await act(async () => pending.resolve(page()))
+  api.readQueryWindow.mockResolvedValue(page([{ ...first, name: 'Edit 19', issueCount: 8 }], '21'))
+  await tick(999)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+  await tick(1)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+  expect(result.current.page?.items[0]).toMatchObject({ name: 'Edit 19', issueCount: 8 })
+})

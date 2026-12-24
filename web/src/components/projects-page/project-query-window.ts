@@ -23,7 +23,10 @@ function directoryRow(project: Project, overlay?: Partial<Project>) {
 }
 
 function watchProjectWindow(client: SyncClient, read: (index: number | undefined, refresh: boolean) => Promise<boolean | undefined>) {
-  let urgent = client.projectWindowRevision
+  let edit = client.projectWindowRevision
+  let urgent = client.projectUrgentRevision
+  let nextEdit = 0
+  let pendingEdit = false
   let issue = client.projectIssueRevision
   let covered = issue
   let nextAllowed = 0
@@ -53,7 +56,11 @@ function watchProjectWindow(client: SyncClient, read: (index: number | undefined
     running = true
     clearTimeout(timer)
     due = 0
-    if (fromTimer) nextAllowed = Date.now() + 30_000
+    if (index !== undefined) nextEdit = 0
+    if (pendingEdit) {
+      pendingEdit = false
+      nextEdit = Date.now() + 2000
+    } else if (fromTimer) nextAllowed = Date.now() + 30_000
     const success = await read(index, refresh)
     if (generation !== attempt || client.disposed) return
     running = false
@@ -70,9 +77,19 @@ function watchProjectWindow(client: SyncClient, read: (index: number | undefined
     if (client.disposed) { clearTimeout(timer); return }
     const changed = issue !== client.projectIssueRevision
     issue = client.projectIssueRevision
-    if (urgent !== client.projectWindowRevision) {
-      urgent = client.projectWindowRevision
-      void run()
+    if (edit !== client.projectWindowRevision) {
+      edit = client.projectWindowRevision
+      if (urgent !== client.projectUrgentRevision) {
+        urgent = client.projectUrgentRevision
+        void run()
+      } else {
+        pendingEdit = true
+        if (!nextEdit || !running && Date.now() >= nextEdit) void run()
+        else {
+          due = Math.min(due || Infinity, nextEdit)
+          schedule()
+        }
+      }
     } else if (changed) mark()
   })
   document.addEventListener('visibilitychange', schedule)
