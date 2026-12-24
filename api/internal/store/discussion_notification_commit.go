@@ -282,7 +282,11 @@ func (r *boundedDiscussionAttempt) mergeNativeNotifications(ctx context.Context,
 		return err
 	}
 	defer lookup.close()
-	data.FormerMembers = func() map[string]bool { return r.lookups.former }
+	lookup.former = map[string]bool{}
+	if err := lookup.loadFormer(); err != nil {
+		return err
+	}
+	data.FormerMembers = func() map[string]bool { return lookup.former }
 	data.IssueReaders = lookup.issueReaders
 	merge(data)
 	data.FormerMembers, data.IssueReaders = nil, nil

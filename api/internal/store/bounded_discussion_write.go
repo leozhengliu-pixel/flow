@@ -367,16 +367,6 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			if err := selectCommentHistory(ctx, tx, workspace, ids[0], nil, nil); err != nil {
 				return err
 			}
-			attempt.lookups, err = newIssueEditorLookups(ctx, attempt.inputs, tx, workspace, data.Workspace.ID, data.Issues[0])
-			if err != nil {
-				return err
-			}
-			// Resolve in the same fixed view as the audience. Only an owned
-			// map survives this transaction, never a lazy SQL reader.
-			attempt.lookups.former = map[string]bool{}
-			if err := attempt.lookups.loadFormer(); err != nil {
-				return err
-			}
 		}
 		// Overflow can still race a delivery worker, which does not take
 		// writeMu. Keep the exact preimages owned by this read attempt.

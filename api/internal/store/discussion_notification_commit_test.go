@@ -18,7 +18,7 @@ import (
 // Interleave the peer change synchronously at the end of the business callback.
 // No sleeps, no externally held database lock and no test-only write hooks.
 func TestNativeCommentNotificationBoundary(t *testing.T) {
-	for _, name := range []string{"self", "64", "65", "reopen", "grow", "revoked", "delivery", "worker"} {
+	for _, name := range []string{"self", "64", "65", "reopen", "departure", "grow", "revoked", "delivery", "worker"} {
 		t.Run(name, func(t *testing.T) {
 			f := journalScaleDatabase(t)
 			if name == "worker" && f.dialect == "sqlite" {
@@ -32,7 +32,10 @@ func TestNativeCommentNotificationBoundary(t *testing.T) {
 				t.Fatal(err)
 			}
 			stamp := time.Now().UTC().Add(-time.Minute)
-			const recipient = "other-subscriber"
+			recipient := "other-subscriber"
+			if name == "departure" {
+				recipient = scaleUser(t, f.SQLiteStore).ID
+			}
 			issue := domain.Issue{ID: idgen.New("discussion-"), Identifier: "DISC-1", Number: 1, Title: "History", Version: 1, Team: f.data.Teams[0], Creator: actor, CreatedAt: stamp, UpdatedAt: stamp, SubscriberIDs: []string{actor.ID}}
 			if name != "self" {
 				issue.SubscriberIDs = append(issue.SubscriberIDs, recipient)
@@ -94,6 +97,9 @@ func TestNativeCommentNotificationBoundary(t *testing.T) {
 			merges := 0
 			ctx, declared := read.WithNativeCommentNotifications(ctx, token, issue.ID, input, func(data *domain.Bootstrap) {
 				merges++
+				if name == "departure" && !data.FormerMembers()[recipient] {
+					t.Fatal("notification merge did not see the latest departure")
+				}
 				if data.IssueReaders == nil || !data.IssueReaders(issue, []domain.User{actor})[actor.ID] {
 					t.Fatal("the notification merge must be able to check the issue reader")
 				}
@@ -150,6 +156,11 @@ func TestNativeCommentNotificationBoundary(t *testing.T) {
 					probe, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 					defer cancel()
 					switch name {
+					case "departure":
+						at := formatStoredTime(stamp)
+						if _, err := f.db.ExecContext(probe, "INSERT INTO workspace_departures(workspace_id,user_id,role,joined_at,left_at) VALUES(?,?,?,?,?)", f.data.Workspace.ID, recipient, "member", at, at); err != nil {
+							t.Fatal(err)
+						}
 					case "reopen":
 						_, err := f.UpdateNotificationRecord(probe, ws, recipient, "group_000", "notification.updated", nil, func(n *domain.Notification) { n.ReadAt = nil; n.UpdatedAt = time.Now().UTC() })
 						if err != nil {
