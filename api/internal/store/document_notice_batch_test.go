@@ -325,7 +325,7 @@ func TestDocumentNoticeCollision(t *testing.T) {
 		}
 	})
 	err = e.writeNotifications(ctx, tx)
-	if !inserted || err != residentFallback("content rows changed") || len(tx.signals) != 0 {
+	if !inserted || err != residentFallback(residentNoticeKeyConflict) || len(tx.signals) != 0 {
 		t.Fatalf("collision=%t error=%v signals=%d", inserted, err, len(tx.signals))
 	}
 	if err := tx.Rollback(); err != nil {
@@ -364,7 +364,7 @@ func TestDocumentNoticeCollision(t *testing.T) {
 				}
 				committed = true
 			})
-			if err := edit.writeNotifications(ctx, writer); !committed || err != residentFallback("content rows changed") || len(writer.signals) != 0 {
+			if err := edit.writeNotifications(ctx, writer); !committed || err != residentFallback(residentNoticeKeyConflict) || len(writer.signals) != 0 {
 				t.Fatalf("peer committed=%t err=%v signals=%d", committed, err, len(writer.signals))
 			}
 			if err := writer.Rollback(); err != nil {

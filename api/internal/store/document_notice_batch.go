@@ -63,7 +63,7 @@ func changedDocumentRows[T any](before, after []T, delivery bool, key func(*T) (
 }
 
 func (e *residentDocumentEdit) prepareNoticeBatch(ctx context.Context) error {
-	if !e.optimistic || len(e.data.Notifications) <= 5 || reflect.DeepEqual(e.before.Notifications, e.data.Notifications) {
+	if !e.optimistic || e.scalarNotices || len(e.data.Notifications) <= 5 || reflect.DeepEqual(e.before.Notifications, e.data.Notifications) {
 		return nil
 	}
 	scratch := &ResourceRead{store: e.store}
@@ -143,7 +143,10 @@ func (e *residentDocumentEdit) lockNoticePage(ctx context.Context, tx *sqlTx, pa
 	for i := range part {
 		r := &part[i]
 		previous := locked[ids[i]]
-		if previous.exists != r.existed {
+		if previous.exists && !r.existed {
+			return residentFallback(residentNoticeKeyConflict)
+		}
+		if !previous.exists && r.existed {
 			return residentFallback("content rows changed")
 		}
 		scratch := &ResourceRead{store: e.store}
@@ -250,7 +253,7 @@ func insertDocumentNotices(ctx context.Context, tx *sqlTx, rows []contentRecordR
 		switch DatabaseErrorCode(err) {
 		case "mysql_1062", "postgres_23505", "sqlite_1555":
 			if tx.writeErr == nil {
-				return residentFallback("content rows changed")
+				return residentFallback(residentNoticeKeyConflict)
 			}
 		}
 		return err

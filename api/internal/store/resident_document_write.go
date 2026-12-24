@@ -169,6 +169,7 @@ type residentDocumentEdit struct {
 	authzEpoch    string
 	packDocument  bool
 	noticeBatch   []documentNoticeRow
+	scalarNotices bool
 }
 
 func (e *residentDocumentEdit) release() {
@@ -224,6 +225,7 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 		defer release()
 	}
 	var retryUntil time.Time
+	scalarNotices := false
 	deadlineRetries, sourceRefreshes := 0, 0
 	retryWindow := documentSaveRetryWindow
 	attemptLimit := residentWriteAttempts
@@ -234,7 +236,7 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 		}
 	}
 	for attempt := 1; ; attempt++ {
-		handled, reason, err := s.writeResidentDocumentOnce(ctx, workspace, eventType, payload, request, mutate, webhookEnabled, outcome, optimistic)
+		handled, reason, err := s.writeResidentDocumentOnce(ctx, workspace, eventType, payload, request, mutate, webhookEnabled, outcome, optimistic, scalarNotices)
 		if handled {
 			return handled, err
 		}
@@ -246,6 +248,10 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 				return finish(reason)
 			}
 			deadlineRetries++
+		} else if reason == residentNoticeKeyConflict {
+			// The scoped history may omit a stored key. Rebuild the edit
+			// and use point reads for the rest of this request.
+			scalarNotices = true
 		} else if !residentRaceReason(reason) {
 			return finish(reason)
 		}
@@ -305,6 +311,7 @@ const (
 )
 
 const (
+	residentNoticeKeyConflict        = "notice key conflict"
 	residentBehind                   = "generation behind the stored stamp"
 	residentSaveBeforeCommitDeadline = "document transaction deadline"
 	residentChunkedBody              = "document body stored in chunks"
@@ -330,9 +337,9 @@ func residentRaceReason(reason string) bool {
 	return false
 }
 
-func (s *SQLiteStore) writeResidentDocumentOnce(ctx context.Context, workspace, eventType string, payload any, request *documentUpdateImageProfile, mutate func(*domain.Bootstrap) (string, error), webhookEnabled bool, outcome *residentWriteOutcome, optimistic bool) (handled bool, reason string, err error) {
+func (s *SQLiteStore) writeResidentDocumentOnce(ctx context.Context, workspace, eventType string, payload any, request *documentUpdateImageProfile, mutate func(*domain.Bootstrap) (string, error), webhookEnabled bool, outcome *residentWriteOutcome, optimistic, scalarNotices bool) (handled bool, reason string, err error) {
 	edit := &residentDocumentEdit{store: s, workspace: workspace, eventType: eventType,
-		profile: &documentUpdateImageProfile{request: request.request, scope: request.scope}, optimistic: optimistic}
+		profile: &documentUpdateImageProfile{request: request.request, scope: request.scope}, optimistic: optimistic, scalarNotices: scalarNotices}
 	defer edit.release()
 	if optimistic {
 		traceStart(ctx, "document-point")
