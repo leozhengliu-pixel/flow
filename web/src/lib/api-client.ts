@@ -134,6 +134,7 @@ async function retryIssuePatch<T>(url: string, init: ApiRequestInit): Promise<T>
 }
 
 async function retryPost<T>(url: string, init: ApiRequestInit, attempts = 3): Promise<T> {
+  if (init.signal && readsWithOwnRetry.has(init.signal)) attempts = 1
   if (init.body instanceof ReadableStream) return parseResponse<T>(await apiFetch(url, init))
   const headers = new Headers(init.headers)
   if (isCreateRequest(url, init.method)) setCreateKey(headers)

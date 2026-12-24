@@ -5,7 +5,7 @@ import { I18nProvider } from '@/i18n/i18n'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { makeBootstrap, project } from '@/test/fixtures'
 import { SyncClient } from '@/lib/sync-client'
-import { ApiError, cancelPendingReads } from '@/lib/api-client'
+import { ApiError, cancelPendingReads, request } from '@/lib/api-client'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
 import { mergeWorkspaceDirectory } from '@/lib/issue-detail-cache'
 import { projectWindowsFellBack } from '@/lib/project-window-fallback'
@@ -35,7 +35,7 @@ function scope() {
   return { data: client.adapt(), client }
 }
 
-function page(data: BootstrapData, projects = data.projects, options: Pick<ComponentProps<typeof ProjectsPage>, 'savedView' | 'scopeTeamId'> = {}) {
+function page(data: BootstrapData, projects = data.projects, options: Pick<ComponentProps<typeof ProjectsPage>, 'savedView' | 'scopeTeamId' | 'teamParents'> = {}) {
   return <I18nProvider><WorkspaceStoreProvider data={data} session={null} account={null}><ProjectsPage projects={projects} projectStatuses={data.projectStatuses} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data.issueCollectionPaged ? data : undefined} {...options}/></WorkspaceStoreProvider></I18nProvider>
 }
 
@@ -751,4 +751,54 @@ it('drops a pending directory refresh when signing out while hidden', async () =
   visibility.mockReturnValue('visible')
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
   expect(api.listProjectRecords).toHaveBeenCalledOnce()
+})
+
+it.each(['window', 'manifest', 'directory', 'online'])('makes one Projects opening attempt and recovers on wake (%s)', async mode => {
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(mode === 'online' ? 'visible' : 'hidden')
+  const data = mode === 'window' || mode === 'manifest' ? scope().data : makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const busy = vi.fn(async () => new Response(null, { status: 503, headers: { 'Retry-After': '1' } }))
+  vi.stubGlobal('fetch', busy)
+  if (mode === 'manifest') api.fetchSyncManifest.mockImplementationOnce((_, signal) => request('/api/sync/manifest', { signal }))
+  else if (mode === 'window') api.readQueryWindow.mockImplementationOnce((_, _kind, _query, _cursor, signal) => request('/api/sync/records', { signal }))
+  else api.listProjectRecords.mockImplementationOnce((_, signal) => request('/api/projects', { signal }))
+  render(page(data))
+  await advance(mode === 'online' ? 30 : 5000)
+  expect(busy).toHaveBeenCalledOnce()
+  visibility.mockReturnValue('visible')
+  await act(async () => {
+    if (mode === 'online') window.dispatchEvent(new Event('online'))
+    else document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await advance(2100)
+  expect(ids()).toHaveLength(100)
+  expect(busy).toHaveBeenCalledOnce()
+})
+
+it.each(['loss', 'gain'])('reconciles descendant team access on a parent project list (%s)', async change => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const parent = data.teams[0]
+  const child = { ...parent, id: 'child' }
+  const leaf = { ...parent, id: 'leaf' }
+  const nested = { ...project, teamIds: [leaf.id] }
+  const scoped = (access: boolean) => page({ ...data, teams: access ? [parent, child, leaf] : [parent, child] },
+    access ? [nested] : [], { scopeTeamId: parent.id, teamParents: access ? { child: parent.id, leaf: child.id } : { child: parent.id } })
+  const full = {
+    items: [nested], total: 1, hasMore: false, customers: [{ id: 'customer', name: 'Leaf customer' }],
+    customerSummaries: { [nested.id]: { customers: [{ id: 'customer' }] } },
+  }
+  const empty = { items: [], total: 0, hasMore: false }
+  const losing = change === 'loss'
+  api.listProjectRecords.mockResolvedValueOnce(losing ? full : empty).mockResolvedValueOnce(losing ? empty : full)
+  const mounted = render(scoped(losing))
+  await waitFor(() => expect(captured.data!.loading).toBe(false))
+  const customers = () => JSON.stringify(captured.surface!.customerFilterOptions)
+  if (losing) expect(customers()).toContain('Leaf customer')
+  vi.useFakeTimers()
+  mounted.rerender(scoped(!losing))
+  expect(customers()).not.toContain('Leaf customer')
+  await advance(2000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
+  expect(ids()).toEqual(losing ? [] : [nested.id])
+  if (!losing) expect(customers()).toContain('Leaf customer')
 })

@@ -1,6 +1,6 @@
-import { clearStoredNavigation, writeNavigationCache } from '@/lib/navigation-cache'
+import { clearStoredNavigation, readNavigationCache, writeNavigationCache } from '@/lib/navigation-cache'
 import * as surfaces from '@/lib/resource-window-adapters'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, currentReadSession } from '@/lib/api-client'
 import * as stores from '@/lib/local-store-db'
 import { startLocalStoreStartup } from './local-store-startup'
 import { act, fireEvent, render, screen } from '@testing-library/react'
@@ -12,11 +12,14 @@ import { makeBootstrap, viewer } from '@/test/fixtures'
 import { queueIssueWrite } from '@/lib/issue-mutation-queue'
 
 vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: () => ({ connected: false, presence: [] }) }))
+vi.mock('@/components/layout/sidebar', async original => ({
+  ...await original<typeof import('@/components/layout/sidebar')>(), Sidebar: () => null,
+}))
 vi.mock('@/lib/route-pages', async () => {
   const page = Object.assign(() => null, { preload: async () => {} })
   const { InviteLinkAccept } = await import('./components/auth/invite-link-accept')
   return {
-    CreateIssueDialog: page, DetailPane: page, ProjectDetailPage: page, InviteLinkAccept,
+    CreateIssueDialog: page, DetailPane: Object.assign(() => <div>Issue editor</div>, { preload: page.preload }), ProjectDetailPage: page, InviteLinkAccept, CommandMenu: page, BulkActionBar: page,
     SettingsPage: ({ onLogout }: { onLogout: () => void }) => <button onClick={onLogout}>Sign out</button>,
     AuthPage: () => <div>Signed out</div>,
   }
@@ -34,14 +37,15 @@ function Location() {
   return <output>{useLocation().pathname}</output>
 }
 
-async function openPage(path: string, bootstrap?: () => Promise<Response>) {
+async function openPage(path: string, bootstrap?: (init: RequestInit) => Promise<Response>) {
   const data = makeBootstrap({ userSettings: {} })
   const sessionViewer = vi.fn(() => viewer)
-  vi.stubGlobal('fetch', async (url: string) => {
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/auth/session') return Response.json({ user: sessionViewer() })
     if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
     if (url.startsWith('/api/invite-links/preview/')) return Response.json({ token: 'link', workspace: data.workspace })
-    if (url === '/api/issue-records/bootstrap') return bootstrap?.() ?? Response.json(data)
+    if (url === '/api/issue-records/bootstrap') return bootstrap?.(init) ?? Response.json(data)
+    if (url === '/api/issue-records/TST-1') return Response.json(data.issues[0])
     if (url === '/api/auth/logout') return new Response(null, { status: 204 })
     return Response.json([])
   })
@@ -295,4 +299,91 @@ it.each([false, true])('opens a workspace in a hidden tab and defers only the re
     expect(read).toHaveBeenCalledTimes(2)
   }
   expect(screen.getByRole('button', { name: 'Sign out' })).toBeVisible()
+})
+
+it.each([403, 500, 'offline'])('keeps the workspace read session and resumes a due retry after logout fails (%s)', async status => {
+  vi.useFakeTimers()
+  writeNavigationCache(viewer.id, 'workspace', makeBootstrap({ userSettings: {} }))
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap').mockRejectedValue(new ApiError('busy', 503))
+  await openPage('/workspace/settings/account/preferences')
+  const session = currentReadSession()
+  const before = read.mock.calls.length
+  let finish!: () => void
+  vi.stubGlobal('fetch', () => new Promise<Response>((resolve, reject) => {
+    finish = () => typeof status === 'number' ? resolve(new Response(null, { status })) : reject(new TypeError('offline'))
+  }))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Sign out' })))
+  await advance(3000)
+  expect(read).toHaveBeenCalledTimes(before)
+  await act(async () => finish())
+  expect(session.aborted).toBe(false)
+  expect(read).toHaveBeenCalledTimes(before + 1)
+  expect(screen.getByText('Sign out')).toBeVisible()
+})
+
+it.each([204, 401])('ends reads as soon as logout confirms the session ended (%i)', async status => {
+  await openPage('/workspace/settings/account/preferences')
+  const session = currentReadSession()
+  let finish!: () => void
+  vi.spyOn(stores, 'clearLocalStores').mockImplementationOnce(() => new Promise<never[]>(resolve => { finish = () => resolve([]) }))
+  vi.stubGlobal('fetch', async () => new Response(null, { status }))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Sign out' })))
+  try { expect(session.aborted).toBe(true) }
+  finally { await act(async () => finish?.()) }
+  expect(screen.getByRole('status')).toHaveTextContent('/login')
+})
+
+it.each([429, 503])('keeps startup cached and repeats only when visible after Retry-After (%i)', async status => {
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const data = makeBootstrap({ userSettings: {} })
+  writeNavigationCache(viewer.id, 'other', { ...data, workspace: { ...data.workspace, urlKey: 'other' } })
+  const session = vi.fn(async () => Response.json({ user: viewer }))
+  const account = vi.fn(async () => Response.json({ viewer, workspaces: [{ workspace: data.workspace }] }))
+  const busy = () => Response.json({}, { status, headers: { 'Retry-After': '10' } })
+  session.mockResolvedValueOnce(busy())
+  account.mockResolvedValueOnce(busy())
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return session()
+    if (url === '/api/account/bootstrap') return account()
+    return Response.json(data)
+  })
+  await act(async () => { render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+  await advance(5000)
+  expect(screen.queryByText('Signed out')).toBeNull()
+  expect(readNavigationCache(viewer.id, 'other')).toBeDefined()
+  expect(session).toHaveBeenCalledOnce()
+  expect(account).toHaveBeenCalledOnce()
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(4999)
+  expect(account).toHaveBeenCalledOnce()
+  visibility.mockReturnValue('hidden')
+  await advance(5000)
+  expect(session).toHaveBeenCalledOnce()
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(2000)
+  expect(account).toHaveBeenCalledTimes(2)
+  expect(screen.getByText('Sign out')).toBeVisible()
+})
+
+it.each([200, 500, 422, 404])('retries the same issue workspace projection once and handles a %i response', async status => {
+  vi.useFakeTimers()
+  const read = vi.fn(async (_init: RequestInit) => Response.json({}, { status: 500 }))
+  await openPage('/workspace/issue/TST-1/test-issue', read)
+  await advance(400)
+  await advance(400)
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(screen.getByText('Unable to load workspace')).toBeVisible()
+  read.mockImplementation(async () => Response.json(status === 200 ? makeBootstrap({ userSettings: {}, comments: {} }) : {}, { status }))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry' })))
+  expect.soft(read).toHaveBeenCalledTimes(4)
+  expect.soft(new Headers(read.mock.calls[3][0].headers).get('X-Flow-Projection')).toBe('issue-detail')
+  expect.soft(read.mock.calls[3][0].signal).toBeInstanceOf(AbortSignal)
+  if (status === 404) expect(screen.getByText('This workspace does not exist.')).toBeVisible()
+  else if (status === 200) expect(screen.getByText('Issue editor')).toBeVisible()
+  else expect(screen.getByText('Unable to load workspace')).toBeVisible()
+  await advance(60_000)
+  expect(read).toHaveBeenCalledTimes(4)
 })

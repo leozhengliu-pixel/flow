@@ -209,13 +209,16 @@ export function loginAccount(
 ): Promise<AuthSession> {
   return confirmAuthSession(request<AuthSession>("/api/auth/login", jsonRequest("POST", { email, password })));
 }
-export async function logoutAccount(): Promise<void> {
+export async function logoutAccount(onConfirmed?: () => void): Promise<void> {
   // Last edits go out as the current viewer, within a short bound; the rest is dropped when the session caches clear.
   let release: (() => void) | undefined;
   await flushBeforeSessionEnd(undefined, () => { release = holdIssueWrites() });
   try {
-    await request("/api/auth/logout", { method: "POST" });
+    await request("/api/auth/logout", { method: "POST" }).catch(error => {
+      if (!(error instanceof PulseApiError && error.status === 401)) throw error;
+    });
     markSignedOut();
+    onConfirmed?.();
   } finally {
     // The request hold ends here. A successful logout still requires a fresh session.
     release?.();

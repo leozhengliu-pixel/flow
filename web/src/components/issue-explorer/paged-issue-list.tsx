@@ -34,7 +34,7 @@ const UNKNOWN_CUSTOMER_GROUP = '__unknown__'
 const PAGE_SIZE = 100
 type Group = IssueListGroup
 /** One load of the list (groups and first page) and the page fetches made under it. */
-type ListRequest = { signature: string; abort: AbortController; pending: Set<string>; pageParts: Map<string, ReadPart>; retryTimer?: AbortController; pageFailures: number; ready: boolean; settled: boolean; outdated: boolean }
+type ListRequest = { signature: string; session: AbortSignal; abort: AbortController; pending: Set<string>; pageParts: Map<string, ReadPart>; retryTimer?: AbortController; pageFailures: number; ready: boolean; settled: boolean; outdated: boolean }
 const listRequestBusy = (request: ListRequest) => !request.abort.signal.aborted && (!request.settled || request.pending.size > 0)
 
 /** One group page; a nested query's page comes back as rows with each sub-issue under its parent. */
@@ -111,6 +111,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   // Pages arrive after the entry was created: keep the lists together under the shared byte budget.
   useEffect(() => { trimPagedIssueListCache() }, [revision, groups])
   const [error, setError] = useState<string>()
+  const [pageErrors, setPageErrors] = useState(new Map<string, { message: string; onRetry: () => void }>())
   const [loading, setLoading] = useState(() => cachedState.groups.length === 0)
   // One aggregate request: list headers always show point totals, boards with the Estimate property.
   const boardPoints = useBoardEstimateTotals(layout === 'list' || rowProps.displayProperties?.has('estimate') ? query : undefined, groups, data, retry)
@@ -176,6 +177,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const [seenRequest, setSeenRequest] = useState({ signature, retry, cache })
   if (seenRequest.signature !== signature || seenRequest.retry !== retry || seenRequest.cache !== cache) {
     setSeenRequest({ signature, retry, cache })
+    setPageErrors(new Map())
     setError(undefined)
   }
   const readFailed = useCallback((request: ListRequest, error: unknown) => {
@@ -195,7 +197,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     setError(error instanceof Error ? error.message : String(error))
   }, [cache, updateGroups, setLoading, setError])
   useEffect(() => {
-    const request: ListRequest = { signature, abort: readController(), pending: new Set<string>(), pageParts: new Map(), pageFailures: 0, ready: false, settled: false, outdated: false }
+    const request: ListRequest = { signature, session: currentReadSession(), abort: readController(), pending: new Set<string>(), pageParts: new Map(), pageFailures: 0, ready: false, settled: false, outdated: false }
     active.current = request
     reloadQueued.current = false
     const changed = renderedSignature.current !== signature
@@ -338,18 +340,46 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const load = useCallback((group: string, pageIndex: number) => {
     const request = active.current, key = cache.key(group, pageIndex)
     if (!request || !request.ready || request.signature !== signature || request.abort.signal.aborted || request.pending.has(key) || !cache.hasCursor(group, pageIndex)) return
+    if (request.session.aborted) return
     request.pending.add(key)
     const cursor = cache.cursors.get(key)
-    void fetchIssuePage({ ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }, request.abort.signal, workspaceKey).then(page => {
-      if (request.abort.signal.aborted) return
+    const controller = new AbortController()
+    const signal = AbortSignal.any([request.abort.signal, request.session, controller.signal])
+    const clearError = () => setPageErrors(current => {
+      if (!current.has(key)) return current
+      const next = new Map(current)
+      next.delete(key)
+      return next
+    })
+    const onRetry = () => {
+      if (signal.aborted) return
+      // Remount just this placeholder and cancel its automatic retry.
+      controller.abort()
+      request.pending.delete(key)
+      clearError()
+    }
+    const showError = (message: string) => {
+      if (!signal.aborted) setPageErrors(current => new Map(current).set(key, { message, onRetry }))
+    }
+    const query = { ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }
+    void retryRead(signal, part => fetchIssuePage(query, signal, workspaceKey, true, part), showError).then(page => {
+      if (signal.aborted) return
+      clearError()
       cache.put(group, pageIndex, page, cursor)
       recordsRef.current?.(cache.records())
       const end = cache.start(group, pageIndex) + page.items.length
       updateGroups(current => current.map(item => item.value === group ? { ...item, loaded: Math.max(item.loaded, end), hasMore: end >= item.loaded ? page.hasMore : item.hasMore } : item))
       setRevision(value => value + 1)
-    }).catch(error => readFailed(request, error))
-      .finally(() => { request.pending.delete(key); settle(request) })
-  }, [cache, signature, updateGroups, setRevision, readFailed, workspaceKey, settle])
+    }).catch(error => {
+      if (readRefused(signal.reason)) readFailed(request, signal.reason)
+      else if (!signal.aborted && readRefused(error)) readFailed(request, error)
+      else showError(error instanceof Error ? error.message : String(error))
+    }).finally(() => {
+      if (signal.aborted) return
+      request.pending.delete(key)
+      settle(request)
+    })
+  }, [cache, signature, updateGroups, setRevision, setPageErrors, readFailed, workspaceKey, settle])
   /** Re-fetches a stale page in place (same cursor). Its rows stay on screen meanwhile, so nothing flashes or moves. */
   const revalidate = useCallback((group: string, pageIndex: number) => {
     const request = active.current, key = cache.key(group, pageIndex)
@@ -591,6 +621,10 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const offsets: number[] = []; let offset = 0
   for (const count of counts) { offsets.push(offset); offset += count }
   const renderList = (): ReactNode => {
+    const missingPage = (group: string, pageIndex: number) => {
+      const failure = pageErrors.get(cache.key(group, pageIndex))
+      return failure ? <MyIssuesListError {...failure}/> : <IssuePagePlaceholder load={() => load(group, pageIndex)}/>
+    }
     const retryLoad = () => { active.current?.abort.abort(); setRetry(value => value + 1) }
     if (error && !cache.retainedEntities) return <MyIssuesListError message={error} onRetry={retryLoad}/>
     const emptyBoard = layout === 'board' && emptyGroups.length > 0
@@ -635,7 +669,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
           <div className={boardStyles.cards} data-virtualized={group.count > 0 || undefined} style={{ display: 'flex', flexDirection: 'column' }} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); drop(group) }}>
             {group.count > 0 && <Virtuoso className={boardStyles.virtualCards} style={{ flex: '1 1 auto', minHeight: 120 }} totalCount={group.loaded + (group.hasMore ? 1 : 0)} defaultItemHeight={120} context={revision} increaseViewportBy={240} itemContent={index => {
               const pageIndex = cache.pageAt(group.value, index), page = cache.get(group.value, pageIndex), issue = page?.items[index - cache.start(group.value, pageIndex)]
-              if (!issue) return <IssuePagePlaceholder load={() => load(group.value, pageIndex)}/>
+              if (!issue) return missingPage(group.value, pageIndex)
               const row = rowFor(issue, issuePageHierarchy(page!))
               const open = (id: string) => openPageIssue(id, page!, group, visibleBoardGroups.filter(item => item.count > 0))
               return <div className={boardStyles.pagedCard}><StalePageProbe stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><IssueBoardCard issue={row} properties={rowProps.displayProperties ?? new Set(['id','status','priority','assignee'])} propertyOptions={rowProps.propertyOptions ?? { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [] }} selected={Boolean(rowProps.selectedIds?.has(issue.id))} dragging={dragging?.issue.id === issue.id} dropBefore={false} onDragStart={() => setDragging({ issue, group: group.value })} onDragEnd={() => setDragging(undefined)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); event.stopPropagation(); drop(group, issue) }} onOpen={() => open(issue.id)} onOpenSubIssue={child => open(child.id)} onPropertyChange={(property, value) => rowProps.onPropertyChange?.(row, property, value)} onSelect={(selected, range) => rowProps.onSelectIssue?.(issue.id, selected, range)}/></div>
@@ -651,7 +685,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         const group = listGroups[groupIndex], localIndex = index - offsets[groupIndex]
         const pageIndex = cache.pageAt(group.value, localIndex), page = cache.get(group.value, pageIndex)
         const issue = page?.items[localIndex - cache.start(group.value, pageIndex)]
-        if (!issue) return <IssuePagePlaceholder load={() => load(group.value, pageIndex)}/>
+        if (!issue) return missingPage(group.value, pageIndex)
         const row = rowFor(issue, issuePageHierarchy(page!))
         return <><StalePageProbe stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><MyIssuesRow issue={row} active={rowProps.activeIssueId === issue.id} selected={rowProps.selectedIds?.has(issue.id)} displayProperties={rowProps.displayProperties} nestedLines={nested ? nestedPageLines(page!.items).get(issue.id) : undefined} propertyOptions={rowProps.propertyOptions} mutationError={rowProps.mutationErrors?.get(issue.id)} onOpen={target => openPageIssue(target.id, page!, group, listGroups.filter(item => item.count > 0 && !collapsed(item)))} onPropertyChange={rowProps.onPropertyChange} onSelect={rowProps.onSelectIssue} onContextAction={rowProps.onContextAction} onRetryMutation={rowProps.onRetryMutation}/></>
     }
