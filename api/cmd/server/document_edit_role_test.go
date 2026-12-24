@@ -779,3 +779,43 @@ func TestDocumentVisibilityUsesKeyRole(t *testing.T) {
 		}
 	}
 }
+
+func TestDocumentKeyRestrictedLinks(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	key := domain.APIKey{CreatorID: f.data.Viewer.ID, TeamRestriction: "selected", TeamIDs: []string{f.public}, Scopes: []string{"read"}}
+	r := httptest.NewRequest(http.MethodGet, "/api/bootstrap", nil)
+	ctx := context.WithValue(t.Context(), apiKeyContextKey{}, key)
+	fixture := func() domain.Bootstrap {
+		return domain.Bootstrap{Workspace: f.data.Workspace, Viewer: f.data.Viewer, ViewerRole: "owner",
+			Teams: []domain.Team{{ID: f.public}, {ID: f.private, Private: true}},
+			Documents: []domain.Document{
+				{ID: "outside", Creator: f.data.Viewer, Restricted: true, TeamIDs: []string{f.private}},
+				{ID: "inside", Creator: f.data.Viewer, Restricted: true, TeamIDs: []string{f.public}},
+			},
+			Projects: []domain.Project{{ID: "project", TeamIDs: []string{f.public, f.private}, Resources: []domain.ProjectResource{
+				{Type: "document", ID: "outside"}, {Type: "document", ID: "inside"},
+			}}},
+			Initiatives: []domain.Initiative{{ID: "initiative", ProjectIDs: []string{"project"}, Resources: []domain.InitiativeResource{
+				{Type: "document", ID: "link", DocumentID: "outside"}, {Type: "document", ID: "inside"},
+			}}},
+		}
+	}
+	check := func(path string, data domain.Bootstrap) {
+		if len(data.Documents) != 1 || data.Documents[0].ID != "inside" ||
+			len(data.Projects) != 1 || len(data.Projects[0].Resources) != 1 || data.Projects[0].Resources[0].ID != "inside" ||
+			len(data.Initiatives) != 1 || len(data.Initiatives[0].Resources) != 1 || data.Initiatives[0].Resources[0].ID != "inside" {
+			t.Errorf("%s: expected the selected document and both of its links", path)
+		}
+	}
+	data := fixture()
+	filterBootstrapForAPIKey(&data, r.WithContext(ctx))
+	check("bootstrap", data)
+	actor := mcpActor{WorkspaceKey: f.key, User: f.data.Viewer, APIKey: key}
+	ctx, finish := beginMetadataOutputReads(workspaceFixtureContext(ctx))
+	defer finish()
+	view, err := f.peers.servers[0].mcpWorkspaceDataFrom(ctx, actor, func(context.Context, string, string) (domain.Bootstrap, error) { return fixture(), nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("tools", view)
+}

@@ -1634,7 +1634,7 @@ func keyProjectionBuffer[T any](rows []T, ids func(*T) []string, allowed func(st
 
 // Decide roles while all parent links and grants are still present. A
 // previously projected read already has its decisions from the original rows.
-func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, teams map[string]bool) {
+func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, teams map[string]bool) map[string]bool {
 	allowed := func(id string) bool { return teams[id] }
 	var roles *store.DocumentRoleEvaluator
 	single := len(data.Documents)+len(data.Trash) == 1
@@ -1651,18 +1651,24 @@ func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, teams map[str
 	save := !data.DocumentRolesProjected
 	data.DocumentRolesProjected = true
 	kept := keyProjectionBuffer(data.Documents, func(doc *domain.Document) []string { return doc.TeamIDs }, allowed)
+	var hiddenRestricted map[string]bool
 	for _, doc := range data.Documents {
 		evaluator := forDocument(doc)
+		var keep bool
 		if save {
-			var keep bool
 			doc.ProjectedRole, keep = evaluator.ProjectedRole(doc)
-			if !keep {
-				continue
-			}
-		} else if !evaluator.WithinKeyTeams(doc) {
-			continue
+		} else {
+			keep = evaluator.WithinKeyTeams(doc)
 		}
-		kept = append(kept, doc)
+		if doc.Restricted && (!keep || projectedDocumentRole(doc) == "none") {
+			if hiddenRestricted == nil {
+				hiddenRestricted = make(map[string]bool)
+			}
+			hiddenRestricted[doc.ID] = true
+		}
+		if keep {
+			kept = append(kept, doc)
+		}
 	}
 	data.Documents = kept
 	var policy func(domain.Document) domain.Document
@@ -1688,16 +1694,18 @@ func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, teams map[str
 		trash = append(trash, entry)
 	}
 	data.Trash = trash
+	return hiddenRestricted
 }
 
-func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
+// Return the same restricted IDs for callers that restore additional resource rows.
+func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) map[string]bool {
 	data.CommentActions = nil
 	if slices.ContainsFunc(data.IssueSuggestions, domain.IssueSuggestion.IsSelfTarget) {
 		data.IssueSuggestions = slices.DeleteFunc(slices.Clone(data.IssueSuggestions), domain.IssueSuggestion.IsSelfTarget)
 	}
 	key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
 	if !ok {
-		return
+		return nil
 	}
 	filterApplicationScopeProjection(data, key)
 	// Never expose other credentials through a token-authenticated bootstrap,
@@ -1721,12 +1729,13 @@ func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 		return key.AuthorizationID == "" || item.ID != key.AuthorizationID
 	})
 	if !apiKeyTeamRestrictionSelected(key) {
-		return
+		return nil
 	}
 	teams := apiKeyTeamSet(key)
 	allowed := func(id string) bool { return teams[id] }
+	var hiddenRestricted map[string]bool
 	if len(data.Documents) > 0 || len(data.Trash) > 0 {
-		filterKeyDocuments(data, key, teams)
+		hiddenRestricted = filterKeyDocuments(data, key, teams)
 	}
 	data.Teams = slices.DeleteFunc(data.Teams, func(item domain.Team) bool { return !allowed(item.ID) })
 	data.States = slices.DeleteFunc(data.States, func(item domain.WorkflowState) bool { return item.TeamID != "" && !allowed(item.TeamID) })
@@ -1906,7 +1915,9 @@ func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 	data.Webhooks = slices.DeleteFunc(data.Webhooks, func(item domain.Webhook) bool {
 		return !webhookWithinKeyTeams(item, key)
 	})
+	store.HideRestrictedDocumentLinks(data, hiddenRestricted)
 	finishAPIKeyProjection(data, key, teams)
+	return hiddenRestricted
 }
 
 func (s *server) updateWorkspaceSettings(w http.ResponseWriter, r *http.Request) {
