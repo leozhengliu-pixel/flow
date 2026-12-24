@@ -326,10 +326,11 @@ func TestDocumentRestoreAsksForPresentTeam(t *testing.T) {
 					if test.restores {
 						want = http.StatusOK
 					}
-					for _, suffix := range []string{"", "/history"} {
-						if code, _ := test.caller.send(t, http.MethodGet, "/api/documents/"+id+suffix, nil); code != want {
-							t.Errorf("read before restore %q returned %d, want %d", suffix, code, want)
-						}
+					if code, _ := test.caller.send(t, http.MethodGet, "/api/documents/"+id, nil); code != want {
+						t.Errorf("read before restore returned %d, want %d", code, want)
+					}
+					if code, _ := test.caller.send(t, http.MethodGet, "/api/documents/"+id+"/history", nil); code != http.StatusForbidden {
+						t.Errorf("history before restore returned %d, want 403", code)
 					}
 				}
 				if entry == "" {

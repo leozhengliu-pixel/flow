@@ -105,6 +105,7 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 	const (
 		reads = 1 << iota
 		readsDeleted
+		readsDeletedHistory
 		comments
 		edits
 		imports
@@ -162,8 +163,8 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 			own(admin, id, "")(http.MethodDelete, nil)
 			return own(caller, id, "")(http.MethodGet, nil)
 		}},
-		{"reads the history of the deleted document", readsDeleted, func(t *testing.T, caller linkEditor, _ domain.User, id string) (int, string) {
-			own(admin, id, "")(http.MethodDelete, nil)
+		// History requires a live document even when the caller can read its trash entry.
+		{"reads the history of the deleted document", readsDeletedHistory, func(t *testing.T, caller linkEditor, _ domain.User, id string) (int, string) {
 			return own(caller, id, "/history")(http.MethodGet, nil)
 		}},
 		{"reads the document", reads, func(t *testing.T, caller linkEditor, _ domain.User, id string) (int, string) {
@@ -262,15 +263,18 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 		}},
 	}
 	// What an admin of the team does before the caller's request.
+	deleteDocument := func(t *testing.T, id string) {
+		t.Helper()
+		authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNoContent)
+	}
 	prepare := map[string]func(t *testing.T, id string){
 		"changes and removes a grant": func(t *testing.T, id string) {
 			grants := authRequest[[]domain.DocumentPermission](t, f.admin, http.MethodGet, f.host.URL+"/api/documents/"+id+"/permissions", nil, f.key, http.StatusOK)
 			grants = append(grants, domain.DocumentPermission{SubjectType: "user", SubjectID: memberUser.ID, Role: "editor"})
 			authRequest[any](t, f.admin, http.MethodPut, f.host.URL+"/api/documents/"+id+"/permissions", map[string]any{"permissions": grants}, f.key, http.StatusOK)
 		},
-		"restores the deleted document": func(t *testing.T, id string) {
-			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNoContent)
-		},
+		"restores the deleted document":             deleteDocument,
+		"reads the history of the deleted document": deleteDocument,
 	}
 	const all = reads | readsDeleted | comments | edits | imports | manages
 	callers := []struct {
@@ -326,7 +330,11 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 					}
 					return
 				}
-				if door.needs == imports && test.user.ID == formerUser.ID && test.caller.token != "" {
+				if door.needs == readsDeletedHistory {
+					if status != http.StatusForbidden {
+						t.Errorf("deleted history returned %d, want 403", status)
+					}
+				} else if door.needs == imports && test.user.ID == formerUser.ID && test.caller.token != "" {
 					// Admin-only routes reject a member's key at authentication.
 					if status != http.StatusUnauthorized || !strings.Contains(body, "AUTHENTICATION_ERROR") {
 						t.Errorf("import with a non-admin key: %d %.200s", status, body)
