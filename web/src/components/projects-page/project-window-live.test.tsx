@@ -503,3 +503,51 @@ it('cancels a live read on deactivation even when the response ignores the signa
   expect.soft(client.get(summary(late).key)).toBeUndefined()
   expect(result.current.page?.items.map(item => item.id)).not.toContain(late.id)
 })
+
+async function conflictingRefresh(conflicts: number) {
+  const hook = await open()
+  const start = { ...page([first]), total: 2, hasMore: true, nextCursor: 'old' }
+  api.readQueryWindow.mockResolvedValueOnce(start).mockResolvedValueOnce(page([second]))
+  await hook.send({ upserts: [], invalidations: ['projects'] })
+  await act(async () => { await hook.result.current.load(1) })
+  expect(hook.result.current.page?.index).toBe(1)
+  api.readQueryWindow.mockClear()
+  let generation = 0
+  api.readQueryWindow.mockImplementation(async (_workspace, _kind, _query, cursor) => {
+    if (!cursor) return { ...start, nextCursor: String(++generation) }
+    if (generation < conflicts) throw new ApiError('cursor changed', 409)
+    return page([{ ...second, issueCount: 5 }], '2')
+  })
+  await hook.send({ upserts: [], invalidations: ['projects'] })
+  return hook
+}
+
+it('rebuilds page two with capped backoff through repeated cursor changes', async () => {
+  const { result, client } = await conflictingRefresh(7)
+  const cursors = () => api.readQueryWindow.mock.calls.map(call => call[3])
+  expect(cursors()).toEqual(['old', undefined, '1'])
+  expect(result.current.enabled).toBe(true)
+  const expected = cursors()
+  for (const [index, delay] of [500, 1000, 2000, 4000, 8000, 8000].entries()) {
+    await tick(delay - 1)
+    expect(cursors()).toEqual(expected)
+    expect(result.current.page?.items[0].issueCount).toBe(1)
+    await tick(1)
+    expected.push(undefined, String(index + 2))
+    expect(cursors()).toEqual(expected)
+  }
+  expect(result.current.page?.index).toBe(1)
+  expect(result.current.page?.items[0].issueCount).toBe(5)
+  expect(client.disposed).toBe(false)
+})
+
+it.each(['leave', 'reset', 'denied'] as const)('cancels cursor recovery on %s', async reason => {
+  const { result, client, rerender } = await conflictingRefresh(2)
+  expect(result.current.enabled).toBe(true)
+  if (reason === 'leave') rerender(null)
+  if (reason === 'reset') act(() => client.requestReset())
+  if (reason === 'denied') api.fetchSyncManifest.mockRejectedValueOnce(new ApiError('denied', 403))
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+  if (reason !== 'leave') expect(result.current.page).toBeUndefined()
+})

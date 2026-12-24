@@ -2,10 +2,10 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 import { ApplicationStoreContext, EntityStoreContext } from '@/store/application-store-contexts'
 import { queryWindowManifestMatches, projectWindowsEnabled } from '@/lib/query-window-surfaces'
 import { ProjectQueryWindow, type ProjectWindowPage, type ProjectWindowQuery } from '@/lib/project-query-window'
-import { ApiError, isConnectivityError } from '@/lib/api-client'
+import { abortableDelay, ApiError, isConnectivityError } from '@/lib/api-client'
 import { fetchSyncBatch, fetchSyncManifest, listProjectRecords, type ProjectQueryPage } from '@/lib/api'
 import { compareSyncVersions, syncClientFor, SyncResetRequired, type SyncClient } from '@/lib/sync-client'
-import { fallBackFromProjectWindows, useProjectWindowsFellBack } from '@/lib/project-window-fallback'
+import { fallBackFromProjectWindows, projectWindowRetryDelay, useProjectWindowsFellBack } from '@/lib/project-window-fallback'
 import type { Project, SyncRecord } from '@/types/flow'
 import type { ProjectFilterField, ProjectFilterOption } from './projects-filter-model'
 import { releaseQueryWindowBytes, retainQueryWindowBytes, retainQueryWindowCore } from '@/lib/query-window-budget'
@@ -188,20 +188,22 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
     requestedPage.current = index
     if (!background) setState(current => ({ owner: window, key, page: current.owner === window && current.key === key ? current.page : undefined, loading: true }))
     try {
-      if (client) {
-        const manifest = await fetchSyncManifest(workspace, signal)
-        if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); return }
-      }
-      if (signal.aborted || !mounted.current) return
-      const read = () => window.readThrough(stableQuery, index, signal)
       let page: ProjectWindowPage
-      try {
-        page = await read()
-      } catch (error) {
-        if (signal.aborted || !(error instanceof ApiError) || error.status !== 409) throw error
-        // Cursors belong to one revision. Rebuild the trail and finish the same navigation.
-        window.restartCursors()
-        page = await read()
+      for (let attempt = 0; ; attempt++) {
+        if (client) {
+          const manifest = await fetchSyncManifest(workspace, signal)
+          if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); return }
+        }
+        if (signal.aborted || !mounted.current) return
+        try {
+          page = await window.readThrough(stableQuery, index, signal)
+          break
+        } catch (error) {
+          if (signal.aborted || !(error instanceof ApiError) || error.status !== 409) throw error
+          // Rebuild once immediately. If the revision keeps changing, space out fresh reads.
+          if (attempt > 0) await abortableDelay(projectWindowRetryDelay(attempt - 1), signal)
+          window.restartCursors()
+        }
       }
       if (!signal.aborted && mounted.current) {
         requestedPage.current = page.index
@@ -213,9 +215,8 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       // Revoked access reloads the workspace, as does a reset the sync client already started itself.
       if (error instanceof ApiError && [401, 403].includes(error.status)) { client?.requestReset(); return }
       if (client?.disposed) return
-      // A window the server cannot serve now switches this page to the paged
-      // project directory in place; the workspace snapshot stays loaded.
-      if (error instanceof SyncResetRequired || error instanceof ApiError && ([400, 404, 405, 409, 501].includes(error.status) || !background && error.status === 503)) { fallBackFromProjectWindows(client); return }
+      if (error instanceof SyncResetRequired) { client?.requestReset(); return }
+      if (error instanceof ApiError && [404, 405, 501].includes(error.status)) { fallBackFromProjectWindows(client); return }
       if (background) return false
       setState({ owner: window, key, loading: false, error: error instanceof Error ? error.message : 'Could not load projects' })
     }

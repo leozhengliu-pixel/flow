@@ -134,9 +134,9 @@ describe('ProjectsPage integration', () => {
     expect(ids()).toEqual([project.id])
   })
 
-  it('switches a busy Projects query window to compatibility reads in place', async () => {
+  it.each([404, 405, 501])('switches an unsupported Projects query window to compatibility reads in place (%i)', async status => {
     const { data, client } = scope()
-    api.readQueryWindow.mockRejectedValueOnce(new ApiError('Workspace is busy', 503))
+    api.readQueryWindow.mockRejectedValueOnce(new ApiError('Window unavailable', status))
     render(page(data))
     // The page reads the paged project directory; the workspace snapshot and its sync client stay.
     await waitFor(() => expect(ids()).toEqual(Array.from({ length: 100 }, (_, index) => `p-${index}`)))
@@ -147,10 +147,14 @@ describe('ProjectsPage integration', () => {
     expect(api.listProjectRecords.mock.calls.at(-1)![0]).toMatchObject({ limit: 100, archived: 'false' })
   })
 
-  it('retries a failed Projects query window without reloading the workspace', async () => {
+  it.each([400, 500, 503])('retries a failed Projects query window without reloading the workspace (%i)', async status => {
     const { data, client } = scope()
-    api.readQueryWindow.mockRejectedValueOnce(new ApiError('Server error', 500))
+    api.readQueryWindow.mockRejectedValueOnce(new ApiError('Server error', status))
     render(page(data))
+    await waitFor(() => expect(api.readQueryWindow).toHaveBeenCalledTimes(1))
+    expect(projectWindowsFellBack(client)).toBe(false)
+    expect(client.legacyRequired).toBe(false)
+    expect(api.listProjectRecords).not.toHaveBeenCalled()
     await waitFor(() => expect(captured.data!.error).toBe('Server error'))
     act(() => captured.data!.onRetry!())
     await waitFor(() => expect(ids()[0]).toBe('p-0'))

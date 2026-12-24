@@ -68,16 +68,27 @@ describe('scope and authorization barriers', () => {
     expect(client.legacyRequired).toBe(false)
   })
 
-  it('tries a fresh first page once before falling back on another cursor conflict', async () => {
-    const { wrapper, client } = scope()
-    api.listProjectRecords.mockRejectedValue(new ApiError('cursor changed', 409))
-    const hook = renderHook(() => useProjectQueryWindow('workspace', {}), { wrapper })
-    // The page falls back to its directory reads in place; the workspace is not reset.
-    await waitFor(() => expect(hook.result.current.enabled).toBe(false))
-    expect(projectWindowsFellBack(client)).toBe(true)
-    expect(client.disposed).toBe(false)
-    expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
-    expect(hook.result.current.error).toBeUndefined()
+  it('tries a fresh first page once, then waits before retrying the directory', async () => {
+    vi.useFakeTimers()
+    try {
+      const { wrapper, client } = scope()
+      const conflict = new ApiError('cursor changed', 409)
+      api.listProjectRecords.mockRejectedValueOnce(conflict).mockRejectedValueOnce(conflict)
+        .mockResolvedValue({ items: [project], total: 1, hasMore: false })
+      const hook = renderHook(() => useProjectQueryWindow('workspace', {}), { wrapper })
+      await act(async () => { await vi.advanceTimersByTimeAsync(499) })
+      expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
+      expect(hook.result.current.enabled).toBe(true)
+      expect(hook.result.current.loading).toBe(true)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      expect(api.listProjectRecords).toHaveBeenCalledTimes(3)
+      expect(hook.result.current.page?.items).toEqual([projectWindowSummary(project)])
+      expect(projectWindowsFellBack(client)).toBe(false)
+      expect(client.disposed).toBe(false)
+      expect(hook.result.current.error).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('cancels a directory read when its picker closes', async () => {
