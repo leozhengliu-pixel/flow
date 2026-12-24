@@ -453,3 +453,29 @@ func TestPersonalScrubNestedLease(t *testing.T) {
 		}
 	}
 }
+
+func TestPersonalScrubPageIndexOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	tx := beginFenceTx(t, f.SQLiteStore)
+	defer tx.Rollback()
+	for i, target := range personScrubTargets {
+		if target.table != "workspace_metadata_records" {
+			continue
+		}
+		var query string
+		ctx := WithSQLStatementObserver(t.Context(), func(q string) { query = q })
+		_, err := f.scrubHeaders(ctx, tx, i, "data", f.data.Workspace.URLKey, "page-probe", []string{"projects", "Z"}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := " AND ((field>?) OR (field=? AND record_key>?)) ORDER BY field,record_key LIMIT 50"
+		if f.dialect != "sqlite" {
+			want += " FOR UPDATE NOWAIT"
+		}
+		if !strings.HasSuffix(query, want) {
+			t.Fatalf("scrub cursor and order must match the metadata index, got %q", query)
+		}
+		return
+	}
+	t.Fatal("missing metadata scrub target")
+}

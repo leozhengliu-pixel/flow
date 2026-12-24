@@ -251,17 +251,17 @@ func (s *SQLiteStore) scrubHeaders(ctx context.Context, tx *sqlTx, index int, co
 		for i, key := range target.keys {
 			term := ""
 			for j := 0; j < i; j++ {
-				term += rowLockOrder(tx.dialect, target.keys[j]) + "=? AND "
+				term += target.keys[j] + "=? AND "
 				args = append(args, last[j])
 			}
-			terms = append(terms, "("+term+rowLockOrder(tx.dialect, key)+">?)")
+			terms = append(terms, "("+term+key+">?)")
 			args = append(args, last[i])
 		}
 		where += " AND (" + strings.Join(terms, " OR ") + ")"
 	}
 	order := ""
 	if len(target.keys) != 0 {
-		order = " ORDER BY " + rowLockOrder(tx.dialect, strings.Join(target.keys, ","))
+		order = " ORDER BY " + strings.Join(target.keys, ",")
 	}
 	lock := ""
 	if tx.dialect != "sqlite" {
