@@ -142,8 +142,13 @@ func TestPinnedReadGuardStoredWorkspaceCallers(t *testing.T) {
 		"sqlite.go:mutateFull":                                                  1,
 		"sqlite.go:updateWorkspace":                                             3,
 		"team_create_write.go:CreateTeamRecords":                                1,
-		"triage_suggestion_write.go:mutateBoundedIssueSuggestions":              2,
-		"workflow_run_write.go:MutateWorkflowRun":                               1,
+		// Under writeMu the directory only plans the subtree's account and
+		// membership locks. syncTeamAncestorMembers rereads eligible members
+		// in SQL and retries if any are outside that set. Authorization uses
+		// the transaction and current workspace, never this planning copy.
+		"team_mutation.go:mutateTeamMetadata":                      1,
+		"triage_suggestion_write.go:mutateBoundedIssueSuggestions": 2,
+		"workflow_run_write.go:MutateWorkflowRun":                  1,
 	}
 	files, err := filepath.Glob("*.go")
 	if err != nil {
