@@ -3441,6 +3441,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 	if s.restoreBoundedTrashDocument(w, r, id) {
 		return
 	}
+	editors, accessErr := s.issueEditors(r)
 	var restored any
 	err := s.store.MutateWorkspace(trashRestoreScope(r.Context(), id), workspaceKey(r), "trash.restored", id, nil, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id })
@@ -3534,7 +3535,10 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			restoreCustomerLinks(data, value.ID, entry.Links)
 			restored = value
 		case "issue":
-			issue, err := restoreTrashedIssue(data, entry, s.familyEditor(r))
+			if accessErr != nil {
+				return accessErr
+			}
+			issue, err := s.restoreTrashedIssue(data, entry, editors)
 			if err != nil {
 				return err
 			}
@@ -3545,7 +3549,9 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 				if child.ResourceType != "issue" || child.Links == nil || child.Links.DeletedWithIssueID != issue.ID || hidden(child) || apiKeyTrashOutsideScope(r, *data, child) {
 					continue
 				}
-				if _, err := restoreTrashedIssue(data, child, s.familyEditor(r)); err != nil {
+				if _, err := s.restoreTrashedIssue(data, child, editors); errors.Is(err, store.ErrAuthForbidden) {
+					continue
+				} else if err != nil {
 					return err
 				}
 				cascaded = append(cascaded, child.ID)

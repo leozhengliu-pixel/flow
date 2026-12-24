@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // Deleting a resource detaches it from other records (issues leave a deleted
@@ -433,13 +434,17 @@ func restoreCurrentIssueLabels(data *domain.Bootstrap, issue *domain.Issue) {
 
 // restoreTrashedIssue puts a trashed issue back with its content and
 // re-attaches its links. The caller removes the trash entry.
-func restoreTrashedIssue(data *domain.Bootstrap, entry domain.TrashEntry, edit func(domain.Bootstrap, domain.Issue) bool) (domain.Issue, error) {
+func (s *server) restoreTrashedIssue(data *domain.Bootstrap, entry domain.TrashEntry, editors issueEditors) (domain.Issue, error) {
 	var value deletedIssuePayload
 	if json.Unmarshal(entry.Payload, &value) != nil || value.Issue.ID == "" {
 		return domain.Issue{}, errInvalid
 	}
 	if issueIndexByID(data, value.Issue.ID) >= 0 {
 		return domain.Issue{}, errConflict
+	}
+	edit := editors.familyEdit(s)
+	if len(editors.views) > 1 && !edit(*data, value.Issue) {
+		return domain.Issue{}, store.ErrAuthForbidden
 	}
 	restoreCurrentIssueLabels(data, &value.Issue)
 	data.Issues = append([]domain.Issue{value.Issue}, data.Issues...)

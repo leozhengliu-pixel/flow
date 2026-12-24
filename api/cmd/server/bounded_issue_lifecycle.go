@@ -97,7 +97,12 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 				selection.Key = &key
 			}
 		}
-		err = s.store.DeleteIssueScoped(ctx, workspace, selection, payload, s.familyEditor(r), mutate)
+		editors, accessErr := s.issueEditors(r)
+		if accessErr != nil {
+			issueRecordsErrorFor(w, r, accessErr)
+			return
+		}
+		err = s.store.DeleteIssueScoped(ctx, workspace, selection, payload, editors.familyEdit(s), mutate)
 	} else {
 		if records && !keep {
 			// The scoped writer loads the whole sub-issue family, not only

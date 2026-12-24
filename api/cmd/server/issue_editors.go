@@ -58,6 +58,7 @@ func (e issueEditors) allow(s *server, issue domain.Issue, loaded []domain.Issue
 			return true
 		}
 		data := view.IssueRolePolicy()
+		data.Viewer.AppTeamIDs = slices.DeleteFunc(slices.Clone(data.Viewer.AppTeamIDs), func(id string) bool { return !view.TeamInCredential(id) })
 		data.TeamMembers = slices.DeleteFunc(slices.Clone(data.TeamMembers), func(member domain.TeamMember) bool { return !view.TeamInCredential(member.TeamID) })
 		for _, item := range loaded {
 			if view.TeamInCredential(item.Team.ID) {
@@ -69,4 +70,10 @@ func (e issueEditors) allow(s *server, issue domain.Issue, loaded []domain.Issue
 		}
 		return issuePermissionRank(issueRole(s, data, issue)) < issuePermissionRank("editor")
 	})
+}
+
+func (e issueEditors) familyEdit(s *server) func(domain.Bootstrap, domain.Issue) bool {
+	return func(data domain.Bootstrap, issue domain.Issue) bool {
+		return e.allow(s, issue, data.Issues, "viewer") && e.allow(s, issue, data.Issues, "editor")
+	}
 }
