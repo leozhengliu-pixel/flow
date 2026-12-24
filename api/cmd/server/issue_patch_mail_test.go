@@ -7,23 +7,28 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 func TestIssuePatchQueuesCommittedMail(t *testing.T) {
 	f := scaleIssueUpdateSetup(t)
 	recipient := f.principals[2].user
-	f.editBaseline = func(data *domain.Bootstrap) {
+	f.scaleTriageWriterFixture.prepare = f.prepare(scaleIssueUpdateCase{issue: f.triage.ID, edit: func(issue *domain.Issue) {
+		issue.SubscriberIDs = nil
+	}})
+	service := f.reset(t, "installed")
+	scope := store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "notificationPreferences", ID: recipient.ID}}}
+	if err := service.store.MutateWorkspaceScoped(t.Context(), f.data.Workspace.URLKey, "notification_preferences.updated", recipient.ID, nil, scope, func(data *domain.Bootstrap) error {
 		prefs := defaultPreferences(recipient.ID)
 		prefs.EmailFormat = "immediate"
 		if data.NotificationPreferences == nil {
 			data.NotificationPreferences = map[string]domain.NotificationPreferences{}
 		}
 		data.NotificationPreferences[recipient.ID] = prefs
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	f.scaleTriageWriterFixture.prepare = f.prepare(scaleIssueUpdateCase{issue: f.triage.ID, edit: func(issue *domain.Issue) {
-		issue.SubscriberIDs = nil
-	}})
-	service := f.reset(t, "installed")
 	sent := make(chan struct{}, 1)
 	service.mailer = &smtpMailer{from: "sender@example.test", appURL: "https://example.test", transport: func(_ string, to []string, _ []byte) error {
 		if slices.Contains(to, recipient.Email) {

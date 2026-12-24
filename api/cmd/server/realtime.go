@@ -190,14 +190,14 @@ func (h *realtimeHub) subscribeLockedMode(workspace, workspaceID, sinceID string
 	h.subscribers[workspace][id] = subscriber
 	if sinceID != "" && index < 0 {
 		marker := domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}
-		if !subscriber.push(marker) {
-			subscriber.collapse(marker)
+		if !subscriber.pushFrom(marker, acquire) {
+			subscriber.collapseFrom(marker, acquire)
 		}
 	}
 	for _, event := range replay {
 		if !domain.RoutineCredentialEvent(event.Type) {
-			if !subscriber.push(event) {
-				subscriber.collapse(event)
+			if !subscriber.pushFrom(event, acquire) {
+				subscriber.collapseFrom(event, acquire)
 				break
 			}
 		}
@@ -869,7 +869,13 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case event, open := <-channel:
-			if !open || r.Context().Err() != nil || s.authDisabled && s.store.MustWorkspaceID(workspace) != metadata.Workspace.ID {
+			if r.Context().Err() != nil || s.authDisabled && s.store.MustWorkspaceID(workspace) != metadata.Workspace.ID {
+				return
+			}
+			if !open {
+				// The queue found no room even for a resync. Ask for a
+				// reconnect: the client continues from its cursor.
+				requestRealtimeRetry(w)
 				return
 			}
 			// Take what else is waiting: a presence roster superseded by a later one in the batch is skipped
