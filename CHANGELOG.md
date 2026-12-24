@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Directory changes apply group roles to profiles and assign new administrators before changing the last administrator’s role.
+
 - Open project lists keep your place as team changes add or remove projects you can see.
 - Projects keeps the current rows after a failed background refresh and tries again when another edit arrives.
 - Project lists that load more as you scroll now refresh issue counts and hide deleted projects even when the refresh fails.

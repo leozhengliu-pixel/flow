@@ -919,14 +919,18 @@ func (s *server) scimGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 // scimRoleAffectedUsers lists the users whose workspace role a write to a
-// role group can change (its current members and the member values the
-// write names), or none for a group that is not a role group before or
+// role group can change, including retained administrators. It returns
+// none for a group that is not a role group before or
 // after the write.
 func (s *server) scimRoleAffectedUsers(ctx context.Context, workspaceID string, group store.SCIMGroup, nextRole string, values []string) []string {
 	if group.Role == "" && nextRole == "" {
 		return nil
 	}
 	ids := scimGroupMemberIDs(group.Members)
+	admins, _ := s.store.SCIMAdministrators(ctx, workspaceID)
+	ids = append(ids, admins...)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
 	seen := map[string]bool{}
 	for _, id := range ids {
 		seen[id] = true

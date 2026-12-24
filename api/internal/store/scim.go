@@ -725,6 +725,11 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 	if err := s.refuseErasedMember(ctx, s.db, workspaceID, userID); err != nil {
 		return SCIMUser{}, err
 	}
+	direct := role
+	role, err := s.scimEffectiveRole(ctx, workspaceID, userID, direct)
+	if err != nil {
+		return SCIMUser{}, err
+	}
 	stamp := formatStoredTime(now)
 	var replaced string
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
@@ -733,6 +738,10 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 			replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, false)
 		} else {
 			replaced, err = s.prepareMemberRoleTx(ctx, tx, workspaceID, userID, role)
+		}
+		if errors.Is(err, ErrLastAdmin) {
+			// Keep the current administrator and save the requested direct role below.
+			return nil
 		}
 		if err != nil {
 			return err
@@ -746,15 +755,11 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 		return SCIMUser{}, err
 	}
 	s.reloadReplacedViewer(ctx, replaced)
-	if err := s.setSCIMUserRole(ctx, workspaceID, userID, role, now); err != nil {
+	s.accountAccessChanged(userID)
+	if err := s.setSCIMUserRole(ctx, workspaceID, userID, direct, now); err != nil {
 		return SCIMUser{}, err
 	}
-	if err := s.recomputeSCIMUserRole(ctx, workspaceID, userID); err != nil {
-		return SCIMUser{}, err
-	}
-	if !input.Active {
-		s.accountAccessChanged(userID)
-	} else {
+	if input.Active {
 		s.syncMemberDirectoryByID(ctx, workspaceID, userID)
 	}
 	return s.SCIMUser(ctx, workspaceID, userID)
@@ -1037,6 +1042,7 @@ func (s *SQLiteStore) UpdateSCIMGroup(ctx context.Context, workspaceID, id, exte
 	if role != "" && !validSCIMRole(role) {
 		return SCIMGroup{}, fmt.Errorf("%w: invalid SCIM group role", ErrSCIMInvalid)
 	}
+	roleGroup := group.Role != "" || role != ""
 	group.Role = role
 	if err := s.checkSCIMGroupUnique(ctx, workspaceID, group.ID, group.ExternalID, group.DisplayName); err != nil {
 		return SCIMGroup{}, err
@@ -1046,8 +1052,12 @@ func (s *SQLiteStore) UpdateSCIMGroup(ctx context.Context, workspaceID, id, exte
 	if err != nil {
 		return SCIMGroup{}, err
 	}
-	for _, member := range group.Members {
-		if err := s.recomputeSCIMUserRole(ctx, workspaceID, member.UserID); err != nil {
+	if roleGroup {
+		ids := make([]string, 0, len(group.Members))
+		for _, m := range group.Members {
+			ids = append(ids, m.UserID)
+		}
+		if err := s.applySCIMRoles(ctx, workspaceID, ids); err != nil {
 			return SCIMGroup{}, err
 		}
 	}
@@ -1087,8 +1097,12 @@ func (s *SQLiteStore) DeleteSCIMGroup(ctx context.Context, workspaceID, id strin
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	for _, member := range group.Members {
-		if err := s.recomputeSCIMUserRole(ctx, workspaceID, member.UserID); err != nil {
+	if group.Role != "" {
+		ids := make([]string, 0, len(group.Members))
+		for _, m := range group.Members {
+			ids = append(ids, m.UserID)
+		}
+		if err := s.applySCIMRoles(ctx, workspaceID, ids); err != nil {
 			return err
 		}
 	}
@@ -1209,8 +1223,8 @@ func (s *SQLiteStore) applySCIMGroupMembers(ctx context.Context, workspaceID str
 	if err := tx.Commit(); err != nil {
 		return SCIMGroup{}, err
 	}
-	for _, userID := range affected {
-		if err := s.recomputeSCIMUserRole(ctx, workspaceID, userID); err != nil {
+	if group.Role != "" {
+		if err := s.applySCIMRoles(ctx, workspaceID, affected); err != nil {
 			return SCIMGroup{}, err
 		}
 	}
@@ -1432,17 +1446,61 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 	return changes, errors.Join(failures...)
 }
 
-func (s *SQLiteStore) recomputeSCIMUserRole(ctx context.Context, workspaceID, userID string) error {
+func (s *SQLiteStore) scimEffectiveRole(ctx context.Context, workspaceID, userID, direct string) (string, error) {
 	var role string
 	err := s.db.QueryRowContext(ctx, `SELECT g.role FROM scim_group_memberships m JOIN scim_groups g ON g.id=m.group_id AND g.workspace_id=m.workspace_id WHERE m.workspace_id=? AND m.user_id=? AND g.role<>'' ORDER BY m.updated_at DESC,g.updated_at DESC,g.id DESC LIMIT 1`, workspaceID, userID).Scan(&role)
 	if errors.Is(err, sql.ErrNoRows) {
-		err = s.db.QueryRowContext(ctx, `SELECT role FROM scim_user_roles WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&role)
-	}
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+		if direct != "" {
+			return direct, nil
 		}
+		err = s.db.QueryRowContext(ctx, `SELECT role FROM scim_user_roles WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&role)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+	}
+	return role, err
+}
+
+// SCIMAdministrators includes administrators retained after leaving a role
+// group. A later group sync can complete their role change and audit it.
+func (s *SQLiteStore) SCIMAdministrators(ctx context.Context, workspaceID string) ([]string, error) {
+	return queryStrings(ctx, s.db, `SELECT m.user_id FROM workspace_memberships m
+ WHERE m.workspace_id=? AND m.status='active' AND m.role IN ('owner','admin')
+ AND EXISTS (SELECT 1 FROM auth_identities i WHERE i.provider='scim' AND i.issuer=m.workspace_id AND i.user_id=m.user_id)
+ ORDER BY m.user_id`, workspaceID)
+}
+
+func (s *SQLiteStore) applySCIMRoles(ctx context.Context, workspaceID string, ids []string) error {
+	admins, err := s.SCIMAdministrators(ctx, workspaceID)
+	if err != nil {
 		return err
 	}
-	return s.writeMemberRole(ctx, workspaceID, userID, role, false)
+	ids = append(ids, admins...)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	states, err := s.SCIMMemberStates(ctx, workspaceID, ids)
+	if err != nil {
+		return err
+	}
+	roles := make(map[string]string, len(ids))
+	for _, id := range ids {
+		role, err := s.scimEffectiveRole(ctx, workspaceID, id, "")
+		if err != nil {
+			return err
+		}
+		if role != "" && states[id].Role != "" && role != states[id].Role {
+			roles[id] = role
+		}
+	}
+	// Apply administrator assignments before checking any departures.
+	for _, admin := range []bool{true, false} {
+		for _, id := range ids {
+			if role := roles[id]; role != "" && isWorkspaceAdminRole(role) == admin {
+				if err := s.writeMemberRole(ctx, workspaceID, id, role, false); err != nil && !errors.Is(err, ErrLastAdmin) {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }

@@ -413,6 +413,7 @@ dialect	./cmd/server	TestResolvingAThreadLeavesItsText
 dialect	./cmd/server	TestReviewNoticeGoesToTheNamedReviewers
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
+dialect	./cmd/server	TestSCIMAuditsAdministratorHandover
 dialect	./cmd/server	TestSCIMOverlongValuesAreInvalidValue
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
 dialect	./cmd/server	TestForeignDraftAndPointBudgets
@@ -2016,6 +2017,7 @@ dialect	./internal/store	TestRetainedUploadWarmReloadBound
 dialect	./internal/store	TestRetryAndMergedInstallOutcomes
 dialect	./internal/store	TestRetryPrivateOriginalCarry
 dialect	./internal/store	TestReviewSourceTrustedMutationHold
+dialect	./internal/store	TestSCIMAdministratorHandover
 dialect	./internal/store	TestSCIMRetainsLastAdmin
 dialect	./internal/store	TestSCIMTeamConcurrentAdd
 dialect	./internal/store	TestSQLStageCancellationAndRollback

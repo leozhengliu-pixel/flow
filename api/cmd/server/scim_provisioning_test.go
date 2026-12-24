@@ -403,6 +403,48 @@ func TestSCIMDeprovisionSuspendIsDefault(t *testing.T) {
 	}
 }
 
+func TestSCIMAuditsAdministratorHandover(t *testing.T) {
+	f := newSCIMFixture(t)
+	const base = "/scim/v2/test-workspace/"
+	person := func(email string) string {
+		return f.call(t, http.MethodPost, base+"Users", map[string]any{"userName": email}, http.StatusCreated)["id"].(string)
+	}
+	a, b := person("first@example.test"), person("second@example.test")
+	group := f.call(t, http.MethodPost, base+"Groups", map[string]any{"displayName": "flow-admins", "members": []map[string]string{{"value": a}}}, http.StatusCreated)
+	ws := f.seed.Workspace.ID
+	members, err := f.repository.ListMembers(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range members {
+		if m.User.ID != a && (strings.EqualFold(m.Role, "owner") || strings.EqualFold(m.Role, "admin")) {
+			if err := f.repository.UpdateMemberRole(t.Context(), ws, m.User.ID, "member"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	f.call(t, http.MethodPatch, base+"Users/"+a, `{"Operations":[{"op":"replace","path":"displayName","value":"First"}]}`, http.StatusOK)
+	path := base + "Groups/" + group["id"].(string)
+	replace := func(members []map[string]string) {
+		f.call(t, http.MethodPut, path, map[string]any{"displayName": "flow-admins", "members": members}, http.StatusOK)
+	}
+	replace(nil)
+	replace([]map[string]string{{"value": b}})
+	actions := scimAuditActions(scimAuditEntries(t, f.repository, scimAuditGroupResource), group["id"].(string))
+	if !slices.Equal(actions, []string{"created", "members_changed", "members_changed", "members_changed"}) {
+		t.Fatalf("group audit %v", actions)
+	}
+	roles := map[string]int{}
+	for _, e := range scimAuditEntries(t, f.repository, scimAuditMemberResource) {
+		if e.Action == "role_changed" {
+			roles[e.ResourceID]++
+		}
+	}
+	if roles[a] != 2 || roles[b] != 1 {
+		t.Fatalf("role audits %v", roles)
+	}
+}
+
 func TestSCIMAuditsGroupsAndRoles(t *testing.T) {
 	f := newSCIMFixture(t)
 	user := f.call(t, http.MethodPost, "/scim/v2/test-workspace/Users", map[string]any{"userName": "role@example.test"}, http.StatusCreated)

@@ -218,18 +218,96 @@ func TestSCIMRetainsLastAdmin(t *testing.T) {
 	if err := f.SuspendMember(ctx, ws, f.data.Viewer.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.recomputeSCIMUserRole(ctx, ws, id); !errors.Is(err, ErrLastAdmin) {
+	group, err := f.CreateSCIMGroup(ctx, ws, "", "Members", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ReplaceSCIMGroupMembers(ctx, ws, group.ID, []string{id}); err != nil {
 		t.Fatalf("group sync: %v", err)
+	}
+	if err := f.DeleteSCIMGroup(ctx, ws, group.ID); err != nil {
+		t.Fatal(err)
 	}
 	for _, role := range []string{"member", "guest"} {
 		input.Role = role
-		if _, err := f.UpdateSCIMUser(ctx, ws, id, input); !errors.Is(err, ErrLastAdmin) {
+		if _, err := f.UpdateSCIMUser(ctx, ws, id, input); err != nil {
 			t.Errorf("directory role %s: %v", role, err)
 		}
 		if got, status, err := f.WorkspaceRole(ctx, ws, id); err != nil || got != "admin" || status != "active" {
 			t.Fatalf("remaining admin: %s, %s, %v", got, status, err)
 		}
 	}
+	var direct string
+	if err := f.db.QueryRowContext(ctx, `SELECT role FROM scim_user_roles WHERE workspace_id=? AND user_id=?`, ws, id).Scan(&direct); err != nil || direct != "guest" {
+		t.Fatalf("direct role %q, %v", direct, err)
+	}
+	if err := f.ResumeMember(ctx, ws, f.data.Viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	input.RoleExplicit = false
+	if _, err := f.UpdateSCIMUser(ctx, ws, id, input); err != nil {
+		t.Fatal(err)
+	}
+	if role, _, err := f.WorkspaceRole(ctx, ws, id); err != nil || role != "guest" {
+		t.Fatalf("resync %q, %v", role, err)
+	}
+}
+
+func TestSCIMAdministratorHandover(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	input := SCIMUserInput{UserName: ws + "a@example.test", Active: true, Role: "member", RoleExplicit: true}
+	a, err := f.CreateSCIMUser(ctx, ws, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: ws + "b@example.test", Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := f.CreateSCIMGroup(ctx, ws, "", "Administrators", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replace := func(ids ...string) {
+		t.Helper()
+		group, err := f.ReplaceSCIMGroupMembers(ctx, ws, g.ID, ids)
+		if err != nil || len(group.Members) != len(ids) {
+			t.Fatalf("members %d, %v", len(group.Members), err)
+		}
+	}
+	check := func(id, want string) {
+		t.Helper()
+		if role, status, err := f.WorkspaceRole(ctx, ws, id); err != nil || role != want || status != "active" {
+			t.Fatalf("want %s, got %s %s, %v", want, role, status, err)
+		}
+	}
+	replace(a.User.ID)
+	if err := f.SuspendMember(ctx, ws, f.data.Viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	input.DisplayName = "New name"
+	input.RoleExplicit = false
+	writes := 0
+	observed := WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "INSERT INTO workspace_memberships") || strings.Contains(q, "UPDATE workspace_memberships SET role") {
+			writes++
+		}
+	})
+	if _, err := f.UpdateSCIMUser(observed, ws, a.User.ID, input); err != nil || writes != 1 {
+		t.Errorf("profile edit: %d role writes, %v", writes, err)
+	}
+	check(a.User.ID, "admin")
+	replace(b.User.ID)
+	check(a.User.ID, "member")
+	check(b.User.ID, "admin")
+	replace()
+	check(b.User.ID, "admin")
+	if err := f.ResumeMember(ctx, ws, f.data.Viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	replace()
+	check(b.User.ID, "member")
 }
 
 func TestTeamJoinReadsMembershipInWrite(t *testing.T) {
