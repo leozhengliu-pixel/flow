@@ -2322,7 +2322,7 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 	if event != nil && event.Type == "team.settings_updated" {
 		var change map[string]json.RawMessage
 		if json.Unmarshal(event.Payload, &change) == nil && change["parentTeamId"] != nil {
-			if err := syncTeamAncestorMembers(ctx, tx, data, event.AggregateID); err != nil {
+			if _, err := syncTeamAncestorMembers(ctx, tx, data, event.AggregateID); err != nil {
 				return err
 			}
 		}

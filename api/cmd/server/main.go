@@ -2274,7 +2274,7 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		if err := domain.ValidateTeamParent(data, team.ID, input.ParentTeamID); err != nil {
 			return fmt.Errorf("%w: %s", errInvalid, err)
 		}
-		if input.ParentTeamID != "" && !s.authDisabled && !canManageTeamHierarchy(data, input.ParentTeamID, data.Viewer.ID) {
+		if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && input.ParentTeamID != "" && apiKeyTeamRestrictionSelected(key) && !slices.Contains(key.TeamIDs, input.ParentTeamID) {
 			return store.ErrAuthForbidden
 		}
 		if len(data.TeamMembers) == 0 && len(persistedTeamMembers) > 0 {
@@ -2347,24 +2347,33 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}
+	// A sub-team needs an owner of its parent team. The creator joins the
+	// parent teams with it, so each of them decides about it, as for joining a
+	// team. Both are checked on the stored memberships, in the write.
+	creator := store.TeamMembershipChangeRequest{TeamID: team.ID, UserID: authUser(r).ID, Member: true, Role: "owner", Origin: defaultTeamMemberOrigin(r), RetryConcurrentWrites: true, Creator: true}
+	ctx := r.Context()
+	if !s.authDisabled {
+		checkTeamMembershipGains(r, &creator)
+		ctx = store.WithTeamCreator(ctx, creator)
+	}
 	var err error
 	if s.store.BoundedMetadataEnabled() {
-		err = s.createTeamRecords(r.Context(), workspaceKey, team.ID, input.ParentTeamID, input.CopyFromTeamID, input, create)
+		err = s.createTeamRecords(ctx, workspaceKey, team.ID, input.ParentTeamID, input.CopyFromTeamID, input, create)
 	} else {
-		err = s.store.MutateWorkspace(r.Context(), workspaceKey, "team.created", team.ID, input, create)
+		err = s.store.MutateWorkspace(ctx, workspaceKey, "team.created", team.ID, input, create)
 	}
 	if err == nil {
 		// Without auth the development viewer is the creator; the in-memory row added above
 		// is not the persisted team_memberships row that issue visibility reads.
-		creatorID := authUser(r).ID
+		creator.WorkspaceID = workspaceID
 		if s.authDisabled {
-			creatorID = developmentCreatorID
+			creator.UserID = developmentCreatorID
 		}
 		// The team is committed: a lost write race of the creator's
 		// membership is rerun, never answered as a conflict (409 says
 		// nothing was written, and a client retry would find the key taken).
 		var created store.TeamMembershipChangeResult
-		created, err = s.store.ChangeTeamMembership(r.Context(), store.TeamMembershipChangeRequest{WorkspaceID: workspaceID, TeamID: team.ID, UserID: creatorID, Member: true, Role: "owner", Origin: defaultTeamMemberOrigin(r), RetryConcurrentWrites: true})
+		created, err = s.store.ChangeTeamMembership(r.Context(), creator)
 		if err == nil {
 			s.recordCreatedTeamMemberAudit(r.Context(), workspaceKey, requestTeamMemberActor(r, ""), teamMemberReasonTeamCreated, created.Changes)
 		} else if errors.Is(err, store.ErrConcurrentWrite) {
@@ -7710,6 +7719,11 @@ func respondMutationWithFallback(w http.ResponseWriter, err error, success int, 
 	}
 	if errors.Is(err, store.ErrAuthForbidden) {
 		writeError(w, http.StatusForbidden, "You don't have permission to perform this action")
+		return
+	}
+	var refusal teamMembershipRefusal
+	if errors.As(err, &refusal) {
+		writeError(w, http.StatusForbidden, refusal.Error())
 		return
 	}
 	if writeStoreConflict(w, err) {

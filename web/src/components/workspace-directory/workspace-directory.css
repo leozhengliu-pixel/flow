@@ -1303,6 +1303,10 @@
   flex: none;
   fill: currentColor;
 }
+.workspace-team-joined:disabled {
+  color: var(--text-placeholder);
+  cursor: default;
+}
 /* The reference renders the chip's label with optimizeLegibility (kerning and ligatures on) in a normal line box, which
    puts the 1x baseline on the same device pixel (an explicit 14.5px line height lands it one pixel lower at 1x). */
 :root span.workspace-team-joined.workspace-team-joined.workspace-team-joined {

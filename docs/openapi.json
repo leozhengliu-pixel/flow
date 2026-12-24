@@ -51511,7 +51511,7 @@
             "type": "string"
           },
           "reason": {
-            "description": "Reason is owner, origin_mismatch, scim_managed, last_owner, sub_team_member, not_a_member or unknown_user.",
+            "description": "Reason is owner, origin_mismatch, scim_managed, last_owner, sub_team_member, not_a_member, unknown_user or not_allowed.",
             "enum": [
               "owner",
               "origin_mismatch",
@@ -51519,7 +51519,8 @@
               "last_owner",
               "sub_team_member",
               "not_a_member",
-              "unknown_user"
+              "unknown_user",
+              "not_allowed"
             ],
             "type": "string"
           },

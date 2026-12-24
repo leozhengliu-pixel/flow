@@ -84,6 +84,8 @@ dialect	./cmd/server	TestAccountRoutesDifferential
 dialect	./cmd/server	TestAccountSettings
 dialect	./cmd/server	TestAccountSettingsAdapter
 dialect	./cmd/server	TestAccountSettingsThemeSync
+dialect	./cmd/server	TestAddingLocksWhoeverAsksFirst
+dialect	./cmd/server	TestAddingToTeamNeedsItsParents
 dialect	./cmd/server	TestAdvancedScheduleTickerDueGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerLargeInlineReloadedGolden
@@ -108,6 +110,7 @@ dialect	./cmd/server	TestAgentSessionLifecycleMatrixTerminal
 dialect	./cmd/server	TestAgentSessionLifecycleMatrixWorker
 dialect	./cmd/server	TestAggregateCollisionEvidence
 dialect	./cmd/server	TestAllRouteOutcomes
+dialect	./cmd/server	TestApplicationAddsToTeamForPerson
 dialect	./cmd/server	TestApplicationConsentSourceDifferential
 dialect	./cmd/server	TestApplicationDefaultTaskOutcomes
 dialect	./cmd/server	TestApplicationDeliveriesDoNotNeedEveryWorkspace
@@ -150,6 +153,7 @@ dialect	./cmd/server	TestBootstrapLoopFailures
 dialect	./cmd/server	TestBootstrapLoopTextScratchBound
 dialect	./cmd/server	TestBootstrapTypeDoesNotHideLegacyReferences
 dialect	./cmd/server	TestBorrowedQueryServerFields
+dialect	./cmd/server	TestChangingTeamRoleBelowClosedParent
 dialect	./cmd/server	TestChatBindablePolicyDifferential
 dialect	./cmd/server	TestChatBootstrapHeadersGolden
 dialect	./cmd/server	TestChatClaimedJobScopeLifecycle
@@ -223,6 +227,8 @@ dialect	./cmd/server	TestContentStatePermissions
 dialect	./cmd/server	TestContentStateRouteDifferential
 dialect	./cmd/server	TestCreatedWorkspaceSurvivesRestart
 dialect	./cmd/server	TestCreatedWorkspacesHoldOneSourceCharge
+dialect	./cmd/server	TestCreatingTeamBelowOwnTeam
+dialect	./cmd/server	TestCreatingTeamWhileItsParentMoves
 dialect	./cmd/server	TestCreationProjectionScope
 dialect	./cmd/server	TestCreatorDifferential
 dialect	./cmd/server	TestCredentialUseIsRecordedAfterADisconnect
@@ -277,6 +283,7 @@ dialect	./cmd/server	TestEditAnswerWithoutUnreadLists
 dialect	./cmd/server	TestEmailIntakeLegacyAggregateClosure
 dialect	./cmd/server	TestEmailIntakeLegacySourceMatrix
 dialect	./cmd/server	TestEmptyLegacyIssueAuthorizationGolden
+dialect	./cmd/server	TestEndingMembershipLocksItsRowsFirst
 dialect	./cmd/server	TestEnterpriseOIDCClientDifferential
 dialect	./cmd/server	TestErasureIdentityBaseline
 dialect	./cmd/server	TestErasureIdentityDifferential
@@ -296,11 +303,14 @@ dialect	./cmd/server	TestFirstStoredSettings
 dialect	./cmd/server	TestInboxFollowsTheDocumentPage
 dialect	./cmd/server	TestInboxPagesKeepTheOrderOfTheDatabase
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
+dialect	./cmd/server	TestInvitationToTeamNotShown
 dialect	./cmd/server	TestIssueReleaseProjection
 dialect	./cmd/server	TestIssueReleaseRouteVisibility
 dialect	./cmd/server	TestIssueToolConcurrentReleaseAdds
 dialect	./cmd/server	TestIssueToolEmptyOptions
 dialect	./cmd/server	TestIssueToolReleaseAccess
+dialect	./cmd/server	TestJoiningTeamNeedsOpenParents
+dialect	./cmd/server	TestJoiningTeamWhileItsParentsChange
 dialect	./cmd/server	TestKeptAccessAnswersForItsCaller
 dialect	./cmd/server	TestKeptAccessOfForeignApplication
 dialect	./cmd/server	TestMeetingListFollowsLinkedIssues
@@ -977,6 +987,10 @@ dialect	./cmd/server	TestTeamLabelDifferential
 dialect	./cmd/server	TestTeamLabelProjectReferences
 dialect	./cmd/server	TestTeamLargeBodyAndCurrentKey
 dialect	./cmd/server	TestTeamMembershipAuthorizationGolden
+dialect	./cmd/server	TestTeamMembershipKeyCoversParents
+dialect	./cmd/server	TestTeamMembershipsWhileTeamsChange
+dialect	./cmd/server	TestTeamParentAdministratorOutsideParent
+dialect	./cmd/server	TestTeamParentNeedsOwnerOfParent
 dialect	./cmd/server	TestTeamResourceRouteDifferential
 dialect	./cmd/server	TestTeamResourcesDifferential
 dialect	./cmd/server	TestTeamSettingsRead

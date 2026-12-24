@@ -1132,6 +1132,13 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 			if !s.authDisabled && !canManageTeamHierarchy(data, teamID, data.Viewer.ID) {
 				return store.ErrAuthForbidden
 			}
+			// Its members become members of the new parent team, so that team
+			// has to be managed too, as for creating a team below it.
+			if parentID := *input.ParentTeamID; access != nil && parentID != "" && parentID != previousParentTeamID {
+				if !canManageTeamHierarchy(data, parentID, data.Viewer.ID) || access.Key != nil && apiKeyTeamRestrictionSelected(*access.Key) && !slices.Contains(access.Key.TeamIDs, parentID) {
+					return store.ErrAuthForbidden
+				}
+			}
 			if err := domain.ValidateTeamParent(data, teamID, *input.ParentTeamID); err != nil {
 				return fmt.Errorf("%w: %s", errInvalid, err)
 			}
@@ -1836,8 +1843,20 @@ func teamRoleForUser(data *domain.Bootstrap, teamID, userID string) string {
 	return ""
 }
 
+// canManageTeamHierarchy: workspace admins and owners of the team or of one of
+// its parent teams, as for the team's own settings (effectiveTeamRole).
 func canManageTeamHierarchy(data *domain.Bootstrap, teamID, userID string) bool {
-	return workspaceAdminRole(data.ViewerRole) || teamRoleForUser(data, teamID, userID) == "owner"
+	if workspaceAdminRole(data.ViewerRole) {
+		return true
+	}
+	directRoles := map[string]string{}
+	for _, member := range data.TeamMembers {
+		// The first membership of a team counts, as in teamRoleForUser.
+		if member.UserID == userID && directRoles[member.TeamID] == "" {
+			directRoles[member.TeamID] = member.Role
+		}
+	}
+	return effectiveTeamRole(data, teamID, directRoles) == "owner"
 }
 
 func inheritParentTeamConfiguration(data *domain.Bootstrap, teamID, parentID string) {

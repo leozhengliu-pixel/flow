@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -228,6 +230,50 @@ func TestTeamMembershipChangesIncludeInheritedParentMemberships(t *testing.T) {
 	kept, err := repository.ChangeTeamMembership(ctx, TeamMembershipChangeRequest{WorkspaceID: data.Workspace.ID, TeamID: parentID, UserID: user.ID, RequireOrigins: []string{domain.TeamMemberOriginSync}, KeepOwners: true, DryRun: true})
 	if err != nil || kept.Kept == nil || kept.Kept.Reason != domain.TeamMemberKeptSubTeamMember {
 		t.Fatalf("parent removal dry run = %+v err=%v", kept, err)
+	}
+}
+
+// A removal that loses a write race runs again, as an addition does, and the
+// person's work in the team is cleaned up after it.
+func TestRemovingFromTeamRunsAgainAfterLostRace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "team-origin.db")
+	repository, err := OpenSQLiteTestFixture(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { repository.Close() })
+	data := repository.Bootstrap()
+	teamID := data.Teams[0].ID
+	user := originTestMember(t, repository, data, "Leaves Once")
+	if err := repository.SetTeamMembership(t.Context(), data.Workspace.ID, teamID, user.ID, "member", true); err != nil {
+		t.Fatal(err)
+	}
+	other, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.SetMaxOpenConns(1)
+	defer other.Close()
+	runs := 0
+	// Another connection has the write lock when the removal wants to write.
+	ctx := WithTeamMembershipWriteHookForTesting(t.Context(), func() {
+		statement := map[int]string{1: `BEGIN IMMEDIATE`, 2: `ROLLBACK`}[runs+1]
+		if runs++; statement == "" {
+			return
+		}
+		if _, err := other.ExecContext(context.Background(), statement); err != nil {
+			t.Error(err)
+		}
+	})
+	result, err := repository.ChangeTeamMembership(ctx, TeamMembershipChangeRequest{WorkspaceID: data.Workspace.ID, TeamID: teamID, UserID: user.ID})
+	if runs == 1 {
+		_, _ = other.ExecContext(context.Background(), `ROLLBACK`)
+	}
+	if err != nil || runs != 2 || len(result.Changes) != 1 || result.Changes[0].Action != domain.TeamMemberRemoved {
+		t.Fatalf("removal after %d runs: %+v, %v", runs, result, err)
+	}
+	if _, found := originOf(t, repository, data.Workspace.ID, teamID, user.ID); found {
+		t.Error("the membership is still stored")
 	}
 }
 
