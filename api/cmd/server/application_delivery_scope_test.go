@@ -1088,7 +1088,7 @@ func TestOAuthConsentLargeTeamSettings(t *testing.T) {
 	repo := selectedFixtureStore(t)
 	data := repo.Bootstrap()
 	workspace := data.Workspace.URLKey
-	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "team.settings_updated", data.Teams[0].ID, nil, func(d *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(t.Context()), "teams", "teamSettings"), workspace, "test.consent_teams", "", nil, func(d *domain.Bootstrap) error {
 		for i := 0; i < 5; i++ {
 			id := fmt.Sprintf("large-team-%d", i)
 			d.Teams = append(d.Teams, domain.Team{ID: id, Key: fmt.Sprintf("LT%d", i), Name: id})
