@@ -1084,33 +1084,101 @@ func (s *SQLiteStore) DeleteSCIMGroup(ctx context.Context, workspaceID, id strin
 	return s.writeSCIMGroup(ctx, workspaceID, group.ID, nil, nil, nil, true, true)
 }
 
-// resolveSCIMMembers maps member values (Flow user ids or externalIds) to
-// user ids, dropping duplicates. Unknown values are ErrSCIMMemberNotFound
-// unless lenient.
-func (s *SQLiteStore) resolveSCIMMembers(ctx context.Context, workspaceID string, values []string, lenient bool) ([]string, error) {
-	result := make([]string, 0, len(values))
+// A single group request resolves the same references for PATCH, audit
+// and storage. Keep the mapping local to that request and workspace.
+type scimMemberLookupKey struct{}
+type scimMemberLookup struct {
+	workspace string
+	refs      map[string]SCIMGroupMember
+}
+
+func WithSCIMMemberLookup(ctx context.Context, workspaceID string) context.Context {
+	return context.WithValue(ctx, scimMemberLookupKey{}, scimMemberLookup{workspaceID, map[string]SCIMGroupMember{}})
+}
+
+// ResolveSCIMMembers accepts account IDs and exact external IDs. As in
+// SCIMUser, an account ID takes precedence over a matching external ID.
+func (s *SQLiteStore) ResolveSCIMMembers(ctx context.Context, workspaceID string, values []string, lenient bool) ([]SCIMGroupMember, error) {
+	lookup, _ := ctx.Value(scimMemberLookupKey{}).(scimMemberLookup)
+	if lookup.workspace != workspaceID || lookup.refs == nil {
+		lookup.refs = map[string]SCIMGroupMember{}
+	}
+	refs := lookup.refs
+	var missing []string
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if _, ok := refs[value]; value != "" && !ok {
+			missing = append(missing, value)
+		}
+	}
+	slices.Sort(missing)
+	for batch := range slices.Chunk(slices.Compact(missing), 500) {
+		ids, args := bindList("u.id", batch)
+		subjects, more := bindList("i.subject", batch)
+		rows, err := s.db.QueryContext(ctx, "SELECT u.id,i.subject FROM auth_identities i JOIN auth_users u ON u.id=i.user_id WHERE i.provider='scim' AND i.issuer=? AND ("+ids+" OR "+subjects+")", append(append([]any{workspaceID}, args...), more...)...)
+		if err != nil {
+			return nil, err
+		}
+		found := map[string]SCIMGroupMember{}
+		for rows.Next() {
+			var member SCIMGroupMember
+			if err := rows.Scan(&member.UserID, &member.ExternalID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			// Filter collation matches by the exact input bytes. Only cache a
+			// subject when this batch also checked its possible account ID.
+			found[member.UserID] = member
+			if found[member.ExternalID].UserID != member.ExternalID {
+				found[member.ExternalID] = member
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		for _, value := range batch {
+			member := found[value]
+			refs[value] = member
+			if member.UserID != "" {
+				refs[member.UserID] = member
+			}
+		}
+	}
+	result := make([]SCIMGroupMember, 0, len(values))
 	seen := map[string]bool{}
 	for _, value := range values {
 		value = strings.TrimSpace(value)
 		if value == "" {
 			continue
 		}
-		member, err := s.SCIMUser(ctx, workspaceID, value)
-		if errors.Is(err, ErrSCIMNotFound) {
+		member := refs[value]
+		if member.UserID == "" {
 			if lenient {
 				continue
 			}
 			return nil, fmt.Errorf("%w: %q", ErrSCIMMemberNotFound, value)
 		}
-		if err != nil {
-			return nil, err
-		}
-		if !seen[member.User.ID] {
-			seen[member.User.ID] = true
-			result = append(result, member.User.ID)
+		if !seen[member.UserID] {
+			seen[member.UserID] = true
+			result = append(result, member)
 		}
 	}
 	return result, nil
+}
+
+func (s *SQLiteStore) resolveSCIMMembers(ctx context.Context, ws string, values []string, lenient bool) ([]string, error) {
+	members, err := s.ResolveSCIMMembers(ctx, ws, values, lenient)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(members))
+	for i, m := range members {
+		ids[i] = m.UserID
+	}
+	return ids, nil
 }
 
 // ReplaceSCIMGroupMembers sets a group's complete member list (PUT, or a
@@ -1434,19 +1502,43 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 	return changes, errors.Join(failures...)
 }
 
+const scimGroupRoleSQL = "SELECT g.role FROM scim_group_memberships m JOIN scim_groups g ON g.id=m.group_id AND g.workspace_id=m.workspace_id WHERE "
+const scimGroupRoleOrder = " AND g.role<>'' ORDER BY m.updated_at DESC,g.updated_at DESC,g.id DESC LIMIT 1"
+
 func scimEffectiveRole(ctx context.Context, tx *sqlTx, workspaceID, userID, direct string) (string, error) {
 	var role string
-	err := tx.QueryRowContext(ctx, `SELECT g.role FROM scim_group_memberships m JOIN scim_groups g ON g.id=m.group_id AND g.workspace_id=m.workspace_id WHERE m.workspace_id=? AND m.user_id=? AND g.role<>'' ORDER BY m.updated_at DESC,g.updated_at DESC,g.id DESC LIMIT 1`, workspaceID, userID).Scan(&role)
+	err := tx.QueryRowContext(ctx, scimGroupRoleSQL+"m.workspace_id=? AND m.user_id=?"+scimGroupRoleOrder, workspaceID, userID).Scan(&role)
 	if errors.Is(err, sql.ErrNoRows) {
-		if direct != "" {
-			return direct, nil
-		}
-		err = tx.QueryRowContext(ctx, `SELECT role FROM scim_user_roles WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&role)
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil
-		}
+		return direct, nil
 	}
 	return role, err
+}
+
+// SCIMUsersByID reads only accounts whose role changed for the audit log.
+func (s *SQLiteStore) SCIMUsersByID(ctx context.Context, ws string, ids []string) (map[string]SCIMUser, error) {
+	users := map[string]SCIMUser{}
+	for batch := range slices.Chunk(ids, 500) {
+		clause, args := bindList("u.id", batch)
+		rows, err := s.db.QueryContext(ctx, "SELECT "+scimUserColumns+scimUserFrom+" AND "+clause, append([]any{ws, ws}, args...)...)
+		if err != nil {
+			return users, err
+		}
+		for rows.Next() {
+			item, err := scanSCIMUser(rows)
+			if err != nil {
+				rows.Close()
+				return users, err
+			}
+			users[item.User.ID] = item
+		}
+		if err := rows.Close(); err != nil {
+			return users, err
+		}
+		if err := rows.Err(); err != nil {
+			return users, err
+		}
+	}
+	return users, nil
 }
 
 // SCIMAdministrators includes administrators retained after leaving a role

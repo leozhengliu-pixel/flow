@@ -15,10 +15,6 @@ type SCIMMemberState struct {
 // SCIMMemberStates reads the membership state of userIDs in one query per
 // 500 ids. Users that are not members are absent from the result.
 func (s *SQLiteStore) SCIMMemberStates(ctx context.Context, workspaceID string, userIDs []string) (map[string]SCIMMemberState, error) {
-	return scimMemberStates(ctx, s.db, workspaceID, userIDs)
-}
-
-func scimMemberStates(ctx context.Context, reader metadataReader, workspaceID string, userIDs []string) (map[string]SCIMMemberState, error) {
 	result := map[string]SCIMMemberState{}
 	for start := 0; start < len(userIDs); start += 500 {
 		chunk := userIDs[start:min(start+500, len(userIDs))]
@@ -26,7 +22,7 @@ func scimMemberStates(ctx context.Context, reader metadataReader, workspaceID st
 		for _, id := range chunk {
 			args = append(args, id)
 		}
-		rows, err := reader.QueryContext(ctx, `SELECT user_id,role,status FROM workspace_memberships WHERE workspace_id=? AND user_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+`)`, args...)
+		rows, err := s.db.QueryContext(ctx, `SELECT user_id,role,status FROM workspace_memberships WHERE workspace_id=? AND user_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+`)`, args...)
 		if err != nil {
 			return nil, err
 		}

@@ -654,6 +654,7 @@ dialect	./cmd/server	TestReviewToolStoredLinks
 dialect	./cmd/server	TestRoutesDifferential
 dialect	./cmd/server	TestRuntimeTypedSourceHold
 dialect	./cmd/server	TestSCIMAuditsAdministratorHandover
+dialect	./cmd/server	TestSCIMFullListResolution
 dialect	./cmd/server	TestSCIMGroupOrTeamDifferential
 dialect	./cmd/server	TestSCIMMemberRemovalConflict
 dialect	./cmd/server	TestSCIMNativeDirectoryDifferential
@@ -2032,6 +2033,7 @@ dialect	./internal/store	TestRetryPrivateOriginalCarry
 dialect	./internal/store	TestReviewSourceTrustedMutationHold
 dialect	./internal/store	TestSCIMAdministratorHandover
 dialect	./internal/store	TestSCIMGroupLockedLists
+dialect	./internal/store	TestSCIMGroupReadBatches
 dialect	./internal/store	TestSCIMGroupRoleRollback
 dialect	./internal/store	TestSCIMRetainsLastAdmin
 dialect	./internal/store	TestSCIMTeamConcurrentAdd

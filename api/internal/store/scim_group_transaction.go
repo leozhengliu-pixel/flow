@@ -128,19 +128,9 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 
 func (s *SQLiteStore) applySCIMRoles(ctx context.Context, tx *sqlTx, v lockedViewer, ids []string) ([]string, string, error) {
 	ws := v.workspaceID
-	states, err := scimMemberStates(ctx, tx, ws, ids)
+	states, roles, err := scimRoleChanges(ctx, tx, ws, ids)
 	if err != nil {
 		return nil, "", err
-	}
-	roles := map[string]string{}
-	for _, id := range ids {
-		role, err := scimEffectiveRole(ctx, tx, ws, id, "")
-		if err != nil {
-			return nil, "", err
-		}
-		if role != "" && states[id].Role != "" && role != states[id].Role {
-			roles[id] = role
-		}
 	}
 	var changed []string
 	replaceViewer := false
@@ -175,4 +165,37 @@ func (s *SQLiteStore) applySCIMRoles(ctx context.Context, tx *sqlTx, v lockedVie
 		return changed, replaced, err
 	}
 	return changed, "", nil
+}
+
+// The first row for a person uses the same precedence as a profile
+// update. Without a group assignment their direct role applies.
+func scimRoleChanges(ctx context.Context, tx *sqlTx, ws string, ids []string) (map[string]SCIMMemberState, map[string]string, error) {
+	states := map[string]SCIMMemberState{}
+	roles := map[string]string{}
+	for batch := range slices.Chunk(ids, 500) {
+		filter, args := bindList("w.user_id", batch)
+		rows, err := tx.QueryContext(ctx, "SELECT w.user_id,w.role,w.status,COALESCE(("+scimGroupRoleSQL+"m.workspace_id=w.workspace_id AND m.user_id=w.user_id"+scimGroupRoleOrder+"),d.role,'') FROM workspace_memberships w LEFT JOIN scim_user_roles d ON d.workspace_id=w.workspace_id AND d.user_id=w.user_id WHERE w.workspace_id=? AND "+filter, append([]any{ws}, args...)...)
+		if err != nil {
+			return nil, nil, err
+		}
+		for rows.Next() {
+			var id, role string
+			var state SCIMMemberState
+			if err := rows.Scan(&id, &state.Role, &state.Status, &role); err != nil {
+				rows.Close()
+				return nil, nil, err
+			}
+			if role != "" && state.Role != role {
+				states[id] = state
+				roles[id] = role
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return nil, nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, nil, err
+		}
+	}
+	return states, roles, nil
 }

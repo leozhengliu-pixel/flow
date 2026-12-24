@@ -647,3 +647,31 @@ func TestSCIMManagedMembersAreLocked(t *testing.T) {
 		t.Fatalf("SCIM settings audit = %+v", audit)
 	}
 }
+
+func TestSCIMFullListResolution(t *testing.T) {
+	f := newSCIMFixture(t)
+	const base = "/scim/v2/test-workspace/"
+	f.call(t, http.MethodPost, base+"Users", map[string]string{"userName": "example@example.test", "externalId": "Person"}, http.StatusCreated)
+	group := f.call(t, http.MethodPost, base+"Groups", map[string]string{"displayName": "flow-admins"}, http.StatusCreated)
+	path := base + "Groups/" + group["id"].(string)
+	for _, method := range []string{http.MethodPut, http.MethodPatch} {
+		body := `{"displayName":"flow-admins","members":[{"value":"Person"},{"value":"Person"}]}`
+		if method == http.MethodPatch {
+			body = `{"Operations":[{"op":"replace","path":"members","value":[{"value":"Person"}]}]}`
+		}
+		reads := 0
+		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+			if strings.Contains(q, "FROM auth_identities i JOIN auth_users") && !strings.Contains(q, "LEFT JOIN workspace_memberships") {
+				reads++
+			}
+		})
+		req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+f.token)
+		req.Header.Set("Content-Type", "application/scim+json")
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || reads != 1 {
+			t.Errorf("%s status %d, identity reads %d", method, w.Code, reads)
+		}
+	}
+}

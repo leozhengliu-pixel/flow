@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -704,20 +703,6 @@ func (s *server) scimGroupPatchChange(ctx context.Context, workspaceID string, g
 		externalIDs[member.UserID] = member.ExternalID
 	}
 	order := append([]string{}, original...)
-	resolve := func(value string, strict bool) (string, error) {
-		item, err := s.store.SCIMUser(ctx, workspaceID, value)
-		if err == nil {
-			externalIDs[item.User.ID] = item.ExternalID
-			return item.User.ID, nil
-		}
-		if errors.Is(err, store.ErrSCIMNotFound) {
-			if strict {
-				return "", fmt.Errorf("%w: %q", store.ErrSCIMMemberNotFound, value)
-			}
-			return "", nil
-		}
-		return "", err
-	}
 	memberValues := func(value any) []string {
 		values := []string{}
 		for _, item := range scimValueList(value) {
@@ -765,14 +750,13 @@ func (s *server) scimGroupPatchChange(ctx context.Context, workspaceID string, g
 				change.replaceMembers = true
 				clear(desired)
 			}
-			for _, raw := range memberValues(value) {
-				userID, err := resolve(raw, kind != "remove")
-				if err != nil {
-					return err
-				}
-				if userID == "" {
-					continue
-				}
+			members, err := s.store.ResolveSCIMMembers(ctx, workspaceID, memberValues(value), kind == "remove")
+			if err != nil {
+				return err
+			}
+			for _, member := range members {
+				userID := member.UserID
+				externalIDs[userID] = member.ExternalID
 				if kind == "remove" {
 					delete(desired, userID)
 					continue

@@ -120,17 +120,20 @@ func scimChangedAttributes(before, after map[string]any) []string {
 func (s *server) scimRoleChangeAudits(ctx context.Context, workspaceID string, before, after map[string]store.SCIMMemberState, extra map[string]any) []scimAuditEntry {
 	ids := make([]string, 0, len(after))
 	for userID := range after {
-		ids = append(ids, userID)
+		if previous, ok := before[userID]; ok && previous.Role != after[userID].Role {
+			ids = append(ids, userID)
+		}
 	}
 	slices.Sort(ids)
 	entries := []scimAuditEntry{}
+	users, err := s.store.SCIMUsersByID(ctx, workspaceID, ids)
+	if err != nil {
+		log.Printf("SCIM audit subjects workspace=%s: %v", workspaceID, err)
+	}
 	for _, userID := range ids {
-		previous, ok := before[userID]
-		if !ok || previous.Role == after[userID].Role {
-			continue
-		}
+		previous := before[userID]
 		metadata := map[string]any{"userId": userID, "roleBefore": previous.Role, "roleAfter": after[userID].Role}
-		if item, err := s.store.SCIMUser(ctx, workspaceID, userID); err == nil {
+		if item, ok := users[userID]; ok {
 			metadata = scimUserAuditSubject(item)
 			metadata["roleBefore"], metadata["roleAfter"] = previous.Role, after[userID].Role
 		}
