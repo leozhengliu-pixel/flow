@@ -13,7 +13,6 @@ import { APPLIED_CURSOR_SCHEMA } from '@/lib/realtime-cache-limits'
 import { QUERY_WINDOW_STREAM_SCHEMA, queryWindowStreamSurface, SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
 import { retainOpenIssueDetail } from '@/lib/issue-detail-cache'
 import { clearNavigationCache } from '@/lib/navigation-cache'
-import { LocalStoreDB, localStoreGeneration } from '@/lib/local-store-db'
 import { connectLocalOutbox, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { localStoreOwnerName } from '@/lib/local-store-notice'
 import type { ApiError } from '@/lib/api-client'
@@ -50,8 +49,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
   const ownerRef = useLatestRef(onStoreOwner)
   const errorRef = useLatestRef(onReplayError)
   const pendingRef = useLatestRef(onPendingEdits)
-  // The Issues stream reads the committed cursor on promotion. Advancing that
-  // cursor must not tear down an active stream or release the ownership lock.
+  // Advancing the list snapshot must not release the ownership lock.
   const legacyBaseline = localWorkspaceId ? undefined : baselineCursor
   const baselineRef = useLatestRef(baselineCursor)
   const issueView = !syncV2 && !resourceWindow && baselineCursor !== undefined
@@ -194,11 +192,6 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
         // EventSource does not expose an HTTP refusal. Check the journal
         // when the connection fails so an idle owner can revoke its store.
         onDisconnect: () => journalRef.current?.(scope.viewerId, scope.workspaceKey),
-        async cursor() {
-          const db = await LocalStoreDB.openRetained(scope.viewerId, scope.workspaceId, scope.workspaceKey, localStoreGeneration())
-          try { return (await db?.readMeta())?.resume?.eventCursor }
-          finally { db?.close() }
-        },
       },
       onRole: scope && (role => {
         const owned = role === 'leader'

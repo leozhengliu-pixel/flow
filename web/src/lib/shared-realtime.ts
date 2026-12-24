@@ -76,7 +76,7 @@ export interface SharedRealtimeOptions {
   onStatus(connected: boolean): void
   /** Local writer role for retained tabs, stream role otherwise. */
   onRole?(role: 'leader' | 'follower'): void
-  localStore?: { name: string; issueView?: boolean; cursor(): Promise<string | undefined>; onDisconnect(): void }
+  localStore?: { name: string; issueView?: boolean; onDisconnect(): void }
   env?: Partial<SharedRealtimeEnv>
 }
 
@@ -169,7 +169,7 @@ class SharedRealtime {
   /** The server sends keepalive events (see STALE_STREAM_MS). */
   private keepalives = false
   private cursor?: string
-  private initialSince?: string
+  private readonly initialSince?: string
   private generation = 0
   private baselineStarted = false
   private pending: PendingDelivery[] = []
@@ -210,10 +210,10 @@ class SharedRealtime {
     }
     this.channel.onmessage = event => this.onWire(event.data)
     if (this.env.locks) {
-      const lock = holdRealtimeLock(this.env.locks, this.name, (owned, startup) => {
-        if (owned) this.becomeLeader(startup)
+      this.releaseLock = holdRealtimeLock(this.env.locks, this.name, owned => {
+        if (owned) this.becomeLeader()
+        else this.stepDown()
       }, () => this.electWithHeartbeat())
-      this.releaseLock = lock.close
     } else this.electWithHeartbeat()
     this.post({ k: 'hello', from: this.tabId })
   }
@@ -274,7 +274,7 @@ class SharedRealtime {
     this.claimTimer = undefined
   }
 
-  private becomeLeader(useStartupCursor = false) {
+  private becomeLeader() {
     if (this.disposed || this.role === 'leader') return
     this.role = 'leader'
     this.cancelClaim()
@@ -283,24 +283,12 @@ class SharedRealtime {
     this.post({ k: 'status', from: this.tabId, connected: false })
     this.retry = 0
     if (this.heartbeat) this.post({ k: 'beat', from: this.tabId })
-    if (this.options.localStore && this.domainStream() && (!useStartupCursor || !this.initialSince)) {
-      const generation = ++this.generation
-      this.pending = []
-      void this.options.localStore.cursor().catch(() => undefined).then(cursor => {
-        if (this.disposed || this.role !== 'leader' || this.generation !== generation) return
-        this.cursor = undefined
-        this.initialSince = cursor ?? this.options.cursor?.()
-        this.connect()
-      })
-      return
-    }
     this.connect()
   }
 
   private stepDown() {
     if (this.role !== 'leader') return
     this.role = 'follower'
-    if (this.options.localStore && this.domainStream()) ++this.generation
     clearTimeout(this.reconnectTimer)
     this.closeStream()
     if (!this.options.localStore) this.options.onRole?.('follower')
@@ -417,6 +405,9 @@ class SharedRealtime {
       let advanced = false
       while (this.pending[0]?.done) {
         const completed = this.pending.shift()!
+        // Retained lists acknowledge journal wakeups before applying rows.
+        // Only the list snapshot supplies a resume point for this subscription.
+        if (this.options.localStore?.issueView) continue
         // A replacement snapshot can be behind a previous server's position.
         if (completed.recoveredCursor) {
           this.cursor = completed.recoveredCursor
@@ -496,7 +487,10 @@ class SharedRealtime {
         return
       case 'claim':
         if (this.role === 'leader') this.post({ k: 'beat', from: this.tabId })
-        else if (wire.from < this.tabId) this.cancelClaim()
+        else if (wire.from < this.tabId) {
+          this.lastBeat = Date.now()
+          this.cancelClaim()
+        }
         return
       case 'resign':
         // The leader left on purpose; do not wait for the heartbeat timeout.

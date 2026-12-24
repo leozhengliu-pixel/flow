@@ -13,6 +13,7 @@ import { SyncClient } from './sync-client'
 import { fetchBootstrap } from './api'
 import {
   connectSharedRealtime,
+  realtimeChannelName,
   SHARED_REPLAY_WINDOW_MS,
   STALE_STREAM_MS,
   type ChannelLike,
@@ -44,14 +45,14 @@ class FakeStream implements StreamLike {
 
 /** Exclusive, queueing Web Locks stand-in shared by every simulated tab. */
 class FakeLocks implements LocksLike {
-  private holders = new Map<string, { release: () => void }>()
+  private holders = new Map<string, { steal: () => void }>()
   private queues = new Map<string, Array<() => void>>()
   request(name: string, options: { signal?: AbortSignal; ifAvailable?: boolean }, callback: (lock: Lock | null) => Promise<void> | void) {
     return new Promise<void>((resolve, reject) => {
       const run = async () => {
         let release!: () => void
         const done = new Promise<void>(r => { release = r })
-        this.holders.set(name, { release })
+        this.holders.set(name, { steal: () => { reject(new DOMException('stolen', 'AbortError')); release() } })
         try { await Promise.race([Promise.resolve(callback({ name, mode: 'exclusive' })), done]) }
         finally { this.holders.delete(name); this.queues.get(name)?.shift()?.(); resolve() }
       }
@@ -68,6 +69,7 @@ class FakeLocks implements LocksLike {
       })
     })
   }
+  steal(name: string) { this.holders.get(name)!.steal() }
   holderCount() { return this.holders.size }
 }
 
@@ -132,6 +134,7 @@ describe('shared realtime stream', () => {
       createChannel: name => { const channel = new FakeChannel(bus, name); channels.push(channel); return channel },
       createStream: url => new FakeStream(url),
     }
+    const localStore = localCursor ? { name: localStoreOwnerName({ viewerId: user, workspaceId: workspace, workspaceKey: workspace }), cursor: async () => localCursor, onDisconnect: () => {} } : undefined
     const dispose = connectSharedRealtime({
       workspaceKey: workspace,
       userId: user,
@@ -141,7 +144,7 @@ describe('shared realtime stream', () => {
       onMessage: (message, acknowledge) => { messages.push(message); acknowledge() },
       onStatus: connected => status.push(connected),
       onRole: role => roles.push(role),
-      localStore: localCursor ? { name: localStoreOwnerName({ viewerId: user, workspaceId: workspace, workspaceKey: workspace }), cursor: async () => localCursor, onDisconnect: () => {} } : undefined,
+      localStore,
       env,
     })
     return {
@@ -192,6 +195,28 @@ describe('shared realtime stream', () => {
         return client.head
       }
     }
+
+    it('resumes retained Issues at the applied list, even after acknowledging a wakeup', async () => {
+      const apply = vi.fn(async () => {})
+      const view = renderHook(() => useWorkspaceRealtime({
+        workspaceKey: 'acme', route: '/acme/issues', viewerId: 'viewer', localWorkspaceId: 'workspace',
+        baselineCursor: '10', onRemoteSync: apply,
+      }))
+      try {
+        await act(async () => {
+          const stream = FakeStream.live()[0]
+          stream.open()
+          stream.emit('11', { type: 'issue.updated', seq: 11 })
+          await settle(250)
+          document.dispatchEvent(new Event('freeze'))
+          await settle()
+          document.dispatchEvent(new Event('resume'))
+          await settle()
+        })
+        expect(apply).toHaveBeenCalled()
+        expect(FakeStream.live().map(since)).toEqual(['10'])
+      } finally { view.unmount() }
+    })
 
     it('sends pending edits once with only Projects tabs, including after the writer closes', async () => {
       const scope = { viewerId: 'viewer', workspaceId: 'workspace', workspaceKey: 'acme' }
@@ -685,6 +710,38 @@ describe('shared realtime stream', () => {
       } finally { listen.mockRestore(); first.dispose(); second.dispose() }
     })
 
+    it('retries when the winning claimant freezes before sending its first heartbeat', async () => {
+      const tab = openTab({ ...projects, useLocks: false })
+      const rival = new FakeChannel(bus, realtimeChannelName('acme', 'user-1', projects.schema))
+      try {
+        await settle(310)
+        rival.postMessage({ k: 'claim', from: '000' })
+        rival.close()
+        await settle(4500)
+        expect(FakeStream.live()).toHaveLength(1)
+      } finally { tab.dispose() }
+    })
+
+    it('releases both roles after lock theft and queues for promotion again', async () => {
+      const first = openTab(projects)
+      const second = openTab(projects)
+      try {
+        await settle()
+        const stream = FakeStream.live()[0]
+        locks!.steal(realtimeChannelName('acme', 'user-1', projects.schema))
+        locks!.steal(localStoreOwnerName({ viewerId: 'user-1', workspaceId: 'acme', workspaceKey: 'acme' }))
+        await settle()
+        expect(stream.closed).toBe(true)
+        await settle(1000)
+        expect(FakeStream.live()).toHaveLength(1)
+        expect(owners([first, second])).toEqual([second])
+        second.dispose()
+        await settle(1000)
+        expect(FakeStream.live()).toHaveLength(1)
+        expect(owners([first])).toEqual([first])
+      } finally { first.dispose(); second.dispose() }
+    })
+
     it('keeps one local writer when Web Locks are unavailable', async () => {
       const list = openTab({ ...projects, useLocks: false })
       await settle(1000)
@@ -764,9 +821,19 @@ describe('shared realtime stream', () => {
     })
   })
 
-  it('distinguishes initial store ownership from a follower taking over', async () => {
+  it('opens without a cursor when only a different tab has a checkpoint', async () => {
+    const tab = openTab({ localCursor: '9' })
+    try {
+      await settle()
+      expect(FakeStream.live()[0].url).not.toContain('since=')
+      FakeStream.live()[0].open()
+      expect(types(tab)).toEqual(['resync'])
+    } finally { tab.dispose() }
+  })
+
+  it('keeps the follower’s own baseline on promotion even with a newer store cursor', async () => {
     const owner = openTab({ stored: '8', localCursor: '9' })
-    const follower = openTab({ stored: '8', localCursor: '9' })
+    const follower = openTab({ stored: '7', localCursor: '9' })
     await settle()
     expect(owner.roles).toEqual(['leader'])
     expect(follower.roles).toEqual(['follower'])
@@ -774,7 +841,7 @@ describe('shared realtime stream', () => {
     owner.dispose()
     await settle()
     expect(follower.roles).toEqual(['follower', 'leader'])
-    expect(FakeStream.live().map(stream => stream.url)).toEqual(['/api/realtime/events?workspace=acme&since=9'])
+    expect(FakeStream.live().map(stream => stream.url)).toEqual(['/api/realtime/events?workspace=acme&since=7'])
     follower.dispose()
   })
 
