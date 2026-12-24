@@ -3730,6 +3730,7 @@ dialect	./internal/store	TestTeamPurgeSQLiteSpillKeyOrder
 dialect	./internal/store	TestTeamPurgeWorkAdmission
 dialect	./internal/store	TestTeamReferenceOrder
 dialect	./internal/store	TestTeamRejoinUsesCurrentParents
+dialect	./internal/store	TestTeamRemovalAfterWorkspaceDeletion
 dialect	./internal/store	TestTeamRemovalGoesOnAfterAFailedCleanup
 dialect	./internal/store	TestTeamResourceTypedDefaults
 dialect	./internal/store	TestTeamResourceVisitors

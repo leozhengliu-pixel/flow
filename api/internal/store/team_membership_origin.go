@@ -146,6 +146,9 @@ func (s *SQLiteStore) removeTeamMembership(ctx context.Context, request TeamMemb
 		return result, err
 	}
 	workspaceKey, err := s.memberWorkspaceKey(ctx, request.WorkspaceID)
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, ErrAuthForbidden) {
+		return result, nil // The removed or replaced workspace has no remaining cleanup for this membership.
+	}
 	if err != nil {
 		return result, err
 	}
