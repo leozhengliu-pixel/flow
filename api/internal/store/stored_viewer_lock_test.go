@@ -379,7 +379,13 @@ func TestTeamMoveAfterRecordLocks(t *testing.T) {
 	if err := f.SetTeamMembership(t.Context(), ws, child, f.data.Viewer.ID, "member", true); err != nil {
 		t.Fatal(err)
 	}
-	before, ok := f.WorkspaceMetadata(key)
+	work := WithColdWork(t.Context(), "full workspace move fixture")
+	view, release, _, err := f.coldAccessorViewKept(work, "full workspace move fixture", key, nil, false, false)
+	if err != nil || view == nil {
+		t.Fatalf("workspace view: %v", err)
+	}
+	defer release()
+	before, ok := view.storedWorkspace(key)
 	if !ok {
 		t.Fatal("workspace missing")
 	}
@@ -388,8 +394,7 @@ func TestTeamMoveAfterRecordLocks(t *testing.T) {
 	settings.ParentTeamID = parent
 	next.TeamSettings[child] = settings
 	base := newRecordBase()
-	var err error
-	next.Issues, err = f.readIssueRecordsWithBase(t.Context(), key, base)
+	next.Issues, err = view.readIssueRecordsWithBase(work, key, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +403,7 @@ func TestTeamMoveAfterRecordLocks(t *testing.T) {
 	}
 	event := domain.DomainEvent{ID: "move-" + ws, Type: "team.settings_updated", AggregateID: child, Payload: []byte(`{"parentTeamId":"ordered-parent"}`), CreatedAt: time.Now().UTC()}
 	records, settingsWritten := false, false
-	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+	ctx := WithSQLStatementObserver(work, func(q string) {
 		if strings.Contains(q, "FROM issue_records WHERE workspace_key=") && strings.Contains(q, "FOR UPDATE") {
 			records = true
 		}
@@ -409,7 +414,7 @@ func TestTeamMoveAfterRecordLocks(t *testing.T) {
 			t.Error("ancestor insert before settings and records")
 		}
 	})
-	if err := f.persistWorkspaceOnto(ctx, key, &before, &next, &event, base); err != nil {
+	if err := view.persistWorkspaceOnto(ctx, key, &before, &next, &event, base); err != nil {
 		t.Fatal(err)
 	}
 	if _, found := originOf(t, f.SQLiteStore, ws, parent, f.data.Viewer.ID); !found {
