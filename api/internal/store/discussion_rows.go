@@ -198,6 +198,7 @@ func (r *issueMutationRows) discussionPayloads(ctx context.Context, kind string,
 			rows.Close()
 			return io.ErrUnexpectedEOF
 		}
+		r.tx.recordInboxRow(kind, headers[ordinal].resource, headers[ordinal].id, body)
 		bodies = append(bodies, body)
 		r.discussion.raw = append(r.discussion.raw, body)
 		sqlRetained = true

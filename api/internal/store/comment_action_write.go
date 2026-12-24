@@ -466,6 +466,7 @@ func (s *SQLiteStore) mutateBoundedCommentActionProposal(ctx context.Context, wo
 			return err
 		}
 		data.Activities = map[string][]domain.ActivityEvent{}
+		tx.beginIssueInbox()
 		notifications, err := attempt.rows.activeDiscussionNotifications(ctx, ids[0], nil)
 		if err != nil {
 			return err
@@ -483,10 +484,6 @@ func (s *SQLiteStore) mutateBoundedCommentActionProposal(ctx context.Context, wo
 		}
 		if err := attempt.owner.reserve(ctx, uint64(len(data.NotificationDeliveries))*512+4096); err != nil {
 			return err
-		}
-		oldDeliveries := make(map[string]bool, len(data.NotificationDeliveries))
-		for _, delivery := range data.NotificationDeliveries {
-			oldDeliveries[delivery.ID] = true
 		}
 		attempt.inputs, err = s.loadIssueDiscussionInputs(ctx, workspace, &data)
 		if err != nil {
@@ -536,7 +533,7 @@ func (s *SQLiteStore) mutateBoundedCommentActionProposal(ctx context.Context, wo
 			return ErrBoundedMetadataCoverage
 		}
 		transferred = true
-		aggregate, callbackErr := mutate(&data)
+		aggregate, callbackErr := tx.mutateWithIssueInbox(&data, mutate)
 		data.FormerMembers, data.CollaborationUpdates = nil, nil
 		if err := attempt.lookups.check(); err != nil {
 			return err
@@ -560,16 +557,8 @@ func (s *SQLiteStore) mutateBoundedCommentActionProposal(ctx context.Context, wo
 		if err := persistDiscussion(ctx, tx, workspace, ids[0], discussion.CommentID, data); err != nil {
 			return err
 		}
-		for _, delivery := range data.NotificationDeliveries {
-			delete(oldDeliveries, delivery.ID)
-			if err := writeContentRecord(ctx, tx, workspace, "delivery", "", delivery); err != nil {
-				return err
-			}
-		}
-		for id := range oldDeliveries {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`, workspace, id); err != nil {
-				return err
-			}
+		if err := tx.writeIssueInbox(ctx, workspace, data); err != nil {
+			return err
 		}
 		data.Viewer, data.ViewerRole = nativeViewer, nativeRole
 		var candidate *metadataLogicalSource
