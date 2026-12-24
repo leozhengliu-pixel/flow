@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 )
@@ -22,11 +23,9 @@ type saveCatchUpSink struct {
 }
 
 // Record the mark under the same lock that removes the installed source.
+// A first load can still be preparing its copy when a write commits.
 // Each missed write gets its own identity for CompareAndDelete.
 func (r *metadataResidency) markUnpublishedLocked(workspace string, mark unpublishedWrite) {
-	if r.logical[workspace] == nil {
-		return
-	}
 	if old, ok := r.unpublished.Load(workspace); ok {
 		prior := old.(*unpublishedWrite)
 		mark.keyOnly = mark.keyOnly && prior.keyOnly
@@ -76,7 +75,7 @@ func (s *SQLiteStore) markSaveUnpublished(workspace, keyWorkspaceID string, pass
 	}
 	r.mu.Lock()
 	source := r.logical[workspace]
-	if source == nil || keyOnly && source.Stamp().workspaceID != keyWorkspaceID {
+	if keyOnly && (source == nil || source.Stamp().workspaceID != keyWorkspaceID) {
 		r.mu.Unlock()
 		return
 	}
@@ -211,6 +210,12 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 				continue
 			}
 			err = s.ReloadWorkspace(ctx, workspace)
+			if marked && errors.Is(err, sql.ErrNoRows) {
+				// A reload reads other rows too. Confirm the workspace itself is gone.
+				if _, probe := readMetadataStamp(ctx, s.db, workspace); !errors.Is(probe, sql.ErrNoRows) {
+					return err
+				}
+			}
 			if err != nil && (gap || errors.Is(err, ErrRecordJournalCoverage)) {
 				r.journalRepairFailed.Store(workspace, time.Now())
 			} else {
@@ -221,7 +226,7 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 				continue
 			}
 		}
-		if err == nil && marked {
+		if marked && (err == nil || errors.Is(err, sql.ErrNoRows)) {
 			// A write that failed to publish meanwhile left its own mark.
 			r.unpublished.CompareAndDelete(workspace, mark)
 		}
