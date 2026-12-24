@@ -216,6 +216,12 @@ func (s *server) applyCodeReviewEvent(ctx context.Context, workspace, provider, 
 			}
 			if s.authDisabled {
 				recipients = append([]string{data.Viewer.ID}, recipients...)
+			} else if len(recipients) == 0 {
+				// Only a linked author identifies a recipient when no
+				// requested reviewer matches a workspace account.
+				if user, ok := linked[strings.ToLower(strings.TrimSpace(authorLogin))]; ok {
+					recipients = []string{user.ID}
+				}
 			}
 			data.Notifications = appendCodeReviewNotifications(data, updated, event, eventID, actor, recipients, now)
 		}

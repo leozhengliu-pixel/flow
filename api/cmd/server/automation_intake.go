@@ -248,6 +248,10 @@ func (s *server) deleteTriageRule(w http.ResponseWriter, r *http.Request) {
 }
 
 func applyTriageRouting(data *domain.Bootstrap, issue *domain.Issue, now time.Time) {
+	routeTriageIssue(data, issue, now, data.Viewer.ID)
+}
+
+func routeTriageIssue(data *domain.Bootstrap, issue *domain.Issue, now time.Time, initiator string) {
 	settings := teamSettings(data, issue.Team.ID)
 	if !settings.TriageEnabled {
 		return
@@ -293,7 +297,7 @@ func applyTriageRouting(data *domain.Bootstrap, issue *domain.Issue, now time.Ti
 		}
 		issue.Labels = append(issue.Labels, labelsByID(data, rule.LabelIDs)...)
 		data.TriageAssignments = append(data.TriageAssignments, domain.TriageAssignment{ID: idgen.New("triage_assignment_"), IssueID: issue.ID, RuleID: rule.ID, ResponsibilityID: resp.ID, AssigneeID: userID, CreatedAt: now})
-		applyTriageResponsibility(data, settings, issue, now)
+		applyTriageResponsibility(data, settings, issue, now, initiator)
 		return
 	}
 	if issue.Assignee == nil && settings.TriageAction == "creator" && issueReaders(data, *issue, []string{issue.Creator.ID})[issue.Creator.ID] {
@@ -311,7 +315,7 @@ func applyTriageRouting(data *domain.Bootstrap, issue *domain.Issue, now time.Ti
 			issue.Assignee = userByID(data, owners[index])
 		}
 	}
-	applyTriageResponsibility(data, settings, issue, now)
+	applyTriageResponsibility(data, settings, issue, now, initiator)
 }
 
 // triageResponsibilityActions are the team "When a new issue is added to triage"
@@ -322,7 +326,7 @@ var triageResponsibilityActions = []string{"none", "notify", "assign", "creator"
 // entering triage: "assign" gives an unassigned issue to the chosen member and
 // "notify" sends the chosen members a triage inbox notification. It only touches
 // the incoming issue and appends notifications, so it stays scoped at any size.
-func applyTriageResponsibility(data *domain.Bootstrap, settings domain.TeamSettings, issue *domain.Issue, now time.Time) {
+func applyTriageResponsibility(data *domain.Bootstrap, settings domain.TeamSettings, issue *domain.Issue, now time.Time, initiator string) {
 	if issue.State.Type != "backlog" || issue.TriagedAt != nil || len(settings.TriageActionUserIDs) == 0 {
 		return
 	}
@@ -332,7 +336,7 @@ func applyTriageResponsibility(data *domain.Bootstrap, settings domain.TeamSetti
 			issue.Assignee = userByID(data, id)
 		}
 	case "notify":
-		recipients := slices.DeleteFunc(slices.Clone(settings.TriageActionUserIDs), func(id string) bool { return id == data.Viewer.ID })
+		recipients := slices.DeleteFunc(slices.Clone(settings.TriageActionUserIDs), func(id string) bool { return id == initiator })
 		readers := issueReaders(data, *issue, recipients)
 		for _, recipientID := range recipients {
 			if !readers[recipientID] {
@@ -1042,7 +1046,9 @@ func (s *server) receiveEmailIntake(w http.ResponseWriter, r *http.Request) {
 				return "", err
 			}
 		}
-		applyTriageRouting(data, &created, now)
+		// Nobody in the workspace initiated this delivery. Every designated
+		// reader can receive the triage notice, including the stored viewer.
+		routeTriageIssue(data, &created, now, "")
 		data.Issues = append([]domain.Issue{created}, data.Issues...)
 		data.EmailIntakeMessages = append(data.EmailIntakeMessages, domain.EmailIntakeMessage{ID: idgen.New("email_message_"), AddressID: address.ID, MessageID: input.MessageID, From: input.From, Subject: input.Subject, IssueID: created.ID, Status: "processed", ReceivedAt: now, ProcessedAt: &now})
 		requester := domain.User{ID: "email_requester", Name: "Email requester", DisplayName: "Email requester"}

@@ -545,6 +545,9 @@ func TestReviewNoticeGoesToTheNamedReviewers(t *testing.T) {
 	if _, err := instance.store.UpsertCodeHostAccount(t.Context(), domain.CodeHostAccount{ID: "cha_author_" + database.key, UserID: author.ID, CodeHost: domain.CodeHostGitLab, HostName: "gitlab.example.test", BaseURL: "https://gitlab.example.test", ExternalUserID: author.ID, Login: "author-login", AuthType: domain.CodeHostAuthPAT}); err != nil {
 		t.Fatal(err)
 	}
+	if got := deliver(t, instance, database, "author-only", event(7)); len(got) != 1 || got[author.ID] != author.ID {
+		t.Errorf("review without a matched reviewer: notices %v, want the linked author", got)
+	}
 	if got := deliver(t, instance, database, "known-author", event(3, login(reviewer))); len(got) != 1 || got[reviewer.ID] != author.ID {
 		t.Errorf("notices %v, want one to %s shown as the author %s", got, reviewer.ID, author.ID)
 	}
