@@ -126,7 +126,7 @@ func TestDocumentEditAsksForPresentTeam(t *testing.T) {
 			return id
 		}},
 		{"an admin and a document of an open team", outsideCaller, outsideUser, true, func(t *testing.T) string { return ofTeam(t, f.public) }},
-		{"an admin and a document of an archived team", outsideCaller, outsideUser, true, archived("", ofTeam)},
+		{"an admin and a document of an archived team", outsideCaller, outsideUser, false, archived("", ofTeam)},
 		{"an admin and a project of a team that members join by invitation", outsideCaller, outsideUser, true, func(t *testing.T) string {
 			return ofProject(t, f.openTeam(t, map[string]any{"membershipRestriction": "members"}))
 		}},
@@ -301,7 +301,7 @@ func TestDocumentRestoreAsksForPresentTeam(t *testing.T) {
 				name += "'s project"
 			}
 			create, after := gone(linked, purged)
-			tests = append(tests, restoreTest{name, outside, !linked || purged, create, after})
+			tests = append(tests, restoreTest{name, outside, purged, create, after})
 		}
 	}
 	for _, test := range tests {
@@ -446,6 +446,19 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 		filterBootstrapForAPIKey(&data, r)
 		return len(data.Documents) == 1 && s.projectedDocumentVisible(data, data.Documents[0]) && !apiKeyDocumentOutsideScope(r, data, data.Documents[0])
 	}
+	t.Run("current memberships replace the snapshot", func(t *testing.T) {
+		data := rows(domain.User{ID: viewer, Active: true}, "member", "private")
+		data.ViewerTeamIDs = []string{}
+		document := domain.Document{TeamIDs: []string{"private"}, Permissions: []domain.DocumentPermission{{SubjectType: "team", SubjectID: "private", Role: "editor"}}}
+		if role := documentRole(s, data, document); role != "none" {
+			t.Errorf("former member has role %q", role)
+		}
+		document.Permissions = nil
+		document.Creator = data.Viewer
+		if role := documentRole(s, data, document); role != "none" {
+			t.Errorf("creator without reading has role %q", role)
+		}
+	})
 	session := httptest.NewRequest(http.MethodGet, "/api/documents/document", nil)
 	limited := func(actor string, teams ...string) *http.Request {
 		key := domain.APIKey{ID: "key", Actor: actor, CreatorID: viewer, Scopes: []string{"read", "write"}, TeamRestriction: "selected", TeamIDs: teams}
