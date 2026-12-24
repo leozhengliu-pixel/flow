@@ -106,6 +106,20 @@ func TestStoredViewerCurrentRead(t *testing.T) {
 	}
 }
 
+func TestSoleOwnerBecomesAdmin(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws, id := t.Context(), f.data.Workspace.ID, f.data.Viewer.ID
+	if err := f.UpdateMemberRole(ctx, ws, id, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.UpdateMemberRole(ctx, ws, id, "member"); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("last administrator: %v", err)
+	}
+	if role, status, err := f.WorkspaceRole(ctx, ws, id); err != nil || role != "admin" || status != "active" {
+		t.Fatalf("role %q, status %q, %v", role, status, err)
+	}
+}
+
 func TestStoredViewerLastOwner(t *testing.T) {
 	for name, open := range loopAppendStoreOpeners(t) {
 		t.Run(name, func(t *testing.T) {

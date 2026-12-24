@@ -7,16 +7,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- A sole workspace owner can switch to the administrator role.
 - Erasing a workspace member checks that another active administrator will remain.
-
 - Accepting an invitation keeps an active member’s workspace role and adds the invited teams. Guests invited as members become members unless the directory manages their role.
 - A recorded suspension takes precedence over an earlier invitation.
 - Invitations can be accepted once. Flow checks that the invitation is still open and has not expired before saving changes.
-
 - When a team is moving, accepting an invitation can ask you to try again and leaves the invitation available.
-
 - Directory changes apply group roles to profiles and assign new administrators before changing the last administrator’s role.
-
 - Open project lists keep your place as team changes add or remove projects you can see.
 - Projects keeps the current rows after a failed background refresh and tries again when another edit arrives.
 - Project lists that load more as you scroll now refresh issue counts and hide deleted projects even when the refresh fails.

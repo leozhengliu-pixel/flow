@@ -1866,8 +1866,10 @@ func (s *SQLiteStore) UpdateMemberRole(ctx context.Context, workspaceID, userID,
 	if strings.EqualFold(current, role) {
 		return nil
 	}
-	if err := s.ensureAdminRemains(ctx, workspaceID, userID); err != nil {
-		return err
+	if !isWorkspaceAdminRole(role) {
+		if err := s.ensureAdminRemains(ctx, workspaceID, userID); err != nil {
+			return err
+		}
 	}
 	return s.writeMemberRole(ctx, workspaceID, userID, role, true)
 }
