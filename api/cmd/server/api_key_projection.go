@@ -115,7 +115,11 @@ func (s *server) queryAPIKeyNotifications(ctx context.Context, key domain.APIKey
 // This runs only on credential projections; cookie projections keep their
 // existing contract, including the paged metadata's zero issue counts.
 func redactAPIKeyReferences(data *domain.Bootstrap, key domain.APIKey) {
-	allowed := func(id string) bool { return slices.Contains(key.TeamIDs, id) }
+	redactAPIKeyReferencesForTeams(data, apiKeyTeamSet(key))
+}
+
+func redactAPIKeyReferencesForTeams(data *domain.Bootstrap, teams map[string]bool) {
+	allowed := func(id string) bool { return teams[id] }
 	users := []*domain.User{&data.Viewer}
 	for i := range data.Users {
 		users = append(users, &data.Users[i])

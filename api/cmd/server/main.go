@@ -1618,17 +1618,33 @@ func workspaceScope(scope string) bool {
 
 // Decide roles while all parent links and grants are still present. A
 // previously projected read already has its decisions from the original rows.
-func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, allowed func(string) bool) {
-	roles := store.NewDocumentRoleEvaluator(*data, &key)
+func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, teams map[string]bool) {
+	allowed := func(id string) bool { return teams[id] }
+	var roles *store.DocumentRoleEvaluator
+	single := len(data.Documents)+len(data.Trash) == 1
+	forDocument := func(doc domain.Document) *store.DocumentRoleEvaluator {
+		if roles == nil {
+			view := *data
+			if single {
+				view = store.DocumentRolePolicy(view, doc)
+			}
+			roles = store.NewSelectedDocumentRoleEvaluator(view, key.Actor == "app", teams)
+		}
+		return roles
+	}
 	save := !data.DocumentRolesProjected
 	data.DocumentRolesProjected = true
 	kept := data.Documents[:0]
 	for _, doc := range data.Documents {
-		if !roles.WithinKeyTeams(doc) {
-			continue
-		}
+		evaluator := forDocument(doc)
 		if save {
-			doc.ProjectedRole = roles.Role(doc)
+			var keep bool
+			doc.ProjectedRole, keep = evaluator.ProjectedRole(doc)
+			if !keep {
+				continue
+			}
+		} else if !evaluator.WithinKeyTeams(doc) {
+			continue
 		}
 		kept = append(kept, doc)
 	}
@@ -1643,7 +1659,7 @@ func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, allowed func(
 		if entry.ResourceType == "document" {
 			var doc domain.Document
 			if json.Unmarshal(entry.Payload, &doc) == nil {
-				if !roles.WithinKeyTeams(doc) {
+				if !forDocument(doc).WithinKeyTeams(doc) {
 					continue
 				}
 				if save {
@@ -1693,9 +1709,10 @@ func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 	if !apiKeyTeamRestrictionSelected(key) {
 		return
 	}
-	allowed := func(id string) bool { return slices.Contains(key.TeamIDs, id) }
+	teams := apiKeyTeamSet(key)
+	allowed := func(id string) bool { return teams[id] }
 	if len(data.Documents) > 0 || len(data.Trash) > 0 {
-		filterKeyDocuments(data, key, allowed)
+		filterKeyDocuments(data, key, teams)
 	}
 	data.Teams = slices.DeleteFunc(data.Teams, func(item domain.Team) bool { return !allowed(item.ID) })
 	data.States = slices.DeleteFunc(data.States, func(item domain.WorkflowState) bool { return item.TeamID != "" && !allowed(item.TeamID) })
@@ -1875,7 +1892,7 @@ func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 	data.Webhooks = slices.DeleteFunc(data.Webhooks, func(item domain.Webhook) bool {
 		return !webhookWithinKeyTeams(item, key)
 	})
-	applyAPIKeyProjection(data, key)
+	applyAPIKeyProjectionWithTeams(data, key, teams)
 }
 
 func (s *server) updateWorkspaceSettings(w http.ResponseWriter, r *http.Request) {

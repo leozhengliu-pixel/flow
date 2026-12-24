@@ -513,11 +513,14 @@ func collaborationCredentialDocument(document domain.Document, key *domain.APIKe
 }
 
 func documentWithinKeyTeams(document domain.Document, key *domain.APIKey, links *DocumentLinkScope) bool {
-	allowed := func(id string) bool { return slices.Contains(key.TeamIDs, id) }
+	return documentInSelectedTeams(document, key.Actor == "app", links, func(id string) bool { return slices.Contains(key.TeamIDs, id) })
+}
+
+func documentInSelectedTeams(document domain.Document, app bool, links *DocumentLinkScope, allowed func(string) bool) bool {
 	if len(document.TeamIDs) > 0 {
 		return slices.ContainsFunc(document.TeamIDs, allowed)
 	}
-	if key.Actor != "app" || !slices.ContainsFunc(document.InheritedTeamIDs, allowed) {
+	if !app || !slices.ContainsFunc(document.InheritedTeamIDs, allowed) {
 		return false
 	}
 	closed := links.ClosedTeams(document)

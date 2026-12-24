@@ -499,13 +499,21 @@ func apiKeyTrashOutsideScope(r *http.Request, data domain.Bootstrap, entry domai
 // projection. API keys are often narrower than the creator's membership, so
 // returning the unrestricted bootstrap would expose unrelated resources.
 func applyAPIKeyProjection(data *domain.Bootstrap, key domain.APIKey) {
-	filterApplicationScopeProjection(data, key)
-	if !apiKeyTeamRestrictionSelected(key) {
-		return
-	}
+	applyAPIKeyProjectionWithTeams(data, key, apiKeyTeamSet(key))
+}
+
+func apiKeyTeamSet(key domain.APIKey) map[string]bool {
 	allowed := make(map[string]bool, len(key.TeamIDs))
 	for _, id := range key.TeamIDs {
 		allowed[id] = true
+	}
+	return allowed
+}
+
+func applyAPIKeyProjectionWithTeams(data *domain.Bootstrap, key domain.APIKey, allowed map[string]bool) {
+	filterApplicationScopeProjection(data, key)
+	if !apiKeyTeamRestrictionSelected(key) {
+		return
 	}
 	data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return !allowed[team.ID] })
 	data.Issues = slices.DeleteFunc(data.Issues, func(issue domain.Issue) bool { return !allowed[issue.Team.ID] })
@@ -658,7 +666,7 @@ func applyAPIKeyProjection(data *domain.Bootstrap, key domain.APIKey) {
 		})
 		saveSettingCollection(data, meetingsSettingsKey, meetings)
 	}
-	redactAPIKeyReferences(data, key)
+	redactAPIKeyReferencesForTeams(data, allowed)
 }
 
 type teamMembershipUpdateInput struct {
