@@ -662,6 +662,7 @@ func (h *realtimeHub) presenceCleanupDue(workspace string, interval time.Duratio
 func (s *server) matchStreamWorkspace(w http.ResponseWriter, r *http.Request, key, expected string) bool {
 	id, err := s.store.WorkspaceIDForKey(r.Context(), key)
 	if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
+		setRetryAfter(w, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "Workspace is temporarily unavailable")
 		return false
 	}
@@ -683,6 +684,7 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(ctx)
 	const openingShare = 4 << 20
 	if err := s.realtime.budget.wait(r.Context(), openingShare); err != nil {
+		setRetryAfter(w, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
 		return
 	}
@@ -704,6 +706,7 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	presence, err := s.snapshotPresence(r.Context(), workspace)
 	if err != nil {
+		setRetryAfter(w, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "Presence is temporarily unavailable")
 		return
 	}
@@ -730,15 +733,14 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	var head int64
 	if negotiated {
 		journalHead, err := s.store.RecordJournalHead(r.Context(), metadata.Workspace.ID)
+		if err == nil {
+			head, err = strconv.ParseInt(journalHead, 10, 64)
+		}
 		if err != nil {
 			if !writeStoreReadUnavailable(w, err) {
+				setRetryAfter(w, busyDeadlineRetryAfter)
 				writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
 			}
-			return
-		}
-		head, err = strconv.ParseInt(journalHead, 10, 64)
-		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
 			return
 		}
 		cursor := head

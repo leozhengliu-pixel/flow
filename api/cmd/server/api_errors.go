@@ -5,11 +5,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -243,18 +241,6 @@ func (w *apiErrorWriter) finish(r *http.Request) {
 	header.Del("Content-Disposition")
 	header.Set("Content-Type", "application/json; charset=utf-8")
 	header.Set("X-Content-Type-Options", "nosniff")
-	if w.status == http.StatusServiceUnavailable && r.Method == http.MethodGet && r.URL.Path == "/api/realtime/events" {
-		// Openings can be refused before the stream handler runs. Give HTTP
-		// and stream readers the same delay and keep the error as a comment
-		// so it dispatches no event and leaves the resume cursor alone.
-		seconds, err := strconv.Atoi(header.Get("Retry-After"))
-		if err != nil || seconds <= 0 {
-			setRetryAfter(w, busyDeadlineRetryAfter)
-			seconds = int(busyDeadlineRetryAfter / time.Second)
-		}
-		header.Set("Content-Type", "text/event-stream")
-		body = fmt.Appendf(nil, "retry: %d\n: %s\n\n", seconds*1000, bytes.TrimSpace(body))
-	}
 	w.ResponseWriter.WriteHeader(w.status)
 	if r.Method != http.MethodHead {
 		_, _ = w.ResponseWriter.Write(body)

@@ -13,7 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
+
+	"github.com/alicebob/miniredis/v2"
 )
 
 // fillRealtimeBudget leaves room for the share of one opening and no more.
@@ -26,25 +30,16 @@ func fillRealtimeBudget(t *testing.T, budget *realtimeBudget, left int64) {
 	t.Cleanup(func() { budget.release(held) })
 }
 
-func checkStreamOpeningRetry(t *testing.T, response *http.Response, delay time.Duration) {
+func checkStreamOpeningRetry(t *testing.T, r *http.Request, handler http.HandlerFunc, message string) {
 	t.Helper()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	retry := response.Header.Get("Retry-After")
-	if response.StatusCode != http.StatusServiceUnavailable || retry != fmt.Sprint(int(delay/time.Second)) ||
-		response.Header.Get("Content-Type") != "text/event-stream" {
-		t.Fatalf("opening returned %d, Retry-After %q, type %q", response.StatusCode, retry, response.Header.Get("Content-Type"))
-	}
-	var fields []string
-	for _, line := range strings.Split(string(body), "\n") {
-		if line != "" && !strings.HasPrefix(line, ":") {
-			fields = append(fields, line)
-		}
-	}
-	if !strings.HasSuffix(string(body), "\n\n") || len(fields) != 1 || fields[0] != fmt.Sprintf("retry: %d", delay.Milliseconds()) {
-		t.Fatalf("expected only a retry field, got %q", fields)
+	w := httptest.NewRecorder()
+	requestLog(nil, apiErrorEnvelope(handler)).ServeHTTP(w, r)
+	assertRetryableOutage(t, w)
+	body := decodeErrorBody(t, w)
+	if !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") || body["error"] != message ||
+		body["type"] != apiErrorUnavailable || body["code"] != apiErrorUnavailable ||
+		body["requestId"] != w.Header().Get("X-Request-ID") || body["requestId"] == "" {
+		t.Fatalf("unexpected opening error: %s", w.Body.String())
 	}
 }
 
@@ -56,30 +51,70 @@ func TestStreamOpeningRetryWhenBudgetIsFull(t *testing.T) {
 	defer cancel()
 	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/realtime/events", nil)
 	r.Header.Set("Last-Event-ID", "42")
-	w := httptest.NewRecorder()
-	apiErrorEnvelope(http.HandlerFunc(s.realtimeEvents)).ServeHTTP(w, r)
-	response := w.Result()
-	defer response.Body.Close()
-	checkStreamOpeningRetry(t, response, busyDeadlineRetryAfter)
+	checkStreamOpeningRetry(t, r, s.realtimeEvents, "Realtime is temporarily unavailable")
 }
 
 func TestStreamOpeningRetryDuringAuthentication(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/api/realtime/events?sync=2", nil)
+	checkStreamOpeningRetry(t, r, func(w http.ResponseWriter, r *http.Request) {
+		failure := (&server{}).workspaceAuthenticationFailure(r.Context(), "", domain.Bootstrap{}, "", policyPrincipal{err: context.Canceled}, false)
+		failure.write(w)
+	}, "could not validate authentication policy")
+	checkStreamOpeningRetry(t, r, func(w http.ResponseWriter, _ *http.Request) {
+		writeAuthCheckFailure(w, context.DeadlineExceeded)
+	}, databaseUnavailableMessage)
+
+	w := httptest.NewRecorder()
 	handler := apiErrorEnvelope(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeAuthCheckFailure(w, context.DeadlineExceeded)
 	}))
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/realtime/events?sync=2", nil))
-	assertDatabaseOutage(t, w)
-	response := w.Result()
-	defer response.Body.Close()
-	checkStreamOpeningRetry(t, response, busyDeadlineRetryAfter)
-
-	w = httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/realtime/presence", nil))
 	assertDatabaseOutage(t, w)
-	if !json.Valid(w.Body.Bytes()) {
-		t.Fatal("expected a JSON error for the roster request")
-	}
+	decodeErrorBody(t, w)
+}
+
+func TestStreamOpeningRetryDuringReads(t *testing.T) {
+	d := newScaleDatabase(t)
+	s := &server{store: d.repo, realtime: newTestRealtimeHub(t)}
+	cleanupTestServer(t, s)
+	t.Run("workspace", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		r := scaleRequest(d.key, d.users[0]).WithContext(ctx)
+		checkStreamOpeningRetry(t, r, func(w http.ResponseWriter, r *http.Request) {
+			s.matchStreamWorkspace(w, r, d.key, d.workspaceID)
+		}, "Workspace is temporarily unavailable")
+	})
+	t.Run("journal", func(t *testing.T) {
+		r := scaleRequest(d.key, d.users[0])
+		r.URL.RawQuery += "&sync=2"
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+			if strings.Contains(q, "SELECT head FROM workspace_record_journal_heads") {
+				cancel()
+			}
+		})
+		checkStreamOpeningRetry(t, r.WithContext(ctx), s.realtimeEvents, "Realtime is temporarily unavailable")
+		if ctx.Err() != context.Canceled {
+			t.Fatal("the journal head read was not reached")
+		}
+	})
+	t.Run("presence", func(t *testing.T) {
+		redis := miniredis.RunT(t)
+		coordinator, err := coordination.Open(t.Context(), coordination.Config{Mode: "standalone", Addrs: []string{redis.Addr()}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := coordinator.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s.coordinator = coordinator
+		r := scaleRequest(d.key, d.users[0])
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		checkStreamOpeningRetry(t, r.WithContext(ctx), s.realtimeEvents, "Presence is temporarily unavailable")
+	})
 }
 
 // A stream that is let in gets its first frame and stays open, even when the
@@ -162,7 +197,11 @@ func TestStreamRefusesAFirstFrameWithoutRoom(t *testing.T) {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 200))
 		t.Fatalf("answered %d, Retry-After %q, %q", response.StatusCode, response.Header.Get("Retry-After"), body)
 	}
-	checkStreamOpeningRetry(t, response, time.Second)
+	var body apiErrorBody
+	if response.Header.Get("Retry-After") != "1" || !strings.HasPrefix(response.Header.Get("Content-Type"), "application/json") ||
+		json.NewDecoder(response.Body).Decode(&body) != nil || body.Type != apiErrorUnavailable || body.Code != apiErrorUnavailable {
+		t.Fatal("expected the one-second retry and a JSON unavailable error")
+	}
 }
 
 // Fifty streams that open at the same moment all get their first frame on
