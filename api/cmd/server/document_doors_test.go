@@ -446,7 +446,11 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 			t.Helper()
 			key := domain.APIKey{CreatorID: user.ID, Scopes: scopes, TeamRestriction: "selected", TeamIDs: []string{f.public}}
 			actor := mcpActor{WorkspaceKey: f.key, User: user, APIKey: key}
-			view, err := f.service.mcpWorkspaceDataFrom(t.Context(), actor, paged)
+			ctx := workspaceFixtureContext(t.Context())
+			if err := f.service.ensureCurrentWorkspace(ctx, actor.WorkspaceKey); err != nil {
+				t.Fatal(err)
+			}
+			view, err := f.service.mcpWorkspaceDataFrom(ctx, actor, paged)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -456,7 +460,7 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 					t.Fatalf("%s: expected projected role %q, got %+v (%v)", id, want, doc, err)
 				}
 				if want == "owner" {
-					result, err := f.service.saveMCPDocument(t.Context(), actor, view, map[string]any{"id": id, "title": doc.Title})
+					result, err := f.service.saveMCPDocument(ctx, actor, view, map[string]any{"id": id, "title": doc.Title})
 					receipt, _ := result.(map[string]any)
 					if err != nil || receipt["unchanged"] != true {
 						t.Errorf("%s: expected unchanged receipt, err %v", id, err)
