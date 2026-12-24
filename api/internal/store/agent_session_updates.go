@@ -55,7 +55,7 @@ func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id 
 		if err != nil {
 			return task, err
 		}
-		query := `UPDATE application_agent_tasks SET data=?,stale_at=? WHERE workspace_key=? AND id=? AND version=? AND archived_at='' AND data=?`
+		query := `UPDATE application_agent_tasks SET data=?,stale_at=? WHERE workspace_key=? AND id=? AND version=? AND archived_at='' AND ` + s.agentTaskDataMatch()
 		args := []any{raw, agentTaskStaleAt(task), workspace, id, task.Version, stored.raw}
 		if lease != nil {
 			query += " AND lease_until=?"

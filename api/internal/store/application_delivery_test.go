@@ -168,3 +168,65 @@ func TestApplicationDeliveryDueOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestApplicationDeliveryTextTask(t *testing.T) {
+	repo := openPreparationDatabase(t, preparationDatabase(t))
+	defer repo.Close()
+	ctx := t.Context()
+	task := domain.AgentTask{ID: "mention_text", WorkspaceKey: "test-workspace", IssueID: "issue_1", AppUserID: "app", Prompt: "Résumé 你好"}
+	if err := repo.CreateMentionTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	asText := func() {
+		t.Helper()
+		var raw string
+		if err := repo.db.QueryRowContext(ctx, "SELECT data FROM application_agent_tasks WHERE id=?", task.ID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		value := "?"
+		if repo.dialect == "postgres" {
+			value = "convert_to(?,'UTF8')"
+		}
+		if _, err := repo.db.ExecContext(ctx, "UPDATE application_agent_tasks SET data="+value+" WHERE id=?", raw, task.ID); err != nil {
+			t.Fatal(err)
+		}
+		if repo.dialect == "sqlite" {
+			var kind string
+			if err := repo.db.QueryRowContext(ctx, "SELECT typeof(data) FROM application_agent_tasks WHERE id=?", task.ID).Scan(&kind); err != nil || kind != "text" {
+				t.Fatalf("stored as %q (%v)", kind, err)
+			}
+		}
+		if repo.dialect == "mysql" {
+			var column, parameter string
+			var equal bool
+			if err := repo.db.QueryRowContext(ctx, "SELECT CHARSET(data),CHARSET(?),data=? FROM application_agent_tasks WHERE id=?", []byte(raw), []byte(raw), task.ID).Scan(&column, &parameter, &equal); err != nil || column != "binary" || parameter != "binary" || !equal {
+				t.Fatalf("column %s parameter %s equal %t (%v)", column, parameter, equal, err)
+			}
+			t.Logf("column %s parameter %s", column, parameter)
+		}
+	}
+	asText()
+	if _, err := repo.UpdateAgentTaskSession(ctx, task.WorkspaceKey, task.ID, func(current *domain.AgentTask) error {
+		current.Prompt += "!"
+		return nil
+	}); err != nil {
+		t.Errorf("session update: %v", err)
+	}
+	for i, want := range []string{"pending", "pending", "pending", "error"} {
+		asText()
+		next, err := repo.AgentTask(ctx, task.WorkspaceKey, task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := repo.ClaimApplicationTask(ctx, &next); !ok || err != nil {
+			t.Fatalf("claim: %t (%v)", ok, err)
+		}
+		if err := repo.FinishApplicationDelivery(ctx, next, false); err != nil {
+			t.Fatalf("attempt %d: %v", i+1, err)
+		}
+		current, err := repo.AgentTask(ctx, task.WorkspaceKey, task.ID)
+		if err != nil || current.Status != want || current.Prompt != task.Prompt+"!" {
+			t.Fatalf("attempt %d: status %s, prompt %q (%v)", i+1, current.Status, current.Prompt, err)
+		}
+	}
+}

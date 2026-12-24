@@ -1124,6 +1124,7 @@ dialect	./internal/store	TestAppendingRejectsAndRollsBack
 dialect	./internal/store	TestApplicationDeliveryDueOrder
 dialect	./internal/store	TestApplicationDeliveryFailedSends
 dialect	./internal/store	TestApplicationDeliveryLeaseTakeover
+dialect	./internal/store	TestApplicationDeliveryTextTask
 dialect	./internal/store	TestApplicationIdentityIDsAllocations
 dialect	./internal/store	TestApplicationIdentityIDsBounds
 dialect	./internal/store	TestApplicationIdentityIDsOwnership

@@ -140,6 +140,14 @@ func (s *SQLiteStore) AgentTask(ctx context.Context, workspace, id string) (doma
 	return task.AgentTask, err
 }
 
+// A SQLite BLOB column can also contain text. Compare the bytes in either case.
+func (s *SQLiteStore) agentTaskDataMatch() string {
+	if s.dialect == "sqlite" {
+		return "CAST(data AS BLOB)=?"
+	}
+	return "data=?"
+}
+
 func (s *SQLiteStore) storedAgentTask(ctx context.Context, workspace, id string) (storedAgentTask, error) {
 	return scanStoredAgentTask(s.db.QueryRowContext(ctx, `SELECT `+agentTaskColumns+` FROM application_agent_tasks WHERE workspace_key=? AND id=?`, workspace, id).Scan)
 }
@@ -512,7 +520,7 @@ func (s *SQLiteStore) FinishApplicationDelivery(ctx context.Context, task domain
 	if err != nil {
 		return err
 	}
-	return applicationDeliveryResult(s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET lease_until='',next_attempt=?,data=? WHERE id=? AND version=? AND lease_until=? AND lease_until>? AND archived_at='' AND data=?`,
+	return applicationDeliveryResult(s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET lease_until='',next_attempt=?,data=? WHERE id=? AND version=? AND lease_until=? AND lease_until>? AND archived_at='' AND `+s.agentTaskDataMatch(),
 		formatStoredTime(when), raw, task.ID, task.Version, task.DeliveryLease, formatStoredTime(time.Now()), current.raw))
 }
 
