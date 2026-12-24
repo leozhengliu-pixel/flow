@@ -1,0 +1,228 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+func oneUnreadNotice(t *testing.T, f *scaleServerFixture, recipient *http.Client, resource string) domain.Notification {
+	t.Helper()
+	page := authRequest[domain.NotificationList](t, recipient, "GET", f.host.URL+"/api/notifications?includeDeleted=true&includeArchived=true", nil, f.data.Workspace.URLKey, 200)
+	var matches []domain.Notification
+	for _, n := range page.Notifications {
+		if n.IssueID == resource || n.ProjectID == resource {
+			matches = append(matches, n)
+		}
+	}
+	if len(matches) != 1 || matches[0].ReadAt != nil || matches[0].ArchivedAt != nil || matches[0].DeletedAt != nil {
+		t.Fatalf("want one unread notification for %s, got %+v", resource, matches)
+	}
+	return matches[0]
+}
+
+func TestIssueInboxMergedActivity(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	f := scaleNewServerFixture(t, scaleServerStore(t))
+	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	api := f.host.URL + "/api/"
+	// The creator subscribes automatically. A different person's edits
+	// enter the activity history even in the first three minutes.
+	recipient, _ := f.join(t, "Subscriber", "member", team)
+	create := func(t *testing.T, title string) domain.Issue {
+		t.Helper()
+		return authRequest[domain.Issue](t, recipient, "POST", api+"issue-records", map[string]string{"title": title, "teamId": team}, workspace, 201)
+	}
+	for _, action := range []string{"read", "archived", "deleted", "batch", "outside window", "snoozed"} {
+		t.Run(action, func(t *testing.T) {
+			issue := create(t, action)
+			edit := func(title string) {
+				t.Helper()
+				update := map[string]string{"title": title}
+				if action == "batch" {
+					authRequest[[]domain.Issue](t, f.admin, "POST", api+"issues/batch", map[string]any{"issueIds": []string{issue.ID}, "update": update}, workspace, 200)
+				} else {
+					authRequest[domain.Issue](t, f.admin, "PATCH", api+"issue-records/"+issue.ID, update, workspace, 200)
+				}
+			}
+			edit("First edit")
+			first := oneUnreadNotice(t, f, recipient, issue.ID)
+			if action == "snoozed" {
+				until := time.Now().UTC().Add(time.Hour)
+				changed := authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+first.ID, map[string]any{"read": true, "favorite": true, "snoozedUntil": until}, workspace, 200)
+				if changed.ReadAt == nil || changed.SnoozedUntil == nil || !changed.Favorite || changed.FavoritedAt == nil {
+					t.Fatal("expected a read, snoozed favorite")
+				}
+			} else if action == "outside window" {
+				// Only the newest 1,000 notifications for the issue are loaded.
+				if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.notifications", issue.ID, nil, func(data *domain.Bootstrap) error {
+					for i := range 1000 {
+						n := first
+						n.ID, n.RecipientID = fmt.Sprintf("newer-%d", i), f.data.Viewer.ID
+						n.CreatedAt = first.CreatedAt.Add(time.Second)
+						data.Notifications = append(data.Notifications, n)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				field := action
+				if field == "batch" {
+					field = "read"
+				}
+				changed := authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+first.ID, map[string]bool{field: true}, workspace, 200)
+				if field == "read" && changed.ReadAt == nil || field == "archived" && changed.ArchivedAt == nil || field == "deleted" && changed.DeletedAt == nil {
+					t.Fatalf("notification did not become %s", field)
+				}
+			}
+			edit("Second edit")
+			if got := oneUnreadNotice(t, f, recipient, issue.ID); got.ID != first.ID || !got.UpdatedAt.After(first.UpdatedAt) || got.SnoozedUntil != nil || got.Favorite || got.FavoritedAt != nil {
+				t.Fatalf("expected a new occurrence of %s, got %+v", first.ID, got)
+			}
+		})
+	}
+	t.Run("parent", func(t *testing.T) {
+		authRequest[any](t, f.admin, "PATCH", api+"teams/"+team+"/settings", map[string]bool{"autoCloseParents": true}, workspace, 200)
+		states := authRequest[[]domain.WorkflowState](t, f.admin, "GET", api+"teams/"+team+"/states", nil, workspace, 200)
+		state := map[string]string{}
+		for _, s := range states {
+			if !s.Reserved {
+				state[s.Type] = s.ID
+			}
+		}
+		parent := create(t, "Parent")
+		child := authRequest[domain.Issue](t, recipient, "POST", api+"issue-records", map[string]string{"teamId": team, "title": "Child", "parentId": parent.ID}, workspace, 201)
+		authRequest[domain.Issue](t, f.admin, "PATCH", api+"issue-records/"+parent.ID, map[string]string{"stateId": state["started"]}, workspace, 200)
+		first := oneUnreadNotice(t, f, recipient, parent.ID)
+		authRequest[domain.Issue](t, f.admin, "PATCH", api+"issue-records/"+child.ID, map[string]string{"stateId": state["completed"]}, workspace, 200)
+		closed := authRequest[domain.Issue](t, f.admin, "GET", api+"issue-records/"+parent.ID, nil, workspace, 200)
+		got := oneUnreadNotice(t, f, recipient, parent.ID)
+		if closed.State.Type != "completed" || got.ID != first.ID || !got.UpdatedAt.After(first.UpdatedAt) {
+			t.Fatalf("parent state %s, expected updated notice %s, got %+v", closed.State.Type, first.ID, got)
+		}
+	})
+}
+
+func TestAdvancedScheduleReplacesDeletedReminder(t *testing.T) {
+	f := scaleNewServerFixture(t, scaleServerStore(t))
+	workspace, api := f.data.Workspace.URLKey, f.host.URL+"/api/"
+	project := authRequest[domain.Project](t, f.admin, "POST", api+"projects", map[string]any{
+		"name": "Scheduled", "updateCadence": "weekly", "teamIds": []string{f.data.Teams[0].ID}, "leadId": f.data.Viewer.ID,
+	}, workspace, 201)
+	ctx := store.WithColdWork(t.Context(), "delivery-scheduler")
+	now := project.CreatedAt.Add(8 * 24 * time.Hour)
+	if err := f.srv.maintainAdvancedSchedulesAt(ctx, workspace, now); err != nil {
+		t.Fatal(err)
+	}
+	first := oneUnreadNotice(t, f, f.admin, project.ID)
+	if first.Type != "projectUpdateReminder" {
+		t.Fatal(first.Type)
+	}
+	deleted := authRequest[domain.Notification](t, f.admin, "PATCH", api+"notifications/"+first.ID, map[string]bool{"deleted": true}, workspace, 200)
+	if deleted.DeletedAt == nil {
+		t.Fatal("reminder still active")
+	}
+	if err := f.srv.maintainAdvancedSchedulesAt(ctx, workspace, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := oneUnreadNotice(t, f, f.admin, project.ID); got.ID != first.ID || !got.UpdatedAt.After(first.UpdatedAt) {
+		t.Fatalf("expected refreshed reminder %s, got %+v", first.ID, got)
+	}
+}
+
+// Delivery selection follows the notice read and precedes the first issue
+// write. Commit a read on a second connection at exactly that point.
+func TestIssueInboxReadBeforeEditLock(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	cfg := scaleTestDatabaseConfig(t, store.DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "inbox.db")}, 4)
+	open := func() *store.SQLiteStore {
+		repo, err := store.OpenDatabase(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = repo.Close() })
+		return repo
+	}
+	f := scaleNewServerFixture(t, open())
+	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	recipient, user := f.join(t, "Subscriber", "member", team)
+	peer := open()
+	api := f.host.URL + "/api/"
+	for _, action := range []string{"single", "markRead", "markAllRead", "favorite", "snooze"} {
+		t.Run(action, func(t *testing.T) {
+			issue := authRequest[domain.Issue](t, recipient, "POST", api+"issue-records", map[string]string{"teamId": team, "title": action}, workspace, 201)
+			path := api + "issue-records/" + issue.ID
+			authRequest[domain.Issue](t, f.admin, "PATCH", path, map[string]string{"title": "First"}, workspace, 200)
+			first := oneUnreadNotice(t, f, recipient, issue.ID)
+			switch action {
+			case "favorite":
+				authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+first.ID, map[string]bool{"favorite": true}, workspace, 200)
+			case "snooze":
+				authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+first.ID, map[string]time.Time{"snoozedUntil": time.Now().UTC().Add(time.Hour)}, workspace, 200)
+			}
+			method, body := "PATCH", `{"title":"Second"}`
+			if action == "markAllRead" {
+				method, path, body = "POST", api+"issues/batch", fmt.Sprintf(`{"issueIds":[%q],"update":{"title":"Second"}}`, issue.ID)
+			}
+			r := httptest.NewRequest(method, path, strings.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("X-Workspace-Key", workspace)
+			for _, cookie := range f.admin.Jar.Cookies(r.URL) {
+				r.AddCookie(cookie)
+			}
+			read, locks := false, 0
+			ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if strings.HasPrefix(q, "SELECT id,data") && len(args) > 1 && args[1] == "notification" {
+					locks++
+				}
+				if read || !strings.Contains(q, "kind='delivery' AND parent_id IN (") {
+					return
+				}
+				read = true
+				if action == "single" || action == "favorite" {
+					n, err := peer.UpdateNotificationRecord(t.Context(), workspace, user.ID, first.ID, "notification.updated", nil, func(n *domain.Notification) {
+						now := time.Now().UTC()
+						n.ReadAt, n.UpdatedAt = &now, now
+					})
+					if err != nil || n.ReadAt == nil {
+						t.Errorf("single read: %v", err)
+					}
+					return
+				}
+				input := domain.NotificationBatchInput{Action: action}
+				if action == "markRead" || action == "snooze" {
+					input.Action = "markRead"
+					input.IDs = []string{first.ID}
+				}
+				if count, err := peer.BatchNotificationRecords(t.Context(), workspace, user.ID, input, nil); err != nil || count < 1 {
+					t.Errorf("batch matched %d: %v", count, err)
+				}
+			})
+			w := httptest.NewRecorder()
+			f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
+			expected := 1
+			if action == "favorite" || action == "snooze" {
+				expected = 2
+			}
+			if w.Code != 200 || !read || locks == 0 || cfg.Driver != "sqlite" && locks != expected {
+				t.Fatalf("status %d, read %t, locks %d", w.Code, read, locks)
+			}
+			got := oneUnreadNotice(t, f, recipient, issue.ID)
+			if got.ID != first.ID || got.OccurrenceCount != 1 || !got.CreatedAt.After(first.CreatedAt) || got.Favorite || got.FavoritedAt != nil || got.SnoozedUntil != nil {
+				t.Fatal("expected one fresh unread occurrence without old recipient settings")
+			}
+			next := authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+got.ID, map[string]bool{"read": true}, workspace, 200)
+			if next.ReadAt == nil {
+				t.Fatal("later read missing")
+			}
+		})
+	}
+}

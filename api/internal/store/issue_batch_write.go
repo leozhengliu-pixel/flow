@@ -514,6 +514,9 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		defer tx.Rollback()
+		if err := tx.reserveInboxRetry(ctx); err != nil {
+			return err
+		}
 		if s.metadataResidency.requireCoverage {
 			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 				return err
@@ -571,6 +574,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		data.Activities = map[string][]domain.ActivityEvent{}
 		data.Notifications = []domain.Notification{}
 		data.NotificationDeliveries = []domain.NotificationDelivery{}
+		tx.beginIssueInbox()
 		attempt.content = s.newIssueChildContentRows(tx, workspace)
 		if len(keys) != 0 {
 			content, err := attempt.content.loadMutationScope(ctx, keys)
@@ -581,10 +585,6 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			data.Notifications, data.NotificationDeliveries = content.Notifications, content.NotificationDeliveries
 		}
 		traceMark(ctx, "batch-content")
-		oldDeliveries := make(map[string]bool, len(data.NotificationDeliveries))
-		for _, delivery := range data.NotificationDeliveries {
-			oldDeliveries[delivery.ID] = true
-		}
 		selected, err := boundedDiscussionEventSource(ctx, cloned, data)
 		if err != nil {
 			return err
@@ -701,7 +701,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		}
 		transferred = true
 		traceMark(ctx, "load")
-		aggregate, callbackErr := mutate(&data)
+		aggregate, callbackErr := tx.mutateWithIssueInbox(&data, mutate)
 		releaseCallbackEncoding()
 		data.FormerMembers, data.IssueReaders, data.CollaborationUpdates, data.CollaborationWork = nil, nil, nil, nil
 		if err := attempt.lookups.check(); err != nil {
@@ -767,19 +767,8 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		if err := syncContentRecords(writeCtx, tx, workspace, "activity", data.Activities, data, keys); err != nil {
 			return err
 		}
-		if err := syncContentRecords(writeCtx, tx, workspace, "notification", notificationRecords(data.Notifications), data, keys); err != nil {
+		if err := tx.writeIssueInbox(writeCtx, workspace, data); err != nil {
 			return err
-		}
-		for _, delivery := range data.NotificationDeliveries {
-			delete(oldDeliveries, delivery.ID)
-			if err := writeContentRecord(writeCtx, tx, workspace, "delivery", "", delivery); err != nil {
-				return err
-			}
-		}
-		for id := range oldDeliveries {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`, workspace, id); err != nil {
-				return err
-			}
 		}
 		releaseContentEncoding()
 		patches := map[string]metadataAggregateNode{}

@@ -322,7 +322,7 @@ func TestScaleNotificationCredentialBinding(t *testing.T) {
 func TestScaleWriterCoverageNotificationState(t *testing.T) {
 	writers := map[string]string{
 		"writeContentRecord": "content_records.go", "writeContentRecordRows": "content_records.go", "syncContentRecordsFrom": "content_records.go", "persistWorkspaceTx": "sqlite.go", "UpdateNotificationRecord": "notification_record_mutation.go",
-		"BatchNotificationRecords": "notification_batch.go", "ErasePersonFromWorkspace": "personal_data.go", "scrubPersonCopies": "personal_data.go",
+		"writeInboxPart": "issue_inbox.go", "BatchNotificationRecords": "notification_batch.go", "ErasePersonFromWorkspace": "personal_data.go", "scrubPersonCopies": "personal_data.go",
 		"deleteTeamOwnedIssueRecords": "team_deletion.go", "PurgeWorkspaceRows": "workspace_purge.go", "moveWorkspaceKeyRows": "workspace_rename.go", "rewriteWorkspaceKeyJSON": "workspace_rename.go",
 	}
 	got := NotificationStateWriters()

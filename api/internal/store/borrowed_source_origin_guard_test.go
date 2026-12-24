@@ -199,7 +199,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "63ad07903530acd64505632d541038a95076263965120ce4c66ef4675407ea2d",
+		"../../cmd/server/main.go":               "2fe6cd29eac049db83e485d16cc9400936ade6421c2371cc62d0011e81c6eed7",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "d8c7e1b578dd52051e2138eedb9cf6a4356899b687b069bbf2899b893c3e61db",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -230,7 +230,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Reject a delayed profile edit using the existing callback image before changing the workspace.
 		"../../cmd/server/settings_features.go": "f9e1e525051294f4984b9aeb1711ffc7c57f576cadaaaf3243a88848a1b581ff",
 		"authz_epoch.go":                        "63d55437bda4d9f8f27f2d7fdc8ca9d0636c07f7af6f1276482d3817f10165af",
-		"content_records.go":                    "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
+		"content_records.go":                    "8835a005ba14b1f8a725eba4407dddf1ac51952f1b1327994f6b31311dcff25e",
 		// The transaction-local project marker contains only four record key strings.
 		// Search startup checks and transaction-local mode flags carry no workspace read handles.
 		// The document admission queue stores keys and waiters, with no borrowed metadata source.
@@ -238,7 +238,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Remember explicit read-only repeatable reads on network transactions without retaining or borrowing a source.
 		// The load-test hook samples the selected pool without retaining the caller or its source.
 		// The numbering pool choice preserves the rejection of bound workspace reads.
-		"database.go":               "c399b71a9c3c6526548ce5276ad06b294ba2394559acb4b2f7aa5a814e114579",
+		"database.go":               "ab7df23891efae82a85bace34fb9429b353e3ef6549456820f77f9bb0ccf0775",
 		"issue_access_metadata.go":  "471353ced56da42dd98851892f8971bea2b9e3d2f856f74a9f8fc66f6ee1ba48",
 		"metadata_decode.go":        "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":         "aa2f0bc0f323267c127a28815dbbdeb653246ee9bed7589ddba2c25ac495f621",

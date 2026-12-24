@@ -44,7 +44,7 @@ type NotificationStateCoverage struct {
 func NotificationStateWriters() []string {
 	return []string{
 		"writeContentRecord", "writeContentRecordRows", "syncContentRecordsFrom", "persistWorkspaceTx", "UpdateNotificationRecord",
-		"BatchNotificationRecords", "ErasePersonFromWorkspace", "scrubPersonCopies",
+		"writeInboxPart", "BatchNotificationRecords", "ErasePersonFromWorkspace", "scrubPersonCopies",
 		"deleteTeamOwnedIssueRecords", "PurgeWorkspaceRows", "moveWorkspaceKeyRows", "rewriteWorkspaceKeyJSON",
 	}
 }

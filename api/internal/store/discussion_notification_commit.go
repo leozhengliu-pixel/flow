@@ -229,6 +229,7 @@ func (r *boundedDiscussionAttempt) mergeNativeNotifications(ctx context.Context,
 	if err := rows.owner.reserve(ctx, 2*(commentHistoryLimit+1)*4096); err != nil {
 		return err
 	}
+	tx.beginIssueInbox()
 	groups, err := discoverCommentGroups(ctx, rows, issue, cutoff, audience)
 	if err != nil {
 		return err
@@ -331,6 +332,9 @@ func (r *boundedDiscussionAttempt) mergeNativeNotifications(ctx context.Context,
 	}
 	data.FormerMembers = func() map[string]bool { return lookup.former }
 	data.IssueReaders = lookup.issueReaders
+	if err := tx.issueInbox.fingerprintLoaded(*data); err != nil {
+		return err
+	}
 	merge(data)
 	data.FormerMembers, data.IssueReaders = nil, nil
 	if err := lookup.check(); err != nil {
@@ -424,6 +428,13 @@ func (r *boundedDiscussionAttempt) persistNativeNotifications(ctx context.Contex
 	}
 	for i, n := range data.Notifications {
 		if i < base {
+			_, hash, hashErr := contentRecordHash(n)
+			if hashErr != nil {
+				return hashErr
+			}
+			if tx.issueInbox.content["notification"][contentRecordKey{issue, n.ID}].loaded == hash {
+				continue
+			}
 			err = writeContentRecord(ctx, tx, workspace, "notification", issue, n)
 		} else {
 			err = insertNativeCommentRow(ctx, tx, workspace, "notification", issue, n.ID, n, store)
@@ -434,6 +445,13 @@ func (r *boundedDiscussionAttempt) persistNativeNotifications(ctx context.Contex
 	}
 	for i, d := range data.NotificationDeliveries {
 		if i < deliveries {
+			_, hash, hashErr := contentRecordHash(d)
+			if hashErr != nil {
+				return hashErr
+			}
+			if tx.issueInbox.content["delivery"][contentRecordKey{"", d.ID}].loaded == hash {
+				continue
+			}
 			err = writeContentRecord(ctx, tx, workspace, "delivery", "", d)
 		} else {
 			err = insertNativeCommentRow(ctx, tx, workspace, "delivery", "", d.ID, d, store)

@@ -164,6 +164,7 @@ type sqlTx struct {
 	projectSplit        *projectSplitPin
 	searchModes         map[string]bool
 	signals             []notificationSignal
+	issueInbox          *recordBase
 	// issueCounts: the issue counter deltas and revisions this transaction
 	// applies when it commits (issue_stats.go).
 	issueCounts *pendingIssueCounts

@@ -247,6 +247,7 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		data.Activities = map[string][]domain.ActivityEvent{}
 		data.Notifications = []domain.Notification{}
 		data.NotificationDeliveries = []domain.NotificationDelivery{}
+		tx.beginIssueInbox()
 		attempt.content = s.newIssueChildContentRows(tx, workspace)
 		if len(keys) != 0 && !relation {
 			var content domain.Bootstrap
@@ -374,7 +375,7 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		transferred = true
 		traceMark(ctx, "load")
 		callbackStarted = true
-		aggregate, callbackErr := mutate(&data)
+		aggregate, callbackErr := tx.mutateWithIssueInbox(&data, mutate)
 		data.FormerMembers, data.IssueReaders, data.CollaborationUpdates = nil, nil, nil
 		if err := attempt.lookups.check(); err != nil {
 			return err
@@ -445,13 +446,8 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 			if err := syncContentRecords(writeCtx, tx, workspace, "activity", data.Activities, data, keys); err != nil {
 				return err
 			}
-			if err := syncContentRecords(writeCtx, tx, workspace, "notification", notificationRecords(data.Notifications), data, keys); err != nil {
+			if err := tx.writeIssueInbox(writeCtx, workspace, data); err != nil {
 				return err
-			}
-			for _, delivery := range data.NotificationDeliveries {
-				if err := writeContentRecord(writeCtx, tx, workspace, "delivery", "", delivery); err != nil {
-					return err
-				}
 			}
 		}
 		requested, err := boundedDiscussionEventSource(ctx, display, frameData)

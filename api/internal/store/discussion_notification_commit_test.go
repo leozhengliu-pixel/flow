@@ -126,6 +126,9 @@ func TestNativeCommentNotificationBoundary(t *testing.T) {
 			var probes, comparisons atomic.Int64
 			var lockOrder []string
 			ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+				if name == "native-delivery" && strings.Contains(q, "SELECT data,record_version FROM workspace_content_records") && len(args) > 1 && (args[1] == "notification" || args[1] == "delivery") {
+					t.Errorf("unchanged %s entered the content writer", args[1])
+				}
 				if strings.Contains(q, "FOR UPDATE") && strings.Contains(q, "workspace_content_records") {
 					if strings.Contains(q, "kind='delivery'") {
 						lockOrder = append(lockOrder, "delivery")

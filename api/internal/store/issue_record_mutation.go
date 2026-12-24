@@ -175,6 +175,9 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			return err
 		}
 		defer tx.Rollback()
+		if err := tx.reserveInboxRetry(ctx); err != nil {
+			return err
+		}
 		// The policy is checked under the last row lock. An outcome found
 		// before that is only for a request whose policy still holds: a
 		// revoked one learns neither the row nor the reason. A database error
@@ -542,6 +545,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		metadata.ActivityHistoryLoader = func(issueID string) (domain.ActivityHistorySnapshot, error) {
 			return loadIssueHistoryHead(ctx, tx, workspace, issueID)
 		}
+		tx.beginIssueInbox()
 		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? ORDER BY created_at DESC LIMIT 1000`, workspace, id)
 		if err != nil {
 			return err
@@ -557,6 +561,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				rows.Close()
 				return err
 			}
+			tx.recordInboxRow("notification", id, notification.ID, encoded)
 			metadata.Notifications = append(metadata.Notifications, notification)
 		}
 		if err := rows.Err(); err != nil {
@@ -643,6 +648,9 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			if err := s.preparePriorityProgress(ctx, tx, workspace, &metadata, projectInputs); err != nil {
 				return err
 			}
+		}
+		if err := tx.issueInbox.fingerprintLoaded(metadata); err != nil {
+			return err
 		}
 		stopWorkRetry()
 		err = mutate(&metadata, target)
@@ -740,17 +748,8 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		metadata.ActivityHistoryLoader = nil
 		metadata.ActivityHistoryError = nil
 		metadata.ActivityHistoryHeads = nil
-		for resource, items := range notificationRecords(metadata.Notifications) {
-			for _, item := range items {
-				if err := writeContentRecord(writeCtx, tx, workspace, "notification", resource, item); err != nil {
-					return err
-				}
-			}
-		}
-		for _, delivery := range metadata.NotificationDeliveries {
-			if err := writeContentRecord(writeCtx, tx, workspace, "delivery", "", delivery); err != nil {
-				return err
-			}
+		if err := tx.writeIssueInbox(writeCtx, workspace, metadata); err != nil {
+			return err
 		}
 		// Issue edits only touch issue records, except the progress history
 		// of the projects whose scope or completion they changed and the

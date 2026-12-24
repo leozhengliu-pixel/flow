@@ -67,20 +67,31 @@ func (s *SQLiteStore) UpdateNotificationRecord(ctx context.Context, workspace, u
 		defer output.Close()
 		ctx = withIssueRecordWriteAdmission(ctx, s)
 	}
-	err := func() error {
+	var first notificationOccurrence
+	var resource string
+	selected := false
+	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		result = domain.Notification{}
 		tx, err := s.lockWorkspaceWritesTx(ctx)
 		if err != nil {
 			return err
 		}
 		defer s.unlockWorkspaceWrites()
 		defer tx.Rollback()
-		lock := ""
-		if s.dialect != "sqlite" {
-			lock = " FOR UPDATE"
+		if err := tx.reserveInboxRetry(ctx); err != nil {
+			return err
+		}
+		generation := s.notificationGeneration()
+		if !selected {
+			order, _ := s.notificationOrder()
+			if err := tx.QueryRowContext(ctx, "SELECT n.resource_id,"+generation+" FROM workspace_content_records n WHERE n.workspace_key=? AND n.kind='notification' AND n.id=? AND n.owner_id=? ORDER BY "+order+" LIMIT 1", workspace, id, userID).Scan(&resource, &first.created, &first.activity, &first.count); err != nil {
+				return err
+			}
+			selected = true
 		}
 		var raw []byte
-		var resource string
-		if err := tx.QueryRowContext(ctx, `SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND id=? AND owner_id=?`+lock, workspace, id, userID).Scan(&resource, &raw); err != nil {
+		var current notificationOccurrence
+		if err := tx.QueryRowContext(ctx, s.notificationPoint("n.data,"+generation), workspace, resource, id, userID).Scan(&raw, &current.created, &current.activity, &current.count); err != nil {
 			return err
 		}
 		if err := json.Unmarshal(raw, &result); err != nil {
@@ -99,7 +110,11 @@ func (s *SQLiteStore) UpdateNotificationRecord(ctx context.Context, workspace, u
 			return err
 		}
 		stamped := result.UpdatedAt
+		readAt := result.ReadAt
 		mutate(&result)
+		if first != current && readAt == nil {
+			result.ReadAt = nil
+		}
 		unstamped := result
 		unstamped.UpdatedAt = stamped
 		next, err := encodeOwnedMetadataValue(ctx, comparison, unstamped)
@@ -135,7 +150,7 @@ func (s *SQLiteStore) UpdateNotificationRecord(ctx context.Context, workspace, u
 			realtime = enrichMetadataRealtimePayload(payload, result, eventType)
 		}
 		return tx.Commit()
-	}()
+	}, nil)
 	if errors.Is(err, ErrNoMutation) {
 		return result, nil
 	}

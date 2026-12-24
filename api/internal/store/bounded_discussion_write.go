@@ -373,7 +373,9 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		fallback := !snapshot && merge != nil
 		var preimages [][]byte
 		var groups, channels int
-		var oldDeliveries map[string]bool
+		if !snapshot {
+			tx.beginIssueInbox()
+		}
 		if !multi {
 			start := len(attempt.rows.discussion.raw)
 			notifications, err := attempt.rows.activeDiscussionNotifications(ctx, ids[0], audience)
@@ -397,10 +399,6 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			} else {
 				if err := attempt.owner.reserve(ctx, uint64(len(data.NotificationDeliveries))*512+4096); err != nil {
 					return err
-				}
-				oldDeliveries = make(map[string]bool, len(data.NotificationDeliveries))
-				for _, delivery := range data.NotificationDeliveries {
-					oldDeliveries[delivery.ID] = true
 				}
 			}
 			traceLoadMark(ctx, "notification_records")
@@ -477,7 +475,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		}
 		transferred = true
 		stopWorkRetry()
-		aggregate, callbackErr := mutate(&data)
+		aggregate, callbackErr := tx.mutateWithIssueInbox(&data, mutate)
 		if callbackErr == nil && fallback {
 			if err := attempt.lockFallbackPreimages(ctx, tx, workspace, ids[0], preimages, groups, channels); err != nil {
 				return err
@@ -560,14 +558,8 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			if err := persistDiscussion(ctx, tx, workspace, ids[0], commentID, data); err != nil {
 				return err
 			}
-			for _, delivery := range data.NotificationDeliveries {
-				delete(oldDeliveries, delivery.ID)
-				if err := writeContentRecord(ctx, tx, workspace, "delivery", "", delivery); err != nil {
-					return err
-				}
-			}
-			for id := range oldDeliveries {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`, workspace, id); err != nil {
+			if tx.issueInbox != nil {
+				if err := tx.writeIssueInbox(ctx, workspace, data); err != nil {
 					return err
 				}
 			}

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep Inbox changes and delivery progress for notifications an issue or comment edit leaves untouched. A new update in the same activity can still show up as unread after you read, archive or delete the earlier notification.
 - Issue lists and summaries show the existing error after three failed attempts and keep trying while the tab is visible.
 - When the server shuts down during a realtime connection attempt, it tells the client when to try again.
 - Issue lists and counts keep their current results and retry when the server is temporarily busy.

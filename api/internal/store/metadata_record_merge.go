@@ -1712,6 +1712,9 @@ func mutationAttempts(ctx context.Context, attempts int, attempt func(context.Co
 		if !errors.Is(err, ErrConcurrentWrite) || number >= attempts {
 			return err
 		}
+		if sqliteBusy(err) {
+			ctx = context.WithValue(ctx, sqlitePromotionRetryKey{}, true)
+		}
 		if admission := WriteAdmissionFrom(ctx); admission != nil {
 			defer admission.beginLockRetry()()
 		}
