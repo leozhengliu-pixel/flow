@@ -286,14 +286,17 @@ dialect	./cmd/server	TestDocumentLegacyBoundary
 dialect	./cmd/server	TestDocumentListDuringPeerLag
 dialect	./cmd/server	TestDocumentMetadataFailureBoundary
 dialect	./cmd/server	TestDocumentPointAuthorizationRechecksAPIKey
+dialect	./cmd/server	TestDocumentSaveDirectoryEpoch
 dialect	./cmd/server	TestDocumentSaveHTTPDuringPeerLag
 dialect	./cmd/server	TestDocumentSaveKeepsAReadNotice
+dialect	./cmd/server	TestDocumentSaveMixedInputs
 dialect	./cmd/server	TestDocumentSaveOnASingleServer
 dialect	./cmd/server	TestDocumentSaveProjectIndexTitle
 dialect	./cmd/server	TestDocumentSaveReachesTheSamePeople
 dialect	./cmd/server	TestDocumentSaveStandaloneReadback
 dialect	./cmd/server	TestDocumentSaveStatements
 dialect	./cmd/server	TestDocumentSaveWithAKey
+dialect	./cmd/server	TestDocumentSaveWithoutAuthentication
 dialect	./cmd/server	TestDocumentSocketRoleOutsideItsTeam
 dialect	./cmd/server	TestDocumentSubscriberMembershipDifferential
 dialect	./cmd/server	TestDocumentUpdateCollaborationDifferential
@@ -1522,6 +1525,7 @@ dialect	./internal/store	TestDocumentSaveIgnoresOtherDocumentRevision
 dialect	./internal/store	TestDocumentSaveIndexesAfterPeerWrite
 dialect	./internal/store	TestDocumentSaveIndexesAfterUnknownCommitOutcome
 dialect	./internal/store	TestDocumentSaveIndexesWhenRequestEndsAfterCommit
+dialect	./internal/store	TestDocumentSaveInstalledFallback
 dialect	./internal/store	TestDocumentSaveKeepsIndexes
 dialect	./internal/store	TestDocumentSaveKeepsIndexesAcrossLinkChanges
 dialect	./internal/store	TestDocumentSaveKeepsIndexesWhenSavesRace

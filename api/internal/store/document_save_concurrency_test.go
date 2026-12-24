@@ -263,8 +263,9 @@ func TestDocumentSaveConcurrentRecords(t *testing.T) {
 			} else {
 				calls := 1
 				switch mode {
-				// "content" is not among them: a save that writes no notice
-				// does not depend on the document's notices.
+				// "content" is not among them. A save can read an unread notice
+				// and therefore write none. If that notice changes before the
+				// commit, the result equals the order save, then read.
 				case "same", "slug", "previous", "lookup", "shared-project", "new-reference", "epoch":
 					calls = 2
 				}
@@ -286,7 +287,7 @@ func TestDocumentSaveConcurrentRecords(t *testing.T) {
 						want = "updates=1"
 					}
 					if mode == "content" {
-						want = "notices=1"
+						want = "notices=0"
 					}
 				}
 				if id == first && ref != "" {

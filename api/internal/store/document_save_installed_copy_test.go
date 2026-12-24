@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -105,5 +106,57 @@ func TestDocumentSaveFromTheInstalledCopy(t *testing.T) {
 	}
 	if f.view.installedLacksSave(t.Context(), f.ws, &metadataCommitStamp{value: stamp, ready: true}) {
 		t.Error("the refreshed copy holds the save")
+	}
+}
+
+func TestDocumentSaveInstalledFallback(t *testing.T) {
+	for _, mode := range []string{"prepare budget", "callback budget", "stamp moved"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newKeptIndexFixture(t)
+			const ref = "ci-doc-2"
+			ctx := WithMetadataOutputOwner(withMutationAggregateID(ContextWithActor(t.Context(), f.data.Viewer), ref), func(close func()) bool { t.Cleanup(close); return true })
+			request := DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, InstalledCopy: true}
+			copies, snapshots := 0, 0
+			request.PrepareEditorSave = func(_ context.Context, data domain.Bootstrap) error {
+				if data.Members == nil {
+					copies++
+					switch mode {
+					case "prepare budget":
+						return ErrMetadataWorkBudget
+					case "stamp moved":
+						return residentFallback(residentStampMoved)
+					}
+					return nil
+				}
+				snapshots++
+				if mode == "stamp moved" && snapshots < minimumDocumentSaveAttempts {
+					// Expire the retry window before the last guaranteed SQL attempt.
+					if snapshots == minimumDocumentSaveAttempts-1 {
+						window := documentSaveRetryWindow
+						if f.view.dialect == "mysql" {
+							window = mysqlDocumentSaveRetryWindow
+						}
+						<-time.After(window)
+					}
+					return ErrConcurrentWrite
+				}
+				return nil
+			}
+			out := &residentWriteOutcome{}
+			handled, err := f.view.writeResidentDocument(ctx, f.ws, "document.updated", nil, &documentUpdateImageProfile{request: request}, func(data *domain.Bootstrap) (string, error) {
+				if snapshots == 0 {
+					return "", ErrMetadataWorkBudget
+				}
+				data.Documents[0].Title = "Prepared with SQL"
+				return ref, nil
+			}, false, out)
+			want := 1
+			if mode == "stamp moved" {
+				want = minimumDocumentSaveAttempts
+			}
+			if err != nil || !handled || !out.written || copies != 1 || snapshots != want {
+				t.Fatalf("copies %d, snapshots %d (want %d), handled %t, written %t: %v", copies, snapshots, want, handled, out.written, err)
+			}
+		})
 	}
 }
