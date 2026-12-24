@@ -569,6 +569,15 @@ func (s *server) runApplicationAgentWorker(ctx context.Context) {
 	}
 }
 
+// Releasing the claim is still necessary when delivery used up its deadline.
+func (s *server) deferApplicationTask(ctx context.Context, task domain.AgentTask, delay time.Duration) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), webhookDeliveryTimeout)
+	defer cancel()
+	if err := s.store.DeferApplicationDelivery(ctx, task, delay); err != nil {
+		log.Printf("Reschedule application task %s: %v", task.ID, err)
+	}
+}
+
 func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTask) {
 	if s.store.BoundedMetadataEnabled() {
 		var closeOutputs func()
@@ -577,13 +586,13 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 	}
 	// coding sessions (track B): a coding anchor is driven by its session, never by the application worker.
 	if s.codingAnchorTask(ctx, task) {
-		_ = s.store.FinishApplicationDelivery(ctx, task, true)
+		s.deferApplicationTask(ctx, task, 24*time.Hour+time.Minute)
 		return
 	}
 	app, closeApp, err := s.applicationAccessRead(ctx, task.AppUserID, "delivery")
 	defer closeApp()
 	// A failed read does not end the task: the next attempt asks again.
-	later := func() { _ = s.store.DeferApplicationDelivery(ctx, task, time.Minute) }
+	later := func() { s.deferApplicationTask(ctx, task, time.Minute) }
 	if accessReadFailed(err) {
 		later()
 		return
@@ -682,7 +691,7 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 		return
 	}
 	if task.Status == "active" {
-		_ = s.store.FinishApplicationDelivery(ctx, task, true)
+		s.deferApplicationTask(ctx, task, 24*time.Hour+time.Minute)
 		return
 	}
 	target, err := s.agentSessionTarget(ctx, app)
@@ -691,23 +700,28 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 		return
 	}
 	if target.url == "" {
-		_ = s.store.FinishApplicationDelivery(ctx, task, true)
+		s.deferApplicationTask(ctx, task, 24*time.Hour+time.Minute)
 		return
 	}
 	result := s.sendAgentSessionEvent(ctx, app, task, data, target)
-	if result == "" || ctx.Err() != nil {
+	success := result == domain.WebhookDeliverySucceeded
+	if result == "" || !success && ctx.Err() != nil {
 		later()
 		return
 	}
-	success := result == domain.WebhookDeliverySucceeded
+	save, release := context.WithTimeout(context.WithoutCancel(ctx), webhookDeliveryTimeout)
+	defer release()
 	if success {
 		// The agent now has 10 seconds to acknowledge (an activity or an
 		// external URL) before the session shows as unresponsive.
-		if err := s.store.MarkAgentTaskDelivered(ctx, task, time.Now()); err != nil {
+		if err := s.store.MarkAgentTaskDelivered(save, task, time.Now()); err != nil {
+			log.Printf("Record delivery of application task %s: %v", task.ID, err)
 			return
 		}
 	}
-	_ = s.store.FinishApplicationDelivery(ctx, task, success)
+	if err := s.store.FinishApplicationDelivery(save, task, success); err != nil {
+		log.Printf("Finish delivery of application task %s: %v", task.ID, err)
+	}
 }
 
 // appendBuiltinActivity appends the built-in agent's activity at the version
