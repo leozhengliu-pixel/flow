@@ -4,6 +4,8 @@ import (
 	"context"
 	"maps"
 	"reflect"
+
+	"flow/api/internal/telemetry"
 )
 
 // The legacy write/install/refresh chain (metadata_copy_revision.go,
@@ -63,6 +65,12 @@ func (s *SQLiteStore) refreshLogicalMetadataRecords(workspace string, keys []met
 // worker publishes one use at a time, decoding at most two records of at most
 // 2 MiB each and writing their frames to disk.
 func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse, written map[string]bool, base, final copyStamp) error {
+	published := false
+	defer func() {
+		if !published && len(written) != 0 {
+			s.markUnpublished(use.workspace)
+		}
+	}()
 	serving := base.workspaceID != ""
 	if serving && (len(written) == 0 || final.workspaceID != base.workspaceID || final.revision != base.revision+1) {
 		return nil
@@ -150,9 +158,11 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 		candidate.Release()
 		return err
 	}
-	s.installMetadataLogicalSourceTimed(ctx, use.workspace, candidate)
-	s.mu.Lock()
-	s.forgetCopyRevisionLocked(use.workspace)
-	s.mu.Unlock()
+	defer telemetry.Begin(ctx, telemetry.MetadataInstall).End()
+	retired := s.swapLogicalCandidate(use.workspace, candidate, source, nil, serving)
+	published = retired != candidate
+	if retired != nil {
+		retired.Release()
+	}
 	return nil
 }
