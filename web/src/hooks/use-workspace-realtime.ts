@@ -10,7 +10,7 @@ import { canApplyRealtimePatch } from '@/store/apply-realtime-patch'
 import { RealtimeEventQueue } from '@/lib/realtime-event-queue'
 import { connectSharedRealtime, type RealtimeAcknowledge, type RealtimeMessage } from '@/lib/shared-realtime'
 import { APPLIED_CURSOR_SCHEMA } from '@/lib/realtime-cache-limits'
-import { SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
+import { QUERY_WINDOW_STREAM_SCHEMA, queryWindowStreamSurface, SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
 import { retainOpenIssueDetail } from '@/lib/issue-detail-cache'
 import { clearNavigationCache } from '@/lib/navigation-cache'
 import { LocalStoreDB, localStoreGeneration } from '@/lib/local-store-db'
@@ -23,7 +23,7 @@ import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/componen
 /** Events whose apply drops a paged list's rows and reloads it: they may revoke rows the viewer could see. */
 const forcedInvalidation = /^(resync$|workspace\.resync_required$|issue\.(permissions_updated|permission_updated|permission_deleted|shared|unshared)$|issue_permission\.|team_member\.|workspace_member\.|membership\.)/
 
-export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, resourceWindow = false, localWorkspaceId, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
+export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, resourceWindow = false, localWorkspaceId, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
   workspaceKey?: string
   /** Tabs share one stream only with other tabs of the same user. */
   viewerId?: string
@@ -54,7 +54,9 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
   // cursor must not tear down an active stream or release the ownership lock.
   const legacyBaseline = localWorkspaceId ? undefined : baselineCursor
   const baselineRef = useLatestRef(baselineCursor)
-  const cursorSchema = syncV2 ? SYNC_V2_STREAM_SCHEMA : APPLIED_CURSOR_SCHEMA
+  const workspaceId = snapshot?.workspace.id ?? localWorkspaceId
+  const surface = syncV2 ? queryWindowStreamSurface(snapshot?.sync?.surface) : undefined
+  const cursorSchema = surface ? QUERY_WINDOW_STREAM_SCHEMA : syncV2 ? SYNC_V2_STREAM_SCHEMA : APPLIED_CURSOR_SCHEMA
   useEffect(() => retainOpenIssueDetail(issueId), [issueId, workspaceKey, viewerId])
 
   // Presence starts empty and the previous subscription's cleanup empties it again, so there is nothing to
@@ -78,7 +80,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       latestCursor = cursor
       window.clearTimeout(cursorTimer)
       cursorTimer = window.setTimeout(() => {
-        if (!disposed && latestCursor) void saveRealtimeCursor(workspaceKey, latestCursor, viewerId, cursorSchema)
+        if (!disposed && latestCursor) void saveRealtimeCursor(workspaceKey, latestCursor, viewerId, cursorSchema, workspaceId)
       }, 300)
     }
     // Consecutive self-contained entity patches (a bulk edit, an agent run) are applied in one task, so React
@@ -184,6 +186,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
     }
     const disconnect = connectSharedRealtime({
       workspaceKey,
+      workspaceId,
       userId: viewerId,
       schema: cursorSchema,
       localStore: scope && {
@@ -205,6 +208,8 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       url: cursor => {
         const params = new URLSearchParams({ workspace: workspaceKey, issues: 'paged' })
         if (syncV2) params.set('sync', '2')
+        if (workspaceId) params.set('workspaceId', workspaceId)
+        if (surface) params.set('surface', surface)
         if (cursor) params.set('since', cursor)
         return `/api/realtime/events?${params.toString()}`
       },
@@ -222,7 +227,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       setConnected(false)
       setPresence([])
     }
-  }, [workspaceKey, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, syncV2, syncCursor, legacyBaseline, resourceWindow, localWorkspaceId])
+  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, surface, syncV2, syncCursor, legacyBaseline, resourceWindow, localWorkspaceId])
 
   useEffect(() => {
     if (!workspaceKey) return

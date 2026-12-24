@@ -303,7 +303,7 @@ func (s *SQLiteStore) prepareLegacyDiscussionAttempt(ctx context.Context, worksp
 	if err != nil {
 		return nil, err
 	}
-	r.Data.FormerMembers = r.lookups.formerMembers
+	r.Data.FormerMembers, r.Data.IssueReaders = r.lookups.formerMembers, r.lookups.issueReaders
 	r.Data.CollaborationUpdates = r.lookups.collaborationUpdates
 	traceLoadMark(ctx, "discussion_inputs")
 	return r, nil
@@ -405,7 +405,7 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 		transferred = true
 		traceMark(ctx, "load")
 		aggregate, callbackErr := mutate(attempt.Data)
-		attempt.Data.FormerMembers, attempt.Data.CollaborationUpdates = nil, nil
+		attempt.Data.FormerMembers, attempt.Data.IssueReaders, attempt.Data.CollaborationUpdates = nil, nil, nil
 		attempt.Data.ViewerRole, attempt.Data.ViewerTeamIDs = attempt.NativeRole, nil
 		traceMark(ctx, "mutate")
 		if callbackErr != nil {

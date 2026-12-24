@@ -26,6 +26,7 @@ type issueEditorLookups struct {
 	// may read (a batch update's other issues), each loaded and admitted on
 	// first use like documentID's.
 	documents     map[string]*issueEditorDocument
+	readers       *issueReadersLookup
 	former        map[string]bool
 	updates       [][]byte
 	legacyUpdates [][][]byte
@@ -94,7 +95,7 @@ func (r *issueEditorLookups) close() {
 		return
 	}
 	r.closed = true
-	r.former, r.updates, r.legacyUpdates, r.documents = nil, nil, nil, nil
+	r.former, r.updates, r.legacyUpdates, r.documents, r.readers = nil, nil, nil, nil, nil
 	if r.source != nil {
 		r.source.Release()
 		r.source = nil
@@ -118,6 +119,7 @@ func (r *issueEditorLookups) reserve(cost uint64) error {
 
 func (r *issueEditorLookups) install(data *domain.Bootstrap) {
 	data.FormerMembers = r.formerMembers
+	data.IssueReaders = r.issueReaders
 	data.CollaborationUpdates = r.collaborationUpdates
 	data.CollaborationWork = r.collaborationWork
 }
@@ -152,10 +154,10 @@ func (r *issueEditorLookups) check() error {
 		!r.legacy && (r.tx == nil || r.tx.database != r.store.db) {
 		return r.failure(ErrMetadataRecordQuery)
 	}
-	if err := r.ctx.Err(); err != nil {
+	if err := r.ctx.Err(); err != nil && r.err == nil {
 		return r.failure(err)
 	}
-	return r.err
+	return r.err // The first failure says more than the context it ended with.
 }
 
 func (r *issueEditorLookups) bytes(column string) string {

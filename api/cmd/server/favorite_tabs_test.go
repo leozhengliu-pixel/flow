@@ -19,13 +19,22 @@ import (
 // or Postgres database, that database too.
 func favoriteTabTestStores(t *testing.T) map[string]*store.SQLiteStore {
 	t.Helper()
-	stores := map[string]*store.SQLiteStore{}
-	sqlite, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "favorite-tabs.db"))
+	stores, _ := configuredTestStores(t)
+	return stores
+}
+
+// configuredTestStores is favoriteTabTestStores with the configurations, for a
+// test that also opens the database itself.
+func configuredTestStores(t *testing.T) (map[string]*store.SQLiteStore, map[string]store.DatabaseConfig) {
+	t.Helper()
+	stores, configs := map[string]*store.SQLiteStore{}, map[string]store.DatabaseConfig{}
+	path := filepath.Join(t.TempDir(), "favorite-tabs.db")
+	sqlite, err := store.OpenSQLiteTestFixture(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { sqlite.Close() })
-	stores["sqlite"] = sqlite
+	stores["sqlite"], configs["sqlite"] = sqlite, store.DatabaseConfig{Driver: "sqlite", Path: path}
 	if driver, url := os.Getenv("FLOW_TEST_DATABASE_DRIVER"), os.Getenv("FLOW_TEST_DATABASE_URL"); driver != "" && url != "" {
 		config := store.DatabaseConfig{Driver: driver, URL: url, FixtureProfile: "test", FixturePassword: "test-password", MaxOpenConns: 4}
 		if driver == "sqlite" {
@@ -36,9 +45,9 @@ func favoriteTabTestStores(t *testing.T) map[string]*store.SQLiteStore {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { external.Close() })
-		stores[driver] = external
+		stores[driver], configs[driver] = external, config
 	}
-	return stores
+	return stores, configs
 }
 
 func TestFavoriteTabsHTTPRoundTrip(t *testing.T) {

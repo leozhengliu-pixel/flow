@@ -517,11 +517,29 @@ Private teams disappear from team directories and bootstrap responses when the
 viewer leaves, including for workspace admins. Workspace admins can open a
 team's settings URL directly or use its ID or key with the team endpoints.
 
+Whoever joins a team or is added to one also becomes a member of its parent
+teams. Each parent team that gains the person is checked like the team itself:
+to join, it must be open to joining; to add someone else, the caller must be
+allowed to add people to it; and an API key limited to teams must include it.
+Otherwise the request answers 403 and changes nothing. Changing the role of
+someone who is in the team already is not refused for that; they stay outside
+such a parent team. Workspace admins may add people to every team. When an
+agent acts for a person, that person's rights decide, and the agent must work in
+each parent team that gains a member.
+
+Setting `parentTeamId` needs an owner of the new parent team or of a team above
+it, or a workspace admin, as creating a sub-team does. The members of the moved
+team, or the creator of a new one, become members of the parent team and of the
+teams above it, so each of these teams that gains a member is checked in the
+same way.
+
 `POST /api/teams/{id}/members/sync` makes a team match a directory list
 (`members`: user ids or emails). It adds missing users with `origin` (default
 `sync`) and removes unlisted members only when their origin is in
 `removeOrigins` (default: the sync's origin). Owners and SCIM-managed members
 are always kept, and manual members unless `removeOrigins` lists `manual`.
+People the caller may not add to a parent team are listed under `skipped` with
+the reason `not_allowed`; the others are added.
 Run it with `"dryRun":true` first:
 
 ```bash

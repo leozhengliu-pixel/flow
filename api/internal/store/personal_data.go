@@ -392,7 +392,7 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 		return err
 	}
 	defer tx.Rollback()
-	replaced, err := s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, true)
+	replaced, err := s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID)
 	if err != nil {
 		return err
 	}

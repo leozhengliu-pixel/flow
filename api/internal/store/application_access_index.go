@@ -28,7 +28,7 @@ func applicationIndexValue(ctx context.Context, node metadataLogicalNode, reserv
 	return node.Value(ctx, int(node.cost))
 }
 
-func (r *ApplicationAccessRead) indexedTeams(ctx context.Context, source *metadataLogicalSource) error {
+func (r *ApplicationAccessRead) indexedTeams(ctx context.Context, source *metadataLogicalSource, visit applicationTeamVisitor) error {
 	frame := applicationAccessField(source, "teams")
 	index, err := directoryIndexForFrame(ctx, frame, "application-teams", func(reserve func(int64) error) (*applicationTeamIndex, error) {
 		index := &applicationTeamIndex{byID: map[string][]int{}}
@@ -72,7 +72,7 @@ func (r *ApplicationAccessRead) indexedTeams(ctx context.Context, source *metada
 		for i, position := range positions {
 			teams[i] = index.teams[position]
 		}
-		app.ResolveTeamAccess(teams, nil)
+		visit(teams, nil)
 		return nil
 	}
 	var settings map[string]domain.TeamSettings
@@ -85,7 +85,7 @@ func (r *ApplicationAccessRead) indexedTeams(ctx context.Context, source *metada
 	if err := r.charge(ctx, int64(len(index.teams))*1024+index.idBytes); err != nil {
 		return err
 	}
-	app.ResolveTeamAccess(index.teams, settings)
+	visit(index.teams, settings)
 	return nil
 }
 

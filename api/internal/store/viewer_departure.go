@@ -10,27 +10,15 @@ import (
 	"flow/api/internal/domain"
 )
 
-// replaceDepartingViewerTx runs before the membership change. Lock the
-// account, membership and any teams to be removed before the workspace.
-// Concurrent departures choose successors in workspace lock order.
-func (s *SQLiteStore) replaceDepartingViewerTx(ctx context.Context, tx *sqlTx, workspaceID, userID string, removeTeams bool) (string, error) {
-	if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+// replaceDepartingViewerTx runs before the membership change. Concurrent
+// departures choose successors in workspace lock order.
+func (s *SQLiteStore) replaceDepartingViewerTx(ctx context.Context, tx *sqlTx, workspaceID, userID string) (string, error) {
+	if err := s.lockMembershipsOf(ctx, tx, workspaceID, userID); err != nil {
 		return "", err
 	}
 	lock := ""
 	if tx.dialect != "sqlite" {
 		lock = " FOR UPDATE"
-		if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE id=? FOR UPDATE`, userID); err != nil {
-			return "", err
-		}
-		if err := lockRows(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=? FOR UPDATE`, workspaceID, userID); err != nil {
-			return "", err
-		}
-		if removeTeams {
-			if err := lockDepartingTeams(ctx, tx, workspaceID, userID); err != nil {
-				return "", err
-			}
-		}
 	}
 	work := &ResourceRead{store: s}
 	defer work.Close()

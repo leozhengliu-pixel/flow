@@ -53,7 +53,7 @@
     "oauthConsentInstallation": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Reads only users/installation.InstalledBy with original users-only accessor off mode; existing OAuth workspace admin boundary and SQL active-installation selection unchanged. TestScaleOAuthDifferential compares installer display name and all principal/key classes at the handler boundary.",
+      "reason": "Reads the installer for an existing installation and the closed team IDs for first consent through ClosedApplicationTeams. The OAuth workspace admin boundary and SQL active-installation selection are unchanged. TestScaleOAuthDifferential compares installer display name and all principal/key classes at the handler boundary.",
       "accessors": [
         "WorkspaceMetadataFields"
       ]
