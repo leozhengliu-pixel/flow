@@ -1,5 +1,6 @@
 import { ApiError } from './api-client'
-import { endsSession, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
+import { signedOut } from './api-startup'
+import { endsSession, issueWriteHolds, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
 import type { Issue, IssueUpdateInput } from '@/types/flow'
 
 /*
@@ -43,28 +44,16 @@ function sessionEnded() {
   return new ApiError('The session ended before the change was sent', 401)
 }
 
-// Each outstanding logout holds new starts until its result is known.
-const logoutHolds = new Set<Promise<void>>()
-
-export function holdIssueWrites() {
-  let release!: () => void
-  const hold = new Promise<void>(resolve => { release = resolve })
-  logoutHolds.add(hold)
-  return () => {
-    logoutHolds.delete(hold)
-    release()
-  }
-}
-
 function enqueue<T>(ids: string[], run: () => Promise<T>): Promise<T> {
+  if (signedOut) return Promise.reject(sessionEnded())
   const previous = ids.flatMap(id => tails.get(id) ?? [])
   const epoch = sessionEpoch
   const guarded = (): Promise<T> => {
     if (epoch !== sessionEpoch) return Promise.reject(sessionEnded())
-    if (logoutHolds.size) return Promise.all(logoutHolds).then(guarded)
+    if (issueWriteHolds.size) return Promise.all(issueWriteHolds).then(guarded)
     return run()
   }
-  const task = previous.length || logoutHolds.size
+  const task = previous.length || issueWriteHolds.size
     ? Promise.race([Promise.all(previous).then(guarded), currentSessionEnd.then(() => Promise.reject(sessionEnded()))])
     : guarded()
   const tail: Promise<unknown> = task.then(() => undefined, () => undefined)
@@ -195,7 +184,7 @@ export function resetIssueMutationQueue() {
 registerSessionCacheClearer((_viewerId, workspaceKey) => {
   if (!endsSession(workspaceKey)) return
   sessionEpoch++
-  logoutHolds.clear()
+  issueWriteHolds.clear()
   endCurrentSession()
   currentSessionEnd = new Promise<void>(resolve => { endCurrentSession = resolve })
   resetIssueMutationQueue()

@@ -20,6 +20,7 @@ import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-r
 import { ApiError } from '@/lib/api-client'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import { getDocumentContent, resetDocumentContentEditorState, setDocumentContent } from '@/components/documents/document-content-editor-state'
+import { confirmAuthSession } from './api-startup'
 import { logoutAccount } from '@/lib/api'
 import { liveActorUser, setLiveApplicationIdentities } from './actor-attribution'
 import { DraftAutosave, draftAutosaveFor, resetDraftAutosaves } from './draft-autosave'
@@ -29,7 +30,11 @@ import { queueIssueUpdate, queueIssueWrite, resetIssueMutationQueue } from './is
 import { changeInitiativeProjectUpdatesSubscription, changePulseSubscription, resetInitiativeProjectUpdatesChoices, resetPulseSessionChoices, sessionPulseChoice } from './pulse-subscriptions'
 import { overlayUserSettings, resetUserSettingsOverrides, trackUserSettingsWrite } from './user-settings-overrides'
 
-beforeEach(() => { api.calls.length = 0; vi.useFakeTimers() })
+beforeEach(async () => {
+  await confirmAuthSession(Promise.resolve({ user: viewer, memberships: [], expiresAt: '' }))
+  api.calls.length = 0
+  vi.useFakeTimers()
+})
 afterEach(() => {
   vi.useRealTimers()
   resetUserSettingsOverrides(); resetPulseSessionChoices(); resetInitiativeProjectUpdatesChoices(); resetFavoriteIntents()

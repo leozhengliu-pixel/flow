@@ -136,7 +136,12 @@ test('signing out sends a waiting edit and ends the other tab before the next pe
     await signIn(page, { ...next, workspaceKey: key })
     await page.goto(`${api.origin}/${key}/team/${team.key}/all`)
     await expect(page.getByText('Saved while leaving', { exact: true }).first()).toBeVisible()
+    // A delayed session read in the other tab still names the previous viewer.
+    const checked = page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/session')
+    await second.evaluate(id => localStorage.setItem('flow:local-store:viewer', id), data.viewer.id)
+    await checked
     await page.waitForTimeout(2500)
+    await expect(page.getByText('Saved while leaving', { exact: true }).first()).toBeVisible()
     expect(writes).toEqual([])
     expect((await send<BootstrapData>(page, key, 'GET', 'issue-records/bootstrap')).viewer.email).toBe(next.email)
   } finally {

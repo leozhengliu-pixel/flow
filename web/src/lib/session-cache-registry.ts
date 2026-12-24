@@ -23,6 +23,19 @@ export function clearSessionCaches(viewerId?: string, workspaceKey?: string): vo
   for (const clear of clearers) clear(viewerId, workspaceKey)
 }
 
+// Pause issue writes while a logout or a viewer check is pending.
+export const issueWriteHolds = new Set<Promise<void>>()
+
+export function holdIssueWrites() {
+  let release!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  issueWriteHolds.add(hold)
+  return () => {
+    issueWriteHolds.delete(hold)
+    release()
+  }
+}
+
 /** Unsaved work (draft saves, queued writes) registers a flusher that resolves once it has been sent. */
 export type SessionFlusher = (signal: AbortSignal, editorsDone: Promise<unknown>) => Promise<unknown>
 

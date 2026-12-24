@@ -1,6 +1,6 @@
 import type { Issue, IssueUpdateInput } from '@/types/flow'
 import { ApiError, isConnectivityError, jsonRequest, realtimeClientId, request } from './api-client'
-import { readAuthSession } from './api-startup'
+import { readAuthSession, signedOut } from './api-startup'
 import { clearLocalStores, LocalStoreDB, localStoreGeneration, retainedLocalAuthority, retainedLocalStores } from './local-store-db'
 import { LOCAL_STORE_HEADER } from './local-store-model'
 import { openLocalStoreNotices, localStoreOwnerName, type LocalStoreScope } from './local-store-notice'
@@ -77,7 +77,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
   let waitUntil = 0
   const waits = new Map<string, { issueId: string; resolve(result: EditConfirmation): void; reject(error: unknown): void }>()
   const acknowledging = new Set<string>()
-  const valid = () => !session.signal.aborted && initial?.token === retainedLocalAuthority(viewerId, workspaceId, workspaceKey)?.token && !!initial
+  const valid = () => !signedOut && !session.signal.aborted && initial?.token === retainedLocalAuthority(viewerId, workspaceId, workspaceKey)?.token && !!initial
   const open = () => valid() ? LocalStoreDB.openRetained(viewerId, workspaceId, workspaceKey, localStoreGeneration(), true) : undefined
   const path = (id: string) => `/api/issue-records/${encodeURIComponent(id)}`
   const headers = () => ({ 'X-Workspace-Key': workspaceKey, [LOCAL_STORE_HEADER]: viewerId })
