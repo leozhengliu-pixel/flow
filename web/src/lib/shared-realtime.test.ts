@@ -230,6 +230,38 @@ describe('shared realtime stream', () => {
       }
     })
 
+    it('refreshes the open history and unread count when the issue journal covers a reset', async () => {
+      const history = vi.fn()
+      const unread = vi.fn()
+      let applied = '100'
+      const options = {
+        viewerId: 'u', workspaceKey: 'workspace', localWorkspaceId: 'w', route: '/', issueId: 'issue-1',
+        baselineCursor: '100', localAppliedCursor: () => applied, onLocalUnread: unread, onRemoteSync: async () => {},
+      }
+      vi.stubGlobal('fetch', async (path: string) => path === '/api/notifications?limit=1'
+        ? Response.json({ notifications: [], unreadCount: 4 }) : Response.json([]))
+      window.addEventListener('flow-issue-history-changed', history)
+      const view = renderHook(() => useWorkspaceRealtime(options))
+      try {
+        await act(async () => {
+          const stream = FakeStream.live()[0]
+          stream.open()
+          stream.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
+          stream.emit('resync_1', { type: 'workspace.resync_required' })
+          await settle(200)
+          applied = '10400'
+          stream.fail()
+          await settle(1000)
+        })
+        expect(FakeStream.all.map(since)).toEqual(['100', '10200'])
+        expect(history).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: 'issue-1' }))
+        expect(unread).toHaveBeenCalledExactlyOnceWith(4)
+      } finally {
+        view.unmount()
+        window.removeEventListener('flow-issue-history-changed', history)
+      }
+    })
+
     it('waits for this tab to apply the local journal before retrying from the greeting', async () => {
       const random = vi.spyOn(Math, 'random').mockReturnValue(1)
       let applied = '100'

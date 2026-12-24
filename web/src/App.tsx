@@ -2232,6 +2232,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     localWorkspaceId: localRealtimeScope?.workspaceId,
     localAppliedCursor: localIssueRoute && localCheckpoint && localBaselineCursor !== undefined
       ? () => localStoreShadow.appliedCursor(localCheckpoint.baseline) : undefined,
+    onLocalUnread: count => setData(current => current && localCheckpoint && current.workspace.id === localCheckpoint.workspaceId &&
+      current.viewer.id === localCheckpoint.viewerId && localCheckpointRef.current?.baseline === localCheckpoint.baseline
+      ? { ...current, inboxUnreadCount: count } : current),
     onStoreOwner: localStoreShadow.owner,
     onReplayError: error => toast.error(translateTitle(error.status === 409 ? 'Issue changed in another session' : 'Could not update issue')),
     onPendingEdits: setPendingEdits,

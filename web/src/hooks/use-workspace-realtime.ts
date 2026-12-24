@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
-import { realtimeClientId, updatePresence } from '@/lib/api'
+import { fetchInboxNotifications, realtimeClientId, updatePresence } from '@/lib/api'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
 // coding sessions (track G)
 import { dispatchCodingSessionRealtimeEvent, notifyCodingSessionChanged } from '@/components/coding-sessions/coding-session-events'
@@ -23,7 +23,7 @@ import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/componen
 /** Events whose apply drops a paged list's rows and reloads it: they may revoke rows the viewer could see. */
 const forcedInvalidation = /^(resync$|workspace\.resync_required$|issue\.(permissions_updated|permission_updated|permission_deleted|shared|unshared)$|issue_permission\.|team_member\.|workspace_member\.|membership\.)/
 
-export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, resourceWindow = false, localWorkspaceId, localAppliedCursor, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
+export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, resourceWindow = false, localWorkspaceId, localAppliedCursor, onLocalUnread, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
   workspaceKey?: string
   /** Tabs share one stream only with other tabs of the same user. */
   viewerId?: string
@@ -37,6 +37,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   resourceWindow?: boolean
   localWorkspaceId?: string
   localAppliedCursor?: () => string | undefined
+  onLocalUnread?: (count: number) => void
   onStoreOwner?: (viewerId: string, workspaceKey: string, owned: boolean) => void
   onReplayError?: (error: ApiError) => void
   onPendingEdits?: (view?: LocalOutboxView) => void
@@ -48,6 +49,8 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   const [connected, setConnected] = useState(false)
   const syncRef = useLatestRef(onRemoteSync)
   const journalRef = useLatestRef(onJournalActivity)
+  const detailRef = useLatestRef(issueId)
+  const unreadRef = useLatestRef(onLocalUnread)
   const appliedRef = useLatestRef(localAppliedCursor)
   const followsLocalIssues = Boolean(localAppliedCursor)
   const ownerRef = useLatestRef(onStoreOwner)
@@ -108,6 +111,14 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
               const detail: IssueQueryInvalidation = { workspaceKey, issueId: event.aggregateId, issue: event.payload?.issue, force, eventId: force && announcedForce || event.id }
               if (force) announcedForce = undefined
               window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail }))
+            }
+            // The local journal refreshes issue rows only. The detail pane
+            // and the sidebar read history and notifications separately.
+            if (followsLocalIssues && (event.type === 'workspace.resync_required' || event.type === 'resync')) {
+              if (detailRef.current) window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: detailRef.current }))
+              const { unreadCount } = await fetchInboxNotifications('?limit=1', undefined, workspaceKey)
+              if (disposed) return
+              unreadRef.current?.(unreadCount)
             }
             const cursor = await syncRef.current(event)
             if (!disposed) queue.complete(delivery, cursor || undefined)
@@ -231,7 +242,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       setConnected(false)
       setPresence([])
     }
-  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, appliedRef, followsLocalIssues, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, surface, syncV2, syncCursor, legacyBaseline, resourceWindow, localWorkspaceId])
+  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, detailRef, unreadRef, appliedRef, followsLocalIssues, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, surface, syncV2, syncCursor, legacyBaseline, resourceWindow, localWorkspaceId])
 
   useEffect(() => {
     if (!workspaceKey) return
