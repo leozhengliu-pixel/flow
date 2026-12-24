@@ -175,10 +175,16 @@ func TestStoredViewerJoinOrder(t *testing.T) {
 			}
 			createScopedTeam(t, f.SQLiteStore, f.data.Workspace.URLKey, "new-parent")
 			account = false
-			inserted := false
+			inserted, subtree := false, false
 			move := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if strings.Contains(q, "FROM team_memberships") && strings.Contains(q, "SELECT DISTINCT user_id") {
+					subtree = slices.Contains(args, any("moving-team")) && !slices.Contains(args, any(f.data.Teams[0].ID))
+				}
 				if strings.Contains(q, "FROM auth_users") && strings.Contains(q, "FOR SHARE") {
-					account = slices.Contains(args, any("moving-team")) && !slices.Contains(args, any(f.data.Teams[0].ID))
+					account = subtree && len(args) == 1 && args[0] == f.data.Viewer.ID && strings.Contains(q, "ORDER BY id") && !strings.Contains(q, "team_memberships")
+					if f.dialect == "mysql" && !strings.Contains(q, "FORCE INDEX (PRIMARY)") {
+						t.Error("expected primary key account lookups")
+					}
 				}
 				if strings.HasPrefix(q, "INSERT INTO team_memberships") {
 					inserted = true

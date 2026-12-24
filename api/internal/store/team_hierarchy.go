@@ -23,10 +23,31 @@ func lockTeamMoveAccounts(ctx context.Context, tx *sqlTx, data domain.Bootstrap,
 		clause += " AND " + filter
 		args = append(args, ids...)
 	}
-	// Scope the lock to accounts. In particular the membership subquery
-	// must not take team locks ahead of workspace memberships.
-	return queryStrings(ctx, tx, `SELECT id FROM auth_users WHERE id=? OR id IN
- (SELECT user_id FROM team_memberships WHERE `+clause+`) ORDER BY id FOR SHARE OF auth_users`, append([]any{actor}, args...)...)
+	// Discover the subtree without locking team rows ahead of memberships.
+	// The locked membership pass checks for arrivals after this read.
+	ids, err := queryStrings(ctx, tx, `SELECT DISTINCT user_id FROM team_memberships WHERE `+clause, args...)
+	if err != nil {
+		return nil, err
+	}
+	if actor != "" {
+		ids = append(ids, actor)
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	hint := ""
+	if tx.dialect == "mysql" {
+		hint = " FORCE INDEX (PRIMARY)"
+	}
+	var accounts []string
+	for batch := range slices.Chunk(ids, 500) {
+		filter, params := bindList("id", batch)
+		rows, err := queryStrings(ctx, tx, `SELECT id FROM auth_users`+hint+` WHERE `+filter+` ORDER BY id FOR SHARE`, params...)
+		if err != nil {
+			return nil, err
+		}
+		accounts = append(accounts, rows...)
+	}
+	return accounts, nil
 }
 
 // After the credential check, take workspace memberships before team rows.
