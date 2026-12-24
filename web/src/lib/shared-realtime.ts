@@ -427,7 +427,7 @@ class SharedRealtime {
     const held = this.cursor ?? this.initialSince
     // The greeting precedes the first list read. A mid-stream resync has no
     // position of its own, so keep the last applied delivery in that case.
-    const limit = resync ? this.greetingHead : undefined
+    let limit = resync ? this.greetingHead : undefined
     this.greetingHead = position.head
     if (cursor && held && /^\d+$/.test(cursor) && /^\d+$/.test(held) && BigInt(cursor) <= BigInt(held)) {
       const reset = this.pending.findLast(item => item.resetHead)?.resetHead
@@ -435,6 +435,9 @@ class SharedRealtime {
     }
     let delivery = message
     if (this.pending.length >= replayMaxEvents) {
+      // Folding the queue into a new snapshot must preserve any journal
+      // checkpoint this tab still needs to apply.
+      if (this.options.localStore?.appliedCursor) limit ??= this.pending.findLast(item => item.resetHead)?.resetHead
       this.generation++
       this.pending = []
       delivery = this.resyncMessage()

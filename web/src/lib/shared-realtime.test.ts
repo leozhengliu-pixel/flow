@@ -288,6 +288,27 @@ describe('shared realtime stream', () => {
       }
     })
 
+    it('keeps local recovery pending when a burst folds into another reset', async () => {
+      let applied = '100'
+      const tab = openTab({ stored: applied, localCursor: '10500', appliedCursor: () => applied })
+      try {
+        const stream = FakeStream.live()[0]
+        stream.open()
+        stream.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
+        stream.emit('resync_1', { type: 'workspace.resync_required' })
+        for (let seq = 10201; seq <= 10456; seq++) stream.emit(String(seq), { type: 'issue.updated', seq })
+        stream.fail()
+        await settle(1000)
+        expect(FakeStream.all.map(since)).toEqual(['100', '100'])
+        applied = '10200'
+        FakeStream.live()[0].fail()
+        await settle(1000)
+        expect(FakeStream.all.map(since)).toEqual(['100', '100', '10200'])
+      } finally {
+        tab.dispose()
+      }
+    })
+
     it.each(['100', '10500'])('promotes a local follower using its own progress at %s', async applied => {
       const leader = openTab({ stored: '100', localCursor: '10500', appliedCursor: () => '10500' })
       const follower = openTab({ stored: '100', localCursor: '10500', appliedCursor: () => applied })
