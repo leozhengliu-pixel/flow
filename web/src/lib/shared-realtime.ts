@@ -101,7 +101,8 @@ const leaderTimeoutMs = 1_800
 const reconnectBaseMs = 1_000
 const reconnectMaxMs = 15_000
 const restoreRetryMaxMs = 5 * 60_000
-// Allow three 15-second keepalive intervals of silence, including while opening.
+const openingSilenceMs = 90_000
+// After the first frame allow three missed keepalives.
 export const STALE_STREAM_MS = 45_000
 const staleCheckMs = 5_000
 // The server marshals `id` then `type` first; only these two carry the roster.
@@ -165,6 +166,7 @@ class SharedRealtime {
   private reconnectTimer?: ReturnType<typeof setTimeout>
   private staleTimer?: ReturnType<typeof setInterval>
   private retry = 0
+  private openingRetry = 0
   private restoring = false
   private cursor?: string
   private startCursor?: string
@@ -305,6 +307,7 @@ class SharedRealtime {
       this.scheduleReconnect(reconnectBaseMs)
     }
     this.restoring = false
+    this.openingRetry = 0
     this.retry = 0
   }
 
@@ -326,9 +329,12 @@ class SharedRealtime {
     const stream = this.env.createStream(this.options.url(this.cursor ?? this.startCursor))
     this.stream = stream
     let lastSeen = Date.now()
+    let lastCheck = lastSeen
+    let received = false
+    this.openingRetry = this.retry
     stream.onopen = () => {
       if (this.stream !== stream) return
-      lastSeen = Date.now()
+      this.retry = 0
       this.options.onStatus(true)
       this.post({ k: 'status', from: this.tabId, connected: true })
       // Subscribe first, then recover the baseline. A disk cursor alone is
@@ -352,17 +358,25 @@ class SharedRealtime {
     stream.onerror = fail
     stream.onmessage = event => {
       if (this.stream !== stream) return
+      received = true
       lastSeen = Date.now()
       this.accept({ data: event.data, lastEventId: event.lastEventId }, true)
     }
     stream.addEventListener?.('keepalive', () => {
       if (this.stream !== stream) return
+      received = true
       this.resetRetry()
       lastSeen = Date.now()
     })
     clearInterval(this.staleTimer)
     this.staleTimer = setInterval(() => {
-      if (Date.now() - lastSeen > STALE_STREAM_MS) fail()
+      const now = Date.now()
+      const slept = now - lastCheck > STALE_STREAM_MS
+      lastCheck = now
+      if (slept && now - lastSeen > STALE_STREAM_MS && (this.cursor || this.startCursor)) {
+        this.closeStream()
+        this.connect()
+      } else if (now - lastSeen > (received ? STALE_STREAM_MS : openingSilenceMs)) fail()
     }, staleCheckMs)
   }
 
@@ -382,7 +396,8 @@ class SharedRealtime {
   private accept(message: RealtimeMessage, broadcast: boolean, historical = false) {
     const position = appliedMessagePosition(message, this.options.schema)
     const resync = position.type === 'resync' || position.type === 'workspace.resync_required'
-    // Opening and receiving a greeting can still end in an immediate resync.
+    // A server-requested reset still backs off until recovery makes progress.
+    if (broadcast && resync) this.retry = this.openingRetry
     if (broadcast && position.type !== 'connected' && !resync) this.resetRetry()
     if (!this.baselineStarted) {
       this.baselineStarted = true

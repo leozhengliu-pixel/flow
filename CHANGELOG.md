@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Realtime connections allow 90 seconds for the first event and resume from the last applied change after sleep.
 - Realtime connections send streaming headers only when the first event is ready.
 - Issue lists and summaries show the existing error after three failed attempts and keep trying while the tab is visible.
 - When the server shuts down during a realtime connection attempt, it tells the client when to try again.
