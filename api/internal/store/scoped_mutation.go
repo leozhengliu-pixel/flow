@@ -226,11 +226,12 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		// pools can hold a single connection.
 		actor, hasActor := actorFromContext(ctx)
 		actor = mutationInputActor(actor)
+		var takeViewer bool
 		actorRole := ""
 		var actorTeams []string
 		if hasActor {
 			var err error
-			actorRole, actorTeams, err = s.mutationActorAccess(ctx, current.Workspace.ID, actor.ID)
+			actorRole, actorTeams, err = s.viewerActorAccess(ctx, current.Workspace.ID, actor.ID, stored.Viewer.ID, &takeViewer)
 			if err != nil && !errors.Is(err, ErrAuthForbidden) {
 				return err
 			}
@@ -387,9 +388,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if err != nil {
 			return err
 		}
-		if err := restoreStoredViewer(ctx, tx, stored.Workspace.ID, stored.Viewer, &next.Viewer); err != nil {
-			return err
-		}
+		restoreStoredViewer(ctx, takeViewer, stored.Viewer, &next.Viewer)
 		if narrowPortfolio {
 			createdID := ""
 			if eventType == "document.created" {

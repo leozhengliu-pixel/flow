@@ -988,6 +988,7 @@ dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStoreWrapperHotBoundaries
 dialect	./cmd/server	TestStoredViewerAfterPolicyChange
+dialect	./cmd/server	TestStoredViewerEditStatements
 dialect	./cmd/server	TestStoredViewerErasureOrder
 dialect	./cmd/server	TestStoredViewerRoleChanges
 dialect	./cmd/server	TestStoredViewerStaysWhenEditorsTakeTurns

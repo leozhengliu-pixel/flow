@@ -101,7 +101,8 @@ func (s *SQLiteStore) mutateResidentRecords(ctx context.Context, workspace, even
 			return err
 		}
 		var raw []byte
-		if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_states WHERE workspace_key=?`, MetadataRecordPageMaxBytes, workspace).Scan(&raw); err != nil {
+		var takeViewer bool
+		if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END`+s.viewerRootColumn(ctx)+` FROM workspace_states WHERE workspace_key=?`, MetadataRecordPageMaxBytes, actor.ID, workspace).Scan(&raw, &takeViewer); err != nil {
 			return err
 		}
 		if raw == nil {
@@ -128,9 +129,7 @@ func (s *SQLiteStore) mutateResidentRecords(ctx context.Context, workspace, even
 		if err != nil {
 			return err
 		}
-		if err := restoreStoredViewer(ctx, tx, before.Workspace.ID, before.Viewer, &next.Viewer); err != nil {
-			return err
-		}
+		restoreStoredViewer(ctx, takeViewer, before.Viewer, &next.Viewer)
 		if err := validateResidentRecordChanges(before, next, scope); err != nil {
 			return err
 		}

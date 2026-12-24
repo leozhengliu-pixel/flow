@@ -315,7 +315,7 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 			return err
 		}
 	}
-	stamp, err := readMetadataStamp(ctx, tx, workspace)
+	stamp, takeViewer, err := s.viewerStamp(ctx, tx, workspace)
 	if err != nil {
 		return err
 	}
@@ -405,9 +405,7 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 		if err != nil {
 			return err
 		}
-		if err := restoreStoredViewer(ctx, tx, workspaceID, domain.User{ID: viewerID.String}, &after.Viewer); err != nil {
-			return err
-		}
+		restoreStoredViewer(ctx, takeViewer, domain.User{ID: viewerID.String}, &after.Viewer)
 		if after.Viewer.ID != actor.ID {
 			viewerPatch, after.Viewer = nil, domain.User{}
 		}

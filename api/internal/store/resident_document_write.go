@@ -459,19 +459,23 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 		if !user {
 			return residentFallback("actor differs from its stored user")
 		}
-		if !viewer {
-			written := actor
-			if err := restoreStoredViewer(ctx, s.db, base.data.Workspace.ID, base.data.Viewer, &written); err != nil {
-				return err
-			}
-			e.viewerChanged = written.ID == actor.ID
-		}
+		e.viewerChanged = !viewer
 	}
 	var role string
 	var teams []string
 	applyRole := false
 	if hasActor {
-		role, teams, applyRole, err = s.boundedLegacyActorDirectory(ctx, base.data.Workspace.ID, actor.ID, owner)
+		var takeViewer bool
+		var decision *bool
+		if e.viewerChanged {
+			decision = &takeViewer
+		}
+		role, teams, applyRole, err = s.boundedActorDirectory(ctx, base.data.Workspace.ID, actor.ID, owner, base.data.Viewer.ID, decision)
+		if e.viewerChanged {
+			written := actor
+			restoreStoredViewer(ctx, takeViewer, base.data.Viewer, &written)
+			e.viewerChanged = written.ID == actor.ID
+		}
 		if err != nil {
 			return err
 		}
@@ -965,13 +969,6 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 			return err
 		}
 	}
-	// A viewer change writes the root after the notifications. Lock it
-	// first, in the same order as personal data erasure.
-	if e.viewerChanged && tx.dialect != "sqlite" {
-		if err := lockRows(ctx, tx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=? FOR UPDATE`, e.workspace); err != nil {
-			return err
-		}
-	}
 	baseStamp, err := e.commitStamp(ctx, tx)
 	if err != nil {
 		return err
@@ -1032,10 +1029,16 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 }
 
 func (e *residentDocumentEdit) commitStamp(ctx context.Context, tx *sqlTx) (copyStamp, error) {
-	if !e.store.metadataResidency.requireCoverage {
-		return readMetadataStamp(ctx, tx, e.workspace)
+	// A viewer change writes the root after notifications. Lock it at the
+	// stamp read, before content, in the same order as personal data erasure.
+	lock := ""
+	if e.viewerChanged && tx.dialect != "sqlite" {
+		lock = " FOR UPDATE"
 	}
-	return readMetadataStampWithCoverage(ctx, tx, e.workspace)
+	if e.store.metadataResidency.requireCoverage {
+		return readMetadataStampWithCoverageLocked(ctx, tx, e.workspace, lock)
+	}
+	return readMetadataStampLocked(ctx, tx, e.workspace, lock)
 }
 
 // lockEditorSave keeps a checkpoint or permission change from passing the

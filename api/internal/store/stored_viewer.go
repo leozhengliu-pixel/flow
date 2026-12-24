@@ -14,36 +14,60 @@ func ContextWithServerViewer(ctx context.Context, viewer domain.User) context.Co
 	return context.WithValue(ContextWithActor(ctx, viewer), serverViewerKey{}, viewer.ID)
 }
 
-// restoreStoredViewer separates callback attribution from the workspace root.
-// Keep explicit selections and profile updates. Only a current human member
-// can take over from a missing or departed viewer. Read both memberships in
-// the writer's snapshot, without sharing a decision across writes.
-func restoreStoredViewer(ctx context.Context, q metadataRowReader, workspaceID string, stored domain.User, written *domain.User) error {
+// The callback sees its actor. Only a current human member may fill a
+// vacant viewer slot. Compute that decision in a read the writer already
+// makes, once per attempt. No viewer state is shared between edits.
+const eligibleViewer = `SELECT 1 FROM workspace_memberships v JOIN auth_users a ON a.id=v.user_id
+ WHERE v.status='active' AND v.role NOT IN ('guest','app') AND a.active=1 AND a.deleted_at IS NULL`
+
+// A writer with a cached image uses the ID it already holds. Only consult
+// the root when that ID is ineligible: a peer may have replaced it already.
+func (s *SQLiteStore) viewerRoleColumn(ctx context.Context, storedID string, args []any) (string, []any) {
+	if actor, ok := actorFromContext(ctx); ok && ctx.Value(serverViewerKey{}) == actor.ID {
+		return `,CASE WHEN role NOT IN ('guest','app') AND status='active' AND EXISTS
+        (SELECT 1 FROM auth_users a WHERE a.id=workspace_memberships.user_id AND a.active=1 AND a.deleted_at IS NULL) THEN 1 ELSE 0 END`, args
+	}
+	return `,CASE WHEN role IN ('guest','app') OR status<>'active'
+ OR EXISTS (` + eligibleViewer + ` AND v.workspace_id=workspace_memberships.workspace_id AND v.user_id=?)
+ THEN 0 WHEN EXISTS (SELECT 1 FROM auth_users a WHERE a.id=workspace_memberships.user_id AND a.active=1 AND a.deleted_at IS NULL)
+ AND EXISTS (SELECT 1 FROM workspace_states w WHERE w.workspace_id=workspace_memberships.workspace_id AND COALESCE(` + s.jsonText("w.data", "viewer.id") + `,'')=?)
+ THEN 1 ELSE 0 END`, append(args, storedID, storedID)
+}
+
+// Writers reading the root use the row from that same statement.
+func (s *SQLiteStore) viewerRootColumn(ctx context.Context) string {
+	if actor, ok := actorFromContext(ctx); ok && ctx.Value(serverViewerKey{}) == actor.ID {
+		return `,CASE WHEN EXISTS (` + eligibleViewer + ` AND v.workspace_id=workspace_states.workspace_id AND v.user_id=?) THEN 1 ELSE 0 END`
+	}
+	return `,CASE WHEN EXISTS (` + eligibleViewer + ` AND v.workspace_id=workspace_states.workspace_id AND v.user_id=` + s.jsonText("workspace_states.data", "viewer.id") + `)
+ THEN 0 WHEN EXISTS (` + eligibleViewer + ` AND v.workspace_id=workspace_states.workspace_id AND v.user_id=?) THEN 1 ELSE 0 END`
+}
+
+func (s *SQLiteStore) viewerStamp(ctx context.Context, tx *sqlTx, workspace string) (copyStamp, bool, error) {
 	actor, ok := actorFromContext(ctx)
-	if !ok || written.ID != actor.ID || stored.ID == actor.ID || ctx.Value(serverViewerKey{}) == actor.ID {
-		return nil
+	if !ok || actor.App || !actor.Active || actor.Deleted {
+		stamp, err := readMetadataStamp(ctx, tx, workspace)
+		return stamp, false, err
 	}
-	if !actor.App && actor.Active && !actor.Deleted {
-		var successor int
-		err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id
-  WHERE m.workspace_id=? AND m.user_id=? AND m.status='active' AND m.role NOT IN ('guest','app') AND u.active=1 AND u.deleted_at IS NULL
-  AND NOT EXISTS (SELECT 1 FROM workspace_memberships v JOIN auth_users a ON a.id=v.user_id
-  WHERE v.workspace_id=m.workspace_id AND v.user_id=? AND v.status='active' AND v.role NOT IN ('guest','app') AND a.active=1 AND a.deleted_at IS NULL)`,
-			workspaceID, actor.ID, stored.ID).Scan(&successor)
-		if err != nil {
-			return PreWriteDatabaseError(err)
-		}
-		if successor != 0 {
-			return nil
-		}
+	var stamp copyStamp
+	var take bool
+	err := tx.QueryRowContext(ctx, `SELECT `+metadataStampColumns+s.viewerRootColumn(ctx)+` FROM workspace_states WHERE workspace_key=?`, workspace, cacheKindMetadata, actor.ID, workspace).Scan(&stamp.workspaceID, &stamp.revision, &take)
+	return stamp, take, err
+}
+
+func restoreStoredViewer(ctx context.Context, take bool, stored domain.User, written *domain.User) {
+	actor, ok := actorFromContext(ctx)
+	if !ok || written.ID != actor.ID || stored.ID == actor.ID {
+		return
 	}
-	*written = stored
-	return nil
+	if !take || actor.App || !actor.Active || actor.Deleted {
+		*written = stored
+	}
 }
 
 // keepStoredViewerImage applies restoreStoredViewer for a write's logical images. The
 // caller owns the returned source.
-func (s *SQLiteStore) keepStoredViewerImage(ctx context.Context, tx *sqlTx, work *ResourceRead, before, target *metadataLogicalSource) (*metadataLogicalSource, error) {
+func (s *SQLiteStore) keepStoredViewerImage(ctx context.Context, take bool, work *ResourceRead, before, target *metadataLogicalSource) (*metadataLogicalSource, error) {
 	index, _, _ := metadataLogicalField("viewer")
 	keep := false
 	if _, ok := actorFromContext(ctx); ok && before.fields[index] != target.fields[index] {
@@ -59,9 +83,7 @@ func (s *SQLiteStore) keepStoredViewerImage(ctx context.Context, tx *sqlTx, work
 			viewers[i] = value.Interface().(domain.User)
 		}
 		id := viewers[1].ID
-		if err := restoreStoredViewer(ctx, tx, before.Stamp().workspaceID, viewers[0], &viewers[1]); err != nil {
-			return nil, err
-		}
+		restoreStoredViewer(ctx, take, viewers[0], &viewers[1])
 		keep = id != viewers[1].ID
 	}
 	if !keep {

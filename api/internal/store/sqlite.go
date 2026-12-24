@@ -1875,10 +1875,11 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		refreshDisplayReferences(&next)
 		refreshIssueReferences(&next)
+		var takeViewer bool
 		originalViewerRole := next.ViewerRole
 		if actor, ok := actorFromContext(ctx); ok {
 			next.Viewer = actor
-			role, teams, err := s.mutationActorAccess(ctx, next.Workspace.ID, actor.ID)
+			role, teams, err := s.viewerActorAccess(ctx, next.Workspace.ID, actor.ID, stored.Viewer.ID, &takeViewer)
 			// Account-wide writes can visit workspaces the actor has left.
 			// Personal key creation requires an active workspace role.
 			if err != nil && (eventType == "api_key.created" || !errors.Is(err, ErrAuthForbidden)) {
@@ -1945,13 +1946,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			restoreMetadataRecordFields(ctx, &current, stored, fields)
 			restoreMetadataRecordFields(ctx, &next, stored, fields)
 		}
-		var reader metadataRowReader = s.db
-		if labelTx != nil {
-			reader = labelTx
-		}
-		if err := restoreStoredViewer(ctx, reader, stored.Workspace.ID, stored.Viewer, &next.Viewer); err != nil {
-			return err
-		}
+		restoreStoredViewer(ctx, takeViewer, stored.Viewer, &next.Viewer)
 		previousValues := json.RawMessage(nil)
 		if webhookEnabled {
 			previousValues = aggregatePreviousValues(current, next, aggregateID)

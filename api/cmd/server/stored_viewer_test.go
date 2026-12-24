@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -674,6 +675,11 @@ func TestStoredViewerRoleChanges(t *testing.T) {
 			if got := storedViewer(t, repo, db.key); got == person.ID {
 				t.Error("guest became the viewer")
 			}
+			setStoredViewer(t, repo, db.key, owner)
+			if err := repo.MutateWorkspace(workspaceFixtureContext(store.ContextWithServerViewer(t.Context(), person)), db.key, "test.viewer", "", nil, func(*domain.Bootstrap) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			check("guest editing without sign-in")
 			input := store.SCIMUserInput{ExternalID: "role-" + db.key, UserName: db.key + "@example.test", Email: db.key + "@example.test", DisplayName: "Directory member", Active: true, RoleExplicit: true, Role: "member"}
 			member, err := repo.CreateSCIMUser(t.Context(), db.workspaceID, input)
 			if err != nil {
@@ -699,6 +705,40 @@ func TestStoredViewerRoleChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 			check("directory group")
+		})
+	}
+}
+
+func TestStoredViewerEditStatements(t *testing.T) {
+	for name, repo := range favoriteTabTestStores(t) {
+		t.Run(name, func(t *testing.T) {
+			db := newScaleDatabaseForStore(t, repo, store.DatabaseConfig{}, false)
+			edit := func(actor domain.User, value string) int64 {
+				t.Helper()
+				var count atomic.Int64
+				ctx := store.WithSQLStatementObserver(store.ContextWithActor(t.Context(), actor), func(string) { count.Add(1) })
+				if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "test.viewer", "", nil, func(data *domain.Bootstrap) error {
+					if data.Viewer.ID != actor.ID {
+						t.Fatal("wrong edit actor")
+					}
+					data.Workspace.Name = value
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return count.Load()
+			}
+			edit(db.users[0], "Warm up")
+			edit(db.users[1], "Member A")
+			same := edit(db.users[0], "Owner B")
+			other := edit(db.users[1], "Member C")
+			t.Logf("ordinary edit statements: same viewer %d, other editor %d", same, other)
+			if same != other {
+				t.Errorf("same viewer %d statements, other editor %d", same, other)
+			}
+			if got := storedViewer(t, repo, db.key); got != db.users[0].ID {
+				t.Errorf("viewer changed to %s", got)
+			}
 		})
 	}
 }

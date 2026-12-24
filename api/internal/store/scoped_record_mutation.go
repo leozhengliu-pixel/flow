@@ -74,10 +74,11 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 		before := scaleProjectSnapshot(stored, scope)
 		next := cloneCallbackInput(before)
 		refreshDisplayReferences(&next)
+		var takeViewer bool
 		originalRole := next.ViewerRole
 		if actor, ok := actorFromContext(ctx); ok {
 			next.Viewer = actor
-			role, teams, err := s.mutationActorAccess(ctx, stored.Workspace.ID, actor.ID)
+			role, teams, err := s.viewerActorAccess(ctx, stored.Workspace.ID, actor.ID, stored.Viewer.ID, &takeViewer)
 			if err != nil && !errors.Is(err, ErrAuthForbidden) {
 				return err
 			}
@@ -121,9 +122,7 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 		if err != nil {
 			return err
 		}
-		if err := restoreStoredViewer(ctx, tx, before.Workspace.ID, before.Viewer, &next.Viewer); err != nil {
-			return err
-		}
+		restoreStoredViewer(ctx, takeViewer, before.Viewer, &next.Viewer)
 		scaleRestoreReadRecords(&next, before, scope)
 		raw, err := json.Marshal(payload)
 		if err != nil {

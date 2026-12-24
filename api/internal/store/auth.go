@@ -1019,7 +1019,10 @@ func (s *SQLiteStore) WorkspaceRole(ctx context.Context, workspaceID, userID str
 // Retry-After); every other failure, including a canceled request, keeps the
 // previous answer of no access.
 func (s *SQLiteStore) mutationWorkspaceRole(ctx context.Context, workspaceID, userID string) (string, error) {
-	role, status, err := s.WorkspaceRole(ctx, workspaceID, userID)
+	return activeMutationRole(s.WorkspaceRole(ctx, workspaceID, userID))
+}
+
+func activeMutationRole(role, status string, err error) (string, error) {
 	if err != nil {
 		if err := PreWriteDatabaseError(err); errors.Is(err, ErrDatabaseUnavailable) {
 			return "", err
@@ -1030,6 +1033,22 @@ func (s *SQLiteStore) mutationWorkspaceRole(ctx context.Context, workspaceID, us
 		return "", ErrAuthForbidden
 	}
 	return role, nil
+}
+
+func (s *SQLiteStore) viewerActorAccess(ctx context.Context, workspaceID, userID, storedID string, take *bool) (string, []string, error) {
+	if storedID == userID {
+		return s.mutationActorAccess(ctx, workspaceID, userID)
+	}
+	var role, status string
+	column, values := s.viewerRoleColumn(ctx, storedID, nil)
+	query, args := streamWorkspaceQuery(ctx, `SELECT role,status`+column+` FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, append(values, workspaceID, userID)...)
+	err := s.db.scanAuthorizationRow(ctx, s.db, telemetry.AuthorizationWorkspaceRole, telemetry.PresenceWorkspaceRole, query, args, &role, &status, take)
+	role, err = activeMutationRole(role, status, err)
+	if err != nil {
+		return "", nil, err
+	}
+	teams, err := s.actorTeamIDs(ctx, workspaceID, userID)
+	return role, teams, PreWriteDatabaseError(err)
 }
 
 func (s *SQLiteStore) mutationActorAccess(ctx context.Context, workspaceID, userID string) (string, []string, error) {
