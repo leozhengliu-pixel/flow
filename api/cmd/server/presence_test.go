@@ -66,7 +66,7 @@ func TestScaleQueuedAndReplayPermissionDifferential(t *testing.T) {
 	request = request.WithContext(context.WithValue(request.Context(), authUserContextKey{}, viewer))
 	event := domain.RealtimeEvent{ID: "p06_queued", Type: "project.updated", AggregateID: project.ID, Payload: json.RawMessage(`{"hiddenReference":"hidden-input-secret","actor":"hidden-actor-secret","count":999}`)}
 	for _, revoke := range []bool{false, true} {
-		subscriber, stop := f.srv.realtime.subscribeTransport("test-workspace", "", false)
+		subscriber, stop := f.srv.realtime.subscribeTransport("test-workspace", "", false, f.srv.realtime.budget.acquire)
 		f.srv.realtime.publish("test-workspace", event)
 		queued := <-subscriber.channel
 		if revoke {
@@ -90,7 +90,7 @@ func TestScaleQueuedAndReplayPermissionDifferential(t *testing.T) {
 		stop()
 		f.srv.realtime.publish("test-workspace", domain.RealtimeEvent{ID: "p06_replay_cursor"})
 		f.srv.realtime.publish("test-workspace", event)
-		replay, stopReplay := f.srv.realtime.subscribeTransport("test-workspace", "p06_replay_cursor", false)
+		replay, stopReplay := f.srv.realtime.subscribeTransport("test-workspace", "p06_replay_cursor", false, f.srv.realtime.budget.acquire)
 		replayed := <-replay.channel
 		got = httptest.NewRecorder()
 		if !f.srv.writeRealtimeBatch(got, request, replay, []domain.RealtimeEvent{replayed}, false, 0) || !equalSingleRealtimeFrame(got.Body.String(), want.Body.String()) {

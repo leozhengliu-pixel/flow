@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { fetchInboxNotifications, listIssueRecords } from '@/lib/api'
-import { INBOX_ACTIVITY_EVENT, INBOX_STATE_EVENT, inboxUnread, type InboxStateActivity } from '@/lib/inbox-unread'
+import { INBOX_ACTIVITY_EVENT, INBOX_STATE_EVENT, accessReadWindow, inboxAccessChanged, inboxUnread, type InboxStateActivity } from '@/lib/inbox-unread'
 import type { Issue, Notification, RealtimeEvent } from '@/types/flow'
 
 /** Notifications per page (the server caps a page at 500). */
@@ -72,9 +72,10 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         applyCount(result.unreadCount)
         items.push(...(result.notifications ?? []))
         hasMore = Boolean(result.hasMore ?? result.nextCursor)
-        if (recipientOverlay && (cursor === result.nextCursor || !result.notifications?.length)) hasMore = false
+        if (cursor === result.nextCursor || recipientOverlay && !result.notifications?.length) hasMore = false
         cursor = result.nextCursor
-      } while (recipientOverlay && items.length < target && hasMore && cursor)
+        // A page can come back empty before the end: its rows are closed to the reader.
+      } while (hasMore && cursor && (recipientOverlay ? items.length < target : !items.length))
       if (run !== generation.current || scopeRef.current !== targetScope) return
       setPage({ scope: targetScope, items, cursor, hasMore, loading: false, loadingMore: false, error: false, settled: true })
     } catch {
@@ -97,14 +98,20 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
   }, [cancel, enabled, reload, scopeKey])
 
   const loadMore = useCallback(async () => {
-    const { cursor, loadingMore } = pageRef.current
-    if (!cursor || loadingMore) return
+    const { cursor: start, loadingMore } = pageRef.current
+    if (!start || loadingMore) return
     const run = generation.current
     const targetScope = scopeKey
     setPage(current => current.scope === targetScope ? { ...current, loadingMore: true } : current)
     try {
-      const result = await fetchInboxNotifications(query(INBOX_PAGE_SIZE, cursor))
-      if (run !== generation.current || scopeRef.current !== targetScope) return
+      let cursor: string | undefined = start
+      let result: Awaited<ReturnType<typeof fetchInboxNotifications>>
+      do {
+        const read: string = cursor
+        result = await fetchInboxNotifications(query(INBOX_PAGE_SIZE, read))
+        if (run !== generation.current || scopeRef.current !== targetScope) return
+        cursor = result.nextCursor === read ? undefined : result.nextCursor
+      } while (!result.notifications?.length && cursor)
       setPage(current => current.scope === targetScope
         ? { ...current, items: [...current.items, ...(result.notifications ?? []).filter(item => !current.items.some(existing => existing.id === item.id))], cursor: result.nextCursor, hasMore: Boolean(result.hasMore ?? result.nextCursor), loadingMore: false }
         : current)
@@ -133,14 +140,27 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     setPage(current => current.scope === targetScope ? { ...current, items: upsertAll(current.items, [notification]) } : current)
   }, [scopeKey])
 
+  /** Applies the answer to an action on a row that is still listed. */
+  const replace = useCallback((notification: Notification | undefined) => {
+    if (!notification || typeof notification !== 'object' || !('id' in notification)) return
+    setPage(current => current.scope === scopeKey ? { ...current, items: current.items.map(item => item.id === notification.id ? notification : item) } : current)
+  }, [scopeKey])
+
   const selectedLoaded = Boolean(selectedId && activePage.items.some(item => item.id === selectedId))
   useEffect(() => {
     if (!enabled || !selectedId || selectedLoaded || !activePage.settled) return
     const abort = new AbortController()
     const params = new URLSearchParams({ id: selectedId, includeSnoozed: 'true', limit: '1' })
-    void fetchInboxNotifications(`?${params}`, abort.signal, workspaceKey).then(page => {
-      if (!abort.signal.aborted) upsert(page.notifications[0])
-    }).catch(() => undefined)
+    const read = () => {
+      const run = generation.current
+      void fetchInboxNotifications(`?${params}`, abort.signal, workspaceKey).then(page => {
+        if (abort.signal.aborted) return
+        // A reload that started meanwhile may have taken the row away.
+        if (run !== generation.current) read()
+        else upsert(page.notifications[0])
+      }).catch(() => undefined)
+    }
+    read()
     return () => abort.abort()
   }, [activePage.settled, enabled, selectedLoaded, selectedId, upsert, workspaceKey])
 
@@ -153,17 +173,22 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     if (changed.length) setPage(current => current.scope === scopeKey ? { ...current, items: upsertAll(current.items, changed) } : current)
   }, [enabled, live, scopeKey])
 
-  // Other realtime activity: batch updates re-read what is loaded; anything else re-reads the first page.
+  // Other realtime activity: access changes and batch updates re-read what is loaded, so rows can go;
+  // anything else re-reads the first page.
   useEffect(() => {
     if (!enabled) return
     let timer: ReturnType<typeof setTimeout> | undefined
     let full = false
+    const access = accessReadWindow()
     const onActivity = (event: Event) => {
       if (inboxUnread.overlayEnabled(workspaceKey)) return
       const detail = (event as CustomEvent<RealtimeEvent>).detail
       const entity = detail?.payload?.entity as Notification | undefined
       if (detail?.type?.startsWith('notification.') && entity && 'recipientId' in entity) { upsert(entity); return }
-      if (detail?.type?.startsWith('notifications.')) full = true
+      if (detail?.type && inboxAccessChanged(detail, viewerId)) { access.changed(() => void reload()); return }
+      const removed = detail?.payload?.removedIssueIds
+      if (detail?.type?.startsWith('notifications.')
+        || removed?.length && pageRef.current.items.some(item => item.issueId && removed.includes(item.issueId))) full = true
       // One re-read per window while events keep coming (never postponed indefinitely).
       if (timer) return
       timer = setTimeout(() => {
@@ -193,10 +218,11 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     window.addEventListener(INBOX_STATE_EVENT, onState)
     return () => {
       if (timer) clearTimeout(timer)
+      access.cancel()
       window.removeEventListener(INBOX_ACTIVITY_EVENT, onActivity)
       window.removeEventListener(INBOX_STATE_EVENT, onState)
     }
-  }, [enabled, pageRef, refreshFirstPage, reload, upsert, workspaceKey])
+  }, [enabled, pageRef, refreshFirstPage, reload, upsert, viewerId, workspaceKey])
 
   // Issue summaries for notifications whose issue the app has not loaded.
   const [fetchedIssues, setFetchedIssues] = useState<{ scope: string; items: Map<string, Issue> }>(() => ({ scope: scopeKey, items: new Map() }))
@@ -238,6 +264,6 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     error: activePage.error,
     reload,
     loadMore,
-    upsert,
+    replace,
   }
 }

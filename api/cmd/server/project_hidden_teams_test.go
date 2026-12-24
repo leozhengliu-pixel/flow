@@ -100,10 +100,11 @@ func TestProjectEditKeepsUnseenTeams(t *testing.T) {
 }
 
 // An internal call may name no person or no workspace. An edit that sends
-// neither teams nor initiatives does not need them, and its answer names no team.
+// neither teams nor initiatives does not need them, and its answer names none.
 func TestProjectEditWithoutAccess(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
-	id := f.project(t, "Shared project", f.public)
+	id, linked := f.project(t, "Shared project", f.public), f.initiative(t, map[string]any{"name": "Shown initiative"})
+	f.patch(t, "/api/projects/"+id, map[string]any{"initiatives": []string{linked}})
 	edit := func(person bool, workspace string, input map[string]any) (int, domain.Project) {
 		t.Helper()
 		raw, err := json.Marshal(input)
@@ -131,12 +132,12 @@ func TestProjectEditWithoutAccess(t *testing.T) {
 		}
 	}
 	for _, person := range []bool{false, true} {
-		name, want := idgen.New("Name "), []string{}
+		name, want, links := idgen.New("Name "), []string{}, []string(nil)
 		if person {
-			want = []string{f.public}
+			want, links = []string{f.public}, []string{linked}
 		}
-		if status, answer := edit(person, f.key, map[string]any{"name": name}); status != http.StatusOK || answer.Name != name || !slices.Equal(answer.TeamIDs, want) {
-			t.Errorf("a new name, with a person %v: %d, answered %q and the teams %v", person, status, answer.Name, answer.TeamIDs)
+		if status, answer := edit(person, f.key, map[string]any{"name": name}); status != http.StatusOK || answer.Name != name || !slices.Equal(answer.TeamIDs, want) || !slices.Equal(answer.Initiatives, links) {
+			t.Errorf("a new name, with a person %v: %d, answered %q, the teams %v and the initiatives %v", person, status, answer.Name, answer.TeamIDs, answer.Initiatives)
 		}
 	}
 	if stored := f.projectTeams(t, id); !slices.Equal(stored, []string{f.public}) {

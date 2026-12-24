@@ -144,7 +144,10 @@ func generalBootstrapServe(t *testing.T, f issueBootstrapRoutesFixture, source *
 	trace := generalBootstrapTrace{}
 	ctx = store.WithSQLStatementObserver(ctx, func(query string) {
 		trace.statements++
-		if strings.Contains(query, "workspace_content_records") {
+		// Which notifications to leave out is decided from their sources
+		// before the snapshot.
+		access := strings.Contains(query, "kind='notification' AND n.owner_id=?")
+		if strings.Contains(query, "workspace_content_records") && !access {
 			if trace.headerSeen {
 				trace.contentAfter++
 			} else {

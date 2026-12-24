@@ -657,7 +657,7 @@ func (s *SQLiteStore) PurgeChatHistory(ctx context.Context, now time.Time) error
 		{"chat_reply_leases", "thread_key", "lease_until<=? AND NOT EXISTS(SELECT 1 FROM chat_jobs WHERE id=chat_reply_leases.job_id AND status IN ('pending','processing'))", now.UnixMilli()},
 		{"chat_jobs", "id", "status IN ('completed','failed') AND run_at<?", now.Add(-30 * 24 * time.Hour).UnixMilli()},
 		{"chat_messages", "id", "created_at<?", now.Add(-30 * 24 * time.Hour).UnixMilli()},
-		{"chat_request_limits", "scope_key", "next_at<?", now.Add(-24 * time.Hour).UnixMilli()},
+		{"chat_request_limits", "scope_key", "next_at<? AND NOT EXISTS(SELECT 1 FROM chat_jobs WHERE id=substr(chat_request_limits.scope_key,34) AND status IN ('pending','processing'))", now.Add(-24 * time.Hour).UnixMilli()},
 	}
 	for _, item := range classes {
 		rows, err := s.db.QueryContext(ctx, `SELECT `+item.key+` FROM `+item.table+` WHERE `+item.predicate+` LIMIT 500`, item.before)
@@ -700,6 +700,25 @@ func (s *SQLiteStore) PurgeChatHistory(ctx context.Context, now time.Time) error
 
 func ChatRecordID(parts ...string) string {
 	return fmt.Sprintf("chat_%x", sha256.Sum256([]byte(strings.Join(parts, "\x00"))))
+}
+
+// ChatMessageRetryDeadline reserves five minutes for clock differences.
+// The 32-character message UUID and separator precede the job ID so
+// PurgeChatHistory can retain the deadline across a delayed lease takeover.
+func (s *SQLiteStore) ChatMessageRetryDeadline(ctx context.Context, jobID, uuid string, now time.Time) (time.Time, error) {
+	scope := uuid + ":" + jobID
+	if len(uuid) != 32 || !validChatKey(jobID, scope) {
+		return time.Time{}, ErrIssueQuery
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO chat_request_limits(scope_key,next_at) VALUES(?,?) ON CONFLICT(scope_key) DO NOTHING`, scope, now.Add(55*time.Minute).UnixMilli())
+	if err != nil {
+		return time.Time{}, err
+	}
+	var until int64
+	if err := s.db.QueryRowContext(ctx, `SELECT next_at FROM chat_request_limits WHERE scope_key=?`, scope).Scan(&until); err != nil {
+		return time.Time{}, err
+	}
+	return time.UnixMilli(until), nil
 }
 
 // ReserveChatRequest serializes an application's outbound message requests

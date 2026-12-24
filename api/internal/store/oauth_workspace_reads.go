@@ -33,12 +33,25 @@ func (s *SQLiteStore) OAuthWorkspaceAccess(ctx context.Context, workspace, userI
 	if err = json.Unmarshal(raw, &data.Workspace); err != nil {
 		return data, err
 	}
+	err = s.readSignInPolicy(ctx, workspace, &data)
+	return data, err
+}
+
+// SignInPolicy reads the workspace's sign-in rules from the database, so they
+// are as recent as an access epoch read before them.
+func (s *SQLiteStore) SignInPolicy(ctx context.Context, workspace string) (domain.Bootstrap, error) {
+	data := domain.Bootstrap{Settings: map[string]any{}}
+	err := s.readSignInPolicy(s.db.withCriticalReads(ctx), workspace, &data)
+	return data, err
+}
+
+func (s *SQLiteStore) readSignInPolicy(ctx context.Context, workspace string, data *domain.Bootstrap) error {
 	fields := []string{"reviewThirdPartyApplications", "requireTwoFactor", "disableAdminBypass", "emailAuthEnabled", "googleAuthEnabled", "sessionDurationDays"}
 	clause, args := bindList("record_key", fields)
 	args = append([]any{workspace}, args...)
 	rows, err := s.db.QueryContext(ctx, `SELECT field,record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND ((field='workspaceSettings' AND `+clause+`) OR field='identityProviders' OR (field='settings' AND record_key='applicationPolicies'))`, args...)
 	if err != nil {
-		return data, err
+		return err
 	}
 	defer rows.Close()
 	settings := map[string]json.RawMessage{}
@@ -46,7 +59,7 @@ func (s *SQLiteStore) OAuthWorkspaceAccess(ctx context.Context, workspace, userI
 		var field, id string
 		var value []byte
 		if err := rows.Scan(&field, &id, &value); err != nil {
-			return data, err
+			return err
 		}
 		switch field {
 		case "workspaceSettings":
@@ -54,26 +67,25 @@ func (s *SQLiteStore) OAuthWorkspaceAccess(ctx context.Context, workspace, userI
 		case "identityProviders":
 			var provider domain.IdentityProvider
 			if err := json.Unmarshal(value, &provider); err != nil {
-				return data, err
+				return err
 			}
 			data.IdentityProviders = append(data.IdentityProviders, provider)
 		case "settings":
 			var policies any
 			if err := json.Unmarshal(value, &policies); err != nil {
-				return data, err
+				return err
 			}
 			data.Settings[id] = policies
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return data, err
+		return err
 	}
 	encoded, err := json.Marshal(settings)
 	if err != nil {
-		return data, err
+		return err
 	}
-	err = json.Unmarshal(encoded, &data.WorkspaceSettings)
-	return data, err
+	return json.Unmarshal(encoded, &data.WorkspaceSettings)
 }
 
 func (s *SQLiteStore) DocumentByID(workspace, id string) (domain.Document, bool) {

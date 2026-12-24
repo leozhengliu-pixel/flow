@@ -15,6 +15,15 @@
         "server/server.sharedEventPolicy",
         "store/SQLiteStore.ResolveEventAccess"
       ]
+    },
+    "ResolveEventAccessFromSource": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Only for the token of an application: reads the user projection of its installation, clones the granted team IDs into the compared key and closes the read before returning. Admission and coverage failures are returned; the stream then asks its client to reconnect. Off mode uses ApplicationByUser. TestApplicationStreamGetsChanges, TestApplicationStreamReturnsWhenRefused and TestApplicationStreamReadsItsInstallationOnce cover delivery, changed teams, a full work budget and the number of reads.",
+      "accessors": ["BeginApplicationAccessRead"],
+      "temperature": "hot",
+      "temperatureReason": "Every shared realtime event of an application whose access is not cached.",
+      "callers": ["server/server.cachedEventAccess", "store/SQLiteStore.ResolveEventAccess"]
     }
   }
 }

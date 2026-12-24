@@ -105,7 +105,11 @@ func authorizeInternalJSONHandler(r *http.Request, values map[string]string, han
 		prepareAuthorizationBody(r)
 		request := r.Clone(r.Context())
 		request.URL.Path = path
-		return s.internalAuthorizeRequester(request, auth.actor)
+		err := s.internalAuthorizeRequester(request, auth.actor)
+		if err == nil {
+			passKeptAccess(r, request, auth.actor.AuthorizationUserID)
+		}
+		return err
 	}
 	return fmt.Errorf("internal route requirements are not registered")
 }
@@ -128,6 +132,7 @@ func (s *server) internalAuthorizeRequester(r *http.Request, actor mcpActor) err
 		}
 		return fmt.Errorf("requester cannot perform this action")
 	}
+	passKeptAccess(r, request, user.ID)
 	return nil
 }
 
@@ -161,6 +166,7 @@ func (s *server) internalToolActor(ctx context.Context, actor mcpActor) (mcpActo
 	if err != nil || !requester.Viewer.Active {
 		return actor, fmt.Errorf("requester access was revoked")
 	}
+	actor.requester = &requester
 	teams := slices.Clone(access.VisibleTeamIDs)
 	teams = slices.DeleteFunc(teams, func(id string) bool {
 		return apiKeyTeamRestrictionSelected(actor.APIKey) && !slices.Contains(actor.APIKey.TeamIDs, id)

@@ -36,7 +36,7 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeStoreFailure(w, err, internalErrorMessage)
 		return
 	}
 	events, next, err := s.store.EventsPage(r.Context(), workspaceID, aggregateID, r.URL.Query().Get("cursor"), limit)
@@ -45,7 +45,7 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeStoreFailure(w, err, internalErrorMessage)
 		return
 	}
 	for index := range events {

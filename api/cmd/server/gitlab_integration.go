@@ -425,7 +425,7 @@ func (s *server) connectGitLabToken(w http.ResponseWriter, r *http.Request, name
 		}
 	}
 	if err := s.putGitLabCredential(r.Context(), workspace, connectionID, gitlabCredential{Token: token, URL: base, TokenID: probe.TokenID}, probe.ExpiresAt); err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not store the GitLab access token")
+		writeStoreFailure(w, err, "Could not store the access token")
 		return
 	}
 	actor := requestActor(s, r)
@@ -542,7 +542,7 @@ func (s *server) updateGitLabToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.putGitLabCredential(r.Context(), data.Workspace.URLKey, id, gitlabCredential{Token: token, URL: base, TokenID: probe.TokenID}, probe.ExpiresAt); err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not store the GitLab access token")
+		writeStoreFailure(w, err, "Could not store the access token")
 		return
 	}
 	updated, err := s.saveGitLabConnection(r.Context(), workspaceKey(r), id, "integration.token_updated", func(connection *domain.IntegrationConnection, now time.Time) {

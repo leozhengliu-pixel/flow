@@ -248,7 +248,9 @@ func issueUpdateIncludesField(payload json.RawMessage, field string) bool {
 // affect (this server's own change, or a peer's once reloaded). The access
 // they cached is invalidated first, before this returns: until the queued
 // check has run, their next update frame is re-checked before it is applied.
+// Open event streams get their credential checked again as well.
 func (s *server) queueSocketAccessCheck(workspace string, event domain.RealtimeEvent) {
+	s.queueStreamCredentialCheck(workspace, event)
 	if s.realtime == nil || !s.realtime.hasSockets(workspace) {
 		return
 	}
@@ -300,6 +302,7 @@ func (s *server) queueAccountSocketChecks(userID string) {
 	if s.realtime == nil || userID == "" {
 		return
 	}
+	s.recheckStreamCredentials(func(credential *streamCredential) bool { return credential.admitted.userID == userID })
 	for _, workspace := range s.realtime.socketWorkspaces() {
 		s.socketAccess.push(workspace, socketAccessScope{users: map[string]bool{userID: true}}, s.scheduleSocketAccessChecks)
 	}
@@ -634,13 +637,9 @@ func (s *server) socketCredentialValid(r *http.Request) (bool, error) {
 	user := authUser(r)
 	ctx, cancel := context.WithTimeout(s.backgroundWork().serving, 3*time.Second)
 	defer cancel()
-	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
-		header := strings.TrimSpace(r.Header.Get("Authorization"))
-		if !strings.HasPrefix(strings.ToLower(header), "bearer ") {
-			return false, nil
-		}
-		auth, err := s.store.AuthenticateAPIKeyRecord(ctx, workspaceKey(r), secretHash(strings.TrimSpace(header[len("Bearer "):])), applicationApproved)
-		return err == nil && auth.Key.ID == key.ID && auth.User.ID == user.ID, err
+	if _, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
+		err := s.requestAPIKeyCredentialValid(ctx, r)
+		return err == nil, err
 	}
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil {
@@ -650,7 +649,8 @@ func (s *server) socketCredentialValid(r *http.Request) (bool, error) {
 		return false, err
 	}
 	// A policy change (SSO enforced, second factor required, sign-in method
-	// withdrawn) closes the sockets a session no longer qualifies for.
+	// withdrawn, shorter sessions) closes the sockets a session no longer
+	// qualifies for.
 	workspace := workspaceKey(r)
 	workspaceID, err := s.store.WorkspaceIDForKey(ctx, workspace)
 	if err != nil {
@@ -666,6 +666,14 @@ func (s *server) socketCredentialValid(r *http.Request) (bool, error) {
 	}
 	if failure := s.workspaceAuthenticationFailure(ctx, workspace, data, role, s.policyPrincipalFor(ctx, r), false); failure != nil {
 		return false, failure.cause
+	}
+	days := int(workspaceSessionDuration(data.WorkspaceSettings) / (24 * time.Hour))
+	// The session belongs to the account, and other workspaces may allow it for
+	// longer: only this socket ends.
+	if err := s.store.CheckSessionDuration(ctx, cookie.Value, days); errors.Is(err, store.ErrAuthExpired) || errors.Is(err, store.ErrAuthInvalid) {
+		return false, nil
+	} else if err != nil {
+		return false, err
 	}
 	return true, nil
 }

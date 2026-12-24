@@ -186,7 +186,7 @@ import {
   withoutSnapshotIssues,
 } from "@/lib/navigation-cache";
 import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-gate';
-import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource } from '@/lib/confirmed-write';
+import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource, withUpdatedInitiative, withUpdatedProject } from '@/lib/confirmed-write';
 import { DocumentPagePlaceholder } from '@/components/documents/document-page-placeholder';
 import { ReviewsLoading } from '@/components/reviews/reviews-topbar';
 import type { DocumentBreadcrumbRecord } from '@/components/documents/document-breadcrumb';
@@ -378,7 +378,7 @@ import { fetchResourcePreferences, mergeResourcePreferences, RESOURCE_PREFERENCE
 import { useDesktopNotifications } from "@/hooks/use-desktop-notifications";
 import { useSaveBrowserTimeZone } from "@/hooks/use-browser-timezone";
 import { subscriptionAfterGenericDelete } from "@/lib/subscription-records";
-import { INBOX_ACTIVITY_EVENT, inboxRealtimeRelevant, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
+import { INBOX_ACTIVITY_EVENT, inboxAccessChanged, inboxRealtimeRelevant, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
 import { LOOP_RUN_ACTIVITY_EVENT, isLoopRunSignal, loopRunActivity } from "@/lib/loop-run-activity";
 import { AGENT_TASK_ACTIVITY_EVENT } from "@/lib/application-agents";
 import { labelsForResource, registerLabelGroups, setGroupedLabelSelected } from "@/lib/labels";
@@ -1190,10 +1190,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     ) {
       themeSyncRef.current = `${accountWorkspaceKey}:${accountViewerId}:${applied.interfaceTheme}`;
       void persistUserSettings(accountWorkspaceKey, accountViewerId, {
+        expectedInterfaceTheme: settings.interfaceTheme ?? "System preference",
         interfaceTheme: applied.interfaceTheme,
         lightTheme: applied.lightTheme,
         darkTheme: applied.darkTheme,
-      } as Partial<UserSettings>).catch(() => {
+      }).catch(() => {
         themeSyncRef.current = "";
       });
     }
@@ -2255,9 +2256,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED, { detail: event.aggregateId }));
         if (event.type.startsWith('comment.actions_')) return;
       }
-      if (data.issueCollectionPaged && inboxRealtimeRelevant(event, viewerId)) {
+      if (data.issueCollectionPaged && (inboxRealtimeRelevant(event, viewerId) || inboxAccessChanged(event, viewerId))) {
         // Paged inbox rows and the sidebar badge read /api/notifications, not the bootstrap.
-        inboxUnread.schedule(workspace, /^notifications?\./.test(event.type) ? 300 : 2000);
+        if (inboxAccessChanged(event, viewerId)) inboxUnread.accessChanged(workspace);
+        else inboxUnread.schedule(workspace, /^notifications?\./.test(event.type) ? 300 : 2000);
         window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: event }));
       }
       if (isPulseRealtimeEvent(event.type)) {
@@ -2304,6 +2306,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       }
       // Team overview pins and sections: refetch only that team's list.
       if (await refreshTeamResourcesForEvent(data, event)) return;
+      const resync = event.type === 'resync' || event.type === 'workspace.resync_required';
       const activeSync = syncClientFor(dataRef.current);
       if (activeSync) {
         // The paged inbox and badge already received this delivery above.
@@ -2353,6 +2356,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         try {
           if (!activeSync.applyFrame(event.payload) || activeSync.needsCatchUp) await activeSync.catchUp();
           setData(current => syncClientFor(current) === activeSync && !activeSync.disposed ? activeSync.adapt(current) : current);
+          if (resync && syncScopeMatches(dataRef.current, activeSync)) return activeSync.head;
         } catch (error) {
           if (!(error instanceof SyncResetRequired) && !activeSync.disposed) throw error;
           // Revocation clears the old snapshot before any recovery read is awaited.
@@ -2456,8 +2460,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if(checkVisibility && /resync|member|permission|shared|unshared/.test(event.type))setDetailAccessPending(workspace);
       const projectUpdatesBefore = projectUpdatesSnapshot(dataRef.current);
       let next:BootstrapData, visibility:{ids:string[]}|undefined;
+      let changeCursor: string | undefined;
       try {
-        [next,visibility]=await Promise.all([slim ? realtimeMetadataBootstrap(workspace) : fetchBootstrap(workspace,bootstrapRefreshProjection({routeProjection:bootstrapProjection,loadedRequestKey:loadedBootstrapRequestKey.current,viewerId,workspaceKey:workspace})),checkVisibility ? fetchVisibleIssueIds(workspace,checkedIds) : Promise.resolve(undefined)]);
+        [visibility,next]=await Promise.all([
+          checkVisibility ? fetchVisibleIssueIds(workspace,checkedIds) : Promise.resolve(undefined),
+          slim ? realtimeMetadataBootstrap(workspace) : fetchBootstrap(workspace, bootstrapRefreshProjection({
+            routeProjection: bootstrapProjection, loadedRequestKey: loadedBootstrapRequestKey.current, viewerId, workspaceKey: workspace,
+          }), undefined, undefined, cursor => { changeCursor = cursor; }),
+        ]);
         if (openedDocument()) return;
         if (route.kind === 'document') next = await loadOpenResourceDocument(next, () => openDocumentFor(workspace));
       } catch(error) {
@@ -2474,8 +2484,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const payload=event.payload as Record<string,unknown> | undefined;
       const deletedLabelIds = Array.isArray(payload?.labelIds) ? new Set(payload.labelIds as string[]) : undefined;
       const deletedWorkflowState=event.type==='workflow_state.deleted' ? payload : undefined;
+      const applies = (current: BootstrapData | null): current is BootstrapData =>
+        current?.workspace.urlKey === workspace && current.viewer.id === viewerId && !syncClientFor(current) && !openedDocument();
       setData(current=>{
-        if (current?.workspace.urlKey !== workspace || current.viewer.id !== viewerId || syncClientFor(current) || openedDocument()) return current;
+        if (!applies(current)) return current;
         const authorized=visible?new Set([...visible,...current.issues.filter(issue=>!checked.has(issue.id)).map(issue=>issue.id)]):undefined;
         const merged=mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(projectUpdatesBefore,current,next),authorized);
         if(deletedLabelIds)merged.issues=merged.issues.map(issue=>issue.labels.some(label=>deletedLabelIds.has(label.id))?{...issue,labels:issue.labels.filter(label=>!deletedLabelIds.has(label.id))}:issue);
@@ -2493,6 +2505,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         setData(current=>current?.workspace.urlKey===workspace && current.viewer.id===viewerId?{...current,issues:mergeIssueRecords(current.issues,[refreshed])}:current);
       }
       if(checkVisibility && sessionViewerRef.current===viewerId)setDetailAccessPending(current=>current===workspace?'':current);
+      if (resync && applies(dataRef.current)) return changeCursor;
     },
   });
   useEffect(() => {
@@ -3578,10 +3591,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setData((current) =>
       current
         ? {
-            ...current,
-            projects: current.projects.map((item) =>
-              item.id === id ? project : item,
-            ),
+            ...withUpdatedProject(current, project, input),
             issues: syncIssueProjectSummaries(current.issues, project),
           }
         : current,
@@ -3780,20 +3790,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not update initiative",
     );
     setData((current) =>
-      current
-        ? {
-            ...current,
-            initiatives: current.initiatives.map((item) =>
-              item.id === id ? initiative : item,
-            ),
-            projects: current.projects.map((project) => ({
-              ...project,
-              initiatives: initiative.projectIds.includes(project.id)
-                ? [...new Set([...(project.initiatives ?? []), id])]
-                : (project.initiatives ?? []).filter((item) => item !== id),
-            })),
-          }
-        : current,
+      current ? withUpdatedInitiative(current, initiative, input) : current,
     );
     return initiative;
   };

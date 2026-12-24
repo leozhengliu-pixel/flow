@@ -91,6 +91,8 @@ type authenticatedCredential struct {
 	userID       string
 	sessionToken string
 	apiKey       *domain.APIKey
+	// checkedAt is a time before the credential was read.
+	checkedAt time.Time
 }
 
 func (s *server) authenticate(next http.Handler) http.Handler {
@@ -130,6 +132,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 		// header was supplied. Otherwise a bearer token that lacks a required
 		// scope could be accidentally upgraded by an ambient cookie session.
 		authorizationHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+		checkedAt := time.Now()
 		var user domain.User
 		var apiKey *domain.APIKey
 		var apiWorkspace string
@@ -186,7 +189,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			user.Via = via
 		}
 		ctx := context.WithValue(s.withAuditRequest(r, user, apiKey), authUserContextKey{}, user)
-		ctx = context.WithValue(ctx, authenticatedCredentialKey{}, authenticatedCredential{userID: user.ID, sessionToken: sessionToken, apiKey: apiKey})
+		ctx = context.WithValue(ctx, authenticatedCredentialKey{}, authenticatedCredential{userID: user.ID, sessionToken: sessionToken, apiKey: apiKey, checkedAt: checkedAt})
 		if apiKey != nil {
 			ctx = context.WithValue(ctx, apiKeyContextKey{}, *apiKey)
 			ctx = context.WithValue(ctx, workspaceKeyContextKey{}, apiWorkspace)
@@ -258,7 +261,7 @@ func writeAuthCheckFailure(w http.ResponseWriter, err error) bool {
 	case writeRequestCanceled(w, err), writeStoreReadUnavailable(w, err):
 		return true
 	default:
-		writeError(w, http.StatusInternalServerError, internalErrorMessage)
+		writeStoreFailure(w, err, internalErrorMessage)
 		return true
 	}
 }
@@ -272,7 +275,8 @@ func (s *server) authenticateAPIKey(r *http.Request) (domain.User, *domain.APIKe
 			if agentTaskPoll(r) {
 				defer telemetry.Begin(r.Context(), telemetry.CredentialActivity).End()
 			}
-			_ = s.store.RecordAPIKeyUse(r.Context(), workspace, key.ID, key.AuthorizationID)
+			// After a short request's answer the client may have gone.
+			_ = s.store.RecordAPIKeyUse(context.WithoutCancel(r.Context()), workspace, key.ID, key.AuthorizationID)
 		}
 		// Credential activity can advance the metadata revision used by the
 		// request's own authorization and write. Queue it after short requests.
@@ -655,18 +659,18 @@ func applyAPIKeyProjection(data *domain.Bootstrap, key domain.APIKey) {
 		return view.Scope == "team" && !allowed[view.TeamID] || view.ProjectID != "" && !visibleProjects[view.ProjectID]
 	})
 	if data.Settings != nil {
-		dashboards := settingCollection[domain.Dashboard](*data, dashboardsSettingsKey)
+		dashboards := store.DecodeSetting[domain.Dashboard](data.Settings, dashboardsSettingsKey)
 		for index := range dashboards {
-			dashboards[index].TeamIDs = slices.DeleteFunc(dashboards[index].TeamIDs, func(id string) bool { return !allowed[id] })
+			dashboards[index].TeamIDs = slices.DeleteFunc(slices.Clone(dashboards[index].TeamIDs), func(id string) bool { return !allowed[id] })
 		}
 		dashboards = slices.DeleteFunc(dashboards, func(item domain.Dashboard) bool { return item.Visibility == "team" && len(item.TeamIDs) == 0 })
 		saveSettingCollection(data, dashboardsSettingsKey, dashboards)
-		posts := settingCollection[domain.Post](*data, postsSettingsKey)
+		posts := store.DecodeSetting[domain.Post](data.Settings, postsSettingsKey)
 		posts = slices.DeleteFunc(posts, func(item domain.Post) bool {
 			return len(item.TeamIDs) > 0 && !slices.ContainsFunc(item.TeamIDs, func(id string) bool { return allowed[id] })
 		})
 		saveSettingCollection(data, postsSettingsKey, posts)
-		meetings := settingCollection[domain.Meeting](*data, meetingsSettingsKey)
+		meetings := store.DecodeSetting[domain.Meeting](data.Settings, meetingsSettingsKey)
 		meetings = slices.DeleteFunc(meetings, func(item domain.Meeting) bool {
 			return len(item.TeamIDs) > 0 && !slices.ContainsFunc(item.TeamIDs, func(id string) bool { return allowed[id] }) || slices.ContainsFunc(item.IssueIDs, func(id string) bool { return !visibleIssues[id] })
 		})
@@ -1604,7 +1608,8 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		// Writes rebuild it, since they read the state around their change.
 		handOffPagedMetadata(r, workspace, userID, data)
 	}
-	if resourcePreferenceRequest(r) {
+	legacyReleaseEdit := r.Method == http.MethodPut && len(parts) == 4 && parts[1] == "issues" && parts[3] == "releases"
+	if resourcePreferenceRequest(r) || legacyReleaseEdit {
 		filterBootstrapForAPIKey(&data, r)
 	}
 	if authorizationBodyError(r) != nil {
@@ -1921,15 +1926,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		if len(parts) >= 4 && parts[3] == "comment-actions" {
 			return roleRank >= issuePermissionRank("editor")
 		}
-		canComment := roleRank >= issuePermissionRank("commenter")
-		if !canComment && roleRank >= issuePermissionRank("viewer") && data.ViewerRole != "guest" {
-			// Public teams are readable by every workspace member, and those
-			// members can participate in the discussion even when they are not
-			// explicitly listed as team members. Explicitly shared private issues
-			// remain read-only unless granted commenter access.
-			settings := data.TeamSettings[issue.Team.ID]
-			canComment = !issue.Team.Private && !strings.EqualFold(settings.Access, "private") && !strings.EqualFold(settings.Access, "restricted")
-		}
+		canComment := canCommentIssue(data, issue, roleRank)
 		// Issue collaborators need at least commenter access to mutate a
 		// discussion. Viewers may still read the issue and its comments, but
 		// cannot create, edit, or delete comments or reactions.
@@ -2413,7 +2410,7 @@ func (s *server) resendVerification(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.store.RequestEmailVerification(r.Context(), input.Email)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not create verification request")
+		writeStoreFailure(w, err, "Could not create verification request")
 		return
 	}
 	if token != "" && s.mailer != nil {
@@ -2538,7 +2535,7 @@ func (s *server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.store.RequestPasswordReset(r.Context(), input.Email)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not create reset request")
+		writeStoreFailure(w, err, "Could not create reset request")
 		return
 	}
 	response := map[string]any{"sent": true}
@@ -2603,7 +2600,7 @@ func (s *server) magicLink(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.store.RequestLoginToken(r.Context(), input.Email)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not create login link")
+		writeStoreFailure(w, err, "Could not create login link")
 		return
 	}
 	if token != "" && s.mailer != nil {
@@ -3056,7 +3053,7 @@ func (s *server) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Role != "" {
-		if err := s.store.UpdateMemberRole(r.Context(), data.Workspace.ID, userID, input.Role); err != nil {
+		if err := s.setMemberRole(r.Context(), data.Workspace.ID, data.Workspace.URLKey, userID, input.Role); err != nil {
 			respondMutation(w, err, http.StatusOK, nil)
 			return
 		}
@@ -3455,4 +3452,17 @@ func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 
 func devAuthTokens() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("FLOW_DEV_AUTH_TOKENS")), "true")
+}
+
+func canCommentIssue(data domain.Bootstrap, issue domain.Issue, roleRank int) bool {
+	canComment := roleRank >= issuePermissionRank("commenter")
+	if !canComment && roleRank >= issuePermissionRank("viewer") && data.ViewerRole != "guest" {
+		// Public teams are readable by every workspace member, and those
+		// members can participate in the discussion even when they are not
+		// explicitly listed as team members. Explicitly shared private issues
+		// remain read-only unless granted commenter access.
+		settings := data.TeamSettings[issue.Team.ID]
+		canComment = !issue.Team.Private && !strings.EqualFold(settings.Access, "private") && !strings.EqualFold(settings.Access, "restricted")
+	}
+	return canComment
 }

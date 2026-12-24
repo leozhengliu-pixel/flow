@@ -110,6 +110,8 @@ var chatIMTexts = map[string][2]string{
 	"notify.agent_finished":          {"%s finished", "%s 已完成"},
 	"notify.agent_waiting":           {"%s is waiting for your input", "%s 正在等待你的输入"},
 	"notify.agent_error":             {"%s ran into an error", "%s 遇到了错误"},
+	"notify.update_overdue":          {"A project update is overdue", "项目更新已逾期"},
+	"notify.update_due":              {"A project update is due soon", "项目更新即将到期"},
 	"notify.update_comment":          {"%s commented on your update", "%s 评论了你的更新"},
 	"notify.update_reaction":         {"%s reacted to your update", "%s 回应了你的更新"},
 	"notify.document_reaction":       {"%s reacted to your comment", "%s 回应了你的评论"},

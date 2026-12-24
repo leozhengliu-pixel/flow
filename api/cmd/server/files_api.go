@@ -143,7 +143,7 @@ func (s *server) createFileUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not prepare the upload")
+		writeAPIStoreFailure(w, err, "Could not prepare the upload")
 		return
 	}
 	writeJSON(w, http.StatusOK, payload)
@@ -203,7 +203,7 @@ func (s *server) receiveFileUpload(w http.ResponseWriter, r *http.Request, token
 		return
 	}
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "upload unavailable")
+		writeAPIStoreFailure(w, err, "upload unavailable")
 		return
 	}
 	completed := false

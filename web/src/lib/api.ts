@@ -442,14 +442,19 @@ export function fetchSyncChanges(workspaceKey: string, after: string, signal?: A
   return request<import('@/types/flow').SyncChanges>(`/api/sync/changes?${params}`, { headers: { 'X-Workspace-Key': workspaceKey }, signal }).then(modelChanges)
 }
 
-export function fetchBootstrap(workspaceKey?: string, projection?: BootstrapProjection, signal?: AbortSignal, quiet?: boolean): Promise<BootstrapData> {
+export function fetchBootstrap(workspaceKey?: string, projection?: BootstrapProjection, signal?: AbortSignal, quiet?: boolean, onChangeCursor?: (cursor: string) => void): Promise<BootstrapData> {
   const headers: Record<string, string> = {}
   if (workspaceKey) headers['X-Workspace-Key'] = workspaceKey
   if (projection) headers['X-Flow-Projection'] = projection
   // The server bounds concurrent metadata loads and answers a crowd with 503 + Retry-After.
   const shadow = captureLocalStoreBootstrap(headers, projection)
   // Fetch the viewer's current snapshot without queuing behind an HTTP cache fill.
-  return requestRetryingBusy<BootstrapData>('/api/issue-records/bootstrap', {headers, signal, quiet, cache: 'no-store', onResponse: shadow?.observe}).then(normalizeBootstrapData).then(rememberTrashRetention).then(rememberUploadLimit).then(rememberChatPlatform).then(data => shadow?.record(data) ?? data)
+  const onResponse = (response: Response) => {
+    shadow?.observe(response)
+    const cursor = response.ok && response.headers?.get('X-Flow-Change-Cursor')
+    if (cursor && /^\d+$/.test(cursor)) onChangeCursor?.(cursor)
+  }
+  return requestRetryingBusy<BootstrapData>('/api/issue-records/bootstrap', {headers, signal, quiet, cache: 'no-store', onResponse}).then(normalizeBootstrapData).then(rememberTrashRetention).then(rememberUploadLimit).then(rememberChatPlatform).then(data => shadow?.record(data) ?? data)
 }
 export type IssueQueryInput = {
   q?: string;
@@ -657,21 +662,22 @@ export function fetchUserSettings(
     workspaceKey ? { headers: { "X-Workspace-Key": workspaceKey } } : undefined,
   );
 }
-export async function updateUserSettings(input: Partial<UserSettings>, workspaceKey = decodeURIComponent(location.pathname.split('/').filter(Boolean)[0] ?? '')): Promise<UserSettings> {
+export type UserSettingsPatch = Partial<UserSettings> & { expectedInterfaceTheme?: string };
+export async function updateUserSettings(input: UserSettingsPatch, workspaceKey = decodeURIComponent(location.pathname.split('/').filter(Boolean)[0] ?? '')): Promise<UserSettings> {
   const init = jsonRequest("PATCH", input);
   const headers = new Headers(init.headers);
   if (workspaceKey) headers.set('X-Workspace-Key', workspaceKey);
-  // Keep the new values applied while the save is in flight, so a workspace
-  // refresh carrying the old settings can't revert them.
-  const write = trackUserSettingsWrite(workspaceKey, input);
+  // Protect explicit edits during refreshes. A conditional sync can return
+  // a newer account choice, which must apply without a local override.
+  const write = input.expectedInterfaceTheme === undefined ? trackUserSettingsWrite(workspaceKey, input) : undefined;
   let settings: UserSettings;
   try {
     settings = await request<UserSettings>("/api/account/settings", {...init,headers});
   } catch (error) {
-    write.failed();
+    write?.failed();
     throw error;
   }
-  write.succeeded();
+  write?.succeeded();
   window.dispatchEvent(new CustomEvent('flow:user-settings-updated', {detail:{workspaceKey,settings}}));
   return settings;
 }

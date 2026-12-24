@@ -25,13 +25,30 @@ func (s *server) notificationState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	viewer := requestActor(s, r).ID
-	_, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, viewer)
-	if err != nil || status != "active" {
+	key, credential := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+	limited := credential && apiKeyTeamRestrictionSelected(key)
+	var state store.NotificationState
+	var err error
+	if limited || s.authDisabled {
+		var status string
+		if _, status, err = s.store.WorkspaceRole(r.Context(), data.Workspace.ID, viewer); err == nil && status != "active" {
+			err = store.ErrAuthForbidden
+		}
+	} else {
+		err = s.readNotifications(r.Context(), store.NotificationQuery{Workspace: data.Workspace.URLKey, UserID: viewer}, func(query store.NotificationQuery) (err error) {
+			state, err = s.store.ReadableNotificationState(r.Context(), query)
+			return err
+		})
+		if err != nil && !accessRefused(err) {
+			issueRecordsError(w, err)
+			return
+		}
+	}
+	if err != nil {
 		writeError(w, http.StatusForbidden, "You don't have access to this workspace")
 		return
 	}
-	var state store.NotificationState
-	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {
+	if limited {
 		if !acquireProjection(r) {
 			if retryAfter, refused := projectionRefused(r); refused {
 				writeProjectionBusy(w, retryAfter)
@@ -44,7 +61,7 @@ func (s *server) notificationState(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		state, err = s.scopedNotificationState(r.Context(), access, nil)
-	} else {
+	} else if s.authDisabled {
 		state, err = s.store.NotificationState(r.Context(), data.Workspace.URLKey, viewer)
 	}
 	if err != nil {

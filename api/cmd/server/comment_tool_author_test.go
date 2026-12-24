@@ -536,11 +536,7 @@ func TestNewCommentsNeedCommentAccess(t *testing.T) {
 				o.mark = idgen.New("mark_")
 				_, args = input(o.mark)
 				err := f.toolFor(t, caller, "save_comment", args)
-				// An agent also needs the person's own access to a new
-				// thread on an issue of a public team.
-				if !reply && resource == f.issue && caller == "outsider" {
-					o.allowed = false
-				}
+				// The application follows the person's POST result for new threads and replies.
 				if (err == nil) != o.allowed {
 					t.Errorf("%s: %v", o.when, err)
 				}
