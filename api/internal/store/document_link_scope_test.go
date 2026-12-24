@@ -3,6 +3,7 @@ package store
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -70,6 +71,43 @@ func TestDocumentRoleIgnoresStaleTeamIndex(t *testing.T) {
 		want := NewDocumentRoleEvaluator(data, nil).Role(doc)
 		if got := DocumentRole(data, doc, nil); got != want || got != "none" {
 			t.Errorf("index %v: single %q, prepared %q, want none", index, got, want)
+		}
+	}
+}
+
+func TestDocumentRoleUsesProjectedLinkTeams(t *testing.T) {
+	retired := time.Now()
+	for _, tc := range []struct {
+		role  string
+		links []string
+		want  string
+	}{
+		{"guest", []string{"public"}, "viewer"},
+		{"app", []string{"public"}, "viewer"},
+		{"member", []string{"retired"}, "viewer"},
+		{"guest", []string{"child", "private"}, "editor"},
+		{"member", []string{"child", "private"}, "viewer"},
+	} {
+		data := domain.Bootstrap{
+			Viewer:       domain.User{ID: "reader", Active: true, App: tc.role == "app"},
+			ViewerRole:   tc.role,
+			Teams:        []domain.Team{{ID: "public"}, {ID: "retired", RetiredAt: &retired}, {ID: "child"}, {ID: "private", Private: true}},
+			TeamSettings: map[string]domain.TeamSettings{"child": {ParentTeamID: "public"}},
+			TeamMembers:  []domain.TeamMember{{UserID: "reader", TeamID: "child", Role: "member"}},
+		}
+		doc := domain.Document{TeamIDs: []string{"public"}, InheritedTeamIDs: tc.links, Permissions: []domain.DocumentPermission{
+			{SubjectType: "workspace", Role: "editor"}, {SubjectType: "user", SubjectID: "reader", Role: "viewer"},
+		}}
+		batch := NewDocumentRoleEvaluator(data, nil)
+		check := func(want string) {
+			if single, many := DocumentRole(data, doc, nil), batch.Role(doc); single != want || many != want {
+				t.Errorf("%s links %v: point %q, batch %q, want %q", tc.role, tc.links, single, many, want)
+			}
+		}
+		check(tc.want)
+		if tc.want == "viewer" {
+			doc.Permissions = doc.Permissions[:1]
+			check("none")
 		}
 	}
 }

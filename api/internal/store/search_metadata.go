@@ -70,7 +70,6 @@ func (s *SQLiteStore) SearchMetadata(ctx context.Context, policy domain.Bootstra
 			result.Teams = append(result.Teams, team)
 		}
 	}
-	linkScope := NewDocumentLinkScope(policy.Teams, policy.TeamSettings)
 	memberTeams := map[string]bool{}
 	for _, member := range policy.TeamMembers {
 		if member.UserID == policy.Viewer.ID {
@@ -114,7 +113,7 @@ func (s *SQLiteStore) SearchMetadata(ctx context.Context, policy domain.Bootstra
 			prepare = func(ctx context.Context) (context.Context, error) { return ctx, nil }
 		}
 		collection, err := cache.read(ctx, kind, prepare, func(searchCtx context.Context) (searchMetadataProjection, error) {
-			return s.searchMetadataCollection(searchCtx, policy, q, allowed, memberTeams, linkScope, kind, limit)
+			return s.searchMetadataCollection(searchCtx, policy, q, allowed, memberTeams, kind, limit)
 		})
 		if perKindSnapshot && releaseSearch != nil {
 			releaseSearch()
@@ -144,12 +143,14 @@ type searchMetadataProjection struct {
 	SavedViews  []domain.SavedView  `json:",omitempty"`
 }
 
-func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domain.Bootstrap, q SearchMetadataQuery, allowed, memberTeams map[string]bool, linkScope *DocumentLinkScope, kind searchMetadataKind, limit int) (searchMetadataProjection, error) {
+func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domain.Bootstrap, q SearchMetadataQuery, allowed, memberTeams map[string]bool, kind searchMetadataKind, limit int) (searchMetadataProjection, error) {
 	var result searchMetadataProjection
 	var documentScope bootstrapTeamScope
+	var linkScope *DocumentLinkScope
 	if kind.kind == "document" && q.Scope.Access != nil {
 		teams := visibleTeamSet(&policy, policy.Viewer.ID, policy.ViewerRole)
 		documentScope = viewerTeamScope(policy, teams, policy.Viewer.ID, policy.ViewerRole)
+		linkScope = documentScope.documentLinks(&policy)
 	}
 	records, column := "workspace_metadata_records", "data"
 	textField := ""
