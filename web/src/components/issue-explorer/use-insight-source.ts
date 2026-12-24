@@ -29,7 +29,7 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
   const enabled = Boolean(query)
   const [revision, setRevision] = useState(0)
   const [state, setState] = useState<{ key: string; page?: Awaited<ReturnType<typeof readInsightPages>>; error?: string }>()
-  const generation = useIssueReadGeneration(Boolean(state?.page), [refresh, revision, data.issueCollectionRevision])
+  const generation = useIssueReadGeneration(data.workspace.urlKey)
   const key = JSON.stringify([generation, data.workspace.urlKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch, query])
   const queryRef = useRef(query)
   useInsertionEffect(() => { queryRef.current = query })
@@ -37,8 +37,10 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
     if (!enabled) return
     let timer: ReturnType<typeof setTimeout> | undefined
     const invalidate = (event: Event) => {
-      if ((event as CustomEvent<IssueQueryInvalidation>).detail.workspaceKey !== data.workspace.urlKey) return
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
+      if (detail.workspaceKey !== data.workspace.urlKey) return
       clearTimeout(timer)
+      if (detail.force) return
       timer = setTimeout(() => setRevision(value => value + 1), 120)
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)

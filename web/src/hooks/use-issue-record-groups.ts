@@ -16,8 +16,7 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean) {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail?.workspaceKey !== workspaceKey) return
       clearTimeout(timer)
-      if (detail.force) setRefresh(value => value + 1)
-      else timer = setTimeout(() => setRefresh(value => value + 1), 300)
+      if (!detail.force) timer = setTimeout(() => setRefresh(value => value + 1), 300)
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     return () => {
@@ -39,7 +38,7 @@ export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, quer
   const queryKey = data?.issueCollectionPaged && queries ? JSON.stringify(queries) : undefined
   const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey))
   const [result, setResult] = useState<{ scope: string; groups: IssueRecordGroup[][] }>()
-  const generation = useIssueReadGeneration(Boolean(result), [refresh, data?.issueCollectionRevision, queryKey])
+  const generation = useIssueReadGeneration(workspaceKey)
   const scope = JSON.stringify([generation, data?.viewer.id, data?.workspace.id, workspaceKey, data?.sync?.authzEpoch, queryKey])
   useEffect(() => {
     if (!queryKey) return

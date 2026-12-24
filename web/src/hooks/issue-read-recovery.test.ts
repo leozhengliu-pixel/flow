@@ -12,8 +12,8 @@ import { useScopedIssueRecords } from './use-scoped-issue-records'
 
 const data = makeBootstrap({ issueCollectionPaged: true, issues: [], teamSettings: { 'team-1': { triageEnabled: true, estimateType: 'fibonacci' } } as never })
 const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
-const invalidate = () => act(() => {
-  window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', force: true } }))
+const invalidate = (force = true) => act(() => {
+  window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', force } }))
 })
 
 let status: number
@@ -46,8 +46,8 @@ it.each(Object.entries(hooks))('keeps %s results and retries a busy refresh with
   await advance(150)
   expect(result.current).toBe('1')
   status = 503
-  invalidate()
-  await advance(150)
+  invalidate(false)
+  await advance(300)
   expect(read).toHaveBeenCalledTimes(2)
   expect(result.current).toBe('1')
   await advance(750)
@@ -58,8 +58,8 @@ it.each(Object.entries(hooks))('keeps %s results and retries a busy refresh with
   await advance(300)
   expect(result.current).toBe('4')
   status = 503
-  invalidate()
-  await advance(150)
+  invalidate(false)
+  await advance(300)
   unmount()
   await advance(60_000)
   expect(read).toHaveBeenCalledTimes(5)
@@ -171,7 +171,8 @@ it.each([401, 403, 404])('keeps the scoped rows through three failures and clear
   const { result } = renderHook(() => useScopedIssueRecords(data, {}))
   await advance(0)
   status = 503
-  invalidate()
+  invalidate(false)
+  await advance(300)
   await advance(2250)
   expect(result.current.error).toBeUndefined()
   expect(result.current.issues[0]?.title).toBe('1')
@@ -197,11 +198,44 @@ it.each(Object.entries(hooks))('stops %s on a session refusal during a refresh',
   await advance(150)
   expect(result.current).toBe('1')
   status = 503
-  invalidate()
-  await advance(150)
+  invalidate(false)
+  await advance(300)
   expect(result.current).toBe('1')
   status = 401
   await advance(60_000)
   expect(result.current).toBeUndefined()
   expect(read).toHaveBeenCalledTimes(3)
+})
+
+it.each(Object.entries(hooks))('clears %s immediately on force without a navigation clear', async (_, useRead) => {
+  const { result } = renderHook(useRead)
+  await advance(150)
+  expect(result.current).toBe('1')
+  status = 503
+  invalidate()
+  expect(result.current).toBeUndefined()
+  await advance(1000)
+  expect(result.current).toBeUndefined()
+})
+
+it('keeps the first successful answer for a new query after a cache clear', async () => {
+  status = 403
+  const { result, rerender } = renderHook((q: string) => useInsightSource(data, { q }, 0), { initialProps: 'old' })
+  await advance(0)
+  status = 200
+  act(() => { clearNavigationCache(data.viewer.id, data.workspace.urlKey); rerender('new') })
+  await advance(0)
+  expect(result.current.rows[0]?.title).toBe('2')
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
+it('does not restore a linked issue from before local eviction', async () => {
+  const { result, rerender } = renderHook((issues: typeof data.issues) => useIssuesById(['issue-1'], { ...data, issues }), { initialProps: data.issues })
+  await advance(0)
+  expect(result.current.size).toBe(1)
+  rerender([makeIssue({ id: 'issue-1', title: 'local' })])
+  expect(result.current.get('issue-1')?.title).toBe('local')
+  status = 503
+  rerender([])
+  expect(result.current.size).toBe(0)
 })

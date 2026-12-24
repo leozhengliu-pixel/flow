@@ -1,3 +1,4 @@
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readRefused, retryRead } from "@/lib/read-retry";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { TeamDocsLink } from "./team-page-copy";
@@ -73,7 +74,8 @@ function errorMessage(error: unknown) {
  * changes touch this team's recurring issues (paged workspaces never hold every issue).
  */
 function useRecurringIssues(data: BootstrapData, teamId: string) {
-  const scope = JSON.stringify([data.viewer.id, data.workspace.id, data.sync?.authzEpoch, teamId]);
+  const generation = useIssueReadGeneration(data.workspace.urlKey);
+  const scope = JSON.stringify([generation, data.workspace.urlKey, data.viewer.id, data.workspace.id, data.sync?.authzEpoch, teamId]);
   const [state, setState] = useState<{ scope: string; issues: Issue[]; loaded: boolean; error?: string }>({ scope, issues: [], loaded: false });
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
@@ -118,7 +120,10 @@ function useRecurringIssues(data: BootstrapData, teamId: string) {
   }, [data.issueCollectionRevision, schedule, signature, stale]);
   useEffect(() => {
     const invalidate = (event: Event) => {
-      if ((event as CustomEvent<IssueQueryInvalidation>).detail?.workspaceKey === data.workspace.urlKey) schedule();
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail;
+      if (detail?.workspaceKey !== data.workspace.urlKey) return;
+      if (detail.force) window.clearTimeout(timer.current);
+      else schedule();
     };
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate);
     return () => {

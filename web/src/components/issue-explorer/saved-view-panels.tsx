@@ -23,7 +23,9 @@ type SummaryItem = { id: string; label: string; color?: string; avatarUrl?: stri
 export type { SavedViewInsightDimension, SavedViewInsightMeasure, SavedViewInsightsConfig } from './insight-config'
 export { InsightHiddenNotice, SavedViewInsightsPanel, type InsightFilterControl } from './insights-panel'
 
-export function SavedViewDetailsPanel({ belowFilterBar = false, favorite, inline = false, menu, onClose, onSummaryItemSelect, onToggleFavorite, rows, summaryQuery, summaryRevision, summaryOptions, team, teams, users, view, workspace }: {
+export function SavedViewDetailsPanel({ viewerId, authzEpoch, belowFilterBar = false, favorite, inline = false, menu, onClose, onSummaryItemSelect, onToggleFavorite, rows, summaryQuery, summaryRevision, summaryOptions, team, teams, users, view, workspace }: {
+  viewerId?: string
+  authzEpoch?: string
   favorite: boolean
   /** The reference app's desktop layout: a column of cards beside the list instead of an overlay. */
   inline?: boolean
@@ -53,8 +55,8 @@ export function SavedViewDetailsPanel({ belowFilterBar = false, favorite, inline
   const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey))
   const [retry, setRetry] = useState(0)
   const [remote, setRemote] = useState<{ key?: string; refresh?: number; revision?: number; groups?: { value: string; count: number }[]; error?: boolean }>({})
-  const generation = useIssueReadGeneration(Boolean(remote.groups), [refresh, summaryRevision, queryKey, retry])
-  const scope = JSON.stringify([workspace.id, generation, queryKey])
+  const generation = useIssueReadGeneration(workspaceKey)
+  const scope = JSON.stringify([viewerId, workspace.id, workspaceKey, authzEpoch, generation, queryKey])
   useEffect(() => {
     if (!queryKey) return
     const abort = new AbortController()

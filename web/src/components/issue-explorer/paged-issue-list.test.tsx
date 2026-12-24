@@ -66,7 +66,7 @@ describe('server-backed issue groups', () => {
     render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status', teamId: 'team-1' }} layout="board" displayProperties={new Set(['estimate'])} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
     expect(await screen.findByLabelText('501 estimate points')).toHaveTextContent('501')
     expect(listIssueRecordGroups).toHaveBeenCalledTimes(2)
-    expect(listIssueRecordGroups).toHaveBeenCalledWith({ groupBy: 'status', teamId: 'team-1', aggregate: 'estimatePoints' }, expect.any(AbortSignal))
+    expect(listIssueRecordGroups).toHaveBeenCalledWith({ groupBy: 'status', teamId: 'team-1', aggregate: 'estimatePoints' }, expect.any(AbortSignal), data.workspace.urlKey)
   })
   it('shows estimate totals in list headers without the Estimate property, from one request for every group', async () => {
     vi.mocked(listIssueRecordGroups).mockImplementation(async query => ({ groups: 'aggregate' in query
@@ -692,4 +692,16 @@ it('stops retrying busy groups when the separate total is refused', async () => 
     expect(read).toHaveBeenCalledTimes(4)
     expect(screen.getByText('Could not load issues')).toBeVisible()
   } finally { vi.useRealTimers() }
+})
+
+it('clears the previous viewer immediately when the new list is busy', async () => {
+  const read = vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+  vi.mocked(listIssueRecords).mockReset().mockResolvedValue({ items: [makeIssue({ title: 'Old viewer row' })], hasMore: false, total: 1 })
+  const data = makeBootstrap({ issues: [] })
+  const list = (id: string) => <I18nProvider><PagedIssueList data={{ ...data, viewer: { ...data.viewer, id } }} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+  const { rerender } = render(list('one'))
+  await screen.findByText('Old viewer row')
+  read.mockRejectedValue(new ApiError('busy', 503))
+  rerender(list('two'))
+  expect(screen.queryByText('Old viewer row')).toBeNull()
 })

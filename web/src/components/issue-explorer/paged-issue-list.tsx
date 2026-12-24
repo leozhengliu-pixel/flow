@@ -1,3 +1,4 @@
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { singleReadAttempt } from '@/lib/api-client'
 import { readRefused, retryRead, readRetryDelay, transientReadFailure } from '@/lib/read-retry'
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
@@ -73,7 +74,9 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const query = useMemo(() => nested ? { ...listQuery, nested: true } : listQuery, [listQuery, nested])
   // "No grouping" is a flat list in the reference app: no "All issues" strip.
   const hideGroupHeaders = Boolean(rowProps.hideGroupHeaders) || query.groupBy === 'none'
-  const signature = pagedIssueListSignature(viewerId, data.workspace.id, query)
+  const generation = useIssueReadGeneration(workspaceKey, false)
+  const authority = JSON.stringify([viewerId, workspaceKey, data.workspace.id, data.sync?.authzEpoch, generation])
+  const signature = pagedIssueListSignature(viewerId, authority, query)
   const [retry, setRetry] = useState(0)
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const active = useRef<ListRequest | undefined>(undefined)
@@ -166,6 +169,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const [seenSignature, setSeenSignature] = useState(signature)
   if (seenSignature !== signature) {
     setSeenSignature(signature)
+    if (document.visibilityState === 'hidden') setLastContentEpoch(value => value + 1)
     setLoading(true)
   }
   // A load that starts or restarts clears the previous failure.
@@ -205,6 +209,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       : initialQuery.groupBy === 'none' ? 'all' : initialQuery.groupBy === 'status' || !initialQuery.groupBy ? pagedStatusGroups(stateOrderRef.current.map(state => ({ value: state.id, count: 1 })), dataRef.current)[0]?.value : undefined
     // A refusal ends the whole read, even if another parallel request is busy.
     const checkRefusal = (error: unknown): never => {
+      if (changed && !request.abort.signal.aborted) setLastContentEpoch(value => value + 1)
       if (readRefused(error)) readFailed(request, error)
       throw error
     }
@@ -306,7 +311,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if (detail.force && detail.eventId && detail.eventId === forcedEventId.current) return
       if (detail.force) forcedEventId.current = detail.eventId
       // A forced (permission) invalidation must not keep showing rows the viewer may have lost.
-      if (detail.force) { cache.clear(); setLastContentEpoch(value => value + 1); recordsRef.current?.([]); updateGroups([]); setLoading(true) }
+      if (detail.force) { groupSelection.current.records.clear(); cache.clear(); setLastContentEpoch(value => value + 1); recordsRef.current?.([]); updateGroups([]); setLoading(true) }
       if (detail.force) { clearTimeout(refreshTimer.current); setRetry(value => value + 1) }
       else if (!detail.issue || cache.contains(detail.issue.id) || issueMayMatchQuery(detail.issue, queryRef.current, dataRef.current)) requestRefresh()
     }
@@ -662,7 +667,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         }}
         itemContent={renderRow}/>}</>
   }
-  return <LastContent key={hideGroupHeaders ? 'flat' : 'grouped'} content={loading ? null : renderList()} loading={loading} epoch={lastContentEpoch}/>
+  return <LastContent key={authority + (hideGroupHeaders ? 'flat' : 'grouped')} content={loading ? null : renderList()} loading={loading} epoch={lastContentEpoch}/>
 }
 
 /** Keeps the previous list during a reload until the result or authority changes. */

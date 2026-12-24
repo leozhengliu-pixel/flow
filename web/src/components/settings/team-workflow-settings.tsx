@@ -1,3 +1,4 @@
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readRefused, retryRead } from "@/lib/read-retry";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useResetOnChange } from "@/hooks/use-reset-on-change";
@@ -519,17 +520,19 @@ function TeamOverview({
   const chat = useChatPlatform(data);
   const { settings, save } = useTeamSettings(data, team, onReload);
   const recurringRefresh = useIssueQueryRefresh(data.workspace.urlKey, Boolean(data.issueCollectionPaged));
-  const [recurringCount, setRecurringCount] = useState<{ team: string; count: number }>();
+  const generation = useIssueReadGeneration(data.workspace.urlKey);
+  const scope = JSON.stringify([generation, data.viewer.id, data.workspace.id, data.workspace.urlKey, data.sync?.authzEpoch, team.id]);
+  const [recurringCount, setRecurringCount] = useState<{ scope: string; count: number }>();
   useEffect(() => {
     if (!data.issueCollectionPaged) return;
     const controller = new AbortController();
     void retryRead(controller.signal, () => listRecurringIssues(team.id, controller.signal)).then(({ issues }) => {
-      if (!controller.signal.aborted) setRecurringCount({ team: team.id, count: issues.length });
+      if (!controller.signal.aborted) setRecurringCount({ scope, count: issues.length });
     }).catch(error => {
       if (!controller.signal.aborted && readRefused(error)) setRecurringCount(undefined);
     });
     return () => controller.abort();
-  }, [data.issueCollectionPaged, data.issueCollectionRevision, data.viewer.id, data.workspace.id, recurringRefresh, team.id]);
+  }, [data.issueCollectionPaged, data.issueCollectionRevision, data.viewer.id, data.workspace.id, recurringRefresh, team.id, scope]);
   // The reference app "dangerousOperations": hierarchy, retire and delete are team-owner only.
   const owner = viewerOwnsTeam(data, team.id);
   // The reference app's reasons on the disabled danger-zone actions.
@@ -627,7 +630,7 @@ function TeamOverview({
       case 'project-labels': return count(data.labels.filter(item => item.scope === team.id && !item.archivedAt && item.resourceType === 'project').length, '{count} label', '{count} labels');
       case 'templates': return count(teamOwnedIssueTemplates(data.issueTemplates, new Set([team.id])).length + (data.projectTemplates ?? []).filter(item => item.visibility === 'teams' && projectTemplateTeam(item) === team.id).length + (data.documentTemplates ?? []).filter(item => item.teamId === team.id).length, '{count} template', '{count} templates');
       case 'recurring-issues': {
-        const size = data.issueCollectionPaged ? recurringCount?.team === team.id ? recurringCount.count : undefined : data.issues.filter(item => item.team.id === team.id && item.recurrence && !item.archivedAt).length;
+        const size = data.issueCollectionPaged ? recurringCount?.scope === scope ? recurringCount.count : undefined : data.issues.filter(item => item.team.id === team.id && item.recurrence && !item.archivedAt).length;
         return size === undefined ? '' : count(size, '{count} issue', '{count} issues');
       }
       case 'statuses': return count(teamWorkflowStates(data, team.id).length, '{count} status', '{count} statuses');

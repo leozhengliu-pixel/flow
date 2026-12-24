@@ -93,7 +93,8 @@ it('keeps the saved view counts until a busy refresh succeeds', async () => {
   await screen.findByRole('button', { name: 'No assignee 4' })
   vi.useFakeTimers()
   try {
-    await act(async () => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+    await act(async () => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey } })) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
     expect(screen.getByRole('button', { name: 'No assignee 4' })).toBeVisible()
     await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
     expect(screen.getByRole('button', { name: 'No assignee 5' })).toBeVisible()
@@ -139,7 +140,8 @@ it('keeps saved counts through three busy refresh attempts and clears them on re
   vi.spyOn(Math, 'random').mockReturnValue(0.5)
   try {
     read.mockRejectedValue(new ApiError('busy', 503))
-    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey } })) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
     await act(async () => { await vi.advanceTimersByTimeAsync(2250) })
     expect(read).toHaveBeenCalledTimes(4)
     expect(screen.getByRole('button', { name: 'No assignee 4' })).toBeVisible()
@@ -149,4 +151,13 @@ it('keeps saved counts through three busy refresh attempts and clears them on re
     expect(screen.queryByRole('button', { name: 'No assignee 4' })).toBeNull()
     expect(read).toHaveBeenCalledTimes(5)
   } finally { vi.useRealTimers() }
+})
+
+it('clears saved counts on a forced reset', async () => {
+  const read = vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: '', count: 4 }] })
+  render(<I18nProvider><SavedViewDetailsPanel inline favorite={false} menu={null} onClose={vi.fn()} onSummaryItemSelect={vi.fn()} onToggleFavorite={vi.fn()} rows={[]} users={data.users} view={view} workspace={data.workspace} summaryQuery={{}}/></I18nProvider>)
+  await screen.findByRole('button', { name: 'No assignee 4' })
+  read.mockRejectedValue(new ApiError('busy', 503))
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+  expect(screen.queryByRole('button', { name: 'No assignee 4' })).toBeNull()
 })

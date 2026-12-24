@@ -64,7 +64,7 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
   const refresh = useIssueQueryRefresh(workspaceKey, paged)
   const [attempt, retry] = useReducer((value: number) => value + 1, 0)
   const [remote, setRemote] = useState<{ scope: string; issues: Issue[]; related?: Issue[]; error?: string }>()
-  const generation = useIssueReadGeneration(Boolean(remote && !remote.error), [refresh, data?.issueCollectionRevision, queryKey, attempt])
+  const generation = useIssueReadGeneration(workspaceKey)
   const scope = JSON.stringify([generation, data?.viewer.id, data?.workspace.id, workspaceKey, data?.sync?.authzEpoch, queryKey, includeHierarchy])
   useEffect(() => {
     if (!paged) return

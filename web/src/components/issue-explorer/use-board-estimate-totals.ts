@@ -7,7 +7,7 @@ import { resolvedTeamSettings } from '@/lib/team-hierarchy'
 import type { BootstrapData } from '@/types/flow'
 import { pagedStatusGroups } from './paged-issue-groups'
 
-type Context = Pick<BootstrapData, 'states' | 'teams' | 'teamSettings'>
+type Context = Pick<BootstrapData, 'states' | 'teams' | 'teamSettings'> & Partial<Pick<BootstrapData, 'workspace' | 'viewer' | 'sync'>>
 
 /**
  * Estimate point totals of a paged list's groups, keyed by group value: one groups request with
@@ -19,19 +19,20 @@ type Context = Pick<BootstrapData, 'states' | 'teams' | 'teamSettings'>
 export function useBoardEstimateTotals(query: IssueQueryInput | undefined, groups: { value: string }[], data: Context, revision: number) {
   const estimating = data.teams.some(team => teamUsesEstimates(resolvedTeamSettings(data.teamSettings ?? {}, team.id)))
   const [result, setResult] = useState<{ key?: string; values?: Record<string, number> }>({})
-  const generation = useIssueReadGeneration(Boolean(result.values), [revision])
-  const key = query && groups.length && estimating ? JSON.stringify({ query, groups: groups.map(group => group.value), data: { states: data.states, teams: data.teams, teamSettings: data.teamSettings }, generation }) : undefined
+  const generation = useIssueReadGeneration(data.workspace?.urlKey ?? '')
+  const workspaceKey = data.workspace?.urlKey
+  const key = query && groups.length && estimating ? JSON.stringify({ viewer: data.viewer?.id, workspace: data.workspace?.id, workspaceKey, epoch: data.sync?.authzEpoch, query, groups: groups.map(group => group.value), data: { states: data.states, teams: data.teams, teamSettings: data.teamSettings }, generation }) : undefined
   useEffect(() => {
     if (!key) return
     const abort = new AbortController()
     const { query, data } = JSON.parse(key) as { query: IssueQueryInput; data: Context }
-    void retryRead(abort.signal, () => listIssueRecordGroups({ ...query, aggregate: 'estimatePoints' }, abort.signal)).then(response => {
+    void retryRead(abort.signal, () => listIssueRecordGroups({ ...query, aggregate: 'estimatePoints' }, abort.signal, workspaceKey)).then(response => {
       if (abort.signal.aborted) return
       const buckets = response.groups.flatMap(group => group.estimatePoints === undefined ? [] : [{ value: group.value, count: group.estimatePoints }])
       const merged = (query.groupBy ?? 'status') === 'status' ? pagedStatusGroups(buckets, data) : buckets
       setResult({ key, values: Object.fromEntries(merged.map(group => [group.value, group.count])) })
     }).catch(() => { if (!abort.signal.aborted) setResult({ key }) })
     return () => abort.abort()
-  }, [key, revision])
+  }, [key, revision, workspaceKey])
   return result.key === key ? result.values : undefined
 }

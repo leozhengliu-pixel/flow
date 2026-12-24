@@ -1,3 +1,4 @@
+import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { retryRead, transientReadFailure } from '@/lib/read-retry'
 import { useEffect, useMemo, useState } from 'react'
@@ -6,15 +7,16 @@ import { useIssueQueryRefresh } from '@/hooks/use-issue-record-groups'
 import type { BootstrapData, Issue } from '@/types/flow'
 
 /** Issues by id, fetching the ones the (paged) workspace data has not loaded. */
-export function useIssuesById(ids: (string | undefined)[], data?: { issues: Issue[]; workspace: Pick<BootstrapData['workspace'], 'urlKey'>; viewer?: Pick<BootstrapData['viewer'], 'id'>; issueCollectionPaged?: boolean }, full = false) {
+export function useIssuesById(ids: (string | undefined)[], data?: { issues: Issue[]; workspace: Pick<BootstrapData['workspace'], 'urlKey'> & { id?: string }; sync?: { authzEpoch?: string }; viewer?: Pick<BootstrapData['viewer'], 'id'>; issueCollectionPaged?: boolean }, full = false) {
   const idsKey = JSON.stringify([...new Set(ids.filter((id): id is string => Boolean(id)))])
   const workspaceKey = data?.workspace.urlKey ?? ''
   const refresh = useIssueQueryRefresh(workspaceKey, Boolean(data?.issueCollectionPaged) && idsKey !== '[]')
   const [result, setResult] = useState<{ scope: string; issues: Map<string, Issue> }>()
-  const generation = useIssueReadGeneration(Boolean(result?.issues.size), [refresh, idsKey])
-  const scope = JSON.stringify([generation, workspaceKey, data?.viewer?.id, data?.issueCollectionPaged, idsKey, full])
+  const generation = useIssueReadGeneration(workspaceKey)
+  const scope = JSON.stringify([generation, workspaceKey, data?.workspace.id, data?.sync?.authzEpoch, data?.viewer?.id, data?.issueCollectionPaged, idsKey, full])
   const local = useMemo(() => new Map(data?.issues.flatMap(issue => full && issue.isSummary ? [] : [[issue.id, issue], [issue.identifier, issue]])), [data?.issues, full])
   const missing = JSON.stringify((JSON.parse(idsKey) as string[]).filter(id => !local.has(id)))
+  useResetOnChange([scope, missing], () => setResult(undefined))
   useEffect(() => {
     if (!workspaceKey || missing === '[]') return
     const controller = new AbortController()
