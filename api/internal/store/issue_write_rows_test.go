@@ -673,48 +673,59 @@ func TestIssueWriteStatementsPerNotification(t *testing.T) {
 }
 
 func TestIssueInboxDeliveryAcrossChunks(t *testing.T) {
-	f := issueRows(t, false, 1)
-	ctx := f.context(t)
-	tx, err := f.edit.db.BeginTx(ctx, f.edit.recordTxOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	tx.beginIssueInbox()
-	notifications := make([]domain.Notification, 501)
-	for i := range notifications {
-		notifications[i] = domain.Notification{ID: f.notice(i), IssueID: f.issue.ID}
-	}
-	notifications[500] = domain.Notification{ID: f.notice(0), IssueID: "other"}
-	deliveries, err := issueNotificationDeliveries(ctx, tx, f.workspace, notifications)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data := domain.Bootstrap{NotificationDeliveries: deliveries}
-	_, err = tx.mutateWithIssueInbox(&data, func(data *domain.Bootstrap) (string, error) {
-		seen := map[string]int{}
-		for i, d := range data.NotificationDeliveries {
-			seen[d.Channel]++
-			if d.Channel == "chat" && seen[d.Channel] == 1 || d.Channel == "email" && seen[d.Channel] == 2 {
-				data.NotificationDeliveries[i].Status = "delivered"
+	for _, bounded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bounded=%t", bounded), func(t *testing.T) {
+			f := issueRows(t, bounded, 1)
+			ctx := f.context(t)
+			tx, err := f.edit.db.BeginTx(ctx, f.edit.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		if seen["chat"] != 2 || seen["email"] != 2 {
-			t.Fatalf("deliveries across chunks: %v", seen)
-		}
-		return f.issue.ID, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.writeIssueInbox(ctx, f.workspace, data); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if chat, email := f.status(t, 0, "chat"), f.status(t, 0, "email"); chat != "pending" || email != "delivered" {
-		t.Fatalf("last values: chat %s, email %s", chat, email)
+			defer tx.Rollback()
+			tx.beginIssueInbox()
+			notifications := make([]domain.Notification, 501)
+			for i := range notifications {
+				notifications[i] = domain.Notification{ID: f.notice(i), IssueID: f.issue.ID}
+			}
+			notifications[500] = domain.Notification{ID: f.notice(0), IssueID: "other"}
+			var deliveries []domain.NotificationDelivery
+			if bounded {
+				rows := f.edit.newIssueMutationRows(tx, f.workspace)
+				defer rows.Close()
+				deliveries, err = rows.issueNotificationDeliveries(ctx, notifications)
+			} else {
+				deliveries, err = issueNotificationDeliveries(ctx, tx, f.workspace, notifications)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			data := domain.Bootstrap{NotificationDeliveries: deliveries}
+			_, err = tx.mutateWithIssueInbox(&data, func(data *domain.Bootstrap) (string, error) {
+				seen := map[string]int{}
+				for i, d := range data.NotificationDeliveries {
+					seen[d.Channel]++
+					if d.Channel == "chat" && seen[d.Channel] == 1 || d.Channel == "email" && seen[d.Channel] == 2 {
+						data.NotificationDeliveries[i].Status = "delivered"
+					}
+				}
+				if seen["chat"] != 2 || seen["email"] != 2 {
+					t.Fatalf("deliveries across chunks: %v", seen)
+				}
+				return f.issue.ID, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.writeIssueInbox(ctx, f.workspace, data); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if chat, email := f.status(t, 0, "chat"), f.status(t, 0, "email"); chat != "pending" || email != "delivered" {
+				t.Fatalf("last values: chat %s, email %s", chat, email)
+			}
+		})
 	}
 }
 
