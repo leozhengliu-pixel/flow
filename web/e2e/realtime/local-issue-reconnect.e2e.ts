@@ -16,7 +16,11 @@ test('a short break after a reset resumes from the latest local edit', async ({ 
   await recover(browser, context, page, 'break')
 })
 
-async function recover(browser: Browser, context: BrowserContext, page: Page, scenario: 'idle' | 'badge' | 'break') {
+test('both issue tabs receive successive live edits after the workspace moves back', async ({ browser, context, page }) => {
+  await recover(browser, context, page, 'restore')
+})
+
+async function recover(browser: Browser, context: BrowserContext, page: Page, scenario: 'idle' | 'badge' | 'break' | 'restore') {
   const api = await startApi({ csp: 'off' })
   const other = await browser.newContext()
   try {
@@ -65,10 +69,23 @@ async function recover(browser: Browser, context: BrowserContext, page: Page, sc
       }
     })
     const requests: (string | null)[] = []
+    // Give both tabs a pre-restore event position. Keep the issue rows and
+    // their journal intact so the same mounted lists can recover in place.
+    const issueJournal = (url: URL) => url.pathname === '/api/sync/changes' && url.searchParams.get('mode') === 'issues'
+    if (scenario === 'restore') {
+      await context.route(issueJournal, async route => {
+        const response = await route.fetch()
+        await route.fulfill({ response, json: { ...await response.json(), eventCursor: '5000' } })
+      })
+    }
     let resetNext = false
     await context.route(url => url.pathname === '/api/realtime/events', route => {
       const url = new URL(route.request().url())
       requests.push(url.searchParams.get('since'))
+      if (scenario === 'restore' && requests.length === 1) {
+        url.searchParams.delete('since')
+        return route.continue({ url: url.href })
+      }
       if (!resetNext) return route.continue()
       // An expired event ID requests the real reset on an open stream
       // without seeding more than 10,000 changes.
@@ -94,6 +111,10 @@ async function recover(browser: Browser, context: BrowserContext, page: Page, sc
     expect(requests).toHaveLength(1)
     expect(requests[0]).toMatch(/^\d+$/)
 
+    if (scenario === 'restore') {
+      expect(requests[0]).toBe('5000')
+      await context.unroute(issueJournal)
+    }
     await context.setOffline(true)
     await disconnect()
     await edit('Edited while offline')
@@ -103,7 +124,7 @@ async function recover(browser: Browser, context: BrowserContext, page: Page, sc
     // the test covers a tab still waiting for its issue rows.
     let releaseJournal!: () => void
     const journal = new Promise<void>(resolve => { releaseJournal = resolve })
-    await context.route(url => url.pathname === '/api/sync/changes' && url.searchParams.get('mode') === 'issues', async route => {
+    await context.route(issueJournal, async route => {
       await journal
       await route.continue()
     })
@@ -114,11 +135,32 @@ async function recover(browser: Browser, context: BrowserContext, page: Page, sc
     } finally {
       releaseJournal()
     }
-    expect(streams[1].head).toBeGreaterThan(Number(requests[0]))
+    if (scenario === 'restore') expect(streams[1].head).toBeLessThan(Number(requests[0]))
+    else expect(streams[1].head).toBeGreaterThan(Number(requests[0]))
     await visible('Edited while offline')
     expect(streams[1].edits).toBe(0)
     expect(await page.evaluate(() => performance.getEntriesByName('flow:local-store:delta-write').length)).toBeGreaterThan(0)
-    if (scenario === 'badge') {
+    if (scenario === 'restore') {
+      // Observe each tab's deliveries too. A commit from the writer can
+      // refresh both lists even if the follower missed the stream event.
+      const deliveries = await Promise.all(tabs.map(tab => tab.evaluateHandle(id => {
+        const received: string[] = []
+        window.addEventListener('flow:inbox-activity', event => {
+          const change = (event as CustomEvent).detail
+          if (change.type === 'issue.updated' && change.aggregateId === id) received.push(change.id)
+        })
+        return received
+      }, issue.id)))
+      for (const index of [1, 2, 3]) {
+        const title = 'After restore ' + index
+        await edit(title)
+        await visible(title)
+        for (const received of deliveries) await expect.poll(() => received.jsonValue()).toHaveLength(index)
+      }
+      expect(streams[1].edits).toBe(3)
+      expect(requests).toHaveLength(before + 1)
+      expect(streams.map(stream => stream.resets)).toEqual([0, 1])
+    } else if (scenario === 'badge') {
       const badge = async (expected: number) => {
         for (const tab of tabs) {
           await expect(tab.locator('a[href$="/inbox"]').first()).toBeVisible()
