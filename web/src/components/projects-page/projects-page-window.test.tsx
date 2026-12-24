@@ -5,7 +5,7 @@ import { I18nProvider } from '@/i18n/i18n'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { makeBootstrap, project } from '@/test/fixtures'
 import { SyncClient } from '@/lib/sync-client'
-import { beginProjectEdit } from '@/lib/project-journal'
+import { beginProjectEdit, beginProjectRead, confirmProjectReads } from '@/lib/project-journal'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { ApiError } from '@/lib/api-client'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
@@ -865,4 +865,66 @@ it.each(['rows', 'error', 'denied'])('checks the committed team or filter before
   expect(captured.data!.loading).toBe(true)
   await advance(20)
   expect(ids()).toEqual(['current'])
+})
+
+it.each(['save', 'bootstrap', 'matching', 'already saved'])('rechecks only directory text replaced during a read (%s)', async timing => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const saved = { ...project, summary: 'saved' }
+  const later = { ...project, summary: 'later' }
+  const summary = () => captured.data!.groups[0].projects[0].summary
+  let finish!: (page: ProjectQueryPage) => void
+  api.listProjectRecords
+    .mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { finish = resolve }))
+    .mockResolvedValue({ items: [later], hasMore: false })
+  vi.useFakeTimers()
+  const edit = beginProjectEdit(data, project.id, { summary: saved.summary })
+  const header = 'X-Flow-Journal-Head'
+  const receipt = new Response(null, { headers: { [header]: 'A'.repeat(43) + '.7' } })
+  edit.observe(receipt)
+  if (timing === 'bootstrap' || timing === 'already saved') edit.complete(saved)
+  render(page(data))
+  await advance(20)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(1)
+  if (timing === 'bootstrap') {
+    const read = beginProjectRead(data.workspace.urlKey, {})
+    read.observe(receipt)
+    confirmProjectReads(mergeWorkspaceDirectory(data, read.record({ ...data, projects: [saved] })))
+  } else if (timing !== 'already saved') edit.complete(saved)
+  await act(async () => finish({ items: [timing === 'matching' ? saved : later], total: 1, hasMore: false }))
+  expect(summary()).toBe(timing === 'already saved' ? 'later' : 'saved')
+  await advance(1999)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(1)
+  await advance(1)
+  expect(summary()).toBe(timing === 'matching' ? 'saved' : 'later')
+  await advance(10000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(timing === 'save' || timing === 'bootstrap' ? 2 : 1)
+  clearSessionCaches(data.viewer.id, data.workspace.urlKey)
+})
+
+it('rechecks a summary saved while the next directory page waited for visibility', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const first = { items: [{ ...project, id: 'first' }], hasMore: true, nextCursor: 'next' }
+  const later = { items: [{ ...project, summary: 'later' }], hasMore: false }
+  const summary = () => captured.data!.groups.flatMap(group => group.projects).find(row => row.id === project.id)?.summary
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  api.listProjectRecords.mockResolvedValueOnce(first).mockResolvedValueOnce({ items: [project], hasMore: false })
+    .mockImplementationOnce(async () => { visibility.mockReturnValue('hidden'); return first })
+    .mockResolvedValueOnce(later).mockResolvedValueOnce(first).mockResolvedValueOnce(later)
+  render(page(data))
+  await advance(20)
+  await act(async () => { await captured.data!.onLoadMore!() })
+  const saved = { ...project, summary: 'saved' }
+  const edit = beginProjectEdit(data, project.id, { summary: saved.summary })
+  await act(async () => announce(data))
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(3)
+  edit.complete(saved)
+  visibility.mockReturnValue('visible')
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(summary()).toBe('saved')
+  await advance(2000)
+  expect(summary()).toBe('later')
+  await advance(10000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(6)
+  clearSessionCaches(data.viewer.id, data.workspace.urlKey)
 })

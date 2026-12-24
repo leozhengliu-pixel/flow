@@ -153,12 +153,13 @@ export function beginProjectEdit(scope: Scope, id: string, input: ProjectMutatio
   }
 }
 
-type Read = { directory?: boolean; state: Journal; started: number; proof?: Position }
+type Read = { directoryOverlays?: WeakSet<Project[]>; state: Journal; started: number; proof?: Position }
 const reads = new WeakMap<Project[], Read>()
 
 export function beginProjectRead(key: string, headers?: Record<string, string>) {
   const state = journal(key)
   const started = state.delivered
+  let overlaid: WeakSet<Project[]> | undefined
   let floor: Position | undefined
   if (headers) {
     const floors = new Map<string, Position>()
@@ -187,8 +188,13 @@ export function beginProjectRead(key: string, headers?: Record<string, string>) 
       return journals.get(key) === state
     },
     directory(rows: Project[]) {
-      reads.set(rows, { state, started, directory: true })
+      overlaid ??= new WeakSet()
+      reads.set(rows, { state, started, directoryOverlays: overlaid })
       return rows
+    },
+    // Only a committed merge counts. React may replay or discard the updater.
+    replacedSummary(rows: Project[]) {
+      return overlaid?.has(rows) ?? false
     },
   }
 }
@@ -221,7 +227,10 @@ export function mergeProjectSummaries(scope: Scope, current: Project[], incoming
     let next: Stamped
     // With the project-list projection the directory and the edited row
     // live in separate lists. Its prior row can still predate the save.
-    if (read.directory && write.delivered > read.started) {
+    if (read.directoryOverlays && write.delivered > read.started) {
+      if (row.summary === write.summary) continue
+      merged ??= incoming.slice()
+      if (typeof row.summary === 'string') read.directoryOverlays.add(merged)
       next = { ...row, summary: write.summary }
     } else if (typeof row.summary !== 'string' || stale ||
         write.delivered > read.started && !(write.position && covered)) {

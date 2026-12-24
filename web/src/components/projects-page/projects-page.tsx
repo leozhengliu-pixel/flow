@@ -426,6 +426,8 @@ export function ProjectsPage({
             pages.forEach((page, index) => mergeDirectoryCustomers(page, !append && index === 0))
             setDirectoryHasMore(Boolean(after))
           })
+          // The directory may already have contained a later edit.
+          if (read.replacedSummary(directoryRows.current)) pending = true
           if (!more) retry = 0
           loaded = true
           cursor = after
