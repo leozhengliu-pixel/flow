@@ -65,8 +65,8 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   const cursorSchema = surface ? QUERY_WINDOW_STREAM_SCHEMA : syncV2 ? SYNC_V2_STREAM_SCHEMA : APPLIED_CURSOR_SCHEMA
   useEffect(() => retainOpenIssueDetail(issueId), [issueId, workspaceKey, viewerId])
 
-  const inboxWorkspace = snapshot?.workspace.urlKey ?? workspaceKey
-  const inboxViewer = snapshot?.viewer.id ?? viewerId
+  const inboxWorkspace = workspaceKey ?? snapshot?.workspace.urlKey
+  const inboxViewer = viewerId ?? snapshot?.viewer?.id
   const inboxEpoch = snapshot?.sync?.authzEpoch
   const capabilities = JSON.stringify(snapshot?.sync?.capabilities ?? [])
   const inboxBaseline = localWorkspaceId && issueView ? JSON.stringify([localBaseline, baselineCursor]) : undefined
