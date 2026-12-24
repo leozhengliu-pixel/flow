@@ -2880,6 +2880,7 @@ dialect	./internal/store	TestSearchStaleMetadataCandidates
 dialect	./internal/store	TestSequencingLockedHead
 dialect	./internal/store	TestSmallRecordOutageBeforeCommit
 dialect	./internal/store	TestSmallRecordWriterBehindPeer
+dialect	./internal/store	TestSummaryFallbackSessionOrder
 dialect	./internal/store	TestSyncChangesSnapshotSequencing
 dialect	./internal/store	TestTeamCreateDisplayProjection
 dialect	./internal/store	TestTeamSetupPeerBeforeCreate

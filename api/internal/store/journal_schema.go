@@ -577,6 +577,10 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 				// Foreign-key cascades do not fire child triggers in MySQL.
 				// A BEFORE trigger captures the memberships before deletion.
 				q := `INSERT INTO workspace_authz_epochs(workspace_id,epoch) SELECT DISTINCT workspace_id,1 FROM workspace_memberships WHERE ` + match + ` ON CONFLICT(workspace_id) DO UPDATE SET epoch=workspace_authz_epochs.epoch+1`
+				if dialect == "postgres" {
+					// Match the byte order of the application writer across workspaces.
+					q = `INSERT INTO workspace_authz_epochs(workspace_id,epoch) SELECT workspace_id,1 FROM (SELECT DISTINCT workspace_id FROM workspace_memberships WHERE ` + match + `) AS affected ORDER BY workspace_id COLLATE "C" ON CONFLICT(workspace_id) DO UPDATE SET epoch=workspace_authz_epochs.epoch+1`
+				}
 				spec.body = rewriteSQL(q, dialect) + ";"
 				if dialect == "sqlite" {
 					spec.body = sqliteRecordJournalEpochSQL("workspace_id", "1", ` FROM workspace_memberships WHERE `+match+` GROUP BY workspace_id`)

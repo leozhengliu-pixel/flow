@@ -390,6 +390,24 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			return err
 		}
 		defer tx.Rollback()
+		var sessionExpiry time.Time
+		if isSummary {
+			session, ok := ctx.Value(projectResourceSessionKey{}).(projectResourceSession)
+			if !ok {
+				return ErrAuthForbidden
+			}
+			a := newSmallRecordAttempt(s, tx, nil, workspace, copyStamp{}, nil)
+			if err := a.checkSummaryAccount(ctx, actor, a.shareLock); err != nil {
+				return err
+			}
+			sessionExpiry, err = lockEditorSessionExpiry(ctx, tx, session.token, actor.ID)
+			if errors.Is(err, ErrAuthExpired) {
+				return ErrAuthForbidden
+			}
+			if err != nil {
+				return err
+			}
+		}
 		// Serialize collection membership as well as existing rows. This is
 		// required for callbacks that allocate IDs or validate uniqueness.
 		lock := ""
@@ -976,30 +994,8 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			}
 		}
 		traceMark(ctx, "policy")
-		if isSummary {
-			session, ok := ctx.Value(projectResourceSessionKey{}).(projectResourceSession)
-			if !ok {
-				return ErrAuthForbidden
-			}
-			// This path already owns the workspace row. Do not wait
-			// behind an account writer that might need the same row.
-			a := newSmallRecordAttempt(s, tx, nil, workspace, baseStamp, nil)
-			lock := a.shareLock
-			if lock != "" {
-				lock += " NOWAIT"
-			}
-			if err := a.checkSummaryAccount(ctx, actor, lock); err != nil {
-				if code := DatabaseErrorCode(err); code == "mysql_3572" || code == "postgres_55P03" {
-					return ErrConcurrentWrite
-				}
-				return err
-			}
-			if err := lockDocumentEditorSession(ctx, tx, session.token, actor.ID); err != nil {
-				if errors.Is(err, ErrAuthExpired) {
-					return ErrAuthForbidden
-				}
-				return err
-			}
+		if isSummary && !time.Now().Before(sessionExpiry) {
+			return ErrAuthForbidden
 		}
 		if err := candidate.setStamp(baseStamp); err != nil {
 			return err

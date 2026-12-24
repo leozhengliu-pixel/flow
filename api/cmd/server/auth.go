@@ -2553,10 +2553,11 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err := s.store.Logout(r.Context(), cookie.Value)
-		if writeStoreReadUnavailable(w, err) {
+		if err != nil {
+			writeStoreFailure(w, err, internalErrorMessage)
 			return
 		}
-		if err == nil && authErr == nil {
+		if authErr == nil {
 			s.recordAccountAudit(r, user, "", "signed_out", store.AuditResultSuccess, nil)
 		}
 	}

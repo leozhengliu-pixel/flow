@@ -8,7 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Allow an immediate retry with the same create key after confirmed database contention.
-
+- Retry sign-out after a database deadlock and report a failure if sign-out cannot finish.
 - Keep document edits and issue links working when the workspace row holds the documents, projects or cycles.
 - Refresh affected workspaces when the database cannot confirm a write’s outcome.
 - Refresh workspace copies marked behind even when their revision matches.

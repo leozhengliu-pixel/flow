@@ -24,6 +24,11 @@ func (s *SQLiteStore) DocumentPointSaveEnabled() bool {
 }
 
 func lockDocumentEditorSession(ctx context.Context, tx *sqlTx, token, userID string) error {
+	_, err := lockEditorSessionExpiry(ctx, tx, token, userID)
+	return err
+}
+
+func lockEditorSessionExpiry(ctx context.Context, tx *sqlTx, token, userID string) (time.Time, error) {
 	lock := ""
 	if tx.dialect != "sqlite" {
 		lock = " FOR SHARE"
@@ -32,15 +37,16 @@ func lockDocumentEditorSession(ctx context.Context, tx *sqlTx, token, userID str
 	err := tx.QueryRowContext(ctx, `SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?`+lock,
 		tokenHash(token), userID).Scan(&expiresRaw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrAuthExpired
+		return time.Time{}, ErrAuthExpired
 	}
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
-	if expires, err := time.Parse(time.RFC3339Nano, expiresRaw); err != nil || !expires.After(time.Now()) {
-		return ErrAuthExpired
+	expires, err := time.Parse(time.RFC3339Nano, expiresRaw)
+	if err != nil || !expires.After(time.Now()) {
+		return time.Time{}, ErrAuthExpired
 	}
-	return nil
+	return expires, nil
 }
 
 func lockDocumentJournalMode(ctx context.Context, tx *sqlTx) error {

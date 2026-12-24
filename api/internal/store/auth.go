@@ -697,7 +697,10 @@ func (s *SQLiteStore) Session(ctx context.Context, token string) (domain.AuthSes
 func (s *SQLiteStore) Logout(ctx context.Context, token string) error {
 	var userID string
 	_ = s.db.QueryRowContext(ctx, `SELECT user_id FROM auth_sessions WHERE token_hash=?`, tokenHash(token)).Scan(&userID)
-	_, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash=?`, tokenHash(token))
+	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		_, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash=?`, tokenHash(token))
+		return err
+	}, nil)
 	if err == nil {
 		s.accountAccessChanged(userID)
 	}
