@@ -20,14 +20,24 @@ import (
 func TestDocumentRecipientsCostMeasured(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	const people = 200
-	config := platformDatabaseFixtureScaleDatabaseConfig(t)
-	db := seedSmallWriteMembers(t, config, f.data.Workspace.ID, f.public, f.data.Viewer.ID, f.key)
-	reader := scaleDatabase{config: config, reader: db}
-	var ids []string
+	reader := scaleDatabase{config: platformDatabaseFixtureScaleDatabaseConfig(t), repo: f.repository}
+	db := reader.sqlDB(t)
+	t.Cleanup(func() { _ = db.Close() })
+	// Both servers are already running, so membership writes must go through the journal.
+	ids := make([]string, 0, people)
 	for i := 1; i <= people; i++ {
-		ids = append(ids, fmt.Sprintf("%s-member-%03d", f.key, i))
+		user := reader.register(t, fmt.Sprintf("Recipient %03d", i))
+		f.resources.users = append(f.resources.users, user)
+		invite, err := f.repository.Invite(t.Context(), f.data.Workspace.ID, f.data.Viewer.ID, user.Email, "member", []string{f.public})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.repository.AcceptInvitation(t.Context(), invite.Token, user.ID); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, user.ID)
 	}
-	handler := newTestHandler(t, f.peers.servers[0])
+	handler := f.host.Config.Handler
 	origin, err := url.Parse(f.host.URL)
 	if err != nil {
 		t.Fatal(err)
