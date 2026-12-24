@@ -15,8 +15,8 @@ import (
 const teamPurgeMaxWork = 64 << 20
 
 // ExpiredTeamPolicyRead owns the ordered due IDs and their work allowance.
-// Context carries that allowance into sequential downstream processing; a
-// downstream reader must account for its own inputs within that allowance.
+// Context carries the selection into sequential processing. Each deletion
+// admits its own pages outside the interactive reserve.
 type ExpiredTeamPolicyRead struct {
 	ctx     context.Context
 	ids     []string
@@ -36,6 +36,7 @@ func (r *ExpiredTeamPolicyRead) Close() {
 // window predicate. Resident Team array order and exact Go workspace lookup
 // semantics are retained; no SQL source or team settings enter this selection.
 func (s *SQLiteStore) BeginExpiredTeamPolicyRead(ctx context.Context, workspace string, now time.Time, window time.Duration) (*ExpiredTeamPolicyRead, bool, error) {
+	ctx = context.WithValue(ctx, teamPurgeKey{}, teamPurgeSelection{})
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err

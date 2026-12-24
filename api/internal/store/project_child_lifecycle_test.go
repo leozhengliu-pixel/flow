@@ -51,13 +51,12 @@ func TestProjectChildLifecycleTeamDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	owner := &ResourceRead{store: f.SQLiteStore}
-	defer owner.Close()
-	ids, deltas, err := readTeamIssueDeletion(ctx, tx, &streamedWork{owner: owner}, workspace, issue.Team.ID)
+	deletion, err := readTeamIssueDeletion(ctx, tx, f.SQLiteStore, workspace, issue.Team.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := deleteTeamOwnedIssueRecords(ctx, tx, workspace, issue.Team.ID, ids, deltas); err != nil || n != 1 {
+	defer deletion.close()
+	if n, err := deleteTeamOwnedIssueRecords(ctx, tx, workspace, issue.Team.ID, deletion); err != nil || n != 1 {
 		t.Fatalf("team removal: issues=%d err=%v", n, err)
 	}
 	if err := tx.Commit(); err != nil {

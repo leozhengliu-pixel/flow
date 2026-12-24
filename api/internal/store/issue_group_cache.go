@@ -117,6 +117,7 @@ func queueIssueCountRevision(ctx context.Context, tx *sqlTx, workspace string) {
 }
 
 type pendingIssueCounts struct {
+	purge     *teamIssueDeletion
 	ctx       context.Context
 	revisions map[string]bool
 	// deltas: counter deltas by workspace (writeIssueStats).
@@ -144,6 +145,11 @@ func (tx *sqlTx) flushIssueCounts() error {
 	}
 	slices.Sort(workspaces)
 	for _, workspace := range workspaces {
+		if purge := pending.purge; purge != nil && purge.workspace == workspace {
+			if err := purge.flush(pending.ctx, tx); err != nil {
+				return err
+			}
+		}
 		if err := applyIssueStats(pending.ctx, tx, workspace, pending.deltas[workspace]); err != nil {
 			return err
 		}

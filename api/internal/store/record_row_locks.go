@@ -111,10 +111,6 @@ func lockFieldRows(ctx context.Context, tx *sqlTx, workspace, field string, keys
 // order, before it pages through them in another order. The caller already
 // holds the entity row they share, so no further issue can join them.
 func lockMatchingIssues(ctx context.Context, tx *sqlTx, workspace, where string, args ...any) error {
-	return lockMatchingIssuesWithWork(ctx, tx, nil, workspace, where, args...)
-}
-
-func lockMatchingIssuesWithWork(ctx context.Context, tx *sqlTx, work *streamedWork, workspace, where string, args ...any) error {
 	if tx.dialect == "sqlite" {
 		return nil
 	}
@@ -128,11 +124,6 @@ func lockMatchingIssuesWithWork(ctx context.Context, tx *sqlTx, work *streamedWo
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			return err
-		}
-		if work != nil {
-			if err := work.charge(ctx, 64+uint64(len(id))); err != nil {
-				return err
-			}
 		}
 		ids = append(ids, id)
 	}

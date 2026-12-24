@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -72,5 +73,49 @@ func TestTeamPurgeWorkAdmission(t *testing.T) {
 	}
 	if after := view.MetadataWorkUsedForTesting(); after != before {
 		t.Fatalf("work after refusal = %d, was %d", after, before)
+	}
+}
+
+// The issue scan has more distinct counter keys than the available work.
+func TestTeamPurgePagedStatistics(t *testing.T) {
+	f, src := scaleIssuePersistenceFixture(t, nil, nil)
+	ws := f.data.Workspace.URLKey
+	view := coldIncrementalReloadedView(t, f, ws)
+	tx, err := view.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for start := 0; start < 5400; start += 30 {
+		var tuples []string
+		var args []any
+		for i := start; i < start+30; i++ {
+			id := fmt.Sprintf("purge-%04d", 5399-i)
+			tuples = append(tuples, "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+			args = append(args, ws, id, id, src.Team.ID, id, "started", 0, "", "", src.Creator.ID, "", "", 0, "owned", 0, 1, "", "", i+2, []byte(`{}`))
+		}
+		if _, err := tx.ExecContext(t.Context(), "INSERT INTO issue_records(workspace_key,id,identifier,team_id,state_id,state_type,priority,assignee_id,project_id,creator_id,cycle_id,parent_id,sort_order,title,archived,version,created_at,updated_at,collection_order,data) VALUES "+strings.Join(tuples, ","), args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := view.MetadataWorkUsedForTesting()
+	defer view.SetMetadataWorkLimitForTesting(before + (6 << 20))()
+	stop := errors.New("checked counts")
+	event := domain.DomainEvent{ID: "purge-event", Type: "team.deleted", AggregateID: src.Team.ID, Payload: []byte(`{}`)}
+	_, err = view.persistTeamMetadata(t.Context(), tx, ws, f.data, &event, nil, false, false, func(tx *sqlTx) error {
+		if err := tx.flushIssueCounts(); err != nil {
+			return err
+		}
+		var total int
+		if err := tx.QueryRowContext(t.Context(), "SELECT SUM(total) FROM issue_scope_counts WHERE workspace_key=? AND scope_type='team' AND scope_id=? AND state_id LIKE 'purge-%'", ws, src.Team.ID).Scan(&total); err != nil {
+			return err
+		}
+		if total != -5400 {
+			t.Fatalf("delta %d", total)
+		}
+		return stop
+	}, nil)
+	if !errors.Is(err, stop) || view.MetadataWorkUsedForTesting() != before {
+		t.Fatalf("paged purge: %v, work %d", err, view.MetadataWorkUsedForTesting())
 	}
 }

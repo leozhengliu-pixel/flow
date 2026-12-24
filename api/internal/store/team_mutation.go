@@ -1139,16 +1139,15 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 			}
 		}
 	}
-	var work streamedWork
+	var owner *ResourceRead
 	if deleting {
-		owner := &ResourceRead{store: s}
+		owner = &ResourceRead{store: s}
 		if s.coldParent != nil {
 			owner.store = s.coldParent
 		}
 		defer owner.Close()
-		work.owner = owner
 		// Row scratch, bounded SQL batches and metadata key/field lists.
-		if err := work.charge(ctx, 1<<20+320*uint64(len(upserts))); err != nil {
+		if err := owner.reserve(ctx, 1<<20+320*uint64(len(upserts))); err != nil {
 			return 0, err
 		}
 	}
@@ -1167,20 +1166,17 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 	if err != nil {
 		return 0, err
 	}
-	var ids []string
-	var deltas map[issueStatsKey]int64
+	var deletion *teamIssueDeletion
 	if deleting {
 		if err := s.checkTeamPurge(ctx, tx, workspaceKey, event.AggregateID, slices.Contains(inline, "teams")); err != nil {
 			return 0, err
 		}
-		if err := lockMatchingIssuesWithWork(ctx, tx, &work, workspaceKey, "team_id=?", event.AggregateID); err != nil {
-			return 0, err
-		}
-		ids, deltas, err = readTeamIssueDeletion(ctx, tx, &work, workspaceKey, event.AggregateID)
+		deletion, err = readTeamIssueDeletion(ctx, tx, owner.store, workspaceKey, event.AggregateID)
 		if err != nil {
 			return 0, err
 		}
-		if err := lockTeamDeletionChildren(ctx, tx, &work, workspaceKey, ids, upserts, inline); err != nil {
+		defer deletion.close()
+		if err := lockTeamDeletionChildren(ctx, tx, workspaceKey, &deletion.ids, upserts, inline); err != nil {
 			return 0, err
 		}
 	}
@@ -1210,7 +1206,7 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 	}
 	var removedIssues int64
 	if deleting {
-		removedIssues, err = deleteTeamOwnedIssueRecords(ctx, tx, workspaceKey, event.AggregateID, ids, deltas)
+		removedIssues, err = deleteTeamOwnedIssueRecords(ctx, tx, workspaceKey, event.AggregateID, deletion)
 		if err != nil {
 			return 0, err
 		}

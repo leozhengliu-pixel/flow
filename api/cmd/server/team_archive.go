@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -154,7 +155,7 @@ func (s *server) purgeExpiredTeams(ctx context.Context, workspaceKey string, now
 			continue
 		}
 		selected := store.WithExpiredTeam(ctx, team.ID, *team.ArchivedAt, now.Add(-teamRestoreWindow))
-		if err := s.purgeTeam(selected, workspaceKey, team.ID); err != nil && !errors.Is(err, errNotFound) {
+		if err := s.purgeTeam(selected, workspaceKey, team.ID); stopTeamPurge(team.ID, err) {
 			return err
 		}
 	}
@@ -163,9 +164,18 @@ func (s *server) purgeExpiredTeams(ctx context.Context, workspaceKey string, now
 
 func purgeExpiredTeamIDs(ids []string, purge func(string) error) error {
 	for _, id := range ids {
-		if err := purge(id); err != nil && !errors.Is(err, errNotFound) {
+		if err := purge(id); stopTeamPurge(id, err) {
 			return err
 		}
 	}
 	return nil
+}
+
+// A team left archived stays eligible for the next scheduler sweep.
+func stopTeamPurge(id string, err error) bool {
+	if errors.Is(err, store.ErrMetadataWorkBudget) || errors.Is(err, store.ErrRecordSpoolBudget) || errors.Is(err, store.ErrTransactionWriteBudget) || errors.Is(err, store.ErrMetadataPageBudget) {
+		slog.Warn("Team purge deferred until the next sweep", "team", id, "error", err)
+		return false
+	}
+	return err != nil && !errors.Is(err, errNotFound)
 }

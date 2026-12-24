@@ -352,12 +352,16 @@ const (
 	// workHolder: the writer holding the write lock, or the sign-in check:
 	// the whole limit.
 	workHolder
+	// Scheduled purges never borrow the interactive reserve, even alone.
+	workPurge
 )
 
 type metadataPageWorkKey struct{}
 
 func metadataWorkClassFrom(ctx context.Context) metadataWorkClass {
 	switch {
+	case ctx.Value(teamPurgeKey{}) != nil:
+		return workPurge
 	case metadataWorkPriority(ctx):
 		return workHolder
 	case metadataWorkWrite(ctx):
@@ -378,6 +382,8 @@ func (b *metadataWorkBudget) admits(bytes int, class metadataWorkClass) (bool, i
 	pageShare := reserve / 4
 	protected := 0
 	switch class {
+	case workPurge:
+		return bytes <= b.readRoom(), 0
 	case workHolder:
 		return true, 0
 	case workQueuedWrite:
