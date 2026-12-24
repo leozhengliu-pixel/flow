@@ -409,17 +409,17 @@ func TestMemberErasureResumesAtEachCommit(t *testing.T) {
 				if scope == "workspace" {
 					key := "elsewhere-" + fmt.Sprint(time.Now().UnixNano())
 					authRequest[domain.Bootstrap](t, f.member, http.MethodPost, f.baseURL+"/api/workspaces", map[string]string{"name": "Elsewhere", "urlKey": key}, "", http.StatusCreated)
-					f.db.workspaces = append(f.db.workspaces, key)
+					f.database.workspaces = append(f.database.workspaces, key)
 				}
-				ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.db.users[0]))
-				data := f.db.bootstrap(t)
+				ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.database.users[0]))
+				data := f.database.bootstrap(t)
 				var sessionID string
 				for _, session := range data.AgentSessions {
 					if session.UserID == f.user.ID {
 						sessionID = session.ID
 					}
 				}
-				if err := repo.SaveAgentSessionState(ctx, store.AgentSessionState{WorkspaceKey: f.db.key, SessionID: sessionID, Data: []byte("private")}); err != nil {
+				if err := repo.SaveAgentSessionState(ctx, store.AgentSessionState{WorkspaceKey: f.database.key, SessionID: sessionID, Data: []byte("private")}); err != nil {
 					t.Fatal(err)
 				}
 				s := &server{store: repo, uploadPath: t.TempDir()}
@@ -438,7 +438,7 @@ func TestMemberErasureResumesAtEachCommit(t *testing.T) {
 					})
 					var err error
 					if scope == "workspace" {
-						err = s.erasePersonInWorkspace(observed, f.db.key, f.user.ID)
+						err = s.erasePersonInWorkspace(observed, f.database.key, f.user.ID)
 					} else {
 						err = s.eraseAccount(observed, f.user.ID)
 					}
@@ -446,7 +446,7 @@ func TestMemberErasureResumesAtEachCommit(t *testing.T) {
 				}
 				interrupt("DELETE FROM agent_session_states")
 				interrupt("FROM issue_records")
-				if _, err := repo.AgentSessionStateFor(ctx, f.db.key, sessionID); err != store.ErrAgentRunNotFound {
+				if _, err := repo.AgentSessionStateFor(ctx, f.database.key, sessionID); err != store.ErrAgentRunNotFound {
 					t.Errorf("session state after recovery: %v", err)
 				}
 				if erased, err := repo.ErasedFromWorkspace(ctx, data.Workspace.ID, f.user.ID); err != nil || !erased {
@@ -467,7 +467,7 @@ func TestMemberErasureResumesAtEachCommit(t *testing.T) {
 				if err != nil || scope == "account" && (!user.Deleted || user.Active || user.Email != "") || scope == "workspace" && (!user.Active || user.Email != f.user.Email) {
 					t.Fatal("account erasure incomplete", err)
 				}
-				if leaks := repo.PersonalDataLeaks(ctx, f.db.key, f.user.Email, f.user.DisplayName); len(leaks) != 0 {
+				if leaks := repo.PersonalDataLeaks(ctx, f.database.key, f.user.Email, f.user.DisplayName); len(leaks) != 0 {
 					t.Fatal(leaks)
 				}
 				if chains := auditMentions(t, repo, f.user.Email, f.user.DisplayName); slices.Contains(chains, data.Workspace.ID) || scope == "account" && len(chains) != 0 {
@@ -485,8 +485,8 @@ func TestFinishedErasureStaysFinished(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			f := newPersonalDataFixture(t, repo, "finished")
-			f.db.config = configs[name]
-			if err := repo.RemoveMember(ctx, f.db.workspaceID, f.user.ID); err != nil {
+			f.database.config = configs[name]
+			if err := repo.RemoveMember(ctx, f.database.workspaceID, f.user.ID); err != nil {
 				t.Fatal(err)
 			}
 			// A completed departure from an earlier release.
@@ -494,14 +494,14 @@ func TestFinishedErasureStaysFinished(t *testing.T) {
 			if name == "postgres" || name == "postgresql" {
 				query = "UPDATE workspace_departures SET role='erased' WHERE workspace_id=$1 AND user_id=$2"
 			}
-			if _, err := f.db.sqlDB(t).ExecContext(ctx, query, f.db.workspaceID, f.user.ID); err != nil {
+			if _, err := f.database.sqlDB(t).ExecContext(ctx, query, f.database.workspaceID, f.user.ID); err != nil {
 				t.Fatal(err)
 			}
 			// A second writer that had already checked the membership finishes late.
-			if err := repo.ErasePersonFromWorkspace(ctx, f.db.key, f.user.ID); err != nil {
+			if err := repo.ErasePersonFromWorkspace(ctx, f.database.key, f.user.ID); err != nil {
 				t.Fatal(err)
 			}
-			if erased, done, err := repo.WorkspaceErasureStatus(ctx, f.db.workspaceID, f.user.ID); err != nil || !erased || !done {
+			if erased, done, err := repo.WorkspaceErasureStatus(ctx, f.database.workspaceID, f.user.ID); err != nil || !erased || !done {
 				t.Errorf("completed departure changed: %v %v %v", erased, done, err)
 			}
 			url := f.baseURL + "/api/workspaces/test-workspace/members/" + f.user.ID + "/erase"
@@ -521,14 +521,14 @@ func TestAccountDeletionAfterWorkspaceDeparture(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newPersonalDataFixture(t, repo, "left")
 			ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), domain.DeletedUserIdentity(f.user.ID)))
-			if err := (&server{store: repo}).erasePersonInWorkspace(ctx, f.db.key, f.user.ID); err != nil {
+			if err := (&server{store: repo}).erasePersonInWorkspace(ctx, f.database.key, f.user.ID); err != nil {
 				t.Fatal(err)
 			}
 			for _, test := range []struct {
 				confirmation string
 				want         int
 			}{{"wrong", http.StatusBadRequest}, {f.user.Email, http.StatusNoContent}, {f.user.Email, http.StatusUnauthorized}} {
-				status, _ := personalDataRequest(t, f.member, http.MethodDelete, f.baseURL+"/api/account", map[string]string{"confirmation": test.confirmation}, f.db.key)
+				status, _ := personalDataRequest(t, f.member, http.MethodDelete, f.baseURL+"/api/account", map[string]string{"confirmation": test.confirmation}, f.database.key)
 				if status != test.want {
 					t.Fatalf("account deletion returned %d, want %d", status, test.want)
 				}
@@ -542,21 +542,21 @@ func TestAdminFinishesDirectoryMemberErasure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newPersonalDataFixture(t, repo, "directory")
 			ctx := workspaceFixtureContext(t.Context())
-			if err := repo.MutateWorkspace(ctx, f.db.key, "test.directory", "", nil, func(data *domain.Bootstrap) error {
+			if err := repo.MutateWorkspace(ctx, f.database.key, "test.directory", "", nil, func(data *domain.Bootstrap) error {
 				data.WorkspaceSettings.SCIMEnabled = true
 				return nil
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := repo.CreateSCIMToken(ctx, f.db.workspaceID, "Directory"); err != nil {
+			if _, err := repo.CreateSCIMToken(ctx, f.database.workspaceID, "Directory"); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := repo.ProvisionSCIMUser(ctx, f.db.workspaceID, f.user.ID, f.user.Email, f.user.DisplayName, f.user.Email, "", "member", true); err != nil {
+			if _, err := repo.ProvisionSCIMUser(ctx, f.database.workspaceID, f.user.ID, f.user.Email, f.user.DisplayName, f.user.Email, "", "member", true); err != nil {
 				t.Fatal(err)
 			}
 			url := f.baseURL + "/api/workspaces/test-workspace/members/" + f.user.ID + "/erase"
 			body := map[string]string{"confirmation": f.user.Email}
-			authRequest[map[string]any](t, f.admin, http.MethodPost, url, body, f.db.key, http.StatusForbidden)
+			authRequest[map[string]any](t, f.admin, http.MethodPost, url, body, f.database.key, http.StatusForbidden)
 			func() {
 				defer func() {
 					if got := recover(); got != http.ErrAbortHandler {
@@ -572,10 +572,10 @@ func TestAdminFinishesDirectoryMemberErasure(t *testing.T) {
 					t.Fatal(err)
 				}
 			}()
-			if managed, err := repo.IsSCIMManagedMember(ctx, f.db.workspaceID, f.user.ID); err != nil || !managed {
+			if managed, err := repo.IsSCIMManagedMember(ctx, f.database.workspaceID, f.user.ID); err != nil || !managed {
 				t.Fatal("expected directory membership", err)
 			}
-			authRequest[map[string]string](t, f.admin, http.MethodPost, url, body, f.db.key, http.StatusOK)
+			authRequest[map[string]string](t, f.admin, http.MethodPost, url, body, f.database.key, http.StatusOK)
 			if user, err := repo.UserByID(ctx, f.user.ID); err != nil || !user.Deleted {
 				t.Fatal("erasure incomplete", err)
 			}
