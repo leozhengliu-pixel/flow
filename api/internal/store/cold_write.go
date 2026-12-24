@@ -266,8 +266,7 @@ type coldFullPublication struct {
 	workspace string
 	source    *metadataLogicalSource
 	policy    domain.Bootstrap
-	costs     map[string]int
-	total     int
+	cost      int
 	capture   *metadataCommitStamp
 }
 
@@ -537,29 +536,20 @@ func (s *SQLiteStore) prepareColdFullWrite(ctx context.Context, tx *sqlTx, works
 	}
 	r := parent.metadataResidency
 	r.mu.Lock()
-	costs := make(map[string]int, len(r.policy))
-	total := cost
-	for key, bytes := range r.policy {
-		if key != workspace {
-			costs[key] = bytes
-			total += bytes
-		}
-	}
-	limit := r.policyLimit
+	_, err = boundedMetadataSize(r.policyLimit, r.policyBytes-r.policy[workspace], cost)
 	r.mu.Unlock()
-	if total > limit {
-		return ErrMetadataWorkBudget
+	if err != nil {
+		return err
 	}
-	costs[workspace] = cost
 	state.prepared = &coldFullPublication{
-		workspace: workspace, source: source, policy: policy, costs: costs,
-		total: total, capture: tx.captureMetadataCommitStamp(workspace),
+		workspace: workspace, source: source, policy: policy, cost: cost,
+		capture: tx.captureMetadataCommitStamp(workspace),
 	}
 	return nil
 }
 
-// Preparation completed before commit and the shared write lock excludes
-// competing metadata installs. This transfers ownership without fallible work.
+// Compare the prepared base again under the install locks. A writer that
+// publishes independently of writeMu may already have advanced the copy.
 func (s *SQLiteStore) installColdFullWriteLocked(workspace string, write *metadataWrite, current copyRevision, currentOK bool) {
 	state := s.coldWrite
 	prepared := state.prepared
@@ -585,22 +575,8 @@ func (s *SQLiteStore) installColdFullWriteLocked(workspace string, write *metada
 	if write != nil {
 		prepared.source.rememberProjectProgressChecks(write.progressChecks)
 	}
-	parent := state.parent
-	parent.mu.Lock()
-	r := parent.metadataResidency
-	r.mu.Lock()
-	previous := r.logical[workspace]
-	parent.workspaces[workspace] = prepared.policy
-	parent.lastWorkspaceKey = workspace
-	parent.forgetCopyRevisionLocked(workspace)
-	r.logical[workspace] = prepared.source
-	r.policy, r.policyBytes = prepared.costs, prepared.total
-	r.stamps[workspace], r.applied[workspace] = prepared.source.Stamp(), 0
+	state.parent.installLogicalCandidate(workspace, prepared.source, state.source,
+		&fencedViewerPolicy{data: prepared.policy, cost: prepared.cost}, true)
 	prepared.source = nil
-	r.mu.Unlock()
-	parent.mu.Unlock()
-	if previous != nil {
-		previous.Release()
-	}
 	state.prepared = nil
 }

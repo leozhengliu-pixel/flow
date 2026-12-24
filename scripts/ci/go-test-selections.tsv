@@ -1547,6 +1547,7 @@ dialect	./internal/store	TestCodingMigrationZeroCreatedAt
 dialect	./internal/store	TestColdDispatchCancellationAndLifetime
 dialect	./internal/store	TestColdDispatchNestedAndPublication
 dialect	./internal/store	TestColdDispatchRegistrationAndCancellation
+dialect	./internal/store	TestColdFullInstallKeepsNewerCopy
 dialect	./internal/store	TestColdFullWritePreservesCallbackErrorAndSharesMutex
 dialect	./internal/store	TestColdGenericCancellationReleasesOwnership
 dialect	./internal/store	TestColdGenericIndependentOfHotQuota

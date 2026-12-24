@@ -90,3 +90,33 @@ func TestScalePolicyCommitStamp(t *testing.T) {
 		})
 	}
 }
+
+func TestColdFullInstallKeepsNewerCopy(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	ctx := t.Context()
+	var winner *metadataLogicalSource
+	SetColdInstallHookForTesting(func() {
+		tx, err := f.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		tx.queueCacheRevision(ws, cacheKindMetadata)
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.reloadResidentWorkspaceLogical(ctx, ws, true); err != nil {
+			t.Fatal(err)
+		}
+		winner = view.metadataResidency.logical[ws]
+	})
+	defer SetColdInstallHookForTesting(nil)
+	err := view.withColdFullMutation(ctx, ws, "application_policy.updated", nil, func(data *domain.Bootstrap) (string, error) {
+		data.Settings["policy-stamp"] = true
+		return "", nil
+	})
+	if err != nil || winner == nil || view.metadataResidency.logical[ws] != winner {
+		t.Fatalf("newer copy did not survive full install: %v", err)
+	}
+	coldIncrementalAssertExact(t, f, view, ws, "newer copy")
+}
