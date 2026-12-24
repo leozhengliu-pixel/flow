@@ -302,6 +302,7 @@ type metadataWorkBudget struct {
 	holderAdmissions int64 // Work admitted under the write lock (tests).
 	changed          chan struct{}
 	recorder         *telemetry.Recorder
+	eventWork        *documentEventWorkProbe // tests, guarded by mu
 }
 
 // metadataWriteReserveBytes is the share of a work budget of limit bytes kept

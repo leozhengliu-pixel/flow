@@ -75,6 +75,35 @@ func (s *SQLiteStore) EditInstalledMetadataFixtureForTesting(ctx context.Context
 	return nil
 }
 
+type documentEventWorkKey struct{}
+
+type documentEventWorkProbe struct {
+	documentID                     string
+	requested, used, limit, active int
+	refused                        bool
+}
+
+// ObserveDocumentEventWorkForTesting captures the last revision offload
+// admission for this document, before the budget changes or the edit closes.
+func (s *SQLiteStore) ObserveDocumentEventWorkForTesting(documentID string) func() (requested, used, limit, active int, refused bool) {
+	if !testing.Testing() || s.metadataResidency == nil {
+		return func() (int, int, int, int, bool) { return 0, 0, 0, 0, false }
+	}
+	b := s.metadataResidency.work
+	probe := &documentEventWorkProbe{documentID: documentID}
+	b.mu.Lock()
+	b.eventWork = probe
+	b.mu.Unlock()
+	return func() (int, int, int, int, bool) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.eventWork == probe {
+			b.eventWork = nil
+		}
+		return probe.requested, probe.used, probe.limit, probe.active, probe.refused
+	}
+}
+
 func (s *SQLiteStore) MetadataWorkUsedForTesting() int {
 	if !testing.Testing() || s == nil || s.metadataResidency == nil {
 		return 0
