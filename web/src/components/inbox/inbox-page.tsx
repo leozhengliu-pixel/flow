@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useRef, useState } from 'react'
-import type { Issue, IssueRelationType, IssueUpdateInput } from '@/types/flow'
+import type { BootstrapData, Issue, IssueRelationType, IssueUpdateInput } from '@/types/flow'
 
 import { InboxDetailError, InboxDetailLoading, InboxDetailPreview } from './inbox-detail-preview'
 import { InboxListBoundary, InboxListFilteredEmpty } from './inbox-list-state'
@@ -29,6 +29,7 @@ export interface InboxDetailRenderResult {
   retry?: () => void
   issue?: Issue
   issues?: Issue[]
+  data?: BootstrapData
   onUpdateIssue?: (input: IssueUpdateInput) => Promise<void>
   onDeleteIssue?: () => Promise<void>
   onCreateRelation?: (type: IssueRelationType, relatedIssueId: string) => Promise<void>
@@ -111,6 +112,7 @@ export function InboxPage(props: InboxPageProps) {
       pending={Boolean(controller.pending[selected.id])}
       issue={detail.issue}
       issues={detail.issues}
+      data={detail.data}
       fullBleed={detail.fullBleed}
       chromeless={detail.chromeless}
       minimalHeader={detail.minimalHeader}
