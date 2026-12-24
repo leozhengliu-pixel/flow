@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Retry a document edit when access changes while reading the open editor’s version.
 - Count one request against the rate limit when the server retries a write after a change of access.
 - Check the current session or key before returning the result of issue edit validation.
 - Check document metadata edits against the ID or current slug. Editors can still save a title or text through an earlier slug.

@@ -643,6 +643,9 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 			}
 		}
 		if err != nil {
+			if s.restartWrite(r, err) {
+				return domain.Document{}, err
+			}
 			if w != nil && (errors.Is(err, errConflict) || errors.Is(err, store.ErrDocumentBodyGeneration) || errors.Is(err, store.ErrDocumentCheckpointConflict)) {
 				writeVersionConflict(w, nil)
 			} else if w != nil {

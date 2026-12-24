@@ -352,6 +352,7 @@ dialect	./cmd/server	TestMeetingListFollowsLinkedIssues
 dialect	./cmd/server	TestMemberChangesReconcileApplicationWebhooks
 dialect	./cmd/server	TestNewCommentsNeedCommentAccess
 dialect	./cmd/server	TestNotificationDeliveriesFollowCurrentAccess
+dialect	./cmd/server	TestOpenDocumentSaveWhileThePolicyMoves
 dialect	./cmd/server	TestPasswordChangeEndsOtherSessions
 dialect	./cmd/server	TestPersonalToolWrites
 dialect	./cmd/server	TestProjectCreateDefaultTeamLookup
