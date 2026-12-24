@@ -804,7 +804,7 @@ func TestIssueProgressChecksEveryProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	queued, err := view.deferIssueProgress(t.Context(), tx, ws, []string{issue.Project.ID, "destination"})
+	queued, err := view.deferIssueProgress(t.Context(), tx, ws, []string{issue.Project.ID, "destination"}, nil, nil)
 	if queued || len(tx.progressJobs) != 0 {
 		t.Fatal("queued progress for a partial project set")
 	}
@@ -895,5 +895,23 @@ func TestIssueReferenceKeyRefresh(t *testing.T) {
 				t.Fatal("did not replay the original creation")
 			}
 		})
+	}
+}
+
+func TestIssueExistingProjectProgressRead(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+	view := scaleIssuePersistenceView(t, f, true, false)
+	reads := 0
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.HasPrefix(q, "SELECT record_key,") && strings.Contains(q, "field='projects'") {
+			reads++
+			if strings.Contains(q, " FOR SHARE") || strings.Contains(q, " FOR UPDATE") {
+				t.Error("existing membership took a project row lock")
+			}
+		}
+	})
+	scaleIssuePersistenceUpdate(t, view, f.data.Workspace.URLKey, issue, false, ctx)
+	if reads != 1 {
+		t.Fatalf("progress reads=%d, want 1", reads)
 	}
 }

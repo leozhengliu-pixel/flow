@@ -89,7 +89,7 @@ func (s *SQLiteStore) persistLegacyMetadataImageWithProgress(ctx context.Context
 	// The bounded issue creation, deletion and batch writers share this
 	// selection. Project start-date edits retain their own synchronous plan.
 	if scoped, ok := progress.(*scopedIssueReactionProgress); ok && scoped != nil && len(scoped.rebuildProjects) == 0 {
-		queued, err := s.deferIssueProgress(ctx, tx, workspace, scoped.projects)
+		queued, err := s.deferIssueProgress(ctx, tx, workspace, scoped.projects, scoped.before, scoped.after)
 		if err != nil {
 			return nil, err
 		}

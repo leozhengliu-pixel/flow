@@ -171,6 +171,8 @@ type sqlTx struct {
 	issueCounts *pendingIssueCounts
 	// Split projects affected by this attempt, attached to its source event.
 	progressJobs []string
+	// Explicit issue target protected by a row lock or the session epoch.
+	issueProjectTarget string
 	// A full workspace move locks members before records and adds ancestor
 	// memberships after the records, when it can advance the access epoch.
 	teamMoveMembers map[string]bool

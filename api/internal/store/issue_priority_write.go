@@ -77,7 +77,7 @@ func (s *SQLiteStore) preparePriorityProgress(ctx context.Context, tx *sqlTx, wo
 	if err != nil || len(projects) == 0 {
 		return err
 	}
-	queued, err := s.deferIssueProgress(ctx, tx, workspace, projects)
+	queued, err := s.deferIssueProgress(ctx, tx, workspace, projects, nil, nil)
 	if err != nil {
 		return err
 	}

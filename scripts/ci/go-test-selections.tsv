@@ -529,6 +529,7 @@ dialect	./cmd/server	TestIssueBootstrapLegacyBoundaries
 dialect	./cmd/server	TestIssueBootstrapOversizeResidentImage
 dialect	./cmd/server	TestIssueBootstrapRegisteredRoutes
 dialect	./cmd/server	TestIssueBootstrapSessionBatchSeal
+dialect	./cmd/server	TestIssueCallbackProjectDeletion
 dialect	./cmd/server	TestIssueCheckpointFollowsWorkspaceRename
 dialect	./cmd/server	TestIssueChildAuthorization
 dialect	./cmd/server	TestIssueCommentCreationHTTPAuthority
@@ -2050,6 +2051,7 @@ dialect	./internal/store	TestIssueEditRechecksErasedRecipient
 dialect	./internal/store	TestIssueEditRechecksRemovedNotification
 dialect	./internal/store	TestIssueEditRemovesOnlySelectedRows
 dialect	./internal/store	TestIssueEncodingOwnershipTransition
+dialect	./internal/store	TestIssueExistingProjectProgressRead
 dialect	./internal/store	TestIssueFamilyEditLocksInOnePass
 dialect	./internal/store	TestIssueFamilyWriterPairs
 dialect	./internal/store	TestIssueFinalPointReads

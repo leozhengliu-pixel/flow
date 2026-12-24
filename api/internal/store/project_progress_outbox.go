@@ -43,7 +43,7 @@ func (s *SQLiteStore) createProjectProgressCoverage(ctx context.Context) error {
 
 // Stage only unique row-backed projects. A CRUD transaction owns the IDs
 // until it appends its own event, so a rolled-back attempt has no effect.
-func (s *SQLiteStore) deferIssueProgress(ctx context.Context, tx *sqlTx, workspace string, projects []string) (bool, error) {
+func (s *SQLiteStore) deferIssueProgress(ctx context.Context, tx *sqlTx, workspace string, projects []string, before, after []domain.Issue) (bool, error) {
 	if len(projects) == 0 || !s.RecordJournalReady() || !s.BoundedMetadataEnabled() {
 		return false, nil
 	}
@@ -54,12 +54,31 @@ func (s *SQLiteStore) deferIssueProgress(ctx context.Context, tx *sqlTx, workspa
 	if plans[0].inline {
 		return false, nil
 	}
-	// Preserve the identity check previously made by the locked rebase.
-	// Do not copy or lock any project bodies in the issue transaction.
-	for start := 0; start < len(projects); start += 100 {
-		ids := projects[start:min(start+100, len(projects))]
+	// Only new memberships chosen in the callback need a late shared lock.
+	previous, attached := map[string]string{}, map[string]bool{}
+	for _, issue := range before {
+		if issue.Project != nil {
+			previous[issue.ID] = issue.Project.ID
+		}
+	}
+	for _, issue := range after {
+		if p := issue.Project; p != nil && p.ID != tx.issueProjectTarget && previous[issue.ID] != p.ID {
+			attached[p.ID] = true
+		}
+	}
+	for start := 0; start < len(projects); {
+		end, lock := start+1, ""
+		if attached[projects[start]] {
+			lock = fenceLock(tx, false)
+		} else {
+			for end < min(start+100, len(projects)) && !attached[projects[end]] {
+				end++
+			}
+		}
+		ids := projects[start:end]
+		start = end
 		where, args := bindList("record_key", ids)
-		rows, err := tx.QueryContext(ctx, `SELECT record_key,`+s.jsonText("data", "id")+` FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND `+where, append([]any{workspace}, args...)...)
+		rows, err := tx.QueryContext(ctx, `SELECT record_key,`+s.jsonText("data", "id")+` FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND `+where+lock, append([]any{workspace}, args...)...)
 		if err != nil {
 			return false, err
 		}

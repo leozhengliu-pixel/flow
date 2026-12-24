@@ -178,6 +178,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		defer tx.Rollback()
 		if input.ProjectID != nil || input.ParentID != nil || input.TemplateID != "" || input.CycleID != nil || input.StateID != nil {
 			if session && tx.dialect != "sqlite" {
+				tx.issueProjectTarget = binding.target.project
 				if err := binding.lockInlineProject(ctx, tx); err != nil {
 					return err
 				}

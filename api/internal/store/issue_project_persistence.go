@@ -152,7 +152,7 @@ func (s *SQLiteStore) persistSelectedIssueMetadata(ctx context.Context, tx *sqlT
 	}
 	// A split project is reconciled from committed issue rows. The
 	// document scope still changes synchronously with the issue.
-	queued, err := s.deferIssueProgress(ctx, tx, workspace, projects)
+	queued, err := s.deferIssueProgress(ctx, tx, workspace, projects, before, after)
 	if err != nil {
 		return nil, err
 	}
@@ -329,6 +329,9 @@ func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, stat
 				return err
 			}
 			missing := metadataRecordKey{key.Kind, key.ID}
+			if present[key] && key.Kind == "projects" {
+				tx.issueProjectTarget = key.ID
+			}
 			if present[key] || slices.Contains(refreshed, missing) {
 				continue
 			}

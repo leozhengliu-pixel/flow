@@ -29,6 +29,16 @@ func TestIssueReferenceDeletion(t *testing.T) {
 	}
 }
 
+func TestIssueCallbackProjectDeletion(t *testing.T) {
+	for _, writer := range []string{"triage", "template"} {
+		for _, order := range []string{"write-first", "delete-first"} {
+			t.Run(writer+"/"+order, func(t *testing.T) {
+				issueReferenceDeletion(t, "project", writer, order == "delete-first")
+			})
+		}
+	}
+}
+
 func TestIssueSessionProjectDeletion(t *testing.T) {
 	issueReferenceDeletion(t, "project", "session", false)
 }
@@ -94,6 +104,27 @@ func issueReferenceDeletion(t *testing.T, kind, writer string, deletingFirst boo
 			map[string]string{"title": "Batch issue", "teamId": team}, ws, 201).ID
 		route, writeCode = route+"/batch", 200
 		input = map[string]any{"issueIds": []string{issueID}, "update": update}
+	}
+	callback := writer == "triage" || writer == "template"
+	if callback {
+		delete(input, "projectId")
+		if writer == "triage" {
+			issueID = authRequest[domain.Issue](t, f.admin, "POST", f.host.URL+route, map[string]string{"title": "Review project", "teamId": team}, ws, 201).ID
+			route, writeCode, input = route+"/"+issueID+"/suggestions/assign-project/accept", 200, nil
+		} else {
+			input["templateId"] = "project-template"
+		}
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.issue_targets", "", nil, func(data *domain.Bootstrap) error {
+			now := time.Now().UTC()
+			if writer == "triage" {
+				data.IssueSuggestions = append(data.IssueSuggestions, domain.IssueSuggestion{ID: "assign-project", IssueID: issueID, State: "active", Type: "project", SuggestedProjectID: target, CreatedAt: now, UpdatedAt: now, StateChangedAt: now})
+			} else {
+				data.IssueTemplates = append(data.IssueTemplates, domain.IssueTemplate{ID: "project-template", Scope: "team", Name: "Project template", TeamID: team, ProjectID: target, Creator: data.Viewer, CreatedAt: now, UpdatedAt: now})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if writer == "session" {
 		states := authRequest[connection[domain.WorkflowState]](t, f.admin, "GET", api+"/workflow-states?teamId="+url.QueryEscape(team)+"&first=100", nil, ws, 200)
@@ -170,7 +201,7 @@ func issueReferenceDeletion(t *testing.T, kind, writer string, deletingFirst boo
 		// The session checks its workflow after holding the epoch. Ordinary
 		// writers have locked their targets before persisting the issue.
 		pause := func(q string) bool {
-			if deletingFirst {
+			if deletingFirst || callback {
 				return strings.HasPrefix(q, "INSERT INTO domain_events(")
 			}
 			if writer == "session" {
@@ -180,6 +211,9 @@ func issueReferenceDeletion(t *testing.T, kind, writer string, deletingFirst boo
 		}
 		var targetLock, recheck atomic.Bool
 		observe := func(q string, args []any) {
+			if callback && strings.HasPrefix(q, "SELECT record_key,") && strings.Contains(q, "field='projects'") && strings.HasSuffix(q, " FOR SHARE") && len(args) == 2 && args[1] == target {
+				targetLock.Store(true)
+			}
 			if strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records") && strings.HasSuffix(q, " FOR SHARE") &&
 				len(args) == 3 && args[1] == kind+"s" && args[2] == target {
 				targetLock.Store(true)
@@ -197,12 +231,12 @@ func issueReferenceDeletion(t *testing.T, kind, writer string, deletingFirst boo
 		t.Fatalf("delete status %d, write status %d", d.Code, w.Code)
 	}
 	if deletingFirst {
-		if w.Code != http.StatusBadRequest && !((writer == "key" || config.Driver == "sqlite") && kind != "state" && w.Code == http.StatusForbidden) {
+		if w.Code != http.StatusBadRequest && !(callback && w.Code == http.StatusConflict) && !((writer == "key" || config.Driver == "sqlite") && kind != "state" && w.Code == http.StatusForbidden) {
 			t.Fatalf("expected missing target refusal, got %d", w.Code)
 		}
 	} else if w.Code != writeCode {
 		t.Fatalf("write status %d", w.Code)
-	} else if writer != "batch" {
+	} else if writer != "batch" && writer != "triage" {
 		var created domain.Issue
 		if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.ID == "" {
 			t.Fatalf("creation receipt: %v", err)
