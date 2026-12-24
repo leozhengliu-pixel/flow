@@ -337,6 +337,10 @@ func TestNotificationBatchPageStatements(t *testing.T) {
 	workspace, user := fixture.workspace, fixture.viewer.ID
 	now := time.Now().UTC()
 	until := now.Add(time.Hour)
+	// The issue fixture brings an inbox row of its own.
+	if _, err := f.db.ExecContext(ctx, "DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='notification'", workspace); err != nil {
+		t.Fatal(err)
+	}
 	const total = 1200
 	rows := make([]contentRecordRow, 0, total)
 	for i := range total {
