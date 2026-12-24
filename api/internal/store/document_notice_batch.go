@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"database/sql"
-	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -101,19 +99,6 @@ func (e *residentDocumentEdit) prepareNoticeBatch(ctx context.Context) error {
 		e.noticeBatch = append(e.noticeBatch, part...)
 	}
 	return nil
-}
-
-func lockDocumentJournalMode(ctx context.Context, tx *sqlTx) error {
-	lock := ""
-	if tx.dialect != "sqlite" {
-		lock = " FOR SHARE"
-	}
-	var generation string
-	err := tx.QueryRowContext(ctx, `SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1`+lock).Scan(&generation)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrRecordJournalCoverage
-	}
-	return err
 }
 
 func (e *residentDocumentEdit) encodeNoticeRow(ctx context.Context, owner *ResourceRead, r documentNoticeRow) (contentRecordRow, error) {

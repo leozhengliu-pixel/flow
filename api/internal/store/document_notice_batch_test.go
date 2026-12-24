@@ -104,12 +104,13 @@ func noticeResult(t *testing.T, e *residentDocumentEdit, scalar bool) documentNo
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
+	if err := e.writeRows(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
 	if scalar {
-		if err = e.writeRows(ctx, tx); err == nil {
-			err = e.writeNotificationDelta(ctx, tx)
-		}
-	} else if err = e.writeNotifications(ctx, tx); err == nil {
-		err = e.writeRows(ctx, tx)
+		err = e.writeNotificationDelta(ctx, tx)
+	} else {
+		err = e.writeNotifications(ctx, tx)
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -435,6 +436,7 @@ func TestDocumentNoticeCommitChecks(t *testing.T) {
 	view := noticeTestView(t, f)
 	for _, enabled := range []int{0, 2} {
 		t.Run(fmt.Sprintf("mode %d", enabled), func(t *testing.T) {
+			e := prepareNoticeEdit(t, f, view, func(data *domain.Bootstrap) { addDocumentNotices(data, 8, "desktop") })
 			tx, err := view.db.BeginTx(t.Context(), view.recordTxOptions())
 			if err != nil {
 				t.Fatal(err)
@@ -443,7 +445,7 @@ func TestDocumentNoticeCommitChecks(t *testing.T) {
 			if _, err := tx.ExecContext(t.Context(), `UPDATE record_journal_mode SET enabled=? WHERE id=1`, enabled); err != nil {
 				t.Fatal(err)
 			}
-			if err := lockDocumentJournalMode(t.Context(), tx); err != ErrRecordJournalCoverage {
+			if _, err := e.commitStamp(t.Context(), tx); err != ErrRecordJournalCoverage {
 				t.Fatalf("mode %d: %v", enabled, err)
 			}
 		})
