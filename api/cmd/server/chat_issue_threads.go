@@ -546,14 +546,18 @@ func (s *server) chatReplyToThread(ctx context.Context, record domain.ChatIntegr
 
 func (s *server) chatReplaceIssueThread(ctx context.Context, record domain.ChatIntegrationRecord, thread *domain.ChatThread, binding domain.ChatBinding, issue domain.Issue, rootKey string, start chatThreadStart) error {
 	if len(start.waiting) > 0 {
-		rootKey = chatKey(binding.ID, issue.ID, "replacement", thread.RootMessageID)
+		rootKey = chatKey(binding.ChatID, issue.ID, "replacement", thread.RootMessageID)
 	}
-	if err := s.chatSendIssueCardFrom(ctx, record, binding, issue, rootKey, "", "comment.created", start); err != nil {
-		return err
+	sendErr := s.chatSendIssueCardFrom(ctx, record, binding, issue, rootKey, "", "comment.created", start)
+	if sendErr != nil && !errors.Is(sendErr, store.ErrNoMutation) {
+		return sendErr
 	}
 	next, err := s.store.ChatThread(ctx, record.WorkspaceKey, record.ConnectionID, binding.ChatID, domain.ChatThreadResourceIssue, issue.ID)
 	if err != nil {
 		return err
+	}
+	if sendErr != nil && next.ID == thread.ID {
+		return sendErr
 	}
 	*thread = next
 	return nil
