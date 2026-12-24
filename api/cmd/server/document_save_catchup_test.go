@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -162,5 +163,64 @@ func TestDocumentSaveCatchUpPeerKey(t *testing.T) {
 	unlock()
 	if repo.WorkspaceUnpublished(ws) {
 		t.Fatal("key use marked a peer-followed copy")
+	}
+}
+
+func TestDocumentSaveCatchUpReaders(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	s, ws := f.service, f.data.Workspace.URLKey
+	key := scaleKey(t, f, []string{"read", "write"}, []string{f.data.Teams[0].ID})
+	if err := repo.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	v := &s.workspaceVersions
+	v.mu.Lock()
+	v.saveRetry = map[string]time.Time{ws: time.Now().Add(time.Minute)}
+	v.mu.Unlock()
+	wakes := 0
+	repo.SetSaveCatchUpSink(func(key string) { wakes++; s.startSaveCatchUp(key) }, s.copyFollowsPeers)
+	defer repo.SetSaveCatchUpSink(s.startSaveCatchUp, s.copyFollowsPeers)
+	unlock := repo.HoldWriteLockForTesting()
+	defer unlock()
+	scaleWarmCredential(t, repo, ws, key)
+	if wakes != 1 || !repo.WorkspaceUnpublished(ws) {
+		t.Fatal("expected a pending key use")
+	}
+	var trace store.WorkspaceReloadTrace
+	ctx := store.WithWorkspaceReloadTrace(t.Context(), &trace)
+	read := func() {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/bootstrap", nil)
+		if !s.requireCurrentWorkspace(w, r, ws) || w.Code != http.StatusOK {
+			t.Fatalf("key-only read status %d", w.Code)
+		}
+	}
+	for range 20 {
+		if repo.TrySaveCatchUp(ctx, ws) {
+			t.Fatal("busy worker succeeded")
+		}
+		read()
+	}
+	if wakes != 21 || !repo.WorkspaceUnpublished(ws) || trace.DeltaAttempts != 0 || trace.FullAttempts != 0 {
+		t.Fatalf("wakes %d, trace %+v", wakes, trace)
+	}
+	v.mu.Lock()
+	delete(v.saveRetry, ws)
+	v.mu.Unlock()
+	unlock()
+	read()
+	v.mu.Lock()
+	load := v.loading[ws]
+	v.mu.Unlock()
+	if load != nil {
+		select {
+		case <-load.done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("worker did not finish")
+		}
+	}
+	if repo.WorkspaceUnpublished(ws) {
+		t.Fatal("worker left key mark")
 	}
 }

@@ -288,6 +288,7 @@ dialect	./cmd/server	TestDocumentListDuringPeerLag
 dialect	./cmd/server	TestDocumentMetadataFailureBoundary
 dialect	./cmd/server	TestDocumentPointAuthorizationRechecksAPIKey
 dialect	./cmd/server	TestDocumentSaveCatchUpPeerKey
+dialect	./cmd/server	TestDocumentSaveCatchUpReaders
 dialect	./cmd/server	TestDocumentSaveCatchUpWorker
 dialect	./cmd/server	TestDocumentSaveDirectoryEpoch
 dialect	./cmd/server	TestDocumentSaveHTTPDuringPeerLag
@@ -3383,7 +3384,9 @@ dialect	./internal/store	TestTypedAttachmentJSONSemantics
 dialect	./internal/store	TestTypedResultExactEncodingPreflight
 dialect	./internal/store	TestTypedSyncRequestVisitor
 dialect	./internal/store	TestTypedWindowDecodeAdmission
+dialect	./internal/store	TestUnpublishedFirstLoad
 dialect	./internal/store	TestUnpublishedMarksShareOneReload
+dialect	./internal/store	TestUnpublishedRename
 dialect	./internal/store	TestUnpublishedWriteStaysMarkedUntilRefreshed
 dialect	./internal/store	TestViewerDefaultSwitchBetweenLocks
 dialect	./internal/store	TestViewerDefaultSwitchCostRetryAndLifetime

@@ -377,3 +377,97 @@ func TestDiscussionWriteWithLostCommitAnswer(t *testing.T) {
 		t.Errorf("stored comments=%d: %v", stored, err)
 	}
 }
+
+func TestUnpublishedRename(t *testing.T) {
+	f := journalScaleDatabase(t)
+	old := f.data.Workspace
+	next := old
+	next.URLKey += "-new"
+	view := f.SQLiteStore
+	moving := false
+	var restore func()
+	ctx := WithSQLStatementObserver(WithColdWork(t.Context(), "rename fixture"), func(q string) {
+		if strings.HasPrefix(q, "UPDATE workspace_states SET workspace_key=") {
+			moving = true
+		}
+	})
+	hooks := f.db.commitHooks.Swap(&commitHooks{afterCommit: func(*sqlTx) {
+		if moving && restore == nil {
+			restore = view.SetMetadataWorkLimitForTesting(1)
+		}
+	}})
+	defer f.db.commitHooks.Store(hooks)
+	_, err := view.UpdateWorkspace(ctx, old.URLKey, next)
+	f.db.commitHooks.Store(hooks)
+	if restore != nil {
+		restore()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if !view.HasWorkspace(next.URLKey) {
+			if err := view.ReloadWorkspace(t.Context(), next.URLKey); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+		if _, err := view.UpdateWorkspace(WithColdWork(t.Context(), "rename fixture"), next.URLKey, old); err != nil {
+			t.Error(err)
+		}
+	}()
+	if restore == nil || view.InstalledWorkspaceForTesting(next.URLKey) || !view.WorkspaceUnpublished(next.URLKey) {
+		t.Fatal("rename must mark the uninstalled new key")
+	}
+	assertUnpublishedThenRefreshed(t, f, view, next.URLKey)
+}
+
+// Run at the cancellation check immediately after the final publication probe.
+type firstLoadWindow struct {
+	context.Context
+	armed bool
+	run   func()
+}
+
+func (c *firstLoadWindow) Err() error {
+	if c.armed && c.run != nil {
+		var stack [12]uintptr
+		frames := runtime.CallersFrames(stack[:runtime.Callers(2, stack[:])])
+		for {
+			frame, more := frames.Next()
+			if strings.HasSuffix(frame.Function, ".(*SQLiteStore).recoverResidentWorkspace") {
+				run := c.run
+				c.run = nil
+				run()
+				break
+			}
+			if !more || !strings.HasPrefix(frame.Function, "context.") {
+				break
+			}
+		}
+	}
+	return c.Context.Err()
+}
+
+func TestUnpublishedFirstLoad(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	view.writeMu.Lock()
+	view.dropResidentWorkspace(ws)
+	view.writeMu.Unlock()
+	c := &firstLoadWindow{Context: t.Context(), run: func() {
+		writerPeerChange(t, f, ws, 1)
+		view.markUnpublished(ws)
+	}}
+	ctx := WithSQLStatementObserver(c, func(q string) {
+		if strings.HasPrefix(q, "SELECT "+metadataStampColumns+",COALESCE((SELECT MAX(head)") {
+			c.armed = true
+		}
+	})
+	if err := view.ReloadWorkspace(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	if c.run != nil || !view.InstalledWorkspaceForTesting(ws) || !errors.Is(view.checkResidentMutationCopy(t.Context(), ws), errMutationCopyStale) {
+		t.Fatal("expected the first image to precede the commit")
+	}
+	assertUnpublishedThenRefreshed(t, f, view, ws)
+}

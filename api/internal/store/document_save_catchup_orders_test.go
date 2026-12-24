@@ -140,7 +140,16 @@ func TestDocumentSaveCatchUpLostKeyAnswer(t *testing.T) {
 	if !errors.Is(err, sql.ErrTxDone) || wakes != 0 {
 		t.Fatalf("commit answer %v, catch-up requests %d", err, wakes)
 	}
-	assertUnpublishedThenRefreshed(t, f, view, ws)
+	if !view.WorkspaceUnpublished(ws) || !view.TrySaveCatchUp(t.Context(), ws) || !view.WorkspaceUnpublished(ws) {
+		t.Fatal("unknown outcome must stay passive until a read")
+	}
+	if err := view.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil || wakes != 1 || !view.WorkspaceUnpublished(ws) {
+		t.Fatalf("reader wake count %d, error %v", wakes, err)
+	}
+	if !view.TrySaveCatchUp(t.Context(), ws) || view.WorkspaceUnpublished(ws) {
+		t.Fatal("worker did not settle the use")
+	}
+	coldIncrementalAssertExact(t, f, view, ws, "after passive key use")
 }
 
 func TestDocumentSaveCatchUpKeyUse(t *testing.T) {
@@ -220,8 +229,10 @@ func TestDocumentSaveCatchUpBusyKey(t *testing.T) {
 	read := WithWorkspaceReloadTrace(t.Context(), &trace)
 	func() {
 		defer coldIncrementalDisabled.Store(coldIncrementalDisabled.Swap(true))
-		if err := view.RefreshUnpublishedWorkspace(read, ws); err == nil || !view.WorkspaceUnpublished(ws) || trace.FullAttempts != 0 {
-			t.Fatalf("refused incremental read, full %d, err %v", trace.FullAttempts, err)
+		for range 20 {
+			if err := view.RefreshUnpublishedWorkspace(read, ws); err != nil || !view.WorkspaceUnpublished(ws) || trace.FullAttempts != 0 || trace.DeltaAttempts != 0 {
+				t.Fatalf("key-only reader, trace %+v, err %v", trace, err)
+			}
 		}
 	}()
 	if !run(read) || trace.FullAttempts != 0 || view.WorkspaceUnpublished(ws) {
@@ -252,9 +263,16 @@ func TestDocumentSaveCatchUpRemoved(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		view.markUnpublished(ws)
 		if view.WorkspaceUnpublished(ws) {
-			t.Error("mark on missing workspace")
+			t.Fatal("key use marked absent workspace")
+		}
+		view.markUnpublished(ws)
+		if !view.WorkspaceUnpublished(ws) {
+			t.Fatal("general mark missing before first load")
+		}
+		err := view.RefreshUnpublishedWorkspace(t.Context(), ws)
+		if purge && !errors.Is(err, sql.ErrNoRows) || !purge && err != nil || view.WorkspaceUnpublished(ws) {
+			t.Fatalf("purge %t mark after refresh %t err %v", purge, view.WorkspaceUnpublished(ws), err)
 		}
 	}
 }
