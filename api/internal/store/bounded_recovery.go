@@ -1476,10 +1476,17 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 	current := residency.logical[workspace]
 	// Keep the policy and logical swaps together if a newer logical
 	// commit won while its policy stamp was still unknown.
-	if metadataStampPrecedes(stamp, residency.stamps[workspace]) ||
+	drop := metadataStampPrecedes(stamp, residency.stamps[workspace]) ||
 		current != nil && (metadataStampPrecedes(stamp, current.committedStamp()) ||
-			len(sources) == 0 && stamp == current.committedStamp() && (current.behind.Load() || current.Stamp() != stamp)) {
-		if (len(sources) == 1 || head == stagedPolicyHead) && markDroppedCommit(current) {
+			len(sources) == 0 && stamp == current.committedStamp() && (current.behind.Load() || current.Stamp() != stamp))
+	// A migration sampled its stamp before commit. Even an intervening
+	// exact install can predate that commit when the staged policy loses.
+	if head == stagedPolicyHead && current != nil {
+		current.behind.Store(true)
+		residency.markUnpublishedLocked(workspace, unpublishedWrite{})
+	}
+	if drop {
+		if len(sources) == 1 && markDroppedCommit(current) {
 			residency.markUnpublishedLocked(workspace, unpublishedWrite{})
 		}
 		residency.mu.Unlock()
@@ -1510,10 +1517,6 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 	if !snapshot && len(sources) == 1 && current != nil && current.Stamp().workspaceID == stamp.workspaceID &&
 		(current.behind.Load() || stamp.revision >= 0 && current.committedStamp() == stamp && current.Stamp() != stamp) {
 		sources[0].stampCommitted(stamp, false, true)
-		residency.markUnpublishedLocked(workspace, unpublishedWrite{})
-	}
-	if head == stagedPolicyHead && current != nil {
-		current.behind.Store(true)
 		residency.markUnpublishedLocked(workspace, unpublishedWrite{})
 	}
 	if head == stagedPolicyHead || len(sources) == 1 && (sources[0].behind.Load() || sources[0].Stamp().revision < 0) {

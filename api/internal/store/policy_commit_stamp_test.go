@@ -198,3 +198,25 @@ func TestPolicySourceKeepsPartialInstallMarked(t *testing.T) {
 		})
 	}
 }
+
+func TestStagedPolicyMarksInterveningInstall(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	r := view.metadataResidency
+	staged, sampled, cost := view.workspaces[ws], r.stamps[ws], r.policy[ws]
+	writerPeerChange(t, f, ws, 1)
+	if err := view.ReloadWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	current := r.logical[ws]
+	if !metadataStampPrecedes(sampled, current.Stamp()) || view.WorkspaceUnpublished(ws) {
+		t.Fatal("expected an exact install after staging")
+	}
+	writerPeerChange(t, f, ws, 2)
+	if err := view.installResidentPolicy(ws, staged, sampled, stagedPolicyHead, cost); err != nil {
+		t.Fatal(err)
+	}
+	if r.logical[ws] != current || !current.behind.Load() || !view.WorkspaceUnpublished(ws) {
+		t.Fatal("the intervening install must stay in place and require a refresh")
+	}
+	checkPolicyReloads(t, f, view, ws, 1)
+}
