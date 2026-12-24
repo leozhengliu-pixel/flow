@@ -647,11 +647,6 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		for _, delivery := range attempt.data.NotificationDeliveries {
 			oldDeliveries[delivery.ID] = true
 		}
-		if deleting {
-			if err := lockIssueDeleteContent(ctx, tx, workspace, keys, oldDeliveries); err != nil {
-				return err
-			}
-		}
 		beforeImage, err := boundedDiscussionEventSource(ctx, cloned, attempt.data)
 		if err != nil {
 			return err
@@ -716,6 +711,13 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		if simpleDelete {
 			if err := deletion.session.standalone(ctx, point, deletion, attempt.data); err != nil {
+				return err
+			}
+		}
+		// Choose the deletion path before locking content. Both paths hold
+		// the same locks through the callback and deletion.
+		if deleting {
+			if err := lockIssueDeleteContent(ctx, tx, workspace, keys, oldDeliveries); err != nil {
 				return err
 			}
 		}

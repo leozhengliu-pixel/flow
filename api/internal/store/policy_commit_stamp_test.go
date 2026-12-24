@@ -220,3 +220,40 @@ func TestStagedPolicyMarksInterveningInstall(t *testing.T) {
 	}
 	checkPolicyReloads(t, f, view, ws, 1)
 }
+
+func TestLogicalWinnerKeepsMissedInstall(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	ctx := t.Context()
+	r := view.metadataResidency
+	base := r.logical[ws]
+	candidate, err := base.Transform(ctx, func(_ string, n metadataLogicalNode) (metadataAggregateNode, bool, error) {
+		return metadataAggregateStoredNode{n}, false, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := beginFenceTx(t, view)
+	defer tx.Rollback()
+	tx.queueCacheRevision(ws, cacheKindMetadata)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	commit, err := readMetadataStamp(ctx, f.db, ws)
+	if err != nil || !metadataStampPrecedes(base.Stamp(), commit) {
+		t.Fatal("expected a later writer commit", err)
+	}
+	candidate.stampCommitted(commit, true, false)
+	// Another publication is missed between the final stamp check and
+	// the writer's swap. Its revision is unknown to the installed image.
+	writerPeerChange(t, f, ws, 1)
+	missed := issueCreateSession{store: view, workspace: ws, workspaceID: f.data.Workspace.ID}
+	if err := missed.commitFailure(ctx, true, ErrConcurrentWrite); err != nil {
+		t.Fatal(err)
+	}
+	view.installMetadataLogicalSource(ws, candidate)
+	policy, head, _ := view.residentStamp(ws)
+	if r.logical[ws] != candidate || candidate.committedStamp() != commit || candidate.Stamp().revision >= 0 || !candidate.behind.Load() || !view.WorkspaceUnpublished(ws) || policy.revision >= 0 || head != 0 {
+		t.Fatalf("winner %v policy %v head %d behind %v", candidate.Stamp(), policy, head, candidate.behind.Load())
+	}
+	checkPolicyReloads(t, f, view, ws, 1)
+}

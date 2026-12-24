@@ -2882,17 +2882,15 @@ func (s *SQLiteStore) updateWorkspace(ctx context.Context, workspaceKey string, 
 	defer s.mu.Unlock()
 	before := data
 	data.Workspace = workspace
-	for index := range data.Teams {
-		if len(data.Teams) == 1 && strings.EqualFold(data.Teams[index].Name, s.workspaces[workspaceKey].Workspace.Name) {
-			// Do not mutate the slice shared by the immutable snapshot while
-			// readers may be cloning it outside the store lock.
-			data.Teams = slices.Clone(data.Teams)
-			data.Teams[index].Name = workspace.Name
-		}
-	}
+	renameTeam := len(data.Teams) == 1 && strings.EqualFold(data.Teams[0].Name, before.Workspace.Name)
 	prepared := data
 	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		data = prepared
+		if renameTeam {
+			// The rebase merges peer fields into the edited team in place.
+			data.Teams = slices.Clone(prepared.Teams)
+			data.Teams[0].Name = workspace.Name
+		}
 		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
 			return err

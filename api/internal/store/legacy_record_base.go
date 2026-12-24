@@ -435,7 +435,7 @@ func (b *legacyRecordBase) lock(ctx context.Context, tx *sqlTx, workspace string
 		return nil
 	}
 	clause, args := bindList("kind", kinds)
-	return lockRows(ctx, tx, `SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND `+clause+` ORDER BY kind,resource_id,id FOR UPDATE`, append([]any{workspace}, args...)...)
+	return lockRows(ctx, tx, `SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "kind,resource_id,id")+` FOR UPDATE`, append([]any{workspace}, args...)...)
 }
 
 func (b *legacyRecordBase) active(ctx context.Context, source *metadataLogicalSource) (map[string]bool, error) {

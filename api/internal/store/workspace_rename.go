@@ -792,11 +792,24 @@ func (s *SQLiteStore) applyWorkspaceKeyMove(ctx context.Context, tx *sqlTx, move
 		if err := s.copyOffloadedObjects(ctx, move.OldKey, move.NewKey, late, move.copied); err != nil {
 			return 0, err
 		}
-		for _, key := range late {
-			if !slices.Contains(move.blobs, key) {
-				move.blobs = append(move.blobs, key)
+		// A retry can find fewer bodies than preparation or a prior attempt.
+		// Retire surplus copies before the new key becomes visible. An adopt
+		// can share its destination with existing rows.
+		if !move.adopt && len(move.copied) > len(late) {
+			current := make(map[string]bool, len(late))
+			for _, key := range late {
+				current[key] = true
 			}
+			var retired []string
+			for key := range move.copied {
+				if !current[key] {
+					retired = append(retired, key)
+				}
+			}
+			s.deleteOffloadedObjects(context.WithoutCancel(ctx), move.NewKey, retired)
+			move.copied = current
 		}
+		move.blobs = late
 	}
 	if err := moveSearchCheckpoint(ctx, tx, move); err != nil {
 		return 0, err
@@ -830,7 +843,7 @@ func (s *SQLiteStore) finishWorkspaceKeyMove(ctx context.Context, move *workspac
 	ctx = context.WithoutCancel(ctx)
 	if !committed {
 		if !move.adopt {
-			s.deleteOffloadedObjects(ctx, move.NewKey, move.blobs)
+			s.deleteOffloadedObjects(ctx, move.NewKey, slices.Collect(maps.Keys(move.copied)))
 			if move.objects != nil && len(move.CodingSessionIDs) > 0 {
 				if err := move.objects.DeleteWorkspaceKeyObjects(ctx, move.NewKey, move.CodingSessionIDs); err != nil {
 					slog.Warn("workspace objects copied for a failed rename could not be deleted", "workspace_id", move.WorkspaceID, "error", err)

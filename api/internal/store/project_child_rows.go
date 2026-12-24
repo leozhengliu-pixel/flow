@@ -290,7 +290,7 @@ func (w projectChildWriter) checkStoredKeys(ctx context.Context, kind string, ro
 		ids[i], expected[row.id] = row.id, true
 	}
 	where, args := projectChildRowFilter(w.tx.dialect, w.workspace, kind, w.project, ids)
-	found, err := w.tx.QueryContext(ctx, "SELECT id FROM workspace_content_records WHERE "+where+" FOR UPDATE", args...)
+	found, err := w.tx.QueryContext(ctx, "SELECT id FROM workspace_content_records WHERE "+where+" ORDER BY "+rowLockOrder(w.tx.dialect, "resource_id,id")+" FOR UPDATE", args...)
 	if err != nil {
 		return err
 	}

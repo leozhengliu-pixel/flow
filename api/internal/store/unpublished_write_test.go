@@ -471,3 +471,70 @@ func TestUnpublishedFirstLoad(t *testing.T) {
 	}
 	assertUnpublishedThenRefreshed(t, f, view, ws)
 }
+
+// Lose one installation, then keep committing policy changes. Count builds
+// separately from successful installations, including a raced preparation.
+func TestUnpublishedPolicyWriteStream(t *testing.T) {
+	for _, mode := range []string{"between writes", "during writes"} {
+		t.Run(mode, func(t *testing.T) {
+			f, view, ws := coldIncrementalFixture(t)
+			writerPeerChange(t, f, ws, 1)
+			lost := issueCreateSession{store: view, workspace: ws, workspaceID: f.data.Workspace.ID}
+			if err := lost.commitFailure(t.Context(), true, errors.New("missed installation")); err != nil || !view.WorkspaceUnpublished(ws) {
+				t.Fatal("missing initial mark", err)
+			}
+			var trace WorkspaceReloadTrace
+			ctx := WithWorkspaceReloadTrace(WithPeerInstall(t.Context()), &trace)
+			deltas, fulls := residentReloadIncrementals.Load(), residentReloadFulls.Load()
+			writes, refreshes := 0, 0
+			counts := sync.OnceFunc(func() {
+				t.Logf("losses=1 writes=%d refreshes=%d delta attempts=%d races=%d full attempts=%d installed delta=%d full=%d", writes, refreshes, trace.DeltaAttempts, trace.DeltaRaces, trace.FullAttempts, residentReloadIncrementals.Load()-deltas, residentReloadFulls.Load()-fulls)
+			})
+			defer counts()
+			write := func() {
+				t.Helper()
+				id := f.data.Viewer.ID
+				language := []string{"fr", "en"}[writes%2]
+				if err := view.MutateUserSettings(t.Context(), ws, id, map[string]string{"language": language}, func(data *domain.Bootstrap) error {
+					v := data.UserSettings[id]
+					v.UserID, v.Language = id, language
+					data.UserSettings[id] = v
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				writes++
+			}
+			write()
+			if mode == "during writes" {
+				hook := func() {
+					if writes < 6 {
+						write()
+					}
+				}
+				prior := residentReloadBeforeInstall.Swap(&hook)
+				defer residentReloadBeforeInstall.Store(prior)
+			}
+			for writes < 8 {
+				if view.WorkspaceNeedsRefresh(ws) {
+					refreshes++
+					if err := view.RefreshUnpublishedWorkspace(ctx, ws); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if view.WorkspaceUnpublished(ws) || refreshes > 1 {
+					t.Fatal("one lost installation needs at most one refresh")
+				}
+				write()
+			}
+			if err := view.checkResidentMutationCopy(t.Context(), ws); err != nil || view.WorkspaceUnpublished(ws) {
+				t.Fatal("uncertified after policy writes", err)
+			}
+			if trace.FullAttempts != 0 || residentReloadFulls.Load() != fulls || residentReloadIncrementals.Load()-deltas != 1 {
+				t.Fatal("expected one incremental installation and no full build")
+			}
+			counts()
+			coldIncrementalAssertExact(t, f, view, ws, "policy stream")
+		})
+	}
+}

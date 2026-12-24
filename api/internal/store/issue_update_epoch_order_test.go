@@ -335,6 +335,45 @@ func TestIssueUpdateChecksPolicyAfterLocks(t *testing.T) {
 	}
 }
 
+func TestIssueMetadataRootLockScope(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver == "sqlite" {
+		t.Skip("one writer")
+	}
+	project := domain.Project{ID: "p21-project", Name: "Selected"}
+	for _, tc := range []struct {
+		name     string
+		projects []domain.Project
+		held     bool
+	}{
+		{"empty", nil, false},
+		{"split", []domain.Project{project}, false},
+		{"inline", []domain.Project{project, project}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := scaleIssuePersistenceFixture(t, tc.projects, nil)
+			ctx, workspace := t.Context(), f.data.Workspace.URLKey
+			tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if err := f.lockIssueMetadataTargets(ctx, tx, workspace, nil); err != nil {
+				t.Fatal(err)
+			}
+			peer := beginFenceTx(t, f.SQLiteStore)
+			var id string
+			err = peer.QueryRowContext(ctx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=? FOR UPDATE NOWAIT", workspace).Scan(&id)
+			if tc.held {
+				if code := DatabaseErrorCode(err); code != "mysql_3572" && code != "postgres_55P03" {
+					t.Fatalf("expected locked inline root, got %v", err)
+				}
+			} else if err != nil || id != f.data.Workspace.ID {
+				t.Fatalf("expected free root, got %q, %v", id, err)
+			}
+		})
+	}
+}
+
 func TestIssueTeamMoveLocksDocumentBeforeIssue(t *testing.T) {
 	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, []domain.Document{{ID: "p21-document", IssueID: "p21-issue", IssueTeamID: "p21-team", Title: "Attached"}})
 	w := f.data.Workspace.URLKey

@@ -550,6 +550,10 @@ func (s *server) documentCreateCallback(input documentInput, viewer templateAcce
 // Use the installed projection in the same order as the update callback.
 // An unresolved reference still needs the writer's lookup.
 func (s *server) documentEditError(r *http.Request, ref string) error {
+	// An unresolved address also supplies the discussion resource key.
+	if !utf8.ValidString(ref) {
+		return errNotFound
+	}
 	if a := writeAdmissionFrom(r.Context()); a != nil && a.documentReadOnly {
 		return store.ErrAuthForbidden
 	}

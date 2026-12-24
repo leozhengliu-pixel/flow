@@ -23,6 +23,9 @@ func TestDocumentSaveBehindWithoutInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer installed.Release()
+	// Keep the owner's grant and its timestamps identical across peer writes.
+	peer := domain.Document{ID: id, Creator: f.data.Viewer}
+	normalizeDocumentPermissions(&peer)
 	write := func(title string) {
 		t.Helper()
 		tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
@@ -30,7 +33,8 @@ func TestDocumentSaveBehindWithoutInstall(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
-		journalScalePut(t, tx, ws, "documents", id, domain.Document{ID: id, Title: title, Creator: f.data.Viewer})
+		peer.Title = title
+		journalScalePut(t, tx, ws, "documents", id, peer)
 		journalScalePut(t, tx, ws, "webhooks", "peer-hook", domain.Webhook{ID: "peer-hook", URL: "https://example.org/peer", Enabled: true})
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
@@ -42,6 +46,12 @@ func TestDocumentSaveBehindWithoutInstall(t *testing.T) {
 	epoch, err := readAuthzEpoch(ctx, f.db, f.data.Workspace.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	checkEpoch := func(step string) {
+		t.Helper()
+		if after, err := readAuthzEpoch(ctx, f.db, f.data.Workspace.ID); err != nil || after != epoch {
+			t.Fatalf("%s title edit changed grant epoch from %q to %q: %v", step, epoch, after, err)
+		}
 	}
 	var reload WorkspaceReloadTrace
 	request := WithWorkspaceReloadTrace(ContextWithActor(ctx, f.data.Viewer), &reload)
@@ -63,6 +73,7 @@ func TestDocumentSaveBehindWithoutInstall(t *testing.T) {
 		if err != nil || !handled || !out.written || calls != 1 {
 			t.Fatalf("handled=%t written=%t calls=%d err=%v", handled, out.written, calls, err)
 		}
+		checkEpoch(previous + "!")
 		if !bytes.Contains(out.event.PreviousValues, []byte(previous)) {
 			t.Fatal("event missing SQL previous title")
 		}
@@ -81,6 +92,7 @@ func TestDocumentSaveBehindWithoutInstall(t *testing.T) {
 	defer SetResidentWriteBeforeCommitForTesting(func() {
 		if calls == 1 {
 			write("peer changed")
+			checkEpoch("peer")
 		}
 	})()
 	out := &residentWriteOutcome{}
@@ -95,9 +107,7 @@ func TestDocumentSaveBehindWithoutInstall(t *testing.T) {
 	if err != nil || !out.written || calls != 2 {
 		t.Fatalf("no-op race written=%t calls=%d err=%v", out.written, calls, err)
 	}
-	if after, err := readAuthzEpoch(ctx, f.db, f.data.Workspace.ID); err != nil || after != epoch {
-		t.Fatalf("title edit changed grant epoch from %q to %q: %v", epoch, after, err)
-	}
+	checkEpoch("retried save")
 	current, err := view.retainMetadataLogicalSource(context.Background(), ws)
 	if err != nil {
 		t.Fatal(err)

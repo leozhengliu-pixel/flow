@@ -987,12 +987,9 @@ func lockUnchangedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind
 	for id, item := range stored {
 		byResource[resource(item)] = append(byResource[resource(item)], id)
 	}
-	table, order := "workspace_content_records", "id"
-	switch tx.dialect {
-	case "mysql":
+	table, order := "workspace_content_records", rowLockOrder(tx.dialect, "id")
+	if tx.dialect == "mysql" {
 		table += " FORCE INDEX (PRIMARY)"
-	case "postgres":
-		order += ` COLLATE "C"`
 	}
 	for _, resource := range slices.Sorted(maps.Keys(byResource)) {
 		ids := byResource[resource]

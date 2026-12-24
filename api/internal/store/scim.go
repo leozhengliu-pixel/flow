@@ -1347,7 +1347,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 		members := make(map[string]string, len(nextMembers))
 		for batch := range slices.Chunk(users, 500) {
 			clause, args := bindList("user_id", batch)
-			rows, err := tx.QueryContext(ctx, `SELECT user_id,role FROM workspace_memberships WHERE workspace_id=? AND `+clause+` ORDER BY user_id`+lock, append([]any{workspaceID}, args...)...)
+			rows, err := tx.QueryContext(ctx, `SELECT user_id,role FROM workspace_memberships WHERE workspace_id=? AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "user_id")+lock, append([]any{workspaceID}, args...)...)
 			if err != nil {
 				return err
 			}
@@ -1383,7 +1383,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 			for batch := range slices.Chunk(users, 500) {
 				clause, people := bindList("m.user_id", batch)
 				args := append([]any{workspaceID}, ids...)
-				rows, err := tx.QueryContext(ctx, "SELECT m.team_id,m.user_id,m.role,m.origin FROM team_memberships m WHERE m.workspace_id=? AND "+filter+" AND "+clause+" ORDER BY m.team_id,m.user_id"+lock, append(args, people...)...)
+				rows, err := tx.QueryContext(ctx, "SELECT m.team_id,m.user_id,m.role,m.origin FROM team_memberships m WHERE m.workspace_id=? AND "+filter+" AND "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "m.team_id,m.user_id")+lock, append(args, people...)...)
 				if err != nil {
 					return err
 				}
@@ -1498,7 +1498,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 				start++
 			}
 			clause, args := bindList("user_id", ids)
-			result, err := tx.ExecContext(ctx, "INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) SELECT workspace_id,? AS team_id,user_id,'member' AS role,? AS joined_at,? AS origin FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY user_id ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING", append([]any{team, stamp, domain.TeamMemberOriginSCIM, workspaceID}, args...)...)
+			result, err := tx.ExecContext(ctx, "INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) SELECT workspace_id,? AS team_id,user_id,'member' AS role,? AS joined_at,? AS origin FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "user_id")+" ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING", append([]any{team, stamp, domain.TeamMemberOriginSCIM, workspaceID}, args...)...)
 			if err := checkSCIMTeamPage(result, err, len(ids)); err != nil {
 				return err
 			}

@@ -198,11 +198,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_query.go":  "8086cc5bd9adf93cb89ca023b44496a5b16a308508a495b5b6d0ace02e0208f0",
 		"project_detail_read.go": "b8615d2b7547bf97111a5fbc97913fa5815d928a7145476c1e03640757433749",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
-		"auth.go":                               "1a32824e3065427646f8ad3aba99284a44b63cf9fcba3a8a3667a75ed8c4152c",
+		"auth.go":                               "a96607795e9b9bcb6f9bad6cbedd13d29f87f5f41958c139c874a52257174f7f",
 		"team_default_favorites.go":             "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "5a8faae190781fa3b553371edbe4338b84a743afe0576da1fb0b5a46030dff0f",
+		"../../cmd/server/advanced_features.go": "cb442a6ecdca2701c1ad45c5675d14bdb4840bc06eb9c6e817086f6ab767896f",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
@@ -297,7 +297,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_projection_read.go":   "a686812e89750a6942f1b8b0c7ec52d77703d47f27523acd7d5200a3eb7cbc72",
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "fb2efda6adca298983833a19038b243934a3fc28cbb1c9c1f7388ed6a57a5120",
+		"cycle_schedule_write.go":        "fc78be65b23ad81b769d8d7700855a13aa8699c01f464bed434f4ef6e2aac1f9",
 		"delivery_context.go":            "073360ffef0aaec0ee6c82c7883902908eca34c22b7dd6a53e29d94f06dfb3e1",
 		// Preflight does not borrow callback inputs. Timestamp binding ends before each parser lease is released.
 		"desktop_ack_write.go": "db0b43f428e99d0cd59eaef71b37b76b70624ad8ca1a0ad6da68c2a4eaf0ebd7",
@@ -371,7 +371,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",
 		// Issue deletion borrows its own write transaction for policy and issue headers.
-		"bounded_issue_lifecycle.go": "2a7e30d5abda5420c064132449882ba511a32cf4f9a301ced87289166dd4dc7e",
+		"bounded_issue_lifecycle.go": "05a2eddedf1c8bbfe520a466553ba49635619c44c1f807f6966bbada0f8b5925",
 		// Attachment visibility binds its owned raw projection only inside its
 		// own Project call; the context never reaches request authorization.
 		"attachment_visibility_read.go": "afd9a44e5ed2e43fa67f9d85b205ddc7e0893056bacd6d42d546e20e9271035e",

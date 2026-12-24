@@ -137,7 +137,18 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 		}
 		s.forgetCopyRevisionLocked(workspace)
 	}
-	if previous != nil && previous.behind.Load() && candidate.Stamp().revision < 0 {
+	if expected == nil && previous != nil && previous.behind.Load() && candidate.Stamp().revision >= 0 && previous.Stamp().workspaceID == committed.workspaceID {
+		// The private writer checked its stamp before this swap. A missed
+		// installation on its base still needs a new SQL snapshot.
+		unknown := copyStamp{workspaceID: committed.workspaceID, revision: -1}
+		r.markUnpublishedLocked(workspace, unpublishedWrite{})
+		if err := candidate.setPublicationStamp(unknown, committed); err != nil {
+			r.mu.Unlock()
+			return candidate
+		}
+		candidate.behind.Store(true)
+		r.stamps[workspace], r.applied[workspace] = unknown, 0
+	} else if previous != nil && previous.behind.Load() && candidate.Stamp().revision < 0 {
 		// A patch of a generation that lacks a peer's commit still lacks it.
 		candidate.behind.Store(true)
 		if previous.lacksOwnCommit() {

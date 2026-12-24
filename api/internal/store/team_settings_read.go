@@ -130,7 +130,7 @@ func (s *SQLiteStore) readTeamSettingsMemberships(ctx context.Context, reader me
 	}
 	if _, writing := reader.(*sqlTx); writing && s.dialect != "sqlite" {
 		workspaceRole += " FOR UPDATE"
-		teamGrants += " FOR UPDATE"
+		teamGrants += " ORDER BY " + rowLockOrder(s.dialect, "team_id") + " FOR UPDATE"
 	}
 	result := issueQueryMembership{}
 	rows, err := reader.QueryContext(ctx, `SELECT m.role,m.status,t.team_id,t.role FROM (`+workspaceRole+`) m LEFT JOIN (`+teamGrants+`) t ON TRUE`, args...)

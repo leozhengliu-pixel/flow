@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"database/sql"
@@ -372,73 +373,136 @@ func (s *SQLiteStore) refuseErasedMember(ctx context.Context, q metadataReader, 
 	return nil
 }
 
-// Discover by owner without locking. Lock only the resulting primary keys,
-// in order, before any delete advances a version. Walk the keys again for
-// deletion so even a large Inbox needs only one page of keys in memory.
-func eraseMySQLInbox(ctx context.Context, tx *sqlTx, workspace, userID string) error {
-	const source = " FROM workspace_content_records FORCE INDEX (content_owner_idx) WHERE workspace_key=? AND kind=? AND owner_id=?"
-	const target = " WHERE workspace_key=? AND kind=? AND owner_id=? AND "
-	var locked int
-	for _, deleting := range []bool{false, true} {
-		for _, kind := range []string{"delivery", "notification"} {
-			var last contentRecordKey
-			for first := true; ; first = false {
-				query := "SELECT resource_id,id" + source
-				args := []any{workspace, kind, userID}
-				if !first {
-					query += " AND (resource_id,id)>(?,?)"
-					args = append(args, last.resource, last.id)
+// One nonlocking owner scan supplies both passes. Keep one batch in memory
+// and spill larger selections to the private record spool. A delete must
+// name precisely the keys locked before the first version change.
+func (s *SQLiteStore) eraseMySQLInbox(ctx context.Context, tx *sqlTx, workspace, userID string) error {
+	const source = " FROM workspace_content_records FORCE INDEX (content_owner_idx) WHERE workspace_key=? AND kind IN ('delivery','notification') AND owner_id=?"
+	// Two 191-character keys, the kind, SQL arguments and encoding buffers.
+	_, release, err := s.tryAdmitAdditionalMetadataWork(ctx, recordFenceBatch*4096+64<<10)
+	if err != nil {
+		return err
+	}
+	defer release()
+	rows, err := tx.QueryContext(ctx, "SELECT kind,resource_id,id"+source+" ORDER BY kind,resource_id,id", workspace, userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type key [3]string
+	batch := make([]key, 0, recordFenceBatch)
+	var spool *RecordSpool
+	var buf *bufio.Writer
+	var enc *json.Encoder
+	count := 0
+	for rows.Next() {
+		var k key
+		if err := rows.Scan(&k[0], &k[1], &k[2]); err != nil {
+			return err
+		}
+		if len(batch) == cap(batch) {
+			spool, err = NewRecordSpool()
+			if err != nil {
+				return err
+			}
+			defer spool.Close()
+			buf = bufio.NewWriter(spool)
+			enc = json.NewEncoder(buf)
+			for _, saved := range batch {
+				if err := enc.Encode(saved); err != nil {
+					return err
 				}
-				rows, err := tx.QueryContext(ctx, query+" ORDER BY resource_id,id LIMIT ?", append(args, recordFenceBatch)...)
+			}
+			batch = batch[:0]
+		}
+		if enc != nil {
+			if err := enc.Encode(k); err != nil {
+				return err
+			}
+		} else {
+			batch = append(batch, k)
+		}
+		count++
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	if buf != nil {
+		if err := buf.Flush(); err != nil {
+			return err
+		}
+	}
+	apply := func(keys []key, deleting bool) error {
+		for len(keys) > 0 {
+			kind := keys[0][0]
+			args := []any{workspace, kind, userID}
+			for len(keys) > 0 && keys[0][0] == kind {
+				args = append(args, keys[0][1], keys[0][2])
+				keys = keys[1:]
+			}
+			n := (len(args) - 3) / 2
+			const pair = "(resource_id=? AND id=?)"
+			pairs := "(" + strings.Repeat(pair+" OR ", n-1) + pair + ")"
+			const prefix = " WHERE workspace_key=? AND kind=? AND "
+			const table = "workspace_content_records FORCE INDEX (PRIMARY)"
+			if deleting {
+				// Ownership was checked under the row locks. Use only the
+				// primary keys for the journal preimage and the delete.
+				args = slices.Delete(args, 2, 3)
+				result, err := tx.ExecContext(ctx, "DELETE FROM workspace_content_records WHERE workspace_key=? AND kind=? AND "+pairs, args...)
 				if err != nil {
 					return err
 				}
-				keys := []any{workspace, kind, userID}
-				for rows.Next() {
-					if err := rows.Scan(&last.resource, &last.id); err != nil {
-						rows.Close()
-						return err
-					}
-					keys = append(keys, last.resource, last.id)
-				}
-				if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				affected, err := result.RowsAffected()
+				if err != nil {
 					return err
 				}
-				n := (len(keys) - 3) / 2
-				if n == 0 {
-					break
+				if affected != int64(n) {
+					return ErrConcurrentWrite
 				}
-				const pair = "(resource_id=? AND id=?)"
-				where := target + "(" + strings.Repeat(pair+" OR ", n-1) + pair + ")"
-				if deleting {
-					if n > locked {
-						return ErrConcurrentWrite
-					}
-					if _, err := tx.ExecContext(ctx, "DELETE FROM workspace_content_records"+where, keys...); err != nil {
-						return err
-					}
-					locked -= n
-				} else {
-					ids, err := queryStrings(ctx, tx, "SELECT id FROM workspace_content_records FORCE INDEX (PRIMARY)"+where+" ORDER BY resource_id,id FOR UPDATE", keys...)
-					if err != nil {
-						return err
-					}
-					locked += len(ids)
+			} else {
+				ids, err := queryStrings(ctx, tx, "SELECT id FROM "+table+prefix+"owner_id=? AND "+pairs+" ORDER BY "+rowLockOrder(tx.dialect, "resource_id,id")+" FOR UPDATE", args...)
+				if err != nil {
+					return err
 				}
-				if n < recordFenceBatch {
-					break
+				if len(ids) != n {
+					return ErrConcurrentWrite
 				}
 			}
 		}
-		// A locked row cannot leave the selection. Check for arrivals
-		// behind the cursor after locking and again after deleting.
-		var count int
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records FORCE INDEX (content_owner_idx) WHERE workspace_key=? AND kind IN ('delivery','notification') AND owner_id=?", workspace, userID).Scan(&count); err != nil {
+		return nil
+	}
+	for _, deleting := range []bool{false, true} {
+		if spool == nil {
+			if err := apply(batch, deleting); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := spool.Seek(0, 0); err != nil {
 			return err
 		}
-		if count != locked || deleting && count != 0 {
-			return ErrConcurrentWrite
+		dec := json.NewDecoder(spool)
+		for remaining := count; remaining > 0; {
+			batch = batch[:min(remaining, cap(batch))]
+			for i := range batch {
+				if err := dec.Decode(&batch[i]); err != nil {
+					return err
+				}
+			}
+			if err := apply(batch, deleting); err != nil {
+				return err
+			}
+			remaining -= len(batch)
 		}
+	}
+	// Read committed also sees arrivals before the first locked key.
+	var remaining int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*)"+source, workspace, userID).Scan(&remaining); err != nil {
+		return err
+	}
+	if remaining != 0 {
+		return ErrConcurrentWrite
 	}
 	return nil
 }
@@ -471,13 +535,13 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 		}
 		// Delete Inbox rows before the root and membership changes.
 		if tx.dialect == "mysql" {
-			if err := eraseMySQLInbox(ctx, tx, workspaceKey, userID); err != nil {
+			if err := s.eraseMySQLInbox(ctx, tx, workspaceKey, userID); err != nil {
 				return fmt.Errorf("erase workspace member: %w", err)
 			}
 		} else {
 			if tx.dialect == "postgres" {
 				for _, kind := range []string{"delivery", "notification"} {
-					if err := lockRows(ctx, tx, `SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind=? AND owner_id=? ORDER BY resource_id COLLATE "C",id COLLATE "C" FOR UPDATE`, workspaceKey, kind, userID); err != nil {
+					if err := lockRows(ctx, tx, `SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind=? AND owner_id=? ORDER BY `+rowLockOrder(tx.dialect, "resource_id,id")+` FOR UPDATE`, workspaceKey, kind, userID); err != nil {
 						return err
 					}
 				}

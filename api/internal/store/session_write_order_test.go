@@ -125,10 +125,11 @@ func TestSCIMDeprovisionAccountBeforeSuspension(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := f.ErasePersonFromWorkspace(context.Background(), f.data.Workspace.URLKey, user.User.ID); err != nil {
-			t.Errorf("clean up directory membership: %v", err)
+		ctx := context.Background()
+		if err := f.ErasePersonFromWorkspace(ctx, f.data.Workspace.URLKey, user.User.ID); err != nil {
+			t.Errorf("clean up suspended membership: %v", err)
 		}
-		if err := f.EraseAccount(context.Background(), user.User.ID); err != nil {
+		if err := f.EraseAccount(ctx, user.User.ID); err != nil {
 			t.Errorf("clean up directory account: %v", err)
 		}
 	})

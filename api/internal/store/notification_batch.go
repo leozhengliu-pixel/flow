@@ -47,13 +47,10 @@ func (s *SQLiteStore) notificationPoint(columns string) string {
 }
 
 func (s *SQLiteStore) notificationOrder() (string, string) {
-	switch s.dialect {
-	case "mysql":
+	if s.dialect == "mysql" {
 		return "BINARY n.resource_id", "BINARY n.id"
-	case "postgres":
-		return `n.resource_id COLLATE "C"`, `n.id COLLATE "C"`
 	}
-	return "n.resource_id", "n.id"
+	return rowLockOrder(s.dialect, "n.resource_id"), rowLockOrder(s.dialect, "n.id")
 }
 
 type notificationPageHookKey struct{}

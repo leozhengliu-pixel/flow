@@ -1013,10 +1013,10 @@ func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, workspaceK
 	var deleted map[string]int64
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		if tx.dialect != "sqlite" {
-			if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? ORDER BY user_id FOR UPDATE", data.Workspace.ID); err != nil {
+			if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? ORDER BY "+rowLockOrder(tx.dialect, "user_id")+" FOR UPDATE", data.Workspace.ID); err != nil {
 				return err
 			}
-			if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? ORDER BY team_id,user_id FOR UPDATE", data.Workspace.ID); err != nil {
+			if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? ORDER BY "+rowLockOrder(tx.dialect, "team_id,user_id")+" FOR UPDATE", data.Workspace.ID); err != nil {
 				return err
 			}
 		}

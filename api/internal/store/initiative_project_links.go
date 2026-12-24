@@ -159,7 +159,7 @@ func (s *SQLiteStore) writeInitiativeProjectLinks(ctx context.Context, tx *sqlTx
 		if err != nil || !exact || count != len(batch) {
 			return false, err
 		}
-		rows, err = tx.QueryContext(ctx, `SELECT record_key,version FROM record_versions WHERE workspace_key=? AND field='projects' AND deleted=0 AND `+where+` ORDER BY record_key`+lock, args...)
+		rows, err = tx.QueryContext(ctx, `SELECT record_key,version FROM record_versions WHERE workspace_key=? AND field='projects' AND deleted=0 AND `+where+` ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, args...)
 		if err != nil {
 			return false, err
 		}

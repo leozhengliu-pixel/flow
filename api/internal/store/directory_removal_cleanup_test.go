@@ -132,13 +132,18 @@ func TestDirectorySyncLocksTeamMembersBeforeChanges(t *testing.T) {
 			if _, err := f.sync(t, t.Context(), f.people[1:]...); err != nil {
 				t.Fatal(err)
 			}
+			accountOrder, teamOrder := "ORDER BY id FOR SHARE", "ORDER BY m.team_id,m.user_id"
+			if repo.dialect == "postgres" {
+				accountOrder = `ORDER BY id COLLATE "C" FOR SHARE`
+				teamOrder = `ORDER BY m.team_id COLLATE "C",m.user_id COLLATE "C"`
+			}
 			var accounts, roles []string
 			var changed bool
 			ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
 				if changed {
 					return
 				}
-				if strings.HasPrefix(query, "SELECT id FROM auth_users") && strings.HasSuffix(query, "ORDER BY id FOR SHARE") {
+				if strings.HasPrefix(query, "SELECT id FROM auth_users") && strings.HasSuffix(query, accountOrder) {
 					if len(roles) > 0 {
 						t.Error("account lock after team roles")
 					}
@@ -147,7 +152,7 @@ func TestDirectorySyncLocksTeamMembersBeforeChanges(t *testing.T) {
 					}
 				}
 				if strings.HasPrefix(query, "SELECT m.team_id,m.user_id,m.role,") && strings.Contains(query, "FROM team_memberships m WHERE") {
-					if !strings.Contains(query, "ORDER BY m.team_id,m.user_id") || args[0] != f.data.Workspace.ID || args[1] != f.team {
+					if !strings.Contains(query, teamOrder) || args[0] != f.data.Workspace.ID || args[1] != f.team {
 						t.Errorf("unexpected team lock selection: %s", query)
 					}
 					if repo.dialect != "sqlite" && !strings.HasSuffix(query, " FOR UPDATE") {

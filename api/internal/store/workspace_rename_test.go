@@ -261,3 +261,92 @@ func checkRenamedAgentReply(t *testing.T, repo *SQLiteStore, workspace, sessionI
 		t.Fatalf("offloaded reply missing after workspace rename: %v", err)
 	}
 }
+
+func TestWorkspaceUpdateRetryStartsFromOriginalTeam(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, next := WithColdWork(t.Context(), "workspace fixture"), f.data.Workspace
+	ws := next.URLKey
+	view, release, _, err := f.coldAccessorViewKept(ctx, "workspace fixture", ws, nil, false, false)
+	if err != nil || view == nil {
+		t.Fatalf("workspace view: %v", err)
+	}
+	defer release()
+	original := f.data.Teams[0]
+	put := func(team domain.Team) {
+		t.Helper()
+		tx := beginFenceTx(t, f.SQLiteStore)
+		journalScalePut(t, tx, ws, "teams", team.ID, team)
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	peer := original
+	peer.Color = "#123456"
+	put(peer)
+	// Roll back the first merge. The peer then restores the original color
+	// before the next attempt takes its first lock.
+	rolledBack, restored := false, false
+	prior := f.db.commitHooks.Swap(&commitHooks{beforeCommit: func(tx *sqlTx) {
+		if !rolledBack {
+			rolledBack = true
+			tx.writeErr = ErrConcurrentWrite
+		}
+	}})
+	defer f.db.commitHooks.Store(prior)
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if rolledBack && !restored && q == "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+view.lockClause() {
+			restored = true
+			put(original)
+		}
+	})
+	next.Name += " renamed"
+	got, err := view.updateWorkspace(ctx, ws, next)
+	if err != nil || !restored || len(got.Teams) != 1 || got.Teams[0].Color != original.Color || got.Teams[0].Name != next.Name {
+		t.Fatalf("restored=%t teams=%v err=%v", restored, got.Teams, err)
+	}
+}
+
+func TestWorkspaceRenameRetryDropsRetiredBlob(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	objects := &memoryObjects{objects: map[string][]byte{}}
+	config.ContentStore = objects
+	f := openJournalScaleDatabase(t, config)
+	ctx := t.Context()
+	old, next := f.data.Workspace.URLKey+"-old", f.data.Workspace.URLKey+"-new"
+	move := &workspaceKeyMove{WorkspaceKeyMove: WorkspaceKeyMove{OldKey: old, NewKey: next},
+		plans: []workspaceKeyTablePlan{{table: "metadata_blobs"}}, copied: map[string]bool{}}
+	defer func() {
+		if _, err := f.db.ExecContext(ctx, "DELETE FROM metadata_blobs WHERE workspace_key IN (?,?)", old, next); err != nil {
+			t.Error(err)
+		}
+	}()
+	for _, key := range []string{"live", "retired"} {
+		if _, err := objects.Put(ctx, offloadedObjectKey(old, key), strings.NewReader(key), "application/gzip"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.ExecContext(ctx, "INSERT INTO metadata_blobs(workspace_key,blob_key,size,created_at) VALUES(?,?,?,0)", old, key, len(key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := beginFenceTx(t, f.SQLiteStore)
+	if _, err := f.applyWorkspaceKeyMove(ctx, first, move); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Rollback(); err != nil || objects.objects[offloadedObjectKey(next, "retired")] == nil {
+		t.Fatalf("expected a copied object after rollback: %v", err)
+	}
+	if _, err := f.db.ExecContext(ctx, "DELETE FROM metadata_blobs WHERE workspace_key=? AND blob_key='retired'", old); err != nil {
+		t.Fatal(err)
+	}
+	second := beginFenceTx(t, f.SQLiteStore)
+	if _, err := f.applyWorkspaceKeyMove(ctx, second, move); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitWorkspaceKeyMove(ctx, second, move); err != nil {
+		t.Fatal(err)
+	}
+	f.finishWorkspaceKeyMove(ctx, move, true)
+	if objects.objects[offloadedObjectKey(next, "retired")] != nil || string(objects.objects[offloadedObjectKey(next, "live")]) != "live" {
+		t.Error("destination objects differ from the committed rows")
+	}
+}

@@ -620,7 +620,7 @@ func lockTeamDeletion(ctx context.Context, tx *sqlTx, workspace, workspaceID, te
 	if tx.dialect == "sqlite" {
 		return nil
 	}
-	if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? AND team_id=? ORDER BY user_id FOR UPDATE", workspaceID, team); err != nil {
+	if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? AND team_id=? ORDER BY "+rowLockOrder(tx.dialect, "user_id")+" FOR UPDATE", workspaceID, team); err != nil {
 		return err
 	}
 	if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
@@ -675,7 +675,7 @@ func lockTeamDeletionChildren(ctx context.Context, tx *sqlTx, workspace string, 
 	for _, kind := range []string{"activity", "comment", issueFieldHistoryKind, "notification"} {
 		if err := ids.batches(issueRecordBatchSize, func(batch []string) error {
 			clause, args := bindList("resource_id", batch)
-			rows, err := tx.QueryContext(ctx, "SELECT "+recordJournalContentFieldSQL("kind")+",resource_id,id FROM workspace_content_records"+index+" WHERE workspace_key=? AND kind=? AND "+clause+" ORDER BY resource_id,id FOR UPDATE", append([]any{workspace, kind}, args...)...)
+			rows, err := tx.QueryContext(ctx, "SELECT "+recordJournalContentFieldSQL("kind")+",resource_id,id FROM workspace_content_records"+index+" WHERE workspace_key=? AND kind=? AND "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "resource_id,id")+" FOR UPDATE", append([]any{workspace, kind}, args...)...)
 			if err != nil {
 				return err
 			}

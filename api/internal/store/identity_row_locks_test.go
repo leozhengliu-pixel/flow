@@ -204,7 +204,7 @@ func TestSessionRevocationLocksBeforeDelete(t *testing.T) {
 		}
 		locked, deleted := false, false
 		ctx := WithSQLStatementObserver(t.Context(), func(q string) {
-			if strings.Contains(q, "FROM auth_sessions WHERE user_id=") && strings.Contains(q, "ORDER BY token_hash FOR UPDATE") {
+			if strings.Contains(q, "FROM auth_sessions WHERE user_id=") && strings.Contains(q, "ORDER BY "+rowLockOrder(f.dialect, "token_hash")+" FOR UPDATE") {
 				locked = true
 			}
 			if strings.HasPrefix(q, "DELETE FROM auth_sessions") {
@@ -223,5 +223,27 @@ func TestSessionRevocationLocksBeforeDelete(t *testing.T) {
 		if err != nil || !deleted {
 			t.Fatalf("password=%t deleted=%t err=%v", password, deleted, err)
 		}
+	}
+}
+
+func TestTeamSettingsGrantLockOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	tx := beginFenceTx(t, f.SQLiteStore)
+	defer tx.Rollback()
+	var query string
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "FROM team_memberships") {
+			query = q
+		}
+	})
+	if _, err := f.readTeamSettingsMemberships(ctx, tx, f.data.Workspace.ID, f.data.Viewer.ID, []string{f.data.Teams[0].ID, "other"}); err != nil {
+		t.Fatal(err)
+	}
+	want := "ORDER BY team_id FOR UPDATE"
+	if f.dialect == "postgres" {
+		want = `ORDER BY team_id COLLATE "C" FOR UPDATE`
+	}
+	if f.dialect == "sqlite" && strings.Contains(query, "FOR UPDATE") || f.dialect != "sqlite" && !strings.Contains(query, want) {
+		t.Fatalf("grant locks: %s", query)
 	}
 }

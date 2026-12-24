@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -244,7 +245,14 @@ func TestDocumentSaveInvalidAddress(t *testing.T) {
 	session, _ := d.session(f.admin)
 	for _, ref := range []string{"missing-document", "%FF"} {
 		d.path = "/api/documents/" + ref
-		w := d.save(t.Context(), session, `{"title":"Changed"}`)
+		ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+			for _, arg := range args {
+				if value, ok := arg.(string); ok && !utf8.ValidString(value) {
+					t.Errorf("invalid text argument in %s", q)
+				}
+			}
+		})
+		w := d.save(ctx, session, `{"title":"Changed"}`)
 		if w.Code != http.StatusNotFound {
 			t.Errorf("ref %q returned %d", ref, w.Code)
 		}

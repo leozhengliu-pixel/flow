@@ -283,7 +283,7 @@ func lockIssueDeleteContent(ctx context.Context, tx *sqlTx, workspace string, re
 		}
 		for batch := range slices.Chunk(keys, recordFenceBatch) {
 			where, args := bindList(column, batch)
-			query := "SELECT id FROM " + table + " WHERE workspace_key=? AND kind=? AND " + prefix + where + " ORDER BY resource_id,id FOR UPDATE"
+			query := "SELECT id FROM " + table + " WHERE workspace_key=? AND kind=? AND " + prefix + where + " ORDER BY " + rowLockOrder(tx.dialect, "resource_id,id") + " FOR UPDATE"
 			if err := lockRows(ctx, tx, query, append([]any{workspace, kind}, args...)...); err != nil {
 				return err
 			}

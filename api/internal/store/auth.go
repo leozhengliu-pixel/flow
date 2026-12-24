@@ -264,6 +264,9 @@ func (s *SQLiteStore) LoginExternal(ctx context.Context, email, name, avatarURL 
 // existing account that owns its email. The zero value never links: an email
 // alone is not proof that the person owns the account.
 type ExternalLinkPolicy struct {
+	// SAML can use a different issuer for the session and the linked identity.
+	SessionIssuer *string
+	MFAVerified   bool
 	// TrustedEmail: the provider vouches for the email (explicit
 	// email_verified, domain allowed for the provider).
 	TrustedEmail bool
@@ -284,6 +287,10 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 	provider, issuer, subject = strings.TrimSpace(provider), strings.TrimSpace(issuer), strings.TrimSpace(subject)
 	if provider == "" || issuer == "" || subject == "" {
 		return domain.AuthSession{}, "", ErrAuthInvalid
+	}
+	sessionIssuer := issuer
+	if policy.SessionIssuer != nil {
+		sessionIssuer = *policy.SessionIssuer
 	}
 	email = normalizeEmail(email)
 	name, username, avatarURL = strings.TrimSpace(name), strings.TrimSpace(username), strings.TrimSpace(avatarURL)
@@ -340,7 +347,7 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 		if err != nil {
 			return domain.AuthSession{}, "", err
 		}
-		return s.createSession(ctx, user)
+		return s.createAuthenticatedSession(ctx, user, provider, sessionIssuer, policy.MFAVerified)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return domain.AuthSession{}, "", err
@@ -421,7 +428,7 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
-	return s.createSession(ctx, user)
+	return s.createAuthenticatedSession(ctx, user, provider, sessionIssuer, policy.MFAVerified)
 }
 
 // hasConflictingProviderBinding reports whether the local account already has a
@@ -519,6 +526,10 @@ func (s *SQLiteStore) provisionExternalMemberships(ctx context.Context, userID s
 }
 
 func (s *SQLiteStore) createSession(ctx context.Context, user domain.User) (domain.AuthSession, string, error) {
+	return s.createAuthenticatedSession(ctx, user, "password", "", false)
+}
+
+func (s *SQLiteStore) createAuthenticatedSession(ctx context.Context, user domain.User, provider, issuer string, mfa bool) (domain.AuthSession, string, error) {
 	token, err := randomToken()
 	if err != nil {
 		return domain.AuthSession{}, "", err
@@ -530,9 +541,11 @@ func (s *SQLiteStore) createSession(ctx context.Context, user domain.User) (doma
 		if err != nil {
 			return err
 		}
-		// External authentication callbacks replace this context before issuing
-		// the cookie. Persist the password context atomically for normal sign-ins.
-		if _, err = tx.ExecContext(ctx, `INSERT INTO auth_session_security(token_hash,provider,issuer,mfa_verified_at) VALUES(?,?,?,?)`, tokenHash(token), "password", "", nil); err != nil {
+		var verified any
+		if mfa {
+			verified = formatStoredTime(now)
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO auth_session_security(token_hash,provider,issuer,mfa_verified_at) VALUES(?,?,?,?)`, tokenHash(token), provider, issuer, verified); err != nil {
 			return err
 		}
 		return nil

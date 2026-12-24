@@ -68,13 +68,13 @@ func lockMembershipRows(ctx context.Context, tx *sqlTx, workspaceID string, acco
 	userIDs = slices.Compact(slices.Sorted(slices.Values(userIDs)))
 	for batch := range slices.Chunk(userIDs, recordFenceBatch) {
 		clause, args := bindList("id", batch)
-		if err := lockRows(ctx, tx, "SELECT id FROM auth_users WHERE "+clause+" ORDER BY id"+fenceLock(tx, account), args...); err != nil {
+		if err := lockRows(ctx, tx, "SELECT id FROM auth_users WHERE "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "id")+fenceLock(tx, account), args...); err != nil {
 			return err
 		}
 	}
 	for batch := range slices.Chunk(userIDs, recordFenceBatch) {
 		clause, args := bindList("user_id", batch)
-		if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY user_id FOR UPDATE", append([]any{workspaceID}, args...)...); err != nil {
+		if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "user_id")+" FOR UPDATE", append([]any{workspaceID}, args...)...); err != nil {
 			return err
 		}
 	}
@@ -109,7 +109,7 @@ func lockTeamMemberRows(ctx context.Context, tx *sqlTx, workspaceID string, keys
 			args = append(args, key.team, key.user)
 		}
 		pairs := strings.TrimSuffix(strings.Repeat("(?,?),", len(batch)), ",")
-		if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? AND (team_id,user_id) IN ("+pairs+") ORDER BY team_id,user_id FOR UPDATE", args...); err != nil {
+		if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? AND (team_id,user_id) IN ("+pairs+") ORDER BY "+rowLockOrder(tx.dialect, "team_id,user_id")+" FOR UPDATE", args...); err != nil {
 			return err
 		}
 	}
@@ -131,14 +131,14 @@ func lockAccountRows(ctx context.Context, tx *sqlTx, userID string) error {
 
 // Lock the selected sessions and then their security rows in token order.
 func lockSessionRows(ctx context.Context, tx *sqlTx, query string, args ...any) ([]string, error) {
-	hashes, err := txStrings(ctx, tx, query+" ORDER BY token_hash"+fenceLock(tx, true), args...)
+	hashes, err := txStrings(ctx, tx, query+" ORDER BY "+rowLockOrder(tx.dialect, "token_hash")+fenceLock(tx, true), args...)
 	if err != nil {
 		return nil, err
 	}
 	if tx.dialect != "sqlite" {
 		for batch := range slices.Chunk(hashes, recordFenceBatch) {
 			where, args := bindList("token_hash", batch)
-			if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_session_security WHERE "+where+" ORDER BY token_hash FOR UPDATE", args...); err != nil {
+			if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_session_security WHERE "+where+" ORDER BY "+rowLockOrder(tx.dialect, "token_hash")+" FOR UPDATE", args...); err != nil {
 				return nil, err
 			}
 		}

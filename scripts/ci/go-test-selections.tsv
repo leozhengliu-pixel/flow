@@ -1811,6 +1811,7 @@ dialect	./internal/store	TestExpiredTeamPolicyParentLease
 dialect	./internal/store	TestExpiredTeamPolicySelectedBudget
 dialect	./internal/store	TestExpiredTeamPolicySnapshot
 dialect	./internal/store	TestExportNativePage
+dialect	./internal/store	TestExternalSessionAuthenticationAtomic
 dialect	./internal/store	TestFacadeSharesWakersAndAPIKeyUses
 dialect	./internal/store	TestFacetDeleteFuncOrderOrphansAndLabelNames
 dialect	./internal/store	TestFacetNativeAuthorityLargePopulation
@@ -1960,12 +1961,14 @@ dialect	./internal/store	TestIssueCommentCreationCommitStampGuard
 dialect	./internal/store	TestIssueCommentCreationKeepsInstalledMetadata
 dialect	./internal/store	TestIssueCommentCreationPolicySnapshot
 dialect	./internal/store	TestIssueCommentCreationPostCommitUnlock
+dialect	./internal/store	TestIssueCreateInlineProjectLockOrder
 dialect	./internal/store	TestIssueCreateProjectAfterTeamUnlocked
 dialect	./internal/store	TestIssueCreateProjectBinding
 dialect	./internal/store	TestIssueCreateProjectConcurrentChange
 dialect	./internal/store	TestIssueCreateProjectExpiry
 dialect	./internal/store	TestIssueCreateProjectLockOrder
 dialect	./internal/store	TestIssueCreateProjectMissingCounters
+dialect	./internal/store	TestIssueCreateProjectRetiredRoot
 dialect	./internal/store	TestIssueCreateProjectStateDeletion
 dialect	./internal/store	TestIssueCreateProjectStateIdentity
 dialect	./internal/store	TestIssueCreateProjectWorkflowContention
@@ -2023,6 +2026,7 @@ dialect	./internal/store	TestIssueInboxRechecksRepeatedNotification
 dialect	./internal/store	TestIssueInboxUsesLockedRows
 dialect	./internal/store	TestIssueMetadataConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataLargeConflictRetryGolden
+dialect	./internal/store	TestIssueMetadataRootLockScope
 dialect	./internal/store	TestIssueMutationRows
 dialect	./internal/store	TestIssueMutationRowsPeerDelete
 dialect	./internal/store	TestIssueNoticesWaitForTheEdit
@@ -2274,6 +2278,7 @@ dialect	./internal/store	TestLogicalSourceStreamsLegalLargeBytes
 dialect	./internal/store	TestLogicalSourceUnknownOwnerDoesNotClaimPeerStamp
 dialect	./internal/store	TestLogicalWebhookPredicates
 dialect	./internal/store	TestLogicalWebhookWarmLoopProducer
+dialect	./internal/store	TestLogicalWinnerKeepsMissedInstall
 dialect	./internal/store	TestLogicalWriteKeepsUntouchedOpaqueArraySibling
 dialect	./internal/store	TestLogicalWriteRejectsNewUnavailableBeforeCommit
 dialect	./internal/store	TestLogicalWriterDefaultWorkspace
@@ -2377,6 +2382,7 @@ dialect	./internal/store	TestPeerFixtureSQLitePath
 dialect	./internal/store	TestPeerInstallLastBuildOffLock
 dialect	./internal/store	TestPersistIssueMetadataCallset
 dialect	./internal/store	TestPersonalErasureInboxPages
+dialect	./internal/store	TestPersonalErasureLargeInbox
 dialect	./internal/store	TestPersonalErasureOtherInboxUnlocked
 dialect	./internal/store	TestPersonalErasureUsesResidentIdentity
 dialect	./internal/store	TestPersonalLeakCheckUsesResidentIdentity
@@ -3538,6 +3544,7 @@ dialect	./internal/store	TestSearchKeyBoundDifferential
 dialect	./internal/store	TestSearchMetadataCacheCoverage
 dialect	./internal/store	TestSearchMetadataCacheSingleConnection
 dialect	./internal/store	TestSearchMetadataCacheTransientGap
+dialect	./internal/store	TestSearchPruneRechecksOrphans
 dialect	./internal/store	TestSearchPruneWhileMetadataLocked
 dialect	./internal/store	TestSearchStaleDocumentCap
 dialect	./internal/store	TestSearchStaleIssueCandidates
@@ -3648,6 +3655,7 @@ dialect	./internal/store	TestTeamRemovalGoesOnAfterAFailedCleanup
 dialect	./internal/store	TestTeamResourceTypedDefaults
 dialect	./internal/store	TestTeamResourceVisitors
 dialect	./internal/store	TestTeamSettingsFirstWritePeers
+dialect	./internal/store	TestTeamSettingsGrantLockOrder
 dialect	./internal/store	TestTeamSetupPeerBeforeCreate
 dialect	./internal/store	TestTeamStartupArchiveBurst
 dialect	./internal/store	TestTeamStartupBuiltinRefresh
@@ -3679,6 +3687,7 @@ dialect	./internal/store	TestTypedSyncRequestVisitor
 dialect	./internal/store	TestTypedWindowDecodeAdmission
 dialect	./internal/store	TestUnpublishedFirstLoad
 dialect	./internal/store	TestUnpublishedMarksShareOneReload
+dialect	./internal/store	TestUnpublishedPolicyWriteStream
 dialect	./internal/store	TestUnpublishedRename
 dialect	./internal/store	TestUnpublishedWriteRefreshRepairsJournalGap
 dialect	./internal/store	TestUnpublishedWriteStaysMarkedUntilRefreshed
@@ -3759,9 +3768,11 @@ dialect	./internal/store	TestWorkspaceReloadQueueMissingBase
 dialect	./internal/store	TestWorkspaceReloadWinner
 dialect	./internal/store	TestWorkspaceRenameCleanupKeepsCurrentRevisions
 dialect	./internal/store	TestWorkspaceRenameLocksMetadataBeforeVersions
+dialect	./internal/store	TestWorkspaceRenameRetryDropsRetiredBlob
 dialect	./internal/store	TestWorkspaceRolePools
 dialect	./internal/store	TestWorkspaceSettingsAliasOrder
 dialect	./internal/store	TestWorkspaceSettingsAliasTypedErrors
+dialect	./internal/store	TestWorkspaceUpdateRetryStartsFromOriginalTeam
 dialect	./internal/store	TestWriteAuthorityForeignHome
 dialect	./internal/store	TestWriteAuthoritySession
 dialect	./internal/store	TestWriteAuthorityStatements

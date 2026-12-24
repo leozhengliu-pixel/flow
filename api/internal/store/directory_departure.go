@@ -40,7 +40,7 @@ func (s *SQLiteStore) lockDirectoryDeparture(ctx context.Context, tx *sqlTx, ws,
 		}
 	}
 	// Role changes and other departures use this same workspace lock.
-	ordered, err := queryStrings(ctx, tx, "SELECT w.workspace_id FROM workspace_states w WHERE w.workspace_id=? OR EXISTS (SELECT 1 FROM workspace_memberships m WHERE m.user_id=? AND m.workspace_id=w.workspace_id AND m.status='active' AND m.role IN ('owner','admin')) ORDER BY w.workspace_key", ws, user)
+	ordered, err := queryStrings(ctx, tx, "SELECT w.workspace_id FROM workspace_states w WHERE w.workspace_id=? OR EXISTS (SELECT 1 FROM workspace_memberships m WHERE m.user_id=? AND m.workspace_id=w.workspace_id AND m.status='active' AND m.role IN ('owner','admin')) ORDER BY "+rowLockOrder(tx.dialect, "w.workspace_key"), ws, user)
 	if err != nil {
 		return target, err
 	}

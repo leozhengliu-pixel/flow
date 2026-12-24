@@ -67,7 +67,7 @@ func (s *SQLiteStore) readTeamChain(ctx context.Context, tx *sqlTx, workspace st
 			settings[id] = domain.TeamSettings{TeamID: id, ParentTeamID: value.ParentTeamID, Access: value.Access, MembershipRestriction: value.MembershipRestriction, MemberPermission: value.MemberPermission}
 		}
 		clause, args := bindList("record_key", ids)
-		rows, err := tx.QueryContext(ctx, `SELECT record_key`+columns+` FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND `+clause+` ORDER BY record_key`+lock, append([]any{workspace}, args...)...)
+		rows, err := tx.QueryContext(ctx, `SELECT record_key`+columns+` FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, append([]any{workspace}, args...)...)
 		if err != nil {
 			return err
 		}
@@ -121,7 +121,7 @@ func (s *SQLiteStore) readTeamChain(ctx context.Context, tx *sqlTx, workspace st
 func (s *SQLiteStore) lockTeamParentLinks(ctx context.Context, tx *sqlTx, workspace string, cached map[string]domain.TeamSettings, planned []string) (map[string]domain.TeamSettings, error) {
 	lock := s.documentBodyReadLock()
 	clause, args := bindList("record_key", planned)
-	rows, err := tx.QueryContext(ctx, `SELECT record_key,`+s.jsonText("data", "parentTeamId")+` FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND `+clause+` ORDER BY record_key`+lock, append([]any{workspace}, args...)...)
+	rows, err := tx.QueryContext(ctx, `SELECT record_key,`+s.jsonText("data", "parentTeamId")+` FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, append([]any{workspace}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +164,7 @@ func lockTeamMembers(ctx context.Context, tx *sqlTx, request TeamMembershipChang
 	}
 	if locking && request.Member {
 		clause, args := bindList("id", users)
-		if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE `+clause+` ORDER BY id FOR SHARE`, args...); err != nil {
+		if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "id")+` FOR SHARE`, args...); err != nil {
 			return "", err
 		}
 	}
@@ -179,7 +179,7 @@ func lockTeamMembers(ctx context.Context, tx *sqlTx, request TeamMembershipChang
 			continue
 		}
 		lock := ""
-		if locking && request.Member {
+		if locking {
 			lock = " FOR SHARE"
 			if asking == user {
 				lock = " FOR UPDATE"
@@ -203,7 +203,7 @@ func lockTeamMembers(ctx context.Context, tx *sqlTx, request TeamMembershipChang
 		where = "(" + where + " OR (" + teams + " AND " + people + "))"
 		args = append(append(args, parents...), ids...)
 	}
-	return role, lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND `+where+` ORDER BY team_id,user_id FOR UPDATE`, args...)
+	return role, lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND `+where+` ORDER BY `+rowLockOrder(tx.dialect, "team_id,user_id")+` FOR UPDATE`, args...)
 }
 
 // readAskingRoles reads the roles of request.ActorID in the workspace and the

@@ -101,3 +101,29 @@ func TestConfigureSAMLFromMetadata(t *testing.T) {
 		t.Fatalf("SAML endpoints: ACS=%s metadata=%s", middleware.ServiceProvider.AcsURL.Path, middleware.ServiceProvider.MetadataURL.Path)
 	}
 }
+
+func TestExternalAuthBusy(t *testing.T) {
+	for _, tc := range []struct{ accept, language, want string }{
+		{"text/html", "en", "Sign-in is busy. Please try again shortly."},
+		{"text/html,application/json", "zh-CN", "登录服务繁忙，请稍后重试。"},
+		{"application/json", "en", ""},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/callback", nil)
+		r.Header.Set("Accept", tc.accept)
+		r.Header.Set("Accept-Language", tc.language)
+		w := httptest.NewRecorder()
+		if !writeExternalAuthBusy(w, r, "https://app.example", store.ErrDatabaseWriteBusy) {
+			t.Fatal("busy error not handled")
+		}
+		if tc.want == "" {
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || w.Header().Get("Location") != "" {
+				t.Fatalf("API response %d", w.Code)
+			}
+			continue
+		}
+		loc, err := w.Result().Location()
+		if w.Code != http.StatusFound || err != nil || loc.Host != "app.example" || loc.Path != "/auth/error" || loc.Query().Get("error") != tc.want {
+			t.Fatalf("browser response %d %v %v", w.Code, loc, err)
+		}
+	}
+}
