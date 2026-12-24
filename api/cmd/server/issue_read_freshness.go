@@ -146,8 +146,7 @@ func (s *server) retryIssueRead(w http.ResponseWriter, live context.Context, rea
 
 // writePolicyMoved answers 503 when a read failed only because the workspace's
 // access policy moved while it ran. It does not repeat the read. False leaves
-// the caller's own answer in place: err has another cause, or access is refused
-// now, and then err becomes that denial.
+// the caller's own answer in place. A live refusal replaces err with that denial.
 func (s *server) writePolicyMoved(w http.ResponseWriter, r *http.Request, err *error) bool {
 	if !errors.Is(*err, store.ErrResourceAccessChanged) && !errors.Is(*err, store.ErrAccessPolicyMoved) {
 		return false
@@ -177,6 +176,10 @@ func (s *server) writePolicyMoved(w http.ResponseWriter, r *http.Request, err *e
 // and discards its response. A check that could not decide (a busy or
 // unavailable store) is no refusal.
 func (s *server) accessRefusedNow(r *http.Request) bool {
+	// Workspace authorization expects an already authenticated API key.
+	if _, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && errors.Is(s.validateReadCredential(r), store.ErrAuthForbidden) {
+		return true
+	}
 	// The check must not ask the middleware to run the whole request again.
 	check := r.WithContext(context.WithValue(r.Context(), authorizationRetryKey{}, nil))
 	answer := &scimBulkRecorder{header: http.Header{}}

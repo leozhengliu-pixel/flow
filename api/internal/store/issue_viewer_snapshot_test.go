@@ -59,7 +59,7 @@ func TestIssueViewerSnapshotQueries(t *testing.T) {
 	}
 	t.Run("pinned", func(t *testing.T) {
 		read := open(t)
-		check(t, read.Context(), f.dialect == "mysql" || f.dialect == "postgres")
+		check(t, read.Context(), true)
 		if _, _, err := view.issueQueryViewer(read.Context(), ws, id, outsider.ID); !errors.Is(err, ErrAuthForbidden) {
 			t.Fatalf("missing membership: %v", err)
 		}

@@ -89,7 +89,7 @@ func TestSnapshotReadWhenEpochMovesTwice(t *testing.T) {
 	f := newEpochMoveFixture(t)
 	reader, viewer := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Epoch reader", idgen.New("epoch-reader")+"@example.com", "member", "scope-public")
 	for _, path := range []string{
-		"/api/notifications", "/api/issue-records/scope-issue", "/api/projects", "/api/search?q=Visible", "/api/sync/changes?after=0&limit=1", "/api/labels",
+		"/api/notifications", "/api/issue-records", "/api/issue-records/scope-issue", "/api/projects", "/api/search?q=Visible", "/api/sync/changes?after=0&limit=1", "/api/labels",
 	} {
 		t.Run(path, func(t *testing.T) {
 			if w, _ := f.read(t, reader, "", path, nil); w.Code != http.StatusOK {

@@ -47,7 +47,8 @@ func TestMySQLCommitLockWaitEndsTransaction(t *testing.T) {
 	tx := &sqlTx{Tx: raw, dialect: "mysql", ctx: ctx}
 	err = tx.Commit()
 	run(locker, `UNLOCK TABLES`)
-	if DatabaseErrorCode(err) != "mysql_1205" || tx.commitStarted {
+	// The error alone leaves the outcome open. Check the actual rows below.
+	if DatabaseErrorCode(err) != "mysql_1205" || !tx.commitStarted {
 		t.Fatalf("COMMIT: %v", err)
 	}
 	var pending, rows int

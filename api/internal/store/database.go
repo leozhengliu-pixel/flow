@@ -433,7 +433,6 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	}
 	if err != nil {
 		if write != nil {
-			// It may have committed all the same.
 			write.fail()
 		}
 		tx.commitStarted = !commitRolledBack(err)

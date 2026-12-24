@@ -8,7 +8,7 @@ import { fetchInboxNotifications, fetchPulseCapabilities, fetchPulseSummary, lis
 import { INBOX_ACTIVITY_EVENT, inboxUnread } from '@/lib/inbox-unread'
 import { mergeIssueRecords } from '@/lib/issue-detail-cache'
 import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
-import type { BootstrapData, Notification, NotificationList } from '@/types/flow'
+import type { BootstrapData, IssueQueryPage, Notification, NotificationList } from '@/types/flow'
 
 import { InboxAppPage } from './inbox-app-page'
 import { usePagedInbox } from './use-paged-inbox'
@@ -227,6 +227,81 @@ describe('paged inbox', () => {
 })
 
 describe('usePagedInbox', () => {
+  const inbox = { enabled: true, workspaceKey: 'workspace', live: [], loadedIssues: [] }
+
+  it.each(['before', 'after'])('resolves the issue when the old summary arrives %s the reloaded page', async order => {
+    let answerIssue!: (page: IssueQueryPage) => void
+    let answerReload!: (page: NotificationList) => void
+    vi.mocked(listIssueRecords).mockImplementationOnce(() => new Promise(resolve => { answerIssue = resolve }))
+    const { result } = renderHook(() => usePagedInbox(inbox))
+    await waitFor(() => expect(listIssueRecords).toHaveBeenCalledTimes(1))
+    vi.mocked(fetchInboxNotifications).mockImplementationOnce(() => new Promise(resolve => { answerReload = resolve }))
+    act(() => { void result.current.reload() })
+    const stale = { items: [{ ...pagedIssue, title: 'Old title' }], hasMore: false, total: 1 }
+    if (order === 'before') {
+      await act(async () => { answerIssue(stale) })
+      expect(result.current.issues).toEqual([])
+    }
+    await act(async () => { answerReload(list([assignment])) })
+    expect(result.current.notifications).toEqual([assignment])
+    if (order === 'after') await act(async () => { answerIssue(stale) })
+    expect(result.current.issues).toEqual([pagedIssue])
+    expect(listIssueRecords).toHaveBeenCalledTimes(2)
+  })
+
+  it('resolves the issue on the next successful reload after a failed reload', async () => {
+    let answerIssue!: (page: IssueQueryPage) => void
+    vi.mocked(listIssueRecords).mockImplementationOnce(() => new Promise(resolve => { answerIssue = resolve }))
+    const { result } = renderHook(() => usePagedInbox(inbox))
+    await waitFor(() => expect(listIssueRecords).toHaveBeenCalledTimes(1))
+    vi.mocked(fetchInboxNotifications).mockRejectedValueOnce(new Error('network error'))
+    await act(async () => { await result.current.reload() })
+    expect(result.current.error).toBe(true)
+    await act(async () => { answerIssue({ items: [pagedIssue], hasMore: false, total: 1 }) })
+    expect(result.current.issues).toEqual([])
+    await act(async () => { await result.current.reload() })
+    expect(result.current.error).toBe(false)
+    expect(result.current.issues).toEqual([pagedIssue])
+  })
+
+  it('asks only once for an issue left out of the answer while the page stays open', async () => {
+    vi.mocked(listIssueRecords).mockResolvedValueOnce({ items: [], hasMore: false, total: 0 })
+    const { result } = renderHook(() => usePagedInbox(inbox))
+    await waitFor(() => expect(listIssueRecords).toHaveBeenCalledTimes(1))
+    act(() => { result.current.replace({ ...assignment, favorite: true }) })
+    expect(result.current.issues).toEqual([])
+    expect(listIssueRecords).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps an answered issue across reloads', async () => {
+    const { result } = renderHook(() => usePagedInbox(inbox))
+    await waitFor(() => expect(result.current.issues).toEqual([pagedIssue]))
+    await act(async () => { await result.current.reload() })
+    expect(result.current.issues).toEqual([pagedIssue])
+    expect(listIssueRecords).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the new answer when an older request fails', async () => {
+    let failIssue!: (reason: Error) => void
+    vi.mocked(listIssueRecords).mockImplementationOnce(() => new Promise((_, reject) => { failIssue = reject }))
+    const { result } = renderHook(() => usePagedInbox(inbox))
+    await waitFor(() => expect(listIssueRecords).toHaveBeenCalledTimes(1))
+    await act(async () => { await result.current.reload() })
+    expect(result.current.issues).toEqual([pagedIssue])
+    await act(async () => { failIssue(new Error('network error')) })
+    await act(async () => { await result.current.reload() })
+    expect(listIssueRecords).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries a failed issue request when the row changes', async () => {
+    vi.mocked(listIssueRecords).mockRejectedValueOnce(new Error('network error'))
+    const { result } = renderHook(() => usePagedInbox(inbox))
+    await waitFor(() => expect(listIssueRecords).toHaveBeenCalledTimes(1))
+    await act(async () => { result.current.replace({ ...assignment, favorite: true }) })
+    expect(result.current.issues).toEqual([pagedIssue])
+    expect(listIssueRecords).toHaveBeenCalledTimes(2)
+  })
+
   it('pages with the cursor and merges realtime patches from the app', async () => {
     const second = notification({ id: 'n-old', createdAt: '2026-09-01T00:00:00.000Z', updatedAt: '2026-09-01T00:00:00.000Z' })
     vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(list([dailyPulse], { nextCursor: 'cursor-1', hasMore: true })).mockResolvedValueOnce(list([second], { hasMore: false }))

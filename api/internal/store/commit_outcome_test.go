@@ -203,29 +203,69 @@ func TestSQLiteRefusedCommitEndsTransaction(t *testing.T) {
 	}
 }
 
+// Send each driver error through database/sql and the store's actual
+// Commit path without interrupting a database connection.
+type commitErrorConnector struct{ failure error }
+
+func (c commitErrorConnector) Driver() driver.Driver { return c }
+func (c commitErrorConnector) Open(string) (driver.Conn, error) {
+	return c.Connect(context.Background())
+}
+func (c commitErrorConnector) Connect(context.Context) (driver.Conn, error) {
+	return commitErrorConn{failure: c.failure}, nil
+}
+
+type commitErrorConn struct{ failure error }
+
+func (c commitErrorConn) Close() error { return nil }
+func (c commitErrorConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("unexpected statement")
+}
+func (c commitErrorConn) Begin() (driver.Tx, error) { return c, nil }
+func (c commitErrorConn) Commit() error             { return c.failure }
+func (c commitErrorConn) Rollback() error           { return nil }
+
 func TestCommitRolledBack(t *testing.T) {
 	rolledBack := []error{
 		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40001"}, &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40P01"},
-		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "23503"}, &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "P0001"},
+		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "23503"}, &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "25P02"},
 		pgx.ErrTxCommitRollback,
 		&mysql.MySQLError{Number: 1213, SQLState: [5]byte{'4', '0', '0', '0', '1'}},
-		&mysql.MySQLError{Number: 1205, SQLState: [5]byte{'H', 'Y', '0', '0', '0'}},
 	}
+	wait := &mysql.MySQLError{Number: 1205, SQLState: [5]byte{'H', 'Y', '0', '0', '0'}}
 	open := []error{
+		wait,
+		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "P0001"},
+		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "57014"},
+		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "53100"},
+		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "58000"},
+		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "XX000"},
+		&pgconn.PgError{SeverityUnlocalized: "FATAL", Code: "40001"},
 		&pgconn.PgError{SeverityUnlocalized: "FATAL", Code: "57P01"}, &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "08006"},
 		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40003"},
+		&mysql.MySQLError{SQLState: [5]byte{'4', '0', '0', '0', '3'}},
 		&mysql.MySQLError{Number: 1180, SQLState: [5]byte{'H', 'Y', '0', '0', '0'}},
 		&mysql.MySQLError{Number: 1053, SQLState: [5]byte{'0', '8', 'S', '0', '1'}}, mysql.ErrInvalidConn, driver.ErrBadConn, io.ErrUnexpectedEOF,
 		context.Canceled, context.DeadlineExceeded,
 	}
-	for _, err := range rolledBack {
-		if !commitRolledBack(fmt.Errorf("commit: %w", err)) {
-			t.Errorf("rolled back: %v", err)
-		}
-	}
-	for _, err := range open {
-		if commitRolledBack(fmt.Errorf("commit: %w", err)) {
-			t.Errorf("outcome open: %v", err)
+	for known, cases := range map[bool][]error{true: rolledBack, false: open} {
+		for _, failure := range cases {
+			db := sql.OpenDB(commitErrorConnector{failure: fmt.Errorf("commit: %w", failure)})
+			raw, err := db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx := &sqlTx{Tx: raw, ctx: t.Context()}
+			err = tx.Commit()
+			// A plain server error does not discard a healthy connection.
+			// Its return to the pool tells us nothing about the outcome.
+			if failure == wait && db.Stats().Idle != 1 {
+				t.Error("expected the connection back in the pool")
+			}
+			db.Close()
+			if !errors.Is(err, failure) || tx.commitStarted == known {
+				t.Errorf("%v: unknown=%t, want %t", err, tx.commitStarted, !known)
+			}
 		}
 	}
 }

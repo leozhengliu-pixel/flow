@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,11 +56,7 @@ func TestWebhookScopeSnapshot(t *testing.T) {
 	// start at the child again, even if the old parent is still public.
 	checkParent := func(parent, want string) {
 		t.Helper()
-		if f.dialect == "sqlite" {
-			check([]string{child}, nil, want, child, parent)
-		} else {
-			check([]string{child}, nil, want, child, child, parent)
-		}
+		check([]string{child}, nil, want, child, child, parent)
 	}
 	checkParent(public, "")
 	if err := f.MutateWorkspace(cold, ws, "test.webhook_reparent", "", nil, func(data *domain.Bootstrap) error {
@@ -102,5 +101,30 @@ func TestWebhookScopeSnapshot(t *testing.T) {
 				t.Fatalf("expected one short read deadline, got public=%v err=%v", ok, err)
 			}
 		})
+	}
+}
+
+// Count transaction boundaries too. SQLStatementObserver only sees the SELECT.
+func TestWebhookRootTeamStatements(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "webhook.db")
+	fixture, err := OpenSQLiteTestFixture(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := fixture.db.DB.Driver()
+	if err := fixture.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var count atomic.Int64
+	db := sql.OpenDB(sqlConnector{base, path, &count})
+	defer db.Close()
+	repo := &SQLiteStore{db: &sqlDatabase{DB: db, dialect: "sqlite"}, dialect: "sqlite"}
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES('test','teams','root',0,'{}')`); err != nil {
+		t.Fatal(err)
+	}
+	count.Store(0)
+	public, err := repo.WebhookTeamsArePublic(t.Context(), "test", []string{"root"})
+	if err != nil || !public || count.Load() != 1 {
+		t.Fatalf("public=%t statements=%d, want 1: %v", public, count.Load(), err)
 	}
 }

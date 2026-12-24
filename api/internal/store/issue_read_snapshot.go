@@ -201,7 +201,7 @@ func (s *SQLiteStore) pinnedIssueViewer(ctx context.Context, workspace, workspac
 	binding, _ := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
 	held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
 	return binding.workspace == workspace && binding.stamp.workspaceID == workspaceID &&
-		binding.stamp.revision >= 0 && binding.matches(s, held) && binding.reader.repeatableRead
+		binding.stamp.revision >= 0 && binding.matches(s, held) && (binding.reader.dialect == "sqlite" || binding.reader.repeatableRead)
 }
 
 // Authority binds a subsequent owned projection to this policy snapshot.

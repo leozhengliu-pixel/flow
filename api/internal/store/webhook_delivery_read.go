@@ -41,13 +41,8 @@ func (s *SQLiteStore) WebhookTeamScopeRejection(ctx context.Context, workspace s
 		WHERE t.workspace_key=? AND t.field='teams' AND ` + s.metadataRecordKeyEquals("t.record_key", "?")
 	// For a single root team the join answers the whole question. Keep
 	// only that bounded read on the short pool, never an ancestor walk.
-	if len(ids) == 1 && ids[0] != "" && len(selected) == 0 && s.db.critical != nil && !workspaceReadPinned(ctx) {
-		tx, err := s.db.beginTxOn(ctx, metadataReadOptions(s.dialect), s.db.critical)
-		if err != nil {
-			return "", err
-		}
-		parent, reason, err := webhookTeamBoundary(ctx, tx, query, workspace, ids[0], false)
-		tx.Rollback()
+	if len(ids) == 1 && ids[0] != "" && len(selected) == 0 && !workspaceReadPinned(ctx) {
+		parent, reason, err := webhookTeamBoundary(s.db.withCriticalReads(ctx), s.db, query, workspace, ids[0], false)
 		if err != nil || parent == "" {
 			return reason, err
 		}
@@ -80,9 +75,9 @@ func (s *SQLiteStore) WebhookTeamScopeRejection(ctx context.Context, workspace s
 	return "", nil
 }
 
-func webhookTeamBoundary(ctx context.Context, tx *sqlTx, query, workspace, id string, explicit bool) (string, string, error) {
+func webhookTeamBoundary(ctx context.Context, reader metadataRowReader, query, workspace, id string, explicit bool) (string, string, error) {
 	var private, access, parent sql.NullString
-	err := tx.QueryRowContext(ctx, query, workspace, id).Scan(&private, &access, &parent)
+	err := reader.QueryRowContext(ctx, query, workspace, id).Scan(&private, &access, &parent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", webhookUnknownTeamScope, nil
 	}

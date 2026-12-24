@@ -43,7 +43,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Preserve chat connection health when the server stops during delivery.
 - Pulse keeps the latest summary schedule when an older update arrives late. After a settings change, team lookups check the database when the local copy is incomplete. An OAuth revocation that changes nothing leaves the local workspace copy alone.
 - Show a loop’s outputs after you undo an edit made while the editor was reading the instructions.
-- Finish opening an issue in the Inbox when an update reaches the list before the issue details arrive.
 - Show the linked issue titles on a customer’s requests even when the list changes while the issues are loading.
 - Keep Issues and Projects up to date when they are open in separate tabs.
 - When you sign out, Flow tries to save issue titles and descriptions open in that tab and send queued issue edits from your workspaces in this browser. Signing out clears remaining edits and signs you out of other tabs too.
@@ -53,6 +52,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Concurrent additions of the same person to a team record one addition. If the second request changes the role, the audit log records that change separately.
 - Team joins, invitations and parent changes now check current memberships and parent teams in the transaction that adds people.
 - Directory role changes now check that another active administrator remains in the workspace.
+- Show the issue identifier, title and state in the Inbox even when notifications refresh while the issue is loading.
 - When a workspace changed its address and another workspace took the old one, an open page could start showing updates from the other workspace, but now live updates stop on that page.
 - Security: adding or removing the relation between an issue and its parent now needs edit access to the sub-issue, whichever of the two issues the relation is added to, as changing the parent of an issue already does. **Someone who can edit the parent but only read the sub-issue can no longer add it or take it out; the API answers 403**, and the web app leaves out issues that it knows you cannot edit under "Parent of".
 - An issue that a workflow creates on its schedule starts without subscribers, because nobody started that run. A person who runs the workflow still follows the issue it creates.
@@ -82,7 +82,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Send reminders about project updates by email, email digest and personal chat message with the project's name, a link to the project and the line the Inbox shows. A reminder that was archived or deleted meanwhile, or is older than three days, is not sent. Desktop notifications show the same line.
 - Send a team-restricted API key only the realtime notification events that its Inbox lists.
 - Keep the workspace viewer stable when people take turns editing. Check current membership again before an editor takes over as viewer. If that person leaves, is suspended or becomes a guest, the active owner or longest-serving active admin takes over. Email triage notifies the designated readers even when one is the workspace viewer. Code review notices go to the named reviewers, or to the linked author when none match. Integration messages go to the person who connected the integration when they are still a member.
-- Return 503 with `Retry-After` when the last policy read before a save reaches its own deadline and the transaction rolls back.
 - Apply the workspace's session duration to open document and issue editing connections. A connection closes when its session is older than the workspace allows; the session stays valid for other workspaces.
 - A realtime issue event holds only the projected issue and the ids of issues its viewer can read. Someone who loses an issue is still told to drop it.
 - Send progress of a workflow run only to people and API keys that can open the workflow.

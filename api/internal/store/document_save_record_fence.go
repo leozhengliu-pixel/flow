@@ -26,7 +26,6 @@ type documentSaveFence struct {
 	reverse  []string
 	projects int64
 	settings map[string]int64
-	grants   []domain.DocumentPermission
 	// Teams with no settings row in the SQL snapshot.
 	defaultSettings []bool
 	// The save was prepared from the installed copy at this stamp.
@@ -385,7 +384,6 @@ func (e *residentDocumentEdit) readSaveDocument(ctx context.Context, tx *sqlTx, 
 	if doc.ID != id {
 		return ErrRecordJournalCoverage
 	}
-	f.grants = slices.Clip(doc.Permissions)
 	normalizeDocumentPermissions(&doc)
 	b.selectedID, b.best = id, 0
 	b.documents = []documentPointRecord[domain.Document]{{0, doc}}
@@ -1006,12 +1004,6 @@ func (e *residentDocumentEdit) encodeSQLChanges(ctx context.Context) error {
 			continue
 		}
 		doc := c.after.(domain.Document)
-		// Old rows can omit the implicit owner. Keep the normalized grant
-		// in the response and publication, but do not turn an ordinary
-		// edit into a policy write by persisting that synthetic grant.
-		if f.create == nil && reflect.DeepEqual(doc.Permissions, e.before.Documents[0].Permissions) {
-			doc.Permissions = f.grants
-		}
 		raw, release, err := e.store.encodeMetadataMutationPayload(ctx, doc)
 		if err != nil {
 			return err

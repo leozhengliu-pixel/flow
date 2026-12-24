@@ -238,7 +238,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Remember explicit read-only repeatable reads on network transactions without retaining or borrowing a source.
 		// The load-test hook samples the selected pool without retaining the caller or its source.
 		// The numbering pool choice preserves the rejection of bound workspace reads.
-		"database.go":               "964a2418820da46c707d1c229546c8c5147226dda38571468dde6ce2156473b8",
+		"database.go":               "c399b71a9c3c6526548ce5276ad06b294ba2394559acb4b2f7aa5a814e114579",
 		"issue_access_metadata.go":  "471353ced56da42dd98851892f8971bea2b9e3d2f856f74a9f8fc66f6ee1ba48",
 		"metadata_decode.go":        "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":         "aa2f0bc0f323267c127a28815dbbdeb653246ee9bed7589ddba2c25ac495f621",
@@ -402,7 +402,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// transaction stays with the attempt. The committed overlay derives its
 		// lookup indexes from the source it retains, and that source is
 		// released with the installation.
-		"document_save_record_fence.go": "a1585220271eaa433868a8ef32e1a23f00f22645dd1b82c441c0c6eff8bec0ac",
+		"document_save_record_fence.go": "dc028150ce7a740e1a9acc8604584051c24a907408df90a84fbe7b0179bc0297",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.
@@ -411,7 +411,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Issue detail compares the request's existing SQL reader, workspace
 		// and stamp. It neither installs nor retains the borrowed snapshot.
 		"issue_detail_read.go":   "af1a43a8cf2999555ee7a2fd8d401606bed9292b5b65979bc497073576f6bb26",
-		"issue_read_snapshot.go": "73094df50a36a5fc9a8099a916170d2a9255ade76af44e3b02e2277c70920c26",
+		"issue_read_snapshot.go": "382e3f31433ff039920ac04c7c19aeea79cf803a820290679b9ee9b30ef00136",
+		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
+		"webhook_delivery_read.go": "49f53c4c464c1454cf55d46fc72fc55ae6190af6f9fdc001ecf1dc8ed6ab918a",
+		// The viewer join requires the same database, workspace and repeatable snapshot.
+		"issue_query_viewer.go": "1d07c541347a0e8ceaace910028391b025c4bf2191a177be79ae00e4ec2e7f68",
 		// The review list binds its own SQL reader and owns the policy memo.
 		// Only decoded reviews outlive the request.
 		"review_list.go": "4a085540dabb337cfc7f121c81628ff2b27feecf58ca4837bf733e913f99a395",

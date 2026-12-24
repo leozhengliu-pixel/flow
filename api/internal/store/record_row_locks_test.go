@@ -20,7 +20,8 @@ func awaitRowLockWait(t *testing.T, repo *SQLiteStore, done <-chan struct{}) boo
 
 func awaitRowLockWaiters(t *testing.T, repo *SQLiteStore, count int, done <-chan struct{}) bool {
 	t.Helper()
-	query := "SELECT COUNT(DISTINCT REQUESTING_ENGINE_TRANSACTION_ID) FROM performance_schema.data_lock_waits"
+	// Use the current waiter count, available to ordinary database accounts.
+	query := "SELECT CAST(VARIABLE_VALUE AS SIGNED) FROM performance_schema.global_status WHERE VARIABLE_NAME='Innodb_row_lock_current_waits'"
 	if repo.dialect == "postgres" {
 		query = "SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'"
 	}
@@ -38,7 +39,7 @@ func awaitRowLockWaiters(t *testing.T, repo *SQLiteStore, count int, done <-chan
 			return false
 		case <-deadline:
 			t.Fatal("no transaction reached the row lock")
-		default:
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
 }

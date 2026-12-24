@@ -917,7 +917,7 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 	defer func() {
 		_ = tx.Rollback()
 		outcome.commitUnknown = err != nil && tx.commitStarted && !outcome.written
-		// A timeout before sending COMMIT cannot leave a committed edit.
+		// A deadline is safe to retry before COMMIT or after a confirmed rollback.
 		if retryDeadline && err != nil && !tx.commitStarted && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = residentFallback(residentSaveBeforeCommitDeadline)
 		}
