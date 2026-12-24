@@ -1147,6 +1147,7 @@ describe('shared realtime stream', () => {
             stream.fail()
             await settle(500)
           })
+          if (type === 'workspace.resync_required') await act(async () => { await settle(2000) })
           expect(view.result.current).toMatchObject({ loading: false, issues: [], error: 'offline' })
           await act(async () => { await settle(500) })
           const next = FakeStream.live()[0]

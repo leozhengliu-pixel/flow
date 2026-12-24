@@ -100,7 +100,7 @@ describe('recurring issues settings', () => {
       await advance(2250)
       expect(screen.getByRole('alert')).toHaveTextContent('busy')
       api.listRecurringIssues.mockResolvedValue({ issues: [makeIssue({ title: 'Weekly sync', recurrence: 'FREQ=WEEKLY', dueDate: plusDays(3) })] })
-      await advance(3000)
+      await advance(30_000)
       expect(screen.getByText('Weekly sync')).toBeVisible()
       expect(screen.queryByRole('alert')).toBeNull()
       api.listRecurringIssues.mockRejectedValueOnce(new ApiError('busy', 503)).mockRejectedValue(new ApiError('refused', 404))

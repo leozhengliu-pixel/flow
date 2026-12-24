@@ -3,7 +3,7 @@ import { invalidateLocalStoreResponse } from '@/lib/local-store-db'
 import { endsSession, registerSessionCacheClearer } from '@/lib/session-cache-registry'
 import { activeBrowserTelemetry, configureBrowserTelemetry, stopBrowserTelemetry } from './browser-telemetry'
 import { refreshAfterConfirmedWrite } from './confirmed-write'
-import { waitForVisibility } from './wait-for-visibility'
+import { waitForRead } from './wait-for-visibility'
 import { createRoutes } from './api-create-routes.generated'
 const pageRealtimeClientId = crypto.randomUUID()
 const createPath = new RegExp(`^(?:${createRoutes.map(route => route.split('/').map(segment => segment.startsWith('{') ? '[^/]+' : segment).join('/')).join('|')})$`)
@@ -65,7 +65,7 @@ export function cancelPendingReads(reason?: ApiError) {
 
 export async function singleReadAttempt<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
   const session = currentReadSession()
-  if (document.visibilityState === 'hidden') await waitForVisibility(AbortSignal.any([signal, session]))
+  if (document.visibilityState === 'hidden') await waitForRead(AbortSignal.any([signal, session]), 0)
   signal.throwIfAborted()
   session.throwIfAborted()
   readsWithOwnRetry.set(signal, session)
@@ -169,6 +169,9 @@ export function abortableDelay(ms: number, signal?: AbortSignal | null) {
 export async function requestRetryingBusy<T>(url: string, init: ApiRequestInit = {}, attempts = 5): Promise<T> {
   if (init.method?.toUpperCase() === 'POST') return retryPost<T>(url, init, attempts)
   for (let attempt = 1; ; attempt++) {
+    if (init.signal && readsWithOwnRetry.has(init.signal) && document.visibilityState === 'hidden') {
+      await waitForRead(AbortSignal.any([init.signal, readsWithOwnRetry.get(init.signal)!]), 0)
+    }
     const response = await apiFetch(url, init)
     if (response.status !== 503 || attempt >= attempts) return parseResponse<T>(response)
     const retryAfter = Number(response.headers?.get('Retry-After'))
@@ -182,8 +185,9 @@ async function parseResponse<T>(response: Response): Promise<T> {
 	if (!response.ok) {
 		const payload = await response.json().catch(() => null)
 		const error = new ApiError(payload?.error_description || payload?.error || `Request failed: ${response.status}`, response.status, payload?.code ?? payload?.error, payload?.current, payload?.params && typeof payload.params === 'object' ? payload.params : undefined)
-		const retryAfter = Number(response.headers?.get('Retry-After'))
-		if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfterMs = retryAfter * 1000
+		const header = response.headers?.get('Retry-After')
+		const delay = header && !Number.isFinite(Number(header)) ? Date.parse(header) - Date.now() : Number(header) * 1000
+		if (Number.isFinite(delay) && delay > 0) error.retryAfterMs = delay
 		throw error
 	}
 	if (response.status === 204) return undefined as T

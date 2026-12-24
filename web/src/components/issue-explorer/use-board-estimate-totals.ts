@@ -19,12 +19,12 @@ type Context = Pick<BootstrapData, 'states' | 'teams' | 'teamSettings'> & Partia
 export function useBoardEstimateTotals(query: IssueQueryInput | undefined, groups: { value: string }[], data: Context, revision: number) {
   const estimating = data.teams.some(team => teamUsesEstimates(resolvedTeamSettings(data.teamSettings ?? {}, team.id)))
   const [result, setResult] = useState<{ key?: string; values?: Record<string, number> }>({})
-  const generation = useIssueReadGeneration(data.workspace?.urlKey ?? '')
+  const [generation, readController] = useIssueReadGeneration(data.workspace?.urlKey ?? '')
   const workspaceKey = data.workspace?.urlKey
   const key = query && groups.length && estimating ? JSON.stringify({ viewer: data.viewer?.id, workspace: data.workspace?.id, workspaceKey, epoch: data.sync?.authzEpoch, query, groups: groups.map(group => group.value), data: { states: data.states, teams: data.teams, teamSettings: data.teamSettings }, generation }) : undefined
   useEffect(() => {
     if (!key) return
-    const abort = new AbortController()
+    const abort = readController()
     const { query, data } = JSON.parse(key) as { query: IssueQueryInput; data: Context }
     void retryRead(abort.signal, () => listIssueRecordGroups({ ...query, aggregate: 'estimatePoints' }, abort.signal, workspaceKey)).then(response => {
       if (abort.signal.aborted) return
@@ -33,6 +33,6 @@ export function useBoardEstimateTotals(query: IssueQueryInput | undefined, group
       setResult({ key, values: Object.fromEntries(merged.map(group => [group.value, group.count])) })
     }).catch(() => { if (!abort.signal.aborted) setResult({ key }) })
     return () => abort.abort()
-  }, [key, revision, workspaceKey])
+  }, [readController, key, revision, workspaceKey])
   return result.key === key ? result.values : undefined
 }

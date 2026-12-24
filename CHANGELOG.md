@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- During an outage, issue reads retry after 30 seconds and then once a minute. They keep completed pages and respect longer server delays.
 - Signing out cancels pending reads and clears workspace retry counts.
 - Issue lists and totals clear immediately when access changes or the workspace resets.
 - Realtime connections allow 90 seconds for the first event and resume from the last applied change after sleep.

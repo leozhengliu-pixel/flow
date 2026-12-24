@@ -129,12 +129,12 @@ it.each(['automatic', 'manual', 'hidden'])('reports the third scoped failure and
     visibility.mockReturnValue('visible')
     document.dispatchEvent(new Event('visibilitychange'))
   }
-  await advance(1)
+  await advance(mode === 'hidden' ? 1000 : 1)
   expect(read).toHaveBeenCalledTimes(3)
   expect(result.current).toMatchObject({ loading: false, error: 'unavailable' })
   status = 200
   if (mode === 'manual') act(() => result.current.retry())
-  await advance(mode === 'manual' ? 0 : 3000)
+  await advance(mode === 'manual' ? 0 : 30_000)
   expect(result.current.error).toBeUndefined()
   expect(result.current.issues[0]?.title).toBe('4')
   await advance(60_000)
@@ -151,7 +151,7 @@ it('counts each busy response with Retry-After once and pauses while hidden', as
   expect(busy).toHaveBeenCalledTimes(1)
   visibility.mockReturnValue('visible')
   document.dispatchEvent(new Event('visibilitychange'))
-  await advance(2000)
+  await advance(2500)
   expect(busy).toHaveBeenCalledTimes(3)
   expect(result.current.error).toBe('busy')
 })
@@ -162,7 +162,7 @@ it('replaces the initial insights error on recovery', async () => {
   await advance(2250)
   expect(result.current).toMatchObject({ loading: false, error: 'unavailable' })
   status = 200
-  await advance(3000)
+  await advance(30_000)
   expect(result.current.error).toBeUndefined()
   expect(result.current.rows[0]?.title).toBe('4')
 })
@@ -250,4 +250,77 @@ it('ends pending siblings after one session refusal', async () => {
   await advance(60_000)
   expect(result.current).toEqual([undefined, undefined])
   expect(read).toHaveBeenCalledTimes(4)
+})
+
+it('waits 30 seconds after the third failure then 60 seconds between reads', async () => {
+  status = 502
+  const { result } = renderHook(() => useScopedIssueRecords(data, {}))
+  await advance(2250)
+  expect(result.current.error).toBe('unavailable')
+  await advance(29_999)
+  expect(read).toHaveBeenCalledTimes(3)
+  await advance(1)
+  expect(read).toHaveBeenCalledTimes(4)
+  await advance(59_999)
+  expect(read).toHaveBeenCalledTimes(4)
+  await advance(1)
+  expect(read).toHaveBeenCalledTimes(5)
+})
+
+it.each(['online', 'visibilitychange'])('spreads a waiting read on %s', async event => {
+  status = 504
+  renderHook(hooks.useScoped)
+  await advance(2250)
+  const target = event === 'online' ? window : document
+  target.dispatchEvent(new Event(event))
+  target.dispatchEvent(new Event(event))
+  await advance(999)
+  expect(read).toHaveBeenCalledTimes(3)
+  await advance(1)
+  expect(read).toHaveBeenCalledTimes(4)
+})
+
+it.each([90, 600])('honors a Retry-After of %i seconds up to five minutes', async seconds => {
+  const busy = vi.fn(async () => Response.json({}, { status: 429, headers: { 'Retry-After': String(seconds) } }))
+  vi.stubGlobal('fetch', busy)
+  renderHook(hooks.useScoped)
+  await advance(0)
+  window.dispatchEvent(new Event('online'))
+  await advance(Math.min(seconds, 300) * 1000 - 1)
+  expect(busy).toHaveBeenCalledTimes(1)
+  await advance(1)
+  expect(busy).toHaveBeenCalledTimes(2)
+})
+
+it('keeps successful groups within one read', async () => {
+  read.mockImplementationOnce(async () => Response.json({ groups: [{ value: 'a', count: 1 }] }))
+  status = 503
+  const { result } = renderHook(() => useIssueRecordGroupBatch(data, [{ groupBy: 'team' }, { groupBy: 'project' }]))
+  await advance(0)
+  status = 200
+  await advance(750)
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(result.current?.[0][0].value).toBe('a')
+})
+
+it('resumes a scoped read on the unfinished page', async () => {
+  read.mockImplementationOnce(async () => Response.json({ items: [makeIssue({ id: 'a' })], hasMore: true, nextCursor: 'next' }))
+  status = 503
+  const { result } = renderHook(() => useScopedIssueRecords(data, {}))
+  await advance(0)
+  status = 200
+  await advance(750)
+  expect(read.mock.calls[2][0]).toContain('cursor=next')
+  expect(result.current.issues).toHaveLength(2)
+})
+
+it('clears on reconnect before spreading the replacement reads over two seconds', async () => {
+  const { result } = renderHook(hooks.useScoped)
+  await advance(0)
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', force: true, reconnect: true } })) })
+  expect(result.current).toBeUndefined()
+  await advance(999)
+  expect(read).toHaveBeenCalledTimes(1)
+  await advance(1)
+  expect(result.current).toBe('2')
 })

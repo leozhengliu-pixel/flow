@@ -55,18 +55,18 @@ export function SavedViewDetailsPanel({ viewerId, authzEpoch, belowFilterBar = f
   const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey))
   const [retry, setRetry] = useState(0)
   const [remote, setRemote] = useState<{ key?: string; refresh?: number; revision?: number; groups?: { value: string; count: number }[]; error?: boolean }>({})
-  const generation = useIssueReadGeneration(workspaceKey)
+  const [generation, readController] = useIssueReadGeneration(workspaceKey)
   const scope = JSON.stringify([viewerId, workspace.id, workspaceKey, authzEpoch, generation, queryKey])
   useEffect(() => {
     if (!queryKey) return
-    const abort = new AbortController()
+    const abort = readController()
     void retryRead(abort.signal, () => listIssueRecordGroups(JSON.parse(queryKey), abort.signal, workspaceKey), () => {
       setRemote(current => current.key === scope ? current : { key: scope, error: true })
     }).then(result => {
       if (!abort.signal.aborted) setRemote({ key: scope, refresh, revision: summaryRevision, groups: result.groups })
     }).catch(() => { if (!abort.signal.aborted) setRemote({ key: scope, error: true }) })
     return () => abort.abort()
-  }, [queryKey, scope, retry, summaryRevision, refresh, workspaceKey])
+  }, [readController, queryKey, scope, retry, summaryRevision, refresh, workspaceKey])
   const loading = Boolean(queryKey && (remote.key !== scope || (!remote.groups && !remote.error)))
   const failed = Boolean(queryKey && remote.key === scope && remote.error)
   const items = (queryKey ? (remote.key === scope ? remote.groups ?? [] : []).map(group => {
@@ -84,7 +84,7 @@ export function SavedViewDetailsPanel({ viewerId, authzEpoch, belowFilterBar = f
     const { query, groups, teams: estimateTeams } = JSON.parse(estimatesKey) as { query: IssueQueryInput; groups: { value: string; count: number }[]; teams: { id: string; settings: ReturnType<typeof estimateSettingsFor> }[] }
     // Aggregate the server's estimate buckets, not the bounded cache of loaded
     // issues. Sequential reads keep large breakdowns from flooding the API.
-    void retryRead(abort.signal, async () => {
+    void retryRead(abort.signal, async part => {
       const values: Record<string, number> = {}
       for (const group of groups) {
         let total: number | undefined
@@ -92,7 +92,7 @@ export function SavedViewDetailsPanel({ viewerId, authzEpoch, belowFilterBar = f
           if (abort.signal.aborted) return
           if (tab === 'team' && team.id !== group.value) continue
           const field = tab === 'labels' ? 'labels' : tab
-          const result = await listIssueRecordGroups({ ...query, groupBy: 'estimate', groupValue: undefined, filter: { and: [query.filter ?? { and: [] }, { field, operator: group.value ? 'in' : 'isEmpty', values: [group.value] }, { field: 'teamId', operator: 'in', values: [team.id] }] } }, abort.signal, workspaceKey)
+          const result = await part(JSON.stringify([group.value, team.id]), () => listIssueRecordGroups({ ...query, groupBy: 'estimate', groupValue: undefined, filter: { and: [query.filter ?? { and: [] }, { field, operator: group.value ? 'in' : 'isEmpty', values: [group.value] }, { field: 'teamId', operator: 'in', values: [team.id] }] } }, abort.signal, workspaceKey))
           if (result.groups.some(bucket => bucket.count > 0)) total = (total ?? 0) + result.groups.reduce((sum, bucket) => sum + bucket.count * estimatePoints(bucket.value === '' ? undefined : Number(bucket.value), team.settings), 0)
         }
         if (total !== undefined) values[group.value] = total

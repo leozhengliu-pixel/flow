@@ -74,13 +74,13 @@ function errorMessage(error: unknown) {
  * changes touch this team's recurring issues (paged workspaces never hold every issue).
  */
 function useRecurringIssues(data: BootstrapData, teamId: string) {
-  const generation = useIssueReadGeneration(data.workspace.urlKey);
+  const [generation, readController] = useIssueReadGeneration(data.workspace.urlKey);
   const scope = JSON.stringify([generation, data.workspace.urlKey, data.viewer.id, data.workspace.id, data.sync?.authzEpoch, teamId]);
   const [state, setState] = useState<{ scope: string; issues: Issue[]; loaded: boolean; error?: string }>({ scope, issues: [], loaded: false });
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
   useEffect(() => {
-    const abort = new AbortController();
+    const abort = readController();
     void retryRead(abort.signal, () => listRecurringIssues(teamId, abort.signal), error => {
       setState(current => current.scope === scope && current.loaded ? current : { scope, issues: [], loaded: true, error });
     })
@@ -89,7 +89,7 @@ function useRecurringIssues(data: BootstrapData, teamId: string) {
         if (!abort.signal.aborted) setState((current) => ({ scope, issues: current.scope === scope && !readRefused(error) ? current.issues : [], loaded: true, error: errorMessage(error) }));
       });
     return () => abort.abort();
-  }, [teamId, revision, scope]);
+  }, [readController, teamId, revision, scope]);
   // Schedule owners and series instances of this team held by the client cache;
   // a change (new instance, edited or stopped schedule) refetches the list.
   const signature = useMemo(

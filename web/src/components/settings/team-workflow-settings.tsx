@@ -520,19 +520,19 @@ function TeamOverview({
   const chat = useChatPlatform(data);
   const { settings, save } = useTeamSettings(data, team, onReload);
   const recurringRefresh = useIssueQueryRefresh(data.workspace.urlKey, Boolean(data.issueCollectionPaged));
-  const generation = useIssueReadGeneration(data.workspace.urlKey);
+  const [generation, readController] = useIssueReadGeneration(data.workspace.urlKey);
   const scope = JSON.stringify([generation, data.viewer.id, data.workspace.id, data.workspace.urlKey, data.sync?.authzEpoch, team.id]);
   const [recurringCount, setRecurringCount] = useState<{ scope: string; count: number }>();
   useEffect(() => {
     if (!data.issueCollectionPaged) return;
-    const controller = new AbortController();
+    const controller = readController();
     void retryRead(controller.signal, () => listRecurringIssues(team.id, controller.signal)).then(({ issues }) => {
       if (!controller.signal.aborted) setRecurringCount({ scope, count: issues.length });
     }).catch(error => {
       if (!controller.signal.aborted && readRefused(error)) setRecurringCount(undefined);
     });
     return () => controller.abort();
-  }, [data.issueCollectionPaged, data.issueCollectionRevision, data.viewer.id, data.workspace.id, recurringRefresh, team.id, scope]);
+  }, [readController, data.issueCollectionPaged, data.issueCollectionRevision, data.viewer.id, data.workspace.id, recurringRefresh, team.id, scope]);
   // The reference app "dangerousOperations": hierarchy, retire and delete are team-owner only.
   const owner = viewerOwnsTeam(data, team.id);
   // The reference app's reasons on the disabled danger-zone actions.

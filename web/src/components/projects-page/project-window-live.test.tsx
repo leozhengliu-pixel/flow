@@ -668,6 +668,7 @@ it.each(['first load', 'issue refresh'])('spaces project edits two seconds after
 
 it.each([true, false])('waits for visibility and drops superseded milestone reads (window refresh %s)', async live => {
   const data = makeBootstrap({ issueCollectionPaged: true })
+  vi.useFakeTimers()
   const refresh = live ? { revision: 1, onError: vi.fn() } : undefined
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
   api.listIssueRecordGroups.mockResolvedValue({ groups: [] })
@@ -676,5 +677,6 @@ it.each([true, false])('waits for visibility and drops superseded milestone read
   expect(api.listIssueRecordGroups).not.toHaveBeenCalled()
   visibility.mockReturnValue('visible')
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  await tick(2000)
   expect(api.listIssueRecordGroups.mock.calls.map(([query]) => query.projectId)).toEqual([[second.id], [second.id]])
 })

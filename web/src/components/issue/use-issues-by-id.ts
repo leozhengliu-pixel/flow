@@ -12,14 +12,14 @@ export function useIssuesById(ids: (string | undefined)[], data?: { issues: Issu
   const workspaceKey = data?.workspace.urlKey ?? ''
   const refresh = useIssueQueryRefresh(workspaceKey, Boolean(data?.issueCollectionPaged) && idsKey !== '[]')
   const [result, setResult] = useState<{ scope: string; issues: Map<string, Issue> }>()
-  const generation = useIssueReadGeneration(workspaceKey)
+  const [generation, readController] = useIssueReadGeneration(workspaceKey)
   const scope = JSON.stringify([generation, workspaceKey, data?.workspace.id, data?.sync?.authzEpoch, data?.viewer?.id, data?.issueCollectionPaged, idsKey, full])
   const local = useMemo(() => new Map(data?.issues.flatMap(issue => full && issue.isSummary ? [] : [[issue.id, issue], [issue.identifier, issue]])), [data?.issues, full])
   const missing = JSON.stringify((JSON.parse(idsKey) as string[]).filter(id => !local.has(id)))
   useResetOnChange([scope, missing], () => setResult(undefined))
   useEffect(() => {
     if (!workspaceKey || missing === '[]') return
-    const controller = new AbortController()
+    const controller = readController()
     let pending: string[] = JSON.parse(missing)
     void retryRead(controller.signal, async () => {
       const failed: string[] = []
@@ -52,7 +52,7 @@ export function useIssuesById(ids: (string | undefined)[], data?: { issues: Issu
       if (failed.length) throw failure
     }).catch(() => { if (!controller.signal.aborted) setResult(undefined) })
     return () => controller.abort()
-  }, [missing, scope, workspaceKey, refresh])
+  }, [readController, missing, scope, workspaceKey, refresh])
   return useMemo(() => {
     const map = new Map<string, Issue>()
     for (const id of JSON.parse(idsKey) as string[]) {
