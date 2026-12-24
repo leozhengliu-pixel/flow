@@ -173,12 +173,12 @@ func issueReferenceDeletion(t *testing.T, kind, writer string, deletingFirst boo
 				len(args) == 3 && args[1] == kind+"s" && args[2] == target {
 				targetLock.Store(true)
 			}
-			if strings.HasPrefix(q, "SELECT 1 FROM issue_records WHERE workspace_key=? AND "+kind+"_id IN (") && strings.HasSuffix(q, " LIMIT 1") {
+			if strings.HasPrefix(q, "SELECT 1 FROM issue_records WHERE workspace_key=? AND project_id=? LIMIT 1") {
 				recheck.Store(true)
 			}
 		}
 		holdIssueReferenceWrite(t, db, first, second, pause, observe)
-		if targetLock.Load() != (writer != "session") || kind != "state" && !recheck.Load() {
+		if targetLock.Load() != (writer != "session") || recheck.Load() != (kind == "project") {
 			t.Fatalf("target lock=%t deletion check=%t", targetLock.Load(), recheck.Load())
 		}
 	}

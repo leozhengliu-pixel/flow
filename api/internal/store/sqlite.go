@@ -2409,26 +2409,20 @@ func (s *SQLiteStore) persistWorkspaceFrom(ctx context.Context, workspaceKey str
 	return s.persistWorkspaceOnto(ctx, workspaceKey, before, &data, event, nil)
 }
 
-// After the epoch wait, include session creates committed during the cascade.
-func checkDeletedIssueTargets(ctx context.Context, tx *sqlTx, workspace string, event *domain.DomainEvent, retiredCycles []string) error {
-	if tx.dialect == "sqlite" || event == nil {
+// A bound session creation holds the epoch, not the project. One that committed
+// while the deletion waited there is not in its cascade: run the deletion again.
+func checkDeletedProjectIssues(ctx context.Context, tx *sqlTx, workspace string, event *domain.DomainEvent) error {
+	if tx.dialect == "sqlite" || event == nil || event.Type != "project.deleted" {
 		return nil
 	}
-	column, ids := "cycle_id", retiredCycles
-	if event.Type == "project.deleted" {
-		column, ids = "project_id", []string{event.AggregateID}
+	err := tx.QueryRowContext(ctx, "SELECT 1 FROM issue_records WHERE workspace_key=? AND project_id=? LIMIT 1", workspace, event.AggregateID).Scan(new(int))
+	if err == nil {
+		return errors.Join(ErrConcurrentWrite, ErrDatabaseWriteBusy)
 	}
-	for batch := range slices.Chunk(ids, recordFenceBatch) {
-		where, args := bindList(column, batch)
-		err := tx.QueryRowContext(ctx, "SELECT 1 FROM issue_records WHERE workspace_key=? AND "+where+" LIMIT 1", append([]any{workspace}, args...)...).Scan(new(int))
-		if err == nil {
-			return errors.Join(ErrConcurrentWrite, ErrDatabaseWriteBusy)
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
 	}
-	return nil
+	return err
 }
 
 // persistWorkspaceOnto persists data like persistWorkspaceFrom. base, when
@@ -2459,9 +2453,9 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 		// commit while it runs (see recordWriteTxOptions).
 		options = s.recordTxOptions()
 	}
-	if event != nil && (event.Type == "webhook.deleted" || event.Type == "project.deleted" || event.Type == "cycle.settings_updated" || event.Type == "cycle.team_cycles_deleted" || event.Type == "team.settings_updated") {
-		// A failure that commits while the deletion waits for its lock must
-		// be visible to the read that follows (deleteLateWebhookFailures).
+	if event != nil && (event.Type == "webhook.deleted" || event.Type == "project.deleted") {
+		// What commits while the deletion waits for its lock must be visible to
+		// the read that follows (deleteLateWebhookFailures, checkDeletedProjectIssues).
 		options = s.recordTxOptions()
 	}
 	tx, err := s.db.BeginTx(ctx, options)
@@ -2644,11 +2638,7 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 		if _, err := s.writeWorkspaceMetadataDelta(ctx, tx, workspaceKey, deltaBefore, &deltaAfter); err != nil {
 			return err
 		}
-		var retiredCycles []string
-		if event != nil && (event.Type == "cycle.settings_updated" || event.Type == "cycle.team_cycles_deleted" || event.Type == "team.settings_updated") {
-			retiredCycles = removedRecordIDs(before.Cycles, deltaAfter.Cycles, func(c *domain.Cycle) string { return c.ID })
-		}
-		if err := checkDeletedIssueTargets(ctx, tx, workspaceKey, event, retiredCycles); err != nil {
+		if err := checkDeletedProjectIssues(ctx, tx, workspaceKey, event); err != nil {
 			return err
 		}
 		// Records merged with another write's change go back to the caller,
