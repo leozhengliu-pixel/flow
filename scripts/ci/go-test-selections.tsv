@@ -1550,6 +1550,7 @@ dialect	./internal/store	TestCapturedLogicalSourceLargeAndCancelled
 dialect	./internal/store	TestCapturedLogicalSourceRetainedGeneration
 dialect	./internal/store	TestCapturedLogicalSourceWarmAndReloaded
 dialect	./internal/store	TestCatalogNumberGrammar
+dialect	./internal/store	TestCatalogRemovalLocksMembershipBeforeRoot
 dialect	./internal/store	TestCatalogScalarEOF
 dialect	./internal/store	TestCatalogScalarInvalidEOF
 dialect	./internal/store	TestCatalogScalarOtherBranches

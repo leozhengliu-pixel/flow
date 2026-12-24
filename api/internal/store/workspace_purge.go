@@ -1010,33 +1010,39 @@ func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, workspaceK
 		}
 	}
 	nextWorkspaceKey := firstWorkspaceKey(remaining)
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	deleted := map[string]int64{}
-	result, err := tx.ExecContext(ctx, `DELETE FROM workspace_states WHERE workspace_key = ?`, workspaceKey)
-	if err != nil {
-		return err
-	}
-	deleted["workspace_states"] = rowsAffected(result)
-	for _, table := range []string{"team_memberships", "workspace_memberships", "workspace_departures", "workspace_invitations"} {
-		result, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE workspace_id = ?`, data.Workspace.ID)
+	var deleted map[string]int64
+	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if tx.dialect != "sqlite" {
+			if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? ORDER BY user_id FOR UPDATE", data.Workspace.ID); err != nil {
+				return err
+			}
+			if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? ORDER BY team_id,user_id FOR UPDATE", data.Workspace.ID); err != nil {
+				return err
+			}
+		}
+		deleted = map[string]int64{}
+		result, err := tx.ExecContext(ctx, `DELETE FROM workspace_states WHERE workspace_key = ?`, workspaceKey)
 		if err != nil {
 			return err
 		}
-		deleted[table] = rowsAffected(result)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE auth_account_state SET last_workspace_key='',updated_at=? WHERE last_workspace_key=?`, formatStoredTime(time.Now()), workspaceKey); err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	viewerRaw, _ := json.Marshal(s.viewer)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO account_state(id,last_workspace_key,viewer,updated_at) VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET last_workspace_key=excluded.last_workspace_key,viewer=excluded.viewer,updated_at=excluded.updated_at`, nextWorkspaceKey, viewerRaw, formatStoredTime(now)); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
+		deleted["workspace_states"] = rowsAffected(result)
+		for _, table := range []string{"team_memberships", "workspace_memberships", "workspace_departures", "workspace_invitations"} {
+			result, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE workspace_id = ?`, data.Workspace.ID)
+			if err != nil {
+				return err
+			}
+			deleted[table] = rowsAffected(result)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE auth_account_state SET last_workspace_key='',updated_at=? WHERE last_workspace_key=?`, formatStoredTime(time.Now()), workspaceKey); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		viewerRaw, _ := json.Marshal(s.viewer)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO account_state(id,last_workspace_key,viewer,updated_at) VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET last_workspace_key=excluded.last_workspace_key,viewer=excluded.viewer,updated_at=excluded.updated_at`, nextWorkspaceKey, viewerRaw, formatStoredTime(now)); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	for table, n := range deleted {
