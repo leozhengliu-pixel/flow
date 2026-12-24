@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Document saves report a conflict when a title or text edit meets pending changes. Waiting saves now check that the latest checkpoint was applied.
+- Document saves apply pending changes before a title or text edit and report a conflict if another edit arrives during the retry. Waiting saves check which checkpoint was applied.
 - Moving a document checks the editor’s current role on the destination team.
 - Delegated comment tools check the application’s current teams alongside the requester’s access.
 - Issue creation asks you to retry when the database is unavailable during the session check.

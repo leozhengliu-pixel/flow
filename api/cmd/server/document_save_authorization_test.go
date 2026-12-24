@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -159,8 +160,8 @@ func TestDocumentCheckpointRetryFields(t *testing.T) {
 		"updates": {DocumentUpdateIDs: []string{"update"}},
 	} {
 		input.Icon = new(string)
-		if retryDocumentCheckpoint(r, input, store.ErrDocumentSavePendingCheckpoint) {
-			t.Errorf("retried %s with icon", name)
+		if !retryDocumentCheckpoint(r, input, store.ErrDocumentSavePendingCheckpoint) || !documentCarriesText(input) {
+			t.Errorf("expected exactly one checkpoint retry for %s with icon", name)
 		}
 	}
 }
@@ -191,37 +192,73 @@ func checkpointPatchHandler(t *testing.T, f *checkpointHTTPFixture, peer *server
 
 func TestDocumentCheckpointMixedPatch(t *testing.T) {
 	f := newCheckpointHTTPFixture(t)
-	for _, second := range []bool{false, true} {
-		title, want := "First checkpoint", checkpointHTTPBase+" first"
-		if second {
-			title, want = "Second checkpoint", want+" second"
-		}
-		t.Run(title, func(t *testing.T) {
-			doc := f.grant(t, f.create(t, title), "editor")
-			path := f.path(doc.ID)
-			read := func() domain.Document {
-				return authRequest[domain.Document](t, f.owner, http.MethodGet, path, nil, f.db.key, http.StatusOK)
-			}
-			receipt := f.patch(t, f.viewer, doc, f.first, http.StatusAccepted)
-			if second {
-				doc = read()
-				receipt = f.patch(t, f.viewer, doc, f.second, http.StatusAccepted)
-			}
+	teams, err := f.db.repo.ListTeamMembersForUser(t.Context(), f.db.workspaceID, f.db.users[0].ID)
+	if err != nil || len(teams) == 0 {
+		t.Fatal("missing destination team", err)
+	}
+	mixed := map[string]any{"content": checkpointHTTPBase, "icon": "book"}
+	for _, tc := range []struct {
+		name   string
+		body   map[string]any
+		second bool
+		want   int
+	}{
+		{"initial", mixed, false, http.StatusOK},
+		{"content and icon", mixed, true, http.StatusConflict},
+		{"title", map[string]any{"title": "After"}, true, http.StatusConflict},
+		{"title and teams", map[string]any{"title": "After", "teamIds": []string{teams[0].TeamID}}, true, http.StatusConflict},
+		{"icon", map[string]any{"icon": "book"}, true, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := f.grant(t, f.create(t, "Before"), "editor")
+			f.patch(t, f.viewer, doc, f.first, http.StatusAccepted)
 			peer := documentDetailPeer(t, f.db.config, f.db.key)
 			send := checkpointPatchHandler(t, f, peer)
-			w := send(t.Context(), f.owner, doc.ID, map[string]any{"content": checkpointHTTPBase, "icon": "book"})
-			head, err := peer.store.DocumentCheckpoint(t.Context(), f.db.key, doc.ID)
-			saved := read()
-			if w.Code != http.StatusConflict || err != nil || head.Receipt != receipt.Receipt ||
-				saved.Content != want || saved.Icon != doc.Icon || saved.Version != doc.Version+1 {
-				t.Fatalf("PATCH %d, receipt kept=%t err=%v, content=%q icon=%q version=%d", w.Code, head.Receipt == receipt.Receipt, err, saved.Content, saved.Icon, saved.Version)
+			read := func() domain.Document {
+				return authRequest[domain.Document](t, f.owner, http.MethodGet, f.path(doc.ID), nil, f.db.key, http.StatusOK)
 			}
-			conflict := decodeRecorder[struct {
-				Code    string
-				Current *domain.Document
-			}](t, w, http.StatusConflict)
-			if conflict.Code != "VERSION_CONFLICT" || conflict.Current != nil {
-				t.Fatal("expected a pending checkpoint conflict")
+			var second string
+			consumed := false
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if strings.HasPrefix(q, "DELETE FROM document_checkpoints WHERE") {
+					consumed = true
+				}
+				// The next editor preparation reads its stamp outside the fold transaction.
+				if tc.second && consumed && second == "" && strings.Contains(q, "FROM workspace_states CROSS JOIN record_journal_mode") {
+					base := read()
+					if base.Content != checkpointHTTPBase+" first" || base.Version != doc.Version+1 {
+						t.Fatal("expected the first checkpoint before the retry")
+					}
+					second = f.patch(t, f.viewer, base, f.second, http.StatusAccepted).Receipt
+				}
+			})
+			w := send(ctx, f.owner, doc.ID, tc.body)
+			head, err := peer.store.DocumentCheckpoint(t.Context(), f.db.key, doc.ID)
+			if w.Code != tc.want || err != nil || tc.second && second == "" {
+				t.Fatalf("PATCH %d, want %d, second staged=%t err=%v", w.Code, tc.want, second != "", err)
+			}
+			if tc.want == http.StatusConflict {
+				conflict := decodeRecorder[struct {
+					Code    string
+					Current *domain.Document
+				}](t, w, http.StatusConflict)
+				if conflict.Code != "VERSION_CONFLICT" || conflict.Current != nil || head.Receipt != second {
+					t.Fatal("expected a conflict with the second checkpoint still pending")
+				}
+				saved := read()
+				if saved.Content != checkpointHTTPBase+" first second" || saved.Version != doc.Version+2 ||
+					saved.Title != doc.Title || saved.Icon != doc.Icon || !slices.Equal(saved.TeamIDs, doc.TeamIDs) {
+					t.Fatal("expected both checkpoints and no PATCH changes")
+				}
+				return
+			}
+			want, version := checkpointHTTPBase, doc.Version+2
+			if tc.second {
+				want, version = checkpointHTTPBase+" first second", doc.Version+3
+			}
+			saved := decodeRecorder[domain.Document](t, w, http.StatusOK)
+			if head.Receipt != "" || saved.Content != want || saved.Icon != "book" || saved.Version != version {
+				t.Fatalf("PATCH %d, content=%q icon=%q version=%d pending=%t", w.Code, saved.Content, saved.Icon, saved.Version, head.Receipt != "")
 			}
 		})
 	}
@@ -231,8 +268,9 @@ func TestDocumentMetadataPendingCheckpoint(t *testing.T) {
 	f := newCheckpointHTTPFixture(t)
 	doc := f.grant(t, f.create(t, "Archive"), "viewer")
 	receipt := f.patch(t, f.owner, doc, f.first, http.StatusAccepted)
-	move, moveReceipt := f.seed(t, "Move")
-	stale, staleReceipt := f.seed(t, "Versioned move")
+	title, _ := f.seed(t, "Title")
+	move, _ := f.seed(t, "Move")
+	stale, _ := f.seed(t, "Versioned move")
 	revoked := f.grant(t, f.create(t, "Editor"), "editor")
 	pending := f.patch(t, f.owner, revoked, f.first, http.StatusAccepted)
 	teams, err := f.db.repo.ListTeamMembersForUser(t.Context(), f.db.workspaceID, f.db.users[0].ID)
@@ -262,35 +300,28 @@ func TestDocumentMetadataPendingCheckpoint(t *testing.T) {
 	}
 	archive := map[string]any{"archived": true, "icon": "book", "color": "#112233"}
 	decodeRecorder[any](t, patch(f.viewer, doc.ID, archive), http.StatusForbidden)
-	decodeRecorder[any](t, patch(f.owner, doc.ID, map[string]any{"title": "Text only"}), http.StatusConflict)
 	if head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, doc.ID); err != nil || head.Receipt != receipt.Receipt {
 		t.Fatal("refused edit consumed the receipt", err)
+	}
+	renamed := decodeRecorder[domain.Document](t, patch(f.owner, title.ID, map[string]any{"title": "Text only"}), http.StatusOK)
+	if renamed.Title != "Text only" || renamed.Content != checkpointHTTPBase+" first" || renamed.Version != title.Version+2 {
+		t.Fatal("title did not follow the checkpoint")
 	}
 	saved := decodeRecorder[domain.Document](t, patch(f.owner, doc.ID, archive), http.StatusOK)
 	if saved.ArchivedAt == nil || saved.Icon != "book" || saved.Color != "#112233" || saved.Content != checkpointHTTPBase+" first" || saved.Version != doc.Version+2 {
 		t.Fatal("archive did not follow the checkpoint")
 	}
 	body := map[string]any{"teamIds": []string{teams[0].TeamID}, "title": "Moved"}
-	checkPending := func(id, receipt string) {
-		t.Helper()
-		decodeRecorder[any](t, patch(f.owner, id, body), http.StatusConflict)
-		if head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, id); err != nil || head.Receipt != receipt {
-			t.Fatal("mixed edit consumed the receipt", err)
-		}
-		authRequest[domain.Document](t, f.owner, http.MethodGet, f.path(id), nil, f.db.key, http.StatusOK)
-	}
-	checkPending(move.ID, moveReceipt.Receipt)
 	moved := decodeRecorder[domain.Document](t, patch(f.owner, move.ID, body), http.StatusOK)
 	if len(moved.TeamIDs) != 1 || moved.TeamIDs[0] != teams[0].TeamID || moved.Title != "Moved" || moved.Content != checkpointHTTPBase+" first" {
 		t.Fatal("combined move and title lost a change")
 	}
 	body["expectedVersion"], body["content"] = stale.Version, "Replacement"
-	checkPending(stale.ID, staleReceipt.Receipt)
 	conflict := decodeRecorder[struct{ Current domain.Document }](t, patch(f.owner, stale.ID, body), http.StatusConflict)
 	if conflict.Current.Version != stale.Version+1 || conflict.Current.Content != checkpointHTTPBase+" first" || conflict.Current.Title != stale.Title {
 		t.Fatal("version conflict did not return the folded document")
 	}
-	for _, id := range []string{doc.ID, move.ID, stale.ID} {
+	for _, id := range []string{doc.ID, title.ID, move.ID, stale.ID} {
 		if head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, id); err != nil || head.Receipt != "" {
 			t.Fatal("checkpoint not consumed", err)
 		}
@@ -311,11 +342,6 @@ func TestDocumentInlineProjectsPendingCheckpoint(t *testing.T) {
 	if head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, doc.ID); err != nil || head.Receipt != receipt.Receipt {
 		t.Fatal("expected pending checkpoint", err)
 	}
-	authRequest[any](t, f.owner, http.MethodPatch, f.path(doc.ID), map[string]any{"title": "After"}, f.db.key, http.StatusConflict)
-	if head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, doc.ID); err != nil || head.Receipt != receipt.Receipt {
-		t.Fatal("title edit consumed the receipt", err)
-	}
-	authRequest[domain.Document](t, f.owner, http.MethodGet, f.path(doc.ID), nil, f.db.key, http.StatusOK)
 	saved := authRequest[domain.Document](t, f.owner, http.MethodPatch, f.path(doc.ID), map[string]any{"title": "After"}, f.db.key, http.StatusOK)
 	if saved.Title != "After" || saved.Content != checkpointHTTPBase+" first" {
 		t.Fatalf("title %q content %q", saved.Title, saved.Content)
