@@ -134,7 +134,11 @@ describe('shared realtime stream', () => {
       createChannel: name => { const channel = new FakeChannel(bus, name); channels.push(channel); return channel },
       createStream: url => new FakeStream(url),
     }
-    const localStore = localCursor ? { name: localStoreOwnerName({ viewerId: user, workspaceId: workspace, workspaceKey: workspace }), cursor: async () => localCursor, onDisconnect: () => {} } : undefined
+    const localStore = localCursor ? {
+      name: localStoreOwnerName({ viewerId: user, workspaceId: workspaceId ?? workspace, workspaceKey: workspace }),
+      issueView: schema === APPLIED_CURSOR_SCHEMA && stored !== undefined,
+      cursor: async () => localCursor, onDisconnect() {},
+    } : undefined
     const dispose = connectSharedRealtime({
       workspaceKey: workspace,
       workspaceId,
@@ -636,6 +640,33 @@ describe('shared realtime stream', () => {
         expect(owners([tab])).toEqual([tab])
         expect(FakeStream.all).toHaveLength(1)
       } finally { release(); old.close(); tab.dispose() }
+    })
+
+    it('waits behind an existing older leader while all three counters run', async () => {
+      const roles: string[] = []
+      const deliveries: RealtimeMessage[] = []
+      const close = connectPrevious({
+        workspaceKey: 'acme', userId: 'user-1', cursor: () => '10',
+        localStore: { name, cursor: async () => '10', onDisconnect() {} },
+        url: since => '/events?since=' + since, onStatus() {}, onRole: role => roles.push(role),
+        onMessage(message, ack) { deliveries.push(message); ack() },
+        env: { locks, createChannel: key => new FakeChannel(bus, key), createStream: url => new FakeStream(url) },
+      })
+      await settle()
+      FakeStream.live()[0].open()
+      const tabs = [projects, issues, { ...projects, schema: SYNC_V2_STREAM_SCHEMA }]
+        .map(options => openTab({ ...options, workspaceId: 'acme' }))
+      try {
+        await settle(65_000)
+        expect(FakeStream.live()).toHaveLength(4)
+        expect(roles).toEqual(['leader'])
+        expect(deliveries).toEqual([])
+        expect(owners(tabs)).toHaveLength(0)
+        close()
+        await settle()
+        expect(FakeStream.live()).toHaveLength(3)
+        expect(owners(tabs)).toEqual([tabs[1]])
+      } finally { close(); tabs.forEach(tab => tab.dispose()) }
     })
 
     it('waits for an older tab to lead or for its three-second grace period', async () => {

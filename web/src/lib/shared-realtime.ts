@@ -77,7 +77,7 @@ export interface SharedRealtimeOptions {
   onStatus(connected: boolean): void
   /** Local writer role for retained tabs, stream role otherwise. */
   onRole?(role: 'leader' | 'follower'): void
-  localStore?: { name: string; issueView?: boolean; onDisconnect(): void }
+  localStore?: { name: string; issueView: boolean; onDisconnect(): void }
   env?: Partial<SharedRealtimeEnv>
 }
 
@@ -200,8 +200,7 @@ class SharedRealtime {
   start() {
     const { localStore, onRole } = this.options
     if (localStore && onRole) {
-      const issueView = localStore.issueView ?? this.domainStream()
-      this.releaseWriter = electLocalWriter(this.env, localStore.name, this.tabId, issueView, onRole)
+      this.releaseWriter = electLocalWriter(this.env, localStore.name, this.tabId, localStore.issueView, onRole)
     }
     this.channel = this.env.createChannel(this.name) ?? (this.options.localStore && storageChannel(this.name))
     if (!this.channel) {
@@ -245,10 +244,6 @@ class SharedRealtime {
   }
 
   // ---- election --------------------------------------------------------
-
-  private domainStream() {
-    return (this.options.schema ?? APPLIED_CURSOR_SCHEMA) === APPLIED_CURSOR_SCHEMA
-  }
 
   private electWithHeartbeat() {
     this.heartbeat = true
