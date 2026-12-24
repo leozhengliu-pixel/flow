@@ -221,7 +221,7 @@ func (s *server) endChatPersonalDelivery(ctx context.Context, job domain.ChatJob
 }
 
 func (s *server) finishChatPersonalDelivery(ctx context.Context, job domain.ChatJob, id, status, code string) {
-	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	persistCtx, cancel := chatFinishContext(ctx)
 	defer cancel()
 	finish := func(item *domain.NotificationDelivery) error {
 		if item.Status != "delivering" {

@@ -139,20 +139,23 @@ func chatRequestStatus(ctx context.Context, endpoint, method, token string, body
 	// A timeout acquiring a connection precedes the send. A transport
 	// without trace hooks leaves receipt unknown.
 	var connecting atomic.Bool
-	if unsafePost {
+	if message {
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
 			GetConn: func(string) { connecting.Store(true) },
 			GotConn: func(httptrace.GotConnInfo) { connecting.Store(false) },
 		}))
 	}
 	requestFailure := func(status int, err error) error {
-		timedOut := message && errors.Is(err, context.DeadlineExceeded)
-		return &chatPlatformError{Status: status, SendTimedOut: timedOut, Retryable: !timedOut || !unsafePost || connecting.Load()}
+		timedOut := message && !connecting.Load() && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled))
+		return &chatPlatformError{Status: status, SendTimedOut: timedOut, Retryable: !timedOut || !unsafePost}
 	}
 	if progress, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress); message && progress != nil && progress.beforeSend != nil {
 		if err := progress.beforeSend(ctx); err != nil {
 			return 0, err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
 	}
 	response, err := chatHTTPClient().Do(req)
 	if err != nil {
