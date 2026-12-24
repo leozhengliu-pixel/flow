@@ -801,6 +801,7 @@ dialect	./cmd/server	TestPublicReadersSeePeerRevocation
 dialect	./cmd/server	TestPulseInitiativeComparisonVisibility
 dialect	./cmd/server	TestPulseSummaryChecksCachedSources
 dialect	./cmd/server	TestPulseSummaryIsNotDeliveredToGuests
+dialect	./cmd/server	TestPulseSummaryPeerCommit
 dialect	./cmd/server	TestPurgeContinuesAfterWorkRefusal
 dialect	./cmd/server	TestPurgeExpiredTeamInputs
 dialect	./cmd/server	TestPurgeRequiresSelectedArchive
@@ -1286,6 +1287,7 @@ dialect	./cmd/server	TestSelectedConnectorFailuresDifferential
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
 dialect	./cmd/server	TestSessionLifecycleConcurrentCAS
 dialect	./cmd/server	TestSessionLifecycleRevokedMembership
+dialect	./cmd/server	TestSettingsPatchKeyCase
 dialect	./cmd/server	TestSettingsPointFailures
 dialect	./cmd/server	TestSettingsPointSurvivesReload
 dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
@@ -1365,6 +1367,7 @@ dialect	./cmd/server	TestTeamParentAdministratorOutsideParent
 dialect	./cmd/server	TestTeamParentNeedsOwnerOfParent
 dialect	./cmd/server	TestTeamResourceRouteDifferential
 dialect	./cmd/server	TestTeamResourcesDifferential
+dialect	./cmd/server	TestTeamRowAuthorizationRetries
 dialect	./cmd/server	TestTeamSettingsRead
 dialect	./cmd/server	TestThousandIssueBatchDifferential
 dialect	./cmd/server	TestThousandIssueBatchTriageAutoGolden

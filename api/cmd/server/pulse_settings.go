@@ -106,6 +106,14 @@ func pulseUserZone(zones pulseZones, settings domain.UserSettings, memberships [
 const pulseMaxWindow = 31 * 24 * time.Hour
 
 func (s *server) preparePulseSummaries(ctx context.Context, key string, now time.Time) error {
+	refresh := s.store.RefreshInstalledMetadataSource
+	if s.reloadWorkspaceFn != nil {
+		refresh = s.reloadWorkspaceFn
+	}
+	return s.preparePulseWindow(ctx, key, now, refresh)
+}
+
+func (s *server) preparePulseWindow(ctx context.Context, key string, now time.Time, refresh func(context.Context, string) error) error {
 	read, found, err := s.store.BeginPulseScheduleRead(ctx, key)
 	if err != nil {
 		return err
@@ -187,6 +195,15 @@ func (s *server) preparePulseSummaries(ctx context.Context, key string, now time
 	}
 	if len(due) == 0 {
 		return nil
+	}
+	// Only a due window needs a refresh. Recheck the schedule and cursor
+	// on the fresh copy before loading the feed for this same tick.
+	if refresh != nil {
+		read.Close()
+		if err := refresh(ctx, key); err != nil {
+			return err
+		}
+		return s.preparePulseWindow(ctx, key, now, nil)
 	}
 	if err := read.LoadFeed(ctx); err != nil {
 		return err

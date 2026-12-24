@@ -57,8 +57,8 @@ func normalizedInterfaceTheme(theme string) string {
 }
 
 func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
-	var patch map[string]json.RawMessage
-	if !decodeJSON(w, r, &patch) {
+	patch, ok := decodeSettingsPatch[domain.UserSettings](w, r, "expectedInterfaceTheme")
+	if !ok {
 		return
 	}
 	var expectedTheme string
@@ -313,8 +313,8 @@ func (s *server) getWorkspacePreferences(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) updateWorkspacePreferences(w http.ResponseWriter, r *http.Request) {
-	var patch map[string]json.RawMessage
-	if !decodeJSON(w, r, &patch) {
+	patch, ok := decodeSettingsPatch[domain.WorkspaceSettings](w, r)
+	if !ok {
 		return
 	}
 	var updated domain.WorkspaceSettings

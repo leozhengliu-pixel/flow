@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -77,6 +78,10 @@ func (s *server) boundedTeamRowAuthorization(r *http.Request, workspace, userID,
 			noteAuthorizationError(r, err)
 			return false
 		}
+		if err := waitTeamAuthorizationRetry(r.Context(), attempt); err != nil {
+			noteAuthorizationError(r, err)
+			return false
+		}
 		if credential != nil {
 			user, current, selectedWorkspace, err := s.authenticateAPIKey(r)
 			noteAuthorizationError(r, err)
@@ -88,4 +93,12 @@ func (s *server) boundedTeamRowAuthorization(r *http.Request, workspace, userID,
 		}
 	}
 	return false
+}
+
+func waitTeamAuthorizationRetry(ctx context.Context, attempt int) error {
+	select {
+	case <-time.After(25 * time.Millisecond << attempt):
+	case <-ctx.Done():
+	}
+	return ctx.Err()
 }
