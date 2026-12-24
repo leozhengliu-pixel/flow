@@ -1,3 +1,4 @@
+import { retryRead } from "@/lib/read-retry";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { TeamDocsLink } from "./team-page-copy";
 import { GitBranch, MoreHorizontal, Pencil, Plus, Repeat2, SquareArrowOutUpRight, X } from "lucide-react";
@@ -77,13 +78,13 @@ function useRecurringIssues(data: BootstrapData, teamId: string) {
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
   useEffect(() => {
     const abort = new AbortController();
-    listRecurringIssues(teamId, abort.signal)
-      .then((result) => setState({ teamId, issues: result.issues ?? [], loaded: true }))
+    void retryRead(abort.signal, () => listRecurringIssues(teamId, abort.signal))
+      .then((result) => { if (!abort.signal.aborted) setState({ teamId, issues: result.issues ?? [], loaded: true }); })
       .catch((error) => {
         if (!abort.signal.aborted) setState((current) => ({ teamId, issues: current.teamId === teamId ? current.issues : [], loaded: true, error: errorMessage(error) }));
       });
     return () => abort.abort();
-  }, [teamId, revision]);
+  }, [teamId, revision, data.viewer.id, data.workspace.id]);
   // Schedule owners and series instances of this team held by the client cache;
   // a change (new instance, edited or stopped schedule) refetches the list.
   const signature = useMemo(

@@ -1,3 +1,4 @@
+import { retryRead, readRetryDelay, transientReadFailure } from '@/lib/read-retry'
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { GroupedVirtuoso, Virtuoso } from 'react-virtuoso'
 import { Plus } from 'lucide-react'
@@ -31,7 +32,7 @@ const UNKNOWN_CUSTOMER_GROUP = '__unknown__'
 const PAGE_SIZE = 100
 type Group = IssueListGroup
 /** One load of the list (groups and first page) and the page fetches made under it. */
-type ListRequest = { signature: string; abort: AbortController; pending: Set<string>; ready: boolean; settled: boolean; outdated: boolean }
+type ListRequest = { signature: string; abort: AbortController; pending: Set<string>; retryTimer?: ReturnType<typeof setTimeout>; pageFailures: number; ready: boolean; settled: boolean; outdated: boolean }
 const listRequestBusy = (request: ListRequest) => !request.abort.signal.aborted && (!request.settled || request.pending.size > 0)
 
 /** One group page; a nested query's page comes back as rows with each sub-issue under its parent. */
@@ -173,7 +174,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     setError(undefined)
   }
   useEffect(() => {
-    const request: ListRequest = { signature, abort: new AbortController(), pending: new Set<string>(), ready: false, settled: false, outdated: false }
+    const request: ListRequest = { signature, abort: new AbortController(), pending: new Set<string>(), pageFailures: 0, ready: false, settled: false, outdated: false }
     active.current = request
     reloadQueued.current = false
     const changed = renderedSignature.current !== signature
@@ -191,10 +192,10 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     // unhandled rejection while the slower aggregate query is still pending.
     const firstPage = prefetched?.then(page => ({ page }), error => ({ error }))
     const separateTotal = totalRef.current && (initialQuery.nested || initialQuery.groupBy === 'labels' || initialQuery.groupBy === 'customer' || initialQuery.groupBy === 'labelGroup')
-    void Promise.all([
+    void retryRead(request.abort.signal, () => Promise.all([
       listIssueRecordGroups(initialQuery, request.abort.signal, workspaceKey),
       separateTotal ? listIssueRecordGroups({ ...initialQuery, groupBy: 'none', nested: false }, request.abort.signal, workspaceKey) : undefined,
-    ]).then(async ([result, totals]) => {
+    ])).then(async ([result, totals]) => {
       if (request.abort.signal.aborted) return
       const previous = refreshing ? new Map(groupsRef.current.map(group => [group.value, group])) : undefined
       // Statuses several team workflows share are one group; Focus cases come back in their own order.
@@ -218,9 +219,13 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const first = groups.find(group => group.value === firstGroup && group.count > 0) ?? groups.find(group => group.count > 0)
       let page
       if (first) {
-        const prefetched = first.value === firstGroup ? await firstPage : undefined
-        if (prefetched && 'error' in prefetched) throw prefetched.error
-        page = prefetched?.page ?? await fetchIssuePage({ ...pagedGroupQuery(initialQuery, first.value, dataRef.current), limit: PAGE_SIZE, includeTotal: false }, request.abort.signal, workspaceKey)
+        let initial = first.value === firstGroup ? await firstPage : undefined
+        page = await retryRead(request.abort.signal, async () => {
+          const answer = initial
+          initial = undefined
+          if (answer && 'error' in answer) throw answer.error
+          return answer?.page ?? fetchIssuePage({ ...pagedGroupQuery(initialQuery, first.value, dataRef.current), limit: PAGE_SIZE, includeTotal: false }, request.abort.signal, workspaceKey)
+        })
       }
       if (request.abort.signal.aborted) return
       cache.clear(); staleKeys.current.clear()
@@ -237,7 +242,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         // Writes that arrived while it loaded: one refresh now, which keeps the rows just shown.
         settle(request)
       })
-    return () => request.abort.abort()
+    return () => { clearTimeout(request.retryTimer); request.abort.abort() }
   }, [signature, retry, cache, updateGroups, workspaceKey, settle])
   const forcedEventId = useRef<string>(undefined)
   const collectionRevision = useRef(data.issueCollectionRevision)
@@ -320,12 +325,17 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   /** Re-fetches a stale page in place (same cursor). Its rows stay on screen meanwhile, so nothing flashes or moves. */
   const revalidate = useCallback((group: string, pageIndex: number) => {
     const request = active.current, key = cache.key(group, pageIndex)
-    if (!request || !request.ready || request.signature !== signature || request.abort.signal.aborted || request.pending.has(key) || !staleKeys.current.has(key)) return
+    if (!request || !request.ready || request.signature !== signature || request.abort.signal.aborted || request.retryTimer !== undefined || request.pending.has(key) || !staleKeys.current.has(key)) return
     request.pending.add(key)
     const cursor = cache.cursors.get(key)
     void fetchIssuePage({ ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }, request.abort.signal, workspaceKey).then(page => {
       if (request.abort.signal.aborted) return
       staleKeys.current.delete(key)
+      if (!staleKeys.current.size) {
+        clearTimeout(request.retryTimer)
+        request.retryTimer = undefined
+        request.pageFailures = 0
+      }
       const previousLength = cache.get(group, pageIndex)?.items.length
       cache.put(group, pageIndex, page, cursor)
       // A page that changed length moves every later page: those are fetched again, in order, as they are reached.
@@ -335,8 +345,16 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       recordsRef.current?.(cache.records())
       updateGroups(current => current.map(item => item.value === group ? { ...item, loaded: resized ? end : item.loaded, hasMore: resized || end >= item.loaded ? page.hasMore : item.hasMore } : item))
       setRevision(value => value + 1)
-    }).catch(() => undefined)
-      .finally(() => { request.pending.delete(key); settle(request) })
+    }).catch(error => {
+      // One wake-up for all stale pages. Only mounted probes read again.
+      if (request.abort.signal.aborted) return
+      if (!transientReadFailure(error)) { staleKeys.current.delete(key); return }
+      if (request.retryTimer !== undefined) return
+      request.retryTimer = setTimeout(() => {
+        request.retryTimer = undefined
+        setRevision(value => value + 1)
+      }, readRetryDelay(request.pageFailures++))
+    }).finally(() => { request.pending.delete(key); settle(request) })
   }, [cache, signature, updateGroups, setRevision, workspaceKey, settle])
   const loadedIssues = cache.records()
   const descriptor = ({ value, count }: Group): MyIssuesGroupData => {

@@ -1,3 +1,5 @@
+import { navigationCacheGeneration } from '@/lib/navigation-cache'
+import { retryRead } from '@/lib/read-retry'
 import { useEffect, useMemo, useState } from 'react'
 import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useIssueQueryRefresh } from './use-issue-record-groups'
@@ -59,21 +61,24 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
   const workspaceKey = data?.workspace.urlKey ?? ''
   const localIssues = data?.issues ?? EMPTY_ISSUES
   const queryKey = paged ? JSON.stringify(query) : ''
-  const scope = JSON.stringify([data?.viewer.id, data?.workspace.id, workspaceKey, queryKey, includeHierarchy])
+  const scope = JSON.stringify([navigationCacheGeneration(), data?.viewer.id, data?.workspace.id, workspaceKey, data?.sync?.authzEpoch, queryKey, includeHierarchy])
   const refresh = useIssueQueryRefresh(workspaceKey, paged)
-  const [remote, setRemote] = useState<{ scope: string; refresh: number; issues: Issue[]; related?: Issue[]; error?: string }>()
+  const [remote, setRemote] = useState<{ scope: string; issues: Issue[]; related?: Issue[]; error?: string }>()
   useEffect(() => {
     if (!paged) return
     const controller = new AbortController()
-    void readScopedIssueRecords(JSON.parse(queryKey), workspaceKey, controller.signal).then(async issues => {
+    void retryRead(controller.signal, async () => {
+      const issues = await readScopedIssueRecords(JSON.parse(queryKey), workspaceKey, controller.signal)
       const related = includeHierarchy ? await readIssueHierarchy(issues, workspaceKey, controller.signal, includeHierarchy === 'tree') : undefined
-      if (!controller.signal.aborted) setRemote({ scope, refresh, issues, related })
+      return { scope, issues, related }
+    }).then(result => {
+      if (!controller.signal.aborted) setRemote(result)
     }).catch(error => {
-      if (!controller.signal.aborted) setRemote({ scope, refresh, issues: [], error: String(error.message ?? error) })
+      if (!controller.signal.aborted) setRemote({ scope, issues: [], error: String(error.message ?? error) })
     })
     return () => controller.abort()
   }, [workspaceKey, scope, queryKey, paged, refresh, includeHierarchy, data?.issueCollectionRevision])
-  const result = remote?.scope === scope && remote.refresh === refresh ? remote : undefined
+  const result = remote?.scope === scope ? remote : undefined
   const issues = useMemo(() => {
     if (!enabled || (paged && !result)) return EMPTY_ISSUES
     if (!paged) return localIssues.filter(predicate)

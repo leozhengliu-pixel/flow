@@ -1,3 +1,4 @@
+import { ApiError } from '@/lib/api-client'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -192,6 +193,28 @@ describe('server-backed issue groups', () => {
     expect(listIssueRecordGroups).toHaveBeenCalledTimes(1)
     expect(listIssueRecords).toHaveBeenCalledTimes(1)
     expect(screen.getByText('Current assigned issue')).toBeVisible()
+  })
+
+  it('recovers busy counts and visible pages without another invalidation', async () => {
+    const groups = { groups: [{ value: backlog.id, count: 1 }] }
+    vi.mocked(listIssueRecordGroups).mockResolvedValueOnce(groups).mockRejectedValueOnce(new ApiError('busy', 503)).mockResolvedValue(groups)
+    const page = (title: string) => ({ items: [makeIssue({ title })], hasMore: false, total: 1 })
+    vi.mocked(listIssueRecords).mockResolvedValueOnce(page('Original')).mockRejectedValueOnce(new ApiError('busy', 503)).mockResolvedValue(page('Updated'))
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    await screen.findByText('Original')
+    vi.useFakeTimers()
+    try {
+      act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey } })) })
+      for (const delay of [80, 1000]) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(delay) })
+        expect(screen.getByText('Original')).toBeVisible()
+        expect(screen.queryByText('busy')).not.toBeInTheDocument()
+      }
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      expect(screen.getByText('Updated')).toBeVisible()
+      expect(listIssueRecords).toHaveBeenCalledTimes(3)
+    } finally { vi.useRealTimers() }
   })
 
   it('keeps existing rows during a count refresh but clears them on permission invalidation', async () => {

@@ -1,3 +1,5 @@
+import { navigationCacheGeneration } from '@/lib/navigation-cache'
+import { retryRead } from '@/lib/read-retry'
 import { useEffect, useState } from 'react'
 import { listIssueRecordGroups, type IssueQueryInput } from '@/lib/api'
 import { teamUsesEstimates } from '@/lib/estimates'
@@ -16,19 +18,19 @@ type Context = Pick<BootstrapData, 'states' | 'teams' | 'teamSettings'>
  */
 export function useBoardEstimateTotals(query: IssueQueryInput | undefined, groups: { value: string }[], data: Context, revision: number) {
   const estimating = data.teams.some(team => teamUsesEstimates(resolvedTeamSettings(data.teamSettings ?? {}, team.id)))
-  const key = query && groups.length && estimating ? JSON.stringify({ query, groups: groups.map(group => group.value), data: { states: data.states, teams: data.teams, teamSettings: data.teamSettings }, revision }) : undefined
+  const key = query && groups.length && estimating ? JSON.stringify({ query, groups: groups.map(group => group.value), data: { states: data.states, teams: data.teams, teamSettings: data.teamSettings }, generation: navigationCacheGeneration() }) : undefined
   const [result, setResult] = useState<{ key?: string; values?: Record<string, number> }>({})
   useEffect(() => {
     if (!key) return
     const abort = new AbortController()
     const { query, data } = JSON.parse(key) as { query: IssueQueryInput; data: Context }
-    listIssueRecordGroups({ ...query, aggregate: 'estimatePoints' }, abort.signal).then(response => {
+    void retryRead(abort.signal, () => listIssueRecordGroups({ ...query, aggregate: 'estimatePoints' }, abort.signal)).then(response => {
       if (abort.signal.aborted) return
       const buckets = response.groups.flatMap(group => group.estimatePoints === undefined ? [] : [{ value: group.value, count: group.estimatePoints }])
       const merged = (query.groupBy ?? 'status') === 'status' ? pagedStatusGroups(buckets, data) : buckets
       setResult({ key, values: Object.fromEntries(merged.map(group => [group.value, group.count])) })
     }).catch(() => { if (!abort.signal.aborted) setResult({ key }) })
     return () => abort.abort()
-  }, [key])
+  }, [key, revision])
   return result.key === key ? result.values : undefined
 }

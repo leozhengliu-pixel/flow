@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue lists and counts keep their current results and retry when the server is temporarily busy.
 - Workspaces keep trying to load after a temporary outage and try again when you return to the tab or reconnect.
 - Tabs reconnect together if the realtime stream goes quiet before the first keepalive.
 - When a realtime stream cannot open, its HTTP 503 response includes a Retry-After header and a JSON error.

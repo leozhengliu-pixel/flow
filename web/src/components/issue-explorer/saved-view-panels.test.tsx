@@ -1,4 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { ApiError } from '@/lib/api-client'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, makeIssue } from '@/test/fixtures'
@@ -82,4 +84,18 @@ it('names deactivated, SCIM-provisioned and unknown assignees instead of showing
   expect(within(panel).getByRole('button', { name: 'sam@example.test 4' })).toBeVisible()
   expect(within(panel).getByRole('button', { name: 'Unknown user 3' })).toBeVisible()
   expect(panel.textContent).not.toContain('usr_')
+})
+
+it('keeps the saved view counts until a busy refresh succeeds', async () => {
+  vi.mocked(listIssueRecordGroups).mockResolvedValueOnce({ groups: [{ value: '', count: 4 }] })
+    .mockRejectedValueOnce(new ApiError('busy', 503)).mockResolvedValue({ groups: [{ value: '', count: 5 }] })
+  render(<I18nProvider><SavedViewDetailsPanel inline favorite={false} menu={null} onClose={vi.fn()} onSummaryItemSelect={vi.fn()} onToggleFavorite={vi.fn()} rows={[]} users={data.users} view={view} workspace={data.workspace} summaryQuery={{}}/></I18nProvider>)
+  await screen.findByRole('button', { name: 'No assignee 4' })
+  vi.useFakeTimers()
+  try {
+    await act(async () => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+    expect(screen.getByRole('button', { name: 'No assignee 4' })).toBeVisible()
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(screen.getByRole('button', { name: 'No assignee 5' })).toBeVisible()
+  } finally { vi.useRealTimers() }
 })
