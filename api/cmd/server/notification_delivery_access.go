@@ -210,12 +210,12 @@ func (s *server) recipientDocumentRoles(ctx context.Context, workspace, recipien
 }
 
 // dropNotificationDelivery ends a delivery for good: no retry, no later digest.
-func (s *server) dropNotificationDelivery(ctx context.Context, key, id string) {
+func (s *server) dropNotificationDelivery(ctx context.Context, key string, claim domain.NotificationDelivery) {
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_ = s.store.MutateNotificationDelivery(persistCtx, key, id, func(item *domain.NotificationDelivery) error {
-		if item.Status != "delivering" {
-			return nil
+	_ = s.store.MutateNotificationDelivery(persistCtx, key, claim.ID, func(item *domain.NotificationDelivery) error {
+		if item.Status != "delivering" || !item.UpdatedAt.Equal(claim.UpdatedAt) {
+			return store.ErrNoMutation
 		}
 		item.Attempts++
 		item.Status, item.Error, item.NextAttemptAt, item.UpdatedAt = "failed", errNotificationNoAccess, nil, time.Now().UTC()

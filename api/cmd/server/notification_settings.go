@@ -87,10 +87,11 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 		for _, delivery := range deliveries {
 			ok := false
 			err := s.store.MutateNotificationDelivery(ctx, workspace, delivery.ID, func(current *domain.NotificationDelivery) error {
-				if current.Channel == "email" && current.Status == "digest" && (current.NextAttemptAt == nil || !current.NextAttemptAt.After(now)) {
+				if current.Channel == "email" && current.Status == "digest" && current.UpdatedAt.Equal(delivery.UpdatedAt) &&
+					(current.NextAttemptAt == nil || !current.NextAttemptAt.After(now)) {
 					current.Status = "delivering"
 					current.UpdatedAt = now
-					ok = true
+					delivery, ok = *current, true
 				}
 				return nil
 			})
@@ -135,12 +136,12 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 			index := slices.IndexFunc(notifications, func(item domain.Notification) bool { return item.ID == delivery.NotificationID })
 			// Nothing is left to say about a notification that is gone.
 			if index < 0 {
-				s.dropNotificationDelivery(ctx, workspace, delivery.ID)
+				s.dropNotificationDelivery(ctx, workspace, delivery)
 				continue
 			}
 			notification := notifications[index]
 			if !deliverable[notification.ID] {
-				s.dropNotificationDelivery(ctx, workspace, delivery.ID)
+				s.dropNotificationDelivery(ctx, workspace, delivery)
 				continue
 			}
 			sendable = append(sendable, delivery)
@@ -162,8 +163,8 @@ func (s *server) finishNotificationDigest(ctx context.Context, workspace string,
 	for _, delivery := range deliveries {
 		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		_ = s.store.MutateNotificationDelivery(persistCtx, workspace, delivery.ID, func(current *domain.NotificationDelivery) error {
-			if current.Status != "delivering" {
-				return nil
+			if current.Status != "delivering" || !current.UpdatedAt.Equal(delivery.UpdatedAt) {
+				return store.ErrNoMutation
 			}
 			current.Attempts++
 			current.UpdatedAt = now

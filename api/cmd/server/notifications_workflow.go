@@ -371,8 +371,9 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 		}
 		claimed := false
 		claimErr := s.store.MutateNotificationDelivery(ctx, key, delivery.ID, func(next *domain.NotificationDelivery) error {
-			if next.Status != "pending" {
-				return nil
+			// A refresh can reuse this delivery ID with new content.
+			if next.Status != "pending" || !next.UpdatedAt.Equal(delivery.UpdatedAt) {
+				return store.ErrNoMutation
 			}
 			next.Status = "delivering"
 			next.UpdatedAt = time.Now().UTC()
@@ -396,7 +397,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				var deliverable map[string]bool
 				deliverable, accessErr = s.deliverableNotifications(ctx, key, delivery.RecipientID, notification, data.Issues...)
 				if accessErr == nil && !deliverable[delivery.NotificationID] {
-					s.dropNotificationDelivery(ctx, key, delivery.ID)
+					s.dropNotificationDelivery(ctx, key, delivery)
 					continue
 				}
 			}
@@ -410,18 +411,18 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				status, message = "failed", err.Error()
 			}
 		}
-		s.finishNotificationEmail(key, delivery.ID, status, message, accessErr)
+		s.finishNotificationEmail(key, delivery, status, message, accessErr)
 	}
 }
 
 // finishNotificationEmail stores the outcome of one email. A failed one is
 // retried later, unless its access check failed for the last time.
-func (s *server) finishNotificationEmail(key, id, status, message string, accessErr error) {
+func (s *server) finishNotificationEmail(key string, claim domain.NotificationDelivery, status, message string, accessErr error) {
 	persistCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = s.store.MutateNotificationDelivery(persistCtx, key, id, func(item *domain.NotificationDelivery) error {
-		if item.Status != "delivering" {
-			return nil
+	_ = s.store.MutateNotificationDelivery(persistCtx, key, claim.ID, func(item *domain.NotificationDelivery) error {
+		if item.Status != "delivering" || !item.UpdatedAt.Equal(claim.UpdatedAt) {
+			return store.ErrNoMutation
 		}
 		now := time.Now().UTC()
 		item.Attempts++
