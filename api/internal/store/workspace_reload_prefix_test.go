@@ -49,6 +49,9 @@ func TestWorkspaceReloadPrefixProgress(t *testing.T) {
 		}
 	})
 	for round := 1; round <= 2; round++ {
+		if round == 2 {
+			view.markSaveUnpublished(ws, f.data.Workspace.ID, false)
+		}
 		var trace WorkspaceReloadTrace
 		err := view.ReloadWorkspace(WithWorkspaceReloadTrace(ctx, &trace), ws)
 		t.Logf("round=%d builds=%d scans=%d locked=%d bodies=%d trace=%+v err=%v", round, builds, scans, locked, bodies, trace, err)
@@ -82,6 +85,9 @@ func TestWorkspaceReloadPrefixProgress(t *testing.T) {
 		}
 	}
 	residentReloadBeforeInstall.Store(nil)
+	if !view.WorkspaceUnpublished(ws) {
+		t.Fatal("older prefix cleared the key mark")
+	}
 	if err := view.ReloadWorkspace(ctx, ws); err != nil {
 		t.Fatal(err)
 	}

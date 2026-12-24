@@ -176,6 +176,11 @@ func TestDocumentSaveCatchUpReaders(t *testing.T) {
 	}
 	v := &s.workspaceVersions
 	v.mu.Lock()
+	if len(v.loading) != 0 {
+		v.mu.Unlock()
+		t.Fatal("unexpected refresh before readers")
+	}
+	v.loading = nil // Only an admitted refresh creates the loading map.
 	v.saveRetry = map[string]time.Time{ws: time.Now().Add(time.Minute)}
 	v.mu.Unlock()
 	wakes := 0
@@ -206,6 +211,10 @@ func TestDocumentSaveCatchUpReaders(t *testing.T) {
 		t.Fatalf("wakes %d, trace %+v", wakes, trace)
 	}
 	v.mu.Lock()
+	if v.loading != nil {
+		v.mu.Unlock()
+		t.Fatal("a reader started a build during the pause")
+	}
 	delete(v.saveRetry, ws)
 	v.mu.Unlock()
 	unlock()
