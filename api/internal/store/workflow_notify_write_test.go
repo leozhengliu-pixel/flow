@@ -66,6 +66,9 @@ func TestWorkflowScheduledNotifyReplay(t *testing.T) {
 			b.SetRealtimeSink(sink)
 			notDue := errors.New("no longer due")
 			apply := func(data *domain.Bootstrap, suffix string) error {
+				if len(data.Issues) != 0 || data.IssueReaders != nil {
+					t.Fatal("scheduled notification received issue inputs")
+				}
 				d := &data.WorkflowDefinitions[0]
 				if d.NextRunAt == nil || d.NextRunAt.After(now) {
 					return notDue
