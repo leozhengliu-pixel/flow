@@ -4,15 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -524,6 +527,42 @@ func TestDocumentCheckpointAsksForPresentRole(t *testing.T) {
 	}
 }
 
+// Group statements by source and caller without recording SQL or arguments.
+type requestStatementCounts struct {
+	mu    sync.Mutex
+	total int64
+	sites map[string]int
+}
+
+func (c *requestStatementCounts) observe(string) {
+	var pcs [24]uintptr
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
+	var sites []string
+	for {
+		frame, more := frames.Next()
+		file := filepath.Base(frame.File)
+		if strings.HasPrefix(frame.Function, "flow/api/") && file != "database.go" && file != "statement_observer.go" {
+			sites = append(sites, fmt.Sprintf("%s:%d", file, frame.Line))
+		}
+		if !more || len(sites) == 2 {
+			break
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sites == nil {
+		c.sites = make(map[string]int)
+	}
+	c.total++
+	c.sites[strings.Join(sites, "<-")]++
+}
+
+func (c *requestStatementCounts) snapshot() (int64, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.total, fmt.Sprint(c.sites)
+}
+
 // The role costs no statement: the rows it needs come with the document.
 func TestDocumentRequestsStatementCount(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
@@ -532,10 +571,10 @@ func TestDocumentRequestsStatementCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	send := func(method, path, contentType, body string) (int64, *httptest.ResponseRecorder) {
-		var statements atomic.Int64
+	send := func(method, path, contentType, body string) (int64, string, *httptest.ResponseRecorder) {
+		var statements requestStatementCounts
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
-		r = r.WithContext(store.WithSQLStatementObserver(t.Context(), func(string) { statements.Add(1) }))
+		r = r.WithContext(store.WithSQLStatementObserver(t.Context(), statements.observe))
 		r.Header.Set("X-Workspace-Key", f.key)
 		r.Header.Set("Content-Type", contentType)
 		for _, cookie := range f.admin.Jar.Cookies(origin) {
@@ -543,10 +582,12 @@ func TestDocumentRequestsStatementCount(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
-		return statements.Load(), w
+		n, sites := statements.snapshot()
+		return n, sites, w
 	}
 	form := "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"note.txt\"\r\nContent-Type: text/plain\r\n\r\nnote\r\n--b--\r\n"
 	counts := map[string][]int64{}
+	peak := map[string]string{}
 	for range 3 {
 		id := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Counted", "content": "Text", "teamIds": []string{f.private}}, f.key, http.StatusCreated).ID
 		path := "/api/documents/" + id
@@ -560,14 +601,20 @@ func TestDocumentRequestsStatementCount(t *testing.T) {
 			{"read deleted", http.MethodGet, path, "application/json", ""},
 			{"restore", http.MethodPost, path + "/restore", "application/json", ""},
 		} {
-			count, w := send(step.method, step.path, step.contentType, step.body)
+			count, sites, w := send(step.method, step.path, step.contentType, step.body)
 			if w.Code < 200 || w.Code > 299 {
 				t.Fatalf("%s: %d %.200s", step.name, w.Code, w.Body)
+			}
+			if prior := counts[step.name]; len(prior) == 0 || count > slices.Max(prior) {
+				peak[step.name] = sites
 			}
 			counts[step.name] = append(counts[step.name], count)
 		}
 	}
 	t.Logf("statements: %v", counts)
+	for name, sites := range peak {
+		t.Logf("%s peak SQL sites %s", name, sites)
+	}
 	if driver := os.Getenv("FLOW_TEST_DATABASE_DRIVER"); driver != "sqlite" {
 		return // The other databases send other numbers.
 	}
