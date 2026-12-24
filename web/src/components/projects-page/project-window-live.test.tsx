@@ -1,0 +1,248 @@
+import { useEffect, useState, type ReactNode } from 'react'
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { WorkspaceStoreProvider } from '@/store/application-store-context'
+import { makeBootstrap, project, viewer } from '@/test/fixtures'
+import { ApiError } from '@/lib/api-client'
+import { SyncClient, SyncResetRequired } from '@/lib/sync-client'
+import { useMilestoneIssueProgress } from '@/components/issue/use-milestone-issue-progress'
+import type { Project, SyncManifest, SyncTransaction } from '@/types/flow'
+import { useProjectQueryWindow } from './project-query-window'
+
+const api = vi.hoisted(() => ({ fetchSyncManifest: vi.fn(), listIssueRecordGroups: vi.fn(), readQueryWindow: vi.fn() }))
+vi.mock('@/lib/api', async original => ({ ...await original<typeof import('@/lib/api')>(), ...api }))
+vi.mock('@/lib/query-window-api', async original => ({ ...await original<typeof import('@/lib/query-window-api')>(), readQueryWindow: api.readQueryWindow }))
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.resetAllMocks() })
+
+const first = { ...project, issueCount: 2, progress: 0, creator: viewer, createdAt: '2026-01-01', updatedAt: '2026-01-02' }
+const second = { ...first, id: 'other', name: 'Other', issueCount: 1 }
+const issue = { key: { kind: 'issue', id: 'i' }, version: '2', completeness: 'summary' as const, value: { id: 'i', project: { id: second.id } } }
+function summary(p: Project) {
+  const { id, name, slugId, icon, color, priority, priorityLabel, status, teamIds, dependencyIds, health, lead, creator, progress, createdAt, updatedAt } = p
+  return { key: { kind: 'project', id }, version: '2', completeness: 'summary' as const, detailStale: true,
+    value: { id, name, slugId, icon, color, priority, priorityLabel, status, teamIds, dependencyIds, health, lead, creator, progress, createdAt, updatedAt } }
+}
+function page(items: Project[] = [first, second], version = '1') {
+  return { items, total: items.length, hasMore: false, authzEpoch: 'epoch', versions: Object.fromEntries(items.map(item => [item.id, version])) }
+}
+function pendingPage() {
+  let resolve!: (value: ReturnType<typeof page>) => void
+  const promise = new Promise<ReturnType<typeof page>>(finish => { resolve = finish })
+  return { promise, resolve }
+}
+const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+async function open(pin?: 'favorite' | 'detail') {
+  vi.useFakeTimers()
+  const favorites = pin === 'favorite' ? [{ id: 'favorite', userId: viewer.id, resourceId: first.id, resourceType: 'project', position: 0, createdAt: first.createdAt }] : []
+  const core = makeBootstrap({ projects: [], issues: [], favorites, issueCollectionPaged: true })
+  const manifest: SyncManifest = { schema: 2, head: '0', authzEpoch: 'epoch', workspaceId: core.workspace.id, viewerId: core.viewer.id, core,
+    capabilities: ['sync-v2', 'query-windows-v1'], collections: {} }
+  const changes = vi.fn()
+  const client = new SyncClient(manifest, core.workspace.urlKey, { changes, batch: vi.fn(), page: vi.fn() })
+  client.surface = 'projects-page'
+  if (pin === 'detail') client.install([{ key: summary(first).key, version: '1', completeness: 'detail', value: { ...first } }])
+  api.fetchSyncManifest.mockResolvedValue(manifest)
+  api.readQueryWindow.mockResolvedValue(page())
+  api.listIssueRecordGroups.mockImplementation(query => Promise.resolve({ groups: [{ value: 'm', count: query.filter ? 1 : 2 }] }))
+  function Wrapper({ children }: { children: ReactNode }) {
+    const [data, setData] = useState(() => client.adapt())
+    useEffect(() => client.subscribe(() => setData(old => client.disposed ? null : client.adapt(old))), [])
+    return <WorkspaceStoreProvider data={data} session={null} account={null}>{children}</WorkspaceStoreProvider>
+  }
+  const hook = renderHook(() => {
+    const list = useProjectQueryWindow(core.workspace.urlKey, { window: { schema: 1 } })
+    const progress = useMilestoneIssueProgress(core, [], [first.id], list.milestoneRevision)
+    return { ...list, progress: progress(first.id, 'm') }
+  }, { wrapper: Wrapper })
+  await tick(0)
+  expect(hook.result.current.page?.items.map(row => row.issueCount)).toEqual([2, 1])
+  let n = 0
+  function transaction(fields: Partial<SyncTransaction> = {}) {
+    const seq = String(++n)
+    return { seq, txId: seq, upserts: [{ ...issue, version: seq }], removals: [], invalidations: [], ...fields }
+  }
+  async function send(fields?: Partial<SyncTransaction>) {
+    await act(async () => { expect(client.applyFrame({ schema: 2, authzEpoch: 'epoch', transaction: transaction(fields) })).toBe(true) })
+  }
+  return { ...hook, client, send, changes, transaction }
+}
+
+it.each(['favorite', 'detail'] as const)('shows the new directory count over a same-version %s', async pin => {
+  const { result, send, client } = await open(pin)
+  api.readQueryWindow.mockResolvedValue(page([{ ...first, issueCount: 1 }, { ...second, issueCount: 2 }]))
+  await send()
+  await tick(2000)
+  expect(result.current.page?.items.map(row => row.issueCount)).toEqual([1, 2])
+  if (pin === 'detail') expect(client.getDetail(summary(first).key)?.description).toBe(first.description)
+})
+
+it('keeps the count while a newer partial project overtakes a window read', async () => {
+  const { result, send } = await open()
+  const pending = pendingPage()
+  api.readQueryWindow.mockReturnValueOnce(pending.promise)
+  await send({ upserts: [summary({ ...first, name: 'Renamed' })] })
+  const newer = { ...first, name: 'Latest' }
+  const next = pendingPage()
+  api.readQueryWindow.mockReturnValueOnce(next.promise)
+  await send({ upserts: [{ ...summary(newer), version: '3' }] })
+  await act(async () => pending.resolve(page()))
+  expect(result.current.page?.items[0].issueCount).toBe(2)
+  await act(async () => next.resolve(page([newer], '3')))
+  expect(result.current.page?.items[0]).toMatchObject({ name: 'Latest', issueCount: 2 })
+})
+
+it('keeps the window count when a newer summary is installed before the response', async () => {
+  const { result, send, client } = await open()
+  const pending = pendingPage()
+  api.readQueryWindow.mockReturnValueOnce(pending.promise)
+  await send({ upserts: [summary(first)] })
+  await act(async () => client.install([{ ...summary({ ...first, name: 'Latest' }), version: '3' }]))
+  await act(async () => pending.resolve(page([first], '2')))
+  expect(result.current.page?.items[0]).toMatchObject({ name: 'Latest', issueCount: 2 })
+})
+
+it('refreshes both ends of a move, customers and milestone groups on the first deadline', async () => {
+  const { result, send } = await open('favorite')
+  expect(result.current.progress).toBe(50)
+  const moved = { ...page([{ ...second, issueCount: 2 }, { ...first, issueCount: 1 }], '2'), customerSummaries: { other: { customers: [{ id: 'c', important: true }] } } }
+  api.readQueryWindow.mockResolvedValue(moved)
+  api.listIssueRecordGroups.mockResolvedValue({ groups: [{ value: 'm', count: 1 }] })
+  result.current.select([first.id], [first])
+  await send({ upserts: [issue, summary(first), summary(second)] })
+  await tick(1500)
+  await send()
+  await tick(499)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(1)
+  expect(api.listIssueRecordGroups).toHaveBeenCalledTimes(2)
+  await tick(1)
+  expect(result.current.page?.items.map(row => [row.id, row.issueCount])).toEqual([['other', 2], [first.id, 1]])
+  expect(result.current.page?.customerSummaries).toEqual(moved.customerSummaries)
+  expect(result.current.selectedProjects).toEqual([{ id: first.id, name: first.name }])
+  expect(result.current.progress).toBe(100)
+  expect(api.listIssueRecordGroups).toHaveBeenCalledTimes(4)
+})
+
+it('reads once more after an edit during a slow read, even without further frames', async () => {
+  const { result, send } = await open()
+  const pending = pendingPage()
+  api.readQueryWindow.mockReturnValueOnce(pending.promise)
+  await send()
+  await tick(2000)
+  expect(result.current.loading).toBe(false)
+  await send({ upserts: [], removals: [{ key: issue.key, version: '3' }] })
+  await act(async () => pending.resolve(page()))
+  api.readQueryWindow.mockResolvedValue(page([{ ...first, issueCount: 0 }]))
+  await tick(29999)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+  await tick(1)
+  expect(result.current.page?.items[0].issueCount).toBe(0)
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+})
+
+it('retries a failed background read without dropping the list', async () => {
+  const { result, send } = await open()
+  api.readQueryWindow.mockRejectedValueOnce(new Error('offline'))
+  await send({ upserts: [], invalidations: ['issues'] })
+  await tick(2000)
+  expect(result.current.page?.items).toHaveLength(2)
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+})
+
+it('refreshes project changes immediately and covers only earlier issue marks', async () => {
+  const { result, send } = await open()
+  await send()
+  const renamed = { ...first, name: 'New name' }
+  const pending = pendingPage()
+  api.readQueryWindow.mockReturnValueOnce(pending.promise)
+  await send({ upserts: [issue, summary(renamed)] })
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+  await send()
+  await act(async () => pending.resolve(page([renamed], '2')))
+  expect(result.current.page?.items[0].name).toBe('New name')
+  await tick(2000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+  const created = { ...first, id: 'new' }
+  api.readQueryWindow.mockResolvedValue(page([created]))
+  await send({ upserts: [summary(created)] })
+  expect(result.current.page?.items[0].id).toBe('new')
+  api.readQueryWindow.mockResolvedValue(page([]))
+  await send({ upserts: [], invalidations: ['issues', 'projects'] })
+  expect(result.current.page?.items).toHaveLength(0)
+})
+
+it('classifies catch-up by transaction and keeps urgent work across a batch', async () => {
+  const { client, changes, transaction } = await open()
+  async function catchUp(...transactions: SyncTransaction[]) {
+    const head = transactions.at(-1)!.seq
+    changes.mockResolvedValueOnce({ head, next: head, authzEpoch: 'epoch', transactions, hasMore: false, resyncRequired: false })
+    await act(async () => client.catchUp())
+  }
+  await catchUp(transaction({ upserts: [issue, summary(first)] }))
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(1)
+  await catchUp(transaction({ upserts: [summary(first)] }), transaction())
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+  await tick(3000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+})
+
+it('flushes overdue work on visibility and stops on navigation and unmount', async () => {
+  const { result, send, unmount } = await open()
+  api.readQueryWindow.mockResolvedValue({ ...page(), total: 3, hasMore: true, nextCursor: 'next' })
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  await send()
+  await tick(5000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(1)
+  visibility.mockReturnValue('visible')
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+  await send()
+  api.readQueryWindow.mockResolvedValue(page([second]))
+  await act(async () => result.current.load(1))
+  expect(result.current.page?.index).toBe(1)
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+  await send()
+  unmount()
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+})
+
+it.each([401, 403])('clears on %i during the delay', async status => {
+  const { result, client, send, changes } = await open()
+  await send()
+  changes.mockRejectedValueOnce(new ApiError('denied', status))
+  await act(async () => { await expect(client.catchUp()).rejects.toThrow(SyncResetRequired) })
+  expect(result.current.page).toBeUndefined()
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(1)
+})
+
+it.each(['epoch', 'resync'])('clears a delayed window on %s', async reason => {
+  const { result, send, client } = await open()
+  await send()
+  await act(async () => {
+    expect(() => client.applyChanges({ next: '2', head: '2', transactions: [], hasMore: false,
+      authzEpoch: reason === 'epoch' ? 'different' : 'epoch', resyncRequired: reason === 'resync' })).toThrow(SyncResetRequired)
+  })
+  expect(result.current.page).toBeUndefined()
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(1)
+})
+
+it('treats unknown projects, removed fields, mixed changes and project removals as urgent', async () => {
+  const { send } = await open()
+  await send({ upserts: [issue, summary({ ...first, id: 'unknown' })] })
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+  const changed = summary(first)
+  delete changed.value.lead
+  await send({ upserts: [issue, changed] })
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+  await send({ invalidations: ['projectRelations'] })
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(4)
+  api.readQueryWindow.mockResolvedValue(page([second]))
+  await send({ removals: [{ key: summary(first).key, version: '4' }] })
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(5)
+})

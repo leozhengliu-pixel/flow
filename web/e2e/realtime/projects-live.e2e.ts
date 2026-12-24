@@ -73,6 +73,13 @@ test('Projects stays live through issue edits and clears on loss of access', asy
     })
     const before = await badge.allTextContents()
     requests.length = 0
+    let windowReads = 0
+    let checkedReads = 0
+    viewer.on('response', response => {
+      const url = new URL(response.url())
+      if (url.pathname === '/api/sync/records' && url.searchParams.has('window')) windowReads++
+      if (url.pathname === '/api/sync/manifest' && !url.search && windowReads) checkedReads = windowReads
+    })
     const perEdit: number[] = []
     for (let i = 0; i < 4; i++) {
       const issue = i % 2 ? followed : plain
@@ -86,6 +93,10 @@ test('Projects stays live through issue edits and clears on loss of access', asy
         perEdit.push(requests.length - start)
       }
     }
+    expect(windowReads).toBe(1)
+    // Keep the viewer mounted through the trailing read and its access check.
+    await expect.poll(() => checkedReads, { timeout: 20_000 }).toBe(2)
+    await expect(row).toBeVisible()
     const counts = { resets: (await resets.jsonValue()).count, fallbacks: requests.filter(path => path === 'legacy').length }
     const after = await badge.allTextContents()
     console.log({ ...counts, perEdit, total: requests.length, before, after })
