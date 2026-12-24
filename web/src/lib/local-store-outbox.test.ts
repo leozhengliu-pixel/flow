@@ -1,8 +1,10 @@
 import { act, renderHook } from '@testing-library/react'
 import { useIssueAutosave } from '@/components/issue/editor/use-issue-autosave'
 import { queueIssueWrite } from './issue-mutation-queue'
-import { afterEach, expect, it, vi } from 'vitest'
-import { logoutAccount } from './api'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { viewer } from '@/test/fixtures'
+import { confirmAuthSession } from './api-startup'
+import { fetchAuthSession, logoutAccount, updateIssue } from './api'
 import { invalidateLocalStoreResponse, LocalStoreDB } from './local-store-db'
 import { connectLocalOutbox, queueDurableIssueEdit } from './local-store-outbox'
 import type { OutboxEdit } from './local-store-outbox-model'
@@ -12,6 +14,10 @@ const scope = { viewerId: 'viewer', workspaceId: 'workspace', workspaceKey: 'tea
 const other = { ...scope, workspaceId: 'other', workspaceKey: 'second' }
 const previous = { ...scope, viewerId: 'previous' }
 const name = ({ viewerId, workspaceId }: typeof scope) => `flow-ls:${viewerId}:${workspaceId}`
+
+beforeEach(async () => {
+  await confirmAuthSession(Promise.resolve({ user: { ...viewer, id: scope.viewerId }, memberships: [], expiresAt: '' }))
+})
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -324,5 +330,43 @@ it.each([false, true])('keeps a running send through a handoff but not through s
     } else expect(events).toEqual(['patch team', 'patch team', 'logout', `delete ${name(scope)} with 0 pending`])
     expect(patch).toHaveBeenCalledTimes(fails ? 3 : 2)
     expect(new Set(patch.mock.calls.map(([headers]) => headers.get('X-Flow-Local-Mutation'))).size).toBe(1)
+  } finally { tab.close() }
+})
+
+it('keeps fallback edits and new clicks closed through logout cleanup until a fresh session confirms', async () => {
+  const { tab, manifest, patch, events } = fixture()
+  const send = globalThis.fetch
+  let answer!: (response: Response) => void
+  vi.stubGlobal('fetch', vi.fn(send).mockImplementationOnce(() => new Promise<Response>(resolve => { answer = resolve })))
+  const stale = fetchAuthSession()
+  const deletion = {} as IDBOpenDBRequest
+  vi.spyOn(indexedDB, 'deleteDatabase').mockReturnValue(deletion)
+  let resume!: () => void
+  manifest.mockImplementationOnce(() => new Promise(resolve => {
+    resume = () => resolve(Response.json({
+      ...scope, schema: 2, authzEpoch: '2', head: '17', eventCursor: '10', revision: '1:1',
+      capabilities: ['local-store-issues-v1'],
+    }))
+  }))
+  const edit = () => updateIssue('issue', { title: 'changed' }, scope.workspaceKey).catch(error => error)
+  try {
+    const fallback = queueDurableIssueEdit(scope, 'issue', { title: 'first', expectedVersion: 1 })!.then(staged => staged ?? edit(), edit)
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    expect(events).toEqual(['logout'])
+    expect(deletion.onsuccess).toBeTypeOf('function')
+    resume()
+    const click = edit()
+    await vi.advanceTimersByTimeAsync(0)
+    deletion.onsuccess!(new Event('success'))
+    await logout
+    answer(Response.json({ user: { id: scope.viewerId } }))
+    await stale
+    const results = await Promise.all([fallback, click, edit()])
+    expect(patch).not.toHaveBeenCalled()
+    for (const result of results) expect(result).toMatchObject({ status: 401 })
+    await fetchAuthSession()
+    await edit()
+    expect(patch).toHaveBeenCalledOnce()
   } finally { tab.close() }
 })

@@ -1,4 +1,5 @@
 import { ApiError } from './api-client'
+import { signedOut } from './api-startup'
 import { endsSession, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
 import type { Issue, IssueUpdateInput } from '@/types/flow'
 
@@ -57,6 +58,7 @@ export function holdIssueWrites() {
 }
 
 function enqueue<T>(ids: string[], run: () => Promise<T>): Promise<T> {
+  if (signedOut) return Promise.reject(sessionEnded())
   const previous = ids.flatMap(id => tails.get(id) ?? [])
   const epoch = sessionEpoch
   const guarded = (): Promise<T> => {

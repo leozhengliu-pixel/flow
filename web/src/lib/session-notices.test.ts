@@ -67,6 +67,8 @@ it.each([
   ['token', () => tokenAuthLogin({ email: 'viewer@example.test', authToken: 'fixture' })],
   ['session after redirect', () => fetchAuthSession()],
 ] as const)('ends only a different viewer on %s sign-in', async (_, signIn) => {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ user: { id: 'old' } }))
+  await fetchAuthSession()
   const old = vi.fn(() => clearSessionCaches())
   const same = vi.fn()
   const stopOld = onLocalStoreSessionEnd(old, () => 'old')

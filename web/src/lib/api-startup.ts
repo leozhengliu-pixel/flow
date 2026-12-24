@@ -7,14 +7,27 @@ export function fetchAccountBootstrap(init?: RequestInit): Promise<AccountBootst
   return request<AccountBootstrap>('/api/account/bootstrap', init).then(rememberChatPlatform)
 }
 
-export function confirmAuthSession(session: AuthSession) {
-  if (session?.user?.id) announceSessionChange(session.user.id)
+export let signedOut = false
+let logoutEpoch = 0
+
+export function markSignedOut() {
+  logoutEpoch++
+  signedOut = true
+}
+
+export async function confirmAuthSession(pending: Promise<AuthSession>) {
+  const epoch = logoutEpoch
+  const session = await pending
+  if (session?.user?.id && epoch === logoutEpoch) {
+    signedOut = false
+    announceSessionChange(session.user.id)
+  }
   return session
 }
 
 // A single sign-on return can load a workspace directly.
 export function fetchAuthSession(): Promise<AuthSession> {
-  return readAuthSession().then(confirmAuthSession)
+  return confirmAuthSession(readAuthSession())
 }
 
 export function readAuthSession(init?: RequestInit): Promise<AuthSession> {

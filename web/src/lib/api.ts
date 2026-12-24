@@ -1,7 +1,7 @@
 import { trackUserSettingsWrite } from './user-settings-overrides';
 import { clearSessionCaches, flushBeforeSessionEnd } from "@/lib/session-cache-registry";
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
-import { confirmAuthSession } from './api-startup'
+import { confirmAuthSession, markSignedOut } from './api-startup'
 import { announceSessionChange, clearLocalStores } from '@/lib/local-store-db'
 import { enqueueDocumentWrite } from '@/lib/serial-save'
 import type {
@@ -206,7 +206,7 @@ export function loginAccount(
   email: string,
   password: string,
 ): Promise<AuthSession> {
-  return request<AuthSession>("/api/auth/login", jsonRequest("POST", { email, password })).then(confirmAuthSession);
+  return confirmAuthSession(request<AuthSession>("/api/auth/login", jsonRequest("POST", { email, password })));
 }
 export async function logoutAccount(): Promise<void> {
   // Last edits go out as the current viewer, within a short bound; the rest is dropped when the session caches clear.
@@ -214,10 +214,11 @@ export async function logoutAccount(): Promise<void> {
   await flushBeforeSessionEnd(undefined, () => { release = holdIssueWrites() });
   try {
     await request("/api/auth/logout", { method: "POST" });
+    markSignedOut();
     announceSessionChange();
     clearSessionCaches();
   } finally {
-    // Success already retired this queue. On failure the same viewer continues.
+    // The request hold ends here. A successful logout still requires a fresh session.
     release?.();
   }
   await clearLocalStores('session-ended');
@@ -246,7 +247,7 @@ export function tokenAuthLogin(input: {
   inviteLink?: string
   forceReauth?: boolean
 }): Promise<AuthSession> {
-  return request<AuthSession>('/api/auth/token-login', jsonRequest('POST', input)).then(confirmAuthSession)
+  return confirmAuthSession(request<AuthSession>('/api/auth/token-login', jsonRequest('POST', input)))
 }
 
 export function requestMagicLink(email: string): Promise<{ sent: boolean; loginToken?: string }> {
