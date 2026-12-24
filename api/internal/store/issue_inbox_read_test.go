@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -238,6 +239,20 @@ func TestNotificationReadPhysicalOrder(t *testing.T) {
 		if strings.HasPrefix(q, "SELECT ") && strings.Contains(q, "n.resource_id=? AND n.id=? AND n.owner_id=?") {
 			locked = append(locked, args[1].(string)+"/"+args[2].(string))
 		}
+		if len(args) > 0 && strings.Contains(q, "(resource_id,id) IN (") {
+			start := 2
+			if f.edit.dialect == "sqlite" {
+				if strings.Contains(q, "FOR UPDATE") {
+					t.Error("SQLite locking read")
+				}
+				start = 4
+			} else if !strings.HasSuffix(q, "FOR UPDATE") {
+				return
+			}
+			for i := start; i < len(args); i += 2 {
+				locked = append(locked, args[i].(string)+"/"+args[i+1].(string))
+			}
+		}
 	})
 	count, err := f.edit.BatchReadableNotificationRecords(ctx, NotificationQuery{Workspace: f.workspace, UserID: f.viewer.ID}, []string{f.notice(0)}, domain.NotificationBatchInput{Action: "markAllRead"}, nil)
 	if err != nil || count != 502 || strings.Join(locked, ",") != "Z/B,Z/z,a1/z" {
@@ -276,8 +291,8 @@ func TestNotificationReadKeepsReplacementUnread(t *testing.T) {
 				t.Fatal(err)
 			}
 			changed := false
-			observed := WithSQLStatementObserver(ctx, func(q string) {
-				if changed || !strings.Contains(q, "n.resource_id=? AND n.id=? AND n.owner_id=?") {
+			replace := func() {
+				if changed {
 					return
 				}
 				changed = true
@@ -288,8 +303,14 @@ func TestNotificationReadKeepsReplacementUnread(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-			})
+			}
+			observed := context.WithValue(ctx, notificationPageHookKey{}, replace)
 			if action == "single" {
+				observed = WithSQLStatementObserver(ctx, func(q string) {
+					if strings.Contains(q, "n.resource_id=? AND n.id=? AND n.owner_id=?") {
+						replace()
+					}
+				})
 				_, err = f.UpdateNotificationRecord(observed, workspace, user, n.ID, "notification.updated", nil, func(current *domain.Notification) { current.ReadAt = &now })
 			} else {
 				input := domain.NotificationBatchInput{Action: action}
@@ -379,9 +400,7 @@ func TestNotificationBatchPageStatements(t *testing.T) {
 			if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND owner_id=? AND status=? AND "+f.jsonText("data", tc.field)+" IS NOT NULL", workspace, user, tc.status).Scan(&stored); err != nil || stored != total {
 				t.Fatalf("stored %d: %v", stored, err)
 			}
-			if tc.action == "markAllRead" {
-				check(1)
-			}
+			check(1)
 		})
 	}
 }

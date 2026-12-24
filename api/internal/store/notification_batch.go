@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -55,6 +54,79 @@ func (s *SQLiteStore) notificationOrder() (string, string) {
 		return `n.resource_id COLLATE "C"`, `n.id COLLATE "C"`
 	}
 	return "n.resource_id", "n.id"
+}
+
+type notificationPageHookKey struct{}
+
+type notificationTarget struct {
+	contentRecordKey
+	occurrence notificationOccurrence
+	needed     bool
+}
+
+func notificationPage(ctx context.Context, tx *sqlTx, query string, args []any, markRead bool, snooze *time.Time) ([]notificationTarget, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var page []notificationTarget
+	for rows.Next() {
+		var n notificationTarget
+		if markRead {
+			err = rows.Scan(&n.resource, &n.id, &n.occurrence.created, &n.occurrence.activity, &n.occurrence.count, &n.needed)
+		} else if snooze != nil {
+			var next string
+			err = rows.Scan(&n.resource, &n.id, &next)
+			n.needed = next != snooze.UTC().Format(issueRecordTimestamp)
+		} else {
+			err = rows.Scan(&n.resource, &n.id, &n.needed)
+		}
+		if err != nil {
+			return nil, err
+		}
+		page = append(page, n)
+	}
+	return page, errors.Join(rows.Err(), rows.Close())
+}
+
+// The workspace and kind are fixed by both callers. Keep the two remaining
+// key columns paired even when a notification ID occurs under two resources.
+func notificationPageKeys(page []notificationTarget, dialect string) (string, []any) {
+	if len(page) == 0 {
+		return "", nil
+	}
+	args := make([]any, 0, 2*len(page))
+	for _, n := range page {
+		args = append(args, n.resource, n.id)
+	}
+	values := "VALUES "
+	if dialect == "mysql" {
+		values = ""
+	}
+	return "(resource_id,id) IN (" + values + strings.TrimSuffix(strings.Repeat("(?,?),", len(page)), ",") + ")", args
+}
+
+// Status is indexed separately from the JSON patch. A higher priority
+// lifecycle state survives a change to the underlying read or archive flag.
+func (s *SQLiteStore) notificationStatusPatch(field string, clear bool) string {
+	switch field {
+	case "deletedAt":
+		return ",status='deleted'"
+	case "archivedAt":
+		next := "'archived'"
+		if clear {
+			next = "CASE WHEN " + s.jsonUnset("data", "readAt") + " THEN 'unread' ELSE 'read' END"
+		}
+		return ",status=CASE WHEN status='deleted' THEN status ELSE " + next + " END"
+	case "readAt":
+		next := "'read'"
+		if clear {
+			next = "'unread'"
+		}
+		return ",status=CASE WHEN status IN ('deleted','archived') THEN status ELSE " + next + " END"
+	}
+	return ""
 }
 
 func (s *SQLiteStore) BatchNotificationRecords(ctx context.Context, workspace, user string, input domain.NotificationBatchInput, snooze *time.Time) (int, error) {
@@ -118,11 +190,32 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 	var event domain.DomainEvent
 	markRead := field == "readAt" && !clear
 	resourceOrder, idOrder := s.notificationOrder()
-	generation := s.notificationGeneration()
-	unread := s.jsonUnset("n.data", "readAt")
-	selectPage := rows.prefix + "SELECT n.resource_id,n.id," + generation + "," + unread + rows.from + where
-	order := " ORDER BY " + resourceOrder + "," + idOrder + " LIMIT 500"
-	point := s.notificationPoint(generation + "," + unread + "," + s.jsonUnset("n.data", "archivedAt") + "," + s.jsonUnset("n.data", "deletedAt"))
+	columns := "n.resource_id,n.id"
+	if markRead {
+		columns += "," + s.notificationGeneration()
+	}
+	if field != "snoozedUntil" || clear {
+		snooze = nil
+	}
+	switch {
+	case snooze != nil:
+		columns += ",n.next_attempt_at"
+	case clear:
+		columns += ",NOT (" + s.jsonUnset("n.data", field) + ")"
+	default:
+		columns += "," + s.jsonUnset("n.data", field)
+	}
+	selectPage := rows.prefix + "SELECT " + columns + rows.from + where
+	order := " ORDER BY " + resourceOrder + "," + idOrder
+	table := "workspace_content_records n"
+	if s.dialect == "mysql" {
+		table += " FORCE INDEX (PRIMARY)"
+	}
+	filter := " WHERE workspace_key=? AND kind='notification' AND owner_id=? AND "
+	lockPage := "SELECT " + columns + " FROM " + table + filter
+	if strings.HasPrefix(input.Action, "deleteRead") {
+		lockPage += s.jsonText("n.data", "readAt") + " IS NOT NULL AND "
+	}
 	// Remember only unread targets. A retry may revisit a page, but
 	// must not read a new occurrence or a new key in the covered range.
 	observed := map[contentRecordKey]notificationOccurrence{}
@@ -158,38 +251,31 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 				next = snooze.UTC().Format(issueRecordTimestamp)
 			}
 		}
-		statement += ",status=? WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=? AND owner_id=?"
-		type target struct {
-			contentRecordKey
-			occurrence notificationOccurrence
-			unread     bool
+		statement += s.notificationStatusPatch(field, clear) + filter
+		patch := []any{value, stamp}
+		if field == "snoozedUntil" {
+			patch = append(patch, next)
 		}
+		patch = append(patch, workspace, user)
 		var last contentRecordKey
-		var lockedResource string
-		locked := false
 		for {
 			query, params := selectPage, args
 			if last != (contentRecordKey{}) {
 				query += " AND (" + resourceOrder + ">? OR (" + resourceOrder + "=? AND " + idOrder + ">?))"
 				params = append(slices.Clip(args), last.resource, last.resource, last.id)
 			}
-			selected, err := tx.QueryContext(ctx, query+order, params...)
+			page, err := notificationPage(ctx, tx, query+order+" LIMIT 500", params, markRead, snooze)
 			if err != nil {
 				return err
 			}
-			var page []target
-			for selected.Next() {
-				var n target
-				if err := selected.Scan(&n.resource, &n.id, &n.occurrence.created, &n.occurrence.activity, &n.occurrence.count, &n.unread); err != nil {
-					selected.Close()
-					return err
-				}
-				page = append(page, n)
+			if len(page) == 0 {
+				break
 			}
-			if err := errors.Join(selected.Err(), selected.Close()); err != nil {
-				return err
+			last = page[len(page)-1].contentRecordKey
+			if hook, _ := ctx.Value(notificationPageHookKey{}).(func()); hook != nil {
+				hook()
 			}
-			// Retain the whole selection before a point lock can abort this try.
+			// Retain the whole selection before the locking read can abort this try.
 			if markRead {
 				var cost uint64
 				for _, n := range page {
@@ -197,7 +283,7 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 						continue
 					}
 					through = n.contentRecordKey
-					if n.unread && !leaveOut[n.id] {
+					if n.needed && !leaveOut[n.id] {
 						observed[through] = n.occurrence
 						cost += 192 + uint64(len(n.resource)+len(n.id)+len(n.occurrence.created)+len(n.occurrence.activity)+len(n.occurrence.count))
 					}
@@ -208,68 +294,35 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 					}
 				}
 			}
-			for _, n := range page {
-				if leaveOut[n.id] {
-					continue
+			targets := slices.DeleteFunc(page, func(n notificationTarget) bool { return leaveOut[n.id] })
+			updated += len(targets)
+			skip := func(n notificationTarget) bool {
+				return !n.needed || markRead && observed[n.contentRecordKey] != n.occurrence
+			}
+			targets = slices.DeleteFunc(targets, skip)
+			if len(targets) > 0 {
+				keys, values := notificationPageKeys(targets, s.dialect)
+				// SQLite either promotes this snapshot or retries. On the
+				// other engines lock the entire page before any capture or patch.
+				if s.dialect != "sqlite" {
+					locked, err := notificationPage(ctx, tx, lockPage+keys+order+" FOR UPDATE", append([]any{workspace, user}, values...), markRead, snooze)
+					if err != nil {
+						return err
+					}
+					ready := slices.DeleteFunc(locked, skip)
+					if len(ready) != len(targets) {
+						keys, values = notificationPageKeys(ready, s.dialect)
+					}
 				}
-				updated++
-				if markRead && (!n.unread || observed[n.contentRecordKey] != n.occurrence) {
-					continue
-				}
-				var current notificationOccurrence
-				var unreadNow, active, present bool
-				// A MySQL IN scan can visit IDs in index collation order.
-				// Never wait for a second ID there while holding the first.
-				lock := point
-				if s.dialect == "mysql" && locked && lockedResource == n.resource {
-					lock += " NOWAIT"
-				}
-				err := tx.QueryRowContext(ctx, lock, workspace, n.resource, n.id, user).Scan(&current.created, &current.activity, &current.count, &unreadNow, &active, &present)
-				if err != nil && lock != point && DatabaseErrorCode(err) == "mysql_3572" {
-					return ErrConcurrentWrite
-				}
-				if errors.Is(err, sql.ErrNoRows) {
-					continue
-				}
-				if err != nil {
-					return err
-				}
-				lockedResource, locked = n.resource, true
-				if markRead && (!unreadNow || current != n.occurrence) {
-					continue
-				}
-				if strings.HasPrefix(input.Action, "deleteRead") && unreadNow {
-					continue
-				}
-				params := []any{value, stamp}
-				switch field {
-				case "readAt":
-					unreadNow = clear
-				case "archivedAt":
-					active = clear
-				case "deletedAt":
-					present = false
-				case "snoozedUntil":
-					params = append(params, next)
-				}
-				status := "unread"
-				switch {
-				case !present:
-					status = "deleted"
-				case !active:
-					status = "archived"
-				case !unreadNow:
-					status = "read"
-				}
-				params = append(params, status, workspace, n.resource, n.id, user)
-				if _, err := tx.ExecContext(ctx, statement, params...); err != nil {
-					return err
+				if len(values) > 0 {
+					if _, err := tx.ExecContext(ctx, statement+keys, append(patch, values...)...); err != nil {
+						return err
+					}
 				}
 			}
 			if len(page) < 500 {
 				break
 			}
-			last = page[len(page)-1].contentRecordKey
 		}
 		payload, _ := json.Marshal(input)
 		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: "notifications.batch_updated", AggregateID: user, Payload: payload, CreatedAt: now}
