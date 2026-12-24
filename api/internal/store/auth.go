@@ -2713,7 +2713,12 @@ func (scope bootstrapTeamScope) trashHidden(data domain.Bootstrap, listing bool,
 	return func(entry domain.TrashEntry) bool {
 		outside := len(entry.TeamIDs) > 0 && !slices.ContainsFunc(entry.TeamIDs, func(id string) bool { return scope.Content[id] })
 		if isWorkspaceAdminRole(data.ViewerRole) {
-			return outside && (entry.ResourceType != "document" || listing && entry.DeletedBy.ID != data.Viewer.ID) && slices.ContainsFunc(entry.TeamIDs, func(id string) bool { return scope.AdminClosed[id] })
+			if !outside || !slices.ContainsFunc(entry.TeamIDs, func(id string) bool { return scope.AdminClosed[id] }) {
+				return false
+			}
+			if entry.ResourceType == "document" {
+				return listing && entry.DeletedBy.ID != data.Viewer.ID
+			}
 		}
 		if entry.DeletedBy.ID != data.Viewer.ID {
 			return true
@@ -2730,7 +2735,9 @@ func (scope bootstrapTeamScope) trashHidden(data domain.Bootstrap, listing bool,
 		}
 		var header resourceWindowTrashHeader
 		return json.Unmarshal(payload, &header) != nil || header.Issue == nil ||
-			!issuePermissionAllows(data, domain.Issue{Permissions: header.Issue.Permissions}, scope.Content, scope.AdminClosed)
+			!slices.ContainsFunc(header.Issue.Permissions, func(grant domain.IssuePermission) bool {
+				return grant.Role != "" && !strings.EqualFold(grant.Role, "none") && issueFacetGrant(data, scope, grant.SubjectType, grant.SubjectID)
+			})
 	}
 }
 
