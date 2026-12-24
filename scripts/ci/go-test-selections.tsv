@@ -374,6 +374,7 @@ dialect	./cmd/server	TestDocumentSaveCatchUpWorker
 dialect	./cmd/server	TestDocumentSaveConfirmsRefusals
 dialect	./cmd/server	TestDocumentSaveDirectoryEpoch
 dialect	./cmd/server	TestDocumentSaveHTTPDuringPeerLag
+dialect	./cmd/server	TestDocumentSaveInvalidAddress
 dialect	./cmd/server	TestDocumentSaveKeepsAReadNotice
 dialect	./cmd/server	TestDocumentSaveMixedInputs
 dialect	./cmd/server	TestDocumentSaveOnASingleServer

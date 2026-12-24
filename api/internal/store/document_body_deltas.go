@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const documentBodyDeltaSchemaVersion = 41
@@ -115,6 +116,9 @@ func (s *SQLiteStore) DocumentBodyGenerationForRef(ctx context.Context, workspac
 		s.mu.RUnlock()
 	}
 	generation.Workspace = workspace
+	if !utf8.ValidString(ref) {
+		return generation, nil
+	}
 	const joins = ` FROM document_body_generations g JOIN workspace_metadata_records d ON
 		d.workspace_key=g.workspace_key AND d.field='documents' AND d.record_key=g.record_id`
 	current := `g.workspace_key=? AND g.collaboration_id=COALESCE(NULLIF(` + s.jsonText("d.data", "collaborationId") + `,''),g.record_id)`

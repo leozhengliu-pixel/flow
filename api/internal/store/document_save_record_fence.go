@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"flow/api/internal/domain"
 )
@@ -394,6 +395,9 @@ func (e *residentDocumentEdit) readSaveDocument(ctx context.Context, tx *sqlTx, 
 // A complete catalog proves an ID has no competing current slug. Resolve
 // imported aliases in collection order with current names before old names.
 func (s *SQLiteStore) documentSaveTarget(ctx context.Context, tx *sqlTx, workspace, ref string) (string, error) {
+	if !utf8.ValidString(ref) {
+		return "", nil
+	}
 	a := smallRecordAttempt{tx: tx, workspace: workspace}
 	if direct, err := a.attachmentIDUnambiguous(ctx, ref); err != nil || direct {
 		return ref, err
@@ -411,6 +415,9 @@ func (s *SQLiteStore) documentSlugMatch(column string) string {
 }
 
 func (s *SQLiteStore) resolveDocumentSaveTarget(ctx context.Context, tx *sqlTx, workspace, ref string) (string, error) {
+	if !utf8.ValidString(ref) {
+		return "", nil
+	}
 	match := "(record_key=? OR " + s.documentSlugMatch("data") + ")"
 	var id string
 	err := tx.QueryRowContext(ctx, "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND ("+

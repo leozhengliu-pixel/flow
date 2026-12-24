@@ -419,4 +419,5 @@ func TestDocumentSaveSlugBytes(t *testing.T) {
 	check("PRIOR", "")
 	check("SPEC-A", "")
 	check("spec-a  ", "")
+	check("\xff", "")
 }

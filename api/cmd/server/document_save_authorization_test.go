@@ -236,3 +236,17 @@ func TestDocumentSaveConfirmsRefusals(t *testing.T) {
 		t.Errorf("third request answered %d, want 429", w.Code)
 	}
 }
+
+func TestDocumentSaveInvalidAddress(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
+	d := newDocumentSaves(t, f.admin, f.host, f.data.Workspace.URLKey, f.data.Teams[0].ID)
+	session, _ := d.session(f.admin)
+	for _, ref := range []string{"missing-document", "%FF"} {
+		d.path = "/api/documents/" + ref
+		w := d.save(t.Context(), session, `{"title":"Changed"}`)
+		if w.Code != http.StatusNotFound {
+			t.Errorf("ref %q returned %d", ref, w.Code)
+		}
+	}
+}

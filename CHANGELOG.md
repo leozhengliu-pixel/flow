@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Saving a document at an invalid address now returns the same response as an unknown document.
 - Renaming a workspace retries briefly when an edit is saving at the same time.
 - Updating several Inbox notifications retries briefly when another change is saving the same notifications.
 - Signing in and signing out now retry when a workspace change briefly blocks them.
